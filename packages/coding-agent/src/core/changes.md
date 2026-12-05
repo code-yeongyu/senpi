@@ -1,3 +1,24 @@
+## 2026-09-23 - Auxiliary requests authenticate as the session's account
+
+### What changed
+
+- `packages/coding-agent/src/core/model-registry.ts`: `getApiKeyAndHeaders(model, { sessionId })` resolves through `ModelRuntime.getSessionAuth` when a session id is given; without one it keeps resolving the flat credential.
+- `packages/coding-agent/src/core/model-runtime.ts`: new `getSessionAuth(model, sessionId)`. For a provider holding a pool it resolves the account the session's streamed turns would start on - the pin, else the session's rendezvous winner among accounts the pool has not blocked - and reports that account's failure instead of answering from another account. A runtime key override, `credentials.rotation: false`, or a provider without a pool keeps `getAuth(model)`.
+- `packages/coding-agent/src/core/credential-pool/rotation-stream.ts` and `failover.ts`: the stream's pick (`pickRotationSlot`) and availability rule (`isAvailable`) are shared with the new `selectSessionSlot`, so the two selections cannot drift. (Merged with main's senpi#3924 version, where both live in `credential-pool/session-slot.ts`.)
+- `packages/coding-agent/src/core/runtime/credential-resolver.ts`: `CredentialResolver.getApiKeyAndHeaders(model, options?)` carries `{ sessionId }`, and `credentialResolverFromRegistry` forwards it, so image generation and native web search, which resolve through this port, reach the session's account.
+
+### Why
+
+Compaction, `/btw`, look-at, cache keepalive, native web search and image-generation gateways send the key `getApiKeyAndHeaders` returns directly, which bypasses rotation, and that key was always the flat projection. The account shown in the footer (the session's pick) and the account those requests used differed, and a pool whose flat account had an expired refresh token failed compaction with "summarization credentials unavailable" while the session itself ran on a healthy account.
+
+### Why an extension could not handle it
+
+Account selection lives in the credential pool and `ModelRuntime`; extensions only see the resolved key.
+
+### Expected merge conflict zones
+
+- LOW: `getApiKeyAndHeaders` in `model-registry.ts`; the new methods sit next to `getAuth` in `model-runtime.ts`; the `select` callback in `streamWithCredentialRotation`.
+
 ## 2026-12-04 - The kill guard reads the macOS process table through libproc instead of a ps child (oh-my-openagent#16191)
 
 ### What changed
@@ -385,7 +406,7 @@ The fold of wake sources and the run-job registry live on `AgentSession`; the RP
 
 ### What changed
 
-- `packages/coding-agent/src/core/engine-only-env.ts` (new): reads `<BRAND>_ENGINE_ONLY_ENV` (`OMO_ENGINE_ONLY_ENV`, `SENPI_ENGINE_ONLY_ENV`, through `envValue`) once, when the first engine copy loads, into a realm registry (`@code-yeongyu/senpi/engine-only-env/v1`): a comma-separated list of exact names, trimmed, empty and invalid (`^[A-Za-z_][A-Za-z0-9_]*$`) entries ignored, plus the list variable names themselves. `agentChildEnvironmentOf(env)` is `childEnvironmentOf(env)` with every such name set to `undefined` (case-insensitive on win32), which every spawner (`child_process`, `Bun.spawn`, the PTY backends) reads as unset, including over a value the engine process inherited. `engineOnlyEnvActive()` says whether the launch listed any valid name.
+- `packages/coding-agent/src/core/engine-only-env.ts` (new): reads `<BRAND>_ENGINE_ONLY_ENV` (`OMO_ENGINE_ONLY_ENV`, `SENPI_ENGINE_ONLY_ENV`, through `envValue`) once, when the first engine copy loads, into a realm registry (`@code-yeongyu/senpi/engine-only-env/v1`): a comma-separated list of exact names, trimmed, empty and invalid (`^[A-Za-z_][A-Za-z0-9_]*) entries ignored, plus the list variable names themselves. `agentChildEnvironmentOf(env)` is `childEnvironmentOf(env)` with every such name set to `undefined` (case-insensitive on win32), which every spawner (`child_process`, `Bun.spawn`, the PTY backends) reads as unset, including over a value the engine process inherited. `engineOnlyEnvActive()` says whether the launch listed any valid name.
 
 ### Why
 
@@ -5887,7 +5908,7 @@ The registry input type is core-owned.
 
 ### Why
 
-- Skills roots are often git repositories that link skills from other repositories and git-ignore the links. The loader read those VCS rules as "do not load", so linked skills vanished from the catalog, `/skill:` and the `$` popup with no diagnostic (senpi#5060).
+- Skills roots are often git repositories that link skills from other repositories and git-ignore the links. The loader read those VCS rules as "do not load", so linked skills vanished from the catalog, `/skill:` and the ` popup with no diagnostic (senpi#5060).
 
 ### Why an extension could not handle it
 

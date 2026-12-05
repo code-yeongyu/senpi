@@ -1,3 +1,21 @@
+## 2026-09-23 - look-at authenticates as the session's account
+
+### What changed
+
+- `look-at/runner.ts` passes `sessionId: <this session>` to `getApiKeyAndHeaders`, so the key it sends belongs to the account the session's own turns use instead of the flat credential.
+
+### Why
+
+See "Auxiliary requests authenticate as the session's account" in `src/core/changes.md`.
+
+### Why an extension could not handle it
+
+This is the builtin's own auth call.
+
+### Expected merge conflict zones
+
+- LOW: the single `getApiKeyAndHeaders` call.
+
 ## 2026-11-19 - The stop builtin: /stop all and stop_session (oh-my-openagent#14390, senpi#7084)
 
 ### What changed
@@ -754,7 +772,7 @@ This is a builtin extension: it adds a command and a tool through the public API
 ### What changed
 
 - `packages/coding-agent/src/core/extensions/builtin/job-widgets/re2-matcher.ts`: new `Re2LineMatcher`, the production `LineMatcher` backed by `re2js`. It compiles every pattern with no flags (never `RE2JS.LOOKBEHINDS`), maps re2js syntax errors to `MatcherCompileError` with the pattern index, and reports each named group's span in UTF-16 units (`undefined` for a group that took no part). `defaultLineMatcher` is a shared instance, exported through the job-widgets barrel for later wiring; it is still not registered in `builtin/index.ts`.
-- `packages/coding-agent/test/job-widgets/`: the P1 table tests run once per engine (re2 and the RegExp fake) through `describeEachMatcher`; `re2-matcher.test.ts` adds span, compile-rejection (lookaround, numbered and named backreferences, syntax errors) and linear-time (`^(a+)+$` on 50k vs 250k `a…ab` lines, both above re2js's BitState cutoff so both run on its NFA/DFA path) coverage.
+- `packages/coding-agent/test/job-widgets/`: the P1 table tests run once per engine (re2 and the RegExp fake) through `describeEachMatcher`; `re2-matcher.test.ts` adds span, compile-rejection (lookaround, numbered and named backreferences, syntax errors) and linear-time (`^(a+)+ on 50k vs 250k `a…ab` lines, both above re2js's BitState cutoff so both run on its NFA/DFA path) coverage.
 
 ### Why
 

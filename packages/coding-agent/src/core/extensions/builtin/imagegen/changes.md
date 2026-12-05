@@ -1,3 +1,21 @@
+## 2026-09-23 - Image generation gateway auth authenticates as the session's account
+
+### What changed
+
+- `auth.ts` (`ResolveImageGenAuthDeps.sessionId`, threaded through `imageGenCandidates`, `imageGenAvailability` and `unsupportedImageGateways` into `resolveGateway`), `openai-auth.ts` (`resolveConfiguredOpenAi`), `index.ts`, `tool.ts` and `../openai-image-gen/index.ts` pass `sessionId: <this session>` to `getApiKeyAndHeaders`, so the key it sends belongs to the account the session's own turns use instead of the flat credential.
+
+### Why
+
+See "Auxiliary requests authenticate as the session's account" in `src/core/changes.md`.
+
+### Why an extension could not handle it
+
+This is the builtin's own auth call.
+
+### Expected merge conflict zones
+
+- LOW: the single `getApiKeyAndHeaders` call.
+
 ## 2026-11-09 - generate_image is eval-only, like bash (senpi#6272, closes #6269)
 
 ### What changed
