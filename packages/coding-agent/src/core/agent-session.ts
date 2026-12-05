@@ -11419,7 +11419,21 @@ export class AgentSession {
 			throw error;
 		});
 		const settings = cursorOverflowCompactionSettings(this._getCompactionSettings(model), model.provider, "manual");
-		if (!prepareCompaction(pathEntries, settings)) {
+		const nativePreparation = prepareCompaction(pathEntries, settings);
+		let ownerCompaction: CompactionResult | undefined;
+		if (!nativePreparation) {
+			const lastEntry = pathEntries[pathEntries.length - 1];
+			const alreadyCompacted = lastEntry?.type === "compaction";
+			ownerCompaction = await this._requestOwnerCompaction(
+				pathEntries,
+				alreadyCompacted ? "already-compacted" : "too-small",
+				customInstructions,
+			).catch((error: unknown) => {
+				this._releaseCompactionClaim(admission, outcome);
+				throw error;
+			});
+		}
+		if (!nativePreparation && !ownerCompaction) {
 			this._releaseCompactionClaim(admission, outcome);
 			const requestId = randomUUID();
 			const lastEntry = pathEntries[pathEntries.length - 1];
@@ -11461,6 +11475,7 @@ export class AgentSession {
 				requestId,
 				customInstructions,
 				willRetry: false,
+				...(ownerCompaction ? { precomputed: ownerCompaction } : {}),
 			});
 			if (!execution.accepted) {
 				throw new CompactionRejectedError(execution.rejectionCause);
@@ -11502,6 +11517,26 @@ export class AgentSession {
 			this._releaseCompactionClaim(admission, outcome);
 			if (outcome === "completed") this._resumeQueuedMessagesAfterCompaction();
 		}
+	}
+
+	/**
+	 * Manual compaction with an empty native preparation asks a registered compaction owner to serve it
+	 * (`session_compact_requested`, senpi#3354) before the native refusal stands.
+	 */
+	private async _requestOwnerCompaction(
+		branchEntries: SessionEntry[],
+		nativeOutcome: "already-compacted" | "too-small",
+		customInstructions: string | undefined,
+	): Promise<CompactionResult | undefined> {
+		if (!this._extensionRunner.hasHandlers("session_compact_requested")) return undefined;
+		const result = await this._extensionRunner.emit({
+			type: "session_compact_requested",
+			reason: "manual",
+			nativeOutcome,
+			branchEntries,
+			...(customInstructions !== undefined ? { customInstructions } : {}),
+		});
+		return result?.compaction;
 	}
 
 	/** Ends a manual compaction's claim on the compaction route and its admission. */
