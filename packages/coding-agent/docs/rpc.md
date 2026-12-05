@@ -2074,6 +2074,14 @@ client's sessions. A GENERATION HANDOFF replaces the process while its sessions 
    releases the hold after the reopen. An attached client still steers or cancels the running turn and
    reopens the session on the successor after the park, so a session that keeps working never pins a
    superseded generation (senpi#7098).
+   A `prompt` the host acknowledged (its `queued` record) whose preflight has not started the turn yet is still
+   in flight: the drain parks that session only once the prompt has started its turn (which then runs here as
+   its last) or been answered, so an accepted prompt is never dropped by the park (senpi#8057). That wait is bounded
+   by the handoff grace (`SENPI_RPC_HANDOFF_GRACE_MS`, default 10 minutes, counted from the start of the drain): a
+   preflight still running when it ends (a hung model, auth or extension step) is cancelled before its turn can start,
+   its `prompt` is answered `success: false` with `errorCode: "handoff_preflight_expired"` (nothing of it was recorded;
+   send it again to the successor), and the session parks. A turn that already started is never cut short
+   (senpi#8061).
    While the successor is still taking over (parks it has not reopened yet, or a predecessor that still runs),
    its `list_sessions` answer carries `handover: { pending, predecessor_draining }` beside `sessions`: the
    listing is not yet the endpoint's whole set, so a reader must not treat a missing session as gone. The field
@@ -4225,6 +4233,10 @@ registrant opens no socket and writes no registry directory.
   decides and acts:
   - `started`: the session was idle, and the delivery starts a turn.
   - `queued`: the session is mid-turn and `deliverAs: "followUp"`; the delivery goes on the follow-up queue once.
+    Every `deliverAs: "notice"` also answers `queued` (senpi#7964): a notice never starts a turn and never adds one.
+    Its entry is written without a run, at once on an idle session or at the running run's next tool boundary, and
+    the next turn, whatever starts it, reads it. Holds and the engine-turn cap do not apply to it, and it releases
+    no hold.
   - `steered`: the session is mid-turn, the steer names the current `turn_epoch`, and it goes on the steering
     queue once.
   - `turn_conflict`: the epoch is stale, or a steer names none.
@@ -6955,7 +6967,8 @@ Response:
 }
 ```
 
-- `deliveryId` (1-256 chars), `text` (non-empty) and `deliverAs` (`steer` | `followUp`) are required. `sender` is `{ kind: "agent", session_id, name? }`, `{ kind: "command_line", user? }` or `{ kind: "external", platform, author? }` with no other field.
+- `deliveryId` (1-256 chars), `text` (non-empty) and `deliverAs` (`steer` | `followUp` | `notice`) are required.
+- `deliverAs: "notice"` (capability `delivery_notice`, senpi#7964) never starts a turn and never adds one: the entry is written without a run, at once on an idle session or at the running run's next tool boundary (never as a turn of its own after the run), and the answer is `queued`. Holds and the engine-turn cap do not keep it, and it releases none. Its custody is durable like any delivery's: a host restart before the entry is written writes it then, still without a turn. A notice takes no `expectedTurnId` or `whenIdle`; a record naming either is refused. `sender` is `{ kind: "agent", session_id, name? }`, `{ kind: "command_line", user? }` or `{ kind: "external", platform, author? }` with no other field.
 - `whenIdle`: `start` (default) starts a turn on an idle session; `queue` holds it for the next turn.
 - `started`, `queued`, `steered`, and `held` transfer custody: the session has recorded the payload for replay if it unloads before writing the delivery. `started` does not mean the model has already seen the message. If the session cannot persist the admission, the command returns `success: false`, `errorCode: "delivery_not_persisted"`; keep the payload and retry with the same `deliveryId`.
 - With capability `external_admission_position`, a `held`, `queued` or `already_admitted` receipt includes `queuePosition`: the one-based index of **this ID** among the receiver's distinct pending admissions at reply time. Held deliveries count first, in admission order, and keep their place across a host restart; then come the queued ones. A replay of an ID no longer pending reports `null`. A receipt for a pending delivery behind a session hold also carries the same bounded `hold` projection as `session_row_hold`. Its `queueDepth` is a total, not a position. Without the capability the position is unknown: consumers must not substitute 1 or the length of another queue.
@@ -8347,9 +8360,9 @@ Logins are fire-command-then-subscribe: the command answers as soon as the flow 
 Some providers need input mid-flow (a pasted authorization code, a text or secret value, a choice between accounts). Those prompts reuse the extension UI dialog channel described in the next section:
 
 - `text`, `secret`, and `manual_code` prompts arrive as an `extension_ui_request` with `method: "input"`. `title` is the provider's prompt message and `placeholder` is present when the provider supplied one.
-- `select` prompts arrive with `method: "select"`; `options` holds the option labels.
+- `select` prompts arrive with `method: "select"`; `options` holds the display labels and `optionIds` holds the provider's stable ids in the same order. Older engines omit `optionIds`.
 
-Answer with `extension_ui_response` `{id, value}`. For `select`, `value` is the chosen label and is mapped back to the option id in-process. Sending `{id, cancelled: true}` cancels the login, and `auth_login_end` reports `success: false` with `error: "Login cancelled"`.
+Answer with `extension_ui_response` `{id, value}`. For `select`, send the selected id when `optionIds` is present, otherwise the label. The engine accepts an advertised id first, then checks labels for older clients. Sending `{id, cancelled: true}` cancels the login, and `auth_login_end` reports `success: false` with `error: "Login cancelled"`.
 
 A client that never answers loses nothing. The browser/callback completion path still finishes the login, and the pending request is released when the login ends or is cancelled, so an open dialog never blocks completion. Secrets don't cross the wire in either direction: only the prompt message, placeholder, and labels are emitted, and the answer is consumed in-process and never echoed.
 
@@ -8358,8 +8371,8 @@ Example exchange (Claude subscription through the bundled `claude auth login`, u
 ```jsonl
 {"id": "login-1", "type": "login_start", "provider": "anthropic-subscription"}
 {"id": "login-1", "type": "response", "command": "login_start", "success": true}
-{"type": "extension_ui_request", "id": "uuid-6", "method": "select", "title": "Select Anthropic login method:", "options": ["Browser login (default)", "Copy code login (headless)"]}
-{"type": "extension_ui_response", "id": "uuid-6", "value": "Browser login (default)"}
+{"type": "extension_ui_request", "id": "uuid-6", "method": "select", "title": "Select Anthropic login method:", "options": ["Browser login (default)", "Copy code login (headless)"], "optionIds": ["browser", "copy_code"]}
+{"type": "extension_ui_response", "id": "uuid-6", "value": "copy_code"}
 {"type": "auth_login_url", "provider": "anthropic-subscription", "url": "https://claude.ai/oauth/authorize?..."}
 {"type": "extension_ui_request", "id": "uuid-7", "method": "input", "title": "Paste the code Anthropic shows after you sign in:", "placeholder": "https://claude.ai/oauth/authorize?..."}
 {"type": "extension_ui_response", "id": "uuid-7", "value": "<pasted code>"}

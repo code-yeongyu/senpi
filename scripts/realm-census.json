@@ -6498,6 +6498,14 @@
 			"class": "constant",
 			"reason": "lookup collection filled at load; never written after load"
 		},
+		"packages/coding-agent/src/core/kill-guard/darwin-process-table.ts#darwinTable": {
+			"class": "per-copy-safe",
+			"reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
+		},
+		"packages/coding-agent/src/core/kill-guard/darwin-process-table.ts#decoder": {
+			"class": "constant",
+			"reason": "stateless helper instance; holds no mutable state"
+		},
 		"packages/coding-agent/src/core/kill-guard/ere.ts#ANY_CHAR_ESCAPES": {
 			"class": "constant",
 			"reason": "lookup collection filled at load; never written after load"
@@ -8499,7 +8507,7 @@
 			"class": "per-copy-safe",
 			"reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
 		},
-		"packages/coding-agent/src/modes/rpc/client-input-handler.ts#MODEL_NOT_READY_ERROR_CODES": {
+		"packages/coding-agent/src/modes/rpc/client-input-failure.ts#MODEL_NOT_READY_ERROR_CODES": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
@@ -10045,6 +10053,10 @@
 			"reason": "builtin module function, bound process method or require handle; holds no mutable state"
 		},
 		"packages/coding-agent/src/utils/private-fd-inherit.ts#clearInherit": {
+			"class": "per-copy-safe",
+			"reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
+		},
+		"packages/coding-agent/src/utils/process-identity.ts#darwinStatus": {
 			"class": "per-copy-safe",
 			"reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
 		},
