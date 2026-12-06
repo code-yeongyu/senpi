@@ -2934,8 +2934,12 @@ export class InteractiveMode {
 		await this.session.bindExtensions({
 			uiContext,
 			mode: "tui",
+			// An extension abort stops the running turn, not the person's queued input (senpi#5239): the session keeps
+			// that input queued and starts it as the next turn once idle, unless a Stop or run hold pauses it.
 			abortHandler: () => {
-				this.restoreQueuedMessagesToEditor({ abort: true });
+				void this.session.abort({ keepQueued: true }).catch((error: unknown) => {
+					this.showError(`Extension abort failed: ${error instanceof Error ? error.message : String(error)}`);
+				});
 			},
 			commandContextActions: {
 				waitForIdle: () => this.session.waitForIdle(),
@@ -7835,16 +7839,11 @@ export class InteractiveMode {
 		}
 	}
 
-	private restoreQueuedMessagesToEditor(options?: { abort?: boolean; currentText?: string }): number {
-		const { steering, followUp, ordered } = this.clearAllQueues({
-			abortWillFollow: options?.abort === true,
-		});
+	private restoreQueuedMessagesToEditor(options?: { currentText?: string }): number {
+		const { steering, followUp, ordered } = this.clearAllQueues();
 		const allQueued = ordered?.map((message) => message.text) ?? [...steering, ...followUp];
 		if (allQueued.length === 0) {
 			this.updatePendingMessagesDisplay();
-			if (options?.abort) {
-				void this.session.abort();
-			}
 			return 0;
 		}
 		const queuedText = allQueued.join("\n\n");
@@ -7852,9 +7851,6 @@ export class InteractiveMode {
 		const combinedText = [queuedText, currentText].filter((t) => t.trim()).join("\n\n");
 		this.editor.setText(combinedText);
 		this.updatePendingMessagesDisplay();
-		if (options?.abort) {
-			void this.session.abort();
-		}
 		return allQueued.length;
 	}
 
