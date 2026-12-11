@@ -2206,47 +2206,72 @@ export class SessionManager {
 	 * rejects: a failure stays readable through transcriptCommitted().
 	 */
 	private async _adoptHeaderAsync(sessionFile: string, adopted: SessionHeader, collision: unknown): Promise<void> {
-		this.writeFence.assertOwned(sessionFile);
 		const entries = this.fileEntries;
 		const serialize = (batch: readonly FileEntry[]): Buffer =>
 			Buffer.from(batch.map((e) => `${this._transcriptEntryBytes(e)}\n`).join(""));
 		let handle: FileHandle | undefined;
 		let failure: unknown;
+		let written = 1;
+		let end: number | undefined;
+		let initialDev: number | undefined;
+		let initialIno: number | undefined;
 		try {
-			handle = await open(sessionFile, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW);
-			const { size } = await handle.stat();
-			if (size === 0 || size > MAX_SESSION_HEADER_SCAN_BYTES) throw collision;
-			const bytes = Buffer.alloc(size);
-			const { bytesRead } = await handle.read(bytes, 0, size, 0);
-			if (bytesRead !== size || bytes.indexOf(10) !== size - 1) throw collision;
-			if (parseSessionHeaderCandidate(bytes.toString("utf8"))?.id !== adopted.id) throw collision;
-			if (this.capturesTranscriptBase && this.sessionFile === sessionFile && this.fileEntries === entries) {
-				this._captureTranscriptBase(captureFileIdentity(handle.fd, sessionFile));
-				await this.transcriptFile.ready;
-			}
-			const appended = new OwnedAppend(handle, sessionFile, size);
-			// entries[0] is this manager's own header; the file keeps the one it found. Entries persisted while an append
-			// runs are picked up by the next pass, until a pass finds nothing new.
-			let written = 1;
-			while (written < entries.length && this.sessionFile === sessionFile && this.fileEntries === entries) {
-				const batch = entries.slice(written);
-				written += batch.length;
-				await appended.append(serialize(batch));
+			while (true) {
+				this.writeFence.assertOwned(sessionFile);
+				handle = await open(sessionFile, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW);
+				const stat = await handle.stat();
+				if (end === undefined) {
+					const { size } = stat;
+					if (size === 0 || size > MAX_SESSION_HEADER_SCAN_BYTES) throw collision;
+					const bytes = Buffer.alloc(size);
+					const { bytesRead } = await handle.read(bytes, 0, size, 0);
+					if (bytesRead !== size || bytes.indexOf(10) !== size - 1) throw collision;
+					if (parseSessionHeaderCandidate(bytes.toString("utf8"))?.id !== adopted.id) throw collision;
+					if (this.capturesTranscriptBase && this.sessionFile === sessionFile && this.fileEntries === entries) {
+						this._captureTranscriptBase(captureFileIdentity(handle.fd, sessionFile));
+						await this.transcriptFile.ready;
+					}
+					end = size;
+					initialDev = stat.dev;
+					initialIno = stat.ino;
+				} else if (stat.dev !== initialDev || stat.ino !== initialIno) {
+					throw collision;
+				}
+				const appended = new OwnedAppend(handle, sessionFile, end);
+				// entries[0] is this manager's own header; the file keeps the one it found. Entries persisted while an append
+				// runs are picked up by the next pass, until a pass finds nothing new.
+				while (written < entries.length && this.sessionFile === sessionFile && this.fileEntries === entries) {
+					const batch = entries.slice(written);
+					written += batch.length;
+					const payload = serialize(batch);
+					await appended.append(payload);
+					end += payload.length;
+				}
+				const closing = handle;
+				handle = undefined;
+				await closing.close();
+				// Entries persisted while the handle closed: reopen the same file and continue compare-and-append
+				// from the exact byte offset where the previous handle stopped, until close sees nothing new.
+				if (written >= entries.length || this.sessionFile !== sessionFile || this.fileEntries !== entries) {
+					break;
+				}
 			}
 		} catch (error) {
 			failure = error;
 		}
-		try {
-			await handle?.close();
-		} catch (closing) {
-			failure ??= closing;
+		if (handle !== undefined) {
+			try {
+				await handle.close();
+			} catch (closing) {
+				failure ??= closing;
+			}
 		}
 		if (failure !== undefined) {
 			this.adoptionFailure = failure;
 			return;
 		}
 		// Synchronous with the last check above: no entry can land between it and the flag.
-		if (this.sessionFile === sessionFile && this.fileEntries === entries) {
+		if (this.sessionFile === sessionFile && this.fileEntries === entries && written === entries.length) {
 			entries[0] = adopted;
 			this.adoptionFailure = undefined;
 			this.flushed = true;

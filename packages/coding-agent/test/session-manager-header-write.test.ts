@@ -229,3 +229,110 @@ describe("persistHeaderNow's asynchronous header write", () => {
 		expect(await manager.getEntries()).toHaveLength(4);
 	});
 });
+
+function adoptingSession(): { adopting: SessionManager; other: SessionManager; file: string } {
+	const root = mkdtempSync(join(tmpdir(), "senpi-header-adopt-"));
+	roots.push(root);
+	const sessionsDir = join(root, "sessions");
+	const adopting = SessionManager.create(root, sessionsDir);
+	const file = adopting.getSessionFile();
+	if (file === undefined) throw new Error("no session file");
+	const other = SessionManager.open(file, root, sessionsDir);
+	return { adopting, other, file };
+}
+
+function messageLinesOnDisk(file: string): Record<string, unknown>[] {
+	return linesOnDisk(file).filter((line) => line.type === "message");
+}
+
+describe("_adoptHeaderAsync close-window settlement (#8195)", () => {
+	it("writes a protected settlement appended during handle close before issuing a durable receipt", async () => {
+		const { adopting, file } = adoptingSession();
+		expect(idsOnDisk(file)).toEqual([]);
+		const candidate = assistant("settled during adoption close");
+		let idsAtClose: string[] | undefined;
+		let settlementAck: ReturnType<SessionManager["appendSettlementMessage"]> | undefined;
+		hooks.beforeClose = () => {
+			hooks.beforeClose = undefined;
+			idsAtClose = idsOnDisk(file);
+			settlementAck = adopting.appendSettlementMessage(candidate);
+		};
+
+		const userId = adopting.appendMessage({ role: "user", content: "prompt", timestamp: 1 });
+		await adopting.transcriptCommitted();
+		expect(idsAtClose).toEqual([userId]);
+		expect(settlementAck).toBeDefined();
+		const receipt = await settlementAck;
+		expect(receipt).toMatchObject({
+			kind: "durable",
+			parentId: userId,
+			message: candidate,
+		});
+		expect(adopting.isTranscriptFlushed()).toBe(true);
+		expect(readFileSync(file, "utf8").endsWith("\n")).toBe(true);
+		expect(idsOnDisk(file)).toEqual([userId, receipt?.entryId]);
+		expect(linesOnDisk(file).at(-1)).toMatchObject({
+			id: receipt?.entryId,
+			parentId: userId,
+			message: candidate,
+		});
+
+		const followUpId = adopting.appendMessage({ role: "user", content: "after adoption", timestamp: 2 });
+		expect(idsOnDisk(file)).toEqual([userId, receipt?.entryId, followUpId]);
+		expect(linesOnDisk(file).at(-1)).toMatchObject({
+			id: followUpId,
+			parentId: receipt?.entryId,
+		});
+	});
+
+	it("rejects a close-window settlement and poisons the mirror when another writer advances the file before reopen", async () => {
+		const { adopting, other, file } = adoptingSession();
+		const candidate = assistant("rejected during adoption close");
+		let settlementResult:
+			| Promise<
+					| { readonly kind: "resolved"; readonly value: unknown }
+					| { readonly kind: "rejected"; readonly error: unknown }
+			  >
+			| undefined;
+		hooks.beforeClose = () => {
+			hooks.beforeClose = undefined;
+			settlementResult = adopting.appendSettlementMessage(candidate).then(
+				(value) => ({ kind: "resolved" as const, value }),
+				(error: unknown) => ({ kind: "rejected" as const, error }),
+			);
+			other.appendMessage({ role: "user", content: "interleaved by other manager", timestamp: 2 });
+		};
+
+		adopting.appendMessage({ role: "user", content: "prompt", timestamp: 1 });
+		await expect(adopting.transcriptCommitted()).rejects.toMatchObject({
+			cause: { code: "session_transcript_advanced" },
+		});
+		expect(settlementResult).toBeDefined();
+		expect(await settlementResult).toMatchObject({
+			kind: "rejected",
+			error: { code: "session_transcript_advanced" },
+		});
+		expect(adopting.isTranscriptFlushed()).toBe(false);
+		await expect(adopting.appendSettlementMessage(assistant("after refusal"))).rejects.toMatchObject({
+			code: "session_transcript_advanced",
+		});
+		await expect(adopting.persistHeaderNow()).rejects.toMatchObject({
+			code: "session_transcript_advanced",
+		});
+		const persistedMessages = messageLinesOnDisk(file);
+		expect(persistedMessages).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					message: expect.objectContaining({ role: "user", content: "interleaved by other manager" }),
+				}),
+			]),
+		);
+		expect(persistedMessages).not.toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					message: expect.objectContaining({ role: "assistant" }),
+				}),
+			]),
+		);
+	});
+});
