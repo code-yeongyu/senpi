@@ -448,7 +448,9 @@ async function runLoop(
 				return;
 			}
 			if (signal?.aborted) {
-				await emit({ type: "agent_end", messages: newMessages });
+				const final = await batchTerminal(true);
+				if (final !== undefined) await finishWithLocalTerminal(final);
+				else await emit({ type: "agent_end", messages: newMessages });
 				return;
 			}
 

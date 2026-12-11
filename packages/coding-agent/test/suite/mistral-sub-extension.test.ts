@@ -1411,6 +1411,91 @@ describe("mistral-sub headless lifecycle (#8195)", () => {
 			harness.cleanup();
 		}
 	});
+
+	it("commits one aborted terminal before agent_end when aborted from the turn_end event sink", async () => {
+		const cwd = tempDir("mistral-turn-end-abort-");
+		const nonce = randomBytes(12).toString("hex");
+		writeFileSync(join(cwd, "notes.md"), nonce);
+		const peer = exact([
+			{ when: "tool result for read:", text: FINAL + "unexpected continuation" },
+			{ text: ACTIONS + 'TOOL_CALL read {"path":"notes.md"}' },
+		]);
+		stubLane(peer);
+		const manager = SessionManager.create(cwd, join(cwd, "sessions"));
+		const harness = await createHarness({
+			cwd,
+			sessionManager: manager,
+			provider: "mistral-sub",
+			tools: [createReadTool(cwd)],
+		});
+		let abortedFromTurnEnd = false;
+		const unsubscribe = harness.agent.subscribe((event) => {
+			if (event.type === "turn_end" && event.toolResults.length > 0 && !abortedFromTurnEnd) {
+				abortedFromTurnEnd = true;
+				harness.agent.abort();
+			}
+		});
+		try {
+			await harness.session.bindExtensions({ mode: "print" });
+			harness.agent.streamFunction = streamMistralSub;
+			const settled = await harness.session.promptForTextCompletion("Read notes.md.");
+			expect(abortedFromTurnEnd).toBe(true);
+			expect(settled).toMatchObject({
+				kind: "failed",
+				terminal: {
+					role: "assistant",
+					stopReason: "aborted",
+					failureSource: "local",
+					content: [],
+					errorMessage: "senpi:no-turn-retry:MISTRAL_SUB_SETTLEMENT/cancelled",
+				},
+			});
+			expect(spawnCount(peer.spawnLog)).toBe(1);
+			const history = (await manager.buildSessionContext()).messages;
+			expect(history).toMatchObject([
+				{ role: "user" },
+				{ role: "assistant", stopReason: "toolUse" },
+				{ role: "toolResult", toolName: "read", isError: false, content: [{ type: "text", text: nonce }] },
+				{
+					role: "assistant",
+					stopReason: "aborted",
+					failureSource: "local",
+					content: [],
+					errorMessage: "senpi:no-turn-retry:MISTRAL_SUB_SETTLEMENT/cancelled",
+				},
+			]);
+			const sessionFile = manager.getSessionFile();
+			expect(sessionFile).toBeDefined();
+			const onDiskMessages = readFileSync(sessionFile ?? "", "utf8")
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line))
+				.filter((entry) => entry.type === "message");
+			expect(onDiskMessages).toMatchObject([
+				{ message: { role: "user" } },
+				{ message: { role: "assistant", stopReason: "toolUse" } },
+				{ message: { role: "toolResult", toolName: "read", isError: false } },
+				{
+					message: {
+						role: "assistant",
+						stopReason: "aborted",
+						failureSource: "local",
+						errorMessage: "senpi:no-turn-retry:MISTRAL_SUB_SETTLEMENT/cancelled",
+					},
+				},
+			]);
+			const agentEnd = harness.eventsOfType("agent_end").at(-1);
+			expect(agentEnd?.messages.at(-1)).toMatchObject({
+				role: "assistant",
+				stopReason: "aborted",
+				failureSource: "local",
+				errorMessage: "senpi:no-turn-retry:MISTRAL_SUB_SETTLEMENT/cancelled",
+			});
+		} finally {
+			unsubscribe();
+			harness.cleanup();
+		}
+	});
 });
 
 describe("mistral-sub turn", () => {
