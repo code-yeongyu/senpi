@@ -25,7 +25,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "fs";
-import { appendFile, type FileHandle, mkdir, open, readdir, rm } from "fs/promises";
+import { appendFile, type FileHandle, lstat, mkdir, open, readdir, rm } from "fs/promises";
 import { basename, join, resolve } from "path";
 import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
@@ -1280,6 +1280,24 @@ function isConversationEntry(entry: FileEntry): boolean {
 	return entry.type === "message" && (entry.message.role === "user" || entry.message.role === "assistant");
 }
 
+class SessionFileReplacedError extends Error {
+	readonly code = "session_file_replaced" as const;
+
+	constructor(sessionFile: string) {
+		super(`session_file_replaced: ${basename(sessionFile)} changed identity before transcript flush completed`);
+		this.name = "SessionFileReplacedError";
+	}
+}
+
+class SessionSettlementAuthorityError extends Error {
+	readonly code = "session_settlement_authority_changed" as const;
+
+	constructor() {
+		super("Mistral settlement could not verify the transcript authority");
+		this.name = "SessionSettlementAuthorityError";
+	}
+}
+
 export class SessionManager {
 	private explicitMemory = false;
 	private sessionId: string = "";
@@ -1534,6 +1552,8 @@ export class SessionManager {
 		this.tailMayBeTorn = false;
 		this.tornTailCause = "unknown";
 		this.sessionFile = resolvedFile;
+		this.headerWrite = undefined;
+		this.adoptionFailure = undefined;
 		this.transcriptFile.reset();
 		this.mirrorTrimmed = false;
 		this.trimmedIds.clear();
@@ -1704,6 +1724,8 @@ export class SessionManager {
 		};
 		this.mutationCount++;
 		this.flushed = false;
+		this.headerWrite = undefined;
+		this.adoptionFailure = undefined;
 		return timestamp;
 	}
 
@@ -1954,12 +1976,16 @@ export class SessionManager {
 		const sessionId = this.getSessionId();
 		const parentId = this.leafId;
 		const path = this.sessionFile;
+		const durableBefore = this.durable;
 		// The entry can be installed in the mirror before the unbound first-write drains.
 		// Capture that exact operation (or an adoption started by this append); a subsequent header write can't acknowledge this entry.
-		const pendingBefore = kind === "durable" && this.durable === undefined ? this.headerWrite : undefined;
+		const pendingBefore =
+			kind === "durable" && durableBefore === undefined && !this.flushed ? this.headerWrite : undefined;
 		const mirror = this.fileEntries;
 		const entryId = this.appendOwnedMessage(message);
-		const deferred = pendingBefore ?? (kind === "durable" && this.durable === undefined ? this.headerWrite : undefined);
+		const deferred =
+			pendingBefore ??
+			(kind === "durable" && this.durable === undefined && !this.flushed ? this.headerWrite : undefined);
 		const entry = this.byId.get(entryId);
 		const order = this.entryOrdersById.get(entryId);
 		if (
@@ -1978,20 +2004,26 @@ export class SessionManager {
 			this.rejectedSettlementMirrors.set(mirror, { cause });
 			throw cause;
 		}
+		const sameMirror = this.fileEntries === mirror;
+		const entryIntact =
+			sameMirror &&
+			this.byId.get(entryId) === entry &&
+			this.entryOrdersById.get(entryId) === order &&
+			this.getMessageEntryPosition(message)?.entryId === entryId;
+		const unflushedDurable = kind === "durable" && !this.flushed && this.durable === undefined;
 		if (
+			!entryIntact ||
 			path !== this.sessionFile ||
 			sessionId !== this.getSessionId() ||
+			this.durable !== durableBefore ||
 			this.settlementBackend() !== kind ||
-			(kind === "durable" && !this.flushed && this.durable === undefined)
+			unflushedDurable
 		) {
-			const unflushedDurable = kind === "durable" && !this.flushed && this.durable === undefined;
 			const cause =
-				unflushedDurable && this.adoptionFailure !== undefined
+				sameMirror && unflushedDurable && this.adoptionFailure !== undefined
 					? this.adoptionFailure
-					: new Error("Mistral settlement could not verify the transcript authority");
-			if (this.fileEntries === mirror && unflushedDurable) {
-				this.rejectedSettlementMirrors.set(mirror, { cause });
-			}
+					: new SessionSettlementAuthorityError();
+			this.rejectedSettlementMirrors.set(mirror, { cause });
 			throw cause;
 		}
 		return { kind, manager: this, sessionId, parentId, entryId, order, message };
@@ -2099,16 +2131,19 @@ export class SessionManager {
 			}
 		}
 		// Bound: the store already took the header; a failed file write is a projection warning, never the caller's error.
-		this.headerWrite ??= (
-			durable
-				? this._writeHeaderAsync(sessionFile).then(
-						() => durable.recordWhole(sessionFile),
-						(error: unknown) => durable.projectionFailed(sessionFile, error),
-					)
-				: this._writeHeaderAsync(sessionFile)
-		).finally(() => {
-			this.headerWrite = undefined;
-		});
+		if (this.headerWrite === undefined) {
+			const write = (
+				durable
+					? this._writeHeaderAsync(sessionFile).then(
+							() => durable.recordWhole(sessionFile),
+							(error: unknown) => durable.projectionFailed(sessionFile, error),
+						)
+					: this._writeHeaderAsync(sessionFile)
+			).finally(() => {
+				if (this.headerWrite === write) this.headerWrite = undefined;
+			});
+			this.headerWrite = write;
+		}
 		return this.headerWrite;
 	}
 
@@ -2163,11 +2198,19 @@ export class SessionManager {
 			batch.map((e) => `${this._transcriptEntryBytes(e)}\n`).join("");
 		let written = 0;
 		let handle: FileHandle | undefined = await open(sessionFile, "wx");
+		let initialDev: bigint;
+		let initialIno: bigint;
+		let end = 0n;
 		try {
+			const stat = await handle.stat({ bigint: true });
+			initialDev = stat.dev;
+			initialIno = stat.ino;
 			while (written < entries.length) {
 				const batch = entries.slice(written);
 				written += batch.length;
-				await handle.writeFile(serialize(batch));
+				const payload = serialize(batch);
+				await handle.writeFile(payload);
+				end += BigInt(Buffer.byteLength(payload));
 			}
 			const closing = handle;
 			if (this.capturesTranscriptBase && this.sessionFile === sessionFile && this.fileEntries === entries) {
@@ -2176,16 +2219,27 @@ export class SessionManager {
 			}
 			handle = undefined;
 			await closing.close();
-			// Entries persisted while the handle closed: append until a pass finds nothing new.
-			while (written < entries.length && this.sessionFile === sessionFile && this.fileEntries === entries) {
-				const batch = entries.slice(written);
-				written += batch.length;
-				await appendFile(sessionFile, serialize(batch));
-			}
 		} catch (error) {
 			// This write created the file: a part-written one would fail every later first flush with
 			// EEXIST while the entries it was carrying stayed in memory only. Nothing counts as flushed yet.
 			return discardFailedFirstFlushAsync(sessionFile, handle, error);
+		}
+		while (this.sessionFile === sessionFile && this.fileEntries === entries) {
+			const active = await lstat(sessionFile, { bigint: true });
+			if (!active.isFile() || active.dev !== initialDev || active.ino !== initialIno || active.size < end) {
+				throw new SessionFileReplacedError(sessionFile);
+			}
+			if (this.sessionFile !== sessionFile || this.fileEntries !== entries) return;
+			if (written >= entries.length) break;
+			const batch = entries.slice(written);
+			written += batch.length;
+			const payload = serialize(batch);
+			try {
+				await appendFile(sessionFile, payload);
+			} catch (error) {
+				return discardFailedFirstFlushAsync(sessionFile, undefined, error);
+			}
+			end += BigInt(Buffer.byteLength(payload));
 		}
 		// Synchronous with the last check above: no entry can land between it and the flag.
 		if (this.sessionFile === sessionFile && this.fileEntries === entries && written === entries.length) {
@@ -2213,16 +2267,16 @@ export class SessionManager {
 		let failure: unknown;
 		let written = 1;
 		let end: number | undefined;
-		let initialDev: number | undefined;
-		let initialIno: number | undefined;
+		let initialDev: bigint | undefined;
+		let initialIno: bigint | undefined;
 		try {
 			while (true) {
 				this.writeFence.assertOwned(sessionFile);
 				handle = await open(sessionFile, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW);
-				const stat = await handle.stat();
+				const stat = await handle.stat({ bigint: true });
 				if (end === undefined) {
-					const { size } = stat;
-					if (size === 0 || size > MAX_SESSION_HEADER_SCAN_BYTES) throw collision;
+					if (stat.size === 0n || stat.size > BigInt(MAX_SESSION_HEADER_SCAN_BYTES)) throw collision;
+					const size = Number(stat.size);
 					const bytes = Buffer.alloc(size);
 					const { bytesRead } = await handle.read(bytes, 0, size, 0);
 					if (bytesRead !== size || bytes.indexOf(10) !== size - 1) throw collision;
@@ -2235,7 +2289,7 @@ export class SessionManager {
 					initialDev = stat.dev;
 					initialIno = stat.ino;
 				} else if (stat.dev !== initialDev || stat.ino !== initialIno) {
-					throw collision;
+					throw new SessionFileReplacedError(sessionFile);
 				}
 				const appended = new OwnedAppend(handle, sessionFile, end);
 				// entries[0] is this manager's own header; the file keeps the one it found. Entries persisted while an append
@@ -2250,9 +2304,19 @@ export class SessionManager {
 				const closing = handle;
 				handle = undefined;
 				await closing.close();
+				if (this.sessionFile !== sessionFile || this.fileEntries !== entries) {
+					break;
+				}
 				// Entries persisted while the handle closed: reopen the same file and continue compare-and-append
 				// from the exact byte offset where the previous handle stopped, until close sees nothing new.
-				if (written >= entries.length || this.sessionFile !== sessionFile || this.fileEntries !== entries) {
+				if (written < entries.length) {
+					continue;
+				}
+				const active = await lstat(sessionFile, { bigint: true });
+				if (!active.isFile() || active.dev !== initialDev || active.ino !== initialIno || active.size < BigInt(end)) {
+					throw new SessionFileReplacedError(sessionFile);
+				}
+				if (this.sessionFile !== sessionFile || this.fileEntries !== entries || written >= entries.length) {
 					break;
 				}
 			}
@@ -2267,7 +2331,9 @@ export class SessionManager {
 			}
 		}
 		if (failure !== undefined) {
-			this.adoptionFailure = failure;
+			if (this.sessionFile === sessionFile && this.fileEntries === entries) {
+				this.adoptionFailure = failure;
+			}
 			return;
 		}
 		// Synchronous with the last check above: no entry can land between it and the flag.
@@ -2400,9 +2466,10 @@ export class SessionManager {
 			const adopted = readSessionHeader(this.sessionFile);
 			if (adopted?.id !== this.sessionId) throw error;
 			const sessionFile = this.sessionFile;
-			this.headerWrite = this._adoptHeaderAsync(sessionFile, adopted, error).finally(() => {
-				this.headerWrite = undefined;
+			const write = this._adoptHeaderAsync(sessionFile, adopted, error).finally(() => {
+				if (this.headerWrite === write) this.headerWrite = undefined;
 			});
+			this.headerWrite = write;
 			return;
 		}
 		let bytes: string | undefined;
