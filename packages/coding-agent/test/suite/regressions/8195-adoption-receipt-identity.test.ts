@@ -1,11 +1,12 @@
 // #8195
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import fsPromises, { type FileHandle } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { replaceFileAtomically } from "../../../src/core/session-file-replace.ts";
 import { SessionManager, type SettlementEntryReceipt } from "../../../src/core/session-manager.ts";
 
 type SettlementOutcome =
@@ -111,6 +112,131 @@ function observeVoid(pending: Promise<void>): Promise<VoidOutcome> {
 }
 
 describe("settlement receipt identity across close-window reload and replacement (#8195)", () => {
+	const modeBitsApply = process.platform !== "win32" && process.getuid?.() !== 0;
+
+	it.runIf(modeBitsApply).each(["migration", "alternate snapshot"])(
+		"rejects an in-place %s during the final close",
+		async (rewrite) => {
+			const { adopting, file } = adoptingSession();
+			const header = readFileSync(file, "utf8");
+			if (rewrite === "migration") writeFileSync(file, `${JSON.stringify({ ...JSON.parse(header), version: 1 })}\n`);
+			let original: string[] = [];
+			let settlement: Promise<SettlementOutcome> | undefined;
+			hooks.beforeClose = () => {
+				settlement = observeSettlement(adopting.appendSettlementMessage(assistant("during migration")));
+				hooks.beforeClose = () => {
+					original = idsOnDisk(file);
+					const { ino, size } = statSync(file);
+					const dir = dirname(file);
+					const mode = statSync(dir).mode;
+					chmodSync(dir, 0o555);
+					try {
+						if (rewrite === "migration") {
+							expect(SessionManager.open(file).getHeader()?.version).toBe(3);
+							expect(statSync(file).size).toBe(size);
+						} else {
+							const entry = {
+								type: "message",
+								id: "00000000",
+								parentId: null,
+								timestamp: new Date(0).toISOString(),
+								message: assistant("x".repeat(size)),
+							};
+							replaceFileAtomically(file, [header, JSON.stringify(entry), "\n"]);
+							expect(statSync(file).size).toBeGreaterThan(size);
+						}
+					} finally {
+						chmodSync(dir, mode);
+					}
+					expect(statSync(file).ino).toBe(ino);
+				};
+			};
+			adopting.appendMessage({ role: "user", content: "prompt", timestamp: 1 });
+			const committed = await observeVoid(adopting.transcriptCommitted());
+			expect(original).toHaveLength(2);
+			expect(idsOnDisk(file)).toHaveLength(rewrite === "migration" ? 2 : 1);
+			for (const id of original) expect(idsOnDisk(file)).not.toContain(id);
+			expect(await settlement).toMatchObject({ kind: "rejected", error: { code: "session_file_replaced" } });
+			expect(committed).toMatchObject({ kind: "rejected", error: { cause: { code: "session_file_replaced" } } });
+		},
+	);
+
+	it("acknowledges an already-written settlement after reload of the same file", async () => {
+		const { manager, file } = freshSession();
+		await manager.persistHeaderNow();
+		const pending = manager.appendSettlementMessage(assistant("already written"));
+		manager.reloadFromDisk();
+		const receipt = await pending;
+		expect(receipt.kind).toBe("durable");
+		expect(idsOnDisk(file)).toEqual([receipt.entryId]);
+	});
+
+	it("finds a synchronous append before a peer's later record", async () => {
+		const { manager, file } = freshSession();
+		await manager.persistHeaderNow();
+		const peer = SessionManager.open(file);
+		const pending = manager.appendSettlementMessage(assistant("first 🐾"));
+		const peerId = peer.appendMessage(assistant("second"));
+		const receipt = await pending;
+		expect(receipt.kind).toBe("durable");
+		expect(idsOnDisk(file)).toEqual([receipt.entryId, peerId]);
+	});
+
+	it.runIf(modeBitsApply)(
+		"retains the adoption cause if setSessionFile fails before replacing the mirror",
+		async () => {
+			const { adopting, file } = adoptingSession();
+			const mode = statSync(file).mode;
+			chmodSync(file, 0o444);
+			try {
+				const id = adopting.appendMessage({ role: "user", content: "prompt", timestamp: 1 });
+				await expect(adopting.transcriptCommitted()).rejects.toMatchObject({ cause: { code: "EACCES" } });
+				chmodSync(file, 0);
+				expect(() => adopting.setSessionFile(file)).toThrow(expect.objectContaining({ code: "EACCES" }));
+				expect(adopting.getLeafId()).toBe(id);
+			} finally {
+				chmodSync(file, mode);
+			}
+			await expect(adopting.transcriptCommitted()).rejects.toMatchObject({ cause: { code: "EACCES" } });
+		},
+	);
+
+	it("acknowledges a settlement when a peer only appends after it in the final close", async () => {
+		const { adopting, file } = adoptingSession();
+		const peer = SessionManager.open(file);
+		let settlement: Promise<SettlementEntryReceipt> | undefined;
+		let peerId: string | undefined;
+		hooks.beforeClose = () => {
+			settlement = adopting.appendSettlementMessage(assistant("before peer"));
+			hooks.beforeClose = () => {
+				peerId = peer.appendMessage(assistant("after settlement"));
+			};
+		};
+		const userId = adopting.appendMessage({ role: "user", content: "prompt", timestamp: 1 });
+		await adopting.transcriptCommitted();
+		const receipt = await settlement;
+		expect(receipt?.kind).toBe("durable");
+		expect(idsOnDisk(file)).toEqual([userId, receipt?.entryId, peerId]);
+	});
+
+	it.each([false, true])("rejects changed bytes under an unchanged settlement ID (reload=%s)", async (reload) => {
+		const { manager, file } = freshSession();
+		await manager.persistHeaderNow();
+		const pending = manager.appendSettlementMessage(assistant("old answer"));
+		const original = readFileSync(file, "utf8");
+		writeFileSync(file, original.replace("old answer", "new answer"));
+		if (reload) manager.reloadFromDisk();
+		await expect(pending).rejects.toMatchObject({ code: "session_file_replaced" });
+		if (!reload) {
+			await expect(manager.transcriptCommitted()).rejects.toMatchObject({
+				cause: { code: "session_file_replaced" },
+			});
+			manager.reloadFromDisk();
+		}
+		const next = await manager.appendSettlementMessage(assistant("valid after reload"));
+		expect(idsOnDisk(file).at(-1)).toBe(next.entryId);
+	});
+
 	it("rejects a close-window settlement after reloadFromDisk swaps the mirror without poisoning the reloaded mirror", async () => {
 		const { adopting, file } = adoptingSession();
 		const inoBefore = statSync(file).ino;
