@@ -52,6 +52,23 @@ export const HOST_PROTOCOL_VERSION = 1;
 export const GENERATION_HANDOFF_CAPABILITY = "generation_handoff";
 
 /**
+ * HOST capability (senpi#7044): this host can be handed off, and it grants every handoff itself: it drains only for
+ * `drain_for_handoff` presenting the grant `admit_handoff` issued on the same connection (host-handoff-admission.ts),
+ * and ignores a bare SIGUSR1. It replaces `generation_handoff` on such a host, so a client from before the admission,
+ * which acts only on that name, never hands it off.
+ */
+export const HANDOFF_ADMISSION_CAPABILITY = "handoff_admission";
+
+/**
+ * How a host can be handed off: `admitted` asks it for a grant and presents it back, `legacy` (a host from before the
+ * admission) drains on SIGUSR1, and `undefined` is a host that cannot be handed off at all.
+ */
+export function handoffSupport(capabilities: readonly string[]): "admitted" | "legacy" | undefined {
+	if (capabilities.includes(HANDOFF_ADMISSION_CAPABILITY)) return "admitted";
+	return capabilities.includes(GENERATION_HANDOFF_CAPABILITY) ? "legacy" : undefined;
+}
+
+/**
  * HOST capability (senpi#4602): every rename or remove this host makes on its public socket entry runs under the
  * endpoint's mutation fence and re-reads the endpoint owner token. Only a predecessor that advertises it is handed
  * off with the owner-token guard; an older one gets today's handoff and its late-rename race.
@@ -250,7 +267,7 @@ export function decideHostAction(
 	if (requiresNoExtensions(client) && host.launch_profile?.core.no_extensions !== true) {
 		return { action: "refuse", reason: "profile_isolation_unmet", upgradeable: false };
 	}
-	const upgradeable = client.platform !== "win32" && host.capabilities.includes(GENERATION_HANDOFF_CAPABILITY);
+	const upgradeable = client.platform !== "win32" && handoffSupport(host.capabilities) !== undefined;
 	if (policy === "fallback" && host.engineVersion !== client.identity.text) {
 		return { action: "fallback", reason: "engine_mismatch", upgradeable };
 	}
