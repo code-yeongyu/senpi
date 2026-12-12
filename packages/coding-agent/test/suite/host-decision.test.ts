@@ -40,6 +40,11 @@ function profile(extensions: readonly string[]): RpcLaunchProfile {
 	return { profile_id: createHash("sha256").update(JSON.stringify(core)).digest("hex"), core };
 }
 
+function withoutDiscovery(base: RpcLaunchProfile): RpcLaunchProfile {
+	const core = { ...base.core, no_extensions: true } as const;
+	return { profile_id: createHash("sha256").update(JSON.stringify(core)).digest("hex"), core };
+}
+
 function client(overrides: Partial<HostDecisionClient> = {}): HostDecisionClient {
 	return {
 		protocolVersion: HOST_PROTOCOL_VERSION,
@@ -159,6 +164,20 @@ const rows: readonly Row[] = [
 		host: host({ launch_profile: profile([OMO_PLUGIN, MEMBER_BUNDLE]) }),
 		policy: "upgrade",
 		expected: { action: "reuse", reason: "compatible", upgradeable: true, warning: "profile_narrower_attached" },
+	},
+	{
+		name: "newer engine, same list but discovery off -> narrower, never handed off",
+		client: client({ identity: identity("2026.9.18"), launchProfile: withoutDiscovery(profile([OMO_PLUGIN])) }),
+		host: host(),
+		policy: "upgrade",
+		expected: { action: "reuse", reason: "compatible", upgradeable: true, warning: "profile_narrower_attached" },
+	},
+	{
+		name: "newer engine with discovery on, host with it off -> covers the host, handoff:newer_engine",
+		client: client({ identity: identity("2026.9.18") }),
+		host: host({ launch_profile: withoutDiscovery(profile([OMO_PLUGIN])) }),
+		policy: "upgrade",
+		expected: { action: "handoff", reason: "newer_engine", upgradeable: true },
 	},
 	{
 		name: "a client with no launch spec never hands off -> reuse with a profile warning",

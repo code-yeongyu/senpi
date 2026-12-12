@@ -112,11 +112,14 @@ export function parseEngineOrdinal(value: unknown): EngineOrdinal | undefined {
 
 function parseLaunchProfile(value: unknown): RpcLaunchProfile | undefined {
 	if (!isRecord(value) || typeof value.profile_id !== "string" || !isRecord(value.core)) return undefined;
-	const { extensions, multi_session, session_runtime } = value.core;
+	const { extensions, multi_session, session_runtime, no_extensions } = value.core;
 	if (!Array.isArray(extensions) || !extensions.every((entry) => typeof entry === "string")) return undefined;
 	if (typeof multi_session !== "boolean") return undefined;
 	if (session_runtime !== "in-process" && session_runtime !== "worker") return undefined;
-	return { profile_id: value.profile_id, core: { extensions, multi_session, session_runtime } };
+	return {
+		profile_id: value.profile_id,
+		core: { extensions, multi_session, session_runtime, ...(no_extensions === true && { no_extensions: true }) },
+	};
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {

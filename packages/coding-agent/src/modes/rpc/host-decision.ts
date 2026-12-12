@@ -295,6 +295,8 @@ function extensionRole(extension: string): string {
 /** Profile compatibility only: runtime identity (`runtimeBuildId`, the engine ordinal) is decided elsewhere. */
 function covers(candidate: RpcLaunchProfile | undefined, running: RpcLaunchProfile | undefined): boolean {
 	if (candidate === undefined || running === undefined) return false;
+	// A candidate without discovery loads less than a running host with it, whatever their lists say.
+	if (candidate.core.no_extensions === true && running.core.no_extensions !== true) return false;
 	const candidateRoles = new Set(candidate.core.extensions.map(extensionRole));
 	return running.core.extensions.every((extension) => candidateRoles.has(extensionRole(extension)));
 }

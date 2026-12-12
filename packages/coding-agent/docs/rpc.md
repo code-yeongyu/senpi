@@ -1881,9 +1881,13 @@ parsing a version string:
   ordinals (first part a year, 2000 or later) are ordered (senpi#7040): compiled omo builds through 5.1.78
   advertised their omo version (`[5, 1, 78, 0, 0]`), and a pair with such an ordinal is uncomparable.
 - `launch_profile` - what the host was launched with: `core.session_runtime`, `core.multi_session` and
-  `core.extensions` (absolute roots, deduplicated and sorted). `profile_id` is the sha256 of the canonical JSON
-  of `core` with its keys in that sorted order (`extensions`, `multi_session`, `session_runtime`), so any client
-  can recompute it and compare two hosts without comparing paths.
+  `core.extensions` (absolute roots, deduplicated and sorted), plus `core.no_extensions: true` when the host runs
+  `--no-extensions` (the key is absent otherwise). `profile_id` is the sha256 of the canonical JSON of `core` with
+  its keys in sorted order (`extensions`, `multi_session`, `no_extensions` when present, `session_runtime`), so any
+  client can recompute it and compare two hosts without comparing paths. A profile without `no_extensions` hashes
+  exactly as it did before the key existed. A profile with it loads less than the same list with discovery on, so
+  an ensure that asks for it never hands off a host that discovers; it reuses that host with
+  `profile_narrower_attached`.
 - `agentDir` - the absolute agent directory the host reads and writes. A generation handoff is refused
   `foreign_agent_dir` when it differs from the caller's own agent dir (see "Generation handoff"). Hosts
   released before the field omit it.
@@ -2767,8 +2771,15 @@ deliberately a FILE - never stdin, never an argv blob, both of which have no own
 }
 ```
 
-Extension paths are resolved against the SPEC FILE'S directory. Four refusals are proven before any
-process is started, each reported with exit 2:
+Extension paths are resolved against the SPEC FILE'S directory.
+
+`core.no_extensions` (optional boolean, default `false`) starts the daemon with `--no-extensions`: its sessions
+load the spec's `extensions` and nothing else - no agent-dir or project discovery, no `extensions` setting, no
+built-in extensions. That is the set an in-process `noExtensions` session and a per-child `--no-extensions` RPC
+process load, so a task runner that sets it gets the same children on every runner. A value that is not a boolean
+is `launch_spec_invalid`; absent or `false` keeps discovery on, as before the field existed.
+
+Four refusals are proven before any process is started, each reported with exit 2:
 
 | Reason | When |
 |---|---|
