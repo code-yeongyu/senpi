@@ -1985,6 +1985,7 @@ string takes no part in it.
 | compatible, on win32 | `reuse`, `upgradeable: false` | `win32_attach_only` |
 | compatible, host does not advertise `generation_handoff` | `reuse`, `upgradeable: false` | `handoff_unsupported` |
 | compatible, policy `upgrade`, this build's ordinal is STRICTLY greater and its extensions cover the host's | `handoff` | `newer_engine` (`profile` when both are the same release and only the extensions grew) |
+| as above, but the host runs without extension discovery (`core.no_extensions`) and this client would discover | `reuse`, warning `profile_mismatch_attached` | `compatible` |
 | compatible, anything else | `reuse` | `compatible` |
 
 A `reuse` can carry a warning the caller should surface: `profile_narrower_attached` (this client would have
@@ -1999,7 +2000,10 @@ requirement from its own `hostArgs` whatever its `upgrade` policy, and its refus
 with no connection: `senpi host ensure` exits 3 with `{ action: "refuse", reason: "profile_isolation_unmet" }`
 and no `pid`. The caller chooses what follows: hand the host off, use another socket, or ask again without the
 flag. The reverse - a client with discovery on finding a host started without it - loads less than asked and
-still attaches.
+still attaches, and it never hands that host off: a successor launched from its own args would discover
+extensions, and every retained session of the isolated host would reopen there with discovery on. An upgrade
+(or an `install_gone` replacement) of an isolated host therefore needs a client whose launch profile also has
+`core.no_extensions`.
 
 Four invariants govern every client of a multi-session host, and every client is expected to keep all four. The first two
 are what this decision encodes; the other two are what a client must not undo elsewhere:

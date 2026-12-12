@@ -215,11 +215,25 @@ const rows: readonly Row[] = [
 		expected: { action: "reuse", reason: "compatible", upgradeable: true, warning: "profile_mismatch_attached" },
 	},
 	{
-		name: "newer engine with discovery on, host with it off -> covers the host, handoff:newer_engine",
+		name: "newer engine with discovery on, host with it off -> reuse, a handoff would reopen its sessions with discovery",
 		client: client({ identity: identity("2026.9.18") }),
 		host: host({ launch_profile: withoutDiscovery(profile([OMO_PLUGIN])) }),
 		policy: "upgrade",
+		expected: { action: "reuse", reason: "compatible", upgradeable: true, warning: "profile_mismatch_attached" },
+	},
+	{
+		name: "newer engine, both without discovery -> handoff:newer_engine, the successor keeps the isolation",
+		client: client({ identity: identity("2026.9.18"), launchProfile: withoutDiscovery(profile([OMO_PLUGIN])) }),
+		host: host({ launch_profile: withoutDiscovery(profile([OMO_PLUGIN])) }),
+		policy: "upgrade",
 		expected: { action: "handoff", reason: "newer_engine", upgradeable: true },
+	},
+	{
+		name: "same engine with discovery on, isolated host's install gone -> reuse, never replaced by a discovering one",
+		client: client({ identity: identity("2026.9.16-3") }),
+		host: host({ launch_profile: withoutDiscovery(profile([OMO_PLUGIN])), installPresent: false }),
+		policy: "upgrade",
+		expected: { action: "reuse", reason: "compatible", upgradeable: true, warning: "profile_mismatch_attached" },
 	},
 	{
 		name: "a client with no launch spec never hands off -> reuse with a profile warning",

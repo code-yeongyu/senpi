@@ -52,7 +52,7 @@ export function ensureClient(options: EnsureHostOptions, startedByUs: boolean): 
 	return {
 		protocolVersion: HOST_PROTOCOL_VERSION,
 		requiredCapabilities: [...REQUIRED_HOST_CAPABILITIES, ...requestedToolRuntime(options.hostArgs ?? [])],
-		identity: engineBuildIdentity(),
+		identity: options._test?.engine ?? engineBuildIdentity(),
 		// An ensure that may upgrade has to say what it would launch: the superset rule refuses to
 		// hand off to a generation that would drop what the running host loads. An ensure that may
 		// not upgrade declares nothing, and therefore can never be the newer candidate.
