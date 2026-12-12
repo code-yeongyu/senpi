@@ -404,6 +404,25 @@ An entry is checked as a whole: a value of the wrong type drops the entry for th
 }
 ```
 
+With both subscriptions connected, you can keep Claude Opus 5.5 as the primary and continue on a ChatGPT subscription model when Claude reports an account-wide usage limit:
+
+```json
+{
+  "retry": {
+    "modelFallback": true,
+    "fallbackChains": {
+      "anthropic-subscription/claude-opus-5-5": [
+        "chatgpt-subscription/gpt-6.2-sol",
+        "chatgpt-subscription/gpt-6.2-astra"
+      ]
+    },
+    "fallbackRevertPolicy": "cooldown-expiry"
+  }
+}
+```
+
+This chain applies only when the primary model matches the key. `cooldown-expiry` keeps the ChatGPT fallback active until Claude's reported usage reset; if the limit response has no reset time, it stays pinned until you sign in again.
+
 A chain is only for the exact primary model it names: selector lookup first considers an exact thinking-level selector, then the same `provider/model` without its thinking suffix. Wildcard selectors, role keys such as `default`, and other catch-all chains are not supported.
 
 A fallback entry with `:thinking-level` requests that level on the target model; a bare entry inherits the current thinking level. Either value is clamped to the target model's supported levels. An entry may name the same model as its key at another thinking level: it is a rung of its own, so the chain retries that model at the other level before it moves to the next model. An entry without a suffix names the rung already in flight, so the chain skips it. A hard failure parks only the rung that failed, so the chain still tries that model at its other levels; a failure that applies to the whole model (an auth error, a model that does not exist) therefore costs one request per listed level before the chain moves on. A transient, rate-limit or billing failure parks every level of the model at once. When an unpinned fallback later returns to the primary, it restores the original thinking level unless you changed it while using the fallback.
