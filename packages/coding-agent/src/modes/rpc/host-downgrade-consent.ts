@@ -18,7 +18,7 @@
  * up. So a socket-only client, another local user, or a replay of an earlier consent cannot authorize a downgrade.
  */
 import { randomUUID } from "node:crypto";
-import { lstat, rm } from "node:fs/promises";
+import { link, lstat, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { ageOf, readJsonObject, writeJsonAtomic } from "./host-state-json.ts";
 
@@ -40,7 +40,14 @@ export async function grantDowngradeConsent(generationDir: string): Promise<stri
 	}
 }
 
-/** Whether `nonce` names the fresh consent in `generationDir`; a matching consent is used up. */
+/**
+ * Whether `nonce` names the fresh consent in `generationDir`; a matching consent is used up.
+ *
+ * The record is CLAIMED before it is read: one atomic rename moves it to a name only this call knows, so of any number
+ * of concurrent admits exactly one holds it and the rest find nothing (senpi#8571 review). Only a holder whose nonce
+ * matches a fresh record uses it up. Any other holder puts it back with link(), which fails rather than replace a
+ * consent written meanwhile, so a wrong nonce or a late request never spends the operator's consent.
+ */
 export async function takeDowngradeConsent(
 	generationDir: string | undefined,
 	nonce: unknown,
@@ -49,12 +56,21 @@ export async function takeDowngradeConsent(
 	if (generationDir === undefined || typeof nonce !== "string" || nonce === "") return false;
 	const file = join(generationDir, CONSENT_FILE);
 	if (!(await ownRecord(file))) return false;
-	const record = await readJsonObject(file);
-	if (record?.nonce !== nonce) return false;
-	const age = ageOf(record.at, now);
-	if (age === undefined || age > CONSENT_MAX_AGE_MS) return false;
-	await rm(file, { force: true });
-	return true;
+	const claimed = join(generationDir, `${CONSENT_FILE}.claimed-${randomUUID()}`);
+	try {
+		await rename(file, claimed);
+	} catch {
+		return false;
+	}
+	try {
+		const record = (await ownRecord(claimed)) ? await readJsonObject(claimed) : undefined;
+		const age = record?.nonce === nonce ? ageOf(record.at, now) : undefined;
+		if (age !== undefined && age <= CONSENT_MAX_AGE_MS) return true;
+		if (record !== undefined) await link(claimed, file).catch(() => undefined);
+		return false;
+	} finally {
+		await rm(claimed, { force: true });
+	}
 }
 
 /** A regular file of this user that only this user can read or write; off POSIX, any regular file. */

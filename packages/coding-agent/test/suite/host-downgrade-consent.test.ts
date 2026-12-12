@@ -41,6 +41,25 @@ describe("the operator's downgrade consent", () => {
 		expect(await takeDowngradeConsent(dir, nonce, at + MAX_AGE_MS)).toBe(true);
 	});
 
+	// senpi#8571 review: read-verify-delete let every concurrent admit of one record through.
+	it("admits exactly one of many concurrent requests presenting the same consent", async () => {
+		const { dir, nonce, at } = await consent();
+
+		const admitted = await Promise.all(Array.from({ length: 16 }, () => takeDowngradeConsent(dir, nonce, at)));
+
+		expect(admitted.filter(Boolean)).toHaveLength(1);
+		expect(await takeDowngradeConsent(dir, nonce, at)).toBe(false);
+	});
+
+	it("keeps the consent for its own nonce while wrong-nonce requests race it", async () => {
+		const { dir, nonce, at } = await consent();
+
+		const wrong = await Promise.all(Array.from({ length: 8 }, () => takeDowngradeConsent(dir, "another-nonce", at)));
+
+		expect(wrong.some(Boolean)).toBe(false);
+		expect(await takeDowngradeConsent(dir, nonce, at)).toBe(true);
+	});
+
 	it.skipIf(process.platform === "win32")("refuses a record that group or others can access", async () => {
 		const { dir, nonce, at } = await consent();
 		await chmod(join(dir, "downgrade-consent.json"), 0o644);
