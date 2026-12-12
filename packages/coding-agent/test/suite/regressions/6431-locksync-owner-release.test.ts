@@ -8,6 +8,9 @@ import { afterEach, expect, it } from "vitest";
 import { FileAuthStorageBackend } from "../../../src/core/auth-storage.ts";
 import { lockSyncOwnerChecked } from "../../../src/core/file-lock.ts";
 import { FileSettingsStorage, getSettingsPath } from "../../../src/core/settings-manager.ts";
+import { SessionCommandRouter } from "../../../src/modes/rpc/session-command-router.ts";
+import { SessionEventWriter } from "../../../src/modes/rpc/session-event-writer.ts";
+import { unknownSessionRegistry } from "../rpc-host-observer-support.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -87,4 +90,67 @@ it("a holder that kept its lock removes the lock and its own token on release", 
 	release();
 
 	expect(fs.readdirSync(dir)).toEqual([]);
+});
+
+// Exercise the real RPC dispatch boundary. The registry answers unknown_session
+// after the storage work, so assert its completion outside the router's error handler.
+async function duringCommand(work: () => void): Promise<void> {
+	let completed = false;
+	const router = new SessionCommandRouter(
+		unknownSessionRegistry(() => {
+			work();
+			completed = true;
+		}),
+		new SessionEventWriter(() => {}),
+		{ cwd: process.cwd() },
+	);
+	try {
+		await router.handle({ type: "get_state", sessionId: "store-lock" });
+		expect(completed).toBe(true);
+	} finally {
+		await router.dispose();
+	}
+}
+
+it("reacquires a session store in one turn without waiting on its own release or writing a sidecar", async () => {
+	const path = join(scratch(), "auth.json");
+	const storage = new FileAuthStorageBackend(path);
+	await duringCommand(() => {
+		for (let i = 0; i < 2; i++) {
+			storage.withLock(() => {
+				expect(fs.existsSync(`${path}.lock`)).toBe(true);
+				expect(fs.existsSync(`${path}.lock.owner`)).toBe(false);
+				return { result: undefined };
+			});
+		}
+	});
+	expect(fs.existsSync(`${path}.lock`)).toBe(false);
+});
+
+it("keeps the new holder's lock and token after a session store takeover", async () => {
+	const path = join(scratch(), "auth.json");
+	const storage = new FileAuthStorageBackend(path);
+	await duringCommand(() => {
+		storage.withLock(() => {
+			takeOver(`${path}.lock`);
+			return { result: undefined };
+		});
+	});
+	expectNextHolderKept(`${path}.lock`);
+});
+
+it("invalidates the previous token before a session takes over a stale lock", async () => {
+	const path = join(scratch(), "auth.json");
+	const dir = `${path}.lock`;
+	fs.mkdirSync(dir);
+	fs.writeFileSync(`${dir}.owner`, "previous");
+	fs.utimesSync(dir, 1, 1);
+	const storage = new FileAuthStorageBackend(path);
+	await duringCommand(() => {
+		storage.withLock(() => {
+			expect(fs.existsSync(`${dir}.owner`)).toBe(false);
+			return { result: undefined };
+		});
+	});
+	expect(fs.existsSync(dir)).toBe(false);
 });

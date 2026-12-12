@@ -1,3 +1,4 @@
+import { withSessionStoreLocks } from "../../core/file-lock.ts";
 import type { DeferredDetach } from "./connection-detach.ts";
 import type { HandoverParkedEntry } from "./host-handover-parked.ts";
 import type { InheritedHandover } from "./host-handover-reopen.ts";
@@ -31,9 +32,11 @@ export class SessionCommandRouter {
 	}
 	/** A command that brings work to a dormant session loads it first (senpi#7609). */
 	handle(command: RpcCommand): Promise<RpcResponse | undefined> {
-		const waking = wakeForCommand(this.context, command);
-		if (waking === undefined) return handle(this.context, command);
-		return waking.then((refused) => refused ?? handle(this.context, command));
+		return withSessionStoreLocks(() => {
+			const waking = wakeForCommand(this.context, command);
+			if (waking === undefined) return handle(this.context, command);
+			return waking.then((refused) => refused ?? handle(this.context, command));
+		});
 	}
 	configureRoutes(connection: string, record: Readonly<Record<string, unknown>>): Promise<void> {
 		return this.context.routes.configure(connection, record);

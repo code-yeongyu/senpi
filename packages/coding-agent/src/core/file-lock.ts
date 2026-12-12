@@ -16,9 +16,11 @@
  *   and every write under the lock calls `assertHeld()` right before its write or rename, so it
  *   fails with a typed `FileLockLostError` instead of overwriting the new owner's state.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import * as nodeFs from "node:fs";
 import { basename, resolve } from "node:path";
+import { hasFunctions, realmRegistry, realmRegistryLookup } from "@earendil-works/pi-realm-registry";
 import lockfile from "proper-lockfile";
 import { appendDebugLogEntry } from "./hidden-stdout-log.ts";
 
@@ -131,11 +133,7 @@ function ownerCheckedFs(
 				return;
 			}
 		}
-		try {
-			tokenFs.unlinkSync(`${lockDir}.owner`);
-		} catch {
-			// No token file: nothing to remove beside the directory.
-		}
+		removeOwnerToken(lockDir, tokenFs.unlinkSync);
 		base.rmdirSync(lockDir);
 	};
 	// A plain object, never a prototype write: under Bun the node:fs module namespace is frozen, and an object built on
@@ -252,4 +250,146 @@ export function lockSyncOwnerChecked(path: string, options: lockfile.LockOptions
 		// No token: release falls back to the library's plain removal, never worse than before.
 	}
 	return release;
+}
+
+function removeOwnerToken(dir: string, unlink: typeof nodeFs.unlinkSync): void {
+	try {
+		unlink(`${dir}.owner`);
+	} catch (error) {
+		if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+	}
+}
+
+type StoreOptions = lockfile.LockOptions & { realpath: false };
+type StoreLock = (path: string, options: StoreOptions) => () => void;
+type FinishRelease = (current: nodeFs.BigIntStats | undefined) => boolean;
+interface SessionStoreLocks {
+	run<T>(task: () => Promise<T>): Promise<T>;
+	current(): StoreLock | undefined;
+}
+
+const SESSION_STORE_LOCKS = "@code-yeongyu/senpi/session-store-locks/v1";
+
+function isSessionStoreLocks(value: unknown): value is SessionStoreLocks {
+	return hasFunctions(value, ["run", "current"]);
+}
+
+// A plugin's store can live in another copy of the engine. All copies on this loop
+// need the same pending releases so one never spins waiting for another.
+function createSessionStoreLocks(): SessionStoreLocks {
+	const pending = new Map<string, FinishRelease>();
+	const scope = new AsyncLocalStorage<StoreLock>();
+	return {
+		current: () => scope.getStore(),
+		async run(task) {
+			const checks = new Set<Promise<void>>();
+			const acquire: StoreLock = (path, options) => lockSessionStore(path, options, checks, pending);
+			try {
+				return await scope.run(acquire, task);
+			} finally {
+				if (checks.size) await Promise.all(checks);
+			}
+		},
+	};
+}
+
+/** Wait for this command's pending owner checks before handing the result to the transport. */
+export function withSessionStoreLocks<T>(task: () => Promise<T>): Promise<T> {
+	return realmRegistry(SESSION_STORE_LOCKS, createSessionStoreLocks, isSessionStoreLocks).run(task);
+}
+
+export function lockStoreSync(path: string, options: StoreOptions): () => void {
+	const acquire = realmRegistryLookup(SESSION_STORE_LOCKS, isSessionStoreLocks)?.current() ?? lockSyncOwnerChecked;
+	return acquire(path, options);
+}
+
+// The library already stats the directory after mkdir to probe timestamp precision,
+// and on EEXIST to decide whether a lock is stale. Pass those observations to the owner
+// check instead of looking up the path again or publishing a synchronous sidecar.
+function lockSessionStore(
+	path: string,
+	options: StoreOptions,
+	checks: Set<Promise<void>>,
+	pendingReleases: Map<string, FinishRelease>,
+): () => void {
+	const dir = options.lockfilePath ?? `${resolve(path)}.lock`;
+	let owner: nodeFs.BigIntStats | undefined;
+	let observed: nodeFs.BigIntStats | undefined;
+	let remove = false;
+	const fs = sessionLockFs(
+		nodeFs.statSync,
+		nodeFs.rmdirSync,
+		(stat) => {
+			observed = stat;
+			if (owner === undefined && pendingReleases.get(dir)?.(stat)) {
+				// This turn cannot wait on its own pending async check. The EEXIST probe
+				// just confirmed ownership and finished that release. Retry exclusive mkdir.
+				throw Object.assign(new Error("Previous store lock released"), { code: "ENOENT" });
+			}
+		},
+		() => {
+			if (owner !== undefined) return remove;
+			// A stale takeover must invalidate the previous token before removing the
+			// directory, or its old holder can remove this lock after we acquire it.
+			removeOwnerToken(dir, nodeFs.unlinkSync);
+			return true;
+		},
+	);
+	const release = lockfile.lockSync(path, { ...options, fs });
+	owner = observed;
+	const finish: FinishRelease = (current) => {
+		if (pendingReleases.get(dir) !== finish) return false;
+		pendingReleases.delete(dir);
+		remove =
+			owner !== undefined &&
+			current !== undefined &&
+			owner.dev === current.dev &&
+			owner.ino === current.ino &&
+			owner.birthtimeNs === current.birthtimeNs &&
+			owner.mtimeNs === current.mtimeNs;
+		release();
+		return remove;
+	};
+	return () => {
+		pendingReleases.set(dir, finish);
+		// Start after the current synchronous work, which may itself reacquire
+		// the lock. Never act on an observation delayed across a suspension.
+		const check = Promise.resolve()
+			.then(async () => {
+				for (let attempt = 0; attempt < 2 && pendingReleases.get(dir) === finish; attempt++) {
+					const started = Date.now();
+					const current = await nodeFs.promises.stat(dir, { bigint: true });
+					// The lock library clamps stale to at least two seconds.
+					if (Date.now() - started < 1_000) return current;
+				}
+				return undefined;
+			})
+			.then(finish, () => finish(undefined))
+			.catch((error: unknown) => {
+				process.emitWarning(`Could not release ${basename(dir)}: ${error instanceof Error ? error.name : "error"}`);
+			})
+			.then(() => {
+				checks.delete(check);
+			});
+		checks.add(check);
+	};
+}
+
+function sessionLockFs(
+	stat: typeof nodeFs.statSync,
+	rmdir: typeof nodeFs.rmdirSync,
+	observe: (stats: nodeFs.BigIntStats) => void,
+	canRemove: () => boolean,
+) {
+	return {
+		...nodeFs,
+		statSync(dir: string) {
+			const stats = stat(dir, { bigint: true });
+			observe(stats);
+			return stats;
+		},
+		rmdirSync(dir: string) {
+			if (canRemove()) rmdir(dir);
+		},
+	};
 }

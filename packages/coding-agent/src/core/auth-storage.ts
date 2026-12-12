@@ -86,7 +86,7 @@ import {
 	KIND_LABEL,
 	SeenCredentialNotices,
 } from "./auth-notices.ts";
-import { lockSyncOwnerChecked, lockWithLossHandling } from "./file-lock.ts";
+import { lockStoreSync, lockWithLossHandling } from "./file-lock.ts";
 import { isLinkedSignInStore, LinkedSignInError } from "./linked-sign-in.ts";
 import {
 	CredentialStoreBusyError,
@@ -326,7 +326,7 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 		let attempt = 0;
 		while (true) {
 			try {
-				return lockSyncOwnerChecked(path, { ...FILE_STORAGE_LOCK_OPTIONS, retries: 0 });
+				return lockStoreSync(path, { ...FILE_STORAGE_LOCK_OPTIONS, retries: 0 });
 			} catch (error) {
 				if (!isLockError(error)) throw error;
 				if (localAsyncAuthLocks.has(resolve(path))) throw new LocalCredentialStoreBusyError(path, error);
