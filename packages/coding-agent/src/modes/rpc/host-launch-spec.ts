@@ -32,6 +32,11 @@ export interface HostLaunchSpecCore {
 	readonly multi_session: true;
 	/** Extension paths, relative to the directory holding the spec file. */
 	readonly extensions: readonly string[];
+	/**
+	 * Sessions load `extensions` and nothing else: no agent-dir or project discovery and no built-in extensions -
+	 * the host's `--no-extensions`. Absent or `false` keeps discovery on.
+	 */
+	readonly no_extensions?: true;
 }
 
 /** The document itself, as a client writes it. */
@@ -96,6 +101,7 @@ export async function loadHostLaunchSpec(
 			"--session-runtime",
 			spec.core.session_runtime,
 			...extensions.flatMap((path) => ["--extension", path]),
+			...(spec.core.no_extensions === true ? ["--no-extensions"] : []),
 		],
 		policy: {
 			...(spec.tunables?.idleExitMs !== undefined && { idleExitMs: spec.tunables.idleExitMs }),
@@ -130,10 +136,18 @@ export function parseHostLaunchSpec(text: string): HostLaunchSpec {
 	if (!Array.isArray(core.extensions) || !core.extensions.every((entry) => typeof entry === "string")) {
 		throw new HostLaunchSpecError("launch_spec_invalid", "core.extensions must be an array of strings");
 	}
+	if (core.no_extensions !== undefined && typeof core.no_extensions !== "boolean") {
+		throw new HostLaunchSpecError("launch_spec_invalid", "core.no_extensions must be a boolean");
+	}
 	const tunables = parsedTunables(parsed.tunables);
 	return {
 		spec_version: 1,
-		core: { session_runtime: core.session_runtime, multi_session: true, extensions: core.extensions },
+		core: {
+			session_runtime: core.session_runtime,
+			multi_session: true,
+			extensions: core.extensions,
+			...(core.no_extensions === true && { no_extensions: true }),
+		},
 		...(tunables && { tunables }),
 		...(isRecord(parsed.env) && { env: parsedEnv(parsed.env) }),
 	};

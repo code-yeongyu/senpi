@@ -46,9 +46,18 @@ describe("parseHostLaunchSpec", () => {
 		["an unknown session runtime", { spec_version: 1, core: { ...CORE, session_runtime: "threads" } }],
 		["a single-session daemon", { spec_version: 1, core: { ...CORE, multi_session: false } }],
 		["extensions that are not strings", { spec_version: 1, core: { ...CORE, extensions: [7] } }],
+		["a no_extensions that is not a boolean", { spec_version: 1, core: { ...CORE, no_extensions: "yes" } }],
 		["an env value that is not a string", { spec_version: 1, core: CORE, env: { SENPI_X: 7 } }],
 	])("refuses %s", (_case, document) => {
 		expect(refusalOf(() => parseHostLaunchSpec(JSON.stringify(document)))).toBe("launch_spec_invalid");
+	});
+
+	it("keeps no_extensions only when it is true", () => {
+		const parse = (no_extensions: boolean) =>
+			parseHostLaunchSpec(JSON.stringify({ spec_version: 1, core: { ...CORE, no_extensions } })).core;
+
+		expect(parse(true)).toEqual({ ...CORE, no_extensions: true });
+		expect(parse(false)).toEqual(CORE);
 	});
 
 	it("refuses text that is not JSON", () => {
@@ -70,6 +79,23 @@ describe.skipIf(process.platform === "win32")("loadHostLaunchSpec", () => {
 
 		expect(resolved.hostArgs).toEqual(["--session-runtime", "in-process", "--extension", `${root}/probe.js`]);
 		expect(resolved.policy).toEqual({ idleExitMs: 5_000 });
+	});
+
+	it("turns no_extensions into --no-extensions after the listed extensions", async () => {
+		const root = await scratch();
+		await writeFile(`${root}/probe.js`, "export default function probe() {}\n");
+		const path = await spec(root, {
+			spec_version: 1,
+			core: { ...CORE, extensions: ["probe.js"], no_extensions: true },
+		});
+
+		expect((await loadHostLaunchSpec(path)).hostArgs).toEqual([
+			"--session-runtime",
+			"in-process",
+			"--extension",
+			`${root}/probe.js`,
+			"--no-extensions",
+		]);
 	});
 
 	it("refuses an extension that is inside the spec directory but LINKS outside it", async () => {
