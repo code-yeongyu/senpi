@@ -79,6 +79,7 @@ import {
 import { archivedFlagOf } from "./session-archived.ts";
 import { NOT_SETTLED, type SessionSettled, settledStateOf } from "./session-settled.ts";
 import { replaceFileAtomically } from "./session-file-replace.ts";
+import { appendToExistingTranscript, SessionTranscriptMissingError } from "./session-transcript-append.ts";
 import { type HistoryReducer, HistoryReductions, LoadFolds } from "./session-history-reduce.ts";
 import type { SpawnedBy } from "./session-lifecycle-types.ts";
 import { engineBuildIdentity } from "./engine-build-identity.ts";
@@ -1289,6 +1290,8 @@ export class SessionManager {
 	private ownedHeaderFile: string | undefined;
 	// Set when an append to the flushed file failed and may have left a partial last line.
 	private tailMayBeTorn = false;
+	// The flushed file that vanished under this writer (senpi#8483); every later write to it is refused.
+	private missingTranscriptFile: string | undefined;
 	/** Why the tail may be torn, for the notice the person gets when it is set aside. */
 	private tornTailCause: SessionRecoveryCause = "unknown";
 	private readonly pendingRecoveries: SessionRecovery[] = [];
@@ -2207,6 +2210,7 @@ export class SessionManager {
 	 */
 	_persist(entry: SessionEntry): string | undefined {
 		if (!this.persist || !this.sessionFile) return;
+		if (this.missingTranscriptFile === this.sessionFile) throw new SessionTranscriptMissingError(this.sessionFile);
 		this.writeGuard.assertWritable(this.fileEntries, entry, this.sessionFile);
 		this.writeFence.assertOwned(this.sessionFile);
 		reserveSessionWrite(this.sessionFile);
@@ -2235,8 +2239,14 @@ export class SessionManager {
 			}
 			const bytes = bound?.line ?? this._transcriptEntryBytes(entry);
 			try {
-				appendFileSync(this.sessionFile, `${bytes}\n`);
+				appendToExistingTranscript(this.sessionFile, `${bytes}\n`);
 			} catch (error) {
+				// Bound: the store holds every entry and its repair rewrites the whole projection, so only an unbound
+				// writer, whose file is the only copy, stops writing.
+				if (error instanceof SessionTranscriptMissingError && (!durable || !bound)) {
+					this.missingTranscriptFile = this.sessionFile;
+					throw error;
+				}
 				this.tailMayBeTorn = true;
 				this.tornTailCause = sessionRecoveryCause(error);
 				if (!durable || !bound) throw error;
