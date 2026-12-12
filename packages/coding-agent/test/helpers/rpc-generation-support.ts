@@ -11,6 +11,8 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import { type AddressInfo, createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type EngineBuildIdentity, engineBuildIdentity } from "../../src/core/engine-build-identity.ts";
+import { REPORT_ENGINE_FLAG } from "../../src/modes/rpc/host-lifecycle-launch.ts";
 import {
 	readSocketSecret,
 	resolveSocketTransportAddress,
@@ -64,6 +66,35 @@ export function isSupervisorSpawn(args: readonly string[]): boolean {
 /** The launch seam both ensure and handoff take: supervisor argv in, spawnable command out. */
 export function supervisorLaunch(args: readonly string[]): { command: string; args: string[]; reportsStartup: true } {
 	return { command: process.execPath, args: [hostLifecycleEntry(), ...args], reportsStartup: true };
+}
+
+/**
+ * `supervisorLaunch` for a binary of ANOTHER build: asked which engine it runs (the report-only argv a handoff sends
+ * before it spawns anything, senpi#7044), it answers `engine`, or fails like a binary from before that argv when
+ * `engine` is undefined. Every other argv starts the real supervisor, which still runs this checkout's engine.
+ */
+export function reportingLaunch(
+	engine: EngineBuildIdentity | undefined,
+): (args: readonly string[]) => { command: string; args: string[]; reportsStartup: true } {
+	const report =
+		engine === undefined
+			? "process.exit(2)"
+			: `process.stdout.write(${JSON.stringify(`${JSON.stringify({ text: engine.text, ordinal: engine.ordinal })}\n`)})`;
+	return (args) =>
+		args.length === 1 && args[0] === REPORT_ENGINE_FLAG
+			? { command: process.execPath, args: ["-e", report], reportsStartup: true }
+			: supervisorLaunch(args);
+}
+
+/**
+ * The `node -e` source of a stand-in successor of THIS build: asked which engine it runs (the report-only argv a handoff
+ * sends first, senpi#7044), it answers this checkout's engine like the real binary; any other argv runs `behaviour`.
+ * Launch it as `["-e", source, "--"]`: node reads a flag after `-e` as its own option unless `--` ends them.
+ */
+export function standInThatReports(behaviour: string): string {
+	const { text, ordinal } = engineBuildIdentity();
+	const report = `${JSON.stringify({ text, ordinal })}\n`;
+	return `if (process.argv.includes(${JSON.stringify(REPORT_ENGINE_FLAG)})) process.stdout.write(${JSON.stringify(report)}); else { ${behaviour} }`;
 }
 
 export const GENERATION_HOST_ARGS = ["--provider", MOCK_PROVIDER, "--model", MOCK_MODEL] as const;

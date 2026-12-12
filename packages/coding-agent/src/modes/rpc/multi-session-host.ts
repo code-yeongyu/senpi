@@ -29,7 +29,7 @@ import { HostCoreGate, type HostCoreHooks } from "./host-core-gate.ts";
 import { answerLine } from "./host-line-answer.ts";
 import { bindRegisteredEndpoint } from "./host-bare-endpoint-registration.ts";
 import { createHostDaemonPaths } from "./host-daemon-paths.ts";
-import { ENDPOINT_OWNER_FENCE_CAPABILITY, GENERATION_HANDOFF_CAPABILITY } from "./host-decision.ts";
+import { ENDPOINT_OWNER_FENCE_CAPABILITY, HANDOFF_ADMISSION_CAPABILITY } from "./host-decision.ts";
 import { HandoffAnnouncement } from "./host-handoff-announcement.ts";
 import { reopenHandoverParkedSessions } from "./host-handover-reopen.ts";
 import { performIdleHandover } from "./host-handover-wire.ts";
@@ -53,7 +53,10 @@ import { endAfterPeerFin, PendingReplies } from "./host-peer-end.ts";
 import { runAsHostGenerationProcess } from "./host-process-role.ts";
 import { normalizeHostSystemPath } from "./host-system-path.ts";
 import { createEndpointReservations } from "./host-reservations.ts";
-import { hostChildDrainRequestFile, watchDrainRequest } from "./host-stop-intent.ts";
+import { hostChildDrainRequestFile, hostChildGeneration } from "./host-stop-intent.ts";
+import { takeDowngradeConsent } from "./host-downgrade-consent.ts";
+import { readPublicSocketOwner } from "./host-public-owner.ts";
+import { armHostDrainChannels } from "./host-drain-channels.ts";
 import { armHostWatchdog, type HostWatchdogConfig } from "./host-watchdog.ts";
 import { attachJsonlLineReader, MAX_RPC_LINE_CHARACTERS } from "./jsonl.ts";
 import { MachineOpHandler } from "./machine-op/handler.ts";
@@ -346,7 +349,7 @@ export function createHostCore(
 			return;
 		}
 		if (writer.handleMcpForm(parsed)) return;
-		if (await gate.intercept(parsed, (answer) => writer.enqueueControl(answer))) return;
+		if (await gate.intercept(parsed, (answer) => writer.enqueueControl(answer), connection)) return;
 		const shapeError = rpcCommandShapeError(parsed);
 		if (shapeError) {
 			await writer.enqueueControl(parseError(shapeError));
@@ -378,6 +381,8 @@ export function createHostCore(
 		machineOps,
 		handover: gate.handover,
 		handoverAnswered: () => gate.answered(),
+		/** A connection that ended gives up the handoff grant it held (senpi#7044). */
+		connectionClosed: (connection: string) => gate.connectionClosed(connection),
 		/** The in-process registry's `warm`; the worker registry has none. */
 		warm: "warm" in registry ? registry.warm : undefined,
 		/**
@@ -466,15 +471,17 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 	}
 	const canHandOver = runtimeBuildId !== undefined && process.platform !== "win32";
 	const trim = createZeroSessionTrim(writer, () => router.sessionCount);
-	const { router, handle, handoverAnswered, warm, machineOps } = createHostCore(
+	const { router, handle, handoverAnswered, connectionClosed, warm, machineOps } = createHostCore(
 		options,
 		writer,
 		[
 			...parseClientCapabilities(envValue("RPC_CLIENT_CAPABILITIES")),
 			// A socket host installs the SIGUSR1 drain below, so it can be handed off to a newer
 			// generation instead of being killed. A host that does not advertise this is never
-			// signalled - SIGUSR1 would simply terminate it, sessions and all.
-			GENERATION_HANDOFF_CAPABILITY,
+			// signalled - SIGUSR1 would simply terminate it, sessions and all. It judges each handoff
+			// itself (`admit_handoff`), and does not advertise the `generation_handoff` a client from
+			// before that admission acts on without asking (senpi#7044).
+			HANDOFF_ADMISSION_CAPABILITY,
 			// Every rename/remove of its public entry runs under the endpoint fence (senpi#4602 Q1).
 			ENDPOINT_OWNER_FENCE_CAPABILITY,
 			// The host reports the runtime it loaded and can hand over at its next idle point.
@@ -513,6 +520,17 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 			// A draining predecessor parks its retained sessions for the successor and must not reopen
 			// them into its own registry (senpi#3282). Gate the reopen watch on not draining.
 			shouldReopenParked: () => !draining,
+			admission: {
+				engine: engineBuildIdentity(),
+				drain: () => drainChannels.drainForAdmittedHandoff(),
+				log: hostLog,
+				consent: (nonce) => takeDowngradeConsent(hostChildGeneration()?.dir, nonce),
+				publicOwner: async () => {
+					const owner = await readPublicSocketOwner(hostWatchdogBinding()?.publicSocket ?? socketPath);
+					return owner && { ...owner, self: owner.instanceId === hostInstanceId() };
+				},
+				sessionCount: () => router.sessionCount,
+			},
 			...(runtimeBuildId !== undefined && { runtimeBuildId }),
 			installPath: runningInstallPath(),
 			...(canHandOver && {
@@ -663,6 +681,7 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 			const incarnation = writer.connectionContext.transportOf(id)?.ownerId;
 			writer.unregisterConnection(id);
 			connections.delete(id);
+			connectionClosed(id);
 			occupancy.release(socket);
 			occupancyWatch.forget(id);
 			// A socket that dies without close_session still owns its sessions' attachments
@@ -805,10 +824,9 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 			? socketEntryReplaced(socketPath, boundIdentity)
 			: socketEntryReplaced(supervisorPublicSocketPath, supervisorPublicIdentity);
 	registerShutdownSignals(shutdown);
-	if (process.platform !== "win32") process.on("SIGUSR1", drainForHandoff);
-	// The supervisor's signal-free relay, the drain channel every platform shares (#3653).
-	const drainRequestFile = hostChildDrainRequestFile();
-	if (drainRequestFile !== undefined) watchDrainRequest(drainRequestFile, drainForHandoff);
+	// The supervisor's signal-free relay is the drain channel every platform shares (#3653); SIGUSR1 only wakes it, and
+	// a handoff drains this host only through the grant it issued (senpi#7044).
+	const drainChannels = armHostDrainChannels({ drain: drainForHandoff, draining: () => draining, log: hostLog });
 	// Arm before listen: a supervisor death during the listen transition must
 	// still close the child and clean its private endpoint.
 	const watchdog =

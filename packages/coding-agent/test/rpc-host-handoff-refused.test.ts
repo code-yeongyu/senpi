@@ -19,11 +19,16 @@ import {
 	statusAll,
 	sweepEndpointScratches,
 } from "./helpers/rpc-host-endpoint-scratch.ts";
+import { standInThatReports } from "./helpers/rpc-generation-support.ts";
 import { processAlive } from "./helpers/spawned-host-reaper.ts";
 
 afterEach(sweepEndpointScratches, 180_000);
 
-const neverAnswers = () => ({ command: process.execPath, args: ["-e", "setInterval(() => {}, 1_000)"] });
+// A successor of this build that reports its engine (senpi#7044) and then never answers on the socket.
+const neverAnswers = (argv: readonly string[]) => ({
+	command: process.execPath,
+	args: ["-e", standInThatReports("setInterval(() => {}, 1_000)"), "--", ...argv],
+});
 
 async function refusedHandoff(qa: EndpointScratch, afterSpawn: (pid: number) => Promise<void>) {
 	await realHost(qa, qa.legacy);

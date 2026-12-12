@@ -115,7 +115,8 @@ async function jsonlLines(path: string): Promise<string[]> {
 /** Replaces the public socket with a server this daemon never started; returns its inode. */
 async function takeSocket(socketPath: string): Promise<number | undefined> {
 	await rm(socketPath, { force: true });
-	const successor = createServer((socket) => socket.end());
+	// Reads what it is sent and answers nothing: the losing generation's probe of its replacer gets no engine (senpi#7044).
+	const successor = createServer((socket) => socket.resume().end());
 	servers.push(successor);
 	await new Promise<void>((resolve) => successor.listen(socketPath, resolve));
 	return (await stat(socketPath)).ino;
