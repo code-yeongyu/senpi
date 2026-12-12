@@ -1,5 +1,21 @@
 # Changelog
 
+## [2026.12.12] - 2026-12-12
+
+### Breaking Changes
+
+### Added
+
+- GPT-6.3 Astra on OpenAI and the ChatGPT subscription (with a Fast variant), Azure OpenAI, Cloudflare AI Gateway, OpenCode, OpenRouter, Vercel AI Gateway and Venice ([#8564](https://github.com/code-yeongyu/senpi/pull/8564))
+
+### Changed
+
+### Fixed
+
+- ChatGPT-subscription (Codex) requests send the system prompt as the leading developer item, so GPT-6.2 models such as gpt-6.2-astra reuse the cached prompt prefix instead of re-reading it every turn ([#8572](https://github.com/code-yeongyu/senpi/pull/8572))
+
+### Removed
+
 ## [2026.12.11-2] - 2026-12-11
 
 ### Breaking Changes

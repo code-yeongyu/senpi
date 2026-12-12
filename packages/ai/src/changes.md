@@ -1,3 +1,21 @@
+## 2026-12-12 - GPT-6.3 Astra in the map-less effort inference (senpi#8564, senpi#8562)
+
+### What changed
+
+- `packages/ai/src/models.ts`: `GPT_6_NO_NONE_EFFORT_MODEL_IDS`, `XHIGH_MODEL_IDS` and `OPENAI_MAX_MODEL_IDS` gain `gpt-6.3-astra`.
+
+### Why
+
+- A custom row for the id without a `thinkingLevelMap` would otherwise lose `xhigh` and `max` and keep `off`, which sends `reasoning.effort: none`, a value the model rejects.
+
+### Why an extension could not handle it
+
+- The inference runs inside core thinking-level resolution for every provider row.
+
+### Expected merge conflict zones
+
+- LOW: the three id lists.
+
 ## 2026-12-10 - Google per-user quota Interactions API (senpi#8487)
 
 ### What changed

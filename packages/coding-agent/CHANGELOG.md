@@ -1,5 +1,20 @@
 # Changelog
 
+## [2026.12.12] - 2026-12-12
+
+### Breaking Changes
+
+### Added
+
+- GPT-6.3 Astra at medium effort leads the GPT rows of the recommended models ([#8564](https://github.com/code-yeongyu/senpi/pull/8564))
+- GPT-6.3 Astra models get their own `gpt-6.3` prompt preset (also selectable with `promptPreset: "gpt-6.3"`), and a resolved preset built from a rule table now reports the ids of the rules it rendered as `renderedRuleIds` ([#8563](https://github.com/code-yeongyu/senpi/issues/8563)).
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.11-2] - 2026-12-11
 
 ### Breaking Changes
