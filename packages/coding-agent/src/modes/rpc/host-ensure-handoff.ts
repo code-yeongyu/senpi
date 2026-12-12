@@ -54,12 +54,28 @@ export async function replaceUnresponsiveGeneration(
 			protocol,
 			"no registration of this endpoint names the unresponsive generation, so it is not replaced",
 		);
-	const result = await handoffHostLocked(handoffRequest(socket, options));
+	// The successor inherits the dead generation's isolation, never this client's: a client that discovers extensions
+	// would otherwise reopen every retained session of an isolated host with discovery on (senpi#8586). Without a
+	// recorded profile there is nothing to inherit from, so nothing is guessed.
+	const recorded = protocol.launch_profile;
+	if (recorded === undefined) {
+		await appendStderr(paths, `unresponsive generation ${registered.instanceId} kept: it recorded no launch profile`);
+		throw new HostEnsureRefusedError(socket, "launch_profile_unknown", protocol);
+	}
+	const inherited = isolatedLike(options, recorded.core.no_extensions === true);
+	const result = await handoffHostLocked(handoffRequest(socket, inherited));
 	if (result.action === "handoff")
 		return { pid: result.pid, socket, reused: false, release: await holdEnsured(socket) };
 	const detail = `its replacement was refused: ${result.reason}${result.detail ? ` (${result.detail})` : ""}`;
 	await appendStderr(paths, `unresponsive generation ${registered.instanceId} kept: ${detail}`);
 	throw new HostEnsureRefusedError(socket, "host_unresponsive", protocol, detail);
+}
+
+/** `options` with `--no-extensions` added when the generation being replaced ran without discovery. */
+function isolatedLike(options: EnsureHostOptions, isolated: boolean): EnsureHostOptions {
+	const args = options.hostArgs ?? [];
+	if (!isolated || args.includes("--no-extensions")) return options;
+	return { ...options, hostArgs: [...args, "--no-extensions"] };
 }
 
 function handoffRequest(socket: string, options: EnsureHostOptions): HandoffHostOptions {

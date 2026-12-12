@@ -1835,6 +1835,12 @@ unresponsive generation is asked to drain, which ends no work. Only the generati
 registration names is replaced. A refused replacement, such as an `older_engine` successor, is
 `HostEnsureRefusedError` with reason `host_unresponsive`, and the generation is left as it is.
 
+The successor inherits the unresponsive generation's isolation from the `launch_profile` its supervisor still
+reports, never the ensuring client's: when that profile has `core.no_extensions: true` the successor starts with
+`--no-extensions` even if this client did not ask for it, so retained sessions never reopen with discovery on. When
+the answer carries no launch profile, nothing is guessed: the replacement is refused with reason
+`launch_profile_unknown`, no successor is launched, and the generation is left as it is (senpi#8586).
+
 Every `get_protocol_info` answer - classic and multi-session alike - carries the identity of the host that
 answered it, so a client sharing one machine-wide host can tell hosts, builds and launches apart without
 parsing a version string:

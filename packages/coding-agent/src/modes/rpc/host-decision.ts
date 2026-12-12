@@ -145,6 +145,7 @@ export type HostRefusalReason =
 	| "host_stalled"
 	| "host_unresponsive"
 	| "profile_isolation_unmet"
+	| "launch_profile_unknown"
 	| "endpoint_occupied";
 
 /**
@@ -205,6 +206,8 @@ function refusalDetail(reason: HostRefusalReason, host: HostProtocolInfo | undef
 			return "nothing reaches its socket, but its process is alive and its own loop-lag watchdog measured a recent stall: a stalled host is still serving its sessions, so it is neither stopped nor replaced";
 		case "profile_isolation_unmet":
 			return "this ensure asks for a host without extension discovery (core.no_extensions) and the running host discovers extensions; it is neither attached to nor replaced - hand it off, use another socket, or ask again without the flag";
+		case "launch_profile_unknown":
+			return "its supervisor answers that the host stopped answering, but it recorded no launch profile, so whether its sessions ran without extension discovery is unknown; it is not replaced - stop it explicitly and ensure again";
 		case "host_unresponsive":
 			return `its supervisor answers, but the host behind it stopped answering new connections${host?.unresponsive ? ` at ${host.unresponsive.since}` : ""}; new work is refused there, and the turns it holds keep running until a successor takes the socket`;
 		default:
