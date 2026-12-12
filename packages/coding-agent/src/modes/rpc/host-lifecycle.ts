@@ -33,6 +33,7 @@ import {
 	HOST_CHILD_WATCH_FD,
 	loadHostChildTrustHandOff,
 	parseSupervisorArgs,
+	reportEngineAndExit,
 	type SupervisorLaunch,
 	spawnHostChild,
 } from "./host-lifecycle-launch.ts";
@@ -67,6 +68,7 @@ export {
 	findInternalSupervisorArgs,
 	INTERNAL_SUPERVISOR_FLAG,
 	parseSupervisorArgs,
+	reportEngineAndExit,
 	resolveCliMainPath,
 	resolveHostChildLaunch,
 	type SupervisorLaunch,
@@ -367,7 +369,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	await new Promise<never>(() => {});
 }
 
-if (!isBundledNode && isCliModuleEntry(import.meta.url)) {
+if (!isBundledNode && isCliModuleEntry(import.meta.url) && !reportEngineAndExit(process.argv.slice(2))) {
 	const launch = parseSupervisorArgs(process.argv.slice(2));
 	if (!launch) {
 		writeStderrLine("usage: host-lifecycle.ts --socket <path> [host cli args...]");

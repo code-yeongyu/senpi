@@ -22,7 +22,11 @@
  *
  * The running host DECIDES whether it is replaced (senpi#7044). One that advertises `handoff_admission`
  * is asked `admit_handoff` once every refusal of this requester's own has passed, and before anything
- * is spawned; it refuses a successor older than itself. Its grant is held on that connection and
+ * is spawned; it refuses a successor older than itself. The successor engine both sides judge is the one the
+ * launch about to be spawned reports for itself (`host-successor-engine.ts`), never this process's build, and a
+ * launch that reports none is refused like an older one. An `allowDowngrade` handoff writes the operator's consent
+ * into the running generation's directory and presents it (`host-downgrade-consent.ts`): a host honours
+ * `allow_downgrade` only with that consent, which a socket client alone cannot produce. Its grant is held on that connection and
  * presented back as `drain_for_handoff` once the successor owns the socket (`host-predecessor-drain.ts`):
  * such a host ignores a bare SIGUSR1, so a requester it refused cannot drain it. A host from before the
  * admission advertises `generation_handoff`, cannot be asked, and is drained with SIGUSR1 as it always was.
@@ -35,14 +39,15 @@
  * left registered, and gc never judges the endpoint halfway through.
  */
 import { getAgentDir } from "../../config.ts";
-import {
-	type EngineBuildIdentity,
-	engineBuildIdentity,
-	engineIdentityOf,
-	olderEngineDetail,
-} from "../../core/engine-build-identity.ts";
+import { type EngineBuildIdentity, engineIdentityOf, olderEngineDetail } from "../../core/engine-build-identity.ts";
 import type { Duplex } from "node:stream";
-import { createDaemonDirectories, createHostDaemonPaths } from "./host-daemon-paths.ts";
+import {
+	createDaemonDirectories,
+	createHostDaemonPaths,
+	generationPaths,
+	type HostDaemonPaths,
+} from "./host-daemon-paths.ts";
+import { grantDowngradeConsent } from "./host-downgrade-consent.ts";
 import { provenOwner, readHostRegistration } from "./host-daemon-registration.ts";
 import { handoffSupport } from "./host-decision.ts";
 import { type HeldAdmission, requestHandoffAdmission } from "./host-handoff-admission-request.ts";
@@ -56,7 +61,8 @@ import { isIdentityRefusal, probeOrIdentityRefusal } from "./host-identity-refus
 import type { HostProtocolInfo } from "./host-protocol-info.ts";
 import { childStalledStopMaxMs } from "./host-stalled-evidence.ts";
 import { startupEnvelope } from "./host-startup-policy.ts";
-import { startSuccessor } from "./host-successor.ts";
+import { startSuccessor, successorLaunch } from "./host-successor.ts";
+import { readSuccessorEngine } from "./host-successor-engine.ts";
 import { rpcKeyRoot, withRpcKeyRoot } from "./rpc-auth-client.ts";
 import type { RpcEndpointAuthErrorCode } from "./rpc-auth-proof.ts";
 
@@ -77,12 +83,10 @@ export interface HandoffHostOptions {
 	/** Environment for the successor; a `null` value removes an inherited variable. */
 	readonly env?: Readonly<Record<string, string | null>>;
 	/**
-	 * The engine the successor runs. Defaults to THIS process's build; a running host performing an idle handover
-	 * passes the engine the requesting CLI stated. A successor strictly older than the running host is refused
-	 * `older_engine` unless `allowDowngrade` (senpi#7018).
+	 * The operator's explicit consent to hand a newer host down to an older (or unorderable) engine (senpi#7018). Only an
+	 * operator command sets it (`host handoff --allow-downgrade`, or a host performing an idle handover whose consent it
+	 * verified); it writes that consent into the running generation's directory for the host to check (senpi#7044).
 	 */
-	readonly successorEngine?: EngineBuildIdentity;
-	/** The caller's explicit consent to hand a newer host down to an older engine. */
 	readonly allowDowngrade?: boolean;
 	/** The runtimeBuildId the successor must compute; set on its environment, never inherited by later daemons. */
 	readonly expectedRuntimeBuildId?: string;
@@ -195,7 +199,9 @@ export async function handoffHostLocked(requested: HandoffHostOptions): Promise<
 	if (!host) return { action: "refuse", reason: "no_host", upgradeable: false };
 	const support = handoffSupport(host.capabilities);
 	if (support === undefined) return { action: "refuse", reason: "handoff_unsupported", upgradeable: false };
-	const downgrade = downgradeRefusal(options, host);
+	// The engine of the binary this handoff will spawn, as that binary reports it (senpi#7044); unknown when it cannot.
+	const successorEngine = await readSuccessorEngine(successorLaunch(options), options.env);
+	const downgrade = downgradeRefusal(options, host, successorEngine);
 	if (downgrade) return downgrade;
 	const foreign = await foreignAgentDirRefusal(options.socket, options.agentDir, host);
 	if (foreign) return foreign;
@@ -204,7 +210,7 @@ export async function handoffHostLocked(requested: HandoffHostOptions): Promise<
 	const registered = await readHostRegistration(paths);
 	const owner = await provenOwner(registered, options.socket);
 	// The running host's own grant, asked last so it judges only a handoff this requester would make (senpi#7044).
-	const admitted = support === "admitted" ? await hostAdmission(options, host) : undefined;
+	const admitted = support === "admitted" ? await hostAdmission(options, host, successorEngine, paths) : undefined;
 	if (admitted !== undefined && "action" in admitted) return admitted;
 	try {
 		if (!owner) return await handoffUnregisteredHost(options, paths, host, admitted);
@@ -214,10 +220,17 @@ export async function handoffHostLocked(requested: HandoffHostOptions): Promise<
 	}
 }
 
-function downgradeRefusal(options: HandoffHostOptions, host: HostProtocolInfo): HandoffResult | undefined {
+function downgradeRefusal(
+	options: HandoffHostOptions,
+	host: HostProtocolInfo,
+	successor: EngineBuildIdentity | undefined,
+): HandoffResult | undefined {
 	if (options.allowDowngrade === true || host.engineOrdinal === undefined) return undefined;
 	const running = engineIdentityOf(host.engineVersion ?? "", host.engineOrdinal);
-	const detail = olderEngineDetail(options.successorEngine ?? engineBuildIdentity(), running);
+	const detail =
+		successor === undefined
+			? `the successor binary did not report its engine, so it cannot be ordered against the running host's ${running.text}`
+			: olderEngineDetail(successor, running);
 	return detail === undefined ? undefined : { action: "refuse", reason: "older_engine", upgradeable: false, detail };
 }
 
@@ -229,14 +242,17 @@ function downgradeRefusal(options: HandoffHostOptions, host: HostProtocolInfo): 
 async function hostAdmission(
 	options: HandoffHostOptions,
 	host: HostProtocolInfo,
+	successorEngine: EngineBuildIdentity | undefined,
+	paths: HostDaemonPaths,
 ): Promise<HeldAdmission | HandoffResult | undefined> {
 	if (host.lifecycle === "unresponsive") return undefined;
+	const downgradeConsent =
+		options.allowDowngrade === true && host.instanceId !== undefined
+			? await grantDowngradeConsent(generationPaths(paths, host.instanceId).dir)
+			: undefined;
 	const outcome = await requestHandoffAdmission(
 		options.socket,
-		{
-			successorEngine: options.successorEngine ?? engineBuildIdentity(),
-			allowDowngrade: options.allowDowngrade === true,
-		},
+		{ successorEngine, ...(downgradeConsent !== undefined && { downgradeConsent }) },
 		HANDOFF_PROBE_TIMEOUT_MS,
 	);
 	if (outcome.admitted) return outcome.admission;

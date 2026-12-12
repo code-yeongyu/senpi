@@ -184,6 +184,11 @@ export function recordDrainOverdue(daemonDir: string, generation: string, draini
  * Losing the public entry IS a drain request: nothing can reach this supervisor by path any more, and
  * the handoff that replaced it may never have signalled (#1893). A name that was deleted rather than
  * taken over is the same loss with nobody serving the path (#1961).
+ *
+ * Except into an older engine (senpi#7044): a generation that took the name and ANSWERS with an engine older than
+ * this one, or one it cannot order, is not handed this generation's sessions by the loss alone. It keeps serving the
+ * connections it holds and drains only when asked: its admitted handoff (an operator's downgrade among them), or an
+ * operator's `host stop --drain`. A replacer that does not answer is still the #1893 shape and drains as before.
  */
 export function drainOnPublicSocketLoss(
 	path: string,
@@ -194,16 +199,39 @@ export function drainOnPublicSocketLoss(
 	pointer?: SupersessionPointer,
 ): () => void {
 	return watchForSupersession({ path, identity, settled, ...(pointer && { pointer }) }, (loss) => {
+		if (loss === "absent") {
+			supervisorLog("the public socket entry is gone; nothing can reach this generation; draining");
+			drain.drain();
+			return;
+		}
 		// A REPLACED entry names a live replacer: the registration and settings this generation
 		// would release on its way out belong to that replacer now (#2536).
-		if (loss === "replaced") onReplaced();
-		supervisorLog(
-			loss === "absent"
-				? "the public socket entry is gone; nothing can reach this generation; draining"
-				: "another generation owns the public socket; draining this one",
-		);
-		drain.drain();
+		onReplaced();
+		void replacerDowngrade(path).then((detail) => {
+			if (detail !== undefined) {
+				supervisorLog(
+					`another generation owns the public socket but ${detail}; still serving this generation's connections (it drains for an admitted handoff or host stop --drain)`,
+				);
+				return;
+			}
+			supervisorLog("another generation owns the public socket; draining this one");
+			drain.drain();
+		});
 	});
+}
+
+/**
+ * Why this generation must not drain into whoever now answers at `path`, or `undefined`. The socket client is loaded
+ * here, on a lost entry only (rpc `AGENTS.md`); a check that fails to run is no evidence and drains as before.
+ */
+async function replacerDowngrade(path: string): Promise<string | undefined> {
+	try {
+		const { readPublicSocketOwner, replacerDowngradeDetail } = await import("./host-public-owner.ts");
+		return replacerDowngradeDetail(await readPublicSocketOwner(path));
+	} catch (cause) {
+		supervisorLog(`could not read the engine of the generation that took the public socket: ${errorMessage(cause)}`);
+		return undefined;
+	}
 }
 
 const CHILD_IDENTITY_TICK_MS = 500;

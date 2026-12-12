@@ -5,12 +5,9 @@
 // drains for a handoff only when that grant is presented back (`drain_for_handoff`); a bare SIGUSR1 is ignored and
 // logged. Every case runs against a real supervised host; explicit operator stops keep working.
 import { spawnSync } from "node:child_process";
-import { watch } from "node:fs";
-import { readFile, rm } from "node:fs/promises";
-import { dirname } from "node:path";
+import { rm } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { type EngineBuildIdentity, engineBuildIdentityFrom } from "../../../src/core/engine-build-identity.ts";
-import { createHostDaemonPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { ensureHost } from "../../../src/modes/rpc/host-ensure.ts";
 import { handoffHost } from "../../../src/modes/rpc/host-handoff.ts";
 import { signalGeneration, stopHost } from "../../../src/modes/rpc/host-stop.ts";
@@ -24,6 +21,7 @@ import {
 	waitForPidGone,
 	type WireRecord,
 } from "../../helpers/rpc-generation-support.ts";
+import { daemonLogOf, logMatches, waitForLog } from "../../helpers/host-daemon-log-wait.ts";
 import { connect, dataOf, type HandoverRig, startHandoverRig } from "../../helpers/rpc-idle-handover-support.ts";
 import { probeSandboxHost } from "../../helpers/rpc-sandbox-host.ts";
 import { skipWithoutSupervisedHost } from "../../helpers/supervised-host-prerequisite.ts";
@@ -57,33 +55,7 @@ function admit(id: string, engine: EngineBuildIdentity): WireRecord {
 }
 
 function stderrLog(host: HandoverRig): string {
-	return createHostDaemonPaths({ socket: host.qa.socket, agentDir: host.qa.agentDir }).stderrLog;
-}
-
-async function logMatches(file: string, pattern: RegExp): Promise<number> {
-	const text = await readFile(file, "utf8").catch(() => "");
-	return text.match(pattern)?.length ?? 0;
-}
-
-/** Resolves once `file` holds at least `count` matches of `pattern`: the host has handled what it logs. */
-async function waitForLog(file: string, pattern: RegExp, count: number, timeoutMs = 20_000): Promise<void> {
-	const watcher = watch(dirname(file), { persistent: false });
-	try {
-		const deadline = Date.now() + timeoutMs;
-		while ((await logMatches(file, pattern)) < count) {
-			const left = deadline - Date.now();
-			if (left <= 0) throw new Error(`${file} never logged ${count}x ${pattern}`);
-			await new Promise<void>((resolve) => {
-				const timer = setTimeout(resolve, Math.min(left, 500));
-				watcher.once("change", () => {
-					clearTimeout(timer);
-					resolve();
-				});
-			});
-		}
-	} finally {
-		watcher.close();
-	}
+	return daemonLogOf(host.qa);
 }
 
 /** The supervisor's host child: the one process whose parent is the supervisor. */
@@ -190,7 +162,6 @@ describe.skipIf(skipWithoutSupervisedHost("7044-refused-requester-cannot-drain")
 				agentDir: host.qa.agentDir,
 				hostArgs: [...host.buildB.hostArgs],
 				env: generationEnv(host.qa),
-				successorEngine: NEWER,
 				_test: { launch: supervisorLaunch, readinessTimeoutMs: 20_000 },
 			});
 

@@ -28,18 +28,26 @@ export type HandoffAdmissionOutcome =
 	| { readonly admitted: true; readonly admission: HeldAdmission }
 	| { readonly admitted: false; readonly refused: "older_engine" | "not_admitted"; readonly detail: string };
 
+/**
+ * `successorEngine`: the engine the successor binary reported, absent when it reported none (the host then refuses unless
+ * the downgrade is allowed). `downgradeConsent`: the nonce of the operator's consent this requester recorded in the
+ * running generation's directory; only with it does the request say `allow_downgrade`.
+ */
 export async function requestHandoffAdmission(
 	socket: string,
-	terms: { readonly successorEngine: EngineBuildIdentity; readonly allowDowngrade: boolean },
+	terms: { readonly successorEngine: EngineBuildIdentity | undefined; readonly downgradeConsent?: string },
 	timeoutMs: number,
 ): Promise<HandoffAdmissionOutcome> {
+	const { successorEngine, downgradeConsent } = terms;
 	const { kept, answer } = await connectAndAsk(
 		socket,
 		{
 			id: ADMISSION_REQUEST_ID,
 			type: ADMIT_HANDOFF_COMMAND,
-			successor_engine: { text: terms.successorEngine.text, ordinal: terms.successorEngine.ordinal },
-			...(terms.allowDowngrade && { allow_downgrade: true }),
+			...(successorEngine !== undefined && {
+				successor_engine: { text: successorEngine.text, ordinal: successorEngine.ordinal },
+			}),
+			...(downgradeConsent !== undefined && { allow_downgrade: true, downgrade_consent: downgradeConsent }),
 		},
 		timeoutMs,
 		true,

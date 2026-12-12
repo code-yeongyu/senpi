@@ -6,11 +6,18 @@
  * is not enough: a requester that ignores a refusal must not be able to drain the host anyway. Two records give the
  * host that say, and only the second one drains:
  *
- * - `admit_handoff { successor_engine, allow_downgrade? }` asks before a requester spawns anything. The host answers
- *   with the same ordering rule its idle handover applies (`olderEngineDetail`, senpi CalVer only). An admission is a
- *   GRANT: `{ admitted: true, admission_id, expires_in_ms }`, held for the connection it was asked on.
+ * - `admit_handoff { successor_engine, allow_downgrade?, downgrade_consent? }` asks before a requester spawns anything.
+ *   The host answers with the same ordering rule its idle handover applies (`olderEngineDetail`, senpi CalVer only). An
+ *   admission is a GRANT: `{ admitted: true, admission_id, expires_in_ms }`, held for the connection it was asked on and
+ *   BOUND to the engine it admitted. `allow_downgrade` counts only with the operator's consent record in this
+ *   generation's directory (`host-downgrade-consent.ts`); without it the flag is ignored, logged, and the successor is
+ *   judged like any other.
  * - `drain_for_handoff { admission_id }` is the drain request itself. It is honoured only for the live grant of the
  *   connection it arrives on, and uses that grant up; anything else is refused `unknown_admission` and drains nothing.
+ *   The stated engine is then checked against the real one: the generation that now answers on the public socket must
+ *   report the engine the grant admitted (`host-public-owner.ts`), or the drain is refused `successor_mismatch`. A host
+ *   still answering its public socket itself (no successor took it: an ensure retiring a flat-record host) drains only
+ *   while it holds no session.
  *
  * The grant is bound to the CONNECTION, because a signal carries nothing: SIGUSR1 cannot say which admission it acts on
  * and any process of the same user can send one, so a host that answers these records ignores a bare SIGUSR1
@@ -25,6 +32,7 @@
 import { randomUUID } from "node:crypto";
 import { type EngineBuildIdentity, engineIdentityOf, olderEngineDetail } from "../../core/engine-build-identity.ts";
 import { parseEngineOrdinal } from "./host-protocol-info.ts";
+import type { PublicSocketOwner } from "./host-public-owner.ts";
 
 export const ADMIT_HANDOFF_COMMAND = "admit_handoff";
 export const DRAIN_FOR_HANDOFF_COMMAND = "drain_for_handoff";
@@ -46,10 +54,14 @@ export type HandoffAdmission =
 	| { readonly admitted: true }
 	| { readonly refused: "older_engine" | "invalid_request"; readonly detail: string };
 
-/** The host's verdict on a successor engine a requester stated, judged against this host's own `engine`. */
+/**
+ * The host's verdict on a successor engine a requester stated, judged against this host's own `engine`.
+ * `downgradeAuthorized`: the request said `allow_downgrade` AND presented the operator's consent.
+ */
 export function judgeHandoffAdmission(
 	record: Readonly<Record<string, unknown>>,
 	engine: EngineBuildIdentity,
+	downgradeAuthorized: boolean,
 ): HandoffAdmission {
 	const allowDowngrade = record.allow_downgrade;
 	if (allowDowngrade !== undefined && typeof allowDowngrade !== "boolean") {
@@ -59,7 +71,7 @@ export function judgeHandoffAdmission(
 	if (successor === null) {
 		return { refused: "invalid_request", detail: "successor_engine must be { text, ordinal: [y, m, d, n, epoch] }" };
 	}
-	if (allowDowngrade === true) return { admitted: true };
+	if (downgradeAuthorized) return { admitted: true };
 	const detail =
 		successor === undefined
 			? `the requester did not state its successor's engine, so it cannot be proven not older than this host's ${engine.text}`
@@ -73,6 +85,12 @@ export interface HandoffAdmissionHooks {
 	/** Starts the drain; called once per grant used up, after its answer is delivered. */
 	readonly drain: () => void;
 	readonly log: (line: string) => void;
+	/** Whether `nonce` names the operator's fresh downgrade consent in this generation's directory; uses it up. */
+	readonly consent: (nonce: unknown) => Promise<boolean>;
+	/** Who answers on this host's public socket now: `self` while it is still this host. */
+	readonly publicOwner: () => Promise<(PublicSocketOwner & { readonly self: boolean }) | undefined>;
+	/** The sessions this host holds; it drains with no successor in place only when there are none. */
+	readonly sessionCount: () => number;
 	/** The clock grants expire on; tests move it. */
 	readonly now?: () => number;
 }
@@ -80,7 +98,8 @@ export interface HandoffAdmissionHooks {
 interface Grant {
 	readonly id: string;
 	readonly expiresAt: number;
-	readonly successor: string;
+	/** The engine admitted; `undefined` only for an operator's downgrade whose binary stated none. */
+	readonly engine: EngineBuildIdentity | undefined;
 }
 
 /** The grants this host issued, one per connection: asking again on a connection replaces what it held. */
@@ -93,21 +112,28 @@ export class HostHandoffAdmissions {
 	}
 
 	/** The answer to an `admit_handoff` record received on `connection`. A refusal clears what the connection held. */
-	admit(record: Readonly<Record<string, unknown>>, connection: string): Record<string, unknown> {
+	async admit(record: Readonly<Record<string, unknown>>, connection: string): Promise<Record<string, unknown>> {
 		const { engine, log } = this.hooks;
-		const verdict = judgeHandoffAdmission(record, engine);
+		const authorized = record.allow_downgrade === true && (await this.hooks.consent(record.downgrade_consent));
+		if (record.allow_downgrade === true && !authorized) {
+			log(
+				"allow_downgrade ignored: no operator consent in this generation's directory backs it (only an operator's host handoff --allow-downgrade records one); judging the successor engine as stated",
+			);
+		}
+		const verdict = judgeHandoffAdmission(record, engine, authorized);
 		if ("refused" in verdict) {
 			this.grants.delete(connection);
 			log(`handoff admission refused (${verdict.refused}): ${verdict.detail}`);
 			return answer(record, verdict);
 		}
-		const successor = parseWireEngine(record.successor_engine)?.text ?? "unstated";
-		const grant = { id: randomUUID(), expiresAt: this.now() + HANDOFF_ADMISSION_TTL_MS, successor };
+		const successor = parseWireEngine(record.successor_engine) ?? undefined;
+		const grant = { id: randomUUID(), expiresAt: this.now() + HANDOFF_ADMISSION_TTL_MS, engine: successor };
 		this.grants.set(connection, grant);
+		const stated = successor?.text ?? "unstated";
 		log(
-			record.allow_downgrade === true
-				? `handoff admitted by allow_downgrade: successor engine ${successor} replaces this host's ${engine.text} (admission ${grant.id})`
-				: `handoff admitted: successor engine ${successor} (admission ${grant.id})`,
+			authorized
+				? `handoff admitted by the operator's allow_downgrade: successor engine ${stated} replaces this host's ${engine.text} (admission ${grant.id})`
+				: `handoff admitted: successor engine ${stated} (admission ${grant.id})`,
 		);
 		return answer(record, { admitted: true, admission_id: grant.id, expires_in_ms: HANDOFF_ADMISSION_TTL_MS });
 	}
@@ -134,9 +160,33 @@ export class HostHandoffAdmissions {
 			return;
 		}
 		this.grants.delete(connection);
-		this.hooks.log(`draining for the admitted handoff ${grant.id} (successor engine ${grant.successor})`);
+		const mismatch = await this.successorMismatch(grant);
+		if (mismatch !== undefined) {
+			this.hooks.log(`drain_for_handoff refused for admission ${grant.id}: ${mismatch}; still serving`);
+			await deliver(answer(record, { refused: "successor_mismatch", detail: mismatch }));
+			return;
+		}
+		this.hooks.log(
+			`draining for the admitted handoff ${grant.id} (successor engine ${grant.engine?.text ?? "unstated"})`,
+		);
 		await deliver(answer(record, { draining: true }));
 		this.hooks.drain();
+	}
+
+	/** Why the generation now on the public socket is not the one `grant` admitted, or `undefined` when it is. */
+	private async successorMismatch(grant: Grant): Promise<string | undefined> {
+		const owner = await this.hooks.publicOwner();
+		if (owner === undefined)
+			return "nothing answers on the public socket, so no successor can be shown to run the admitted engine";
+		if (owner.self) {
+			const sessions = this.hooks.sessionCount();
+			return sessions === 0
+				? undefined
+				: `no successor owns the public socket yet and this host holds ${sessions} session${sessions === 1 ? "" : "s"}`;
+		}
+		if (grant.engine === undefined) return undefined;
+		if (owner.engine !== undefined && sameEngine(owner.engine, grant.engine)) return undefined;
+		return `the generation that took the public socket reports engine ${owner.engine?.text ?? "none"}, not the ${grant.engine.text} this host admitted`;
 	}
 
 	/** A connection that ended takes its grant with it. */
@@ -152,6 +202,10 @@ export class HostHandoffAdmissions {
 /** What a host that cannot hand off answers to either record: there is no drain to admit. */
 export function handoffUnsupportedAnswer(record: Readonly<Record<string, unknown>>): Record<string, unknown> {
 	return answer(record, { refused: "handoff_unsupported", detail: "this host cannot drain into a successor" });
+}
+
+function sameEngine(a: EngineBuildIdentity, b: EngineBuildIdentity): boolean {
+	return a.text === b.text && a.ordinal.every((part, index) => part === b.ordinal[index]);
 }
 
 function answer(record: Readonly<Record<string, unknown>>, data: Record<string, unknown>): Record<string, unknown> {

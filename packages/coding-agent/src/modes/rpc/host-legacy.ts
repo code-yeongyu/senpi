@@ -172,7 +172,7 @@ async function askToDrain(host: LegacyHost, support: "admitted" | "legacy"): Pro
 	}
 	const outcome = await requestHandoffAdmission(
 		host.socket,
-		{ successorEngine: engineBuildIdentity(), allowDowngrade: false },
+		{ successorEngine: engineBuildIdentity() },
 		LEGACY_PROBE_TIMEOUT_MS,
 	);
 	if (!outcome.admitted) {

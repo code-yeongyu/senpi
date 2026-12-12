@@ -239,7 +239,8 @@ describe.skipIf(process.platform === "win32")("attached generation supersession"
 
 	it("announces when the socket is replaced without a drain signal", async () => {
 		const r = await rig();
-		const intruder = createServer((socket) => socket.end());
+		// Reads what it is sent and answers nothing, so the probe of its engine finds none and the generation drains.
+		const intruder = createServer((socket) => socket.resume().end());
 		const socket = join(r.qa.root, "replacement.sock");
 		await new Promise<void>((resolve) => intruder.listen(socket, resolve));
 		cleanups.push(() => new Promise<void>((resolve) => intruder.close(() => resolve())));

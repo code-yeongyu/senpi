@@ -2142,13 +2142,21 @@ Three guards decide whether a handoff is attempted at all, and all of them fail 
   successor therefore cannot be proven not older (senpi#7040); `detail` names both engines. An `ensure` with the
   upgrade policy keeps such a host and writes one `engine order uncomparable` line to stderr. `allowDowngrade` (`host handoff --allow-downgrade`)
   is the caller's explicit consent and skips the check. A host that advertises no ordinal is not judged.
+  The successor engine judged is the one the launch about to be spawned reports for itself (senpi#7044): the requester
+  first runs that launch with the report-only supervisor argv `--report-engine`, which prints `{ text, ordinal }` as one
+  JSON line and starts nothing. A binary that gives no such answer (one from before the argv exits 2) has an unknown
+  engine, refused `older_engine` like an older one unless the downgrade is allowed.
 - The running host admits the handoff itself (senpi#7044). A host that advertises `handoff_admission` is asked
-  `admit_handoff { successor_engine: { text, ordinal }, allow_downgrade? }` on its public socket after every check
+  `admit_handoff { successor_engine?: { text, ordinal }, allow_downgrade?, downgrade_consent? }` on its public socket after every check
   above passed and before anything is spawned. The host judges the successor's engine against its own by the same
   rule, and answers with `success: true` whatever the verdict: `{ admitted: true }`, or
   `{ refused: "older_engine", detail }` for an older successor, a pair it cannot order, or a request that states no
-  engine (`{ refused: "invalid_request", detail }` for a malformed one). `allow_downgrade: true` is admitted. Each
-  verdict is one host log line, and an admission by `allow_downgrade` names both engines. `handoffHost` maps a refusal
+  engine (`{ refused: "invalid_request", detail }` for a malformed one). `allow_downgrade: true` is admitted only with
+  the operator's consent: `host handoff --allow-downgrade` writes `downgrade-consent.json` (a nonce and a time) into
+  the running generation's directory before it asks and presents the nonce as `downgrade_consent`; the host honours
+  the flag only for a fresh (120 s) record in its own generation directory naming that nonce, and uses it up. Without
+  it the flag is ignored, logged (`allow_downgrade ignored`), and the successor judged as stated. Each verdict is one
+  host log line, and an admission by the operator's `allow_downgrade` names both engines. `handoffHost` maps a refusal
   to `older_engine`, and a missing or unusable answer to `not_admitted`; the host keeps its pid and every session.
   An admission is a GRANT: `{ admitted: true, admission_id, expires_in_ms }`, held by the host for the connection it
   was asked on. It is single-use, expires after `expires_in_ms` (the successor start it admitted, plus a margin), and
@@ -2156,7 +2164,14 @@ Three guards decide whether a handoff is attempted at all, and all of them fail 
   that connection open while it starts the successor and, once the successor owns the socket, sends
   `drain_for_handoff { admission_id }` over it. The host drains only for the live grant of the connection the request
   arrives on (`{ draining: true }`); any other id, an expired or used grant, or a grant of another connection is
-  refused `{ refused: "unknown_admission", detail }` and drains nothing. A host that cannot hand off answers either
+  refused `{ refused: "unknown_admission", detail }` and drains nothing. The grant is bound to the engine it admitted:
+  before draining, the host reads `get_protocol_info` from whoever now answers on its public socket, and refuses
+  `{ refused: "successor_mismatch", detail }` (keeping its pid and sessions) when that generation reports another
+  engine than the grant admitted, reports none, or does not answer. While the public socket still answers as the host
+  itself (no successor took it), it drains only when it holds no session. Likewise its supervisor, on losing its public
+  entry to a generation that answers with an engine older than its own or one it cannot order, keeps serving its
+  connections instead of draining; only an admitted handoff or `host stop --drain` drains it then. A replacer that does
+  not answer still drains it (senpi#1893). A host that cannot hand off answers either
   record `{ refused: "handoff_unsupported" }`. The host ignores and logs a bare SIGUSR1 that no relayed drain request
   backs, and its supervisor ignores SIGUSR1 altogether, so a requester it refused cannot drain it by signal; an
   operator's `host stop` and `host stop --drain` are unaffected.
@@ -2305,7 +2320,9 @@ owns the operation:
    `older_engine` when its `target_engine` (`{ text, ordinal }`, the requesting CLI's own engine, which the
    successor runs) is older than the host's engine by the generation handoff's rule. A request without
    `target_engine` comes from a CLI before senpi#7018, whose engine predates the guard, and is refused
-   `older_engine` too. `allow_downgrade: true` (`--allow-downgrade`) skips the check;
+   `older_engine` too. `allow_downgrade: true` (`--allow-downgrade`) skips the check only when the request presents
+   the operator's consent (`downgrade_consent`, recorded for the named generation as above); otherwise the flag is
+   ignored and logged. The engine the handoff itself judges is read from the request's `launch`, not `target_engine`;
 2. it starts the successor at once (`handover_switching`) through the generation handoff above, launched from
    the CLI's runtime with the CLI's daemon environment, whatever its sessions are doing (senpi#8345). Nothing
    is refused for the handover: until the successor serves, this host admits work as before. The successor is

@@ -18,7 +18,7 @@ import {
 	parseBeginHandover,
 	withHostIdentity,
 } from "./host-handover-wire.ts";
-import { HostIdleHandover, type HostIdleHandoverOptions } from "./host-idle-handover.ts";
+import { HostIdleHandover, type HostIdleHandoverOptions, type IdleHandoverRequest } from "./host-idle-handover.ts";
 import { type HostInstall, readHostInstall } from "./host-install.ts";
 import type { RpcCommand, RpcResponse } from "./rpc-types.ts";
 import type { ConditionalDrainDecision } from "./host-conditional-drain.ts";
@@ -124,7 +124,7 @@ export class HostCoreGate {
 		if (isRecord(parsed) && (parsed.type === ADMIT_HANDOFF_COMMAND || parsed.type === DRAIN_FOR_HANDOFF_COMMAND)) {
 			const admissions = this.admissions;
 			if (admissions === undefined || connection === undefined) await deliver(handoffUnsupportedAnswer(parsed));
-			else if (parsed.type === ADMIT_HANDOFF_COMMAND) await deliver(admissions.admit(parsed, connection));
+			else if (parsed.type === ADMIT_HANDOFF_COMMAND) await deliver(await admissions.admit(parsed, connection));
 			else await admissions.drain(parsed, connection, deliver);
 			return true;
 		}
@@ -143,8 +143,9 @@ export class HostCoreGate {
 		if (this.handover === undefined) {
 			return beginHandoverResponse(parsed.id, { kind: "refused", reason: "handover_unsupported" });
 		}
-		const request = parseBeginHandover(parsed);
-		if (typeof request === "string") return beginHandoverResponse(parsed.id, request);
+		const parsedRequest = parseBeginHandover(parsed);
+		if (typeof parsedRequest === "string") return beginHandoverResponse(parsed.id, parsedRequest);
+		const request = await this.withAuthorizedDowngrade(parsedRequest, parsed.downgrade_consent);
 		this.installPresent = (await this.currentInstall())?.present;
 		// Settled before `begin` so its claim on the operation stays free of awaits.
 		const detail =
@@ -160,15 +161,30 @@ export class HostCoreGate {
 	}
 
 	/**
-	 * Settles once every `begin_handover` being answered has its answer. A host drains the moment
-	 * its successor takes the socket, and its shutdown waits here so the caller that asked
-	 * is told the outcome instead of reading a closed connection.
+	 * An idle handover's `allow_downgrade` stands only with the operator's consent in this generation's directory
+	 * (senpi#7044); without it the flag is dropped and logged, and the requested engine is judged as stated.
 	 */
+	private async withAuthorizedDowngrade(request: IdleHandoverRequest, nonce: unknown): Promise<IdleHandoverRequest> {
+		if (request.allowDowngrade !== true) return request;
+		const admission = this.hooks.admission;
+		if (admission !== undefined && (await admission.consent(nonce))) return request;
+		admission?.log(
+			`handover ${request.operationId}: allow_downgrade ignored: no operator consent in this generation's directory backs it`,
+		);
+		const { allowDowngrade: _ignored, ...judged } = request;
+		return judged;
+	}
+
 	/** A connection that ended takes the handoff grant it held with it. */
 	connectionClosed(connection: string): void {
 		this.admissions?.release(connection);
 	}
 
+	/**
+	 * Settles once every `begin_handover` being answered has its answer. A host drains the moment
+	 * its successor takes the socket, and its shutdown waits here so the caller that asked
+	 * is told the outcome instead of reading a closed connection.
+	 */
 	async answered(): Promise<void> {
 		while (this.answering.size > 0) await Promise.allSettled([...this.answering]);
 	}

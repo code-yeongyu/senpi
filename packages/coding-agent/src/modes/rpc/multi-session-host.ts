@@ -53,7 +53,9 @@ import { endAfterPeerFin, PendingReplies } from "./host-peer-end.ts";
 import { runAsHostGenerationProcess } from "./host-process-role.ts";
 import { normalizeHostSystemPath } from "./host-system-path.ts";
 import { createEndpointReservations } from "./host-reservations.ts";
-import { hostChildDrainRequestFile } from "./host-stop-intent.ts";
+import { hostChildDrainRequestFile, hostChildGeneration } from "./host-stop-intent.ts";
+import { takeDowngradeConsent } from "./host-downgrade-consent.ts";
+import { readPublicSocketOwner } from "./host-public-owner.ts";
 import { armHostDrainChannels } from "./host-drain-channels.ts";
 import { armHostWatchdog, type HostWatchdogConfig } from "./host-watchdog.ts";
 import { attachJsonlLineReader, MAX_RPC_LINE_CHARACTERS } from "./jsonl.ts";
@@ -522,6 +524,12 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 				engine: engineBuildIdentity(),
 				drain: () => drainChannels.drainForAdmittedHandoff(),
 				log: hostLog,
+				consent: (nonce) => takeDowngradeConsent(hostChildGeneration()?.dir, nonce),
+				publicOwner: async () => {
+					const owner = await readPublicSocketOwner(hostWatchdogBinding()?.publicSocket ?? socketPath);
+					return owner && { ...owner, self: owner.instanceId === hostInstanceId() };
+				},
+				sessionCount: () => router.sessionCount,
 			},
 			...(runtimeBuildId !== undefined && { runtimeBuildId }),
 			installPath: runningInstallPath(),

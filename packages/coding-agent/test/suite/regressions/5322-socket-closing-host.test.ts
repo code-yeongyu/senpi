@@ -1,5 +1,6 @@
 import { once } from "node:events";
-import { createConnection } from "node:net";
+import { rm } from "node:fs/promises";
+import { createConnection, createServer, type Server } from "node:net";
 import { afterEach, expect, it, vi } from "vitest";
 import { engineBuildIdentity } from "../../../src/core/engine-build-identity.ts";
 import { endpoint, type WorkerHostRecord } from "../rpc-host-endpoint.ts";
@@ -47,6 +48,31 @@ async function retainedClient() {
 
 const closing = (code: string) => ({ type: "socket_closing", code, retryable: true });
 
+/**
+ * The successor of a handoff on the host's public socket: it answers `get_protocol_info` with this build's engine, the
+ * engine the host admitted, which the host checks before it drains for the grant (senpi#7044).
+ */
+async function successorOn(socketPath: string): Promise<Server> {
+	const engine = engineBuildIdentity();
+	const server = createServer((socket) => {
+		let buffer = "";
+		socket.on("data", (chunk) => {
+			buffer += chunk.toString("utf8");
+			for (let newline = buffer.indexOf("\n"); newline !== -1; newline = buffer.indexOf("\n")) {
+				const request = JSON.parse(buffer.slice(0, newline)) as { id?: unknown };
+				buffer = buffer.slice(newline + 1);
+				const data = { instanceId: "successor", engineVersion: engine.text, engineOrdinal: engine.ordinal };
+				socket.write(
+					`${JSON.stringify({ id: request.id, type: "response", command: "get_protocol_info", success: true, data })}\n`,
+				);
+			}
+		});
+	});
+	await rm(socketPath, { force: true });
+	await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+	return server;
+}
+
 it("RULING-124 (d) host shutdown: session_closed, then socket_closing host_shutdown, then the close", async () => {
 	const client = await compactClient();
 	try {
@@ -67,13 +93,16 @@ it.skipIf(process.platform === "win32")(
 	"RULING-124 (d) generation handoff: the parked session's record, then socket_closing host_handoff, then the close",
 	async () => {
 		const client = await retainedClient();
+		let successor: Server | undefined;
 		try {
-			// A bare SIGUSR1 no longer drains a host (senpi#7044): it admits the handoff and is shown the admission back.
+			// A bare SIGUSR1 no longer drains a host (senpi#7044): it admits the handoff, the successor takes the public
+			// socket running the admitted engine, and the host is shown the admission back.
 			const engine = engineBuildIdentity();
 			const admitted = await client.wire.request({
 				type: "admit_handoff",
 				successor_engine: { text: engine.text, ordinal: engine.ordinal },
 			});
+			successor = await successorOn(client.host.socketPath);
 			client.wire.send({ type: "drain_for_handoff", admission_id: admitted.data?.admission_id });
 			const records: WorkerHostRecord[] = await client.closed;
 			expect(records.at(-1)).toEqual(closing("host_handoff"));
@@ -82,6 +111,7 @@ it.skipIf(process.platform === "win32")(
 			);
 		} finally {
 			await client.dispose();
+			await new Promise<void>((resolve) => (successor ? successor.close(() => resolve()) : resolve()));
 		}
 	},
 	120_000,

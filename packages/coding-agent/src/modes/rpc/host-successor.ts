@@ -33,7 +33,7 @@ import {
 	writeHostOwner,
 	writeHostSettings,
 } from "./host-daemon-state.ts";
-import type { HandoffHostOptions, HandoffRefusal, HandoffResult } from "./host-handoff.ts";
+import type { HandoffHostOptions, HandoffRefusal, HandoffResult, SuccessorLaunch } from "./host-handoff.ts";
 import type { HeldAdmission } from "./host-handoff-admission-request.ts";
 import { requestPredecessorDrain } from "./host-predecessor-drain.ts";
 import { defaultHostLaunch, PINNED_HOST_CLIENT_CAPABILITIES } from "./host-launch.ts";
@@ -123,10 +123,7 @@ export async function startSuccessor(context: {
 				: []),
 			...(options.hostArgs ?? []),
 		];
-		const launch = (options._test?.launch ?? options.launch)?.(argv) ?? {
-			...defaultHostLaunch(argv),
-			reportsStartup: true,
-		};
+		const launch = successorLaunch(options)(argv);
 		// The successor's own startup attempt (senpi#4602): its controller is created immediately before the spawn.
 		const attempt = beginStartupAttempt({
 			socket: options.socket,
@@ -255,6 +252,15 @@ export async function startSuccessor(context: {
 			detail: cleanupFailure ? `${detail}; ${cleanupFailure}` : detail,
 		};
 	}
+}
+
+/**
+ * How the successor is launched from supervisor argv: the caller's launch, or THIS process's own runtime. The handoff
+ * asks the same launch which engine it runs before anything is spawned (`host-successor-engine.ts`, senpi#7044).
+ */
+export function successorLaunch(options: HandoffHostOptions): (argv: readonly string[]) => SuccessorLaunch {
+	const chosen = options._test?.launch ?? options.launch;
+	return (argv) => chosen?.(argv) ?? { ...defaultHostLaunch(argv), reportsStartup: true };
 }
 
 /** The successor's build as the successor itself reported it on the socket; never this process's build. */

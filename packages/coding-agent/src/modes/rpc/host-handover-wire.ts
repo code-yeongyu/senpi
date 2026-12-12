@@ -140,7 +140,8 @@ export async function performIdleHandover(context: {
 		hostArgs: request.hostArgs,
 		env,
 		expectedRuntimeBuildId: request.targetRuntimeBuildId,
-		...(request.targetEngine !== undefined && { successorEngine: request.targetEngine }),
+		// The successor engine is read from `request.launch` itself, not taken from the request (senpi#7044); an
+		// `allowDowngrade` here is one whose operator consent `HostCoreGate` already verified.
 		...(request.allowDowngrade === true && { allowDowngrade: true }),
 		...(request.policy !== undefined && { policy: request.policy }),
 		launch: (argv) => ({
