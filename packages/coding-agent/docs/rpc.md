@@ -2058,12 +2058,13 @@ client's sessions. A GENERATION HANDOFF replaces the process while its sessions 
    taken over by anything else aborts the handoff: nothing is renamed, nothing is unlinked, and the
    running host keeps serving.
 3. `handoffHost` then registers the successor (its own `generations/<instanceId>/host.pid`, the pointer
-   moved onto it, and `settings.json { socket, generation }`) and sends
-   the predecessor SIGUSR1 = DRAIN: stop accepting, announce `host_superseded` to every connection,
+   moved onto it, and `settings.json { socket, generation }`) and asks
+   the predecessor to DRAIN - a `handoff_admission` host by presenting its grant (`drain_for_handoff`, below), a
+   host from before the grant by SIGUSR1: stop accepting, announce `host_superseded` to every connection,
    park attached and unattached sessions as their turns and requests settle, then exit independently of
    connection occupancy. Clients see `session_closed { reason: "handoff_parked", sessionPath }` before
    their connection closes and reopen with `open_session { sessionPath }` on the successor. Losing
-   ownership of the public socket triggers the same sequence even if SIGUSR1 never arrives.
+   ownership of the public socket triggers the same sequence even if the drain request never arrives.
    When both generations support routing, an `open_session { sessionPath }` on the successor attaches to
    the predecessor's existing writer while its turn runs. Use the returned `sessionId` on that connection:
    session commands and events follow the writer. After the park the same handle addresses the successor's
@@ -2113,7 +2114,8 @@ client's sessions. A GENERATION HANDOFF replaces the process while its sessions 
 Three guards decide whether a handoff is attempted at all, and all of them fail closed:
 
 - The running host must advertise `generation_handoff` or `handoff_admission`. SIGUSR1 TERMINATES a process that
-  installed no handler for it, so a host from before the drain existed is never signalled - `handoffHost` answers
+  installed no handler for it, so a host from before the drain existed is never signalled, and a `handoff_admission`
+  host ignores a bare SIGUSR1 - such a host is asked through its grant instead. Otherwise `handoffHost` answers
   `{ action: "refuse", reason: "handoff_unsupported" }` and `decideHostAction` reports `upgradeable: false`.
 - The registration must prove which process serves the socket (pid + start time, and the record's `socket`
   must be this endpoint) before that process is signalled. Without such a registration a handoff never
@@ -2148,6 +2150,16 @@ Three guards decide whether a handoff is attempted at all, and all of them fail 
   engine (`{ refused: "invalid_request", detail }` for a malformed one). `allow_downgrade: true` is admitted. Each
   verdict is one host log line, and an admission by `allow_downgrade` names both engines. `handoffHost` maps a refusal
   to `older_engine`, and a missing or unusable answer to `not_admitted`; the host keeps its pid and every session.
+  An admission is a GRANT: `{ admitted: true, admission_id, expires_in_ms }`, held by the host for the connection it
+  was asked on. It is single-use, expires after `expires_in_ms` (the successor start it admitted, plus a margin), and
+  ends with that connection; asking again on the connection replaces it and a refusal clears it. The requester keeps
+  that connection open while it starts the successor and, once the successor owns the socket, sends
+  `drain_for_handoff { admission_id }` over it. The host drains only for the live grant of the connection the request
+  arrives on (`{ draining: true }`); any other id, an expired or used grant, or a grant of another connection is
+  refused `{ refused: "unknown_admission", detail }` and drains nothing. A host that cannot hand off answers either
+  record `{ refused: "handoff_unsupported" }`. The host ignores and logs a bare SIGUSR1 that no relayed drain request
+  backs, and its supervisor ignores SIGUSR1 altogether, so a requester it refused cannot drain it by signal; an
+  operator's `host stop` and `host stop --drain` are unaffected.
   Such a host does NOT advertise `generation_handoff`: a client from before the admission acts only on that name, so
   it refuses `handoff_unsupported` and spawns or signals nothing. A host that advertises only `generation_handoff`
   cannot be asked and is judged by the requester alone.
@@ -2166,7 +2178,7 @@ handoff ATTACHES to the running host - an upgrade that cannot happen never becom
 `ensureHost` also takes `hostArgs` (CLI arguments forwarded through the supervisor to the host process) and
 `env` (a `null` value removes an inherited variable) as public options.
 
-A generation also drains WITHOUT being asked. The SIGUSR1 above can fail to arrive - an owner whose
+A generation also drains WITHOUT being asked. The drain request above can fail to arrive - an owner whose
 registration cannot be proven is never signalled, a client that binds its own entry over the public path
 sends nothing at all, and a wedged process can miss the signal it was sent - and the superseded generation
 then holds its retained sessions and their path claims for as long as it lives, while no client can reach it
@@ -2206,10 +2218,12 @@ The request needs no signal and is the same on every platform:
    described under [Generation handoff](#generation-handoff-handoffhost-probehost-stophost): stop admitting, park each session as it
    settles, release its claims, exit once nothing is attached. It relays the drain to its host child through
    `generations/<instanceId>/host-drain-request.json`, which the child polls (on POSIX SIGUSR1 still follows as
-   an immediate wake).
+   an immediate wake; the child drains on it only when a relayed request backs it). When that directory cannot
+   take the relay, the supervisor writes it into its own private directory, which the child reads on the wake.
 
+A generation only a flat record proves is asked through the drain request of the instance its endpoint answers as.
 A generation without the marker - one from before the request existed - is drained by SIGUSR1 as before, and only
-on POSIX, when the endpoint advertises `generation_handoff` or `handoff_admission` AND answers as the named instance; otherwise the
+on POSIX, when the endpoint advertises `generation_handoff` AND answers as the named instance; otherwise the
 answer is `drain_unsupported`. The answer is `{ action: "drained", pid, instanceId }`; with `waitMs` it also
 carries `exited`, `true` once the generation's process is gone (or its pid names another process) within the
 bound, `false` otherwise - an identity that cannot be read is not an exit. A client that did not wait learns the
@@ -2372,9 +2386,12 @@ stamps as `socket`, or, when unstamped, the agent directory's default socket `<a
 pid and start time must match the live process, so a recycled pid proves nothing:
 
 - `stopHost({ drain: true })` (`host stop --drain`) accepts it when that endpoint is the target socket and
-  the host advertises `generation_handoff` or `handoff_admission`, and sends the drain. A hard stop still needs a layout-2 owner.
+  the host advertises `generation_handoff` or `handoff_admission`, and sends the drain (a drain request for a
+  `handoff_admission` host, SIGUSR1 for a `generation_handoff` one). A hard stop still needs a layout-2 owner.
 - An ensure on ANY endpoint of the agent directory drains a live legacy host and waits for it to exit when
   its endpoint answers with `generation_handoff` or `handoff_admission` and `list_sessions` (workers included) lists no session.
+  A `handoff_admission` host is asked for the grant a handoff of this build would get and shown it back; when it
+  refuses this build, the ensure refuses `legacy_host`.
   Otherwise it refuses `legacy_host`, and the CLI refusal carries `detail`: the pid, its endpoint, how many
   sessions it holds and the `host stop --drain --socket <endpoint>` that retires it.
 - A handoff (`host handoff`, and an ensure's upgrade) on an endpoint no layout-2 record proves counts the

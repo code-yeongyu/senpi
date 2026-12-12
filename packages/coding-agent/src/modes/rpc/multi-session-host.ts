@@ -53,7 +53,8 @@ import { endAfterPeerFin, PendingReplies } from "./host-peer-end.ts";
 import { runAsHostGenerationProcess } from "./host-process-role.ts";
 import { normalizeHostSystemPath } from "./host-system-path.ts";
 import { createEndpointReservations } from "./host-reservations.ts";
-import { hostChildDrainRequestFile, watchDrainRequest } from "./host-stop-intent.ts";
+import { hostChildDrainRequestFile } from "./host-stop-intent.ts";
+import { armHostDrainChannels } from "./host-drain-channels.ts";
 import { armHostWatchdog, type HostWatchdogConfig } from "./host-watchdog.ts";
 import { attachJsonlLineReader, MAX_RPC_LINE_CHARACTERS } from "./jsonl.ts";
 import { MachineOpHandler } from "./machine-op/handler.ts";
@@ -346,7 +347,7 @@ export function createHostCore(
 			return;
 		}
 		if (writer.handleMcpForm(parsed)) return;
-		if (await gate.intercept(parsed, (answer) => writer.enqueueControl(answer))) return;
+		if (await gate.intercept(parsed, (answer) => writer.enqueueControl(answer), connection)) return;
 		const shapeError = rpcCommandShapeError(parsed);
 		if (shapeError) {
 			await writer.enqueueControl(parseError(shapeError));
@@ -378,6 +379,8 @@ export function createHostCore(
 		machineOps,
 		handover: gate.handover,
 		handoverAnswered: () => gate.answered(),
+		/** A connection that ended gives up the handoff grant it held (senpi#7044). */
+		connectionClosed: (connection: string) => gate.connectionClosed(connection),
 		/** The in-process registry's `warm`; the worker registry has none. */
 		warm: "warm" in registry ? registry.warm : undefined,
 		/**
@@ -466,7 +469,7 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 	}
 	const canHandOver = runtimeBuildId !== undefined && process.platform !== "win32";
 	const trim = createZeroSessionTrim(writer, () => router.sessionCount);
-	const { router, handle, handoverAnswered, warm, machineOps } = createHostCore(
+	const { router, handle, handoverAnswered, connectionClosed, warm, machineOps } = createHostCore(
 		options,
 		writer,
 		[
@@ -515,7 +518,11 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 			// A draining predecessor parks its retained sessions for the successor and must not reopen
 			// them into its own registry (senpi#3282). Gate the reopen watch on not draining.
 			shouldReopenParked: () => !draining,
-			admission: { engine: engineBuildIdentity(), log: hostLog },
+			admission: {
+				engine: engineBuildIdentity(),
+				drain: () => drainChannels.drainForAdmittedHandoff(),
+				log: hostLog,
+			},
 			...(runtimeBuildId !== undefined && { runtimeBuildId }),
 			installPath: runningInstallPath(),
 			...(canHandOver && {
@@ -666,6 +673,7 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 			const incarnation = writer.connectionContext.transportOf(id)?.ownerId;
 			writer.unregisterConnection(id);
 			connections.delete(id);
+			connectionClosed(id);
 			occupancy.release(socket);
 			occupancyWatch.forget(id);
 			// A socket that dies without close_session still owns its sessions' attachments
@@ -808,10 +816,9 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 			? socketEntryReplaced(socketPath, boundIdentity)
 			: socketEntryReplaced(supervisorPublicSocketPath, supervisorPublicIdentity);
 	registerShutdownSignals(shutdown);
-	if (process.platform !== "win32") process.on("SIGUSR1", drainForHandoff);
-	// The supervisor's signal-free relay, the drain channel every platform shares (#3653).
-	const drainRequestFile = hostChildDrainRequestFile();
-	if (drainRequestFile !== undefined) watchDrainRequest(drainRequestFile, drainForHandoff);
+	// The supervisor's signal-free relay is the drain channel every platform shares (#3653); SIGUSR1 only wakes it, and
+	// a handoff drains this host only through the grant it issued (senpi#7044).
+	const drainChannels = armHostDrainChannels({ drain: drainForHandoff, draining: () => draining, log: hostLog });
 	// Arm before listen: a supervisor death during the listen transition must
 	// still close the child and clean its private endpoint.
 	const watchdog =

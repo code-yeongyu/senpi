@@ -24,6 +24,7 @@ import {
 } from "../../helpers/rpc-generation-support.ts";
 import { connect, dataOf, type HandoverRig, startHandoverRig } from "../../helpers/rpc-idle-handover-support.ts";
 import { probeSandboxHost } from "../../helpers/rpc-sandbox-host.ts";
+import { skipWithoutSupervisedHost } from "../../helpers/supervised-host-prerequisite.ts";
 
 const OLDER: EngineBuildIdentity = engineBuildIdentityFrom({ version: "2000.1.1" });
 const NEWER: EngineBuildIdentity = engineBuildIdentityFrom({ version: "2999.1.1" });
@@ -59,60 +60,65 @@ async function rig(label: string): Promise<HandoverRig> {
 	return started;
 }
 
-describe.skipIf(process.platform === "win32")("the running host admits or refuses a handoff itself", () => {
-	it.each([
-		["an older engine", OLDER],
-		["an engine stated as an omo version", OMO_VERSION],
-		["no engine at all", undefined],
-	])("refuses a successor on %s and keeps its pid and sessions", async (_label, engine) => {
-		const host = await rig("veto");
-		const caller = await connect(host, peers);
-		const sessionId = openedSessionId(await caller.request({ id: "open", type: "open_session", cwd: host.qa.cwd }));
+describe.skipIf(skipWithoutSupervisedHost("7044-incumbent-handoff-veto"))(
+	"the running host admits or refuses a handoff itself",
+	() => {
+		it.each([
+			["an older engine", OLDER],
+			["an engine stated as an omo version", OMO_VERSION],
+			["no engine at all", undefined],
+		])("refuses a successor on %s and keeps its pid and sessions", async (_label, engine) => {
+			const host = await rig("veto");
+			const caller = await connect(host, peers);
+			const sessionId = openedSessionId(
+				await caller.request({ id: "open", type: "open_session", cwd: host.qa.cwd }),
+			);
 
-		const answer = dataOf(await caller.request(admitHandoff(engine)));
+			const answer = dataOf(await caller.request(admitHandoff(engine)));
 
-		expect(answer).toMatchObject({ refused: "older_engine" });
-		expect(answer.detail).toEqual(expect.any(String));
-		const after = await probeSandboxHost(host.qa);
-		expect(after?.instanceId).toBe(host.instanceId);
-		expect(processAlive(host.firstPid)).toBe(true);
-		expect(await caller.request({ id: "state", type: "get_state", sessionId })).toMatchObject({ success: true });
-	});
-
-	it("admits a newer or equal successor, and an older one only with allow_downgrade", async () => {
-		const host = await rig("admit");
-		const caller = await connect(host, peers);
-
-		expect(dataOf(await caller.request(admitHandoff(NEWER)))).toMatchObject({ admitted: true });
-		expect(dataOf(await caller.request(admitHandoff(engineBuildIdentity())))).toMatchObject({ admitted: true });
-		expect(dataOf(await caller.request(admitHandoff(OLDER, { allow_downgrade: true })))).toMatchObject({
-			admitted: true,
-		});
-	});
-
-	it("advertises handoff_admission, not the generation_handoff a client from before the fix acts on", async () => {
-		const host = await rig("caps");
-
-		const capabilities = (await probeSandboxHost(host.qa))?.capabilities ?? [];
-
-		expect(capabilities).toContain("handoff_admission");
-		expect(capabilities).not.toContain("generation_handoff");
-	});
-
-	it("still hands off to a newer engine through the admission", async () => {
-		const host = await rig("legit");
-
-		const result = await handoffHost({
-			socket: host.qa.socket,
-			agentDir: host.qa.agentDir,
-			hostArgs: [...host.buildB.hostArgs],
-			env: generationEnv(host.qa),
-			successorEngine: NEWER,
-			_test: { launch: supervisorLaunch, readinessTimeoutMs: 20_000 },
+			expect(answer).toMatchObject({ refused: "older_engine" });
+			expect(answer.detail).toEqual(expect.any(String));
+			const after = await probeSandboxHost(host.qa);
+			expect(after?.instanceId).toBe(host.instanceId);
+			expect(processAlive(host.firstPid)).toBe(true);
+			expect(await caller.request({ id: "state", type: "get_state", sessionId })).toMatchObject({ success: true });
 		});
 
-		expect(result).toMatchObject({ action: "handoff" });
-		if (result.action === "handoff") pids.push(result.pid);
-		expect((await probeSandboxHost(host.qa))?.instanceId).not.toBe(host.instanceId);
-	});
-});
+		it("admits a newer or equal successor, and an older one only with allow_downgrade", async () => {
+			const host = await rig("admit");
+			const caller = await connect(host, peers);
+
+			expect(dataOf(await caller.request(admitHandoff(NEWER)))).toMatchObject({ admitted: true });
+			expect(dataOf(await caller.request(admitHandoff(engineBuildIdentity())))).toMatchObject({ admitted: true });
+			expect(dataOf(await caller.request(admitHandoff(OLDER, { allow_downgrade: true })))).toMatchObject({
+				admitted: true,
+			});
+		});
+
+		it("advertises handoff_admission, not the generation_handoff a client from before the fix acts on", async () => {
+			const host = await rig("caps");
+
+			const capabilities = (await probeSandboxHost(host.qa))?.capabilities ?? [];
+
+			expect(capabilities).toContain("handoff_admission");
+			expect(capabilities).not.toContain("generation_handoff");
+		});
+
+		it("still hands off to a newer engine through the admission", async () => {
+			const host = await rig("legit");
+
+			const result = await handoffHost({
+				socket: host.qa.socket,
+				agentDir: host.qa.agentDir,
+				hostArgs: [...host.buildB.hostArgs],
+				env: generationEnv(host.qa),
+				successorEngine: NEWER,
+				_test: { launch: supervisorLaunch, readinessTimeoutMs: 20_000 },
+			});
+
+			expect(result).toMatchObject({ action: "handoff" });
+			if (result.action === "handoff") pids.push(result.pid);
+			expect((await probeSandboxHost(host.qa))?.instanceId).not.toBe(host.instanceId);
+		});
+	},
+);

@@ -9,17 +9,23 @@
  *      has no right to unlink - and only renames its own entry over the public path once
  *      its host answers, and only while that path still holds the exact socket this
  *      handoff was decided against (`--replace <dev>:<ino>`);
- *   2. the predecessor is then asked to DRAIN with SIGUSR1: it stops accepting, keeps
- *      every connection it is already proxying, parks each retained session as its turn
- *      settles, and exits through its ordinary idle path;
+ *   2. the predecessor is then asked to DRAIN: it stops accepting, keeps every connection
+ *      it is already proxying, parks each retained session as its turn settles, and exits
+ *      through its ordinary idle path;
  *   3. clients that arrive in between reach whichever generation owns the path at that
  *      instant - both are alive and serving.
  *
  * Two guards make this safe rather than merely clever. SIGUSR1 has a DEFAULT DISPOSITION OF
  * TERMINATE, so a host that advertises neither `generation_handoff` nor `handoff_admission` is never
- * signalled - it would die, taking its sessions with it. A host that advertises `handoff_admission`
- * is asked first (`admit_handoff`) and can refuse the successor's engine itself (senpi#7044). And a host whose pidfile identity cannot be proven
- * is never signalled either (I1), because "the process at this pid" is not evidence.
+ * signalled - it would die, taking its sessions with it. And a host whose pidfile identity cannot be
+ * proven is never signalled either (I1), because "the process at this pid" is not evidence.
+ *
+ * The running host DECIDES whether it is replaced (senpi#7044). One that advertises `handoff_admission`
+ * is asked `admit_handoff` once every refusal of this requester's own has passed, and before anything
+ * is spawned; it refuses a successor older than itself. Its grant is held on that connection and
+ * presented back as `drain_for_handoff` once the successor owns the socket (`host-predecessor-drain.ts`):
+ * such a host ignores a bare SIGUSR1, so a requester it refused cannot drain it. A host from before the
+ * admission advertises `generation_handoff`, cannot be asked, and is drained with SIGUSR1 as it always was.
  *
  * win32 has neither a renameable named pipe nor SIGUSR1, so every entry point here refuses
  * with `upgrade_unsupported`; upgrades there apply after a drain-stop or an idle exit.
@@ -38,8 +44,8 @@ import {
 import type { Duplex } from "node:stream";
 import { createDaemonDirectories, createHostDaemonPaths } from "./host-daemon-paths.ts";
 import { provenOwner, readHostRegistration } from "./host-daemon-registration.ts";
-import { drainsOnSignal, HANDOFF_ADMISSION_CAPABILITY } from "./host-decision.ts";
-import { requestHandoffAdmission } from "./host-handoff-admission.ts";
+import { handoffSupport } from "./host-decision.ts";
+import { type HeldAdmission, requestHandoffAdmission } from "./host-handoff-admission-request.ts";
 import { acquireHostEnsureLock } from "./host-ensure-lock.ts";
 import { foreignAgentDirRefusal, localForeignAgentDirRefusal } from "./host-handoff-agent-dir.ts";
 import { handoffUnregisteredHost } from "./host-handoff-unregistered.ts";
@@ -111,7 +117,7 @@ export interface SuccessorLaunch {
 export type HandoffRefusal =
 	/** Nothing is serving the socket: there is no generation to hand off from. */
 	| "no_host"
-	/** The running host predates the drain handler; signalling it would kill it. */
+	/** The running host advertises no way to hand it off: signalling it would kill it. */
 	| "handoff_unsupported"
 	/** win32: a named pipe can be neither renamed nor drained. */
 	| "upgrade_unsupported"
@@ -187,9 +193,8 @@ export async function handoffHostLocked(requested: HandoffHostOptions): Promise<
 	if (isIdentityRefusal(host))
 		return { action: "refuse", reason: host.refused, upgradeable: false, detail: host.detail };
 	if (!host) return { action: "refuse", reason: "no_host", upgradeable: false };
-	if (!drainsOnSignal(host.capabilities)) {
-		return { action: "refuse", reason: "handoff_unsupported", upgradeable: false };
-	}
+	const support = handoffSupport(host.capabilities);
+	if (support === undefined) return { action: "refuse", reason: "handoff_unsupported", upgradeable: false };
 	const downgrade = downgradeRefusal(options, host);
 	if (downgrade) return downgrade;
 	const foreign = await foreignAgentDirRefusal(options.socket, options.agentDir, host);
@@ -198,11 +203,15 @@ export async function handoffHostLocked(requested: HandoffHostOptions): Promise<
 	await electPointer(paths);
 	const registered = await readHostRegistration(paths);
 	const owner = await provenOwner(registered, options.socket);
-	// The running host's own verdict, asked last so it judges only a handoff this requester would make (senpi#7044).
-	const vetoed = await hostVeto(options, host);
-	if (vetoed) return vetoed;
-	if (!owner) return handoffUnregisteredHost(options, paths, host);
-	return startSuccessor({ options, paths, host, owner });
+	// The running host's own grant, asked last so it judges only a handoff this requester would make (senpi#7044).
+	const admitted = support === "admitted" ? await hostAdmission(options, host) : undefined;
+	if (admitted !== undefined && "action" in admitted) return admitted;
+	try {
+		if (!owner) return await handoffUnregisteredHost(options, paths, host, admitted);
+		return await startSuccessor({ options, paths, host, owner, admission: admitted });
+	} finally {
+		admitted?.close();
+	}
 }
 
 function downgradeRefusal(options: HandoffHostOptions, host: HostProtocolInfo): HandoffResult | undefined {
@@ -213,28 +222,25 @@ function downgradeRefusal(options: HandoffHostOptions, host: HostProtocolInfo): 
 }
 
 /**
- * A host from before senpi#7044 cannot be asked, and neither can a child its supervisor reports `unresponsive` (the
- * replacement oh-my-openagent#14659 needs); this requester's own `downgradeRefusal` stands for both.
+ * The grant of a host that issues them, or its refusal as this handoff's result. A child its supervisor reports
+ * `unresponsive` cannot be asked (the replacement oh-my-openagent#14659 needs): nothing is presented to it, and its
+ * supervisor drains on its own once the successor takes the public socket (`host-supersession.ts`).
  */
-async function hostVeto(options: HandoffHostOptions, host: HostProtocolInfo): Promise<HandoffResult | undefined> {
-	if (!host.capabilities.includes(HANDOFF_ADMISSION_CAPABILITY) || host.lifecycle === "unresponsive") return undefined;
-	const admission = await requestHandoffAdmission(
+async function hostAdmission(
+	options: HandoffHostOptions,
+	host: HostProtocolInfo,
+): Promise<HeldAdmission | HandoffResult | undefined> {
+	if (host.lifecycle === "unresponsive") return undefined;
+	const outcome = await requestHandoffAdmission(
 		options.socket,
-		options.successorEngine ?? engineBuildIdentity(),
-		options.allowDowngrade === true,
+		{
+			successorEngine: options.successorEngine ?? engineBuildIdentity(),
+			allowDowngrade: options.allowDowngrade === true,
+		},
 		HANDOFF_PROBE_TIMEOUT_MS,
 	);
-	if (admission === undefined) {
-		return {
-			action: "refuse",
-			reason: "not_admitted",
-			upgradeable: false,
-			detail: "the running host gave no usable answer to admit_handoff",
-		};
-	}
-	if ("admitted" in admission) return undefined;
-	const reason = admission.refused === "older_engine" ? "older_engine" : "not_admitted";
-	return { action: "refuse", reason, upgradeable: false, detail: admission.detail };
+	if (outcome.admitted) return outcome.admission;
+	return { action: "refuse", reason: outcome.refused, upgradeable: false, detail: outcome.detail };
 }
 
 function handoffUnsupported(options: HandoffHostOptions): boolean {

@@ -4,13 +4,13 @@
  * reads, and the runtime identity `get_protocol_info` reports. A host without hooks routes every command exactly as before.
  */
 
-import type { EngineBuildIdentity } from "../../core/engine-build-identity.ts";
 import { agentDirMismatch } from "./host-handoff-agent-dir.ts";
 import {
 	ADMIT_HANDOFF_COMMAND,
-	handoffAdmissionLogLine,
-	handoffAdmissionResponse,
-	judgeHandoffAdmission,
+	DRAIN_FOR_HANDOFF_COMMAND,
+	type HandoffAdmissionHooks,
+	handoffUnsupportedAnswer,
+	HostHandoffAdmissions,
 } from "./host-handoff-admission.ts";
 import {
 	BEGIN_HANDOVER_COMMAND,
@@ -35,8 +35,8 @@ export interface HostCoreHooks {
 	readonly installPath?: string;
 	/** Present on a host that can hand over to another runtime (a POSIX socket host). */
 	readonly handover?: HostIdleHandoverOptions;
-	/** Present on a host that judges handoffs itself (`admit_handoff`, senpi#7044): its own engine and its log. */
-	readonly admission?: { readonly engine: EngineBuildIdentity; readonly log: (line: string) => void };
+	/** Present on a host that grants its own handoffs (`admit_handoff`, `drain_for_handoff`, senpi#7044). */
+	readonly admission?: HandoffAdmissionHooks;
 	/** This host's agent dir and public socket: a `begin_handover` naming another agent dir is refused (#3560). */
 	readonly endpoint?: { readonly agentDir: string; readonly socket: string };
 	/** Called with the in-process registry's session count after every open and close. */
@@ -67,6 +67,7 @@ export class HostCoreGate {
 	/** Read again before every `begin_handover` is judged, so the idle handover sees the install as it is now. */
 	private installPresent: boolean | undefined;
 	private readonly endpoint: HostCoreHooks["endpoint"];
+	private readonly admissions: HostHandoffAdmissions | undefined;
 	private inFlight = 0;
 	private readonly answering = new Set<Promise<void>>();
 	private readonly route: (command: RpcCommand) => Promise<RpcResponse | undefined>;
@@ -78,6 +79,7 @@ export class HostCoreGate {
 		this.runtimeBuildId = hooks.runtimeBuildId;
 		this.installPath = hooks.installPath;
 		this.endpoint = hooks.endpoint;
+		this.admissions = hooks.admission === undefined ? undefined : new HostHandoffAdmissions(hooks.admission);
 		const handover = hooks.handover;
 		this.handover =
 			handover === undefined
@@ -90,8 +92,11 @@ export class HostCoreGate {
 					});
 	}
 
-	/** Answers a `begin_handover` record through `deliver` and returns true, or returns false for anything else. */
-	async intercept(parsed: unknown, deliver: (answer: object) => Promise<void>): Promise<boolean> {
+	/**
+	 * Answers a host-level record (`drain_if_idle`, `admit_handoff`, `drain_for_handoff`, `begin_handover`) through
+	 * `deliver` and returns true, or returns false for anything else. `connection` is what a handoff grant is bound to.
+	 */
+	async intercept(parsed: unknown, deliver: (answer: object) => Promise<void>, connection?: string): Promise<boolean> {
 		if (isRecord(parsed) && parsed.type === "drain_if_idle") {
 			// Register the answer before the transaction can start an empty-host shutdown.
 			const answering = Promise.resolve().then(() => {
@@ -116,11 +121,11 @@ export class HostCoreGate {
 			}
 			return true;
 		}
-		const admission = this.hooks.admission;
-		if (isRecord(parsed) && parsed.type === ADMIT_HANDOFF_COMMAND && admission !== undefined) {
-			const verdict = judgeHandoffAdmission(parsed, admission.engine);
-			admission.log(handoffAdmissionLogLine(parsed, verdict, admission.engine));
-			await deliver(handoffAdmissionResponse(parsed.id, verdict));
+		if (isRecord(parsed) && (parsed.type === ADMIT_HANDOFF_COMMAND || parsed.type === DRAIN_FOR_HANDOFF_COMMAND)) {
+			const admissions = this.admissions;
+			if (admissions === undefined || connection === undefined) await deliver(handoffUnsupportedAnswer(parsed));
+			else if (parsed.type === ADMIT_HANDOFF_COMMAND) await deliver(admissions.admit(parsed, connection));
+			else await admissions.drain(parsed, connection, deliver);
 			return true;
 		}
 		if (!isRecord(parsed) || parsed.type !== BEGIN_HANDOVER_COMMAND) return false;
@@ -159,6 +164,11 @@ export class HostCoreGate {
 	 * its successor takes the socket, and its shutdown waits here so the caller that asked
 	 * is told the outcome instead of reading a closed connection.
 	 */
+	/** A connection that ended takes the handoff grant it held with it. */
+	connectionClosed(connection: string): void {
+		this.admissions?.release(connection);
+	}
+
 	async answered(): Promise<void> {
 		while (this.answering.size > 0) await Promise.allSettled([...this.answering]);
 	}
