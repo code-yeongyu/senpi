@@ -24,6 +24,8 @@ type ActiveState = {
 };
 type RecoveryState = IdleState | WrapperState | ActiveState | { readonly kind: "finished" };
 export interface RecoveryStreamParser extends StreamParser {
+	/** A deferred parser may own argument bytes before emitting toolcall_start. */
+	readonly inArguments?: boolean;
 	interrupt(): StreamParserEvent[];
 }
 const MAX_PARTIAL_TAG_VALIDATION_LENGTH = 128;

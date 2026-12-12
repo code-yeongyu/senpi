@@ -1,6 +1,6 @@
 import type { AssistantMessage, AssistantMessageEventStream, ToolCall } from "../types.ts";
 import { type AssistantProgress, pushAssistantProgress } from "../utils/assistant-capture.ts";
-import type { StreamParserEvent, ToolCallFormat } from "./types.ts";
+import type { StreamParserEvent, RecoveryProtocol } from "./types.ts";
 
 type ContentBlock = AssistantMessage["content"][number];
 type ContentRange = { start: number; end: number };
@@ -30,10 +30,11 @@ export class RecoveryNativeProjection {
 	private highestProjectedInnerIndex = -1;
 	private nextRecoveredId = 0;
 
-	constructor(stream: AssistantMessageEventStream, message: AssistantMessage, protocol: ToolCallFormat = "antml") {
+	constructor(stream: AssistantMessageEventStream, message: AssistantMessage, protocol: RecoveryProtocol = "antml") {
 		this.stream = stream;
 		this.message = message;
-		this.recoveredIdPrefix = `recovered-${protocol}-`;
+		this.recoveredIdPrefix =
+			protocol === "google-replay" ? `recovered-${globalThis.crypto.randomUUID()}-` : `recovered-${protocol}-`;
 	}
 
 	reserveVisibleIds(source: AssistantMessage): void {

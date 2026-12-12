@@ -10,7 +10,11 @@ import {
 	type Part,
 	type ThinkingConfig,
 } from "@google/genai";
-import { isGoogleGeneration4OrLaterModelId } from "../google-thinking-generation.ts";
+import {
+	getGeminiMajorVersion,
+	isGoogleGeneration4OrLaterModelId,
+	requiresThoughtSignatureReplay,
+} from "../google-thinking-generation.ts";
 import { clampThinkingLevel } from "../models.ts";
 import type {
 	ImageContent,
@@ -178,18 +182,6 @@ export function requiresToolCallId(modelId: string): boolean {
 }
 
 /**
- * Gemini 3+ strictly validates replayed tool calls: the first functionCall part of every replayed
- * step must carry the thoughtSignature the model returned, or the API answers
- * 400 "Function call is missing a thought_signature in functionCall parts" (Vertex and AI
- * Studio both; enforced even at MINIMAL thinking). See:
- * https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures
- */
-function requiresThoughtSignatureReplay(modelId: string): boolean {
-	const geminiMajorVersion = getGeminiMajorVersion(modelId);
-	return geminiMajorVersion !== undefined && geminiMajorVersion >= 3;
-}
-
-/**
  * Vertex's Gemini 3+ parser rejects a user turn whose functionResponse parts are followed by any
  * other part in the same turn, misreporting the request as "Requests ending with a model turn are
  * not supported" even though it ends on a user turn (senpi#3633). Gemini 2 and earlier accept
@@ -198,13 +190,6 @@ function requiresThoughtSignatureReplay(modelId: string): boolean {
 function requiresFunctionResponseTrailingOrder(modelId: string): boolean {
 	const geminiMajorVersion = getGeminiMajorVersion(modelId);
 	return geminiMajorVersion !== undefined && geminiMajorVersion >= 3;
-}
-
-// `gemini` may follow a vendor prefix or path segment (`google-gemini-4-neon`, `models/gemini-3-pro`).
-function getGeminiMajorVersion(modelId: string): number | undefined {
-	const match = modelId.toLowerCase().match(/(?:^|[^a-z0-9])gemini(?:-live)?-(\d+)/);
-	if (!match) return undefined;
-	return Number.parseInt(match[1], 10);
 }
 
 function supportsMultimodalFunctionResponse(modelId: string): boolean {
@@ -332,10 +317,11 @@ export function convertMessages<T extends GoogleApiType>(
 					}
 				} else if (block.type === "toolCall") {
 					if (replayUnsignedToolCallsAsText) {
+						// Describe a past action without modeling a tool invocation in assistant prose.
 						textToolCallIds.add(block.id);
 						parts.push({
 							text: sanitizeSurrogates(
-								`[Tool Call: ${block.name} (id: ${block.id})]\nArguments: ${JSON.stringify(block.arguments ?? {}, null, 2)}`,
+								`Previously used ${block.name} (id: ${block.id}) with input ${JSON.stringify(block.arguments ?? {})}.`,
 							),
 						});
 					} else {

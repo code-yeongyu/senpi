@@ -13,11 +13,11 @@ import {
 import { RecoveryStreamTerminal } from "./recovery-stream-terminal.ts";
 import { RecoveryTextProjection } from "./recovery-text-projection.ts";
 import { StreamMessageProjection } from "./stream-wrapper-shared.ts";
-import type { ToolCallFormat } from "./types.ts";
+import type { RecoveryProtocol } from "./types.ts";
 
 export interface InvokeRecoveryOptions {
 	createParser?: (tools: readonly Tool[]) => RecoveryStreamParser;
-	protocol?: ToolCallFormat;
+	protocol?: RecoveryProtocol;
 }
 
 export function wrapStreamWithInvokeRecovery(
@@ -45,9 +45,9 @@ export function wrapStreamWithInvokeRecovery(
 		const contentLifecycle = new RecoveryContentLifecycle();
 		const terminal = new RecoveryStreamTerminal(outerStream);
 
-		const finishText = (): void => {
+		const finishText = (normalStop = false): void => {
 			if (!textProjection) return;
-			sawToolCall = textProjection.finish() || sawToolCall;
+			sawToolCall = textProjection.finish(normalStop) || sawToolCall;
 			textProjection = null;
 		};
 
@@ -134,14 +134,14 @@ export function wrapStreamWithInvokeRecovery(
 			return false;
 		};
 
-		const synchronizeTerminal = (source: AssistantMessage): boolean => {
+		const synchronizeTerminal = (source: AssistantMessage, normalStop = false): boolean => {
 			projection ??= new StreamMessageProjection(outerStream, source, {
 				preserveSourceMetadata: true,
 			});
 			nativeProjection ??= new RecoveryNativeProjection(outerStream, projection.message, protocol);
 			projection.sync(source);
 			nativeProjection.reserveVisibleIds(source);
-			finishText();
+			finishText(normalStop && !source.content.some((block) => block.type === "toolCall"));
 			if (nativeProjection.synchronizeRemaining(source)) return true;
 			terminateForFailure(source, "collision");
 			return false;
@@ -150,6 +150,12 @@ export function wrapStreamWithInvokeRecovery(
 		try {
 			for await (const event of innerEvents) {
 				if (cancellationRequested) continue;
+				// A text_end can still be followed by a native call, an error, or a length stop.
+				if (
+					protocol === "google-replay" &&
+					(event.type === "toolcall_start" || event.type === "thinking_start" || event.type === "text_start")
+				)
+					finishText();
 				switch (event.type) {
 					case "start":
 						projection = new StreamMessageProjection(outerStream, event.partial, {
@@ -183,11 +189,11 @@ export function wrapStreamWithInvokeRecovery(
 					case "text_end":
 						if (!isActive(event.type, event.partial, event.contentIndex, "text")) return;
 						if (!prepareContentEvent(event.partial, event.contentIndex)) return;
-						finishText();
+						if (protocol !== "google-replay") finishText();
 						contentLifecycle.end(event.contentIndex, "text");
 						break;
 					case "done":
-						if (!synchronizeTerminal(event.message) || !projection) return;
+						if (!synchronizeTerminal(event.message, event.reason === "stop") || !projection) return;
 						if (!outerStream.markSourceClosed()) return;
 						if (event.reason === "deferred") {
 							outerStream.push(event);
