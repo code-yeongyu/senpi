@@ -185,6 +185,18 @@ function summarizationStream(
 	return runtime ? runtime.stream(model, requestContext, scoped) : stream(model, requestContext, scoped);
 }
 
+/**
+ * Summarization is a prose-only call, but the request shape intentionally mirrors
+ * normal agent traffic. On the tool-forbidden retry we only send
+ * `toolChoice: "none"`, which some openai-completions relays ignore and answer
+ * with a fresh tool call, so the retry lands on the same empty-summary failure.
+ * Drop the `tools` param itself on those APIs; Anthropic keeps it because tool_use
+ * history without the tools param is rejected.
+ */
+export function forwardsSummarizationTools(model: Model<any>, forbidToolCalls?: boolean): boolean {
+	return !(forbidToolCalls === true && model.api !== "anthropic-messages");
+}
+
 export async function generateSummaryMessage(options: {
 	context: SpeculativeCompactionContext;
 	forbidToolCalls?: boolean;
@@ -238,7 +250,7 @@ export async function generateSummaryMessage(options: {
 			messages: repairOrphanedToolResults(
 				normalizeSummarizationTurnOrder(convertToLlm(providerRequest?.messages ?? requestMessages)),
 			),
-			...(options.snapshot.tools && options.snapshot.tools.length > 0 ? { tools: options.snapshot.tools } : {}),
+			...(options.snapshot.tools && options.snapshot.tools.length > 0 && forwardsSummarizationTools(options.snapshot.model, options.forbidToolCalls) ? { tools: options.snapshot.tools } : {}),
 		};
 		const headers = providerRequest
 			? await providerRequest.transformHeaders(options.auth.headers ?? {})
@@ -254,7 +266,7 @@ export async function generateSummaryMessage(options: {
 			maxTokens: summaryMaxTokens(options.snapshot.model, options.snapshot.contextWindow),
 			signal: requestController.signal,
 			...(options.omitReasoningOptions ? {} : summarizationReasoningOptions(options.snapshot.model)),
-			...(options.forbidToolCalls ? { toolChoice: "none" as const } : {}),
+			...(options.forbidToolCalls && forwardsSummarizationTools(options.snapshot.model, options.forbidToolCalls) ? { toolChoice: "none" as const } : {}),
 		});
 		// Settlement rides inside the watchdog: a provider whose iterator ends
 		// without a terminal event used to park here with every timer cleared.
