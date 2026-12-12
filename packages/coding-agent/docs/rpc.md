@@ -1885,9 +1885,8 @@ parsing a version string:
   `--no-extensions` (the key is absent otherwise). `profile_id` is the sha256 of the canonical JSON of `core` with
   its keys in sorted order (`extensions`, `multi_session`, `no_extensions` when present, `session_runtime`), so any
   client can recompute it and compare two hosts without comparing paths. A profile without `no_extensions` hashes
-  exactly as it did before the key existed. A profile with it loads less than the same list with discovery on, so
-  an ensure that asks for it never hands off a host that discovers; it reuses that host with
-  `profile_narrower_attached`.
+  exactly as it did before the key existed. An ensure that asks for it is refused `profile_isolation_unmet` by a
+  host that discovers (see "Attach, start or refuse"); it never attaches to or hands off such a host.
 - `agentDir` - the absolute agent directory the host reads and writes. A generation handoff is refused
   `foreign_agent_dir` when it differs from the caller's own agent dir (see "Generation handoff"). Hosts
   released before the field omit it.
@@ -1981,6 +1980,7 @@ string takes no part in it.
 | nothing answered on the socket | `start` | `no_host`, or `restart_own_host` when the pidfile is this process's |
 | the host answers another protocol version | `refuse` | `protocol` |
 | a required capability is missing | `refuse` (`fallback` under policy `fallback`) | `capability` |
+| the client requires no extension discovery (`core.no_extensions`) and the host discovers, or reports no launch profile | `refuse` under every policy and platform | `profile_isolation_unmet` |
 | policy `fallback` and the host runs a different engine build | `fallback` | `engine_mismatch` |
 | compatible, on win32 | `reuse`, `upgradeable: false` | `win32_attach_only` |
 | compatible, host does not advertise `generation_handoff` | `reuse`, `upgradeable: false` | `handoff_unsupported` |
@@ -1991,6 +1991,15 @@ A `reuse` can carry a warning the caller should surface: `profile_narrower_attac
 upgraded, but its extension set does NOT cover what the running host loaded, so upgrading would drop those
 extensions) or `profile_mismatch_attached` (the launch profiles differ, or one of them is unknown - a client
 without a launch spec can prove nothing about extensions and therefore never initiates a handoff).
+
+Isolation is not attached with a warning. A client whose launch profile has `core.no_extensions: true` (or that
+sets `requiresNoExtensions` on its `HostDecisionClient`) is refused `profile_isolation_unmet` by a running host
+that discovers extensions, so it never gets a host that loads code it asked to exclude. `ensureHost` declares the
+requirement from its own `hostArgs` whatever its `upgrade` policy, and its refusal is a `HostEnsureRefusedError`
+with no connection: `senpi host ensure` exits 3 with `{ action: "refuse", reason: "profile_isolation_unmet" }`
+and no `pid`. The caller chooses what follows: hand the host off, use another socket, or ask again without the
+flag. The reverse - a client with discovery on finding a host started without it - loads less than asked and
+still attaches.
 
 Four invariants govern every client of a multi-session host, and every client is expected to keep all four. The first two
 are what this decision encodes; the other two are what a client must not undo elsewhere:

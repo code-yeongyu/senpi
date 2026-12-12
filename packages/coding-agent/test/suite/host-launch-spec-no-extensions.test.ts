@@ -11,7 +11,14 @@ import type { Socket } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { writeRpcModelsJson } from "../helpers/rpc-hermetic.ts";
-import { type HostCliSandbox, hostCliSandbox, sweepHostCliSandboxes } from "./host-cli-support.ts";
+import {
+	type HostCliResult,
+	type HostCliSandbox,
+	hostCliSandbox,
+	onlyJsonLine,
+	runHostCli,
+	sweepHostCliSandboxes,
+} from "./host-cli-support.ts";
 import { peerRecord, send } from "./host-cli-presenter-support.ts";
 import { authenticate, Peer } from "./rpc-public-auth-harness.ts";
 
@@ -47,7 +54,27 @@ async function agentDirRecorder(
 	return { spec, loads };
 }
 
-async function ensure(qa: HostCliSandbox, spec: string, signal: AbortSignal): Promise<void> {
+/** A second spec in the same sandbox: no extensions of its own, discovery as `core` says. */
+async function writeSpec(qa: HostCliSandbox, name: string, core: Record<string, unknown>): Promise<string> {
+	const spec = join(qa.specDir, name);
+	await writeFile(spec, JSON.stringify({ spec_version: 1, core: { multi_session: true, extensions: [], ...core } }), {
+		mode: 0o600,
+	});
+	return spec;
+}
+
+async function ensure(qa: HostCliSandbox, spec: string, signal: AbortSignal): Promise<Record<string, unknown>> {
+	const result = await runEnsure(qa, spec, signal);
+	expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+	return onlyJsonLine(result);
+}
+
+async function runEnsure(
+	qa: HostCliSandbox,
+	spec: string,
+	signal: AbortSignal,
+	extraArgs: readonly string[] = [],
+): Promise<HostCliResult> {
 	const child = spawn(
 		process.execPath,
 		[
@@ -59,6 +86,7 @@ async function ensure(qa: HostCliSandbox, spec: string, signal: AbortSignal): Pr
 			"--launch-spec",
 			spec,
 			"--json",
+			...extraArgs,
 		],
 		{
 			env: {
@@ -73,15 +101,16 @@ async function ensure(qa: HostCliSandbox, spec: string, signal: AbortSignal): Pr
 			stdio: ["ignore", "pipe", "pipe"],
 		},
 	);
-	let output = "";
+	let stdout = "";
+	let stderr = "";
 	child.stdout?.on("data", (chunk: Buffer) => {
-		output += chunk.toString();
+		stdout += chunk.toString();
 	});
 	child.stderr?.on("data", (chunk: Buffer) => {
-		output += chunk.toString();
+		stderr += chunk.toString();
 	});
-	const [code] = await once(child, "exit", { signal });
-	expect(code, output).toBe(0);
+	const [code] = await once(child, "close", { signal });
+	return { exitCode: typeof code === "number" ? code : -1, stdout, stderr };
 }
 
 /** A `warm` of the host's default profile: one session-shaped extension load, with no model call. */
@@ -114,5 +143,38 @@ describe.skipIf(process.platform === "win32")("launch spec core.no_extensions", 
 		await ensure(qa, spec, signal);
 		await warmDefault(qa, signal);
 		expect(loadCount(loads)).toBe(1);
+	});
+
+	it("an ensure asking for it refuses a running host that discovers, and opens nothing there", async ({ signal }) => {
+		const qa = await hostCliSandbox("nr");
+		const { spec, loads } = await agentDirRecorder(qa, { session_runtime: "in-process" });
+		const started = await ensure(qa, spec, signal);
+		const isolated = await writeSpec(qa, "isolated.json", { session_runtime: "in-process", no_extensions: true });
+
+		// The default (upgrade) policy and an attach-only one: neither attaches to the looser host.
+		for (const policy of [[], ["--policy", "never"]]) {
+			const refused = await runEnsure(qa, isolated, signal, policy);
+			expect(refused.exitCode, refused.stdout + refused.stderr).toBe(3);
+			const answer = onlyJsonLine(refused);
+			expect(answer).toMatchObject({ action: "refuse", reason: "profile_isolation_unmet" });
+			// A refusal hands back nothing to attach with: no pid, no reuse, no hold on the host.
+			expect(answer).not.toHaveProperty("pid");
+			expect(answer).not.toHaveProperty("reused");
+		}
+
+		const status = onlyJsonLine(await runHostCli(qa, ["status", "--json"]));
+		expect(status.instanceId).toBe(started.instanceId);
+		expect(status.sessions).toMatchObject({ total: 0 });
+		expect(loadCount(loads)).toBe(0);
+	});
+
+	it("an ensure with discovery on still attaches to a running host started with it", async ({ signal }) => {
+		const qa = await hostCliSandbox("na");
+		const { spec } = await agentDirRecorder(qa, { session_runtime: "in-process", no_extensions: true });
+		const started = await ensure(qa, spec, signal);
+		const discovering = await writeSpec(qa, "discovering.json", { session_runtime: "in-process" });
+
+		const attached = await ensure(qa, discovering, signal);
+		expect(attached).toMatchObject({ action: "reuse", reused: true, instanceId: started.instanceId });
 	});
 });
