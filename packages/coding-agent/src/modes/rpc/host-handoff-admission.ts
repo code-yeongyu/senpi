@@ -58,7 +58,7 @@ export type HandoffAdmission =
  * The host's verdict on a successor engine a requester stated, judged against this host's own `engine`.
  * `downgradeAuthorized`: the request said `allow_downgrade` AND presented the operator's consent.
  */
-export function judgeHandoffAdmission(
+function judgeHandoffAdmission(
 	record: Readonly<Record<string, unknown>>,
 	engine: EngineBuildIdentity,
 	downgradeAuthorized: boolean,
