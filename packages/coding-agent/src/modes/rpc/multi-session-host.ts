@@ -522,7 +522,7 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 			shouldReopenParked: () => !draining,
 			admission: {
 				engine: engineBuildIdentity(),
-				drain: () => drainChannels.drainForAdmittedHandoff(),
+				drain: (admitted) => drainChannels.drainForAdmittedHandoff(admitted),
 				log: hostLog,
 				consent: (nonce) => takeDowngradeConsent(hostChildGeneration()?.dir, nonce),
 				publicOwner: async () => {
@@ -804,6 +804,8 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 		drainStartedAt = Date.now();
 		crashCleanupPaths.length = 0;
 		hostLog("draining for a generation handoff");
+		// No successor starts from a drain this host did not admit (senpi#7044).
+		void drainChannels.retireEndpoint();
 		const identity = { instanceId: hostInstanceId(), generation: hostGeneration(process.env) };
 		void handoff
 			.begin(endpointSuperseded(), identity, supervisorPublicSocketPath ?? socketPath, hostLog)
@@ -826,7 +828,12 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 	registerShutdownSignals(shutdown);
 	// The supervisor's signal-free relay is the drain channel every platform shares (#3653); SIGUSR1 only wakes it, and
 	// a handoff drains this host only through the grant it issued (senpi#7044).
-	const drainChannels = armHostDrainChannels({ drain: drainForHandoff, draining: () => draining, log: hostLog });
+	const drainChannels = armHostDrainChannels({
+		drain: drainForHandoff,
+		draining: () => draining,
+		log: hostLog,
+		endpoint: () => ({ socket: hostWatchdogBinding()?.publicSocket ?? socketPath, instanceId: hostInstanceId() }),
+	});
 	// Arm before listen: a supervisor death during the listen transition must
 	// still close the child and clean its private endpoint.
 	const watchdog =

@@ -2154,7 +2154,11 @@ Three guards decide whether a handoff is attempted at all, and all of them fail 
   engine (`{ refused: "invalid_request", detail }` for a malformed one). `allow_downgrade: true` is admitted only with
   the operator's consent: `host handoff --allow-downgrade` writes `downgrade-consent.json` (a nonce and a time) into
   the running generation's directory before it asks and presents the nonce as `downgrade_consent`; the host honours
-  the flag only for a fresh (120 s) record in its own generation directory naming that nonce, and uses it up. Without
+  the flag only for a fresh (120 s) record in its own generation directory naming that nonce, and uses it up; the
+  record must be a regular file owned by the host's user with no group or other access (a symlink or a widened mode
+  is refused). The record proves that a local process of the same user asked, not that the operator typed the
+  command: any process of that user can write it. It stops a client that only reaches the socket, another local
+  user, and a replay of an earlier consent; it does not stop a process of the same user. Without
   it the flag is ignored, logged (`allow_downgrade ignored`), and the successor judged as stated. Each verdict is one
   host log line, and an admission by the operator's `allow_downgrade` names both engines. `handoffHost` maps a refusal
   to `older_engine`, and a missing or unusable answer to `not_admitted`; the host keeps its pid and every session.
@@ -2175,6 +2179,14 @@ Three guards decide whether a handoff is attempted at all, and all of them fail 
   record `{ refused: "handoff_unsupported" }`. The host ignores and logs a bare SIGUSR1 that no relayed drain request
   backs, and its supervisor ignores SIGUSR1 altogether, so a requester it refused cannot drain it by signal; an
   operator's `host stop` and `host stop --drain` are unaffected.
+  The drain REQUEST file carries no admission (any process of the same user can write it), so no successor starts
+  from a drain it asked for. As every drain begins, the host marks the endpoint's owner token as retiring, while it
+  still owns the public name. A successor adopts the name only from a drain the host admitted itself: only a successor
+  reporting the engine that grant admitted, only until the grant expires, and its adoption replaces the token, so the
+  grant is used once. From any other drain (`host stop --drain`, `drain_if_idle`, a written request) no successor
+  adopts: its start fails, the public socket stays this generation's until it exits, and the next start is a fresh
+  one. A generation whose name a successor already took (the ordinary handoff, which adopts before it drains the
+  predecessor) leaves the token alone.
   Such a host does NOT advertise `generation_handoff`: a client from before the admission acts only on that name, so
   it refuses `handoff_unsupported` and spawns or signals nothing. A host that advertises only `generation_handoff`
   cannot be asked and is judged by the requester alone.

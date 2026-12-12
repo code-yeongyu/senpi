@@ -8,9 +8,17 @@
  * up. This is the channel `host stop --drain` already asks through (`host-stop-intent.ts`): a record written beside the
  * generation by a process of the same user on the same machine. A client that only reaches the socket (a proxied or
  * relayed connection, an automatic requester of this engine) cannot write it, and no automatic requester does.
+ *
+ * THE BOUNDARY IS THE USER, NOT THE OPERATOR COMMAND. Any process running as this user can write the record, exactly as
+ * `host handoff --allow-downgrade` does, and then present its nonce: the record proves "a local process of this user
+ * asked", never "the operator typed the command". Nothing here tells those apart, and nothing can while the generation
+ * directory is writable by the user (the same holds for `host stop --drain`'s request). What the host does enforce:
+ * the record must be a regular file owned by this user with no group or other access (a symlink, another user's file or
+ * a widened mode is refused), it must be fresh (`CONSENT_MAX_AGE_MS`), it must name the presented nonce, and it is used
+ * up. So a socket-only client, another local user, or a replay of an earlier consent cannot authorize a downgrade.
  */
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { lstat, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { ageOf, readJsonObject, writeJsonAtomic } from "./host-state-json.ts";
 
@@ -40,10 +48,19 @@ export async function takeDowngradeConsent(
 ): Promise<boolean> {
 	if (generationDir === undefined || typeof nonce !== "string" || nonce === "") return false;
 	const file = join(generationDir, CONSENT_FILE);
+	if (!(await ownRecord(file))) return false;
 	const record = await readJsonObject(file);
 	if (record?.nonce !== nonce) return false;
 	const age = ageOf(record.at, now);
 	if (age === undefined || age > CONSENT_MAX_AGE_MS) return false;
 	await rm(file, { force: true });
 	return true;
+}
+
+/** A regular file of this user that only this user can read or write; off POSIX, any regular file. */
+async function ownRecord(file: string): Promise<boolean> {
+	const stats = await lstat(file).catch(() => undefined);
+	if (stats === undefined || !stats.isFile()) return false;
+	const uid = process.getuid?.();
+	return uid === undefined || (stats.uid === uid && (stats.mode & 0o077) === 0);
 }

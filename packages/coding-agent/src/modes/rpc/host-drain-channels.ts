@@ -9,7 +9,17 @@
  * - An ADMITTED handoff (`drain_for_handoff`, host-handoff-admission.ts) goes through the supervisor too: the host
  *   writes its own generation's drain request, so the supervisor stops admitting before its host leaves, in the order
  *   a drain always had. A host with no supervisor drains itself.
+ *
+ * The drain request FILE carries no admission: any process of the same user can write one, and `host stop --drain`
+ * does. So no successor starts from a drain this host did not admit. Every drain first marks the endpoint's owner token
+ * as retiring (`retireEndpoint`), while this generation still owns the public name: from a drain no grant backs, no
+ * successor adopts that name, and from an admitted one only a successor running the admitted engine, until the grant
+ * expires. The grant is the one this host validated itself, in this process; nothing read from a file stands for it.
+ * A generation whose name a successor already took (the ordinary handoff, which adopts before it asks the drain) leaves
+ * the token alone.
  */
+import type { AdmittedDrain } from "./host-handoff-admission.ts";
+import { type EndpointRetirement, retireEndpoint } from "./host-endpoint-owner.ts";
 import { hostWatchdogBinding } from "./host-internal-transport.ts";
 import {
 	type HostDrainRequest,
@@ -23,7 +33,9 @@ import { errorMessage } from "./host-supervisor-log.ts";
 
 export interface HostDrainChannels {
 	/** Starts the drain of a handoff this host admitted. */
-	drainForAdmittedHandoff(): void;
+	drainForAdmittedHandoff(admitted: AdmittedDrain): void;
+	/** Run as every drain begins: marks what may start from it, unless an admitted drain already did. */
+	retireEndpoint(): Promise<void>;
 }
 
 export function armHostDrainChannels(host: {
@@ -31,7 +43,24 @@ export function armHostDrainChannels(host: {
 	readonly drain: () => void;
 	readonly draining: () => boolean;
 	readonly log: (message: string) => void;
+	/** The public name this host serves and its own generation: the owner token it may mark. */
+	readonly endpoint: () => { readonly socket: string; readonly instanceId: string };
 }): HostDrainChannels {
+	let retired: "admitted" | "unadmitted" | undefined;
+	const retire = async (kind: "admitted" | "unadmitted", retiring: EndpointRetirement): Promise<void> => {
+		const { socket, instanceId } = host.endpoint();
+		try {
+			if (!(await retireEndpoint(socket, instanceId, retiring))) return;
+			retired = kind;
+			host.log(
+				kind === "admitted"
+					? `retiring for admission ${retiring.admission?.id}: only its admitted successor may take ${socket}`
+					: `retiring with no admission: no successor may start from this drain; ${socket} stays this generation's until it exits`,
+			);
+		} catch (cause) {
+			host.log(`could not mark the endpoint as retiring: ${errorMessage(cause)}`);
+		}
+	};
 	const generation = hostChildGeneration();
 	if (generation !== undefined) watchDrainRequest(generation.childDrainRequestFile, host.drain);
 	const supervisorDir = hostWatchdogBinding()?.scratchDir;
@@ -55,16 +84,21 @@ export function armHostDrainChannels(host: {
 		});
 	}
 	return {
-		drainForAdmittedHandoff: () => {
-			if (generation === undefined) return host.drain();
-			void writeDrainRequest(generation.drainRequestFile, {
-				sender: { pid: process.pid, kind: "handoff" },
-				reason: "admitted_handoff",
-			}).catch((cause: unknown) => {
-				host.log(`could not ask the supervisor to drain (${errorMessage(cause)}); draining this host alone`);
-				host.drain();
+		drainForAdmittedHandoff: (admitted) => {
+			const { id, expiresAt: until, engine } = admitted;
+			// Marked before the supervisor hears of the drain, so the relay that follows finds it admitted.
+			void retire("admitted", { admission: { id, until, ...(engine !== undefined && { engine }) } }).then(() => {
+				if (generation === undefined) return host.drain();
+				return writeDrainRequest(generation.drainRequestFile, {
+					sender: { pid: process.pid, kind: "handoff" },
+					reason: "admitted_handoff",
+				}).catch((cause: unknown) => {
+					host.log(`could not ask the supervisor to drain (${errorMessage(cause)}); draining this host alone`);
+					host.drain();
+				});
 			});
 		},
+		retireEndpoint: () => (retired === undefined ? retire("unadmitted", {}) : Promise.resolve()),
 	};
 }
 

@@ -82,8 +82,8 @@ function judgeHandoffAdmission(
 export interface HandoffAdmissionHooks {
 	/** This host's own engine: the side every successor is compared with. */
 	readonly engine: EngineBuildIdentity;
-	/** Starts the drain; called once per grant used up, after its answer is delivered. */
-	readonly drain: () => void;
+	/** Starts the drain for the grant used up, after its answer is delivered; once per grant. */
+	readonly drain: (admitted: AdmittedDrain) => void;
 	readonly log: (line: string) => void;
 	/** Whether `nonce` names the operator's fresh downgrade consent in this generation's directory; uses it up. */
 	readonly consent: (nonce: unknown) => Promise<boolean>;
@@ -95,7 +95,8 @@ export interface HandoffAdmissionHooks {
 	readonly now?: () => number;
 }
 
-interface Grant {
+/** The grant a drain was admitted by: the host's own record of what may start from that drain (senpi#7044). */
+export interface AdmittedDrain {
 	readonly id: string;
 	readonly expiresAt: number;
 	/** The engine admitted; `undefined` only for an operator's downgrade whose binary stated none. */
@@ -105,7 +106,7 @@ interface Grant {
 /** The grants this host issued, one per connection: asking again on a connection replaces what it held. */
 export class HostHandoffAdmissions {
 	private readonly hooks: HandoffAdmissionHooks;
-	private readonly grants = new Map<string, Grant>();
+	private readonly grants = new Map<string, AdmittedDrain>();
 
 	constructor(hooks: HandoffAdmissionHooks) {
 		this.hooks = hooks;
@@ -170,11 +171,11 @@ export class HostHandoffAdmissions {
 			`draining for the admitted handoff ${grant.id} (successor engine ${grant.engine?.text ?? "unstated"})`,
 		);
 		await deliver(answer(record, { draining: true }));
-		this.hooks.drain();
+		this.hooks.drain(grant);
 	}
 
 	/** Why the generation now on the public socket is not the one `grant` admitted, or `undefined` when it is. */
-	private async successorMismatch(grant: Grant): Promise<string | undefined> {
+	private async successorMismatch(grant: AdmittedDrain): Promise<string | undefined> {
 		const owner = await this.hooks.publicOwner();
 		if (owner === undefined)
 			return "nothing answers on the public socket, so no successor can be shown to run the admitted engine";

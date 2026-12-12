@@ -3,16 +3,21 @@
 // a bare SIGUSR1 to the supervisor (or to its host child) still drained it, so a requester that ignored `older_engine`
 // could replace it anyway. The host now issues a single-use, time-bounded grant bound to the connection that asked, and
 // drains for a handoff only when that grant is presented back (`drain_for_handoff`); a bare SIGUSR1 is ignored and
-// logged. Every case runs against a real supervised host; explicit operator stops keep working.
+// logged. The drain request FILE carries no admission, so no successor starts from a drain it asked for. Every case runs
+// against a real supervised host; explicit operator stops keep working.
 import { spawnSync } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { type EngineBuildIdentity, engineBuildIdentityFrom } from "../../../src/core/engine-build-identity.ts";
+import { createHostDaemonPaths, generationPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { ensureHost } from "../../../src/modes/rpc/host-ensure.ts";
 import { handoffHost } from "../../../src/modes/rpc/host-handoff.ts";
+import { writeDrainRequest } from "../../../src/modes/rpc/host-stop-intent.ts";
 import { signalGeneration, stopHost } from "../../../src/modes/rpc/host-stop.ts";
+import { startSuccessor } from "../../../src/modes/rpc/host-successor.ts";
 import {
 	generationEnv,
+	HeldAnthropicModel,
 	type JsonlPeer,
 	openedSessionId,
 	processAlive,
@@ -33,8 +38,13 @@ const IGNORED_SIGUSR1 = /ignored SIGUSR1/g;
 const rigs: HandoverRig[] = [];
 const peers: JsonlPeer[] = [];
 const pids: number[] = [];
+const models: HeldAnthropicModel[] = [];
 
 afterEach(async () => {
+	for (const model of models.splice(0)) {
+		model.release();
+		await model.close();
+	}
 	for (const peer of peers.splice(0)) peer.destroy();
 	for (const pid of pids.splice(0)) if (signalGeneration(pid, "SIGKILL")) await waitForPidGone(pid, 20_000);
 	for (const rig of rigs.splice(0)) {
@@ -43,8 +53,8 @@ afterEach(async () => {
 	}
 }, 120_000);
 
-async function rig(label: string): Promise<HandoverRig> {
-	const started = await startHandoverRig(label);
+async function rig(label: string, modelOrigin?: string): Promise<HandoverRig> {
+	const started = await startHandoverRig(label, modelOrigin);
 	rigs.push(started);
 	pids.push(started.firstPid);
 	return started;
@@ -53,6 +63,9 @@ async function rig(label: string): Promise<HandoverRig> {
 function admit(id: string, engine: EngineBuildIdentity): WireRecord {
 	return { id, type: "admit_handoff", successor_engine: { text: engine.text, ordinal: engine.ordinal } };
 }
+
+const drain = (id: string, admission_id: unknown): WireRecord => ({ id, type: "drain_for_handoff", admission_id });
+const GUESSED_ID = "00000000-0000-4000-8000-000000000000";
 
 function stderrLog(host: HandoverRig): string {
 	return daemonLogOf(host.qa);
@@ -133,9 +146,8 @@ describe.skipIf(skipWithoutSupervisedHost("7044-refused-requester-cannot-drain")
 			);
 			const refused = await connect(host, peers);
 			expect(dataOf(await refused.request(admit("admit-older", OLDER)))).toMatchObject({ refused: "older_engine" });
-			const drain = (id: string, admission_id: unknown) => ({ id, type: "drain_for_handoff", admission_id });
 
-			expect(dataOf(await refused.request(drain("guess", "00000000-0000-4000-8000-000000000000")))).toMatchObject({
+			expect(dataOf(await refused.request(drain("guess", GUESSED_ID)))).toMatchObject({
 				refused: "unknown_admission",
 			});
 			// A grant issued to another connection is not this connection's to use.
@@ -153,6 +165,70 @@ describe.skipIf(skipWithoutSupervisedHost("7044-refused-requester-cannot-drain")
 			});
 
 			await expectIncumbentServing(host, holder, sessionId);
+		});
+
+		it("refuses a wrong admission_id on the connection that holds the grant, then drains for the right one", async () => {
+			const host = await rig("wrong-id");
+			const granted = await connect(host, peers);
+			const grant = dataOf(await granted.request(admit("admit-newer", NEWER)));
+			expect(grant).toMatchObject({ admitted: true, admission_id: expect.any(String) });
+
+			expect(dataOf(await granted.request(drain("wrong", GUESSED_ID)))).toMatchObject({
+				refused: "unknown_admission",
+			});
+			const after = await probeSandboxHost(host.qa);
+			expect(after?.instanceId).toBe(host.instanceId);
+			expect(after?.lifecycle).not.toBe("stopping");
+
+			// The wrong id used nothing up: the grant still drains for its own id.
+			expect(dataOf(await granted.request(drain("right", grant.admission_id)))).toMatchObject({ draining: true });
+			await waitForLog(stderrLog(host), /draining for the admitted handoff/g, 1);
+			expect(await waitForPidGone(host.firstPid, 60_000)).toBe(true);
+		});
+
+		it("refuses a successor start that follows a drain no admission backs", async () => {
+			const held = await HeldAnthropicModel.start();
+			models.push(held);
+			const host = await rig("file-drain", held.origin);
+			const holder = await connect(host, peers);
+			const sessionId = openedSessionId(
+				await holder.request({ id: "open", type: "open_session", cwd: host.qa.cwd }),
+			);
+			// A turn keeps the drain open while a successor tries to start from it.
+			holder.send({ id: "prompt", type: "prompt", sessionId, message: "hold this turn" });
+			await held.requested;
+			const running = await probeSandboxHost(host.qa);
+			if (running === undefined) throw new Error("the incumbent did not answer");
+
+			// Any process of the same user can write the drain request; `host stop --drain` writes this same record.
+			const paths = createHostDaemonPaths({ socket: host.qa.socket, agentDir: host.qa.agentDir });
+			await writeDrainRequest(generationPaths(paths, host.instanceId).drainRequestFile, {
+				sender: { pid: process.pid, kind: "stop" },
+				reason: "operator_drain",
+			});
+			await waitForLog(stderrLog(host), /retiring with no admission/g, 1);
+
+			// The successor start itself, with no admission: what a requester that skips every check of its own runs.
+			const result = await startSuccessor({
+				options: {
+					socket: host.qa.socket,
+					agentDir: host.qa.agentDir,
+					hostArgs: [...host.buildB.hostArgs],
+					env: generationEnv(host.qa),
+					_test: { launch: supervisorLaunch, readinessTimeoutMs: 20_000 },
+				},
+				paths,
+				host: running,
+				owner: undefined,
+			});
+			if (result.action === "handoff") pids.push(result.pid);
+
+			expect(result).toMatchObject({ action: "refuse" });
+			expect((await probeSandboxHost(host.qa))?.instanceId).toBe(host.instanceId);
+			expect(processAlive(host.firstPid)).toBe(true);
+			// The operator's drain itself goes on: the held turn ends here and the generation leaves.
+			held.release();
+			expect(await waitForPidGone(host.firstPid, 60_000)).toBe(true);
 		});
 
 		it("still completes an admitted handoff, draining the incumbent through its grant", async () => {
