@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getModel, streamSimple } from "../src/compat.ts";
+import { streamSimple } from "../src/compat.ts";
 import type { AssistantMessage, Context, Model } from "../src/types.ts";
 
 // senpi#8569: on the raw Responses API, gpt-6.2-astra read 0 cached tokens every turn when the
@@ -10,6 +10,19 @@ import type { AssistantMessage, Context, Model } from "../src/types.ts";
 type Payload = { instructions?: unknown; input?: unknown[] };
 
 const systemPrompt = "Stable rules. ".repeat(400);
+
+const model: Model<"openai-responses"> = {
+	id: "gpt-6.2-astra",
+	name: "GPT-6.2 Astra",
+	api: "openai-responses",
+	provider: "openai",
+	baseUrl: "https://api.openai.com/v1",
+	reasoning: true,
+	input: ["text", "image"],
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	contextWindow: 400000,
+	maxTokens: 128000,
+};
 
 function assistantReply(text: string): AssistantMessage {
 	return {
@@ -31,9 +44,9 @@ function assistantReply(text: string): AssistantMessage {
 	};
 }
 
-async function capturePayload(model: Model<"openai-responses">, context: Context): Promise<Payload> {
+async function capturePayload(m: Model<"openai-responses">, context: Context): Promise<Payload> {
 	let payload: Payload | undefined;
-	await streamSimple(model, context, {
+	await streamSimple(m, context, {
 		apiKey: "test-key",
 		reasoning: "medium",
 		onPayload: (body) => {
@@ -46,7 +59,6 @@ async function capturePayload(model: Model<"openai-responses">, context: Context
 }
 
 describe("OpenAI Responses reasoning-model system prompt placement (senpi#8569)", () => {
-	const model = getModel("openai", "gpt-6.2-astra");
 	const turn1: Context = { systemPrompt, messages: [{ role: "user", content: "first question", timestamp: 1 }] };
 	const turn2: Context = {
 		systemPrompt,
