@@ -10,6 +10,7 @@ import type { RegisteredHost } from "./host-daemon-registration.ts";
 import { HostEnsureRefusedError, type HostProtocolInfo } from "./host-decision.ts";
 import { appendStderr } from "./host-ensure-start.ts";
 import type { EnsuredHost, EnsureHostOptions } from "./host-ensure-types.ts";
+import type { RpcLaunchProfile } from "./rpc-types.ts";
 import { type HandoffHostOptions, handoffHostLocked } from "./host-handoff.ts";
 import { holdProtocolInfo } from "./host-probe.ts";
 
@@ -62,7 +63,7 @@ export async function replaceUnresponsiveGeneration(
 		await appendStderr(paths, `unresponsive generation ${registered.instanceId} kept: it recorded no launch profile`);
 		throw new HostEnsureRefusedError(socket, "launch_profile_unknown", protocol);
 	}
-	const inherited = isolatedLike(options, recorded.core.no_extensions === true);
+	const inherited = isolatedLike(options, recorded);
 	const result = await handoffHostLocked(handoffRequest(socket, inherited));
 	if (result.action === "handoff")
 		return { pid: result.pid, socket, reused: false, release: await holdEnsured(socket) };
@@ -71,11 +72,27 @@ export async function replaceUnresponsiveGeneration(
 	throw new HostEnsureRefusedError(socket, "host_unresponsive", protocol, detail);
 }
 
-/** `options` with `--no-extensions` added when the generation being replaced ran without discovery. */
-function isolatedLike(options: EnsureHostOptions, isolated: boolean): EnsureHostOptions {
+/**
+ * `options` for the successor of a generation that ran without extension discovery: `--no-extensions` and exactly the
+ * extensions that generation loaded, never one this client named. Its retained sessions reopen in the successor, so
+ * they must get the isolation they started with; a client that needs other extensions gets a fresh host, not these
+ * sessions. A generation with discovery on is replaced with `options` as they are.
+ */
+function isolatedLike(options: EnsureHostOptions, recorded: RpcLaunchProfile): EnsureHostOptions {
+	if (recorded.core.no_extensions !== true) return options;
 	const args = options.hostArgs ?? [];
-	if (!isolated || args.includes("--no-extensions")) return options;
-	return { ...options, hostArgs: [...args, "--no-extensions"] };
+	const kept: string[] = [];
+	for (let index = 0; index < args.length; index++) {
+		const arg = args[index];
+		if (arg === "--extension" || arg === "-e") {
+			index++;
+			continue;
+		}
+		if (arg === undefined || arg === "--no-extensions") continue;
+		kept.push(arg);
+	}
+	const extensions = recorded.core.extensions.flatMap((path) => ["--extension", path]);
+	return { ...options, hostArgs: [...kept, ...extensions, "--no-extensions"] };
 }
 
 function handoffRequest(socket: string, options: EnsureHostOptions): HandoffHostOptions {

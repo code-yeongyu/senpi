@@ -1837,7 +1837,9 @@ registration names is replaced. A refused replacement, such as an `older_engine`
 
 The successor inherits the unresponsive generation's isolation from the `launch_profile` its supervisor still
 reports, never the ensuring client's: when that profile has `core.no_extensions: true` the successor starts with
-`--no-extensions` even if this client did not ask for it, so retained sessions never reopen with discovery on. When
+`--no-extensions` and exactly the recorded `core.extensions`, even if this client did not ask for isolation or named
+other extensions, so retained sessions never reopen with discovery on or with an extension they did not start with.
+A client that needs other extensions gets them from a fresh host, not from these sessions. When
 the answer carries no launch profile, nothing is guessed: the replacement is refused with reason
 `launch_profile_unknown`, no successor is launched, and the generation is left as it is (senpi#8586).
 

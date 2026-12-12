@@ -51,78 +51,102 @@ async function untilUnresponsive(socket: string, budgetMs: number): Promise<bool
 }
 
 describe.skipIf(process.platform === "win32")("replacing an unresponsive host keeps its isolation (senpi#8586)", () => {
-	it("a newer discovering client replaces an unresponsive --no-extensions host with an isolated successor", async () => {
-		const model = await startFakeModelServer();
-		try {
-			const qa = endpointScratch("u8586", model.origin);
-			// The probes below prove the host from the agent dir it publishes its key under.
-			process.env.SENPI_RPC_KEY_ROOT = qa.agentDir;
-			const loads = join(qa.root, "loads.log");
-			await mkdir(join(qa.agentDir, "extensions"), { recursive: true, mode: 0o700 });
-			await writeFile(
-				join(qa.agentDir, "extensions", "agent-dir-recorder.ts"),
-				[
-					`import { appendFileSync } from "node:fs";`,
-					`export default function agentDirRecorder(): void {`,
-					`\tappendFileSync(${JSON.stringify(loads)}, "load\\n");`,
-					`}`,
-					``,
-				].join("\n"),
-				{ mode: 0o600 },
-			);
-			const env = { ...hostEnv(qa), [CHILD_PROBE_MS_ENV]: "100" };
-			const started = await ensureHost({
-				socket: qa.legacy,
-				agentDir: qa.agentDir,
-				policy: { idleExitMs: 600_000 },
-				hostArgs: [...hostArgs(), "--no-extensions"],
-				env,
-				_test: { launch: supervisorLaunch, readinessTimeoutMs: 60_000 },
-			});
-			started.release();
-			trackSupervisor(started.pid);
-			const opener = await connectPeer(qa.legacy);
-			const session = await openWithTurn(opener.peer, qa.cwd, "isolated").finally(() => opener.socket.destroy());
-			expect(loadCount(loads)).toBe(0);
-
-			// Targeted fault: the stopped child still accepts on its socket and never answers.
-			for (const child of hostChildren(started.pid)) {
-				process.kill(child, "SIGSTOP");
-				stopped.push(child);
-			}
-			expect(await untilUnresponsive(qa.legacy, 15_000), "the host was never reported unresponsive").toBe(true);
-
-			const replaced = await ensureHost({
-				socket: qa.legacy,
-				agentDir: qa.agentDir,
-				policy: { idleExitMs: 600_000 },
-				hostArgs: hostArgs(),
-				env,
-				_test: { launch: supervisorLaunch, readinessTimeoutMs: 60_000, engine: NEWER_CLIENT },
-			});
-			replaced.release();
-			trackSupervisor(replaced.pid);
-			expect(replaced.reused).toBe(false);
-			const successor = await observeProtocolInfo(qa.legacy, 5_000);
-			expect(successor?.lifecycle).toBe("ready");
-			expect(successor?.launch_profile?.core.no_extensions).toBe(true);
-
-			const viewer = await connectPeer(qa.legacy);
+	it.each([
+		["without --no-extensions", false],
+		["naming an extension of its own", true],
+	] as const)(
+		"a newer client %s replaces an unresponsive --no-extensions host, and its retained session loads nothing",
+		async (_label, namesExtension) => {
+			const model = await startFakeModelServer();
 			try {
-				const reopened = await viewer.peer.request({
-					id: "reopen",
-					type: "open_session",
-					sessionPath: session.sessionFile,
-					retain_on_disconnect: true,
+				const qa = endpointScratch("u8586", model.origin);
+				// The probes below prove the host from the agent dir it publishes its key under.
+				process.env.SENPI_RPC_KEY_ROOT = qa.agentDir;
+				const loads = join(qa.root, "loads.log");
+				await mkdir(join(qa.agentDir, "extensions"), { recursive: true, mode: 0o700 });
+				await writeFile(
+					join(qa.agentDir, "extensions", "agent-dir-recorder.ts"),
+					[
+						`import { appendFileSync } from "node:fs";`,
+						`export default function agentDirRecorder(): void {`,
+						`\tappendFileSync(${JSON.stringify(loads)}, "load\\n");`,
+						`}`,
+						``,
+					].join("\n"),
+					{ mode: 0o600 },
+				);
+				// The extension only the replacing client names: it must never load into the isolated host's sessions.
+				const named = join(qa.root, "named-recorder.ts");
+				const namedLoads = join(qa.root, "named-loads.log");
+				await writeFile(
+					named,
+					[
+						`import { appendFileSync } from "node:fs";`,
+						`export default function namedRecorder(): void {`,
+						`\tappendFileSync(${JSON.stringify(namedLoads)}, "load\\n");`,
+						`}`,
+						``,
+					].join("\n"),
+					{ mode: 0o600 },
+				);
+				const env = { ...hostEnv(qa), [CHILD_PROBE_MS_ENV]: "100" };
+				const started = await ensureHost({
+					socket: qa.legacy,
+					agentDir: qa.agentDir,
+					policy: { idleExitMs: 600_000 },
+					hostArgs: [...hostArgs(), "--no-extensions"],
+					env,
+					_test: { launch: supervisorLaunch, readinessTimeoutMs: 60_000 },
 				});
-				expect(reopened.success, JSON.stringify(reopened)).toBe(true);
-				await runTurn(viewer.peer, openedSessionId(reopened), "after-replacement");
+				started.release();
+				trackSupervisor(started.pid);
+				const opener = await connectPeer(qa.legacy);
+				const session = await openWithTurn(opener.peer, qa.cwd, "isolated").finally(() => opener.socket.destroy());
+				expect(loadCount(loads)).toBe(0);
+
+				// Targeted fault: the stopped child still accepts on its socket and never answers.
+				for (const child of hostChildren(started.pid)) {
+					process.kill(child, "SIGSTOP");
+					stopped.push(child);
+				}
+				expect(await untilUnresponsive(qa.legacy, 15_000), "the host was never reported unresponsive").toBe(true);
+
+				const replaced = await ensureHost({
+					socket: qa.legacy,
+					agentDir: qa.agentDir,
+					policy: { idleExitMs: 600_000 },
+					hostArgs: namesExtension ? hostArgs(named) : hostArgs(),
+					env,
+					_test: { launch: supervisorLaunch, readinessTimeoutMs: 60_000, engine: NEWER_CLIENT },
+				});
+				replaced.release();
+				trackSupervisor(replaced.pid);
+				expect(replaced.reused).toBe(false);
+				const successor = await observeProtocolInfo(qa.legacy, 5_000);
+				expect(successor?.lifecycle).toBe("ready");
+				expect(successor?.launch_profile?.core.no_extensions).toBe(true);
+				expect(successor?.launch_profile?.core.extensions).toEqual([]);
+
+				const viewer = await connectPeer(qa.legacy);
+				try {
+					const reopened = await viewer.peer.request({
+						id: "reopen",
+						type: "open_session",
+						sessionPath: session.sessionFile,
+						retain_on_disconnect: true,
+					});
+					expect(reopened.success, JSON.stringify(reopened)).toBe(true);
+					await runTurn(viewer.peer, openedSessionId(reopened), "after-replacement");
+				} finally {
+					viewer.socket.destroy();
+				}
+				expect(loadCount(loads), "the retained isolated session loaded an agent-dir extension").toBe(0);
+				expect(loadCount(namedLoads), "the retained isolated session loaded the replacing client's extension").toBe(
+					0,
+				);
 			} finally {
-				viewer.socket.destroy();
+				await model.close();
 			}
-			expect(loadCount(loads), "the retained isolated session loaded an agent-dir extension").toBe(0);
-		} finally {
-			await model.close();
-		}
-	});
+		},
+	);
 });
