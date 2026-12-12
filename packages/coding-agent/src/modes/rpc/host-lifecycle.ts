@@ -33,6 +33,7 @@ import {
 	HOST_CHILD_WATCH_FD,
 	loadHostChildTrustHandOff,
 	parseSupervisorArgs,
+	reportEngineAndExit,
 	type SupervisorLaunch,
 	spawnHostChild,
 } from "./host-lifecycle-launch.ts";
@@ -67,6 +68,7 @@ export {
 	findInternalSupervisorArgs,
 	INTERNAL_SUPERVISOR_FLAG,
 	parseSupervisorArgs,
+	reportEngineAndExit,
 	resolveCliMainPath,
 	resolveHostChildLaunch,
 	type SupervisorLaunch,
@@ -242,7 +244,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 		child,
 		() => state.shuttingDown,
 		() => admission.stop(),
-		{ file: generation.childDrainRequestFile, sender: supervisorSender(instanceId) },
+		{ file: generation.childDrainRequestFile, sender: supervisorSender(instanceId), supervisorDir: internal.dir },
 		(drainingForMs) => recordDrainOverdue(paths.dir, instanceId, drainingForMs),
 		identity,
 		(drainingForMs) => void shutdown(`drain still running after ${drainingForMs}ms: retiring this generation`, 0),
@@ -301,7 +303,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	// Registered before the startup handshake, not after it: the private internal directory already
 	// exists, so a SIGTERM arriving during host startup must run the same cleanup instead of Node's
 	// default kill, which would leave that directory behind.
-	registerSupervisorSignals(shutdown, () => drain.drain());
+	registerSupervisorSignals(shutdown);
 	startupRegistered = true;
 	try {
 		// Direct supervisor launches predate owner records and may have no generation settings.
@@ -367,7 +369,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	await new Promise<never>(() => {});
 }
 
-if (!isBundledNode && isCliModuleEntry(import.meta.url)) {
+if (!isBundledNode && isCliModuleEntry(import.meta.url) && !reportEngineAndExit(process.argv.slice(2))) {
 	const launch = parseSupervisorArgs(process.argv.slice(2));
 	if (!launch) {
 		writeStderrLine("usage: host-lifecycle.ts --socket <path> [host cli args...]");

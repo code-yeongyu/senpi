@@ -104,8 +104,9 @@ it("retires a supervisor that observed another generation take its public socket
 	drain.stop();
 });
 
+/** A listener that answers nothing: a supervisor that lost its name probes it (senpi#7044) and finds no engine. */
 function listenAt(path: string): Promise<Server> {
-	const server = createServer();
+	const server = createServer((socket) => socket.resume().end());
 	return new Promise((resolve, reject) => {
 		server.once("error", reject);
 		server.listen(path, () => resolve(server));
