@@ -43,7 +43,7 @@ import {
 	runInstallLock,
 	runPackageLockRefresh,
 } from "./release-artifacts.mjs";
-import { CHANGELOGS, reAddUnreleasedSections, stampChangelogs } from "./release-changelog.mjs";
+import { CHANGELOGS, ensureUnreleasedSections, reAddUnreleasedSections, stampChangelogs } from "./release-changelog.mjs";
 import { secureCiEvidence, verifyTestedRelease } from "./release-ci-evidence.mjs";
 import { parseArgs, printUsage } from "./release-cli-args.mjs";
 import {
@@ -257,6 +257,10 @@ async function main() {
 	runPackageLockRefresh(args.dryRun, runCommand, log, dryRunLog);
 	runClaudeCodeModelSupportReport(args.dryRun, runCommand, log, dryRunLog);
 	runInstallLock(args.dryRun, runCommand, log, dryRunLog);
+	// A hotfix checks out a tagged release commit whose changelogs lack `## [Unreleased]` (senpi#8577).
+	if (hotfix !== null) {
+		ensureUnreleasedSections(args.dryRun, log, dryRunLog);
+	}
 	// Compile only at the cut, on the pinned tree when --sha is set (senpi#3610).
 	compileFragments({ dryRun: args.dryRun, log });
 	stampChangelogs(version, date, args.dryRun, capturedChangelogSubsections, log, dryRunLog);
