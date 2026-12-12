@@ -108,6 +108,17 @@ const reasoningModel: FauxModelDefinition = {
 };
 
 describe("summarization reasoning overrides", () => {
+	// #8585: extension providers without a dedicated adapter branch consume
+	// the shared thinkingBudgets map at the stream boundary.
+	it.each([
+		{ maxTokens: 3_000, cap: 1_500 },
+		{ maxTokens: 32_768, cap: 2_048 },
+	])("reserves summary text on the default route with a $maxTokens-token limit", async ({ maxTokens, cap }) => {
+		const options = await captureSummarizationOptions("custom-reasoner", [{ ...reasoningModel, maxTokens }]);
+		expect(options?.maxTokens).toBe(maxTokens);
+		expect(options?.thinkingBudgets).toEqual({ minimal: 1_024, low: cap, medium: cap, high: cap, max: cap });
+	});
+
 	it("disables thinking for anthropic-messages summarization", async () => {
 		const options = await captureSummarizationOptions("anthropic-messages", [reasoningModel]);
 		expect(options?.thinkingEnabled).toBe(false);
