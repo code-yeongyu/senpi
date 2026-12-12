@@ -1,7 +1,9 @@
+import { requiresThoughtSignatureReplay } from "../google-thinking-generation.ts";
 import type { Api, AssistantMessageEventStream, Model, OpenAICompletionsCompat, Tool } from "../types.ts";
 import { createXtmlRecoveryStreamParser } from "./protocols/kimi-xtml/recovery-stream.ts";
 import { wrapStreamWithKimiThinkingRecovery } from "./protocols/kimi-xtml/thinking-recovery-stream.ts";
 import { wrapStreamWithInvokeRecovery } from "./recovery-stream-wrapper.ts";
+import { createReplayRecoveryParser } from "./replay-recovery.ts";
 import type { ToolCallFormat } from "./types.ts";
 
 export { getProtocol, transformContext } from "./context-transformer.ts";
@@ -46,13 +48,20 @@ export function getToolCallFormat<TApi extends Api>(model: Model<TApi>): ToolCal
 	return undefined;
 }
 
+function usesUnsignedReplay(model: Model<Api>): boolean {
+	return (
+		(model.api === "google-generative-ai" || model.api === "google-vertex") &&
+		requiresThoughtSignatureReplay(model.id)
+	);
+}
+
 export function shouldRecoverTextToolCalls<TApi extends Api>(model: Model<TApi>): boolean {
 	if (getToolCallFormat(model) !== undefined) return false;
 	if (model.recoverTextToolCalls !== undefined) {
 		return typeof model.recoverTextToolCalls === "boolean" ? model.recoverTextToolCalls : false;
 	}
 	if (model.api === "cursor-agent") return false;
-	return CLAUDE_MODEL_ID_PATTERN.test(model.id) || KIMI_MODEL_ID_PATTERN.test(model.id);
+	return usesUnsignedReplay(model) || CLAUDE_MODEL_ID_PATTERN.test(model.id) || KIMI_MODEL_ID_PATTERN.test(model.id);
 }
 
 const CLAUDE_MODEL_ID_PATTERN = /(^|[^a-z0-9])claude([^a-z0-9]|$)/i;
@@ -75,6 +84,12 @@ export function wrapStreamWithModelRecovery<TApi extends Api>(
 		? wrapStreamWithKimiThinkingRecovery(innerStream)
 		: innerStream;
 	if (!shouldRecoverTextToolCalls(model) || tools.length === 0) return recoveredStream;
+	if (usesUnsignedReplay(model)) {
+		return wrapStreamWithInvokeRecovery(recoveredStream, tools, {
+			createParser: createReplayRecoveryParser,
+			protocol: "google-replay",
+		});
+	}
 	return wrapStreamWithInvokeRecovery(
 		recoveredStream,
 		tools,
