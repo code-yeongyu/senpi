@@ -21,7 +21,8 @@ export function appendToExistingTranscript(sessionFile: string, text: string): v
 	try {
 		fd = openSync(sessionFile, constants.O_WRONLY | constants.O_APPEND);
 	} catch (cause) {
-		if ((cause as NodeJS.ErrnoException).code === "ENOENT") throw new SessionTranscriptMissingError(sessionFile, { cause });
+		if ((cause as NodeJS.ErrnoException).code === "ENOENT")
+			throw new SessionTranscriptMissingError(sessionFile, { cause });
 		throw cause;
 	}
 	try {
