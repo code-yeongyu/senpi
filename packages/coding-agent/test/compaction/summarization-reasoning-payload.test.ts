@@ -1,4 +1,4 @@
-import { fauxAssistantMessage, type Model } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall, type Model } from "@earendil-works/pi-ai";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { describe, expect, it } from "vitest";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
@@ -67,7 +67,7 @@ function createContext(model: Model<any>, capture: (payload: ReasoningPayload) =
 	};
 }
 
-async function captureSummaryPayload(model: Model<any>): Promise<ReasoningPayload> {
+async function captureSummaryPayload(model: Model<any>, withToolHistory = false): Promise<ReasoningPayload> {
 	let captured: ReasoningPayload | undefined;
 	const sentinel = new Error("payload captured");
 	const context = createContext(model, (payload) => {
@@ -76,6 +76,18 @@ async function captureSummaryPayload(model: Model<any>): Promise<ReasoningPayloa
 	});
 	const snapshot = await createSpeculativeCompactionSnapshot(context, { generation: 1 });
 	if (!snapshot) throw new Error("expected a compaction snapshot");
+
+	if (withToolHistory) {
+		const call = fauxToolCall("read", { path: "package.json" }, { id: "call_history" });
+		snapshot.preparation.messagesToSummarize.push(fauxAssistantMessage([call], { stopReason: "toolUse" }), {
+			role: "toolResult",
+			toolCallId: call.id,
+			toolName: call.name,
+			content: [{ type: "text", text: "file" }],
+			isError: false,
+			timestamp: 3,
+		});
+	}
 
 	let failure: unknown;
 	try {
@@ -93,16 +105,12 @@ const payloadCases = [
 	{
 		name: "OpenAI Responses",
 		model: { ...getModel("openai", "gpt-5.4"), baseUrl: "http://127.0.0.1:9" },
-		effort: "low",
+		effort: "none",
 	},
 	{
 		name: "Codex Responses",
-		// gpt-5.5, not gpt-5.4: upstream 2e6fe2f98 (adopted, D-S) retired the GPT-5.4 Codex rows, so
-		// after catalog regeneration `getModel("chatgpt-subscription", "gpt-5.4")` is undefined. gpt-5.5 is the
-		// same codex row shape (reasoning, thinkingLevelMap { xhigh, minimal: "low" }), so "low" is
-		// still the cheapest legal effort here.
 		model: { ...getModel("chatgpt-subscription", "gpt-5.5"), baseUrl: "http://127.0.0.1:9" },
-		effort: "low",
+		effort: "none",
 	},
 	{
 		name: "Azure Responses",
@@ -138,6 +146,56 @@ describe("compaction summarization provider payloads", () => {
 		expect(payload.reasoning).not.toHaveProperty("summary");
 	});
 
+	// #8583: inspect the raw adapter payload before extension hooks can remove empty arrays.
+	it("omits even an empty tools field when replaying a tool result without active tools", async () => {
+		const payload = await captureSummaryPayload(relayModel, true);
+		expect(payload).toMatchObject({
+			messages: expect.arrayContaining([expect.objectContaining({ role: "tool", tool_call_id: "call_history" })]),
+		});
+		expect(payload).not.toHaveProperty("tools");
+		expect(payload).not.toHaveProperty("tool_choice");
+	});
+
+	// #8585: a high-only reasoning model would default to a 16,384-token budget.
+	it.each([
+		[32_768, 2_048],
+		[3_000, 1_500],
+	])("reserves answer room under a %i-token ceiling", async (maxTokens, cap) => {
+		const payload = await captureSummaryPayload({
+			...relayModel,
+			maxTokens,
+			thinkingLevelMap: { off: null, minimal: null, low: null, medium: null },
+			compat: { thinkingTokenBudgetField: "thinking_token_budget", maxTokensField: "max_tokens" },
+		});
+		expect(payload).toMatchObject({ max_tokens: maxTokens, thinking_token_budget: cap });
+	});
+
+	it.each(["google-generative-ai", "google-vertex"])(
+		"uses a bounded numeric budget or discrete level on %s",
+		async (api) => {
+			const model = { ...relayModel, api, maxTokens: 3000 };
+			const numeric = await captureSummaryPayload({ ...model, id: "gemini-2.5-pro" });
+			expect(numeric).toMatchObject({ config: { maxOutputTokens: 3000, thinkingConfig: { thinkingBudget: 1500 } } });
+			const discrete = await captureSummaryPayload({ ...model, id: "gemini-4-neon" });
+			expect(discrete).toMatchObject({ config: { thinkingConfig: { thinkingLevel: "LOW" } } });
+			expect(discrete).not.toHaveProperty("config.thinkingConfig.thinkingBudget");
+		},
+	);
+
+	it("uses the lowest supported effort for Responses models that reject none", async () => {
+		const payload = await captureSummaryPayload({
+			...relayModel,
+			api: "openai-responses",
+			thinkingLevelMap: { off: null, minimal: null },
+		});
+		expect(payload.reasoning?.effort).toBe("low");
+	});
+
+	it("disables Anthropic thinking before the first summary token", async () => {
+		const payload = await captureSummaryPayload({ ...relayModel, api: "anthropic-messages" });
+		expect(payload).toMatchObject({ max_tokens: 32_768, thinking: { type: "disabled" } });
+	});
+
 	// #8585: the switch belongs to the wire format, regardless of provider or model name.
 	it.each([
 		{ thinkingFormat: "qwen", expected: { enable_thinking: false } },
@@ -145,6 +203,7 @@ describe("compaction summarization provider payloads", () => {
 		{ thinkingFormat: "deepseek", expected: { thinking: { type: "disabled" } } },
 		{ thinkingFormat: "together", expected: { reasoning: { enabled: false } } },
 		{ thinkingFormat: "zai", expected: { thinking: { type: "disabled" } } },
+		{ thinkingFormat: "string-thinking", expected: { thinking: "none" } },
 	] as const)("disables $thinkingFormat thinking only when supported", async ({ thinkingFormat, expected }) => {
 		const model: Model<"openai-completions"> = {
 			...relayModel,
@@ -153,6 +212,11 @@ describe("compaction summarization provider payloads", () => {
 		const payload = await captureSummaryPayload(model);
 		expect(payload).toMatchObject(expected);
 		expect(payload).not.toHaveProperty("reasoning_effort");
+	});
+
+	it("uses a mapped off value on a Completions model without a thinking switch", async () => {
+		const payload = await captureSummaryPayload({ ...relayModel, thinkingLevelMap: { off: "none" } });
+		expect(payload.reasoning_effort).toBe("none");
 	});
 
 	it("retains low effort when a relay rejects disabled thinking", async () => {

@@ -1207,13 +1207,16 @@ function buildParams(
 	// Resolve the switch before replay and token budgeting. On Z.ai the
 	// thinking toggle is independent of the effort ladder (#8585).
 	const thinkingLevelMap = getThinkingLevelMap(model, compat);
+	const explicitSwitch = ["qwen", "qwen-chat-template", "deepseek", "together", "string-thinking"].includes(
+		compat.thinkingFormat,
+	);
 	const disableThinking =
 		requested?.preferDisabledThinking &&
 		model.reasoning &&
 		compat.supportsDisabledThinking &&
 		(compat.thinkingFormat === "zai" ||
-			(thinkingLevelMap?.off !== null &&
-				["qwen", "qwen-chat-template", "deepseek", "together"].includes(compat.thinkingFormat)));
+			typeof thinkingLevelMap?.off === "string" ||
+			(explicitSwitch && thinkingLevelMap?.off !== null));
 	const options = disableThinking ? { ...requested, reasoningEffort: undefined } : requested;
 	const transcriptTools = resolveTranscriptTools(
 		context.messages,
@@ -1290,16 +1293,23 @@ function buildParams(
 	}
 
 	const thinkingTokenBudgetField = resolveThinkingTokenBudgetField(compat);
-	const thinkingBudget = resolveClampedThinkingBudget(model, options, params);
+	// An empty-stop retry can remove the effort pin. The explicit budget
+	// still applies if the server defaults to reasoning without an effort.
+	const thinkingBudget = disableThinking
+		? undefined
+		: (resolveClampedThinkingBudget(model, options, params) ??
+			(options?.preferDisabledThinking ? options.thinkingBudgets?.low : undefined));
 
-	if (compat.thinkingFormat === "zai" && model.reasoning) {
+	if (disableThinking && (compat.thinkingFormat === "zai" || compat.thinkingFormat === "deepseek")) {
+		params.thinking = { type: "disabled" };
+	} else if (compat.thinkingFormat === "zai" && model.reasoning) {
 		const isGlm53 = /(?:^|[/:-])glm-5\.3(?:-(?:flash|highspeed))?(?:$|[/.:_])/.test(model.id.toLowerCase());
 		const zaiParams = params as Omit<typeof params, "reasoning_effort"> & {
 			thinking?: { type: "enabled" | "disabled"; clear_thinking?: boolean };
 			reasoning_effort?: string;
 		};
-		const enabled = options?.reasoningEffort || (isGlm53 && !disableThinking);
-		zaiParams.thinking = enabled ? { type: "enabled", clear_thinking: false } : { type: "disabled" };
+		zaiParams.thinking =
+			options?.reasoningEffort || isGlm53 ? { type: "enabled", clear_thinking: false } : { type: "disabled" };
 		if (options?.reasoningEffort && compat.supportsReasoningEffort) {
 			const effort = resolveReasoningEffort(thinkingLevelMap, options.reasoningEffort);
 			if (effort !== undefined) {

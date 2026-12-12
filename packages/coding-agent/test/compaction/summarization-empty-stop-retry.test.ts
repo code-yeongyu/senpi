@@ -1,4 +1,4 @@
-import { fauxAssistantMessage, fauxToolCall, registerFauxProvider, type Tool } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, registerFauxProvider, type Tool } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
 import { createFileOps, DEFAULT_COMPACTION_SETTINGS } from "../../src/core/compaction/index.ts";
 import {
@@ -43,10 +43,6 @@ function emptyStopResponse() {
 	return fauxAssistantMessage("", { stopReason: "stop" });
 }
 
-function bareToolCallResponse() {
-	return fauxAssistantMessage([fauxToolCall("read", { path: "/tmp/x" })], { stopReason: "toolUse" });
-}
-
 function shortHistory() {
 	return [
 		{ role: "user" as const, content: [{ type: "text" as const, text: "please refactor the parser" }], timestamp: 1 },
@@ -64,10 +60,6 @@ function optionsOf(entry: { options?: unknown } | undefined): Record<string, unk
 
 function reasoningEffortOf(entry: { options?: unknown } | undefined): unknown {
 	return optionsOf(entry).reasoningEffort;
-}
-
-function toolChoiceOf(entry: { options?: unknown } | undefined): unknown {
-	return optionsOf(entry).toolChoice;
 }
 
 async function captureFailure(run: () => Promise<unknown>): Promise<unknown> {
@@ -180,7 +172,7 @@ describe("summarization empty-stop reasoning-override retry", () => {
 		expect("reasoningEffort" in optionsOf(calls[1])).toBe(false);
 	});
 
-	it("Given a bare tool call and then an empty stop When compaction runs Then the third request omits tools, tool choice and the reasoning override and its summary is used", async () => {
+	it("keeps mid-session tools out of the first summary request and the empty-stop retry", async () => {
 		const { registration, context, snapshot } = createModelContext({ tools: SUMMARIZATION_TOOLS });
 		// #8583: a mid-session tool declaration must not restore the dropped schemas.
 		snapshot.preparation.messagesToSummarize.push({
@@ -189,41 +181,18 @@ describe("summarization empty-stop reasoning-override retry", () => {
 			toolsAdded: SUMMARIZATION_TOOLS,
 			timestamp: 3,
 		});
-		registration.setResponses([
-			bareToolCallResponse(),
-			emptyStopResponse(),
-			fauxAssistantMessage("recovered summary"),
-		]);
+		registration.setResponses([emptyStopResponse(), fauxAssistantMessage("recovered summary")]);
 
 		const result = await runExtensionCompaction(context, snapshot);
 
 		expect(result?.summary).toBe("recovered summary");
 		const calls = registration.getCallLog();
-		expect(calls).toHaveLength(3);
-		expect(toolChoiceOf(calls[0])).toBeUndefined();
-		expect(reasoningEffortOf(calls[0])).toBe("low");
-		expect(calls[1]?.context).not.toHaveProperty("tools");
-		expect(optionsOf(calls[1])).not.toHaveProperty("toolChoice");
-		expect(reasoningEffortOf(calls[1])).toBe("low");
-		expect(calls[2]?.context).not.toHaveProperty("tools");
-		expect(optionsOf(calls[2])).not.toHaveProperty("toolChoice");
-		expect(reasoningEffortOf(calls[2])).toBeUndefined();
-	});
-
-	it("Given a bare tool call and then persistent empty stops When compaction runs Then both retries are spent once and empty-summary surfaces at three calls", async () => {
-		const { registration, context, snapshot } = createModelContext({ tools: SUMMARIZATION_TOOLS });
-		registration.setResponses([
-			bareToolCallResponse(),
-			emptyStopResponse(),
-			emptyStopResponse(),
-			fauxAssistantMessage("must not be requested"),
-		]);
-
-		const caught = await captureFailure(() => runExtensionCompaction(context, snapshot));
-
-		expect((caught as Error | undefined)?.name).toBe("SummaryGenerationError");
-		expect((caught as { kind?: string } | undefined)?.kind).toBe("empty-summary");
-		expect((caught as Error | undefined)?.message).toContain("stopReason: stop");
-		expect(registration.getCallLog()).toHaveLength(3);
+		expect(calls).toHaveLength(2);
+		for (const call of calls) {
+			expect(call.context).not.toHaveProperty("tools");
+			expect(optionsOf(call)).not.toHaveProperty("toolChoice");
+			expect(optionsOf(call).thinkingBudgets).toMatchObject({ low: 2048, high: 2048 });
+		}
+		expect(reasoningEffortOf(calls[1])).toBeUndefined();
 	});
 });

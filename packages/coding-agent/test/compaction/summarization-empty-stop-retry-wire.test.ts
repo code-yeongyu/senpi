@@ -136,7 +136,7 @@ describe("summarization on the openai-completions wire", () => {
 					maxTokens: 32_768,
 					...(scenario === "length"
 						? { compat: { thinkingFormat: "zai" as const, maxTokensField: "max_tokens" as const } }
-						: {}),
+						: { compat: { supportsThinkingTokenBudget: true } }),
 				},
 			],
 		});
@@ -162,26 +162,25 @@ describe("summarization on the openai-completions wire", () => {
 
 			const summarization = relay.requests.slice(turns);
 			expect(result.summary).toBe(WIRE_SUMMARY);
-			expect(summarization[0]?.body.tools).toContainEqual(
-				expect.objectContaining({ function: expect.objectContaining({ name: "read" }) }),
-			);
+			for (const { body } of summarization) {
+				expect(body).not.toHaveProperty("tools");
+				expect(body).not.toHaveProperty("tool_choice");
+			}
 			if (scenario === "length") {
 				expect(relay.requests[0]?.body.thinking).toMatchObject({ type: "enabled" });
 				expect(summarization).toHaveLength(1);
 				expect(summarization[0]?.body).toMatchObject({ max_tokens: 32_768, thinking: { type: "disabled" } });
 				expect(summarization[0]?.body).not.toHaveProperty("reasoning_effort");
 			} else if (scenario === "toolUse") {
-				expect(summarization).toHaveLength(2);
-				const retry = summarization[1]?.body;
-				expect(retry).not.toHaveProperty("tools");
-				expect(retry).not.toHaveProperty("tool_choice");
-				expect(retry?.messages).toContainEqual(
+				expect(summarization).toHaveLength(1);
+				expect(summarization[0]?.body.messages).toContainEqual(
 					expect.objectContaining({ role: "tool", tool_call_id: "call_read" }),
 				);
 			} else {
 				expect(summarization).toHaveLength(2);
 				expect(summarization[0]?.body.reasoning_effort).toBe("low");
 				expect(summarization[1]?.body).not.toHaveProperty("reasoning_effort");
+				expect(summarization.map(({ body }) => body.thinking_token_budget)).toEqual([2048, 2048]);
 			}
 			const compactionEntry = (await sessionManager.getBranch()).find((entry) => entry.type === "compaction");
 			expect(compactionEntry && "summary" in compactionEntry ? compactionEntry.summary : undefined).toBe(

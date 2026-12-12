@@ -113,12 +113,12 @@ describe("summarization reasoning overrides", () => {
 		expect(options?.thinkingEnabled).toBe(false);
 	});
 
-	it("minimizes reasoning for openai-responses summarization", async () => {
+	it("lets Responses use the mapped off setting for summarization", async () => {
 		const options = await captureSummarizationOptions("openai-responses", [reasoningModel], {
 			minimal: "minimal",
 			low: "low",
 		});
-		expect(options?.reasoningEffort).toBe("low");
+		expect(options?.reasoningEffort).toBeUndefined();
 		expect(options?.reasoningSummary).toBeNull();
 	});
 
@@ -127,11 +127,12 @@ describe("summarization reasoning overrides", () => {
 			minimal: "minimal",
 			low: "low",
 		});
-		expect(options?.reasoningEffort).toBe("low");
+		expect(options?.reasoningEffort).toBe("minimal");
 	});
 
 	it("omits the override when no low-cost reasoning level is supported", async () => {
 		const options = await captureSummarizationOptions("openai-responses", [reasoningModel], {
+			off: null,
 			low: null,
 			medium: null,
 			high: null,
