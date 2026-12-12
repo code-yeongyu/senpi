@@ -27,7 +27,7 @@ import { createBlockingContext, createCompactionHandlers } from "../helpers/bloc
  *
  * Contract under test:
  * 1. A bare tool-call response earns exactly one retry of the same request
- *    with `toolChoice: "none"`. Tools stay in the retried request because
+ *    without tools. Anthropic keeps tools and uses `toolChoice: "none"` because
  *    Anthropic rejects histories containing tool_use blocks when the tools
  *    param is absent.
  * 2. A persistent empty-summary failure is classified into the deterministic
@@ -60,8 +60,11 @@ function shortHistory() {
 	];
 }
 
-function createModelContext(options?: { tools?: Tool[] }) {
-	const registration = registerFauxProvider({ models: [{ id: "sol-high", contextWindow: CONTEXT_WINDOW }] });
+function createModelContext(options?: { tools?: Tool[]; api?: string }) {
+	const registration = registerFauxProvider({
+		api: options?.api,
+		models: [{ id: "sol-high", contextWindow: CONTEXT_WINDOW }],
+	});
 	const model = registration.getModel();
 	const sessionManager = SessionManager.inMemory();
 	const modelRegistry = Object.create(null) as SpeculativeCompactionContext["modelRegistry"];
@@ -103,8 +106,20 @@ function toolChoiceOf(entry: { options?: unknown } | undefined): unknown {
 }
 
 describe("summarization tool-call hijack retry", () => {
-	it("Given a summarizer that answers with a bare tool call When compaction runs Then the request is retried once with toolChoice none and the retry summary is used", async () => {
-		const { registration, context, snapshot } = createModelContext({ tools: SUMMARIZATION_TOOLS });
+	it("Given an Anthropic summarizer that answers with a bare tool call When compaction runs Then the request is retried once with toolChoice none and the retry summary is used", async () => {
+		const { registration, context, snapshot } = createModelContext({
+			api: "anthropic-messages",
+			tools: SUMMARIZATION_TOOLS,
+		});
+		const call = fauxToolCall("read", { path: "/tmp/x" });
+		snapshot.preparation.messagesToSummarize.push(fauxAssistantMessage([call], { stopReason: "toolUse" }), {
+			role: "toolResult",
+			toolCallId: call.id,
+			toolName: call.name,
+			content: [{ type: "text", text: "file" }],
+			isError: false,
+			timestamp: 3,
+		});
 		registration.setResponses([bareToolCallResponse(), fauxAssistantMessage("recovered summary")]);
 
 		const result = await runExtensionCompaction(context, snapshot);
@@ -116,6 +131,9 @@ describe("summarization tool-call hijack retry", () => {
 		expect(toolChoiceOf(calls[0])).toBeUndefined();
 		expect(calls[1]?.context.tools).toHaveLength(1);
 		expect(toolChoiceOf(calls[1])).toBe("none");
+		expect(calls[1]?.context.messages).toContainEqual(
+			expect.objectContaining({ role: "toolResult", toolCallId: call.id }),
+		);
 	});
 
 	it("Given persistent bare tool calls When compaction runs Then exactly one retry is spent before empty-summary surfaces", async () => {

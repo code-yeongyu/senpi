@@ -58,7 +58,7 @@ function summarizationReasoningOptions(model: Model<any>): Record<string, unknow
 		case "azure-openai-responses":
 			return { reasoningEffort, reasoningSummary: null };
 		case "openai-completions":
-			return { reasoningEffort };
+			return { preferDisabledThinking: true, reasoningEffort };
 		default:
 			return {};
 	}
@@ -185,6 +185,13 @@ function summarizationStream(
 	return runtime ? runtime.stream(model, requestContext, scoped) : stream(model, requestContext, scoped);
 }
 
+// System messages can redeclare tools even when Context.tools is absent.
+function withoutToolDeclarations(message: Message): Message {
+	if (message.role !== "system") return message;
+	const { toolsAdded: _added, toolsRemoved: _removed, ...rest } = message;
+	return rest;
+}
+
 export async function generateSummaryMessage(options: {
 	context: SpeculativeCompactionContext;
 	forbidToolCalls?: boolean;
@@ -230,15 +237,19 @@ export async function generateSummaryMessage(options: {
 			options.maxDurationMs ??
 			summarizationMaxDurationMs(estimateSummaryRequestTokens(options.snapshot, options.messages, options.prompt));
 		const providerRequest = await options.context.prepareProviderRequest?.(requestMessages);
+		// Anthropic needs the schemas to replay tool_use history. Other APIs
+		// may ignore tool_choice: none or reject it without tools (#8583).
+		const omitTools = options.forbidToolCalls && options.snapshot.model.api !== "anthropic-messages";
+		const messages = repairOrphanedToolResults(
+			normalizeSummarizationTurnOrder(convertToLlm(providerRequest?.messages ?? requestMessages)),
+		);
 		const requestContext = {
 			systemPrompt: options.snapshot.systemPrompt ?? options.prompt.system,
 			...(options.snapshot.systemPrompt !== undefined && options.snapshot.systemPromptStablePrefix !== undefined
 				? { systemPromptStablePrefix: options.snapshot.systemPromptStablePrefix }
 				: {}),
-			messages: repairOrphanedToolResults(
-				normalizeSummarizationTurnOrder(convertToLlm(providerRequest?.messages ?? requestMessages)),
-			),
-			...(options.snapshot.tools && options.snapshot.tools.length > 0 ? { tools: options.snapshot.tools } : {}),
+			messages: omitTools ? messages.map(withoutToolDeclarations) : messages,
+			...(!omitTools && options.snapshot.tools?.length ? { tools: options.snapshot.tools } : {}),
 		};
 		const headers = providerRequest
 			? await providerRequest.transformHeaders(options.auth.headers ?? {})
@@ -254,7 +265,8 @@ export async function generateSummaryMessage(options: {
 			maxTokens: summaryMaxTokens(options.snapshot.model, options.snapshot.contextWindow),
 			signal: requestController.signal,
 			...(options.omitReasoningOptions ? {} : summarizationReasoningOptions(options.snapshot.model)),
-			...(options.forbidToolCalls ? { toolChoice: "none" as const } : {}),
+			...(options.forbidToolCalls && !omitTools ? { toolChoice: "none" as const } : {}),
+			...(omitTools && options.snapshot.model.api === "openai-completions" ? { omitEmptyTools: true } : {}),
 		});
 		// Settlement rides inside the watchdog: a provider whose iterator ends
 		// without a terminal event used to park here with every timer cleared.

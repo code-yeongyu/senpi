@@ -448,8 +448,8 @@ export async function runExtensionCompaction(
 			// A summarizer can hijack the forwarded agent tools and answer with a
 			// bare tool call (observed on chatgpt-subscription gpt-5.6-sol, 2026-08-31),
 			// which used to surface as a terminal empty-summary failure. Spend one
-			// retry with tool calling forbidden; the tools stay in the request
-			// because Anthropic rejects tool_use history without the tools param.
+			// retry without tool declarations, except on Anthropic where replay
+			// requires them and the request forbids tool calls via tool_choice.
 			if (stopReason === "toolUse" && summarizationToolsOffered && !toolUseRetrySpent) {
 				toolUseRetrySpent = true;
 				continue;

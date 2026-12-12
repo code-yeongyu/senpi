@@ -114,6 +114,19 @@ const payloadCases = [
 	},
 ] as const;
 
+const relayModel: Model<"openai-completions"> = {
+	api: "openai-completions",
+	id: "reasoner",
+	name: "Relay reasoner",
+	provider: "relay",
+	baseUrl: "http://127.0.0.1:9",
+	reasoning: true,
+	input: ["text"],
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	contextWindow: 200_000,
+	maxTokens: 32_768,
+};
+
 describe("compaction summarization provider payloads", () => {
 	// Every Responses-family adapter must omit `reasoning.summary` when compaction
 	// asks for no summary. The Codex backend rejects a string sentinel such as
@@ -123,6 +136,31 @@ describe("compaction summarization provider payloads", () => {
 		const payload = await captureSummaryPayload(model);
 		expect(payload.reasoning?.effort).toBe(effort);
 		expect(payload.reasoning).not.toHaveProperty("summary");
+	});
+
+	// #8585: the switch belongs to the wire format, regardless of provider or model name.
+	it.each([
+		{ thinkingFormat: "qwen", expected: { enable_thinking: false } },
+		{ thinkingFormat: "qwen-chat-template", expected: { chat_template_kwargs: { enable_thinking: false } } },
+		{ thinkingFormat: "deepseek", expected: { thinking: { type: "disabled" } } },
+		{ thinkingFormat: "together", expected: { reasoning: { enabled: false } } },
+		{ thinkingFormat: "zai", expected: { thinking: { type: "disabled" } } },
+	] as const)("disables $thinkingFormat thinking only when supported", async ({ thinkingFormat, expected }) => {
+		const model: Model<"openai-completions"> = {
+			...relayModel,
+			compat: { thinkingFormat, supportsReasoningEffort: true },
+		};
+		const payload = await captureSummaryPayload(model);
+		expect(payload).toMatchObject(expected);
+		expect(payload).not.toHaveProperty("reasoning_effort");
+	});
+
+	it("retains low effort when a relay rejects disabled thinking", async () => {
+		const payload = await captureSummaryPayload({
+			...relayModel,
+			compat: { thinkingFormat: "zai", supportsReasoningEffort: true, supportsDisabledThinking: false },
+		});
+		expect(payload).toMatchObject({ thinking: { type: "enabled" }, reasoning_effort: "low" });
 	});
 
 	it("uses low reasoning for Kimi when its catalog rejects minimal", async () => {

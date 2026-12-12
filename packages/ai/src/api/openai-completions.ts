@@ -346,6 +346,10 @@ function isOpenAIReasoningDetail(detail: unknown): detail is OpenAIReasoningDeta
 }
 
 export interface OpenAICompletionsOptions extends StreamOptions {
+	/** Omit even the empty tools array normally sent for proxy compatibility with tool history. */
+	omitEmptyTools?: boolean;
+	/** Use an explicit off switch where supported, falling back to reasoningEffort elsewhere. */
+	preferDisabledThinking?: boolean;
 	toolChoice?: OpenAI.Chat.Completions.ChatCompletionToolChoiceOption;
 	reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 	/** Token budgets per thinking level. Used when `compat.thinkingTokenBudgetField` or `compat.supportsThinkingTokenBudget` is set, or by `{ "$var": "thinking.budget" }`. */
@@ -1189,17 +1193,28 @@ function createClient(
 function buildParams(
 	model: Model<"openai-completions">,
 	context: TranscriptContext,
-	options?: OpenAICompletionsOptions,
+	requested?: OpenAICompletionsOptions,
 	compat: ResolvedOpenAICompletionsCompat = getCompat(model),
 	cacheRetention: CacheRetention = resolveCacheRetention(
-		options?.cacheRetention ?? model.cacheRetention,
-		options?.env,
+		requested?.cacheRetention ?? model.cacheRetention,
+		requested?.env,
 	),
 	grammarToolInputProperties: ReadonlyMap<string, string> = createGrammarToolInputProperties(
 		getDeclaredTools(context.messages),
 		compat.supportsOpenAIGrammarTools,
 	),
 ) {
+	// Resolve the switch before replay and token budgeting. On Z.ai the
+	// thinking toggle is independent of the effort ladder (#8585).
+	const thinkingLevelMap = getThinkingLevelMap(model, compat);
+	const disableThinking =
+		requested?.preferDisabledThinking &&
+		model.reasoning &&
+		compat.supportsDisabledThinking &&
+		(compat.thinkingFormat === "zai" ||
+			(thinkingLevelMap?.off !== null &&
+				["qwen", "qwen-chat-template", "deepseek", "together"].includes(compat.thinkingFormat)));
+	const options = disableThinking ? { ...requested, reasoningEffort: undefined } : requested;
 	const transcriptTools = resolveTranscriptTools(
 		context.messages,
 		compat.supportsMidConvoSystemMessages === true && compat.supportsMidConvoToolAdditions === true,
@@ -1211,7 +1226,6 @@ function buildParams(
 		grammarToolInputProperties,
 	});
 	const cacheControl = getCompatCacheControl(compat, cacheRetention);
-	const thinkingLevelMap = getThinkingLevelMap(model, compat);
 
 	const params: OpenAICompletionsRequestParams = {
 		model: model.id,
@@ -1258,7 +1272,7 @@ function buildParams(
 		if (compat.zaiToolStream) {
 			params.tool_stream = true;
 		}
-	} else if (hasToolHistory(context.messages)) {
+	} else if (!options?.omitEmptyTools && hasToolHistory(context.messages)) {
 		// Anthropic (via LiteLLM/proxy) requires tools param when conversation has tool_calls/tool_results
 		params.tools = [];
 	}
@@ -1284,8 +1298,8 @@ function buildParams(
 			thinking?: { type: "enabled" | "disabled"; clear_thinking?: boolean };
 			reasoning_effort?: string;
 		};
-		zaiParams.thinking =
-			options?.reasoningEffort || isGlm53 ? { type: "enabled", clear_thinking: false } : { type: "disabled" };
+		const enabled = options?.reasoningEffort || (isGlm53 && !disableThinking);
+		zaiParams.thinking = enabled ? { type: "enabled", clear_thinking: false } : { type: "disabled" };
 		if (options?.reasoningEffort && compat.supportsReasoningEffort) {
 			const effort = resolveReasoningEffort(thinkingLevelMap, options.reasoningEffort);
 			if (effort !== undefined) {

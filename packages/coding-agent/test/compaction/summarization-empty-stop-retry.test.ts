@@ -180,8 +180,15 @@ describe("summarization empty-stop reasoning-override retry", () => {
 		expect("reasoningEffort" in optionsOf(calls[1])).toBe(false);
 	});
 
-	it("Given a bare tool call and then an empty stop When compaction runs Then the third request carries both toolChoice none and no reasoning override and its summary is used", async () => {
+	it("Given a bare tool call and then an empty stop When compaction runs Then the third request omits tools, tool choice and the reasoning override and its summary is used", async () => {
 		const { registration, context, snapshot } = createModelContext({ tools: SUMMARIZATION_TOOLS });
+		// #8583: a mid-session tool declaration must not restore the dropped schemas.
+		snapshot.preparation.messagesToSummarize.push({
+			role: "system",
+			content: "Tools updated",
+			toolsAdded: SUMMARIZATION_TOOLS,
+			timestamp: 3,
+		});
 		registration.setResponses([
 			bareToolCallResponse(),
 			emptyStopResponse(),
@@ -195,9 +202,11 @@ describe("summarization empty-stop reasoning-override retry", () => {
 		expect(calls).toHaveLength(3);
 		expect(toolChoiceOf(calls[0])).toBeUndefined();
 		expect(reasoningEffortOf(calls[0])).toBe("low");
-		expect(toolChoiceOf(calls[1])).toBe("none");
+		expect(calls[1]?.context).not.toHaveProperty("tools");
+		expect(optionsOf(calls[1])).not.toHaveProperty("toolChoice");
 		expect(reasoningEffortOf(calls[1])).toBe("low");
-		expect(toolChoiceOf(calls[2])).toBe("none");
+		expect(calls[2]?.context).not.toHaveProperty("tools");
+		expect(optionsOf(calls[2])).not.toHaveProperty("toolChoice");
 		expect(reasoningEffortOf(calls[2])).toBeUndefined();
 	});
 
