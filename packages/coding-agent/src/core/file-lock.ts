@@ -16,9 +16,11 @@
  *   and every write under the lock calls `assertHeld()` right before its write or rename, so it
  *   fails with a typed `FileLockLostError` instead of overwriting the new owner's state.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import * as nodeFs from "node:fs";
 import { basename, resolve } from "node:path";
+import { hasFunctions, realmRegistry, realmRegistryLookup } from "@earendil-works/pi-realm-registry";
 import lockfile from "proper-lockfile";
 import { appendDebugLogEntry } from "./hidden-stdout-log.ts";
 
@@ -131,11 +133,7 @@ function ownerCheckedFs(
 				return;
 			}
 		}
-		try {
-			tokenFs.unlinkSync(`${lockDir}.owner`);
-		} catch {
-			// No token file: nothing to remove beside the directory.
-		}
+		removeOwnerToken(lockDir, tokenFs.unlinkSync);
 		base.rmdirSync(lockDir);
 	};
 	// A plain object, never a prototype write: under Bun the node:fs module namespace is frozen, and an object built on
@@ -252,4 +250,105 @@ export function lockSyncOwnerChecked(path: string, options: lockfile.LockOptions
 		// No token: release falls back to the library's plain removal, never worse than before.
 	}
 	return release;
+}
+
+function removeOwnerToken(dir: string, unlink: typeof nodeFs.unlinkSync): void {
+	try {
+		unlink(`${dir}.owner`);
+	} catch (error) {
+		if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+	}
+}
+
+type StoreOptions = lockfile.LockOptions & { realpath: false };
+type StoreLock = (path: string, options: StoreOptions) => () => void;
+interface SessionStoreLocks {
+	run<T>(task: () => Promise<T>): Promise<T>;
+	current(): StoreLock | undefined;
+}
+
+const SESSION_STORE_LOCKS = "@code-yeongyu/senpi/session-store-locks/v1";
+
+function isSessionStoreLocks(value: unknown): value is SessionStoreLocks {
+	return hasFunctions(value, ["run", "current"]);
+}
+
+// A plugin's store can live in another copy of the engine. Share the command's
+// lock policy across all copies on this loop.
+function createSessionStoreLocks(): SessionStoreLocks {
+	const scope = new AsyncLocalStorage<StoreLock>();
+	return {
+		current: () => scope.getStore(),
+		run: async (task) => scope.run(lockSessionStore, task),
+	};
+}
+
+export function withSessionStoreLocks<T>(task: () => Promise<T>): Promise<T> {
+	return realmRegistry(SESSION_STORE_LOCKS, createSessionStoreLocks, isSessionStoreLocks).run(task);
+}
+
+export function lockStoreSync(path: string, options: StoreOptions): () => void {
+	const acquire = realmRegistryLookup(SESSION_STORE_LOCKS, isSessionStoreLocks)?.current() ?? lockSyncOwnerChecked;
+	return acquire(path, options);
+}
+
+function lockSessionStore(path: string, options: StoreOptions): () => void {
+	// The library keys its heartbeat and release by the resource, even with an
+	// explicit lockfilePath. Trust and hook state share a parent, but not a lock.
+	const dir = options.lockfilePath ? resolve(options.lockfilePath) : `${resolve(path)}.lock`;
+	const adapter = sessionLockFs(nodeFs);
+	const release = lockfile.lockSync(dir, { ...options, lockfilePath: dir, fs: adapter.fs });
+	adapter.acquired();
+	return release;
+}
+
+function sessionLockFs(base: LockFs) {
+	let held = false;
+	let owner: nodeFs.BigIntStats | undefined;
+	let mtimeNs: bigint | undefined;
+	return {
+		acquired() {
+			// The last stat before lockSync returns is the new directory's precision
+			// probe, even when acquisition first inspected a stale lock.
+			held = true;
+			mtimeNs = owner?.mtimeNs;
+		},
+		fs: {
+			...base,
+			statSync(dir: string) {
+				// Keep the library's normal Date rounding for heartbeats. Node's bigint
+				// stats truncate the timestamp and can falsely report a lost millisecond.
+				if (held) return base.statSync(dir);
+				owner = base.statSync(dir, { bigint: true });
+				return owner;
+			},
+			utimesSync(dir: string, atime: Date, mtime: Date) {
+				base.utimesSync(dir, atime, mtime);
+				// Only a successful heartbeat advances our timestamp. Read back the
+				// filesystem's precision without replacing the acquired identity.
+				if (held) mtimeNs = base.statSync(dir, { bigint: true }).mtimeNs;
+			},
+			rmdirSync(dir: string) {
+				if (!held) {
+					// Invalidate the stale holder's token before taking over its directory.
+					removeOwnerToken(dir, base.unlinkSync);
+				} else {
+					// Check at removal, including exit cleanup. A later caller must never
+					// have to finish this release or wait for a pending owner check.
+					const current = base.statSync(dir, { bigint: true, throwIfNoEntry: false });
+					if (
+						!owner ||
+						!current ||
+						current.dev !== owner.dev ||
+						current.ino !== owner.ino ||
+						current.birthtimeNs !== owner.birthtimeNs ||
+						current.mtimeNs !== mtimeNs
+					) {
+						return;
+					}
+				}
+				base.rmdirSync(dir);
+			},
+		},
+	};
 }
