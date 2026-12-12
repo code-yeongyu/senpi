@@ -4,10 +4,12 @@
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { FileAuthStorageBackend } from "../../../src/core/auth-storage.ts";
-import { lockSyncOwnerChecked } from "../../../src/core/file-lock.ts";
+import { FileHookStateStorage } from "../../../src/core/extensions/builtin/hooks/trust-storage.ts";
+import { lockStoreSync, lockSyncOwnerChecked, withSessionStoreLocks } from "../../../src/core/file-lock.ts";
 import { FileSettingsStorage, getSettingsPath } from "../../../src/core/settings-manager.ts";
+import { ProjectTrustStore } from "../../../src/core/trust-manager.ts";
 import { SessionCommandRouter } from "../../../src/modes/rpc/session-command-router.ts";
 import { SessionEventWriter } from "../../../src/modes/rpc/session-event-writer.ts";
 import { unknownSessionRegistry } from "../rpc-host-observer-support.ts";
@@ -122,9 +124,9 @@ it("reacquires a session store in one turn without waiting on its own release or
 				expect(fs.existsSync(`${path}.lock.owner`)).toBe(false);
 				return { result: undefined };
 			});
+			expect(fs.existsSync(`${path}.lock`)).toBe(false);
 		}
 	});
-	expect(fs.existsSync(`${path}.lock`)).toBe(false);
 });
 
 it("keeps the new holder's lock and token after a session store takeover", async () => {
@@ -153,4 +155,61 @@ it("invalidates the previous token before a session takes over a stale lock", as
 		});
 	});
 	expect(fs.existsSync(dir)).toBe(false);
+});
+
+// senpi#8591: both stores pass the agent directory to the lock library.
+it("allows the next trust read after a project trust read and hook update in the same turn", async () => {
+	const agentDir = scratch();
+	const trust = new ProjectTrustStore(agentDir);
+	const hooks = new FileHookStateStorage({ agentDir, cwd: agentDir });
+	await withSessionStoreLocks(async () => {
+		trust.get(agentDir);
+		hooks.update("global", (current) => current);
+	});
+	expect(trust.get(agentDir)).toBeNull();
+	expect(fs.existsSync(join(agentDir, "trust.json.lock"))).toBe(false);
+	expect(fs.existsSync(join(agentDir, "hooks-state.json.lock"))).toBe(false);
+});
+
+it("keeps a held project trust lock independent of a nested hook update", async () => {
+	const agentDir = scratch();
+	const lockfilePath = join(agentDir, "trust.json.lock");
+	await withSessionStoreLocks(async () => {
+		const release = lockStoreSync(agentDir, { realpath: false, lockfilePath });
+		try {
+			new FileHookStateStorage({ agentDir, cwd: agentDir }).update("global", (current) => current);
+			expect(fs.existsSync(lockfilePath)).toBe(true);
+		} finally {
+			release();
+		}
+		expect(fs.existsSync(lockfilePath)).toBe(false);
+	});
+});
+
+it("releases a trust write that spans successive heartbeats", async () => {
+	const agentDir = scratch();
+	const trust = new ProjectTrustStore(agentDir);
+	const lockDir = join(agentDir, "trust.json.lock");
+	// This millisecond can round just below the boundary in Node's utimes.
+	vi.useFakeTimers({ now: 1_797_123_456_007 });
+	try {
+		await withSessionStoreLocks(async () => {
+			const writing = trust.set(agentDir, true);
+			// Let the queued writer acquire and start reading the generation file.
+			await Promise.resolve();
+			try {
+				for (let i = 0; i < 2; i++) {
+					const before = fs.statSync(lockDir).mtimeMs;
+					vi.advanceTimersByTime(5_000);
+					expect(fs.statSync(lockDir).mtimeMs).toBeGreaterThan(before);
+				}
+			} finally {
+				await writing;
+			}
+		});
+	} finally {
+		vi.useRealTimers();
+	}
+	expect(fs.existsSync(lockDir)).toBe(false);
+	expect(trust.get(agentDir)).toBe(true);
 });
