@@ -64,6 +64,10 @@ async function runCompletion(
 	const requestModel = auth.upstreamModelId ? { ...model, id: auth.upstreamModelId } : model;
 	const structured = request.schema !== undefined;
 	const prompt = structured ? injectSchemaInstruction(request.prompt, request.schema) : request.prompt;
+	// A completion is a provider request of this session like any other: it passes the session's
+	// before_provider_request and header handlers, so a handler that refuses a provider stops it here too.
+	const preparation = await ctx.prepareProviderRequest?.([]);
+	const headers = preparation ? await preparation.transformHeaders(auth.headers ?? {}) : auth.headers;
 	const message = await complete(
 		requestModel,
 		{
@@ -72,10 +76,16 @@ async function runCompletion(
 		},
 		{
 			apiKey: auth.apiKey,
-			headers: auth.headers,
+			headers,
 			env: auth.env,
 			extraBody: auth.extraBody,
 			signal: ctx.signal,
+			...(preparation === undefined
+				? {}
+				: {
+						onPayload: async (payload: unknown, payloadModel: Model<Api>) =>
+							await preparation.transformPayload(payload, payloadModel),
+					}),
 		},
 	);
 	return formatCompletion(message, model, structured);
