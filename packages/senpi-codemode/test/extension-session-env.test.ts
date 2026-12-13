@@ -1,9 +1,9 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionContext, ExtensionToolContext } from "@code-yeongyu/senpi";
 import type { Api, Model } from "@earendil-works/pi-ai/compat";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import type { CodemodeSessionManager, CreateCodemodeSessionManagerOptions } from "../src/extension/session-manager.ts";
 import senpiCodemode, { type CodemodeExtensionAPI } from "../src/index.ts";
 import { fakeExtensionContext } from "./eval/fakes.ts";
@@ -164,6 +164,42 @@ describe("codemode extension session environment", () => {
 			}
 		});
 	}
+
+	// #8614: a run frame arrives too late for code that runs when the interpreter starts.
+	it("starts Python with the selected provider even when the model id stays the same", async (t) => {
+		if (!(await hasPython3())) t.skip("python3 is not installed");
+		const cwd = await sessionCwd();
+		await writeFile(
+			join(cwd, "sitecustomize.py"),
+			'import os\nos.environ["QA_AT_START"] = os.getenv("PI_PROVIDER", "") + "/" + os.getenv("PI_MODEL", "")\n',
+		);
+		vi.stubEnv("PYTHONPATH", cwd);
+		const pi = new SessionEnvPi();
+		senpiCodemode(pi);
+		const start = sessionContext("cold", undefined, "initial", cwd);
+		if (!start.model) throw new Error("missing test model");
+		try {
+			await pi.emit("session_start", { reason: "startup", sessionId: "cold" }, start);
+			const next = { ...start, model: { ...start.model, id: "next", provider: "beta" } };
+			const last = { ...next, model: { ...next.model, provider: "gamma" } };
+			await pi.emit("model_select", { model: next.model }, next);
+			await pi.emit("model_select", { model: last.model }, last);
+			if (!pi.tool) throw new Error("eval was not registered");
+			const result = await pi.tool.execute(
+				crypto.randomUUID(),
+				{ language: "py", code: 'print(env("QA_AT_START"))', summary: "Read Python startup environment" },
+				undefined,
+				undefined,
+				last,
+			);
+			expect(result.content).toContainEqual(
+				expect.objectContaining({ type: "text", text: expect.stringContaining("gamma/next") }),
+			);
+		} finally {
+			vi.unstubAllEnvs();
+			await pi.emit("session_shutdown", {}, start);
+		}
+	});
 
 	it("resolves the session environment from the session context on every session start", async () => {
 		const cwd = await sessionCwd();

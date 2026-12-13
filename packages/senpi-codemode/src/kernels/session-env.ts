@@ -71,7 +71,10 @@ export function modelEnvironmentFrom({ model, thinkingLevel }: SessionEnvironmen
 	};
 }
 
-export function sessionEnvironmentFrom(source: SessionEnvironmentSource): SessionEnvironment {
+export function sessionEnvironmentFrom(
+	source: SessionEnvironmentSource,
+	modelSource: SessionEnvironmentSource = source,
+): SessionEnvironment {
 	const env: Record<string, string> = {};
 	env.PI_SESSION_ID = source.sessionManager.getSessionId();
 	env.PI_SESSION_CWD = source.cwd;
@@ -79,7 +82,7 @@ export function sessionEnvironmentFrom(source: SessionEnvironmentSource): Sessio
 	const sessionFile = source.sessionManager.getSessionFile();
 	if (sessionFile) env.PI_SESSION_FILE = sessionFile;
 	if (source.browserEngine) env.OMO_BROWSER_ENGINE = source.browserEngine;
-	return { ...env, ...modelEnvironmentFrom(source) };
+	return { ...env, ...modelEnvironmentFrom(modelSource) };
 }
 
 /**

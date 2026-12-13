@@ -348,6 +348,8 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		activeContext = ctx;
 		const runtime = activeRuntime;
 		if (runtime === undefined) return;
+		// A provider-only switch still changes the kernel environment.
+		runtime.selectModelContext(ctx);
 		const modelId = modelIdFrom(event);
 		if (modelId === undefined || modelId === activeModelId) return;
 		activeModelId = modelId;
