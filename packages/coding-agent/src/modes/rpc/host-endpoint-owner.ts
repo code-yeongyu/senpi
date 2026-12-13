@@ -12,6 +12,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import type { EngineBuildIdentity } from "../../core/engine-build-identity.ts";
 import { hostEnsureLockOptions, hostEnsureLockTarget, prepareHostLockDirectory } from "./host-ensure-lock.ts";
 import { acquireOwnershipSafeLock, isBusy } from "./ownership-safe-lock.ts";
 import {
@@ -32,6 +33,25 @@ export interface EndpointOwnerToken {
 	readonly pid: number;
 	/** Fresh per claim: two claims by one generation are still two different tokens. */
 	readonly nonce: string;
+	/** Set by the owning generation once it drains (senpi#7044): what, if anything, may start from that drain. */
+	readonly retiring?: EndpointRetirement;
+}
+
+/**
+ * What a draining owner lets start after it (senpi#7044). A drain no admission backs (`host stop --drain`, or any writer
+ * of the drain request file) carries no `admission`, and then no successor adopts the public name from it: the
+ * generation leaves, and the next start is a fresh one. A drain of a handoff the host admitted carries that grant: only
+ * a successor running the admitted engine adopts, only until the grant expires, and its adoption replaces the token, so
+ * the admission is used once.
+ */
+export interface EndpointRetirement {
+	readonly admission?: {
+		readonly id: string;
+		/** Epoch ms after which the admission no longer licenses an adoption. */
+		readonly until: number;
+		/** The engine admitted; absent only for an operator's downgrade whose binary stated none. */
+		readonly engine?: EngineBuildIdentity;
+	};
 }
 
 export interface FenceHooks {
@@ -122,7 +142,10 @@ export async function adoptEndpoint(options: {
 	readonly token: EndpointOwnerToken;
 	/** Whether the launcher's publication grant still stands; absent for an uncoordinated launch. */
 	readonly granted?: () => Promise<boolean>;
+	/** This successor's own engine; read only when a retiring owner admitted a particular one. */
+	readonly successorEngine: () => Promise<EngineBuildIdentity>;
 	readonly hooks?: FenceHooks;
+	readonly now?: () => number;
 }): Promise<void> {
 	const { publicSocket } = options;
 	await withEndpointFence(
@@ -135,11 +158,50 @@ export async function adoptEndpoint(options: {
 				throw new Error(
 					`${publicSocket}: owner token names ${current.instanceId}, not ${options.expectedOwner}; refusing to replace it`,
 				);
+			const retired = current?.retiring;
+			if (retired !== undefined) {
+				const refusal = await retirementRefusal(retired, options.successorEngine, (options.now ?? Date.now)());
+				if (refusal !== undefined)
+					throw new Error(`${publicSocket}: generation ${current?.instanceId} ${refusal}; refusing to replace it`);
+			}
 			await adoptPublicSocket(options.bindSocket, publicSocket, options.expected);
 			await writeEndpointOwner(publicSocket, options.token);
 		},
 		options.hooks,
 	);
+}
+
+/** Why a successor may not adopt from `retired`, or `undefined` when the admission it carries licenses this one. */
+async function retirementRefusal(
+	retired: EndpointRetirement,
+	successorEngine: () => Promise<EngineBuildIdentity>,
+	now: number,
+): Promise<string | undefined> {
+	const { admission } = retired;
+	if (admission === undefined) return "was drained without an admission, so no successor starts from that drain";
+	if (now > admission.until) return `was drained for admission ${admission.id}, which has expired`;
+	if (admission.engine === undefined) return undefined;
+	const own = await successorEngine();
+	const same =
+		own.text === admission.engine.text && own.ordinal.every((part, i) => part === admission.engine?.ordinal[i]);
+	return same ? undefined : `admitted engine ${admission.engine.text} for its drain, not this successor's ${own.text}`;
+}
+
+/**
+ * The owning generation marks its token as it drains (senpi#7044); a generation that no longer owns the public name
+ * (a successor adopted it already: the ordinary handoff) leaves the token alone. Returns whether it marked.
+ */
+export async function retireEndpoint(
+	socket: string,
+	instanceId: string,
+	retiring: EndpointRetirement,
+): Promise<boolean> {
+	return withEndpointFence(socket, async () => {
+		const current = await readEndpointOwner(socket);
+		if (current?.instanceId !== instanceId) return false;
+		await writeEndpointOwner(socket, { ...current, retiring });
+		return true;
+	});
 }
 
 /**

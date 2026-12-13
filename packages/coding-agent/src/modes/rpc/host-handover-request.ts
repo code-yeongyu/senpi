@@ -8,16 +8,17 @@
  * the host serving the socket is the named generation, and it advertises the handover - and then
  * hands the operation to the HOST (`begin_handover`), which owns it from there (`host-idle-handover.ts`).
  *
- * Answers, exit 0: `handover_completed` (the host was idle and the successor now serves, or the target
- * already serves the socket - a repeated request after completion), `handover_pending` (the host is
- * waiting for its running work; `host status` shows the operation). Exit 3: `stale_generation`,
+ * Answers, exit 0: `handover_completed` (the successor now serves, or the target already serves the
+ * socket - a repeated request after completion), `handover_pending` (a host before senpi#8345, which
+ * waits for its running work before it starts the successor; `host status` shows the operation). Exit 3: `stale_generation`,
  * `handover_blocked`, `handover_in_progress`, `target_build_mismatch`, `handover_unsupported`, `no_host`.
  * Exit 1 `handover_reply_lost`: the host did not answer and the socket does not serve the target, so
  * the operation's fate is unknown until `host status` is read again.
  */
 import { engineBuildIdentity } from "../../core/engine-build-identity.ts";
 import { daemonEnvironment, daemonEnvOverrides } from "./host-daemon-env.ts";
-import { createHostDaemonPaths } from "./host-daemon-paths.ts";
+import { createHostDaemonPaths, generationPaths } from "./host-daemon-paths.ts";
+import { grantDowngradeConsent } from "./host-downgrade-consent.ts";
 import { readHostRegistration } from "./host-daemon-registration.ts";
 import type { HostProtocolInfo } from "./host-decision.ts";
 import { foreignAgentDirRefusal, localForeignAgentDirRefusal } from "./host-handoff-agent-dir.ts";
@@ -103,9 +104,15 @@ export async function idleHandoverOutcome(
 		});
 	}
 	if (!before.capabilities.includes(RUNTIME_IDENTITY_HANDOVER_CAPABILITY)) return refuse("handover_unsupported");
+	// The operator's consent goes beside the named generation before it is asked (senpi#7044): the host honours
+	// `allow_downgrade` only with it.
+	const downgradeConsent =
+		terms.allowDowngrade === true
+			? await grantDowngradeConsent(generationPaths(createHostDaemonPaths(target), terms.ifInstanceId).dir)
+			: undefined;
 	const reply = await requestOnSocket(
 		socket,
-		beginHandoverCommand(target, spec, terms, mcpPresenterEnforcement),
+		beginHandoverCommand(target, spec, terms, downgradeConsent, mcpPresenterEnforcement),
 		// I: a host idle at once hands over before answering, so the reply covers its lock wait W, the
 		// handoff it then holds (H) and a reply margin (senpi#4602).
 		startupEnvelope(childStalledStopMaxMs()).handoverReply,
@@ -127,6 +134,7 @@ function beginHandoverCommand(
 	target: { readonly agentDir: string },
 	spec: ResolvedHostLaunchSpec,
 	terms: IdleHandoverTerms,
+	downgradeConsent: string | undefined,
 	mcpPresenterEnforcement?: boolean,
 ): Record<string, unknown> {
 	const env: Record<string, string> = {};
@@ -145,6 +153,7 @@ function beginHandoverCommand(
 		// The successor runs THIS CLI's runtime, so this CLI's engine is the one the host judges (senpi#7018).
 		target_engine: { text: engineBuildIdentity().text, ordinal: engineBuildIdentity().ordinal },
 		...(terms.allowDowngrade === true && { allow_downgrade: true }),
+		...(downgradeConsent !== undefined && { downgrade_consent: downgradeConsent }),
 		agent_dir: target.agentDir,
 		launch: { command: launch.command, args: launch.args, reports_startup: true },
 		host_args: spec.hostArgs,

@@ -5,7 +5,7 @@ import { createRecoveryCodeMask, type RecoveryCodeMaskSegment } from "./recovery
 import { appendRecoveryDiagnostic } from "./recovery-diagnostics.ts";
 import type { RecoveryNativeProjection } from "./recovery-native-projection.ts";
 import type { StreamMessageProjection } from "./stream-wrapper-shared.ts";
-import type { StreamParserEvent, ToolCallFormat } from "./types.ts";
+import type { StreamParserEvent, RecoveryProtocol } from "./types.ts";
 
 /** Owns one ordinary assistant text block's mask/parser/projection lifecycle. */
 export class RecoveryTextProjection {
@@ -13,7 +13,7 @@ export class RecoveryTextProjection {
 	private readonly nativeProjection: RecoveryNativeProjection;
 	private readonly innerIndex: number;
 	private readonly parser: RecoveryStreamParser;
-	private readonly protocol: ToolCallFormat;
+	private readonly protocol: RecoveryProtocol;
 	private readonly mask = createRecoveryCodeMask();
 	private activeInvoke = false;
 	private textBuffer = "";
@@ -27,7 +27,7 @@ export class RecoveryTextProjection {
 		innerIndex: number,
 		options: {
 			createParser?: (tools: readonly Tool[]) => RecoveryStreamParser;
-			protocol?: ToolCallFormat;
+			protocol?: RecoveryProtocol;
 		} = {},
 	) {
 		this.projection = projection;
@@ -45,16 +45,17 @@ export class RecoveryTextProjection {
 	feed(text: string): boolean {
 		for (let index = 0; index < text.length; index += 1) {
 			const character = text.charAt(index);
-			const options = this.activeInvoke ? { activeInvoke: true } : undefined;
+			const options = this.activeInvoke || this.parser.inArguments ? { activeInvoke: true } : undefined;
 			for (const segment of this.mask.feed(character, options)) this.processSegment(segment);
 		}
 		this.flushText();
 		return this.sawToolCall;
 	}
 
-	finish(): boolean {
+	finish(normalStop = false): boolean {
 		if (this.finished) return this.sawToolCall;
 		for (const segment of this.mask.finish()) this.processSegment(segment);
+		if (this.protocol === "google-replay" && !normalStop) this.projectParserEvents(this.parser.interrupt());
 		this.projectParserEvents(this.parser.finish());
 		this.flushText();
 		this.projection.finishText();
