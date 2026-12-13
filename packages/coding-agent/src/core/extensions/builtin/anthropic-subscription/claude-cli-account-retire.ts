@@ -26,6 +26,7 @@ async function duplicateAccountDirs(agentDir: string, accounts: readonly Account
 
 export type RetireDuplicateAccountDirsOptions = {
 	readonly agentDir: string;
+	readonly accounts: readonly AccountSlot[];
 	/** The stored accounts, read again under the auth.json lock before each removal. */
 	readonly readAccounts: () => Promise<readonly AccountSlot[]>;
 	readonly env: NodeJS.ProcessEnv;
@@ -44,7 +45,7 @@ export type RetireDuplicateAccountDirsOptions = {
  */
 export async function retireDuplicateAccountDirs(options: RetireDuplicateAccountDirsOptions): Promise<void> {
 	const { agentDir, readAccounts, env, report } = options;
-	const candidates = await duplicateAccountDirs(agentDir, await readAccounts());
+	const candidates = await duplicateAccountDirs(agentDir, options.accounts);
 	if (candidates.length === 0) return;
 	let executable: string | undefined;
 	try {
@@ -54,7 +55,14 @@ export async function retireDuplicateAccountDirs(options: RetireDuplicateAccount
 	}
 	for (const dirId of candidates) {
 		if (await reloginPending(agentDir, dirId)) continue;
-		if (!(await duplicateAccountDirs(agentDir, await readAccounts())).includes(dirId)) continue;
+		let current: readonly AccountSlot[];
+		try {
+			current = await readAccounts();
+		} catch (error) {
+			report(error instanceof Error ? error : new Error(String(error)));
+			return;
+		}
+		if (!(await duplicateAccountDirs(agentDir, current)).includes(dirId)) continue;
 		const accountDir = accountDirFor(agentDir, dirId);
 		try {
 			const outcome = await removeAccountDir({ agentDir, dirId, executable, parentEnv: env });
