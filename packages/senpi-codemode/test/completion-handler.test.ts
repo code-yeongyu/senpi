@@ -194,6 +194,22 @@ describe("completion() handler", () => {
 			);
 			expect(complete).not.toHaveBeenCalled();
 		});
+
+		it("refuses a tier where the runtime has no session, whose model scope it cannot read", async () => {
+			// Given: a runtime without a session refuses loop-side members such as scopedModels (senpi#5223)
+			const complete = vi.fn(async () => textMessage("done"));
+			const { ctx } = tierContext([]);
+			const loopSide = new Error("scopedModels is loop-side and not bound: this extension runtime has no session");
+			Object.defineProperty(ctx, "scopedModels", {
+				get: () => {
+					throw loopSide;
+				},
+			});
+
+			// When / Then
+			await expect(createCompletionHandler(complete)(ctx)({ prompt: "hello", model: "slow" })).rejects.toBe(loopSide);
+			expect(complete).not.toHaveBeenCalled();
+		});
 	});
 
 	it("names an unavailable tier when its registry has no available model", async () => {
