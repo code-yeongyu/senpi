@@ -10,6 +10,7 @@ import type { RegisteredHost } from "./host-daemon-registration.ts";
 import { HostEnsureRefusedError, type HostProtocolInfo } from "./host-decision.ts";
 import { appendStderr } from "./host-ensure-start.ts";
 import type { EnsuredHost, EnsureHostOptions } from "./host-ensure-types.ts";
+import type { RpcLaunchProfile } from "./rpc-types.ts";
 import { type HandoffHostOptions, handoffHostLocked } from "./host-handoff.ts";
 import { holdProtocolInfo } from "./host-probe.ts";
 
@@ -54,12 +55,44 @@ export async function replaceUnresponsiveGeneration(
 			protocol,
 			"no registration of this endpoint names the unresponsive generation, so it is not replaced",
 		);
-	const result = await handoffHostLocked(handoffRequest(socket, options));
+	// The successor inherits the dead generation's isolation, never this client's: a client that discovers extensions
+	// would otherwise reopen every retained session of an isolated host with discovery on (senpi#8586). Without a
+	// recorded profile there is nothing to inherit from, so nothing is guessed.
+	const recorded = protocol.launch_profile;
+	if (recorded === undefined) {
+		await appendStderr(paths, `unresponsive generation ${registered.instanceId} kept: it recorded no launch profile`);
+		throw new HostEnsureRefusedError(socket, "launch_profile_unknown", protocol);
+	}
+	const inherited = isolatedLike(options, recorded);
+	const result = await handoffHostLocked(handoffRequest(socket, inherited));
 	if (result.action === "handoff")
 		return { pid: result.pid, socket, reused: false, release: await holdEnsured(socket) };
 	const detail = `its replacement was refused: ${result.reason}${result.detail ? ` (${result.detail})` : ""}`;
 	await appendStderr(paths, `unresponsive generation ${registered.instanceId} kept: ${detail}`);
 	throw new HostEnsureRefusedError(socket, "host_unresponsive", protocol, detail);
+}
+
+/**
+ * `options` for the successor of a generation that ran without extension discovery: `--no-extensions` and exactly the
+ * extensions that generation loaded, never one this client named. Its retained sessions reopen in the successor, so
+ * they must get the isolation they started with; a client that needs other extensions gets a fresh host, not these
+ * sessions. A generation with discovery on is replaced with `options` as they are.
+ */
+function isolatedLike(options: EnsureHostOptions, recorded: RpcLaunchProfile): EnsureHostOptions {
+	if (recorded.core.no_extensions !== true) return options;
+	const args = options.hostArgs ?? [];
+	const kept: string[] = [];
+	for (let index = 0; index < args.length; index++) {
+		const arg = args[index];
+		if (arg === "--extension" || arg === "-e") {
+			index++;
+			continue;
+		}
+		if (arg === undefined || arg === "--no-extensions") continue;
+		kept.push(arg);
+	}
+	const extensions = recorded.core.extensions.flatMap((path) => ["--extension", path]);
+	return { ...options, hostArgs: [...kept, ...extensions, "--no-extensions"] };
 }
 
 function handoffRequest(socket: string, options: EnsureHostOptions): HandoffHostOptions {

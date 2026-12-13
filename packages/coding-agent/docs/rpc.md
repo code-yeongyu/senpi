@@ -1835,6 +1835,14 @@ unresponsive generation is asked to drain, which ends no work. Only the generati
 registration names is replaced. A refused replacement, such as an `older_engine` successor, is
 `HostEnsureRefusedError` with reason `host_unresponsive`, and the generation is left as it is.
 
+The successor inherits the unresponsive generation's isolation from the `launch_profile` its supervisor still
+reports, never the ensuring client's: when that profile has `core.no_extensions: true` the successor starts with
+`--no-extensions` and exactly the recorded `core.extensions`, even if this client did not ask for isolation or named
+other extensions, so retained sessions never reopen with discovery on or with an extension they did not start with.
+A client that needs other extensions gets them from a fresh host, not from these sessions. When
+the answer carries no launch profile, nothing is guessed: the replacement is refused with reason
+`launch_profile_unknown`, no successor is launched, and the generation is left as it is (senpi#8586).
+
 Every `get_protocol_info` answer - classic and multi-session alike - carries the identity of the host that
 answered it, so a client sharing one machine-wide host can tell hosts, builds and launches apart without
 parsing a version string:
@@ -1881,9 +1889,12 @@ parsing a version string:
   ordinals (first part a year, 2000 or later) are ordered (senpi#7040): compiled omo builds through 5.1.78
   advertised their omo version (`[5, 1, 78, 0, 0]`), and a pair with such an ordinal is uncomparable.
 - `launch_profile` - what the host was launched with: `core.session_runtime`, `core.multi_session` and
-  `core.extensions` (absolute roots, deduplicated and sorted). `profile_id` is the sha256 of the canonical JSON
-  of `core` with its keys in that sorted order (`extensions`, `multi_session`, `session_runtime`), so any client
-  can recompute it and compare two hosts without comparing paths.
+  `core.extensions` (absolute roots, deduplicated and sorted), plus `core.no_extensions: true` when the host runs
+  `--no-extensions` (the key is absent otherwise). `profile_id` is the sha256 of the canonical JSON of `core` with
+  its keys in sorted order (`extensions`, `multi_session`, `no_extensions` when present, `session_runtime`), so any
+  client can recompute it and compare two hosts without comparing paths. A profile without `no_extensions` hashes
+  exactly as it did before the key existed. An ensure that asks for it is refused `profile_isolation_unmet` by a
+  host that discovers (see "Attach, start or refuse"); it never attaches to or hands off such a host.
 - `agentDir` - the absolute agent directory the host reads and writes. A generation handoff is refused
   `foreign_agent_dir` when it differs from the caller's own agent dir (see "Generation handoff"). Hosts
   released before the field omit it.
@@ -1977,16 +1988,30 @@ string takes no part in it.
 | nothing answered on the socket | `start` | `no_host`, or `restart_own_host` when the pidfile is this process's |
 | the host answers another protocol version | `refuse` | `protocol` |
 | a required capability is missing | `refuse` (`fallback` under policy `fallback`) | `capability` |
+| the client requires no extension discovery (`core.no_extensions`) and the host discovers, or reports no launch profile | `refuse` under every policy and platform | `profile_isolation_unmet` |
 | policy `fallback` and the host runs a different engine build | `fallback` | `engine_mismatch` |
 | compatible, on win32 | `reuse`, `upgradeable: false` | `win32_attach_only` |
 | compatible, host advertises neither `generation_handoff` nor `handoff_admission` | `reuse`, `upgradeable: false` | `handoff_unsupported` |
 | compatible, policy `upgrade`, this build's ordinal is STRICTLY greater and its extensions cover the host's | `handoff` | `newer_engine` (`profile` when both are the same release and only the extensions grew) |
+| as above, but the host runs without extension discovery (`core.no_extensions`) and this client would discover | `reuse`, warning `profile_mismatch_attached` | `compatible` |
 | compatible, anything else | `reuse` | `compatible` |
 
 A `reuse` can carry a warning the caller should surface: `profile_narrower_attached` (this client would have
 upgraded, but its extension set does NOT cover what the running host loaded, so upgrading would drop those
 extensions) or `profile_mismatch_attached` (the launch profiles differ, or one of them is unknown - a client
 without a launch spec can prove nothing about extensions and therefore never initiates a handoff).
+
+Isolation is not attached with a warning. A client whose launch profile has `core.no_extensions: true` (or that
+sets `requiresNoExtensions` on its `HostDecisionClient`) is refused `profile_isolation_unmet` by a running host
+that discovers extensions, so it never gets a host that loads code it asked to exclude. `ensureHost` declares the
+requirement from its own `hostArgs` whatever its `upgrade` policy, and its refusal is a `HostEnsureRefusedError`
+with no connection: `senpi host ensure` exits 3 with `{ action: "refuse", reason: "profile_isolation_unmet" }`
+and no `pid`. The caller chooses what follows: hand the host off, use another socket, or ask again without the
+flag. The reverse - a client with discovery on finding a host started without it - loads less than asked and
+still attaches, and it never hands that host off: a successor launched from its own args would discover
+extensions, and every retained session of the isolated host would reopen there with discovery on. An upgrade
+(or an `install_gone` replacement) of an isolated host therefore needs a client whose launch profile also has
+`core.no_extensions`.
 
 Four invariants govern every client of a multi-session host, and every client is expected to keep all four. The first two
 are what this decision encodes; the other two are what a client must not undo elsewhere:
@@ -2824,8 +2849,15 @@ deliberately a FILE - never stdin, never an argv blob, both of which have no own
 }
 ```
 
-Extension paths are resolved against the SPEC FILE'S directory. Four refusals are proven before any
-process is started, each reported with exit 2:
+Extension paths are resolved against the SPEC FILE'S directory.
+
+`core.no_extensions` (optional boolean, default `false`) starts the daemon with `--no-extensions`: its sessions
+load the spec's `extensions` and nothing else - no agent-dir or project discovery, no `extensions` setting, no
+built-in extensions. That is the set an in-process `noExtensions` session and a per-child `--no-extensions` RPC
+process load, so a task runner that sets it gets the same children on every runner. A value that is not a boolean
+is `launch_spec_invalid`; absent or `false` keeps discovery on, as before the field existed.
+
+Four refusals are proven before any process is started, each reported with exit 2:
 
 | Reason | When |
 |---|---|
