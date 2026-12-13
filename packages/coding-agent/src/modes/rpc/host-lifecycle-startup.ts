@@ -142,6 +142,10 @@ export async function publishSupervisorEndpoint(options: {
 			expected: launch.replaceIdentity,
 			expectedOwner: launch.replaceOwner,
 			token: token,
+			// Read only when a retiring predecessor admitted one particular engine (senpi#7044); loaded lazily, like
+			// `reportEngineAndExit`, to keep the build identity out of the supervisor's startup graph.
+			successorEngine: () =>
+				import("../../core/engine-build-identity.ts").then(({ engineBuildIdentity }) => engineBuildIdentity()),
 			...(granted ? { granted } : {}),
 		});
 	} catch (cause) {
