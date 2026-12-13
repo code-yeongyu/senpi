@@ -130,6 +130,9 @@ function isAbortedToolResult(message: ToolResultAgentMessage): boolean {
 }
 
 export function evaluateGoalContinuation(input: GoalContinuationInput): GoalContinuationVerdict {
+	// A reloaded monitor starts with fresh counters. The saved stop lasts until input or an explicit resume.
+	if (input.goal?.continuationStoppedDetail?.reason === "awaiting-input")
+		return { kind: "deny", reason: "not-eligible" };
 	// Re-sending an overflowed context fails identically on every path (#1422).
 	if (input.goal?.status === "active" && input.lastTurnStuckOnContextOverflow) {
 		return { kind: "deny", reason: "context-overflow" };

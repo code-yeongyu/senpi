@@ -12,6 +12,7 @@ import {
 	MONITOR_NOTIFICATION_CUSTOM_TYPE,
 	WAKE_SOURCE_STATE_EVENT,
 } from "../../../src/core/extensions/builtin/monitor-state-event.ts";
+import { emitSessionShutdownEvent } from "../../../src/core/extensions/runner.ts";
 import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from "../../../src/core/extensions/types.ts";
 import {
 	cleanAssistantStop,
@@ -24,6 +25,7 @@ import {
 	waitForEventCount,
 	waitForSentCount,
 } from "../goal-monitor-test-harness.ts";
+import { ASYNC_QUESTIONS, createAskUserDelivery } from "../helpers/ask-user-delivery.ts";
 
 const { GOAL_USER_GRACE_DELAY_MS } = continuation;
 // The idle-reply streak the LEAD approved; a literal, so this file runs (and fails for the right reason) on main too.
@@ -159,6 +161,8 @@ async function setWakeSources(events: TestEventBus, activeCount: number): Promis
 	await events.flush();
 }
 
+// Legacy/count-only publishers may keep reporting a live question without a deadline or settlement.
+// The real ask-user publisher and its timeout are exercised in goal-ask-user-integration-async.test.ts.
 async function setAskUserPending(events: TestEventBus, activeCount: number): Promise<void> {
 	events.emit(WAKE_SOURCE_STATE_EVENT, {
 		source: "ask-user",
@@ -510,6 +514,63 @@ describe("issue #5160: reworded idle replies and live wake sources", () => {
 			data: expect.objectContaining({ reason: "goal-awaiting-input" }),
 		});
 		expect(notices).toContainEqual(expect.stringContaining("/goal resume"));
+	});
+
+	it("keeps an awaiting-input stop across reload with a still-live question", async () => {
+		const ask = await createAskUserDelivery();
+		vi.useFakeTimers();
+		const { ctx, ref, monitor, events } = await waitOnPendingQuestion(
+			"issue-5160-ask-user-reload",
+			askReplies(ASK_USER_WAIT_WAKE_LIMIT),
+		);
+		const tripped = waitForEventCount(events, "goal_continuation_guard_tripped", 1);
+		await vi.advanceTimersByTimeAsync(ASK_USER_WINDOW_MS);
+		await tripped;
+		const stopped = await readGoal(ref);
+		expect(stopped?.continuationStoppedDetail?.reason).toBe("awaiting-input");
+		monitor.dispose();
+
+		// Restore a real pending question onto the fresh goal generation before its session_start.
+		const reloaded = createGoalHarness();
+		const runner = ask.harness.getExtensionRunner();
+		const askCtx = ask.context(() => new Promise(() => {}));
+		runner.setUIContext(askCtx.ui, "tui");
+		try {
+			const timeoutMs = 30 * 60_000;
+			const deadlineAtMs = Date.now() + timeoutMs;
+			await ask.tool.execute(
+				"q-database",
+				{ questions: ASYNC_QUESTIONS, waitForAnswer: false },
+				undefined,
+				undefined,
+				{ ...askCtx, tools: [], executeTool: vi.fn(), reportToolResult: vi.fn(), issuedByModel: true },
+			);
+			const settled = ask.settled(askCtx, "q-database");
+			await emitSessionShutdownEvent(runner, { type: "session_shutdown", reason: "reload" });
+			runner.onBusEvent(WAKE_SOURCE_STATE_EVENT, (data) => reloaded.events.emit(WAKE_SOURCE_STATE_EVENT, data));
+			await runner.emit({ type: "session_start", reason: "reload" });
+			await reloaded.events.flush();
+			expect(reloaded.events.emitted).toContainEqual({
+				channel: WAKE_SOURCE_STATE_EVENT,
+				data: expect.objectContaining({
+					source: "ask-user",
+					activeCount: 1,
+					items: [expect.objectContaining({ deadlineAtMs })],
+				}),
+			});
+			await runGoalHandlers(reloaded.handlers, "session_start", { type: "session_start", reason: "reload" }, ctx);
+			expect(timerStates(reloaded.events)).toEqual([]);
+			await vi.advanceTimersByTimeAsync(timeoutMs);
+			await expect(settled).resolves.toMatchObject({ status: "timed_out" });
+			await vi.advanceTimersByTimeAsync(ASK_USER_WINDOW_MS);
+			expect(ask.deliveries).toHaveLength(1);
+			expect(reloaded.sent).toHaveLength(0);
+			expect(await readGoal(ref)).toEqual(stopped);
+		} finally {
+			await runGoalHandlers(reloaded.handlers, "session_shutdown", { reason: "quit" }, ctx);
+			await emitSessionShutdownEvent(runner, { type: "session_shutdown", reason: "quit" });
+			ask.harness.cleanup();
+		}
 	});
 
 	it("resumes a goal paused on a pending question when the person sends a message", async () => {
