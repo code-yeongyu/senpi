@@ -334,3 +334,26 @@ describe.skipIf(process.platform === "win32")("owner review regressions", () => 
 		});
 	});
 });
+
+// #7071: run the same Bun owner checks as the compiled daemon. Keep the runner's process and
+// signal restrictions and deny ps explicitly so the regression also catches a non-setuid ps.
+const ownerProbe = join(import.meta.dirname, "../../fixtures/rpc-seatbelt-owner.ts");
+it.runIf(process.platform === "darwin")("proves the RPC owner and child under Seatbelt without ps", () => {
+	const profile = `(version 1)
+		(allow default)
+		(deny process-info* (target others))
+		(deny signal)
+		(allow signal (target same-sandbox))
+		(deny process-exec (literal "/bin/ps"))`;
+	const bun = execFileSync("bun", ["-p", "process.execPath"], { encoding: "utf8" }).trim();
+	const result = execFileSync("/usr/bin/sandbox-exec", ["-p", profile, bun, ownerProbe], {
+		env: { ...process.env, PATH: "/bin:/usr/bin" },
+		encoding: "utf8",
+		timeout: 10_000,
+	});
+	expect(result.trim()).toBe("verified");
+});
+
+it.runIf(process.platform === "linux")("leaves a live pid unproven when the Darwin reader is unavailable", () => {
+	expect(execFileSync("bun", [ownerProbe], { encoding: "utf8", timeout: 10_000 }).trim()).toBe("verified");
+});
