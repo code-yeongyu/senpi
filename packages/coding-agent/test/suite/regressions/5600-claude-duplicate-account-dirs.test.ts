@@ -33,7 +33,10 @@ let recordPath: string;
  * A `claude` that records every call. Signing out `signOutThenReference` makes a concurrent writer reference the
  * dir `referencedDir` in auth.json before the sign-out returns, which the next removal must notice.
  */
-function installFakeClaude(authPath: string, race?: { signOutThenReference: string; referencedDir: string }): void {
+function installFakeClaude(
+	authPath: string,
+	race?: "move-store" | { signOutThenReference: string; referencedDir: string },
+): void {
 	const executable = join(scratch, "claude");
 	writeFileSync(
 		executable,
@@ -45,7 +48,9 @@ function installFakeClaude(authPath: string, race?: { signOutThenReference: stri
 			`appendFileSync(${JSON.stringify(recordPath)}, JSON.stringify({ group, command, configDir }) + "\\n");`,
 			race === undefined
 				? ""
-				: `if (command === "logout" && configDir.endsWith(${JSON.stringify(race.signOutThenReference)})) {
+				: race === "move-store"
+					? `if (command === "logout") require("node:fs").renameSync(${JSON.stringify(authPath)}, ${JSON.stringify(authPath + ".moved")});`
+					: `if (command === "logout" && configDir.endsWith(${JSON.stringify(race.signOutThenReference)})) {
 	const data = JSON.parse(readFileSync(${JSON.stringify(authPath)}, "utf8"));
 	data[${JSON.stringify(SCRIPTED_PROVIDER)}].accounts.push({ name: "third", source: "login", store: "claude-cli", dirId: ${JSON.stringify(race.referencedDir)}, signedInAt: 5 });
 	writeFileSync(${JSON.stringify(authPath)}, JSON.stringify(data));
@@ -129,6 +134,20 @@ describe("senpi#5600 duplicate Claude account dirs left by a re-link are signed 
 		expect(signedOutDirs()).toEqual([accountDirFor(agentDir, OLDER)]);
 		expect(existsSync(accountDirFor(agentDir, OLDER))).toBe(false);
 		expect(existsSync(accountDirFor(agentDir, OLDEST))).toBe(true);
+	});
+
+	it("leaves the remaining directory alone when a concurrent writer moves the store", async () => {
+		const { agentDir, authPath } = await twoSignedInAccounts();
+		writeDuplicate(agentDir, OLDER, '{"name":"default","signedInAt":1}');
+		writeDuplicate(agentDir, OLDEST, '{"name":"default","signedInAt":0}');
+		installFakeClaude(authPath, "move-store");
+
+		const storage = await settled(authPath);
+
+		expect(signedOutDirs()).toEqual([accountDirFor(agentDir, OLDER)]);
+		expect(existsSync(accountDirFor(agentDir, OLDEST))).toBe(true);
+		expect(existsSync(authPath)).toBe(false);
+		expect(storage.drainErrors()).toHaveLength(1);
 	});
 
 	it("keeps the dir a re-login rolls back to when another load settles during its connection test", async () => {

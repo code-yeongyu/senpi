@@ -184,8 +184,12 @@ function loadFailureKey(error: unknown): string | undefined {
 
 /** A store whose Claude CLI account records the next async load settles (senpi#5594). */
 function hasClaudeCliAccounts(data: AuthStorageData): boolean {
+	return claudeAccounts(data).some((slot) => slot.store === "claude-cli");
+}
+
+function claudeAccounts(data: AuthStorageData) {
 	const subscription = data[ANTHROPIC_SUBSCRIPTION_PROVIDER_ID] as AnthropicSubscriptionCredential | undefined;
-	return subscription?.accounts?.some((slot) => slot.store === "claude-cli") === true;
+	return subscription?.accounts ?? [];
 }
 
 export type CredentialReplacement = { readonly replaced: CredentialKind; readonly backupPath?: string };
@@ -248,12 +252,11 @@ const localAsyncAuthLocks = realmRegistry(
  */
 export type AuthReloadResult = "loaded" | "busy" | "failed";
 
+type AuthLockOptions = AuthOperationOptions & { readonly existingOnly?: boolean };
+
 export interface AuthStorageBackend extends Pick<CredentialStore, "withRefreshLock"> {
 	withLock<T>(fn: (current: string | undefined) => LockResult<T>): T;
-	withLockAsync<T>(
-		fn: (current: string | undefined) => Promise<LockResult<T>>,
-		options?: AuthOperationOptions,
-	): Promise<T>;
+	withLockAsync<T>(fn: (current: string | undefined) => Promise<LockResult<T>>, options?: AuthLockOptions): Promise<T>;
 }
 
 /**
@@ -497,11 +500,13 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 
 	async withLockAsync<T>(
 		fn: (current: string | undefined) => Promise<LockResult<T>>,
-		options?: AuthOperationOptions,
+		options?: AuthLockOptions,
 	): Promise<T> {
 		options?.signal?.throwIfAborted();
-		this.ensureParentDir();
-		this.ensureFileExists();
+		if (!options?.existingOnly) {
+			this.ensureParentDir();
+			this.ensureFileExists();
+		}
 
 		let release: (() => Promise<void>) | undefined;
 		let lockCompromised = false;
@@ -527,7 +532,13 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 			throwIfCompromised();
 			localAsyncAuthLocks.set(lockPath, owner);
 			options?.signal?.throwIfAborted();
-			const current = existsSync(this.authPath) ? readFileSync(this.authPath, "utf-8") : undefined;
+			const current = await readFile(this.authPath, "utf8").catch((error: unknown) => {
+				if (!options?.existingOnly && error instanceof Error && "code" in error && error.code === "ENOENT")
+					return undefined;
+				throw error;
+			});
+			throwIfCompromised();
+			options?.signal?.throwIfAborted();
 			const { result, next } = await fn(current);
 			throwIfCompromised();
 			options?.signal?.throwIfAborted();
@@ -1037,18 +1048,16 @@ export class AuthStorage implements CredentialStore {
 	async settleLoad(): Promise<void> {
 		// A store that never loaded has nothing to settle, and waiting out a held lock would stall startup.
 		if (this.loadError !== undefined || this.dataFromBusyRead) return;
-		await this.readLatestData();
-		// Duplicate Claude CLI account dirs are signed out and removed after the read, outside its lock (senpi#5600).
-		if (!this.authPath) return;
-		const claudeAccounts = async () =>
-			(
-				(await this.readLatestData())[ANTHROPIC_SUBSCRIPTION_PROVIDER_ID] as
-					| AnthropicSubscriptionCredential
-					| undefined
-			)?.accounts ?? [];
+		const data = await this.readLatestData();
+		if (!this.authPath || !hasClaudeCliAccounts(data)) return;
 		await retireDuplicateAccountDirs({
 			agentDir: dirname(this.authPath),
-			readAccounts: claudeAccounts,
+			accounts: claudeAccounts(data),
+			readAccounts: () =>
+				this.storage.withLockAsync(
+					async (content) => ({ result: claudeAccounts(this.parseStorageData(content)) }),
+					{ existingOnly: true },
+				),
 			env: process.env,
 			report: (error) => this.recordError(error),
 		});
