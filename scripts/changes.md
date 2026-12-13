@@ -1,3 +1,21 @@
+## 2026-12-13 - Move the version probe's census entry (senpi#8616)
+
+### What changed
+
+- `scripts/realm-census.json` points the `execFileAsync` entry at `version-probe.ts`.
+
+### Why
+
+The census identifies module bindings by source path.
+
+### Why an extension could not handle it
+
+The repository's static check reads the census before runtime.
+
+### Expected merge conflict zones
+
+- LOW: the codemode entries of the realm census.
+
 ## 2026-12-13 - Track MCP list kinds with the cache hints (senpi#8612)
 
 ### What changed

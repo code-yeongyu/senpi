@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.13-4] - 2026-12-13
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- On a cold Windows machine the first eval no longer reports "No py interpreter is available" when the Python version probe is merely slow: a timeout gets one re-probe and is reported as a timeout ([#8616](https://github.com/code-yeongyu/senpi/pull/8616))
 
 ### Removed
 

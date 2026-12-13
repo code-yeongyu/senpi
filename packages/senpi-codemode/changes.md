@@ -1,5 +1,25 @@
 # senpi-codemode fork changes
 
+## 2026-12-13 - Report Python probe timeouts and re-probe once on a cold start (senpi#8616)
+
+### What changed
+
+- `packages/senpi-codemode/src/interpreters/version-probe.ts` holds the interpreter version probe, moved out of `detect.ts`. A probe that hits its budget is killed by `execFile` and raises `ProbeTimeoutError`; `runVersionProbe` re-probes exactly once on that error only.
+- `packages/senpi-codemode/src/interpreters/detect.ts` returns a second timeout as the reason "python version probe timed out after 3000 ms" instead of a bare unavailable result; the explicit `pyInterpreter` path reports the same.
+- `packages/senpi-codemode/src/interpreters/probe-cache.ts` follows the move.
+
+### Why
+
+On a cold Windows machine the first `--version` probe can exceed 3,000 ms. The first eval then said "No py interpreter is available" although Python was installed (oh-my-openagent#16652).
+
+### Why an extension could not handle it
+
+Interpreter detection runs inside the codemode runtime before any extension sees the eval.
+
+### Expected merge conflict zones
+
+- LOW: `detect.ts` around the probe call and the interpreter tests.
+
 ## 2026-12-13 - Match the eval environment to the selected model (senpi#8617)
 
 ### What changed
