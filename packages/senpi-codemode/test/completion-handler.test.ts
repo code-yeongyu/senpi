@@ -141,6 +141,64 @@ describe("completion() handler", () => {
 		});
 	});
 
+	it("resolves the smol tier to the cheapest available model", async () => {
+		// Given
+		const cheapModel: FakeModel = {
+			...model,
+			id: "cheap-model",
+			name: "Cheap Model",
+			cost: { input: 0.1, output: 0.2, cacheRead: 0, cacheWrite: 0 },
+		};
+		const expensiveModel: FakeModel = {
+			...model,
+			id: "expensive-model",
+			name: "Expensive Model",
+			cost: { input: 10, output: 20, cacheRead: 0, cacheWrite: 0 },
+		};
+		const complete = vi.fn(async () => textMessage("done"));
+		const registry = {
+			getApiKeyAndHeaders: vi.fn(async () => ({ ok: true, apiKey: "runtime-key" })),
+			getAvailable: vi.fn(() => [expensiveModel, cheapModel]),
+		};
+
+		// When
+		const result = await createCompletionHandler(complete)(context(registry))({ prompt: "hello", model: "smol" });
+
+		// Then
+		expect(registry.getApiKeyAndHeaders).toHaveBeenCalledWith(cheapModel);
+		expect(complete).toHaveBeenCalledWith(cheapModel, expect.any(Object), expect.any(Object));
+		expect(result).toEqual({ text: "done", details: { model: "fake/cheap-model", structured: false } });
+	});
+
+	it("resolves the slow tier to the most capable available model", async () => {
+		// Given
+		const cheapModel: FakeModel = {
+			...model,
+			id: "cheap-model",
+			name: "Cheap Model",
+			cost: { input: 0.1, output: 0.2, cacheRead: 0, cacheWrite: 0 },
+		};
+		const expensiveModel: FakeModel = {
+			...model,
+			id: "expensive-model",
+			name: "Expensive Model",
+			cost: { input: 10, output: 20, cacheRead: 0, cacheWrite: 0 },
+		};
+		const complete = vi.fn(async () => textMessage("done"));
+		const registry = {
+			getApiKeyAndHeaders: vi.fn(async () => ({ ok: true, apiKey: "runtime-key" })),
+			getAvailable: vi.fn(() => [cheapModel, expensiveModel]),
+		};
+
+		// When
+		const result = await createCompletionHandler(complete)(context(registry))({ prompt: "hello", model: "slow" });
+
+		// Then
+		expect(registry.getApiKeyAndHeaders).toHaveBeenCalledWith(expensiveModel);
+		expect(complete).toHaveBeenCalledWith(expensiveModel, expect.any(Object), expect.any(Object));
+		expect(result).toEqual({ text: "done", details: { model: "fake/expensive-model", structured: false } });
+	});
+
 	// senpi#8620: a session narrowed with --models or enabledModels keeps completion()'s tiers inside its scope.
 	describe("smol and slow tiers", () => {
 		const priced = (id: string, cost: number): FakeModel => ({
@@ -164,8 +222,6 @@ describe("completion() handler", () => {
 		}
 
 		it.each([
-			{ when: "the session has no scope", tier: "smol", scope: [], picked: cheap },
-			{ when: "the session has no scope", tier: "slow", scope: [], picked: expensive },
 			{ when: "the scope leaves out the cheapest model", tier: "smol", scope: [middle, expensive], picked: middle },
 			{ when: "the scope leaves out the costliest model", tier: "slow", scope: [cheap, middle], picked: middle },
 			{ when: "a scoped model has no credentials", tier: "smol", scope: [keyless, expensive], picked: expensive },
