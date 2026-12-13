@@ -207,7 +207,9 @@ describe("completion() handler", () => {
 			});
 
 			// When / Then
-			await expect(createCompletionHandler(complete)(ctx)({ prompt: "hello", model: "slow" })).rejects.toBe(loopSide);
+			await expect(createCompletionHandler(complete)(ctx)({ prompt: "hello", model: "slow" })).rejects.toBe(
+				loopSide,
+			);
 			expect(complete).not.toHaveBeenCalled();
 		});
 	});
