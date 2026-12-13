@@ -12,6 +12,88 @@
 
 ### Removed
 
+## [2026.12.13] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+- GPT-6.3 Astra on OpenAI and the ChatGPT subscription (with a Fast variant), Azure OpenAI, Cloudflare AI Gateway, OpenCode, OpenRouter, Vercel AI Gateway and Venice ([#8564](https://github.com/code-yeongyu/senpi/pull/8564))
+
+### Changed
+
+### Fixed
+
+- ChatGPT-subscription (Codex) requests send the system prompt as the leading developer item, so GPT-6.2 models such as gpt-6.2-astra reuse the cached prompt prefix instead of re-reading it every turn ([#8572](https://github.com/code-yeongyu/senpi/pull/8572))
+- Model switches no longer teach the old tool action header. A complete copied call to an active tool at the end of an answer now becomes a tool event on the affected adapters ([#8576](https://github.com/code-yeongyu/senpi/pull/8576)).
+- Chat Completions callers can omit the empty tools array when replaying tool results and disable thinking on supported endpoints ([#8587](https://github.com/code-yeongyu/senpi/pull/8587)).
+
+### Removed
+
+## [2026.12.11-2] - 2026-12-11
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Cursor attempts, the Cursor drain and retry waits, and Codex retry sleeps no longer leave an abort listener on the caller's signal ([#8530](https://github.com/code-yeongyu/senpi/pull/8530))
+
+### Removed
+
+## [2026.12.11] - 2026-12-11
+
+### Breaking Changes
+
+### Added
+
+- Google per-user quota sign-in (Google AI Ultra plan): PKCE, DPoP-bound refresh tokens, a 7-day grant and tokens kept in an injected OS keyring `SecretStore`; no client ships, the host app supplies its own ([#8486](https://github.com/code-yeongyu/senpi/pull/8486))
+- Google per-user quota (Google AI Ultra plan) provider factory `googlePerUserQuotaProvider({ client, secretStore, userAgent })` on the new `google-interactions` API, with plan error messages (sign in again, not eligible, monthly allowance, unsupported model or feature); it is not a builtin provider ([#8487](https://github.com/code-yeongyu/senpi/pull/8487))
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it adds `amazon/ergo-1.0-ultrafast`.
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`alibaba-token-plan`, `fireworks`, `huggingface`, `opencode`, `opencode-go`, `openrouter`, `qwen-token-plan`, `qwen-token-plan-cn`, `together`).
+- The OpenGateway model catalog now matches the gateway: it updates limits, prices, or capabilities for 1 models.
+
+### Fixed
+
+- The Google per-user quota sign-in keeps the code exchange's DPoP nonce, so the first refresh needs no extra nonce round trip ([#8487](https://github.com/code-yeongyu/senpi/pull/8487))
+
+### Removed
+
+## [2026.12.10] - 2026-12-10
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Fixed Cursor logins never renewing: every refresh was rejected with "Invalid User API Key", so logins lapsed about 60 days after sign-in; a session Cursor has ended is now disabled with a re-login hint Thanks @surlymochan ([#6155](https://github.com/code-yeongyu/senpi/pull/6155))
+
+### Removed
+
+## [2026.12.9] - 2026-12-09
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it adds `google/gemini-4-argon`, `google/gemini-4-carbon`, `google/gemini-4-hydrogen`, `google/gemini-4-neon`; updates limits, prices, or capabilities for 1 models.
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`amazon-bedrock`, `fireworks`, `huggingface`, `meta`, `opencode`, `opencode-go`, `openrouter`, `venice`, `vercel-ai-gateway`, `xiaomi-token-plan-ams`, `xiaomi-token-plan-cn`, `xiaomi-token-plan-sgp`).
+
+### Fixed
+
+### Removed
+
 ## [2026.12.8] - 2026-12-08
 
 ### Breaking Changes

@@ -19,12 +19,14 @@
  *
  * Settings: the project settings file is read as stored (reading runs nothing, so trust does not gate it) and written
  * one top-level key at a time through `SettingsManager`'s own project write path, which refuses an untrusted project.
+ * Only allowlisted keys are written as given; every other key is decided first (`project-setting-policy.ts`).
  */
 
 import { createHeadlessProjectTrustContext } from "../../cli/project-trust-headless.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import { emitProjectTrustEvent } from "../../core/extensions/runner.ts";
-import { getSettingsPath, type ProjectSettingsFile } from "../../core/settings-manager.ts";
+import { getSettingsPath, type ProjectSettingsFile, type ProjectTrustBasis } from "../../core/settings-manager.ts";
+import { listTrustGatedProjectContentAsync } from "../../core/trust-gated-content.ts";
 import {
 	getProjectTrustNoInheritOption,
 	getProjectTrustOptions,
@@ -32,6 +34,7 @@ import {
 	ProjectTrustStore,
 } from "../../core/trust-manager.ts";
 import { hasTrustRequiringProjectResourcesAsync } from "../../core/trust-requiring-resources.ts";
+import { refuseProjectSettingWrite } from "./project-setting-policy.ts";
 import {
 	RPC_ERROR_INVALID_ARGUMENT,
 	RPC_ERROR_PROJECT_NOT_TRUSTED,
@@ -56,10 +59,14 @@ export interface RpcProjectTrustChoice {
 
 export interface RpcProjectTrust {
 	cwd: string;
-	/** Whether this session runs with the project trusted now. */
+	/** Whether this session reads project content now (a decided trust). */
 	projectTrusted: boolean;
-	/** Whether the folder has anything trust gates; without it the project counts as trusted. */
+	/** Why: "decided", "vacuous" (nothing gated, nothing read) or "untrusted". */
+	basis: ProjectTrustBasis;
+	/** Whether the folder has anything trust gates (`trustGatedPaths` is non-empty). */
 	requiresTrust: boolean;
+	/** The gated content the folder would load, from `listTrustGatedProjectContent`; for display. */
+	trustGatedPaths: string[];
 	/** The nearest saved decision at or above the folder, as `/trust` shows it. */
 	saved: { path: string; trusted: boolean } | null;
 	/** The launch named the trust (`--approve`/`--no-approve`); `set_project_trust` is refused. */
@@ -88,10 +95,13 @@ function settableTrustChoices(cwd: string): Array<{ choice: ProjectTrustChoice; 
 export async function readProjectTrust(session: AgentSession): Promise<RpcProjectTrust> {
 	const cwd = session.sessionManager.getCwd();
 	const entry = new ProjectTrustStore(session.agentDir).getEntry(cwd);
+	const trustGatedPaths = await listTrustGatedProjectContentAsync(cwd, session.agentDir);
 	return {
 		cwd,
 		projectTrusted: session.settingsManager.isProjectTrusted(),
-		requiresTrust: await hasTrustRequiringProjectResourcesAsync(cwd),
+		basis: session.settingsManager.getProjectTrustBasis(),
+		requiresTrust: trustGatedPaths.length > 0,
+		trustGatedPaths,
 		saved: entry === null ? null : { path: entry.path, trusted: entry.decision },
 		locked: session.settingsManager.isProjectTrustLocked(),
 		choices: trustChoices(cwd).map(({ choice, option }) => ({
@@ -147,8 +157,7 @@ export async function writeProjectTrust(
 		};
 	}
 	return inTrustChangeOrder(async (): Promise<ProjectCommandResult<RpcProjectTrust>> => {
-		// As resolveProjectTrusted: a folder with nothing trust gates is trusted whatever is saved or decided.
-		const requiresTrust = await hasTrustRequiringProjectResourcesAsync(cwd);
+		const requiresTrust = await hasTrustRequiringProjectResourcesAsync(cwd, session.agentDir);
 		const decided = requiresTrust ? await extensionTrustDecision(session, cwd) : undefined;
 		const noInherit = selected.choice === "no_inherit";
 		// no_inherit saves no decision, so a handler's decision does not contradict it: the handler keeps deciding.
@@ -159,13 +168,14 @@ export async function writeProjectTrust(
 				errorCode: RPC_ERROR_PROJECT_TRUST_EXTENSION_DECIDED,
 			};
 		}
+		// Read before the save: a saved "Do not trust" withdraws the cached trust itself, which must still count as a change.
+		const wasTrusted = settings.isProjectTrusted();
 		await new ProjectTrustStore(session.agentDir).setMany(selected.option.updates);
-		const trusted =
-			!requiresTrust || (decided ?? (noInherit ? settings.isTrustFromFullAccess() : selected.option.trusted));
-		if (settings.isProjectTrusted() !== trusted) {
-			settings.setProjectTrusted(trusted);
-			await session.applyProjectTrustChange();
-		}
+		// The saved choice decides, gated content or not: a clean folder trusted here reads its content once it has some.
+		const trusted = decided ?? (noInherit ? settings.isTrustFromFullAccess() : selected.option.trusted);
+		const changed = wasTrusted !== trusted || settings.isProjectTrusted() !== trusted;
+		settings.setProjectTrusted(trusted);
+		if (changed) await session.applyProjectTrustChange();
 		return { ok: true, data: await readProjectTrust(session) };
 	});
 }
@@ -198,7 +208,7 @@ export async function writeProjectSetting(
 		};
 	}
 	const settings = session.settingsManager;
-	if (!settings.isProjectTrusted()) {
+	if (!(await settings.refreshProjectTrust())) {
 		return {
 			ok: false,
 			message: "Project is not trusted; refusing to write project settings. Trust it with set_project_trust first.",
@@ -209,6 +219,8 @@ export async function writeProjectSetting(
 	if (file.error !== null) {
 		return { ok: false, message: file.error, errorCode: RPC_ERROR_PROJECT_SETTINGS_UNREADABLE };
 	}
+	const refusal = await refuseProjectSettingWrite(session, key, value);
+	if (refusal !== undefined) return { ok: false, ...refusal };
 	try {
 		await settings.setProjectSetting(key, value);
 	} catch (error) {

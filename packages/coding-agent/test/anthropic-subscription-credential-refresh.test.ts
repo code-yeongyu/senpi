@@ -50,9 +50,11 @@ async function signInAgain(store: CredentialStore): Promise<void> {
 function failover(
 	store: CredentialStore,
 	runAttempt: (slot: AccountSlot) => AsyncIterable<Done> | Promise<AsyncIterable<Done>>,
+	login: "opaque" | "unchanged" = "unchanged",
 ) {
 	return runFailover<Done>({
 		accounts: [{ ...original }],
+		loginAfterRejection: () => login,
 		selectFn: (pool) => pool[0]!,
 		runAttempt,
 		classify: classifySdkError,
@@ -69,26 +71,33 @@ async function collect(iterable: AsyncIterable<Done>): Promise<Done[]> {
 }
 
 describe("anthropic-subscription auth blocks follow the rejected sign-in, not the account", () => {
-	it("does not auth-block a slot that was signed in again meanwhile, and retries it on the stored sign-in", async () => {
-		const store = await storeWith(original);
-		const used: string[] = [];
-		const events = await collect(
-			failover(store, async function* (slot) {
-				used.push(signInOf(slot));
-				if (used.length === 1) {
-					await signInAgain(store);
-					throw new Error(REVOKED);
-				}
-				yield { type: "done", value: signInOf(slot) };
-			}),
-		);
+	it.each(["unchanged", "opaque"] as const)(
+		"retries the new stored directory without blocking it when the old login is %s",
+		async (login) => {
+			const store = await storeWith(original);
+			const used: string[] = [];
+			const events = await collect(
+				failover(
+					store,
+					async function* (slot) {
+						used.push(signInOf(slot));
+						if (used.length === 1) {
+							await signInAgain(store);
+							throw new Error(REVOKED);
+						}
+						yield { type: "done", value: signInOf(slot) };
+					},
+					login,
+				),
+			);
 
-		expect(used).toEqual([DIR_OLD, DIR_NEW]);
-		expect(events).toEqual([{ type: "done", value: DIR_NEW }]);
-		const stored = await storedSlot(store);
-		expect(stored).toMatchObject(rotated);
-		expect(stored?.blockReason).toBeUndefined();
-	});
+			expect(used).toEqual([DIR_OLD, DIR_NEW]);
+			expect(events).toEqual([{ type: "done", value: DIR_NEW }]);
+			const stored = await storedSlot(store);
+			expect(stored).toMatchObject(rotated);
+			expect(stored?.blockReason).toBeUndefined();
+		},
+	);
 
 	it("does not auth-block when a re-login rewrites the shared slot object mid-request", async () => {
 		const store = await storeWith(original);

@@ -107,6 +107,7 @@ import {
 import { loadAnthropicSubscriptionProviderSettingsFromDisk } from "../../core/extensions/builtin/anthropic-subscription/settings.ts";
 import { formatAccountFailoverNotice } from "./account-failover-notice.ts";
 import {
+	askUserAnswerDetails,
 	askUserAnswerDisplayText,
 	formatUserMessage,
 	showsPartialAnswers,
@@ -1017,8 +1018,6 @@ export interface InteractiveModeOptions {
 	authNotices?: { readonly messages: readonly string[]; readonly markSeen: () => readonly string[] };
 	/** Warning message if session model couldn't be restored */
 	modelFallbackMessage?: string;
-	/** Cwd to trust after reload if it gained a .pi directory during this implicitly trusted session. */
-	autoTrustOnReloadCwd?: string;
 	/** Initial message to send on startup (can include @file content) */
 	initialMessage?: string;
 	/** Images to attach to the initial message */
@@ -1313,7 +1312,6 @@ export class InteractiveMode {
 	private readonly onRightClickPaste = (): void => {
 		void this.handleRightClickPaste();
 	};
-	private autoTrustOnReloadCwd: string | undefined;
 	private themeController: InteractiveThemeController;
 
 	// Convenience accessors
@@ -1341,7 +1339,6 @@ export class InteractiveMode {
 		const tuiMode = options.tuiMode ?? this.settingsManager.getTuiMode();
 		this.options = { ...options, tuiMode };
 		this.chrome = options.chrome === "grok" ? new GrokChrome() : options.chrome;
-		this.autoTrustOnReloadCwd = options.autoTrustOnReloadCwd;
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
 			InteractiveMode.restoreCompactionEscapeOverride(this);
 			this.resetExtensionUI();
@@ -1432,7 +1429,10 @@ export class InteractiveMode {
 					resolveAccountPin: (sessionId) =>
 						resolveClaudeAccountPin(
 							getSessionClaudeAccountPin(sessionId),
-							loadAnthropicSubscriptionProviderSettingsFromDisk(this.sessionManager.getCwd()).pinnedAccount,
+							loadAnthropicSubscriptionProviderSettingsFromDisk(
+								this.sessionManager.getCwd(),
+								this.settingsManager.isProjectTrusted(),
+							).pinnedAccount,
 							undefined,
 						),
 				});
@@ -4571,6 +4571,8 @@ export class InteractiveMode {
 				),
 				{
 					deliverAs: this.session.isStreaming ? "steer" : "followUp",
+					// The dismissal is an engine answer frame too (senpi#3888 review): same marker as the builtin's frames.
+					details: askUserAnswerDetails(state.request.requestId),
 				},
 			);
 			return;
@@ -5483,19 +5485,22 @@ export class InteractiveMode {
 				this.flushPendingBashComponents();
 
 				const images = preResolvedImages ?? this.takeSubmissionImages(text);
-				const pendingEchoId = this.beginUserEcho(text, images);
 				const ticket = this.sessionControlHost?.claimHandoff();
 				const submission: InteractiveUserInput = {
 					text,
-					pendingEchoId,
+					pendingEchoId: undefined,
 					...(images.length > 0 ? { images } : {}),
 					...(unknownCommandAsText ? { unknownCommandAsText } : {}),
 					...(ticket ? { ticket } : {}),
 				};
 				if (this.onInputCallback) {
-					this.onInputCallback(submission);
+					this.onInputCallback({ ...submission, pendingEchoId: this.beginUserEcho(text, images) });
 				} else {
+					// The main loop is still inside the previous prompt (its turn ended but settle runs, senpi#6425): the
+					// input waits in the pending region and gets its echo when the loop takes it for the next turn.
 					this.pendingUserInputs.push(submission);
+					this.updatePendingMessagesDisplay();
+					this.ui.requestRender();
 				}
 				this.editor.addToHistory?.(text);
 			} catch (error) {
@@ -7071,7 +7076,10 @@ export class InteractiveMode {
 	}
 
 	private renderProjectTrustWarningIfNeeded(): void {
-		if (this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(this.sessionManager.getCwd())) {
+		if (
+			this.settingsManager.isProjectTrusted() ||
+			!hasTrustRequiringProjectResources(this.sessionManager.getCwd(), this.runtimeHost.services.agentDir)
+		) {
 			return;
 		}
 
@@ -7094,7 +7102,9 @@ export class InteractiveMode {
 	async getUserInput(): Promise<InteractiveUserInput> {
 		const queuedInput = this.pendingUserInputs.shift();
 		if (queuedInput !== undefined) {
-			return queuedInput;
+			this.updatePendingMessagesDisplay();
+			// Buffered input is painted as sent only now, as the loop hands it to the session (senpi#6425).
+			return { ...queuedInput, pendingEchoId: this.beginUserEcho(queuedInput.text, queuedInput.images) };
 		}
 
 		return new Promise((resolve) => {
@@ -7225,6 +7235,8 @@ export class InteractiveMode {
 		try {
 			await this.sessionControlHost?.disposeActive();
 			await this.runtimeHost.dispose({ processExit: true, endActiveRun: true });
+			// A contended settings write can outlive both terminal drain and session teardown.
+			await this.settingsManager.flush();
 		} finally {
 			restoreInteractiveStderr();
 		}
@@ -7894,6 +7906,12 @@ export class InteractiveMode {
 			const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
 			const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit all queued messages`);
 			this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
+		}
+		// Input buffered behind the main loop starts the next turn; the dequeue hint above does not cover it.
+		if (this.pendingUserInputs.length > 0 && steeringMessages.length + followUpMessages.length === 0)
+			this.pendingMessagesContainer.addChild(new Spacer(1));
+		for (const input of this.pendingUserInputs) {
+			this.pendingMessagesContainer.addChild(new TruncatedText(theme.fg("dim", `Follow-up: ${input.text}`), 1, 0));
 		}
 	}
 
@@ -8777,30 +8795,15 @@ export class InteractiveMode {
 		}
 	}
 
-	private async maybeSaveImplicitProjectTrustAfterReload(): Promise<boolean> {
-		const cwd = this.sessionManager.getCwd();
-		if (this.autoTrustOnReloadCwd !== cwd) {
-			return false;
-		}
-		if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
-			return false;
-		}
-
+	/**
+	 * A reload that found trust-requiring project content in a folder this session trusted only implicitly left it
+	 * untrusted: ask for the decision with the /trust selector, unless one is already saved for the folder.
+	 */
+	private askForProjectTrustAfterReload(trustNeededDecision: boolean): void {
+		if (!trustNeededDecision || this.settingsManager.isProjectTrusted()) return;
 		const trustStore = new ProjectTrustStore(this.runtimeHost.services.agentDir);
-		try {
-			if (trustStore.get(cwd) !== null) {
-				this.autoTrustOnReloadCwd = undefined;
-				return false;
-			}
-			await trustStore.set(cwd, true);
-			this.autoTrustOnReloadCwd = undefined;
-			return true;
-		} catch (error) {
-			this.showWarning(
-				`Could not save project trust after reload: ${error instanceof Error ? error.message : String(error)}`,
-			);
-			return false;
-		}
+		if (trustStore.get(this.sessionManager.getCwd()) !== null) return;
+		this.showTrustSelector();
 	}
 
 	private showTrustSelector(): void {
@@ -10134,6 +10137,7 @@ export class InteractiveMode {
 		};
 
 		try {
+			const trustNeededDecision = await this.settingsManager.needsProjectTrustDecision();
 			const reloadResult = await this.session.reload({
 				beforeSessionStart: restoreChatBeforeSessionStart,
 			});
@@ -10159,20 +10163,18 @@ export class InteractiveMode {
 				force: false,
 				showDiagnosticsWhenQuiet: true,
 			});
-			const savedImplicitProjectTrust = await this.maybeSaveImplicitProjectTrustAfterReload();
 			const modelsJsonError = this.session.modelRuntime.getError();
 			if (modelsJsonError) {
 				this.showError(`models.json error: ${modelsJsonError}`);
 			}
-			const reloadedMessage = savedImplicitProjectTrust
-				? "Reloaded keybindings, extensions, skills, prompts, themes, and context files; saved project trust"
-				: "Reloaded keybindings, extensions, skills, prompts, themes, and context files";
+			const reloadedMessage = "Reloaded keybindings, extensions, skills, prompts, themes, and context files";
 			const reloadTimings = formatTimings("reload");
 			this.showStatus(
 				reloadTimings === undefined ? reloadedMessage : `${reloadedMessage} | reload timings: ${reloadTimings}`,
 			);
 			dismissReloadBox(this.editor as Component);
 			reloadBoxDismissed = true;
+			this.askForProjectTrustAfterReload(trustNeededDecision);
 		} catch (error) {
 			if (!reloadBoxDismissed) {
 				dismissReloadBox(previousEditor as Component);

@@ -1,3 +1,163 @@
+## 2026-12-12 - Tool bodies run through one implementation; the prepared path adopts the loop's update cutoff
+
+### What changed
+
+- `packages/agent/src/agent-loop.ts`: `runToolCall` runs its tool body through `runBody` from `execution/prepared/executor-body.ts`; `executePreparedToolCall`, `abortRelease` and the `ABORTED` sentinel are removed.
+- `packages/agent/src/execution/prepared/executor-body.ts`: `runBody` takes `ToolBody` (`tool`, `toolCall`, `args`), closes the update gate after the step of `Promise.race(...).finally(detach)`, and detaches the abort listener in that `.finally`, before accepted updates drain.
+- Deliberate behaviour change on the prepared pipeline (`Agent.prompt` / `agentLoop` batches): an update the tool queues as it settles is now delivered as `tool_execution_update`, still before `tool_execution_end`. Before, the prepared path closed its gate one step earlier and dropped it; `runToolCall` already delivered it. Results and `isError` are unchanged.
+
+### Why
+
+- The body, its abort race and the listener detach existed twice, so the same abort-listener leak needed two fixes (#8523, #8530) (#8535).
+- One implementation means one cutoff. The loop's was chosen because dropping an update queued before settlement loses data for a subscriber, while delivering it leaves the result untouched.
+
+### Why an extension could not handle it
+
+- Both copies are internal to the agent loop; no extension hook reaches tool-body execution or the update gate.
+
+### Expected merge conflict zones
+
+- `agent-loop.ts`: `runToolCall` and the region where `abortRelease` and `executePreparedToolCall` were removed. Medium risk if upstream edits tool execution.
+- `executor-body.ts`: the race in `runBody`. Low risk.
+
+## 2026-12-11 - Prompt template arguments are substituted in one literal pass (senpi#8542)
+
+### What changed
+
+- `packages/agent/src/harness/prompt-templates.ts`: `substituteArgs` fills `$N`, `${@:N[:L]}`, `$ARGUMENTS` and `$@` in one regex pass with a replacer function instead of four chained string replacements.
+
+### Why
+
+- `String.prototype.replace` / `replaceAll` with a string value expands `$&`, `$'`, `` $` `` and `$$` (ECMAScript `GetSubstitution`), so text this code does not author was rewritten on insertion (senpi#8542).
+
+### Why an extension could not handle it
+
+- The substitution happens inside this module before any hook sees the result.
+
+### Expected merge conflict zones
+
+- LOW: the one changed call per file.
+
+## 2026-12-11 - A tool call no longer leaves its abort listener on the run's signal (senpi#8523)
+
+### What changed
+
+- `packages/agent/src/agent-loop.ts`: `abortRelease` (formerly `abortReleasePromise`) returns the abort promise together with a `release` that removes its listener from the run's signal; `executePreparedToolCall` calls it once the race between the tool and the abort settles.
+
+### Why
+
+- Each tool call added an abort listener to the run's signal and never removed it, so a run kept one listener per call for its whole life, each holding its promise, the race's reaction and the result it settled with (senpi#8522, oh-my-openagent#16561).
+
+### Why an extension could not handle it
+
+- The race between a tool's execution and the run's abort is inside the agent loop; no extension point wraps it.
+
+### Expected merge conflict zones
+
+- LOW: `abortRelease` and the race in `executePreparedToolCall` in `packages/agent/src/agent-loop.ts`.
+
+## 2026-12-11 - A streaming turn no longer keeps every event it streamed (senpi#8521)
+
+### What changed
+
+- `packages/agent/src/agent-loop.ts`: `readNextAssistantEvent` adds one abort listener per read and removes it when the read settles, instead of racing every read against one per-turn `abortPromise`. `createAssistantEventReader` no longer creates that promise, and its `dispose` is gone with it.
+
+### Why
+
+- The per-turn `abortPromise` settles only on abort, so each `Promise.race` left a reaction on it holding the event that read returned, partial message included. An RPC host's memory grew with every streamed event of a long turn: heap snapshots of a draining host showed about 49,000 retained promises and reactions every 10 minutes with four streaming sessions (oh-my-openagent#16561).
+
+### Why an extension could not handle it
+
+- The read loop over the provider stream is the agent loop itself; no extension point sits between a read and its abort.
+
+### Expected merge conflict zones
+
+- MEDIUM: `createAssistantEventReader` and `readNextAssistantEvent` in `packages/agent/src/agent-loop.ts`, and the turn's `try`/`finally` that used to call the reader's `dispose`, now removed and its body dedented.
+
+## 2026-12-08 - Tool lanes re-issue a call refused at an older epoch (senpi#6034)
+
+### What changed
+
+- `packages/agent/src/execution/remote-link.ts`: `createHandLink`'s `epoch` is a provider read at each transmission; every message is stamped with the epoch the hand acked on its lane (`transmit(message, acked)`, `stamp(lane)` for aborts and acks), and `whenOpen` asks the lane again when the provider rose past the acked epoch while the answer was on its way, so nothing is sent at an epoch whose floor was never acked; a `refused` echoing an epoch below the current one re-issues the same execution id at the current epoch once the lane's floor is acked there, at most once per epoch (`Pending.reissuedAt`); a failed send of a waiting message (dispatch or re-issue) ends it `unreachable` (`deliver`).
+- `packages/agent/src/execution/remote-epoch-gate.ts`: `createEpochGate(epoch: () => number, send)`; a lane asked at an older epoch is asked again on its next `open`, and only the answer to the lane's latest floor decides (`Lane.asked`, `Lane.unanswered`, reset on `resend`). `open` resolves a `GateVerdict` (`open` at the acked epoch, or `refused`), and `acked(lane)` gives the epoch acked last on a lane.
+- `packages/agent/src/execution/remote-epoch.ts`: `fencedRefusal(fence, scope, call)` and `echoFloor(fence, scope, call, message)` build the echoed `epoch_fenced` refusal.
+- `packages/agent/src/execution/remote-executor.ts`: every `epoch_fenced` refusal (admission check, ledger walk reply, fenced in-flight joiner, unledgered dispatch point) carries the echo.
+- `packages/agent/src/execution/remote-protocol.ts`: `RemoteRefused` gains optional `epoch` and `floor`; the decoder refuses a malformed `floor`.
+- `packages/agent/src/execution/remote-tool-host.ts`: `RemoteToolHostOptions.epoch` is `() => number`.
+- `packages/agent/src/execution/testing/epoch-harness.ts`: passes each brain's epoch as a provider.
+
+### Why
+
+The reliable transport re-delivers an unacknowledged invoke from its stored bytes after a same-instance reclaim, stamped with the old epoch. Once the floor rose, the hand refused it `epoch_fenced` and the brain ended the call although it still owned the scope (senpi#6034, the tool-lane twin of senpi#5916). Reading the provider at the send alone was not enough: an epoch rise between a floor and its ack sent the invoke at the new epoch before the hand had raised its floor there, while the previous epoch's messages were still admissible (review P1 on senpi#8426).
+
+### Why an extension could not handle it
+
+The epoch is stamped and the refusal answered inside the brain/hand link and the hand's executor, below any extension point.
+
+### Expected merge conflict zones
+
+- MEDIUM: `remote-link.ts` frame dispatch, `dispatch` and `whenOpen`; `remote-epoch-gate.ts` (whole file).
+- LOW: `remote-executor.ts` `invoke` refusal sites; `remote-protocol.ts` `RemoteRefused` and its decoder; `remote-epoch.ts` tail; `remote-tool-host.ts` options.
+
+## 2026-11-15 - The loop-hook link cancels a call its caller stopped waiting for (senpi#5898)
+
+### What changed
+
+- `packages/agent/src/execution/loop-hook-host-protocol.ts`: new message `hook.cancel { callId }` (loop host to hand), on the call's lane.
+- `packages/agent/src/execution/loop-hook-host.ts`: when a `run` caller's signal aborts, the host sends `hook.cancel` for that call besides rejecting it.
+- `packages/agent/src/execution/loop-hook-host-hand.ts`: `LoopHookRunner` takes a third argument, the call's `AbortSignal`; `serveLoopHooks` aborts it on `hook.cancel`.
+
+### Why
+
+- An aborted call only rejected the loop host's own wait, so the user's hooks kept running on the user's machine after the loop cancelled compaction.
+
+### Why an extension could not handle it
+
+- The loop-hook link is agent-core protocol; nothing above it can reach a call in flight on the other machine.
+
+### Expected merge conflict zones
+
+- LOW: the message union and decoder in `loop-hook-host-protocol.ts`, `run`'s abort handler in `loop-hook-host.ts`, `serve` in `loop-hook-host-hand.ts`.
+
+## 2026-12-05 - Epoch floor catch-up to the owner of record, and its record-read follow-ups (senpi#5860, senpi#6040)
+
+### What changed
+
+- `packages/agent/src/execution/remote-epoch.ts`: the fence accepts the owner of record's raise to its recorded epoch, refreshes a stale record copy (coalesced per scope, outside the admission line) for a raise ahead of it, opens a first floor at the recorded epoch, and answers a raise below the record with the floor in force. It keeps the newest record read per scope, a removal included, and decides a raise at its turn on that newest read; a missing copy or a recorded removal names no owner. Each read attempt is bounded in time (its `AbortSignal` aborts at the bound), and a failed attempt (rejected, thrown synchronously or timed out) is retried with doubling backoff up to a fixed count; after the last, an `OwnerRecordReadError`, which `answerFloor` answers as `floor_refused` `peer_unauthorized` and reports to `onFault`. A sender's next record read starts only after its previous one settles. A removal read for a scope with no copy and no earlier read is not kept, and a read naming an epoch is dropped once the copy names a later epoch or the read's own principal at its epoch; a copy naming another principal at that epoch names no owner, and a read naming a bare principal is kept.
+- `packages/agent/src/execution/remote-epoch-gate.ts`: an ack whose floor is below the requested epoch ends the lane as `epoch_superseded` (the separate `epoch_floor_mismatch` diagnostic is gone).
+- `packages/agent/src/execution/remote-executor.ts`: passes `onFault` to `answerFloor`, so a failed record read is reported and the floor still answered.
+- `packages/agent/src/index.ts`: exports `ScopeOwner`, `OwnerRecordReadError` and the `OWNER_RECORD_READ_*` bounds.
+
+### Why
+
+Ownership moves by claim one epoch per won claim, but the floor rose only when an owner raised it. A winner that died before its raise left the next owner two steps above the floor, refused for good (senpi#5860). The record reads that fix it brought follow-ups (senpi#6040): a removed record still let the last-read owner raise, a failed read sent no floor answer so the gate waited until a resend (and a single transient failure was final for the rightful owner, while a read that never settled held the raise forever), any peer could force reads in parallel, and the read map grew by one entry per scope ever raised on.
+
+### Why an extension could not handle it
+
+The decision runs inside the hand's fence, on the same admission path as every invoke, and the floor answer is sent by the hand's executor.
+
+### Expected merge conflict zones
+
+`remote-epoch.ts` raise handling, options and the record-read helpers (`attemptRead`, `readRecord`, `refreshed`, `copyOf`, `readFor`, `ownerAtTurn`, `answerFloor`); `remote-epoch-gate.ts` ack handling; the floor branch of `remote-executor.ts`'s frame handler; the `remote-epoch.ts` export block of `index.ts`.
+
+## 2026-10-27 - Compaction summaries can carry the user's reply language (omo#11527)
+
+### What changed
+
+- `packages/agent/src/harness/messages.ts`: `CompactionSummaryMessage` gains the optional `userLanguage` and `userLanguageRequested`, set by the coding agent's session projection.
+
+### Why
+
+- The `AgentMessage` union takes `compactionSummary` from this interface, so the coding agent's reply-language note needs the fields here (omo#11527).
+
+### Why an extension could not handle it
+
+- A type in the shared message union.
+
+### Expected merge conflict zones
+
+- LOW: the `CompactionSummaryMessage` interface.
+
 ## 2026-11-05 - Epoch fence on the loop-hook lane (senpi#5916)
 
 ### What changed

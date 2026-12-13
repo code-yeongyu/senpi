@@ -160,6 +160,7 @@ import {
 	createCompactionSummaryMessage,
 	createCustomMessage,
 } from "./messages.ts";
+import { annotateCompactionUserLanguage, type CompactionReplyLanguageFields } from "./compaction-reply-language.ts";
 
 /**
  * Whether `value` is plain JSON: null, booleans, finite numbers, strings, arrays of those, and objects
@@ -366,6 +367,10 @@ export interface CompactionEntry<T = unknown> extends SessionEntryBase {
 	fromHook?: boolean;
 	/** Complete prompt and tool state at this compaction boundary. */
 	systemMessage?: SystemMessage;
+	/** The reply language of the context this compaction replaced (omo#11527, omo#12625). */
+	userLanguage?: string;
+	/** Whether the user explicitly asked for userLanguage, rather than writing in it. */
+	userLanguageRequested?: boolean;
 	/** The session's first user message, when it lies before the kept window (oh-my-openagent#9570). */
 	firstUserMessage?: SessionBrief;
 }
@@ -979,6 +984,7 @@ function projectSession(
 					: projectContextEntry(sourceEntry, edits.get(sourceEntry.id)),
 		}),
 	);
+	annotateCompactionUserLanguage(projectedEntries[0], path);
 	const recoveryIndex = path.findLastIndex(
 		(entry) =>
 			entry.type === "compaction" &&
@@ -1786,31 +1792,32 @@ export class SessionManager {
 	}
 
 	private _rewriteFile(): void {
-		if (!this.persist || !this.sessionFile) return;
-		this.writeGuard.assertRewritable(this.fileEntries, this.sessionFile);
-		this.writeFence.assertOwned(this.sessionFile);
-		reserveSessionWrite(this.sessionFile);
+		const sessionFile = this.persistedFile();
+		if (!sessionFile) return;
+		this.writeGuard.assertRewritable(this.fileEntries, sessionFile);
+		this.writeFence.assertOwned(sessionFile);
+		reserveSessionWrite(sessionFile);
 		const durable = this.durable;
 		if (this.bindPending) this.bindRaced = true;
 		if (durable) {
 			durable.commitRewrite(this._headerLine(), this._storedEntries(this.fileEntries));
 			if (durable.projectionStale()) {
-				durable.scheduleRepair(this.sessionFile);
+				durable.scheduleRepair(sessionFile);
 				return;
 			}
 		}
 		try {
 			replaceFileAtomically(
-				this.sessionFile,
+				sessionFile,
 				this._serializedFileEntries(),
 				this.capturesTranscriptBase ? (identity) => this._captureTranscriptBase(identity, this.fileEntries) : undefined,
 			);
 		} catch (error) {
 			if (!durable) throw error;
-			durable.projectionFailed(this.sessionFile, error);
+			durable.projectionFailed(sessionFile, error);
 			return;
 		}
-		durable?.recordWhole(this.sessionFile);
+		durable?.recordWhole(sessionFile);
 	}
 
 	/** Wire the owning reader/writer's capture; until it lands snapshots use the bounded accepted tail. */
@@ -1961,10 +1968,20 @@ export class SessionManager {
 	}
 
 	/** Who may write this file now, from the same fold every persisted write is checked against. */
+	/**
+	 * The file this session writes, or undefined when it persists nothing (in memory, or no file yet). Ownership and
+	 * every write path ask this one predicate, so admission and the writes cannot disagree about such a session
+	 * (senpi#5922).
+	 */
+	private persistedFile(): string | undefined {
+		return this.persist ? this.sessionFile : undefined;
+	}
+
 	getOwnership(): SessionOwnership {
 		// A session that persists nothing never reaches the write guard (`_persist` returns first), so ownership must
 		// not refuse it either: admission and the write path answer the same (senpi#5922).
-		if (!this.persist || !this.sessionFile) return { writable: true };
+		const sessionFile = this.persistedFile();
+		if (!sessionFile) return { writable: true };
 		return this.writeGuard.ownership(this.fileEntries);
 	}
 
@@ -1988,8 +2005,8 @@ export class SessionManager {
 	 * persisted while it runs are appended by it before the transcript counts as flushed.
 	 */
 	persistHeaderNow(): Promise<void> {
-		if (!this.persist || !this.sessionFile || this.flushed) return this.headerWrite ?? this.transcriptFile.ready;
-		const sessionFile = this.sessionFile;
+		const sessionFile = this.persistedFile();
+		if (!sessionFile || this.flushed) return this.headerWrite ?? this.transcriptFile.ready;
 		const durable = this.durable;
 		if (this.bindPending) this.bindRaced = true;
 		if (durable && this.headerWrite === undefined) {
@@ -2024,7 +2041,7 @@ export class SessionManager {
 	 * session without a file has no backend to wait for: its entries are held only in memory, and this resolves.
 	 */
 	async transcriptCommitted(): Promise<void> {
-		if (!this.persist || !this.sessionFile) return;
+		if (!this.persistedFile()) return;
 		// The header write appends everything buffered behind it before it counts as flushed; it rejects when it failed.
 		while (this.headerWrite !== undefined) await this.headerWrite;
 		if (!this.flushed) {
@@ -2046,10 +2063,11 @@ export class SessionManager {
 	 */
 	async discardHeaderOnlyFile(): Promise<boolean> {
 		await this.headerWrite;
-		if (!this.persist || !this.sessionFile || !this.flushed) return false;
-		if (this.ownedHeaderFile !== this.sessionFile) return false;
+		const sessionFile = this.persistedFile();
+		if (!sessionFile || !this.flushed) return false;
+		if (this.ownedHeaderFile !== sessionFile) return false;
 		if (!this.fileEntries.every(isDisposableEntry)) return false;
-		await rm(this.sessionFile, { force: true });
+		await rm(sessionFile, { force: true });
 		this.ownedHeaderFile = undefined;
 		this.flushed = false;
 		this.transcriptFile.reset();
@@ -2200,10 +2218,11 @@ export class SessionManager {
 	 * file did not take the entry, so the caller commits nothing and no later entry can chain onto it.
 	 */
 	_persist(entry: SessionEntry): string | undefined {
-		if (!this.persist || !this.sessionFile) return;
-		this.writeGuard.assertWritable(this.fileEntries, entry, this.sessionFile);
-		this.writeFence.assertOwned(this.sessionFile);
-		reserveSessionWrite(this.sessionFile);
+		const sessionFile = this.persistedFile();
+		if (!sessionFile) return;
+		this.writeGuard.assertWritable(this.fileEntries, entry, sessionFile);
+		this.writeFence.assertOwned(sessionFile);
+		reserveSessionWrite(sessionFile);
 		// S20b: while bound, the store takes each entry first (a refusal throws here, nothing taken); today's file write
 		// below is then its projection, and a failure there is a projection warning, never the caller's error.
 		const durable = this.durable;
@@ -2213,31 +2232,31 @@ export class SessionManager {
 			// Bound: the store takes the entry before any file work; a refusal throws here and nothing was taken.
 			const bound = durable ? this._commitBoundAppend(durable, entry) : undefined;
 			if (durable && bound && durable.projectionStale()) {
-				durable.scheduleRepair(this.sessionFile);
+				durable.scheduleRepair(sessionFile);
 				return bound.line;
 			}
 			if (this.tailMayBeTorn) {
 				try {
-					const recovery = truncateToLastCompleteLine(this.sessionFile, this.tornTailCause);
+					const recovery = truncateToLastCompleteLine(sessionFile, this.tornTailCause);
 					this.tailMayBeTorn = false;
 					if (recovery !== undefined) this._reportRecovery(recovery);
 				} catch (error) {
 					if (!durable || !bound) throw error;
-					durable.projectionFailed(this.sessionFile, error);
+					durable.projectionFailed(sessionFile, error);
 					return bound.line;
 				}
 			}
 			const bytes = bound?.line ?? this._transcriptEntryBytes(entry);
 			try {
-				appendFileSync(this.sessionFile, `${bytes}\n`);
+				appendFileSync(sessionFile, `${bytes}\n`);
 			} catch (error) {
 				this.tailMayBeTorn = true;
 				this.tornTailCause = sessionRecoveryCause(error);
 				if (!durable || !bound) throw error;
-				durable.projectionFailed(this.sessionFile, error);
+				durable.projectionFailed(sessionFile, error);
 				return bytes;
 			}
-			if (durable && bound) durable.projected(this.sessionFile, bound);
+			if (durable && bound) durable.projected(sessionFile, bound);
 			return bytes;
 		}
 
@@ -2252,7 +2271,7 @@ export class SessionManager {
 			durable.commitRewrite(this._headerLine(), this._storedEntries([...this.fileEntries, entry]));
 			if (durable.projectionStale()) {
 				this.flushed = true;
-				durable.scheduleRepair(this.sessionFile);
+				durable.scheduleRepair(sessionFile);
 				return this._transcriptEntryBytes(entry);
 			}
 		}
@@ -2261,20 +2280,19 @@ export class SessionManager {
 		if (this.headerWrite) return;
 		let fd: number;
 		try {
-			fd = openSync(this.sessionFile, "wx");
+			fd = openSync(sessionFile, "wx");
 		} catch (error) {
 			if (durable) {
 				this.flushed = true;
-				durable.projectionFailed(this.sessionFile, error);
+				durable.projectionFailed(sessionFile, error);
 				return this._transcriptEntryBytes(entry);
 			}
 			if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") throw error;
 			// A second manager that opened the minted path may have written just this session's header (senpi#3904).
 			// Another id refuses here, file untouched; the same id is adopted asynchronously, and the adoption appends
 			// this entry once the caller has buffered it.
-			const adopted = readSessionHeader(this.sessionFile);
+			const adopted = readSessionHeader(sessionFile);
 			if (adopted?.id !== this.sessionId) throw error;
-			const sessionFile = this.sessionFile;
 			this.headerWrite = this._adoptHeaderAsync(sessionFile, adopted, error).finally(() => {
 				this.headerWrite = undefined;
 			});
@@ -2288,25 +2306,25 @@ export class SessionManager {
 				if (e === entry) bytes = serialized;
 			}
 		} catch (error) {
-			if (!durable) discardFailedFirstFlush(this.sessionFile, fd, error);
+			if (!durable) discardFailedFirstFlush(sessionFile, fd, error);
 			// Bound: the store holds every entry, so the half-written file is discarded and the failure is a warning.
 			let failure: unknown = error;
 			try {
-				discardFailedFirstFlush(this.sessionFile, fd, error);
+				discardFailedFirstFlush(sessionFile, fd, error);
 			} catch (discarded) {
 				failure = discarded;
 			}
 			this.flushed = true;
-			durable.projectionFailed(this.sessionFile, failure);
+			durable.projectionFailed(sessionFile, failure);
 			return this._transcriptEntryBytes(entry);
 		}
-		if (this.capturesTranscriptBase) this._captureTranscriptBase(captureAndCloseFileIdentity(fd, this.sessionFile));
+		if (this.capturesTranscriptBase) this._captureTranscriptBase(captureAndCloseFileIdentity(fd, sessionFile));
 		else closeSync(fd);
 		this.flushed = true;
 		if (!this.capturesTranscriptBase) this.transcriptBytes = new WeakMap();
 		// Lifecycle bookkeeping created this file before any conversation, so an empty session can still discard it.
-		if (!isConversationEntry(entry) && !this._hasConversation()) this.ownedHeaderFile = this.sessionFile;
-		durable?.recordWhole(this.sessionFile);
+		if (!isConversationEntry(entry) && !this._hasConversation()) this.ownedHeaderFile = sessionFile;
+		durable?.recordWhole(sessionFile);
 		return bytes;
 	}
 
@@ -2321,8 +2339,8 @@ export class SessionManager {
 	 * the store first and the JSONL is its projection. Ends when this manager switches to another session file.
 	 */
 	async bindDurableStore(binding: DurableStoreBinding): Promise<void> {
-		const sessionFile = this.sessionFile;
-		if (!this.persist || sessionFile === undefined) {
+		const sessionFile = this.persistedFile();
+		if (sessionFile === undefined) {
 			throw new Error("only a persisted session with a file path can be bound to the durable store");
 		}
 		this.bindPending = true;
@@ -2671,7 +2689,11 @@ export class SessionManager {
 		return entry;
 	}
 
-	/** Append a compaction summary as child of current leaf, then advance leaf. Returns entry id. */
+	/**
+	 * Append a compaction summary as child of current leaf, then advance leaf. Returns entry id. `replyLanguage` is the
+	 * reply language the caller read from the context the compaction replaces (`compactionReplyLanguageFields` over an
+	 * awaited read, omo#11527); the append itself reads no history, so it does no file I/O on the caller's thread.
+	 */
 	appendCompaction<T = unknown>(
 		summary: string,
 		firstKeptEntryId: string | null,
@@ -2679,6 +2701,7 @@ export class SessionManager {
 		details?: T,
 		fromHook?: boolean,
 		usage?: Usage,
+		replyLanguage?: CompactionReplyLanguageFields,
 	): string {
 		const timestamp = new Date().toISOString();
 		const from = this._structuralProjection();
@@ -2700,6 +2723,7 @@ export class SessionManager {
 			usage,
 			fromHook,
 			...(systemMessage ? { systemMessage: { ...systemMessage, timestamp: new Date(timestamp).getTime() } } : {}),
+			...replyLanguage,
 			...(firstUserMessage ? { firstUserMessage } : {}),
 		};
 		this._appendEntry(entry, undefined, undefined, () =>

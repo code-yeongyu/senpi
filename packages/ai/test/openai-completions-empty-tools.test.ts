@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getModel, streamSimple } from "../src/compat.ts";
-import type { Model } from "../src/types.ts";
+import { getModel, stream, streamSimple } from "../src/compat.ts";
+import type { Message, Model } from "../src/types.ts";
 import { getOpenAICompletionsCompat } from "../src/utils/prompt-cache-ttl.ts";
 import { catalogModel } from "./catalog-model.ts";
 import { aiGatewayWorkersAiReasoningModel } from "./cloudflare-utils.ts";
 
 // A conversation with tool history but no request tools: the side-query shape
 // from code-yeongyu/oh-my-openagent#16137 (`/btw` after a tool-using turn).
-function toolHistoryMessages(): Array<Record<string, unknown>> {
+function toolHistoryMessages(): Message[] {
 	return [
 		{ role: "user", content: "use the tool", timestamp: Date.now() },
 		{
@@ -374,7 +374,7 @@ describe("openai-completions empty tools handling", () => {
 			model,
 			{
 				systemPrompt: "You are helpful.",
-				messages: toolHistoryMessages() as never,
+				messages: toolHistoryMessages(),
 				tools: [],
 			},
 			{ apiKey: "test" },
@@ -395,7 +395,7 @@ describe("openai-completions empty tools handling", () => {
 		await streamSimple(
 			model,
 			{
-				messages: toolHistoryMessages() as never,
+				messages: toolHistoryMessages(),
 				tools: [],
 			},
 			{ apiKey: "test" },
@@ -422,7 +422,7 @@ describe("openai-completions empty tools handling", () => {
 		await streamSimple(
 			model,
 			{
-				messages: toolHistoryMessages() as never,
+				messages: toolHistoryMessages(),
 				tools: [],
 			},
 			{ apiKey: "test" },
@@ -433,21 +433,32 @@ describe("openai-completions empty tools handling", () => {
 		expect(params.tools).toEqual([]);
 	});
 
-	it("resolves omitEmptyTools from URL detection", () => {
+	it("resolves omitEmptyTools for a custom endpoint and honors an explicit false", () => {
 		expect(getOpenAICompletionsCompat(glmModel()).omitEmptyTools).toBe(true);
-		const { compat: _compat, ...baseModel } = catalogModel("openrouter", "openai-completions");
-		const openaiModel = {
-			...baseModel,
-			id: "gpt-4o-mini",
-			provider: "openai",
-			baseUrl: "https://api.openai.com/v1",
-			api: "openai-completions",
-		} as Model<"openai-completions">;
-		expect(getOpenAICompletionsCompat(openaiModel).omitEmptyTools).toBe(false);
+		expect(getOpenAICompletionsCompat(glmModel({ omitEmptyTools: false })).omitEmptyTools).toBe(false);
 	});
 
-	it("resolves omitEmptyTools from an explicit model compat override", () => {
-		expect(getOpenAICompletionsCompat(glmModel({ omitEmptyTools: false })).omitEmptyTools).toBe(false);
-		expect(getOpenAICompletionsCompat(glmModel({ omitEmptyTools: true })).omitEmptyTools).toBe(true);
-	});
+	it.each(["model", "request"] as const)(
+		"omits tools for OpenAI when the %s opts out of the empty array",
+		async (source) => {
+			const { compat: _compat, ...baseModel } = catalogModel("openrouter", "openai-completions");
+			const openaiModel: Model<"openai-completions"> = {
+				...baseModel,
+				id: "gpt-4o-mini",
+				provider: "openai",
+				baseUrl: "https://api.openai.com/v1",
+				api: "openai-completions",
+			};
+			expect(getOpenAICompletionsCompat(openaiModel).omitEmptyTools).toBe(false);
+			const model = { ...openaiModel, compat: { omitEmptyTools: source === "model" } };
+			await stream(
+				model,
+				{ messages: toolHistoryMessages(), tools: [] },
+				{ apiKey: "test", ...(source === "request" ? { omitEmptyTools: true } : {}) },
+			).result();
+
+			expect(mockState.lastParams).toHaveProperty("messages");
+			expect(mockState.lastParams).not.toHaveProperty("tools");
+		},
+	);
 });

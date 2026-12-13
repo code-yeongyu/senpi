@@ -60,7 +60,6 @@
       ".agents/skills/senpi-qa/scripts/scenarios/goal-policy-rejection-fixture.ts": ["default"],
       // used outside this workspace's knip project: scenarios/fused-equivalence and scenarios/live-session case support
       // import it (retiring the export broke the fused-equivalence recorder)
-      ".agents/skills/senpi-qa/scripts/lib/common.mjs": ["readJsonl"],
       // pre-existing at origin main aceb1cc1d9: unused exports hierarchy
       "packages/agent/src/harness/utils/read-folders/compose.ts": ["hierarchy"],
       // pre-existing at origin main aceb1cc1d9: unused exports TREE_SITTER_PARSE_BUDGET_MS
@@ -261,7 +260,7 @@
       // pre-existing when test fixtures became knip entries (senpi#4550): exports a test or job runner reaches by name, not by import
       "packages/coding-agent/test/fixtures/module-job-ext/offload.ts": ["whoAmI", "notAFunction", "sleepFor", "dieOnce", "dieAlways", "launchTrue", "askHost", "fanOut", "sinkLarge", "blobLarge", "waitForCancel", "ownedSleepThenHang", "startNestedWorker", "appendWhenGated", "appendLocked", "writeIfAllowed", "sinkMany", "digestArgs"],
       // pre-existing when test fixtures became knip entries (senpi#4550): exports a test or job runner reaches by name, not by import
-      "packages/coding-agent/test/fixtures/module-job-ext/win-gated.ts": ["startGated", "sleepFor"],
+      "packages/coding-agent/test/fixtures/module-job-ext/win-gated.ts": ["startGated", "holdSync", "startDaemonizing", "sleepFor"],
       // pre-existing when test fixtures became knip entries (senpi#4550): default export of an extension loaded by path (`-e <file>`)
       "packages/coding-agent/test/fixtures/private-fd-extension.ts": ["default"],
       // pre-existing when test fixtures became knip entries (senpi#4550): default export of an extension loaded by path (`-e <file>`)
@@ -417,6 +416,8 @@
       "packages/coding-agent/examples/extensions/tools.ts": ["default"],
       // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
       "packages/coding-agent/examples/extensions/truncated-tool.ts": ["default"],
+      // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
+      "packages/coding-agent/examples/extensions/two-line-footer/index.ts": ["default"],
       // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
       "packages/coding-agent/examples/extensions/widget-placement.ts": ["default"],
       // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
@@ -810,8 +811,12 @@
       "includeEntryExports": true,
     },
     "packages/pty": {
-      // Run by path from package.json scripts (scripts/knip-entry-exports.test.mjs fails when one is missing).
-      "entry": ["native/check-prebuild-fresh.mjs"],
+      "entry": [
+        // Run by path from package.json scripts (scripts/knip-entry-exports.test.mjs fails when one is missing).
+        "native/check-prebuild-fresh.mjs",
+        // These sidecars type an .mjs module for its importers and tests.
+        "runtime/*.d.mts",
+      ],
       "includeEntryExports": true,
     },
     "packages/senpi-codemode": {

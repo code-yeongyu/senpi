@@ -1,3 +1,90 @@
+## 2026-12-13 - Separate release stamping from npm publishing (senpi#8596)
+
+### What changed
+- `.github/workflows/publish-npm.yml` grants OIDC only to the hosted `release` job. The dedicated `stamp` job uses read-only GitHub permissions and receives the automation token only in the push step.
+- `.github/workflows/native-prebuilds.yml` uses dedicated Linux runners for Release dispatches and keeps pull requests on hosted Linux.
+
+### Why
+Other repositories can fill the hosted runner pool for hours. npm trusted publishing still requires a GitHub-hosted runner.
+
+### Why an extension could not handle it
+GitHub Actions selects runners and grants permissions before any extension runs.
+
+### Expected merge conflict zones
+The job dependencies and permissions in `.github/workflows/publish-npm.yml` and runner selection in `.github/workflows/native-prebuilds.yml`.
+
+## 2026-12-11 - The config-dir guard tests run on the Windows and macOS runners (senpi#8526)
+
+### What changed
+
+- `.github/workflows/ci.yml`: `Windows combined` and `macOS combined` each run a `Test-run config-dir guard tests` step (`6246-project-settings-real-home.test.ts`, `4753-agent-directory-command.test.ts`). Each job cap grows by its step's cap (28 to 30, 104 to 109).
+
+### Why
+
+- The guard's case-variant and directory-link cases run only on a case-insensitive file system, and neither platform job ran those two files, so they never ran in CI.
+
+### Why an extension could not handle it
+
+- CI job layout is repository configuration.
+
+### Expected merge conflict zones
+
+- MEDIUM: the `.github/workflows/ci.yml` job graph whenever upstream restructures its CI.
+
+## 2026-12-11 - Knip export coverage finds the merge base on a dispatch of a branch (senpi#8505)
+
+### What changed
+
+- `.github/workflows/ci.yml`: outside a pull request, the `Knip export coverage` step of the `check` job (`Static checks`) also fetches the checked-out commit at each depth of its fetch loop, and after depth 4096 it fetches with `--unshallow`. Pull request runs and pushes to `main` resolve their merge base as before. `scripts/ci-knip-coverage-fetch.test.mjs` runs the step's own fetch shell against a local repository for a dispatch of a branch forked 4200 generations back, a pull request, and a push to `main`.
+
+### Why
+
+- On a `workflow_dispatch` of a branch the loop deepened only `origin/main`, so HEAD stayed the single grafted commit of the shallow checkout and `git merge-base` never resolved. Every dispatched full CI run of a branch failed `Static checks`.
+
+### Why an extension could not handle it
+
+- CI workflow steps are repository infrastructure, not runtime behavior an extension can reach.
+
+### Expected merge conflict zones
+
+- LOW: the `Knip export coverage` step and its comment in `ci.yml`.
+
+## 2026-12-10 - The release binary build runs on InstaBox CI (senpi#8490)
+
+### What changed
+
+- `.github/workflows/build-binaries.yml`: the `build` job runs on `instabox-large` (a fresh 8 vCPU / 16 GiB machine per job, deleted after it) instead of `ubuntu-latest`. The npm publish (`publish-npm.yml`), the native prebuilds and the smoke tests stay on GitHub's runners.
+
+### Why
+
+- A release's build waited in the account's shared hosted-runner pool behind PR CI (senpi#8489). Blacksmith serves GitHub organisations only, so it can't run this repository; InstaBox is allowed for this public repository's publish runs, and this workflow starts only from a tag push or a dispatch.
+
+### Why an extension could not handle it
+
+- Runner placement is a workflow setting; no extension point reaches GitHub Actions.
+
+### Expected merge conflict zones
+
+- LOW: the `build` job header of `.github/workflows/build-binaries.yml` (its `runs-on` line and the comment above it).
+
+## 2026-12-09 - A failed coding-agent test shard uploads the scratch dirs its tests kept (senpi#8454)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the coding-agent test shard jobs gain an `Upload kept test scratch` step that runs only on failure. It uploads `packages/coding-agent/test-artifacts/` with `actions/upload-artifact` (pinned to v7.0.1) as `coding-agent-test-artifacts-<shard>-attempt-<n>`, kept for 14 days; a shard whose failing tests kept nothing uploads nothing (`if-no-files-found: ignore`).
+
+### Why
+
+- The 8345 takeover regression flaked on CI (#8453), and its evidence was lost because the test deleted its scratch dir on the way out. The test now keeps that dir under `test-artifacts/` when it fails, and this step uploads it, so the next occurrence leaves the host logs and session files needed to turn the flake into a deterministic RED.
+
+### Why an extension could not handle it
+
+- CI workflow steps are repository infrastructure, not runtime behavior an extension can reach.
+
+### Expected merge conflict zones
+
+- LOW: the steps after the coverage upload in the coding-agent test shard job of `ci.yml`.
+
 ## 2026-12-08 - A dispatch rebuilds a pull request's darwin-arm64 PTY prebuild on hosted macOS (senpi#8418)
 
 ### What changed

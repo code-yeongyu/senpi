@@ -14,6 +14,7 @@ import { writeHostRegistration } from "../../../src/modes/rpc/host-daemon-regist
 import { type HostLifetimeOwner, writeHostOwner, writeHostSettings } from "../../../src/modes/rpc/host-daemon-state.ts";
 import { HOST_IDLE_EXIT_MS_ENV } from "../../../src/modes/rpc/host-lifecycle-policy.ts";
 import { stopHost } from "../../../src/modes/rpc/host-stop.ts";
+import { writeDrainRequest } from "../../../src/modes/rpc/host-stop-intent.ts";
 import { hostLaunchProfile } from "../../../src/modes/rpc/protocol-identity.ts";
 import { readProcessStartTime } from "../../../src/utils/process-identity.ts";
 import { SHUTDOWN_REASON_FILE_ENV } from "../../helpers/record-shutdown-reason.ts";
@@ -115,7 +116,7 @@ async function ownedSupervisor(label: string, owned: boolean) {
 		owner.child.send("exit");
 		await owner.exited;
 	};
-	return { qa, supervisor, tick, endOwner };
+	return { qa, supervisor, generation, tick, endOwner };
 }
 
 describe.skipIf(process.platform === "win32")("planned shutdown reason (senpi#7806)", () => {
@@ -147,7 +148,11 @@ describe.skipIf(process.platform === "win32")("planned shutdown reason (senpi#78
 
 	it("reports handoff when a drain ends the generation", async () => {
 		const r = await ownedSupervisor("drain", false);
-		r.supervisor.child.kill("SIGUSR1");
+		// A drain request, not a bare SIGUSR1: the signal no longer drains a generation (senpi#7044).
+		await writeDrainRequest(r.generation.drainRequestFile, {
+			sender: { pid: process.pid, kind: "stop" },
+			reason: "operator_drain",
+		});
 		expect(await r.supervisor.exited).toEqual([0, null]);
 		expect(reasonOf(r.qa)).toMatchObject({ role: "supervisor", kind: "handoff", exitCode: 0 });
 	});

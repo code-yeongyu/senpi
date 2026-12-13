@@ -21,7 +21,7 @@ const ITEM_NOT_FOUND = 44;
  * process may not read it (a refusal, a locked Keychain, a prompt nobody answered before the timeout, an unparsable
  * value). `stale`: read, and its access token is past its expiry: only the claude CLI refreshes it.
  */
-export type ClaudeCliKeychainRead = ClaudeCliLoginRead;
+export type ClaudeCliKeychainRead = ClaudeCliLoginRead & { readonly modifiedAt?: string };
 
 function isItemNotFound(error: unknown): boolean {
 	const { code, stderr } = error as { code?: unknown; stderr?: unknown };
@@ -88,16 +88,22 @@ export async function readClaudeCliKeychainToken(
 ): Promise<ClaudeCliKeychainRead | undefined> {
 	if (deps.platform !== "darwin") return undefined;
 	const item = ["-a", keychainAccount(deps.user()), "-s", claudeCliKeychainService(configDir)];
+	let metadata: string;
 	try {
-		await deps.run(["find-generic-password", ...item], KEYCHAIN_READ_TIMEOUT_MS);
+		metadata = await deps.run(["find-generic-password", ...item], KEYCHAIN_READ_TIMEOUT_MS);
 	} catch (error) {
 		return isItemNotFound(error) ? { kind: "missing" } : { kind: "unreadable" };
 	}
-	let parsed: unknown;
+	let login: ClaudeCliLoginRead;
 	try {
-		parsed = parseItem(await deps.run(["find-generic-password", ...item, "-w"], KEYCHAIN_READ_TIMEOUT_MS));
+		const raw = await deps.run(["find-generic-password", ...item, "-w"], KEYCHAIN_READ_TIMEOUT_MS);
+		login = parseClaudeCliLogin(parseItem(raw), now);
 	} catch {
-		return { kind: "unreadable" };
+		login = { kind: "unreadable" };
 	}
-	return parseClaudeCliLogin(parsed, now);
+	if (login.kind !== "unreadable") return login;
+	// The non-secret lookup prints the item's modification date as a hex-encoded UTC timestamp.
+	// Keep only that field. Its one-second precision makes it a hint, not proof of identity.
+	const modifiedAt = /^\s*"mdat"<timedate>=0x([0-9a-f]{30}(?:00)?)\b/im.exec(metadata)?.[1];
+	return modifiedAt ? { kind: "unreadable", modifiedAt } : login;
 }

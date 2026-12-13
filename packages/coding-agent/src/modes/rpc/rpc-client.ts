@@ -81,6 +81,18 @@ type DistributiveOmit<T, K extends keyof T> = T extends unknown ? Omit<T, K> : n
 /** RpcCommand without the id field (for internal send) */
 type RpcCommandBody = DistributiveOmit<RpcCommand, "id">;
 
+interface ListedSession {
+	sessionId: string;
+	durableSessionId?: string;
+	sessionPath?: string;
+	cwd: string;
+	name?: string;
+	status: "opening" | "open" | "closing" | "closed";
+	/** Live client attachments; absent from hosts older than the retain_on_disconnect capability. */
+	attachments?: number;
+	dormant?: true;
+}
+
 export interface RpcClientOptions {
 	/** Connect to an existing multi-session Unix socket instead of spawning a child. */
 	socketPath?: string;
@@ -550,6 +562,16 @@ export class RpcClient {
 		this.getData(await this.send({ type: "set_telemetry_consent", sessionId, consent }, false));
 	}
 
+	/** Acquire a hold by identity without opening the session file or revalidating its launch profile. */
+	async attachSession(sessionId: string, durableSessionId: string): Promise<string> {
+		const attached = this.getData<{ sessionId: string }>(
+			await this.send({ type: "attach_session", sessionId, durableSessionId }, false),
+		);
+		this.sessionId = attached.sessionId;
+		this.compactions.clear();
+		return attached.sessionId;
+	}
+
 	async closeSession(sessionId = this.sessionId): Promise<void> {
 		if (!sessionId) return;
 		try {
@@ -608,30 +630,9 @@ export class RpcClient {
 		return { deferred, deferredReasons };
 	}
 
-	async listSessions(options?: { observe?: boolean; include_workers?: boolean }): Promise<
-		Array<{
-			sessionId: string;
-			durableSessionId?: string;
-			sessionPath?: string;
-			cwd: string;
-			name?: string;
-			status: "opening" | "open" | "closing" | "closed";
-			/** Live client attachments; absent from hosts older than the `retain_on_disconnect` capability. */
-			attachments?: number;
-		}>
-	> {
+	async listSessions(options?: { observe?: boolean; include_workers?: boolean }): Promise<ListedSession[]> {
 		const response = await this.send({ type: "list_sessions", ...options }, false);
-		return this.getData<{
-			sessions: Array<{
-				sessionId: string;
-				durableSessionId?: string;
-				sessionPath?: string;
-				cwd: string;
-				name?: string;
-				status: "opening" | "open" | "closing" | "closed";
-				attachments?: number;
-			}>;
-		}>(response).sessions;
+		return this.getData<{ sessions: ListedSession[] }>(response).sessions;
 	}
 
 	/**

@@ -67,6 +67,7 @@ import {
 	shouldRaceMcpStartup,
 	waitForMcpStartupRace,
 } from "./startup-race.ts";
+import { admitProjectServer } from "./project-trust-admission.ts";
 import { McpStartupWindows, type StartupWindowRelease } from "./startup-window.ts";
 import { safeTimer } from "./wrap.ts";
 import type { McpListedTool as ListedTool } from "./tool-contracts.ts";
@@ -117,6 +118,8 @@ export class McpService {
 	#config: ResolvedMcpConfig | null = null;
 	#elicitationUiProvider: (() => McpElicitationUi | undefined) | undefined;
 	#mcpInstructions = "";
+	/** Each session's own instructions block, built from the servers it declares (senpi#3001). */
+	readonly #mcpInstructionsBySession = new Map<string, string>();
 	readonly #pendingAuth = new Map<string, import("./auth/oauth-provider.ts").McpOAuthProvider>();
 	readonly #interactiveAuthServers = new Set<string>();
 	readonly #registrationListeners = new Set<() => void>();
@@ -207,6 +210,7 @@ export class McpService {
 			const sessionOptions: McpSessionOptions = {
 				...options,
 				agentDir: options.agentDir ?? getAgentDir(),
+				// The cached decision: no project server starts from this config without its own fresh read (`admit`).
 				projectTrusted: options.projectTrusted ?? ctx.isProjectTrusted(),
 			};
 			const config = loadMcpConfig({
@@ -393,6 +397,7 @@ export class McpService {
 		const releasedId = released?.sessionId;
 		if (releasedId !== undefined && !live.some((binding) => binding.sessionId === releasedId)) {
 			this.#wireStatusBySession.delete(releasedId);
+			this.#mcpInstructionsBySession.delete(releasedId);
 			// The id-less read falls back to #latestWireStatus once a single session is live, so rebind it to the
 			// remaining session's own snapshot (senpi#3001): without this, the released session's status outlives
 			// it whenever the release carries no reason and no re-sync re-captures.
@@ -752,6 +757,7 @@ export class McpService {
 		this.#config = null;
 		this.#elicitationUiProvider = undefined;
 		this.#mcpInstructions = "";
+		this.#mcpInstructionsBySession.clear();
 		await closePendingAuth(this.#pendingAuth);
 		this.#interactiveAuthServers.clear();
 		this.#registrationListeners.clear();
@@ -1022,6 +1028,10 @@ export class McpService {
 					await this.#resyncToLiveSessions(owner);
 				},
 				session: options,
+				admit:
+					server.source === "project" || server.source === "claude"
+						? () => admitProjectServer(name, declarer.context)
+						: undefined,
 				elicitationEnabled: declarer.context.mode !== "print" && declarer.context.mode !== "json",
 				cwd: declarer.context.cwd,
 				ui: this.#elicitationProviderFor(declarer),
@@ -1070,7 +1080,7 @@ export class McpService {
 							// The session instructions block was likewise captured at attach
 							// time, before this server connected; rebuild it so the first
 							// turn carries this server's instructions after a raced connect.
-							refreshMcpInstructionsForSession(this);
+							this.#refreshAllMcpInstructions();
 							if (failures.length > 0) {
 								throw new AggregateError(
 									failures,
@@ -1326,15 +1336,25 @@ export class McpService {
 		return this.#liveBindings().find((binding) => declares(binding.config, name, configHash))?.options;
 	}
 
-	setMcpInstructions(instructions: string): void {
-		this.#mcpInstructions = instructions;
+	setMcpInstructions(instructions: string, sessionId?: string): void {
+		if (sessionId === undefined) this.#mcpInstructions = instructions;
+		else this.#mcpInstructionsBySession.set(sessionId, instructions);
 	}
 
-	getMcpInstructions(): string {
-		if ([...this.#connections.values()].some((entry) => entry.credentialsCurrent?.() === false)) {
-			refreshMcpInstructionsForSession(this);
+	/** The block for this session's prompt; a session with none yet (a joined scope) gets its own built now. */
+	getMcpInstructions(sessionId?: string): string {
+		if (
+			[...this.#connections.values()].some((entry) => entry.credentialsCurrent?.() === false) ||
+			(sessionId !== undefined && !this.#mcpInstructionsBySession.has(sessionId))
+		) {
+			refreshMcpInstructionsForSession(this, sessionId);
 		}
-		return this.#mcpInstructions;
+		return sessionId === undefined ? this.#mcpInstructions : (this.#mcpInstructionsBySession.get(sessionId) ?? "");
+	}
+
+	#refreshAllMcpInstructions(): void {
+		refreshMcpInstructionsForSession(this);
+		for (const sessionId of this.#mcpInstructionsBySession.keys()) refreshMcpInstructionsForSession(this, sessionId);
 	}
 
 	setMcpElicitationUiProvider(provider: (() => McpElicitationUi | undefined) | undefined): void {
