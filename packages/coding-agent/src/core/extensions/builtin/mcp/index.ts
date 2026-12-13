@@ -14,7 +14,7 @@ import { forwardMcpControlInventory } from "./control-inventory.ts";
 import { injectMcpInstructions, refreshMcpInstructionsForSession } from "./instructions.ts";
 import { createMcpLogger } from "./log.ts";
 import { mcpPromptAutocomplete } from "./prompt-autocomplete.ts";
-import { createMcpPromptCommandSync, registeredMcpPromptCommands } from "./prompts.ts";
+import { createMcpPromptCommandSync } from "./prompts.ts";
 import { expandMcpResourceMentions } from "./resources.ts";
 import { getMcpService, McpService } from "./service.ts";
 import { createMcpSkillReveal } from "./skill-reveal.ts";
@@ -151,7 +151,7 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 			// First paint does not wait for attach; prompt preparation reuses its promise.
 			void work;
 			// After attach starts, so a host UI failure cannot keep MCP from attaching.
-			if (ctx.hasUI) ctx.ui.addAutocompleteProvider(mcpPromptAutocomplete(() => registeredMcpPromptCommands(pi)));
+			if (ctx.hasUI) ctx.ui.addAutocompleteProvider(mcpPromptAutocomplete(promptCommands.list));
 		});
 		const onBeforeAgentStart: ExtensionHandler<BeforeAgentStartEvent, BeforeAgentStartEventResult> = async (
 			event,

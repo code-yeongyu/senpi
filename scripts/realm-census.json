@@ -4363,7 +4363,7 @@
 			"class": "per-copy-safe",
 			"reason": "counter or id sequence for this copy's own objects; a split cannot collide across them"
 		},
-		"packages/coding-agent/src/core/extensions/builtin/mcp/catalog-cache.ts#MCP_LIST_KINDS": {
+		"packages/coding-agent/src/core/extensions/builtin/mcp/list-cache-hints.ts#MCP_LIST_KINDS": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},

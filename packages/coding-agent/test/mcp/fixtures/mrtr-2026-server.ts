@@ -40,6 +40,7 @@ export class MrtrScript {
 	tools?: unknown[];
 	/** Extra result fields for tools/list (e.g. caching hints `ttlMs`, `cacheScope`). */
 	toolsListExtra?: Record<string, unknown>;
+	promptsListExtra?: Record<string, unknown>;
 	/** Capabilities declared by server/discover (default: tools, resources, prompts). */
 	capabilities: Record<string, unknown> = { tools: {}, resources: {}, prompts: {} };
 	onRequest?: (request: FixtureRequest) => Promise<void>;
@@ -102,7 +103,10 @@ export class MrtrScript {
 				],
 			});
 		if (request.method === "prompts/list")
-			return result({ prompts: [{ name: "fixture", description: "Synthetic MRTR form" }] });
+			return result({
+				...this.promptsListExtra,
+				prompts: [{ name: "fixture", description: "Synthetic MRTR form" }],
+			});
 		if (request.method === "resources/list")
 			return result({ resources: [{ name: "fixture", uri: "test://fixture" }] });
 		if (request.method === "resources/templates/list") return result({ resourceTemplates: [] });
