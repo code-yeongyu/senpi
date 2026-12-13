@@ -141,3 +141,61 @@ it("reports discovery failures to the loopback browser without saving a login", 
 	expect(await status.promise).toBe(502);
 	expect(keyring.size).toBe(0);
 });
+
+// senpi#8601: a login belongs to the desktop client that requested it.
+it("refuses another client's stored session for both request auth and renewal", async () => {
+	const { login, provider, fetch } = setup();
+	const saved = await login();
+	const oauth = provider.auth.oauth;
+	if (saved.type !== "oauth" || !oauth) throw new Error("Expected OAuth sign-in");
+	const foreign = { ...saved, clientId: "another-client.invalid" };
+	fetch.mockClear();
+	await expect(oauth.toAuth(foreign)).rejects.toMatchObject({ code: "invalid_grant" });
+	await expect(oauth.refresh(foreign, new AbortController().signal)).rejects.toMatchObject({ code: "invalid_grant" });
+	expect(fetch).not.toHaveBeenCalled();
+});
+
+it("rejects a grant without a refresh token before discovery or persistence", async () => {
+	const { login, fetch, keyring } = setup();
+	fetch.mockResolvedValueOnce(Response.json({ access_token: "short-lived", expires_in: 3600 }));
+	await expect(login()).rejects.toThrow(/refresh token/i);
+	expect(fetch).toHaveBeenCalledTimes(1);
+	expect(keyring.size).toBe(0);
+});
+
+it("does not overwrite the keyring on a renewal without a refresh token", async () => {
+	const { login, provider, fetch, keyring } = setup();
+	const saved = await login();
+	const oauth = provider.auth.oauth;
+	if (saved.type !== "oauth" || !oauth) throw new Error("Expected OAuth sign-in");
+	const before = new Map(keyring);
+	fetch.mockResolvedValueOnce(Response.json({ access_token: "short-lived", expires_in: 3600 }));
+	await expect(oauth.refresh(saved, new AbortController().signal)).rejects.toThrow(/refresh token/i);
+	expect(keyring).toEqual(before);
+});
+
+it("rejects a malformed project reply without saving the login", async () => {
+	const { login, fetch, keyring } = setup();
+	fetch.mockResolvedValueOnce(Response.json(records.exchange)).mockResolvedValue(Response.json(null));
+	await expect(login()).rejects.toThrow(/project/i);
+	expect(keyring.size).toBe(0);
+});
+
+it("rejects a whitespace-only access token before sending it to another endpoint", async () => {
+	const { login, fetch, keyring } = setup();
+	fetch.mockResolvedValueOnce(Response.json({ ...records.exchange, access_token: " " }));
+	await expect(login()).rejects.toThrow(/token exchange/i);
+	expect(fetch).toHaveBeenCalledTimes(1);
+	expect(keyring.size).toBe(0);
+});
+
+it("ignores a malformed optional profile and retains the discovered project", async () => {
+	const { login, fetch } = setup();
+	fetch
+		.mockResolvedValueOnce(Response.json(records.exchange))
+		.mockResolvedValueOnce(Response.json({ cloudaicompanionProject: "string-project" }))
+		.mockResolvedValueOnce(Response.json({ email: 42 }));
+	const saved = await login();
+	expect(saved).toMatchObject({ projectId: "string-project" });
+	expect(saved).not.toHaveProperty("email", 42);
+});

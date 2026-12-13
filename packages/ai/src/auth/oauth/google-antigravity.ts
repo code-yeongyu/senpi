@@ -17,13 +17,17 @@ interface Tokens {
 	access: string;
 	refresh: string;
 }
-interface TokenReply {
-	access_token?: string;
-	refresh_token?: string;
-	expires_in?: number;
-	error?: string;
-	scope?: string;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+// Never include a token endpoint's raw response in a sign-in error.
+async function responseObject(response: Response) {
+	const body: unknown = await response.json().catch(() => undefined);
+	return isRecord(body) ? body : undefined;
+}
+
 const NAME = "Google Antigravity";
 const PREFIX = "google-antigravity:";
 function scopes() {
@@ -47,9 +51,8 @@ async function discoverProject(headers: Record<string, string>, signal: AbortSig
 		});
 		if (response.status === 401 || response.status === 403) break;
 		if (!response.ok) continue;
-		const data: { cloudaicompanionProject?: string | { id?: string } } = await response.json();
-		const project = data.cloudaicompanionProject;
-		const id = typeof project === "string" ? project : project?.id;
+		const project = (await responseObject(response))?.cloudaicompanionProject;
+		const id = isRecord(project) ? project.id : project;
 		if (typeof id === "string" && id.trim()) return id.trim();
 	}
 	throw new Error("Google did not return an eligible Cloud Code project for this account and client.");
@@ -66,14 +69,15 @@ async function exchange(
 		signal: bounded(signal),
 		redirect: "error",
 	});
-	const data: TokenReply = await response.json().catch(() => ({}));
+	const data = await responseObject(response);
 	if (data?.error === "invalid_grant") throw new OAuthReauthorizationRequiredError("invalid_grant", response.status);
 	if (
 		!response.ok ||
 		typeof data?.access_token !== "string" ||
-		!data.access_token ||
+		!data.access_token.trim() ||
 		typeof data.expires_in !== "number" ||
-		!(data.expires_in > 0)
+		!Number.isFinite(data.expires_in) ||
+		data.expires_in <= 0
 	) {
 		throw new OAuthTokenEndpointError(
 			"Google Antigravity token exchange failed (HTTP " + response.status + ")",
@@ -87,8 +91,9 @@ async function exchange(
 	) {
 		throw new Error("Google did not grant the Cloud Platform scope required for Cloud Code.");
 	}
-	const refresh = data.refresh_token ?? fields.refresh_token;
-	if (typeof refresh !== "string" || !refresh) throw new Error("Google did not issue a refresh token. Sign in again.");
+	const refresh = data.refresh_token;
+	if (typeof refresh !== "string" || !refresh.trim())
+		throw new Error("Google did not issue a refresh token. Sign in again.");
 	// The registry already refreshes five minutes before expiry.
 	return { tokens: { access: data.access_token, refresh }, expires: Date.now() + data.expires_in * 1000 };
 }
@@ -105,13 +110,19 @@ export function createGoogleAntigravityOAuth({ client, secretStore, userAgent }:
 		)
 			throw new OAuthReauthorizationRequiredError("invalid_grant", 401);
 		const raw = await secretStore.get(PREFIX + keyringId);
-		let saved: Partial<Tokens>;
+		let saved: unknown;
 		try {
 			saved = raw ? JSON.parse(raw) : {};
 		} catch {
 			throw new OAuthReauthorizationRequiredError("invalid_refresh_token", 401);
 		}
-		if (typeof saved?.access !== "string" || !saved.access || typeof saved.refresh !== "string" || !saved.refresh)
+		if (
+			!isRecord(saved) ||
+			typeof saved.access !== "string" ||
+			!saved.access ||
+			typeof saved.refresh !== "string" ||
+			!saved.refresh
+		)
 			throw new OAuthReauthorizationRequiredError("invalid_refresh_token", 401);
 		return { keyringId, projectId, access: saved.access, refresh: saved.refresh };
 	}
@@ -143,8 +154,8 @@ export function createGoogleAntigravityOAuth({ client, secretStore, userAgent }:
 						redirect: "error",
 					});
 					if (response.ok) {
-						const profile: { email?: string } = await response.json();
-						if (typeof profile.email === "string") email = profile.email;
+						const profile = await responseObject(response);
+						if (typeof profile?.email === "string" && profile.email.trim()) email = profile.email;
 					}
 				} catch {
 					/* Account display metadata is optional. */

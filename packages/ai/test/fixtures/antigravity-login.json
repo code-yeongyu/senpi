@@ -1,6 +1,6 @@
 {
  "exchange":{"access_token":"fixture-first","refresh_token":"fixture-renewable","expires_in":60},
- "refresh":{"access_token":"fixture-second","expires_in":3600},
+ "refresh":{"access_token":"fixture-second","refresh_token":"fixture-rotated","expires_in":3600},
  "profile":{"email":"fixture@example.invalid"},
  "project":{"cloudaicompanionProject":{"id":"project-one"}}
 }
