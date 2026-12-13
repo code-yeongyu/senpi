@@ -3967,9 +3967,11 @@ never starts its idle window: a long-lived caller that ensures and never release
 lifetime. The hold never keeps the calling process alive, and the operating system ends it when that process exits.
 
 On POSIX, the supervisor starts its child with `/dev/null` on stdin, writes a fresh 32-byte internal key once to a
-dedicated pipe at child descriptor 5 (named in `SENPI_RPC_INTERNAL_KEY_FD`), and keeps the write end open. Before the
-CLI can start a descendant, the child reads exactly that key within a two-second startup budget, reopens
-`/dev/fd/5` as a close-on-exec lifetime descriptor, and closes descriptor 5, so no descendant inherits the key pipe.
+dedicated pipe at the child descriptor named in `SENPI_RPC_INTERNAL_KEY_FD`, and keeps the write end open. That
+descriptor sits one above both the forwarded-descriptor range and the startup-event descriptor
+(`HOST_CHILD_KEY_FD`), so a forwarded descriptor can never take its slot. Before the CLI can start a descendant, the
+child reads exactly that key within a two-second startup budget, reopens `/dev/fd/<n>` for that descriptor as a
+close-on-exec lifetime descriptor, and closes the original, so no descendant inherits the key pipe.
 The child never closes or replaces fd 0, so no other open can make startup fail (senpi#4839). A missing or short key,
 or a descriptor below 3, refuses startup with `internal_key_unavailable`.
 
