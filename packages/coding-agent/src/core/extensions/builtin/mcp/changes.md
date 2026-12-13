@@ -1,3 +1,78 @@
+## 2026-12-08 - Build each session's MCP instructions block from its own servers (senpi#3001)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/instructions.ts`: `refreshMcpInstructionsForSession(service, sessionId?)` builds the block from `getServerSnapshots(sessionId)`, and `injectMcpInstructions(service, systemPrompt, sessionId?)` injects that session's block.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`: `setMcpInstructions` / `getMcpInstructions` take an optional session id and keep one block per session (`#mcpInstructionsBySession`), built on first read for a session that has none yet. A raced connect rebuilds every session's block. `releaseSession()` drops a released session's block and `dispose()` clears them all. A call without a session id keeps the merged block.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/index.ts`: attach and `before_agent_start` pass the calling session's id.
+
+### Why
+
+- One shared block was built from the merged config of every live session and injected into every session's prompt, so a server only one project declares put its instructions into a peer session's prompt.
+
+### Why an extension could not handle it
+
+- The block is built and injected inside the builtin MCP extension's own service.
+
+### Expected merge conflict zones
+
+- LOW: `setMcpInstructions` / `getMcpInstructions` in `service.ts` and the `before_agent_start` handler in `index.ts`.
+
+## 2026-12-12 - The MCP grants lock stays when its owner token cannot be read (senpi#6431)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/env-grants-store.ts`: once a writer has its owner token, `ownerCheckedFs` removes the grants lock only after a successful, matching read of that token. A read that fails with anything but `ENOENT` keeps the lock: release passes the read error to the lock library's callback (the write rejects with it), and the exit-time `rmdirSync` throws it before removing anything. `ENOENT` and a mismatched token still read as taken over.
+
+### Why
+
+- A non-`ENOENT` read failure (for example `EIO`) was treated as "still ours", so both removal paths deleted the lock without proving ownership and could remove the next writer's lock (the #6428 race the owner token exists to stop).
+
+### Why an extension could not handle it
+
+- The grants store is engine code, vendored into oh-my-openagent; the lock lives inside it.
+
+### Expected merge conflict zones
+
+- LOW: `ownerCheckedFs` in `env-grants-store.ts`.
+
+## 2026-12-12 - MCP registration keeps other extensions' `mcp_`-prefixed tools active (senpi#8546)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/expose/tier-b.ts`: `registerMcpTierBTools` records every name it registers on a session (full definitions, proxy gateways, utility tools) and, when it rebuilds the active set, removes only recorded names it no longer manages. The `mcp_` prefix test (`isLegacyMcpRegistrationName`) and the previous-generation-only record it complemented are gone.
+
+### Why
+
+- The prefix test treated every active `mcp_*` name as MCP's, so a tool another extension registered under that prefix (an `mcp__vendor__*` bridge) was deactivated at startup, on each server connect and on the per-turn catalog refresh; its next by-name call answered `Tool <name> not found`.
+- The session never keeps an unregistered name active, so the record covers every stale MCP name. A name MCP registered stays MCP's after it leaves the catalog, so a stale name re-activated outside MCP is still removed on the next registration.
+
+### Why an extension could not handle it
+
+- The active-set rebuild is the builtin MCP extension's own registration.
+
+### Expected merge conflict zones
+
+- LOW: the owned-name record and the `currentBase` filter in `registerMcpTierBTools`.
+
+## 2026-12-11 - @mcp resource bodies are inserted literally (senpi#8542)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/resources.ts`: `expandMcpResourceMentions` inserts the `<mcp-resource>` block through a replacer function.
+
+### Why
+
+- `String.prototype.replace` / `replaceAll` with a string value expands `$&`, `$'`, `` $` `` and `$$` (ECMAScript `GetSubstitution`), so text this code does not author was rewritten on insertion (senpi#8542).
+
+### Why an extension could not handle it
+
+- The substitution happens inside this module before any hook sees the result.
+
+### Expected merge conflict zones
+
+- LOW: the one changed call per file.
+
 ## 2026-12-05 - Owner-checked release for the MCP grants lock (senpi#6431)
 
 ### What changed

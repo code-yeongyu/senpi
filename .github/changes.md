@@ -1,3 +1,54 @@
+## 2026-12-09 - Windows CI runs a Python cell under the permission core with the kill guard on (senpi#8463)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the `python-kernel-windows` job gains a `Python cells under the permission core with the kill guard on` step that runs `test/py-kernel-permission-kill-guard.test.ts` and fails unless every case in its JSON report ran and passed.
+
+### Why
+
+- senpi#8460 refused every authorized spawn and bytecode write in a Python kernel with both layers on, and no Windows job ran a cell in that configuration, so a release shipped it and a downstream Windows publish leg caught it first. The full CI run a release reuses now covers it on Windows.
+
+### Why an extension could not handle it
+
+- CI workflow steps are repository infrastructure, not runtime behavior an extension can reach.
+
+### Expected merge conflict zones
+
+- LOW: the steps after `Slow and hung bootstrap regressions` in the `python-kernel-windows` job of `ci.yml`.
+
+## 2026-12-05 - Windows CI runs the tool-image media store and session delete tests (senpi#2628)
+
+### What changed
+
+- `.github/workflows/ci.yml`: `windows-combined` gains a `tool_media` step (own temp snapshot/check pair, 2-minute cap) that runs `test/rpc-tool-media-store.test.ts` and `test/session-selector-delete-media.test.ts` and fails when either file had no passed test; the job cap rises by the step's 2 minutes (30 to 32 after main added its own suite), the suite caps plus 10.
+
+### Why
+
+- A stored tool image is read-only and deleting a session removes its images; on Windows that read-only state is a file attribute removal has to clear, and only the POSIX-mode path was exercised in CI.
+
+### Why an extension could not handle it
+
+- CI workflow.
+
+### Expected merge conflict zones
+
+- LOW: the end of the `windows-combined` steps and its `timeout-minutes` in `ci.yml`.
+
+## 2026-12-13 - Separate release stamping from npm publishing (senpi#8596)
+
+### What changed
+- `.github/workflows/publish-npm.yml` grants OIDC only to the hosted `release` job. The dedicated `stamp` job uses read-only GitHub permissions and receives the automation token only in the push step.
+- `.github/workflows/native-prebuilds.yml` uses dedicated Linux runners for Release dispatches and keeps pull requests on hosted Linux.
+
+### Why
+Other repositories can fill the hosted runner pool for hours. npm trusted publishing still requires a GitHub-hosted runner.
+
+### Why an extension could not handle it
+GitHub Actions selects runners and grants permissions before any extension runs.
+
+### Expected merge conflict zones
+The job dependencies and permissions in `.github/workflows/publish-npm.yml` and runner selection in `.github/workflows/native-prebuilds.yml`.
+
 ## 2026-12-11 - The config-dir guard tests run on the Windows and macOS runners (senpi#8526)
 
 ### What changed

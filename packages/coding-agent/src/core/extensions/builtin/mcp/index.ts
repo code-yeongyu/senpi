@@ -14,7 +14,7 @@ import { forwardMcpControlInventory } from "./control-inventory.ts";
 import { injectMcpInstructions, refreshMcpInstructionsForSession } from "./instructions.ts";
 import { createMcpLogger } from "./log.ts";
 import { mcpPromptAutocomplete } from "./prompt-autocomplete.ts";
-import { createMcpPromptCommandSync, registeredMcpPromptCommands } from "./prompts.ts";
+import { createMcpPromptCommandSync } from "./prompts.ts";
 import { expandMcpResourceMentions } from "./resources.ts";
 import { getMcpService, McpService } from "./service.ts";
 import { createMcpSkillReveal } from "./skill-reveal.ts";
@@ -102,7 +102,7 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 			if (sessionId !== undefined) attachedSessionIds.add(sessionId);
 			attachPromise = (async () => {
 				await service.attachSession(event, ctx, pi);
-				refreshMcpInstructionsForSession(service);
+				refreshMcpInstructionsForSession(service, sessionId);
 				promptCommands.register();
 			})();
 			scopeAttaches.set(contextKey(ctx), attachPromise);
@@ -151,7 +151,7 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 			// First paint does not wait for attach; prompt preparation reuses its promise.
 			void work;
 			// After attach starts, so a host UI failure cannot keep MCP from attaching.
-			if (ctx.hasUI) ctx.ui.addAutocompleteProvider(mcpPromptAutocomplete(() => registeredMcpPromptCommands(pi)));
+			if (ctx.hasUI) ctx.ui.addAutocompleteProvider(mcpPromptAutocomplete(promptCommands.list));
 		});
 		const onBeforeAgentStart: ExtensionHandler<BeforeAgentStartEvent, BeforeAgentStartEventResult> = async (
 			event,
@@ -190,7 +190,11 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 				}
 				// Use the known instructions now. Deferred catalog registration refreshes
 				// the service for subsequent turns instead of gating this provider request.
-				const systemPrompt = injectMcpInstructions(service, event.systemPrompt);
+				const systemPrompt = injectMcpInstructions(
+					service,
+					event.systemPrompt,
+					ctx.sessionManager?.getSessionId?.(),
+				);
 				return systemPrompt === undefined ? undefined : { systemPrompt, systemPromptCache: "volatile" };
 			} catch (error) {
 				if (!(error instanceof Error)) throw error;
