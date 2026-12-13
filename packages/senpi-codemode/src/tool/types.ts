@@ -6,7 +6,7 @@ import type {
 } from "@code-yeongyu/senpi";
 import { type TSchema, type TUnsafe, Type } from "typebox";
 import type { KernelMemoryReport } from "../bridge/memory-protocol.ts";
-import type { HostToKernelMessage, KernelToHostMessage } from "../bridge/protocol.ts";
+import type { HostToKernelMessage, KernelToHostMessage, ModelEnvironment } from "../bridge/protocol.ts";
 import type { QueuedWait } from "./queued-wait.ts";
 import {
 	DEFAULT_FOREGROUND_WINDOW_SECONDS,
@@ -183,6 +183,7 @@ export type HostCellExecutor = (context: {
 }) => Promise<HostCellOutcome>;
 
 export interface EvalKernelRunInput {
+	readonly modelEnv?: ModelEnvironment;
 	readonly cellId: string;
 	readonly code: string;
 	readonly host?: HostCellExecutor;

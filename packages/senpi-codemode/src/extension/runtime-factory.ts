@@ -66,6 +66,7 @@ export type SessionRuntime = {
 	readonly cwd: string;
 	readonly parallelPoolWidth: number;
 	readonly manager: CodemodeSessionManager;
+	selectModelContext(ctx: ExtensionContext): void;
 	readonly enabledLanguages: EnabledEvalLanguages;
 	readonly runtimes: EvalRuntimes;
 	readonly settings: ResolvedCodemodeSettings;
@@ -153,7 +154,11 @@ export async function createRuntime(
 	// The kill guard's runtime layer (senpi#5349): kernels and their children get the shims first on PATH and
 	// bash's BASH_ENV wrapper, as the bash tool does.
 	const killGuardEnv = killGuard ? activeKillGuardEnvironment({ ...process.env, ...shellEnv }, ctx.agentDir) : {};
-	const sessionEnv = { ...sessionEnvironmentFrom(ctx), ...shellEnv, ...killGuardEnv, ...withheldCredentialEntries() };
+	// The host can roll a model selection back after emitting model_select. Keep its live
+	// context and read the accepted model when a lazy interpreter actually starts.
+	let modelContext = ctx;
+	const overrides = { ...shellEnv, ...killGuardEnv, ...withheldCredentialEntries() };
+	const sessionEnv = () => ({ ...sessionEnvironmentFrom(ctx, modelContext), ...overrides });
 	const configuredPoolWidth = settings.parallelPoolWidth;
 	const parallelPoolWidth = Number.isFinite(configuredPoolWidth) ? Math.max(1, Math.trunc(configuredPoolWidth)) : 1;
 	const pythonEnvironments =
@@ -183,7 +188,9 @@ export async function createRuntime(
 		sessionId,
 		ownerSessionId: ctx.sessionManager.getSessionId(),
 		cwd: ctx.cwd,
-		sessionEnv,
+		get sessionEnv() {
+			return sessionEnv();
+		},
 		inheritedEnv,
 		killGuard,
 		settings,
@@ -204,6 +211,9 @@ export async function createRuntime(
 		cwd: ctx.cwd,
 		parallelPoolWidth,
 		manager,
+		selectModelContext(next) {
+			modelContext = next;
+		},
 		enabledLanguages,
 		runtimes,
 		settings,
@@ -214,7 +224,9 @@ export async function createRuntime(
 			artifactsDir: artifacts.dir,
 			cwd: ctx.cwd,
 			runtime: jsRuntimeInfo().name,
-			env: { ...inheritedEnv(), ...sessionEnv },
+			get env() {
+				return { ...inheritedEnv(), ...sessionEnv() };
+			},
 			settings,
 		}),
 		writtenFiles,

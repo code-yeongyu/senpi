@@ -163,17 +163,17 @@ language.
 
 ### Session environment
 
-Every kernel starts with the active session's `PI_*` environment — `PI_SESSION_ID`,
-`PI_SESSION_FILE` (when the session is persistent), `PI_SESSION_CWD` (the session's
-working directory), `PI_GOAL_STORE_FILE` (the authoritative goal-store path, when the
-host provides it), `PI_PROVIDER`, `PI_MODEL`, and `PI_REASONING_LEVEL` (when set) — resolved at session start, mirroring the bash tool's
-session environment contract. The values are visible to `env()`/`process.env`/`os.environ`
-inside cells and are inherited by every child process a cell spawns
-(`Bun.$`, `Bun.spawn`, `child_process`, `subprocess`, ...). Inherited `PI_*` values from
-the launching environment are dropped first, so a child spawned from a cell sees exactly
-what a child spawned from the bash tool sees. The values snapshot at kernel start, so a
-mid-session model switch updates the bash tool's next command but not already-running
-kernels; a new session starts fresh kernels with fresh values.
+Kernels and their child processes receive the same session variables as the bash tool.
+These include `PI_SESSION_ID`, `PI_SESSION_CWD`, `PI_SESSION_FILE` for persistent sessions,
+and `PI_GOAL_STORE_FILE` when the host provides it. The kernel clears inherited values
+for these keys before applying the session's values.
+
+A kernel started after a model switch sees the current model and provider at startup.
+Each cell captures `PI_MODEL`, `PI_PROVIDER`, and `PI_REASONING_LEVEL` (when set) at
+submission and applies them when its turn starts. A switch preserves kernel bindings
+and leaves running cells alone. Read these values with `env()`, `process.env`, or
+`os.environ`. Children launched through `Bun.$`, `Bun.spawn`, `child_process`, and
+`subprocess` inherit the cell's values.
 
 ### Working directory
 
