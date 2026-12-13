@@ -3278,6 +3278,12 @@ export class SessionManager {
 		return this.fullEntryCount;
 	}
 
+	/** The resident tail keeps its timestamp even when paged or trimmed. Moving the leaf never reorders it. */
+	getLastEntryTimestamp(): string | undefined {
+		const last = this.fileEntries.at(-1);
+		return last?.type === "session" ? undefined : last?.timestamp;
+	}
+
 	/**
 	 * Folds the whole history (every branch, append order, like `getEntries()`) without keeping a full-history view
 	 * (senpi#2537): the history is read once per load, one entry at a time, and later calls fold only the entries appended
