@@ -1,3 +1,84 @@
+## 2026-12-13 - Reuse the selected settings file for permission checks (senpi#8610)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/project-workspace-commands.ts` passes the settings path from the initial read to `packages/coding-agent/src/modes/rpc/project-setting-policy.ts`. The policy uses the session manager to find the registered authorizer.
+
+### Why
+
+- Resolving the path again and constructing a fresh extension context introduced synchronous work on the shared RPC loop.
+
+### Why an extension could not handle it
+
+- The RPC handler owns the selected file and the check before writing.
+
+### Expected merge conflict zones
+
+- The writeProjectSetting call and the arguments to refuseProjectSettingWrite.
+
+## 2026-12-13 - Close and unload sessions after worktree removal (#8598)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/rpc-client.ts` exposes the dormant flag and attaches to a live session by routing handle and durable ID. `packages/coding-agent/src/modes/rpc/host-session-ref.ts` preserves the dormant handle for `packages/coding-agent/src/modes/rpc/host-session-runner.ts` to close or unload directly.
+- `packages/coding-agent/src/modes/rpc/session-command-router.ts`, `packages/coding-agent/src/modes/rpc/session-router-dormant.ts` and `packages/coding-agent/src/modes/rpc/session-router-routing.ts` route teardown through host admission without waking a dormant session.
+- `packages/coding-agent/src/modes/rpc/session-dormant-handles.ts` excludes competing claims and opens during removal. `packages/coding-agent/src/modes/rpc/host-handover-parked.ts` reports whether the matching park was removed.
+- `packages/coding-agent/src/modes/rpc/session-router-close.ts` honors explicit retirement. `packages/coding-agent/src/modes/rpc/session-unload.ts` checks for open children and handles previews for a dormant parent.
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts` checks the working directory before local Bash execution.
+
+### Why
+
+- Both the CLI and the router used to open a session before teardown. A missing worktree blocked that open and left the session listed indefinitely.
+
+### Why an extension could not handle it
+
+- The client and host decide whether to open the runtime before a session extension could run. The host owns the attachment and the park record.
+
+### Expected merge conflict zones
+
+- MEDIUM around attachment handling in `packages/coding-agent/src/modes/rpc/rpc-client.ts`, dormant wake admission, close ownership and the unload checks.
+
+## 2026-12-11 - A draining host journals id-less prompts and the successor learns when the ledger restored (senpi#8536)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/client-admission-intake.ts`: on a draining generation an id-less `prompt` gets a host-minted client message id, so a held prompt is durable.
+- `packages/coding-agent/src/modes/rpc/client-admissions.ts`: the ledger's restore calls `session.queuedInputRestored()` once its queued input is back in the session.
+- `packages/coding-agent/src/modes/rpc/session-drain-hold.ts`: a worker-backed session, which has no in-process runtime to hold, is logged once per drain.
+
+### Why
+
+- Held input must survive the park to run on the successor, and the successor must know when the restored input is in place.
+
+### Why an extension could not handle it
+
+- The admission ledger and the handoff drain are RPC host internals.
+
+### Expected merge conflict zones
+
+- LOW: `admitClientInput` host-minting condition, the end of `ClientAdmissions.restore`, `holdDrainedTurns`.
+
+## 2026-12-08 - Project settings writes use a key allowlist (senpi#8325, fixes #6479)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/project-setting-policy.ts` (new): `set_project_setting` writes keys from a fixed allowlist (thinking-level and UI preference keys) after validating each value against its declared type. Any other key, its removal included, is decided as a local `edit` of the project settings file plus a shell call only a `bash` `*` rule decides, through the session's registered permission authorizer with no prompt, on the preset the record's own origin calls for.
+- `packages/coding-agent/src/modes/rpc/project-workspace-commands.ts`: `writeProjectSetting` awaits that decision after the trust and parse checks and before the write.
+- `packages/coding-agent/src/modes/rpc/rpc-error-types.ts`: `project_setting_needs_permission` and `project_setting_denied`. `docs/rpc.md`: the allowlist, the refusals, and that `write_project_file` never writes a settings file.
+- `scripts/realm-census.json`: the new module's four lookup constants are classified `constant`.
+
+### Why
+
+- `set_project_setting` checked only an identifier regex and project trust before writing any key (`shellPath`, `packages`, `permission`, `permissionPreset`, ...) into the project settings file, so a client with `device_admin` could change what the session runs without the permission rules deciding it.
+
+### Why an extension could not handle it
+
+- The RPC command handler is in the core; the decision has to run inside it, before the write.
+
+### Expected merge conflict zones
+
+- LOW: `writeProjectSetting` in `project-workspace-commands.ts`; the project error codes in `rpc-error-types.ts`.
+
 ## 2026-12-13 - Check the supervisor's child under Seatbelt (#8593)
 
 ### What changed

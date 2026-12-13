@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.13-2] - 2026-12-13
 
 ### Breaking Changes
 
@@ -9,6 +9,18 @@
 ### Changed
 
 ### Fixed
+
+- Running Claude subscription sessions pick up a renewed login in the same account directory and check for expiry before sending a turn ([#6511](https://github.com/code-yeongyu/senpi/issues/6511)).
+- Async ask-user answers persist `details: { origin: "ask-user-answer", requestId }` on the delivered user message, so they are distinguishable from typed text, including the `/answer skip` dismissal and answers held by a Stop or a paused run ([#8136](https://github.com/code-yeongyu/senpi/pull/8136))
+- The RPC host child reads its internal key from a dedicated descriptor (`SENPI_RPC_INTERNAL_KEY_FD`) instead of stdin, so a concurrent open can no longer fail startup with `internal_key_unavailable: cannot restore stdin` ([#8202](https://github.com/code-yeongyu/senpi/pull/8202), fixes [#4839](https://github.com/code-yeongyu/senpi/issues/4839))
+- Duplicate Claude account dirs left after a re-link are signed out through the Claude CLI and removed, instead of staying on disk unreferenced ([#8204](https://github.com/code-yeongyu/senpi/pull/8204))
+- A session's system prompt carries only the MCP server instructions of the servers that session declares; with two sessions in different projects, one no longer receives the other's server instructions ([#8251](https://github.com/code-yeongyu/senpi/pull/8251), part of [#3001](https://github.com/code-yeongyu/senpi/issues/3001))
+- `set_project_setting` writes only keys on an allowlist after checking each value's type; any other key, its removal included, is decided the way the same edit would be for that session and is refused with `project_setting_needs_permission` or `project_setting_denied` when that decision is not an allow ([#8325](https://github.com/code-yeongyu/senpi/pull/8325), fixes #6479)
+- Queued `web_search` calls now skip free engines that became rate-limited while waiting. Keyed requests no longer trigger free-engine cooldowns or advice to configure a key ([#8404](https://github.com/code-yeongyu/senpi/pull/8404))
+- A person's input that reaches a session on a draining RPC host after its last turn settled is now held and run once on the successor, after its extensions finished starting, instead of starting another turn on the old host; input that cannot be handed over is refused with a message saying so ([#8536](https://github.com/code-yeongyu/senpi/issues/8536))
+- You can now close or unload a host session after its working directory has been deleted or replaced by a file ([#8598](https://github.com/code-yeongyu/senpi/pull/8598)).
+- Reduce idle terminal CPU use by answering `list_sessions` without rereading the session file ([#8609](https://github.com/code-yeongyu/senpi/pull/8609)).
+- Avoid redundant synchronous reads during RPC project settings writes and Claude account cleanup. Cleanup stops if the sign-in store disappears ([#8610](https://github.com/code-yeongyu/senpi/pull/8610)).
 
 ### Removed
 

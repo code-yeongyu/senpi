@@ -1,3 +1,150 @@
+## 2026-12-13 - Read the existing auth store asynchronously during cleanup (senpi#8610)
+
+### What changed
+
+- `packages/coding-agent/src/core/auth-storage.ts` reads the file asynchronously under the lock and checks cancellation and lock ownership again after the read. Duplicate cleanup reuses the initial snapshot and rechecks candidates without creating a store.
+
+### Why
+
+- Repeating the general load for each check synchronously hashed the file and could return cached data on failure.
+
+### Why an extension could not handle it
+
+- The storage backend owns the lock and reads the file before extensions start.
+
+### Expected merge conflict zones
+
+- FileAuthStorageBackend.withLockAsync and AuthStorage.settleLoad.
+
+## 2026-12-13 - Read the last append time from the resident session index (senpi#8609)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts` exposes the timestamp of the last entry in file order, or undefined for a header-only session.
+
+### Why
+
+- Each paged entry keeps its timestamp in memory. A caller that needs only this value can skip reading the entry bodies.
+
+### Why an extension could not handle it
+
+- The session manager owns the in-memory index and replaces it on reload and branch rewrites.
+
+### Expected merge conflict zones
+
+- Low risk near the entry count and history accessors in SessionManager.
+
+## 2026-12-13 - Check the session directory asynchronously before running local work (#8598)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-cwd.ts` uses an asynchronous automount lookup and a single stat for `assertSessionCwdExists`. It still distinguishes missing directories from paths that point to files.
+
+### Why
+
+- A worktree can disappear after a session starts. Local shell commands need the same directory check as runtime creation without blocking the RPC host.
+
+### Why an extension could not handle it
+
+- The runtime validates the directory before loading extensions.
+
+### Expected merge conflict zones
+
+- LOW in the directory probe and the error constructors in `packages/coding-agent/src/core/session-cwd.ts`.
+
+## 2026-12-11 - A draining host holds a person's input that lands after the last turn; the successor runs it once (senpi#8536)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `holdAutomaticTurns` marks the session as draining in this process (`drainHeld`). On a draining session whose last turn settled, `prompt()` journals a person's input as queued input under its client message id instead of starting a turn, and refuses input without a client message id or an extension command, naming the hand-over. A person's input or an answer no longer releases the drain hold there. On the successor, `bindExtensions` notes a session reopened under the drain hold once every `session_start` handler, default-tools enforcement and the restart continuation finished; `queuedInputRestored` notes the ledger's restore. The held input starts once both are true, in either order, and only once.
+- `packages/coding-agent/src/core/peer-delivery-hold.ts`: `holdsKeepingPeerDelivery` keeps a peer's delivery as a notice on a draining generation.
+
+### Why
+
+- A prompt that reached a session after its last turn on a superseded generation settled, but before the drain parked it, released every hold and started another turn on the old generation. Starting the handed-over input from the ledger restore alone could also run it before `session_start` handlers finished, or never run it when the restore came after the reopen's continuation.
+
+### Why an extension could not handle it
+
+- The input hold, the drain hold and the extension-binding order are session-core internals with no extension surface.
+
+### Expected merge conflict zones
+
+- LOW: `agent-session.ts` `prompt()` person-input branch, `_beginPersonInput`, `holdAutomaticTurns`, the end of `bindExtensions`, and `questionInput`.
+
+## 2026-12-08 - The preset a record's own decision uses (senpi#8325, fixes #6479)
+
+### What changed
+
+- `packages/coding-agent/src/core/permission-decision.ts`: `recordDecisionPreset` gives the preset the record being handled must be decided on, by the delegated-default rule for that record's own origin (`recordIsDelegated`) instead of the session's current turn; `undefined` when the live preset applies. `boundRecords` now keeps the bound session with its record, so this copy answers only while its record is the live one under the session id in the realm registry.
+
+### Why
+
+- An RPC record that starts no turn (`set_project_setting`) must be decided for its own origin, not for whichever turn ran last.
+
+### Why an extension could not handle it
+
+- The origin rule and the decision sessions it binds live in the core.
+
+### Expected merge conflict zones
+
+- LOW: `permission-decision.ts` exports and `boundRecords`.
+
+## 2026-12-05 - One predicate for whether a session writes a file (senpi#5922)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts`: new private `persistedFile()` (`this.persist ? this.sessionFile : undefined`). `_rewriteFile`, `getOwnership`, `persistHeaderNow`, `discardHeaderOnlyFile` and `_persist` each bind it once and use that local (including the first-flush header adoption on `EEXIST`), and `transcriptCommitted` and `bindDurableStore` ask it too, instead of repeating `!this.persist || !this.sessionFile`. No behavior change.
+
+### Why
+
+- Admission (`getOwnership`) and the write path must agree about a session that persists nothing (senpi#6084). Seven hand-written copies of the condition could drift apart again.
+
+### Why an extension could not handle it
+
+- The condition is private `SessionManager` persistence state; no extension hook reads or decides it.
+
+### Expected merge conflict zones
+
+- LOW: the first lines of those seven methods, and the `persistedFile` method beside `getOwnership`.
+
+## 2026-12-05 - Settling the auth load retires duplicate Claude account dirs (senpi#5600)
+
+### What changed
+
+- `packages/coding-agent/src/core/auth-storage.ts`: `settleLoad()` runs `retireDuplicateAccountDirs` after its async read, outside the auth.json lock: each Claude CLI account dir that no slot references and whose record names an account signed in through another dir is signed out (`removeAccountDir`) and removed, re-checked against a fresh read before each removal; a sign-out that cannot run, or a removal that fails, is reported through the store's errors. A dir that a live re-login may still roll back to is skipped: the re-login marks its previous dir (`claude-cli-relogin-pending.ts`, naming the login's process) before it publishes the slot that stops referencing that dir, and clears the mark only after a rollback restored the slot; a mark whose process is gone protects nothing.
+
+### Why
+
+- A re-link after a stale write keeps the newest of several dirs recording one account; the others stayed forever, unreferenced, possibly still holding a working Claude login, and a dir a failed re-login cleanup left behind could resurrect a removed account.
+
+### Why an extension could not handle it
+
+- The account records are settled by the auth store's own load seam (senpi#5594), which runs before any extension hook.
+
+### Expected merge conflict zones
+
+- LOW: the end of `settleLoad()` and the `claude-cli-account-*` imports in `auth-storage.ts`.
+
+## 2026-12-05 - Retain extension user-message details (senpi#3888)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `PromptOptions`, `QueuedInputOptions` and `sendUserMessage` options accept `details`; the immediate, queued, sizes-only and retained-after-failed-admission user messages keep it. A Stop-held `sendUserMessage` stores `details` on its `extension-user-message`, and `_holdForRun` / `_holdPreparedInput` store them on the held input; `_takeHeldInputs` copies them onto the `held-input` message a human prompt delivers when it releases the Stop.
+- `packages/coding-agent/src/core/held-inputs.ts`: a held input may carry `details` (an object), persisted on its entry.
+- `packages/coding-agent/src/core/run-resume-turn.ts`: the resume message carries `held_input_details` (`{ inputId, details }` per held input with details) and `held_user_message_details` (each held `extension-user-message` wake's details).
+
+### Why
+
+- `packages/coding-agent/src/core/agent-session.ts`: an extension-supplied origin marker must survive both the idle follow-up and the running steer delivery paths into the session file.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/agent-session.ts`: the session builds, queues and persists the user message from extension input.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/agent-session.ts`: the option interfaces, user-message construction in `prompt()` and `_enqueuePreparedInput`, `sendUserMessage`, `_holdForRun`, `_holdPreparedInput` and `_takeHeldInputs`; `held-inputs.ts` `HeldInputData`; the resume message details in `run-resume-turn.ts`.
+
 ## 2026-12-13 - Share the macOS kernel process reader with the supervisor (#8593)
 
 ### What changed

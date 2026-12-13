@@ -1,3 +1,23 @@
+## 2026-12-08 - Build each session's MCP instructions block from its own servers (senpi#3001)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/instructions.ts`: `refreshMcpInstructionsForSession(service, sessionId?)` builds the block from `getServerSnapshots(sessionId)`, and `injectMcpInstructions(service, systemPrompt, sessionId?)` injects that session's block.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`: `setMcpInstructions` / `getMcpInstructions` take an optional session id and keep one block per session (`#mcpInstructionsBySession`), built on first read for a session that has none yet. A raced connect rebuilds every session's block. `releaseSession()` drops a released session's block and `dispose()` clears them all. A call without a session id keeps the merged block.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/index.ts`: attach and `before_agent_start` pass the calling session's id.
+
+### Why
+
+- One shared block was built from the merged config of every live session and injected into every session's prompt, so a server only one project declares put its instructions into a peer session's prompt.
+
+### Why an extension could not handle it
+
+- The block is built and injected inside the builtin MCP extension's own service.
+
+### Expected merge conflict zones
+
+- LOW: `setMcpInstructions` / `getMcpInstructions` in `service.ts` and the `before_agent_start` handler in `index.ts`.
+
 ## 2026-12-12 - The MCP grants lock stays when its owner token cannot be read (senpi#6431)
 
 ### What changed
