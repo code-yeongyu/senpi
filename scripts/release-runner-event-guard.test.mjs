@@ -2,9 +2,23 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { parse } from "yaml";
-import { runnerFor } from "./workflow-text.test-support.mjs";
+import { evaluateExpression, runnerFor } from "./workflow-text.test-support.mjs";
 
 const workflow = (file) => parse(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8"));
+
+// The finalizer reads the result of "release" as the npm outcome. No other job may mint an OIDC token.
+function checkPublishBoundary({ permissions, jobs }) {
+	assert.equal(permissions?.["id-token"], undefined, "workflow-wide OIDC");
+	assert.notEqual(permissions, "write-all");
+	const writers = Object.entries(jobs)
+		.filter(([, job]) => job.permissions === "write-all" || job.permissions?.["id-token"] === "write")
+		.map(([name]) => name);
+	assert.deepEqual(writers, ["release"], "only release may mint an OIDC token");
+	assert.equal(jobs.release["runs-on"], "ubuntu-latest", "npm requires GitHub-hosted runners");
+	assert.deepEqual(jobs.release.permissions, { actions: "read", contents: "read", "id-token": "write" });
+	assert.equal(jobs.stamp["runs-on"], "instabox-large", "stamp requires a dedicated runner");
+	assert.deepEqual(jobs.stamp.permissions, { actions: "read", checks: "read", contents: "read" });
+}
 
 describe("release runner and event guard", () => {
 	const release = workflow("publish-npm.yml");
@@ -15,17 +29,43 @@ describe("release runner and event guard", () => {
 	it("accepts only workflow_dispatch and keeps npm trusted publishing on GitHub with OIDC", () => {
 		assert.deepEqual(Object.keys(release.on), ["workflow_dispatch"]);
 		assert.equal(release.on.workflow_dispatch.inputs["publish-only"].type, "boolean");
-		assert.equal((publisher.permissions ?? release.permissions)["id-token"], "write");
+		checkPublishBoundary(release);
+		assert.equal(publisher.needs, "native-prebuilds");
+		const publishers = Object.entries(release.jobs).filter(([, job]) =>
+			job.steps?.some((step) => /scripts\/publish\.mjs|npm publish/.test(step.run ?? "")));
+		assert.deepEqual(publishers.map(([name]) => name), ["release"]);
 		for (const publishOnly of [true, false]) {
-			const context = { github: dispatch, inputs: { "publish-only": publishOnly } };
-			assert.equal(runnerFor(publisher, context), publishOnly ? "ubuntu-latest" : "instabox-large");
+			for (const ready of ["true", ""]) {
+				const context = {
+					inputs: { "publish-only": publishOnly },
+					needs: { "native-prebuilds": { outputs: { ready } }, preflight: { result: "success" } },
+				};
+				assert.equal(evaluateExpression(publisher.if.slice(3, -2), context), publishOnly && ready === "true");
+				assert.equal(evaluateExpression(release.jobs.stamp.if.slice(3, -2), context), !publishOnly);
+			}
 		}
+	});
+
+	it("rejects a runner swap or an OIDC permission change on either job", () => {
+		const moved = structuredClone(release);
+		moved.jobs.release["runs-on"] = "instabox-large";
+		assert.throws(() => checkPublishBoundary(moved), /npm requires GitHub-hosted runners/);
+		const hostedStamp = structuredClone(release);
+		hostedStamp.jobs.stamp["runs-on"] = "ubuntu-latest";
+		assert.throws(() => checkPublishBoundary(hostedStamp), /stamp requires a dedicated runner/);
+		const missing = structuredClone(release);
+		delete missing.jobs.release.permissions["id-token"];
+		assert.throws(() => checkPublishBoundary(missing), /only release may mint/);
+		const elevated = structuredClone(release);
+		elevated.jobs.stamp.permissions["id-token"] = "write";
+		assert.throws(() => checkPublishBoundary(elevated), /only release may mint/);
 	});
 
 	it("keeps every other release job on dedicated runners", () => {
 		assert.equal(prebuilds.uses, "./.github/workflows/native-prebuilds.yml");
 		assert.deepEqual(Object.fromEntries(Object.entries(others).map(([name, other]) => [name, other["runs-on"]])), {
 			"require-version": "instabox-small",
+			stamp: "instabox-large",
 			preflight: "instabox-small",
 			"forced-rest": "instabox-large",
 			"forced-shard": "instabox-large",
