@@ -9,16 +9,28 @@ if (process.platform === "linux") {
 	// No libproc here. Falling back to the working system ps would incorrectly prove this live pid.
 	assert.equal((await readProcessIdentity(process.pid, "darwin")).kind, "error");
 	assert.equal((await observeProcess(process.pid, "darwin")).kind, "unknown");
+} else if (process.argv[2] === "--child") {
+	// Let the parent check our start against our own libproc read, after exec and sandbox initialization.
+	const start = await readProcessStartTime(process.pid);
+	assert.ok(start);
+	process.stdout.write(start);
+	process.stdin.resume();
 } else {
 	const before = Math.floor(Date.now() / 1000) * 1000;
-	const child = spawn("/bin/cat", [], { stdio: ["pipe", "ignore", "ignore"] });
+	const child = spawn(process.execPath, [import.meta.filename, "--child"], {
+		detached: true,
+		stdio: ["pipe", "pipe", "inherit"],
+	});
 	const exited = once(child, "exit");
 	try {
 		assert.ok(child.pid);
+		const [reported] = await Promise.race([once(child.stdout, "data"), exited]);
+		assert.ok(Buffer.isBuffer(reported), "child exited before reporting its start");
 		for (const pid of [process.pid, child.pid]) {
 			const processStartTime = await readProcessStartTime(pid);
 			assert.ok(processStartTime);
 			if (pid === child.pid) {
+				assert.equal(processStartTime, reported.toString());
 				const start = Date.parse(processStartTime);
 				assert.ok(start >= before && start <= Date.now(), processStartTime);
 			}
@@ -40,4 +52,4 @@ if (process.platform === "linux") {
 	}
 	assert.equal(await readProcessStartTime(child.pid), undefined);
 }
-console.log("verified");
+if (process.argv[2] !== "--child") console.log("verified");
