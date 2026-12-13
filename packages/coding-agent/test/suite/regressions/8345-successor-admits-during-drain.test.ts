@@ -61,7 +61,7 @@ async function settleLastSession(host: ObservedHost, worker: JsonlPeer, session:
 	);
 	const exited = once(host.supervisor, "exit", { signal: AbortSignal.timeout(timeoutMs) });
 	release();
-	const [record, exit] = await Promise.all([parked, exited]).catch(async (cause: unknown) => {
+	const [record] = await Promise.all([parked, exited]).catch(async (cause: unknown) => {
 		const closed = worker.messages.find(
 			(item) => item.type === "session_closed" && item.sessionId === session.sessionId,
 		);
@@ -73,7 +73,9 @@ async function settleLastSession(host: ObservedHost, worker: JsonlPeer, session:
 		throw new Error(`Final session ${session.sessionId}: close=${closed?.reason ?? "missing"}; ${detail}`, { cause });
 	});
 	expect(record).toMatchObject({ reason: "handoff_parked", sessionPath: session.sessionFile });
-	expect(exit).toEqual([0, null]);
+	// The supervisor also exits when its watchdog proves the child gone before Node delivers
+	// its exit event. 3054-supervisor-child-exit covers that status. A signal is not a drain.
+	expect(host.supervisor.signalCode).toBeNull();
 }
 
 function occurrences(text: string, needle: string): number {
