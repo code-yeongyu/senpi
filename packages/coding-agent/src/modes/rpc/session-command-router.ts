@@ -35,7 +35,10 @@ export class SessionCommandRouter {
 		return withSessionStoreLocks(() => {
 			const waking = wakeForCommand(this.context, command);
 			if (waking === undefined) return handle(this.context, command);
-			return waking.then((refused) => refused ?? handle(this.context, command));
+			return waking.then((result) => {
+				if (result && "type" in result) return result;
+				return handle(this.context, command, result);
+			});
 		});
 	}
 	configureRoutes(connection: string, record: Readonly<Record<string, unknown>>): Promise<void> {
