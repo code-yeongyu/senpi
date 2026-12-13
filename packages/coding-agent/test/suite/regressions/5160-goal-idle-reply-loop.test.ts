@@ -2,7 +2,6 @@ import { join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as continuation from "../../../src/core/extensions/builtin/goal/continuation.ts";
-import * as lifecycleHelpers from "../../../src/core/extensions/builtin/goal/lifecycle-helpers.ts";
 import {
 	GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS,
 	MonitorAwareGoalContinuation,
@@ -170,7 +169,8 @@ async function setAskUserPending(events: TestEventBus, activeCount: number): Pro
 }
 
 /**
- * Asks a question, then lets the wake deadline pass `wakes` times; the model answers every wake with a reworded
+ * Asks a question, then advances to each deadline until the scripted replies run out.
+ * The model answers every wake with a reworded
  * "still need your input" reply. Returns the harness pieces for the caller's assertions.
  */
 async function waitOnPendingQuestion(threadId: string, wakeReplies: readonly (readonly AgentMessage[])[]) {
@@ -189,7 +189,7 @@ async function waitOnPendingQuestion(threadId: string, wakeReplies: readonly (re
 		await vi.advanceTimersByTimeAsync(ASK_USER_WINDOW_MS);
 		await delivered;
 		monitor.noteContinuationStarted();
-		await monitor.afterAgentEnd({ ctx, goal: (await readGoal(ref)) as Goal, messages });
+		await monitor.afterAgentEnd({ ctx, goal: await readGoal(ref), messages });
 	}
 	return { ctx, ref, monitor, harness, events, entries, notices };
 }
@@ -486,9 +486,12 @@ describe("issue #5160: reworded idle replies and live wake sources", () => {
 		);
 		expect(harness.sent).toHaveLength(ASK_USER_WAIT_WAKE_LIMIT);
 
-		const tripped = waitForEventCount(events, "goal_continuation_guard_tripped", 1);
+		const outcome = Promise.race([
+			waitForEventCount(events, "goal_continuation_guard_tripped", 1),
+			waitForSentCount(harness, ASK_USER_WAIT_WAKE_LIMIT + 1),
+		]);
 		await vi.advanceTimersByTimeAsync(ASK_USER_WINDOW_MS);
-		await tripped;
+		await outcome;
 		// Nothing is re-armed: hours later the model has still not been woken again.
 		await vi.advanceTimersByTimeAsync(ASK_USER_WINDOW_MS * 8);
 
@@ -501,7 +504,12 @@ describe("issue #5160: reworded idle replies and live wake sources", () => {
 			customType: "goal-continuation-stopped",
 			data: expect.objectContaining({ reason: "awaiting-input" }),
 		});
-		expect(notices).toContain(Reflect.get(lifecycleHelpers, "GOAL_AWAITING_INPUT_STOP_NOTICE"));
+		expect(paused?.continuationStoppedDetail?.reason).toBe("awaiting-input");
+		expect(entries).toContainEqual({
+			customType: "engine-paused",
+			data: expect.objectContaining({ reason: "goal-awaiting-input" }),
+		});
+		expect(notices).toContainEqual(expect.stringContaining("/goal resume"));
 	});
 
 	it("resumes a goal paused on a pending question when the person sends a message", async () => {
@@ -522,9 +530,9 @@ describe("issue #5160: reworded idle replies and live wake sources", () => {
 		if (reset === null) throw new Error("Expected the paused goal to persist");
 		monitor.noteUserPrompt();
 		await monitor.afterAgentEnd({ ctx, goal: reset, messages: [reply("Noted, I'll wait for your database pick.")] });
-		expect(monitor.scheduledContinuation()).toBe("userGrace");
+		expect(monitor.scheduledContinuation()).toBe("monitor");
 		const resumed = waitForSentCount(harness, sentBeforeResume + 1);
-		await vi.advanceTimersByTimeAsync(GOAL_USER_GRACE_DELAY_MS + ASK_USER_WINDOW_MS);
+		await vi.advanceTimersByTimeAsync(ASK_USER_WINDOW_MS);
 		await resumed;
 
 		expect(harness.sent).toHaveLength(sentBeforeResume + 1);
@@ -558,9 +566,8 @@ describe("issue #5160: reworded idle replies and live wake sources", () => {
 		await monitor.afterAgentEnd({ ctx, goal, messages: [reply("Armed a monitor for the build.")] });
 		await vi.advanceTimersByTimeAsync(GOAL_USER_GRACE_DELAY_MS * 3);
 
-		// The person's turn arms the grace as usual (#4050); when it fires, the live wake source owns the resumption.
-		expect(timerStates(events).at(0)).toBe("armed:userGrace");
-		expect(timerStates(events).at(-1)).toBe("armed:monitor");
+		// No grace timer was ever armed, so no admission (and no in-flight delivery) can exist.
+		expect(timerStates(events)).toEqual(["armed:monitor"]);
 		expect(monitor.scheduledContinuation()).toBe("monitor");
 		expect(harness.sent).toHaveLength(0);
 

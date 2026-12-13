@@ -31,12 +31,9 @@ import type { Goal } from "./types.ts";
 
 type ContinuingGoalContinuationVerdict = Extract<GoalContinuationVerdict, { kind: "continue" }>;
 
-/** Both pauses that wait on the person open with the same words, so the stop reads the same wherever it shows (#5160). */
-const GOAL_WAITING_FOR_INPUT_NOTICE = "Goal paused: waiting for your input.";
+const GOAL_IDLE_STOP_NOTICE = `Goal paused: ${GOAL_IDLE_REPLY_STREAK} replies in a row made no progress. Send a message or run /goal resume when ready.`;
 
-export const GOAL_IDLE_STOP_NOTICE = `${GOAL_WAITING_FOR_INPUT_NOTICE} ${GOAL_IDLE_REPLY_STREAK} replies in a row made no progress. Send a message or run /goal resume when ready.`;
-
-export const GOAL_AWAITING_INPUT_STOP_NOTICE = `${GOAL_WAITING_FOR_INPUT_NOTICE} Your question stayed unanswered through ${GOAL_ASK_USER_WAIT_WAKE_LIMIT} wake windows. Answer it, send a message, or run /goal resume.`;
+const GOAL_AWAITING_INPUT_STOP_NOTICE = `Goal paused: a question has stayed unanswered for ${GOAL_ASK_USER_WAIT_WAKE_LIMIT} reminders. Answer it, send a message, or run /goal resume.`;
 
 export const GOAL_STALE_STOP_NOTICE =
 	"Goal auto-continuation stopped because progress is stale. Send a message or run /goal resume to continue.";
@@ -193,13 +190,10 @@ async function handleDeniedContinuation(
 		});
 	}
 	try {
-		if (
-			(reason === "stale" || reason === "repetition" || reason === "idle" || reason === "awaiting-input") &&
-			!enginePauseSinceLastTurn(await ctx.sessionManager.getBranch())
-		) {
-			pi.appendEntry("engine-paused", {
-				reason:
-					reason === "stale" ? "goal-stale" : reason === "awaiting-input" ? "goal-awaiting-input" : "goal-repeat",
+		const pauseReason = enginePauseReason(reason);
+		if (pauseReason && !enginePauseSinceLastTurn(await ctx.sessionManager.getBranch())) {
+			pi.appendEntry(ENGINE_PAUSED_ENTRY_TYPE, {
+				reason: pauseReason,
 				customType: GOAL_CONTINUATION_MESSAGE_TYPE,
 				count: input.consecutiveContinuations,
 				at,
@@ -248,11 +242,12 @@ export async function recoverMissingGoalContinuationStop(
 			});
 		}
 	}
-	if (detail.reason !== "stale" && detail.reason !== "repetition") return;
+	const pauseReason = enginePauseReason(detail.reason);
+	if (!pauseReason) return;
 	if (hasEnginePausedEntrySince(branch, at) || enginePauseSinceLastTurn(branch)) return;
 	try {
 		pi.appendEntry(ENGINE_PAUSED_ENTRY_TYPE, {
-			reason: detail.reason === "stale" ? "goal-stale" : "goal-repeat",
+			reason: pauseReason,
 			customType: GOAL_CONTINUATION_MESSAGE_TYPE,
 			count: detail.consecutiveContinuations,
 			at,
@@ -263,6 +258,13 @@ export async function recoverMissingGoalContinuationStop(
 			error: error instanceof Error ? error.message : String(error),
 		});
 	}
+}
+
+function enginePauseReason(reason: NonNullable<Goal["continuationStoppedDetail"]>["reason"]): string | undefined {
+	if (reason === "stale") return "goal-stale";
+	if (reason === "awaiting-input") return "goal-awaiting-input";
+	if (reason === "idle" || reason === "repetition") return "goal-repeat";
+	return undefined;
 }
 
 function hasStopEntrySince(branch: readonly SessionEntry[], goalId: string, sinceAt: number): boolean {
