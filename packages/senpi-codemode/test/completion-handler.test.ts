@@ -46,6 +46,7 @@ function context(
 	return Object.assign(Object.create(null), {
 		model: currentModel === undefined ? model : (currentModel ?? undefined),
 		modelRegistry: registry,
+		scopedModels: [],
 		signal: undefined,
 	});
 }
@@ -196,6 +197,58 @@ describe("completion() handler", () => {
 		expect(registry.getApiKeyAndHeaders).toHaveBeenCalledWith(expensiveModel);
 		expect(complete).toHaveBeenCalledWith(expensiveModel, expect.any(Object), expect.any(Object));
 		expect(result).toEqual({ text: "done", details: { model: "fake/expensive-model", structured: false } });
+	});
+
+	// senpi#8620: a session narrowed with --models or enabledModels keeps completion()'s tiers inside its scope.
+	describe("in a session with a model scope", () => {
+		const priced = (id: string, cost: number): FakeModel => ({
+			...model,
+			id,
+			name: id,
+			cost: { input: cost, output: cost, cacheRead: 0, cacheWrite: 0 },
+		});
+		const cheap = priced("cheap-model", 0.1);
+		const middle = priced("middle-model", 1);
+		const expensive = priced("expensive-model", 10);
+		const uncredentialed = priced("uncredentialed-model", 0.01);
+		const available = [cheap, middle, expensive];
+
+		function scopedContext(scope: readonly FakeModel[]): ExtensionContext {
+			const registry = {
+				getApiKeyAndHeaders: vi.fn(async () => ({ ok: true, apiKey: "runtime-key" })),
+				getAvailable: vi.fn(() => available),
+			};
+			return Object.assign(context(registry), { scopedModels: scope.map((scoped) => ({ model: scoped })) });
+		}
+
+		it.each([
+			{ tier: "smol", scope: [middle, expensive], picked: middle },
+			{ tier: "slow", scope: [cheap, middle], picked: middle },
+			{ tier: "smol", scope: [uncredentialed, expensive], picked: expensive },
+		] as const)("keeps $tier inside the model scope and picks $picked.id", async ({ tier, scope, picked }) => {
+			// Given
+			const complete = vi.fn(async () => textMessage("done"));
+			const ctx = scopedContext(scope);
+
+			// When
+			const result = await createCompletionHandler(complete)(ctx)({ prompt: "hello", model: tier });
+
+			// Then
+			expect(complete).toHaveBeenCalledWith(picked, expect.any(Object), expect.any(Object));
+			expect(result).toEqual({ text: "done", details: { model: `fake/${picked.id}`, structured: false } });
+		});
+
+		it("rejects a tier without sending a request when no scoped model has credentials", async () => {
+			// Given
+			const complete = vi.fn(async () => textMessage("done"));
+			const ctx = scopedContext([uncredentialed]);
+
+			// When / Then
+			await expect(createCompletionHandler(complete)(ctx)({ prompt: "hello", model: "smol" })).rejects.toThrow(
+				'"smol" model tier',
+			);
+			expect(complete).not.toHaveBeenCalled();
+		});
 	});
 
 	it("names an unavailable tier when its registry has no available model", async () => {
