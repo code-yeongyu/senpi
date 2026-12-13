@@ -1,4 +1,4 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { accountDirFor } from "./claude-cli-account-dir.ts";
 
@@ -15,9 +15,29 @@ function markerPath(agentDir: string, dirId: string): string {
 	return join(accountDirFor(agentDir, dirId), MARKER);
 }
 
-/** Written before the re-login publishes the slot that stops referencing `dirId`. */
+/**
+ * Written before the re-login publishes the slot that stops referencing `dirId`. A slot can name a dir that was never
+ * created (a legacy sign-in retired by `anthropic-legacy-sign-out` mints a fresh `dirId` without a dir): nothing on disk
+ * can then be retired, so no marker is needed and the re-login goes on. Only that case is tolerated; any other failure
+ * to write the marker fails the re-login, because the dir it protects exists.
+ */
 export async function markReloginPending(agentDir: string, dirId: string): Promise<void> {
-	await writeFile(markerPath(agentDir, dirId), JSON.stringify({ pid: process.pid }), { mode: 0o600 });
+	try {
+		await writeFile(markerPath(agentDir, dirId), JSON.stringify({ pid: process.pid }), { mode: 0o600 });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT" || (await dirExists(accountDirFor(agentDir, dirId))))
+			throw error;
+	}
+}
+
+async function dirExists(path: string): Promise<boolean> {
+	try {
+		await lstat(path);
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
+	}
 }
 
 /** Removed only after the slot that references `dirId` again is written, or once the dir is no longer needed. */
