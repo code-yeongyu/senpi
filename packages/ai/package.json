@@ -76,6 +76,7 @@
 		"pi-ai": "dist/cli.js"
 	},
 	"files": [
+		"NOTICE",
 		"dist",
 		"!dist/**/*.map",
 		"README.md"

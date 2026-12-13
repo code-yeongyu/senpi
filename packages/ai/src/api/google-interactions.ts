@@ -1,3 +1,4 @@
+import { readSseEvents } from "./google-sse.ts";
 /**
  * Google per-user quota (Google AI Ultra plan) Interactions API: `POST <baseUrl>/interactions:createPerUserQuota`
  * with the OAuth access token as a plain Bearer `Authorization` header, set by the provider's auth.
@@ -201,7 +202,7 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 
 			eventStream.push({ type: "start", partial: output });
 			const converter = new StepConverter(model, output, (event) => eventStream.push(event));
-			for await (const event of readSseEvents(response.body)) {
+			for await (const event of readSseEvents<SseEvent>(response.body)) {
 				await options?.onProviderStreamEvent?.(event, model);
 				converter.handle(event);
 				if (converter.status !== undefined) break;
@@ -493,40 +494,4 @@ function mapStatus(status: string): Extract<StopReason, "stop" | "toolUse" | "le
 		default:
 			return "error";
 	}
-}
-
-async function* readSseEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<SseEvent> {
-	const reader = body.getReader();
-	const decoder = new TextDecoder();
-	let buffer = "";
-	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
-			let boundary = /\r\n\r\n|\n\n|\r\r/u.exec(buffer);
-			while (boundary) {
-				const event = parseSseEvent(buffer.slice(0, boundary.index));
-				buffer = buffer.slice(boundary.index + boundary[0].length);
-				if (event) yield event;
-				boundary = /\r\n\r\n|\n\n|\r\r/u.exec(buffer);
-			}
-			if (done) break;
-		}
-		const tail = parseSseEvent(buffer);
-		if (tail) yield tail;
-	} finally {
-		reader.releaseLock();
-	}
-}
-
-function parseSseEvent(raw: string): SseEvent | undefined {
-	const data = raw
-		.split(/\r\n|\r|\n/u)
-		.filter((line) => line.startsWith("data:"))
-		.map((line) => line.slice(5).trimStart())
-		.join("\n")
-		.trim();
-	// Google sends `[DONE]` after `interaction.completed`.
-	if (!data || data === "[DONE]") return undefined;
-	return JSON.parse(data) as SseEvent;
 }

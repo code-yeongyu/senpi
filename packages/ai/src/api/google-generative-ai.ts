@@ -45,6 +45,7 @@ import {
 	toProviderNativeContent,
 	usesGoogleThinkingLevel,
 } from "./google-shared.ts";
+import { cloudCodeStream } from "./google-cloud-code.ts";
 import { applyExtraBody, buildBaseOptions, GOOGLE_RESERVED_BODY_KEYS } from "./simple-options.ts";
 
 export interface GoogleOptions extends StreamOptions {
@@ -87,20 +88,11 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 		};
 
 		try {
-			if (options?.fetch && options.fetch !== globalThis.fetch) {
-				throw new Error("Custom fetch is not supported by the Google Generative AI adapter");
-			}
-			const apiKey = options?.apiKey;
-			if (!apiKey) {
-				throw new Error(`No API key for provider: ${model.provider}`);
-			}
-			const client = createClient(model, apiKey, providerHeadersToRecord(options?.headers));
-			let params = buildParams(model, normalizedContext, options);
-			const nextParams = await options?.onPayload?.(params, model);
-			if (nextParams !== undefined) {
-				params = nextParams as GenerateContentParameters;
-			}
-			const googleStream = await retryGoogleRequest(() => client.models.generateContentStream(params), options);
+			const params = buildParams(model, normalizedContext, options);
+			const googleStream =
+				model.provider === "google-antigravity"
+					? await cloudCodeStream(model, params, options)
+					: await sdkStream(model, params, options);
 
 			stream.push({ type: "start", partial: output });
 			let currentBlock: TextContent | ThinkingContent | null = null;
@@ -392,6 +384,27 @@ export const streamSimple: StreamFunction<"google-generative-ai", SimpleStreamOp
 	} satisfies GoogleOptions);
 };
 
+async function sdkStream(
+	model: Model<"google-generative-ai">,
+	params: GenerateContentParameters,
+	options?: GoogleOptions,
+) {
+	if (options?.fetch && options.fetch !== globalThis.fetch) {
+		throw new Error("Custom fetch is not supported by the Google Generative AI adapter");
+	}
+	const apiKey = options?.apiKey;
+	if (!apiKey) {
+		throw new Error(`No API key for provider: ${model.provider}`);
+	}
+	const client = createClient(model, apiKey, providerHeadersToRecord(options?.headers));
+
+	const nextParams = await options?.onPayload?.(params, model);
+	if (nextParams !== undefined) {
+		params = nextParams as GenerateContentParameters;
+	}
+	return retryGoogleRequest(() => client.models.generateContentStream(params), options);
+}
+
 function createClient(
 	model: Model<"google-generative-ai">,
 	apiKey?: string,
@@ -440,7 +453,11 @@ function buildParams(
 		...(Object.keys(generationConfig).length > 0 && generationConfig),
 		...(systemInstruction && { systemInstruction: sanitizeSurrogates(systemInstruction) }),
 		...(currentTools.length > 0 && {
-			tools: convertTools(currentTools, false, supportsStrictMode),
+			tools: convertTools(
+				currentTools,
+				model.provider === "google-antigravity" && model.id.startsWith("claude-"),
+				supportsStrictMode,
+			),
 		}),
 		...(functionCallingMode !== undefined && {
 			toolConfig: { functionCallingConfig: { mode: functionCallingMode } },

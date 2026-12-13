@@ -1,0 +1,5 @@
+data: {"response":{"responseId":"answer-1","candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"Check","thoughtSignature":"YWJj"},{"text":"Hello"}]}}]}}
+
+data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c1","name":"read","args":{"path":"a"}},"thoughtSignature":"ZGVm"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":11,"cachedContentTokenCount":3,"thoughtsTokenCount":2,"candidatesTokenCount":4,"totalTokenCount":17}}}
+
+data: [DONE]
