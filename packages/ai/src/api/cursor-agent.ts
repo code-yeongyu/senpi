@@ -24,6 +24,7 @@ import {
 	buildCursorOperatingPrefix,
 	CURSOR_MCP_PROVIDER_IDENTIFIER,
 	CURSOR_NATIVE_TOOL_NAMES,
+	isCursorComposerModel,
 } from "../cursor/composer-prompt.ts";
 import { cursorDiscoveredInput } from "../cursor/model-input.ts";
 import { calculateCost } from "../models.ts";
@@ -326,8 +327,15 @@ export function sanitizeCursorCallerHeaders(headers: Record<string, string> | un
  */
 const NOT_IMPLEMENTED_SUFFIX = "not implemented by this client";
 const NOT_IMPLEMENTED = "Not implemented by this client";
-/** Bare gRPC `resource_exhausted` end-streams (also inside a Connect error message). */
-const conversationStateCache = new Map<string, ConversationStateStructure>();
+
+interface CachedConversation {
+	readonly state: ConversationStateStructure;
+	/** The host follows the optional tool map, whose presence can change between turns. */
+	readonly hostPromptIndex: number;
+	readonly composer: boolean;
+}
+
+const conversationStateCache = new Map<string, CachedConversation>();
 const conversationBlobStores = new Map<string, ConversationBlobStore>();
 /** Cache key -> the senpi session that owns it, so session teardown can evict. */
 const conversationCacheKeySessions = new Map<string, string>();
@@ -842,14 +850,14 @@ export const stream: StreamFunction<"cursor-agent", CursorAgentOptions> = (
 				attemptPinnedStore = blobStore;
 				blobStore.beginRequestPins();
 				const cachedState = conversationStateCache.get(conversationId);
-				const { requestBytes, conversationState, requestedModel, modelDetails } = await buildGrpcRequest(
+				const { requestBytes, cacheEntry, requestedModel, modelDetails } = await buildGrpcRequest(
 					model,
 					requestView,
 					options,
 					{
 						conversationId,
 						blobStore,
-						conversationState: cachedState,
+						cached: cachedState,
 						forceResumeAction,
 						pinnedRequestedModel,
 						pinnedModelDetails,
@@ -857,7 +865,7 @@ export const stream: StreamFunction<"cursor-agent", CursorAgentOptions> = (
 				);
 				pinnedRequestedModel ??= requestedModel;
 				pinnedModelDetails ??= modelDetails;
-				conversationStateCache.set(conversationId, conversationState);
+				conversationStateCache.set(conversationId, cacheEntry);
 				// This request's working set is pinned now, so the process ceiling can
 				// reclaim from cold conversations without touching what it needs.
 				enforceConversationTotalBlobLimit();
@@ -955,7 +963,7 @@ export const stream: StreamFunction<"cursor-agent", CursorAgentOptions> = (
 					// The server states this model's real ceiling here; the catalog only
 					// guesses it. The first checkpoint of a conversation reports 0.
 					recordCursorContextLimit(model.id, checkpoint.tokenDetails?.maxTokens);
-					conversationStateCache.set(conversationId!, checkpoint);
+					conversationStateCache.set(conversationId!, { ...cacheEntry, state: checkpoint });
 				};
 				const healthFailThresholdMs =
 					options?.streamHealthFailThresholdMs ?? CURSOR_STREAM_HEALTH_FAIL_THRESHOLD_MS;
@@ -4574,7 +4582,7 @@ async function buildGrpcRequest(
 	state: {
 		conversationId: string;
 		blobStore: Map<string, Uint8Array>;
-		conversationState?: ConversationStateStructure;
+		cached?: CachedConversation;
 		forceResumeAction?: boolean;
 		pinnedRequestedModel?: RequestedModel;
 		pinnedModelDetails?: ModelDetails;
@@ -4582,7 +4590,7 @@ async function buildGrpcRequest(
 ): Promise<{
 	requestBytes: Uint8Array;
 	blobStore: Map<string, Uint8Array>;
-	conversationState: ConversationStateStructure;
+	cacheEntry: CachedConversation;
 	requestedModel: RequestedModel;
 	modelDetails: ModelDetails;
 }> {
@@ -4638,15 +4646,17 @@ async function buildGrpcRequest(
 		activeUserMessage ? activeUserMessageIndex : -1,
 	);
 
-	// Preserve cached non-history state fields (todos, file states, summaries)
-	// when the system prompt is unchanged; otherwise start fresh.
-	const cachedPromptHead = state.conversationState?.rootPromptMessagesJson?.slice(0, systemPromptIds.length) ?? [];
-	const hasMatchingPrompt =
-		cachedPromptHead.length === systemPromptIds.length &&
-		systemPromptIds.every((id, idx) => Buffer.from(cachedPromptHead[idx]).equals(id));
+	// Tool discovery changes the leading blob, not the host instructions. Compare the
+	// host in each turn's own layout and keep Composer's operating rules as a boundary.
+	const hostPromptIndex = systemPromptIds.length - 1;
+	const composer = isCursorComposerModel(model.id);
+	const cached = state.cached;
+	const cachedHostId = cached?.state.rootPromptMessagesJson[cached.hostPromptIndex];
 	const baseState =
-		state.conversationState && hasMatchingPrompt
-			? state.conversationState
+		cached?.composer === composer &&
+		cachedHostId &&
+		Buffer.from(cachedHostId).equals(systemPromptIds[hostPromptIndex])
+			? cached.state
 			: create(ConversationStateStructureSchema, {
 					rootPromptMessagesJson: systemPromptIds,
 					turns: [],
@@ -4708,7 +4718,8 @@ async function buildGrpcRequest(
 		tools: request.tools.length,
 	});
 
-	return { requestBytes, blobStore, conversationState, requestedModel, modelDetails };
+	const cacheEntry = { state: conversationState, hostPromptIndex, composer };
+	return { requestBytes, blobStore, cacheEntry, requestedModel, modelDetails };
 }
 
 function hasImages(content: (TextContent | ImageContent)[]): boolean {
