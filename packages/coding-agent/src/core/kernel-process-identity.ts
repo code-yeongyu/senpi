@@ -19,6 +19,7 @@
  */
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { createDarwinSysctlReader } from "../utils/process-identity.ts";
 
 export interface KernelProcessIdentity {
 	readonly ppid: number;
@@ -30,17 +31,10 @@ export interface KernelProcessIdentity {
 }
 
 type BunFfi = typeof import("bun:ffi");
-type SysctlReader = (pid: number) => KernelProcessIdentity | undefined;
 type DarwinReader = (pid: number) => KernelProcessIdentity | undefined | Promise<KernelProcessIdentity | undefined>;
 
 /** The Linux USER_HZ every supported kernel exports to userspace. */
 const LINUX_CLOCK_TICKS_PER_SECOND = 100;
-/** `struct kinfo_proc` (darwin, 64-bit): its size, `p_starttime.tv_sec`, `p_stat` and `e_ppid`. */
-const KINFO_PROC_BYTES = 648;
-const KINFO_STARTTIME_SEC_OFFSET = 0;
-const KINFO_STAT_OFFSET = 36;
-const KINFO_PPID_OFFSET = 560;
-const SZOMB = 5;
 
 let linuxBootId: Promise<string | undefined> | undefined;
 let darwinReader: DarwinReader | undefined;
@@ -85,7 +79,7 @@ async function readLinuxBootId(): Promise<string | undefined> {
 function loadDarwinReader(): DarwinReader {
 	if (darwinReader === undefined) {
 		const ffi = process.getBuiltinModule("bun:ffi") as BunFfi | undefined;
-		darwinReader = ffi === undefined ? darwinPsIdentity : (createDarwinReader(ffi) ?? (() => undefined));
+		darwinReader = ffi === undefined ? darwinPsIdentity : (createDarwinSysctlReader(ffi) ?? (() => undefined));
 	}
 	return darwinReader;
 }
@@ -120,46 +114,5 @@ export function parseDarwinPsIdentity(stdout: string): KernelProcessIdentity | u
 		startedAtMs,
 		bootId: undefined,
 		zombie: match[2]?.startsWith("Z") === true,
-	};
-}
-
-function createDarwinReader(ffi: BunFfi): SysctlReader | undefined {
-	let read: SysctlReader;
-	try {
-		read = darwinSysctlReader(ffi);
-	} catch {
-		return undefined;
-	}
-	// The offsets are pinned by layout, not by a header: a build whose layout moved fails this self-check and reads
-	// nothing, rather than a plausible wrong parent.
-	const self = read(process.pid);
-	return self !== undefined && self.ppid === process.ppid && !self.zombie ? read : undefined;
-}
-
-function darwinSysctlReader({ dlopen, FFIType, ptr }: BunFfi): SysctlReader {
-	const library = dlopen("libSystem.B.dylib", {
-		sysctl: {
-			args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.i32],
-			returns: FFIType.i32,
-		},
-	});
-	const row = new Uint8Array(KINFO_PROC_BYTES);
-	const view = new DataView(row.buffer);
-	const length = new Uint32Array(2);
-	const none = new Uint8Array(1);
-	return (pid) => {
-		const mib = new Int32Array([1, 14, 1, pid]); // CTL_KERN, KERN_PROC, KERN_PROC_PID
-		row.fill(0);
-		length[0] = row.byteLength;
-		length[1] = 0;
-		if (library.symbols.sysctl(ptr(mib), mib.length, ptr(row), ptr(length), ptr(none), 0) !== 0) return undefined;
-		// No such process: the kernel answers success with an empty buffer.
-		if (length[0] < KINFO_PROC_BYTES) return undefined;
-		return {
-			ppid: view.getInt32(KINFO_PPID_OFFSET, true),
-			startedAtMs: Number(view.getBigInt64(KINFO_STARTTIME_SEC_OFFSET, true)) * 1000,
-			bootId: undefined,
-			zombie: row[KINFO_STAT_OFFSET] === SZOMB,
-		};
 	};
 }

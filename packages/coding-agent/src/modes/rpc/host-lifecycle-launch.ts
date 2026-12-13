@@ -64,6 +64,33 @@ export { resolveCliMainPath } from "./host-cli-entry.ts";
 export const INTERNAL_SUPERVISOR_FLAG = "--internal-rpc-host-supervisor";
 
 /**
+ * The supervisor argv that starts nothing: the program prints the engine it runs, `{ text, ordinal }`, as one JSON line
+ * on stdout and exits. A handoff asks the exact launch it is about to spawn (senpi#7044), so the engine a host judges is
+ * the successor binary's own, not the requester's build. A binary from before this flag finds no `--socket` and exits 2,
+ * which leaves its engine unknown, and an unknown engine is refused like an older one.
+ */
+export const REPORT_ENGINE_FLAG = "--report-engine";
+
+/**
+ * Answers a report-only argv (`REPORT_ENGINE_FLAG` alone) and exits once it is written; false for any other argv. The
+ * build identity is loaded only here (rpc `AGENTS.md`), keeping it out of the supervisor's startup graph.
+ */
+export function reportEngineAndExit(argv: readonly string[]): boolean {
+	if (argv.length !== 1 || argv[0] !== REPORT_ENGINE_FLAG) return false;
+	void import("../../core/engine-build-identity.ts").then(
+		({ engineBuildIdentity }) => {
+			const { text, ordinal } = engineBuildIdentity();
+			process.stdout.write(`${JSON.stringify({ text, ordinal })}\n`, () => process.exit(0));
+		},
+		(cause: unknown) => {
+			process.stderr.write(`cannot report the engine: ${cause instanceof Error ? cause.message : String(cause)}\n`);
+			process.exit(1);
+		},
+	);
+	return true;
+}
+
+/**
  * Engine-global flags a rebranded wrapper may legitimately prepend when it
  * re-dispatches this binary. `packages/omo-native` injects `--extension <dir>`
  * for every non-early command, which pushed the sentinel off argv[0].
