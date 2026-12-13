@@ -7,6 +7,7 @@ import {
 } from "../../cli/tool-runtime.ts";
 import { messagePathProjectRoot, resolveMessagePath } from "../../core/message-path-resolution.ts";
 import { startOpenTimer } from "../../core/open-timing.ts";
+import { assertSessionCwdExists, SessionCwdNotDirectoryError } from "../../core/session-cwd.ts";
 import { SessionDisposedError } from "../../core/session-read-errors.ts";
 import { admitExternalMessage } from "./admit-external-message-command.ts";
 import { commandErrorFields } from "./command-error-fields.ts";
@@ -2120,6 +2121,18 @@ export function createRpcConnectionHandler(
 							excludeFromContext: command.excludeFromContext,
 						});
 						return success(id, "bash", eventResult.result);
+					}
+					// A retained session can outlive its worktree. Extension-supplied operations may run remotely.
+					if (!eventResult?.operations) {
+						try {
+							await assertSessionCwdExists(session.sessionManager, session.cwd);
+						} catch (cause) {
+							if (cause instanceof SessionCwdNotDirectoryError)
+								return error(id, "bash", "session_cwd_not_directory", "session_cwd_not_directory", {
+									cwd: cause.issue.sessionCwd,
+								});
+							throw cause;
+						}
 					}
 					const result = await session.executeBash(command.command, undefined, {
 						excludeFromContext: command.excludeFromContext,

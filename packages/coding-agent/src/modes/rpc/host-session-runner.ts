@@ -1,4 +1,4 @@
-/** Short-lived, attach-before-act clients for `senpi host session`. */
+/** Short-lived clients for `senpi host session`. */
 import { daemonEnvKeys, daemonEnvOverrides, writeDaemonEnvKeys } from "./host-daemon-env.ts";
 import { createHostDaemonPaths } from "./host-daemon-paths.ts";
 import { HostEnsureRefusedError } from "./host-decision.ts";
@@ -137,18 +137,39 @@ async function runHostSessionRequestOnce(request: HostSessionRequest, stoppingTi
 				const detail = { reason: "ambiguous_session", ref: request.ref, candidates: found.candidates, socket };
 				return refusal("refuse", undefined, detail);
 			}
-			// A parked session resumes from its transcript and stays retained past this short-lived client.
-			const reopen =
-				found.kind === "parked"
-					? {
-							sessionPath: found.sessionPath,
-							cwd: found.cwd,
-							retain_on_disconnect: true,
-							attended: false as const,
-						}
-					: { sessionPath: found.row.sessionPath, cwd: found.row.cwd };
 			durableSessionId = found.kind === "parked" ? found.durableSessionId : found.row.durableSessionId;
-			sessionId = (await client.openSession(reopen)).sessionId;
+			if (request.action === "close" || request.action === "unload") {
+				// Teardown must never start a runtime (senpi#8554). A live session still needs a hold;
+				// a listed park has no attachments, and a transcript alone is already off the host.
+				sessionId = found.kind === "parked" ? found.sessionId : found.row.sessionId;
+				if (found.kind === "parked" && !found.sessionId) {
+					const payload =
+						request.action === "close"
+							? { action: "close", durableSessionId, closed: true }
+							: { action: "unload", durableSessionId, outcome: "unloaded", sessionPath: found.sessionPath };
+					return { exitCode: HOST_EXIT_OK, payload };
+				}
+				if (found.kind === "live" && !found.row.dormant) {
+					if (!durableSessionId)
+						return refusal("refuse", undefined, {
+							reason: "session_identity_mismatch",
+							ref: request.ref,
+							socket,
+						});
+					sessionId = await client.attachSession(found.row.sessionId, durableSessionId);
+				}
+			} else {
+				const reopen =
+					found.kind === "parked"
+						? {
+								sessionPath: found.sessionPath,
+								cwd: found.cwd,
+								retain_on_disconnect: true,
+								attended: false as const,
+							}
+						: { sessionPath: found.row.sessionPath, cwd: found.row.cwd };
+				sessionId = (await client.openSession(reopen)).sessionId;
+			}
 		}
 		switch (request.action) {
 			case "open":
