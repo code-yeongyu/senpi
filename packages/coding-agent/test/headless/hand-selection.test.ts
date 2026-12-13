@@ -181,6 +181,7 @@ describe("hand selection on a headless engine (DK2a engine half, R4)", () => {
 			isStreaming: false,
 			promptSurface: "terminal" as const,
 			rendersHtmlInline: false,
+			scopedModels: [],
 			extensionRunner: { getUIContext: () => noOpUIContext },
 			sessionManager: {
 				entries: entriesOf([]),
@@ -267,6 +268,7 @@ describe("hand selection on a headless engine (DK2a engine half, R4)", () => {
 			isStreaming: false,
 			promptSurface: "terminal" as const,
 			rendersHtmlInline: false,
+			scopedModels: [],
 			extensionRunner: { getUIContext: () => noOpUIContext },
 			sessionManager: { entries: entriesOf([]), appendCustomEntry: () => "unused" },
 			sessionId: "s-unbuildable",
@@ -321,6 +323,7 @@ describe("hand selection on a headless engine (DK2a engine half, R4)", () => {
 			isStreaming: false,
 			promptSurface: "terminal" as const,
 			rendersHtmlInline: false,
+			scopedModels: [],
 			extensionRunner: { getUIContext: () => noOpUIContext },
 			sessionManager: {
 				entries: entriesOf(entries),
@@ -379,6 +382,7 @@ describe("hand selection on a headless engine (DK2a engine half, R4)", () => {
 			isStreaming: false,
 			promptSurface: "terminal" as const,
 			rendersHtmlInline: false,
+			scopedModels: [],
 			extensionRunner: { getUIContext: () => noOpUIContext },
 			sessionManager: { entries: entriesOf([]), appendCustomEntry: () => "e" },
 		};
@@ -414,6 +418,7 @@ describe("hand selection on a headless engine (DK2a engine half, R4)", () => {
 			isStreaming: false,
 			promptSurface: "terminal" as const,
 			rendersHtmlInline: false,
+			scopedModels: [],
 			extensionRunner: { getUIContext: () => noOpUIContext },
 			sessionManager: manager,
 		};
@@ -426,6 +431,7 @@ describe("hand selection on a headless engine (DK2a engine half, R4)", () => {
 			isStreaming: false,
 			promptSurface: "terminal" as const,
 			rendersHtmlInline: false,
+			scopedModels: [],
 			extensionRunner: { getUIContext: () => noOpUIContext },
 			sessionManager: manager,
 		};
@@ -479,6 +485,7 @@ describe("hand selection on a headless engine (DK2a engine half, R4)", () => {
 				isStreaming: false,
 				promptSurface: "terminal" as const,
 				rendersHtmlInline: false,
+				scopedModels: [],
 				extensionRunner: { getUIContext: () => noOpUIContext },
 				sessionManager: {
 					entries: entriesOf(entries),
@@ -501,6 +508,7 @@ describe("hand selection on a headless engine (DK2a engine half, R4)", () => {
 			isStreaming: false,
 			promptSurface: "terminal" as const,
 			rendersHtmlInline: false,
+			scopedModels: [],
 			extensionRunner: { getUIContext: () => noOpUIContext },
 			sessionManager: {
 				entries: entriesOf(entries),
@@ -549,6 +557,7 @@ describe("hand selection on a headless engine (DK2a engine half, R4)", () => {
 			isStreaming: false,
 			promptSurface: "terminal" as const,
 			rendersHtmlInline: false,
+			scopedModels: [],
 			extensionRunner: { getUIContext: () => noOpUIContext },
 			sessionManager: {
 				entries: entriesOf(entries),
@@ -585,6 +594,7 @@ describe("hand selection on a headless engine (DK2a engine half, R4)", () => {
 			isStreaming: false,
 			promptSurface: "terminal" as const,
 			rendersHtmlInline: false,
+			scopedModels: [],
 			extensionRunner: { getUIContext: () => noOpUIContext },
 			sessionManager: { entries: entriesOf(entries), appendCustomEntry: () => "e" },
 		};
@@ -618,6 +628,7 @@ describe("hand selection on a headless engine (DK2a engine half, R4)", () => {
 			isStreaming: false,
 			promptSurface: "terminal" as const,
 			rendersHtmlInline: false,
+			scopedModels: [],
 			extensionRunner: { getUIContext: () => noOpUIContext },
 			sessionManager: { entries: entriesOf(entries), appendCustomEntry: () => "e" },
 		};
@@ -712,6 +723,7 @@ describe("hand selection on a headless engine (DK2a engine half, R4)", () => {
 			isStreaming: false,
 			promptSurface: "terminal" as const,
 			rendersHtmlInline: false,
+			scopedModels: [],
 			extensionRunner: { getUIContext: () => noOpUIContext },
 			sessionManager: {
 				entries: entriesOf([]),
@@ -748,6 +760,7 @@ describe("hand selection on a headless engine (DK2a engine half, R4)", () => {
 			isStreaming: true,
 			promptSurface: "terminal" as const,
 			rendersHtmlInline: false,
+			scopedModels: [],
 			extensionRunner: { getUIContext: () => noOpUIContext },
 			sessionManager: {
 				entries: entriesOf(entries),
@@ -776,6 +789,7 @@ describe("hand selection on a headless engine (DK2a engine half, R4)", () => {
 			isStreaming: false,
 			promptSurface: "terminal" as const,
 			rendersHtmlInline: false,
+			scopedModels: [],
 			extensionRunner: { getUIContext: () => noOpUIContext },
 			sessionManager: {
 				entries: entriesOf([]),
@@ -816,6 +830,7 @@ describe("a persona session and hands (omo#13057)", () => {
 				isStreaming: false,
 				promptSurface: "terminal" as const,
 				rendersHtmlInline: false,
+				scopedModels: [],
 				extensionRunner: { getUIContext: () => noOpUIContext },
 				sessionManager: { entries: entriesOf(entries), appendCustomEntry: () => "e" },
 			},

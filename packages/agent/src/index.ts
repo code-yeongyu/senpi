@@ -83,6 +83,7 @@ export {
 	type RemoteFloorAck,
 	type RemoteFloorRefused,
 	type RemoteRefused,
+	type RemoteScopedModel,
 	type RemoteSettled,
 	RemoteProtocolError,
 	type RemoteTerminal,

@@ -883,6 +883,12 @@ export class ExtensionRunner {
 		readonly promptSurfaceOf?: (toolCallId: string) => PromptSurface | undefined;
 		/** Backs `ExtensionToolContext.inlineHtml` on a runtime without a session: the brain's, sent with the call. */
 		readonly inlineHtmlOf?: (toolCallId: string) => boolean | undefined;
+		/**
+		 * Backs `ctx.scopedModels` on a runtime without a session: the brain session's scope, as its calls sent it
+		 * (senpi#8624). Undefined until one did, and then the member stays refused as loop-side: an unknown scope is never
+		 * read as an empty one, which would mean every model is usable.
+		 */
+		readonly scopedModels?: () => readonly ScopedModel[] | undefined;
 	}): void {
 		this.runtime.getAllTools = facts.getAllTools;
 		if (facts.getAgentDir !== undefined) this.getAgentDirFn = facts.getAgentDir;
@@ -892,6 +898,15 @@ export class ExtensionRunner {
 		if (facts.isModelIssuedToolCall !== undefined) this.isModelIssuedToolCallFn = facts.isModelIssuedToolCall;
 		if (facts.promptSurfaceOf !== undefined) this.promptSurfaceOfFn = facts.promptSurfaceOf;
 		if (facts.inlineHtmlOf !== undefined) this.inlineHtmlOfFn = facts.inlineHtmlOf;
+		const scopedModels = facts.scopedModels;
+		if (scopedModels !== undefined) {
+			this.getScopedModels = () => {
+				const scope = scopedModels();
+				if (scope === undefined) throw loopSideUnbound("scopedModels");
+				return scope;
+			};
+			this.sessionlessBoundMembers.add("scopedModels");
+		}
 		this.loopHookCallFn = facts.loopHookCall;
 		const send = facts.loopHookSend;
 		const wake = facts.loopWake;
