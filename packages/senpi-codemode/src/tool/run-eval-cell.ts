@@ -13,6 +13,7 @@ import type { JsEnvironments } from "../environments/js-environments.ts";
 import type { PackagesInstallEnvironments } from "../environments/packages-install.ts";
 import { KERNEL_TOOLS_CAPABILITIES, type KernelToolsCapability } from "../kernels/js/kernel-tools-types.ts";
 import { sandboxCellExecutor, sandboxRuntimeInfo } from "../kernels/sandbox/sandbox-cell.ts";
+import { modelEnvironmentFrom } from "../kernels/session-env.ts";
 import { TIMEOUT_PAUSE_OP, TIMEOUT_RESUME_OP } from "../timeouts/bridge-timeout.ts";
 import { cellMayWrite } from "../written-files/cell-may-write.ts";
 import { withWrittenFiles } from "../written-files/report.ts";
@@ -326,6 +327,7 @@ async function executeCell(
 			const result = await execution.wait(
 				kernel.run({
 					cellId: invocation.cellId,
+					modelEnv: modelEnvironmentFrom(bridgeContext),
 					code: invocation.input.code,
 					...(resolveAtStart === undefined ? {} : { resolveAtStart }),
 					...(magic.kind === "load" && !isolatedLoad ? { loadedPath: magic.target } : {}),
