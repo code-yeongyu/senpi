@@ -1,3 +1,5 @@
+# senpi-codemode fork changes
+
 ## 2026-12-08 - The Python permission core checks the whole module registry (senpi#4507)
 
 ### What changed
@@ -1181,9 +1183,6 @@ When a nested tool that streamed lines settled, the cell emitted one live update
 ### Expected merge conflict zones
 
 - The listed copy strings and adjacent lint comments only.
-
-
-# senpi-codemode fork changes
 
 ## 2026-10-20 - Remove the built-in llama.cpp image exception (senpi#3202)
 
