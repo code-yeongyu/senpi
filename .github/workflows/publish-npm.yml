@@ -73,7 +73,7 @@ jobs:
     # Runs before everything else in publish-only, so an empty version fails here with a clear message instead of as a
     # checkout of refs/tags/v in native-prebuilds (which would also skip the release job and any later guard).
     if: ${{ inputs.publish-only == true }}
-    runs-on: ubuntu-latest
+    runs-on: instabox-small
     # It only checks an input, so it gets read-only contents and nothing else (least privilege, senpi#6642).
     permissions:
       contents: read
@@ -106,7 +106,8 @@ jobs:
     # is read from the output its ready job sets, not from the call's result. Outside publish-only the first-minute
     # preflight must have succeeded, and with force_tests forced-rest and every forced-shard too (senpi#6642).
     if: ${{ always() && (inputs.publish-only != true || needs.native-prebuilds.outputs.ready == 'true') && (inputs.publish-only == true || (needs.preflight.result == 'success' && (inputs.force_tests != true || (needs.forced-rest.result == 'success' && needs.forced-shard.result == 'success')))) }}
-    runs-on: ubuntu-latest
+    # npm trusted publishing requires a GitHub-hosted runner. The stamp path does not publish to npm.
+    runs-on: ${{ inputs.publish-only == true && 'ubuntu-latest' || 'instabox-large' }}
     # The release never re-runs the test suite (senpi#2943): its test evidence is the release
     # commit's green sharded CI run ("Check and test"), which tested the model catalog that commit
     # carries; the release never regenerates it (senpi#2287). The job waits up to 40 min for that CI result (CI walls
@@ -466,7 +467,7 @@ jobs:
   finalize-github-release:
     needs: release
     if: ${{ always() && inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id != '' }}
-    runs-on: ubuntu-latest
+    runs-on: instabox-small
     concurrency:
       group: release-finalize-v${{ inputs.version }}
       cancel-in-progress: false
@@ -503,7 +504,7 @@ jobs:
   preflight:
     name: Release preflight
     if: ${{ inputs.publish-only != true }}
-    runs-on: ubuntu-latest
+    runs-on: instabox-small
     timeout-minutes: 5
     permissions:
       actions: read
@@ -606,7 +607,7 @@ jobs:
     name: Forced suite (rest)
     needs: preflight
     if: ${{ inputs.force_tests == true && inputs.publish-only != true }}
-    runs-on: ubuntu-latest
+    runs-on: instabox-large
     timeout-minutes: 40
     permissions:
       contents: read
@@ -701,7 +702,7 @@ jobs:
     name: Forced suite (coding-agent ${{ matrix.shard }}/6)
     needs: preflight
     if: ${{ inputs.force_tests == true && inputs.publish-only != true }}
-    runs-on: ubuntu-latest
+    runs-on: instabox-large
     timeout-minutes: 40
     permissions:
       contents: read
