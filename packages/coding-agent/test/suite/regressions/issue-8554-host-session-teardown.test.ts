@@ -1,12 +1,26 @@
 // senpi#8554: the CLI used to open the transcript even for close and unload.
 import { rmSync, writeFileSync } from "node:fs";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runHostSessionRequest } from "../../../src/modes/rpc/host-session-runner.ts";
+import { RpcClient } from "../../../src/modes/rpc/rpc-client.ts";
 import { cleanupHostSessionRigs, rig } from "../host-session-support.ts";
 
 afterEach(cleanupHostSessionRigs);
 
 describe("host session teardown with a lost cwd", () => {
+	it("refuses a live handle without a durable id before attaching", async () => {
+		const { target, ref, client, cwd } = await rig();
+		// A host can list a routing handle before publishing its durable identity.
+		vi.spyOn(RpcClient.prototype, "listSessions").mockResolvedValueOnce([{ sessionId: ref, cwd, status: "open" }]);
+		const attach = vi.spyOn(RpcClient.prototype, "attachSession");
+		expect(await runHostSessionRequest({ action: "close", target, ref })).toMatchObject({
+			exitCode: 3,
+			payload: { action: "refuse", reason: "session_identity_mismatch", ref },
+		});
+		expect(attach).not.toHaveBeenCalled();
+		expect(await client.listSessions()).toMatchObject([{ sessionId: ref, status: "open", attachments: 0 }]);
+	});
+
 	it.each([
 		["close", false],
 		["close", true],
