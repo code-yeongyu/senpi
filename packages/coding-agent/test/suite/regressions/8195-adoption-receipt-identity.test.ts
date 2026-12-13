@@ -1,6 +1,16 @@
 // #8195
+import { createMemoryStoreMedium, openMemoryStore, openSessionStore } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { chmodSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdtempSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import fsPromises, { type FileHandle } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -113,6 +123,152 @@ function observeVoid(pending: Promise<void>): Promise<VoidOutcome> {
 
 describe("settlement receipt identity across close-window reload and replacement (#8195)", () => {
 	const modeBitsApply = process.platform !== "win32" && process.getuid?.() !== 0;
+
+	it("rejects a first-batch receipt when lookup by its ID recovers a different row", async () => {
+		const { manager, file } = freshSession();
+		const original = assistant("original");
+		const different = assistant("different");
+		hooks.beforeClose = () => {
+			const line = readFileSync(file, "utf8").trimEnd().split("\n").at(-1);
+			if (!line) throw new Error("missing first-batch row");
+			const row = JSON.parse(line);
+			expect(row).toMatchObject({ type: "message", message: original });
+			writeFileSync(file, `${JSON.stringify({ ...row, message: different })}\n`, { flag: "a" });
+		};
+		const header = observeVoid(manager.persistHeaderNow());
+		const receipt = observeSettlement(manager.appendSettlementMessage(original));
+		const commit = observeVoid(manager.transcriptCommitted());
+		await header;
+		const [settled, committed] = await Promise.all([receipt, commit]);
+		const id = manager.getLeafId();
+		if (!id) throw new Error("missing submitted entry ID");
+		expect(idsOnDisk(file)).toEqual([id, id]);
+		const reopened = SessionManager.open(file);
+		expect(reopened.getSessionId()).toBe(manager.getSessionId());
+		expect(await reopened.getEntry(id)).toMatchObject({ message: different });
+		expect(settled).toMatchObject({ kind: "rejected", error: { code: "session_file_replaced" } });
+		expect(committed.kind).toBe("rejected");
+	});
+
+	it.runIf(modeBitsApply).each(["create", "adopt"])(
+		"commits the %s batch when its inode becomes write-only at final close",
+		async (flow) => {
+			const session = flow === "create" ? freshSession() : adoptingSession();
+			const { file } = session;
+			const manager = "manager" in session ? session.manager : session.adopting;
+			const message = assistant("intact after chmod");
+			let before: ReturnType<typeof statSync> | undefined;
+			hooks.beforeClose = () => {
+				before = statSync(file);
+				chmodSync(file, 0o200);
+			};
+			const header = flow === "create" ? observeVoid(manager.persistHeaderNow()) : undefined;
+			const receipt = observeSettlement(manager.appendSettlementMessage(message));
+			const commit = observeVoid(manager.transcriptCommitted());
+			const [persisted, settled, committed] = await Promise.all([header, receipt, commit]);
+			if (!before) throw new Error("writer never closed");
+			chmodSync(file, Number(before.mode));
+			const id = manager.getLeafId();
+			if (!id) throw new Error("missing submitted entry ID");
+			expect(statSync(file).ino).toBe(before.ino);
+			const reopened = SessionManager.open(file);
+			expect(reopened.getSessionId()).toBe(manager.getSessionId());
+			expect(await reopened.getEntry(id)).toMatchObject({ message });
+			expect(settled).toMatchObject({ kind: "resolved", receipt: { kind: "durable", entryId: id } });
+			expect(committed.kind).toBe("resolved");
+			if (flow === "create") expect(persisted?.kind).toBe("resolved");
+		},
+	);
+
+	it("does not commit through a peer after the creator discards its header", async () => {
+		const { manager, file } = freshSession();
+		await manager.persistHeaderNow();
+		const peer = SessionManager.open(file);
+		expect(await manager.discardHeaderOnlyFile()).toBe(true);
+		await expect(peer.appendSettlementMessage(assistant("after discard"))).rejects.toBeDefined();
+		await expect(peer.transcriptCommitted()).rejects.toThrow();
+	});
+
+	it("refuses an intact line when reopening would identify another session", async () => {
+		const { manager, file } = freshSession();
+		await manager.persistHeaderNow();
+		const message = assistant("unchanged line");
+		const receipt = manager.appendSettlementMessage(message);
+		const committed = observeVoid(manager.transcriptCommitted());
+		const other = freshSession().manager;
+		writeFileSync(file, readFileSync(file, "utf8").replace(manager.getSessionId(), other.getSessionId()));
+		const reopened = SessionManager.open(file);
+		expect(reopened.getSessionId()).toBe(other.getSessionId());
+		expect(await reopened.getEntry(reopened.getLeafId() ?? "")).toMatchObject({ message });
+		await expect(receipt).rejects.toMatchObject({ code: "session_file_replaced" });
+		expect(await committed).toMatchObject({ kind: "rejected", error: { cause: { code: "session_file_replaced" } } });
+	});
+
+	it.runIf(modeBitsApply).each(["alias", "write-only"])("commits through an unchanged %s writer", async (mode) => {
+		const { manager, file } = freshSession();
+		await manager.persistHeaderNow();
+		const path = mode === "alias" ? `${file}.alias` : file;
+		if (path !== file) symlinkSync(file, path);
+		const peer = SessionManager.open(path);
+		const bits = statSync(file).mode;
+		const message = assistant("ordinary append");
+		try {
+			if (mode === "write-only") chmodSync(file, 0o200);
+			const receipt = await peer.appendSettlementMessage(message);
+			await peer.transcriptCommitted();
+			chmodSync(file, bits);
+			const reopened = SessionManager.open(path);
+			expect(receipt).toMatchObject({ kind: "durable", sessionId: reopened.getSessionId() });
+			expect(await reopened.getEntry(receipt.entryId)).toMatchObject({ message });
+		} finally {
+			chmodSync(file, bits);
+		}
+	});
+
+	it.each([false, true])("drains across peer growth (settlement in initial batch=%s)", async (initial) => {
+		const { manager, file } = freshSession();
+		const message = assistant("recover this record");
+		let receipt: Promise<SettlementOutcome> | undefined;
+		let peerId: string | undefined;
+		let local: string | undefined;
+		hooks.beforeClose = () => {
+			peerId = SessionManager.open(file).appendMessage(assistant("peer append"));
+			if (initial) local = manager.appendMessage(assistant("local drain"));
+			else receipt = observeSettlement(manager.appendSettlementMessage(message));
+		};
+		const header = manager.persistHeaderNow();
+		if (initial) receipt = observeSettlement(manager.appendSettlementMessage(message));
+		await header;
+		const outcome = await receipt;
+		if (outcome?.kind !== "resolved") throw new Error("missing receipt", { cause: outcome });
+		const reopened = SessionManager.open(file);
+		const id = outcome.receipt.entryId;
+		expect(idsOnDisk(file)).toEqual(initial ? [id, peerId, local] : [peerId, id]);
+		expect(await reopened.getEntry(id)).toMatchObject({ message });
+		if (initial) expect(reopened.isSettlementEntryOnActiveBranch(id, outcome.receipt.order)).toBe(true);
+		await manager.transcriptCommitted();
+	});
+
+	it.each([false, true])("waits for both bound storage surfaces (header already complete=%s)", async (complete) => {
+		const { manager, file } = freshSession();
+		const store = openMemoryStore(createMemoryStoreMedium());
+		await store.claim(0, 1);
+		await manager.bindDurableStore({ store, epoch: 1 });
+		const header = manager.persistHeaderNow();
+		if (complete) await header;
+		const message = assistant("bound first write");
+		const pending = observeSettlement(manager.appendSettlementMessage(message));
+		await header;
+		const outcome = await pending;
+		if (outcome.kind !== "resolved") throw outcome.error;
+		const { entryId, sessionId } = outcome.receipt;
+		const saved = await openSessionStore(store, 1).load(sessionId);
+		expect(saved?.entries.map((row) => JSON.parse(row.line))).toEqual([
+			expect.objectContaining({ id: entryId, message }),
+		]);
+		expect(await SessionManager.open(file).getEntry(entryId)).toMatchObject({ message });
+		await manager.transcriptCommitted();
+	});
 
 	it.runIf(modeBitsApply).each(["migration", "alternate snapshot"])(
 		"rejects an in-place %s during the final close",

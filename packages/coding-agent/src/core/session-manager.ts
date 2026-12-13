@@ -11,22 +11,27 @@ import type {
 	UserMessage,
 } from "@earendil-works/pi-ai";
 import { getCurrentSystemMessage, normalizeProviderId } from "@earendil-works/pi-ai";
+import { hasFunctions, realmRegistry } from "@earendil-works/pi-realm-registry";
 import { randomBytes, randomUUID } from "crypto";
 import {
 	appendFileSync,
 	type BigIntStats,
+	close,
 	closeSync,
 	constants,
 	existsSync,
+	fstat,
 	mkdirSync,
+	open as openReader,
 	openSync,
 	readdirSync,
+	read,
 	readSync,
 	rmSync,
 	statSync,
 	writeFileSync,
 } from "fs";
-import { appendFile, type FileHandle, lstat, mkdir, open, readdir, rm } from "fs/promises";
+import { type FileHandle, lstat, mkdir, open, readdir, rm, stat as statPath } from "fs/promises";
 import { basename, join, resolve } from "path";
 import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
@@ -57,10 +62,12 @@ import {
 } from "./session-discovery.ts";
 import {
 	loadedPages,
+	LineByteRanges,
 	loadEntriesFromFile,
 	loadEntriesFromFileAsync,
 	parseSessionEntryLine,
 	readForkSource,
+	SessionLineSplitter,
 	terminateFinalSessionLine,
 } from "./session-entry-file.ts";
 import { SessionBodyReader } from "./session-body-reader.ts";
@@ -68,12 +75,10 @@ import { findSessionBrief, type SessionBrief } from "./session-brief.ts";
 import { EntryIdSet } from "./session-entry-id-set.ts";
 import { isSkeleton, overlaySkeleton, skeletonLine } from "./session-entry-skeleton.ts";
 import { SessionFilePages } from "./session-file-pages.ts";
-import { SessionPageReader } from "./session-page-reader.ts";
 import { SessionDisposedError } from "./session-read-errors.ts";
 import { guardAsyncReads } from "./session-read-guard.ts";
 import {
 	BaseContentHash,
-	captureAndCloseFileIdentity,
 	captureFileIdentity,
 	loadedContentFingerprints,
 	loadedFileIdentities,
@@ -1107,9 +1112,10 @@ function parseSessionHeaderCandidate(line: string): SessionHeader | null | undef
 	return entry;
 }
 
-function readSessionHeader(filePath: string): SessionHeader | null {
-	const fd = openSync(filePath, "r");
+function readSessionHeader(filePath: string, discovery?: OpenHeaderDiscovery): SessionHeader | null {
+	const fd = openSync(filePath, constants.O_RDONLY | constants.O_NONBLOCK);
 	try {
+		if (discovery?.skipScan) return null;
 		const decoder = new StringDecoder("utf8");
 		const buffer = Buffer.allocUnsafe(SESSION_HEADER_READ_BUFFER_SIZE);
 		const lineChunks: string[] = [];
@@ -1147,7 +1153,8 @@ function readSessionHeader(filePath: string): SessionHeader | null {
 		}
 		throw new SessionHeaderScanLimitError(filePath);
 	} finally {
-		closeSync(fd);
+		if (discovery) discovery.reader = new TranscriptReader(fd);
+		else closeSync(fd);
 	}
 }
 
@@ -1168,17 +1175,26 @@ function getSessionHeaderCwd(header: SessionHeader): string | undefined {
 
 interface OpenHeaderDiscovery {
 	header: SessionHeader | null;
+	readonly skipScan?: boolean;
+	reader?: TranscriptReader;
 	/** The bounded header scan gave up: only a full load can find the header. */
 	needsFullLoad: boolean;
 }
 
 function discoverOpenHeader(resolvedPath: string, cwdOverride: string | undefined): OpenHeaderDiscovery {
-	if (cwdOverride !== undefined || !existsSync(resolvedPath)) return { header: null, needsFullLoad: false };
+	if (!existsSync(resolvedPath)) return { header: null, needsFullLoad: false };
+	const discovery: OpenHeaderDiscovery = { header: null, needsFullLoad: false, skipScan: cwdOverride !== undefined };
 	try {
-		return { header: readSessionHeader(resolvedPath), needsFullLoad: false };
+		const header = readSessionHeader(resolvedPath, discovery);
+		discovery.header = header;
+		return discovery;
 	} catch (error) {
-		if (!(error instanceof SessionHeaderScanLimitError)) throw error;
-		return { header: null, needsFullLoad: true };
+		if (error instanceof SessionHeaderScanLimitError) {
+			discovery.needsFullLoad = cwdOverride === undefined;
+			return discovery;
+		}
+		discovery.reader?.release();
+		throw error;
 	}
 }
 
@@ -1291,88 +1307,142 @@ class SessionFileReplacedError extends Error {
 	}
 }
 
-type TranscriptWrite = { readonly bytes: Buffer; readonly offset: number };
+type TranscriptEntryWrite = { readonly bytes: Buffer; readonly id: string };
+type TranscriptWrite = { readonly bytes: Buffer; readonly offset: number } | TranscriptEntryWrite;
 // appendFileSync uses O_APPEND but does not return its offset. Resolve that record's range by
 // its line ID if it is no longer the tail. Only the writer's original bytes can satisfy the read.
-type SettlementWrite = { record?: TranscriptWrite; appended?: Buffer };
+class SettlementWrite {
+	record?: TranscriptEntryWrite;
+	reader?: TranscriptReader;
+
+	nameRecord(record: TranscriptEntryWrite, reader?: TranscriptReader): void {
+		this.record = record;
+		this.reader = reader?.acquire();
+	}
+
+	releaseReader(): void {
+		this.reader?.release();
+	}
+}
 
 /** A first write owns these ranges only until its final close has been checked. A pending
  * settlement keeps just its own line for the independent check when its receipt returns. */
 class TranscriptWritePass {
 	readonly records: TranscriptWrite[] = [];
 	end = 0;
+	reader?: TranscriptReader;
+	private readonly pending: WeakMap<object, SettlementWrite>;
 
-	batch(entries: readonly FileEntry[], lines: string[], pending: WeakMap<object, SettlementWrite>): Buffer {
+	constructor(pending: WeakMap<object, SettlementWrite>) {
+		this.pending = pending;
+	}
+
+	batch(entries: readonly FileEntry[], lines: string[], append = false): Buffer {
 		const offset = this.end;
 		const payload = Buffer.from(lines.join(""));
-		this.records.push({ offset, bytes: payload });
+		const first = entries[0];
+		this.records.push(append && first ? { id: first.id, bytes: payload } : { offset, bytes: payload });
 		for (const [index, line] of lines.entries()) {
 			const start = this.end;
 			this.end += Buffer.byteLength(line);
 			const entry = entries[index];
 			if (!entry) continue;
-			const receipt = pending.get(entry);
-			if (receipt) receipt.record = { offset: start, bytes: payload.subarray(start - offset, this.end - offset) };
+			const receipt = this.pending.get(entry);
+			if (receipt) {
+				const bytes = payload.subarray(start - offset, this.end - offset);
+				// The batch has a physical range, but a consumer reopens a receipt by entry ID.
+				receipt.nameRecord({ id: entry.id, bytes }, this.reader);
+			}
 		}
 		return payload;
 	}
 }
 
-async function holdsRecord(handle: FileHandle, offset: number, bytes: Buffer): Promise<boolean> {
+function readTranscript(fd: number, buffer: Buffer, at: number): Promise<number> {
+	return new Promise((resolve, reject) => {
+		read(fd, buffer, 0, buffer.length, at, (error, count) => (error ? reject(error) : resolve(count)));
+	});
+}
+
+async function holdsRecord(fd: number, offset: number, bytes: Buffer): Promise<boolean> {
 	if (offset < 0) return false;
 	const prefix = offset === 0 ? 0 : 1;
 	const found = Buffer.allocUnsafe(prefix + bytes.length);
-	const { bytesRead } = await handle.read(found, 0, found.length, offset - prefix);
+	const bytesRead = await readTranscript(fd, found, offset - prefix);
 	return bytesRead === found.length && (prefix === 0 || found[0] === 10) && found.subarray(prefix).equals(bytes);
 }
 
-async function locateAppendedRecord(path: string, id: string, bytes: Buffer): Promise<TranscriptWrite> {
-	try {
-		const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-		try {
-			const stat = await handle.stat();
-			if (!stat.isFile()) throw new SessionFileReplacedError(path);
-			const tail = stat.size - bytes.length;
-			if (await holdsRecord(handle, tail, bytes)) return { offset: tail, bytes };
-			const range = (await new SessionPageReader(handle).lineRanges(new Set([id]))).get(id);
-			if (!range) throw new SessionFileReplacedError(path);
-			return { offset: range[0], bytes };
-		} finally {
-			await handle.close();
+async function* transcriptLines(fd: number) {
+	const buffer = Buffer.allocUnsafe(SESSION_HEADER_READ_BUFFER_SIZE);
+	const splitter = new SessionLineSplitter();
+	const ranges = new LineByteRanges();
+	for (let at = 0; ;) {
+		const bytesRead = await readTranscript(fd, buffer, at);
+		if (!bytesRead) {
+			yield { line: splitter.finish(), offset: ranges.finish()[0] };
+			return;
 		}
-	} catch (cause) {
-		if (cause instanceof SessionFileReplacedError) throw cause;
-		throw new SessionFileReplacedError(path, cause);
+		at += bytesRead;
+		const chunk = buffer.subarray(0, bytesRead);
+		const bounds = ranges.push(chunk);
+		for (const [index, line] of splitter.push(chunk).entries()) {
+			yield { line, offset: bounds[2 * index] ?? 0 };
+		}
 	}
+}
+
+async function holdsSession(fd: number, id: string): Promise<boolean> {
+	for await (const { line } of transcriptLines(fd)) {
+		const header = parseSessionHeaderCandidate(line);
+		// Reopening v1 remints entry IDs. The v2 migration preserves assistant/result rows.
+		if (header !== undefined) return header?.id === id && (header.version ?? 1) >= 2;
+	}
+	return false;
 }
 
 async function verifyTranscriptWrites(
 	path: string,
 	records: readonly TranscriptWrite[],
-	identity?: Pick<BigIntStats, "dev" | "ino">,
+	authority: { identity?: Pick<BigIntStats, "dev" | "ino">; sessionId?: string; reader: TranscriptReader | undefined },
 ): Promise<void> {
+	let lease: TranscriptReader | undefined;
 	try {
+		lease = authority.reader?.acquire();
+		const fd = await lease?.opened;
+		if (fd === undefined) throw new SessionFileReplacedError(path, lease?.openError);
+		const { identity, sessionId } = authority;
 		for (;;) {
-			let stat: BigIntStats;
-			const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-			try {
-				stat = await handle.stat({ bigint: true });
-				if (!stat.isFile() || (identity && (stat.dev !== identity.dev || stat.ino !== identity.ino)))
-					throw new SessionFileReplacedError(path);
-				for (const { offset, bytes } of records) {
-					if (!(await holdsRecord(handle, offset, bytes))) throw new SessionFileReplacedError(path);
+			const stat = await new Promise<BigIntStats>((resolve, reject) =>
+				fstat(fd, { bigint: true }, (e, s) => (e ? reject(e) : resolve(s))),
+			);
+			if (!stat.isFile() || (identity && (stat.dev !== identity.dev || stat.ino !== identity.ino)))
+				throw new SessionFileReplacedError(path);
+			if (sessionId !== undefined && !(await holdsSession(fd, sessionId))) throw new SessionFileReplacedError(path);
+			for (const record of records) {
+				const offset = "offset" in record ? record.offset : Number(stat.size) - record.bytes.length;
+				if (await holdsRecord(fd, offset, record.bytes)) continue;
+				if ("id" in record) {
+					let start: number | undefined;
+					for await (const item of transcriptLines(fd)) {
+						if (parseSessionEntryLine(item.line)?.id !== record.id) continue;
+						if (start !== undefined) throw new SessionFileReplacedError(path);
+						start = item.offset;
+					}
+					if (start !== undefined && (await holdsRecord(fd, start, record.bytes))) continue;
 				}
-			} finally {
-				await handle.close();
+				throw new SessionFileReplacedError(path);
 			}
-			const active = await lstat(path, { bigint: true });
-			if (active.dev !== stat.dev || active.ino !== stat.ino || !active.isFile()) throw new SessionFileReplacedError(path);
+			const active = identity ? await lstat(path, { bigint: true }) : await statPath(path, { bigint: true });
+			if (active.dev !== stat.dev || active.ino !== stat.ino || !active.isFile())
+				throw new SessionFileReplacedError(path);
 			// Changes during the reads or close need a fresh observation, not a rejection for growth.
 			if (active.ctimeNs === stat.ctimeNs && active.size === stat.size) return;
 		}
 	} catch (cause) {
 		if (cause instanceof SessionFileReplacedError) throw cause;
 		throw new SessionFileReplacedError(path, cause);
+	} finally {
+		lease?.release();
 	}
 }
 
@@ -1382,6 +1452,61 @@ class SessionSettlementAuthorityError extends Error {
 	constructor() {
 		super("Mistral settlement could not verify the transcript authority");
 		this.name = "SessionSettlementAuthorityError";
+	}
+}
+
+/** A reader belongs to the installed file, not to its pathname. Keep access obtained
+ * at open across chmod, but require the path still to name this inode at acknowledgement. */
+class TranscriptReader {
+	private static close(opened: Promise<number | undefined>): void {
+		void opened.then((fd) => {
+			if (fd !== undefined)
+				close(fd, (error) => {
+					if (error) process.emitWarning(error);
+				});
+		});
+	}
+	private readonly abandoned: FinalizationRegistry<Promise<number | undefined>>;
+	readonly opened: Promise<number | undefined>;
+	openError?: NodeJS.ErrnoException;
+	private users = 1;
+
+	constructor(source: string | number) {
+		this.opened =
+			typeof source === "number"
+				? Promise.resolve(source)
+				: new Promise((resolve) => {
+						openReader(source, constants.O_RDONLY | constants.O_NONBLOCK, (error, fd) => {
+							if (error) this.openError = error;
+							resolve(error ? undefined : fd);
+						});
+					});
+		try {
+			// The fallback must outlive even the engine copy that opened an abandoned reader.
+			this.abandoned = realmRegistry(
+				"@code-yeongyu/senpi/transcript-reader-cleanup/v1",
+				() => new FinalizationRegistry(TranscriptReader.close),
+				(value): value is FinalizationRegistry<Promise<number | undefined>> =>
+					hasFunctions(value, ["register", "unregister"]),
+			);
+			this.abandoned.register(this, this.opened, this);
+		} catch (error) {
+			TranscriptReader.close(this.opened);
+			throw error;
+		}
+	}
+
+	acquire(): this {
+		if (this.users === 0) throw new Error("Transcript reader already released");
+		this.users++;
+		return this;
+	}
+
+	release(): void {
+		if (--this.users === 0) {
+			this.abandoned.unregister(this);
+			TranscriptReader.close(this.opened);
+		}
 	}
 }
 
@@ -1404,7 +1529,14 @@ export class SessionManager {
 	private flushed: boolean = false;
 	private headerWrite: Promise<void> | undefined;
 	private readonly rejectedSettlementMirrors = new WeakMap<FileEntry[], { readonly cause: unknown }>();
+	private readonly pendingSettlementChecks = new WeakMap<FileEntry[], Set<Promise<void>>>();
 	private readonly settlementWrites = new WeakMap<object, SettlementWrite>();
+	private receiptReader: TranscriptReader | undefined;
+
+	private _installReceiptReader(path?: string, opened?: TranscriptReader): void {
+		this.receiptReader?.release();
+		this.receiptReader = opened ?? (path === undefined ? undefined : new TranscriptReader(path));
+	}
 	// The file persistHeaderNow() created in this process; only it may be discarded on close (senpi#3263).
 	private ownedHeaderFile: string | undefined;
 	// Set when an append to the flushed file failed and may have left a partial last line.
@@ -1505,6 +1637,7 @@ export class SessionManager {
 		persist: boolean,
 		newSessionOptions?: NewSessionOptions,
 		preloadedFileEntries?: FileEntry[] | typeof DEFERRED_FILE_LOAD,
+		openedReader?: TranscriptReader,
 	) {
 		this.cwd = resolvePath(cwd);
 		this.sessionDir = normalizePath(sessionDir);
@@ -1526,7 +1659,7 @@ export class SessionManager {
 		if (sessionFile) {
 			// `openAsync` loads the file itself, in slices, once construction returns.
 			if (preloadedFileEntries !== DEFERRED_FILE_LOAD)
-				this._setSessionFile(sessionFile, preloadedFileEntries, newSessionOptions);
+				this._setSessionFile(sessionFile, preloadedFileEntries, newSessionOptions, openedReader);
 		} else if (preloadedFileEntries !== DEFERRED_FILE_LOAD && preloadedFileEntries?.length) {
 			this._loadEntries(preloadedFileEntries, newSessionOptions);
 		} else {
@@ -1577,14 +1710,18 @@ export class SessionManager {
 		sessionFile: string,
 		preloadedFileEntries?: FileEntry[],
 		newSessionOptions?: NewSessionOptions,
+		openedReader?: TranscriptReader,
 	): void {
 		const existingFile = this._beginSessionFile(sessionFile, newSessionOptions);
-		if (existingFile === undefined) return;
+		if (existingFile === undefined) {
+			openedReader?.release();
+			return;
+		}
 		const entries =
 			preloadedFileEntries ??
 			loadEntriesFromFile(existingFile, this.capturesTranscriptBase, pagerFor(existingFile));
 		this._captureTranscriptBase(loadedFileIdentities.get(entries), entries);
-		if (!this._adoptFileEntries(existingFile, entries, newSessionOptions)) return;
+		if (!this._adoptFileEntries(existingFile, entries, newSessionOptions, openedReader)) return;
 		this._adoptPages(entries);
 		const loadedHistory = this._retainLoadedTail();
 		this.fileEntries = this.fileEntries.map((entry) => this._resident(entry));
@@ -1612,14 +1749,18 @@ export class SessionManager {
 		preloadedFileEntries: FileEntry[] | undefined,
 		newSessionOptions: NewSessionOptions | undefined,
 		slicer: EventLoopSlicer,
+		openedReader?: TranscriptReader,
 	): Promise<void> {
 		const existingFile = this._beginSessionFile(sessionFile, newSessionOptions);
-		if (existingFile === undefined) return;
+		if (existingFile === undefined) {
+			openedReader?.release();
+			return;
+		}
 		const entries =
 			preloadedFileEntries ??
 			(await loadEntriesFromFileAsync(existingFile, slicer, this.capturesTranscriptBase, pagerFor(existingFile)));
 		this._captureTranscriptBase(loadedFileIdentities.get(entries), entries);
-		if (!this._adoptFileEntries(existingFile, entries, newSessionOptions)) return;
+		if (!this._adoptFileEntries(existingFile, entries, newSessionOptions, openedReader)) return;
 		this._adoptPages(entries);
 		const loadedHistory = this._retainLoadedTail();
 		this.fileEntries = await mapInSlices(this.fileEntries, (entry) => this._resident(entry), slicer);
@@ -1673,10 +1814,12 @@ export class SessionManager {
 		sessionFile: string,
 		entries: FileEntry[],
 		newSessionOptions?: NewSessionOptions,
+		openedReader?: TranscriptReader,
 	): boolean {
 		// If file was empty, initialize it with a valid session header. If it was
 		// non-empty but did not parse as a pi session, fail without modifying it.
 		if (entries.length === 0) {
+			openedReader?.release();
 			if (statSync(sessionFile).size > 0) {
 				throw new Error(`Session file is not a valid ${APP_NAME} session: ${sessionFile}`);
 			}
@@ -1693,6 +1836,7 @@ export class SessionManager {
 		// adopts a fresh id in memory instead of creating a replacement session file
 		// (which `_loadEntries`' header-less branch would do for ingested entries).
 		this.fileEntries = entries;
+		this._installReceiptReader(sessionFile, openedReader);
 		this.headerWrite = undefined;
 		this.adoptionFailure = undefined;
 		this.callKeys.adopt(entries);
@@ -1782,6 +1926,7 @@ export class SessionManager {
 			...(options?.spawnedBy ? { spawnedBy: options.spawnedBy } : {}),
 		};
 		this.fileEntries = [header];
+		this._installReceiptReader();
 		this.callKeys.clear();
 		this.transcriptFile.reset();
 		this.transcriptBytes = new WeakMap();
@@ -1936,6 +2081,7 @@ export class SessionManager {
 				this._serializedFileEntries(),
 				this.capturesTranscriptBase ? (identity) => this._captureTranscriptBase(identity, this.fileEntries) : undefined,
 			);
+			this._installReceiptReader(this.sessionFile);
 		} catch (error) {
 			if (!durable) throw error;
 			durable.projectionFailed(this.sessionFile, error);
@@ -2065,12 +2211,12 @@ export class SessionManager {
 		const parentId = this.leafId;
 		const path = this.sessionFile;
 		const durableBefore = this.durable;
-		// The entry can be installed in the mirror before the unbound first-write drains.
+		// Store commitment does not finish a pending file projection. Both bound and
+		// unbound receipts wait for the writer that owns their line.
 		// Capture that exact operation (or an adoption started by this append); a subsequent header write can't acknowledge this entry.
-		const pendingBefore =
-			kind === "durable" && durableBefore === undefined && !this.flushed ? this.headerWrite : undefined;
+		const pendingBefore = kind === "durable" && !this.flushed ? this.headerWrite : undefined;
 		const mirror = this.fileEntries;
-		const write: SettlementWrite = {};
+		const write = new SettlementWrite();
 		if (kind === "durable") this.settlementWrites.set(message, write);
 		let entryId: string;
 		try {
@@ -2078,9 +2224,7 @@ export class SessionManager {
 		} finally {
 			this.settlementWrites.delete(message);
 		}
-		const deferred =
-			pendingBefore ??
-			(kind === "durable" && this.durable === undefined && !this.flushed ? this.headerWrite : undefined);
+		const deferred = pendingBefore ?? (kind === "durable" && !this.flushed ? this.headerWrite : undefined);
 		const entry = this.byId.get(entryId);
 		const order = this.entryOrdersById.get(entryId);
 		if (
@@ -2091,14 +2235,17 @@ export class SessionManager {
 		) {
 			throw new Error("Mistral settlement could not verify the installed transcript entry");
 		}
+		const checks = this.pendingSettlementChecks.get(mirror) ?? new Set<Promise<void>>();
+		const finished = Promise.withResolvers<void>();
+		checks.add(finished.promise);
+		this.pendingSettlementChecks.set(mirror, checks);
 		try {
-			if (path !== undefined && write.appended) write.record = await locateAppendedRecord(path, entryId, write.appended);
 			await deferred;
 			if (kind === "durable" && path !== undefined) {
 				if (this.fileEntries === mirror && !this.flushed && this.adoptionFailure !== undefined)
 					throw this.adoptionFailure;
 				if (!write.record) throw new SessionSettlementAuthorityError();
-				await verifyTranscriptWrites(path, [write.record]);
+				await verifyTranscriptWrites(path, [write.record], { sessionId, reader: write.reader });
 			}
 			if (
 				path !== this.sessionFile ||
@@ -2120,6 +2267,9 @@ export class SessionManager {
 			}
 			throw cause;
 		} finally {
+			checks.delete(finished.promise);
+			finished.resolve();
+			write.releaseReader();
 			this.settlementWrites.delete(entry);
 		}
 		return { kind, manager: this, sessionId, parentId, entryId, order, message };
@@ -2228,11 +2378,16 @@ export class SessionManager {
 		}
 		// Bound: the store already took the header; a failed file write is a projection warning, never the caller's error.
 		if (this.headerWrite === undefined) {
+			const mirror = this.fileEntries;
 			const write = (
 				durable
 					? this._writeHeaderAsync(sessionFile).then(
 							() => durable.recordWhole(sessionFile),
-							(error: unknown) => durable.projectionFailed(sessionFile, error),
+							(error: unknown) => {
+								if (this.fileEntries === mirror && this.sessionFile === sessionFile)
+									this.adoptionFailure = error;
+								durable.projectionFailed(sessionFile, error);
+							},
 						)
 					: this._writeHeaderAsync(sessionFile)
 			).finally(() => {
@@ -2256,10 +2411,16 @@ export class SessionManager {
 	async transcriptCommitted(): Promise<void> {
 		if (!this.persist || !this.sessionFile) return;
 		// The header write appends everything buffered behind it before it counts as flushed; it rejects when it failed.
-		while (this.headerWrite !== undefined) await this.headerWrite;
-		if (!this.flushed) {
+		for (;;) {
+			while (this.headerWrite !== undefined) await this.headerWrite;
+			const checks = this.pendingSettlementChecks.get(this.fileEntries);
+			if (!checks?.size) break;
+			await Promise.all(checks);
+		}
+		const failure = this.rejectedSettlementMirrors.get(this.fileEntries);
+		if (failure || !this.flushed) {
 			throw new Error("transcript_not_committed: the session file holds none of these entries yet", {
-				cause: this.adoptionFailure,
+				cause: failure?.cause ?? this.adoptionFailure,
 			});
 		}
 	}
@@ -2280,6 +2441,7 @@ export class SessionManager {
 		if (this.ownedHeaderFile !== this.sessionFile) return false;
 		if (!this.fileEntries.every(isDisposableEntry)) return false;
 		await rm(this.sessionFile, { force: true });
+		this._installReceiptReader();
 		this.ownedHeaderFile = undefined;
 		this.flushed = false;
 		this.transcriptFile.reset();
@@ -2290,21 +2452,30 @@ export class SessionManager {
 		this.writeFence.assertOwned(sessionFile);
 		reserveSessionWrite(sessionFile);
 		const entries = this.fileEntries;
-		const pass = new TranscriptWritePass();
-		const serialize = (batch: readonly FileEntry[]): Buffer =>
-			pass.batch(batch, batch.map((e) => `${this._transcriptEntryBytes(e)}\n`), this.settlementWrites);
+		const pass = new TranscriptWritePass(this.settlementWrites);
+		const serialize = (batch: readonly FileEntry[], append = false): Buffer =>
+			pass.batch(
+				batch,
+				batch.map((e) => `${this._transcriptEntryBytes(e)}\n`),
+				append,
+			);
 		let written = 0;
-		let handle: FileHandle | undefined = await open(sessionFile, "wx");
+		let handle: FileHandle | undefined = await open(sessionFile, "ax");
 		let initialDev: bigint;
 		let initialIno: bigint;
 		try {
 			const stat = await handle.stat({ bigint: true });
 			initialDev = stat.dev;
 			initialIno = stat.ino;
+			if (this.fileEntries === entries && this.sessionFile === sessionFile) {
+				this._installReceiptReader(sessionFile);
+				pass.reader = this.receiptReader;
+				await this.receiptReader?.opened;
+			}
 			while (written < entries.length) {
 				const batch = entries.slice(written);
 				written += batch.length;
-				const payload = serialize(batch);
+				const payload = serialize(batch, batch[0]?.type !== "session");
 				await handle.writeFile(payload);
 			}
 			const closing = handle;
@@ -2321,7 +2492,10 @@ export class SessionManager {
 		}
 		while (this.sessionFile === sessionFile && this.fileEntries === entries) {
 			try {
-				await verifyTranscriptWrites(sessionFile, pass.records, { dev: initialDev, ino: initialIno });
+				await verifyTranscriptWrites(sessionFile, pass.records, {
+					identity: { dev: initialDev, ino: initialIno },
+					reader: pass.reader,
+				});
 			} catch (cause) {
 				if (this.sessionFile === sessionFile && this.fileEntries === entries) this.adoptionFailure = cause;
 				throw cause;
@@ -2330,11 +2504,19 @@ export class SessionManager {
 			if (written >= entries.length) break;
 			const batch = entries.slice(written);
 			written += batch.length;
-			const payload = serialize(batch);
+			const payload = serialize(batch, true);
+			// A peer may append after the exclusive-create descriptor closes. Append at
+			// the kernel's EOF, but only to the file we created; never unlink a peer's file.
+			const append = await open(
+				sessionFile,
+				constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+			);
 			try {
-				await appendFile(sessionFile, payload);
-			} catch (error) {
-				return discardFailedFirstFlushAsync(sessionFile, undefined, error);
+				const target = await append.stat({ bigint: true });
+				if (target.dev !== initialDev || target.ino !== initialIno) throw new SessionFileReplacedError(sessionFile);
+				await append.writeFile(payload);
+			} finally {
+				await append.close();
 			}
 		}
 		// Synchronous with the last check above: no entry can land between it and the flag.
@@ -2357,9 +2539,12 @@ export class SessionManager {
 	 */
 	private async _adoptHeaderAsync(sessionFile: string, adopted: SessionHeader, collision: unknown): Promise<void> {
 		const entries = this.fileEntries;
-		const pass = new TranscriptWritePass();
+		const pass = new TranscriptWritePass(this.settlementWrites);
 		const serialize = (batch: readonly FileEntry[]): Buffer =>
-			pass.batch(batch, batch.map((e) => `${this._transcriptEntryBytes(e)}\n`), this.settlementWrites);
+			pass.batch(
+				batch,
+				batch.map((e) => `${this._transcriptEntryBytes(e)}\n`),
+			);
 		let handle: FileHandle | undefined;
 		let failure: unknown;
 		let written = 1;
@@ -2387,6 +2572,11 @@ export class SessionManager {
 					pass.end = size;
 					initialDev = stat.dev;
 					initialIno = stat.ino;
+					if (this.fileEntries === entries && this.sessionFile === sessionFile) {
+						this._installReceiptReader(sessionFile);
+						pass.reader = this.receiptReader;
+						await this.receiptReader?.opened;
+					}
 				} else if (stat.dev !== initialDev || stat.ino !== initialIno) {
 					throw new SessionFileReplacedError(sessionFile);
 				}
@@ -2411,7 +2601,7 @@ export class SessionManager {
 				if (written < entries.length) {
 					continue;
 				}
-				await verifyTranscriptWrites(sessionFile, pass.records, stat);
+				await verifyTranscriptWrites(sessionFile, pass.records, { identity: stat, reader: pass.reader });
 				if (this.sessionFile !== sessionFile || this.fileEntries !== entries || written >= entries.length) {
 					break;
 				}
@@ -2546,9 +2736,11 @@ export class SessionManager {
 
 		// An asynchronous header write owns the file until it finishes, and appends this entry.
 		if (this.headerWrite) return;
+		const creating = this.fileEntries;
+		const createdPath = this.sessionFile;
 		let fd: number;
 		try {
-			fd = openSync(this.sessionFile, "wx");
+			fd = openSync(createdPath, "wx+");
 		} catch (error) {
 			if (durable) {
 				this.flushed = true;
@@ -2588,8 +2780,16 @@ export class SessionManager {
 			durable.projectionFailed(this.sessionFile, failure);
 			return this._transcriptEntryBytes(entry);
 		}
-		if (this.capturesTranscriptBase) this._captureTranscriptBase(captureAndCloseFileIdentity(fd, this.sessionFile));
-		else closeSync(fd);
+		if (this.fileEntries !== creating || this.sessionFile !== createdPath) {
+			closeSync(fd);
+			throw new SessionSettlementAuthorityError();
+		}
+		const reader = new TranscriptReader(fd);
+		this._installReceiptReader(createdPath, reader);
+		if (this.capturesTranscriptBase) {
+			reader.acquire();
+			this._captureTranscriptBase(captureFileIdentity(fd, createdPath).finally(() => reader.release()));
+		}
 		this.flushed = true;
 		if (!this.capturesTranscriptBase) this.transcriptBytes = new WeakMap();
 		// Lifecycle bookkeeping created this file before any conversation, so an empty session can still discard it.
@@ -2631,8 +2831,10 @@ export class SessionManager {
 						this.writeFence.assertOwned(path);
 						reserveSessionWrite(path);
 					},
-					afterReplace: (_path, identity) => {
-						if (this.capturesTranscriptBase) this._captureTranscriptBase(Promise.resolve(identity), this.fileEntries);
+					afterReplace: (path, identity) => {
+						if (this.sessionFile === path) this._installReceiptReader(path);
+						if (this.capturesTranscriptBase)
+							this._captureTranscriptBase(Promise.resolve(identity), this.fileEntries);
 					},
 				},
 			);
@@ -2690,7 +2892,8 @@ export class SessionManager {
 		const committed = this._shareMessage(residentEntry, shareable);
 		const receipt = shareable && this.settlementWrites.get(shareable);
 		if (receipt) {
-			if (bytes !== undefined) receipt.appended = Buffer.from(`${bytes}\n`);
+			if (bytes !== undefined)
+				receipt.nameRecord({ id: entry.id, bytes: Buffer.from(`${bytes}\n`) }, this.receiptReader);
 			else this.settlementWrites.set(committed, receipt);
 		}
 		this._commitEntry(committed);
@@ -3015,6 +3218,7 @@ export class SessionManager {
 	 * is untouched - it is the authority the next reader loads from. Idempotent.
 	 */
 	dispose(): void {
+		this._installReceiptReader();
 		const disposal = this.disposal;
 		this.disposal = new AbortController();
 		disposal.abort(new SessionDisposedError());
@@ -4054,7 +4258,7 @@ export class SessionManager {
 			: undefined;
 		const header = discovery.header ?? headerOf(preloadedFileEntries);
 		const { cwd, dir } = openLocation(resolvedPath, sessionDir, cwdOverride, header);
-		return new SessionManager(cwd, dir, resolvedPath, true, options, preloadedFileEntries);
+		return new SessionManager(cwd, dir, resolvedPath, true, options, preloadedFileEntries, discovery.reader);
 	}
 
 	/**
@@ -4079,7 +4283,7 @@ export class SessionManager {
 		const { cwd, dir } = openLocation(resolvedPath, sessionDir, cwdOverride, header);
 		const manager = new SessionManager(cwd, dir, resolvedPath, true, options, DEFERRED_FILE_LOAD);
 		try {
-			await manager._setSessionFileAsync(resolvedPath, preloadedFileEntries, options, slicer);
+			await manager._setSessionFileAsync(resolvedPath, preloadedFileEntries, options, slicer, discovery.reader);
 		} catch (error) {
 			manager.dispose();
 			throw error;
