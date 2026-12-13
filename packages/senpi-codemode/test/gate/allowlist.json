@@ -8592,6 +8592,17 @@
 			],
 			"reason": "senpi#8616 (omo#16652): the python version probe reports a timeout distinctly from a missing interpreter and re-probes once after a cold-start timeout, never after a fast ENOENT. The five new contracts drive the detector with an injected probe and check execFile timeout recognition. The probe and its timeout classification moved out of detect.ts into the new src/interpreters/version-probe.ts, which the extension and first-kernel import graphs now load through detect.ts. No prompt or schema changes.",
 			"changes": []
+		},
+		"senpi#8621": {
+			"additions": [
+				"legacyContracts/test/completion-handler.test.ts/completion() handler smol and slow tiers smol picks middle-model when the scope leaves out the cheapest model",
+				"legacyContracts/test/completion-handler.test.ts/completion() handler smol and slow tiers slow picks middle-model when the scope leaves out the costliest model",
+				"legacyContracts/test/completion-handler.test.ts/completion() handler smol and slow tiers smol picks expensive-model when a scoped model has no credentials",
+				"legacyContracts/test/completion-handler.test.ts/completion() handler smol and slow tiers rejects a tier without sending a request when no scoped model has credentials",
+				"legacyContracts/test/completion-handler.test.ts/completion() handler smol and slow tiers refuses a tier where the runtime has no session, whose model scope it cannot read"
+			],
+			"reason": "senpi#8621 (fixes #8620): completion()'s smol and slow tiers pick only among the session's scoped models (--models / enabledModels) that have credentials, reject a tier when none has, and refuse it where the runtime has no session to read the scope from. The five new contracts cover those cases; the two unscoped tier contracts keep their names and outcomes. No prompt, schema or import changes.",
+			"changes": []
 		}
 	}
 }
