@@ -1,3 +1,21 @@
+## 2026-12-13 - Track MCP list kinds with the cache hints (senpi#8612)
+
+### What changed
+
+- `scripts/realm-census.json` points the existing constant classification for `MCP_LIST_KINDS` at `list-cache-hints.ts`.
+
+### Why
+
+The census identifies module bindings by source path and name.
+
+### Why an extension could not handle it
+
+The repository's static check reads the census before runtime.
+
+### Expected merge conflict zones
+
+The MCP constant entry in the realm census.
+
 ## 2026-12-13 - Defer release pushes until checks finish (senpi#8596)
 
 ### What changed

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.13-3] - 2026-12-13
 
 ### Breaking Changes
 
@@ -9,6 +9,9 @@
 ### Changed
 
 ### Fixed
+
+- A goal waiting only on an unanswered question now pauses after two automatic reminders and stays paused across configuration reloads. Answer the question, send a message or run `/goal resume` to continue ([#8405](https://github.com/code-yeongyu/senpi/pull/8405))
+- An idle session no longer refreshes MCP lists every second when a server returns `ttlMs: 0`. Updates reuse unchanged servers' tool definitions ([#8612](https://github.com/code-yeongyu/senpi/pull/8612))
 
 ### Removed
 

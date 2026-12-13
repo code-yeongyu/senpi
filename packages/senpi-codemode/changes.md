@@ -1,5 +1,23 @@
 # senpi-codemode fork changes
 
+## 2026-12-13 - Match the eval environment to the selected model (senpi#8617)
+
+### What changed
+
+- The codemode extension updates the context for kernel startup on `model_select`. Each queued cell carries its model, provider and reasoning level to the interpreter, including the environment used by Bun shell commands.
+
+### Why
+
+- The session-start snapshot gave eval and its child processes stale values after switching providers, even when the first kernel started after the switch.
+
+### Why an extension could not handle it
+
+- Codemode owns the kernel launch environment and the queue. The fix lives in that extension and requires no change to the host.
+
+### Expected merge conflict zones
+
+- Codemode runtime creation, the run message schema, and cell dispatch in the JavaScript, Python, Ruby and Julia kernels.
+
 ## 2026-12-05 - Correction to the "Product copy punctuation (senpi#4040)" entry (senpi#4123, PR #8162)
 
 ### What changed
