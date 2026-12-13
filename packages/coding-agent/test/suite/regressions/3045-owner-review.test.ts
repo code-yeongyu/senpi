@@ -1,6 +1,6 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { access, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readHostCrashRecords } from "../../../src/modes/rpc/host-crash-record.ts";
@@ -333,39 +333,4 @@ describe.skipIf(process.platform === "win32")("owner review regressions", () => 
 			}
 		});
 	});
-});
-
-// #7071. Generated on macOS by dori-web seatbeltRunner.command() in
-// apps/desktop/src/supervisor/sandbox/seatbelt.ts
-// at ba78a7107758edf644ab41ddda7c2d3dd01f7862. Only the canonical temporary root is replaced.
-// The launcher lives in owner/.doribot/omo, with its runtime in owner/.omo/binary-runtime and system PATH.
-const ownerProbe = join(import.meta.dirname, "../../fixtures/rpc-seatbelt-owner.ts");
-it.runIf(process.platform === "darwin")(
-	"proves the RPC owner and child under the engine Seatbelt profile",
-	async () => {
-		const template = await readFile(join(import.meta.dirname, "../../fixtures/rpc-seatbelt-engine.sb"), "utf8");
-		const root = await mkdtemp("/private/tmp/rpc-owner-");
-		try {
-			const profile = template.trimEnd().replaceAll("@ROOT@", root);
-			const home = join(root, "profiles/test/home");
-			const cwd = join(root, "profiles/test/workspace");
-			const tmp = join(home, "tmp");
-			await mkdir(tmp, { recursive: true });
-			await mkdir(cwd);
-			const bun = execFileSync("bun", ["-p", "process.execPath"], { encoding: "utf8" }).trim();
-			const result = execFileSync("/usr/bin/sandbox-exec", ["-p", profile, bun, ownerProbe], {
-				cwd,
-				env: { HOME: home, TMPDIR: tmp, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
-				encoding: "utf8",
-				timeout: 15_000,
-			});
-			expect(result.trim()).toBe("verified");
-		} finally {
-			await rm(root, { recursive: true, force: true });
-		}
-	},
-);
-
-it.runIf(process.platform === "linux")("leaves a live pid unproven when the Darwin reader is unavailable", () => {
-	expect(execFileSync("bun", [ownerProbe], { encoding: "utf8", timeout: 10_000 }).trim()).toBe("verified");
 });

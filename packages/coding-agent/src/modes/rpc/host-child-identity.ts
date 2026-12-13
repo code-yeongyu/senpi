@@ -10,7 +10,7 @@
  * not read yet is read live by the next check: a live, non-zombie process whose parent is this supervisor is its
  * child, so that live read is the baseline from then on and the check answers `ours`. An ordinary stop of a live
  * child therefore always reaches it (senpi#7525 delta review). Node has no pidfd, so parent plus start time is the
- * identity; the probe is bounded and spawns nothing on Linux and macOS Bun.
+ * identity; the probe is bounded and spawns nothing on Linux.
  *
  * The same observation is what `host status` publishes as a generation's `host { pid, osStart }` (`observeProcess`).
  */
@@ -18,12 +18,7 @@ import { type ChildProcess, execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { Readable, type Writable } from "node:stream";
-import {
-	processIsLive,
-	processStartTimeMs,
-	readDarwinProcess,
-	sameProcessStartMs,
-} from "../../utils/process-identity.ts";
+import { processIsLive, processStartTimeMs, sameProcessStartMs } from "../../utils/process-identity.ts";
 import { readProcessStartTicks } from "../../utils/process-start-identity.ts";
 import { childLivenessRecheckMs } from "./host-stop-intent.ts";
 import { errorMessage, supervisorLog } from "./host-supervisor-log.ts";
@@ -48,7 +43,7 @@ const PS_PROBE_TIMEOUT_MS = 2_000;
 export class HostChildIdentity implements ChildPresenceProbe {
 	readonly pid: number | undefined;
 	private readonly platform: NodeJS.Platform;
-	/** The child's `osStart` (`observeProcess`) as first observed: at spawn on Linux, by the first process snapshot elsewhere. */
+	/** The child's `osStart` (`observeProcess`) as first observed: at spawn on Linux, by the first ps snapshot elsewhere. */
 	private baseline: string | undefined;
 
 	/** Constructed right after spawn, while the pid can only be this child: it is not reaped before the loop turns. */
@@ -57,7 +52,7 @@ export class HostChildIdentity implements ChildPresenceProbe {
 		this.platform = platform;
 		if (pid === undefined) return;
 		if (platform === "linux") this.baseline = readProcessStartTicks(pid);
-		// The process snapshot at spawn; a failed one leaves the baseline to the next check's live read.
+		// The ps snapshot at spawn; a failed one leaves the baseline to the next check's live read.
 		else if (platform !== "win32") void this.presence();
 	}
 
@@ -65,7 +60,7 @@ export class HostChildIdentity implements ChildPresenceProbe {
 		const { pid } = this;
 		if (pid === undefined) return "gone";
 		if (this.platform === "win32") return processIsLive(pid) ? "ours" : "gone";
-		const seen = this.platform === "linux" ? procObservation(pid) : await observeProcess(pid, this.platform);
+		const seen = this.platform === "linux" ? procObservation(pid) : await psObservation(pid);
 		if (seen.kind !== "present") return seen.kind;
 		if (seen.ppid !== process.pid) return "gone";
 		return this.sameStart(seen.osStart);
@@ -104,12 +99,6 @@ export async function observeProcess(
 	platform: NodeJS.Platform = process.platform,
 ): Promise<ProcessObservation> {
 	if (platform === "win32") return { kind: "unknown" };
-	if (platform === "darwin" && process.versions.bun) {
-		const info = readDarwinProcess(pid);
-		if (info === undefined) return processIsLive(pid) ? { kind: "unknown" } : { kind: "gone" };
-		if (info.zombie) return { kind: "gone" };
-		return { kind: "present", ppid: info.ppid, osStart: info.osStart };
-	}
 	if (platform !== "linux") return psObservation(pid);
 	try {
 		return parseProcStat(await readFile(`/proc/${pid}/stat`, "utf8"));

@@ -173,15 +173,6 @@ export async function readProcessIdentity(
 	 */
 	timeZone: "UTC" = "UTC",
 ): Promise<ProcessIdentityResult> {
-	if (platform === "darwin" && process.versions.bun) {
-		const info = readDarwinProcess(pid);
-		if (info === undefined) {
-			return isLive(pid)
-				? { kind: "error", error: new Error(`cannot read process identity for live pid ${pid}`) }
-				: { kind: "absent" };
-		}
-		return info.zombie ? { kind: "absent" } : { kind: "present", identity: `${info.osStart} ${timeZone}` };
-	}
 	const command =
 		platform === "win32"
 			? {
@@ -275,7 +266,7 @@ export async function readProcessStartTime(
 /**
  * `processIsLive` minus processes that have exited but are not reaped yet (state Z): a SIGKILLed host
  * stays a zombie until its parent's loop, or init, waits on it, and `kill(pid, 0)` still succeeds for it
- * (senpi#4119). One kernel snapshot decides; a probe that fails any other way reads as running, so a
+ * (senpi#4119). One `ps` snapshot decides; a probe that fails any other way reads as running, so a
  * starved probe on a live process is never taken for a dead one (#1609).
  */
 export function processIsRunning(pid: number): boolean {
@@ -283,7 +274,6 @@ export function processIsRunning(pid: number): boolean {
 	if (process.platform === "win32") return true;
 	const zombie = kernelZombieState(pid);
 	if (zombie !== undefined) return !zombie;
-	if (process.platform === "darwin" && process.versions.bun) return true;
 	try {
 		const state = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
 		return !state.trim().startsWith("Z");
@@ -294,25 +284,22 @@ export function processIsRunning(pid: number): boolean {
 }
 
 type BunFfi = typeof import("bun:ffi");
-interface DarwinProcess {
-	readonly ppid: number;
-	readonly zombie: boolean;
-	readonly osStart: string;
-}
-type DarwinReader = (pid: number) => DarwinProcess | undefined;
+type DarwinStatus = (pid: number) => number | undefined;
 
-/** struct proc_bsdinfo on 64-bit Darwin. Read all fields from one snapshot, including pbi_start_tvsec. */
+/** `struct proc_bsdinfo`: its size and `pbi_status`, which is `SZOMB` for an exited, unreaped process. */
 const PROC_PIDTBSDINFO = 3;
 const PROC_BSDINFO_BYTES = 136;
 const PBI_STATUS_OFFSET = 4;
-const PBI_PID_OFFSET = 12;
-const PBI_PPID_OFFSET = 16;
-const PBI_START_TVSEC_OFFSET = 120;
 const SRUN = 2;
 const SZOMB = 5;
 
-let darwinReader: DarwinReader | null | undefined;
+let darwinStatus: DarwinStatus | null | undefined;
 
+/**
+ * Whether `pid` is a zombie, read from the kernel without starting a process: `/proc/<pid>/stat` on Linux, libproc
+ * `proc_pidinfo` through `bun:ffi` on macOS (oh-my-openagent#16191: a `ps` child on the engine's main thread froze
+ * it when its spawn stalled). `undefined` when the kernel cannot be asked this way; the caller then asks `ps`.
+ */
 function kernelZombieState(pid: number): boolean | undefined {
 	if (process.platform === "linux") {
 		try {
@@ -322,117 +309,34 @@ function kernelZombieState(pid: number): boolean | undefined {
 			return undefined;
 		}
 	}
-	return process.platform === "darwin" ? readDarwinProcess(pid)?.zombie : undefined;
+	if (process.platform !== "darwin") return undefined;
+	darwinStatus ??= loadDarwinStatus();
+	const status = darwinStatus?.(pid);
+	return status === undefined ? undefined : status === SZOMB;
 }
 
-/** Seatbelt refuses the setuid ps binary. A failed kernel read cannot prove ownership or death. */
-export function readDarwinProcess(pid: number): DarwinProcess | undefined {
-	if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return undefined;
-	if (darwinReader === undefined) darwinReader = loadDarwinReader();
-	return darwinReader?.(pid);
-}
-
-/** Keep the existing host status clock: C-locale lstart in UTC with single spaces. */
-function osStartUtc(date: Date): string {
-	const [weekday, day, month, year, time] = date.toUTCString().split(" ");
-	return `${weekday?.slice(0, 3)} ${month} ${Number(day)} ${time} ${year}`;
-}
-
-function loadDarwinReader(): DarwinReader | null {
+function loadDarwinStatus(): DarwinStatus | null {
 	const ffi = process.getBuiltinModule("bun:ffi") as BunFfi | undefined;
 	if (ffi === undefined) return null;
 	try {
 		const library = ffi.dlopen("libSystem.B.dylib", {
 			proc_pidinfo: {
-				args: [ffi.FFIType.i32, ffi.FFIType.i32, ffi.FFIType.u64, ffi.FFIType.ptr, ffi.FFIType.i32],
+				args: [ffi.FFIType.i32, ffi.FFIType.i32, ffi.FFIType.u32, ffi.FFIType.ptr, ffi.FFIType.i32],
 				returns: ffi.FFIType.i32,
 			},
 		});
 		const info = new Uint8Array(PROC_BSDINFO_BYTES);
 		const view = new DataView(info.buffer);
-		const read: DarwinReader = (pid) => {
+		const read: DarwinStatus = (pid) => {
+			info.fill(0);
 			const filled = library.symbols.proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, ffi.ptr(info), info.byteLength);
-			if (filled !== PROC_BSDINFO_BYTES || view.getUint32(PBI_PID_OFFSET, true) !== pid) return undefined;
-			const start = new Date(Number(view.getBigUint64(PBI_START_TVSEC_OFFSET, true)) * 1000);
-			if (!(start.getTime() > 0)) return undefined;
-			return {
-				ppid: view.getUint32(PBI_PPID_OFFSET, true),
-				zombie: view.getUint32(PBI_STATUS_OFFSET, true) === SZOMB,
-				osStart: osStartUtc(start),
-			};
+			return filled === PROC_BSDINFO_BYTES ? view.getUint32(PBI_STATUS_OFFSET, true) : undefined;
 		};
-		const self = read(process.pid);
-		if (self?.ppid !== process.ppid || view.getUint32(PBI_STATUS_OFFSET, true) !== SRUN) return null;
-		// Seatbelt permits proc_pidinfo for self but can deny it for a child after exec.
-		// Ask the kernel for just that PID, retaining the same parent, state and UTC start checks.
-		const other = createDarwinSysctlReader(ffi);
-		return (pid) => {
-			if (pid === process.pid) return read(pid);
-			const row = other?.(pid);
-			return row && { ppid: row.ppid, zombie: row.zombie, osStart: osStartUtc(new Date(row.startedAtMs)) };
-		};
+		// The offset is pinned by layout: a build that reads this running process as anything but SRUN reads nothing.
+		return read(process.pid) === SRUN ? read : null;
 	} catch {
 		return null;
 	}
-}
-
-/** `struct kinfo_proc` (darwin, 64-bit): its size, `p_starttime.tv_sec`, `p_stat` and `e_ppid`. */
-const KINFO_PROC_BYTES = 648;
-const KINFO_STARTTIME_SEC_OFFSET = 0;
-const KINFO_STAT_OFFSET = 36;
-const KINFO_PID_OFFSET = 40;
-const KINFO_PPID_OFFSET = 560;
-
-type SysctlReader = (pid: number) =>
-	| {
-			readonly ppid: number;
-			readonly startedAtMs: number;
-			readonly bootId: undefined;
-			readonly zombie: boolean;
-	  }
-	| undefined;
-
-export function createDarwinSysctlReader(ffi: BunFfi): SysctlReader | undefined {
-	let read: SysctlReader;
-	try {
-		read = darwinSysctlReader(ffi);
-	} catch {
-		return undefined;
-	}
-	// The offsets are pinned by layout, not by a header: a build whose layout moved fails this self-check and reads
-	// nothing, rather than a plausible wrong parent.
-	const self = read(process.pid);
-	return self !== undefined && self.ppid === process.ppid && !self.zombie ? read : undefined;
-}
-
-function darwinSysctlReader({ dlopen, FFIType, ptr }: BunFfi): SysctlReader {
-	const library = dlopen("libSystem.B.dylib", {
-		sysctl: {
-			args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.i32],
-			returns: FFIType.i32,
-		},
-	});
-	const row = new Uint8Array(KINFO_PROC_BYTES);
-	const view = new DataView(row.buffer);
-	const length = new Uint32Array(2);
-	const none = new Uint8Array(1);
-	return (pid) => {
-		const mib = new Int32Array([1, 14, 1, pid]); // CTL_KERN, KERN_PROC, KERN_PROC_PID
-		row.fill(0);
-		length[0] = row.byteLength;
-		length[1] = 0;
-		if (library.symbols.sysctl(ptr(mib), mib.length, ptr(row), ptr(length), ptr(none), 0) !== 0) return undefined;
-		// No such process: the kernel answers success with an empty buffer.
-		if (length[0] !== KINFO_PROC_BYTES || view.getInt32(KINFO_PID_OFFSET, true) !== pid) return undefined;
-		const startedAtMs = Number(view.getBigInt64(KINFO_STARTTIME_SEC_OFFSET, true)) * 1000;
-		if (!(startedAtMs > 0) || !Number.isFinite(new Date(startedAtMs).getTime())) return undefined;
-		return {
-			ppid: view.getInt32(KINFO_PPID_OFFSET, true),
-			startedAtMs,
-			bootId: undefined,
-			zombie: row[KINFO_STAT_OFFSET] === SZOMB,
-		};
-	};
 }
 
 export function processIsLive(pid: number): boolean {

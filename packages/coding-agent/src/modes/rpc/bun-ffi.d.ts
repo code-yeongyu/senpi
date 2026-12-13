@@ -2,7 +2,6 @@ declare module "bun:ffi" {
 	export enum FFIType {
 		i32 = 5,
 		u32 = 6,
-		u64 = 8,
 		ptr = 12,
 	}
 	export function ptr(view: NodeJS.TypedArray): number;
