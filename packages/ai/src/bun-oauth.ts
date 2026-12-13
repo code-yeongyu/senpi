@@ -2,6 +2,7 @@ import { chatgptSubscriptionOAuth } from "./auth/oauth/chatgpt-subscription.ts";
 import { cursorOAuth } from "./auth/oauth/cursor.ts";
 import { devinOAuth } from "./auth/oauth/devin.ts";
 import { githubCopilotOAuth } from "./auth/oauth/github-copilot.ts";
+import { createGoogleAntigravityOAuth } from "./auth/oauth/google-antigravity.ts";
 import { createGooglePerUserQuotaOAuth } from "./auth/oauth/google-per-user-quota.ts";
 import { kimiCodingOAuth } from "./auth/oauth/kimi-coding.ts";
 import { registerBundledOAuthFlowLoaders } from "./auth/oauth/load.ts";
@@ -24,6 +25,7 @@ export function registerBunOAuthFlows(): void {
 		cursor: () => cursorOAuth,
 		devin: () => devinOAuth,
 		radius: createRadiusOAuth,
+		googleAntigravity: createGoogleAntigravityOAuth,
 		googlePerUserQuota: createGooglePerUserQuotaOAuth,
 	});
 }

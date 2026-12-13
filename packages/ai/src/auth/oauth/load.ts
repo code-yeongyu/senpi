@@ -1,3 +1,4 @@
+import type { GoogleAntigravityOptions } from "./google-antigravity.ts";
 import type { OAuthAuth } from "../types.ts";
 import type { GooglePerUserQuotaOAuthOptions } from "./google-per-user-quota.ts";
 
@@ -23,6 +24,7 @@ type OAuthFlowLoaders = {
 	cursor: () => OAuthAuth | Promise<OAuthAuth>;
 	devin: () => OAuthAuth | Promise<OAuthAuth>;
 	radius: (options: { name: string; gateway: string }) => OAuthAuth | Promise<OAuthAuth>;
+	googleAntigravity: (options: GoogleAntigravityOptions) => OAuthAuth | Promise<OAuthAuth>;
 	googlePerUserQuota: (options: GooglePerUserQuotaOAuthOptions) => OAuthAuth | Promise<OAuthAuth>;
 };
 
@@ -97,3 +99,16 @@ export const loadGooglePerUserQuotaOAuth = async (options: GooglePerUserQuotaOAu
 		}
 	).createGooglePerUserQuotaOAuth(options);
 };
+
+export async function loadGoogleAntigravityOAuth(options: GoogleAntigravityOptions): Promise<OAuthAuth> {
+	if (bundledLoaders) return bundledLoaders.googleAntigravity(options);
+	const flow = await importOAuthModule("./google-antigravity.ts");
+	if (
+		!flow ||
+		typeof flow !== "object" ||
+		!("createGoogleAntigravityOAuth" in flow) ||
+		typeof flow.createGoogleAntigravityOAuth !== "function"
+	)
+		throw new Error("Missing Google Antigravity OAuth module");
+	return flow.createGoogleAntigravityOAuth(options);
+}

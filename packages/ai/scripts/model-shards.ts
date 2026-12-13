@@ -10,6 +10,7 @@
  */
 export const FORK_OWNED_MODEL_SHARDS: ReadonlySet<string> = new Set<string>([
 	"devin.models.ts",
+	"google-antigravity.models.ts",
 	"google-per-user-quota.models.ts",
 	"kimi-coding.models.ts",
 ]);

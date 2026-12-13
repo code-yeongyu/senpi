@@ -18,6 +18,7 @@ import { OAuthReauthorizationRequiredError, OAuthTokenEndpointError } from "../.
 import type { SecretStore } from "../secret-store.ts";
 import type { OAuthAuth, OAuthCredential, OAuthRevocationResult, ProviderAuthInteraction } from "../types.ts";
 import { startOAuthCallbackServer, waitForCallbackOrManualInput } from "./callback-server.ts";
+import { base64url, handles, sha256 } from "./google-keyring.ts";
 import { generatePKCE } from "./pkce.ts";
 
 /** The host app's own Google "Desktop app" OAuth client, approved by Google for per-user quota. */
@@ -108,12 +109,6 @@ class GooglePerUserQuotaSignInRequiredError extends OAuthReauthorizationRequired
 	}
 }
 
-function base64url(bytes: ArrayBuffer | Uint8Array): string {
-	let binary = "";
-	for (const byte of new Uint8Array(bytes)) binary += String.fromCharCode(byte);
-	return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-}
-
 function base64urlDecode(text: string): string {
 	const padded = text.replaceAll("-", "+").replaceAll("_", "/");
 	const binary = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
@@ -122,10 +117,6 @@ function base64urlDecode(text: string): string {
 
 function randomToken(byteLength: number): string {
 	return base64url(crypto.getRandomValues(new Uint8Array(byteLength)));
-}
-
-async function sha256(text: string): Promise<string> {
-	return base64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 }
 
 async function createDpopKey(): Promise<EcPrivateJwk> {
@@ -477,15 +468,6 @@ function keyringIdOf(credential: OAuthCredential): string {
 
 function grantExpiresOf(credential: OAuthCredential): number {
 	return typeof credential.grantExpires === "number" ? credential.grantExpires : 0;
-}
-
-/** Opaque, non-secret stand-ins for the tokens: they name the keyring entry and change whenever a token does. */
-async function handles(keyringId: string, secrets: KeyringSecrets): Promise<{ access: string; refresh: string }> {
-	const fingerprint = async (token: string) => (await sha256(token)).slice(0, 16);
-	return {
-		access: `keyring:${keyringId}:${await fingerprint(secrets.access)}`,
-		refresh: `keyring:${keyringId}:${await fingerprint(secrets.refresh)}`,
-	};
 }
 
 /** The Google per-user quota sign-in for the host app's own Google client. */
