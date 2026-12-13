@@ -54,7 +54,12 @@ function writeHandCatalogue(dirs: HandDirs): void {
 		join(dirs.agentDir, "models.json"),
 		JSON.stringify({
 			providers: {
-				[PROVIDER]: { baseUrl: "https://example.invalid/v1", api: "openai-completions", apiKey: "fixture-key", models },
+				[PROVIDER]: {
+					baseUrl: "https://example.invalid/v1",
+					api: "openai-completions",
+					apiKey: "fixture-key",
+					models,
+				},
 			},
 		}),
 	);
@@ -93,7 +98,10 @@ function scopeProbe(pi: ExtensionAPI): void {
 				prompt: "hi",
 				model: params.tier,
 			});
-			return { content: [{ type: "text", text: JSON.stringify({ scope, picked: completion.details.model }) }], details: {} };
+			return {
+				content: [{ type: "text", text: JSON.stringify({ scope, picked: completion.details.model }) }],
+				details: {},
+			};
 		},
 	});
 }
@@ -179,7 +187,9 @@ describe("senpi#8624: completion() tiers on a hand follow the brain session's mo
 
 		const [text] = await run([probe("c1", "smol")]);
 
-		expect(text).toContain('could not resolve the "smol" model tier: no available model is in this session\'s model scope');
+		expect(text).toContain(
+			'could not resolve the "smol" model tier: no available model is in this session\'s model scope',
+		);
 	});
 
 	it("keeps the brain's scope after the call that carried it ended", async () => {
@@ -195,7 +205,11 @@ describe("senpi#8624: completion() tiers on a hand follow the brain session's mo
 		const link = openLink();
 		startHand(link, dirs, [scopeProbe]);
 		const { messages } = await remoteHost(link).execute(
-			{ scope: { id: `scope-${crypto.randomUUID()}`, root: dirs.cwd }, calls: [probe("c1", "smol")], mode: "sequential" },
+			{
+				scope: { id: `scope-${crypto.randomUUID()}`, root: dirs.cwd },
+				calls: [probe("c1", "smol")],
+				mode: "sequential",
+			},
 			{ emit: () => {} },
 		);
 

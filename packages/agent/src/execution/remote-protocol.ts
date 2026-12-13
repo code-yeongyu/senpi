@@ -207,7 +207,9 @@ const isString = (value: unknown): value is string => typeof value === "string" 
 /** A model scope names each entry's model by provider and ID; nothing else about an entry is read to match it. */
 const isScopedModels = (value: unknown): boolean =>
 	Array.isArray(value) &&
-	value.every((entry) => isRecord(entry) && isRecord(entry.model) && isString(entry.model.provider) && isString(entry.model.id));
+	value.every(
+		(entry) => isRecord(entry) && isRecord(entry.model) && isString(entry.model.provider) && isString(entry.model.id),
+	);
 const isEpoch = (value: unknown): value is number =>
 	typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 
