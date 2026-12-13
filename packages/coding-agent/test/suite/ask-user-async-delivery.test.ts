@@ -69,7 +69,11 @@ describe("async ask-user delivery over the RPC bridge", () => {
 		expect(delivery.deliveries).toEqual([
 			{
 				content: "[Answer to question rpc-answer]\nLibrary: OAuth",
-				options: { deliverAs: "followUp", details: { origin: "ask-user-answer", requestId: "rpc-answer" } },
+				options: {
+					deliverAs: "followUp",
+					ahead: true,
+					details: { origin: "ask-user-answer", requestId: "rpc-answer" },
+				},
 			},
 		]);
 	});
@@ -92,7 +96,11 @@ describe("async ask-user delivery over the RPC bridge", () => {
 					{ type: "text", text: "[The user's comment for question rpc-steer]" },
 					{ type: "text", text: "use bun" },
 				],
-				options: { deliverAs: "steer", details: { origin: "ask-user-answer", requestId: "rpc-steer" } },
+				options: {
+					deliverAs: "steer",
+					ahead: true,
+					details: { origin: "ask-user-answer", requestId: "rpc-steer" },
+				},
 			},
 		]);
 	});
@@ -111,6 +119,7 @@ describe("async ask-user delivery over the RPC bridge", () => {
 		expect(String(delivery.deliveries[0]?.content)).toContain("[Answer to question rpc-timeout]");
 		expect(delivery.deliveries[0]?.options).toEqual({
 			deliverAs: "followUp",
+			ahead: true,
 			details: { origin: "ask-user-answer", requestId: "rpc-timeout" },
 		});
 	});

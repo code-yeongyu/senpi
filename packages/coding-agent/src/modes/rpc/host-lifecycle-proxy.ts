@@ -13,7 +13,7 @@ import type { ClientOccupancy } from "./host-client-occupancy.ts";
 import { listen as bindOwnedSocket } from "./host-socket-bind.ts";
 import { SpareHop } from "./host-spare-hop.ts";
 import { errorMessage, supervisorLog } from "./host-supervisor-log.ts";
-import { connectInternalConnection } from "./internal-channel.ts";
+import { connectInternalConnection, InternalHopBusyError } from "./internal-channel.ts";
 import { PublicRpcConnection } from "./rpc-public-auth.ts";
 import type { RpcPublicEndpoint } from "./rpc-public-key.ts";
 import {
@@ -71,6 +71,8 @@ export function createPublicProxy(options: PublicProxyOptions): Server {
 	// Half-open: the proxy ends a client after the host side ended, so a reply still in flight at the client's FIN is
 	// delivered (proxyWithAdmission bounds that wait).
 	const server = createServer({ allowHalfOpen: true }, (client) => {
+		// The engine judges by it whether this client arrived before a drain its hop may land after (senpi#5188).
+		const connectedAt = Date.now();
 		const auth = options.publicEndpoint
 			? new PublicRpcConnection(client, options.publicEndpoint, undefined, { ms: CHALLENGE_BUDGET_MS, schedule })
 			: undefined;
@@ -84,7 +86,9 @@ export function createPublicProxy(options: PublicProxyOptions): Server {
 				const socket = connectHop();
 				internal = socket;
 				return unlessUnresponsive(
-					internalKey ? connectInternalConnection(socket, internalKey) : connected(socket),
+					internalKey
+						? connectInternalConnection(socket, internalKey, { clientConnectedAt: connectedAt })
+						: connected(socket),
 					socket,
 					options.admission,
 				);
@@ -122,15 +126,19 @@ export function createPublicProxy(options: PublicProxyOptions): Server {
 				// The client never reached the host: say why, on stderr and to the client, instead of a bare reset (senpi#7388).
 				internal?.destroy();
 				const detail = errorMessage(cause);
+				// A host that answered host_busy is alive: its clients are told to retry, not that it is gone (senpi#7168).
+				const failure =
+					cause instanceof InternalHopBusyError ? { detail, retryAfterMs: cause.retryAfterMs } : { detail };
+				const answer = "retryAfterMs" in failure ? "host_busy" : "host_unavailable";
 				if (refused++ === 0) {
 					supervisorLog(
-						`connection to the host failed: ${detail}; refusing clients with host_unavailable until it succeeds again`,
+						`connection to the host failed: ${detail}; refusing clients with ${answer} until it succeeds again`,
 					);
 				}
 				if (client.destroyed || !client.writable) return detach();
 				// Refused, not attached: this connection can never reach the host, so it does not hold its idle exit (senpi#7425).
 				clients.refuse(client);
-				proxyWithAdmission(client, undefined, options.admission, auth, false, detail);
+				proxyWithAdmission(client, undefined, options.admission, auth, false, failure);
 				if (!auth) client.resume();
 			}
 		};

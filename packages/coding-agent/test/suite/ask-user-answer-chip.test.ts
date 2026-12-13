@@ -176,10 +176,15 @@ describe("ask-user answer chips", () => {
 		expect((await delivery.harness.sessionManager.buildSessionContext()).messages).toEqual(before);
 		response.resolve(answered);
 		await settled;
+		// #3785: async answers retain their frame and take priority over queued input.
 		expect(delivery.deliveries).toEqual([
 			{
 				content: frame,
-				options: { deliverAs: "followUp", details: { origin: "ask-user-answer", requestId: "chip-request" } },
+				options: {
+					deliverAs: "followUp",
+					ahead: true,
+					details: { origin: "ask-user-answer", requestId: "chip-request" },
+				},
 			},
 		]);
 	});

@@ -110,8 +110,10 @@ describe("goal loop with an async ask-user question", () => {
 		expect(world.ask.deliveries).toHaveLength(1);
 		expect(String(world.ask.deliveries[0]?.content)).toContain(TIMEOUT_MARKER);
 		expect(String(world.ask.deliveries[0]?.content)).toContain("[Answer to question call-async-timeout]");
+		// #3785: the single wake takes priority over input queued while waiting.
 		expect(world.ask.deliveries[0]?.options).toEqual({
 			deliverAs: "followUp",
+			ahead: true,
 			details: { origin: "ask-user-answer", requestId: "call-async-timeout" },
 		});
 
@@ -148,6 +150,7 @@ describe("goal loop with an async ask-user question", () => {
 				content: "[Answer to question call-async-answered]\nLibrary: OAuth",
 				options: {
 					deliverAs: "followUp",
+					ahead: true,
 					details: { origin: "ask-user-answer", requestId: "call-async-answered" },
 				},
 			},
