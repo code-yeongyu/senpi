@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import type { LinkedSignInOwner } from "../../../linked-sign-in.ts";
 import { activeBoundary } from "./auth-lane-boundary.ts";
-import { accountDirFor, type ClaudeCliLoginRead, isAccountDir, readClaudeCliLogin } from "./claude-cli-account-dir.ts";
+import { accountDirFor, isAccountDir, readClaudeCliLogin } from "./claude-cli-account-dir.ts";
 import { buildClaudeCliEnvironment } from "./claude-cli-environment.ts";
+import type { ClaudeCliKeychainRead } from "./claude-cli-keychain.ts";
 import { OwnerLoginRefreshTimeout, refreshOwnerLogin } from "./claude-cli-owner-refresh.ts";
 import { ClaudeCliTokenSourceLeak, verifyClaudeCliInitialization } from "./claude-cli-token-source.ts";
 import { sdkFailure } from "./long-context-retry.ts";
@@ -38,7 +39,7 @@ function refreshTimeoutMessage(store: OwnerLogin["store"], timeoutMs: number): s
  * and the config dir spelling it was found under: the claude CLI names the Keychain item from the config dir path as
  * spelled, never resolved, so a refresh must run under that same spelling to renew the item the owner's CLI reads.
  */
-type OwnerLogin = ClaudeCliLoginRead & { readonly store: "file" | "keychain"; readonly configDir: string };
+type OwnerLogin = ClaudeCliKeychainRead & { readonly store: "file" | "keychain"; readonly configDir: string };
 
 /** The owner's account dir: each spelling to look the Keychain item up under, the owner's own first; its real path. */
 type OwnerAccountDir = { readonly spellings: readonly string[]; readonly resolved: string };
@@ -175,8 +176,11 @@ async function prepareOwnerLogin(dir: OwnerAccountDir, run: OwnerRun, linked: bo
 function loginDigest(dir: OwnerAccountDir, login: OwnerLogin): string {
 	const digest = createHash("sha256").update(`claude-cli\0${dir.resolved}\0${login.kind}`);
 	if (login.kind === "token") digest.update(login.accessToken);
+	else if (login.kind === "unreadable" && login.modifiedAt) digest.update(login.modifiedAt);
 	return digest.digest("hex");
 }
+
+export type LoginAfterRejection = "replaced" | "opaque" | "unchanged";
 
 /** A regular account only hands the CLI its directory. A linked one needs a live access token from the
  * owner's store. Both must retire a resident process when the login changes in place (senpi#6511). */
@@ -195,9 +199,15 @@ export async function prepareClaudeLogin(owner: LinkedSignInOwner | undefined, d
 	return {
 		credentialDigest,
 		accessToken: owner && login.kind === "token" ? login.accessToken : undefined,
-		async loginReplaced() {
+		async loginAfterRejection(): Promise<LoginAfterRejection> {
 			const latest = await readOwnerLogin(dir);
-			return latest.kind === "token" && loginDigest(dir, latest) !== credentialDigest;
+			if (latest.kind === "token" && loginDigest(dir, latest) !== credentialDigest) return "replaced";
+			// A linked account must supply a readable token. Only a regular CLI can reopen its own opaque store.
+			if (!owner && (latest.kind === "unreadable" || login.kind === "unreadable")) {
+				if (latest.modifiedAt && latest.modifiedAt !== login.modifiedAt) return "replaced";
+				return "opaque";
+			}
+			return "unchanged";
 		},
 	};
 }

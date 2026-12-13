@@ -8,12 +8,14 @@ import {
 	withModelBlock,
 } from "../../../credential-pool/model-scope.ts";
 import { usageLimitResetMs } from "../../../credential-pool/reset-time.ts";
-import type { AccountSlot, AnthropicSubscriptionCredential } from "./accounts.ts";
+import { type AccountSlot, type AnthropicSubscriptionCredential, listAccounts } from "./accounts.ts";
 import { logAccountBlocked } from "./account-block-log.ts";
 import { AllAccountsBlockedError, clearExpiredBlocks } from "./affinity.ts";
+import type { LoginAfterRejection } from "./claude-cli-linked-login.ts";
 import { ColdSeedLimitError, forgetColdSeat, recordColdSeat, spentColdSeat } from "./cold-seat-budget.ts";
 import { recheckSelection, unverifiedLimitBlock } from "./limit-recheck.ts";
 import type { SdkErrorClassification } from "./errors.ts";
+import { isServableAccountSlot } from "./sign-in-again.ts";
 import { isConfirmedAccountUsageLimit, usageLimitBlockMs } from "./usage-limit-block.ts";
 
 export const MAX_RATE_LIMIT_BLOCK_MS = 48 * 60 * 60 * 1_000;
@@ -43,8 +45,8 @@ export type FailoverOptions<TEvent> = {
 	readonly accountFallback?: boolean;
 	selectFn: (accounts: readonly AccountSlot[]) => AccountSlot;
 	runAttempt: (slot: AccountSlot) => AsyncIterable<TEvent> | Promise<AsyncIterable<TEvent>>;
-	/** Did the login in the attempted CLI directory change while the request was in flight? */
-	loginReplaced?: () => boolean | Promise<boolean>;
+	/** Whether the rejected login is still current, as far as this engine can tell. */
+	loginAfterRejection?: () => LoginAfterRejection | Promise<LoginAfterRejection>;
 	classify: (error: unknown) => SdkErrorClassification;
 	store: CredentialStore;
 	providerId: string;
@@ -575,14 +577,33 @@ export async function* runFailover<TEvent>(options: FailoverOptions<TEvent>): As
 				continue;
 			}
 
-			// A 401 for the previous login says nothing about the replacement. Never block it, and never
-			// replay visible output. Share the existing single retry budget with directory replacements.
-			if (classification.kind === "auth_error" && (await options.loginReplaced?.())) {
-				if (visibleDeltaEmitted || rechecking || retriedOnStoredMaterial.has(account.name)) throw classified;
-				retriedOnStoredMaterial.add(account.name);
-				retryAccountName = account.name;
-				attempt--;
-				continue;
+			// Discarding the failed attempt closes its resident. A fresh CLI can read an opaque login
+			// even when we cannot see its rotation. Share one retry with observable login replacements.
+			if (classification.kind === "auth_error" && options.loginAfterRejection) {
+				const login = await options.loginAfterRejection();
+				const retried = retriedOnStoredMaterial.has(account.name);
+				const retryOpaque =
+					login === "opaque" &&
+					!retried &&
+					!classification.signInRequired &&
+					!/\binvalid_grant\b/i.test(errorText(error));
+				if (login === "replaced" || retryOpaque) {
+					if (visibleDeltaEmitted || rechecking || retried) throw classified;
+					if (retryOpaque) {
+						// A concurrent sign-in may also have moved the slot. Spend the single retry on its current directory.
+						const current = await options.store.read(options.providerId);
+						if (current?.type !== "oauth") throw classified;
+						const slots = listAccounts(current as AnthropicSubscriptionCredential);
+						const latest = clearExpiredBlocks(slots, now()).find((slot) => slot.name === account.name);
+						if (!latest || !isServableAccountSlot(latest) || !usable(latest, now(), options.model))
+							throw classified;
+						accounts = replaceAccount(accounts, latest);
+					}
+					retriedOnStoredMaterial.add(account.name);
+					retryAccountName = account.name;
+					attempt--;
+					continue;
+				}
 			}
 
 			const blocked = blockedAccount(account, classification, now(), attempt, baseBlockMs, error, options.model);

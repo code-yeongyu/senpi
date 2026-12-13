@@ -50,5 +50,5 @@ const auth = await prepareClaudeLogin(owner, basename(seat), {
 	signal: undefined,
 });
 assert.equal(auth.accessToken, owner ? "renewed" : undefined);
-assert.equal(await auth.loginReplaced(), false);
+assert.equal(await auth.loginAfterRejection(), "unchanged");
 console.log(auth.credentialDigest);
