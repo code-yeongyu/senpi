@@ -8567,6 +8567,19 @@
 			],
 			"reason": "senpi#8461 (Fixes #8460): with the permission core and the kill guard both on, the kill guard installs before the trusted region records its bindings, so authorized spawns and bytecode writes no longer read the guard's own wrappers as a rebinding. Adds four regression contracts in test/py-kernel-permission-kill-guard.test.ts (authorized spawn, bytecode-writing import, bytecode placement, a cell-rebound helper still refused). No prompt, schema or import changes.",
 			"changes": []
+		},
+		"senpi#8616": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/interpreters/version-probe.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/interpreters/version-probe.ts",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/Given a cold machine where the python version probe can time out When the first probe exceeds its budget and the re-probe answers, Then the interpreter is found",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/Given a cold machine where the python version probe can time out When every probe times out twice, Then the timeout is reported, not a missing interpreter",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/Given a cold machine where the python version probe can time out When a probe fails fast with ENOENT, Then it is not re-probed",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/Given a cold machine where the python version probe can time out When the configured interpreter times out twice, Then its reason names the timeout",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/isExecFileTimeout recognizes the error execFile raises after killing a child at its timeout"
+			],
+			"reason": "senpi#8616 (omo#16652): the python version probe reports a timeout distinctly from a missing interpreter and re-probes once after a cold-start timeout, never after a fast ENOENT. The five new contracts drive the detector with an injected probe and check execFile timeout recognition. The probe and its timeout classification moved out of detect.ts into the new src/interpreters/version-probe.ts, which the extension and first-kernel import graphs now load through detect.ts. No prompt or schema changes.",
+			"changes": []
 		}
 	}
 }
