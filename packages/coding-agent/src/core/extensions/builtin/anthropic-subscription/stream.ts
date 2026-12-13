@@ -34,8 +34,8 @@ import { refusalError, sdkRefusalOf } from "./refusal.ts";
 import { getSdkBoundary, loadClaudeAgentSdk, type SDKMessage, type SdkQueryHandle } from "./sdk-boundary.ts";
 import { createSessionUuid } from "./session-registry.ts";
 import { type ContinuityObservation, emitContinuityObservation } from "./session-observability.ts";
-import { forgetBinding } from "./session-reattach.ts";
-import { closeSession } from "./session-registry.ts";
+import { forgetBinding, getBinding } from "./session-reattach.ts";
+import { closeSession, getSession } from "./session-registry.ts";
 import { anthropicSubscriptionDiagnostic } from "./provider-diagnostic.ts";
 import { requireAnthropicSubscriptionCwd } from "./session-cwd.ts";
 import { residentSessionMessages } from "./session-stream.ts";
@@ -51,6 +51,7 @@ import { withAuthGuidance } from "./stream-guidance.ts";
 import { emptyOutput, errorMessage, mapStopReason, type StreamBlock, updateUsage } from "./stream-protocol.ts";
 import { toolWatch } from "./tool-watch.ts";
 import { resolveSdkTools } from "./tools.ts";
+import { projectTrustFor } from "../../../session-project-trust.ts";
 
 export const NATIVE_COMPACTION_WHILE_SENPI_OWNS =
 	'Claude Code compacted this session natively although senpi owns compaction on this lane (compactionOwner: "senpi"); the turn was stopped so only one side compacts. Run /compact, or set anthropicSubscriptionProvider.compactionOwner to "sdk" to let Claude Code compact.';
@@ -109,11 +110,12 @@ export function streamAnthropicSubscription(
 			const sessionKey = options?.sessionId ? toolWatch.sessionKey(options.sessionId) : undefined;
 			if (sessionKey) toolWatch.reconcileWithContext(sessionKey, context);
 			const toolWatchNote = toolWatch.buildPromptNote(sessionKey, context, resolvedTools.customToolNameToSdk);
-			const providerSettings = loadAnthropicSubscriptionProviderSettingsFromDisk(cwd);
+			const projectTrusted = projectTrustFor({ sessionId: options?.sessionId, cwd });
+			const providerSettings = loadAnthropicSubscriptionProviderSettingsFromDisk(cwd, projectTrusted);
 			// The effective `env` block of the settings files this stream's queries load (senpi#2988 item 4): a
 			// lifetime set there is what Claude Code will actually use, so the pin must see it. Resolved once per
 			// stream; the pin only receives it for attempts whose settingSources are non-empty.
-			const settingsEnv = await resolveQuerySettingsEnv(cwd, providerSettings);
+			const settingsEnv = await resolveQuerySettingsEnv(cwd, providerSettings, projectTrusted);
 			const senpiOwnsCompaction = resolveCompactionOwner(providerSettings) === "senpi";
 			const toolLessRequest = options?.toolChoice === "none";
 			const mcpServers = toolLessRequest ? undefined : await buildCustomToolServers(resolvedTools.customTools);
@@ -243,6 +245,15 @@ export function streamAnthropicSubscription(
 					sessionId: affinityKey,
 					model: model.id,
 					pinnedAccount: getSessionClaudeAccountPin(options?.sessionId),
+					// This branch serves non-main requests (summary/compact and every other non-main request) as well as
+					// main turns with no resident session (resumeMode "off" or no session id): prefer the live session's
+					// account, or a restored binding's, exactly like the resident path does (senpi#2987).
+					...(options?.sessionId === undefined
+						? {}
+						: {
+								preferredAccount:
+									getSession(options.sessionId)?.accountName ?? getBinding(options.sessionId)?.accountName,
+							}),
 					onQuery: (query) => {
 						sdkQuery = query;
 						if (wasAborted) requestAbort();

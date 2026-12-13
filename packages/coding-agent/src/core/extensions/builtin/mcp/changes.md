@@ -1,3 +1,112 @@
+## 2026-12-12 - The MCP grants lock stays when its owner token cannot be read (senpi#6431)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/env-grants-store.ts`: once a writer has its owner token, `ownerCheckedFs` removes the grants lock only after a successful, matching read of that token. A read that fails with anything but `ENOENT` keeps the lock: release passes the read error to the lock library's callback (the write rejects with it), and the exit-time `rmdirSync` throws it before removing anything. `ENOENT` and a mismatched token still read as taken over.
+
+### Why
+
+- A non-`ENOENT` read failure (for example `EIO`) was treated as "still ours", so both removal paths deleted the lock without proving ownership and could remove the next writer's lock (the #6428 race the owner token exists to stop).
+
+### Why an extension could not handle it
+
+- The grants store is engine code, vendored into oh-my-openagent; the lock lives inside it.
+
+### Expected merge conflict zones
+
+- LOW: `ownerCheckedFs` in `env-grants-store.ts`.
+
+## 2026-12-12 - MCP registration keeps other extensions' `mcp_`-prefixed tools active (senpi#8546)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/expose/tier-b.ts`: `registerMcpTierBTools` records every name it registers on a session (full definitions, proxy gateways, utility tools) and, when it rebuilds the active set, removes only recorded names it no longer manages. The `mcp_` prefix test (`isLegacyMcpRegistrationName`) and the previous-generation-only record it complemented are gone.
+
+### Why
+
+- The prefix test treated every active `mcp_*` name as MCP's, so a tool another extension registered under that prefix (an `mcp__vendor__*` bridge) was deactivated at startup, on each server connect and on the per-turn catalog refresh; its next by-name call answered `Tool <name> not found`.
+- The session never keeps an unregistered name active, so the record covers every stale MCP name. A name MCP registered stays MCP's after it leaves the catalog, so a stale name re-activated outside MCP is still removed on the next registration.
+
+### Why an extension could not handle it
+
+- The active-set rebuild is the builtin MCP extension's own registration.
+
+### Expected merge conflict zones
+
+- LOW: the owned-name record and the `currentBase` filter in `registerMcpTierBTools`.
+
+## 2026-12-11 - @mcp resource bodies are inserted literally (senpi#8542)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/resources.ts`: `expandMcpResourceMentions` inserts the `<mcp-resource>` block through a replacer function.
+
+### Why
+
+- `String.prototype.replace` / `replaceAll` with a string value expands `$&`, `$'`, `` $` `` and `$$` (ECMAScript `GetSubstitution`), so text this code does not author was rewritten on insertion (senpi#8542).
+
+### Why an extension could not handle it
+
+- The substitution happens inside this module before any hook sees the result.
+
+### Expected merge conflict zones
+
+- LOW: the one changed call per file.
+
+## 2026-12-05 - Owner-checked release for the MCP grants lock (senpi#6431)
+
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/mcp/env-grants-store.ts` writes a random owner token beside the grants lock directory right after acquiring, and removes the directory (on release and at process exit) only while that token is still this writer's; otherwise the lock reads as lost. `update()` takes the lock through the internal `lockGrantsFile`. Re-lands the mechanism of the closed #6468.
+
+### Why
+- proper-lockfile removes a lock by path and never checks that it is still the holder's, so a writer taken over after going stale could delete the next writer's lock (the #6428 race).
+
+### Why an extension could not handle it
+- The grants store is engine code, vendored into oh-my-openagent; the lock lives inside it.
+
+### Expected merge conflict zones
+- `packages/coding-agent/src/core/extensions/builtin/mcp/env-grants-store.ts`: `update()`'s lock acquisition and release, and the new `ownerCheckedFs` / `lockGrantsFile` at the end of the file.
+
+## 2026-12-08 - An untrusted project's skill starts no MCP server (senpi#8433)
+
+### What changed
+
+- `skill-server.ts`: `untrustedSkillServerRefusal(skillName, name)` (prefix `UNTRUSTED_SKILL_SERVER_REFUSAL_PREFIX`) says why the server did not start and how to trust the project. `resolveSkillMcpServer` returns it, with no server, for any untrusted source; an untrusted stdio declaration is no longer resolved with literal values.
+- `service.ts`: `attachSkillMcpServers` refuses every server declared by a project skill while the declaring session's project is untrusted, before any reference check, resolve or spawn, on every call (each turn's re-read of the skills), once-per-session warning. The untrusted branch of the withheld-env notice is gone.
+- `project-skill-policy.ts`: `prepareProjectSkillServer` and its authority's `resolve` (each connect) throw a non-retriable `ConnectError` with the same refusal while the project is untrusted, so a server attached while trusted does not start after trust is withdrawn. The check needs both the attach-time decision and the session's live `isProjectTrusted()`: the attach-time value alone missed trust withdrawn later in the session, and a reconnect respawned the server (LEAD security read).
+- `index.ts`: the refusal is shown to the person once per session with `ctx.ui.notify` (warning).
+
+### Why
+
+- The security read of #8433 reproduced an untrusted skill starting an attacker stdio server: a root or non-SKILL.md markdown skill with a sibling `mcp.json`, and `mcp:` frontmatter or an `mcp.json` added after the skill loaded as plain text (re-read every turn). `attachSkillMcpServers` only withheld environment for an untrusted project; it refused nothing.
+
+### Why an extension could not handle it
+
+- The skill MCP attach and resolve paths are this builtin's own.
+
+### Expected merge conflict zones
+
+- MEDIUM: the project branch of `attachSkillMcpServers` in `service.ts`; `prepareProjectSkillServer` in `project-skill-policy.ts`.
+- LOW: `resolveSkillMcpServer` / `declareForTrust` in `skill-server.ts`; the skill warning loop in `index.ts`.
+
+## 2026-12-07 - Document nonblocking MCP startup and catalog reuse
+
+### What changed
+
+- `packages/coding-agent/docs/mcp.md`: document that `startupTimeoutMs` and `SENPI_MCP_STARTUP_TIMEOUT_MS` do not affect first-turn admission, and explain catalog reuse for unauthenticated HTTP servers.
+
+### Why
+
+- Since senpi#2843, a turn uses matching cached tools without waiting for remote discovery. OAuth autodetection without a stored grant does not supply a matching credential identity; `auth: false` declares an unauthenticated server explicitly.
+
+### Why an extension could not handle it
+
+- This documents the built-in client's existing behavior; no runtime change is needed.
+
+### Expected merge conflict zones
+
+- LOW: startup, authentication, and troubleshooting in `packages/coding-agent/docs/mcp.md`.
+
 ## 2026-12-05 - Declare the target for read-time MCP skill reveal (#8087)
 
 ### What changed
