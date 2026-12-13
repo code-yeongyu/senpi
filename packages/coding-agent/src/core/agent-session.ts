@@ -8982,6 +8982,8 @@ export class AgentSession {
 						customType: HELD_INPUT_ENTRY,
 						content: input.images === undefined ? text : [{ type: "text", text }, ...input.images],
 						display: true,
+						// The delivered message keeps the held input's own metadata (senpi#3888: an ask-user answer's origin).
+						...(input.details === undefined ? {} : { details: input.details }),
 						timestamp,
 					}),
 				);
