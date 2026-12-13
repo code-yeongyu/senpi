@@ -9,7 +9,7 @@ const execFileAsync = promisify(execFile);
 // #16652) can exceed it once, so a timed-out probe gets exactly one re-probe,
 // which then hits warm caches. Any other failure is final. The worst case per
 // candidate is therefore two budgets.
-export const probeTimeoutMs = 3_000;
+const probeTimeoutMs = 3_000;
 
 export interface ExecFileProbeOptions {
 	readonly timeoutMs: number;
