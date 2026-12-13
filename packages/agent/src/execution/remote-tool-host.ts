@@ -6,7 +6,7 @@ import type { DeviceFiles } from "./device-files.ts";
 import { createRemoteDeviceFiles } from "./remote-device-files.ts";
 import type { PlaneHandler } from "./plane.ts";
 import { createHandLink, type HandReply, type OpenScopeResult } from "./remote-link.ts";
-import type { RemoteInvoke, RemoteTerminal, RemoteToolResult } from "./remote-protocol.ts";
+import type { RemoteInvoke, RemoteScopedModel, RemoteTerminal, RemoteToolResult } from "./remote-protocol.ts";
 import type { ExecutionScope, ToolHost, ToolHostCall, ToolHostOptions, ToolHostResult } from "./tool-host.ts";
 
 /**
@@ -62,6 +62,8 @@ export interface RemoteToolHostOptions {
 	readonly promptSurface?: () => string | undefined;
 	/** Whether the session's client shows a page inline, read for each batch and sent with every call (senpi#6346). */
 	readonly inlineHtml?: () => boolean;
+	/** The session's model scope, read for each batch and sent with every call of it (senpi#8624). */
+	readonly scopedModels?: () => readonly RemoteScopedModel[];
 }
 
 function errorResult(text: string): RemoteToolResult {
@@ -143,6 +145,7 @@ export function createRemoteToolHost(options: RemoteToolHostOptions): ToolHost &
 			const { turn } = call;
 			const promptSurface = options.promptSurface?.();
 			const inlineHtml = options.inlineHtml?.();
+			const scopedModels = options.scopedModels?.();
 			const invokeOf = (raw: AgentToolCall, index: number): RemoteInvoke => ({
 				kind: "invoke",
 				executionId: turn === undefined ? mintId() : remoteExecutionId(call.scope, turn, index, raw.id),
@@ -155,6 +158,7 @@ export function createRemoteToolHost(options: RemoteToolHostOptions): ToolHost &
 				...(options.sessionRef === undefined ? {} : { sessionRef: options.sessionRef }),
 				...(promptSurface === undefined ? {} : { promptSurface }),
 				...(inlineHtml === undefined ? {} : { inlineHtml }),
+				...(scopedModels === undefined ? {} : { scopedModels }),
 			});
 			const finish = async (raw: AgentToolCall, result: RemoteToolResult): Promise<RemoteToolResult> => {
 				await emit({
