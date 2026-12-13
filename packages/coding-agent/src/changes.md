@@ -1,3 +1,39 @@
+## 2026-12-11 - Source-resolver wildcards are inserted literally (senpi#8542)
+
+### What changed
+
+- `packages/coding-agent/src/experimental/source-resolver.ts`: the matched wildcard replaces `*` through a replacer function.
+
+### Why
+
+- `String.prototype.replace` / `replaceAll` with a string value expands `$&`, `$'`, `` $` `` and `$$` (ECMAScript `GetSubstitution`), so text this code does not author was rewritten on insertion (senpi#8542).
+
+### Why an extension could not handle it
+
+- The substitution happens inside this module before any hook sees the result.
+
+### Expected merge conflict zones
+
+- LOW: the one changed call per file.
+
+## 2026-12-11 - The test-run guard also protects the home the harness recorded (senpi#8527)
+
+### What changed
+
+- `packages/coding-agent/src/config.ts`: `guardedHomes` returns the guard's own account lookup plus `SENPI_TEST_AGENT_DIR_GUARD_HOME` when the test harness set it, and `isInRealConfigDirInTests` refuses a path inside a config directory of either home.
+
+### Why
+
+- Bun answers `$HOME` for `os.userInfo().homedir`, so in a Bun process a redirected `HOME` made the guard protect the temp home and miss the real account's config directory. The module may not spawn a child to ask, so the harness records the home and the guard reads it.
+
+### Why an extension could not handle it
+
+- The guard runs inside `getAgentDir()` and the settings writer, before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the test-run guard block of `config.ts` is fork-only.
+
 ## 2026-12-11 - The test-run config-dir guard folds case in every guarded process (senpi#8526)
 
 ### What changed

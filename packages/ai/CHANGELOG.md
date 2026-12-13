@@ -1,14 +1,20 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.13] - 2026-12-13
 
 ### Breaking Changes
 
 ### Added
 
+- GPT-6.3 Astra on OpenAI and the ChatGPT subscription (with a Fast variant), Azure OpenAI, Cloudflare AI Gateway, OpenCode, OpenRouter, Vercel AI Gateway and Venice ([#8564](https://github.com/code-yeongyu/senpi/pull/8564))
+
 ### Changed
 
 ### Fixed
+
+- ChatGPT-subscription (Codex) requests send the system prompt as the leading developer item, so GPT-6.2 models such as gpt-6.2-astra reuse the cached prompt prefix instead of re-reading it every turn ([#8572](https://github.com/code-yeongyu/senpi/pull/8572))
+- Model switches no longer teach the old tool action header. A complete copied call to an active tool at the end of an answer now becomes a tool event on the affected adapters ([#8576](https://github.com/code-yeongyu/senpi/pull/8576)).
+- Chat Completions callers can omit the empty tools array when replaying tool results and disable thinking on supported endpoints ([#8587](https://github.com/code-yeongyu/senpi/pull/8587)).
 
 ### Removed
 

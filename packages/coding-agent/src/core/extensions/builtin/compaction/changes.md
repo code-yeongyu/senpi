@@ -1,3 +1,45 @@
+## 2026-12-12 - Keep tool calls and thinking from displacing compaction summaries
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts` omits tool declarations from the first request. Anthropic Messages receives only schemas needed for tool history, with new calls forbidden. The token estimate counts the same schemas.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative.ts` stops replaying a tool-only response. The empty-stop retry keeps numeric thinking limits.
+- Numeric thinking budgets use at most half the output allowance and at most 2,048 tokens. When the provider only accepts effort levels, the summary requests disabled thinking or the lowest supported effort. Mandatory effort has no guaranteed token split.
+
+### Why
+
+- Relays can ignore `tool_choice: none` while tools are available (#8583). Reasoning can also consume the whole output allowance before the model writes summary text (#8585).
+
+### Why an extension could not handle it
+
+- The builtin compaction extension selects the summary model and constructs each attempt. Its hooks do not expose the retry state to other extensions.
+
+### Expected merge conflict zones
+
+- The request context and stream options in `generateSummaryMessage` and the empty-summary branch in `runExtensionCompaction`.
+
+## 2026-12-11 - Update prompt placeholders are substituted in one pass with literal values
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/prompts.ts`: the update variant fills `{{previousSummary}}` and `{{taskIntentInstruction}}` through `replaceUpdatePlaceholders`, a single-pass callback replacer, instead of chained `.replace(placeholder, value)` calls.
+- The `<task-intent>` anchor is built by `buildTaskIntentUpdateAnchor` from a template literal; `TASK_INTENT_UPDATE_ANCHOR_CLAUDE` and `TASK_INTENT_UPDATE_ANCHOR_GPT` (byte-identical) are replaced by `TASK_INTENT_UPDATE_ANCHOR_SUFFIX`.
+- `mergeTaskIntent` passes its instruction through a replacer function.
+
+### Why
+
+- A string replacement value makes `String.prototype.replace` expand `$'`, `$``, `$&` and `$$` (ECMAScript `GetSubstitution`). In `previousSummary`, `$'` spliced `</previous-summary>` plus the whole update instruction block into the middle of the summary, so the next compaction received a truncated summary. `$$` silently collapsed in quoted shell and code.
+- `taskIntent` went through two string replacements, so `$$'` became `$'` in pass one and spliced the PASS 2 block inside `<task-intent>` in pass two, bypassing `sanitizeTaskIntent`.
+- Each chained `.replace` rescanned text produced by the previous one, so a `taskIntent` holding `{{previousSummary}}` or `$$&` was expanded a second time. A single pass over the template cannot re-scan substituted values.
+
+### Why an extension could not handle it
+
+- `buildPrompt` is a module-private function of the builtin compaction extension; no hook exposes the assembled update prompt before it is sent, and the summarization request is built inside `runExtensionCompaction`.
+
+### Expected merge conflict zones
+
+- `prompts.ts`: the `case "update"` branch of `buildUserPrompt`, the `TASK_INTENT_UPDATE_ANCHOR_*` constants and `mergeTaskIntent`. Low risk; the file was unchanged on `origin/main` between `d01566a739` and `187377302c`.
+
 ## 2026-12-08 - Model usability verdict counts the kept first user message (senpi#8411)
 
 ### What changed

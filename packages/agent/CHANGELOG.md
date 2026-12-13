@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.13] - 2026-12-13
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Prompt template arguments containing `$&`, `$'`, `$`` or `$$` are inserted literally into `$ARGUMENTS` and `$@`, and substituted arguments are never rescanned for placeholders ([#8542](https://github.com/code-yeongyu/senpi/issues/8542)).
 
 ### Removed
 

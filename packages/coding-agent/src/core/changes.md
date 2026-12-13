@@ -1,3 +1,125 @@
+## 2026-12-13 - Share the macOS kernel process reader with the supervisor (#8593)
+
+### What changed
+
+- `packages/coding-agent/src/core/kernel-process-identity.ts` now uses the shared sysctl reader in utils. It checks the record size, returned PID and start time before accepting a record.
+
+### Why
+
+- Seatbelt can deny proc_pidinfo for a child after exec. The supervisor needs the same per-PID kernel lookup as the session owner check.
+
+### Why an extension could not handle it
+
+- The supervisor must establish ownership before the session and its extensions start.
+
+### Expected merge conflict zones
+
+- LOW in the Darwin reader initialization.
+
+## 2026-12-12 - Release RPC store locks synchronously and reuse the resolved holder path (senpi#8591)
+
+### What changed
+
+- `packages/coding-agent/src/core/file-lock.ts` keys each routed lock by its directory and captures its identity during acquisition. Heartbeats refresh the expected timestamp. Release checks ownership and removes the directory before returning.
+- `packages/coding-agent/src/core/auth-storage.ts`, `packages/coding-agent/src/core/settings-manager.ts` and `packages/coding-agent/src/core/trust-manager.ts` use the command's lock policy when present. Standalone callers retain synchronous owner tokens.
+- `packages/coding-agent/src/core/session-holders.ts` passes the file resolved for the holder directory to the record repair watcher.
+
+### Why
+
+The shared host repeated a moved-path lookup and did extra synchronous work to publish lock tokens. Deferring release could leave project trust locked after a hook update. A heartbeat could also make the owner mistake its own directory for a replacement.
+
+### Why an extension could not handle it
+
+Core storage and holder publication run before extensions can intervene.
+
+### Expected merge conflict zones
+
+Lock acquisition in the three stores, owner checks in `file-lock.ts` and the return type of `holdersDir`.
+
+## 2026-12-12 - The remaining sync lock callers release only while their owner token is their own (senpi#6431)
+
+### What changed
+
+- `packages/coding-agent/src/core/file-lock.ts`: `lockSyncOwnerChecked(path, options)` is the synchronous counterpart of `lockWithLossHandling`. It writes a random owner token beside the lock directory right after acquiring, and through the existing `ownerCheckedFs` the library's `rmdirSync` release removes the lock only while that token is still this holder's.
+- `packages/coding-agent/src/core/auth-storage.ts`: `FileAuthStorageBackend.acquireLockSyncWithRetry` locks through `lockSyncOwnerChecked` instead of `lockfile.lockSync`; options unchanged.
+- `packages/coding-agent/src/core/settings-manager.ts`: `FileSettingsStorage.tryAcquireLockSync` and `acquireLockSyncWithRetry` lock through `lockSyncOwnerChecked`; options unchanged.
+- `packages/coding-agent/src/core/trust-manager.ts`: `lockTrustDirSync` locks through `lockSyncOwnerChecked`; options unchanged.
+
+### Why
+
+- proper-lockfile removes a lock by path on release. A sync holder whose process stalled past the stale bound inside its critical section and was taken over deleted the next holder's lock on release, so a third caller could take it mid-write (the #6428 race, left open for the sync callers by #6430).
+
+### Why an extension could not handle it
+
+- Credential, settings and trust storage locking is core persistence that runs before and outside any extension.
+
+### Expected merge conflict zones
+
+- LOW: the `lockfile.lockSync` call sites in the files above and their `proper-lockfile` import lines.
+
+## 2026-12-12 - Opt-in hop past a model configuration error to another designated model (senpi#8557)
+
+### What changed
+
+- `packages/coding-agent/src/core/retry-fallback/settings.ts`: new `retry.modelConfigFallback` (default `false`), resolved by `resolveRetryFallbackSettings`.
+- `packages/coding-agent/src/core/retry-fallback/controller-types.ts`: `FallbackSettings.modelConfigFallback` (optional; absent means off).
+- `packages/coding-agent/src/core/retry-fallback/controller.ts`: `canHopModelConfigFailure()` is true only with the setting on and a usable rung on another provider or another model id. `tryFallback` takes `failure.modelConfig`; for that walk, every rescan included, no rung of the failing model is a candidate, so a context-admission refusal of the other model never falls through to the failing model at another thinking level. The eligibility check scans with the same exclusion.
+- `packages/coding-agent/src/core/retry-fallback/candidates.ts`: the `isModelSkipped` filter becomes `skippedModel`, which returns the skip reason (`network-blip` or `model-config`).
+- `packages/coding-agent/src/core/agent-session.ts`: `_isHardErrorFallbackEligible` admits a model configuration error only when `canHopModelConfigFailure()` allows it, and the hard-error walk passes `modelConfig: true` for one; the `model_config_error` report now runs before the `continued` return, so a hop that handles the turn still reports it.
+- `packages/coding-agent/src/core/agent-session-runtime.ts`: `SessionRetryFallbackProfile.modelConfigFallback` (optional) is applied with the session's chain, and `setRetryFallback` keeps it in the profile copy it applies.
+- `packages/coding-agent/src/core/settings-misplaced-keys.ts`: the new `retry` key is listed for the misplaced-key warning.
+
+### Why
+
+- A gateway that still routes a model but has no account with capacity answers `unknown provider for model`, which senpi#4282 classifies as a model configuration error and never falls back. A caller that designates every rung itself (an omo task child) loses the turn even when the next rung is another model; after a tool ran it cannot restart the prompt without re-running the tool (omo#10832). Off by default keeps senpi#4282 for everyone else.
+
+### Why an extension could not handle it
+
+- Fallback eligibility and the turn's retry ownership live in `AgentSession`; an extension sees the failed turn only after the session ended it.
+
+### Expected merge conflict zones
+
+- LOW: the model-config clause in `_isHardErrorFallbackEligible` and the report placement after the retry dispatch in `agent-session.ts`.
+
+## 2026-12-11 - Export template and redaction markers insert values literally (senpi#8542)
+
+### What changed
+
+- `packages/coding-agent/src/core/export-html/index.ts`: `generateHtml` fills `{{NAME}}` placeholders through `fillTemplate`, one pass, each placeholder once, values verbatim.
+- `packages/coding-agent/src/core/sensitive-output.ts`: `redactSecrets` inserts a caller-supplied replacement through a replacer function.
+
+### Why
+
+- `String.prototype.replace` / `replaceAll` with a string value expands `$&`, `$'`, `` $` `` and `$$` (ECMAScript `GetSubstitution`), so text this code does not author was rewritten on insertion (senpi#8542).
+
+### Why an extension could not handle it
+
+- The substitution happens inside this module before any hook sees the result.
+
+### Expected merge conflict zones
+
+- LOW: the one changed call per file.
+
+## 2026-12-12 - A put-back never resurrects a holder record a takeover revoked through the write fence (senpi#8520)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-holder-republish.ts`: each held record remembers the session's write-fence token from when it was published; `repairOne` stops guarding a missing record, and does not put it back, once the token on disk differs. Both sides read the token through one `fenceToken()`, which reads a session that was never taken over as the empty token. `putBack` checks the fence again after its rename and withdraws the record (unlinks it and stops guarding it) when the fence moved while the write was in flight.
+- `packages/coding-agent/src/core/session-holders.ts`: `holdSessionFile()` passes the (moved-path resolved) session file to `keepHolderRecordPublished`.
+
+### Why
+
+- `liveHolders()` advances the write fence and removes the record of a live holder whose identity it cannot prove once its host generation ended (senpi#3658/#3659). The put-back from senpi#8510 treated that removal as accidental and wrote the revoked record back, so later holder reads named the old host again and the successor's session commands were refused `session_held` (review of senpi#8499, oh-my-openagent#16533).
+- A check before the write alone is not enough: a takeover could advance the fence and finish reclaiming while the put-back awaited directory creation, the temporary write and the rename, and the rename then restored the revoked record (review of senpi#8520 at dd9c9c96b2). A takeover advances the fence before it removes a record, so an unchanged fence after the rename orders any removal after it.
+
+### Why an extension could not handle it
+
+- Holder records and their put-back live inside core `holdSessionFile()`; an extension can see neither the record nor the fence it was published under.
+
+### Expected merge conflict zones
+
+- LOW: `repairOne` and `keepHolderRecordPublished` in `session-holder-republish.ts`; the `keepHolderRecordPublished` call in `holdSessionFile()`.
+
 ## 2026-12-11 - A session announces its own disposal (senpi#8531)
 
 ### What changed

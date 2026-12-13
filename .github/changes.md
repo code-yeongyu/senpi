@@ -1,3 +1,18 @@
+## 2026-12-13 - Separate release stamping from npm publishing (senpi#8596)
+
+### What changed
+- `.github/workflows/publish-npm.yml` grants OIDC only to the hosted `release` job. The dedicated `stamp` job uses read-only GitHub permissions and receives the automation token only in the push step.
+- `.github/workflows/native-prebuilds.yml` uses dedicated Linux runners for Release dispatches and keeps pull requests on hosted Linux.
+
+### Why
+Other repositories can fill the hosted runner pool for hours. npm trusted publishing still requires a GitHub-hosted runner.
+
+### Why an extension could not handle it
+GitHub Actions selects runners and grants permissions before any extension runs.
+
+### Expected merge conflict zones
+The job dependencies and permissions in `.github/workflows/publish-npm.yml` and runner selection in `.github/workflows/native-prebuilds.yml`.
+
 ## 2026-12-11 - The config-dir guard tests run on the Windows and macOS runners (senpi#8526)
 
 ### What changed
