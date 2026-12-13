@@ -1,3 +1,57 @@
+## 2026-12-05 - Optional details on user messages (senpi#3888)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `UserMessage` gains optional JSON-serializable `details`, persisted with the session entry and forwarded on RPC.
+
+### Why
+
+- `packages/ai/src/types.ts`: ask-user answers need a positive origin marker on the persisted user message so consumers can tell an engine answer frame from identical typed text.
+
+### Why an extension could not handle it
+
+- `packages/ai/src/types.ts`: the message type is defined here; an extension cannot add a field to it.
+
+### Expected merge conflict zones
+
+- LOW: `packages/ai/src/types.ts`: the `UserMessage` interface.
+
+## 2026-12-12 - Share the signature replay condition (senpi#8575)
+
+### What changed
+
+- `packages/ai/src/google-thinking-generation.ts` now owns the existing generation parser and signature requirement used by both history and output recovery.
+
+### Why
+
+- The recovery default needs to follow the same generation cutoff as unsigned history replay.
+
+### Why an extension could not handle it
+
+- Both callers run in the AI package. Importing the concrete adapter in the middleware would eagerly load the provider SDK.
+
+### Expected merge conflict zones
+
+- LOW around the model ID helpers.
+
+## 2026-12-12 - GPT-6.3 Astra in the map-less effort inference (senpi#8564, senpi#8562)
+
+### What changed
+
+- `packages/ai/src/models.ts`: `GPT_6_NO_NONE_EFFORT_MODEL_IDS`, `XHIGH_MODEL_IDS` and `OPENAI_MAX_MODEL_IDS` gain `gpt-6.3-astra`.
+
+### Why
+
+- A custom row for the id without a `thinkingLevelMap` would otherwise lose `xhigh` and `max` and keep `off`, which sends `reasoning.effort: none`, a value the model rejects.
+
+### Why an extension could not handle it
+
+- The inference runs inside core thinking-level resolution for every provider row.
+
+### Expected merge conflict zones
+
+- LOW: the three id lists.
+
 ## 2026-12-10 - Google per-user quota Interactions API (senpi#8487)
 
 ### What changed

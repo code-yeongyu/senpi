@@ -1,3 +1,104 @@
+## 2026-12-13 - Track MCP list kinds with the cache hints (senpi#8612)
+
+### What changed
+
+- `scripts/realm-census.json` points the existing constant classification for `MCP_LIST_KINDS` at `list-cache-hints.ts`.
+
+### Why
+
+The census identifies module bindings by source path and name.
+
+### Why an extension could not handle it
+
+The repository's static check reads the census before runtime.
+
+### Expected merge conflict zones
+
+The MCP constant entry in the realm census.
+
+## 2026-12-13 - Defer release pushes until checks finish (senpi#8596)
+
+### What changed
+- `scripts/release-commands.mjs` passes the prepared branch and tag to the workflow's push step when requested. Local releases still push directly.
+- `scripts/release.mjs` reports when it has prepared a hotfix branch and tag.
+
+### Why
+Release checks and builds need no push token. The push step reads it from the environment without writing it to the Git remote.
+
+### Why an extension could not handle it
+The release scripts control when Git pushes the branch and tag.
+
+### Expected merge conflict zones
+The `gitPush` function in `scripts/release-commands.mjs` and hotfix reporting in `scripts/release.mjs`.
+
+## 2026-12-12 - Exempt .manifest.json SHA-256 digests in hotfix gitleaks scan (#8582)
+
+### What changed
+- `scripts/hotfix-gitleaks.toml`: add a scoped gitleaks config (`useDefault = true`) exempting only `^[0-9a-f]{64}$` secrets inside `packages/ai/src/providers/data/.manifest.json`.
+- `scripts/release-hotfix-run.mjs`: pass `--config scripts/hotfix-gitleaks.toml` to `gitleaks`.
+- `scripts/release-hotfix.mjs`: include `scripts/hotfix-gitleaks.toml` in `hotfixToolingPaths`.
+
+### Why
+Hotfix release run 48990085096 failed with 6 `generic-api-key` false positives on SHA-256 checksums inside `packages/ai/src/providers/data/.manifest.json` (#8581).
+
+### Why an extension could not handle it
+Hotfix release secret scanning runs inside the repository release scripts (`scripts/release-hotfix-run.mjs`), outside runtime extensions.
+
+### Expected merge conflict zones
+`scripts/release-hotfix-run.mjs` (`finishHotfix`) and `scripts/release-hotfix.mjs` (`hotfixToolingPaths`) when upstream release tooling changes.
+
+## 2026-12-12 - Restore missing [Unreleased] section before compiling fragments in hotfix mode (#8578)
+
+### What changed
+- `scripts/release.mjs`: in hotfix mode (`hotfix !== null`), call `ensureUnreleasedSections` from `scripts/release-changelog.mjs` before `compileFragments`.
+- `scripts/release-changelog.mjs`: export idempotent `ensureUnreleasedSections` reusing `extractUnreleasedSubsections`, `buildUnreleasedBlock`, and `insertUnreleasedBlock`.
+
+### Why
+Tagged release commits checked out by `prepareHotfixCheckout` have no `## [Unreleased]` heading because `reAddUnreleasedSections` runs only in the post-tag commit. Calling `compileFragments` directly on picked `changes/unreleased/*.md` fragments failed with `no ## [Unreleased] section` (#8577).
+
+### Why an extension could not handle it
+Release cutting and changelog compilation live in the repository's own release script (`scripts/release.mjs`), outside runtime extensions.
+
+### Expected merge conflict zones
+`scripts/release.mjs` near `compileFragments` and `scripts/release-changelog.mjs` exports when syncing upstream release script changes.
+
+## 2026-12-12 - Check EQ mutation patches on ordinary pull requests (senpi#8566)
+
+### What changed
+
+- `scripts/equivalence-mutation-patches.test.mjs` now owns the existing shipped-patch applicability contract, previously checked only by the heavy fused-equivalence harness. It checks every manifest patch independently.
+- Regenerated both O5 wrong-target patches against the shared `runBody` executor after the execution refactor in #8549.
+
+### Why
+
+- #8560 bisects to #8549's first execution-refactor commit: the old patch targets disappeared, but ordinary PR CI skipped the only job that checked them. The existing always-run scripts job now catches stale payloads before merge.
+
+### Why an extension could not handle it
+
+- This changes QA payloads and test placement; extensions do not own CI's shipped-artifact checks. Product execution code is unchanged.
+
+### Expected merge conflict zones
+
+- LOW: the two O5 patch files and the moved applicability test in the mutation-verdict suite.
+
+## 2026-12-11 - The test harness records the real account home (senpi#8527)
+
+### What changed
+
+- `scripts/test-agent-dir.mjs`: `quarantineAgentDirEnv` exports `SENPI_TEST_AGENT_DIR_GUARD_HOME`, read by `realAccountHome()`: Node's account lookup, and under Bun a child started without `HOME` and `USERPROFILE`.
+
+### Why
+
+- The guard in `packages/coding-agent/src/config.ts` cannot learn the real home inside a Bun process whose `HOME` a test redirected.
+
+### Why an extension could not handle it
+
+- It is test tooling of this repository.
+
+### Expected merge conflict zones
+
+- LOW: fork-only script.
+
 ## 2026-12-10 - The install-lock install-script allowlist names protobufjs 7.6.6 (senpi#8492)
 
 ### What changed

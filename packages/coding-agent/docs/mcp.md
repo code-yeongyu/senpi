@@ -584,11 +584,12 @@ A tool whose schema cannot be offered is left out on its own; its siblings
 stay. Each skipped tool is written once to the server's MCP log with its code,
 and `/mcp` status lists it as `skipped=<tool>,...`.
 
-A modern list result's `ttlMs` is honoured on access, never by polling: when
-the tools list is read at turn start, resources by `mcp_list_resources`, or
-prompts when their commands are listed after the TTL has passed, senpi refreshes
-that list once through the list-changed path (at most once per second per
-server). A cached catalog whose TTL has run out is refreshed at startup.
+A positive `ttlMs` on a modern list result takes effect on access. After it
+expires, starting a turn, listing resources or completing or running a prompt
+command schedules a refresh of the relevant server. Requests coalesce to at
+most one refresh per second per server. Publishing the catalog does not count
+as an access. A zero `ttlMs` sets no expiry. Server change notifications
+still refresh the catalog, and the usual startup cache age limit applies.
 `cacheScope` is recorded but has no effect: the catalog cache is already keyed
 by credential identity.
 

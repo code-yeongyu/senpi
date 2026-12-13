@@ -4,6 +4,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { appendFileSync } from "node:fs";
 import { captureOutput } from "./release-capture.mjs";
 
 export function log(message) {
@@ -81,6 +82,15 @@ export function gitTag(version, dryRun) {
 export function gitPush(refspec, dryRun) {
 	if (dryRun) {
 		dryRunLog(`git push origin ${refspec}`);
+		return;
+	}
+	// The stamp step has read-only credentials. Only its following push step receives the automation token.
+	if (process.env.SENPI_DEFER_RELEASE_PUSH === "1") {
+		const output = process.env.GITHUB_OUTPUT;
+		if (!output) throw new Error("Deferring a release push requires GITHUB_OUTPUT");
+		const kind = refspec.startsWith("v") ? "tag" : "branch";
+		appendFileSync(output, `${kind}=${refspec}\n`);
+		log(`prepared ${kind} ${refspec} for the push step`);
 		return;
 	}
 	log(`git push origin ${refspec}`);

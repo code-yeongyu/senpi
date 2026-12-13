@@ -14,10 +14,6 @@
 		"tui"
 	],
 	"bindings": {
-		"packages/agent/src/agent-loop.ts#ABORTED": {
-			"class": "constant",
-			"reason": "unique sentinel symbol, never mutated; compared only by code of the same copy"
-		},
 		"packages/agent/src/agent-loop.ts#NO_CHANGES": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
@@ -986,10 +982,6 @@
 			"class": "per-copy-safe",
 			"reason": "test seam or dependency override set and read inside one copy"
 		},
-		"packages/ai/src/api/cursor-agent.ts#CURSOR_NATIVE_TOOL_NAMES": {
-			"class": "constant",
-			"reason": "lookup collection filled at load; never written after load"
-		},
 		"packages/ai/src/api/cursor-agent.ts#CURSOR_RESERVED_HEADERS": {
 			"class": "constant",
 			"reason": "lookup collection filled at load; never written after load"
@@ -1427,6 +1419,18 @@
 			"reason": "value computed or aliased at load; never written after load"
 		},
 		"packages/ai/src/cursor/catalog-grouping.ts#STATIC_TARGETS": {
+			"class": "constant",
+			"reason": "lookup collection filled at load; never written after load"
+		},
+		"packages/ai/src/cursor/composer-prompt.ts#CURSOR_COMPOSER_PROMPT": {
+			"class": "constant",
+			"reason": "prompt string built once at load from constant parts; never written after load"
+		},
+		"packages/ai/src/cursor/composer-prompt.ts#CURSOR_NATIVE_STAND_INS": {
+			"class": "constant",
+			"reason": "lookup collection filled at load; never written after load"
+		},
+		"packages/ai/src/cursor/composer-prompt.ts#CURSOR_NATIVE_TOOL_NAMES": {
 			"class": "constant",
 			"reason": "lookup collection filled at load; never written after load"
 		},
@@ -4243,6 +4247,10 @@
 			"class": "per-copy-safe",
 			"reason": "listener or subscriber set; subscribers register with the copy whose module emits"
 		},
+		"packages/coding-agent/src/core/extensions/builtin/goal/lifecycle-helpers.ts#GOAL_AWAITING_INPUT_STOP_NOTICE": {
+			"class": "constant",
+			"reason": "value derived from constants at load; never written after load"
+		},
 		"packages/coding-agent/src/core/extensions/builtin/goal/lifecycle-helpers.ts#GOAL_IDLE_STOP_NOTICE": {
 			"class": "constant",
 			"reason": "value derived from constants at load; never written after load"
@@ -4359,7 +4367,7 @@
 			"class": "per-copy-safe",
 			"reason": "counter or id sequence for this copy's own objects; a split cannot collide across them"
 		},
-		"packages/coding-agent/src/core/extensions/builtin/mcp/catalog-cache.ts#MCP_LIST_KINDS": {
+		"packages/coding-agent/src/core/extensions/builtin/mcp/list-cache-hints.ts#MCP_LIST_KINDS": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
@@ -4951,7 +4959,7 @@
 			"class": "constant",
 			"reason": "schema or descriptor built once at load; never written after load"
 		},
-		"packages/coding-agent/src/core/extensions/builtin/mcp/expose/tier-b.ts#managedNamesByRegistrar": {
+		"packages/coding-agent/src/core/extensions/builtin/mcp/expose/tier-b.ts#ownedNamesByRegistrar": {
 			"class": "per-copy-safe",
 			"reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
 		},
@@ -5535,7 +5543,7 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
-		"packages/coding-agent/src/core/extensions/builtin/prompt-preset/deepseek-v4-1-flash.ts#LIST_SECTIONS": {
+		"packages/coding-agent/src/core/extensions/builtin/prompt-preset/deepseek-v4-1-flash.ts#DEEPSEEK_V41_FLASH_TABLE": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
@@ -5627,7 +5635,27 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
-		"packages/coding-agent/src/core/extensions/builtin/prompt-preset/gpt-6.2.ts#LIST_SECTIONS": {
+		"packages/coding-agent/src/core/extensions/builtin/prompt-preset/gpt-6.2.ts#GPT62_TABLE": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/prompt-preset/gpt-6.3-rules.ts#APP_AND_CHAT": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/prompt-preset/gpt-6.3-rules.ts#GPT63_RULES": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/prompt-preset/gpt-6.3-rules.ts#TERMINAL": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/prompt-preset/gpt-6.3-rules.ts#TERMINAL_AND_APP": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/prompt-preset/gpt-6.3.ts#GPT63_TABLE": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
@@ -9322,7 +9350,7 @@
 			"class": "constant",
 			"reason": "lookup collection filled at load; never written after load"
 		},
-		"packages/coding-agent/src/modes/rpc/host-identity-env.ts#INTERNAL_KEY_STDIN_ENV": {
+		"packages/coding-agent/src/modes/rpc/host-identity-env.ts#INTERNAL_KEY_FD_ENV": {
 			"class": "constant",
 			"reason": "value computed or aliased at load; never written after load"
 		},
@@ -9762,6 +9790,22 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/modes/rpc/project-setting-policy.ts#ALLOWLIST": {
+			"class": "constant",
+			"reason": "lookup collection filled at load; never written after load"
+		},
+		"packages/coding-agent/src/modes/rpc/project-setting-policy.ts#MARKDOWN_FIELDS": {
+			"class": "constant",
+			"reason": "lookup collection filled at load; never written after load"
+		},
+		"packages/coding-agent/src/modes/rpc/project-setting-policy.ts#RESERVED_KEYS": {
+			"class": "constant",
+			"reason": "lookup collection filled at load; never written after load"
+		},
+		"packages/coding-agent/src/modes/rpc/project-setting-policy.ts#thinkingLevel": {
+			"class": "constant",
+			"reason": "value computed or aliased at load; never written after load"
+		},
 		"packages/coding-agent/src/modes/rpc/session-move-commands.ts#CORE_STEPS": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
@@ -10140,6 +10184,10 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/modes/rpc/tool-child/launch-env-names.ts#jobName": {
+			"class": "per-copy-safe",
+			"reason": "the tool child's own job name, read once from its environment like the re-entry command; workers get it through their worker data"
+		},
 		"packages/coding-agent/src/modes/rpc/tool-child/launch-env-names.ts#reentry": {
 			"class": "per-copy-safe",
 			"reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
@@ -10396,7 +10444,7 @@
 			"class": "per-copy-safe",
 			"reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
 		},
-		"packages/coding-agent/src/utils/process-identity.ts#darwinStatus": {
+		"packages/coding-agent/src/utils/process-identity.ts#darwinReader": {
 			"class": "per-copy-safe",
 			"reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
 		},
@@ -12621,6 +12669,10 @@
 		"packages/coding-agent/src/core/extensions/builtin/ask-user/typed-message.ts#typedMessageImages": {
 			"class": "per-copy-safe",
 			"reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
+		},
+		"packages/coding-agent/src/modes/rpc/host-lifecycle-startup.ts#HOST_CHILD_KEY_FD": {
+			"class": "constant",
+			"reason": "number computed once at load from two constants (ADOPTABLE_MAX, STARTUP_EVENT_FD); never written after load"
 		},
 		"packages/coding-agent/src/modes/rpc/remote-origin-presenter-records.ts#PRESENTER_RECORD_SCHEMAS": {
 			"class": "constant",

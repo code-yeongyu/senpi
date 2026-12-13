@@ -1,3 +1,22 @@
+## 2026-12-12 - GPT-6.3 Astra catalog rows (senpi#8564, senpi#8562)
+
+### What changed
+
+- `packages/ai/scripts/generate-models.ts`: the ChatGPT subscription catalog gains `gpt-6.3-astra`. Every GPT-6 id table (tool search, additional tools, short-context cap, long-context pricing, subscription `configuration_update`, standard costs, flagship and family context windows, the no-`none` effort markers and the thinking-level pass) now lists it, plus the dotless Venice marker `gpt-63-astra`.
+- `packages/ai/scripts/openai-priority-tier.ts`: both priority-tier sets gain `gpt-6.3-astra`, so the OpenAI and subscription catalogs ship a `gpt-6.3-astra-fast` row. No Ultrafast row is generated.
+
+### Why
+
+- OpenAI's GPT-6.3 guide (developers.openai.com/api/docs/guides/latest-model?model=gpt-6.3-astra) documents efforts low to max with no `none`, a Fast service tier, and no Ultrafast or Pro mode. openai/codex's models.json flags it `supports_reasoning_effort_updates`. Prices match 6.2 Astra, and the row keeps the 600k Astra prompt budget.
+
+### Why an extension could not handle it
+
+- The bundled catalog and its per-id metadata passes are generated here. An extension cannot add rows or capability flags to the built-in catalogs.
+
+### Expected merge conflict zones
+
+- LOW: the GPT-6 id sets, the context-window tables and the Codex model list.
+
 ## 2026-12-08 - A heavy-run worker budget lowers the Vitest worker bound, never raises it (senpi#8011)
 
 ### What changed

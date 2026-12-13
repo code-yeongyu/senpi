@@ -1383,6 +1383,8 @@ export interface HumanInputAdmittedEvent {
 
 /** Options accepted by the queued-input entry points `steer()` and `followUp()`. */
 export interface QueuedInputOptions extends ClientMessageIdentity {
+	/** Metadata persisted on the delivered user message (senpi#3888: an ask-user answer's origin). */
+	details?: UserMessage["details"];
 	/**
 	 * Recovery-ordered enqueue position. A reconnecting client replays its pending
 	 * messages with their original order so the queue is rebuilt as the user typed it.
@@ -1410,6 +1412,8 @@ export interface QueuedInputOptions extends ClientMessageIdentity {
 type QueuedInputEventId = { readonly inputId?: string | undefined };
 
 export interface PromptOptions extends ClientMessageIdentity {
+	/** Metadata persisted on the delivered user message (senpi#3888: an ask-user answer's origin). */
+	details?: UserMessage["details"];
 	/** Internal: this input was already reported to `onHumanInputAdmitted` by the caller, so it is not reported again. */
 	humanInputReported?: boolean;
 	/** Internal: the pause seq when `prompt()` accepted this input; a Stop after it holds the input (senpi#3811). */
@@ -1679,6 +1683,14 @@ export class AgentSession {
 	private _engineResumeWindow: boolean;
 	/** The one continuation a host restart owes this session has been made (senpi#7020). */
 	private _restartContinued = false;
+	/**
+	 * senpi#8533: the hand-over of input a draining generation held. `reopenedDrained` is set when extension binding
+	 * finished (session_start handlers, default tools, the restart continuation) on a session that came back under the
+	 * drain hold; `inputRestored` when the ledger restored its queue.
+	 */
+	private _handOver = { reopenedDrained: false, inputRestored: false, ran: false };
+	/** Set by `holdAutomaticTurns`: this process drains the session for a successor. A reopened hold record never sets it. */
+	private _drainingHere = false;
 	private readonly _engineTurnHold: EngineTurnHold;
 	/** Consecutive policy refusals on one model (senpi#8003); two for different inputs mean the history is refused. */
 	private readonly _policyRefusals = new PolicyRefusalStreak();
@@ -4812,6 +4824,10 @@ export class AgentSession {
 					});
 				}
 			}
+			// Reported whether or not a fallback hop then handled the turn: the route still does not serve the model.
+			if (msg.errorCause?.type === "model_config") {
+				this._modelConfigErrors.report(msg, this.sessionManager.getSessionId());
+			}
 			if (retryOutcome === "continued") {
 				this._abortProvenance.closeAgentEndBoundary();
 				return;
@@ -4851,9 +4867,6 @@ export class AgentSession {
 				retryableFailureAwaitingDrain = msg;
 			}
 
-			if (retryOutcome === "not-handled" && msg.errorCause?.type === "model_config") {
-				this._modelConfigErrors.report(msg, this.sessionManager.getSessionId());
-			}
 			if (retryOutcome === "not-handled" && cursorQuotaRe && msg.errorMessage) {
 				msg.errorMessage = `${msg.errorMessage} (likely provider usage/quota exhaustion: conversation is well below the model context window)`;
 			}
@@ -6715,6 +6728,26 @@ export class AgentSession {
 				options?.preflightResult?.(true);
 				return;
 			}
+			if (origin === "person" && this._drainHoldsNextTurn()) {
+				// senpi#8533: the drained generation's last turn already settled. The input is journaled as queued input
+				// and the session parks with it; the successor's reopen restores it and runs it there. Only input with a
+				// client message id has a ledger record to restore, and an extension command cannot be queued at all, so
+				// either is refused here instead of being lost at the park.
+				if (options?.clientMessageId === undefined || this._isExtensionCommandText(text, options))
+					throw new Error(
+						"This host is handing the session to its successor; send the input again once the session reopens there.",
+					);
+				const disposition = await this._admitQueuedInput(
+					text,
+					options?.images,
+					options?.streamingBehavior ?? "followUp",
+					options,
+				);
+				hold.accepted();
+				options?.promptDisposition?.(disposition);
+				options?.preflightResult?.(true);
+				return;
+			}
 			if (origin === "person") {
 				// The last run already settled; its notification-only agent_settled handlers must not hold a person's next
 				// input. Stop waiting on them (they keep running, logged as released) so this turn starts now (omo#11419).
@@ -6760,13 +6793,46 @@ export class AgentSession {
 		}
 	}
 
+	/** Whether a draining generation holds this session: input admitted now may be handed to its successor (senpi#8533). */
+	get drainHeld(): boolean {
+		return this._drainingHere;
+	}
+
+	/** Whether a draining generation holds this session with no run left that input could join (senpi#8533). */
+	private _drainHoldsNextTurn(): boolean {
+		return this.drainHeld && !this._isAgentRunActive;
+	}
+
+	/** Called by the RPC admission ledger once its queued input is restored into this session. */
+	queuedInputRestored(): void {
+		this._handOver.inputRestored = true;
+		this._runHandedOverInput();
+	}
+
+	/**
+	 * senpi#8533: input the previous generation held while it drained is this session's next turn here. It starts once
+	 * binding finished on a session reopened under the drain hold and the ledger restored the input, in whichever order
+	 * the two arrive, and only once.
+	 */
+	private _runHandedOverInput(): void {
+		const handOver = this._handOver;
+		if (!handOver.inputRestored || !handOver.reopenedDrained || handOver.ran || this._drainingHere) return;
+		handOver.ran = true;
+		if (this.isStreaming || this.pendingMessageCount === 0) return;
+		const drainHold = this._engineTurnHold.getHold(HOST_DRAIN_HOLD_KEY) !== undefined;
+		// The held input is a person's: here it releases the drain hold exactly as it would have on arrival.
+		if (drainHold) this._engineTurnHold.release([HOST_DRAIN_HOLD_KEY], "input");
+		this._drainJoinedInput();
+	}
+
 	/** A person's input (prompt, steer, follow-up, answer) attends the session and releases what it holds. */
 	private _beginPersonInput(): void {
 		emitUserActivity(this, "prompt");
 		this._deadlineTracker.clearHold();
 		this._engineResumeWindow = false;
 		this._captureReleaseExtras();
-		this._engineTurnInput.begin({ consumeAtSettlement: this._stopHoldLive() });
+		// A draining generation's hold is released only on its successor (senpi#8533).
+		if (!this._drainingHere) this._engineTurnInput.begin({ consumeAtSettlement: this._stopHoldLive() });
 	}
 
 	/**
@@ -6809,6 +6875,7 @@ export class AgentSession {
 			text,
 			...(images === undefined || images.length === 0 ? {} : { images }),
 			...((options?.expandPromptTemplates ?? true) ? { prepare: true as const } : {}),
+			...(options?.details === undefined ? {} : { details: options.details }),
 		});
 		if (held.kind === "held") this._runHolds.releaseDirectStops();
 	}
@@ -6820,6 +6887,7 @@ export class AgentSession {
 			revision: 0,
 			text,
 			...(images === undefined || images.length === 0 ? {} : { images }),
+			...(options.details === undefined ? {} : { details: options.details }),
 		});
 	}
 
@@ -7298,6 +7366,7 @@ export class AgentSession {
 				content: userContent,
 				timestamp: Date.now(),
 				...clientMessageIdentity(options),
+				...(options?.details === undefined ? {} : { details: options.details }),
 			};
 			this._userInputSources.set(userMessage, options?.source ?? "interactive");
 			markInputTurnOrigin(userMessage, inputTurnMark(options ?? {}), attributionOf(options) === "user");
@@ -7894,6 +7963,7 @@ export class AgentSession {
 			content,
 			timestamp: Date.now(),
 			...clientMessageIdentity(input),
+			...(input?.details === undefined ? {} : { details: input.details }),
 		};
 		// New input always arrives with a source: `_enqueueQueuedInput` applies the same "interactive" default
 		// `prompt()` does. Only restored input can lack one (a record written before sources were kept), and it
@@ -8548,6 +8618,7 @@ export class AgentSession {
 		return holdsKeepingPeerDelivery(
 			this._engineTurnHold.holds,
 			this._lifecycleBinding.controller.requiresHumanContinuation,
+			this._drainingHere,
 		);
 	}
 
@@ -8973,6 +9044,8 @@ export class AgentSession {
 						customType: HELD_INPUT_ENTRY,
 						content: input.images === undefined ? text : [{ type: "text", text }, ...input.images],
 						display: true,
+						// The delivered message keeps the held input's own metadata (senpi#3888: an ask-user answer's origin).
+						...(input.details === undefined ? {} : { details: input.details }),
 						timestamp,
 					}),
 				);
@@ -8989,6 +9062,7 @@ export class AgentSession {
 	 * host and it parks when that turn settles. A person's input or resume_session releases the hold.
 	 */
 	holdAutomaticTurns(): void {
+		this._drainingHere = true;
 		// Its own key (senpi#7020): the successor releases exactly this hold, never an unattended hold the session had.
 		this._engineTurnHold.addHold("unattended", { key: HOST_DRAIN_HOLD_KEY });
 	}
@@ -9554,6 +9628,7 @@ export class AgentSession {
 		options?: {
 			deliverAs?: "steer" | "followUp";
 			expandPromptTemplates?: boolean;
+			details?: UserMessage["details"];
 			ahead?: boolean;
 		},
 		deferredTurnClaim?: DeferredTurnClaim,
@@ -9561,7 +9636,13 @@ export class AgentSession {
 	): Promise<void> {
 		if (this._engineTurnHold.held && inputOrigin !== "person") {
 			await this.sendCustomMessage(
-				{ customType: "extension-user-message", content, display: true },
+				{
+					customType: "extension-user-message",
+					content,
+					display: true,
+					// A held ask-user answer keeps its origin marker (senpi#3888 review).
+					...(options?.details === undefined ? {} : { details: options.details }),
+				},
 				{ triggerTurn: true, deliverAs: options?.deliverAs },
 				deferredTurnClaim,
 			);
@@ -9608,7 +9689,7 @@ export class AgentSession {
 		if (this._sizesOnlyStartup) {
 			// Size inspection makes no model call (#3483): queue the input instead of starting a turn.
 			try {
-				await this._queueFollowUp(text, images, { textBlocks });
+				await this._queueFollowUp(text, images, { textBlocks, details: options?.details });
 			} finally {
 				deferredTurnClaim?.resolve("finished-without-start");
 				resolveBindingPromptReadiness?.();
@@ -9628,6 +9709,7 @@ export class AgentSession {
 				...(options?.ahead ? { ahead: true } : {}),
 				images,
 				textBlocks,
+				details: options?.details,
 				source: "extension",
 				inputOrigin,
 				promptDisposition: (nextDisposition) => {
@@ -9651,12 +9733,14 @@ export class AgentSession {
 				if (options?.deliverAs === "steer") {
 					await this._queueSteer(text, images, {
 						...retained,
+						details: options?.details,
 						source: "extension",
 						inputOrigin,
 					});
 				} else {
 					await this._queueFollowUp(text, images, {
 						...retained,
+						details: options?.details,
 						source: "extension",
 						inputOrigin,
 					});
@@ -13657,7 +13741,12 @@ export class AgentSession {
 		await Promise.all(bindingPromptReadiness);
 		if (this._lifecycleBinding.isRestored) await this._lifecycleBinding.refreshFacts();
 		if (this._lifecycleBinding.needsRestore) await this._lifecycleBinding.restore();
+		const reopenedDrained = this._engineTurnHold.getHold(HOST_DRAIN_HOLD_KEY) !== undefined;
 		this._continueAfterHostRestart();
+		if (reopenedDrained) {
+			this._handOver.reopenedDrained = true;
+			this._runHandedOverInput();
+		}
 	}
 
 	private _beginSessionStartSettlement(): () => void {
@@ -13911,7 +14000,7 @@ export class AgentSession {
 					this._humanInputAdmitted("answer");
 					// Under the parent's run pause the answer is held like every person input: nothing is released or run (senpi#3811).
 					// The runner captured the answer's person origin before this call, so prompt()'s run hold still holds it.
-					if (this._runHolds.inheritedOwner() === undefined) {
+					if (this._runHolds.inheritedOwner() === undefined && !this._drainingHere) {
 						this._captureReleaseExtras();
 						this._engineTurnInput.begin({ consumeAtSettlement: this._stopHoldLive() });
 						this._engineResumeWindow = false;
@@ -14667,12 +14756,14 @@ export class AgentSession {
 		);
 	}
 
+	/** A model configuration error hops only when `retry.modelConfigFallback` allows it (senpi#4282, omo#10832). */
 	private _isHardErrorFallbackEligible(message: AssistantMessage): boolean {
 		return (
 			!message.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) &&
 			!this._isLocalFailure(message) &&
 			!this._isRequiredCompactionError(message) &&
-			!isModelConfigFailure(message) &&
+			(!isModelConfigFailure(message) ||
+				this._retryFallback.canHopModelConfigFailure(refusesProvider(message) ? message.provider : undefined)) &&
 			!this._isClaudeSdkAuthMissError(message) &&
 			!this._isClaudeSdkSameModelRemintError(message) &&
 			message.stopReason === "error" &&
@@ -14969,6 +15060,7 @@ export class AgentSession {
 				switchedFallback = await tryFallback(reason, {
 					errorMessage,
 					...(refusesProvider(message) ? { refusedProvider: message.provider } : {}),
+					...(isModelConfigFailure(message) ? { modelConfig: true } : {}),
 				});
 				if (!switchedFallback) {
 					const exhaustedChainKey = this._retryFallback.exhaustedChainKey;

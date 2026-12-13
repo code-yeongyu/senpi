@@ -1,3 +1,40 @@
+## 2026-12-12 - The hooks trust store releases its lock only while its owner token is its own (senpi#6431)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/hooks/trust-storage.ts`: the trust-state lock goes through `lockSyncOwnerChecked` (`core/file-lock.ts`) instead of `lockfile.lockSync`; options unchanged.
+
+### Why
+
+- A holder that was taken over after a stall past the stale bound deleted the next holder's lock on release (#6428 race).
+
+### Why an extension could not handle it
+
+- This is the hooks builtin's own persistence lock; the change is the lock call it makes.
+
+### Expected merge conflict zones
+
+- LOW: the lock call in `acquireHookStateLockSync` and the import block.
+
+## 2026-12-11 - Plugin-root and import-repro paths are inserted literally (senpi#8542)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/hooks/safety.ts`: the plugin root replaces its token through a replacer function.
+- `packages/coding-agent/src/core/extensions/builtin/import-repro.ts`: the rewrite target path is inserted through a replacer function.
+
+### Why
+
+- `String.prototype.replace` / `replaceAll` with a string value expands `$&`, `$'`, `` $` `` and `$$` (ECMAScript `GetSubstitution`), so text this code does not author was rewritten on insertion (senpi#8542).
+
+### Why an extension could not handle it
+
+- The substitution happens inside this module before any hook sees the result.
+
+### Expected merge conflict zones
+
+- LOW: the one changed call per file.
+
 ## 2026-12-08 - Skipped project hooks in an untrusted project say why (senpi#8422)
 
 ### What changed

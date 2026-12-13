@@ -12,6 +12,44 @@
 
 ### Removed
 
+## [2026.12.13-3] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Eval cells and their child processes now see the selected model and provider after a switch. Kernel variables survive the switch, and running cells keep their original environment ([#8617](https://github.com/code-yeongyu/senpi/pull/8617)).
+
+### Removed
+
+## [2026.12.13-2] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.11-2] - 2026-12-11
 
 ### Breaking Changes

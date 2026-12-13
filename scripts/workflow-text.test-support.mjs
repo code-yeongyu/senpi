@@ -120,3 +120,10 @@ export function evaluateExpression(source, context) {
 }
 
 export const isTruthy = truthy;
+
+/** Resolve a literal or expression-valued runs-on label from a parsed workflow job. */
+export function runnerFor(job, context) {
+	const runner = job["runs-on"];
+	const expression = runner.match(/^\$\{\{(.+)\}\}$/s);
+	return expression ? evaluateExpression(expression[1], context) : runner;
+}

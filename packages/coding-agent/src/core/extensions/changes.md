@@ -1,3 +1,21 @@
+## 2026-12-05 - Ask-user answers carry an origin marker (senpi#3888)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: both `sendUserMessage` signatures and `SendUserMessageHandler` accept optional `details`; `deliverAnswer` in `builtin/ask-user/tool.ts` passes `{ origin: "ask-user-answer", requestId }`, built by `askUserAnswerDetails` in `builtin/ask-user/format.ts`, which the `/answer skip` dismissal in `modes/interactive/interactive-mode.ts` sends too.
+
+### Why
+
+- `packages/coding-agent/src/core/extensions/types.ts`: clients must distinguish engine answer frames from identical text a user typed; answer text and delivery mode are unchanged.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/extensions/types.ts`: the public extension contract must expose the option before the builtin can pass it.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/types.ts`: the `sendUserMessage` option types and the options built in `deliverAnswer`.
+
 ## 2026-12-08 - Gated actions read project trust fresh
 
 ### What changed

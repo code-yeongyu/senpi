@@ -1,3 +1,43 @@
+## 2026-12-13 - Stop duplicate cleanup when the store cannot be rechecked (senpi#8610)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/claude-cli-account-retire.ts` discovers candidates from the settled account list. It reports a failed recheck and leaves remaining directories alone.
+
+### Why
+
+- Another process can move or change the store between removals.
+
+### Why an extension could not handle it
+
+- The account cleanup module controls the last check before each sign-out.
+
+### Expected merge conflict zones
+
+- RetireDuplicateAccountDirsOptions and the candidate loop.
+
+## 2026-12-13 - Claude turns follow a renewed login in the same account directory (senpi#6511)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/auth-lane.ts` uses the current login digest for resident reuse and checks for a replacement after an authentication failure.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/claude-cli-linked-login.ts` asks Claude Code to renew a login with at most two minutes left. Regular accounts still receive only their config directory. Linked accounts receive only the owner's current access token.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/claude-cli-keychain.ts` keeps the non-secret item modification date when the secret is unreadable. A changed date retires the resident CLI.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/claude-cli-owner-refresh.ts` uses the login read under the account lock and checks lock ownership through the final read.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/failover.ts` retries once before visible output when the rejected login has changed or only the CLI can read it. The fresh process uses the current account directory.
+
+### Why
+
+A login can rotate without changing the account directory. A resident process could keep using the previous login or start a request too close to expiry.
+
+### Why an extension could not handle it
+
+The builtin chooses whether to reuse a process and whether to block an account. Only Claude Code owns the refresh grant.
+
+### Expected merge conflict zones
+
+The CLI slot preparation in auth-lane.ts, the Keychain metadata in claude-cli-keychain.ts, the owner read in claude-cli-linked-login.ts, the lock callback in claude-cli-owner-refresh.ts and the pre-block retry in failover.ts.
+
 ## 2026-12-05 - The Claude Code child never inherits bare mode (senpi#5132)
 
 ### What changed

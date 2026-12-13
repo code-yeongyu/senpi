@@ -88,12 +88,6 @@
 		{
 			"file": "src/core/auth-storage.ts",
 			"callee": "existsSync",
-			"symbol": "withLockAsync",
-			"count": 1
-		},
-		{
-			"file": "src/core/auth-storage.ts",
-			"callee": "existsSync",
 			"symbol": "writeAuthFile",
 			"count": 1
 		},
@@ -401,12 +395,6 @@
 			"file": "src/core/retry-fallback/log.ts",
 			"callee": "writeSync",
 			"symbol": "writeLine",
-			"count": 1
-		},
-		{
-			"file": "src/core/session-cwd.ts",
-			"callee": "existsSync",
-			"symbol": "getMissingSessionCwdIssue",
 			"count": 1
 		},
 		{
