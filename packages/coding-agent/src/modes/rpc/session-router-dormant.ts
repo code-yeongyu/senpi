@@ -19,7 +19,7 @@ import { classifyRpcMethod } from "./method-classes.ts";
 import type { RpcCommand, RpcResponse } from "./rpc-types.ts";
 import { ATTACH_GATE_EXEMPT } from "./session-attachment-gate.ts";
 import { publishedSessionContext } from "./session-context-patch.ts";
-import { dormantHandle, dormantPathOf } from "./session-dormant-handles.ts";
+import { claimDormantClose, dormantClosing, dormantHandle, dormantPathOf } from "./session-dormant-handles.ts";
 import { canonicalSessionPath } from "./session-path-key.ts";
 import { outsideThisMachine } from "./session-path-on-this-machine.ts";
 import type { RpcSessionRow } from "./session-registry-types.ts";
@@ -108,10 +108,10 @@ function parkIsUnloaded(host: RouterContext, park: HandoverParkedEntry, rows: re
  * until the restore reopens it, it is listed and woken like any other, so a restarted host lists every retained
  * session from its first `list_sessions` on.
  */
-async function parksNotLoaded(host: RouterContext): Promise<HandoverParkedEntry[]> {
+async function parksNotLoaded(host: RouterContext) {
 	const parks = await parksNotHeld(host);
 	const rows = host.registry.list();
-	return parks.filter((park) => parkIsUnloaded(host, park, rows));
+	return { parks: parks.filter((park) => parkIsUnloaded(host, park, rows)), rows };
 }
 
 /** A park with its session file on disk, read ahead of the listing that decides whether it is dormant. */
@@ -180,6 +180,7 @@ function wake(host: RouterContext, park: HandoverParkedEntry): Promise<RpcRespon
 		wakes.set(host, inFlight);
 	}
 	const path = key(park.sessionPath);
+	if (dormantClosing(host, path)) return Promise.resolve(error(undefined, "open_session", "session_closing"));
 	const running = inFlight.get(path);
 	if (running !== undefined) return running;
 	const woken = reopenParked(host, park, true).finally(() => inFlight.delete(path));
@@ -187,19 +188,28 @@ function wake(host: RouterContext, park: HandoverParkedEntry): Promise<RpcRespon
 	return woken;
 }
 
-/**
- * A command naming a listed dormant handle, unless it is a read: resolves once the session is loaded under that
- * handle (undefined) or with the command's refusal when the open failed. Undefined for every other command.
- */
-export function wakeForCommand(host: RouterContext, command: RpcCommand): Promise<RpcResponse | undefined> | undefined {
+/** An unloaded park and the registry snapshot used to identify it before admission. */
+export interface DormantEnd {
+	readonly path: string;
+	readonly park: HandoverParkedEntry;
+	readonly rows: readonly RpcSessionRow[];
+}
+
+/** Resolve a listed handle once. Unattached reads and teardown never start a runtime. */
+export function wakeForCommand(
+	host: RouterContext,
+	command: RpcCommand,
+): Promise<RpcResponse | DormantEnd | undefined> | undefined {
 	const sessionId = "sessionId" in command ? command.sessionId : undefined;
 	if (typeof sessionId !== "string" || host.registry.peek(sessionId) !== undefined) return undefined;
 	const path = dormantPathOf(host, sessionId);
 	if (path === undefined || (ATTACH_GATE_EXEMPT.has(command.type) && classifyRpcMethod(command) === "observe"))
 		return undefined;
-	return parksNotLoaded(host).then(async (parks) => {
+	return parksNotLoaded(host).then(async ({ parks, rows }) => {
 		const park = parks.find((candidate) => key(candidate.sessionPath) === path);
-		const refused = park === undefined ? undefined : await wake(host, park);
+		if (!park || dormantPathOf(host, sessionId) !== path) return undefined;
+		if (command.type === "close_session" || command.type === "unload_session") return { path, park, rows };
+		const refused = await wake(host, park);
 		return refused?.success === false ? error(command.id, command.type, refused.error) : undefined;
 	});
 }
@@ -209,7 +219,7 @@ export function wakeForCommand(host: RouterContext, command: RpcCommand): Promis
  * handle from another generation); undefined when no park names it.
  */
 export async function wakeByDurableId(host: RouterContext, durableSessionId: string): Promise<string | undefined> {
-	const park = (await parksNotLoaded(host)).find((entry) => entry.durableSessionId === durableSessionId);
+	const park = (await parksNotLoaded(host)).parks.find((entry) => entry.durableSessionId === durableSessionId);
 	if (park === undefined) return undefined;
 	const refused = await wake(host, park);
 	if (refused !== undefined) {
@@ -218,4 +228,29 @@ export async function wakeByDurableId(host: RouterContext, durableSessionId: str
 		return undefined;
 	}
 	return host.registry.list().find((row) => row.durableSessionId === durableSessionId)?.sessionId;
+}
+
+/**
+ * A dormant handle owns only a park, never a runtime or an attachment (senpi#8554). Recheck the park after
+ * listing and claim that same handle before any write. A stale or now-loaded handle gets the normal gates.
+ */
+export function claimDormantEnd(
+	host: RouterContext,
+	command: Extract<RpcCommand, { type: "close_session" | "unload_session" }>,
+	{ path, park }: DormantEnd,
+) {
+	const dir = host.handoverParkedDir;
+	if (dir === undefined) return error(command.id, command.type, "unknown_session");
+	if (host.draining || host.conditionalDrain) return error(command.id, command.type, "host_draining");
+	if (wakes.get(host)?.has(path)) return error(command.id, command.type, "session_busy");
+	const finish = claimDormantClose(host, path, command.sessionId);
+	if (!finish) return error(command.id, command.type, "session_closing");
+	let cleared = false;
+	return {
+		async clear(response: RpcResponse) {
+			cleared = await clearParkedSessionIfUnchanged(dir, park);
+			return cleared ? response : error(command.id, command.type, "session_busy");
+		},
+		release: () => finish(cleared),
+	};
 }

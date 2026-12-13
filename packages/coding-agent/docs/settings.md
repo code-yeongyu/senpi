@@ -109,9 +109,9 @@ Permission rules are a confirmation policy, not a sandbox. Senpi, extensions, pa
 |---------|------|---------|-------------|
 | `defaultProvider` | string | - | Startup provider (e.g., `"anthropic"`, `"openai"`; saved with Ctrl+S in `/model`, or edited manually) |
 | `defaultModel` | string | - | Startup model ID (saved with Ctrl+S in `/model`, or edited manually) |
-| `recommendedModels` | string[] | `claude-opus-5-5`, `claude-fable-5-2`, `kimi-k3.1-pro`, `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `glm-5.3` | Preferred default model ids in priority order. Built-in thinking levels are claude-opus-5-5/`medium`, claude-fable-5-2/`xhigh`, kimi-k3.1-pro/`max`, gpt-6.2-astra/`xhigh`, gpt-6-astra/`xhigh`, gpt-6.2-sol/`medium`, gpt-6.1-sol/`medium`, glm-5.3/`max`. Override the list or disable auto-switch with `--no-recommended-models` / `warnings.offRecommendedModel`. |
+| `recommendedModels` | string[] | `claude-opus-5-5`, `claude-fable-5-2`, `kimi-k3.1-pro`, `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `glm-5.3` | Preferred default model ids in priority order. Built-in thinking levels are claude-opus-5-5/`medium`, claude-fable-5-2/`xhigh`, kimi-k3.1-pro/`max`, gpt-6.3-astra/`medium`, gpt-6.2-astra/`xhigh`, gpt-6-astra/`xhigh`, gpt-6.2-sol/`medium`, gpt-6.1-sol/`medium`, glm-5.3/`max`. Override the list or disable auto-switch with `--no-recommended-models` / `warnings.offRecommendedModel`. |
 | `defaultThinkingLevel` | string | - | Startup thinking level (saved with Ctrl+S in `/thinking`, or edited manually): `"off"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` |
-| `promptPreset` | string | `"auto"` | Force a system prompt preset: `"auto"`, `"kimi-k2-6"`, `"kimi-k2-7"`, `"kimi-k2-8"`, `"kimi-k3"`, `"kimi-k3-1"`, `"glm-5.2"`, `"glm-5.3"`, `"grok-4.5"`, `"grok-4.6"`, `"grok-4.7"`, `"claude-fable-5"`, `"claude-fable-5-1"`, `"claude-fable-5-2"`, `"claude-opus-5-5"`, `"claude-opus-5"`, `"claude-sonnet-5-5"`, `"claude-haiku-5-5"`, `"claude-opus-4-5"`, `"claude-opus-4-6"`, `"claude-opus-4-7"`, `"claude-opus-4-8"`, `"deepseek-v4-flash"`, `"deepseek-v4-flash-0731"`, `"deepseek-v4-1-flash"`, `"deepseek-v4-pro"`, `"gemini-4-argon"`, `"gpt-5"`, `"gpt-5.2"`, `"gpt-5.3-codex"`, `"gpt-5.4"`, `"gpt-5.5"`, `"gpt-5.6"`, `"gpt-6-astra"`, or `"gpt-6.2"` |
+| `promptPreset` | string | `"auto"` | Force a system prompt preset: `"auto"`, `"kimi-k2-6"`, `"kimi-k2-7"`, `"kimi-k2-8"`, `"kimi-k3"`, `"kimi-k3-1"`, `"glm-5.2"`, `"glm-5.3"`, `"grok-4.5"`, `"grok-4.6"`, `"grok-4.7"`, `"claude-fable-5"`, `"claude-fable-5-1"`, `"claude-fable-5-2"`, `"claude-opus-5-5"`, `"claude-opus-5"`, `"claude-sonnet-5-5"`, `"claude-haiku-5-5"`, `"claude-opus-4-5"`, `"claude-opus-4-6"`, `"claude-opus-4-7"`, `"claude-opus-4-8"`, `"deepseek-v4-flash"`, `"deepseek-v4-flash-0731"`, `"deepseek-v4-1-flash"`, `"deepseek-v4-pro"`, `"gemini-4-argon"`, `"gpt-5"`, `"gpt-5.2"`, `"gpt-5.3-codex"`, `"gpt-5.4"`, `"gpt-5.5"`, `"gpt-5.6"`, `"gpt-6-astra"`, `"gpt-6.2"`, or `"gpt-6.3"` |
 | `hideThinkingBlock` | boolean | `false` | Hide thinking blocks in output |
 | `showCacheMissNotices` | boolean | `false` | Show transcript notices for significant prompt-cache misses, compaction or branch-summary usage, and provider recovery diagnostics such as dropped Anthropic thinking blocks |
 | `thinkingBudgets` | object | - | Custom token budgets per thinking level. Anthropic, Google, and Bedrock use these natively. OpenAI-compatible models use them when `compat.thinkingTokenBudgetField` (or `supportsThinkingTokenBudget`) is set. |
@@ -306,6 +306,7 @@ See [compaction.md](compaction.md#proactive-compaction) for how each of these be
 | `retry.maxRetries` | number | `5` | Maximum agent-level retry attempts |
 | `retry.baseDelayMs` | number | `2000` | Base delay for agent-level exponential backoff (2s, 4s, 8s) |
 | `retry.modelFallback` | boolean | `true` | Let eligible retry failures advance through configured per-model fallback chains |
+| `retry.modelConfigFallback` | boolean | `false` | Let a model configuration error (a route that does not serve the model, such as a gateway's `unknown provider for model`) advance to the next fallback rung on another provider or model id; rungs of the failing model at other thinking levels are skipped. Off, the turn ends without retry or fallback |
 | `retry.fallbackChains` | `Record<string, string[]>` | shipped chains for Fable 5, 5.1, 5.2 and Opus 5.5 | Ordered exact model-selector to fallback-selector chains. Your keys are added to the shipped ones; see [Model fallback chains](#model-fallback-chains) |
 | `retry.fallbackRevertPolicy` | `"turn"` \| `"cooldown-expiry"` \| `"never"` | `"turn"` | When a model fallback ends: with its turn, or (opt-in) after the primary recovers or never |
 | `retry.abortServerSideFallback` | boolean | `true` | Abort a turn when the provider substitutes a different model after a classifier decline |
@@ -318,6 +319,7 @@ See [compaction.md](compaction.md#proactive-compaction) for how each of these be
 | `retry.provider.timeoutMs` | number | `300000` | Provider/SDK request timeout and stream idle timeout in milliseconds |
 | `retry.provider.streamStartTimeoutMs` | number | `300000` | Maximum wait for the first provider stream event; `0` disables. Keep-alive bytes (SSE pings, comment keep-alives) received within the bound extend it |
 | `retry.provider.keepAliveTimeoutMs` | number | `900000` | Maximum time keep-alive bytes alone may hold a request without any response content; `0` disables the cap. Checked when the start or idle bound fires, so it has no effect when both are disabled |
+| `retry.provider.transportSilenceTimeoutMs` | number | `60000` | Ends an attempt that received no bytes at all (no events, no keep-alives) for this long, and hands it to the provider-timeout retry; any received byte re-arms it. Enforced only on routes known to send keep-alives while the model thinks (Anthropic Messages, OpenAI Codex, `api.openai.com`); every route shows `waiting for provider · Ns silent` after 15 s without bytes. `0` disables the bound |
 | `retry.provider.streamRetryTimeoutMs` | number | `30000` | First-request liveness cap after a known provider stream/transport timeout; `0` disables the cap |
 | `retry.provider.maxRetries` | number | `0` | Provider/SDK retry attempts |
 | `retry.provider.maxRetryDelayMs` | number | `60000` | Max server-requested delay honored on the same model before the fallback chain engages (60s) |
@@ -343,6 +345,7 @@ Keep `retry.provider.maxRetries` at `0` unless provider-level retries are explic
       "timeoutMs": 3600000,
       "streamStartTimeoutMs": 300000,
       "keepAliveTimeoutMs": 900000,
+      "transportSilenceTimeoutMs": 60000,
       "streamRetryTimeoutMs": 30000,
       "maxRetries": 0,
       "maxRetryDelayMs": 60000
@@ -400,6 +403,25 @@ An entry is checked as a whole: a value of the wrong type drops the entry for th
   }
 }
 ```
+
+With both subscriptions connected, you can keep Claude Opus 5.5 as the primary and continue on a ChatGPT subscription model when Claude reports an account-wide usage limit:
+
+```json
+{
+  "retry": {
+    "modelFallback": true,
+    "fallbackChains": {
+      "anthropic-subscription/claude-opus-5-5": [
+        "chatgpt-subscription/gpt-6.2-sol",
+        "chatgpt-subscription/gpt-6.2-astra"
+      ]
+    },
+    "fallbackRevertPolicy": "cooldown-expiry"
+  }
+}
+```
+
+This chain applies only when the primary model matches the key. `cooldown-expiry` keeps the ChatGPT fallback active until Claude's reported usage reset; if the limit response has no reset time, it stays pinned until you sign in again.
 
 A chain is only for the exact primary model it names: selector lookup first considers an exact thinking-level selector, then the same `provider/model` without its thinking suffix. Wildcard selectors, role keys such as `default`, and other catch-all chains are not supported.
 

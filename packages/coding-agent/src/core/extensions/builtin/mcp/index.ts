@@ -18,6 +18,7 @@ import { createMcpPromptCommandSync, registeredMcpPromptCommands } from "./promp
 import { expandMcpResourceMentions } from "./resources.ts";
 import { getMcpService, McpService } from "./service.ts";
 import { createMcpSkillReveal } from "./skill-reveal.ts";
+import { UNTRUSTED_SKILL_SERVER_REFUSAL_PREFIX } from "./skill-server.ts";
 import type { SkillLike } from "./skills.ts";
 import { reportMcpAsyncError, wrapAsync } from "./wrap.ts";
 
@@ -101,7 +102,7 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 			if (sessionId !== undefined) attachedSessionIds.add(sessionId);
 			attachPromise = (async () => {
 				await service.attachSession(event, ctx, pi);
-				refreshMcpInstructionsForSession(service);
+				refreshMcpInstructionsForSession(service, sessionId);
 				promptCommands.register();
 			})();
 			scopeAttaches.set(contextKey(ctx), attachPromise);
@@ -179,6 +180,9 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 					];
 					for (const warning of warnings) {
 						if (!warning.startsWith("Project MCP server")) createMcpLogger("skills").warn(warning);
+						// The person is told once per session why a project skill's server did not start and how to trust it.
+						if (warning.startsWith(UNTRUSTED_SKILL_SERVER_REFUSAL_PREFIX))
+							void ctx.ui?.notify?.(warning, "warning");
 						if (warning.startsWith("Blocked skill link")) {
 							pi.events.emit("security_notice", { category: "skill-link-blocked", message: warning });
 						}
@@ -186,7 +190,11 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 				}
 				// Use the known instructions now. Deferred catalog registration refreshes
 				// the service for subsequent turns instead of gating this provider request.
-				const systemPrompt = injectMcpInstructions(service, event.systemPrompt);
+				const systemPrompt = injectMcpInstructions(
+					service,
+					event.systemPrompt,
+					ctx.sessionManager?.getSessionId?.(),
+				);
 				return systemPrompt === undefined ? undefined : { systemPrompt, systemPromptCache: "volatile" };
 			} catch (error) {
 				if (!(error instanceof Error)) throw error;

@@ -19,11 +19,15 @@ import { isBlockedFor, type PinSource, selectAccount } from "./affinity.ts";
 import { type AuthenticatedAttemptInput, createAttemptMessages, type RetainableAttempt } from "./auth-attempt.ts";
 import { recoverAuthBlockedSlots } from "./auth-block-recovery.ts";
 import { activeBoundary } from "./auth-lane-boundary.ts";
-import { hasRequestOauthToken, mergeRequestAuthEnvironment, stripManagedAuthEnvironment } from "./auth-environment.ts";
+import {
+	hasRequestOauthToken,
+	mergeRequestAuthEnvironment,
+	stripAmbientAuthEnvironment,
+	stripManagedAuthEnvironment,
+} from "./auth-environment.ts";
 import { accountDirFor, claudeCliSharedRoot, ensureAccountDir } from "./claude-cli-account-dir.ts";
 import { buildClaudeCliEnvironment } from "./claude-cli-environment.ts";
-import { type LinkedOwnerRun, linkedOwnerAccessToken } from "./claude-cli-linked-login.ts";
-import { awaitLoginRefresh } from "./claude-cli-owner-refresh.ts";
+import { type LoginAfterRejection, type OwnerRun, prepareClaudeLogin } from "./claude-cli-linked-login.ts";
 import { profileChanged, verifyClaudeCliInitialization } from "./claude-cli-token-source.ts";
 import { writeConfigDirCredential } from "./config-dir-credentials.ts";
 import {
@@ -86,6 +90,8 @@ export type AuthenticatedQueryInput = {
 	recheckedAccounts?: Set<string>;
 	/** The account this session's SDK transcript lives under; preferred while it can serve (senpi#2891). */
 	preferredAccount?: string;
+	/** Identifies the turn across its retries: with `preferredAccount`, the turn may try one other account (oh-my-openagent#10304). */
+	turnKey?: string;
 	onQuery?: (query: ReturnType<SdkQuery>) => void;
 	/** Called once when a refused [1m] request is retried at the 200k window, so the turn can say so. */
 	onLongContextFallback?: () => void;
@@ -173,13 +179,10 @@ function laneFor(pool: ManagedPool, slot: AccountSlot): AnthropicSubscriptionAut
 type PreparedSlot = {
 	env: Record<string, string | undefined>;
 	credentialDigest: string;
+	loginAfterRejection?: () => Promise<LoginAfterRejection>;
 	/** Checks the account the CLI initialized with; absent when this engine chose the token itself. */
 	verifyInitialization?: (initialization: unknown) => Promise<void>;
 };
-
-function configDirDigest(configDir: string): string {
-	return createHash("sha256").update(`claude-cli\0${configDir}`).digest("hex");
-}
 
 /**
  * A claude-cli account turn: no token, only the account's own config dir (its links repaired first, so the
@@ -189,7 +192,7 @@ function configDirDigest(configDir: string): string {
 async function prepareClaudeCliSlot(
 	pool: ManagedPool,
 	slot: ClaudeCliAccountSlot,
-	run: Omit<LinkedOwnerRun, "environment" | "cwd">,
+	run: Omit<OwnerRun, "environment" | "cwd">,
 ): Promise<PreparedSlot> {
 	const agentDir = activeBoundary.getAgentDir();
 	const accountDir = ensureAccountDir({
@@ -199,24 +202,17 @@ async function prepareClaudeCliSlot(
 	});
 	const env = buildClaudeCliEnvironment(pool.environment, { configDir: accountDir });
 	const owner = await linkedSignInOwner(join(agentDir, "auth.json"));
-	if (owner === undefined) {
-		await awaitLoginRefresh(accountDir, { signal: run.signal, wait: activeBoundary.sleep });
-		return {
-			env,
-			credentialDigest: configDirDigest(accountDir),
-			verifyInitialization: claudeCliInitializationCheck(pool, slot),
-		};
-	}
-	// A store linked from the owner's agent dir: the login lives in the owner's account dir. Nothing of the owner's is
-	// written but the login itself, and a live token is read, never copied: the CLI keeps this agent dir's config dir.
-	const accessToken = await linkedOwnerAccessToken(owner, slot.dirId, {
+	const { credentialDigest, accessToken, loginAfterRejection } = await prepareClaudeLogin(owner, slot.dirId, {
 		...run,
 		environment: pool.environment,
 		cwd: accountDir,
 	});
 	return {
-		env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: accessToken },
-		credentialDigest: createHash("sha256").update(accessToken).digest("hex"),
+		credentialDigest,
+		loginAfterRejection,
+		...(accessToken === undefined
+			? { env, verifyInitialization: claudeCliInitializationCheck(pool, slot) }
+			: { env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: accessToken } }),
 	};
 }
 
@@ -316,11 +312,9 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 		input.onLongContextFallback?.();
 	};
 	if (!pool) {
-		const parentEnvironment = mergeRequestAuthEnvironment(activeBoundary.env(), input.env);
-		const ambientEnvironment: Record<string, string | undefined> = { ...parentEnvironment };
-		for (const name of Object.keys(ambientEnvironment)) {
-			if (name.startsWith("SENPI_")) delete ambientEnvironment[name];
-		}
+		const ambientEnvironment = stripAmbientAuthEnvironment(
+			mergeRequestAuthEnvironment(activeBoundary.env(), input.env),
+		);
 		// Lane-owned variables from buildOptions (the compaction-owner overlay) win over the host.
 		let askedLegacyLongContext = false;
 		const ambientAttempt = async () => {
@@ -365,7 +359,9 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 	const ownStore = linkedSignInOwner(join(activeBoundary.getAgentDir(), "auth.json")).then(
 		(owner) => owner === undefined,
 	);
+	let loginAfterRejection: PreparedSlot["loginAfterRejection"];
 	yield* runFailover({
+		loginAfterRejection: () => loginAfterRejection?.() ?? "unchanged",
 		...(activeBoundary.sleep === undefined ? {} : { sleep: activeBoundary.sleep }),
 		accounts: pool.accounts,
 		recheckedAccounts: input.probe === true ? undefined : input.recheckedAccounts,
@@ -387,6 +383,7 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 				...(input.model === undefined ? {} : { model: input.model }),
 			}),
 		runAttempt: async (slot) => {
+			loginAfterRejection = undefined;
 			if (retryAccountName !== slot.name) standardWindow = false;
 			retryAccountName = slot.name;
 			const authLane = laneFor(pool, slot);
@@ -397,6 +394,7 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 				slot.store === "claude-cli"
 					? await prepareClaudeCliSlot(pool, slot, { query: input.query, options, signal: input.signal })
 					: prepareEnvSlot(pool, slot);
+			loginAfterRejection = prepared.loginAfterRejection;
 			options.env = { ...prepared.env, ...options.env };
 			return createAttemptMessages(input, {
 				accountName: slot.name,
@@ -412,6 +410,8 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 		},
 		classify: (error) => classifyForRequest(error, askedLegacyLongContext),
 		...(input.sessionId === undefined ? {} : { sessionKey: input.sessionId }),
+		...(input.preferredAccount === undefined ? {} : { warmAccount: input.preferredAccount }),
+		...(input.turnKey === undefined ? {} : { turnKey: input.turnKey }),
 		onLongContextRefused,
 		store: pool.store,
 		providerId: ANTHROPIC_SUBSCRIPTION_PROVIDER_ID,

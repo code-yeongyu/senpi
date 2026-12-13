@@ -10,7 +10,7 @@ import {
 	type Part,
 	type ThinkingConfig,
 } from "@google/genai";
-import { isGoogleGeneration4OrLaterModelId } from "../google-thinking-generation.ts";
+import { getGeminiMajorVersion, requiresThoughtSignatureReplay } from "../google-thinking-generation.ts";
 import { clampThinkingLevel } from "../models.ts";
 import type {
 	ImageContent,
@@ -24,12 +24,15 @@ import type {
 	ToolCall,
 	TranscriptContext,
 } from "../types.ts";
+import { usesGoogleThinkingLevel } from "../utils/google-thinking-level.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { normalizeToolCallId } from "../utils/tool-call-id.ts";
 import { collapseSystemMessages, withoutInitialSystemMessage } from "../utils/transcript.ts";
 import { getJsonSchemaToolParameters, resolveJsonSchemaStrictSampling } from "./constrained-sampling.ts";
 import { transformMessages } from "./transform-messages.ts";
+
+export { usesGoogleThinkingLevel };
 
 type GoogleApiType = "google-generative-ai" | "google-vertex";
 
@@ -66,26 +69,6 @@ export function resolveGoogleThinkingLevel<T extends GoogleApiType>(
 				`Unsupported Google thinking level mapping for ${model.provider}/${model.id}: ${level} -> ${String(mapped)}`,
 			);
 	}
-}
-
-/**
- * Whether this model uses Gemini's discrete `thinkingLevel` control instead of
- * the token-based `thinkingBudget` control. Supported levels come from the
- * model's `thinkingLevelMap`; this only selects the Google wire format.
- */
-export function usesGoogleThinkingLevel<T extends GoogleApiType>(model: Model<T>): boolean {
-	const id = model.id.toLowerCase();
-	return (
-		// Match Gemini 3 Pro/Flash IDs with or without a minor version, such as
-		// gemini-3-flash-preview, gemini-3.1-pro-preview, and gemini-3.8-flash.
-		/gemini-3(?:\.\d+)?-(?:pro|flash)/.test(id) ||
-		// Generation 4 and later only accept discrete levels; a budget is rejected with HTTP 400 (senpi#3292).
-		isGoogleGeneration4OrLaterModelId(id) ||
-		id === "gemini-flash-latest" ||
-		id === "gemini-flash-lite-latest" ||
-		// Match both hosted Gemma 4 naming forms: gemma-4-* and gemma4-*.
-		/gemma-?4/.test(id)
-	);
 }
 
 export function toGoogleThinkingLevel(level: ResolvedGoogleThinkingLevel): GoogleApiThinkingLevel {
@@ -178,18 +161,6 @@ export function requiresToolCallId(modelId: string): boolean {
 }
 
 /**
- * Gemini 3+ strictly validates replayed tool calls: the first functionCall part of every replayed
- * step must carry the thoughtSignature the model returned, or the API answers
- * 400 "Function call is missing a thought_signature in functionCall parts" (Vertex and AI
- * Studio both; enforced even at MINIMAL thinking). See:
- * https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures
- */
-function requiresThoughtSignatureReplay(modelId: string): boolean {
-	const geminiMajorVersion = getGeminiMajorVersion(modelId);
-	return geminiMajorVersion !== undefined && geminiMajorVersion >= 3;
-}
-
-/**
  * Vertex's Gemini 3+ parser rejects a user turn whose functionResponse parts are followed by any
  * other part in the same turn, misreporting the request as "Requests ending with a model turn are
  * not supported" even though it ends on a user turn (senpi#3633). Gemini 2 and earlier accept
@@ -198,13 +169,6 @@ function requiresThoughtSignatureReplay(modelId: string): boolean {
 function requiresFunctionResponseTrailingOrder(modelId: string): boolean {
 	const geminiMajorVersion = getGeminiMajorVersion(modelId);
 	return geminiMajorVersion !== undefined && geminiMajorVersion >= 3;
-}
-
-// `gemini` may follow a vendor prefix or path segment (`google-gemini-4-neon`, `models/gemini-3-pro`).
-function getGeminiMajorVersion(modelId: string): number | undefined {
-	const match = modelId.toLowerCase().match(/(?:^|[^a-z0-9])gemini(?:-live)?-(\d+)/);
-	if (!match) return undefined;
-	return Number.parseInt(match[1], 10);
 }
 
 function supportsMultimodalFunctionResponse(modelId: string): boolean {
@@ -332,10 +296,11 @@ export function convertMessages<T extends GoogleApiType>(
 					}
 				} else if (block.type === "toolCall") {
 					if (replayUnsignedToolCallsAsText) {
+						// Describe a past action without modeling a tool invocation in assistant prose.
 						textToolCallIds.add(block.id);
 						parts.push({
 							text: sanitizeSurrogates(
-								`[Tool Call: ${block.name} (id: ${block.id})]\nArguments: ${JSON.stringify(block.arguments ?? {}, null, 2)}`,
+								`Previously used ${block.name} (id: ${block.id}) with input ${JSON.stringify(block.arguments ?? {})}.`,
 							),
 						});
 					} else {

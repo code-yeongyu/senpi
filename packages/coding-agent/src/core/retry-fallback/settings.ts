@@ -4,6 +4,7 @@ export interface ProviderRetrySettings {
 	timeoutMs?: number;
 	streamStartTimeoutMs?: number;
 	keepAliveTimeoutMs?: number; // how long keep-alive bytes alone (SSE pings, comment keep-alives) may hold a request without content; default: 900000, 0 disables
+	transportSilenceTimeoutMs?: number; // how long a request may receive no bytes at all on a route that sends keep-alives; default: 60000, 0 disables
 	streamRetryTimeoutMs?: number; // retry-continuation watchdog cap after a provider timeout; reconciled to max(cap, streamStartTimeoutMs) so a granted stream-start budget is never cut short; default: 30000, 0 disables
 	maxRetries?: number;
 	maxRetryDelayMs?: number;
@@ -27,6 +28,13 @@ export interface RetrySettings {
 	modelFallback?: boolean;
 	fallbackChains?: Record<string, string[]>;
 	fallbackRevertPolicy?: FallbackRevertPolicy;
+	/**
+	 * Let a model configuration error (a route that does not serve the model, e.g. a gateway answering `unknown provider
+	 * for model`) hop to the next chain rung on another provider or model id, skipping the failing model's other thinking
+	 * levels; default: false, the turn
+	 * ends (senpi#4282). A caller that designates every rung itself, such as a task child, turns it on (omo#10832).
+	 */
+	modelConfigFallback?: boolean;
 	abortServerSideFallback?: boolean;
 	hintedWaitCapMs?: number;
 	probeBackMaxMs?: number;
@@ -36,6 +44,7 @@ export interface ResolvedRetryFallbackSettings {
 	modelFallback: boolean;
 	chains: FallbackChains;
 	revertPolicy: FallbackRevertPolicy;
+	modelConfigFallback: boolean;
 }
 
 /**
@@ -123,6 +132,7 @@ export function resolveRetryFallbackSettings(
 			settings?.fallbackRevertPolicy === "never" || settings?.fallbackRevertPolicy === "cooldown-expiry"
 				? settings.fallbackRevertPolicy
 				: "turn",
+		modelConfigFallback: settings?.modelConfigFallback === true,
 	};
 }
 

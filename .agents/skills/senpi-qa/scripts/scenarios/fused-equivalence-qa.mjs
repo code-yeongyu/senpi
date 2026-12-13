@@ -17,7 +17,7 @@
 // and does not fail the run. A listed cell whose golden exists fails the run (lib/equivalence-deferred.mjs).
 // A `--record` run fails when a golden already on disk was not rewritten (not selected, failed, or skipped, e.g. E29
 // without a gondolin image store) unless `--leave-unrecorded <ids>` names it: a partial re-record is said out loud
-// (senpi#5189).
+// (senpi#5189). `--leave-unrecorded rest` names every golden the run did not select (senpi#5215).
 //
 // Before anything else it removes every inherited OMO_*, SENPI_* and PI_* variable from its own environment and names
 // them on stderr (`eq-env-guard scrubbed=...`, lib/equivalence-env-guard.mjs): an agent shell's variables reached the

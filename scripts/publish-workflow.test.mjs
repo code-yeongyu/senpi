@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
+import { workflowJob } from "./workflow-text.test-support.mjs";
 
 const nativePrebuildWorkflow = readFileSync(new URL("../.github/workflows/native-prebuilds.yml", import.meta.url), "utf8");
 const workflow = readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8");
@@ -32,12 +33,8 @@ describe("publish-only workflow", () => {
 		);
 		assert.match(workflow, /native-prebuilds:\s+(?:needs: require-version\s+)?(?:if: [^\n]+\s+)?uses: \.\/\.github\/workflows\/native-prebuilds\.yml/);
 		assert.match(workflow, /native-prebuilds:\s+needs: require-version\s+if: \$\{\{ inputs\.publish-only == true \}\}\s+uses:/);
-		// senpi#6642 added the forced-suite jobs to the release job's needs; publish-only still gates on the ready output
-		// (scripts/publish-forced-suite-workflow.test.mjs evaluates the whole condition).
-		assert.match(
-			workflow,
-			/needs: \[native-prebuilds, [^\]\n]*\]\s+(?:#[^\n]*\s+)*if: \$\{\{ always\(\) && \(inputs\.publish-only != true \|\| needs\.native-prebuilds\.outputs\.ready == 'true'\) && /,
-		);
+		// The ready output, including the cache-hit case, gates the hosted publisher.
+		assert.match(workflowJob(workflow, "release"), /always\(\) && inputs\.publish-only == true && needs\.native-prebuilds\.outputs\.ready == 'true'/);
 		const nativeDownload = workflow.match(/- name: Download native prebuilds[\s\S]*?(?=\n      - name: Build all workspaces)/)?.[0];
 		assert.ok(nativeDownload, "expected native prebuild download before workspace builds");
 		assert.match(nativeDownload, /if: inputs\.publish-only == true/);
@@ -173,10 +170,10 @@ describe("publish-only native addons and inputs", () => {
 	});
 
 	it("reports the published commit in the run summary for publish-only, and the dispatch commit otherwise", () => {
-		const step = workflow.match(/- name: Workflow summary\n[\s\S]*?run: \|\n([\s\S]*?)(?=\n\n|\n      - name: |$)/)?.[1];
-		assert.ok(step, "expected the Workflow summary script");
 		const head = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
 		const render = (publishOnly) => {
+			const step = workflowJob(workflow, publishOnly ? "release" : "stamp").match(/- name: Workflow summary\n[\s\S]*?run: \|\n([\s\S]*?)(?=\n\n|\n      - name: |$)/)?.[1];
+			assert.ok(step, "expected the Workflow summary script");
 			const script = step
 				.replace(/^ {10}/gm, "")
 				.replaceAll("${{ inputs.publish-only }}", String(publishOnly))
