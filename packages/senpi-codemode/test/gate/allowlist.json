@@ -8567,6 +8567,18 @@
 			],
 			"reason": "senpi#8461 (Fixes #8460): with the permission core and the kill guard both on, the kill guard installs before the trusted region records its bindings, so authorized spawns and bytecode writes no longer read the guard's own wrappers as a rebinding. Adds four regression contracts in test/py-kernel-permission-kill-guard.test.ts (authorized spawn, bytecode-writing import, bytecode placement, a cell-rebound helper still refused). No prompt, schema or import changes.",
 			"changes": []
+		},
+		"senpi#8617": {
+			"additions": [
+				"legacyContracts/test/extension-session-env.test.ts/codemode extension session environment keeps js bindings but refreshes the model environment on each call",
+				"legacyContracts/test/extension-session-env.test.ts/codemode extension session environment keeps py bindings but refreshes the model environment on each call",
+				"legacyContracts/test/extension-session-env.test.ts/codemode extension session environment starts Python with the selected provider even when the model id stays the same",
+				"legacyContracts/test/js-kernel-session-env.test.ts/JavaScriptKernel session environment updates Bun.$ children and drops an unset reasoning level on a warm kernel",
+				"legacyContracts/test/kernel-queue-cell-control.test.ts/js live runtime queue and routing keeps the active model stable and applies each queued model in order",
+				"legacyContracts/test/kernel-queue-cell-control.test.ts/py live runtime queue and routing keeps the active model stable and applies each queued model in order"
+			],
+			"reason": "senpi#8614 covers model and provider changes before first eval, at interpreter startup, in warm kernels and their children, and across queued JS and Python cells. The Bun shell check also covers removal of the old reasoning level.",
+			"changes": []
 		}
 	}
 }
