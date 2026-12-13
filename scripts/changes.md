@@ -1,3 +1,287 @@
+## 2026-12-13 - Defer release pushes until checks finish (senpi#8596)
+
+### What changed
+- `scripts/release-commands.mjs` passes the prepared branch and tag to the workflow's push step when requested. Local releases still push directly.
+- `scripts/release.mjs` reports when it has prepared a hotfix branch and tag.
+
+### Why
+Release checks and builds need no push token. The push step reads it from the environment without writing it to the Git remote.
+
+### Why an extension could not handle it
+The release scripts control when Git pushes the branch and tag.
+
+### Expected merge conflict zones
+The `gitPush` function in `scripts/release-commands.mjs` and hotfix reporting in `scripts/release.mjs`.
+
+## 2026-12-12 - Exempt .manifest.json SHA-256 digests in hotfix gitleaks scan (#8582)
+
+### What changed
+- `scripts/hotfix-gitleaks.toml`: add a scoped gitleaks config (`useDefault = true`) exempting only `^[0-9a-f]{64}$` secrets inside `packages/ai/src/providers/data/.manifest.json`.
+- `scripts/release-hotfix-run.mjs`: pass `--config scripts/hotfix-gitleaks.toml` to `gitleaks`.
+- `scripts/release-hotfix.mjs`: include `scripts/hotfix-gitleaks.toml` in `hotfixToolingPaths`.
+
+### Why
+Hotfix release run 48990085096 failed with 6 `generic-api-key` false positives on SHA-256 checksums inside `packages/ai/src/providers/data/.manifest.json` (#8581).
+
+### Why an extension could not handle it
+Hotfix release secret scanning runs inside the repository release scripts (`scripts/release-hotfix-run.mjs`), outside runtime extensions.
+
+### Expected merge conflict zones
+`scripts/release-hotfix-run.mjs` (`finishHotfix`) and `scripts/release-hotfix.mjs` (`hotfixToolingPaths`) when upstream release tooling changes.
+
+## 2026-12-12 - Restore missing [Unreleased] section before compiling fragments in hotfix mode (#8578)
+
+### What changed
+- `scripts/release.mjs`: in hotfix mode (`hotfix !== null`), call `ensureUnreleasedSections` from `scripts/release-changelog.mjs` before `compileFragments`.
+- `scripts/release-changelog.mjs`: export idempotent `ensureUnreleasedSections` reusing `extractUnreleasedSubsections`, `buildUnreleasedBlock`, and `insertUnreleasedBlock`.
+
+### Why
+Tagged release commits checked out by `prepareHotfixCheckout` have no `## [Unreleased]` heading because `reAddUnreleasedSections` runs only in the post-tag commit. Calling `compileFragments` directly on picked `changes/unreleased/*.md` fragments failed with `no ## [Unreleased] section` (#8577).
+
+### Why an extension could not handle it
+Release cutting and changelog compilation live in the repository's own release script (`scripts/release.mjs`), outside runtime extensions.
+
+### Expected merge conflict zones
+`scripts/release.mjs` near `compileFragments` and `scripts/release-changelog.mjs` exports when syncing upstream release script changes.
+
+## 2026-12-12 - Check EQ mutation patches on ordinary pull requests (senpi#8566)
+
+### What changed
+
+- `scripts/equivalence-mutation-patches.test.mjs` now owns the existing shipped-patch applicability contract, previously checked only by the heavy fused-equivalence harness. It checks every manifest patch independently.
+- Regenerated both O5 wrong-target patches against the shared `runBody` executor after the execution refactor in #8549.
+
+### Why
+
+- #8560 bisects to #8549's first execution-refactor commit: the old patch targets disappeared, but ordinary PR CI skipped the only job that checked them. The existing always-run scripts job now catches stale payloads before merge.
+
+### Why an extension could not handle it
+
+- This changes QA payloads and test placement; extensions do not own CI's shipped-artifact checks. Product execution code is unchanged.
+
+### Expected merge conflict zones
+
+- LOW: the two O5 patch files and the moved applicability test in the mutation-verdict suite.
+
+## 2026-12-11 - The test harness records the real account home (senpi#8527)
+
+### What changed
+
+- `scripts/test-agent-dir.mjs`: `quarantineAgentDirEnv` exports `SENPI_TEST_AGENT_DIR_GUARD_HOME`, read by `realAccountHome()`: Node's account lookup, and under Bun a child started without `HOME` and `USERPROFILE`.
+
+### Why
+
+- The guard in `packages/coding-agent/src/config.ts` cannot learn the real home inside a Bun process whose `HOME` a test redirected.
+
+### Why an extension could not handle it
+
+- It is test tooling of this repository.
+
+### Expected merge conflict zones
+
+- LOW: fork-only script.
+
+## 2026-12-10 - The install-lock install-script allowlist names protobufjs 7.6.6 (senpi#8492)
+
+### What changed
+
+- `scripts/generate-coding-agent-install-lock.mjs`: the reviewed install-script entry moves from `protobufjs@7.6.5` to `protobufjs@7.6.6`.
+
+### Why
+
+- The generator allowlists install scripts by exact version. 7.6.6's `scripts/postinstall.js` is byte-identical to 7.6.5's (it only warns about version scheme mismatches), so the reviewed reason still holds.
+
+### Why an extension could not handle it
+
+- Release tooling, not runtime behavior.
+
+### Expected merge conflict zones
+
+- LOW: one entry in `allowedInstallScriptPackages`.
+
+## 2026-12-09 - build-binaries.sh extracts the Windows zip without unzip (senpi#8474)
+
+### What changed
+
+- `scripts/build-binaries.sh`: the "Extracting archives for testing" loop extracts the Windows zip through a new `unzip_into_current_dir`, which uses Info-ZIP `unzip` where installed and otherwise `%SYSTEMROOT%\System32\tar.exe` (bsdtar), and stops with a clear error when neither exists. Linux and macOS keep `unzip -q`.
+
+### Why
+
+- `scripts/build-binaries.sh`: senpi#8474: the windows-latest image win25-vs2026/20261207.335 ships Git 2.56.1.windows.2, whose Git Bash no longer includes `unzip`, so `Windows combined (build)` failed with `unzip: command not found`. Git Bash's GNU tar cannot read zip; the bsdtar Windows ships can, the same fallback `zip_current_dir` uses for writing (senpi#7473).
+
+### Why an extension could not handle it
+
+- `scripts/build-binaries.sh` is the repository's binary build script, not runtime behavior.
+
+### Expected merge conflict zones
+
+- LOW: the helper functions above "# Create archives" and the Windows branch of the extraction loop in `scripts/build-binaries.sh`.
+
+## 2026-12-08 - `./models` entry budget for the sign-out and refused-refresh leaves (senpi#8390)
+
+### What changed
+
+- `scripts/check-entry-graphs.mjs`: the `packages/ai` `./models` budget rises from 37 to 39 files for `auth/sign-out-gate.ts` and `auth/refused-refresh.ts`. Measured: 39 files.
+
+### Why
+
+- `scripts/check-entry-graphs.mjs`: senpi#5107: both leaves are reached by `models.ts`; `sign-out-gate.ts` has no imports and `refused-refresh.ts` imports only modules already in this graph.
+
+### Why an extension could not handle it
+
+- `scripts/check-entry-graphs.mjs` is the repository's entry-point budget gate.
+
+### Expected merge conflict zones
+
+- LOW: the `./models` budget comment and `maxFiles` in `scripts/check-entry-graphs.mjs`.
+
+## 2026-12-08 - The pi-ai models entry graph gains the account-pool diagnostic leaf (senpi#8286)
+
+### What changed
+
+- `scripts/check-entry-graphs.mjs`: the `./models` budget of `packages/ai` goes from 36 to 37 files for `provider-diagnostic-account-pool.ts`, with a measured note.
+
+### Why
+
+- `provider-diagnostic.ts` validates an all-blocked pool's per-account list and next step with that new dependency-free leaf.
+
+### Why an extension could not handle it
+
+- The entry-graph budget is a repository gate, not runtime behaviour.
+
+### Expected merge conflict zones
+
+- LOW: the `./models` `maxFiles` note list in `check-entry-graphs.mjs`.
+
+## 2026-12-07 - Raw TLS guard catches the other global spellings and assignment aliases (senpi#3116)
+
+### What changed
+
+- `scripts/no-raw-tls-client.test-support.mjs`: `self`, `window` and `global` resolve to the global object like `globalThis`; a plain `=` assignment of a tracked value binds an alias in the same fixed point as declarations; the call-text normalizer strips whitespace after `{` so printed text is symmetric.
+- `scripts/no-raw-tls-client.test.mjs`: samples for each new shape; normalized-text expectations use the symmetric form.
+
+### Why
+
+- Follow-up hardening from the review of senpi#3106: these shapes reached `Bun.connect` without a hit, and the printed allowlist text was lopsided.
+
+### Why an extension could not handle it
+
+- This is a repository CI guard, not runtime behavior.
+
+### Expected merge conflict zones
+
+- LOW: the binding seed and alias fixed point in `findRawTlsClients`, and `normalized`; oh-my-openagent's `script/no-raw-tls-client.ts` port mirrors the same lines.
+
+## 2026-12-07 - The realm census classifies the kill-guard unrestored-directory set (senpi#8238)
+
+### What changed
+
+- `scripts/realm-census.json`: classifies the kill guard's once-per-directory `unrestored` warning set and its per-directory in-flight `restoring` map.
+
+### Why
+
+- The census must classify every module-level binding; both only dedupe per copy (#5364).
+
+### Why an extension could not handle it
+
+- The census is repository tooling.
+
+### Expected merge conflict zones
+
+- LOW: the kill-guard runtime entries in `realm-census.json`.
+
+## 2026-12-05 - Realm census: the imagegen native bypass is a per-session side table (senpi#5674)
+
+### What changed
+
+- `scripts/realm-census.json`: `imagegen/state.ts#nativeBypass` is replaced by `imagegen/state.ts#nativeBypassSessions`, classified `per-copy-safe` as a side table keyed by objects this copy creates and reads.
+
+### Why
+
+- senpi#5674: the bypass moved from a module-level flag to a `WeakSet` keyed by each session's `sessionManager`, and the census must name every module-scope binding.
+
+### Why an extension could not handle it
+
+- The census table is repository CI data, not runtime behaviour.
+
+### Expected merge conflict zones
+
+- LOW: the two imagegen `state.ts` rows in `scripts/realm-census.json`.
+
+## 2026-12-08 - ./models entry graph takes the OAuth refresh continuity leaf (senpi#3407)
+
+### What changed
+
+- `scripts/check-entry-graphs.mjs`: the `packages/ai` `./models` budget takes one more file for `auth/oauth-refresh-continuity.ts` (40 with senpi#5107's two auth leaves), with its justification line beside the earlier ones.
+
+### Why
+
+- `scripts/check-entry-graphs.mjs`: `auth/oauth-refresh.ts` binds a completed refresh to its tokens and compares the accounts of two credentials through that dependency-free leaf, which `./models` reaches through `auth/resolve.ts`.
+
+### Why an extension could not handle it
+
+- `scripts/check-entry-graphs.mjs`: the entry-point budget is a repository build gate, not an extension surface.
+
+### Expected merge conflict zones
+
+- `scripts/check-entry-graphs.mjs` (LOW): the `./models` comment block and `maxFiles`; another PR adding a `./models` file raises the same number.
+
+## 2026-11-13 - The Claude model support check refuses an empty catalog instead of passing vacuously (senpi#6586)
+
+### What changed
+
+- `scripts/check-claude-code-model-support.mjs`: `catalogClaudeIds` now reads the model id from each catalog row's `id` field and keeps only chat rows (rows with `type: "chat"` or a `chat:` key prefix), and the catalog/binary paths are overridable via `SENPI_CHECK_CATALOG_PATH` / `SENPI_CHECK_BINARY_PATH` test hooks.
+- `scripts/check-claude-code-model-support.mjs`: `checkCatalog()` prints a clear error and returns non-zero when `catalogClaudeIds` returns an empty list, so a future catalog key-format change fails loudly instead of printing "knows all 0 catalog Claude ids" and passing (senpi#6310 follow-up).
+- `scripts/check-claude-code-model-support.test.mjs`: new test — an empty `anthropic-messages` catalog plus a binary containing the control id exits 1 and names the empty catalog, in both `--strict` and report mode.
+
+### Why
+
+- The check still passed vacuously when it found no Claude ids at all: with the fixture hooks, an empty `anthropic-messages` catalog plus a binary containing the control id printed "knows all 0 catalog Claude ids" and exited 0. A future change to the key format would fail silently again instead of failing loudly.
+
+### Why an extension could not handle it
+
+- `scripts/check-claude-code-model-support.mjs`: release workflow tooling run by `.github/workflows/releasability.yml`.
+
+### Expected merge conflict zones
+
+- LOW: the `checkCatalog()` guard after `catalogClaudeIds` in `scripts/check-claude-code-model-support.mjs`, and the new test case in `scripts/check-claude-code-model-support.test.mjs`.
+
+## 2026-12-06 - Avoid hardcoded retired Anthropic model ID in treeshake smoke entry (senpi#8189)
+
+### What changed
+
+- `scripts/agent-treeshake-smoke-entry.ts`: select the first Anthropic model from the catalog (`models.getModels("anthropic")[0]`) instead of hardcoding `"claude-sonnet-4-5"`, so catalog refreshes that retire that ID pass static checks and browser smoke.
+
+### Why
+
+- Model catalog refresh (#7800) dropped `"claude-sonnet-4-5"`, breaking `ci / Static checks` and `check-browser-smoke.mjs`.
+
+### Why an extension could not handle it
+
+- `scripts/agent-treeshake-smoke-entry.ts` is a repo-level build/smoke verification entry point executed directly by `scripts/check-browser-smoke.mjs` during CI, outside the runtime extension surface.
+
+### Expected merge conflict zones
+
+- `scripts/agent-treeshake-smoke-entry.ts`
+
+## Release staging ships the imagegen skill beside the binary (2026-11-22)
+
+### What changed
+
+- `scripts/build-binaries.sh`: the per-platform staging block copies `dist/core/extensions/builtin/imagegen/skill/` to `skill/` beside each compiled binary, next to the theme and asset directories. `scripts/build-binaries-staging.test.mjs` runs the real staging block and asserts `skill/SKILL.md` lands in the archive.
+
+### Why
+
+- A compiled binary's embedded `type: "file"` import resolves to a Bun locator (`/$bunfs/…`, `B:\~BUN\…`) that no descriptor-based reader or external process can open (senpi#3799). The runtime resolves the skill from the shipped directory beside the executable, so the build must stage it there.
+
+### Why an extension could not handle it
+
+- Release staging is repository build tooling: it runs before any runtime extension loads, and an extension cannot add files to a compiled binary's archive.
+
+### Expected merge conflict zones
+
+- LOW: one staging line pair inside the `# Copy shared files` block, shared with any other lane adding staged assets.
+
 ## 2026-12-03 - Standalone archives stage the native grep addon (senpi#3527)
 
 ### What changed

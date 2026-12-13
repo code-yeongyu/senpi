@@ -124,7 +124,7 @@ describe("extension model window lifecycle", () => {
 
 			session.sessionManager.appendMessage({
 				role: "user",
-				content: [{ type: "text", text: "large live context ".repeat(30_000) }],
+				content: [{ type: "text", text: "start" }],
 				timestamp: 1,
 			});
 			session.sessionManager.appendMessage({
@@ -144,7 +144,7 @@ describe("extension model window lifecycle", () => {
 			});
 			session.sessionManager.appendMessage({
 				role: "user",
-				content: [{ type: "text", text: "continue" }],
+				content: [{ type: "text", text: "large live context ".repeat(30_000) }],
 				timestamp: 3,
 			});
 			session.sessionManager.appendMessage({

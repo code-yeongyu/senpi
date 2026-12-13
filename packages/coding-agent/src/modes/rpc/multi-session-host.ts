@@ -29,11 +29,12 @@ import { HostCoreGate, type HostCoreHooks } from "./host-core-gate.ts";
 import { answerLine } from "./host-line-answer.ts";
 import { bindRegisteredEndpoint } from "./host-bare-endpoint-registration.ts";
 import { createHostDaemonPaths } from "./host-daemon-paths.ts";
-import { ENDPOINT_OWNER_FENCE_CAPABILITY, GENERATION_HANDOFF_CAPABILITY } from "./host-decision.ts";
+import { ENDPOINT_OWNER_FENCE_CAPABILITY, HANDOFF_ADMISSION_CAPABILITY } from "./host-decision.ts";
 import { HandoffAnnouncement } from "./host-handoff-announcement.ts";
 import { reopenHandoverParkedSessions } from "./host-handover-reopen.ts";
 import { performIdleHandover } from "./host-handover-wire.ts";
 import { publishHostInstanceId } from "./host-identity-env.ts";
+import { installSupervisedHostLogPrefix } from "./host-supervisor-log.ts";
 import { listenForSuccessor } from "./predecessor-endpoint.ts";
 import { authRecord } from "./rpc-auth-proof.ts";
 import { EXPECTED_RUNTIME_BUILD_ID_ENV } from "./host-idle-handover.ts";
@@ -42,7 +43,7 @@ import { type HostIdleOverrides, RPC_CLOSE_GRACE_MS_ENV, resolveHostIdlePolicy }
 import { guardInternalHop } from "./host-internal-hop-guard.ts";
 import { hostWatchdogBinding, internalHostTransport } from "./host-internal-transport.ts";
 import { parseIdleExitMs } from "./host-lifecycle.ts";
-import { handoffGraceMs } from "./host-lifecycle-policy.ts";
+import { handoffGraceMs, handoffRetireMs } from "./host-lifecycle-policy.ts";
 import { prepareSocketPath } from "./host-lifecycle-proxy.ts";
 import { isHostOccupancyWatch } from "./host-observe-request.ts";
 import { createZeroSessionTrim, startHostObservers } from "./host-observers.ts";
@@ -52,12 +53,16 @@ import { endAfterPeerFin, PendingReplies } from "./host-peer-end.ts";
 import { runAsHostGenerationProcess } from "./host-process-role.ts";
 import { normalizeHostSystemPath } from "./host-system-path.ts";
 import { createEndpointReservations } from "./host-reservations.ts";
-import { hostChildDrainRequestFile, watchDrainRequest } from "./host-stop-intent.ts";
+import { hostChildDrainRequestFile, hostChildGeneration } from "./host-stop-intent.ts";
+import { takeDowngradeConsent } from "./host-downgrade-consent.ts";
+import { readPublicSocketOwner } from "./host-public-owner.ts";
+import { armHostDrainChannels } from "./host-drain-channels.ts";
 import { armHostWatchdog, type HostWatchdogConfig } from "./host-watchdog.ts";
 import { attachJsonlLineReader, MAX_RPC_LINE_CHARACTERS } from "./jsonl.ts";
 import { MachineOpHandler } from "./machine-op/handler.ts";
 import { withOpenRetention } from "./open-retention.ts";
 import { hostGeneration, hostInstanceId, protocolIdentity } from "./protocol-identity.ts";
+import { remoteOriginRecordRefusal } from "./remote-origin-records.ts";
 import { rpcCommandShapeError } from "./rpc-input-validation.ts";
 import type { RpcCommand, RpcResponse } from "./rpc-types.ts";
 import { computeRuntimeBuildId, RUNTIME_IDENTITY_HANDOVER_CAPABILITY } from "./runtime-build-id.ts";
@@ -145,6 +150,8 @@ const WINDOWS_SHUTDOWN_DISPOSE_BOUND_MS = 10_000;
  */
 
 export async function runMultiSessionHost(options: MultiSessionHostOptions): Promise<never> {
+	// A supervised host child writes the endpoint's shared stderr.log; its supervisor named the generation (senpi#8515).
+	installSupervisedHostLogPrefix();
 	// Before any session exists, so every child the host ever starts inherits the system directories (senpi#8027).
 	await normalizeHostSystemPath();
 	return runAsHostGenerationProcess(() =>
@@ -216,6 +223,7 @@ export function createHostCore(
 			onHandoffParked: idle.onHandoffParked,
 			// The supervisor's grace, read from the same environment it hands this child (senpi#8061).
 			handoffGraceMs: handoffGraceMs(process.env),
+			handoffRetireMs: handoffRetireMs(process.env),
 			...(endpointSocket === undefined
 				? {}
 				: {
@@ -253,7 +261,7 @@ export function createHostCore(
 			router.setInheritedHandover(undefined);
 			process.stderr.write(`senpi rpc successor reopen parked set failed: ${String(cause)}\n`);
 		});
-	const gate = new HostCoreGate(registry, (command) => router.handle(command), {
+	const gate = new HostCoreGate((command) => router.handle(command), {
 		...hooks,
 		machineWork: machineOps,
 		conditionalDrain: (instanceId) => {
@@ -329,8 +337,19 @@ export function createHostCore(
 		// the next one: every open on it is retained, whatever it asks, so its end detaches and never closes (senpi#5808).
 		// Read at line receipt, so a connection that ends before the open is dispatched still counts as delegated.
 		const delegated = writer.delegations.isDelegated(connection);
+		// Before the MCP presenter handler (senpi#8326) and the gate's intercepts (`drain_if_idle`, senpi#4324): neither may
+		// run a remote-origin record unchecked.
+		const remoteRefusal = remoteOriginRecordRefusal(
+			parsed,
+			connection === undefined ? undefined : writer.originOf?.(connection),
+			delegated,
+		);
+		if (remoteRefusal) {
+			await writer.enqueueControl(remoteRefusal);
+			return;
+		}
 		if (writer.handleMcpForm(parsed)) return;
-		if (await gate.intercept(parsed, (answer) => writer.enqueueControl(answer))) return;
+		if (await gate.intercept(parsed, (answer) => writer.enqueueControl(answer), connection)) return;
 		const shapeError = rpcCommandShapeError(parsed);
 		if (shapeError) {
 			await writer.enqueueControl(parseError(shapeError));
@@ -362,6 +381,8 @@ export function createHostCore(
 		machineOps,
 		handover: gate.handover,
 		handoverAnswered: () => gate.answered(),
+		/** A connection that ended gives up the handoff grant it held (senpi#7044). */
+		connectionClosed: (connection: string) => gate.connectionClosed(connection),
 		/** The in-process registry's `warm`; the worker registry has none. */
 		warm: "warm" in registry ? registry.warm : undefined,
 		/**
@@ -433,6 +454,10 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 	// connection that has only sent observing reads (`status`) is not occupancy.
 	const occupancy = new ClientOccupancy(() => {}, hostInstanceId());
 	let draining = false;
+	/** Epoch ms the drain began, the clock a supervisor's `client_connected_at` is compared against (senpi#5188). */
+	let drainStartedAt: number | undefined;
+	const connectedBeforeDrain = (at: number | undefined): boolean =>
+		at !== undefined && drainStartedAt !== undefined && at < drainStartedAt;
 	let handoffAnnounced = false;
 	const handoff = new HandoffAnnouncement();
 	const hostContext = hostSessionContext(socketPath);
@@ -446,15 +471,17 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 	}
 	const canHandOver = runtimeBuildId !== undefined && process.platform !== "win32";
 	const trim = createZeroSessionTrim(writer, () => router.sessionCount);
-	const { router, handle, handover, handoverAnswered, warm, machineOps } = createHostCore(
+	const { router, handle, handoverAnswered, connectionClosed, warm, machineOps } = createHostCore(
 		options,
 		writer,
 		[
 			...parseClientCapabilities(envValue("RPC_CLIENT_CAPABILITIES")),
 			// A socket host installs the SIGUSR1 drain below, so it can be handed off to a newer
 			// generation instead of being killed. A host that does not advertise this is never
-			// signalled - SIGUSR1 would simply terminate it, sessions and all.
-			GENERATION_HANDOFF_CAPABILITY,
+			// signalled - SIGUSR1 would simply terminate it, sessions and all. It judges each handoff
+			// itself (`admit_handoff`), and does not advertise the `generation_handoff` a client from
+			// before that admission acts on without asking (senpi#7044).
+			HANDOFF_ADMISSION_CAPABILITY,
 			// Every rename/remove of its public entry runs under the endpoint fence (senpi#4602 Q1).
 			ENDPOINT_OWNER_FENCE_CAPABILITY,
 			// The host reports the runtime it loaded and can hand over at its next idle point.
@@ -493,6 +520,17 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 			// A draining predecessor parks its retained sessions for the successor and must not reopen
 			// them into its own registry (senpi#3282). Gate the reopen watch on not draining.
 			shouldReopenParked: () => !draining,
+			admission: {
+				engine: engineBuildIdentity(),
+				drain: (admitted) => drainChannels.drainForAdmittedHandoff(admitted),
+				log: hostLog,
+				consent: (nonce) => takeDowngradeConsent(hostChildGeneration()?.dir, nonce),
+				publicOwner: async () => {
+					const owner = await readPublicSocketOwner(hostWatchdogBinding()?.publicSocket ?? socketPath);
+					return owner && { ...owner, self: owner.instanceId === hostInstanceId() };
+				},
+				sessionCount: () => router.sessionCount,
+			},
 			...(runtimeBuildId !== undefined && { runtimeBuildId }),
 			installPath: runningInstallPath(),
 			...(canHandOver && {
@@ -639,15 +677,18 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 			if (detached) return;
 			detached = true;
 			detachReader();
+			// The incarnation that left, read before its registration goes (senpi#4788).
+			const incarnation = writer.connectionContext.transportOf(id)?.ownerId;
 			writer.unregisterConnection(id);
 			connections.delete(id);
+			connectionClosed(id);
 			occupancy.release(socket);
 			occupancyWatch.forget(id);
 			// A socket that dies without close_session still owns its sessions' attachments
 			// and path reservations. Release them on the command chain so this runs after any
 			// in-flight command for this connection settles, otherwise the path stays pinned
 			// by a runtime whose client is gone and later resumes attach to that orphan.
-			void router.releaseConnection(id).catch((cause) => {
+			void router.releaseConnection(id, incarnation).catch((cause) => {
 				process.stderr.write(`senpi rpc connection ${id} release failed: ${errorMessage(cause)}\n`);
 			});
 		};
@@ -681,7 +722,10 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 		// Half-open: `serve()` ends a connection after its peer's FIN itself, once the replies it owes are out.
 		const listener = createServer({ allowHalfOpen: true }, (socket) => {
 			const arrivedBeforeDrain = !draining && !shuttingDown;
-			admit(socket, (stream = socket, proof) => serve(stream, arrivedBeforeDrain, proof));
+			// A supervisor's hop can land after the drain began for a client that connected before it (senpi#5188).
+			admit(socket, (stream = socket, proof, clientConnectedAt) =>
+				serve(stream, arrivedBeforeDrain || connectedBeforeDrain(clientConnectedAt), proof),
+			);
 		});
 		return logListenerLoss(listener, formatSocketAddress(socketPath), () => shuttingDown);
 	};
@@ -700,7 +744,6 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 		shuttingDown = true;
 		const startedAt = Date.now();
 		observers.stop();
-		handover?.dispose();
 		presenterControl?.dispose();
 		if (presenterDir) await rm(presenterDir, { recursive: true, force: true });
 		stopChildReaper();
@@ -758,8 +801,11 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 			return;
 		}
 		draining = true;
+		drainStartedAt = Date.now();
 		crashCleanupPaths.length = 0;
 		hostLog("draining for a generation handoff");
+		// No successor starts from a drain this host did not admit (senpi#7044).
+		void drainChannels.retireEndpoint();
 		const identity = { instanceId: hostInstanceId(), generation: hostGeneration(process.env) };
 		void handoff
 			.begin(endpointSuperseded(), identity, supervisorPublicSocketPath ?? socketPath, hostLog)
@@ -780,10 +826,14 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 			? socketEntryReplaced(socketPath, boundIdentity)
 			: socketEntryReplaced(supervisorPublicSocketPath, supervisorPublicIdentity);
 	registerShutdownSignals(shutdown);
-	if (process.platform !== "win32") process.on("SIGUSR1", drainForHandoff);
-	// The supervisor's signal-free relay, the drain channel every platform shares (#3653).
-	const drainRequestFile = hostChildDrainRequestFile();
-	if (drainRequestFile !== undefined) watchDrainRequest(drainRequestFile, drainForHandoff);
+	// The supervisor's signal-free relay is the drain channel every platform shares (#3653); SIGUSR1 only wakes it, and
+	// a handoff drains this host only through the grant it issued (senpi#7044).
+	const drainChannels = armHostDrainChannels({
+		drain: drainForHandoff,
+		draining: () => draining,
+		log: hostLog,
+		endpoint: () => ({ socket: hostWatchdogBinding()?.publicSocket ?? socketPath, instanceId: hostInstanceId() }),
+	});
 	// Arm before listen: a supervisor death during the listen transition must
 	// still close the child and clean its private endpoint.
 	const watchdog =

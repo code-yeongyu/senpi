@@ -7,12 +7,16 @@ import {
 } from "../../cli/tool-runtime.ts";
 import { messagePathProjectRoot, resolveMessagePath } from "../../core/message-path-resolution.ts";
 import { startOpenTimer } from "../../core/open-timing.ts";
+import { assertSessionCwdExists, SessionCwdNotDirectoryError } from "../../core/session-cwd.ts";
 import { SessionDisposedError } from "../../core/session-read-errors.ts";
 import { admitExternalMessage } from "./admit-external-message-command.ts";
+import { commandErrorFields } from "./command-error-fields.ts";
 import { apiKeyLoginCredential } from "./api-key-login-credential.ts";
 import { verifyApiKeyRegionBaseUrl } from "./verify-api-key-region.ts";
 import { clientFacingIdentity } from "./client-admission-record.ts";
+import { displayDebugLogPath, recordExtensionFailure } from "../../core/extensions/error-notice.ts";
 import type { ExtensionRpcRequestContext } from "../../core/extensions/rpc-context.ts";
+import { extensionFailureFields } from "../../core/extensions/user-facing-error.ts";
 import type { ExtensionOwner } from "./extension-owner.ts";
 import { ExtensionOwnerLifetime } from "./extension-owner-lifetime.ts";
 /**
@@ -76,6 +80,7 @@ import type {
 	ExtensionUIContext,
 	ExtensionUIDialogOptions,
 	ExtensionWidgetOptions,
+	PermissionPromptRequest,
 	WorkingIndicatorOptions,
 } from "../../core/extensions/index.ts";
 import { ExtensionRpcRequestNotFoundError, ObservableReadError } from "../../core/extensions/runner.ts";
@@ -100,7 +105,7 @@ import { admitInputChain } from "./chain-admission.ts";
 import { handleClientInput } from "./client-input-handler.ts";
 import { ConnectionQuestionBridge, degradeQuestion, sessionQuestionBridges } from "./connection-question-bridge.ts";
 import { refusePromptAtMovedLeaf } from "./prompt-expected-leaf.ts";
-import { PromptPreflights } from "./prompt-preflights.ts";
+import { type PromptPreflight, PromptPreflights } from "./prompt-preflights.ts";
 import { remoteOriginDeclaration, remoteOriginField } from "./remote-origin.ts";
 import { advertisedCompactCapabilities, sessionDeclaration } from "./compact-negotiation.ts";
 import type { ConnectionOrigin } from "../../core/turn-origin.ts";
@@ -122,6 +127,7 @@ import {
 	EVAL_CELLS_CAPABILITY,
 	EXTENSION_EVENTS_CAPABILITY,
 	ENTRIES_TAIL_CAPABILITY,
+	INLINE_HTML_CAPABILITY,
 	INTERACTIVE_USER_CAPABILITY,
 	MEDIA_PLACEHOLDERS_CAPABILITY,
 	PERSON_INPUTS_CAPABILITY,
@@ -129,26 +135,22 @@ import {
 	QUESTION_CAPABILITY,
 	QUEUED_MESSAGE_REVISION_CAPABILITY,
 	RESUME_SESSION_CAPABILITY,
+	GUARDED_RESUME_CAPABILITY,
 	RETRY_FALLBACK_COMMAND_CAPABILITY,
 	SESSION_HELD_CAPABILITY,
 	STREAM_START_TIMEOUT_STATE_CAPABILITY,
 	TOOL_BARRIER_CAPABILITY,
 	TASK_PARENT_CAPABILITY,
 } from "./custom-capability.ts";
-import {
-	type EffectCommandContext,
-	runAbort,
-	runGetEffectStatus,
-	runQueuedInputChange,
-	runSetThinkingLevel,
-} from "./effect-commands.ts";
+import type { EffectCommandContext } from "./effect-answers.ts";
+import { runAbort, runGetEffectStatus, runQueuedInputChange, runSetThinkingLevel } from "./effect-commands.ts";
 import { EffectLedger } from "./effect-ledger.ts";
 import { EFFECT_LEDGER_CAPABILITY } from "./effect-record.ts";
 import { handleModelCommand } from "./handlers-model.ts";
 import { SET_PERMISSION_PRESET_CAPABILITY } from "./host-capabilities.ts";
 import { runSetPermissionPreset } from "./permission-preset-command.ts";
 import { createRpcEventOutputBuffer } from "./event-output-buffer.ts";
-import { extensionUiProgressReply, refusedExtensionUiResponse } from "./extension-ui-response.ts";
+import { answeredUiRequestId, extensionUiProgressReply, refusedExtensionUiResponse } from "./extension-ui-response.ts";
 import { answerExtensionUiResponse } from "./handlers-answer.ts";
 import { SecretInputRequests, type SecretInputRoute } from "./secret-input-requests.ts";
 import { answerGetEntries } from "./get-entries-command.ts";
@@ -208,7 +210,11 @@ import { SESSION_MODEL_SCOPE_CAPABILITY } from "./rpc-session-command-types.ts";
 import { runPauseForRun, runResumeForRun } from "./run-hold-commands.ts";
 import { interruptRunningTurn } from "./session-control-actions-data.ts";
 import { backgroundSetEvent, subscribeBackgroundSet } from "./background-set-events.ts";
-import { SessionExtensionUiRequests, sessionDialogRequests } from "./session-extension-ui-requests.ts";
+import {
+	registerSessionDialogBinding,
+	SessionExtensionUiRequests,
+	sessionDialogRequests,
+} from "./session-extension-ui-requests.ts";
 import { subscribeSessionRecords } from "./session-record-stream.ts";
 import { RPC_ERROR_TOOLS_DISABLED, sessionToolsDisabled } from "./session-tools-disabled.ts";
 import { subscribeStructuredSessionRecords } from "./structured-session-records.ts";
@@ -219,6 +225,7 @@ import {
 	type RelocationClientInfo,
 	relocationChannel,
 } from "./session-relocation-channel.ts";
+import { extensionErrorEvent } from "./extension-error-event.ts";
 
 export { buildRpcSessionState } from "./rpc-session-state.ts";
 
@@ -258,6 +265,8 @@ export interface RpcConnectionOptions {
 			incarnation?: number,
 		) => "stale" | void;
 		hasCapability?: (connectionId: string, capability: string) => boolean;
+		/** senpi#6443: keeps the name a connection declared, once this session accepted the declaration that carried it. */
+		setClientId?: (connectionId: string | undefined, clientId: string) => void;
 	};
 	bindSecurityPresentation?: (
 		session: AgentSessionRuntime["session"],
@@ -317,8 +326,8 @@ export interface RpcConnectionHandler {
 	 * prompt's preflight ends, so this is the only record of a prompt that has not started its run yet.
 	 */
 	pendingPrompts(): readonly Promise<unknown>[];
-	/** Cancels every input preflight not yet answered and fails it to its client (senpi#8061, `PromptPreflights`). */
-	abandonPreflights(): void;
+	/** The input preflights not yet answered; a draining host abandons each once it is overdue (senpi#8061, senpi#8514). */
+	openPreflights(): readonly PromptPreflight[];
 	/**
 	 * True once an extension requested shutdown via the shutdown handler. The
 	 * host polls this after each command and decides how to tear down.
@@ -343,13 +352,16 @@ export interface RpcConnectionHandler {
 function dialogCall(opts: ExtensionUIDialogOptions | undefined): {
 	toolCallId?: string;
 	parentToolCallId?: string;
+	permissionRequest?: PermissionPromptRequest;
 	audience?: "session";
 } {
 	const audience = opts?.audience === "session" ? { audience: "session" as const } : {};
-	if (opts?.toolCallId === undefined) return audience;
+	const permission = opts?.permissionRequest === undefined ? {} : { permissionRequest: opts.permissionRequest };
+	if (opts?.toolCallId === undefined) return { ...permission, ...audience };
 	return {
 		toolCallId: opts.toolCallId,
 		...(opts.parentToolCallId === undefined ? {} : { parentToolCallId: opts.parentToolCallId }),
+		...permission,
 		...audience,
 	};
 }
@@ -643,7 +655,8 @@ export function createRpcConnectionHandler(
 	};
 	const pendingExtensionRequests = new SessionExtensionUiRequests(uiRequestChanged);
 	const grantRequests = new Map<string, string | undefined>();
-	sessionDialogRequests.set(session, pendingExtensionRequests);
+	const dialogBinding = { dialogs: pendingExtensionRequests, grantRequests };
+	let unregisterDialogBinding: (() => void) | undefined;
 	const raiserOrigin = () => connectionRoles.originOf(options.clientInfo?.connectionId());
 	const questions = new ConnectionQuestionBridge(
 		output,
@@ -704,7 +717,12 @@ export function createRpcConnectionHandler(
 		if (opts?.signal?.aborted) return Promise.resolve(defaultValue);
 
 		const id = crypto.randomUUID();
-		const raised = { ...request, ...remoteOriginField(raiserOrigin()) };
+		// Every dialog names the connection whose command raised it, as a question does (senpi#5703).
+		const raised = {
+			...request,
+			raisedBy: options.clientInfo?.connectionId() ?? "agent",
+			...remoteOriginField(raiserOrigin()),
+		};
 		return new Promise((resolve, reject) => {
 			let timeoutId: ReturnType<typeof setTimeout> | undefined;
 
@@ -765,9 +783,14 @@ export function createRpcConnectionHandler(
 	 * Create an extension UI context that uses the RPC protocol.
 	 */
 	const createExtensionUIContext = (): RpcUIContext => ({
+		// Read when asked: a later set_client_info can add or drop inline_html after the UI is bound.
 		get capabilities() {
 			const answerer = answererPresence.answerer();
-			return answerer === undefined ? { secretInput: true as const } : { secretInput: true as const, answerer };
+			return {
+				secretInput: true as const,
+				...(clientCapabilities?.includes(INLINE_HTML_CAPABILITY) ? { inlineHtml: true as const } : {}),
+				...(answerer === undefined ? {} : { answerer }),
+			};
 		},
 		question: (request, opts) =>
 			clientCapabilities?.includes(QUESTION_CAPABILITY)
@@ -934,34 +957,11 @@ export function createRpcConnectionHandler(
 			return "";
 		},
 
-		async editor(title: string, prefill?: string, opts?: ExtensionUIDialogOptions): Promise<string | undefined> {
-			const id = crypto.randomUUID();
-			const frame: RpcExtensionUIRequest = {
-				type: "extension_ui_request",
-				id,
-				method: "editor",
-				title,
-				prefill,
-				...dialogCall(opts),
-				...remoteOriginField(raiserOrigin()),
-			};
-			return new Promise((resolve, reject) => {
-				pendingExtensionRequests.set(id, {
-					frame,
-					resolve: (response: RpcExtensionUIResponse) => {
-						if ("cancelled" in response && response.cancelled) {
-							resolve(undefined);
-						} else if ("value" in response) {
-							resolve(response.value);
-						} else {
-							resolve(undefined);
-						}
-					},
-					reject,
-				});
-				output(frame);
-			});
-		},
+		// Like every other dialog: its signal and timeout settle it with `undefined` (senpi#5703).
+		editor: (title, prefill, opts) =>
+			createDialogPromise(opts, undefined, { method: "editor", title, prefill, ...dialogCall(opts) }, (r) =>
+				"cancelled" in r && r.cancelled ? undefined : "value" in r ? r.value : undefined,
+			),
 
 		addAutocompleteProvider(): void {
 			// Autocomplete provider composition is not supported in RPC mode
@@ -1109,6 +1109,8 @@ export function createRpcConnectionHandler(
 		const replaced = session !== runtimeHost.session ? boundIdentity : undefined;
 		session = runtimeHost.session;
 		boundIdentity = { sessionId: session.sessionId, sessionFile: session.sessionFile };
+		unregisterDialogBinding?.();
+		unregisterDialogBinding = registerSessionDialogBinding(session, dialogBinding);
 		const hostedSecurity = options.bindSecurityPresentation?.(session, {
 			...createExtensionUIContext(),
 			select: selectGrantDialog,
@@ -1128,7 +1130,6 @@ export function createRpcConnectionHandler(
 					});
 			});
 		sessionQuestionBridges.set(session, questions);
-		sessionDialogRequests.set(session, pendingExtensionRequests);
 		// Installed before the bind below: extensions register their control endpoint on session_start.
 		sessionControl?.dispose();
 		sessionControl = new HostSessionControl(
@@ -1241,12 +1242,7 @@ export function createRpcConnectionHandler(
 						}
 					},
 					onError: (err) => {
-						output({
-							type: "extension_error",
-							extensionPath: err.extensionPath,
-							event: err.event,
-							error: err.error,
-						});
+						output(extensionErrorEvent(err, displayDebugLogPath()));
 					},
 				}),
 			true,
@@ -1331,6 +1327,9 @@ export function createRpcConnectionHandler(
 		try {
 			const callbacks: OAuthLoginCallbacks = {
 				onAuth: (info) => {
+					// The launch event keeps the full authorize URL, `id_token_hint` included, because the client opens
+					// the browser with it; it is the only place that URL goes. Clients must not log or render it, and
+					// every in-process display passes `redactOAuthUrl` (senpi#5107, the #5046 launch-channel decision).
 					outputEvent({ type: "auth_login_url", provider, url: info.url });
 				},
 				onDeviceCode: (info) => {
@@ -1462,6 +1461,7 @@ export function createRpcConnectionHandler(
 								"session_lifecycle",
 								AUTO_TITLE_SESSIONS_CAPABILITY,
 								MEDIA_PLACEHOLDERS_CAPABILITY,
+								INLINE_HTML_CAPABILITY,
 								"secret_input_v1",
 								DURABLE_CLIENT_MESSAGE_ID_CAPABILITY,
 								EFFECT_LEDGER_CAPABILITY,
@@ -1479,6 +1479,7 @@ export function createRpcConnectionHandler(
 								USER_ACTIVITY_CAPABILITY,
 								SESSION_MODEL_SCOPE_CAPABILITY,
 								RESUME_SESSION_CAPABILITY,
+								GUARDED_RESUME_CAPABILITY,
 								STREAM_START_TIMEOUT_STATE_CAPABILITY,
 								PERSON_INPUTS_CAPABILITY,
 								ENTRIES_TAIL_CAPABILITY,
@@ -1576,12 +1577,9 @@ export function createRpcConnectionHandler(
 					() => promptCalls.delete(settled),
 					(err: unknown) => {
 						promptCalls.delete(settled);
-						output({
-							type: "extension_error",
-							extensionPath: "runtime",
-							event: "resume_session",
-							error: err instanceof Error ? err.message : String(err),
-						});
+						const failure = { extensionPath: "runtime", event: "resume_session", ...extensionFailureFields(err) };
+						recordExtensionFailure(failure);
+						output(extensionErrorEvent(failure, displayDebugLogPath()));
 					},
 				);
 				return success(id, "resume_session", answer);
@@ -2123,6 +2121,18 @@ export function createRpcConnectionHandler(
 							excludeFromContext: command.excludeFromContext,
 						});
 						return success(id, "bash", eventResult.result);
+					}
+					// A retained session can outlive its worktree. Extension-supplied operations may run remotely.
+					if (!eventResult?.operations) {
+						try {
+							await assertSessionCwdExists(session.sessionManager, session.cwd);
+						} catch (cause) {
+							if (cause instanceof SessionCwdNotDirectoryError)
+								return error(id, "bash", "session_cwd_not_directory", "session_cwd_not_directory", {
+									cwd: cause.issue.sessionCwd,
+								});
+							throw cause;
+						}
 					}
 					const result = await session.executeBash(command.command, undefined, {
 						excludeFromContext: command.excludeFromContext,
@@ -2671,7 +2681,11 @@ export function createRpcConnectionHandler(
 					undefined,
 					activeName,
 				);
-				return success(id, "get_provider_accounts", { accounts: listing.accounts, ordered: listing.ordered });
+				return success(id, "get_provider_accounts", {
+					accounts: listing.accounts,
+					ordered: listing.ordered,
+					...(listing.soonestUnblockAt === undefined ? {} : { soonestUnblockAt: listing.soonestUnblockAt }),
+				});
 			}
 
 			case "account_pin": {
@@ -2713,6 +2727,7 @@ export function createRpcConnectionHandler(
 						provider: command.provider,
 						name: command.name,
 						cwd: session.cwd,
+						projectTrusted: await session.settingsManager.refreshProjectTrust(),
 						store: session.modelRegistry.authStorage,
 					});
 					return success(id, "test_provider_account", { check });
@@ -2808,10 +2823,15 @@ export function createRpcConnectionHandler(
 			"type" in parsed &&
 			parsed.type === "extension_ui_response"
 		) {
+			const response = parsed as RpcExtensionUIResponse;
+			const requestId = answeredUiRequestId(response);
+			const owner =
+				(requestId === undefined ? undefined : sessionDialogRequests.get(session)?.find(requestId)) ??
+				dialogBinding;
 			const sender = options.clientInfo?.connectionId();
-			const reply = answerExtensionUiResponse(parsed as RpcExtensionUIResponse, {
+			const reply = answerExtensionUiResponse(response, {
 				secretInputs,
-				grantRequests,
+				grantRequests: owner.grantRequests,
 				workerSecurityBridge: options.workerSecurityBridge === true,
 				sender,
 				grantCapable: () =>
@@ -2819,11 +2839,12 @@ export function createRpcConnectionHandler(
 						? clientCapabilities?.includes("grant_select") === true
 						: options.clientInfo?.hasCapability?.(sender, "grant_select") === true,
 				questions,
-				dialogs: pendingExtensionRequests,
+				dialogs: owner.dialogs,
 				routed: routingSessionId !== undefined,
 				ledger: sessionUiAnswerLedger(session),
 				// An answer is a person's input by its entry point, whatever the connection role.
 				beforeAnswer: () => session.admitHumanAnswer(),
+				answeredBy: connectionRoles.originOf(sender),
 			});
 			if (reply) output(reply);
 			return;
@@ -2847,15 +2868,14 @@ export function createRpcConnectionHandler(
 				await waitForRpcBackpressure();
 			}
 		} catch (commandError: unknown) {
-			const missingCwd =
-				commandError instanceof Error && commandError.name === "MissingSessionCwdError" && "issue" in commandError;
+			const { errorCode, errorData } = commandErrorFields(commandError);
 			output(
 				error(
 					command.id,
 					command.type,
 					commandError instanceof Error ? commandError.message : String(commandError),
-					missingCwd ? "missing_session_cwd" : undefined,
-					missingCwd ? commandError.issue : undefined,
+					errorCode,
+					errorData,
 				),
 			);
 			await waitForRpcBackpressure();
@@ -2881,6 +2901,8 @@ export function createRpcConnectionHandler(
 		questions.cancelAll();
 		secretInputs.dispose();
 		pendingExtensionRequests.close();
+		unregisterDialogBinding?.();
+		unregisterDialogBinding = undefined;
 		unsubscribeProviderAccountEvents();
 		unsubscribe?.();
 		unsubscribeStructured?.();
@@ -2913,8 +2935,8 @@ export function createRpcConnectionHandler(
 		pendingPrompts() {
 			return [...promptCalls];
 		},
-		abandonPreflights() {
-			preflights.abandonAll();
+		openPreflights() {
+			return preflights.list();
 		},
 		setClientCapabilities(capabilities) {
 			replaceClientCapabilities([...capabilities]);

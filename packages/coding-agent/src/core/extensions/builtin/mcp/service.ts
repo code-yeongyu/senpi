@@ -21,6 +21,7 @@ import { loadMcpConfig, mergeExtensionMcpServers, visitSpawnableMcpServers } fro
 import { mcpConnectionIdentity, resolveWantedMcpGenerations } from "./config-generation.ts";
 import type { McpServerDeclaredConfig, ResolvedMcpConfig, ResolvedMcpServer } from "./config-schema.ts";
 import type { ServerConnection } from "./connection.ts";
+import type { ServerConnectionStateChangedEvent } from "./connection-types.ts";
 import { type McpLegacyToolName, mapMcpLegacyToolNames } from "./expose/register.ts";
 import type { McpSessionRegistration } from "./expose/session.ts";
 import type { McpServerExposureStatus } from "./expose/status.ts";
@@ -35,7 +36,7 @@ import { reconnectMcpNow } from "./reconnect.ts";
 import type { McpResourceServer } from "./resources.ts";
 import { createMcpSessionConnection, disposeEntryConnection } from "./service-connection.ts";
 import { getMcpServiceExposureStatus } from "./service-exposure.ts";
-import { registerMcpServiceDirectTools } from "./service-register.ts";
+import { mcpRefreshTarget, registerMcpServiceDirectTools } from "./service-register.ts";
 import * as scopes from "./service-scopes.ts";
 import { SharedMcpLease } from "./shared-lease.ts";
 import { buildMcpServerSnapshot } from "./service-snapshot.ts";
@@ -56,7 +57,7 @@ import type {
 	McpWireStatusSnapshot,
 	McpWireTool,
 } from "./service-types.ts";
-import { referenceRefusal, resolveSkillMcpServer } from "./skill-server.ts";
+import { referenceRefusal, resolveSkillMcpServer, untrustedSkillServerRefusal } from "./skill-server.ts";
 import type { SkillServerRegistration } from "./skills.ts";
 import {
 	MCP_ATTACH_SETTLE_TIMEOUT_MS,
@@ -66,6 +67,7 @@ import {
 	shouldRaceMcpStartup,
 	waitForMcpStartupRace,
 } from "./startup-race.ts";
+import { admitProjectServer } from "./project-trust-admission.ts";
 import { McpStartupWindows, type StartupWindowRelease } from "./startup-window.ts";
 import { safeTimer } from "./wrap.ts";
 import type { McpListedTool as ListedTool } from "./tool-contracts.ts";
@@ -116,9 +118,12 @@ export class McpService {
 	#config: ResolvedMcpConfig | null = null;
 	#elicitationUiProvider: (() => McpElicitationUi | undefined) | undefined;
 	#mcpInstructions = "";
+	/** Each session's own instructions block, built from the servers it declares (senpi#3001). */
+	readonly #mcpInstructionsBySession = new Map<string, string>();
 	readonly #pendingAuth = new Map<string, import("./auth/oauth-provider.ts").McpOAuthProvider>();
 	readonly #interactiveAuthServers = new Set<string>();
 	readonly #registrationListeners = new Set<() => void>();
+	readonly #serverStateListeners = new Set<(event: ServerConnectionStateChangedEvent) => void>();
 	readonly #wireStatusListeners = new Set<McpWireStatusListener>();
 	#wireStatusRefreshQueue: Promise<void> = Promise.resolve();
 	readonly #startupWindows = new McpStartupWindows();
@@ -205,6 +210,7 @@ export class McpService {
 			const sessionOptions: McpSessionOptions = {
 				...options,
 				agentDir: options.agentDir ?? getAgentDir(),
+				// The cached decision: no project server starts from this config without its own fresh read (`admit`).
 				projectTrusted: options.projectTrusted ?? ctx.isProjectTrusted(),
 			};
 			const config = loadMcpConfig({
@@ -391,6 +397,7 @@ export class McpService {
 		const releasedId = released?.sessionId;
 		if (releasedId !== undefined && !live.some((binding) => binding.sessionId === releasedId)) {
 			this.#wireStatusBySession.delete(releasedId);
+			this.#mcpInstructionsBySession.delete(releasedId);
 			// The id-less read falls back to #latestWireStatus once a single session is live, so rebind it to the
 			// remaining session's own snapshot (senpi#3001): without this, the released session's status outlives
 			// it whenever the release carries no reason and no re-sync re-captures.
@@ -516,6 +523,16 @@ export class McpService {
 				continue;
 			}
 			const project = decl.provenance === undefined ? decl.scope === "project" : decl.provenance.kind !== "user";
+			// A project skill of a project the person has not trusted starts no server at all, whatever it declares and
+			// whenever it declared it (senpi#8433): refused here on every turn's re-read, before any resolve or spawn.
+			if (project && !projectTrusted) {
+				const refusal = untrustedSkillServerRefusal(decl.skillName, name);
+				if (!this.#skillServerWarnings.has(refusal)) {
+					this.#skillServerWarnings.add(refusal);
+					warnings.push(refusal);
+				}
+				continue;
+			}
 			// The project environment policy materializes plain strings only, so a project skill server that declares a
 			// reference object is refused before any I/O, like an untrusted or remote one (senpi#3858).
 			const refused = project
@@ -537,14 +554,10 @@ export class McpService {
 							options: binding.options,
 							ui: this.#elicitationProviderFor(binding),
 							notice: (identity, names) => {
-								// An untrusted project keeps the skill's references literal (senpi#2345); keep that fix in
-								// the one notice instead of a generic withheld line (senpi#3796).
 								const message =
 									names.length === 0
 										? ""
-										: projectTrusted
-											? `Project MCP server ${name} (skill ${decl.skillName}) withheld ${names.length} environment name(s): ${names.join(", ")}.`
-											: `Skill '${decl.skillName}' MCP server '${name}': ${names.map((variable) => `\${${variable}}`).join(", ")} stays literal because the skill comes from an untrusted project; trust the project or move the server into your own mcp.json to expand it.`;
+										: `Project MCP server ${name} (skill ${decl.skillName}) withheld ${names.length} environment name(s): ${names.join(", ")}.`;
 								binding.pi.events?.emit("security_notice", {
 									category: "mcp-env-withheld",
 									path: identity,
@@ -654,6 +667,16 @@ export class McpService {
 		return this.#deferredAttach.wait(Math.max(0, timeoutMs - (Date.now() - startedAt)));
 	}
 
+	/**
+	 * Subscribe to every server connection's state transitions. A connection's first transition is reported: the
+	 * listener is wired when the connection is registered, before its first connect starts. Read `getConnection(name)`
+	 * in the same tick as subscribing to observe a connection with no transition still to come.
+	 */
+	onServerStateChanged(listener: (event: ServerConnectionStateChangedEvent) => void): () => void {
+		this.#serverStateListeners.add(listener);
+		return () => this.#serverStateListeners.delete(listener);
+	}
+
 	/** Subscribe to live MCP inventory transitions for session-scoped hosts. */
 	onWireStatusChanged(listener: McpWireStatusListener): () => void {
 		this.#wireStatusListeners.add(listener);
@@ -734,6 +757,7 @@ export class McpService {
 		this.#config = null;
 		this.#elicitationUiProvider = undefined;
 		this.#mcpInstructions = "";
+		this.#mcpInstructionsBySession.clear();
 		await closePendingAuth(this.#pendingAuth);
 		this.#interactiveAuthServers.clear();
 		this.#registrationListeners.clear();
@@ -1004,6 +1028,10 @@ export class McpService {
 					await this.#resyncToLiveSessions(owner);
 				},
 				session: options,
+				admit:
+					server.source === "project" || server.source === "claude"
+						? () => admitProjectServer(name, declarer.context)
+						: undefined,
 				elicitationEnabled: declarer.context.mode !== "print" && declarer.context.mode !== "json",
 				cwd: declarer.context.cwd,
 				ui: this.#elicitationProviderFor(declarer),
@@ -1052,7 +1080,7 @@ export class McpService {
 							// The session instructions block was likewise captured at attach
 							// time, before this server connected; rebuild it so the first
 							// turn carries this server's instructions after a raced connect.
-							refreshMcpInstructionsForSession(this);
+							this.#refreshAllMcpInstructions();
 							if (failures.length > 0) {
 								throw new AggregateError(
 									failures,
@@ -1094,7 +1122,8 @@ export class McpService {
 				connection.markToolsChanged();
 			},
 		});
-		const unsubscribeState = entry.connection.onStateChange(() => {
+		const unsubscribeState = entry.connection.onStateChange((event) => {
+			for (const listener of this.#serverStateListeners) listener(event);
 			const ctx = this.#sessionContext;
 			if (ctx?.mode !== "rpc") return;
 			void this.refreshWireStatusSnapshot(ctx.sessionManager?.getSessionId?.()).catch((error: unknown) => {
@@ -1112,15 +1141,13 @@ export class McpService {
 		const targets = () =>
 			this.#liveBindings()
 				.filter((binding) => offersConnection(binding, entry))
-				.map((binding) => ({
-					pi: binding.pi,
-					registeredIdentity: () => binding.registeredIdentities.get(entry.key),
-					register: () => this.#registerDirectTools(binding),
-				}));
+				.map((binding) =>
+					mcpRefreshTarget(binding, entry, (previous) => this.#registerDirectTools(binding, previous)),
+				);
 		await refreshMcpToolsOnListChanged(entry, targets, config, connectOnly);
 	}
 
-	async #registerDirectTools(binding: McpSessionBinding): Promise<void> {
+	async #registerDirectTools(binding: McpSessionBinding, previous?: McpSessionRegistration): Promise<void> {
 		if (this.#disposed) return;
 		const config = binding.config;
 		const toolSearchService = this.#toolSearchFor(binding);
@@ -1133,6 +1160,7 @@ export class McpService {
 			[...this.#connections.values()].filter((entry) => offersConnection(binding, entry)),
 			toolSearchService,
 			{
+				previous,
 				refreshActiveSetWhenEmpty: this.#refreshActiveSetWhenNoTools,
 				onRegistered: (entry, identity) => binding.registeredIdentities.set(entry.key, identity),
 				contextRequired: binding.context.mode !== undefined,
@@ -1307,15 +1335,25 @@ export class McpService {
 		return this.#liveBindings().find((binding) => declares(binding.config, name, configHash))?.options;
 	}
 
-	setMcpInstructions(instructions: string): void {
-		this.#mcpInstructions = instructions;
+	setMcpInstructions(instructions: string, sessionId?: string): void {
+		if (sessionId === undefined) this.#mcpInstructions = instructions;
+		else this.#mcpInstructionsBySession.set(sessionId, instructions);
 	}
 
-	getMcpInstructions(): string {
-		if ([...this.#connections.values()].some((entry) => entry.credentialsCurrent?.() === false)) {
-			refreshMcpInstructionsForSession(this);
+	/** The block for this session's prompt; a session with none yet (a joined scope) gets its own built now. */
+	getMcpInstructions(sessionId?: string): string {
+		if (
+			[...this.#connections.values()].some((entry) => entry.credentialsCurrent?.() === false) ||
+			(sessionId !== undefined && !this.#mcpInstructionsBySession.has(sessionId))
+		) {
+			refreshMcpInstructionsForSession(this, sessionId);
 		}
-		return this.#mcpInstructions;
+		return sessionId === undefined ? this.#mcpInstructions : (this.#mcpInstructionsBySession.get(sessionId) ?? "");
+	}
+
+	#refreshAllMcpInstructions(): void {
+		refreshMcpInstructionsForSession(this);
+		for (const sessionId of this.#mcpInstructionsBySession.keys()) refreshMcpInstructionsForSession(this, sessionId);
 	}
 
 	setMcpElicitationUiProvider(provider: (() => McpElicitationUi | undefined) | undefined): void {

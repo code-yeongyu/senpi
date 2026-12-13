@@ -140,6 +140,7 @@ export function hotfixToolingPaths({ ref, show }) {
 		queue.push([path, text]);
 	};
 	for (const workflow of HOTFIX_TOOLING_WORKFLOWS) add(workflow);
+	add("scripts/hotfix-gitleaks.toml");
 	while (queue.length > 0) {
 		const [path, text] = queue.shift();
 		if (path.endsWith(".yml")) {
