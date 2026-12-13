@@ -1,14 +1,22 @@
 // Desktop#4753: the desktop must ask the session engine's own selector, without starting a host or writing state.
-import { spawnSync } from "node:child_process";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { windowsSystemEnvironment } from "../../support/windows-system-env.ts";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const fixtureRoots: string[] = [];
+// Every spawn here has a 10 s deadline; a per-fixture transpiler cache made each start re-transpile the CLI's import
+// graph, and on a loaded Windows runner one start crossed the deadline and came back with no exit status (senpi#7526).
+// The spawns of this file share one cache directory, outside every fixture's home, removed after the file.
+let transpilerCache: string | undefined;
+function sharedTranspilerCache(): string {
+	transpilerCache ??= mkdtempSync(join(tmpdir(), "agent-dir-command-transpiler-cache-"));
+	return transpilerCache;
+}
 const brand = {
 	name: "omo",
 	configDir: ".omo",
@@ -33,7 +41,7 @@ function fixture(input: { readonly selector?: string; readonly project?: boolean
 		HOME: home,
 		USERPROFILE: home,
 		PI_OFFLINE: "1",
-		BUN_RUNTIME_TRANSPILER_CACHE_PATH: join(root, "runtime-cache"),
+		BUN_RUNTIME_TRANSPILER_CACHE_PATH: sharedTranspilerCache(),
 		NODE_COMPILE_CACHE: join(root, "compile-cache"),
 		...(input.branded ? { SENPI_BRAND: JSON.stringify(brand) } : {}),
 		...(input.selector ? { [input.selector]: selected } : {}),
@@ -57,8 +65,17 @@ function run(entry: Entry, box: ReturnType<typeof fixture>, args: readonly strin
 	});
 }
 
+/** The assertion message for an exit status: a start killed at its deadline has no status, only a signal and an error. */
+function exit(result: SpawnSyncReturns<string>): string {
+	return `signal=${result.signal} error=${result.error?.message} stderr=${result.stderr}`;
+}
+
 afterEach(() => {
 	for (const root of fixtureRoots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+afterAll(() => {
+	if (transpilerCache !== undefined) rmSync(transpilerCache, { recursive: true, force: true });
+	transpilerCache = undefined;
 });
 
 describe("read-only agent-directory command", () => {
@@ -73,7 +90,7 @@ describe("read-only agent-directory command", () => {
 		const box = fixture(input);
 		const before = tree(box.home);
 		const result = run("cli.ts", box);
-		expect(result.status, result.stderr).toBe(0);
+		expect(result.status, exit(result)).toBe(0);
 		const canonical = spawnSync(
 			"bun",
 			[
@@ -82,7 +99,7 @@ describe("read-only agent-directory command", () => {
 			],
 			{ cwd: box.cwd, env: box.env, encoding: "utf8", timeout: 10_000 },
 		);
-		expect(canonical.status, canonical.stderr).toBe(0);
+		expect(canonical.status, exit(canonical)).toBe(0);
 		expect(JSON.parse(result.stdout)).toEqual({
 			ok: true,
 			version: 1,
@@ -99,7 +116,7 @@ describe("read-only agent-directory command", () => {
 		const box = fixture({ selector: "OMO_CODING_AGENT_DIR", branded: true });
 		const before = tree(box.home);
 		const result = run(entry, box);
-		expect(result.status, result.stderr).toBe(0);
+		expect(result.status, exit(result)).toBe(0);
 		expect(JSON.parse(result.stdout)).toMatchObject({
 			ok: true,
 			version: 1,
@@ -118,7 +135,7 @@ describe("read-only agent-directory command", () => {
 				const box = fixture({ branded: true });
 				const before = tree(box.home);
 				const result = run(entry, box, args);
-				expect(result.status, result.stderr).toBe(2);
+				expect(result.status, exit(result)).toBe(2);
 				expect(JSON.parse(result.stdout)).toEqual({
 					ok: false,
 					version: 1,
@@ -136,7 +153,7 @@ describe("read-only agent-directory command", () => {
 			box.env.SENPI_TEST_AGENT_DIR_GUARD = "1";
 			const before = tree(box.home);
 			const result = run(entry, box);
-			expect(result.status, result.stderr).toBe(1);
+			expect(result.status, exit(result)).toBe(1);
 			expect(JSON.parse(result.stdout)).toEqual({
 				ok: false,
 				version: 1,
@@ -159,7 +176,7 @@ describe("read-only agent-directory command", () => {
 				box.env.OMO_CODING_AGENT_DIR = join(box.home, ".OMO", "agent");
 				const before = tree(box.home);
 				const result = run(entry, box);
-				expect(result.status, result.stderr).toBe(1);
+				expect(result.status, exit(result)).toBe(1);
 				expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, code: "selection_failed" });
 				expect(result.stderr).toMatch(/^senpi test guard: refused the real agent directory [^\n]+\n$/);
 				expect(tree(box.home)).toEqual(before);
@@ -176,7 +193,7 @@ describe("read-only agent-directory command", () => {
 			box.env.OMO_CODING_AGENT_DIR = join(account, ".omo", "agent");
 			const before = tree(box.home);
 			const result = run(entry, box);
-			expect(result.status, result.stderr).toBe(1);
+			expect(result.status, exit(result)).toBe(1);
 			expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, code: "selection_failed" });
 			expect(result.stderr).toMatch(/^senpi test guard: refused the real agent directory [^\n]+\n$/);
 			expect(tree(box.home)).toEqual(before);
