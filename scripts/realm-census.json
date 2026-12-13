@@ -10416,7 +10416,7 @@
 			"class": "per-copy-safe",
 			"reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
 		},
-		"packages/coding-agent/src/utils/process-identity.ts#darwinStatus": {
+		"packages/coding-agent/src/utils/process-identity.ts#darwinReader": {
 			"class": "per-copy-safe",
 			"reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
 		},
