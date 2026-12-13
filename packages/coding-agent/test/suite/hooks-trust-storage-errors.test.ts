@@ -168,8 +168,16 @@ describe("builtin hooks trust storage failures", () => {
 			// Then
 			expect(state).toEqual({ version: 1, hooks: {} });
 			expect(injectedFailures.lockOptions).toHaveLength(10);
+			// #8588: owner-checked locking supplies an fs adapter on every attempt.
 			expect(injectedFailures.lockOptions).toEqual(
-				Array.from({ length: 10 }, () => ({ realpath: false, lockfilePath: `${statePath}.lock` })),
+				Array.from({ length: 10 }, () => ({
+					realpath: false,
+					lockfilePath: `${statePath}.lock`,
+					fs: expect.objectContaining({
+						rmdir: expect.any(Function),
+						rmdirSync: expect.any(Function),
+					}),
+				})),
 			);
 		} finally {
 			release();
