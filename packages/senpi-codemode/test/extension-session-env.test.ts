@@ -1,12 +1,13 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionContext } from "@code-yeongyu/senpi";
+import type { ExtensionContext, ExtensionToolContext } from "@code-yeongyu/senpi";
 import type { Api, Model } from "@earendil-works/pi-ai/compat";
 import { afterAll, describe, expect, it } from "vitest";
 import type { CodemodeSessionManager, CreateCodemodeSessionManagerOptions } from "../src/extension/session-manager.ts";
 import senpiCodemode, { type CodemodeExtensionAPI } from "../src/index.ts";
 import { fakeExtensionContext } from "./eval/fakes.ts";
+import { hasPython3 } from "./py-kernel/fixtures.ts";
 
 interface RegisteredHandler {
 	readonly event: string;
@@ -15,7 +16,10 @@ interface RegisteredHandler {
 
 class SessionEnvPi implements CodemodeExtensionAPI {
 	readonly handlers: RegisteredHandler[] = [];
-	registerTool(): void {}
+	tool?: Parameters<CodemodeExtensionAPI["registerTool"]>[0];
+	registerTool(tool: Parameters<CodemodeExtensionAPI["registerTool"]>[0]): void {
+		this.tool = tool;
+	}
 	registerRemovedToolHint(): void {}
 	on(event: string, handler: RegisteredHandler["handler"]): void {
 		this.handlers.push({ event, handler });
@@ -63,7 +67,7 @@ function sessionContext(
 	sessionFile: string | undefined,
 	modelId: string,
 	cwd: string,
-): ExtensionContext {
+): ExtensionToolContext {
 	const base = fakeExtensionContext();
 	const model: Model<Api> = {
 		id: modelId,
@@ -99,6 +103,68 @@ async function sessionCwd(): Promise<string> {
 }
 
 describe("codemode extension session environment", () => {
+	// senpi#8614: the first eval can already be on a different model from session_start.
+	for (const language of ["js", "py"] as const) {
+		it(`keeps ${language} bindings but refreshes the model environment on each call`, async (t) => {
+			if (language === "py" && !(await hasPython3())) t.skip("python3 is not installed");
+			const cwd = await sessionCwd();
+			const pi = new SessionEnvPi();
+			senpiCodemode(pi);
+			const start = sessionContext("switch", join(artifactsRoot, "switch.jsonl"), "initial", cwd);
+			await pi.emit("session_start", { reason: "startup", sessionId: "switch" }, start);
+			try {
+				const run = async (ctx: ExtensionToolContext, code: string) => {
+					await pi.emit("model_select", { model: ctx.model }, ctx);
+					if (!pi.tool) throw new Error("eval was not registered");
+					const result = await pi.tool.execute(
+						crypto.randomUUID(),
+						{ language, code, summary: "Read model" },
+						undefined,
+						undefined,
+						ctx,
+					);
+					return result.content.map((item) => (item.type === "text" ? item.text : "")).join("");
+				};
+				if (!start.model) throw new Error("missing test model");
+				const next = {
+					...start,
+					model: { ...start.model, id: "next", provider: "beta" },
+					thinkingLevel: undefined,
+				};
+				const save = language === "js" ? 'const saved = env("PI_MODEL")' : 'saved = env("PI_MODEL")';
+				const probe =
+					language === "js"
+						? `
+					print(saved, env("PI_PROVIDER"), env("PI_MODEL"), env("PI_REASONING_LEVEL"))
+					print(process.getBuiltinModule("node:child_process").execFileSync(process.execPath,
+						["-p", "'child:' + process.env.PI_PROVIDER + '/' + process.env.PI_MODEL"], { encoding: "utf8" }))
+				`
+						: [
+								"import subprocess, sys",
+								'print(saved, env("PI_PROVIDER"), env("PI_MODEL"), env("PI_REASONING_LEVEL"))',
+								`print(subprocess.check_output([sys.executable, "-c", "import os; print('child:' + os.environ['PI_PROVIDER'] + '/' + os.environ['PI_MODEL'])"], text=True))`,
+							].join("\n");
+				const first = await run(next, `${save}\n${probe}`);
+				expect(first).toContain("next beta next");
+				expect(first).toContain("child:beta/next");
+				expect(first).not.toContain("high");
+				const second = await run(
+					{ ...next, model: { ...next.model, id: "last", provider: "gamma" }, thinkingLevel: "low" },
+					probe,
+				);
+				expect(second).toContain("next gamma last low");
+				expect(second).toContain("child:gamma/last");
+				const providerOnly = await run(
+					{ ...next, model: { ...next.model, id: "last", provider: "delta" } },
+					'print(env("PI_PROVIDER"), env("PI_MODEL"))',
+				);
+				expect(providerOnly).toContain("delta last");
+			} finally {
+				await pi.emit("session_shutdown", {}, start);
+			}
+		});
+	}
+
 	it("resolves the session environment from the session context on every session start", async () => {
 		const cwd = await sessionCwd();
 		const pi = new SessionEnvPi();

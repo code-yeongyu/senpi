@@ -171,9 +171,9 @@ session environment contract. The values are visible to `env()`/`process.env`/`o
 inside cells and are inherited by every child process a cell spawns
 (`Bun.$`, `Bun.spawn`, `child_process`, `subprocess`, ...). Inherited `PI_*` values from
 the launching environment are dropped first, so a child spawned from a cell sees exactly
-what a child spawned from the bash tool sees. The values snapshot at kernel start, so a
-mid-session model switch updates the bash tool's next command but not already-running
-kernels; a new session starts fresh kernels with fresh values.
+what a child spawned from the bash tool sees. Each cell captures `PI_PROVIDER`, `PI_MODEL`,
+and `PI_REASONING_LEVEL` when submitted and applies them when its turn starts. Switching
+models does not restart the kernel or change a running cell's environment.
 
 ### Working directory
 
