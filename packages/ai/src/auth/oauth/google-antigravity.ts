@@ -60,7 +60,14 @@ async function discoverProject(headers: Record<string, string>, signal: AbortSig
 
 async function exchange(
 	client: GoogleAntigravityOptions["client"],
-	fields: Record<string, string>,
+	fields:
+		| {
+				readonly grant_type: "authorization_code";
+				readonly code: string;
+				readonly code_verifier: string;
+				readonly redirect_uri: string;
+		  }
+		| { readonly grant_type: "refresh_token"; readonly refresh_token: string },
 	signal: AbortSignal,
 ) {
 	const response = await fetch("https://oauth2.googleapis.com/token", {
@@ -91,7 +98,11 @@ async function exchange(
 	) {
 		throw new Error("Google did not grant the Cloud Platform scope required for Cloud Code.");
 	}
-	const refresh = data.refresh_token;
+	// Rotation is optional on renewal (RFC 6749 §6). A present but malformed replacement must still fail.
+	const refresh =
+		fields.grant_type === "refresh_token" && data.refresh_token === undefined
+			? fields.refresh_token
+			: data.refresh_token;
 	if (typeof refresh !== "string" || !refresh.trim())
 		throw new Error("Google did not issue a refresh token. Sign in again.");
 	// The registry already refreshes five minutes before expiry.

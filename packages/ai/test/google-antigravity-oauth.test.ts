@@ -163,16 +163,37 @@ it("rejects a grant without a refresh token before discovery or persistence", as
 	expect(keyring.size).toBe(0);
 });
 
-it("does not overwrite the keyring on a renewal without a refresh token", async () => {
-	const { login, provider, fetch, keyring } = setup();
+// senpi#8601: Google may issue only an access token on renewal (RFC 6749 §6).
+it("retains the saved refresh token until Google rotates it", async () => {
+	const { login, provider, fetch } = setup();
 	const saved = await login();
 	const oauth = provider.auth.oauth;
 	if (saved.type !== "oauth" || !oauth) throw new Error("Expected OAuth sign-in");
-	const before = new Map(keyring);
-	fetch.mockResolvedValueOnce(Response.json({ access_token: "short-lived", expires_in: 3600 }));
-	await expect(oauth.refresh(saved, new AbortController().signal)).rejects.toThrow(/refresh token/i);
-	expect(keyring).toEqual(before);
+	const signal = new AbortController().signal;
+	fetch.mockResolvedValueOnce(Response.json({ access_token: "fixture-renewed", expires_in: 3600 }));
+	const renewed = await oauth.refresh(saved, signal);
+	expect(renewed.access).not.toBe(saved.access);
+	expect(renewed.refresh).toBe(saved.refresh);
+	expect(renewed.expires).toBeGreaterThan(saved.expires);
+
+	// The fixture checks the submitted refresh token before returning a replacement.
+	const rotated = await oauth.refresh(renewed, signal);
+	expect(rotated.refresh).not.toBe(renewed.refresh);
 });
+
+it.each([null, "", " ", 42])(
+	"rejects a malformed replacement (%j) without changing the keyring",
+	async (replacement) => {
+		const { login, provider, fetch, keyring } = setup();
+		const saved = await login();
+		const oauth = provider.auth.oauth;
+		if (saved.type !== "oauth" || !oauth) throw new Error("Expected OAuth sign-in");
+		const before = new Map(keyring);
+		fetch.mockResolvedValueOnce(Response.json({ ...records.refresh, refresh_token: replacement }));
+		await expect(oauth.refresh(saved, new AbortController().signal)).rejects.toThrow(/refresh token/i);
+		expect(keyring).toEqual(before);
+	},
+);
 
 it("rejects a malformed project reply without saving the login", async () => {
 	const { login, fetch, keyring } = setup();
