@@ -36,7 +36,7 @@ import { reconnectMcpNow } from "./reconnect.ts";
 import type { McpResourceServer } from "./resources.ts";
 import { createMcpSessionConnection, disposeEntryConnection } from "./service-connection.ts";
 import { getMcpServiceExposureStatus } from "./service-exposure.ts";
-import { registerMcpServiceDirectTools } from "./service-register.ts";
+import { mcpRefreshTarget, registerMcpServiceDirectTools } from "./service-register.ts";
 import * as scopes from "./service-scopes.ts";
 import { SharedMcpLease } from "./shared-lease.ts";
 import { buildMcpServerSnapshot } from "./service-snapshot.ts";
@@ -1141,15 +1141,13 @@ export class McpService {
 		const targets = () =>
 			this.#liveBindings()
 				.filter((binding) => offersConnection(binding, entry))
-				.map((binding) => ({
-					pi: binding.pi,
-					registeredIdentity: () => binding.registeredIdentities.get(entry.key),
-					register: () => this.#registerDirectTools(binding),
-				}));
+				.map((binding) =>
+					mcpRefreshTarget(binding, entry, (previous) => this.#registerDirectTools(binding, previous)),
+				);
 		await refreshMcpToolsOnListChanged(entry, targets, config, connectOnly);
 	}
 
-	async #registerDirectTools(binding: McpSessionBinding): Promise<void> {
+	async #registerDirectTools(binding: McpSessionBinding, previous?: McpSessionRegistration): Promise<void> {
 		if (this.#disposed) return;
 		const config = binding.config;
 		const toolSearchService = this.#toolSearchFor(binding);
@@ -1162,6 +1160,7 @@ export class McpService {
 			[...this.#connections.values()].filter((entry) => offersConnection(binding, entry)),
 			toolSearchService,
 			{
+				previous,
 				refreshActiveSetWhenEmpty: this.#refreshActiveSetWhenNoTools,
 				onRegistered: (entry, identity) => binding.registeredIdentities.set(entry.key, identity),
 				contextRequired: binding.context.mode !== undefined,
