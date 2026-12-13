@@ -13,8 +13,15 @@ import { catalogModel } from "./catalog-model.ts";
 const adaptiveModel = catalogModel(
 	"anthropic",
 	"anthropic-messages",
-	(m) => m.reasoning && m.compat?.forceAdaptiveThinking === true,
-	"first-party adaptive-thinking Anthropic model",
+	(m) => m.reasoning && m.compat?.forceAdaptiveThinking === true && m.compat?.supportsMidConvoEffort !== true,
+	"first-party adaptive-thinking Anthropic model without managed default effort",
+);
+
+const managedEffortModel = catalogModel(
+	"anthropic",
+	"anthropic-messages",
+	(m) => m.reasoning && m.compat?.supportsMidConvoEffort === true,
+	"first-party Anthropic model with managed default effort",
 );
 
 const budgetThinkingModel = catalogModel(
@@ -98,10 +105,10 @@ async function captureDirectCacheControls(
 	return allCacheControls(payload);
 }
 
-async function captureSimpleCacheControls(
+async function captureSimplePayload(
 	model: Model<"anthropic-messages">,
 	options: Omit<SimpleStreamOptions, "apiKey" | "fetch"> = {},
-): Promise<CacheControlBlock[]> {
+): Promise<Record<string, unknown>> {
 	let payload: Record<string, unknown> | undefined;
 	const fetch: typeof globalThis.fetch = async (_input, init) => {
 		payload = decodeRequestBody(init);
@@ -113,7 +120,14 @@ async function captureSimpleCacheControls(
 		...options,
 	}).result();
 	if (!payload) throw new Error("Expected request payload");
-	return allCacheControls(payload);
+	return payload;
+}
+
+async function captureSimpleCacheControls(
+	model: Model<"anthropic-messages">,
+	options: Omit<SimpleStreamOptions, "apiKey" | "fetch"> = {},
+): Promise<CacheControlBlock[]> {
+	return allCacheControls(await captureSimplePayload(model, options));
 }
 
 describe("automatic 1h Anthropic prompt-cache TTL for long turns (senpi#3280)", () => {
@@ -179,6 +193,40 @@ describe("automatic 1h Anthropic prompt-cache TTL for long turns (senpi#3280)", 
 			expect(controls.length).toBeGreaterThan(0);
 			expect(controls.every((cc) => cc.type === "ephemeral" && cc.ttl === undefined)).toBe(true);
 		}
+	});
+
+	it("selects 1h cache TTL for default-high managed-effort turns and keeps 5m for thinking-disabled/low turns", async () => {
+		const defaultHighControls = await captureDirectCacheControls(managedEffortModel);
+		expect(defaultHighControls.length).toBeGreaterThan(0);
+		expect(defaultHighControls.every((cc) => cc.type === "ephemeral" && cc.ttl === "1h")).toBe(true);
+
+		for (const shortControls of [
+			await captureDirectCacheControls(managedEffortModel, { thinkingEnabled: false }),
+			await captureDirectCacheControls(managedEffortModel, { effort: "low" }),
+			await captureSimpleCacheControls(managedEffortModel),
+			await captureSimpleCacheControls(managedEffortModel, { reasoning: "low" }),
+		]) {
+			expect(shortControls.length).toBeGreaterThan(0);
+			expect(shortControls.every((cc) => cc.type === "ephemeral" && cc.ttl === undefined)).toBe(true);
+		}
+	});
+
+	it("keeps 5m cache TTL when budget expansion pushes wire maxTokens to 16384 from a smaller caller cap", async () => {
+		const expandedPayload = await captureSimplePayload(budgetThinkingModel, {
+			reasoning: "medium",
+			maxTokens: 8192,
+		});
+		expect(expandedPayload.max_tokens).toBe(16384);
+		const controls = allCacheControls(expandedPayload);
+		expect(controls.length).toBeGreaterThan(0);
+		expect(controls.every((cc) => cc.type === "ephemeral" && cc.ttl === undefined)).toBe(true);
+
+		const explicitLongControls = await captureSimpleCacheControls(budgetThinkingModel, {
+			reasoning: "medium",
+			maxTokens: 16384,
+		});
+		expect(explicitLongControls.length).toBeGreaterThan(0);
+		expect(explicitLongControls.every((cc) => cc.type === "ephemeral" && cc.ttl === "1h")).toBe(true);
 	});
 
 	it("lets explicit cacheRetention or PI_CACHE_RETENTION=short override the automatic 1h fallback", async () => {

@@ -163,25 +163,30 @@ function resolveCacheRetention(
 // 18k-60k-token responses were measured missing the 5-minute cache, so the floor sits just under that band.
 const AUTO_LONG_CACHE_MIN_OUTPUT_TOKENS = 16384;
 
-// Options built by streamSimple when the caller omitted maxTokens carry buildBaseOptions'
-// model.maxTokens ceiling (32k-128k on current Claude models), which is not an explicit long-output request.
-const defaultedMaxTokensOptions = new WeakSet<AnthropicOptions>();
+// Options built by streamSimple carry buildBaseOptions' model.maxTokens ceiling (when omitted)
+// or budget-expanded maxTokens (on budget-thinking models), rather than the caller's explicit output cap.
+const simpleExplicitMaxTokens = new WeakMap<AnthropicOptions, number | undefined>();
 
-function turnCanOutliveShortCache(options: AnthropicOptions | undefined): boolean {
-	if (!options) return false;
-	if (options.thinkingEnabled !== false) {
-		const effort = options.effort;
+function turnCanOutliveShortCache(
+	model: Model<"anthropic-messages">,
+	options: AnthropicOptions | undefined,
+): boolean {
+	if (options?.thinkingEnabled !== false) {
+		const effort = options?.effort ?? managedEffortForRequest(model, options);
 		if (effort === "high" || effort === "xhigh" || effort === "max") return true;
 		if (
-			options.thinkingEnabled === true &&
+			options?.thinkingEnabled === true &&
 			options.thinkingBudgetTokens !== undefined &&
 			options.thinkingBudgetTokens >= AUTO_LONG_CACHE_MIN_OUTPUT_TOKENS
 		) {
 			return true;
 		}
 	}
-	if (defaultedMaxTokensOptions.has(options)) return false;
-	return options.maxTokens !== undefined && options.maxTokens >= AUTO_LONG_CACHE_MIN_OUTPUT_TOKENS;
+	if (!options) return false;
+	const explicitMaxTokens = simpleExplicitMaxTokens.has(options)
+		? simpleExplicitMaxTokens.get(options)
+		: options.maxTokens;
+	return explicitMaxTokens !== undefined && explicitMaxTokens >= AUTO_LONG_CACHE_MIN_OUTPUT_TOKENS;
 }
 
 function getCacheControl(
@@ -1361,7 +1366,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				const cacheRetention = resolveCacheRetention(
 					options?.cacheRetention ?? model.cacheRetention,
 					options?.env,
-					turnCanOutliveShortCache(options) ? "long" : "short",
+					turnCanOutliveShortCache(model, options) ? "long" : "short",
 				);
 				const affinityKey =
 					cacheRetention === "none" ? undefined : (options?.sessionAffinityKey ?? options?.sessionId);
@@ -2050,9 +2055,9 @@ export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOpti
 		assertRequestAuth(model.provider, apiKey, optionsHeaders);
 	}
 
-	const hasExplicitMaxTokens = options?.maxTokens !== undefined;
+	const explicitMaxTokens = options?.maxTokens;
 	const withSimpleOptions = (next: AnthropicOptions): AnthropicOptions => {
-		if (!hasExplicitMaxTokens) defaultedMaxTokensOptions.add(next);
+		simpleExplicitMaxTokens.set(next, explicitMaxTokens);
 		return next;
 	};
 
@@ -2345,7 +2350,7 @@ function buildParams(
 		model,
 		options?.cacheRetention ?? model.cacheRetention,
 		options?.env,
-		turnCanOutliveShortCache(options) ? "long" : "short",
+		turnCanOutliveShortCache(model, options) ? "long" : "short",
 	);
 	const initialSystemMessage = getInitialSystemMessage(context.messages);
 	const initialSystemText = initialSystemMessage ? getSystemMessageText(initialSystemMessage) : "";
