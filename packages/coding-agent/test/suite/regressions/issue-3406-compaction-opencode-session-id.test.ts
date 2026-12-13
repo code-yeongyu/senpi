@@ -14,7 +14,7 @@ import { createHarness, type Harness } from "../harness.ts";
 
 const OPENCODE_GO_BASE_URL = "https://opencode.ai/zen/go/v1";
 
-function seedCompactableSession(harness: Harness): void {
+async function seedCompactableSession(harness: Harness): Promise<void> {
 	harness.settingsManager.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 1 } });
 	const now = Date.now();
 	harness.sessionManager.appendMessage({
@@ -38,7 +38,7 @@ function seedCompactableSession(harness: Harness): void {
 		},
 	};
 	harness.sessionManager.appendMessage(assistant);
-	harness.session.agent.state.messages = harness.sessionManager.buildSessionContext().messages;
+	harness.session.agent.state.messages = (await harness.sessionManager.buildSessionContext()).messages;
 }
 
 describe("issue #3406 OpenCode Go compaction session ID", () => {
@@ -65,7 +65,7 @@ describe("issue #3406 OpenCode Go compaction session ID", () => {
 
 		let capturedSessionId: string | undefined;
 
-		const respond = (requestModel: Model<any>) => {
+		const respond = (requestModel: Model<"openai-completions">) => {
 			const stream = createAssistantMessageEventStream();
 			stream.push({
 				type: "done",
@@ -105,7 +105,7 @@ describe("issue #3406 OpenCode Go compaction session ID", () => {
 			extensionFactories: [compactionExtension],
 			settings: { compaction: { enabled: true, keepRecentTokens: 1 } },
 		});
-		seedCompactableSession(harness);
+		await seedCompactableSession(harness);
 		harness.session.agent.state.model = catalogModel;
 
 		await harness.authStorage.modify("opencode-go", async () => ({
@@ -165,7 +165,7 @@ describe("issue #3406 OpenCode Go compaction session ID", () => {
 				extensionFactories: [compactionExtension],
 				settings: { compaction: { enabled: true, keepRecentTokens: 1 } },
 			});
-			seedCompactableSession(harness);
+			await seedCompactableSession(harness);
 			harness.session.agent.state.model = catalogModel;
 			await harness.authStorage.modify("opencode-go", async () => ({ type: "api_key", key: "test-key" }));
 			harness.session.modelRuntime.registerNativeProvider({

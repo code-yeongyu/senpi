@@ -1,4 +1,7 @@
+import { sessionIdFromFile } from "../../core/foreign-session-holders.ts";
+import { claimDormantEnd, type DormantEnd } from "./session-router-dormant.ts";
 import type { RpcCommand, RpcResponse } from "./rpc-types.ts";
+import { describeRetirementFailure, recordRetirement } from "../../core/session-retirement.ts";
 import { RPC_ERROR_UNKNOWN_SESSION } from "./rpc-types.ts";
 
 import type { RpcSessionBinding } from "./session-binding.ts";
@@ -68,6 +71,7 @@ export function tryClaimClose(
 export async function close(
 	host: RouterContext,
 	command: Extract<RpcCommand, { type: "close_session" }>,
+	end?: DormantEnd,
 ): Promise<RpcResponse | undefined> {
 	const response = {
 		id: command.id,
@@ -82,39 +86,66 @@ export async function close(
 	// no attachment, and answering it would release another client's claim and could
 	// tear down a session it never opened. A host with no per-connection identity
 	// (stdio) has no ownership to check and keeps answering every close as before.
-	const owner = host.writer.currentConnection();
+	const owner = end ? undefined : host.writer.currentConnection();
 	if (owner !== undefined && host.sessionsByConnection.get(owner)?.has(command.sessionId) !== true)
 		return error(command.id, "close_session", RPC_ERROR_UNKNOWN_SESSION);
-	const reply = host.writer.reserveCloseResponse(command.sessionId, response);
-	if (!reply) return undefined;
+	const parked = end && claimDormantEnd(host, command, end);
+	if (parked && "type" in parked) return parked;
+	const reply = parked ? undefined : host.writer.reserveCloseResponse(command.sessionId, response);
+	if (!parked && !reply) return undefined;
 	// Admission and claiming are synchronous, before any teardown await. A
 	// saturated requester neither releases an attachment nor joins a promise.
 	let claim: { finalizer: boolean };
 	try {
-		claim = claimClose(host, command.sessionId, { drainAttachments: false });
+		claim = parked ? { finalizer: true } : claimClose(host, command.sessionId, { drainAttachments: false });
 	} catch (cause) {
-		reply.release();
+		reply?.release();
 		return error(command.id, "close_session", code(cause));
 	}
 	try {
 		if (owner !== undefined) releaseOwnerAttachment(host, owner, command.sessionId);
 		if (claim.finalizer) {
+			const entry = host.registry.peek(command.sessionId);
+			const agentDir = host.registry.agentDir ?? host.defaults.agentDir;
+			const file = end?.park.sessionPath ?? entry?.runtime?.session.sessionFile ?? entry?.sessionPath;
+			// An explicit retirement applies to a parked file just as it does to a loaded session.
+			if (command.retire === true && file) {
+				try {
+					const id = end
+						? ((await sessionIdFromFile(file)) ?? end.park.durableSessionId)
+						: (entry?.runtime?.session.sessionId ??
+							entry?.worker?.snapshot?.state.sessionId ??
+							entry?.durableSessionId);
+					if (agentDir && id) await recordRetirement(agentDir, id, "requested");
+					else if (parked) return error(command.id, command.type, "retirement_failed");
+				} catch (cause) {
+					if (!parked) await finalizeClose(host, command.sessionId, host.bindings.get(command.sessionId));
+					// Raw error text names host paths: the host log keeps it, the client reads the typed fault (senpi#7622).
+					const failure = describeRetirementFailure(cause);
+					process.stderr.write(
+						`senpi rpc close_session ${command.sessionId} kept no retirement: ${failure.hostLog}\n`,
+					);
+					return error(command.id, command.type, "retirement_failed", failure.errorData);
+				}
+			}
+			if (parked) return await parked.clear(response);
 			// An explicit close ends the session for good: drop any handover-parked record entry, or
 			// the session would come back on the next host start (MEDIUM-1, senpi#3282 review). Awaited only when a record
 			// exists, so a host without one starts the teardown in the same tick as the claim.
 			if (host.handoverParkedDir !== undefined)
 				await clearRetainedRecord(host, host.registry.peek(command.sessionId));
 			await finalizeClose(host, command.sessionId, host.bindings.get(command.sessionId), () =>
-				reply.complete(true, "client_close"),
+				reply?.complete(true, "client_close"),
 			);
 		} else {
 			host.writer.status.publish(command.sessionId, "detach", "client");
 			await host.finalizations.get(command.sessionId)?.promise;
-			reply.complete(false);
+			reply?.complete(false);
 		}
 		return undefined;
 	} finally {
-		reply.release();
+		parked?.release();
+		reply?.release();
 	}
 }
 
@@ -184,7 +215,7 @@ async function disposeWithinGrace(
 	);
 }
 
-export function createFinalization(): { promise: Promise<void>; resolve: () => void } {
+function createFinalization(): { promise: Promise<void>; resolve: () => void } {
 	let resolveFinalization: (() => void) | undefined;
 	const promise = new Promise<void>((resolve) => {
 		resolveFinalization = resolve;

@@ -64,7 +64,11 @@ interface OpenFields {
 	readonly auto_title?: boolean;
 	readonly promptSurface?: "terminal" | "app" | "chat";
 	readonly browserEngine?: "connected" | "builtin" | "none";
-	readonly retryFallback?: { modelFallback: boolean; fallbackChains: Record<string, string[]> };
+	readonly retryFallback?: {
+		modelFallback: boolean;
+		fallbackChains: Record<string, string[]>;
+		modelConfigFallback?: boolean;
+	};
 	readonly env?: Record<string, string>;
 	readonly spawnedBy?: { parentSessionId: string; rootSessionId: string; taskId: string };
 	readonly retain_on_disconnect?: boolean;
@@ -112,6 +116,8 @@ export async function contextHost(
 		additionalProviders?: readonly Provider[];
 		/** Global settings written to `<agentDir>/settings.json` before the host starts. */
 		globalSettings?: Record<string, unknown>;
+		/** Load AGENTS.md / CLAUDE.md context files as a default host does (off: `--no-context-files`). */
+		contextFiles?: boolean;
 		/** Observes the host's telemetry containment last resort instead of exiting (senpi#7446). */
 		onTelemetryContainmentLost?: (sessionId: string) => void;
 	} = {},
@@ -154,7 +160,7 @@ export async function contextHost(
 		"--multi-session",
 		"--no-extensions",
 		"--no-skills",
-		"--no-context-files",
+		...(options.contextFiles === true ? [] : ["--no-context-files"]),
 		"--extension",
 		probe,
 		...(options.browserStateExtension === true ? ["--extension", browserState] : []),
@@ -257,6 +263,16 @@ export async function contextHost(
 		connect,
 		send,
 		waitFor,
+		/**
+		 * Drops a client the way the socket host's detach does (`multi-session-host.ts`): read the incarnation that is
+		 * leaving, unregister its transport, then release its sessions as that incarnation (senpi#4788).
+		 */
+		async drop(connection: string): Promise<void> {
+			const incarnation = writer.connectionContext.transportOf(connection)?.ownerId;
+			writer.unregisterConnection(connection);
+			await router.releaseConnection(connection, incarnation);
+			await settle();
+		},
 		async prompt(connection: string, sessionId: string, message: string): Promise<void> {
 			const idle = waitFor((record) => record.type === "agent_idle" && record.sessionId === sessionId);
 			const record = await send(connection, { type: "prompt", sessionId, message });
@@ -280,6 +296,12 @@ export async function contextHost(
 			const profile = registry.peek(sessionId)?.profile;
 			if (profile === undefined) throw new Error(`no session ${sessionId}`);
 			return profile;
+		},
+		/** The tools the session's model can call now. */
+		activeTools(sessionId: string): string[] {
+			const session = registry.peek(sessionId)?.runtime?.session;
+			if (session === undefined) throw new Error(`no runtime for ${sessionId}`);
+			return session.getActiveToolNames();
 		},
 		/** The system prompt the session's runtime currently holds. */
 		systemPrompt(sessionId: string): string {
@@ -327,7 +349,7 @@ export async function contextHost(
 				(record) =>
 					record.type === "response" && record.command === "close_session" && record.sessionId === sessionId,
 			);
-			router.sweepIdleSessions();
+			void router.sweepIdleSessions();
 			await closed;
 			await settle();
 		},

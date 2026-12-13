@@ -1,17 +1,21 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
+	type Api,
 	type AssistantMessage,
 	type AssistantMessageEventStream,
 	type Context,
 	dropFailedAssistantTurns,
+	inferThinkingLevelMap,
 	type Message,
 	type Model,
 	type ProviderHeaders,
 	type StreamOptions,
+	repairOrphanedToolResults,
 	sanitizeAnthropicToolPairs as sanitizeAnthropicPayload,
 	type TextContent,
 } from "@earendil-works/pi-ai";
 import { stream } from "@earendil-works/pi-ai/compat";
+import { usesGoogleThinkingLevel } from "@earendil-works/pi-ai/utils/google-thinking-level";
 import { estimateContextTokens, estimateTokens } from "../../../compaction/compaction.ts";
 import {
 	consumeStreamWithIdleTimeout,
@@ -20,8 +24,8 @@ import {
 } from "../../../compaction/stream-watchdog.ts";
 import { convertToLlm } from "../../../messages.ts";
 import { getSessionContextEntryId } from "../../../session-manager.ts";
+import { CLAUDE_SDK_OAUTH_API_ID } from "../anthropic-subscription/api-id.ts";
 import type { buildPrompt } from "./prompts.ts";
-import { repairOrphanedToolResults } from "./repair-tool-pairs.ts";
 import type { SpeculativeCompactionContext, SpeculativeCompactionSnapshot } from "./speculative.ts";
 import { normalizeSummarizationTurnOrder } from "./summarization-turn-order.ts";
 
@@ -37,45 +41,69 @@ function summaryMaxTokens(model: Model<any>, contextWindow: number): number {
 	return headroom;
 }
 
-/**
- * Reasoning override for summarization requests. Compaction must be fast: a
- * summarization request that inherits the provider's default reasoning mode
- * burns its latency (and output budget) on invisible thinking before emitting
- * the summary. Disable or minimize reasoning per wire family; adapters ignore
- * options their provider does not support. Mirrors how ChatGPT Subscription keeps its
- * compaction turn cheap.
- */
+// Numeric adapters share the ceiling with visible text. Keep at least half
+// for the answer and never spend more than the usual low effort allowance.
+// Level-only APIs (Responses, Gemini 3+, adaptive Claude) cannot enforce a
+// token split. Use their off setting or the lowest legal level instead.
+function summaryThinkingOptions(model: Model<Api>, maxTokens: number): Record<string, unknown> {
+	if (!model.reasoning) return {};
+	const cap = Math.min(2048, Math.floor(maxTokens / 2));
+	const thinkingBudgets = { minimal: Math.min(1024, cap), low: cap, medium: cap, high: cap, max: cap };
+	switch (model.api) {
+		case "google-generative-ai":
+		case "google-vertex":
+			if (!usesGoogleThinkingLevel(model)) return { thinking: { enabled: true, budgetTokens: cap } };
+			return {
+				thinking: { enabled: true, level: model.thinkingLevelMap?.minimal === "minimal" ? "MINIMAL" : "LOW" },
+			};
+		case "google-interactions":
+			return { thinkingLevel: model.thinkingLevelMap?.minimal === "minimal" ? "minimal" : "low" };
+		case CLAUDE_SDK_OAUTH_API_ID:
+			return { reasoning: "low", thinkingBudgets };
+		case "pi-messages":
+			return { reasoning: "low" };
+		case "openai-completions":
+			return { preferDisabledThinking: true, thinkingBudgets };
+		case "mistral-conversations":
+			return model.thinkingLevelMap ? { reasoningEffort: model.thinkingLevelMap.off ?? "low" } : {};
+		default:
+			return { thinkingBudgets };
+	}
+}
+
+// The empty-stop retry can drop an effort pin or the Anthropic disabled
+// marker. Numeric limits and Completions switches survive every attempt.
 function summarizationReasoningOptions(model: Model<any>): Record<string, unknown> {
 	if (!model.reasoning) return {};
 	if (model.api === "anthropic-messages") return { thinkingEnabled: false };
-	const reasoningEffort = (["low", "medium", "high"] as const).find(
-		(level) => model.thinkingLevelMap?.[level] !== null,
-	);
-	if (!reasoningEffort) return {};
+	const levels = inferThinkingLevelMap(model);
+	const reasoningEffort =
+		typeof levels?.minimal === "string"
+			? "minimal"
+			: (["low", "medium", "high"] as const).find((level) => levels?.[level] !== null);
 	switch (model.api) {
 		case "openai-responses":
 		case "openai-codex-responses":
 		case "azure-openai-responses":
-			return { reasoningEffort, reasoningSummary: null };
+			// With no effort pin the Responses adapters emit the model's off
+			// value (normally "none"). Some models explicitly disallow it.
+			if (levels?.off !== null && model.provider !== "github-copilot") return { reasoningSummary: null };
+			return reasoningEffort ? { reasoningEffort, reasoningSummary: null } : {};
 		case "openai-completions":
-			return { reasoningEffort };
+			return reasoningEffort ? { reasoningEffort } : {};
 		default:
 			return {};
 	}
 }
 
-/**
- * Whether `summarizationReasoningOptions` pins anything for this model. The
- * empty-stop retry drops that pin, so it is only worth a request when there is
- * one to drop; otherwise the retry would replay the identical prompt.
- */
 export function hasSummarizationReasoningOverride(model: Model<any>): boolean {
-	return Object.keys(summarizationReasoningOptions(model)).length > 0;
+	const options = summarizationReasoningOptions(model);
+	return "reasoningEffort" in options || "thinkingEnabled" in options;
 }
 
 /**
  * Estimated input of the request {@link generateSummaryMessage} sends for `messages`, which sizes its
- * wall-clock budget. The request carries the agent's system prompt, its tool schemas and the transcript as
+ * wall-clock budget. The request carries the agent's system prompt and the transcript as
  * native messages with their replayed reasoning, so the transcript's own chars/4 estimate sees only part of
  * it: on large OpenAI sessions it measured a third of the provider-reported context, which kept the
  * size-adaptive budget on its 120s floor. The last provider-reported usage inside the transcript already
@@ -87,13 +115,14 @@ export function hasSummarizationReasoningOverride(model: Model<any>): boolean {
  * through an earlier compaction), the request is estimated whole, system prompt and tools included.
  */
 export function estimateSummaryRequestTokens(
-	snapshot: Pick<SpeculativeCompactionSnapshot, "systemPrompt" | "tools" | "branchEntries">,
+	snapshot: Pick<SpeculativeCompactionSnapshot, "systemPrompt" | "tools" | "branchEntries"> & { model: { api: Api } },
 	messages: AgentMessage[],
 	prompt: ReturnType<typeof buildPrompt>,
 	sourceMessages: readonly AgentMessage[] = messages,
 ): number {
 	const instruction: AgentMessage = { role: "user", content: [{ type: "text", text: prompt.user }], timestamp: 0 };
 	const request = [...messages, instruction];
+	const schemas = summaryReplayTools(snapshot, messages);
 	const estimate = estimateContextTokens(request);
 	const usageIndex = estimate.lastUsageIndex;
 	const usageMessage = usageIndex === null ? undefined : request[usageIndex];
@@ -110,11 +139,11 @@ export function estimateSummaryRequestTokens(
 		return (
 			Math.max(0, estimate.usageTokens - Math.max(0, cutTokens)) +
 			estimate.trailingTokens +
-			estimateActivatedToolsTokens(snapshot.tools, request.slice(usageIndex + 1))
+			estimateActivatedToolsTokens(schemas, request.slice(usageIndex + 1))
 		);
 	}
 	const systemPrompt = snapshot.systemPrompt ?? prompt.system;
-	const tools = snapshot.tools && snapshot.tools.length > 0 ? JSON.stringify(snapshot.tools) : "";
+	const tools = schemas?.length ? JSON.stringify(schemas) : "";
 	return sumEstimatedTokens(dropFailedAssistantTurns(request)) + Math.ceil((systemPrompt.length + tools.length) / 4);
 }
 
@@ -185,9 +214,26 @@ function summarizationStream(
 	return runtime ? runtime.stream(model, requestContext, scoped) : stream(model, requestContext, scoped);
 }
 
+// Keep only schemas needed to replay Anthropic tool_use blocks. New
+// calls are forbidden even when the history requires those declarations.
+function summaryReplayTools(
+	snapshot: Pick<SpeculativeCompactionSnapshot, "tools"> & { model: { api: Api } },
+	messages: readonly AgentMessage[],
+) {
+	if (snapshot.model.api !== "anthropic-messages" || !snapshot.tools?.length) return undefined;
+	const names = new Set(messages.flatMap((message) => (message.role === "toolResult" ? [message.toolName] : [])));
+	return snapshot.tools.filter((tool) => names.has(tool.name));
+}
+
+// System messages can redeclare tools even when Context.tools is absent.
+function withoutToolDeclarations(message: Message): Message {
+	if (message.role !== "system") return message;
+	const { toolsAdded: _added, toolsRemoved: _removed, ...rest } = message;
+	return rest;
+}
+
 export async function generateSummaryMessage(options: {
 	context: SpeculativeCompactionContext;
-	forbidToolCalls?: boolean;
 	/** Skip the model's reasoning override (effort pin, or `thinkingEnabled: false` on Anthropic); retry path for relays that return empty text when it is pinned. */
 	omitReasoningOptions?: boolean;
 	/** Resolved per-attempt duration budget; falls back to the size-adaptive default. */
@@ -230,21 +276,25 @@ export async function generateSummaryMessage(options: {
 			options.maxDurationMs ??
 			summarizationMaxDurationMs(estimateSummaryRequestTokens(options.snapshot, options.messages, options.prompt));
 		const providerRequest = await options.context.prepareProviderRequest?.(requestMessages);
+		const { model } = options.snapshot;
+		const maxTokens = summaryMaxTokens(model, options.snapshot.contextWindow);
+		const messages = repairOrphanedToolResults(
+			normalizeSummarizationTurnOrder(convertToLlm(providerRequest?.messages ?? requestMessages)),
+		);
+		const replayTools = summaryReplayTools(options.snapshot, messages);
 		const requestContext = {
 			systemPrompt: options.snapshot.systemPrompt ?? options.prompt.system,
 			...(options.snapshot.systemPrompt !== undefined && options.snapshot.systemPromptStablePrefix !== undefined
 				? { systemPromptStablePrefix: options.snapshot.systemPromptStablePrefix }
 				: {}),
-			messages: repairOrphanedToolResults(
-				normalizeSummarizationTurnOrder(convertToLlm(providerRequest?.messages ?? requestMessages)),
-			),
-			...(options.snapshot.tools && options.snapshot.tools.length > 0 ? { tools: options.snapshot.tools } : {}),
+			messages: messages.map(withoutToolDeclarations),
+			...(replayTools?.length ? { tools: replayTools } : {}),
 		};
 		const headers = providerRequest
 			? await providerRequest.transformHeaders(options.auth.headers ?? {})
 			: options.auth.headers;
 		const sessionId = options.context.sessionManager?.getSessionId();
-		const responseStream = summarizationStream(options.context, options.snapshot.model, requestContext, {
+		const responseStream = summarizationStream(options.context, model, requestContext, {
 			...(sessionId !== undefined ? { sessionId } : {}),
 			apiKey: options.auth.apiKey,
 			headers,
@@ -253,10 +303,12 @@ export async function generateSummaryMessage(options: {
 				const sanitized = model.api === "anthropic-messages" ? sanitizeAnthropicPayload(payload) : payload;
 				return providerRequest ? await providerRequest.transformPayload(sanitized) : sanitized;
 			},
-			maxTokens: summaryMaxTokens(options.snapshot.model, options.snapshot.contextWindow),
+			maxTokens,
+			...summaryThinkingOptions(model, maxTokens),
 			signal: requestController.signal,
-			...(options.omitReasoningOptions ? {} : summarizationReasoningOptions(options.snapshot.model)),
-			...(options.forbidToolCalls ? { toolChoice: "none" as const } : {}),
+			...(options.omitReasoningOptions ? {} : summarizationReasoningOptions(model)),
+			...(replayTools?.length || model.api === CLAUDE_SDK_OAUTH_API_ID ? { toolChoice: "none" as const } : {}),
+			...(model.api === "openai-completions" ? { omitEmptyTools: true } : {}),
 		});
 		// Settlement rides inside the watchdog: a provider whose iterator ends
 		// without a terminal event used to park here with every timer cleared.

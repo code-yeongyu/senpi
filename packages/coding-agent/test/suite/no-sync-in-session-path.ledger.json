@@ -47,6 +47,13 @@
 		},
 		{
 			"file": "src/core/auth-storage.ts",
+			"api": "lstatSync",
+			"symbol": "isLinkedSignInStoreSync",
+			"count": 1,
+			"note": "one lstat of auth.json inside the sync `withLock` write, which already reads and renames the file synchronously; refuses a store linked from another agent dir before the rename would replace the link with a copy of that account's sign-in (senpi#7815). Goes async with the sync withLock follow-up."
+		},
+		{
+			"file": "src/core/auth-storage.ts",
 			"api": "writeFileSync",
 			"symbol": "backupAuthFile",
 			"count": 1,
@@ -79,13 +86,6 @@
 			"symbol": "withLock",
 			"count": 1,
 			"note": "auth.json read+write under the sync file lock (KB-scale)"
-		},
-		{
-			"file": "src/core/auth-storage.ts",
-			"api": "readFileSync",
-			"symbol": "withLockAsync",
-			"count": 1,
-			"note": "auth.json read+write inside the async lock (KB-scale)"
 		},
 		{
 			"file": "src/core/auth-storage.ts",
@@ -170,13 +170,6 @@
 			"symbol": "writeDurably",
 			"count": 1,
 			"note": "DELIBERATE transcript path: whole transcript written to a temp file and renamed over the session file (session-scale, MB on long sessions), reached from SessionManager._rewriteFile on open-time migration, empty-file init, caller-id create, and branched-session create"
-		},
-		{
-			"file": "src/core/session-holders.ts",
-			"api": "readFileSync",
-			"symbol": "activeMover",
-			"count": 1,
-			"note": "session move lock (~100 bytes), read once when a runtime opens or switches to a session (senpi#2184)"
 		},
 		{
 			"file": "src/core/session-holders.ts",
@@ -277,13 +270,6 @@
 			"note": "one theme JSON file (KB-scale)"
 		},
 		{
-			"file": "src/modes/rpc/tool-media-store.ts",
-			"api": "writeFileSync",
-			"symbol": "writeImage",
-			"count": 1,
-			"note": "one tool-result image (at most 20 MiB) written before the placeholder naming it is emitted; the publish-after-write contract needs the file to exist first, and a re-emitted image is memoized so it is written once"
-		},
-		{
 			"file": "src/utils/bundled-bun.ts",
 			"api": "readFileSync",
 			"symbol": "writeIfChanged",
@@ -305,18 +291,18 @@
 			"note": "whole file hashed for a content revision (file-scale)"
 		},
 		{
-			"file": "src/core/auth-storage.ts",
+			"file": "src/core/auth-notices.ts",
 			"api": "readFileSync",
-			"symbol": "seenNoticeIds",
+			"symbol": "readRecord",
 			"count": 1,
-			"note": "auth-notices-seen.json beside auth.json, read when credential notices are listed at startup (senpi#3486; a few hundred bytes)"
+			"note": "auth-notices-seen.json beside auth.json, read when credential notices are listed at startup (senpi#3486, #3499; a few hundred bytes)"
 		},
 		{
-			"file": "src/core/auth-storage.ts",
+			"file": "src/core/auth-notices.ts",
 			"api": "writeFileSync",
-			"symbol": "markNoticesSeen",
+			"symbol": "writeRecord",
 			"count": 1,
-			"note": "auth-notices-seen.json, written once when a credential notice is first shown at startup (senpi#3486; a few hundred bytes, 0600)"
+			"note": "auth-notices-seen.json, written when its salt is first needed and when the seen ids change (senpi#3486, #3499; a few hundred bytes, 0600)"
 		}
 	]
 }
