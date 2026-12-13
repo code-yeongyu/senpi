@@ -43,6 +43,8 @@ export type FailoverOptions<TEvent> = {
 	readonly accountFallback?: boolean;
 	selectFn: (accounts: readonly AccountSlot[]) => AccountSlot;
 	runAttempt: (slot: AccountSlot) => AsyncIterable<TEvent> | Promise<AsyncIterable<TEvent>>;
+	/** Did the login in the attempted CLI directory change while the request was in flight? */
+	loginReplaced?: () => boolean | Promise<boolean>;
 	classify: (error: unknown) => SdkErrorClassification;
 	store: CredentialStore;
 	providerId: string;
@@ -570,6 +572,16 @@ export async function* runFailover<TEvent>(options: FailoverOptions<TEvent>): As
 					visibleDeltaEmitted,
 					nextAccount,
 				});
+				continue;
+			}
+
+			// A 401 for the previous login says nothing about the replacement. Never block it, and never
+			// replay visible output. Share the existing single retry budget with directory replacements.
+			if (classification.kind === "auth_error" && (await options.loginReplaced?.())) {
+				if (visibleDeltaEmitted || rechecking || retriedOnStoredMaterial.has(account.name)) throw classified;
+				retriedOnStoredMaterial.add(account.name);
+				retryAccountName = account.name;
+				attempt--;
 				continue;
 			}
 

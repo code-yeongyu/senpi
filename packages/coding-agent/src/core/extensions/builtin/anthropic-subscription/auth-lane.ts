@@ -27,8 +27,7 @@ import {
 } from "./auth-environment.ts";
 import { accountDirFor, claudeCliSharedRoot, ensureAccountDir } from "./claude-cli-account-dir.ts";
 import { buildClaudeCliEnvironment } from "./claude-cli-environment.ts";
-import { type LinkedOwnerRun, linkedOwnerAccessToken } from "./claude-cli-linked-login.ts";
-import { awaitLoginRefresh } from "./claude-cli-owner-refresh.ts";
+import { type OwnerRun, prepareClaudeLogin } from "./claude-cli-linked-login.ts";
 import { profileChanged, verifyClaudeCliInitialization } from "./claude-cli-token-source.ts";
 import { writeConfigDirCredential } from "./config-dir-credentials.ts";
 import {
@@ -180,13 +179,10 @@ function laneFor(pool: ManagedPool, slot: AccountSlot): AnthropicSubscriptionAut
 type PreparedSlot = {
 	env: Record<string, string | undefined>;
 	credentialDigest: string;
+	loginReplaced?: () => Promise<boolean>;
 	/** Checks the account the CLI initialized with; absent when this engine chose the token itself. */
 	verifyInitialization?: (initialization: unknown) => Promise<void>;
 };
-
-function configDirDigest(configDir: string): string {
-	return createHash("sha256").update(`claude-cli\0${configDir}`).digest("hex");
-}
 
 /**
  * A claude-cli account turn: no token, only the account's own config dir (its links repaired first, so the
@@ -196,7 +192,7 @@ function configDirDigest(configDir: string): string {
 async function prepareClaudeCliSlot(
 	pool: ManagedPool,
 	slot: ClaudeCliAccountSlot,
-	run: Omit<LinkedOwnerRun, "environment" | "cwd">,
+	run: Omit<OwnerRun, "environment" | "cwd">,
 ): Promise<PreparedSlot> {
 	const agentDir = activeBoundary.getAgentDir();
 	const accountDir = ensureAccountDir({
@@ -206,24 +202,17 @@ async function prepareClaudeCliSlot(
 	});
 	const env = buildClaudeCliEnvironment(pool.environment, { configDir: accountDir });
 	const owner = await linkedSignInOwner(join(agentDir, "auth.json"));
-	if (owner === undefined) {
-		await awaitLoginRefresh(accountDir, { signal: run.signal, wait: activeBoundary.sleep });
-		return {
-			env,
-			credentialDigest: configDirDigest(accountDir),
-			verifyInitialization: claudeCliInitializationCheck(pool, slot),
-		};
-	}
-	// A store linked from the owner's agent dir: the login lives in the owner's account dir. Nothing of the owner's is
-	// written but the login itself, and a live token is read, never copied: the CLI keeps this agent dir's config dir.
-	const accessToken = await linkedOwnerAccessToken(owner, slot.dirId, {
+	const { credentialDigest, accessToken, loginReplaced } = await prepareClaudeLogin(owner, slot.dirId, {
 		...run,
 		environment: pool.environment,
 		cwd: accountDir,
 	});
 	return {
-		env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: accessToken },
-		credentialDigest: createHash("sha256").update(accessToken).digest("hex"),
+		credentialDigest,
+		loginReplaced,
+		...(accessToken === undefined
+			? { env, verifyInitialization: claudeCliInitializationCheck(pool, slot) }
+			: { env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: accessToken } }),
 	};
 }
 
@@ -370,7 +359,9 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 	const ownStore = linkedSignInOwner(join(activeBoundary.getAgentDir(), "auth.json")).then(
 		(owner) => owner === undefined,
 	);
+	let loginReplaced: PreparedSlot["loginReplaced"];
 	yield* runFailover({
+		loginReplaced: () => loginReplaced?.() ?? false,
 		...(activeBoundary.sleep === undefined ? {} : { sleep: activeBoundary.sleep }),
 		accounts: pool.accounts,
 		recheckedAccounts: input.probe === true ? undefined : input.recheckedAccounts,
@@ -392,6 +383,7 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 				...(input.model === undefined ? {} : { model: input.model }),
 			}),
 		runAttempt: async (slot) => {
+			loginReplaced = undefined;
 			if (retryAccountName !== slot.name) standardWindow = false;
 			retryAccountName = slot.name;
 			const authLane = laneFor(pool, slot);
@@ -402,6 +394,7 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 				slot.store === "claude-cli"
 					? await prepareClaudeCliSlot(pool, slot, { query: input.query, options, signal: input.signal })
 					: prepareEnvSlot(pool, slot);
+			loginReplaced = prepared.loginReplaced;
 			options.env = { ...prepared.env, ...options.env };
 			return createAttemptMessages(input, {
 				accountName: slot.name,

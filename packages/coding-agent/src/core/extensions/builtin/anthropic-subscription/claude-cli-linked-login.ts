@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import type { LinkedSignInOwner } from "../../../linked-sign-in.ts";
 import { activeBoundary } from "./auth-lane-boundary.ts";
 import { accountDirFor, type ClaudeCliLoginRead, isAccountDir, readClaudeCliLogin } from "./claude-cli-account-dir.ts";
 import { buildClaudeCliEnvironment } from "./claude-cli-environment.ts";
 import { OwnerLoginRefreshTimeout, refreshOwnerLogin } from "./claude-cli-owner-refresh.ts";
 import { ClaudeCliTokenSourceLeak, verifyClaudeCliInitialization } from "./claude-cli-token-source.ts";
+import { sdkFailure } from "./long-context-retry.ts";
 import type { Options, SdkQuery } from "./sdk-boundary.ts";
 
 const LINKED_SIGN_IN_REQUIRED_ERROR =
@@ -47,19 +49,22 @@ function ownerAccountDir(owner: LinkedSignInOwner, dirId: string): OwnerAccountD
 	return { spellings: spelled === resolved ? [spelled] : [spelled, resolved], resolved };
 }
 
+// Leave time for SDK initialization and the first request. Usage polling still checks the actual deadline.
+const TURN_EXPIRY_MARGIN_MS = 120_000;
+
 /**
  * The file store first: anything stored there but unusable (a link, a malformed value) refuses as it is, so the
  * Keychain never stands in for a credential file this engine rejected. Only a missing file consults the Keychain,
  * under the owner's spelling and then the resolved one (senpi#7968); off macOS there is none.
  */
 async function readOwnerLogin(dir: OwnerAccountDir): Promise<OwnerLogin> {
-	const now = activeBoundary.now();
+	const deadline = activeBoundary.now() + TURN_EXPIRY_MARGIN_MS;
 	const [spelled = dir.resolved] = dir.spellings;
-	const file = await readClaudeCliLogin(dir.resolved, now);
+	const file = await readClaudeCliLogin(dir.resolved, deadline);
 	if (file.kind !== "missing") return { ...file, store: "file", configDir: spelled };
 	let store: OwnerLogin["store"] = "file";
 	for (const configDir of dir.spellings) {
-		const keychain = await activeBoundary.readClaudeCliKeychain(configDir, now);
+		const keychain = await activeBoundary.readClaudeCliKeychain(configDir, deadline);
 		if (keychain === undefined) break;
 		if (keychain.kind !== "missing") return { ...keychain, store: "keychain", configDir };
 		store = "keychain";
@@ -79,7 +84,7 @@ function linkedLoginError(login: Exclude<OwnerLogin, { kind: "token" }>, cause: 
 /** Any reply will do: the claude CLI renews a stale login before it sends the request. */
 const OWNER_REFRESH_PROMPT = "Reply with OK.";
 
-export type LinkedOwnerRun = {
+export type OwnerRun = {
 	readonly query: SdkQuery;
 	readonly options: Options;
 	readonly environment: NodeJS.ProcessEnv;
@@ -93,7 +98,7 @@ export type LinkedOwnerRun = {
  * written (`persistSession: false` is `--no-session-persistence`), so nothing lands in the owner's transcripts or
  * settings. The CLI must report the owner's own login, exactly like an unlinked account's turn (senpi#4436).
  */
-async function runOwnerRefresh(configDir: string, run: LinkedOwnerRun, signal: AbortSignal): Promise<void> {
+async function runOwnerRefresh(configDir: string, run: OwnerRun, signal: AbortSignal): Promise<void> {
 	const abortController = new AbortController();
 	const abort = (): void => abortController.abort(signal.reason);
 	signal.addEventListener("abort", abort, { once: true });
@@ -117,8 +122,9 @@ async function runOwnerRefresh(configDir: string, run: LinkedOwnerRun, signal: A
 	});
 	try {
 		if (query.initializationResult) verifyClaudeCliInitialization(await query.initializationResult());
-		for await (const _ of query) {
-			// the reply is not used
+		for await (const message of query) {
+			const failure = sdkFailure(message);
+			if (failure !== undefined) throw failure;
 		}
 	} finally {
 		signal.removeEventListener("abort", abort);
@@ -126,36 +132,72 @@ async function runOwnerRefresh(configDir: string, run: LinkedOwnerRun, signal: A
 	}
 }
 
-/**
- * The owner's live access token for a linked `claude-cli` slot. A stale login is renewed once by the claude CLI in
- * the owner's own store (a real dir, never a link), so the rotated pair lands where the owner's CLI reads it and
- * nothing is forked; any login still unusable afterwards refuses with the reason that is true of it.
- */
-export async function linkedOwnerAccessToken(owner: LinkedSignInOwner, dirId: string, run: LinkedOwnerRun) {
-	const dir = ownerAccountDir(owner, dirId);
-	let login = await readOwnerLogin(dir);
+/** Only Claude Code exchanges and persists the grant. Both kinds of turn use the same owner lock and
+ * re-read the login inside it, including the spelling of the Keychain item to renew. */
+async function prepareOwnerLogin(dir: OwnerAccountDir, run: OwnerRun, linked: boolean): Promise<OwnerLogin> {
 	let refreshFailure: unknown;
-	if (login.kind === "stale" && (await isAccountDir(dir.resolved))) {
-		const staleLogin = login;
-		try {
-			login = await refreshOwnerLogin({
-				ownerAccountDir: dir.resolved,
-				read: () => readOwnerLogin(dir),
-				refresh: (signal) =>
-					runOwnerRefresh(staleLogin.configDir, run, signal).catch((error: unknown) => {
-						if (error instanceof ClaudeCliTokenSourceLeak || signal.aborted) throw error;
-						// The login read after the refresh decides; a failed refresh only explains a login still stale.
-						refreshFailure = error;
-					}),
-				timeoutMs: activeBoundary.ownerRefreshTimeoutMs,
-				signal: run.signal,
-				wait: activeBoundary.sleep,
-			});
-		} catch (error) {
-			if (!(error instanceof OwnerLoginRefreshTimeout)) throw error;
-			throw linkedLoginError(staleLogin, error);
+	let refreshing: OwnerLogin | undefined;
+	try {
+		const login = await refreshOwnerLogin({
+			ownerAccountDir: dir.resolved,
+			read: () => readOwnerLogin(dir),
+			refresh: async (signal, current) => {
+				refreshing = current;
+				try {
+					await runOwnerRefresh(current.configDir, run, signal);
+				} catch (error) {
+					if (error instanceof ClaudeCliTokenSourceLeak || signal.aborted) throw error;
+					// The CLI may have saved the login before its model request failed.
+					refreshFailure = error;
+				}
+			},
+			timeoutMs: activeBoundary.ownerRefreshTimeoutMs,
+			signal: run.signal,
+			wait: activeBoundary.sleep,
+		});
+		if (login.kind !== "token") {
+			if (linked) throw linkedLoginError(login, refreshFailure);
+			// After an attempted rotation, never start another CLI with the unconfirmed grant.
+			if (refreshing)
+				throw (
+					refreshFailure ??
+					new Error("Claude Code did not save a renewed login. Try again or run /login anthropic-subscription.")
+				);
 		}
+		return login;
+	} catch (error) {
+		if (linked && refreshing?.kind === "stale" && error instanceof OwnerLoginRefreshTimeout)
+			throw linkedLoginError(refreshing, error);
+		throw error;
 	}
-	if (login.kind !== "token") throw linkedLoginError(login, refreshFailure);
-	return login.accessToken;
+}
+
+function loginDigest(dir: OwnerAccountDir, login: OwnerLogin): string {
+	const digest = createHash("sha256").update(`claude-cli\0${dir.resolved}\0${login.kind}`);
+	if (login.kind === "token") digest.update(login.accessToken);
+	return digest.digest("hex");
+}
+
+/** A regular account only hands the CLI its directory. A linked one needs a live access token from the
+ * owner's store. Both must retire a resident process when the login changes in place (senpi#6511). */
+export async function prepareClaudeLogin(owner: LinkedSignInOwner | undefined, dirId: string, run: OwnerRun) {
+	const dir = owner ? ownerAccountDir(owner, dirId) : { spellings: [run.cwd], resolved: run.cwd };
+	let login: OwnerLogin;
+	if (owner) {
+		login = await readOwnerLogin(dir);
+		if (login.kind === "stale" && (await isAccountDir(dir.resolved))) login = await prepareOwnerLogin(dir, run, true);
+		if (login.kind !== "token") throw linkedLoginError(login, undefined);
+	} else {
+		// Wait out a linked refresh even if the CLI store is opaque to the engine.
+		login = await prepareOwnerLogin(dir, run, false);
+	}
+	const credentialDigest = loginDigest(dir, login);
+	return {
+		credentialDigest,
+		accessToken: owner && login.kind === "token" ? login.accessToken : undefined,
+		async loginReplaced() {
+			const latest = await readOwnerLogin(dir);
+			return latest.kind === "token" && loginDigest(dir, latest) !== credentialDigest;
+		},
+	};
 }
