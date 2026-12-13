@@ -6,7 +6,7 @@ export interface CachedInterpreterProbe {
 
 export type ProbeRunOutcome =
 	| { readonly ok: true; readonly version: string }
-	| { readonly ok: false; readonly detail: string };
+	| { readonly ok: false; readonly detail: string; readonly timedOut?: true };
 
 export interface InterpreterProbeCache {
 	peek(resolvedPath: string, args: readonly string[]): CachedInterpreterProbe | undefined;

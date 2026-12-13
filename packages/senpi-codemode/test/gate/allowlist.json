@@ -8579,6 +8579,19 @@
 			],
 			"reason": "senpi#8614 covers model and provider changes before first eval, at interpreter startup, in warm kernels and their children, and across queued JS and Python cells. The Bun shell check also covers removal of the old reasoning level.",
 			"changes": []
+		},
+		"senpi#8616": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/interpreters/version-probe.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/interpreters/version-probe.ts",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/Given a cold machine where the python version probe can time out When the first probe exceeds its budget and the re-probe answers, Then the interpreter is found",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/Given a cold machine where the python version probe can time out When every probe times out twice, Then the timeout is reported, not a missing interpreter",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/Given a cold machine where the python version probe can time out When a probe fails fast with ENOENT, Then it is not re-probed",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/Given a cold machine where the python version probe can time out When the configured interpreter times out twice, Then its reason names the timeout",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/isExecFileTimeout recognizes the error execFile raises after killing a child at its timeout"
+			],
+			"reason": "senpi#8616 (omo#16652): the python version probe reports a timeout distinctly from a missing interpreter and re-probes once after a cold-start timeout, never after a fast ENOENT. The five new contracts drive the detector with an injected probe and check execFile timeout recognition. The probe and its timeout classification moved out of detect.ts into the new src/interpreters/version-probe.ts, which the extension and first-kernel import graphs now load through detect.ts. No prompt or schema changes.",
+			"changes": []
 		}
 	}
 }
