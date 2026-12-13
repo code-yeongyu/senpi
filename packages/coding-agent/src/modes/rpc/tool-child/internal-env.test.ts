@@ -47,11 +47,18 @@ describe("tool-child internal environment", () => {
 		"never reaches a command the child starts",
 		async () => {
 			const dir = await mkdtemp(join(tmpdir(), "tie-"));
+			// senpi#8601: check actual inheritance, including a branded host and a stale legacy client.
+			const oauthClient = {
+				OMO_GOOGLE_ANTIGRAVITY_CLIENT_ID: "fixture.invalid",
+				OMO_GOOGLE_ANTIGRAVITY_CLIENT_SECRET: "fixture-client",
+				SENPI_GOOGLE_ANTIGRAVITY_CLIENT_ID: "legacy.invalid",
+				SENPI_GOOGLE_ANTIGRAVITY_CLIENT_SECRET: "fixture-legacy",
+			};
 			const instance = new ToolChildClient({
 				dir,
 				cwd: dir,
 				command: { command: process.execPath, args: ["--import", resolver, fixture] },
-				env: { ...process.env, [TOOL_CHILD_MODULE_ROOTS_ENV]: "[]" },
+				env: { ...process.env, ...oauthClient, TOOL_CHILD_VISIBLE: "yes", [TOOL_CHILD_MODULE_ROOTS_ENV]: "[]" },
 			});
 			cleanups.push(async () => {
 				await instance.close();
@@ -59,7 +66,8 @@ describe("tool-child internal environment", () => {
 			});
 			await instance.start();
 			const seen = (await instance.run("childEnv", null)) as { names: string[] };
-			const internal = new Set<string>(TOOL_CHILD_INTERNAL_ENV);
+			expect(seen.names).toContain("TOOL_CHILD_VISIBLE");
+			const internal = new Set<string>([...TOOL_CHILD_INTERNAL_ENV, ...Object.keys(oauthClient)]);
 			expect(seen.names.filter((name) => internal.has(name))).toEqual([]);
 		},
 		30_000,

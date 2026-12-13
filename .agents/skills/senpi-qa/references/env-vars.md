@@ -50,4 +50,4 @@ env var. See `references/mock-loop.md` for the shape (`baseUrl`, `apiKey`,
 
 ### Google Antigravity
 
-Leave `SENPI_GOOGLE_ANTIGRAVITY` unset during routine QA. Only a Google-authorized host may set it to `1` with its own `SENPI_GOOGLE_ANTIGRAVITY_CLIENT_ID` and `SENPI_GOOGLE_ANTIGRAVITY_CLIENT_SECRET`. Use synthetic values and intercept all provider requests in tests. The branded launcher uses `OMO_` for all three variables.
+Leave `OMO_GOOGLE_ANTIGRAVITY` unset during routine QA. Only an authorized branded host may enable this provider with its own client. OmO reads `OMO_GOOGLE_ANTIGRAVITY_CLIENT_ID` and `OMO_GOOGLE_ANTIGRAVITY_CLIENT_SECRET`. An unbranded engine skips registration. Use synthetic values and intercept all provider requests in tests.

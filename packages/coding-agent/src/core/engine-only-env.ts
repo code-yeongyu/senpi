@@ -17,21 +17,27 @@ const ENGINE_ONLY_ENV_SUFFIX = "ENGINE_ONLY_ENV";
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 
+// Even a disabled provider or another brand's client must stay out of agent commands.
+function isAntigravityClientName(name: string): boolean {
+	return /_GOOGLE_ANTIGRAVITY_CLIENT_(?:ID|SECRET)$/iu.test(name);
+}
+
 function listedEngineOnlyNames(env: Readonly<Record<string, string | undefined>>): readonly string[] {
-	return (envValue(ENGINE_ONLY_ENV_SUFFIX, { ...env }) ?? "")
+	const listed = (envValue(ENGINE_ONLY_ENV_SUFFIX, { ...env }) ?? "")
 		.split(",")
 		.map((name) => name.trim())
 		.filter((name) => ENV_NAME.test(name));
+	return [...listed, ...Object.keys(env).filter(isAntigravityClientName)];
 }
 
-/** The names `env` declares engine-only: every valid entry of the list, plus the list variable names themselves. */
+/** Engine-only client settings, explicit launch entries and the list variables themselves. */
 export function engineOnlyEnvNames(env: Readonly<Record<string, string | undefined>>): readonly string[] {
 	return [...new Set([...brandEnvNames(ENGINE_ONLY_ENV_SUFFIX), ...listedEngineOnlyNames(env)])];
 }
 
 interface EngineOnlyEnv {
 	names(): readonly string[];
-	/** Whether the launch listed at least one valid name. */
+	/** Whether the launch supplied an engine-only setting. */
 	active(): boolean;
 }
 
@@ -50,7 +56,7 @@ const captured = realmRegistry(
 );
 
 /**
- * Whether this engine withholds any launch-listed name. The engine's own launch environment still holds them, so code
+ * Whether this engine withholds any launch setting. The engine's own launch environment still holds them, so code
  * running inside the engine process (an in-process eval kernel reading `/proc/self/environ`, say) can read them; such
  * runtimes must move to a child process while this is true.
  */
@@ -67,7 +73,10 @@ export function withoutEngineOnlyEnv(
 	const keyOf = (name: string) => (platform === "win32" ? name.toUpperCase() : name);
 	const withheld = new Set(names.map(keyOf));
 	const result: NodeJS.ProcessEnv = { ...env };
-	for (const name of Object.keys(result)) if (withheld.has(keyOf(name))) result[name] = undefined;
+	// A tool can also receive an explicit environment assembled after startup.
+	for (const name of Object.keys(result)) {
+		if (withheld.has(keyOf(name)) || isAntigravityClientName(name)) result[name] = undefined;
+	}
 	for (const name of names) result[name] = undefined;
 	return result;
 }

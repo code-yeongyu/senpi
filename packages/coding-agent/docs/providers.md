@@ -248,7 +248,7 @@ Radius is a dynamic `pi-messages` gateway. `/login radius` stores OAuth tokens i
 
 This experimental provider is off by default. A host may enable it only if Google authorizes that app for direct Cloud Code inference. Use the host’s own approved desktop OAuth client. Never reuse another app’s client ID, import credentials from `agy`, or use consumer `oauth-personal` as an inference proxy. Google AI Ultra approval covers a different API.
 
-For an authorized deployment, configure `SENPI_GOOGLE_ANTIGRAVITY=1`, `SENPI_GOOGLE_ANTIGRAVITY_CLIENT_ID` and `SENPI_GOOGLE_ANTIGRAVITY_CLIENT_SECRET` in the host environment. OmO uses the `OMO_` prefix for all three. Run on Bun with an OS keyring. In `/login`, choose Google Antigravity and complete browser consent. Google receives your prompts and tool results and applies the account’s quota. The provider requires a project returned by Google. Its nine model IDs come from a historical pi release and may be unavailable on your plan. Use `/logout` to remove local tokens.
+An authorized host must supply a brand profile. OmO reads only `OMO_GOOGLE_ANTIGRAVITY=1`, `OMO_GOOGLE_ANTIGRAVITY_CLIENT_ID` and `OMO_GOOGLE_ANTIGRAVITY_CLIENT_SECRET`. An unbranded engine leaves the provider disabled. Tool children receive neither client setting. A token reply must contain a refresh token, including at renewal. Run on Bun with an OS keyring. In `/login`, choose Google Antigravity and complete browser consent. Google receives your prompts and tool results and applies the account’s quota. The provider requires a project returned by Google. Its nine model IDs come from a historical pi release and may be unavailable on your plan. Use `/logout` to remove local tokens.
 
 ### Google AI Ultra plan (per-user quota)
 

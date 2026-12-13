@@ -19,6 +19,7 @@ export function configuredAntigravity(env: NodeJS.ProcessEnv, prefix: string) {
 }
 
 export default function googleAntigravityExtension(pi: ExtensionAPI): void {
-	const provider = configuredAntigravity(process.env, BRAND?.envPrefix ?? "SENPI");
+	if (!BRAND?.envPrefix) return;
+	const provider = configuredAntigravity(process.env, BRAND.envPrefix);
 	if (provider) pi.registerProvider(provider);
 }
