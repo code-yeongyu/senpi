@@ -1744,7 +1744,10 @@ def _magic(name: str, args: str) -> Any:
 def _magic_cell(name: str, args: str, body: str) -> Any:
     if name in ("bash", "sh"):
         command = "\n".join(part for part in (args, body) if part)
-        return _shell(command)
+        if os.name != "nt":
+            return _shell(command)
+        # The bash tool's launch: its bash with `-c`. Without one, keep the cmd.exe shell rather than booting WSL.
+        return _shell(command) if _kernel_bash is None else _shell(command, [_kernel_bash, "-c", command])
     raise PreludeRuntimeError(f"Unsupported cell magic: %%{name}")
 
 
@@ -1853,10 +1856,68 @@ class ShellResult(list[str]):
         return " ".join(self)
 
 
-def _shell(command: str) -> ShellResult:
+_BARE_SHELL_NAMES = frozenset({"bash", "sh", "bash.exe", "sh.exe"})
+# A command line's program: quoted or bare, then nothing or whitespace and the arguments (senpi#3990).
+_COMMAND_LINE_HEAD = re.compile(r'\s*(?:"([^"]*)"|([^\s"]+))((?:\s.*)?)', re.DOTALL)
+# The bash the session's bash tool runs, named by the host on Windows (omo#10894); None runs no differently.
+_kernel_bash: str | None = None
+
+
+def _windows_bare_shell_path(name: str, bash: str | None) -> str | None:
+    """The bash tool's bash for a bare `bash`/`sh` on Windows, else None (omo#10894).
+
+    CreateProcess searches System32 before PATH, so a bare `bash` reaches the WSL launcher even
+    though the host put the Git Bash directory first on this kernel's PATH.
+    """
+    return bash if bash and name.lower() in _BARE_SHELL_NAMES else None
+
+
+def _with_windows_bare_shell(args: Any, resolve: Callable[[str], str | None]) -> Any:
+    if isinstance(args, (list, tuple)) and args and isinstance(args[0], str):
+        shell_path = resolve(args[0])
+        return args if shell_path is None else [shell_path, *args[1:]]
+    if isinstance(args, str):
+        match = _COMMAND_LINE_HEAD.fullmatch(args)
+        if match is None:
+            return args
+        quoted, bare, rest = match.groups()
+        shell_path = resolve(bare if quoted is None else quoted)
+        return args if shell_path is None else f"{subprocess.list2cmdline([shell_path])}{rest}"
+    return args
+
+
+def _bare_shell_popen(base: type, resolve: Callable[[str], str | None]) -> type:
+    class BareShellPopen(base):
+        def __init__(self, args: Any, *rest: Any, **kwargs: Any) -> None:
+            if not rest and not kwargs.get("shell") and kwargs.get("executable") is None:
+                args = _with_windows_bare_shell(args, resolve)
+            super().__init__(args, *rest, **kwargs)
+
+    return BareShellPopen
+
+
+def _install_windows_bare_shell_resolution() -> None:
+    global _kernel_bash
+    # Read once and removed, so the name reaches neither cells' environment nor their children.
+    bash = os.environ.pop("SENPI_KERNEL_BASH", None)
+    if os.name != "nt" or not bash:
+        return
+    _kernel_bash = bash
+
+    def resolve(name: str) -> str | None:
+        return _windows_bare_shell_path(name, bash)
+
+    subprocess.Popen = _bare_shell_popen(subprocess.Popen, resolve)
+    # asyncio's Windows transport spawns through its own Popen subclass, looked up at call time.
+    from asyncio import windows_utils
+
+    windows_utils.Popen = _bare_shell_popen(windows_utils.Popen, resolve)
+
+
+def _shell(command: str, argv: list[str] | None = None) -> ShellResult:
     process = subprocess.Popen(
-        command,
-        shell=True,
+        command if argv is None else argv,
+        shell=argv is None,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
@@ -2020,6 +2081,15 @@ class _KernelMemory:
         if self.thresholds is not None and live < self.thresholds["noticeBytes"] / 2:
             self.notice_ref = 0
         return live
+
+    def trim_idle(self) -> None:
+        if not self._resolved:
+            self._resolved = True
+            self._reader = _footprint_reader()
+            self._trim = _malloc_trim()
+        gc.collect()
+        if self._trim is not None:
+            self._trim()
 
     def _footprint(self) -> tuple[int, bool] | None:
         if not self._resolved:
@@ -2321,7 +2391,7 @@ def _enter_source_file(source_file: str | None) -> Callable[[], None]:
 
 def run_cell(
     cell_id: str, code: str, preludes: Any = None, source_file: str | None = None, cell_token: str | None = None,
-    authority: Any = None,
+    authority: Any = None, env_root: str | None = None,
 ) -> None:
     start = time.monotonic()
     stdout = io.StringIO()
@@ -2336,6 +2406,8 @@ def run_cell(
     try:
         KERNEL_TOOL_TOKEN.acquire()
         with capture_streams(KERNEL_TOOL_STREAMS, (stdout, stderr), cell=True):
+            if env_root is not None:
+                _activate_env_root(env_root)
             apply_preludes(preludes)
             leave_source_file = _enter_source_file(source_file)
             body, expression = compile_cell(code, source_file or "<cell>")
@@ -2388,16 +2460,22 @@ def elapsed(start: float) -> int:
     return max(0, int((time.monotonic() - start) * 1000))
 
 
-def _install_kill_guard(port: int, token: str) -> None:
+def _load_kill_guard(port: int, token: str) -> Callable[[], types.CodeType] | None:
+    """Returns the kill guard's installer, which installs it and returns its install code; None while it is off."""
     # The host exports the protected pids only while the guard is on (`terminal.killGuard`); absent means off.
     protected = os.environ.get("SENPI_KILL_GUARD_PROTECTED")
     if protected is None:
-        return
+        return None
     # Loaded only when the guard is on, so a kernel without it starts exactly as before.
     _kill_guard_path = Path(__file__).with_name("kill_guard.py")
     namespace: dict[str, Any] = {"__builtins__": __builtins__, "__file__": str(_kill_guard_path)}
     exec(compile(_kill_guard_path.read_bytes(), str(_kill_guard_path), "exec"), namespace)
-    namespace["install"](port, [int(pid) for pid in protected.split(",") if pid.isdigit()], token)
+    install = namespace["install"]
+
+    def install_kill_guard() -> types.CodeType:
+        install(port, [int(pid) for pid in protected.split(",") if pid.isdigit()], token)
+        return install.__code__
+    return install_kill_guard
 
 
 def _handle_message(message: dict[str, Any]) -> bool:
@@ -2415,15 +2493,18 @@ def _handle_message(message: dict[str, Any]) -> bool:
         KERNEL_MEMORY.configure(message.get("memory"))
         if KERNEL_MEMORY.thresholds is not None:
             KERNEL_MEMORY._footprint()
+        install_kill_guard = _load_kill_guard(connection["port"], connection["token"])
         if message.get("permission") is not None:
-            permission_context = initialize_permissions(message["permission"], connection["port"], connection["token"])
-        _install_kill_guard(connection["port"], connection["token"])
+            # The permission layer installs the kill guard over its own wrappers before it records the helper
+            # bindings its trusted region checks (senpi#8460).
+            permission_context = initialize_permissions(
+                message["permission"], connection["port"], connection["token"], install_kill_guard)
+        elif install_kill_guard is not None:
+            install_kill_guard()
         emit({"type": "ready"})
         return True
     if message_type == "run":
         env_root = message.get("envRoot")
-        if isinstance(env_root, str):
-            _activate_env_root(env_root)
         source_file = message.get("sourceFile")
         token = message.get("bridgeCellToken")
         run_cell(
@@ -2433,8 +2514,17 @@ def _handle_message(message: dict[str, Any]) -> bool:
             source_file if isinstance(source_file, str) and source_file else None,
             token if isinstance(token, str) else None,
             message.get("authority"),
+            env_root if isinstance(env_root, str) else None,
         )
         return True
+    if message_type == "retire-offer":
+        if not _can_retire_idle():
+            KERNEL_MEMORY.trim_idle()
+            emit({"type": "retire-declined"})
+            return True
+        KERNEL_TOOL_RUNNER.close()
+        emit({"type": "closed"})
+        return False
     if message_type == "close":
         KERNEL_TOOL_RUNNER.close()
         emit({"type": "closed"})
@@ -2522,9 +2612,21 @@ def _start_parent_watch() -> None:
         ).start()
 
 
-def _read_control(commands: queue.SimpleQueue[tuple[str, Any]]) -> None:
+def _control_channel() -> typing.TextIO:
+    # The control pipe is the kernel's alone (senpi#2980): the host spawns the interpreter with stdin on the null device
+    # and hands frames on their own descriptor, named here once and removed from the environment cells and their
+    # children see. Non-inheritable, so no child can hold it (Windows hang, CPython gh-78961) or steal frames (POSIX).
+    named = os.environ.pop("SENPI_PY_CONTROL_FD", None)
+    if named is None:
+        return sys.stdin  # an in-process stand-in drives the kernel through stdin
+    control_fd = int(named)
+    os.set_inheritable(control_fd, False)
+    return os.fdopen(control_fd, "r", encoding="utf-8")
+
+
+def _read_control(commands: queue.SimpleQueue[tuple[str, Any]], control: typing.TextIO) -> None:
     # Kernel-tool frames are served here, so a callback can be admitted while the main thread is inside a cell.
-    for raw in sys.stdin:
+    for raw in control:
         try:
             message = json.loads(raw)
         except BaseException as exc:  # noqa: BROAD_EXCEPT_OK — malformed input is reported by the main loop, in order.
@@ -2541,19 +2643,71 @@ def _read_control(commands: queue.SimpleQueue[tuple[str, Any]]) -> None:
 # those dropped handles: a handle a cell still holds, and a child from os.fork, os.spawn* or pty.fork, keeps its exit
 # status for its owner. The main thread runs it between messages, never while a cell is executing.
 _DISCARDED_CHILD_REAP_SECONDS = 1.0
+_BASELINE_THREAD_IDENTS: frozenset[int] = frozenset()
 
 
 def _reap_discarded_children() -> None:
     subprocess._cleanup()
 
 
+def _has_live_children() -> bool:
+    _reap_discarded_children()
+    if getattr(subprocess, "_active", None):
+        return True
+    if sys.platform.startswith("linux"):
+        try:
+            for task in os.scandir("/proc/self/task"):
+                try:
+                    with open(os.path.join(task.path, "children"), encoding="ascii") as handle:
+                        if handle.read().strip():
+                            return True
+                except OSError:
+                    continue
+        except OSError:
+            pass
+    return False
+
+
+def _has_live_asyncio_work() -> bool:
+    if LOOP.is_closed():
+        return False
+    if asyncio.all_tasks(LOOP):
+        return True
+    if getattr(LOOP, "_scheduled", None) or getattr(LOOP, "_ready", None):
+        return True
+    selector = getattr(LOOP, "_selector", None)
+    if selector is not None:
+        with contextlib.suppress(Exception):
+            ssock = getattr(LOOP, "_ssock", None)
+            ssock_fd = ssock.fileno() if ssock is not None else None
+            if any(fd != ssock_fd for fd in selector.get_map()):
+                return True
+    return False
+
+
+def _can_retire_idle() -> bool:
+    if _user_global_names():
+        return False
+    if KERNEL_TOOL_REGISTRY.defined():
+        return False
+    for thread in threading.enumerate():
+        if thread.is_alive() and thread.ident not in _BASELINE_THREAD_IDENTS:
+            return False
+    return not (_has_live_asyncio_work() or _has_live_children())
+
+
 def main() -> None:
+    global _BASELINE_THREAD_IDENTS
+    # First, so the control descriptor is non-inheritable before any start-up step could start a child.
+    control = _control_channel()
     emit_status("kernel-startup", force=True, stage="host-init")
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     _start_parent_watch()
+    _install_windows_bare_shell_resolution()
     sys.stdout, sys.stderr = KERNEL_TOOL_STREAMS
     commands: queue.SimpleQueue[tuple[str, Any]] = queue.SimpleQueue()
-    threading.Thread(target=_read_control, args=(commands,), name="senpi-control-reader", daemon=True).start()
+    threading.Thread(target=_read_control, args=(commands, control), name="senpi-control-reader", daemon=True).start()
+    _BASELINE_THREAD_IDENTS = frozenset(t.ident for t in threading.enumerate() if t.ident is not None)
     host_closed = False
     while True:
         try:
