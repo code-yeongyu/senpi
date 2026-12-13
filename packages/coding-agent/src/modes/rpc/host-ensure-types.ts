@@ -1,4 +1,5 @@
 /** The options and result of `ensureHost`, kept apart so the ensure's helpers can name them without a cycle. */
+import type { EngineBuildIdentity } from "../../core/engine-build-identity.ts";
 import type { ServingProbeClock } from "./host-endpoint-serving.ts";
 import type { HostLifecyclePolicyInput } from "./host-lifecycle.ts";
 import type { StartupMark } from "./host-startup-policy.ts";
@@ -66,6 +67,8 @@ export interface EnsureHostOptions {
 		readonly readProcessStartTime?: (pid: number) => Promise<string | undefined>;
 		/** Drives the serving probe's deadline and confirmation wait (senpi#4769), so a test decides when each ends. */
 		readonly servingProbeClock?: ServingProbeClock;
+		/** This ensure's own build as the host decision sees it, so a test can be the newer client of a real host. */
+		readonly engine?: EngineBuildIdentity;
 	};
 }
 

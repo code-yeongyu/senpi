@@ -9,6 +9,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { classify, HEAVY_JOBS, PLATFORM_JOBS, verifyNeeds } from "./ci-platform-scope.mjs";
+import { runnerFor } from "./workflow-text.test-support.mjs";
 
 const workflowDir = new URL("../.github/workflows/", import.meta.url);
 const workflow = (file) => parse(readFileSync(new URL(file, workflowDir), "utf8"));
@@ -92,7 +93,12 @@ describe("pull request runners across every workflow (senpi#6834)", () => {
 			for (const [name, job] of Object.entries(jobs)) {
 				if (job.uses) continue;
 				const runsOn = String(job["runs-on"]);
-				if (LINUX.test(runsOn)) continue;
+				const native = file === "native-prebuilds.yml";
+				if (native) {
+					const github = { event_name: "pull_request", workflow: PLATFORM_WORKFLOWS[file] };
+					assert.equal(runnerFor(job, { github }), "ubuntu-latest", name);
+					if (name !== "build") continue;
+				} else if (LINUX.test(runsOn)) continue;
 				const where = `${file}: ${name} (runs-on ${runsOn})`;
 				if (/macos|windows/.test(runsOn)) {
 					assert.equal(job.if, FULL_IF, where);
@@ -104,7 +110,7 @@ describe("pull request runners across every workflow (senpi#6834)", () => {
 						assert.match(os, /^\$\{\{ fromJSON\(needs\.platform-scope\.outputs\.full == 'true' && '\[.*\]' \|\| '\["ubuntu-latest"\]'\) \}\}$/, where);
 						assert.ok([job.needs].flat().includes("platform-scope"), where);
 					}
-				} else if (runsOn === "${{ matrix.runner }}") {
+				} else if (native || runsOn === "${{ matrix.runner }}") {
 					// The matrix comes from a planning job, which must narrow it by the scope decision.
 					const planner = String(job.strategy.matrix).match(/needs\.([\w-]+)\.outputs\./)?.[1];
 					assert.ok(planner, where);
