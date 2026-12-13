@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
@@ -20,6 +20,15 @@ import exceptions from "./nested-hook-parity-allowlist.json" with { type: "json"
 it("runs the same pre/post handlers in order and returns the same content for each nested tool", async () => {
 	const cwd = await mkdtemp(join(tmpdir(), "nested-parity-"));
 	try {
+		// A home rule would be injected on the first direct read, then deduplicated on the nested read.
+		const home = join(cwd, "home");
+		const homeRule = "PARITY_HOME_RULE";
+		await mkdir(join(home, ".claude"), { recursive: true });
+		await writeFile(join(home, ".claude", "CLAUDE.md"), homeRule);
+		vi.stubEnv("HOME", home);
+		vi.stubEnv("USERPROFILE", home);
+		vi.stubEnv("SENPI_CONTEXT_FILES_AGENT_DIR_ONLY", "1");
+
 		const names = new Set(Object.keys(createAllToolDefinitions(cwd)));
 		const veto = "parity_veto";
 		names.add(veto);
@@ -142,6 +151,7 @@ it("runs the same pre/post handlers in order and returns the same content for ea
 				if (JSON.stringify(direct.content) !== observed.get(name)) differences.push(`${name}:content`);
 			}
 			expect(differences.sort()).toEqual(exceptions);
+			expect(observed.get("read")).not.toContain(homeRule);
 		} finally {
 			try {
 				await harness.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
@@ -150,6 +160,7 @@ it("runs the same pre/post handlers in order and returns the same content for ea
 			}
 		}
 	} finally {
+		vi.unstubAllEnvs();
 		await rm(cwd, { recursive: true, force: true });
 	}
 });
