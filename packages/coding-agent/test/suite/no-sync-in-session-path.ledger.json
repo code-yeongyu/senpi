@@ -89,13 +89,6 @@
 		},
 		{
 			"file": "src/core/auth-storage.ts",
-			"api": "readFileSync",
-			"symbol": "withLockAsync",
-			"count": 1,
-			"note": "auth.json read+write inside the async lock (KB-scale)"
-		},
-		{
-			"file": "src/core/auth-storage.ts",
 			"api": "writeFileSync",
 			"symbol": "writeAuthFile",
 			"count": 1,

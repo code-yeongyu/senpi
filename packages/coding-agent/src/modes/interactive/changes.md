@@ -1,3 +1,39 @@
+## 2026-12-13 - Keep idle TUI roster polls off disk (senpi#8609)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-commands.ts` answers `list_sessions` synchronously from session metadata. Empty histories use the header time.
+
+### Why
+
+- Each poll used to parse the entire session to find the last append time. Moving to an earlier branch changes the selected leaf while the last append stays the same.
+
+### Why an extension could not handle it
+
+- Extensions register the endpoint. The terminal builds its roster response internally.
+
+### Expected merge conflict zones
+
+- Low risk in the list_sessions handler and sessionRow.
+
+## 2026-12-05 - /answer skip marks its dismissal as an ask-user answer (senpi#3888)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the `/answer skip` dismissal with nothing answered sends `details: askUserAnswerDetails(requestId)`, the marker every builtin ask-user answer frame carries.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: that dismissal is the one engine answer frame the builtin does not send itself; without the marker a reader took it for text a person typed.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `/answer` is an interactive-mode command that sends the frame itself.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the ask-user format import and the `/answer skip` `sendUserMessage` options.
+
 ## 2026-12-12 - A send during the settle window is queued for the next turn and shown as pending (senpi#6425)
 
 ### What changed

@@ -1,3 +1,21 @@
+## 2026-12-05 - Optional details on user messages (senpi#3888)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `UserMessage` gains optional JSON-serializable `details`, persisted with the session entry and forwarded on RPC.
+
+### Why
+
+- `packages/ai/src/types.ts`: ask-user answers need a positive origin marker on the persisted user message so consumers can tell an engine answer frame from identical typed text.
+
+### Why an extension could not handle it
+
+- `packages/ai/src/types.ts`: the message type is defined here; an extension cannot add a field to it.
+
+### Expected merge conflict zones
+
+- LOW: `packages/ai/src/types.ts`: the `UserMessage` interface.
+
 ## 2026-12-12 - Share the signature replay condition (senpi#8575)
 
 ### What changed
