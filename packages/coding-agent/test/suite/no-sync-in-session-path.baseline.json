@@ -404,12 +404,6 @@
 			"count": 1
 		},
 		{
-			"file": "src/core/session-cwd.ts",
-			"callee": "existsSync",
-			"symbol": "getMissingSessionCwdIssue",
-			"count": 1
-		},
-		{
 			"file": "src/core/session-discovery.ts",
 			"callee": "existsSync",
 			"symbol": "listSessionsFromDir",

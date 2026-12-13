@@ -35,6 +35,7 @@ import { EffectLedger } from "./effect-ledger.ts";
 import type { EffectActor, EffectStatus } from "./effect-record.ts";
 import type { RpcCommand, RpcResponse, RpcUnloadAnswer, UnloadRefusalReason } from "./rpc-types.ts";
 import { sessionDialogRequests } from "./session-extension-ui-requests.ts";
+import type { RpcSessionRow } from "./session-registry-types.ts";
 import type { RpcSessionEntry } from "./session-registry.ts";
 import {
 	drainFacts,
@@ -89,21 +90,58 @@ const ACTIONS = {
 		"the session is still open and admitting again: retry with a longer waitMs, or unload with interrupt: true to stop the turn",
 } as const;
 
+export function childSessionIds(rows: readonly RpcSessionRow[], parent: string): string[] {
+	return rows
+		.filter(
+			(row) =>
+				row.durableSessionId !== parent &&
+				(row.context?.parent_session_id === parent || row.context?.root_session_id === parent),
+		)
+		.map((row) => row.sessionId);
+}
+
+function conflictingUnload(): Refusal {
+	return {
+		reason: "unsupported",
+		detail: "graceful and interrupt exclude each other",
+		action: "send one of them",
+	};
+}
+
+function childBlocker(command: UnloadSessionCommand, count: number, tasks = false): Refusal | undefined {
+	if (command.children === "detach" || (!tasks && count === 0)) return undefined;
+	return {
+		reason: "children_live",
+		detail: count > 0 ? `${count} child session(s) open on this host` : "child tasks still working",
+		action: ACTIONS.children_live,
+	};
+}
+
+/** A dormant session has no runtime work or attachments, but its children can still be open on the host. */
+export function dormantUnloadAnswer(
+	command: UnloadSessionCommand,
+	children: string[],
+	sessionPath: string,
+): RpcUnloadAnswer {
+	const blocker = command.graceful && command.interrupt ? conflictingUnload() : childBlocker(command, children.length);
+	if (command.dryRun)
+		return {
+			...(blocker ? refused(blocker) : { outcome: "ready" }),
+			dry_run: true,
+			blockers: blocker ? [blocker] : [],
+			interruptible: [],
+		};
+	if (blocker) return refused(blocker);
+	return { outcome: "unloaded", sessionPath, ...(command.children === "detach" ? { detached: children } : {}) };
+}
+
 export async function unloadSession(port: SessionUnloadPort, command: UnloadSessionCommand): Promise<RpcResponse> {
 	if (port.draining())
 		return answer(
 			command,
 			refused({ reason: "host_draining", detail: "this host is draining and parks every session itself" }),
 		);
-	if (command.graceful === true && command.interrupt === true)
-		return answer(
-			command,
-			refused({
-				reason: "unsupported",
-				detail: "graceful and interrupt exclude each other",
-				action: "send one of them",
-			}),
-		);
+	if (command.graceful === true && command.interrupt === true) return answer(command, refused(conflictingUnload()));
 	const first = loaded(port, command.sessionId);
 	if ("reason" in first) return answer(command, refused(first));
 	const { effectId } = command;
@@ -347,12 +385,8 @@ function blockers(
 			detail: `work published by ${otherSources.join(", ")}`,
 			action: ACTIONS.extension_work,
 		});
-	const childSessions = port.openChildSessions(durableSessionId).length;
-	if (command.children !== "detach" && (childSources.length > 0 || childSessions > 0)) {
-		const what =
-			childSessions > 0 ? `${childSessions} child session(s) open on this host` : "child tasks still working";
-		found.push({ reason: "children_live", detail: what, action: ACTIONS.children_live });
-	}
+	const child = childBlocker(command, port.openChildSessions(durableSessionId).length, childSources.length > 0);
+	if (child) found.push(child);
 	const others = port.otherAttachments(command.sessionId);
 	if (others > 0 && command.force !== true)
 		found.push({ reason: "attached", detail: `${others} other client(s) attached`, action: ACTIONS.attached });
