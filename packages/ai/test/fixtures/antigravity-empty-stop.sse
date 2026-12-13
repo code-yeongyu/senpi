@@ -1,0 +1,3 @@
+data: {"response":{"responseId":"empty-attempt","candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":12}}}
+
+data: [DONE]

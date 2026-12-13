@@ -3,7 +3,9 @@ import { CLOUD_CODE_DAILY, CLOUD_CODE_PROD } from "../google-cloud-code-endpoint
 import type { GenerateContentParameters, GenerateContentResponse } from "@google/genai";
 import type { Model, StreamOptions } from "../types.ts";
 import { headersToRecord, providerHeadersToRecord } from "../utils/headers.ts";
+import { transportProviderDiagnosticFromError } from "../utils/provider-diagnostic-sources.ts";
 import { retryProviderStreamRequest } from "../utils/provider-retry.ts";
+import { isRetryableErrorMessage } from "../utils/retry.ts";
 import { extract429RetryAfterMs } from "../utils/retry-hint.ts";
 import { readSseEvents } from "./google-sse.ts";
 
@@ -60,16 +62,52 @@ function cloudError(status: number, headers: Headers, text: string) {
 	return Object.assign(error, { status, headers: retryHeaders });
 }
 
+function emptyStreamError() {
+	return Object.assign(new Error("Empty Cloud Code stream"), { status: 502, headers: new Headers() });
+}
+
 async function* chunks(response: Response) {
-	if (!response.body) throw new Error("Cloud Code response has no body");
-	let started = false;
+	if (!response.body) throw emptyStreamError();
+	// The shared retry helper commits on the first yield. Keep leading metadata local
+	// until this attempt produces a part or a terminal reason such as SAFETY.
+	let pending: GenerateContentResponse[] | undefined = [];
 	for await (const frame of readSseEvents<Envelope>(response.body)) {
 		if (frame.error) throw cloudError(frame.error.code ?? 500, response.headers, JSON.stringify(frame));
-		if (!frame.response) continue;
-		started = true;
-		yield frame.response;
+		const chunk = frame.response;
+		if (!chunk) continue;
+		if (pending) {
+			const candidate = chunk.candidates?.[0];
+			if (!candidate?.content?.parts?.length && !chunk.promptFeedback?.blockReason) {
+				if (candidate?.finishReason === "STOP") throw emptyStreamError();
+				if (!candidate?.finishReason) {
+					pending.push(chunk);
+					continue;
+				}
+			}
+			yield* pending;
+			pending = undefined;
+		}
+		yield chunk;
 	}
-	if (!started) throw Object.assign(new Error("Empty Cloud Code stream"), { status: 502, headers: new Headers() });
+	if (pending) throw emptyStreamError();
+}
+
+async function fetchCloudCode(url: string, init: RequestInit, options: StreamOptions) {
+	try {
+		return await (options.fetch ?? globalThis.fetch)(url, init);
+	} catch (error) {
+		// Native fetch rejects without an HTTP response. Give the retry helper its
+		// transport error shape without reclassifying aborts or callback failures.
+		if (
+			error instanceof Error &&
+			error.name !== "AbortError" &&
+			!("status" in error) &&
+			(transportProviderDiagnosticFromError(error) || isRetryableErrorMessage(error.message))
+		) {
+			throw Object.assign(new Error(error.message, { cause: error }), { status: undefined, headers: undefined });
+		}
+		throw error;
+	}
 }
 
 export async function cloudCodeStream(
@@ -114,7 +152,7 @@ export async function cloudCodeStream(
 		async () => {
 			for (;;) {
 				options.signal?.throwIfAborted();
-				const response = await (options.fetch ?? globalThis.fetch)(
+				const response = await fetchCloudCode(
 					endpoints[index] + "/v1internal:streamGenerateContent?alt=sse",
 					{
 						method: "POST",
@@ -123,6 +161,7 @@ export async function cloudCodeStream(
 						signal: abortSignal,
 						redirect: "error",
 					},
+					options,
 				);
 				await options.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
 				if (response.ok) return { stream: chunks(response), metadata: undefined };

@@ -7,6 +7,7 @@ import { normalizeContext } from "../src/utils/transcript.ts";
 
 // Offline records adapted from pi 40c6eabb's Claude header and empty stream fixtures, with synthetic tool and usage data.
 const transcript = readFileSync(new URL("./fixtures/antigravity.sse", import.meta.url), "utf8");
+const emptyStop = readFileSync(new URL("./fixtures/antigravity-empty-stop.sse", import.meta.url), "utf8");
 const quota = readFileSync(new URL("./fixtures/antigravity-quota.json", import.meta.url), "utf8");
 const model: Model<"google-generative-ai"> = {
 	id: "claude-sonnet-4-6",
@@ -27,10 +28,11 @@ const context = normalizeContext({
 	tools: [{ name: "read", description: "Read", parameters: Type.Object({ path: Type.String() }) }],
 });
 const auth = { apiKey: JSON.stringify({ token: "test-access", projectId: "project-one" }) };
-function replay(...responses: Response[]) {
+function replay(...responses: (Response | Error)[]) {
 	return vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
 		const next = responses.shift();
 		if (!next) throw new Error("Unexpected replay");
+		if (next instanceof Error) throw next;
 		return next;
 	});
 }
@@ -69,6 +71,33 @@ describe("Cloud Code subscription", () => {
 				tools: [{ functionDeclarations: [{ parameters: { required: ["path"] } }] }],
 			},
 		});
+	});
+	// senpi#8600: pre-output failures must still be inside the shared retry budget.
+	it.each([
+		{ name: "empty STOP", first: new Response(emptyStop) },
+		{ name: "network failure", first: new TypeError("fetch failed") },
+	])("recovers from $name before publishing the answer", async ({ first }) => {
+		const fetch = replay(first, new Response(transcript));
+		const result = await streamSimple(model, context, { ...auth, fetch, maxRetries: 2 }).result();
+		expect(result.stopReason, result.errorMessage).toBe("toolUse");
+		expect(fetch).toHaveBeenCalledTimes(2);
+		expect(result.responseId).toBe("answer-1");
+		expect(result.content).toContainEqual(expect.objectContaining({ type: "text", text: "Hello" }));
+	});
+	it("shares one retry budget across network failures and empty replies with metadata", async () => {
+		const metadata = 'data: {"response":{"responseId":"metadata-only"}}\n\n';
+		const fetch = replay(new TypeError("fetch failed"), new Response(metadata + emptyStop), new Response(transcript));
+		const result = await streamSimple(model, context, { ...auth, fetch, maxRetries: 1 }).result();
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toMatch(/empty/i);
+		expect(result.responseId).toBeUndefined();
+		expect(fetch).toHaveBeenCalledTimes(2);
+	});
+	it("preserves a safety refusal even when it has no parts", async () => {
+		const fetch = replay(new Response('data: {"response":{"candidates":[{"finishReason":"SAFETY"}]}}\n\n'));
+		const result = await streamSimple(model, context, { ...auth, fetch, maxRetries: 2 }).result();
+		expect(result.rawStopReason).toBe("SAFETY");
+		expect(fetch).toHaveBeenCalledTimes(1);
 	});
 	it("falls back on a missing route and emits one start for an empty retry", async () => {
 		const fetch = replay(new Response("", { status: 404 }), new Response(""), new Response(transcript));
