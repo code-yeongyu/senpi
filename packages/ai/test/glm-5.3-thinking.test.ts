@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getModel, streamSimple } from "../src/compat.ts";
 import type { Model } from "../src/types.ts";
+import { catalogModel } from "./catalog-model.ts";
 
 type Glm53Variant = "glm-5.3-flash" | "glm-5.3-highspeed";
 
@@ -149,11 +150,15 @@ describe("GLM 5.3 openai-completions reasoning effort", () => {
 	});
 
 	it("maps catalog glm-5.4 effort through its shipped thinking-level map", async () => {
-		const model = getModel("zai", "glm-5.4");
-		expect(model).toBeDefined();
-		const low = model ? await captureParams(model, "low") : undefined;
-		const high = model ? await captureParams(model, "high") : undefined;
-		expect(low?.reasoning_effort).toBe("low");
-		expect(high?.reasoning_effort).toBe("high");
+		const model = catalogModel(
+			"zai",
+			"openai-completions",
+			(candidate) => candidate.id.startsWith("glm-5.4") && candidate.thinkingLevelMap !== undefined,
+			"a glm-5.4 row that ships a thinking-level map",
+		);
+		const low = await captureParams(model, "low");
+		const high = await captureParams(model, "high");
+		expect(low.reasoning_effort).toBe("low");
+		expect(high.reasoning_effort).toBe("high");
 	});
 });
