@@ -47,3 +47,7 @@ When you add a provider, add its key here AND to the `.devcontainer`
 A custom provider lives in `models.json` under `SENPI_CODING_AGENT_DIR`, not an
 env var. See `references/mock-loop.md` for the shape (`baseUrl`, `apiKey`,
 `api: "openai-completions"`, `models[]`).
+
+### Google Antigravity
+
+Leave `SENPI_GOOGLE_ANTIGRAVITY` unset during routine QA. Only a Google-authorized host may set it to `1` with its own `SENPI_GOOGLE_ANTIGRAVITY_CLIENT_ID` and `SENPI_GOOGLE_ANTIGRAVITY_CLIENT_SECRET`. Use synthetic values and intercept all provider requests in tests. The branded launcher uses `OMO_` for all three variables.

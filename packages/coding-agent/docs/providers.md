@@ -244,6 +244,12 @@ senpi sends `prompt_cache_key` (set to the session id) on Moonshot requests. Kim
 
 Radius is a dynamic `pi-messages` gateway. `/login radius` stores OAuth tokens in `auth.json`; the gateway catalog is refreshed independently and cached in `models-store.json`. Custom Radius gateways can be declared in `models.json` with `"oauth": "radius"` and a gateway `baseUrl`.
 
+### Google Antigravity (Cloud Code)
+
+This experimental provider is off by default. A host may enable it only if Google authorizes that app for direct Cloud Code inference. Use the host’s own approved desktop OAuth client. Never reuse another app’s client ID, import credentials from `agy`, or use consumer `oauth-personal` as an inference proxy. Google AI Ultra approval covers a different API.
+
+For an authorized deployment, configure `SENPI_GOOGLE_ANTIGRAVITY=1`, `SENPI_GOOGLE_ANTIGRAVITY_CLIENT_ID` and `SENPI_GOOGLE_ANTIGRAVITY_CLIENT_SECRET` in the host environment. OmO uses the `OMO_` prefix for all three. Run on Bun with an OS keyring. In `/login`, choose Google Antigravity and complete browser consent. Google receives your prompts and tool results and applies the account’s quota. The provider requires a project returned by Google. Its nine model IDs come from a historical pi release and may be unavailable on your plan. Use `/logout` to remove local tokens.
+
 ### Google AI Ultra plan (per-user quota)
 
 Google's per-user quota route lets a user on a personal Google AI Ultra plan sign in with Google, and the app's model calls then draw on the plan's monthly allowance. The provider is off by default, and senpi ships no OAuth client: Google approves each app's own "Desktop app" client, so the host app supplies its client. The variable names below use the `SENPI_` prefix; a branded distribution uses its own prefix.
