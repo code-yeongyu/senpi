@@ -7,6 +7,10 @@ import {
 	ENGINE_COOLDOWN_BASE_MS,
 	KEYLESS_MAX_IN_FLIGHT,
 } from "../../src/core/extensions/builtin/websearch/websearch/keyless-admission.ts";
+import {
+	createSearchRoutingState,
+	performSearch,
+} from "../../src/core/extensions/builtin/websearch/websearch/search.ts";
 import { createWebSearchTool } from "../../src/core/extensions/builtin/websearch/websearch/tool.ts";
 import type { WebsearchConfig } from "../../src/core/extensions/builtin/websearch/websearch/types.ts";
 import type { ExtensionContext, ExtensionToolContext } from "../../src/core/extensions/types.ts";
@@ -50,15 +54,33 @@ function config(id: string): WebsearchConfig {
 }
 
 function context(): ExtensionContext {
-	return { cwd: "/test-project", model: undefined, modelRegistry: undefined } as unknown as ExtensionContext;
+	return {
+		cwd: "/test-project",
+		model: undefined,
+		modelRegistry: undefined,
+		isProjectTrusted: () => true,
+	} as unknown as ExtensionContext;
 }
 
 afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-// senpi#4178: admission semantics; cross-tool sharing is owned by regressions/issue-4178-*.test.ts.
+// senpi#4178: distinct tools (each with its own routing state) share one admission, so a block one of them
+// recorded skips the engine for the others instead of letting them burst at it independently.
 describe("shared keyless admission", () => {
+	it("a cooldown recorded through one tool's state skips the engine for another tool", async () => {
+		const shared = createKeylessAdmission();
+		stubEngines({ "html.duckduckgo.com": ddgChallenged, "www.startpage.com": () => html("{}") });
+		await performSearch(config("share-a"), REQUEST, undefined, createSearchRoutingState(2, shared));
+
+		const { hosts } = stubEngines({ "html.duckduckgo.com": () => html(fixture("duckduckgo-results.html")) });
+		const second = await performSearch(config("share-a"), REQUEST, undefined, createSearchRoutingState(2, shared));
+
+		expect(hosts).not.toContain("html.duckduckgo.com");
+		expect(second.attempts?.[0]?.skipped).toBe(true);
+	});
+
 	it(`holds at most ${KEYLESS_MAX_IN_FLIGHT} in-flight acquisitions per engine and wakes the next on release`, async () => {
 		const shared = createKeylessAdmission();
 		const first = await shared.acquire("engine");

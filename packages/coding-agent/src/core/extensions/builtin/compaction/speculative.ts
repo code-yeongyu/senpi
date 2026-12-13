@@ -109,7 +109,7 @@ export interface SpeculativeCompactionSnapshot {
 	systemPrompt?: string;
 	/** The turn's stable prefix of `systemPrompt`, so the summary request splits it like the turn (senpi#4447). */
 	systemPromptStablePrefix?: string;
-	/** Agent tool definitions; forwarded so the request shape matches normal agent traffic. */
+	/** Agent tool definitions for Anthropic tool history replay. */
 	tools?: Tool[];
 }
 
@@ -331,9 +331,7 @@ export async function runExtensionCompaction(
 	);
 	const overflowRetryStartMs = Date.now();
 	let overflowAttempts = 0;
-	const summarizationToolsOffered = (requestSnapshot.tools?.length ?? 0) > 0;
 	const reasoningOverrideOffered = hasSummarizationReasoningOverride(requestSnapshot.model);
-	let toolUseRetrySpent = false;
 	let reasoningOverrideRetrySpent = false;
 
 	while (true) {
@@ -364,7 +362,6 @@ export async function runExtensionCompaction(
 				async () => {
 					const attempt = await generateSummaryMessage({
 						context,
-						forbidToolCalls: toolUseRetrySpent,
 						// Re-clamped per attempt, not per loop turn: a retry that starts
 						// near the deadline gets only what is left, and none starts past it.
 						maxDurationMs: deadline.attemptBudgetMs(attemptBudgetMs),
@@ -445,15 +442,6 @@ export async function runExtensionCompaction(
 		const summary = getSummaryText(response);
 		if (!summary) {
 			const stopReason = isAssistantMessage(response) ? response.stopReason : "unknown";
-			// A summarizer can hijack the forwarded agent tools and answer with a
-			// bare tool call (observed on chatgpt-subscription gpt-5.6-sol, 2026-08-31),
-			// which used to surface as a terminal empty-summary failure. Spend one
-			// retry with tool calling forbidden; the tools stay in the request
-			// because Anthropic rejects tool_use history without the tools param.
-			if (stopReason === "toolUse" && summarizationToolsOffered && !toolUseRetrySpent) {
-				toolUseRetrySpent = true;
-				continue;
-			}
 			// Some OpenAI-completions relays complete with a normal stop but zero
 			// text when the summarization prompt pins an explicit reasoning effort
 			// (GLM-5.3-flash behind a custom relay, 2026-09-17: HTTP 200 carrying

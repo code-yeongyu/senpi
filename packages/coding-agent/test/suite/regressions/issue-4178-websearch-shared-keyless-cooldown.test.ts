@@ -1,77 +1,38 @@
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createWebSearchTool } from "../../../src/core/extensions/builtin/websearch/websearch/tool.ts";
 import type {
-	SearchDetails,
-	SearchRenderDetails,
+	SearchProviderEntry,
 	WebsearchConfig,
 } from "../../../src/core/extensions/builtin/websearch/websearch/types.ts";
-import type { ExtensionContext, ExtensionToolContext } from "../../../src/core/extensions/types.ts";
+import { registryWith, toolContext } from "../websearch-native-search-model-fixtures.ts";
 
-// senpi#4178: every web_search tool instance (one per session or child) must share one cooldown and one
-// in-flight bound per keyless engine, so parallel agents stop hammering the anonymous Exa MCP endpoint.
-
+// senpi#4178: exercise the actual shared admission used by independent web_search tools.
 const T0 = Date.parse("2026-12-08T00:00:00Z");
-const EXA_HOST = "mcp.exa.ai";
 
-const rateLimited = () =>
-	new Response("Too Many Requests", { status: 429, headers: { "Content-Type": "text/plain", "Retry-After": "30" } });
+function rateLimited() {
+	return new Response("Too Many Requests", { status: 429, headers: { "Retry-After": "30" } });
+}
 
-function stubExa(options: { hold?: boolean } = {}) {
-	const requests: string[] = [];
-	const parked: Array<() => void> = [];
-	const listeners: Array<() => void> = [];
-	let released = false;
-	vi.stubGlobal(
-		"fetch",
-		vi.fn(async (input: string | URL | Request) => {
-			const url = String(input instanceof Request ? input.url : input);
-			if (new URL(url).hostname !== EXA_HOST) throw new Error(`unexpected request to ${url}`);
-			requests.push(url);
-			for (const listener of listeners.splice(0)) listener();
-			if (options.hold && !released) await new Promise<void>((resolve) => parked.push(resolve));
-			return rateLimited();
-		}),
-	);
+async function search(entry: SearchProviderEntry, trusted = true) {
+	const config: WebsearchConfig = { strategy: "priority", fallback: true, auto: false, providers: [entry] };
+	const tool = createWebSearchTool(() => ({ ok: true, config, source: "test" }));
+	const result = await tool.execute("search", { query: "shared capacity" }, undefined, undefined, {
+		...toolContext(undefined, registryWith([])),
+		cwd: "/test-project",
+		isProjectTrusted: () => trusted,
+		tools: [],
+		executeTool: vi.fn(),
+		reportToolResult: vi.fn(),
+		issuedByModel: true,
+	});
+	if (!result.details || "phase" in result.details) throw new Error("Expected a completed search");
 	return {
-		requests,
-		reached(count: number): Promise<void> {
-			return new Promise((resolve) => {
-				const check = () => (requests.length >= count ? resolve() : listeners.push(check));
-				check();
-			});
-		},
-		releaseAll() {
-			released = true;
-			for (const resume of parked.splice(0)) resume();
-		},
+		attempt: result.details.attempts?.[0],
+		text: result.content[0]?.type === "text" ? result.content[0].text : "",
 	};
 }
-
-function exaOnly(id: string): WebsearchConfig {
-	return { strategy: "priority", fallback: true, auto: false, providers: [{ provider: "exa-mcp", id }] };
-}
-
-function newTool(id: string) {
-	return createWebSearchTool(() => ({ ok: true, config: exaOnly(id), source: "test" }));
-}
-
-const context = () =>
-	({ cwd: "/test-project", model: undefined, modelRegistry: undefined }) as unknown as ExtensionContext;
-
-function search(tool: ReturnType<typeof newTool>, call: string) {
-	return tool.execute(
-		call,
-		{ query: "shared anonymous capacity" },
-		undefined,
-		undefined,
-		context() as ExtensionToolContext,
-	);
-}
-
-const detailsOf = (result: Awaited<ReturnType<typeof search>>) => result.details as SearchRenderDetails & SearchDetails;
-const textOf = (result: Awaited<ReturnType<typeof search>>) =>
-	result.content[0]?.type === "text" ? result.content[0].text : "";
 
 beforeEach(() => {
 	vi.useFakeTimers({ toFake: ["Date"], now: T0 });
@@ -82,36 +43,57 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-describe("issue #4178: keyless engine cooldown is shared by every web_search instance", () => {
-	it("a second tool sends no request while the first tool's 429 cooldown is active, and resumes after it expires", async () => {
-		const exa = stubExa();
-		const first = await search(newTool("sequential"), "call-a");
-		expect(exa.requests).toHaveLength(1);
-		expect(detailsOf(first).attempts?.[0]?.blocked).toBe("rate_limited");
+describe("issue #4178: keyless cooldown across web_search instances", () => {
+	it("shares a 429 until expiry and only suggests configuration paths trusted by the current caller", async () => {
+		const fetchMock = vi.fn(async () => rateLimited());
+		vi.stubGlobal("fetch", fetchMock);
+		const route = { provider: "exa-mcp", id: "sequential" } satisfies SearchProviderEntry;
+		const first = await search(route);
+		expect(first.attempt?.blocked).toBe("rate_limited");
+		expect(first.text).toContain(join("/test-project", ".senpi", "websearch.json"));
 
-		const other = newTool("sequential");
-		const second = await search(other, "call-b");
-
-		expect(exa.requests).toHaveLength(1);
-		expect(detailsOf(second).attempts?.[0]?.skipped).toBe(true);
-		const text = textOf(second);
-		expect(text).toContain("exa-mcp/sequential");
-		expect(text).toContain("/test-project/.senpi/websearch.json");
-		expect(text).toContain("SearXNG");
+		const second = await search(route, false);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(second.attempt?.skipped).toBe(true);
+		expect(second.text).toContain("exa-mcp/sequential");
+		expect(second.text).toContain("SearXNG");
+		expect(second.text).not.toContain("test-project");
 
 		vi.setSystemTime(T0 + 60_000);
-		await search(other, "call-c");
-		expect(exa.requests).toHaveLength(2);
+		await search(route);
+		expect(fetchMock).toHaveBeenCalledTimes(2);
 	});
 
-	it("a request queued behind the in-flight bound is skipped once the in-flight requests come back rate-limited", async () => {
-		const exa = stubExa({ hold: true });
-		const calls = ["a", "b", "c"].map((name) => search(newTool("concurrent"), `call-${name}`));
-		await exa.reached(2);
-		exa.releaseAll();
+	it("skips a queued search when the two requests ahead of it get rate-limited", async () => {
+		const full = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		let requests = 0;
+		vi.stubGlobal("fetch", async () => {
+			if (++requests === 2) full.resolve();
+			await release.promise;
+			return rateLimited();
+		});
+		const calls = Array.from({ length: 3 }, () => search({ provider: "exa-mcp", id: "concurrent" }));
+		await full.promise;
+		release.resolve();
 		const results = await Promise.all(calls);
 
-		expect(exa.requests).toHaveLength(2);
-		expect(results.filter((result) => detailsOf(result).attempts?.[0]?.skipped)).toHaveLength(1);
+		expect(requests).toBe(2);
+		expect(results.filter((result) => result.attempt?.skipped)).toHaveLength(1);
 	});
+
+	it.each(["exa", "parallel", "keenable", "firecrawl"] as const)(
+		"a keyed %s 429 does not trigger free-route guidance or backoff",
+		async (provider) => {
+			const fetchMock = vi.fn(async () => rateLimited());
+			vi.stubGlobal("fetch", fetchMock);
+			const route = { provider, apiKey: "test-only" };
+			const first = await search(route);
+			expect(first.text).toContain("HTTP 429");
+			expect.soft(first.text).not.toContain("Free search routes");
+
+			await search(route);
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+		},
+	);
 });

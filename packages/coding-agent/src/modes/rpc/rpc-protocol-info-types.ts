@@ -17,6 +17,8 @@ export interface RpcLaunchProfileCore {
 	readonly extensions: readonly string[];
 	readonly multi_session: boolean;
 	readonly session_runtime: SessionRuntimeKind;
+	/** Present only when the host runs `--no-extensions`: sessions load `extensions` and no discovered or built-in one. */
+	readonly no_extensions?: true;
 }
 
 /** `profile_id` = sha256 of the canonical JSON of `core` (keys sorted); any client can recompute it. */

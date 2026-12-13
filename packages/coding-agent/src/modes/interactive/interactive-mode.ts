@@ -107,6 +107,7 @@ import {
 import { loadAnthropicSubscriptionProviderSettingsFromDisk } from "../../core/extensions/builtin/anthropic-subscription/settings.ts";
 import { formatAccountFailoverNotice } from "./account-failover-notice.ts";
 import {
+	askUserAnswerDetails,
 	askUserAnswerDisplayText,
 	formatUserMessage,
 	showsPartialAnswers,
@@ -318,7 +319,11 @@ import {
 import { getConfigValueEnvVarNames, isCommandConfigValue } from "../../core/resolve-config-value.ts";
 import { verifyApiKey } from "../../core/verify-api-key.ts";
 import { describeApiKeyVerification, describeLoginFailure, type LoginFailureNotice } from "./login-outcome.ts";
-import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
+import {
+	describeModelRefreshErrors,
+	refreshModelCatalogs,
+	refreshModelCatalogsOnRequest,
+} from "./model-catalog-refresh.ts";
 import {
 	liveModelChangeNotice,
 	type ModelChangeNotice,
@@ -1013,8 +1018,6 @@ export interface InteractiveModeOptions {
 	authNotices?: { readonly messages: readonly string[]; readonly markSeen: () => readonly string[] };
 	/** Warning message if session model couldn't be restored */
 	modelFallbackMessage?: string;
-	/** Cwd to trust after reload if it gained a .pi directory during this implicitly trusted session. */
-	autoTrustOnReloadCwd?: string;
 	/** Initial message to send on startup (can include @file content) */
 	initialMessage?: string;
 	/** Images to attach to the initial message */
@@ -1309,7 +1312,6 @@ export class InteractiveMode {
 	private readonly onRightClickPaste = (): void => {
 		void this.handleRightClickPaste();
 	};
-	private autoTrustOnReloadCwd: string | undefined;
 	private themeController: InteractiveThemeController;
 
 	// Convenience accessors
@@ -1337,7 +1339,6 @@ export class InteractiveMode {
 		const tuiMode = options.tuiMode ?? this.settingsManager.getTuiMode();
 		this.options = { ...options, tuiMode };
 		this.chrome = options.chrome === "grok" ? new GrokChrome() : options.chrome;
-		this.autoTrustOnReloadCwd = options.autoTrustOnReloadCwd;
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
 			InteractiveMode.restoreCompactionEscapeOverride(this);
 			this.resetExtensionUI();
@@ -1428,7 +1429,10 @@ export class InteractiveMode {
 					resolveAccountPin: (sessionId) =>
 						resolveClaudeAccountPin(
 							getSessionClaudeAccountPin(sessionId),
-							loadAnthropicSubscriptionProviderSettingsFromDisk(this.sessionManager.getCwd()).pinnedAccount,
+							loadAnthropicSubscriptionProviderSettingsFromDisk(
+								this.sessionManager.getCwd(),
+								this.settingsManager.isProjectTrusted(),
+							).pinnedAccount,
 							undefined,
 						),
 				});
@@ -2667,6 +2671,9 @@ export class InteractiveMode {
 			} else {
 				lines.push({ text: `  ${d.message}`, tone });
 			}
+			if (d.hint) {
+				lines.push({ text: `    ${d.hint}`, tone });
+			}
 		}
 
 		return lines;
@@ -2886,14 +2893,43 @@ export class InteractiveMode {
 				);
 			}
 
+			const untrustedSkillDiagnostics = skillsResult.diagnostics.filter(
+				(diagnostic) => diagnostic.category === "skill-untrusted",
+			);
+			if (untrustedSkillDiagnostics.length > 0) {
+				addDiagnosticNotice(
+					"Project skills not loaded",
+					untrustedSkillDiagnostics,
+					"This project is not trusted, so its skills that can run code or widen tools did not load. Use /trust to load them.",
+				);
+			}
+
 			const skillDiagnostics = skillsResult.diagnostics.filter(
 				(diagnostic) =>
 					diagnostic.category !== "size-limit" &&
 					diagnostic.category !== "skill-link-blocked" &&
-					diagnostic.category !== "skill-ignored",
+					diagnostic.category !== "skill-ignored" &&
+					diagnostic.category !== "skill-untrusted",
 			);
-			if (skillDiagnostics.length > 0) {
-				addDiagnosticNotice("Skill conflicts", skillDiagnostics);
+			const skillConflicts = skillDiagnostics.filter(
+				(diagnostic) => (diagnostic.kind ?? diagnostic.type) === "collision",
+			);
+			const invalidSkills = skillDiagnostics.filter(
+				(diagnostic) => (diagnostic.kind ?? diagnostic.type) !== "collision",
+			);
+			if (skillConflicts.length > 0) {
+				addDiagnosticNotice(
+					"Skill conflicts",
+					skillConflicts,
+					"Multiple skills claim the same name; only the first is loaded.",
+				);
+			}
+			if (invalidSkills.length > 0) {
+				addDiagnosticNotice(
+					"Invalid skill files",
+					invalidSkills,
+					"Skill files could not be loaded or have invalid metadata.",
+				);
 			}
 
 			const promptDiagnostics = promptsResult.diagnostics;
@@ -4535,6 +4571,8 @@ export class InteractiveMode {
 				),
 				{
 					deliverAs: this.session.isStreaming ? "steer" : "followUp",
+					// The dismissal is an engine answer frame too (senpi#3888 review): same marker as the builtin's frames.
+					details: askUserAnswerDetails(state.request.requestId),
 				},
 			);
 			return;
@@ -5447,19 +5485,22 @@ export class InteractiveMode {
 				this.flushPendingBashComponents();
 
 				const images = preResolvedImages ?? this.takeSubmissionImages(text);
-				const pendingEchoId = this.beginUserEcho(text, images);
 				const ticket = this.sessionControlHost?.claimHandoff();
 				const submission: InteractiveUserInput = {
 					text,
-					pendingEchoId,
+					pendingEchoId: undefined,
 					...(images.length > 0 ? { images } : {}),
 					...(unknownCommandAsText ? { unknownCommandAsText } : {}),
 					...(ticket ? { ticket } : {}),
 				};
 				if (this.onInputCallback) {
-					this.onInputCallback(submission);
+					this.onInputCallback({ ...submission, pendingEchoId: this.beginUserEcho(text, images) });
 				} else {
+					// The main loop is still inside the previous prompt (its turn ended but settle runs, senpi#6425): the
+					// input waits in the pending region and gets its echo when the loop takes it for the next turn.
 					this.pendingUserInputs.push(submission);
+					this.updatePendingMessagesDisplay();
+					this.ui.requestRender();
 				}
 				this.editor.addToHistory?.(text);
 			} catch (error) {
@@ -7035,7 +7076,10 @@ export class InteractiveMode {
 	}
 
 	private renderProjectTrustWarningIfNeeded(): void {
-		if (this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(this.sessionManager.getCwd())) {
+		if (
+			this.settingsManager.isProjectTrusted() ||
+			!hasTrustRequiringProjectResources(this.sessionManager.getCwd(), this.runtimeHost.services.agentDir)
+		) {
 			return;
 		}
 
@@ -7047,7 +7091,7 @@ export class InteractiveMode {
 				() =>
 					theme.fg(
 						"warning",
-						`This project is not trusted. Project ${CONFIG_DIR_NAME} resources and packages are ignored. Use /trust to save a trust decision, then restart pi.`,
+						`This project is not trusted. Project ${CONFIG_DIR_NAME} resources and packages are ignored, except skills that are only text. Use /trust to save a trust decision, then restart pi.`,
 					),
 				1,
 				0,
@@ -7058,7 +7102,9 @@ export class InteractiveMode {
 	async getUserInput(): Promise<InteractiveUserInput> {
 		const queuedInput = this.pendingUserInputs.shift();
 		if (queuedInput !== undefined) {
-			return queuedInput;
+			this.updatePendingMessagesDisplay();
+			// Buffered input is painted as sent only now, as the loop hands it to the session (senpi#6425).
+			return { ...queuedInput, pendingEchoId: this.beginUserEcho(queuedInput.text, queuedInput.images) };
 		}
 
 		return new Promise((resolve) => {
@@ -7189,6 +7235,8 @@ export class InteractiveMode {
 		try {
 			await this.sessionControlHost?.disposeActive();
 			await this.runtimeHost.dispose({ processExit: true, endActiveRun: true });
+			// A contended settings write can outlive both terminal drain and session teardown.
+			await this.settingsManager.flush();
 		} finally {
 			restoreInteractiveStderr();
 		}
@@ -7858,6 +7906,12 @@ export class InteractiveMode {
 			const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
 			const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit all queued messages`);
 			this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
+		}
+		// Input buffered behind the main loop starts the next turn; the dequeue hint above does not cover it.
+		if (this.pendingUserInputs.length > 0 && steeringMessages.length + followUpMessages.length === 0)
+			this.pendingMessagesContainer.addChild(new Spacer(1));
+		for (const input of this.pendingUserInputs) {
+			this.pendingMessagesContainer.addChild(new TruncatedText(theme.fg("dim", `Follow-up: ${input.text}`), 1, 0));
 		}
 	}
 
@@ -8564,11 +8618,12 @@ export class InteractiveMode {
 			controller.abort();
 		}, 15_000);
 		try {
-			const result = await refreshModelCatalogs(this.session.modelRuntime, controller.signal);
+			const result = await refreshModelCatalogsOnRequest(this.session.modelRuntime, controller.signal);
+			const refreshErrors = describeModelRefreshErrors(result.errors);
 			if (result.aborted && timedOut) {
 				this.showWarning("Model refresh timed out; searching cached models.");
-			} else if (result.errors.size > 0) {
-				this.showWarning(`Could not refresh ${[...result.errors.keys()].join(", ")}; searching cached models.`);
+			} else if (refreshErrors) {
+				this.showWarning(refreshErrors);
 			}
 		} catch (error) {
 			this.showWarning(
@@ -8740,30 +8795,15 @@ export class InteractiveMode {
 		}
 	}
 
-	private async maybeSaveImplicitProjectTrustAfterReload(): Promise<boolean> {
-		const cwd = this.sessionManager.getCwd();
-		if (this.autoTrustOnReloadCwd !== cwd) {
-			return false;
-		}
-		if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
-			return false;
-		}
-
+	/**
+	 * A reload that found trust-requiring project content in a folder this session trusted only implicitly left it
+	 * untrusted: ask for the decision with the /trust selector, unless one is already saved for the folder.
+	 */
+	private askForProjectTrustAfterReload(trustNeededDecision: boolean): void {
+		if (!trustNeededDecision || this.settingsManager.isProjectTrusted()) return;
 		const trustStore = new ProjectTrustStore(this.runtimeHost.services.agentDir);
-		try {
-			if (trustStore.get(cwd) !== null) {
-				this.autoTrustOnReloadCwd = undefined;
-				return false;
-			}
-			await trustStore.set(cwd, true);
-			this.autoTrustOnReloadCwd = undefined;
-			return true;
-		} catch (error) {
-			this.showWarning(
-				`Could not save project trust after reload: ${error instanceof Error ? error.message : String(error)}`,
-			);
-			return false;
-		}
+		if (trustStore.get(this.sessionManager.getCwd()) !== null) return;
+		this.showTrustSelector();
 	}
 
 	private showTrustSelector(): void {
@@ -8954,7 +8994,7 @@ export class InteractiveMode {
 					},
 				},
 			);
-			void refreshModelCatalogs(this.session.modelRuntime, controller.signal)
+			void refreshModelCatalogsOnRequest(this.session.modelRuntime, controller.signal)
 				.then((result) => {
 					if (disposed) return;
 					availableModels = [...this.session.modelRuntime.getAvailableSnapshot()];
@@ -8966,13 +9006,11 @@ export class InteractiveMode {
 						selector.updateModels(availableModels);
 					}
 					if (currentEnabledIds !== null) updateSessionModels(currentEnabledIds);
+					const refreshErrors = describeModelRefreshErrors(result.errors, "/scoped-models");
 					if (result.aborted && timedOut) {
 						selector.setRefreshStatus("Model refresh timed out; showing cached models.", "warning");
-					} else if (result.errors.size > 0) {
-						selector.setRefreshStatus(
-							`Could not refresh ${[...result.errors.keys()].join(", ")}; showing cached models.`,
-							"warning",
-						);
+					} else if (refreshErrors) {
+						selector.setRefreshStatus(refreshErrors, "warning");
 					} else {
 						selector.setRefreshStatus("Model catalogs refreshed.", "success");
 					}
@@ -10099,6 +10137,7 @@ export class InteractiveMode {
 		};
 
 		try {
+			const trustNeededDecision = await this.settingsManager.needsProjectTrustDecision();
 			const reloadResult = await this.session.reload({
 				beforeSessionStart: restoreChatBeforeSessionStart,
 			});
@@ -10124,20 +10163,18 @@ export class InteractiveMode {
 				force: false,
 				showDiagnosticsWhenQuiet: true,
 			});
-			const savedImplicitProjectTrust = await this.maybeSaveImplicitProjectTrustAfterReload();
 			const modelsJsonError = this.session.modelRuntime.getError();
 			if (modelsJsonError) {
 				this.showError(`models.json error: ${modelsJsonError}`);
 			}
-			const reloadedMessage = savedImplicitProjectTrust
-				? "Reloaded keybindings, extensions, skills, prompts, themes, and context files; saved project trust"
-				: "Reloaded keybindings, extensions, skills, prompts, themes, and context files";
+			const reloadedMessage = "Reloaded keybindings, extensions, skills, prompts, themes, and context files";
 			const reloadTimings = formatTimings("reload");
 			this.showStatus(
 				reloadTimings === undefined ? reloadedMessage : `${reloadedMessage} | reload timings: ${reloadTimings}`,
 			);
 			dismissReloadBox(this.editor as Component);
 			reloadBoxDismissed = true;
+			this.askForProjectTrustAfterReload(trustNeededDecision);
 		} catch (error) {
 			if (!reloadBoxDismissed) {
 				dismissReloadBox(previousEditor as Component);

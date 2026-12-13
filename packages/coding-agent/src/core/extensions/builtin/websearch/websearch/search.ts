@@ -36,7 +36,7 @@ const MAX_ERROR_DETAIL_LENGTH = 500;
 /** Snippets are capped so a large result count cannot blow up the model context. */
 const MAX_RESULT_SNIPPET_LENGTH = 500;
 const DEFAULT_PROVIDER_TIMEOUT_MS = 60_000;
-export { ENGINE_COOLDOWN_BASE_MS, type EngineCooldown } from "./keyless-admission.ts";
+export { ENGINE_COOLDOWN_BASE_MS } from "./keyless-admission.ts";
 
 const ENGINE_NAMES: Partial<Record<SearchProvider, string>> = {
 	"duckduckgo-html": "DuckDuckGo",
@@ -346,7 +346,7 @@ async function performProviderSearch(
 	return details;
 }
 
-function attemptFromDetails(details: SearchDetails): SearchAttempt {
+function attemptFromDetails(details: SearchDetails, keyless: boolean): SearchAttempt {
 	const attempt: SearchAttempt = {
 		provider: details.provider,
 		durationMs: details.durationMs,
@@ -355,17 +355,19 @@ function attemptFromDetails(details: SearchDetails): SearchAttempt {
 	if (details.entryId) attempt.entryId = details.entryId;
 	if (details.model) attempt.model = details.model;
 	if (details.error) attempt.error = details.error;
-	if (details.blocked) attempt.blocked = details.blocked;
+	if (details.blocked) {
+		attempt.blocked = details.blocked;
+		if (keyless) attempt.keylessBlock = true;
+	}
 	return attempt;
 }
 
-function activeCooldown(
-	state: SearchRoutingState,
-	provider: SearchProviderEntry,
-	now: number,
-): EngineCooldown | undefined {
-	if (!KEYLESS_PROVIDERS.has(provider.provider)) return undefined;
-	return state.admission.cooldown(providerEntryLabel(provider), now);
+// Parallel, Keenable and Firecrawl each support both a keyed and an anonymous endpoint.
+function isKeylessRoute(entry: SearchProviderEntry): boolean {
+	if (entry.provider === "parallel" || entry.provider === "keenable" || entry.provider === "firecrawl") {
+		return !entry.apiKey;
+	}
+	return KEYLESS_PROVIDERS.has(entry.provider);
 }
 
 function keylessOutcome(details: SearchDetails): KeylessOutcome {
@@ -390,11 +392,6 @@ function skippedAttempt(provider: SearchProviderEntry, cooldown: EngineCooldown,
 	return attempt;
 }
 
-function recordEngineOutcome(state: SearchRoutingState, provider: SearchProviderEntry, details: SearchDetails): void {
-	if (!KEYLESS_PROVIDERS.has(provider.provider)) return;
-	state.admission.record(providerEntryLabel(provider), keylessOutcome(details), Date.now());
-}
-
 export type SearchAttemptListener = (
 	providerLabel: string,
 	attempts: readonly SearchAttempt[],
@@ -412,7 +409,7 @@ async function searchRoute(
 		notify(providerEntryLabel(variant));
 		const result = await performProviderSearch(variant, request, signal);
 		if (variant.model !== undefined) result.model = variant.model;
-		attempts.push(attemptFromDetails(result));
+		attempts.push(attemptFromDetails(result, isKeylessRoute(variant)));
 		return result;
 	};
 	// A route with a cheaper search model retries on the session model before routing moves on (senpi#2340).
@@ -446,33 +443,31 @@ export async function performSearch(
 	for (const index of order) {
 		const provider = config.providers[index];
 		if (!provider) continue;
-		const now = Date.now();
-		const cooldown = activeCooldown(state, provider, now);
-		if (cooldown) {
+		const engine = isKeylessRoute(provider) ? providerEntryLabel(provider) : undefined;
+		const skipIfCooling = () => {
+			if (!engine) return false;
+			const now = Date.now();
+			const cooldown = state.admission.cooldown(engine, now);
+			if (!cooldown) return false;
 			attempts.push(skippedAttempt(provider, cooldown, now));
+			return true;
+		};
+		if (skipIfCooling()) {
 			if (!config.fallback) break;
 			continue;
 		}
-		// One in-flight slot per engine across every caller sharing the admission (senpi#4178).
-		const release = KEYLESS_PROVIDERS.has(provider.provider)
-			? await state.admission.acquire(providerEntryLabel(provider), signal)
-			: undefined;
-		// A caller that queued behind a request which then got blocked must not send its own request.
-		const admittedAt = Date.now();
-		const cooledWhileQueued = release && activeCooldown(state, provider, admittedAt);
-		if (cooledWhileQueued) {
-			release();
-			attempts.push(skippedAttempt(provider, cooledWhileQueued, admittedAt));
-			if (!config.fallback) break;
-			continue;
-		}
+		const release = engine ? await state.admission.acquire(engine, signal) : undefined;
 		let details: SearchDetails;
 		try {
+			// Another search may have blocked the engine while this caller waited for a slot (#4178).
+			if (release && skipIfCooling()) {
+				if (!config.fallback) break;
+				continue;
+			}
 			details = await searchRoute(provider, request, signal, attempts, (label) =>
 				onAttempt?.(label, attempts, routeLabels),
 			);
-			// Recorded before the slot is released so a caller woken by the release already sees the outcome.
-			recordEngineOutcome(state, provider, details);
+			if (engine) state.admission.record(engine, keylessOutcome(details), Date.now());
 		} finally {
 			release?.();
 		}
