@@ -219,7 +219,7 @@ export async function writeProjectSetting(
 	if (file.error !== null) {
 		return { ok: false, message: file.error, errorCode: RPC_ERROR_PROJECT_SETTINGS_UNREADABLE };
 	}
-	const refusal = await refuseProjectSettingWrite(session, key, value);
+	const refusal = await refuseProjectSettingWrite(session, file.path, key, value);
 	if (refusal !== undefined) return { ok: false, ...refusal };
 	try {
 		await settings.setProjectSetting(key, value);

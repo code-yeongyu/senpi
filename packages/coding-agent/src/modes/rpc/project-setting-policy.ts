@@ -14,7 +14,6 @@ import type { AgentSession } from "../../core/agent-session.ts";
 import { decideDispatchPolicy, type DispatchPolicy } from "../../core/extensions/builtin/permission-system/dispatch.ts";
 import { readDecisionPresetOverride } from "../../core/extensions/builtin/permission-system/preset-registry.ts";
 import { recordDecisionPreset } from "../../core/permission-decision.ts";
-import { getSettingsPath } from "../../core/settings-manager.ts";
 import {
 	RPC_ERROR_INVALID_ARGUMENT,
 	RPC_ERROR_PROJECT_SETTING_DENIED,
@@ -129,24 +128,20 @@ function needsPermission(reason: string): ProjectSettingRefusal {
 }
 
 /** The decision for a key outside the allowlist: the policy each call would get now, never a prompt. */
-async function decideOutsideAllowlist(session: AgentSession): Promise<ProjectSettingRefusal | undefined> {
-	const ctx = session.extensionRunner.createContext();
-	const permissionSession = ctx.sessionManager;
-	if (permissionSession === undefined) return denied("Permission authorizer is unavailable");
-	const settingsPath = getSettingsPath(session.sessionManager.getCwd(), session.agentDir, "project");
+async function decideOutsideAllowlist(
+	session: AgentSession,
+	settingsPath: string,
+): Promise<ProjectSettingRefusal | undefined> {
+	const permissionSession = session.sessionManager;
 	let action: DispatchPolicy["action"] = "allow";
 	try {
 		for (const [index, call] of projectSettingWriteCalls(settingsPath).entries()) {
-			const policy = await decideDispatchPolicy(
-				permissionSession,
-				{
-					toolCallId: `set_project_setting-${index}`,
-					toolName: call.toolName,
-					input: call.input,
-					identity: { owner: session, metadata: "set_project_setting" },
-				},
-				ctx,
-			);
+			const policy = await decideDispatchPolicy(permissionSession, {
+				toolCallId: `set_project_setting-${index}`,
+				toolName: call.toolName,
+				input: call.input,
+				identity: { owner: session, metadata: "set_project_setting" },
+			});
 			action = stricter(action, policy.action);
 		}
 	} catch (error) {
@@ -165,11 +160,12 @@ async function decideOutsideAllowlist(session: AgentSession): Promise<ProjectSet
 /** Why `set_project_setting` must not write `value` under `key` now, or `undefined` when it may. */
 export async function refuseProjectSettingWrite(
 	session: AgentSession,
+	settingsPath: string,
 	key: string,
 	value: unknown,
 ): Promise<ProjectSettingRefusal | undefined> {
 	const check = ALLOWLIST.get(key);
-	if (check === undefined) return decideOutsideAllowlist(session);
+	if (check === undefined) return decideOutsideAllowlist(session, settingsPath);
 	if (value === null || check(value)) return undefined;
 	return {
 		message: `set_project_setting: ${JSON.stringify(value)} is not a valid value for ${key}.`,

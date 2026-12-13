@@ -51,31 +51,39 @@ describe("a policy-only dispatch decision", () => {
 	it("refuses where a dispatch refuses before it asks: no authorizer, a retired one, a policy that cannot decide", async () => {
 		const session = harness.session.sessionManager;
 		const ctx = harness.getExtensionRunner().createContext();
-		await expect(decideDispatchPolicy(session, request, ctx)).rejects.toThrow("Permission authorizer is unavailable");
+		await expect(decideDispatchPolicy(session, request)).rejects.toThrow("Permission authorizer is unavailable");
 		const events: string[] = [];
-		const retire = registerDispatchAuthorizer(session, {
-			prepare: async () => {
-				events.push("prepare");
+		const retire = registerDispatchAuthorizer(
+			session,
+			{
+				prepare: async () => {
+					events.push("prepare");
+				},
+				policy: () => {
+					events.push("policy");
+					return { action: "ask", fingerprint: "ask" };
+				},
+				ask: async () => {
+					events.push("ask");
+				},
 			},
-			policy: () => {
-				events.push("policy");
-				return { action: "ask", fingerprint: "ask" };
-			},
-			ask: async () => {
-				events.push("ask");
-			},
-		});
-		expect(await decideDispatchPolicy(session, request, ctx)).toEqual({ action: "ask", fingerprint: "ask" });
+			ctx,
+		);
+		expect(await decideDispatchPolicy(session, request)).toEqual({ action: "ask", fingerprint: "ask" });
 		expect(events).toEqual(["prepare", "policy"]);
 		retire();
-		await expect(decideDispatchPolicy(session, request, ctx)).rejects.toThrow("Permission authorizer was retired");
-		registerDispatchAuthorizer(session, {
-			policy: () => {
-				throw new Error("Permission setup failed: invalid");
+		await expect(decideDispatchPolicy(session, request)).rejects.toThrow("Permission authorizer was retired");
+		registerDispatchAuthorizer(
+			session,
+			{
+				policy: () => {
+					throw new Error("Permission setup failed: invalid");
+				},
+				ask: async () => {},
 			},
-			ask: async () => {},
-		});
-		await expect(decideDispatchPolicy(session, request, ctx)).rejects.toThrow("Permission setup failed: invalid");
+			ctx,
+		);
+		await expect(decideDispatchPolicy(session, request)).rejects.toThrow("Permission setup failed: invalid");
 		expect(events).not.toContain("ask");
 	});
 });
