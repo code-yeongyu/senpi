@@ -73,6 +73,24 @@ describe("release runner and event guard", () => {
 		});
 	});
 
+	it("runs Build Binaries' release jobs on dedicated runners, starts it only from a v* tag or a dispatch, and mints no OIDC token", () => {
+		const binaries = workflow("build-binaries.yml");
+		assert.deepEqual(Object.keys(binaries.on).sort(), ["push", "workflow_dispatch"]);
+		assert.deepEqual(binaries.on.push, { tags: ["v*"] });
+		assert.deepEqual(binaries.permissions, {});
+		for (const [name, job] of Object.entries(binaries.jobs)) {
+			assert.notEqual(job.permissions, "write-all", name);
+			assert.equal(job.permissions?.["id-token"], undefined, name);
+		}
+		const released = ["build", "stage-github-release", "publish-npm", "finalize-release"];
+		assert.deepEqual(Object.fromEntries(released.map((name) => [name, binaries.jobs[name]["runs-on"]])), {
+			build: "instabox-large",
+			"stage-github-release": "instabox-small",
+			"publish-npm": "instabox-small",
+			"finalize-release": "instabox-small",
+		});
+	});
+
 	it("keeps fork PRs hosted even with the Release name and a runner label supplied by the PR", () => {
 		const github = { ...dispatch, event_name: "pull_request", event: { pull_request: { head: { repo: { fork: true } } } } };
 		const matrix = { linux: true, runner: "instabox-large" };
