@@ -107,7 +107,7 @@ async function unheldParks(host: RouterContext, dir: string): Promise<HandoverPa
 }
 
 /** Resolve each loaded path once per snapshot, not once per park on the shared host loop. */
-function unloadedPark(host: RouterContext, rows: readonly RpcSessionRow[]): (park: HandoverParkedEntry) => boolean {
+function parkIsUnloaded(host: RouterContext, rows: readonly RpcSessionRow[]): (park: HandoverParkedEntry) => boolean {
 	const loaded = new Set(rows.flatMap((row) => (row.sessionPath === undefined ? [] : [key(row.sessionPath)])));
 	return (park) => host.routes.handleFor(park.sessionPath) === undefined && !loaded.has(key(park.sessionPath));
 }
@@ -120,7 +120,7 @@ function unloadedPark(host: RouterContext, rows: readonly RpcSessionRow[]): (par
 async function parksNotLoaded(host: RouterContext) {
 	const parks = (await parksNotHeld(host)).map(({ park }) => park);
 	const rows = host.registry.list();
-	return { parks: parks.length ? parks.filter(unloadedPark(host, rows)) : parks, rows };
+	return { parks: parks.length ? parks.filter(parkIsUnloaded(host, rows)) : parks, rows };
 }
 
 /** A park with its session file on disk, read ahead of the listing that decides whether it is dormant. */
@@ -149,7 +149,7 @@ export function dormantRows(
 	rows: readonly RpcSessionRow[],
 ): RpcSessionRow[] {
 	if (parks.length === 0) return [];
-	const isUnloaded = unloadedPark(host, rows);
+	const isUnloaded = parkIsUnloaded(host, rows);
 	const now = Date.now();
 	return parks.flatMap(({ park, createdAt, mtimeMs }) => {
 		const sessionId = isUnloaded(park) ? dormantHandle(host, park.sessionPath) : undefined;
