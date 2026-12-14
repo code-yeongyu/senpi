@@ -1,3 +1,77 @@
+## 2026-12-14 - Anthropic requests stay within four cache breakpoints (senpi#8628)
+
+### What changed
+
+- `packages/ai/src/api/anthropic-cache-breakpoints.ts` (new): `MAX_ANTHROPIC_CACHE_BREAKPOINTS`, `countCacheBreakpoints` and `capCacheBreakpoints`. The cap keeps the system, tools and newest turn markers and drops the oldest turn markers past the limit.
+- `packages/ai/src/api/anthropic-messages.ts`: `buildParams` ends with `capCacheBreakpoints`.
+
+### Why
+
+- The Messages API refuses a request with more than four `cache_control` blocks. The builder stayed within four only by convention; one shared guard keeps every path within it.
+
+### Why an extension could not handle it
+
+- The markers are placed inside the request builder, after the payload hooks that an extension can reach.
+
+### Expected merge conflict zones
+
+- LOW: the import block and the final `return params` of `buildParams` in `anthropic-messages.ts`.
+
+## 2026-12-12 - Support text-only compaction requests
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts` supports omitting the empty tools array for tool history and preferring disabled thinking. The existing GLM-5.3 default for normal agent turns stays unchanged.
+- `packages/ai/src/api/google-shared.ts` re-exports the Gemini level detector from `packages/ai/src/utils/google-thinking-level.ts` so compaction can select the correct budget format without loading the Google SDK.
+
+### Why
+
+- A replayed tool result could restore an empty tools array. Omitting effort still enables thinking by default on GLM-5.3. Newer Gemini models reject numeric budgets.
+
+### Why an extension could not handle it
+
+- The adapters resolve the wire format, reasoning replay and token budget before the payload hook runs.
+
+### Expected merge conflict zones
+
+- `OpenAICompletionsOptions`, the tool history and thinking branches of `buildParams`, and the `usesGoogleThinkingLevel` export.
+
+## 2026-12-12 - Describe unsigned history as past actions (senpi#8575)
+
+### What changed
+
+- `packages/ai/src/api/google-shared.ts` describes a previous invocation in past tense with a compact JSON input. It keeps the call ID, matching result, image handling and signed native path.
+
+### Why
+
+- The old model turn demonstrated an action header that the model could repeat verbatim after a provider switch.
+
+### Why an extension could not handle it
+
+- The adapter alone knows whether the first signature is usable when constructing the request.
+
+### Expected merge conflict zones
+
+- LOW in the unsigned branch of `convertMessages` and the signature helpers.
+
+## 2026-12-12 - The Codex system prompt is the leading developer item, so GPT-6.2 models cache it (senpi#8569)
+
+### What changed
+
+- `packages/ai/src/api/openai-codex-responses.ts`: `buildRequestBody` no longer passes `includeSystemPrompt: false`, so the shared `convertResponsesMessages` emits the system prompt as the leading `developer` input item, the same way the ordinary Responses path does. Top-level `instructions` is `""` when a system prompt exists and keeps the previous default text when there is none.
+
+### Why
+
+- GPT-6.2-generation models append top-level `instructions` after the input, so a system prompt sent there sits behind a growing input and is never part of a cacheable prefix. Measured through senpi's real builder on the ChatGPT-subscription Codex backend: gpt-6.2-astra cached only the tools block (2816 tokens) per turn before, and about 8.8k-9.0k (the whole stable prefix) after; gpt-6.1-sol cached the prefix with either placement.
+
+### Why an extension could not handle it
+
+- The request body is assembled inside the provider adapter; `onPayload` could rewrite it per request, but the placement is a property of the endpoint format every caller of this adapter needs.
+
+### Expected merge conflict zones
+
+- LOW: the `convertResponsesMessages` options and the `instructions` field in `buildRequestBody`.
+
 ## 2026-12-11 - Codex retry sleeps remove their abort listener (senpi#8522)
 
 ### What changed

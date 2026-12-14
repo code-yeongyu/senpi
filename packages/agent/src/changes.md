@@ -1,3 +1,64 @@
+## 2026-12-13 - A hand call carries the session's model scope (senpi#8625)
+
+### What changed
+
+- `packages/agent/src/index.ts`: exports `RemoteScopedModel`, the type of `RemoteInvoke.scopedModels`.
+- `packages/agent/src/execution/remote-protocol.ts`: `RemoteInvoke.scopedModels` carries the issuing session's model scope; the decoder refuses a scope that is not a list of entries whose model has a provider and an ID.
+- `packages/agent/src/execution/remote-tool-host.ts`: the `scopedModels` option is read for each batch and sent with every call of it, as `promptSurface` and `inlineHtml` are.
+- `packages/agent/src/execution/remote-executor.ts`: `HandCall.scopedModels` hands the received scope to the scope's `run`.
+
+### Why
+
+A hand never knew the brain session's model scope, so `ctx.scopedModels` there was refused as loop-side and codemode's `completion()` `smol`/`slow` tiers failed on every hand, scoped session or not (senpi#8624).
+
+### Why an extension could not handle it
+
+The remote invoke is the only message from the brain to the hand's runtime; an extension on either side cannot add fields to it.
+
+### Expected merge conflict zones
+
+- LOW: the `remote-protocol.ts` invoke decoder and the `RemoteInvoke` / `HandCall` field lists next to `inlineHtml`.
+
+## 2026-12-12 - Tool bodies run through one implementation; the prepared path adopts the loop's update cutoff
+
+### What changed
+
+- `packages/agent/src/agent-loop.ts`: `runToolCall` runs its tool body through `runBody` from `execution/prepared/executor-body.ts`; `executePreparedToolCall`, `abortRelease` and the `ABORTED` sentinel are removed.
+- `packages/agent/src/execution/prepared/executor-body.ts`: `runBody` takes `ToolBody` (`tool`, `toolCall`, `args`), closes the update gate after the step of `Promise.race(...).finally(detach)`, and detaches the abort listener in that `.finally`, before accepted updates drain.
+- Deliberate behaviour change on the prepared pipeline (`Agent.prompt` / `agentLoop` batches): an update the tool queues as it settles is now delivered as `tool_execution_update`, still before `tool_execution_end`. Before, the prepared path closed its gate one step earlier and dropped it; `runToolCall` already delivered it. Results and `isError` are unchanged.
+
+### Why
+
+- The body, its abort race and the listener detach existed twice, so the same abort-listener leak needed two fixes (#8523, #8530) (#8535).
+- One implementation means one cutoff. The loop's was chosen because dropping an update queued before settlement loses data for a subscriber, while delivering it leaves the result untouched.
+
+### Why an extension could not handle it
+
+- Both copies are internal to the agent loop; no extension hook reaches tool-body execution or the update gate.
+
+### Expected merge conflict zones
+
+- `agent-loop.ts`: `runToolCall` and the region where `abortRelease` and `executePreparedToolCall` were removed. Medium risk if upstream edits tool execution.
+- `executor-body.ts`: the race in `runBody`. Low risk.
+
+## 2026-12-11 - Prompt template arguments are substituted in one literal pass (senpi#8542)
+
+### What changed
+
+- `packages/agent/src/harness/prompt-templates.ts`: `substituteArgs` fills `$N`, `${@:N[:L]}`, `$ARGUMENTS` and `$@` in one regex pass with a replacer function instead of four chained string replacements.
+
+### Why
+
+- `String.prototype.replace` / `replaceAll` with a string value expands `$&`, `$'`, `` $` `` and `$$` (ECMAScript `GetSubstitution`), so text this code does not author was rewritten on insertion (senpi#8542).
+
+### Why an extension could not handle it
+
+- The substitution happens inside this module before any hook sees the result.
+
+### Expected merge conflict zones
+
+- LOW: the one changed call per file.
+
 ## 2026-12-11 - A tool call no longer leaves its abort listener on the run's signal (senpi#8523)
 
 ### What changed

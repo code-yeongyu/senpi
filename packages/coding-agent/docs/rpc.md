@@ -1639,7 +1639,7 @@ is `auth_required`, `auth_failed`, `host_overloaded`, `pre-auth budget exceeded`
 `first frame over the line limit` or `key publication failed`. The line carries no frame
 content, nonce or key material.
 
-A host is supervised only when it holds the internal key its supervisor hands it on stdin; the
+A host is supervised only when it holds the internal key its supervisor hands it on its key descriptor; the
 supervisor-watch environment (`SENPI_RPC_HOST_WATCH_*` and its companions) never switches public
 authentication off, and a host removes those variables once read, so nothing it starts
 inherits them.
@@ -1835,6 +1835,14 @@ unresponsive generation is asked to drain, which ends no work. Only the generati
 registration names is replaced. A refused replacement, such as an `older_engine` successor, is
 `HostEnsureRefusedError` with reason `host_unresponsive`, and the generation is left as it is.
 
+The successor inherits the unresponsive generation's isolation from the `launch_profile` its supervisor still
+reports, never the ensuring client's: when that profile has `core.no_extensions: true` the successor starts with
+`--no-extensions` and exactly the recorded `core.extensions`, even if this client did not ask for isolation or named
+other extensions, so retained sessions never reopen with discovery on or with an extension they did not start with.
+A client that needs other extensions gets them from a fresh host, not from these sessions. When
+the answer carries no launch profile, nothing is guessed: the replacement is refused with reason
+`launch_profile_unknown`, no successor is launched, and the generation is left as it is (senpi#8586).
+
 Every `get_protocol_info` answer - classic and multi-session alike - carries the identity of the host that
 answered it, so a client sharing one machine-wide host can tell hosts, builds and launches apart without
 parsing a version string:
@@ -1881,9 +1889,12 @@ parsing a version string:
   ordinals (first part a year, 2000 or later) are ordered (senpi#7040): compiled omo builds through 5.1.78
   advertised their omo version (`[5, 1, 78, 0, 0]`), and a pair with such an ordinal is uncomparable.
 - `launch_profile` - what the host was launched with: `core.session_runtime`, `core.multi_session` and
-  `core.extensions` (absolute roots, deduplicated and sorted). `profile_id` is the sha256 of the canonical JSON
-  of `core` with its keys in that sorted order (`extensions`, `multi_session`, `session_runtime`), so any client
-  can recompute it and compare two hosts without comparing paths.
+  `core.extensions` (absolute roots, deduplicated and sorted), plus `core.no_extensions: true` when the host runs
+  `--no-extensions` (the key is absent otherwise). `profile_id` is the sha256 of the canonical JSON of `core` with
+  its keys in sorted order (`extensions`, `multi_session`, `no_extensions` when present, `session_runtime`), so any
+  client can recompute it and compare two hosts without comparing paths. A profile without `no_extensions` hashes
+  exactly as it did before the key existed. An ensure that asks for it is refused `profile_isolation_unmet` by a
+  host that discovers (see "Attach, start or refuse"); it never attaches to or hands off such a host.
 - `agentDir` - the absolute agent directory the host reads and writes. A generation handoff is refused
   `foreign_agent_dir` when it differs from the caller's own agent dir (see "Generation handoff"). Hosts
   released before the field omit it.
@@ -1977,16 +1988,30 @@ string takes no part in it.
 | nothing answered on the socket | `start` | `no_host`, or `restart_own_host` when the pidfile is this process's |
 | the host answers another protocol version | `refuse` | `protocol` |
 | a required capability is missing | `refuse` (`fallback` under policy `fallback`) | `capability` |
+| the client requires no extension discovery (`core.no_extensions`) and the host discovers, or reports no launch profile | `refuse` under every policy and platform | `profile_isolation_unmet` |
 | policy `fallback` and the host runs a different engine build | `fallback` | `engine_mismatch` |
 | compatible, on win32 | `reuse`, `upgradeable: false` | `win32_attach_only` |
-| compatible, host does not advertise `generation_handoff` | `reuse`, `upgradeable: false` | `handoff_unsupported` |
+| compatible, host advertises neither `generation_handoff` nor `handoff_admission` | `reuse`, `upgradeable: false` | `handoff_unsupported` |
 | compatible, policy `upgrade`, this build's ordinal is STRICTLY greater and its extensions cover the host's | `handoff` | `newer_engine` (`profile` when both are the same release and only the extensions grew) |
+| as above, but the host runs without extension discovery (`core.no_extensions`) and this client would discover | `reuse`, warning `profile_mismatch_attached` | `compatible` |
 | compatible, anything else | `reuse` | `compatible` |
 
 A `reuse` can carry a warning the caller should surface: `profile_narrower_attached` (this client would have
 upgraded, but its extension set does NOT cover what the running host loaded, so upgrading would drop those
 extensions) or `profile_mismatch_attached` (the launch profiles differ, or one of them is unknown - a client
 without a launch spec can prove nothing about extensions and therefore never initiates a handoff).
+
+Isolation is not attached with a warning. A client whose launch profile has `core.no_extensions: true` (or that
+sets `requiresNoExtensions` on its `HostDecisionClient`) is refused `profile_isolation_unmet` by a running host
+that discovers extensions, so it never gets a host that loads code it asked to exclude. `ensureHost` declares the
+requirement from its own `hostArgs` whatever its `upgrade` policy, and its refusal is a `HostEnsureRefusedError`
+with no connection: `senpi host ensure` exits 3 with `{ action: "refuse", reason: "profile_isolation_unmet" }`
+and no `pid`. The caller chooses what follows: hand the host off, use another socket, or ask again without the
+flag. The reverse - a client with discovery on finding a host started without it - loads less than asked and
+still attaches, and it never hands that host off: a successor launched from its own args would discover
+extensions, and every retained session of the isolated host would reopen there with discovery on. An upgrade
+(or an `install_gone` replacement) of an isolated host therefore needs a client whose launch profile also has
+`core.no_extensions`.
 
 Four invariants govern every client of a multi-session host, and every client is expected to keep all four. The first two
 are what this decision encodes; the other two are what a client must not undo elsewhere:
@@ -2058,12 +2083,13 @@ client's sessions. A GENERATION HANDOFF replaces the process while its sessions 
    taken over by anything else aborts the handoff: nothing is renamed, nothing is unlinked, and the
    running host keeps serving.
 3. `handoffHost` then registers the successor (its own `generations/<instanceId>/host.pid`, the pointer
-   moved onto it, and `settings.json { socket, generation }`) and sends
-   the predecessor SIGUSR1 = DRAIN: stop accepting, announce `host_superseded` to every connection,
+   moved onto it, and `settings.json { socket, generation }`) and asks
+   the predecessor to DRAIN - a `handoff_admission` host by presenting its grant (`drain_for_handoff`, below), a
+   host from before the grant by SIGUSR1: stop accepting, announce `host_superseded` to every connection,
    park attached and unattached sessions as their turns and requests settle, then exit independently of
    connection occupancy. Clients see `session_closed { reason: "handoff_parked", sessionPath }` before
    their connection closes and reopen with `open_session { sessionPath }` on the successor. Losing
-   ownership of the public socket triggers the same sequence even if SIGUSR1 never arrives.
+   ownership of the public socket triggers the same sequence even if the drain request never arrives.
    When both generations support routing, an `open_session { sessionPath }` on the successor attaches to
    the predecessor's existing writer while its turn runs. Use the returned `sessionId` on that connection:
    session commands and events follow the writer. After the park the same handle addresses the successor's
@@ -2112,8 +2138,9 @@ client's sessions. A GENERATION HANDOFF replaces the process while its sessions 
 
 Three guards decide whether a handoff is attempted at all, and all of them fail closed:
 
-- The running host must advertise `generation_handoff`. SIGUSR1 TERMINATES a process that installed no
-  handler for it, so a host from before the drain existed is never signalled - `handoffHost` answers
+- The running host must advertise `generation_handoff` or `handoff_admission`. SIGUSR1 TERMINATES a process that
+  installed no handler for it, so a host from before the drain existed is never signalled, and a `handoff_admission`
+  host ignores a bare SIGUSR1 - such a host is asked through its grant instead. Otherwise `handoffHost` answers
   `{ action: "refuse", reason: "handoff_unsupported" }` and `decideHostAction` reports `upgradeable: false`.
 - The registration must prove which process serves the socket (pid + start time, and the record's `socket`
   must be this endpoint) before that process is signalled. Without such a registration a handoff never
@@ -2140,6 +2167,54 @@ Three guards decide whether a handoff is attempted at all, and all of them fail 
   successor therefore cannot be proven not older (senpi#7040); `detail` names both engines. An `ensure` with the
   upgrade policy keeps such a host and writes one `engine order uncomparable` line to stderr. `allowDowngrade` (`host handoff --allow-downgrade`)
   is the caller's explicit consent and skips the check. A host that advertises no ordinal is not judged.
+  The successor engine judged is the one the launch about to be spawned reports for itself (senpi#7044): the requester
+  first runs that launch with the report-only supervisor argv `--report-engine`, which prints `{ text, ordinal }` as one
+  JSON line and starts nothing. A binary that gives no such answer (one from before the argv exits 2) has an unknown
+  engine, refused `older_engine` like an older one unless the downgrade is allowed.
+- The running host admits the handoff itself (senpi#7044). A host that advertises `handoff_admission` is asked
+  `admit_handoff { successor_engine?: { text, ordinal }, allow_downgrade?, downgrade_consent? }` on its public socket after every check
+  above passed and before anything is spawned. The host judges the successor's engine against its own by the same
+  rule, and answers with `success: true` whatever the verdict: `{ admitted: true }`, or
+  `{ refused: "older_engine", detail }` for an older successor, a pair it cannot order, or a request that states no
+  engine (`{ refused: "invalid_request", detail }` for a malformed one). `allow_downgrade: true` is admitted only with
+  the operator's consent: `host handoff --allow-downgrade` writes `downgrade-consent.json` (a nonce and a time) into
+  the running generation's directory before it asks and presents the nonce as `downgrade_consent`; the host honours
+  the flag only for a fresh (120 s) record in its own generation directory naming that nonce, and uses it up; the
+  record must be a regular file owned by the host's user with no group or other access (a symlink or a widened mode
+  is refused). The record proves that a local process of the same user asked, not that the operator typed the
+  command: any process of that user can write it. It stops a client that only reaches the socket, another local
+  user, and a replay of an earlier consent; it does not stop a process of the same user. Without
+  it the flag is ignored, logged (`allow_downgrade ignored`), and the successor judged as stated. Each verdict is one
+  host log line, and an admission by the operator's `allow_downgrade` names both engines. `handoffHost` maps a refusal
+  to `older_engine`, and a missing or unusable answer to `not_admitted`; the host keeps its pid and every session.
+  An admission is a GRANT: `{ admitted: true, admission_id, expires_in_ms }`, held by the host for the connection it
+  was asked on. It is single-use, expires after `expires_in_ms` (the successor start it admitted, plus a margin), and
+  ends with that connection; asking again on the connection replaces it and a refusal clears it. The requester keeps
+  that connection open while it starts the successor and, once the successor owns the socket, sends
+  `drain_for_handoff { admission_id }` over it. The host drains only for the live grant of the connection the request
+  arrives on (`{ draining: true }`); any other id, an expired or used grant, or a grant of another connection is
+  refused `{ refused: "unknown_admission", detail }` and drains nothing. The grant is bound to the engine it admitted:
+  before draining, the host reads `get_protocol_info` from whoever now answers on its public socket, and refuses
+  `{ refused: "successor_mismatch", detail }` (keeping its pid and sessions) when that generation reports another
+  engine than the grant admitted, reports none, or does not answer. While the public socket still answers as the host
+  itself (no successor took it), it drains only when it holds no session. Likewise its supervisor, on losing its public
+  entry to a generation that answers with an engine older than its own or one it cannot order, keeps serving its
+  connections instead of draining; only an admitted handoff or `host stop --drain` drains it then. A replacer that does
+  not answer still drains it (senpi#1893). A host that cannot hand off answers either
+  record `{ refused: "handoff_unsupported" }`. The host ignores and logs a bare SIGUSR1 that no relayed drain request
+  backs, and its supervisor ignores SIGUSR1 altogether, so a requester it refused cannot drain it by signal; an
+  operator's `host stop` and `host stop --drain` are unaffected.
+  The drain REQUEST file carries no admission (any process of the same user can write it), so no successor starts
+  from a drain it asked for. As every drain begins, the host marks the endpoint's owner token as retiring, while it
+  still owns the public name. A successor adopts the name only from a drain the host admitted itself: only a successor
+  reporting the engine that grant admitted, only until the grant expires, and its adoption replaces the token, so the
+  grant is used once. From any other drain (`host stop --drain`, `drain_if_idle`, a written request) no successor
+  adopts: its start fails, the public socket stays this generation's until it exits, and the next start is a fresh
+  one. A generation whose name a successor already took (the ordinary handoff, which adopts before it drains the
+  predecessor) leaves the token alone.
+  Such a host does NOT advertise `generation_handoff`: a client from before the admission acts only on that name, so
+  it refuses `handoff_unsupported` and spawns or signals nothing. A host that advertises only `generation_handoff`
+  cannot be asked and is judged by the requester alone.
 - Transition window: a host from before the `agentDir` field, serving a socket that is not another agent
   dir's default `<dir>/rpc/rpc.sock` (or whose layout-2 record there proves no live owner), cannot be
   placed and stays replaceable through the idle path above. Every host built with the field avoids it.
@@ -2155,7 +2230,7 @@ handoff ATTACHES to the running host - an upgrade that cannot happen never becom
 `ensureHost` also takes `hostArgs` (CLI arguments forwarded through the supervisor to the host process) and
 `env` (a `null` value removes an inherited variable) as public options.
 
-A generation also drains WITHOUT being asked. The SIGUSR1 above can fail to arrive - an owner whose
+A generation also drains WITHOUT being asked. The drain request above can fail to arrive - an owner whose
 registration cannot be proven is never signalled, a client that binds its own entry over the public path
 sends nothing at all, and a wedged process can miss the signal it was sent - and the superseded generation
 then holds its retained sessions and their path claims for as long as it lives, while no client can reach it
@@ -2195,8 +2270,10 @@ The request needs no signal and is the same on every platform:
    described under [Generation handoff](#generation-handoff-handoffhost-probehost-stophost): stop admitting, park each session as it
    settles, release its claims, exit once nothing is attached. It relays the drain to its host child through
    `generations/<instanceId>/host-drain-request.json`, which the child polls (on POSIX SIGUSR1 still follows as
-   an immediate wake).
+   an immediate wake; the child drains on it only when a relayed request backs it). When that directory cannot
+   take the relay, the supervisor writes it into its own private directory, which the child reads on the wake.
 
+A generation only a flat record proves is asked through the drain request of the instance its endpoint answers as.
 A generation without the marker - one from before the request existed - is drained by SIGUSR1 as before, and only
 on POSIX, when the endpoint advertises `generation_handoff` AND answers as the named instance; otherwise the
 answer is `drain_unsupported`. The answer is `{ action: "drained", pid, instanceId }`; with `waitMs` it also
@@ -2280,7 +2357,9 @@ owns the operation:
    `older_engine` when its `target_engine` (`{ text, ordinal }`, the requesting CLI's own engine, which the
    successor runs) is older than the host's engine by the generation handoff's rule. A request without
    `target_engine` comes from a CLI before senpi#7018, whose engine predates the guard, and is refused
-   `older_engine` too. `allow_downgrade: true` (`--allow-downgrade`) skips the check;
+   `older_engine` too. `allow_downgrade: true` (`--allow-downgrade`) skips the check only when the request presents
+   the operator's consent (`downgrade_consent`, recorded for the named generation as above); otherwise the flag is
+   ignored and logged. The engine the handoff itself judges is read from the request's `launch`, not `target_engine`;
 2. it starts the successor at once (`handover_switching`) through the generation handoff above, launched from
    the CLI's runtime with the CLI's daemon environment, whatever its sessions are doing (senpi#8345). Nothing
    is refused for the handover: until the successor serves, this host admits work as before. The successor is
@@ -2361,9 +2440,12 @@ stamps as `socket`, or, when unstamped, the agent directory's default socket `<a
 pid and start time must match the live process, so a recycled pid proves nothing:
 
 - `stopHost({ drain: true })` (`host stop --drain`) accepts it when that endpoint is the target socket and
-  the host advertises `generation_handoff`, and sends the drain. A hard stop still needs a layout-2 owner.
+  the host advertises `generation_handoff` or `handoff_admission`, and sends the drain (a drain request for a
+  `handoff_admission` host, SIGUSR1 for a `generation_handoff` one). A hard stop still needs a layout-2 owner.
 - An ensure on ANY endpoint of the agent directory drains a live legacy host and waits for it to exit when
-  its endpoint answers with `generation_handoff` and `list_sessions` (workers included) lists no session.
+  its endpoint answers with `generation_handoff` or `handoff_admission` and `list_sessions` (workers included) lists no session.
+  A `handoff_admission` host is asked for the grant a handoff of this build would get and shown it back; when it
+  refuses this build, the ensure refuses `legacy_host`.
   Otherwise it refuses `legacy_host`, and the CLI refusal carries `detail`: the pid, its endpoint, how many
   sessions it holds and the `host stop --drain --socket <endpoint>` that retires it.
 - A handoff (`host handoff`, and an ensure's upgrade) on an endpoint no layout-2 record proves counts the
@@ -2767,8 +2849,15 @@ deliberately a FILE - never stdin, never an argv blob, both of which have no own
 }
 ```
 
-Extension paths are resolved against the SPEC FILE'S directory. Four refusals are proven before any
-process is started, each reported with exit 2:
+Extension paths are resolved against the SPEC FILE'S directory.
+
+`core.no_extensions` (optional boolean, default `false`) starts the daemon with `--no-extensions`: its sessions
+load the spec's `extensions` and nothing else - no agent-dir or project discovery, no `extensions` setting, no
+built-in extensions. That is the set an in-process `noExtensions` session and a per-child `--no-extensions` RPC
+process load, so a task runner that sets it gets the same children on every runner. A value that is not a boolean
+is `launch_spec_invalid`; absent or `false` keeps discovery on, as before the field existed.
+
+Four refusals are proven before any process is started, each reported with exit 2:
 
 | Reason | When |
 |---|---|
@@ -2856,16 +2945,22 @@ A refusal is classified by the host's `errorCode`, or by the session router's ba
 sends no `errorCode` for a busy `prompt`, an unknown model or an unknown cursor, so until that host is replaced
 those three refusals read exit 1 `host_error` with the host's text in `detail`.
 
-Every verb except `list` resolves `<ref>` (a `sessionId`, `durableSessionId`, `name`, or `sessionPath`) through
-`list_sessions` and then ATTACHES to the session before acting. A name that more than one live session carries is
+The CLI resolves each `<ref>` (a `sessionId`, `durableSessionId`, `name`, or `sessionPath`) through
+`list_sessions`. A name that more than one live session carries is
 refused `ambiguous_session` rather than resolved to either, and so is a `durableSessionId` that more than one
 transcript carries, live or parked (a caller-minted id reused while its first session was parked): `candidates`
-lists their paths, or the routing handle (`rpc-N`) of a live session that has no transcript file yet. A
+lists their paths, or the routing handle (`rpc-N`) of a live session that has no transcript file yet.
+
+`close` and `unload` attach to a live session by identity. For a dormant row they use its listed handle directly.
+If only the transcript remains, the CLI reports success with the durable ID and no routing handle. These operations
+work even when the session's working directory has been removed or replaced with a file.
+
+Other verbs attach before acting. A
 `sessionPath`, or a `durableSessionId` naming one
 transcript under `<agentDir>/sessions/`, that the host no longer lists (it parked the session) is RESUMED: the CLI
 re-opens it with `open_session { sessionPath, retain_on_disconnect: true }`, so the resumed session again outlives
-the call, and acts on the new routing handle it reports. Attaching is what authorizes `close` and what lets `wait` receive events;
-it also resets the host's idle window like any other attached connection (see "Host idle exit" above). `list` is
+the call, and acts on the new routing handle it reports. Attaching lets `wait` receive events and
+resets the host's idle window like any other attached connection (see "Host idle exit" above). `list` is
 the one exception: it calls `list_sessions { observe: true }`, so polling it never counts as host occupancy.
 
 - `open --cwd <dir> [--model <provider/id>] [--name <text>] [--prompt <text|@file>] [--launch-spec <file>]`
@@ -2877,7 +2972,7 @@ the one exception: it calls `list_sessions { observe: true }`, so polling it nev
   When naming or `--prompt` fails after the session exists, `open` closes that session again and the failure
   payload carries `sessionId`, `sessionPath`, `durableSessionId` and `closed`; `closed: false` (the close itself
   failed, e.g. the transport dropped) tells the caller to close it by those ids.
-- `close <ref>` attaches and closes the session. `{ action: "close", sessionId, closed, reason? }`: `closed: false`
+- `close <ref>` closes the session. `{ action: "close", sessionId, closed, reason? }`: `closed: false`
   means another client still holds an attachment (`close_session` only released this call's own attachment), not a
   failure. The host aborts and drains a mid-turn session within its own grace; the CLI never force-aborts.
 - `model <ref> <provider/id>` changes the model whether the session is idle or mid-turn and prints
@@ -3622,7 +3717,7 @@ field and persists the session.
 
 #### Fallback chain per session (`retry_fallback_profile`)
 
-`open_session.retryFallback: { modelFallback: boolean, fallbackChains: Record<string, string[]> }` is the fallback
+`open_session.retryFallback: { modelFallback: boolean, fallbackChains: Record<string, string[]>, modelConfigFallback?: boolean }` is the fallback
 policy THIS session runs with, e.g. a task child's own chain. It overrides that session's `retry.modelFallback` and
 `retry.fallbackChains` in memory only: it is never written to a settings file, and no other session on the host sees
 it. A session opened without the field keeps the host's settings. It is applied when the open creates the session; an
@@ -3756,7 +3851,10 @@ open --(turns)--> idle --unload_session / idle sweep--> unloaded (session_parked
                                                         close_session / release_session --> closed (session_closed, terminal for this handle)
 ```
 
-`unload_session { sessionId, effectId?, interrupt?, clearQueue?, children?: "refuse" | "detach", force?, deliveries?: "refuse", dryRun? }` frees a session this host keeps loaded. The transcript stays on disk; queued input stays in the admission ledger and is restored on the reopen (input sent without a `clientMessageId` too) unless `clearQueue`; every attached client receives `session_parked { sessionId, sessionPath, reason: "unloaded" }` (the idle sweep's park says `reason: "idle"`); the session leaves `list_sessions`; `open_session { sessionPath }` reopens it.
+`unload_session { sessionId, effectId?, interrupt?, clearQueue?, children?: "refuse" | "detach", force?, deliveries?: "refuse", dryRun? }` frees a session this host keeps loaded. The transcript stays on disk; queued input stays in the admission ledger and is restored on the reopen (input sent without a `clientMessageId` too) unless `clearQueue`; every attached client receives `session_parked { sessionId, sessionPath, reason: "unloaded" }` (the idle sweep's park says `reason: "idle"`); a retained session with a transcript stays listed as dormant. `open_session { sessionPath }` reopens it.
+
+On an already dormant handle, `unload_session` removes the park and returns the transcript path. A dry run keeps
+the park. The host checks for live children even when the parent is dormant.
 
 The answer is always `success: true` with `data.outcome`: `unloaded` (with `sessionPath`), or `refused` with `reason`, `detail` and `action`, changing nothing:
 
@@ -3877,16 +3975,20 @@ the host counts the calling process as an attached client, so a transient host w
 never starts its idle window: a long-lived caller that ensures and never releases keeps the host up for its whole
 lifetime. The hold never keeps the calling process alive, and the operating system ends it when that process exits.
 
-On POSIX, the supervisor writes a fresh 32-byte internal key once to its child's stdin and keeps the write end
-open. Before the CLI touches `process.stdin`, the child reads exactly that key within a two-second startup budget,
-reopens `/dev/fd/0` as a close-on-exec lifetime descriptor, and restores fd 0 to `/dev/null`. Descendants that inherit
-stdin therefore receive immediate EOF. A missing or short key refuses startup with `internal_key_unavailable`.
+On POSIX, the supervisor starts its child with `/dev/null` on stdin, writes a fresh 32-byte internal key once to a
+dedicated pipe at the child descriptor named in `SENPI_RPC_INTERNAL_KEY_FD`, and keeps the write end open. That
+descriptor sits one above both the forwarded-descriptor range and the startup-event descriptor
+(`HOST_CHILD_KEY_FD`), so a forwarded descriptor can never take its slot. Before the CLI can start a descendant, the
+child reads exactly that key within a two-second startup budget, reopens `/dev/fd/<n>` for that descriptor as a
+close-on-exec lifetime descriptor, and closes the original, so no descendant inherits the key pipe.
+The child never closes or replaces fd 0, so no other open can make startup fail (senpi#4839). A missing or short key,
+or a descriptor below 3, refuses startup with `internal_key_unavailable`.
 
 On Linux the supervisor also creates `lifetime.fifo` (mode 0600) in its private 0700 hop directory, holds its only
 writer (close-on-exec, opened before the child is spawned), and passes the path in `SENPI_RPC_HOST_LIFETIME_FIFO`. The
 host opens the read end non-blocking; EOF, when the kernel closes the last writer at the supervisor's death, ends it. This
-is the Linux event binding, because reopening stdin fails there. On macOS libuv reports no EOF for a FIFO, so the
-reopened stdin is the event binding. While either is armed, the recorded-identity check is one 30 s backstop.
+is the Linux event binding, because reopening the key pipe fails there. On macOS libuv reports no EOF for a FIFO, so the
+reopened key pipe is the event binding. While either is armed, the recorded-identity check is one 30 s backstop.
 
 Where reopening succeeds, Node watches lifetime EOF with an unref'd `net.Socket`; Bun uses a `Bun.file(fd).stream()`
 reader that does not hold `process.exit()`. Any reopen failure, including Linux socketpair stdin's `ENXIO`, is logged
@@ -4194,15 +4296,16 @@ What the host does enforce are lifecycle windows, and they only ever return memo
   `dormant: true` row with its `durableSessionId`, `sessionPath`, `retain_on_disconnect`, the name, archived and Done
   flags the host last recorded, `status: "open"`, `attachments: 0`, `activity: "idle"` and a `sessionId` handle of
   this host, and no memory, presence or generation fields. A command that brings work naming that handle (an
-  `attach_session`, a prompt, steer or follow-up, a close, anything but a read) loads the session first, once however
+  `attach_session`, a prompt, steer or follow-up) loads the session first, once however
   many race, and then runs as on a loaded session under the same `sessionId`; `open_session { sessionPath }` loads it
-  under that handle too. A read naming it (`get_state`, `get_messages` and the other unattached reads) does not load
+  under that handle too. A `close_session` or `unload_session` targeting the dormant handle removes the park
+  and its list entry without starting a runtime. The transcript stays on disk. A read naming it (`get_state`, `get_messages` and the other unattached reads) does not load
   it and answers `unknown_session`, so a poll over the listing never loads every parked session. An `attach_session`
   naming its `durableSessionId` with a handle from another generation loads it the same way and answers with the
   session's `sessionId`. The load is an attended open. A session the restore has not reached yet is listed the same
   way from the restarted host's first `list_sessions` on, and the restore's own reopen of it keeps the listed
   `sessionId`; a command that loads it continues it as the restore would have (senpi#7020), so a park the restore
-  left parked releases the drain's hold when it loads (senpi#8551). `senpi host session <ref>` resumes a dormant row like any parked
+  left parked releases the drain's hold when it loads (senpi#8551). Except for `close` and `unload`, the session CLI resumes a dormant row like any parked
   session (retained, unattended), so a read through the CLI loads it as before. A dormant row is not a
   session the host holds: the stop and idle checks count only loaded sessions. Not reopened: an entry whose session file is gone (a session that
   never received a message has none), an explicitly closed or reclaimed session (its entry is removed), and a session
@@ -4919,7 +5022,7 @@ names a valid preset.
 | `reclaim_session` | `sessionPath`, `durableSessionId`, `expectedHostInstance` | `{ reclaimed: true, sessionId }` | Atomic attach-and-claim of every caller hold; refuses other connections before aborting. Capability `reclaim_session`. |
 | `get_protocol_info` | - | `{ protocolVersion: 1, serverVersion: string, capabilities: string[], mode: "classic"\|"multi", connectionId?: string, instanceId: string, generation: number, engineVersion: string, engineOrdinal: [y, m, d, n, epoch], launch_profile: { profile_id, core }, method_classes: { version, digest }, memory_pressure?: boolean }` | Answered in BOTH modes; side-effect-free; the capability probe. Multi-session hosts include `multi_session`, `session_held` (the active foreign-holder admission guard, in both runtimes), `retain_on_disconnect`, `session_kind`, `session_context`, `auto_title_per_session`, `durable_session_id`, `moved_path_guard` (senpi resolves and guards paths the OmO desktop moved with its data home), `prompt_surface` and `prompt_surface_chat` plus the negotiated launch capabilities. Those are HOST capabilities (a client never sends them) and are advertised only in multi-session mode, where the host owns the attachment refcount and the per-session launch profile. The identity fields are described under "Host identity" above; compatibility is decided from `protocolVersion`, `capabilities` and `engineOrdinal`, NEVER from `serverVersion`. |
 | `open_session` | `sessionPath?`, `cwd?`, `provider?`, `modelId?`, `thinkingLevel?`, `permissionPreset?`, `retain_on_disconnect?`, `kind?`, `context?`, `auto_title?`, `durableSessionId?`, `promptSurface?`, `browserEngine?`, `retryFallback?`, `persona?`, `persistence?`, `env?`, `telemetry?` (all optional; paths MUST be absolute) | `{ sessionId, durableSessionId, state: RpcSessionState, attached?: true }` | `sessionPath` = today's `--session` semantics (open-if-exists else create persisting there, `session-manager.ts:926-940`); an omitted `cwd` means the folder the file's header names when `sessionPath` is an existing session file (capability `open_session_header_cwd`; see "The folder an open_session works in"), and the host's cwd otherwise; `provider`/`modelId` applied only on create (resume restores the session's model — mirrors `SenpiSessionRuntime.ts:198-200`); params form the immutable launch profile (D8). When the path is already held by a fully-open session, the open ATTACHES to it: same routing handle, `attached: true`, one more attachment counted; the runtime is torn down only when the last attachment closes. Idle sessions past the eviction window are closed by the host itself. `retain_on_disconnect: true` (default false) makes a dropped connection DETACH from this session instead of closing it — see "Retained sessions" below. `kind` (default `interactive`) and the opaque `context` map are described under "Session kind and context" above; both are stored frozen for the session's life and never influence auth, model or resource resolution. |
-| `close_session` | `sessionId` | `{}` | Refused with `unknown_session` when the requesting connection never attached to that handle (a close releases the CALLER's attachment, and `list_sessions` publishes every handle). Otherwise aborts active work, awaits agent idle + settled persistence for up to the host grace window (default 10s), then quarantines any worker that has not exited without releasing its path reservation; its response is the LAST record tagged with that handle for the first closer — no events after (test-pinned). An admitted concurrent close joins the same teardown and receives its own successful response; output saturation rejects admission with the bounded close-overflow/resync notice described above. |
+| `close_session` | `sessionId` | `{}` | A dormant handle can be closed directly. For a loaded session, refused with `unknown_session` when the requesting connection never attached to that handle (a close releases the CALLER's attachment, and `list_sessions` publishes every handle). Otherwise aborts active work, awaits agent idle + settled persistence for up to the host grace window (default 10s), then quarantines any worker that has not exited without releasing its path reservation; its response is the LAST record tagged with that handle for the first closer — no events after (test-pinned). An admitted concurrent close joins the same teardown and receives its own successful response; output saturation rejects admission with the bounded close-overflow/resync notice described above. |
 | `list_hands` | `sessionId?` | `{ hands: [{ device, label, platform, reachable }], selected? }` | Headless engine with a hand directory only (capability `hand_selection`; otherwise `hand_selection_unsupported`). See "Hand selection (headless engine)". |
 | `select_hand` | `sessionId`, `device: string \| null` | `{ sessionId, selected }` | Records which hand runs the session's tools (`null` = this process). Refusals: `hand_not_listed`, `hand_unreachable` (`errorData.device`), `session_busy`, `hand_selection_unsupported`, `unknown_session`, `session_closing`. Method class `device_admin`. |
 | `list_sessions` | `include_workers?` (default false) | `{ sessions: [{ sessionId, durableSessionId, sessionPath, cwd, name, status, attachments, retain_on_disconnect, kind, context?, archived, settled, settledBy?, activity, model?, dormant? }] }` | Includes `opening`/`closing` entries, and a `dormant: true` row for every retained session parked on this endpoint and not loaded: a command that brings work loads it under that row's `sessionId`, a read does not (see the restart paragraph of the retained-session section). `archived` is the session file's archived flag (see `set_session_archived`); a thread list hides archived rows by default, and the host lists them like any other row. `settled` is the session file's Done flag (see `set_session_settled`) and is always present; `settledBy` is present only on a settled row whose flag was written with a `by`. `activity` is `running` while a turn is in flight (the same streaming state `session_status` reports as `running`) and `idle` otherwise, including an opening row. `model` is the session's current `{ provider, id }`, the same value `session_status.model` carries, and is absent while it is unknown. `retain_on_disconnect` is true when the session outlives its last attachment (an open or attach asked for it; retention is never revoked), so no client's release or disconnect can end it. Internally quarantined workers remain externally `closing` until exit. `attachments` is the session's live client attachment count; `0` on an `open` row is a retained session with no client attached. Every row carries `kind`. Rows with `kind: "worker"` are omitted unless `include_workers: true`, and `context` is published ONLY on that listing — a default listing carries no `context` at all. |
@@ -5054,7 +5157,8 @@ The refusal is the same whether or not the session exists: an unattached caller 
 connection which handles are live. `unknown_session` for a gated command is answered only to an attached caller (and
 under the opt-out below). An exempt read, such as `get_project_mcp_servers`, still answers `unknown_session` for a
 missing handle, as before.
-One gated command passes without an attachment: `unload_session` of a session sealed by output overflow (senpi#3913).
+A dormant row has no attachments. The host accepts `close_session` and `unload_session` directly for that row.
+A loaded session sealed by output overflow also accepts `unload_session` without an attachment (senpi#3913).
 Such a session has dropped every attachment and refuses reattach, answering each command with
 `session_output_overflow` and the action `unload_and_reopen`, so its unload is the only way back. The pass does not
 reveal more than that refusal already does, and an unload of a live, held or missing session is still refused.
@@ -7430,18 +7534,25 @@ Reads the project settings file as stored. Reading runs nothing, so it works whi
 #### set_project_setting
 
 Writes one top-level key of the project settings file through the same locked, merge-on-write path the
-terminal's project setters use; `"value": null` removes the key. The value is stored as given, like an edit to
-the file: values the session reads when it starts (default model and thinking level, steering and follow-up
-modes) apply after `reload` or in the next session.
+terminal's project setters use; `"value": null` removes the key. Project settings writes use a key allowlist:
+the thinking-level and UI preference keys (`defaultThinkingLevel`, `modelThinkingLevels`,
+`modelLastOnThinkingLevels`, `steeringMode`, `followUpMode`, `markdown`, the TUI and fullscreen display keys) are
+checked against the type the setting declares and written. Any other key, and its removal, is decided like an edit of
+the project settings file together with a shell command, by the session's permission rules for the connection's
+origin, without a prompt: it is written only when both are allowed. Values the session reads when it starts apply
+after `reload` or in the next session. `write_project_file` never writes a settings file (its path allowlist has
+none), so it is not a second way to these keys.
 
 ```json
 {"type": "set_project_setting", "key": "defaultThinkingLevel", "value": "high", "expectedCwd": "/home/me/project"}
 ```
 
 The response carries the same `data` as `get_project_settings`, read after the write. Errors:
-`invalid_argument` when `key` is not an identifier (`[A-Za-z][A-Za-z0-9_]*`), `value` is missing or `expectedCwd` is
-not a string, `project_cwd_mismatch` when `expectedCwd` names another folder (nothing is written),
-`project_not_trusted` while the project is untrusted (trust it first), `project_settings_unreadable` when the
+`invalid_argument` when `key` is not an identifier (`[A-Za-z][A-Za-z0-9_]*`), `value` is missing, `expectedCwd` is
+not a string, or an allowlisted key's value has the wrong type, `project_cwd_mismatch` when `expectedCwd` names
+another folder (nothing is written), `project_setting_needs_permission` when the permission rules would ask,
+`project_setting_denied` when they deny or no permission decision can be made (no permission system, an invalid
+permission preset), `project_not_trusted` while the project is untrusted (trust it first), `project_settings_unreadable` when the
 existing file does not parse (nothing is written), and `project_settings_write_failed` when writing the file fails
 (permissions, a held lock).
 
@@ -9457,6 +9568,15 @@ Source files:
 ```
 
 The `content` field can be a string or an array of `TextContent`/`ImageContent` blocks.
+
+An optional `details` object carries engine metadata about the message and is never sent to a provider. An
+ask-user answer frame (`[Answer to question <id>]`) the engine sends carries
+`"details": {"origin": "ask-user-answer", "requestId": "<id>"}`, on the message in `entry_appended` and in the
+session file, including the dismissal `/answer skip` sends with nothing answered. Identical text a person typed has no
+`details`, so read the origin from `details`, never from the frame's text (senpi#3888). An answer held by a Stop is
+stored as a `custom` message of type `extension-user-message` with the same `details`; one held for a paused run is
+delivered on that run's resume message, whose `details.held_input_details` lists `{ inputId, details }` per held
+input that had them.
 
 ### AssistantMessage
 

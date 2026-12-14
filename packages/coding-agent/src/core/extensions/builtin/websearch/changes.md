@@ -1,3 +1,22 @@
+## 2026-12-13 - Honor keyless engine cooldowns while queued (senpi#4178)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/websearch/websearch/search.ts` records each keyless result before releasing the slot and checks for a new cooldown after admission. A waiting search skips a blocked engine and follows the configured fallback policy. Keyed Parallel, Keenable and Firecrawl calls use their own endpoints outside shared admission.
+- `packages/coding-agent/src/core/extensions/builtin/websearch/websearch/types.ts` marks anonymous blocks on search attempts. `packages/coding-agent/src/core/extensions/builtin/websearch/websearch/tool.ts` limits free-route guidance to those blocks and cooldown skips, respecting the caller's project trust.
+
+### Why
+
+- A queued search could send another request after the engine returned HTTP 429. Keyed failures could also trigger misleading advice to configure a key.
+
+### Why an extension could not handle it
+
+- Only the builtin routing loop can recheck the engine after a wait and record its response before another search gets the slot.
+
+### Expected merge conflict zones
+
+- The provider loop in `search.ts`, the attempt fields in `types.ts` and the guidance filter in `tool.ts`.
+
 ## 2026-12-08 - Native web search authenticates as the session's account (senpi#2210)
 
 ### What changed

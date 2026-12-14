@@ -1,3 +1,41 @@
+## 2026-12-13 - `ctx.scopedModels` on a hand is the brain session's scope (senpi#8625)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `bindSessionlessFacts` takes `scopedModels`, which backs `ctx.scopedModels` on a runtime without a session and binds the member, as `getLoadedHookSources` is bound. Until it returns a scope the member stays refused as loop-side.
+- `packages/coding-agent/src/modes/headless/hand-selection.ts`: the brain's ToolHost sends `session.scopedModels` with every call.
+- `packages/coding-agent/src/modes/rpc/remote-executor-scope.ts`, `loopless-brain-calls.ts`, `runtime-factory-loopless.ts`: the call's scope reaches the loopless runtime, which keeps the latest scope its brain sent and binds it.
+
+### Why
+
+On a hand, `ctx.scopedModels` was refused, so `completion()`'s `smol` and `slow` tiers (which read it since senpi#8621) failed there even for an unscoped session (senpi#8624). An unknown scope still refuses rather than answering an empty list, which would mean every model is usable.
+
+### Why an extension could not handle it
+
+Which context members a runtime without a session answers is decided inside `ExtensionRunner`; an extension cannot bind a context member.
+
+### Expected merge conflict zones
+
+- LOW: the `bindSessionlessFacts` parameter list and body in `runner.ts`.
+
+## 2026-12-05 - Ask-user answers carry an origin marker (senpi#3888)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: both `sendUserMessage` signatures and `SendUserMessageHandler` accept optional `details`; `deliverAnswer` in `builtin/ask-user/tool.ts` passes `{ origin: "ask-user-answer", requestId }`, built by `askUserAnswerDetails` in `builtin/ask-user/format.ts`, which the `/answer skip` dismissal in `modes/interactive/interactive-mode.ts` sends too.
+
+### Why
+
+- `packages/coding-agent/src/core/extensions/types.ts`: clients must distinguish engine answer frames from identical text a user typed; answer text and delivery mode are unchanged.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/extensions/types.ts`: the public extension contract must expose the option before the builtin can pass it.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/types.ts`: the `sendUserMessage` option types and the options built in `deliverAnswer`.
+
 ## 2026-12-08 - Gated actions read project trust fresh
 
 ### What changed

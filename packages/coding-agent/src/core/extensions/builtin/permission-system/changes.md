@@ -1,5 +1,41 @@
 # Permission System Builtin Extension
 
+## 2026-12-13 - Use the authorizer’s context for policy decisions (senpi#8610)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/index.ts` passes the live context on attachment. `packages/coding-agent/src/core/extensions/builtin/permission-system/dispatch.ts` keeps it with the authorizer and refuses policy decisions without it.
+
+### Why
+
+- The session already has a context with live getters. Rebuilding it for project settings added a path to synchronous work.
+
+### Why an extension could not handle it
+
+- The builtin permission extension owns registration and retirement.
+
+### Expected merge conflict zones
+
+- DispatchRegistration and the attach callback.
+
+## 2026-12-08 - A policy-only dispatch decision for project settings writes (senpi#8325, fixes #6479)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/dispatch.ts`: `decideDispatchPolicy` returns the decision a call would get now from the session's registered authorizer, without asking or recording an approval. It prepares the call's path facts first, as `authorizeToolDispatch` does (senpi#4565), and throws exactly where `authorizeToolDispatch` refuses before it asks: no authorizer, a retired one, or a policy that cannot decide.
+
+### Why
+
+- `set_project_setting` decides a key outside its allowlist like the same edit, through the session's own authorizer, with no prompt.
+
+### Why an extension could not handle it
+
+- This is the builtin permission extension's own dispatch module; the decision has to use its registered authorizer.
+
+### Expected merge conflict zones
+
+- LOW: the exports of `dispatch.ts`.
+
 ## 2026-12-08 - An untrusted project's permission rules may only narrow (senpi#8333)
 
 ### What changed

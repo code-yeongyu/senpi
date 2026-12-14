@@ -12,6 +12,94 @@
 
 ### Removed
 
+## [2026.12.13-7] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-6] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+- A remote invoke carries the issuing session's model scope (`RemoteInvoke.scopedModels`, `RemoteScopedModel`), read by the remote ToolHost for each batch ([#8625](https://github.com/code-yeongyu/senpi/pull/8625))
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-5] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-4] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-3] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-2] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Prompt template arguments containing `$&`, `$'`, `$`` or `$$` are inserted literally into `$ARGUMENTS` and `$@`, and substituted arguments are never rescanned for placeholders ([#8542](https://github.com/code-yeongyu/senpi/issues/8542)).
+
+### Removed
+
 ## [2026.12.11-2] - 2026-12-11
 
 ### Breaking Changes

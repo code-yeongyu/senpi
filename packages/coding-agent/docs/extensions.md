@@ -1583,6 +1583,8 @@ Access to models, providers, and resolved authentication. `ctx.modelRegistry.get
 
 `ctx.scopedModels` is the read-only list of models scoped to the current session — the same set the `/scoped-models` command shows. It is resolved at session start from the `--models` CLI flag and the `enabledModels` setting (matched against the available catalogue with minimatch on `provider/modelId` or a bare `modelId`). It is empty when no scoping is configured, meaning every available model is usable. Each entry is `{ model, thinkingLevel? }`, where `thinkingLevel` is set only when a pattern pinned it (e.g. `anthropic/*:high`). Use it to populate a model picker that mirrors the built-in one instead of enumerating the whole catalogue via `ctx.modelRegistry.getAvailable()`.
 
+On a hand (the tool side of a split session), `ctx.scopedModels` is the scope of the session that runs there: the session sends it with every tool call, so a scope it changes reaches the hand with its next call, and work a call started reads the latest one after that call ended. Before the hand has received any scope (no call yet, or a session that does not send one), reading it throws as a loop-side member does, rather than answering an empty list that would mean every model is usable.
+
 #### Streaming model calls
 
 Use `ctx.modelRegistry.streamSimple(model, context, options)` for provider-neutral options such as `reasoning`, or `stream()` for API-specific options. Both use configured providers and resolve authentication, including for providers registered with `pi.registerProvider()`. Use these instead of `pi-ai/compat` streaming functions, which cannot see extension provider registrations.
@@ -2501,6 +2503,7 @@ pi.sendUserMessage("/review src/index.ts", { expandPromptTemplates: true });
   - `"steer"` - Queues the message for delivery after the current assistant turn finishes executing its tool calls
   - `"followUp"` - Waits for agent to finish all tools
 - `expandPromptTemplates` - Dispatch extension commands and expand skill commands and prompt templates. Defaults to `false`.
+- `details` - Metadata stored on the user message (and its `entry_appended` record), never sent to the provider. The built-in ask-user sends `{ origin: "ask-user-answer", requestId }` on every answer frame so readers can tell it from text a person typed (senpi#3888); a message a Stop or a paused run holds keeps it (see `session-format.md`).
 
 A content array with several text parts becomes one user message whose text parts stay separate text blocks; `input` handlers see them joined by a newline, and a handler that rewrites the text turns them into one block. A built-in later ask-user answer (`[Answer to question <id>]` frame plus labelled word blocks) is never rewritten, so its frame and the user's words stay in separate blocks.
 

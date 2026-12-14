@@ -108,6 +108,7 @@ describe("SettingsManager retry fallback settings", () => {
 		};
 		expect(SettingsManager.create(projectDir, agentDir).getRetryFallbackSettings()).toEqual({
 			modelFallback: true,
+			modelConfigFallback: false,
 			chains: shipped,
 			revertPolicy: "turn",
 		});
@@ -117,6 +118,7 @@ describe("SettingsManager retry fallback settings", () => {
 			JSON.stringify({
 				retry: {
 					modelFallback: "enabled",
+					modelConfigFallback: "true",
 					fallbackChains: "not a chain map",
 					fallbackRevertPolicy: "later",
 				},
@@ -125,6 +127,7 @@ describe("SettingsManager retry fallback settings", () => {
 
 		expect(SettingsManager.create(projectDir, agentDir).getRetryFallbackSettings()).toEqual({
 			modelFallback: true,
+			modelConfigFallback: false,
 			chains: shipped,
 			revertPolicy: "turn",
 		});
@@ -142,6 +145,7 @@ describe("SettingsManager retry fallback settings", () => {
 		// The configured key replaces its shipped default outright; the other shipped key stays.
 		expect(reloaded.getRetryFallbackSettings()).toEqual({
 			modelFallback: false,
+			modelConfigFallback: false,
 			chains: {
 				"claude-fable-5": ["ccapi/kimi-k3:max"],
 				"claude-fable-5-1": ["claude-opus-5-5", "claude-opus-5"],
