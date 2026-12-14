@@ -1669,6 +1669,12 @@ run - the wire protocol, attachment semantics and lifecycle windows are identica
 session is not isolated from the host: a session that blocks the event loop blocks every other session, and there is
 no per-session opening deadline like the worker runtime's 30-second budget.
 
+On an in-process host, sessions opened with `kind: "worker"` can share a global or extension
+stdio MCP server that depends on the working directory. The worker directories and resolved
+launch settings must match. Session-specific inputs stay private. Closing a worker releases
+its lease; the host handles reconnects and closes remaining transports on shutdown.
+This is separate from `--session-runtime worker`, which runs sessions in different isolates.
+
 What an in-process session costs is memory and host accounting, never an admission decision - but that cost is
 linear, not flat. Measured on one socket host with the default builtins: about **one OS thread, two file descriptors
 and 5-8 MB of RSS per open session**, with no plateau. At 1,000 concurrent sessions on one host the process went

@@ -83,6 +83,7 @@ export class RouterContext {
 				| "attachSession"
 				| "agentDir"
 				| "reserveHandle"
+				| "disposeMcp"
 			>
 		>;
 
@@ -201,6 +202,7 @@ export class RouterContext {
 					| "attachSession"
 					| "agentDir"
 					| "reserveHandle"
+					| "disposeMcp"
 				>
 			>,
 		writer: SessionEventWriter,

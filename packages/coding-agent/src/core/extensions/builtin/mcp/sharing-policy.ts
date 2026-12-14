@@ -3,29 +3,50 @@ import type { McpServerDeclaration } from "./config-schema.ts";
 import type { ServerConnectionOptions } from "./connection-types.ts";
 
 const sessionDependent = new WeakSet<object>();
-const sessionVariable = /(?:cwd|session|^PWD$|^OLDPWD$)/i;
-const sessionTemplate = /\$\{[^}]*(?:cwd|session|PWD)[^}]*\}/i;
+const cwdDependent = new WeakSet<object>();
+const cwdVariable = /(?:cwd|^PWD$|^OLDPWD$)/i;
+const cwdTemplate = /\$\{[^}]*(?:cwd|PWD)[^}]*\}/i;
+const sessionTemplate = /\$\{[^}]*session[^}]*\}/i;
 
 /** Preserve interpolation provenance without changing serialized config/cache identity. */
 export function inheritMcpSharingScope(source: McpServerDeclaration, target: McpServerDeclaration): void {
 	if (sessionDependent.has(source) || hasSessionValues(source)) sessionDependent.add(target);
+	if (cwdDependent.has(source) || hasCwdValues(source)) cwdDependent.add(target);
 }
 
-function hasSessionValues(config: McpServerDeclaration, cwd?: string): boolean {
+function hasSessionValues(config: McpServerDeclaration): boolean {
+	return (
+		Object.keys(config.env ?? {}).some((key) => /session/i.test(key)) ||
+		[config.command, ...(config.args ?? []), ...Object.values(config.env ?? {}), config.cwd].some(
+			(value) => typeof value === "string" && sessionTemplate.test(value),
+		)
+	);
+}
+
+function hasCwdValues(config: McpServerDeclaration, cwd?: string): boolean {
 	const values = [config.command, ...(config.args ?? []), ...Object.values(config.env ?? {})];
 	return (
-		Object.keys(config.env ?? {}).some((key) => sessionVariable.test(key)) ||
-		[...values, config.cwd].some((value) => typeof value === "string" && sessionTemplate.test(value)) ||
+		Object.keys(config.env ?? {}).some((key) => cwdVariable.test(key)) ||
+		[...values, config.cwd].some((value) => typeof value === "string" && cwdTemplate.test(value)) ||
 		(cwd !== undefined && values.some((value) => typeof value === "string" && value.includes(cwd)))
 	);
 }
 
 export function shareable(config: McpServerDeclaration, cwd?: string): boolean {
-	return config.type === "http" || (!sessionDependent.has(config) && !hasSessionValues(config, cwd));
+	if (config.type === "http") return true;
+	return shareableWithinDirectory(config) && !cwdDependent.has(config) && !hasCwdValues(config, cwd);
+}
+
+/** Even matching resolved strings cannot make a session-bound declaration safe to pool. */
+export function shareableWithinDirectory(config: McpServerDeclaration): boolean {
+	return !sessionDependent.has(config) && !hasSessionValues(config);
 }
 
 /** Transport identity excludes per-owner exposure and idle/keep-alive policy. */
-export function sharedMcpKey(options: ServerConnectionOptions, agentDir: string): string {
+export function sharedMcpKey(
+	options: ServerConnectionOptions & { readonly workerCwd?: string },
+	agentDir: string,
+): string {
 	const { config, env } = options;
 	const bearer = config.bearerTokenEnv;
 	const identity = {
@@ -37,6 +58,7 @@ export function sharedMcpKey(options: ServerConnectionOptions, agentDir: string)
 					skillAuthorityDigest: options.projectPolicy.provenanceDigest,
 				}),
 		credentialIdentity: options.credentialIdentity,
+		workerCwd: options.workerCwd,
 		agentDir,
 		name: options.serverName,
 		type: config.type,

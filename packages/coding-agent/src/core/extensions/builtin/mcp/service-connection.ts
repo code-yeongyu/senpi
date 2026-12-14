@@ -13,12 +13,14 @@ import { getProjectMcpAuthority } from "./project-skill-policy.ts";
 import { configureMcpReconnect, disposeMcpReconnect } from "./reconnect.ts";
 import type { McpConnectionEntry, McpSessionOptions } from "./service-types.ts";
 import { SharedMcpLease } from "./shared-lease.ts";
+import { shareableWithinDirectory } from "./sharing-policy.ts";
 import { connectAndRefreshMcpCatalog } from "./startup-race.ts";
 import type { McpShutdownMode } from "./transport.ts";
 
 interface SessionConnectionOptions {
 	readonly registry: HostMcpRegistry;
 	readonly share: boolean;
+	readonly worker: boolean;
 	readonly owner: object;
 	readonly key: string;
 	readonly name: string;
@@ -76,10 +78,14 @@ export function createMcpSessionConnection(options: SessionConnectionOptions): M
 		serverName: name,
 		...(renewal === undefined ? {} : { resolveConfig: renewal.resolveConfig, onGenerationChanged: rekey }),
 	};
+	// A worker's project can differ from the process cwd even for identical global declarations.
+	const hostWide = shareable(config, options.cwd);
+	const workerCwd = !hostWide && options.worker && shareableWithinDirectory(config) ? options.cwd : undefined;
 	const connection =
-		options.share && session.agentDir !== undefined && shareable(config, options.cwd)
+		options.share && session.agentDir !== undefined && (hostWide || workerCwd !== undefined)
 			? registry.attachShared(key, options.owner, {
 					...connectionOptions,
+					workerCwd,
 					agentDir: session.agentDir,
 					configHash: mcpConnectionIdentity(options.configHash, options.generation.configHash),
 				})

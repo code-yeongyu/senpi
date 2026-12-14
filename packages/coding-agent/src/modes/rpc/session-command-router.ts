@@ -103,9 +103,13 @@ export class SessionCommandRouter {
 	sweepIdleSessions(): Promise<void> {
 		return sweepIdleSessions(this.context);
 	}
-	dispose(): Promise<void> {
-		this.context.routes.dispose();
-		return dispose(this.context);
+	async dispose(): Promise<void> {
+		try {
+			this.context.routes.dispose();
+			await dispose(this.context);
+		} finally {
+			await this.context.registry.disposeMcp?.();
+		}
 	}
 	reopenParked(entry: HandoverParkedEntry): Promise<RpcResponse | undefined> {
 		return reopenParked(this.context, entry);
