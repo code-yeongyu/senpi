@@ -1,3 +1,4 @@
+import { createRecoveryCodeMask } from "../tool-call-middleware/recovery-code-mask.ts";
 import type { AssistantMessage } from "../types.ts";
 
 // Old unsigned-history rendering (#8575). Only the output parser may promote a call.
@@ -7,7 +8,11 @@ export const replayHeader = /^\[Tool Call: ([\w.-]+) \(id: ([^\s()[\]]+)\)\]\r?\
 /** Keep the input for context, but do not present a saved text-only turn as an executed action. */
 export function describeReplayText(text: string): string {
 	if (!text.includes(replayMarker)) return text;
-	return text.replace(new RegExp(replayHeader.source, "gm"), "The $1 call did not run. Proposed input: ");
+	const mask = createRecoveryCodeMask();
+	const headers = new RegExp(replayHeader.source, "gm");
+	return [...mask.feed(text), ...mask.finish()]
+		.map((part) => (part.scan ? part.text.replace(headers, "The $1 call did not run. Proposed input: ") : part.text))
+		.join("");
 }
 
 export function describeReplayHistory(message: AssistantMessage): AssistantMessage {

@@ -26,6 +26,15 @@ const result: Message = {
 const leaked = createAssistantMessage([{ type: "text", text: "Checking.\n" + leak }]);
 const user: Message = { role: "user", content: "Continue", timestamp: 0 };
 
+it("leaves a fenced example intact while neutralizing a subsequent saved action", () => {
+	const example = "```text\n" + leak + "\n```";
+	const saved = createAssistantMessage([{ type: "text", text: example + "\n" + leak }]);
+	const wire = convertMessages(google, normalizeContext({ messages: [user, saved] }));
+	const text = wire[1]?.parts?.[0]?.text;
+	expect(text?.slice(0, example.length)).toBe(example);
+	expect(text?.slice(example.length)).not.toContain("[Tool Call:");
+});
+
 // #8669: an old text-only stop is not a native invocation and must never acquire a result.
 it("keeps foreign unsigned steps paired without teaching an action or inventing execution", () => {
 	const messages = [user, createAssistantMessage([call], "toolUse"), result, leaked, user];
