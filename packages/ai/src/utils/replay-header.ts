@@ -1,0 +1,24 @@
+import type { AssistantMessage } from "../types.ts";
+
+// Old unsigned-history rendering (#8575). Only the output parser may promote a call.
+export const replayMarker = "[Tool Call: ";
+export const replayHeader = /^\[Tool Call: ([\w.-]+) \(id: ([^\s()[\]]+)\)\]\r?\nArguments:[ \t]*/m;
+
+/** Keep the input for context, but do not present a saved text-only turn as an executed action. */
+export function describeReplayText(text: string): string {
+	if (!text.includes(replayMarker)) return text;
+	return text.replace(new RegExp(replayHeader.source, "gm"), "The $1 call did not run. Proposed input: ");
+}
+
+export function describeReplayHistory(message: AssistantMessage): AssistantMessage {
+	if (!message.content.some((block) => block.type === "text" && block.text.includes(replayMarker))) return message;
+	return {
+		...message,
+		content: message.content.map((block) => {
+			if (block.type !== "text") return block;
+			const text = describeReplayText(block.text);
+			// A signature describes the original bytes, not the rewritten note.
+			return text === block.text ? block : { type: "text", text };
+		}),
+	};
+}
