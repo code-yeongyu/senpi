@@ -1,4 +1,4 @@
-import { inflateSync } from "node:zlib";
+import { crc32, inflateSync } from "node:zlib";
 
 const MAX_PNG_DIMENSION = 32_768;
 const MAX_PNG_INFLATE_BYTES = 64 * 1024 * 1024;
@@ -17,17 +17,6 @@ function pngChannels(colorType: number): number | undefined {
 		default:
 			return undefined;
 	}
-}
-
-function crc32(bytes: Uint8Array): number {
-	let crc = 0xffffffff;
-	for (const byte of bytes) {
-		crc ^= byte;
-		for (let bit = 0; bit < 8; bit += 1) {
-			crc = (crc & 1) === 1 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
-		}
-	}
-	return (crc ^ 0xffffffff) >>> 0;
 }
 
 function readU32BE(bytes: Uint8Array, offset: number): number {

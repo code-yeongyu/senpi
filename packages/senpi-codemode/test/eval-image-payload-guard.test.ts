@@ -117,7 +117,12 @@ describe("eval image payload and broken display guards (C7, omo#12185, omo#14884
 		corruptedPng[idatPos + 8] ^= 0xff;
 		corruptedPng[idatPos + 9] ^= 0xff;
 
-		for (const broken of [truncatedPng, corruptedPng]) {
+		// Keep IDAT decodable so inflate alone cannot catch this corruption.
+		const badCrc = Buffer.from(validPng);
+		const crcOffset = idatPos + 4 + badCrc.readUInt32BE(idatPos - 4);
+		badCrc[crcOffset] ^= 0x80;
+
+		for (const broken of [truncatedPng, corruptedPng, badCrc]) {
 			const kernel = new FakeKernel([
 				{ type: "display", mimeType: "image/png", dataBase64: broken.toString("base64") },
 				result("broken-img", ""),
