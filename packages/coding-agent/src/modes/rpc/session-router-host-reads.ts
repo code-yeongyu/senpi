@@ -10,7 +10,7 @@ import { hostGeneration, hostInstanceId, protocolIdentity } from "./protocol-ide
 import type { RpcCommand, RpcResponse } from "./rpc-types.ts";
 import type { RouterContext } from "./session-router-context.ts";
 import { dormantRows, listableParks } from "./session-router-dormant.ts";
-import { sessionMemory } from "./session-router-observation.ts";
+import { listingMemory } from "./session-router-observation.ts";
 
 /**
  * Host-level read routes: answered from host state alone, before any session lookup or worker forwarding.
@@ -85,12 +85,13 @@ export async function answerListSessions(
 	}
 	const rows = host.registry.list();
 	const presence = host.defaults.sessionPresence;
+	const memory = listingMemory(rows.length ? host.hostMemoryView : undefined);
 	const withMemory = [
 		...rows.map((row) => ({
 			...row,
 			generation: hostGeneration(process.env),
 			hostInstanceId: host.defaults.hostContext?.host_instance ?? hostInstanceId(),
-			memory: sessionMemory(host, row.sessionId),
+			memory: memory(row.sessionId),
 			...(presence && row.durableSessionId !== undefined ? { presence: presence.view(row.durableSessionId) } : {}),
 		})),
 		...host.routes.rows().filter((r) => !rows.some((row) => row.sessionId === r.sessionId)),
