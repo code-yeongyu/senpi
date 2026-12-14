@@ -1344,6 +1344,7 @@ export class ModelRuntime implements Models {
 				inner,
 				model,
 				active ? declared.filter((tool) => active.includes(tool.name)) : declared,
+				transcript.messages,
 			);
 			this.servedCredentials.observe(stream.result(), {
 				provider: prepared.model.provider,

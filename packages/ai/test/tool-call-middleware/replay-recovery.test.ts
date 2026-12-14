@@ -3,7 +3,12 @@ import { describe, expect, it } from "vitest";
 import { wrapStreamWithModelRecovery } from "../../src/tool-call-middleware/index.ts";
 import type { Api, Model, Tool } from "../../src/types.ts";
 import { claudeModel } from "./capture-terminal-fixtures.ts";
-import { collectEvents, NativeStreamHarness, textFrom } from "./invoke-recovery-stream-fixtures.ts";
+import {
+	collectEvents,
+	createAssistantMessage,
+	NativeStreamHarness,
+	textFrom,
+} from "./invoke-recovery-stream-fixtures.ts";
 
 const model: Model<"google-generative-ai" | "google-vertex"> = {
 	...claudeModel,
@@ -120,6 +125,32 @@ describe("replay recovery after switching models (#8575)", () => {
 // #8669: the destination need not be the adapter that once wrote the header.
 describe("copied calls on a different provider", () => {
 	const responses: Model<"openai-responses"> = { ...model, api: "openai-responses", id: "gpt-5", compat: undefined };
+
+	it("keeps the native stream for a fresh turn or a model switch without tool history", () => {
+		const text = createAssistantMessage([{ type: "text", text: "ordinary answer" }]);
+		const same = {
+			...createAssistantMessage([{ type: "toolCall", name: "read", id: "same", arguments: { path: "x" } }]),
+			provider: responses.provider,
+			api: responses.api,
+			model: responses.id,
+		};
+		for (const history of [[], [text], [same]]) {
+			const { inner } = new NativeStreamHarness();
+			expect(wrapStreamWithModelRecovery(inner, responses, tools, history)).toBe(inner);
+		}
+	});
+
+	it("honors an SDK end(result) without synthesizing a transport failure after a switch", async () => {
+		const previous = createAssistantMessage([
+			{ type: "toolCall", id: "old", name: "read", arguments: { path: "x" } },
+		]);
+		const { inner } = new NativeStreamHarness();
+		const stream = wrapStreamWithModelRecovery(inner, responses, tools, [previous]);
+		const answer = createAssistantMessage([{ type: "text", text: "completed" }]);
+		inner.end(answer);
+		expect(await stream.result()).toEqual(answer);
+		expect(await collectEvents(stream)).toEqual([]);
+	});
 
 	it.each(["length", "error"] as const)("does not turn a native %s into an execution", async (reason) => {
 		const source = new NativeStreamHarness();

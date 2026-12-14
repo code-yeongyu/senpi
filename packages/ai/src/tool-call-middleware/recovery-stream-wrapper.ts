@@ -306,6 +306,12 @@ export function wrapStreamWithInvokeRecovery(
 			}
 
 			if (cancellationRequested || !outerStream.markSourceClosed()) return;
+			// SDK providers can return a result without publishing any events. Only
+			// that contract is transparent; a half-stream still fails on exhaustion.
+			if (!projection && innerStream.endResult !== undefined) {
+				outerStream.end(innerStream.endResult);
+				return;
+			}
 			finishText();
 			terminal.exhausted(projection);
 		} catch (error) {
