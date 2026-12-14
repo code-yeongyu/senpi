@@ -93,6 +93,7 @@ import type {
 	RegisteredCommand,
 	RegisteredMcpServer,
 	RegisteredMcpServerDeclaration,
+	RegisteredTool,
 	SendMessageItem,
 	SendMessageOptions,
 	SendMessageReceipt,
@@ -502,6 +503,33 @@ function createExtensionAPI(
 		loadingUnsubscribers.length = 0;
 	};
 
+	function prepareTool(tool: ToolDefinition): RegisteredTool {
+		if (tool.name === "tool_search" && extension.sourceInfo.source !== "builtin") {
+			throw new Error('Tool name "tool_search" is reserved for the builtin tool-search extension.');
+		}
+		if (typeof tool.parameters !== "object" || tool.parameters === null || Array.isArray(tool.parameters)) {
+			throw new Error(
+				`Tool "${tool.name}" registered by extension "${extension.path}" must define an object parameter schema.`,
+			);
+		}
+		if (tool.runs !== undefined) assertExtensionSide(extension, tool.runs, `tool "${tool.name}"`);
+		return {
+			definition: Object.assign(Object.create(Object.getPrototypeOf(tool)), tool, {
+				execute: ownedBy(extension, tool.execute),
+			}),
+			sourceInfo: extension.sourceInfo,
+		};
+	}
+
+	function registerTools(tools: readonly ToolDefinition[]): void {
+		runtime.assertActive();
+		if (tools.length === 0) return;
+		// Validate the entire catalog before publishing any of it. A refresh rebuilds every tool and the prompt.
+		const prepared = tools.map(prepareTool);
+		for (const tool of prepared) extension.tools.set(tool.definition.name, tool);
+		runtime.refreshTools();
+	}
+
 	const api = {
 		cwd,
 		sessionKind: session.sessionKind,
@@ -613,24 +641,9 @@ function createExtensionAPI(
 		},
 
 		registerTool(tool: ToolDefinition): void {
-			runtime.assertActive();
-			if (tool.name === "tool_search" && extension.sourceInfo.source !== "builtin") {
-				throw new Error('Tool name "tool_search" is reserved for the builtin tool-search extension.');
-			}
-			if (typeof tool.parameters !== "object" || tool.parameters === null || Array.isArray(tool.parameters)) {
-				throw new Error(
-					`Tool "${tool.name}" registered by extension "${extension.path}" must define an object parameter schema.`,
-				);
-			}
-			if (tool.runs !== undefined) assertExtensionSide(extension, tool.runs, `tool "${tool.name}"`);
-			extension.tools.set(tool.name, {
-				definition: Object.assign(Object.create(Object.getPrototypeOf(tool)), tool, {
-					execute: ownedBy(extension, tool.execute),
-				}),
-				sourceInfo: extension.sourceInfo,
-			});
-			runtime.refreshTools();
+			registerTools([tool]);
 		},
+		registerTools,
 
 		registerLazyToolActivator(activator: LazyToolActivator): void {
 			runtime.assertActive();
