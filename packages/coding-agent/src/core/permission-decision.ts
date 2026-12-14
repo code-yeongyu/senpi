@@ -1,6 +1,9 @@
 import { hasFunctions, realmRegistry } from "@earendil-works/pi-realm-registry";
 import { parsePermissionPresetName } from "./extensions/builtin/permission-system/cli.ts";
-import { registerDecisionPresetOverride } from "./extensions/builtin/permission-system/preset-registry.ts";
+import {
+	registerDecisionPresetOverride,
+	type DecisionPresetOverride,
+} from "./extensions/builtin/permission-system/preset-registry.ts";
 import type { PermissionPresetName } from "./extensions/builtin/permission-system/types.ts";
 import type { SessionManager } from "./session-manager.ts";
 import { decidingTurnIsDelegated, recordIsDelegated } from "./turn-origin.ts";
@@ -10,6 +13,11 @@ type DecisionSessionManager = Pick<SessionManager, "getHeader" | "getSessionId">
 export interface DecisionSession {
 	readonly sessionManager: DecisionSessionManager;
 	readonly namedPreset: () => string | undefined;
+	/**
+	 * Where the named preset came from: `parent` when a client delivered the parent's own mode (an
+	 * out-of-process child, omo#13119), `client` (or absent) when it is this session's own choice.
+	 */
+	readonly namedPresetOrigin?: () => "client" | "parent" | undefined;
 	readonly launchFlagNamed: () => boolean;
 	readonly recordedPreset: () => string | undefined;
 }
@@ -76,7 +84,7 @@ export function bindDecisionPreset(session: DecisionSession): void {
 	});
 	boundRecords.set(session.sessionManager, { record, session });
 	decisionSessions.bind(session.sessionManager.getSessionId(), record);
-	registerDecisionPresetOverride(session.sessionManager, () => decisionPreset(session, []));
+	registerDecisionPresetOverride(session.sessionManager, () => decision(session, []));
 }
 
 export function releaseDecisionPreset(sessionManager: DecisionSessionManager): void {
@@ -98,17 +106,37 @@ export function recordDecisionPreset(sessionManager: DecisionSessionManager): Pe
 	return bound.session.namedPreset() === undefined ? delegatedPreset(bound.session) : undefined;
 }
 
-function decisionPreset(session: DecisionSession, visitedIds: readonly string[]): PermissionPresetName | undefined {
-	if (session.namedPreset() !== undefined) return undefined;
-	if (decidingTurnIsDelegated(session.sessionManager)) return delegatedPreset(session);
+/**
+ * The preset the decision uses and why (omo#13119). Only the `parent` origin is a mode this session follows;
+ * a caller that lowers a preset's precedence under the session's own settings must check that origin, because
+ * the delegated default and the no-live-parent ask are not modes the session follows.
+ */
+function decision(session: DecisionSession, visitedIds: readonly string[]): DecisionPresetOverride | undefined {
+	const named = session.namedPreset();
+	if (named !== undefined) {
+		// A client-named preset is this session's own choice, except when the same client delivered it as the
+		// parent's mode (an out-of-process child): that one is followed, so it must not outrank the child's
+		// own settings (omo#13119).
+		const preset = parsePermissionPresetName(named);
+		return session.namedPresetOrigin?.() === "parent" && preset !== undefined
+			? { preset, origin: "parent" }
+			: undefined;
+	}
+	if (decidingTurnIsDelegated(session.sessionManager))
+		return { preset: delegatedPreset(session), origin: "delegated" };
 	const parentId = session.sessionManager.getHeader()?.spawnedBy?.parentSessionId;
 	if (parentId === undefined) return undefined;
 	const parent = decisionSessions.get(parentId);
-	if (parent === undefined) return session.launchFlagNamed() ? undefined : "ask";
+	if (parent === undefined) return session.launchFlagNamed() ? undefined : { preset: "ask", origin: "fallback" };
 	const ownId = session.sessionManager.getSessionId();
 	// A `spawnedBy` loop (only a crafted session file can make one) has no parent to follow: it asks.
-	if (parentId === ownId || visitedIds.includes(parentId)) return "ask";
-	return parentPreset(parent, [...visitedIds, ownId]);
+	if (parentId === ownId || visitedIds.includes(parentId)) return { preset: "ask", origin: "fallback" };
+	const followed = parentPreset(parent, [...visitedIds, ownId]);
+	return followed === undefined ? undefined : { preset: followed, origin: "parent" };
+}
+
+function decisionPreset(session: DecisionSession, visitedIds: readonly string[]): PermissionPresetName | undefined {
+	return decision(session, visitedIds)?.preset;
 }
 
 /**

@@ -22,7 +22,11 @@ import {
 } from "./parsers.ts";
 import { decideWithPathFacts, PathFacts } from "./path-facts.ts";
 import { sharedPathIdentityResolver } from "./path-identity-host.ts";
-import { readDecisionPresetOverride, registerPermissionPresetReader } from "./preset-registry.ts";
+import {
+	readDecisionPresetOrigin,
+	readDecisionPresetOverride,
+	registerPermissionPresetReader,
+} from "./preset-registry.ts";
 import { showPermissionPrompt } from "./prompt.ts";
 import { PermissionService } from "./service.ts";
 import { loadPermissionSettings } from "./settings.ts";
@@ -257,8 +261,10 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		loadedPermissionFlag = permissionFlag;
 		const permissionPresetFlag = decisionPresetFlag();
 		loadedPresetFlag = { value: permissionPresetFlag };
-		// A child follows its parent's mode; a preset the operator named for this session is not followed.
-		const followedPreset = cellSession !== undefined && readDecisionPresetOverride(cellSession) !== undefined;
+		// A child follows its parent's mode; a preset the operator named for this session is not followed. Only the
+		// parent origin is a mode this session follows: the delegated default and the no-live-parent ask are not,
+		// and lowering either under the session's own settings would loosen an approval boundary (omo#13119).
+		const followedPreset = cellSession !== undefined && readDecisionPresetOrigin(cellSession) === "parent";
 		cliRuleset = typeof permissionFlag === "string" ? parsePermissionFlag(permissionFlag) : [];
 		const cliPreset =
 			typeof permissionPresetFlag === "string" ? parsePermissionPresetFlag(permissionPresetFlag) : undefined;

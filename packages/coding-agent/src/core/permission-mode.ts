@@ -37,6 +37,11 @@ type ModeSession = Parameters<typeof permissionModeOf>[0] & {
 };
 
 const clientPresets = new WeakMap<object, string>();
+/**
+ * Where a client-named preset came from: `parent` when the client delivered the parent's own approval mode
+ * (an out-of-process child), `client` when the client named a mode of this session's own (omo#13119).
+ */
+const clientPresetOrigins = new WeakMap<object, "client" | "parent">();
 // Sessions whose `permission-preset` flag holds the host's own default (an embedder's host option), not an operator flag.
 const hostDefaultFlagSessions = new WeakSet<object>();
 
@@ -48,9 +53,18 @@ export function markHostDefaultPresetFlag(
 	else hostDefaultFlagSessions.delete(session);
 }
 
-function markClientPermissionPreset(session: object, preset: string | undefined): void {
-	if (preset === undefined) clientPresets.delete(session);
-	else clientPresets.set(session, preset);
+function markClientPermissionPreset(
+	session: object,
+	preset: string | undefined,
+	origin: "client" | "parent" = "client",
+): void {
+	if (preset === undefined) {
+		clientPresets.delete(session);
+		clientPresetOrigins.delete(session);
+		return;
+	}
+	clientPresets.set(session, preset);
+	clientPresetOrigins.set(session, origin);
 }
 
 export function permissionModeOf(session: {
@@ -107,6 +121,17 @@ export function clientNamedPreset(
 	return profile?.permissionPresetSource === "host_default" ? undefined : profile?.permissionPreset;
 }
 
+/**
+ * Where a preset this client delivered came from. A child session (`spawnedBy`) receives its parent's own
+ * approval mode — an out-of-process parent follows the same way a live in-process one does (omo#13119) —
+ * while a root session's named preset is its own choice and keeps an operator's precedence.
+ */
+export function clientPresetOriginOf(session: {
+	readonly sessionManager: Pick<SessionManager, "getHeader">;
+}): "client" | "parent" {
+	return session.sessionManager.getHeader()?.spawnedBy === undefined ? "client" : "parent";
+}
+
 /** A profile whose preset a client just named: the host-default marker no longer applies. */
 export function withClientPreset<
 	P extends { readonly permissionPreset?: string; readonly permissionPresetSource?: "host_default" },
@@ -158,6 +183,7 @@ export function bindPermissionDecision(session: ModeSession): void {
 	bindDecisionPreset({
 		sessionManager: session.sessionManager,
 		namedPreset: () => clientPresets.get(session),
+		namedPresetOrigin: () => clientPresetOrigins.get(session),
 		launchFlagNamed: () =>
 			!hostDefaultFlagSessions.has(session) &&
 			typeof session.extensionRunner.getFlagValues().get(PERMISSION_PRESET_FLAG) === "string",
@@ -168,9 +194,9 @@ export function bindPermissionDecision(session: ModeSession): void {
 export function applyClientPermissionMode(
 	session: ModeSession,
 	preset: string | undefined,
-	options: { readonly announce: boolean },
+	options: { readonly announce: boolean; readonly origin?: "client" | "parent" },
 ): void {
-	markClientPermissionPreset(session, preset);
+	markClientPermissionPreset(session, preset, options.origin);
 	persistClientPreset(session.sessionManager, preset);
 	bindPermissionDecision(session);
 	if (options.announce)
