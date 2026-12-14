@@ -2144,6 +2144,8 @@ Register a custom tool callable by the LLM. See [Custom Tools](#custom-tools) fo
 
 `pi.registerTool()` works both during extension load and after startup. You can call it inside `session_start`, command handlers, or other event handlers. New tools are refreshed immediately in the same session, so they appear in `pi.getAllTools()` and are callable by the LLM without `/reload`.
 
+For a catalog, `pi.registerTools(definitions)` validates all definitions before it registers any of them and refreshes the session once. The last definition for a repeated name wins. An empty array does nothing. On older hosts without `pi.registerTools`, call `pi.registerTool()` for each definition.
+
 Use `pi.setActiveTools()` to enable or disable tools (including dynamically added tools) at runtime.
 
 Use `promptSnippet` to opt a custom tool into a one-line entry in `Available tools`, and `promptGuidelines` to append tool-specific bullets to the default `Guidelines` section when the tool is active.
