@@ -4291,6 +4291,10 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/core/extensions/builtin/goal/goal-wake.ts#goalWakeModes": {
+			"class": "constant",
+			"reason": "stateless history reducer descriptor; initial() creates a fresh map and add() mutates only the state it receives"
+		},
 		"packages/coding-agent/src/core/extensions/builtin/gpt-account.ts#STILL_BLOCKED_REASON": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"

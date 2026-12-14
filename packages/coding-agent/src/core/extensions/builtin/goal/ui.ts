@@ -1,9 +1,24 @@
 import type { ExtensionContext } from "../../types.ts";
 import { formatGoalElapsedSeconds, goalStatusLabel } from "./format.ts";
+import type { GoalWakeState } from "./goal-wake.ts";
 import type { Goal } from "./types.ts";
 import { goalDisplayStatus } from "./types.ts";
 
 export const STATUS_KEY = "goal";
+export const GOAL_WAKE_STATUS_KEY = "goal-wake";
+
+function goalWakeStatusText(state: GoalWakeState): string | undefined {
+	if (state.mode === "default") return undefined;
+	if (!state.goalActive) return "Goal wake: lanes";
+	if (state.childCount === 0) return "Goal wake: lanes (no lanes)";
+	if (state.questionPending) return "Goal wake: lanes (question)";
+	return `Goal wake: lanes (${state.childCount} waiting)`;
+}
+
+export function updateGoalWakeUi(ctx: ExtensionContext, state: GoalWakeState): void {
+	if (!ctx.hasUI) return;
+	ctx.ui.setStatus(GOAL_WAKE_STATUS_KEY, goalWakeStatusText(state));
+}
 
 const OBJECTIVE_PREVIEW_MAX_LENGTH = 32;
 

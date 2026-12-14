@@ -12,6 +12,8 @@ import { GOAL_CACHE_WARMUP_ENTRY_TYPE } from "./cache-warm.ts";
 import { isSameGoalCacheWarmCard, renderGoalCacheWarmupEntry } from "./cache-warm-renderer.ts";
 import { registerGoalCommand } from "./command-registration.ts";
 import { GOAL_CONTINUATION_CAP } from "./continuation.ts";
+import { registerGoalWakeCommand } from "./goal-wake-command.ts";
+import { GOAL_WAKE_MODE_ENTRY_TYPE, goalWakeModeEntryData, type GoalWakeMode, readGoalWakeMode } from "./goal-wake.ts";
 import { GoalDirectInputLifecycle } from "./direct-input-lifecycle.ts";
 import { GoalElapsedTicker } from "./elapsed-ticker.ts";
 import { formatGoalForTool, goalStatusLabel } from "./format.ts";
@@ -40,7 +42,7 @@ import { registerGoalTools } from "./tool-registration.ts";
 import { collectTurnEndLivenessInput, reportTurnEndLiveness } from "./turn-end-liveness-report.ts";
 import { TurnUsageTracker } from "./turn-usage.ts";
 import type { Goal, GoalAccountingMode, GoalStoreRef } from "./types.ts";
-import { updateGoalUi } from "./ui.ts";
+import { updateGoalUi, updateGoalWakeUi } from "./ui.ts";
 import { registerGoalWaitInterrupt } from "./wait-interrupt.ts";
 import { GOAL_WAIT_STATUS_KEY, GoalWaitTicker } from "./wait-ticker.ts";
 
@@ -86,6 +88,16 @@ export default function goalExtension(pi: ExtensionAPI): void {
 			continuationPending = true;
 		},
 		goalWaitTicker,
+		(state) => {
+			const ctx = activeContext;
+			if (ctx === undefined) return;
+			try {
+				updateGoalWakeUi(ctx, state);
+			} catch (error) {
+				if (isStaleExtensionContextError(error)) return;
+				throw error;
+			}
+		},
 	);
 	registerGoalFireNowRequest(pi, () => monitorContinuation.fireNow());
 	const todoOwedBackstop = new TodoOwedBackstop(pi);
@@ -135,6 +147,15 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		},
 		refreshGoalUi,
 	});
+	registerGoalWakeCommand(pi, {
+		syncMode: syncGoalWakeMode,
+		setMode: setGoalWakeMode,
+		snapshot: async (commandCtx) => {
+			const goal = await readGoal(goalStoreRef(commandCtx));
+			monitorContinuation.syncGoal(goal);
+			return monitorContinuation.goalWakeState();
+		},
+	});
 
 	// A full stop (oh-my-openagent#14390) clears the goal rather than pausing it, and cancels any continuation already
 	// scheduled, so nothing resumes the work now or after a reopen. The armed continuation is cancelled before the first
@@ -181,6 +202,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		ctx.ui.setStatus("todo-waiting", undefined);
 		activeContext = ctx;
 		monitorContinuation.start(ctx);
+		await syncGoalWakeMode(ctx);
 		unsubscribeWaitInterrupt?.();
 		unsubscribeWaitInterrupt = registerGoalWaitInterrupt(ctx, monitorContinuation, onUserAbort);
 		retireLifecycleCollector?.();
@@ -323,6 +345,11 @@ export default function goalExtension(pi: ExtensionAPI): void {
 	pi.on("session_tree", async (_event, ctx) => {
 		ctx.ui.setStatus("todo-waiting", undefined);
 		todoOwedBackstop.resetChain();
+		await syncGoalWakeMode(ctx);
+	});
+
+	pi.on("session_compact", async (_event, ctx) => {
+		await syncGoalWakeMode(ctx);
 	});
 
 	pi.on("input", async (event, ctx) => {
@@ -477,6 +504,28 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		goalTicker.stop();
 		monitorContinuation.dispose();
 	});
+
+	async function syncGoalWakeMode(ctx: ExtensionContext): Promise<GoalWakeMode> {
+		const mode = await readGoalWakeMode(ctx.sessionManager);
+		monitorContinuation.setGoalWakeMode(mode);
+		renderGoalWakeUi(ctx);
+		return mode;
+	}
+
+	async function setGoalWakeMode(ctx: ExtensionContext, mode: GoalWakeMode): Promise<void> {
+		pi.appendEntry(GOAL_WAKE_MODE_ENTRY_TYPE, goalWakeModeEntryData(mode, ctx.sessionManager.getSessionId()));
+		monitorContinuation.setGoalWakeMode(mode);
+		renderGoalWakeUi(ctx);
+	}
+
+	function renderGoalWakeUi(ctx: ExtensionContext): void {
+		try {
+			updateGoalWakeUi(ctx, monitorContinuation.goalWakeState());
+		} catch (error) {
+			if (isStaleExtensionContextError(error)) return;
+			throw error;
+		}
+	}
 
 	async function maybePromptResumeStoppedGoal(
 		pi: ExtensionAPI,
