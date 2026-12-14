@@ -1,6 +1,14 @@
 {
 	"version": 1,
 	"nodes": {
+		"display-image-worker-scope": {
+			"additions": [
+				"legacyContracts/test/output/eval-image-worker-reuse.test.ts/eval display image worker reuse Given several display images in one cell when it finishes then one resize worker serves them in order and is gone",
+				"legacyContracts/test/output/eval-image-worker-reuse.test.ts/eval display image worker reuse Given a custom image resizer then it sees every image in order and no resize worker is spawned"
+			],
+			"reason": "Exercise per-cell worker reuse, output order and teardown, and verify that an injected resizer bypasses the worker.",
+			"changes": []
+		},
 		"display-gif-sub-blocks": {
 			"additions": [
 				"legacyContracts/test/eval-image-payload-guard.test.ts/eval image payload and broken display guards (C7, omo#12185, omo#14884) drops a GIF with a broken second frame even when the trailer survives, but keeps its valid sibling"
