@@ -53,7 +53,7 @@ describe("Editor keyword highlight", () => {
 		}
 	});
 
-	it("draws the cursor grapheme in reverse video and keeps the gradient around it", () => {
+	it("draws the cursor grapheme as a block and keeps the gradient around it", () => {
 		const editor = createEditor();
 		editor.setText("ulw");
 		editor.handleInput(LEFT);
@@ -61,7 +61,7 @@ describe("Editor keyword highlight", () => {
 
 		const line = editor.render(80)[1] ?? "";
 
-		assert.ok(line.includes("<0/3:u>\x1b[7ml\x1b[0m<2/3:w>"), JSON.stringify(line));
+		assert.ok(line.includes("<0/3:u>\x1b[48;5;253m\x1b[38;5;235ml\x1b[0m<2/3:w>"), JSON.stringify(line));
 	});
 
 	it("keeps one gradient across a run that wraps onto the next row", () => {

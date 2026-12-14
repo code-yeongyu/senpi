@@ -1,5 +1,14 @@
 import { type Model, modelsAreEqual } from "@earendil-works/pi-ai";
-import { Container, type Focusable, getKeybindings, Input, Spacer, Text, type TUI } from "@earendil-works/pi-tui";
+import {
+	Container,
+	type Focusable,
+	getKeybindings,
+	Input,
+	Spacer,
+	Text,
+	truncateToWidth,
+	type TUI,
+} from "@earendil-works/pi-tui";
 import { ModelRegistry } from "../../../core/model-registry.ts";
 import type { ModelRuntime } from "../../../core/model-runtime.ts";
 import { createAmbientProviderCheck } from "../../../core/provider-default-selection.ts";
@@ -516,5 +525,39 @@ export class ModelSelectorComponent extends Container implements Focusable {
 
 	getSearchInput(): Input {
 		return this.searchInput;
+	}
+
+	getPaletteView(width: number, maxRows: number): {
+		title: string;
+		query: string;
+		rows: string[];
+		selectedRow: number;
+		footer?: string[];
+	} {
+		const count = Math.max(0, Math.floor(maxRows));
+		const start = Math.max(0, Math.min(this.selectedIndex - Math.floor(count / 2), this.filteredModels.length - count));
+		const visible = this.filteredModels.slice(start, start + count);
+		const rows = visible.map((item) => {
+			const favorite = isFavoriteModel(this.favoriteIds, item.fullId) ? "* " : "  ";
+			const current = modelsAreEqual(this.currentModel, item.model) ? " ✓" : "";
+			return `${favorite}${item.id} [${item.provider}]${current}`;
+		});
+		if (rows.length === 0 && this.errorMessage) rows.push(...this.errorMessage.split("\n").slice(0, count));
+		else if (rows.length === 0 && count > 0) rows.push("No matching models");
+		const selectedRow = this.selectedIndex >= start && this.selectedIndex < start + visible.length
+			? this.selectedIndex - start
+			: -1;
+		const footer = [this.errorMessage, this.refreshStatusMessage]
+			.filter((line): line is string => Boolean(line))
+			.flatMap((line) => line.split("\n"))
+			.map((line) => truncateToWidth(line, width, ""))
+			.slice(-2);
+		return {
+			title: "Models",
+			query: this.searchInput.getValue(),
+			rows: rows.map((row) => truncateToWidth(row, width, "")),
+			selectedRow,
+			...(footer.length > 0 ? { footer } : {}),
+		};
 	}
 }

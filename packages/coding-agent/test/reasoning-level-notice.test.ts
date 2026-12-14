@@ -12,8 +12,9 @@ import {
 } from "../src/modes/interactive/tips/reasoning-level-notice.ts";
 import { resolveStartupTips } from "../src/modes/interactive/tips/startup-tips.ts";
 
-const keys = (binding: string): string => (binding === "app.thinking.cycle" ? "Shift+Tab" : "");
-const NOTICE = "Tip: Shift+Tab changes the reasoning level";
+// The local keybinding port moved reasoning-level cycling to Ctrl+T (Shift+Tab walks working modes).
+const keys = (binding: string): string => (binding === "app.thinking.cycle" ? "Ctrl+T" : "");
+const NOTICE = "Tip: Ctrl+T changes the reasoning level";
 
 describe("resolveReasoningLevelNotice", () => {
 	it("names the bound key and the reasoning level the first time", () => {

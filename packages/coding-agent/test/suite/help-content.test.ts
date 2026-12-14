@@ -104,7 +104,8 @@ describe("buildHelpMarkdown", () => {
 		const commands = section(markdown, "Commands");
 
 		expect(keybindings).toContain(`| \`${remappedThinkingKey}\` | Cycle thinking level |`);
-		expect(keybindings.toLowerCase()).not.toContain("shift+tab");
+		// Shift+Tab now belongs to the working-mode cycle; the thinking row must show the remap, not its default.
+		expect(keybindings).not.toContain("| `Shift+Tab` | Cycle thinking level |");
 		expect(commands).toContain(`/favorite-models - Manage favorite models for ${remappedModelKey} cycling`);
 		const favoriteModelsLine = commands.split("\n").find((line) => line.includes("/favorite-models"));
 		expect(favoriteModelsLine).toBeDefined();

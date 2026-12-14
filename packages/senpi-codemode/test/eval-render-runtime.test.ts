@@ -35,7 +35,7 @@ describe("eval renderer runtime badge", () => {
 			renderEvalResult(result, { expanded: false, isPartial: false }, undefined, resultContext(undefined, false)),
 		);
 
-		expect(rendered[0]).toBe("╶─ ✓ print(1) · eval py (3.14.7, ~/.venv/bin/python3) done");
+		expect(rendered[0]).toBe("- ✓ print(1) · eval py (3.14.7, ~/.venv/bin/python3) done");
 	});
 
 	it("labels the js runtime with its name so node and bun are distinguishable", () => {
@@ -69,7 +69,7 @@ describe("eval renderer runtime badge", () => {
 			),
 		);
 
-		expect(rendered[0]).toBe("╶─ ✓ print(1) · eval py done");
+		expect(rendered[0]).toBe("- ✓ print(1) · eval py done");
 	});
 
 	it("keeps the done row one line at 40 cols by letting the badge drop (senpi#2933 review MEDIUM-1)", () => {
@@ -85,7 +85,7 @@ describe("eval renderer runtime badge", () => {
 		const rendered = component.render(40);
 
 		expect(rendered).toHaveLength(1);
-		expect(rendered[0]).toBe("╶─ ✓ print(1) · eval py done");
+		expect(rendered[0]).toBe("- ✓ print(1) · eval py done");
 		expect(visibleWidth(rendered[0] ?? "")).toBeLessThanOrEqual(40);
 	});
 });

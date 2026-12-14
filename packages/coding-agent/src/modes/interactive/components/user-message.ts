@@ -1,4 +1,4 @@
-import { Container, Markdown, type MarkdownTheme } from "@earendil-works/pi-tui";
+import { Container, Markdown, type MarkdownTheme, copyLineSources } from "@earendil-works/pi-tui";
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
 import { sharedMarkdownTheme, theme } from "../theme/theme.ts";
 import { AskUserAnswerChip, parseAskUserAnswerFrame } from "./ask-user-answer-chip.ts";
@@ -68,20 +68,19 @@ export class UserMessageComponent extends Container {
 	}
 
 	override render(width: number): string[] {
-		const lines = super.render(width);
+		const railWidth = width > 2 ? 1 : 0;
+		const contentLines = super.render(Math.max(1, width - railWidth));
+		const rail = railWidth === 0 ? "" : theme.bg("userMessageBg", theme.fg("accent", "▌"));
+		const lines = copyLineSources(contentLines, contentLines.map((line) => rail + line), 0, railWidth);
 		if (lines.length === 0) {
 			return lines;
 		}
-
-		// A one-line render (the compact answer chip) is both first and last line,
-		// so the closing markers append instead of prefixing themselves ahead of
-		// the opening one. Taller messages keep the markers off the line end.
 		if (lines.length === 1) {
-			lines[0] = OSC133_ZONE_START + lines[0] + OSC133_ZONE_END + OSC133_ZONE_FINAL;
+			lines[0] = `${OSC133_ZONE_START}${lines[0]}${OSC133_ZONE_END}${OSC133_ZONE_FINAL}`;
 			return lines;
 		}
-		lines[0] = OSC133_ZONE_START + lines[0];
-		lines[lines.length - 1] = OSC133_ZONE_END + OSC133_ZONE_FINAL + lines[lines.length - 1];
+		lines[0] = `${OSC133_ZONE_START}${lines[0]}`;
+		lines[lines.length - 1] = `${OSC133_ZONE_END}${OSC133_ZONE_FINAL}${lines[lines.length - 1]}`;
 		return lines;
 	}
 }

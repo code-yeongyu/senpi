@@ -1,5 +1,6 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
+import type { Terminal as XtermTerminalType } from "@xterm/headless";
 import type { Component, TUI } from "../src/tui.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
@@ -49,7 +50,106 @@ async function renderAndFlush(tui: TUI, terminal: VirtualTerminal): Promise<void
 	await terminal.waitForRender();
 }
 
+type CellStyle = { fgDefault: boolean; fgPalette: boolean; fgColor: number; dim: boolean };
+
+function getCellStyle(terminal: VirtualTerminal, row: number, col: number): CellStyle {
+	const xtermValue: unknown = Reflect.get(terminal, "xterm");
+	assert.ok(isXtermTerminal(xtermValue), "VirtualTerminal should expose an xterm instance in tests");
+	const buffer = xtermValue.buffer.active;
+	const line = buffer.getLine(buffer.viewportY + row);
+	assert.ok(line, `Missing buffer line at row ${row}`);
+	const cell = line.getCell(col);
+	assert.ok(cell, `Missing cell at row ${row} col ${col}`);
+	return {
+		fgDefault: cell.isFgDefault(),
+		fgPalette: cell.isFgPalette(),
+		fgColor: cell.getFgColor(),
+		dim: Boolean(cell.isDim()),
+	};
+}
+
+function isXtermTerminal(value: unknown): value is XtermTerminalType {
+	return typeof value === "object" && value !== null && "buffer" in value;
+}
+
 describe("TUI overlay options", () => {
+	it("dims the screen outside a scrimmed overlay while preserving its brightness", async () => {
+		class CapturingTerminal extends VirtualTerminal {
+			output = "";
+			override write(data: string): void {
+				this.output += data;
+				super.write(data);
+			}
+		}
+		const terminal = new CapturingTerminal(30, 8);
+		const tui: TUI = new TuiMainScreen(terminal);
+		const background = new StaticOverlay([
+			"background row",
+			"\x1b[97mbright white\x1b[39m",
+			"\x1b[1mbold text\x1b[22m",
+		]);
+		const palette = new StaticOverlay(["PALETTE"]);
+		tui.addChild(background);
+		tui.showOverlay(palette, { width: 9, anchor: "center", scrim: true });
+		tui.start();
+		await renderAndFlush(tui, terminal);
+		assert.match(terminal.output, /\x1b\[2m\x1b\[38;5;240mbackground row\x1b\[22m\x1b\[39m/u);
+		assert.match(terminal.output, /\x1b\[2m\x1b\[38;5;240mbright white\x1b\[22m\x1b\[39m/u);
+		assert.doesNotMatch(terminal.output, /\x1b\[97m/u);
+		assert.match(terminal.output, /\x1b\[2m\x1b\[38;5;240mbold text\x1b\[22m\x1b\[39m/u);
+		assert.doesNotMatch(terminal.output, /\x1b\[1mbold text/u);
+		assert.match(terminal.output, /PALETTE/u);
+		assert.doesNotMatch(terminal.output, /\x1b\[2mPALETTE\x1b\[22m/u);
+		assert.doesNotMatch(terminal.output, /\x1b\[38;5;240mPALETTE/u);
+		tui.stop();
+	});
+
+	it("scrims both sides of an offset overlay and survives a resize", async () => {
+		const terminal = new VirtualTerminal(40, 10);
+		const tui: TUI = new TuiMainScreen(terminal);
+		const reset = "\x1b[0m\x1b]8;;\x07";
+		const bright = (text: string): string => `\x1b[97m${text}${reset}`;
+		const brightRow = `${bright("B".repeat(10))}${bright("B".repeat(10))}${bright("B".repeat(12))}${bright("B".repeat(8))}`;
+		const paletteRow = `\x1b[38;5;45m${"P".repeat(12)}`;
+		tui.addChild(new StaticOverlay(Array.from({ length: 10 }, () => brightRow)));
+		tui.showOverlay(new StaticOverlay([paletteRow, paletteRow, paletteRow]), {
+			width: 12,
+			row: 3,
+			col: 20,
+			scrim: true,
+		});
+		tui.start();
+
+		const assertDimmedBesidePalette = (): void => {
+			for (const row of [3, 4, 5]) {
+				for (const col of [0, 15, 19, 32, 35, 39]) {
+					const style = getCellStyle(terminal, row, col);
+					assert.strictEqual(style.fgColor, 240, `row ${row} col ${col} should be scrim gray`);
+					assert.strictEqual(style.fgPalette, true, `row ${row} col ${col} should use the 256-color scrim`);
+					assert.strictEqual(style.fgDefault, false, `row ${row} col ${col} should not be default fg`);
+					assert.strictEqual(style.dim, true, `row ${row} col ${col} should keep the dim attribute`);
+				}
+				for (const col of [20, 25, 31]) {
+					const palette = getCellStyle(terminal, row, col);
+					assert.strictEqual(palette.fgColor, 45, `palette row ${row} col ${col} should stay bright`);
+					assert.strictEqual(palette.dim, false, `palette row ${row} col ${col} should not be dimmed`);
+				}
+			}
+		};
+
+		await renderAndFlush(tui, terminal);
+		assertDimmedBesidePalette();
+
+		assert.strictEqual(getCellStyle(terminal, 0, 0).fgColor, 240, "rows above the modal belong to the scrim layer");
+		assert.strictEqual(getCellStyle(terminal, 9, 39).fgColor, 240, "rows below the modal belong to the scrim layer");
+
+		terminal.resize(44, 10);
+		await renderAndFlush(tui, terminal);
+		assertDimmedBesidePalette();
+
+		tui.stop();
+	});
+
 	describe("width overflow protection", () => {
 		it("should truncate overlay lines that exceed declared width", async () => {
 			const terminal = new VirtualTerminal(80, 24);

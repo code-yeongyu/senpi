@@ -11,6 +11,9 @@ import { formatProviderNativeBody, formatProviderNativeSummary } from "../../pro
 import { describedProviderError } from "../provider-error-description.ts";
 import { interactiveErrorText } from "../required-compaction-wording.ts";
 import { theme } from "../theme/theme.ts";
+import { toolSpinnerGlyph } from "../tool-progress.ts";
+
+const THINKING_SPINNER_FRAME_MS = 80;
 import { accountPoolNoticeText } from "./account-pool-notice.ts";
 
 type MarkdownDescriptorKind = "text-md" | "thinking-md";
@@ -151,7 +154,11 @@ export function createAssistantRenderDescriptors(
 				i--;
 				if (thinkingBlocks.length === 0) break;
 				const thinkingRun = thinkingRunIndex++;
-				const hidden = options.thinkingVisibilityOverrides?.get(thinkingRun) ?? options.hideThinkingBlock;
+				// A running thought stays collapsed: expanding it while tokens arrive resizes the
+				// transcript on every delta. The spinner is the live signal; once it ends the hint
+				// becomes the usual "+ Thought: 3s" toggle.
+				const hidden =
+					options.thinkingVisibilityOverrides?.get(thinkingRun) ?? (isDone ? options.hideThinkingBlock : true);
 				if (!hasTiming) {
 					const text = hidden
 						? theme.italic(theme.fg("thinkingText", options.hiddenThinkingLabel))
@@ -159,8 +166,18 @@ export function createAssistantRenderDescriptors(
 					descriptors.push({ kind: hidden ? "thinking-label" : "thinking-md", text, thinkingRun });
 				} else {
 					const label = isDone
-						? theme.italic(theme.fg("thinkingText", `Thought: ${formatDuration(Math.max(0, maxEnd - minStart))}`))
-						: theme.italic(theme.fg("thinkingText", options.hiddenThinkingLabel));
+						? theme.italic(
+								theme.fg(
+									"thinkingText",
+									`${hidden ? "+ Thought" : "- Thought"}: ${formatDuration(Math.max(0, maxEnd - minStart))}`,
+								),
+							)
+						: theme.italic(
+								theme.fg(
+									"warning",
+									`${toolSpinnerGlyph(Math.floor(Date.now() / THINKING_SPINNER_FRAME_MS))} ${options.hiddenThinkingLabel}`,
+								),
+							);
 					if (hidden) {
 						descriptors.push({ kind: "thinking-label", text: label, thinkingRun });
 					} else {

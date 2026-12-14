@@ -388,7 +388,9 @@ export class FooterComponent implements Component {
 		if (extensionStatuses.size > 0) {
 			const sortedStatuses = Array.from(extensionStatuses.entries())
 				.sort(([a], [b]) => a.localeCompare(b))
-				.map(([, text]) => sanitizeStatusText(text));
+				// Unstyled text takes the terminal's default foreground, which is whatever the user's
+				// terminal uses; colouring it keeps the bar in the theme instead.
+				.map(([, text]) => theme.fg("text", sanitizeStatusText(text)));
 			const statusLine = sortedStatuses.join(" ");
 			// Truncate to terminal width with dim ellipsis for consistency with footer style
 			lines.push(truncateToWidth(statusLine, width, theme.fg("dim", "...")));

@@ -265,6 +265,7 @@ const RESERVED_KEYBINDINGS_FOR_EXTENSION_CONFLICTS = [
 	"app.exit",
 	"app.suspend",
 	"app.thinking.cycle",
+	"app.commandPalette.show",
 	"app.model.cycleForward",
 	"app.model.cycleBackward",
 	"app.model.select",

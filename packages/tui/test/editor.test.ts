@@ -54,7 +54,49 @@ describe("Editor cursor rendering", () => {
 		const rendered = editor.render(80).join("\n");
 
 		assert.ok(rendered.includes(CURSOR_MARKER));
-		assert.doesNotMatch(rendered, /\x1b\[7m/);
+		assert.doesNotMatch(rendered, /\x1b\[(?:7m|48;5;253m)/);
+	});
+
+	it("leaves a tinted blank row below the mode label when composer counts are absent", () => {
+		const editor = new Editor(createTestTUI(), defaultEditorTheme);
+		editor.rail = true;
+		editor.railBackground = "\x1b[48;5;235m";
+		editor.footerLine = () => "Agent mode";
+
+		const rendered = editor.render(80);
+
+		const breathingRoom = rendered.at(-1) ?? "";
+		assert.match(breathingRoom, /\x1b\[48;5;235m/);
+		assert.strictEqual(stripVTControlCharacters(breathingRoom).trim(), "▌");
+	});
+
+	it("blinks the rail caret from the host-controlled visibility phase", () => {
+		const editor = new Editor(createTestTUI(), defaultEditorTheme);
+		editor.rail = true;
+		editor.railBackground = "\x1b[48;5;235m";
+		editor.footerLine = () => "Agent mode";
+		editor.focused = true;
+
+		editor.cursorVisible = true;
+		const visible = editor.render(80).join("\n");
+		editor.cursorVisible = false;
+		const hidden = editor.render(80).join("\n");
+
+		assert.match(visible, /\x1b\[48;5;253m/);
+		assert.doesNotMatch(hidden, /\x1b\[48;5;253m/);
+	});
+
+	it("keeps a single cursor owner when the rail editor uses the hardware cursor", () => {
+		const tui = new TuiMainScreen(new VirtualTerminal(80, 24), true);
+		const editor = new Editor(tui, defaultEditorTheme);
+		editor.rail = true;
+		editor.focused = true;
+		editor.setText("/a");
+
+		const rendered = editor.render(80).join("\n");
+
+		assert.ok(rendered.includes(CURSOR_MARKER));
+		assert.doesNotMatch(rendered, /\x1b\[48;5;253m/);
 	});
 });
 
@@ -940,7 +982,7 @@ describe("Editor component", () => {
 
 			// The cursor (reverse video space) should be visible
 			const contentLine = lines[1]!;
-			assert.ok(contentLine.includes("\x1b[7m"), "Should have reverse video cursor");
+			assert.ok(contentLine.includes("\x1b[48;5;253m"), "Should have a block cursor");
 
 			// Line should still be correct width
 			assert.strictEqual(visibleWidth(contentLine), width);
@@ -971,7 +1013,7 @@ describe("Editor component", () => {
 				let lines = editor.render(width + paddingX);
 				let contentLines = lines.slice(1, -1);
 				assert.strictEqual(contentLines.length, 1, "Should be 1 content line before wrap");
-				assert.ok(contentLines[0]!.endsWith("\x1b[7m \x1b[0m"), "Cursor should be at end of line");
+				assert.ok(contentLines[0]!.endsWith("\x1b[48;5;253m\x1b[38;5;235m \x1b[0m"), "Cursor should be at end of line");
 
 				// Type 1 more → text wraps to second line
 				editor.handleInput("a");
@@ -2850,6 +2892,27 @@ describe("Editor component", () => {
 			await new Promise((resolve) => setTimeout(resolve, 50));
 
 			assert.strictEqual(aborts, 1);
+		});
+
+		it("updates an external slash overlay once for each typed character", async () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme, { externalSlashMenu: true });
+			let requests = 0;
+			editor.setAutocompleteProvider({
+				getSuggestions: async (_lines, _cursorLine, cursorCol) => {
+					requests += 1;
+					return { items: [{ value: "/alpha", label: "alpha" }], prefix: `/${"a".repeat(Math.max(0, cursorCol - 1))}` };
+				},
+				applyCompletion,
+			});
+
+			editor.handleInput("/");
+			await flushAutocomplete();
+			const afterSlash = requests;
+			editor.handleInput("a");
+			await flushAutocomplete();
+
+			assert.strictEqual(requests - afterSlash, 1);
+			assert.strictEqual(editor.getText(), "/a");
 		});
 
 		it("hides autocomplete when backspacing slash command to empty", async () => {

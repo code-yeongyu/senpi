@@ -29,6 +29,8 @@ type SubmitContext = {
 	};
 	flushPendingBashComponents: () => void;
 	hideShortcutOverlay: () => void;
+	hideCommandSurfaces: () => void;
+	dismissStartupCard: () => void;
 	isExtensionCommand: (text: string) => boolean;
 	lastEditorText: string;
 	onInputCallback?: (input: { text: string; images?: unknown[] }) => void;
@@ -79,6 +81,8 @@ function createSubmitContext(): SubmitContext {
 		},
 		flushPendingBashComponents: vi.fn(),
 		hideShortcutOverlay: vi.fn(),
+		hideCommandSurfaces: vi.fn(),
+		dismissStartupCard: vi.fn(),
 		isExtensionCommand: vi.fn(() => false),
 		lastEditorText: "",
 		pendingUserInputs: [],

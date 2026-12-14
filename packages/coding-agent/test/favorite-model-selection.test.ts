@@ -67,6 +67,36 @@ describe("favorite model selection", () => {
 		}
 	});
 
+	it("exposes bounded plain favorite rows and keeps favorite search active", async () => {
+		const harness = await createHarness({
+			models: [
+				{ id: "faux-1", name: "One", reasoning: true },
+				{ id: "faux-2", name: "Two", reasoning: true },
+			],
+		});
+		try {
+			const selector = new FavoriteModelsSelectorComponent(
+				{ allModels: [...harness.models], favoriteModelIds: harness.models.map((model) => `${model.provider}/${model.id}`) },
+				{ onChange: () => {}, onPersist: () => {}, onCancel: () => {}, onSelect: () => {} },
+			);
+			const view = selector.getPaletteView(120, 1);
+			expect(view.title).toBe("Favorite Models");
+			expect(view.rows).toHaveLength(1);
+			expect(view.rows[0]).not.toContain("→");
+			expect(view.selectedRow).toBe(0);
+			expect(view.footer).toHaveLength(2);
+			selector.handleInput("f");
+			selector.handleInput("a");
+			selector.handleInput("u");
+			selector.handleInput("x");
+			selector.handleInput("-");
+			selector.handleInput("2");
+			expect(selector.getPaletteView(120, 2)).toMatchObject({ query: "faux-2", selectedRow: 0 });
+		} finally {
+			harness.cleanup();
+		}
+	});
+
 	it("toggles the highlighted /model row as a favorite with Ctrl+F", async () => {
 		const harness = await createHarness({
 			models: [

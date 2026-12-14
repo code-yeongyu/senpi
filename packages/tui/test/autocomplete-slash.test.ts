@@ -29,6 +29,47 @@ describe("CombinedAutocompleteProvider slash command suggestions", () => {
 		);
 	});
 
+	it("orders the bare slash menu by category weight: everyday commands, built-ins, extensions", async () => {
+		// Given
+		const provider = new CombinedAutocompleteProvider(
+			[
+				{ name: "memory-repository", description: "MCP command", order: 2000 },
+				{ name: "settings", description: "Settings", order: 3 },
+				{ name: "model", description: "Model", order: 2 },
+				{ name: "new", description: "New session", order: 0 },
+				{ name: "session", description: "Session", order: 1 },
+			],
+			"/tmp",
+		);
+
+		// When
+		const values = await getSuggestionValues(provider, "/");
+
+		// Then
+		assert.deepStrictEqual(values, ["new", "session", "model", "settings", "memory-repository"]);
+	});
+
+	it("shows plain common commands for a bare slash and leaves namespaced extension commands behind their prefix", async () => {
+		// Given
+		const provider = new CombinedAutocompleteProvider(
+			[
+				{ name: "new", description: "Start a new session" },
+				{ name: "side-panel-diff", description: "Open the side panel diff" },
+				{ name: "photoshop:ps.export_social", description: "Export social variants" },
+				{ name: "skill:build", description: "Build the project" },
+			],
+			"/tmp",
+		);
+
+		// When
+		const bare = await getSuggestionValues(provider, "/");
+		const namespaced = await getSuggestionValues(provider, "/photoshop");
+
+		// Then
+		assert.deepStrictEqual(bare, ["new", "side-panel-diff"]);
+		assert.deepStrictEqual(namespaced, ["photoshop:ps.export_social"]);
+	});
+
 	it("keeps exact slash command matches before longer commands", async () => {
 		// Given
 		const provider = new CombinedAutocompleteProvider(

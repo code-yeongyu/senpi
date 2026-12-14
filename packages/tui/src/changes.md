@@ -2239,3 +2239,21 @@ Row composition, wrapping and the cursor grapheme live inside `Editor.render`; a
 
 - MEDIUM: `Editor.render` around the `renderEditorLine` call and `EditorTheme` in `packages/tui/src/components/editor.ts`.
 - LOW: the `Editor` export block in `packages/tui/src/index.ts`.
+## 2026-12-12 - Overlay scrims dim the viewport outside the active surface
+
+### What changed
+
+- `packages/tui/src/tui.ts`: `OverlayOptions.scrim` dims visible rows and columns outside the scrimmed overlay before overlays are composited, leaving the surface itself fully styled.
+- `packages/tui/test/overlay-options.test.ts`: covers the dimmed backdrop and undimmed overlay output.
+
+### Why
+
+- The command palette needs a readable backdrop that separates it from the active application without clearing the screen.
+
+### Why an extension could not handle it
+
+- Overlay positioning and composition are renderer-owned; consumers cannot modify the underlying composed viewport.
+
+### Expected merge conflict zones
+
+- LOW: overlay options and `compositeOverlays` in `tui.ts`; the overlay options tests.

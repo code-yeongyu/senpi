@@ -17,6 +17,7 @@ type CommandItem = {
 	readonly description?: string;
 	readonly searchText: string;
 	readonly awaitsArguments: boolean;
+	readonly order?: number;
 };
 
 type RankedCommandItem = AutocompleteItem & {
@@ -68,13 +69,29 @@ export function getSlashCommandSuggestions(
 		return [
 			{
 				name,
-				label: name,
+				label: `/${name}`,
 				description: fullDesc || undefined,
 				searchText: isSkill && !explicitSkillNamespace ? skillName : name,
 				awaitsArguments: requiresArguments || ("awaitsArguments" in cmd && cmd.awaitsArguments === true),
+				order: "order" in cmd ? cmd.order : undefined,
 			},
 		];
 	});
+
+	if (normalizedPrefix.length === 0) {
+		// A bare "/" is the common-command menu: keep the registry's order (built-ins,
+		// templates, plain extension commands) and leave namespaced extension commands
+		// such as "photoshop:ps.*" behind their own prefix.
+		return commandItems
+			.filter((item) => !item.name.includes(":"))
+			.sort((left, right) => (left.order ?? Number.MAX_SAFE_INTEGER) - (right.order ?? Number.MAX_SAFE_INTEGER))
+			.map((item) => ({
+				value: item.name,
+				label: item.label,
+				...(item.description && { description: item.description }),
+				...(item.awaitsArguments && { awaitsArguments: true }),
+			}));
+	}
 
 	if (
 		hasSkillCommands &&
@@ -84,7 +101,7 @@ export function getSlashCommandSuggestions(
 	) {
 		commandItems.push({
 			name: SKILL_COMMAND_PREFIX,
-			label: SKILL_COMMAND_PREFIX,
+			label: `/${SKILL_COMMAND_PREFIX}`,
 			description: "Browse available skills",
 			searchText: SKILL_COMMAND_PREFIX,
 			awaitsArguments: false,

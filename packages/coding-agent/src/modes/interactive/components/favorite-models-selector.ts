@@ -9,6 +9,7 @@ import {
 	Spacer,
 	Text,
 	TruncatedText,
+	truncateToWidth,
 } from "@earendil-works/pi-tui";
 import { rankModelSearchItems } from "../model-search-rank.ts";
 import { theme } from "../theme/theme.ts";
@@ -380,5 +381,33 @@ export class FavoriteModelsSelectorComponent extends Container implements Focusa
 
 	getSearchInput(): Input {
 		return this.searchInput;
+	}
+
+	getPaletteView(_width: number, maxRows: number): {
+		title: string;
+		query: string;
+		rows: string[];
+		selectedRow: number;
+		footer?: string[];
+	} {
+		const count = Math.max(0, Math.floor(maxRows));
+		const start = Math.max(0, Math.min(this.selectedIndex - Math.floor(count / 2), this.filteredItems.length - count));
+		const visible = this.filteredItems.slice(start, start + count);
+		const rows = visible.map((item) => {
+			const favorite = item.favorite ? "*" : "-";
+			const current = this.currentModel && modelsAreEqual(this.currentModel, item.model) ? " ✓" : "";
+			return `${favorite} ${item.model.id} [${item.model.provider}]${current}`;
+		});
+		if (rows.length === 0 && count > 0) rows.push("No matching models");
+		const selectedRow = this.selectedIndex >= start && this.selectedIndex < start + visible.length
+			? this.selectedIndex - start
+			: -1;
+		return {
+			title: "Favorite Models",
+			query: this.searchInput.getValue(),
+			rows: rows.map((row) => truncateToWidth(row, _width, "")),
+			selectedRow,
+			footer: [this.getFooterText(), this.getSecondaryFooterText()].map((line) => truncateToWidth(line, _width, "")),
+		};
 	}
 }

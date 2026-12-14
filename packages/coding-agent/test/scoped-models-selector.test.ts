@@ -83,6 +83,28 @@ describe("scoped models selector", () => {
 		]);
 	});
 
+	it("exposes bounded plain configuration rows and active search results", async () => {
+		const selector = await createSelector([
+			{ id: "model-a", name: "Model A", enabled: true },
+			{ id: "model-b", name: "Model B", enabled: false },
+		]);
+		const view = selector.getPaletteView(120, 1);
+		expect(view.title).toBe("Model Configuration");
+		expect(view.rows).toHaveLength(1);
+		expect(view.rows[0]).not.toContain("→");
+		expect(view.selectedRow).toBe(0);
+		expect(view.footer?.length).toBeLessThanOrEqual(2);
+		selector.handleInput("m");
+		selector.handleInput("o");
+		selector.handleInput("d");
+		selector.handleInput("e");
+		selector.handleInput("l");
+		selector.handleInput("-");
+		selector.handleInput("b");
+		expect(selector.getPaletteView(120, 2)).toMatchObject({ query: "model-b", selectedRow: 0 });
+		expect(selector.getPaletteView(120, 2).rows[0]).toContain("model-b");
+	});
+
 	it("marks every model after enabling all", async () => {
 		const models = [
 			{ id: "model-a", name: "Model A", enabled: true },

@@ -73,6 +73,82 @@ class RecordingTerminal extends VirtualTerminal {
 }
 
 describe("TuiAltScreen", () => {
+	it("rewrites a full-width row without erasing it first, so an animated row never blanks", async () => {
+		const terminal = new RecordingTerminal(12, 2);
+		const tui = new TuiAltScreen(terminal);
+		const text = new Text("alpha", 0, 0);
+		tui.addChild(text);
+		tui.start();
+		await terminal.waitForRender();
+
+		terminal.events.length = 0;
+		text.setText("bravo");
+		tui.requestRender();
+		await terminal.waitForRender();
+		assert.strictEqual(tui.renderedFullRedraw, false);
+
+		const writes = terminal.events.flatMap((event) => (event.type === "write" ? [event.data] : [])).join("");
+		assert.match(writes, /\x1b\[1;1H/);
+		assert.doesNotMatch(writes, /\x1b\[1;1H\x1b\[2K/);
+		assert.strictEqual(tui.renderedFullRedraw, false);
+		tui.stop();
+	});
+
+	it("still erases a row that does not cover the width", async () => {
+		const terminal = new RecordingTerminal(12, 2);
+		const tui = new TuiAltScreen(terminal);
+		let body = "x";
+		tui.addChild({
+			render: () => [body],
+			invalidate: () => undefined,
+		});
+		tui.start();
+		await terminal.waitForRender();
+
+		terminal.events.length = 0;
+		body = "y";
+		tui.requestRender();
+		await terminal.waitForRender();
+		assert.strictEqual(tui.renderedFullRedraw, false);
+
+		const writes = terminal.events.flatMap((event) => (event.type === "write" ? [event.data] : [])).join("");
+		assert.match(writes, /\x1b\[1;1H\x1b\[2K/);
+		tui.stop();
+	});
+
+	it("repaints a short editor row and a new slash overlay without clearing the screen", async () => {
+		const terminal = new RecordingTerminal(20, 8);
+		const tui = new TuiAltScreen(terminal);
+		let slash = false;
+		tui.addChild({
+			render: () => ["/"],
+			invalidate: () => undefined,
+		});
+		tui.start();
+		await terminal.waitForRender();
+		terminal.events.length = 0;
+		const overlay = tui.showOverlay(
+			{
+				render: () => (slash ? ["╭──╮", "│ a│", "╰──╯"] : []),
+				invalidate: () => undefined,
+			},
+			{ anchor: "bottom-left", width: 4, maxHeight: 3 },
+		);
+		slash = true;
+		overlay.setHidden(true);
+		tui.requestRender();
+		await terminal.waitForRender();
+		terminal.events.length = 0;
+		overlay.setHidden(false);
+		tui.requestRender();
+		await terminal.waitForRender();
+		assert.strictEqual(tui.renderedFullRedraw, false);
+		const writes = terminal.events.flatMap((event) => (event.type === "write" ? [event.data] : [])).join("");
+		assert.doesNotMatch(writes, /\x1b\[2J/);
+		assert.ok(terminal.getViewport().some((line) => line.includes("a")));
+		tui.stop();
+	});
+
 	it("renders a terminal-height viewport and preserves manual scroll position", async () => {
 		const terminal = new VirtualTerminal(20, 4);
 		const tui = new TuiAltScreen(terminal);
@@ -299,6 +375,110 @@ describe("TuiAltScreen", () => {
 
 		assert.strictEqual(invalidated, true);
 		tui.stop();
+	});
+
+	it("anchors an overlay immediately above its target", async () => {
+		const terminal = new VirtualTerminal(30, 8);
+		const tui = new TuiAltScreen(terminal);
+		const editor = new Text("EDITOR", 0, 0);
+		const transcript = new Text("line 1\nline 2\nline 3\nline 4\nline 5\nline 6", 0, 0);
+		tui.setLayoutRoot(
+			new VStack([
+				{ component: transcript, basis: 0, grow: 1, minSize: 1 },
+				{ component: editor, basis: "auto", minSize: 1 },
+			]),
+		);
+		tui.start();
+		await terminal.waitForRender();
+
+		tui.showOverlay(new Text("DRAWER", 0, 0), { target: editor, width: 10, maxHeight: 5 });
+		await terminal.waitForRender();
+
+		const viewport = terminal.getViewport();
+		assert.strictEqual(viewport[6]?.trimEnd(), "DRAWER");
+		assert.strictEqual(viewport[7]?.trimEnd(), "EDITOR");
+		tui.stop();
+	});
+
+	it("keeps a target-anchored overlay above a scrolling dock beside a sidebar, across resize", async () => {
+		const terminal = new VirtualTerminal(60, 12);
+		const tui = new TuiAltScreen(terminal);
+		const transcript = new ScrollView(
+			new Text(Array.from({ length: 30 }, (_, index) => `line ${index + 1}`).join("\n"), 0, 0),
+			{ follow: "end", primary: true },
+		);
+		const editor = new Text("EDITOR ONE\nEDITOR TWO", 0, 0);
+		const sidebar = new Text(Array.from({ length: 12 }, (_, index) => `SIDE ${index}`).join("\n"), 0, 0);
+		const dock = new ScrollView(
+			new VStack([{ component: editor, basis: "auto", minSize: 1 }]),
+			{ follow: "end", scrollbar: "hidden" },
+		);
+		tui.setLayoutRoot(
+			new HStack([
+				{
+					component: new VStack([
+						{ component: transcript, basis: 0, grow: 1, minSize: 1 },
+						{ component: dock, basis: "auto", shrink: 1, minSize: 1 },
+					]),
+					basis: 0,
+					grow: 1,
+					shrink: 1,
+					minSize: 1,
+				},
+				{ component: sidebar, basis: 8, shrink: 0 },
+			]),
+		);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			const before = terminal.getViewport();
+			assert.strictEqual(before[10]?.slice(0, 10), "EDITOR ONE");
+			assert.strictEqual(before[11]?.slice(0, 10), "EDITOR TWO");
+
+			tui.showOverlay(new Text("DRAWER", 0, 0), { target: editor, width: 10, maxHeight: 5 });
+			await terminal.waitForRender();
+			const anchored = terminal.getViewport();
+			// One drawer row immediately above the editor; nothing else moves.
+			assert.strictEqual(anchored[9]?.slice(0, 6), "DRAWER");
+			assert.strictEqual(anchored[9]?.slice(52).trimEnd(), "SIDE 9");
+			assert.strictEqual(anchored[10]?.slice(0, 10), "EDITOR ONE");
+			assert.strictEqual(anchored[11]?.slice(0, 10), "EDITOR TWO");
+			assert.strictEqual(anchored[0]?.slice(52).trimEnd(), "SIDE 0");
+			assert.strictEqual(anchored[11]?.slice(52).trimEnd(), "SIDE 11");
+
+			// Scrolling the transcript must not drag the dock, its editor or the drawer.
+			terminal.sendInput("\x1b[<64;1;1M");
+			await terminal.waitForRender();
+			const scrolled = terminal.getViewport();
+			assert.strictEqual(scrolled[9]?.slice(0, 6), "DRAWER");
+			assert.strictEqual(scrolled[9]?.slice(52).trimEnd(), "SIDE 9");
+			assert.strictEqual(scrolled[10]?.slice(0, 10), "EDITOR ONE");
+
+			terminal.resize(60, 16);
+			await terminal.waitForRender();
+			const resized = terminal.getViewport();
+			assert.strictEqual(resized[13]?.slice(0, 6), "DRAWER");
+			assert.strictEqual(resized[14]?.slice(0, 10), "EDITOR ONE");
+			assert.strictEqual(resized[15]?.slice(0, 10), "EDITOR TWO");
+
+			// A taller editor pushes the drawer up and stays fully visible.
+			editor.setText("EDITOR ONE\nEDITOR TWO\nEDITOR THREE");
+			tui.requestRender();
+			await terminal.waitForRender();
+			const taller = terminal.getViewport();
+			assert.strictEqual(taller[12]?.slice(0, 6), "DRAWER");
+			assert.strictEqual(taller[13]?.slice(0, 10), "EDITOR ONE");
+			assert.strictEqual(taller[15]?.slice(0, 12), "EDITOR THREE");
+
+			editor.setText("EDITOR ONLY");
+			tui.requestRender();
+			await terminal.waitForRender();
+			const shorter = terminal.getViewport();
+			assert.strictEqual(shorter[14]?.slice(0, 6), "DRAWER");
+			assert.strictEqual(shorter[15]?.slice(0, 11), "EDITOR ONLY");
+		} finally {
+			tui.stop();
+		}
 	});
 
 	it("routes wheel input to the scroll view under the pointer", async () => {

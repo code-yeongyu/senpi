@@ -5252,3 +5252,41 @@ The shared markdown theme and the tool card's renderer are interactive-mode inte
 ### Expected merge conflict zones
 
 `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: extension selector/input/editor callbacks and blocking question completion. Preserve the existing asynchronous question-input admission path.
+## 2026-12-12 - Ctrl+P palette owns its search and selection surface
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/command-palette.ts`: dim the Search placeholder, render an independently blinking insertion caret, and paint selected command rows with a full-width cyan background.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: remove the composer from its container while the palette is open and restore it on close.
+- `packages/coding-agent/test/suite/command-palette.test.ts`: cover placeholder styling, search cursor movement, selected row styling, and palette filtering behavior.
+
+### Why
+
+- The command palette should read as the active input surface, with clear search focus and selection, while preserving the composer draft underneath.
+
+### Why an extension could not handle it
+
+- The palette overlay and composer container are built-in interactive-mode components.
+
+### Expected merge conflict zones
+
+- LOW: palette row rendering and the Ctrl+P overlay lifecycle.
+## 2026-12-12 - The Ctrl+P command palette owns its search cursor and dims the background
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/command-palette.ts`: the Search placeholder is dimmed, the palette paints its independently blinking block caret at the query insertion point, and the selected command row fills the complete inner width including shortcut and padding.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the Ctrl+P overlay requests the TUI backdrop scrim while preserving the existing composer hide and restore lifecycle.
+- `packages/coding-agent/test/suite/command-palette.test.ts`: cover search presentation, cursor advance/backspace/blink visibility, selected-row fill, and composer focus and draft restoration.
+
+### Why
+
+- The command picker must read as a focused search surface while keeping the current draft intact and distinguishing the active choice from other commands.
+
+### Why an extension could not handle it
+
+- The palette, editor visibility lifecycle and built-in command execution all belong to interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: `showCommandPalette` and `hideCommandPaletteOverlay` in `interactive-mode.ts`; palette rendering and its focused tests.

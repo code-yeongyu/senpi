@@ -45,7 +45,7 @@ describe("footer names a held model switch (senpi#6092)", () => {
 			}),
 		);
 		expect(plain).toContain(
-			"claude-opus-5-5 → deepseek/deepseek-v4.1-flash-ultrafast (after compact) • effort medium (shift+tab)",
+			"claude-opus-5-5 → deepseek/deepseek-v4.1-flash-ultrafast (after compact) • effort medium (ctrl+t)",
 		);
 	});
 
@@ -150,7 +150,7 @@ describe("footer names a held model switch (senpi#6092)", () => {
 				thinkingLevel: "medium",
 			}),
 		);
-		expect(plain).toMatch(/claude-opus-5-5 • effort medium \(shift\+tab\)$/);
+		expect(plain).toMatch(/claude-opus-5-5 • effort medium \(ctrl\+t\)$/);
 		expect(plain).not.toContain("→");
 		expect(plain).not.toContain("after compact");
 	});

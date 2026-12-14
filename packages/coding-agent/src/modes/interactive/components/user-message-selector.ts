@@ -12,6 +12,23 @@ interface UserMessageItem {
  * Custom user message list component with selection
  */
 class UserMessageList implements Component {
+	private searchQuery = "";
+	private filteredMessages(): UserMessageItem[] {
+		const query = this.searchQuery.toLowerCase();
+		return this.messages.filter((message) => message.text.toLowerCase().includes(query));
+	}
+
+	getPaletteView(width: number, maxRows: number): { title: string; query: string; rows: string[]; selectedRow: number; footer?: string[] } {
+		const filtered = this.filteredMessages();
+		const selectedMessageId = this.messages[this.selectedIndex]?.id;
+		const selectedIndex = Math.max(0, filtered.findIndex((message) => message.id === selectedMessageId));
+		const startIndex = Math.max(0, Math.min(Math.max(0, selectedIndex) - Math.floor(maxRows / 2), filtered.length - maxRows));
+		const visibleMessages = filtered.slice(startIndex, startIndex + maxRows);
+		const rows = visibleMessages.map((message) => truncateToWidth(message.text.replace(/\n/g, " ").trim(), width));
+		const visibleSelection = filtered.length === 0 ? -1 : Math.min(selectedIndex - startIndex, visibleMessages.length - 1);
+		return { title: "Fork from Message", query: this.searchQuery, rows, selectedRow: visibleSelection };
+	}
+
 	private messages: UserMessageItem[] = [];
 	private selectedIndex: number = 0;
 	public onSelect?: (entryId: string) => void;
@@ -32,8 +49,9 @@ class UserMessageList implements Component {
 
 	render(width: number): string[] {
 		const lines: string[] = [];
+		const messages = this.filteredMessages();
 
-		if (this.messages.length === 0) {
+		if (messages.length === 0) {
 			lines.push(theme.fg("muted", "  No user messages found"));
 			return lines;
 		}
@@ -41,14 +59,14 @@ class UserMessageList implements Component {
 		// Calculate visible range with scrolling
 		const startIndex = Math.max(
 			0,
-			Math.min(this.selectedIndex - Math.floor(this.maxVisible / 2), this.messages.length - this.maxVisible),
+			Math.min(messages.findIndex((message) => message.id === this.messages[this.selectedIndex]?.id) - Math.floor(this.maxVisible / 2), messages.length - this.maxVisible),
 		);
-		const endIndex = Math.min(startIndex + this.maxVisible, this.messages.length);
+		const endIndex = Math.min(startIndex + this.maxVisible, messages.length);
 
 		// Render visible messages (2 lines per message + blank line)
 		for (let i = startIndex; i < endIndex; i++) {
-			const message = this.messages[i];
-			const isSelected = i === this.selectedIndex;
+			const message = messages[i];
+			const isSelected = message.id === this.messages[this.selectedIndex]?.id;
 
 			// Normalize message to single line
 			const normalizedMessage = message.text.replace(/\n/g, " ").trim();
@@ -63,15 +81,16 @@ class UserMessageList implements Component {
 
 			// Second line: metadata (position in history)
 			const position = i + 1;
-			const metadata = `  Message ${position} of ${this.messages.length}`;
+			const metadata = `  Message ${position} of ${messages.length}`;
 			const metadataLine = theme.fg("muted", metadata);
 			lines.push(metadataLine);
 			lines.push(""); // Blank line between messages
 		}
 
 		// Add scroll indicator if needed
-		if (startIndex > 0 || endIndex < this.messages.length) {
-			const scrollInfo = theme.fg("muted", `  (${this.selectedIndex + 1}/${this.messages.length})`);
+		if (startIndex > 0 || endIndex < messages.length) {
+			const selectedIndex = messages.findIndex((message) => message.id === this.messages[this.selectedIndex]?.id);
+			const scrollInfo = theme.fg("muted", `  (${selectedIndex + 1}/${messages.length})`);
 			lines.push(scrollInfo);
 		}
 
@@ -80,17 +99,26 @@ class UserMessageList implements Component {
 
 	handleInput(keyData: string): void {
 		const kb = getKeybindings();
+		const filtered = this.filteredMessages();
+		// `selectedIndex` indexes the unfiltered list, so read the id from that same list.
+		const selectedId = this.messages[this.selectedIndex]?.id;
+		const selectedIndex = this.messages.findIndex((message) => message.id === selectedId);
 		// Up arrow - go to previous (older) message, wrap to bottom when at top
 		if (kb.matches(keyData, "tui.select.up")) {
-			this.selectedIndex = this.selectedIndex === 0 ? this.messages.length - 1 : this.selectedIndex - 1;
+			if (filtered.length === 0) return;
+			const next = selectedIndex < 0 ? 0 : (filtered.findIndex((message) => message.id === selectedId) + filtered.length - 1) % filtered.length;
+			this.selectedIndex = this.messages.findIndex((message) => message.id === filtered[next]?.id);
 		}
 		// Down arrow - go to next (newer) message, wrap to top when at bottom
 		else if (kb.matches(keyData, "tui.select.down")) {
-			this.selectedIndex = this.selectedIndex === this.messages.length - 1 ? 0 : this.selectedIndex + 1;
+			if (filtered.length === 0) return;
+			const current = filtered.findIndex((message) => message.id === selectedId);
+			const next = current < 0 ? 0 : (current + 1) % filtered.length;
+			this.selectedIndex = this.messages.findIndex((message) => message.id === filtered[next]?.id);
 		}
 		// Enter - select message and branch
 		else if (kb.matches(keyData, "tui.select.confirm")) {
-			const selected = this.messages[this.selectedIndex];
+			const selected = filtered.find((message) => message.id === selectedId);
 			if (selected && this.onSelect) {
 				this.onSelect(selected.id);
 			}
@@ -101,6 +129,16 @@ class UserMessageList implements Component {
 				this.onCancel();
 			}
 		}
+		else if (kb.matches(keyData, "tui.editor.deleteCharBackward")) {
+			this.searchQuery = this.searchQuery.slice(0, -1);
+		} else if (![...keyData].some((char) => {
+			const code = char.charCodeAt(0);
+			return code < 32 || code === 0x7f || (code >= 0x80 && code <= 0x9f);
+		})) {
+			this.searchQuery += keyData;
+			const firstMatch = this.filteredMessages()[0];
+			if (firstMatch) this.selectedIndex = this.messages.findIndex((message) => message.id === firstMatch.id);
+		}
 	}
 }
 
@@ -108,6 +146,14 @@ class UserMessageList implements Component {
  * Component that renders a user message selector for branching
  */
 export class UserMessageSelectorComponent extends Container {
+	handleInput(keyData: string): void {
+		this.messageList.handleInput(keyData);
+	}
+
+	getPaletteView(width: number, maxRows: number): { title: string; query: string; rows: string[]; selectedRow: number; footer?: string[] } {
+		return this.messageList.getPaletteView(width, maxRows);
+	}
+
 	private messageList: UserMessageList;
 
 	constructor(

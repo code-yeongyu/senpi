@@ -1,6 +1,9 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
+import { VStack } from "../src/components/v-stack.ts";
+import { Text } from "../src/components/text.ts";
 import type { Component, TUI } from "../src/tui.ts";
+import { TuiAltScreen } from "../src/tui-alt-screen.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
@@ -20,6 +23,13 @@ class SimpleContent implements Component {
 class SimpleOverlay implements Component {
 	render(): string[] {
 		return ["OVERLAY_TOP", "OVERLAY_MID", "OVERLAY_BOT"];
+	}
+	invalidate() {}
+}
+
+class EmptyTarget implements Component {
+	render(): string[] {
+		return [];
 	}
 	invalidate() {}
 }
@@ -58,5 +68,44 @@ describe("TUI overlay with short content", () => {
 		assert.ok(hasOverlay, "Overlay should be visible when content is shorter than terminal");
 
 		tui.stop();
+	});
+
+	it("suppresses a target-anchored overlay when there is no headroom above it", async () => {
+		const terminal = new VirtualTerminal(40, 6);
+		const tui = new TuiAltScreen(terminal);
+		const editor = new Text("EDITOR", 0, 0);
+		tui.setLayoutRoot(new VStack([{ component: editor, basis: "auto", minSize: 1 }]));
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			tui.showOverlay(new Text("DRAWER", 0, 0), { target: editor, width: 10, maxHeight: 5 });
+			await terminal.waitForRender();
+			assert.ok(
+				!terminal.getViewport().some((line) => line.includes("DRAWER")),
+				"An overlay with zero rows above its target must not paint",
+			);
+			assert.strictEqual(terminal.getViewport()[0]?.trimEnd(), "EDITOR");
+		} finally {
+			tui.stop();
+		}
+	});
+
+	it("suppresses a target-anchored overlay when the target has no visible box", async () => {
+		const terminal = new VirtualTerminal(40, 6);
+		const tui = new TuiAltScreen(terminal);
+		const empty = new EmptyTarget();
+		tui.setLayoutRoot(new VStack([{ component: empty, basis: "auto", minSize: 0 }]));
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			tui.showOverlay(new Text("DRAWER", 0, 0), { target: empty, width: 10, maxHeight: 5 });
+			await terminal.waitForRender();
+			assert.ok(
+				!terminal.getViewport().some((line) => line.includes("DRAWER")),
+				"An overlay without an anchor must not fall back to a centered placement",
+			);
+		} finally {
+			tui.stop();
+		}
 	});
 });

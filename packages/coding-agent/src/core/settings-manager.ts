@@ -221,6 +221,11 @@ export type PackageSource =
 			hooks?: string[];
 	  };
 
+export interface CompletionSoundSettings {
+	enabled?: boolean;
+	command?: string;
+}
+
 export interface Settings {
 	providers?: Record<string, ProviderConcurrencySettings>;
 	lastChangelogVersion?: string;
@@ -276,6 +281,8 @@ export interface Settings {
 	images?: ImageSettings;
 	lookAt?: LookAtSettings;
 	askUser?: AskUserSettings;
+	/** Sound played when a turn finishes: a shell command, or the bell when the command is empty. */
+	completionSound?: CompletionSoundSettings;
 	jobWidgets?: JobWidgetsSettings;
 	/** Bounds on turns the engine starts without a user message (senpi#2967). */
 	engineTurns?: { maxPerUserInput?: number; maxToolFreePerMinute?: number; maxPerResumeWindow?: number };
@@ -1374,6 +1381,19 @@ export class SettingsManager {
 		};
 	}
 
+	/**
+	 * Completion sound: a shell command run detached when a turn settles, or the terminal bell
+	 * when the command is empty. On by default with a spoken cue on macOS.
+	 */
+	getCompletionSoundSettings(): { enabled: boolean; command: string } {
+		const configured = this.settings.completionSound;
+		const fallback = process.platform === "darwin" ? 'say "mission complete"' : "";
+		return {
+			enabled: typeof configured?.enabled === "boolean" ? configured.enabled : true,
+			command: typeof configured?.command === "string" ? configured.command : fallback,
+		};
+	}
+
 	getAskUserSettings(): { enabled: boolean; timeoutMinutes: number; bell: boolean } {
 		const configured = this.settings.askUser;
 		return {
@@ -2465,7 +2485,8 @@ export class SettingsManager {
 	}
 
 	getHideThinkingBlock(): boolean {
-		return this.settings.hideThinkingBlock ?? false;
+		// Collapsed by default: an expanded thought re-wraps the transcript on every streamed token.
+		return this.settings.hideThinkingBlock ?? true;
 	}
 
 	getSmoothStreaming(): boolean {
@@ -2517,6 +2538,13 @@ export class SettingsManager {
 	setShowCacheMissNotices(show: boolean): void {
 		this.globalSettings.showCacheMissNotices = show;
 		this.markModified("showCacheMissNotices");
+		this.save();
+	}
+
+	setCompletionSoundEnabled(enabled: boolean): void {
+		const current = this.globalSettings.completionSound;
+		this.globalSettings.completionSound = { ...current, enabled };
+		this.markModified("completionSound");
 		this.save();
 	}
 

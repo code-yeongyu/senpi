@@ -76,12 +76,12 @@ describe("live eval rows lead with the cell's summary (senpi#2802)", () => {
 	it("Given a completed cell when its row renders collapsed then it is one line with icon summary status and duration (senpi#2933)", async () => {
 		const lines = render(liveResult({ summary, status: "complete", durationMs: 1_000 }));
 
-		expect(lines).toEqual([expect.stringMatching(/^╶─ ✓ Listing the repo with a shell helper · eval js done · 1s/u)]);
+		expect(lines).toEqual([expect.stringMatching(/^- ✓ Listing the repo with a shell helper · eval js done · 1s/u)]);
 	});
 
 	it("Given a call still streaming with only code when it renders then it shows a headline row instead of failing", async () => {
-		expect(renderCall({ code: "const sh = 1;" })).toEqual(["╶─ ⠙ const sh = 1; · eval"]);
-		expect(renderCall({})).toEqual(["╶─ ⠙ … · eval"]);
+		expect(renderCall({ code: "const sh = 1;" })).toEqual(["- ⠙ const sh = 1; · eval"]);
+		expect(renderCall({})).toEqual(["- ⠙ … · eval"]);
 		expect(renderCall({ code: "const sh = 1;" }, undefined)).toBeDefined();
 	});
 

@@ -10,6 +10,7 @@ import {
 	Text,
 	truncateToWidth,
 } from "@earendil-works/pi-tui";
+import { Chalk } from "chalk";
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
 import { sharedMarkdownTheme, theme } from "../theme/theme.ts";
 import { type AssistantRenderDescriptor, createAssistantRenderDescriptors } from "./assistant-render-descriptors.ts";
@@ -19,6 +20,7 @@ import { createBoundedRenderSignature } from "./render-signature.ts";
 const OSC133_ZONE_START = "\x1b]133;A\x07";
 const OSC133_ZONE_END = "\x1b]133;B\x07";
 const OSC133_ZONE_FINAL = "\x1b]133;C\x07";
+const thoughtMarker = new Chalk({ level: 3 }).hex("#ff8700").bold;
 
 function assertNever(value: never): never {
 	throw new TypeError(`Unexpected assistant render variant: ${String(value)}`);
@@ -214,9 +216,18 @@ export class AssistantMessageComponent extends Container {
 			case "spacer":
 				return new Spacer(1);
 			case "text-md":
-				return new Markdown(descriptor.text, this.outputPad, 0, this.markdownTheme, undefined, {
-					transform: createMarkdownTransform("assistant", this.isStreaming, this.markdownTransformers),
-				});
+				return new Markdown(
+					descriptor.text,
+					this.outputPad,
+					0,
+					this.markdownTheme,
+					// Plain paragraphs are the bulk of a reply; left unstyled they take the terminal's
+					// own foreground, which is not the theme's text colour.
+					{ color: (text: string) => theme.fg("text", text) },
+					{
+						transform: createMarkdownTransform("assistant", this.isStreaming, this.markdownTransformers),
+					},
+				);
 			case "thinking-md":
 				return this.withThinkingToggle(
 					new Markdown(
@@ -239,7 +250,14 @@ export class AssistantMessageComponent extends Container {
 					descriptor,
 				);
 			case "thinking-label":
-				return this.withThinkingToggle(new Text(descriptor.text, this.outputPad, 0), descriptor);
+				return this.withThinkingToggle(
+					new Text(
+						descriptor.text.replace(/\+ Thought|(?<![+])Thought/u, (label) => thoughtMarker(label)),
+						this.outputPad,
+						0,
+					),
+					descriptor,
+				);
 			case "error-text":
 			case "status-text":
 			case "notice-text":

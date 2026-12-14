@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
+import type { LayoutBox, LayoutFrame } from "./layout.ts";
 import { isKeyRelease, matchesKey } from "./keys.ts";
 import {
 	buildKittyGraphicsQuery,
@@ -191,6 +192,16 @@ export function retargetMouseEvent(event: TuiMouseEvent, target: TuiMouseDispatc
 		width: target.width,
 		height: target.height,
 	};
+}
+
+function findLayoutBox(root: LayoutBox | undefined, component: Component): LayoutBox | undefined {
+	if (root === undefined) return undefined;
+	if (root.component === component) return root;
+	for (const child of root.children) {
+		const match = findLayoutBox(child, component);
+		if (match !== undefined) return match;
+	}
+	return undefined;
 }
 
 export interface Component {
@@ -513,6 +524,9 @@ export interface OverlayOptions {
 	/** Maximum height in rows, or percentage of terminal height (e.g., "50%") */
 	maxHeight?: SizeValue;
 
+	/** Anchor the overlay's bottom immediately above this component's visible layout box. */
+	target?: Component;
+
 	// === Positioning - anchor-based ===
 	/** Anchor point for positioning (default: 'center') */
 	anchor?: OverlayAnchor;
@@ -540,6 +554,9 @@ export interface OverlayOptions {
 	visible?: (termWidth: number, termHeight: number) => boolean;
 	/** If true, don't capture keyboard focus when shown */
 	nonCapturing?: boolean;
+	scrim?: boolean;
+	/** Target-anchored overlay: use the terminal's remaining width instead of the target's clipped width. */
+	fullWidth?: boolean;
 }
 
 /** Options for {@link OverlayHandle.unfocus}. */
@@ -2158,6 +2175,7 @@ export abstract class TuiBase extends Container {
 		overlayHeight: number,
 		termWidth: number,
 		termHeight: number,
+		frame?: LayoutFrame,
 	): { width: number; row: number; col: number; maxHeight: number | undefined } {
 		const opt = options ?? {};
 
@@ -2174,6 +2192,34 @@ export abstract class TuiBase extends Container {
 		// Available space after margins
 		const availWidth = Math.max(1, termWidth - marginLeft - marginRight);
 		const availHeight = Math.max(1, termHeight - marginTop - marginBottom);
+
+		// A target-anchored overlay sits immediately above the target's visible box.
+		if (opt.target !== undefined) {
+			const box = findLayoutBox(frame?.root, opt.target);
+			const rect = box?.clip ?? box?.rect;
+			if (rect !== undefined && rect.width > 0 && rect.height > 0) {
+				const outer = box?.rect;
+				const widthLimit = opt.fullWidth
+					? Math.max(1, termWidth - marginRight - rect.x)
+					: outer
+						? Math.max(1, outer.width - Math.max(0, rect.x - outer.x))
+						: rect.width;
+				const requestedWidth = parseSizeValue(opt.width, termWidth) ?? rect.width;
+				const width = Math.max(1, Math.min(requestedWidth, widthLimit, availWidth));
+				const requestedMax = parseSizeValue(opt.maxHeight, termHeight) ?? Number.MAX_SAFE_INTEGER;
+				const maxHeight = Math.max(0, Math.min(requestedMax, rect.y - marginTop));
+				const effectiveHeight = Math.min(overlayHeight, maxHeight);
+				const row = Math.max(marginTop, rect.y - effectiveHeight);
+				const col = opt.fullWidth
+					? Math.max(marginLeft, rect.x)
+					: Math.max(marginLeft, Math.min(rect.x, termWidth - marginRight - width));
+				return { width, row, col, maxHeight };
+			}
+			// A target with no visible box (scrolled out of its clip, or rendered empty) has no
+			// anchor: suppress the overlay instead of falling back to a centered placement.
+			const fallbackWidth = Math.max(1, Math.min(parseSizeValue(opt.width, termWidth) ?? 1, availWidth));
+			return { width: fallbackWidth, row: marginTop, col: marginLeft, maxHeight: 0 };
+		}
 
 		// === Resolve width ===
 		let width = parseSizeValue(opt.width, termWidth) ?? Math.min(80, availWidth);
@@ -2288,12 +2334,16 @@ export abstract class TuiBase extends Container {
 	}
 
 	/** Composite all overlays into content lines (sorted by focusOrder, higher = on top). */
-	protected compositeOverlays(lines: string[], termWidth: number, termHeight: number): string[] {
+	protected compositeOverlays(lines: string[], termWidth: number, termHeight: number, frame?: LayoutFrame): string[] {
 		if (this.overlayStack.length === 0) {
 			this.renderedOverlayLayouts = [];
 			return lines;
 		}
 		const result = [...lines];
+		const visibleEntries = this.overlayStack.filter((e) => this.isOverlayVisible(e));
+		const scrimOrder = visibleEntries
+			.filter((entry) => entry.options?.scrim)
+			.reduce((order, entry) => Math.max(order, entry.focusOrder), -1);
 
 		for (const entry of this.overlayStack) entry.bounds = undefined;
 
@@ -2301,14 +2351,13 @@ export abstract class TuiBase extends Container {
 		const rendered: { entry: OverlayStackEntry; overlayLines: string[]; row: number; col: number; w: number }[] = [];
 		let minLinesNeeded = result.length;
 
-		const visibleEntries = this.overlayStack.filter((e) => this.isOverlayVisible(e));
 		visibleEntries.sort((a, b) => a.focusOrder - b.focusOrder);
 		for (const entry of visibleEntries) {
 			const { component, options } = entry;
 
 			// Get layout with height=0 first to determine width and maxHeight
 			// (width and maxHeight don't depend on overlay height)
-			const { width, maxHeight } = this.resolveOverlayLayout(options, 0, termWidth, termHeight);
+			const { width, maxHeight } = this.resolveOverlayLayout(options, 0, termWidth, termHeight, frame);
 
 			// Render component at calculated width
 			let overlayLines = component.render(width);
@@ -2319,7 +2368,7 @@ export abstract class TuiBase extends Container {
 			}
 
 			// Get final row/col with actual overlay height
-			const { row, col } = this.resolveOverlayLayout(options, overlayLines.length, termWidth, termHeight);
+			const { row, col } = this.resolveOverlayLayout(options, overlayLines.length, termWidth, termHeight, frame);
 			entry.bounds = { row, col, width, height: overlayLines.length };
 
 			rendered.push({ entry, overlayLines, row, col, w: width });
@@ -2344,6 +2393,30 @@ export abstract class TuiBase extends Container {
 		}
 
 		const viewportStart = Math.max(0, workingHeight - termHeight);
+		const scrim = rendered.find(({ entry }) => entry.focusOrder === scrimOrder);
+		if (scrim) {
+			// Layer model: background -> full-screen scrim -> modal. Dim every viewport row once,
+			// full width, so nothing outside the modal can stay bright — logo, side panel, and the
+			// area left/right of the modal included. Reconstructing the dimmed area geometrically
+			// from the modal rectangle left a bright band that followed any layout mismatch.
+			const modalLeft = Math.max(0, Math.min(scrim.col, termWidth));
+			const modalRight = Math.max(modalLeft, Math.min(scrim.col + scrim.w, termWidth));
+			const scrimTop = viewportStart + scrim.row;
+			const scrimBottom = scrimTop + scrim.overlayLines.length;
+			for (let row = viewportStart; row < Math.min(result.length, viewportStart + termHeight); row++) {
+				const dimmed = TuiBase.scrim(result[row] ?? "");
+				if (row < scrimTop || row >= scrimBottom) {
+					result[row] = dimmed;
+					continue;
+				}
+				// Opaque modal backing: clear only the modal rectangle, keep the dimmed prefix/suffix as-is.
+				const prefix = sliceByColumn(dimmed, 0, modalLeft, true);
+				const suffix = sliceByColumn(dimmed, modalRight, Math.max(0, termWidth - modalRight), true);
+				const prefixPad = " ".repeat(Math.max(0, modalLeft - visibleWidth(prefix)));
+				const modalPad = " ".repeat(Math.max(0, modalRight - modalLeft));
+				result[row] = `${prefix}${prefixPad}${modalPad}${suffix}`;
+			}
+		}
 
 		// Composite each overlay
 		for (const { overlayLines, row, col, w } of rendered) {
@@ -2361,6 +2434,28 @@ export abstract class TuiBase extends Container {
 
 		return result;
 	}
+
+	/**
+	 * Paint a scrimmed background row. Terminal faint (SGR 2) alone is unreliable — JetBrains
+	 * and others ignore it — so the row's own SGR is stripped and the text repainted gray,
+	 * which dims bright white and coloured text even when faint is dropped.
+	 */
+	private static scrim(line: string): string {
+		if (line.length === 0) return line;
+		const resetAt = line.lastIndexOf(TUI.SEGMENT_RESET);
+		const tail = resetAt < 0 ? "" : line.slice(resetAt);
+		const tailClose = tail.slice(0, TUI.SEGMENT_RESET.length);
+		const body = resetAt < 0 ? line : line.slice(0, resetAt);
+		// Dim the whole row: a composited line can carry visible text after its last segment reset,
+		// and leaving that part untouched is the bright band the scrim exists to remove.
+		const text = `${body}${tail.slice(TUI.SEGMENT_RESET.length)}`.replace(TuiBase.SGR_PATTERN, "");
+		if (text.length === 0) return tail;
+		return `${TuiBase.SCRIM_STYLE}${text}${TuiBase.SCRIM_STYLE_END}${tailClose}`;
+	}
+
+	private static readonly SGR_PATTERN = /\x1b\[[\d;:]*m/gu;
+	private static readonly SCRIM_STYLE = "\x1b[2m\x1b[38;5;240m";
+	private static readonly SCRIM_STYLE_END = "\x1b[22m\x1b[39m";
 
 	private static readonly SEGMENT_RESET = "\x1b[0m\x1b]8;;\x07";
 	private static readonly NORMALIZE_MEMO_MIN = 4096;
