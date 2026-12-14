@@ -24,7 +24,7 @@ function fixture() {
 	const mcpRegistry = new HostMcpRegistry();
 	cleanup.push(() => mcpRegistry.dispose());
 	const server = { ...stdioServer(["--tools", "1"]), lifecycle: "eager" };
-	async function worker(cwd = root.cwd) {
+	async function worker(cwd = root.cwd, env?: Record<string, string>) {
 		const service = new McpService({ mcpRegistry });
 		cleanup.push(() => service.dispose("quit"));
 		const pi = Object.assign(fakePi(), { sessionKind: "worker" as const });
@@ -32,7 +32,7 @@ function fixture() {
 			{ type: "session_start", reason: "startup" },
 			{ cwd, isProjectTrusted: () => true },
 			pi,
-			{ agentDir: root.agentDir },
+			{ agentDir: root.agentDir, env },
 		);
 		expect(await service.whenAttachSettled(10_000)).toBe("settled");
 		return service;
@@ -134,4 +134,16 @@ describe("task workers in one RPC host", () => {
 		expect(requiredPid(first, "fx")).not.toBe(requiredPid(elsewhere, "fx"));
 		expect(requiredPid(first, "private")).not.toBe(requiredPid(second, "private"));
 	});
+
+	it.each([{ $env: "SESSION_ID" }, { $concat: ["prefix-", { $env: "SESSION_ID" }] }])(
+		"keeps structured session references private even with identical resolved values (%j)",
+		async (reference) => {
+			const { root, server, worker } = fixture();
+			setConfig(root, { fx: { ...server, env: { PROJECT_CWD: root.cwd, LABEL: reference } } });
+			const env = { SESSION_ID: "same" };
+			const a = await worker(root.cwd, env);
+			const b = await worker(root.cwd, env);
+			expect(requiredPid(a, "fx")).not.toBe(requiredPid(b, "fx"));
+		},
+	);
 });

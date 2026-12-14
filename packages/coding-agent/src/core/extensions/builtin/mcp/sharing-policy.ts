@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { getConfigValueEnvVarNames } from "../../../resolve-config-value.ts";
 import type { McpServerDeclaration } from "./config-schema.ts";
 import type { ServerConnectionOptions } from "./connection-types.ts";
 
@@ -18,9 +19,13 @@ export function inheritMcpSharingScope(source: McpServerDeclaration, target: Mcp
 export function mcpSharingScope(config: McpServerDeclaration, cwd?: string): SharingScope {
 	if (config.type === "http") return "host";
 	const inherited = sessionDependent.get(config);
-	const keys = Object.keys(config.env ?? {});
 	const values = [config.command, ...(config.args ?? []), ...Object.values(config.env ?? {})];
-	const inputs = [...values, config.cwd];
+	const inputs = [...values, config.cwd, ...Object.values(config.headers ?? {}), config.oauth?.clientSecret];
+	// Structured references lose their variable names when a connection generation resolves them.
+	const keys = Object.keys(config.env ?? {});
+	for (const input of inputs) {
+		if (typeof input === "object") keys.push(...getConfigValueEnvVarNames(input));
+	}
 	if (
 		inherited === "session" ||
 		keys.some((key) => /session/i.test(key)) ||
