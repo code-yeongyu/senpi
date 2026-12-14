@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHostDaemonPaths, generationPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { readHostRegistration } from "../../../src/modes/rpc/host-daemon-registration.ts";
+import { readHostOwner } from "../../../src/modes/rpc/host-daemon-state.ts";
 import { STOP_WAIT_BUDGET_MS } from "../../../src/modes/rpc/host-ensure-stop.ts";
+import { readAllHostStatus } from "../../../src/modes/rpc/host-status-all.ts";
 import {
 	type GenerationScratch,
 	generationEnv,
@@ -161,6 +163,44 @@ afterEach(async () => {
 
 // #3272: a shard whose only remaining client is its own session must not hold itself alive.
 describe.skipIf(process.platform === "win32")("RPC host self-client (#3272)", () => {
+	// #8645: a client that returns to observation after closing its last worker holds no lease.
+	it("reports an ownerless host as reclaimable and exits with a former worker client still subscribed", async () => {
+		const qa = generationScratch("watch");
+		roots.push(qa);
+		writeRpcModelsJson(qa.agentDir, "http://127.0.0.1:1");
+		const owner = await caller(qa, "caller", "", 600_000);
+		const paths = createHostDaemonPaths({ socket: qa.socket, agentDir: qa.agentDir });
+		const registration = await readHostRegistration(paths);
+		if (!registration) throw new Error("missing generation");
+		expect((await readHostOwner(generationPaths(paths, registration.instanceId).dir))?.pid).toBe(owner.pid);
+		const watcher = await JsonlPeer.connect(qa.socket);
+		peers.push(watcher);
+		const sessionId = openedSessionId(
+			await watcher.request({ id: "open", type: "open_session", cwd: qa.cwd, kind: "worker" }),
+		);
+		await exitOwner(qa, owner);
+		const status = async () => (await readAllHostStatus({ agentDir: qa.agentDir, includeWorkers: true }))[0];
+		const attached = await status();
+		expect(attached).toMatchObject({ alive: true, sessions: { foreign_attached: 1 } });
+		expect(attached).not.toMatchObject({ reclaimable: true });
+		expect(await watcher.request({ id: "close", type: "close_session", sessionId })).toMatchObject({
+			success: true,
+		});
+		expect(
+			await watcher.request({
+				id: "watch",
+				type: "subscribe_sessions",
+				observe: true,
+				sessions: "all",
+				include_workers: true,
+				mirror: "all",
+			}),
+		).toMatchObject({ success: true });
+		const result = await status();
+		await processes.allGone();
+		expect(result).toMatchObject({ alive: true, reclaimable: true, reclaim_reason: "owner_gone" });
+		expect(await readHostRegistration(paths)).toBeUndefined();
+	});
 	it(
 		"exits after its owner is gone when only its own session is still connected",
 		async () => {

@@ -3961,14 +3961,19 @@ predate the field ignore it.
 An attached connection whose sessions on the host have ALL closed stops keeping it open (oh-my-openagent#14272): a
 parent that keeps its task-shard connection after its last session there closed no longer keeps a 0-session host
 alive, and the window starts when that session closes. A connection that never held a session still counts as
-before (an ensure's attach hold, a client about to open), as does any connection with an open or a command in flight;
+before (an ensure's attach hold, a client about to open), as does any connection with an open or a non-observing command in flight;
 attaching (the first non-observing line) restarts the window. The supervisor proxies bytes and cannot see sessions, so its observer
 connection sends `{"type": "watch_host_occupancy", "observe": true}` (an observing read with no response) and the
 host answers on that connection with `{"type": "host_occupancy", "holders": <n>}`, the number of attached
 connections that still occupy it, at once and again on every change; the supervisor counts at most that many attached
 clients, plus held observers. Until the host has answered, and while the observer connection is unhealthy, every
 attached client counts, as before. While a supervisor watches, the host's own empty exit stays with the supervisor.
-The owner-death quiescence check still counts every attached client. The supervisor learns about turns through
+The owner-death check uses the same holders. After the last close, marked observing reads on that socket
+do not restart either window. An explicit `hold_host` lease still counts until released or disconnected.
+When the bound owner is gone and the supervisor sees no remaining lease or work, `host status --all`
+shows `reclaimable: true` and `reclaim_reason: "owner_gone"` during the exit grace period. The supervisor
+rechecks ownership and activity before exiting. The report does not authorize `gc` to stop a live process.
+The supervisor learns about turns through
 its observer connection to the host; while that connection is unhealthy it cannot see turns, so it treats activity as
 unknown and keeps the host open as if a turn were running — but only for one idle window, during which it keeps
 reconnecting. An observer that stays unhealthy for longer than the window stops counting as busy, and the connection
