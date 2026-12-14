@@ -101,7 +101,8 @@ it("list_sessions carries the takeover in progress as handover, and drops it onc
 		});
 		router.setInheritedHandover(undefined);
 		const ready = await router.handle({ id: "ready", type: "get_protocol_info" });
-		expect(ready).toMatchObject({ success: true, data: { restoring: false } });
+		expect(ready).toMatchObject({ success: true, data: { mode: "multi" } });
+		expect(ready).not.toHaveProperty("data.restoring");
 		const after = await router.handle({ id: "list-2", type: "list_sessions" });
 		expect(after?.success === true && "data" in after ? after.data : undefined).not.toHaveProperty("handover");
 	} finally {

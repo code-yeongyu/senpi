@@ -1795,8 +1795,8 @@ for its child to exit, even if the child no longer responds. `senpi host status`
 and `status --all` expose the same `lifecycle` field (`null` for an older or
 unreachable host). They report `restoring` instead of `ready` while `list_sessions`
 reports pending inherited sessions or a draining predecessor. If the listing does
-not answer, status uses the multi-session host's `get_protocol_info.restoring`
-boolean instead. The successor still accepts connections and work for live sessions
+not answer, status uses `restoring: true` from `get_protocol_info` instead. This
+field is absent outside takeover. The successor still accepts work for live sessions
 during restore. A connection made after stopping began is answered two reads:
 `get_protocol_info` (`lifecycle: "stopping"`) and `list_sessions`, which the
 supervisor reads from its child over the link it opened at startup, so a stop
