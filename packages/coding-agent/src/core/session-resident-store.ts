@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { SessionEntryPager } from "./session-entry-file.ts";
 import { transformJson } from "./session-resident-json.ts";
@@ -39,6 +40,9 @@ export class ResidentStringStore {
 	private blobsDir?: () => string | undefined;
 	// The opened file's pages (senpi#3968), for the stats: their tokens are read back only by an awaited session read.
 	private pages: SessionEntryPager | undefined;
+	// Bumped by clear(): an asynchronous spill started before it stops instead of writing into the next backing.
+	private generation = 0;
+	private spillSequence = 0;
 
 	constructor(options: ResidentStringStoreOptions = {}) {
 		this.maxBytes = options.maxBytes ?? DEFAULT_RESIDENT_STRING_BUDGET_BYTES;
@@ -55,6 +59,7 @@ export class ResidentStringStore {
 	}
 
 	clear(): void {
+		this.generation++;
 		this.pages = undefined;
 		this.strings.clear();
 		this.accounting.reset();
@@ -85,6 +90,33 @@ export class ResidentStringStore {
 		}
 	}
 
+	/**
+	 * Spills the strings `ids` names (the ones `externalizeCopy` recorded) without blocking the session path
+	 * (senpi#3993): each blob is written asynchronously, and a string leaves memory only once its blob is on disk, so
+	 * until then its token still resolves from memory. A failed write or a `clear()` meanwhile ends the spill and the
+	 * rest stays resident, as a failed eviction leaves it. Never rejects.
+	 */
+	async spillResidentAsync(ids: ReadonlySet<string>): Promise<void> {
+		const dir = this.blobsDir?.();
+		if (!dir || ids.size === 0) return;
+		const generation = this.generation;
+		try {
+			await mkdir(dir, { recursive: true });
+		} catch {
+			return;
+		}
+		for (const id of ids) {
+			const text = this.strings.get(id);
+			if (text === undefined) continue;
+			if (!(await this._writeBlobAsync(dir, id, text)) || this.generation !== generation) return;
+			// Read again or written meanwhile: the string may have left memory another way.
+			if (this.strings.get(id) !== text) continue;
+			this.strings.delete(id);
+			this.accounting.removed(text);
+			this.accounting.evicted(text);
+		}
+	}
+
 	stats(): ResidentStoreStats {
 		const pagedCount = this.pages?.count ?? 0;
 		return {
@@ -94,9 +126,13 @@ export class ResidentStringStore {
 		};
 	}
 
-	/** Strings held in memory and their summed UTF-8 length, kept as strings come and go (no serialization). */
+	/** Strings held in memory and their summed size, kept as strings come and go (no serialization). */
 	size(): ResidentStoreSize {
-		return { entries: this.strings.size, approxBytes: this.accounting.residentBytes };
+		return {
+			entries: this.strings.size,
+			approxBytes: this.accounting.residentBytes,
+			utf8Bytes: this.accounting.residentUtf8Bytes,
+		};
 	}
 
 	externalize<T>(value: T): T {
@@ -136,19 +172,56 @@ export class ResidentStringStore {
 		this.tokenFree.add(value);
 	}
 
+	/** `value` holds resident tokens again, so `materialize` hydrates it instead of returning it as is. */
+	forgetTokenFree(value: object): void {
+		this.tokenFree.delete(value);
+	}
+
 	resolvedBlobsDir(): string | undefined {
 		return this.blobsDir?.();
 	}
 
 	/**
-	 * Replace large strings reachable from `value` with resident tokens, mutating
-	 * the object graph in place so consumer-held references stay valid.
+	 * A copy of `value` whose strings of at least `minLength` UTF-16 units are resident tokens, built without writing
+	 * into any array or object of `value`: the containers on the way to a tokenized string are new, every other subtree
+	 * is shared, and `value` itself comes back when nothing qualifies, so a holder of a shared object never sees a token
+	 * (a tool card renders the result array its message holds). Only arrays and plain objects
+	 * are copied; any other object is kept whole. `materializeInPlace` hydrates the copy. `tokenIds` collects the id
+	 * of every string tokenized, for `spillResident`.
 	 */
-	externalizeInPlace(value: unknown): void {
-		this._mutateStringsInPlace(value, new Set(), (text) => this.externalizeString(text));
+	externalizeCopy<T>(value: T, minLength: number = RESIDENT_STRING_MIN_BYTES, tokenIds?: Set<string>): T {
+		return this._externalizeCopy(value, minLength, new Map(), tokenIds) as T;
 	}
 
-	/** Hydrate resident tokens reachable from `value` in place (inverse of externalizeInPlace). */
+	private _externalizeCopy(
+		value: unknown,
+		minLength: number,
+		copies: Map<object, unknown>,
+		tokenIds: Set<string> | undefined,
+	): unknown {
+		if (typeof value === "string") return this.residentToken(value, minLength, tokenIds);
+		if (typeof value !== "object" || value === null) return value;
+		const known = copies.get(value);
+		if (known !== undefined) return known;
+		const prototype: unknown = Object.getPrototypeOf(value);
+		if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) return value;
+		// A cycle back to this container keeps the original; JSON-shaped messages have none.
+		copies.set(value, value);
+		const record = value as Record<string, unknown>;
+		let copy: Record<string, unknown> | undefined;
+		for (const key of Object.keys(record)) {
+			const current = record[key];
+			const next = this._externalizeCopy(current, minLength, copies, tokenIds);
+			if (next === current) continue;
+			copy ??= Array.isArray(value) ? ([...value] as unknown as Record<string, unknown>) : { ...record };
+			copy[key] = next;
+		}
+		const result = copy ?? value;
+		copies.set(value, result);
+		return result;
+	}
+
+	/** Hydrate resident tokens reachable from `value` in place, such as the copies `externalizeCopy` made. */
 	materializeInPlace(value: unknown): void {
 		this._mutateStringsInPlace(value, new Set(), (text) => this.materializeString(text));
 	}
@@ -173,23 +246,31 @@ export class ResidentStringStore {
 	}
 
 	private externalizeString(text: string): string {
-		if (text.length < RESIDENT_STRING_MIN_BYTES || text.startsWith(RESIDENT_STRING_PREFIX)) {
+		const token = this.residentToken(text, RESIDENT_STRING_MIN_BYTES);
+		if (token !== text) this._enforceBudget();
+		return token;
+	}
+
+	/**
+	 * `text`'s resident token, with `text` held in memory under it, or `text` itself when it is shorter than `minLength`
+	 * or already a token. It does no IO, so the budget is the caller's: `externalizeString` enforces it, and an idle
+	 * release spills what it tokenized with `spillResidentAsync`.
+	 */
+	private residentToken(text: string, minLength: number, tokenIds?: Set<string>): string {
+		if (text.length < minLength || text.startsWith(RESIDENT_STRING_PREFIX)) {
 			return text;
 		}
 
 		const id = createHash("sha256").update(text, "utf8").digest("hex");
-		const token = `${RESIDENT_STRING_PREFIX}${id}`;
+		tokenIds?.add(id);
 		if (this.strings.has(id)) {
 			// Map insertion order is the eviction order; a re-externalize refreshes recency.
 			this.strings.delete(id);
-			this.strings.set(id, text);
-			return token;
+		} else {
+			this.accounting.added(text);
 		}
-
 		this.strings.set(id, text);
-		this.accounting.added(text);
-		this._enforceBudget();
-		return token;
+		return `${RESIDENT_STRING_PREFIX}${id}`;
 	}
 
 	private materializeString(text: string, onMissing?: (id: string) => string | undefined): string {
@@ -256,6 +337,28 @@ export class ResidentStringStore {
 		}
 		this.accounting.evicted(text);
 		return true;
+	}
+
+	/** `_writeBlob` without blocking: the same envelope, a temp name of its own, and an existing blob left alone. */
+	private async _writeBlobAsync(dir: string, id: string, text: string): Promise<boolean> {
+		const final = join(dir, `${id}.blob`);
+		if (
+			await stat(final).then(
+				() => true,
+				() => false,
+			)
+		) {
+			return true;
+		}
+		const temp = `${final}.${process.pid}-${++this.spillSequence}.tmp`;
+		try {
+			await writeFile(temp, JSON.stringify({ v: 1, text }), "utf8");
+			await rename(temp, final);
+			return true;
+		} catch {
+			await rm(temp, { force: true }).catch(() => undefined);
+			return false;
+		}
 	}
 
 	private _readBlob(id: string): string | undefined {
