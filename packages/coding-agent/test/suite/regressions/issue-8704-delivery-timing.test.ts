@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, expect, it, vi } from "vitest";
 import { beginDeliveryOperation, deliveryGate, observeSummaryRetries } from "../../../src/core/delivery-timing.ts";
@@ -12,11 +13,13 @@ afterEach(() => {
 function capture() {
 	vi.stubEnv("SENPI_DELIVERY_TIMING", "1");
 	const lines: string[] = [];
-	const write = process.stderr.write.bind(process.stderr);
-	vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
-		if (typeof chunk !== "string" || !chunk.startsWith("senpi delivery-timing ")) return write(chunk);
+	const write = fs.writeSync;
+	vi.spyOn(fs, "writeSync").mockImplementation((fd, chunk, ...args) => {
+		if (fd !== 2 || typeof chunk !== "string" || !chunk.startsWith("senpi delivery-timing ")) {
+			return Reflect.apply(write, fs, [fd, chunk, ...args]);
+		}
 		lines.push(chunk.slice("senpi delivery-timing ".length).trim());
-		return true;
+		return chunk.length;
 	});
 	return lines;
 }

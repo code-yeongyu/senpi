@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import fs from "node:fs";
 import type { RetryCallbacks } from "@earendil-works/pi-ai";
 import { envValue } from "./brand.ts";
 
@@ -24,8 +25,11 @@ function start(phase: Phase): () => void {
 }
 
 function write(line: string): void {
+	// The supervised stream decorates writes with time and process identity.
+	// Write only our short record to fd 2; a broken pipe then fails here,
+	// not in a later stream error shared with ordinary stderr users.
 	try {
-		process.stderr.write(`senpi delivery-timing ${line}\n`);
+		fs.writeSync(2, `senpi delivery-timing ${line}\n`);
 	} catch {
 		// A closed diagnostic stream must not change delivery custody or mask an abort.
 	}
