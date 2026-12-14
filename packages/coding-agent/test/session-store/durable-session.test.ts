@@ -147,6 +147,27 @@ describe("a SessionManager bound to the durable store (S20b)", () => {
 		expect(readFileSync(fileOf(session), "utf8")).toBe(image);
 	});
 
+	// senpi#8483: a bind racing an append must not replace the full store with the compacted tail.
+	it("preserves every original row when a custody append races binding a compacted session", async () => {
+		const session = SessionManager.create(dir, dir);
+		session.appendMessage(userMsg("before the window"));
+		session.appendCustomEntry("session-lifecycle", { seq: 1 });
+		const keep = session.appendMessage(assistantMsg("kept reply"));
+		session.appendCompaction("summary", keep, 42);
+		const path = fileOf(session);
+		const prefix = readFileSync(path, "utf8");
+
+		const bound = session.bindDurableStore({ store: openMemoryStore(medium), epoch: 1 });
+		const custody = session.appendCustomEntry("work-custody", { id: "delivery" });
+		await bound;
+		await session.settleDurableProjection();
+
+		const image = await storeImage(session.getSessionId());
+		expect(image).toBe(readFileSync(path, "utf8"));
+		expect(image.startsWith(prefix)).toBe(true);
+		expect(SessionManager.open(path).getLeafId()).toBe(custody);
+	});
+
 	it("refuses to attach the binding when the manager moved to a new session while the bind was pending", async () => {
 		const session = SessionManager.create(dir, dir);
 		session.appendMessage(userMsg("old question"));

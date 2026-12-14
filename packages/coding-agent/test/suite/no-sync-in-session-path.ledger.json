@@ -160,13 +160,6 @@
 		{
 			"file": "src/core/session-file-replace.ts",
 			"api": "writeFileSync",
-			"symbol": "rewriteInPlace",
-			"count": 1,
-			"note": "DELIBERATE transcript path: the pre-atomic in-place whole-transcript rewrite (session-scale), taken only when the session directory refuses the temp file (EACCES/EPERM/EROFS)"
-		},
-		{
-			"file": "src/core/session-file-replace.ts",
-			"api": "writeFileSync",
 			"symbol": "writeDurably",
 			"count": 1,
 			"note": "DELIBERATE transcript path: whole transcript written to a temp file and renamed over the session file (session-scale, MB on long sessions), reached from SessionManager._rewriteFile on open-time migration, empty-file init, caller-id create, and branched-session create"

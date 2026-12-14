@@ -146,22 +146,26 @@ describe("SessionManager whole-file rewrite", () => {
 		expect(tempFilesIn(dir)).toEqual([]);
 	});
 
+	// senpi#8483: opening the original with "w" would destroy it before the first migration write.
 	it.skipIf(!POSIX_PERMISSIONS_APPLY)(
-		"migrates a writable transcript in place when its directory refuses new files",
+		"preserves a writable transcript until its directory permits an atomic migration",
 		() => {
-			// Given a writable version-2 transcript inside a directory that takes no new entries
+			const original = readFileSync(file);
 			chmodSync(dir, 0o555);
 			try {
-				// When opening it runs the version migration
 				const session = SessionManager.open(file, dir);
-
-				// Then it migrates exactly as the in-place rewrite did, with nothing left beside it
 				expect(session.getHeader()?.version).toBe(3);
-				expect(readFileSync(file, "utf8")).toBe(migratedV2());
+				expect(() => session.appendCustomEntry("note", {})).toThrow("Session migration deferred");
+				expect(readFileSync(file)).toEqual(original);
 				expect(tempFilesIn(dir)).toEqual([]);
+				session.dispose();
 			} finally {
 				chmodSync(dir, 0o755);
 			}
+			const reopened = SessionManager.open(file, dir);
+			expect(reopened.getHeader()?.version).toBe(3);
+			expect(readFileSync(file, "utf8")).toBe(migratedV2());
+			expect(tempFilesIn(dir)).toEqual([]);
 		},
 	);
 

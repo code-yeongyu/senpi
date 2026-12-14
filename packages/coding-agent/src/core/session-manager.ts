@@ -25,7 +25,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "fs";
-import { appendFile, type FileHandle, mkdir, open, readdir, rm } from "fs/promises";
+import { type FileHandle, mkdir, open, readdir } from "fs/promises";
 import { basename, join, resolve } from "path";
 import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
@@ -78,7 +78,7 @@ import {
 } from "./session-file-identity.ts";
 import { archivedFlagOf } from "./session-archived.ts";
 import { NOT_SETTLED, type SessionSettled, settledStateOf } from "./session-settled.ts";
-import { replaceFileAtomically } from "./session-file-replace.ts";
+import { replaceFileAtomically, SessionStagingError } from "./session-file-replace.ts";
 import { type HistoryReducer, HistoryReductions, LoadFolds } from "./session-history-reduce.ts";
 import type { SpawnedBy } from "./session-lifecycle-types.ts";
 import { engineBuildIdentity } from "./engine-build-identity.ts";
@@ -98,6 +98,7 @@ import type { SessionOwnership } from "./session-move/ownership.ts";
 import { SessionWriteGuard } from "./session-move/write-guard.ts";
 import { type ResidentStoreStats, ResidentStringStore } from "./session-resident-store.ts";
 import { OwnedAppend } from "./session-owned-append.ts";
+import { discardUnchangedTranscript } from "./session-discard.ts";
 import { SessionWriteFence } from "./session-write-fence.ts";
 import {
 	DurableSessionBinding,
@@ -1268,6 +1269,17 @@ function isConversationEntry(entry: FileEntry): boolean {
 	return entry.type === "message" && (entry.message.role === "user" || entry.message.role === "assistant");
 }
 
+export class SessionHeaderError extends Error {
+	readonly recoverable = true;
+	readonly sessionFile: string;
+
+	constructor(sessionFile: string) {
+		super(`Session file is not a valid ${APP_NAME} session: ${sessionFile}. Missing or invalid header; restore a backup or fork the remaining entries.`);
+		this.name = "SessionHeaderError";
+		this.sessionFile = sessionFile;
+	}
+}
+
 export class SessionManager {
 	private sessionId: string = "";
 	private sessionFile: string | undefined;
@@ -1280,13 +1292,14 @@ export class SessionManager {
 	private readonly writeFence = new SessionWriteFence();
 	// S20b: set by bindDurableStore; every write then commits to the store before its JSONL projection.
 	private durable: DurableSessionBinding | undefined;
-	private bindPending = false;
-	private bindRaced = false;
+	// Exact lines appended during import, before a compaction can drop or relink their entries.
+	private bindingTail: StoredEntry[] | undefined;
 	private readonly projectionWarningListeners = new Set<(warning: ProjectionWarning) => void>();
 	private flushed: boolean = false;
 	private headerWrite: Promise<void> | undefined;
 	// The file persistHeaderNow() created in this process; only it may be discarded on close (senpi#3263).
 	private ownedHeaderFile: string | undefined;
+	private deferredMigration: string | undefined;
 	// Set when an append to the flushed file failed and may have left a partial last line.
 	private tailMayBeTorn = false;
 	/** Why the tail may be torn, for the notice the person gets when it is set aside. */
@@ -1430,7 +1443,7 @@ export class SessionManager {
 		);
 		if (fileEntries.length === 0) {
 			if (statSync(this.sessionFile).size === 0) return;
-			throw new Error(`Session file is not a valid ${APP_NAME} session: ${this.sessionFile}`);
+			throw new SessionHeaderError(this.sessionFile);
 		}
 		this._setSessionFile(this.sessionFile, fileEntries);
 		this._journalReplace();
@@ -1516,21 +1529,14 @@ export class SessionManager {
 			reserveSessionWrite(resolvedFile);
 			this.writeFence.opened(resolvedFile);
 		}
-		const recoveryCause = this.sessionFile === resolvedFile && this.tailMayBeTorn ? this.tornTailCause : "unknown";
-		this.tailMayBeTorn = false;
-		this.tornTailCause = "unknown";
+		if (this.sessionFile !== resolvedFile) this.tailMayBeTorn = false;
 		this.sessionFile = resolvedFile;
 		this.transcriptFile.reset();
 		this.mirrorTrimmed = false;
 		this.trimmedIds.clear();
 		this.residentStore.clear();
 		this.callKeys.clear();
-		if (existsSync(resolvedFile)) {
-			// This process opens the session for append; a final line torn by an interrupted write is set aside now
-			// (senpi#4295: every open path, `-c` included), never from read-only loadEntriesFromFile callers.
-			if (this.persist) this._settleFinalLine(resolvedFile, recoveryCause);
-			return resolvedFile;
-		}
+		if (existsSync(resolvedFile)) return resolvedFile;
 		// Same here: the explicit path from --session stays the only granted one.
 		// The file does not exist yet, so this open CREATES the session: a caller-supplied
 		// id is the session's identity from here on. An EXISTING file never reaches this
@@ -1558,7 +1564,7 @@ export class SessionManager {
 		// non-empty but did not parse as a pi session, fail without modifying it.
 		if (entries.length === 0) {
 			if (statSync(sessionFile).size > 0) {
-				throw new Error(`Session file is not a valid ${APP_NAME} session: ${sessionFile}`);
+				throw new SessionHeaderError(sessionFile);
 			}
 			// The explicit path is already granted above and keeps being written here:
 			// allocating a second path would take a grant no writer ever uses.
@@ -1569,9 +1575,11 @@ export class SessionManager {
 			return false;
 		}
 
-		// A file-backed load keeps the reader contract: an entry set without a header
-		// adopts a fresh id in memory instead of creating a replacement session file
-		// (which `_loadEntries`' header-less branch would do for ingested entries).
+		// Repair a torn tail only after the loader accepted the header. Even adding a newline would
+		// change a rejected file that the caller may still be able to recover.
+		const cause = this.tailMayBeTorn ? this.tornTailCause : "unknown";
+		this.tailMayBeTorn = false;
+		if (this.persist) this._settleFinalLine(sessionFile, cause);
 		this.fileEntries = entries;
 		this.callKeys.adopt(entries);
 
@@ -1582,8 +1590,15 @@ export class SessionManager {
 		// evicts, so clearing them bounds the directory to one process lifetime.
 		this._releaseBlobsDirUnlessShared();
 
+		this.deferredMigration = undefined;
 		if (migrateToCurrentVersion(this.fileEntries) && this.writeGuard.isWritable(this.fileEntries)) {
-			this._rewriteFile();
+			try {
+				this._rewriteFile();
+			} catch (error) {
+				if (!(error instanceof SessionStagingError)) throw error;
+				// Readers can use the migrated view, but its generated IDs may not exist on disk yet.
+				this.deferredMigration = sessionFile;
+			}
 		}
 		return true;
 	}
@@ -1659,6 +1674,7 @@ export class SessionManager {
 			parentSession: options?.parentSession,
 			...(options?.spawnedBy ? { spawnedBy: options.spawnedBy } : {}),
 		};
+		this.deferredMigration = undefined;
 		this.fileEntries = [header];
 		this.callKeys.clear();
 		this.transcriptFile.reset();
@@ -1794,11 +1810,11 @@ export class SessionManager {
 	private _rewriteFile(): void {
 		const sessionFile = this.persistedFile();
 		if (!sessionFile) return;
+		this._assertCompleteTranscript();
 		this.writeGuard.assertRewritable(this.fileEntries, sessionFile);
 		this.writeFence.assertOwned(sessionFile);
 		reserveSessionWrite(sessionFile);
 		const durable = this.durable;
-		if (this.bindPending) this.bindRaced = true;
 		if (durable) {
 			durable.commitRewrite(this._headerLine(), this._storedEntries(this.fileEntries));
 			if (durable.projectionStale()) {
@@ -2008,7 +2024,7 @@ export class SessionManager {
 		const sessionFile = this.persistedFile();
 		if (!sessionFile || this.flushed) return this.headerWrite ?? this.transcriptFile.ready;
 		const durable = this.durable;
-		if (this.bindPending) this.bindRaced = true;
+		this._assertCompleteTranscript();
 		if (durable && this.headerWrite === undefined) {
 			try {
 				durable.commitRewrite(this._headerLine(), this._storedEntries(this.fileEntries));
@@ -2066,8 +2082,15 @@ export class SessionManager {
 		const sessionFile = this.persistedFile();
 		if (!sessionFile || !this.flushed) return false;
 		if (this.ownedHeaderFile !== sessionFile) return false;
-		if (!this.fileEntries.every(isDisposableEntry)) return false;
-		await rm(sessionFile, { force: true });
+		if (this.mirrorTrimmed || !this.fileEntries.every(isDisposableEntry)) return false;
+		if (hasOtherLiveSessionWriter(sessionFile, this)) return false;
+		const generation = this.mutationCount;
+		const discarded = await discardUnchangedTranscript(
+			sessionFile,
+			this.fileEntries,
+			() => this.sessionFile === sessionFile && this.mutationCount === generation && !hasOtherLiveSessionWriter(sessionFile, this),
+		);
+		if (!discarded || this.sessionFile !== sessionFile) return false;
 		this.ownedHeaderFile = undefined;
 		this.flushed = false;
 		this.transcriptFile.reset();
@@ -2095,16 +2118,20 @@ export class SessionManager {
 			}
 			handle = undefined;
 			await closing.close();
-			// Entries persisted while the handle closed: append until a pass finds nothing new.
-			while (written < entries.length && this.sessionFile === sessionFile && this.fileEntries === entries) {
+		} catch (error) {
+			return discardFailedFirstFlushAsync(sessionFile, handle, error);
+		}
+		// Once the original handle closed, another writer may own this path. Never create or remove
+		// it on a late append failure.
+		while (written < entries.length && this.sessionFile === sessionFile && this.fileEntries === entries) {
+			const late = await open(sessionFile, constants.O_WRONLY | constants.O_APPEND);
+			try {
 				const batch = entries.slice(written);
 				written += batch.length;
-				await appendFile(sessionFile, serialize(batch));
+				await late.writeFile(serialize(batch));
+			} finally {
+				await late.close();
 			}
-		} catch (error) {
-			// This write created the file: a part-written one would fail every later first flush with
-			// EEXIST while the entries it was carrying stayed in memory only. Nothing counts as flushed yet.
-			return discardFailedFirstFlushAsync(sessionFile, handle, error);
 		}
 		// Synchronous with the last check above: no entry can land between it and the flag.
 		if (this.sessionFile === sessionFile && this.fileEntries === entries && written === entries.length) {
@@ -2220,17 +2247,18 @@ export class SessionManager {
 	_persist(entry: SessionEntry): string | undefined {
 		const sessionFile = this.persistedFile();
 		if (!sessionFile) return;
+		if (this.deferredMigration === sessionFile) {
+			throw new Error("Session migration deferred. Restore directory write access and reopen before appending.");
+		}
 		this.writeGuard.assertWritable(this.fileEntries, entry, sessionFile);
 		this.writeFence.assertOwned(sessionFile);
 		reserveSessionWrite(sessionFile);
 		// S20b: while bound, the store takes each entry first (a refusal throws here, nothing taken); today's file write
 		// below is then its projection, and a failure there is a projection warning, never the caller's error.
 		const durable = this.durable;
-		if (this.bindPending) this.bindRaced = true;
 
+		const bound = this.flushed && durable ? this._commitBoundAppend(durable, entry) : undefined;
 		if (this.flushed) {
-			// Bound: the store takes the entry before any file work; a refusal throws here and nothing was taken.
-			const bound = durable ? this._commitBoundAppend(durable, entry) : undefined;
 			if (durable && bound && durable.projectionStale()) {
 				durable.scheduleRepair(sessionFile);
 				return bound.line;
@@ -2246,47 +2274,36 @@ export class SessionManager {
 					return bound.line;
 				}
 			}
-			const bytes = bound?.line ?? this._transcriptEntryBytes(entry);
-			try {
-				appendFileSync(sessionFile, `${bytes}\n`);
-			} catch (error) {
-				this.tailMayBeTorn = true;
-				this.tornTailCause = sessionRecoveryCause(error);
-				if (!durable || !bound) throw error;
-				durable.projectionFailed(sessionFile, error);
-				return bytes;
+		} else {
+			const durableLifecycle = entry.type === "custom" && LIFECYCLE_ENTRY_TYPES.has(entry.customType);
+			if (!isConversationEntry(entry) && !durableLifecycle && !this._hasConversation()) return;
+			if (this.headerWrite && durableLifecycle) {
+				throw new Error("Lifecycle append requires the pending session header write to finish");
 			}
-			if (durable && bound) durable.projected(sessionFile, bound);
-			return bytes;
+			this._assertCompleteTranscript();
+			if (durable) {
+				durable.commitRewrite(this._headerLine(), this._storedEntries([...this.fileEntries, entry]));
+				if (durable.projectionStale()) {
+					this.flushed = true;
+					durable.scheduleRepair(sessionFile);
+					return this._transcriptEntryBytes(entry);
+				}
+			}
+			// An asynchronous header write owns the file until it finishes, and appends this entry.
+			if (this.headerWrite) return;
 		}
 
-		// Entries stay in memory only until the branch holds a user or assistant message; then all are
-		// written (#10000: the prompt reaches disk even if the first turn never completes).
-		const durableLifecycle = entry.type === "custom" && LIFECYCLE_ENTRY_TYPES.has(entry.customType);
-		if (!isConversationEntry(entry) && !durableLifecycle && !this._hasConversation()) return;
-		if (this.headerWrite && durableLifecycle) {
-			throw new Error("Lifecycle append requires the pending session header write to finish");
-		}
-		if (durable) {
-			durable.commitRewrite(this._headerLine(), this._storedEntries([...this.fileEntries, entry]));
-			if (durable.projectionStale()) {
-				this.flushed = true;
-				durable.scheduleRepair(sessionFile);
-				return this._transcriptEntryBytes(entry);
-			}
-		}
-
-		// An asynchronous header write owns the file until it finishes, and appends this entry.
-		if (this.headerWrite) return;
+		// Only the first flush may create a file. A missing append target must never become a headerless tail.
 		let fd: number;
 		try {
-			fd = openSync(sessionFile, "wx");
+			fd = openSync(sessionFile, this.flushed ? constants.O_WRONLY | constants.O_APPEND : "wx");
 		} catch (error) {
 			if (durable) {
 				this.flushed = true;
 				durable.projectionFailed(sessionFile, error);
-				return this._transcriptEntryBytes(entry);
+				return bound?.line ?? this._transcriptEntryBytes(entry);
 			}
+			if (this.flushed) throw error;
 			if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") throw error;
 			// A second manager that opened the minted path may have written just this session's header (senpi#3904).
 			// Another id refuses here, file untouched; the same id is adopted asynchronously, and the adoption appends
@@ -2298,14 +2315,36 @@ export class SessionManager {
 			});
 			return;
 		}
+		const append = this.flushed;
 		let bytes: string | undefined;
 		try {
-			for (const e of [...this.fileEntries, entry]) {
-				const serialized = this._transcriptEntryBytes(e);
-				writeFileSync(fd, `${serialized}\n`);
-				if (e === entry) bytes = serialized;
+			try {
+				if (append) {
+					bytes = bound?.line ?? this._transcriptEntryBytes(entry);
+					appendFileSync(fd, `${bytes}\n`);
+				} else {
+					for (const e of [...this.fileEntries, entry]) {
+						const serialized = this._transcriptEntryBytes(e);
+						writeFileSync(fd, `${serialized}\n`);
+						if (e === entry) bytes = serialized;
+					}
+				}
+			} finally {
+				// A failed exclusive create is closed by discardFailedFirstFlush.
+				if (append || bytes !== undefined) {
+					if (!append && this.capturesTranscriptBase) this._captureTranscriptBase(captureAndCloseFileIdentity(fd, sessionFile));
+					else closeSync(fd);
+				}
 			}
 		} catch (error) {
+			if (append) {
+				this.tailMayBeTorn = true;
+				this.tornTailCause = sessionRecoveryCause(error);
+				if (!durable || !bound) throw error;
+				durable.projectionFailed(sessionFile, error);
+				return bound.line;
+			}
+			if (bytes !== undefined) throw error;
 			if (!durable) discardFailedFirstFlush(sessionFile, fd, error);
 			// Bound: the store holds every entry, so the half-written file is discarded and the failure is a warning.
 			let failure: unknown = error;
@@ -2318,8 +2357,10 @@ export class SessionManager {
 			durable.projectionFailed(sessionFile, failure);
 			return this._transcriptEntryBytes(entry);
 		}
-		if (this.capturesTranscriptBase) this._captureTranscriptBase(captureAndCloseFileIdentity(fd, sessionFile));
-		else closeSync(fd);
+		if (append) {
+			if (durable && bound) durable.projected(sessionFile, bound);
+			return bytes;
+		}
 		this.flushed = true;
 		if (!this.capturesTranscriptBase) this.transcriptBytes = new WeakMap();
 		// Lifecycle bookkeeping created this file before any conversation, so an empty session can still discard it.
@@ -2343,8 +2384,9 @@ export class SessionManager {
 		if (sessionFile === undefined) {
 			throw new Error("only a persisted session with a file path can be bound to the durable store");
 		}
-		this.bindPending = true;
-		this.bindRaced = false;
+		if (this.bindingTail) throw new Error("The session is already binding to a durable store");
+		const tail = this.flushed ? [] : this._storedEntries(this.fileEntries);
+		this.bindingTail = tail;
 		let opened: Awaited<ReturnType<typeof DurableSessionBinding.open>>;
 		try {
 			opened = await DurableSessionBinding.open(
@@ -2366,16 +2408,15 @@ export class SessionManager {
 				},
 			);
 		} finally {
-			this.bindPending = false;
+			this.bindingTail = undefined;
 		}
 		if (this.sessionFile !== sessionFile) {
 			throw new Error(`the session moved to another file while it was being bound: ${sessionFile} was not bound`);
 		}
 		const { session, reprojected } = opened;
-		// Writes that landed while the bind was pending went to the file unbound: the store takes the session as this
-		// manager holds it, and a file the bind reprojected from the older store image is reprojected again from it.
-		if (this.bindRaced) {
-			session.commitRewrite(this._headerLine(), this._storedEntries(this.fileEntries));
+		// Never replace the imported history with the resident mirror: it may be only the compaction window.
+		if (tail.length > 0 && this.flushed) {
+			session.catchUp(tail);
 			if (reprojected) session.markProjectionStale(sessionFile);
 		} else if (reprojected) {
 			this.reloadFromDisk();
@@ -2396,9 +2437,15 @@ export class SessionManager {
 		};
 	}
 
+	private _assertCompleteTranscript(): void {
+		if (this.mirrorTrimmed || this.fileEntries[0]?.type !== "session") {
+			throw new Error("Cannot rewrite a session from an incomplete transcript");
+		}
+	}
+
 	private _headerLine(): string {
-		const header = this.fileEntries.find((entry) => entry.type === "session");
-		if (header === undefined) throw new Error("the session has no header to bind");
+		const header = this.fileEntries[0];
+		if (header?.type !== "session") throw new Error("the session has no header to bind");
 		return this._transcriptEntryBytes(header);
 	}
 
@@ -2418,8 +2465,10 @@ export class SessionManager {
 		const bytes = this._persist(residentEntry);
 		const committed = this._shareMessage(residentEntry, shareable);
 		this._commitEntry(committed);
-		if (this.transcriptJournal) {
+		if (this.transcriptJournal || this.bindingTail) {
 			const serialized = bytes ?? this._transcriptEntryBytes(residentEntry);
+			this.bindingTail?.push({ key: storeKeyOf(entry.id), line: serialized });
+			if (!this.transcriptJournal) return;
 			if (this.persist && !this.transcriptFile.unavailable && (!this.flushed || !this.transcriptFile.identity))
 				this.transcriptBytes.set(committed, serialized);
 			const change = flow?.();
@@ -2792,7 +2841,8 @@ export class SessionManager {
 	}
 
 	private _trimMirrorAfterCompaction(compaction: CompactionEntry): void {
-		if (!this.persist) return;
+		// Until the first flush finishes, this array is the only copy, including the header writer's buffer.
+		if (!this.persist || !this.flushed) return;
 		const firstKeptIndex = this.fileEntries.findIndex((entry) => entry.id === compaction.firstKeptEntryId);
 		const compactionIndex = this.fileEntries.findIndex((entry) => entry.id === compaction.id);
 		if (firstKeptIndex < 0 || compactionIndex < firstKeptIndex) return;

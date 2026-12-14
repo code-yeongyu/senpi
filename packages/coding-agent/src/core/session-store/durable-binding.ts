@@ -207,6 +207,19 @@ export class DurableSessionBinding {
 		this.generation++;
 	}
 
+	/** Import may already have seen some or all of the appends made while opening the store. */
+	catchUp(entries: readonly StoredEntry[]): void {
+		const imported = new Map(this.handle.entries().map(({ key, line }) => [key, line]));
+		const missing = entries.filter(({ key, line }) => {
+			const stored = imported.get(key);
+			if (stored !== undefined && stored !== line) {
+				throw new Error(`Conflicting session entry ${key} while binding the durable store`);
+			}
+			return stored === undefined;
+		});
+		if (missing.length > 0) this.commitAppend(missing);
+	}
+
 	commitRewrite(headerLine: string, entries: readonly StoredEntry[]): void {
 		this.handle.rewriteSync(JSON.parse(headerLine) as SessionHeader, entries);
 		this.generation++;
