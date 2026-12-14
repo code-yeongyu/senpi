@@ -82,8 +82,9 @@ jobs:
   # branch's, so a pull request (including a fork) can never write an entry a release on main reads.
   plan:
     name: Plan native prebuilds
-    # A reusable workflow inherits the caller's event and workflow name. Only Release dispatches use InstaBox.
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.workflow == 'Release' && 'instabox-small' || 'ubuntu-latest' }}
+    # A reusable workflow inherits the caller's event. Every run of this repository (a push, a dispatch, a release caller,
+    # a same-repository pull request) uses InstaBox; a fork pull request uses GitHub-hosted Ubuntu (senpi#7894).
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 15
     defaults:
       run:
@@ -254,10 +255,11 @@ jobs:
     name: Build ${{ matrix.artifact }}
     needs: plan
     if: ${{ needs.plan.outputs.missing_count != '0' }}
-    # PRs only build Linux. Keep their runner independent of matrix data from the checkout.
+    # PRs only build Linux. A fork pull request's runner never depends on matrix data from its checkout: it is always
+    # GitHub-hosted Ubuntu. Every other run builds the Linux rows on InstaBox and the others on their row's runner.
     runs-on: >-
-      ${{ github.event_name == 'pull_request' && 'ubuntu-latest' ||
-          github.event_name == 'workflow_dispatch' && github.workflow == 'Release' && matrix.linux && 'instabox-large' ||
+      ${{ (github.event.pull_request.head.repo.full_name || github.repository) != github.repository && 'ubuntu-latest' ||
+          matrix.linux && 'instabox-large' ||
           matrix.runner }}
     continue-on-error: ${{ matrix.best_effort }}
     timeout-minutes: 75
@@ -531,7 +533,7 @@ jobs:
     # Runs after a partly failed build too, so the rows that did build are saved; a target that was
     # not built has no artifact and is skipped.
     if: ${{ !cancelled() && needs.plan.outputs.missing_count != '0' && needs.build.result != 'skipped' }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.workflow == 'Release' && 'instabox-small' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 15
     defaults:
       run:
@@ -612,7 +614,7 @@ jobs:
     name: Native prebuilds ready
     needs: [plan, build]
     if: ${{ always() }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.workflow == 'Release' && 'instabox-small' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       ready: ${{ steps.result.outputs.ready }}

@@ -57,15 +57,6 @@ const HOSTED_ALLOWED = {
 	"build-binaries.yml#smoke-test-binaries@macos-latest": "macOS: moves to instabox-macos in a follow-up (senpi#7894)",
 	"native-prebuilds.yml#build@macos-latest": "macOS: moves to instabox-macos in a follow-up (senpi#7894)",
 	"pty-prebuild-refresh.yml#build": "macOS: moves to instabox-macos in a follow-up (senpi#7894)",
-	// The release pipeline's jobs move in their own pull requests (senpi#7894).
-	"build-binaries.yml#smoke-test-binaries@ubuntu-latest": "release pipeline: moves in its own pull request (senpi#7894)",
-	"build-binaries.yml#stage-github-release": "release pipeline: moves in its own pull request (senpi#7894)",
-	"build-binaries.yml#publish-npm": "release pipeline: moves in its own pull request (senpi#7894)",
-	"build-binaries.yml#finalize-release": "release pipeline: moves in its own pull request (senpi#7894)",
-	"native-prebuilds.yml#plan": "release pipeline: moves in its own pull request (senpi#7894)",
-	"native-prebuilds.yml#save": "release pipeline: moves in its own pull request (senpi#7894)",
-	"native-prebuilds.yml#ready": "release pipeline: moves in its own pull request (senpi#7894)",
-	"native-prebuilds.yml#build@ubuntu-latest": "release pipeline: moves in its own pull request (senpi#7894)",
 };
 
 // Key jobs that still break a rule, each with the pull request that removes the exception.

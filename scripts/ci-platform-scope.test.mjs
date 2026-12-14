@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { classify, HEAVY_JOBS, PLATFORM_JOBS, verifyNeeds } from "./ci-platform-scope.mjs";
-import { alwaysLinux, runnerFor } from "./workflow-text.test-support.mjs";
+import { alwaysLinux, RUNNER_CONTEXTS, runnerFor } from "./workflow-text.test-support.mjs";
 
 const workflowDir = new URL("../.github/workflows/", import.meta.url);
 const workflow = (file) => parse(readFileSync(new URL(file, workflowDir), "utf8"));
@@ -97,7 +97,8 @@ describe("pull request runners across every workflow (senpi#6834)", () => {
 				const runsOn = String(job["runs-on"]);
 				const native = file === "native-prebuilds.yml";
 				if (native) {
-					const github = { event_name: "pull_request", workflow: PLATFORM_WORKFLOWS[file] };
+					// A fork pull request stays on GitHub-hosted Ubuntu; a same-repository one uses InstaBox (senpi#7894).
+					const github = { ...RUNNER_CONTEXTS["fork pull request"], workflow: PLATFORM_WORKFLOWS[file] };
 					assert.equal(runnerFor(job, { github }), "ubuntu-latest", name);
 					if (name !== "build") continue;
 				} else if (alwaysLinux(job)) continue;
