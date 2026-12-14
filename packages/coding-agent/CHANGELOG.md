@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.14-2] - 2026-12-14
 
 ### Breaking Changes
 
@@ -9,6 +9,9 @@
 ### Changed
 
 ### Fixed
+
+- Task workers in the same directory now reuse matching stdio MCP servers on one RPC host. Closing a worker leaves the servers available to its siblings, and shutting down the host stops them ([#8658](https://github.com/code-yeongyu/senpi/pull/8658)).
+- Opening a worker with a large MCP catalog no longer rebuilds the entire tool registry for each tool ([#8661](https://github.com/code-yeongyu/senpi/pull/8661)).
 
 ### Removed
 

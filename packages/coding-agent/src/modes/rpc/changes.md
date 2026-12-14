@@ -1,3 +1,21 @@
+## 2026-12-14 - Drain MCP transports on RPC host shutdown (senpi#8654)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/multi-session-host.ts` drains the in-process host's MCP registry after session teardown on both stdio and socket shutdown.
+
+### Why
+
+- An idle server can outlive the last session that used it.
+
+### Why an extension could not handle it
+
+- A session cannot decide when the host has finished with its servers.
+
+### Expected merge conflict zones
+
+- Host creation and the stdio and socket shutdown paths.
+
 ## 2026-12-14 - Keep live sessions reachable during successor restore (senpi#8653)
 
 ### What changed

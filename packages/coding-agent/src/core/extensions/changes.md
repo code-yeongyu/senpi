@@ -1,3 +1,22 @@
+## 2026-12-14 - Publish tool catalogs with one registry refresh (senpi#8651)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds optional `registerTools` to `ExtensionAPI`.
+- `packages/coding-agent/src/core/extensions/loader.ts` validates and wraps the entire batch before publishing it. Single registrations use the same path.
+
+### Why
+
+- Registering every MCP definition separately rebuilt the registry and system prompt for each tool, blocking new worker sessions.
+
+### Why an extension could not handle it
+
+- Only the loader owns the extension's definition map and can refresh the bound runtime after all writes.
+
+### Expected merge conflict zones
+
+- The tool registration methods in `ExtensionAPI` and `createExtensionAPI`. Keep validation, placement and ownership identical for both entry points.
+
 ## 2026-12-13 - `ctx.scopedModels` on a hand is the brain session's scope (senpi#8625)
 
 ### What changed
