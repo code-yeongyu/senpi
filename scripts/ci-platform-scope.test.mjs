@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { classify, HEAVY_JOBS, PLATFORM_JOBS, verifyNeeds } from "./ci-platform-scope.mjs";
-import { runnerFor } from "./workflow-text.test-support.mjs";
+import { alwaysLinux, runnerFor } from "./workflow-text.test-support.mjs";
 
 const workflowDir = new URL("../.github/workflows/", import.meta.url);
 const workflow = (file) => parse(readFileSync(new URL(file, workflowDir), "utf8"));
@@ -25,6 +25,8 @@ const PLATFORM_WORKFLOWS = {
 	"session-worker-compile.yml": "Compiled session worker",
 };
 const LINUX_MATRIX = (job) => Array.isArray(job.strategy?.matrix?.os) && job.strategy.matrix.os.every((label) => /^ubuntu-/.test(label));
+// A matrix leg's runner: the row's own label, or InstaBox for an Ubuntu row outside a fork pull request.
+const MATRIX_OS = /^\$\{\{ (matrix\.os == 'ubuntu-latest' && \(github\.event\.pull_request\.head\.repo\.full_name \|\| github\.repository\) == github\.repository && 'instabox-(small|medium|large)' \|\| )?matrix\.os \}\}$/;
 
 // Runs a workflow's own classify step (its run text and env expressions) the way the runner would, for one event.
 function decide(file, jobName, { event }) {
@@ -82,7 +84,7 @@ describe("pull request runners across every workflow (senpi#6834)", () => {
 	const LINUX = /^ubuntu-/;
 
 	it("PLATFORM_WORKFLOWS names exactly the pull request workflows that can reach a macOS/Windows runner", () => {
-		const platform = reachable.filter((file) => Object.values(workflow(file).jobs).some((job) => !job.uses && !/^ubuntu-/.test(String(job["runs-on"])) && !LINUX_MATRIX(job)));
+		const platform = reachable.filter((file) => Object.values(workflow(file).jobs).some((job) => !job.uses && !alwaysLinux(job) && !LINUX_MATRIX(job)));
 		assert.deepEqual(platform, Object.keys(PLATFORM_WORKFLOWS).sort());
 		for (const [file, name] of Object.entries(PLATFORM_WORKFLOWS)) assert.equal(workflow(file).name, name, file);
 	});
@@ -98,12 +100,12 @@ describe("pull request runners across every workflow (senpi#6834)", () => {
 					const github = { event_name: "pull_request", workflow: PLATFORM_WORKFLOWS[file] };
 					assert.equal(runnerFor(job, { github }), "ubuntu-latest", name);
 					if (name !== "build") continue;
-				} else if (LINUX.test(runsOn)) continue;
+				} else if (alwaysLinux(job)) continue;
 				const where = `${file}: ${name} (runs-on ${runsOn})`;
 				if (/macos|windows/.test(runsOn)) {
 					assert.equal(job.if, FULL_IF, where);
 					assert.ok([job.needs].flat().includes("platform-scope"), where);
-				} else if (runsOn === "${{ matrix.os }}") {
+				} else if (MATRIX_OS.test(runsOn)) {
 					const os = job.strategy.matrix.os;
 					if (Array.isArray(os)) assert.ok(os.every((label) => LINUX.test(label)), where);
 					else {
