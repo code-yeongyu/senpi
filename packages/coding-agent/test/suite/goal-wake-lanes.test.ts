@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS } from "../../src/core/extensions/builtin/goal/cache-warm.ts";
+import { GOAL_LIMIT_WAIT_WAKE_LIMIT } from "../../src/core/extensions/builtin/goal/provider-retry.ts";
 import { readGoal, updateGoal } from "../../src/core/extensions/builtin/goal/store.ts";
 import type { ExtensionContext } from "../../src/core/extensions/types.ts";
 import { cleanAssistantStop, runGoalHandlers, waitForSentCount } from "./goal-monitor-test-harness.ts";
@@ -36,6 +37,28 @@ function providerFailure(errorMessage: string) {
 		aborted: false,
 		willRetry: false,
 		messages: [{ ...base, stopReason: "error" as const, errorMessage }],
+	};
+}
+
+function limitFailure() {
+	const base = cleanAssistantStop();
+	if (base.role !== "assistant") throw new Error("Expected an assistant message");
+	return {
+		type: "agent_end" as const,
+		aborted: false,
+		willRetry: false,
+		messages: [
+			{
+				...base,
+				stopReason: "error" as const,
+				errorMessage: "usage limit exceeded",
+				providerDiagnostic: {
+					category: "rate_limit" as const,
+					evidence: "structured_status" as const,
+					httpStatus: 429,
+				},
+			},
+		],
 	};
 }
 
@@ -379,6 +402,81 @@ describe("/goal-wake lanes (#8684)", () => {
 		await vi.advanceTimersByTimeAsync(15_000);
 		await delivered;
 		expect(harness.sent).toHaveLength(2);
+	});
+
+	it("reaches the provider limit park through real limit retries", async () => {
+		const notices: string[] = [];
+		const { harness, ctx } = await setup({
+			threadId: "goal-wake-limit-park-timer",
+			lanes: true,
+			sources: [["senpi-task", 1]],
+			notices,
+		});
+		await endGoalTurn(harness, ctx);
+
+		const failLimitTurn = async () => {
+			await runGoalHandlers(harness.handlers, "agent_start", { type: "agent_start" }, ctx);
+			await runGoalHandlers(harness.handlers, "agent_end", limitFailure(), ctx);
+			await runGoalHandlers(harness.handlers, "agent_settled", { type: "agent_settled" }, ctx);
+		};
+
+		for (let attempt = 1; attempt <= GOAL_LIMIT_WAIT_WAKE_LIMIT + 1; attempt += 1) {
+			await failLimitTurn();
+			if (attempt <= GOAL_LIMIT_WAIT_WAKE_LIMIT) {
+				const delivered = waitForSentCount(harness, attempt);
+				await vi.advanceTimersByTimeAsync(30 * 60_000);
+				await delivered;
+			}
+		}
+
+		expect(harness.sent).toHaveLength(GOAL_LIMIT_WAIT_WAKE_LIMIT);
+		expect(notices.some((message) => message.includes("through 48 re-checks"))).toBe(true);
+
+		notices.length = 0;
+		await runGoalWakeCommand(harness, "status", ctx);
+		const status = notices.join("\n");
+		expect(status).toMatch(/Monitor timer: not armed\./);
+		expect(status).not.toMatch(/parked by \/goal-wake lanes/i);
+
+		const before = harness.sent.length;
+		const fireNow = harness.rpcHandlers.get("goal_continuation_fire_now");
+		await expect(fireNow?.(undefined)).resolves.toEqual({ fired: false, reason: "not_armed" });
+		expect(harness.sent).toHaveLength(before);
+	});
+
+	it("does not let a stale lanes monitor bypass a provider limit park from external turns", async () => {
+		const notices: string[] = [];
+		const { harness, ctx } = await setup({
+			threadId: "goal-wake-limit-park-external",
+			lanes: true,
+			sources: [["senpi-task", 1]],
+			notices,
+		});
+		await endGoalTurn(harness, ctx);
+
+		const failLimitTurn = async () => {
+			await runGoalHandlers(harness.handlers, "agent_start", { type: "agent_start" }, ctx);
+			await runGoalHandlers(harness.handlers, "agent_end", limitFailure(), ctx);
+			await runGoalHandlers(harness.handlers, "agent_settled", { type: "agent_settled" }, ctx);
+		};
+
+		for (let attempt = 1; attempt <= GOAL_LIMIT_WAIT_WAKE_LIMIT + 1; attempt += 1) {
+			await failLimitTurn();
+		}
+
+		expect(harness.sent).toHaveLength(0);
+		expect(notices.some((message) => message.includes("through 48 re-checks"))).toBe(true);
+
+		notices.length = 0;
+		await runGoalWakeCommand(harness, "status", ctx);
+		const status = notices.join("\n");
+		expect(status).toMatch(/Monitor timer: not armed\./);
+		expect(status).not.toMatch(/parked by \/goal-wake lanes/i);
+
+		const before = harness.sent.length;
+		const fireNow = harness.rpcHandlers.get("goal_continuation_fire_now");
+		await expect(fireNow?.(undefined)).resolves.toEqual({ fired: false, reason: "not_armed" });
+		expect(harness.sent).toHaveLength(before);
 	});
 
 	it("does not suppress a pending question's own deadline while a child is live", async () => {

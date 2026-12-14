@@ -199,6 +199,7 @@ export class MonitorAwareGoalContinuation {
 	 * GOAL_LIMIT_WAIT_WAKE_LIMIT re-checks parks the goal, still active, until a sign-in, a block reset or input.
 	 */
 	#armLimitWait(goal: Goal, delayMs: number): boolean {
+		this.#monitorWaitRequested = false;
 		this.#limitWait = true;
 		this.#limitWakes += 1;
 		if (this.#limitWakes > GOAL_LIMIT_WAIT_WAKE_LIMIT) {
@@ -714,7 +715,7 @@ export class MonitorAwareGoalContinuation {
 			this.#scheduledCacheWarmIteration = undefined;
 		}
 		this.#scheduledContinuationKind = kind;
-		if (kind === "monitor") this.#monitorWaitRequested = true;
+		this.#monitorWaitRequested = kind === "monitor";
 		this.#publish(GOAL_CONTINUATION_TIMER_STATE_EVENT, { armed: true, kind, dueAtMs: Date.now() + remainingMs });
 		if (this.#directInputHolds.size > 0) {
 			this.#heldTimer = { kind, remainingMs, heldAtMs: Date.now(), totalMs: delayMs, drainFire: false };
