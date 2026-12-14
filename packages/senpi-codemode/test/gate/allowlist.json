@@ -1,6 +1,13 @@
 {
 	"version": 1,
 	"nodes": {
+		"display-gif-sub-blocks": {
+			"additions": [
+				"legacyContracts/test/eval-image-payload-guard.test.ts/eval image payload and broken display guards (C7, omo#12185, omo#14884) drops a GIF with a broken second frame even when the trailer survives, but keeps its valid sibling"
+			],
+			"reason": "Check GIF frame boundaries before optional resizing, including the local palette on a later frame. Existing display contracts are unchanged.",
+			"changes": []
+		},
 		"1": {
 			"additions": [],
 			"reason": "The initial harness preserves the merge-base surfaces without additive production changes."

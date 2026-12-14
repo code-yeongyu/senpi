@@ -150,6 +150,10 @@ function validateJpeg(bytes: Uint8Array): string | undefined {
 	return sawSof ? undefined : "incomplete JPEG (missing frame header)";
 }
 
+function gifPaletteBytes(flags: number): number {
+	return flags & 0x80 ? 3 * (2 << (flags & 7)) : 0;
+}
+
 function validateGif(bytes: Uint8Array): string | undefined {
 	if (bytes.length < 14) return "truncated GIF";
 	const header = asciiAt(bytes, 0, 6);
@@ -159,7 +163,32 @@ function validateGif(bytes: Uint8Array): string | undefined {
 	if (width === 0 || height === 0) return "invalid GIF dimensions";
 	let end = bytes.length;
 	while (end > 13 && bytes[end - 1] === 0x00) end -= 1;
-	return bytes[end - 1] === 0x3b ? undefined : "truncated GIF (missing trailer)";
+	if (bytes[end - 1] !== 0x3b) return "truncated GIF (missing trailer)";
+
+	// A surviving trailer alone doesn't prove the frames are intact. Walk the
+	// length-prefixed blocks without expanding pixels or relying on the optional resizer.
+	const trailer = end - 1;
+	let offset = 13 + gifPaletteBytes(bytes[10] ?? 0);
+	let sawFrame = false;
+	while (offset < trailer) {
+		const kind = bytes[offset++];
+		if (kind === 0x21) {
+			offset++; // extension label
+		} else if (kind === 0x2c) {
+			if (offset + 9 > trailer) return "truncated GIF descriptor";
+			if (!readU16LE(bytes, offset + 4) || !readU16LE(bytes, offset + 6)) return "invalid GIF frame dimensions";
+			offset += 9 + gifPaletteBytes(bytes[offset + 8] ?? 0);
+			offset++; // LZW minimum code size
+			if (!bytes[offset]) return "missing GIF image data";
+			sawFrame = true;
+		} else {
+			return "invalid GIF block";
+		}
+		while (offset < trailer && bytes[offset] !== 0) offset += 1 + (bytes[offset] ?? 0);
+		if (offset >= trailer) return "truncated GIF sub-block";
+		offset++; // zero-length terminator
+	}
+	return sawFrame ? undefined : "missing GIF frame";
 }
 
 function validateWebp(bytes: Uint8Array): string | undefined {
