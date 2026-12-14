@@ -6,14 +6,18 @@
 // - a fork pull request, an issue or an issue comment never reaches a non-hosted runner;
 // - a job that holds a credential that matters (npm publish/dist-tag credentials, npm OIDC, artifact bucket keys,
 //   model auth, the repository push token) runs on a GitHub-hosted runner and does no install, build or test;
-// - any other GitHub-hosted job in a trusted run is listed below with the reason it cannot move.
-// A new GitHub-hosted label, a key job on InstaBox or a key job that grows a build step fails this test.
+// - any other GitHub-hosted job in a trusted run is listed below with the reason it cannot move;
+// - every macOS and Windows job follows the runner switch (senpi#3457): the repository variable SENPI_MACOS_RUNNER /
+//   SENPI_WINDOWS_RUNNER (or the run's dispatch input) moves it to the pool it names for a trusted run, and a fork pull
+//   request keeps it GitHub-hosted whatever the variable holds.
+// A new GitHub-hosted label, a key job on InstaBox, a key job that grows a build step or a macOS/Windows job that
+// ignores the switch fails this test.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { parse } from "yaml";
-import { REPOSITORY, RUNNER_CONTEXTS, runnerFor } from "./workflow-text.test-support.mjs";
+import { PLATFORM_SWITCHES, REPOSITORY, RUNNER_CONTEXTS, runnerFor } from "./workflow-text.test-support.mjs";
 
 const workflowDir = new URL("../.github/workflows/", import.meta.url);
 const files = readdirSync(workflowDir).filter((file) => /\.ya?ml$/.test(file)).sort();
@@ -21,7 +25,13 @@ const workflows = Object.fromEntries(files.map((file) => [file, parse(readFileSy
 const nativeTargets = JSON.parse(readFileSync(new URL("./native-prebuild-targets.json", import.meta.url), "utf8"));
 
 const HOSTED = /^(ubuntu|macos|windows)-[\w.-]+$/;
-const SELF_HOSTED = /^instabox-(small|medium|large|macos)$/;
+const SWITCH_LABELS = Object.values(PLATFORM_SWITCHES).flatMap(({ labels }) => labels);
+const NON_HOSTED = (label) => /^instabox-(small|medium|large|macos)$/.test(label) || SWITCH_LABELS.includes(label);
+// The variable states a run can see: none set (the default), and each switch set to each label it may hold.
+const VARIABLE_STATES = [
+	{},
+	...Object.values(PLATFORM_SWITCHES).flatMap(({ variable, labels }) => labels.map((label) => ({ [variable]: label }))),
+];
 
 // Secrets whose holder must be a minimal GitHub-hosted job. GITHUB_TOKEN is per-run and scoped by `permissions:`;
 // it is not listed.
@@ -41,22 +51,22 @@ const BUILD_STEP = /\b(npm (ci|install)\b|npm run (build|check|test)|bun install
 
 // GitHub-hosted jobs of trusted runs that stay hosted, `<file>#<job>` (or `#<job>@<label>` for one matrix row).
 const HOSTED_ALLOWED = {
-	"ci.yml#windows-combined": "Windows: no InstaBox or E2B Windows runner",
-	"ci.yml#windows-combined-build": "Windows: no InstaBox or E2B Windows runner",
-	"ci.yml#socket-secret-native-windows": "Windows: no InstaBox or E2B Windows runner",
-	"ci.yml#python-kernel-windows": "Windows: no InstaBox or E2B Windows runner",
-	"ci.yml#webview-kernel@windows-latest": "Windows: no InstaBox or E2B Windows runner",
-	"read-summary-binary-parity.yml#parity@windows-latest": "Windows: no InstaBox or E2B Windows runner",
-	"session-worker-compile.yml#relocated-worker@windows-latest": "Windows: no InstaBox or E2B Windows runner",
-	"build-binaries.yml#smoke-test-binaries@windows-latest": "Windows: no InstaBox or E2B Windows runner",
-	"native-prebuilds.yml#build@windows-latest": "Windows: no InstaBox or E2B Windows runner",
-	// macOS legs: InstaBox macOS capacity is moved to in a follow-up (senpi#7894).
-	"ci.yml#macos-combined": "macOS: moves to instabox-macos in a follow-up (senpi#7894)",
-	"read-summary-binary-parity.yml#parity@macos-latest": "macOS: moves to instabox-macos in a follow-up (senpi#7894)",
-	"session-worker-compile.yml#relocated-worker@macos-latest": "macOS: moves to instabox-macos in a follow-up (senpi#7894)",
-	"build-binaries.yml#smoke-test-binaries@macos-latest": "macOS: moves to instabox-macos in a follow-up (senpi#7894)",
-	"native-prebuilds.yml#build@macos-latest": "macOS: moves to instabox-macos in a follow-up (senpi#7894)",
-	"pty-prebuild-refresh.yml#build": "macOS: moves to instabox-macos in a follow-up (senpi#7894)",
+	"ci.yml#windows-combined": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
+	"ci.yml#windows-combined-build": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
+	"ci.yml#socket-secret-native-windows": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
+	"ci.yml#python-kernel-windows": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
+	"ci.yml#webview-kernel@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
+	"read-summary-binary-parity.yml#parity@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
+	"session-worker-compile.yml#relocated-worker@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
+	"build-binaries.yml#smoke-test-binaries@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
+	"native-prebuilds.yml#build@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
+	// macOS legs: hosted by default; SENPI_MACOS_RUNNER=instabox-macos moves them once InstaBox has Mac capacity (senpi#3457).
+	"ci.yml#macos-combined": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
+	"read-summary-binary-parity.yml#parity@macos-latest": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
+	"session-worker-compile.yml#relocated-worker@macos-latest": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
+	"build-binaries.yml#smoke-test-binaries@macos-latest": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
+	"native-prebuilds.yml#build@macos-latest": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
+	"pty-prebuild-refresh.yml#build": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
 };
 
 // Key jobs that still break a rule, each with the pull request that removes the exception.
@@ -121,17 +131,20 @@ function holdsKey(job) {
 const jobs = files.flatMap((file) =>
 	Object.entries(workflows[file].jobs).filter(([, job]) => !job.uses).map(([name, job]) => ({ file, name, job, id: `${file}#${name}` })));
 
-/** Every resolved runner of a job: `{context, trusted, row, label}`. */
-function resolutions({ file, name, job }) {
+/** Every resolved runner of a job under each variable state: `{context, github, trusted, row, matrix, vars, label}`. */
+function resolutions({ file, name, job }, states = VARIABLE_STATES) {
 	return contextsOf(file).flatMap(([context, github, trusted]) =>
-		matrixRows(file, name, job).map(([row, matrix]) => ({ context, trusted, row, label: runnerFor(job, { github, matrix }) })));
+		matrixRows(file, name, job).flatMap(([row, matrix]) =>
+			states.map((vars) => ({ context, github, trusted, row, matrix, vars, label: runnerFor(job, { github, matrix, vars }) }))));
 }
+/** The runners with no switch set: what runs today. */
+const defaults = (entry) => resolutions(entry, [{}]);
 
 describe("workflow runner policy (senpi#7894)", () => {
 	it("knows every runner label a job can resolve to", () => {
 		for (const entry of jobs) {
 			for (const { context, row, label } of resolutions(entry)) {
-				assert.ok(HOSTED.test(label) || SELF_HOSTED.test(label), `${entry.id} (${context}${row ? `, ${row}` : ""}) resolves to ${label}`);
+				assert.ok(HOSTED.test(label) || NON_HOSTED(label), `${entry.id} (${context}${row ? `, ${row}` : ""}) resolves to ${label}`);
 			}
 		}
 	});
@@ -148,7 +161,7 @@ describe("workflow runner policy (senpi#7894)", () => {
 		const hosted = new Set();
 		for (const entry of jobs) {
 			if (holdsKey(entry.job)) continue;
-			for (const { trusted, row, label } of resolutions(entry)) {
+			for (const { trusted, row, label } of defaults(entry)) {
 				if (trusted && HOSTED.test(label)) hosted.add(row ? `${entry.id}@${row}` : entry.id);
 			}
 		}
@@ -156,6 +169,32 @@ describe("workflow runner policy (senpi#7894)", () => {
 		assert.deepEqual(unlisted, [], "GitHub-hosted jobs without a reason in HOSTED_ALLOWED");
 		const stale = Object.keys(HOSTED_ALLOWED).filter((id) => !hosted.has(id)).sort();
 		assert.deepEqual(stale, [], "HOSTED_ALLOWED entries that no longer run hosted");
+	});
+
+	it("moves every macOS and Windows job with the switch for a trusted run, and never for a fork pull request", () => {
+		const ignored = [];
+		for (const entry of jobs) {
+			for (const { context, github, trusted, row, matrix, label } of defaults(entry)) {
+				const platform = PLATFORM_SWITCHES[label];
+				if (!platform) continue;
+				for (const wanted of platform.labels) {
+					const moved = runnerFor(entry.job, { github, matrix, vars: { [platform.variable]: wanted } });
+					const where = `${entry.id} (${context}${row ? `, ${row}` : ""}) with ${platform.variable}=${wanted}`;
+					if (trusted && moved !== wanted) ignored.push(`${where} -> ${moved}`);
+					if (!trusted) assert.equal(moved, label, where);
+				}
+				// A dispatch input picks the pool for its own run, ahead of the variable.
+				if (trusted && github.event_name === "workflow_dispatch") {
+					const picked = runnerFor(entry.job, {
+						github: { ...github, event: { inputs: { [platform.input]: platform.labels[0] } } },
+						matrix,
+						vars: { [platform.variable]: platform.labels.at(-1) },
+					});
+					assert.equal(picked, platform.labels[0], `${entry.id} (${context}) dispatch input ${platform.input}`);
+				}
+			}
+		}
+		assert.deepEqual(ignored, [], "macOS/Windows jobs that ignore the runner switch");
 	});
 
 	it("keeps every key job GitHub-hosted, and free of install, build and test steps", () => {

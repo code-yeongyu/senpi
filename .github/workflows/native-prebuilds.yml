@@ -18,6 +18,16 @@ on:
         value: ${{ jobs.ready.outputs.ready }}
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: 'macOS runner for this run only (empty: the SENPI_MACOS_RUNNER repository variable, else macos-latest)'
+        required: false
+        type: string
+        default: ''
+      windows_runner:
+        description: 'Windows runner for this run only (empty: the SENPI_WINDOWS_RUNNER repository variable, else windows-latest)'
+        required: false
+        type: string
+        default: ''
       native_package_dir:
         description: 'Directory containing the native package Cargo.toml and package.json'
         required: false
@@ -260,6 +270,8 @@ jobs:
     runs-on: >-
       ${{ (github.event.pull_request.head.repo.full_name || github.repository) != github.repository && 'ubuntu-latest' ||
           matrix.linux && 'instabox-large' ||
+          matrix.runner == 'macos-latest' && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) ||
+          matrix.runner == 'windows-latest' && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) ||
           matrix.runner }}
     continue-on-error: ${{ matrix.best_effort }}
     timeout-minutes: 75
@@ -305,6 +317,12 @@ jobs:
         run: |
           set -euo pipefail
 
+          # senpi#3457: GitHub's images ship rustup; a runner without it (InstaBox macOS) installs it for this job.
+          if ! command -v rustup > /dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add "${RUST_TARGET}"

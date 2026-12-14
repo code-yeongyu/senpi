@@ -14,6 +14,11 @@ name: PTY prebuild refresh
 on:
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: 'macOS runner for this run only (empty: the SENPI_MACOS_RUNNER repository variable, else macos-latest)'
+        required: false
+        type: string
+        default: ''
       pr:
         description: 'Number of an open pull request from this repository whose branch gets the rebuilt prebuild'
         required: true
@@ -33,7 +38,7 @@ env:
 jobs:
   build:
     name: Build darwin-arm64 PTY prebuild
-    runs-on: macos-latest
+    runs-on: ${{ (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) || 'macos-latest' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -83,6 +88,12 @@ jobs:
         run: |
           set -euo pipefail
 
+          # senpi#3457: GitHub's images ship rustup; a runner without it (InstaBox macOS) installs it for this job.
+          if ! command -v rustup > /dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add aarch64-apple-darwin

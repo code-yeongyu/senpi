@@ -8,6 +8,16 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: 'macOS runner for this run only (empty: the SENPI_MACOS_RUNNER repository variable, else macos-latest)'
+        required: false
+        type: string
+        default: ''
+      windows_runner:
+        description: 'Windows runner for this run only (empty: the SENPI_WINDOWS_RUNNER repository variable, else windows-latest)'
+        required: false
+        type: string
+        default: ''
       tag:
         description: 'Tag to build (e.g., v0.12.0)'
         required: true
@@ -156,7 +166,7 @@ jobs:
   # The Ubuntu row runs on InstaBox like build; the row value (and so the job name release-finalize.mjs reads) stays
   # ubuntu-latest. Windows has no InstaBox runner (senpi#7894).
   smoke-test-binaries:
-    runs-on: ${{ matrix.runner == 'ubuntu-latest' && 'instabox-small' || matrix.runner }}
+    runs-on: ${{ matrix.runner == 'ubuntu-latest' && 'instabox-small' || matrix.runner == 'macos-latest' && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) || matrix.runner == 'windows-latest' && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || matrix.runner }}
     needs: build
     # A smoke row works for 0.1-1.1 min (runs 49298027262, 49287071499); the cap covers the archive download.
     timeout-minutes: 10
