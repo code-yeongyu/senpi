@@ -12,7 +12,13 @@ afterEach(() => vi.useRealTimers());
 describe("config reload during first-message admission", () => {
 	it("does not dispatch a veto to extensions when a prompt is already being admitted", async () => {
 		const veto = vi.fn(() => undefined);
-		const h = await createHarness({ extensionFactories: [(pi) => pi.on("session_before_reload", veto)] });
+		const h = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_reload", veto);
+				},
+			],
+		});
 		try {
 			h.setResponses([fauxAssistantMessage("accepted")]);
 			const prompt = h.session.prompt("first");
