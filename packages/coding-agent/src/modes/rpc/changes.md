@@ -1,3 +1,21 @@
+## 2026-12-14 - Stop abandoned admissions before starting a header write (senpi#8483)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/client-input-handler.ts` passes the input lifetime through `packages/coding-agent/src/modes/rpc/client-admissions.ts` to `packages/coding-agent/src/modes/rpc/client-admission-intake.ts`, which checks it after awaiting ledger and delivery history.
+
+### Why
+
+- `packages/coding-agent/src/modes/rpc/client-admission-intake.ts` could begin persisting a header after a handoff had already refused the input and released the caller.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/rpc/client-input-handler.ts` owns the preflight before extensions see the prompt.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/rpc/client-admissions.ts`: arguments to `admit`.
+
 ## 2026-12-14 - Drain MCP transports on RPC host shutdown (senpi#8654)
 
 ### What changed

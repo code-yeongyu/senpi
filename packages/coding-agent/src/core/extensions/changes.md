@@ -1,3 +1,21 @@
+## 2026-12-14 - Signal the end of local settle delivery (#8681)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds the optional `deliveryDone` promise to the local `AgentSettledEvent`.
+
+### Why
+
+- A watcher must return from its own handler before requesting a reload that can replace the runner.
+
+### Why an extension could not handle it
+
+- No individual observer knows when the notification window closes or yields to new input.
+
+### Expected merge conflict zones
+
+- The `AgentSettledEvent` interface in `packages/coding-agent/src/core/extensions/types.ts`.
+
 ## 2026-12-14 - Publish tool catalogs with one registry refresh (senpi#8651)
 
 ### What changed

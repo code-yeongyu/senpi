@@ -1,5 +1,23 @@
 # config-reload Extension Changes
 
+## 2026-12-14 - Flush watched edits after settlement (#8681)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/index.ts` chains the pending flush onto delivery completion when the host supplies it.
+
+### Why
+
+- A veto alone delays the pending edit until the next recheck.
+
+### Why an extension could not handle it
+
+- The built-in watcher owns pending edits and needs the host's settlement signal.
+
+### Expected merge conflict zones
+
+- The `agent_settled` handler in `packages/coding-agent/src/core/extensions/builtin/config-reload/index.ts`.
+
 ## 2026-11-30 - A removed global-default shim no longer reloads every session (senpi#7830)
 
 ### What changed
