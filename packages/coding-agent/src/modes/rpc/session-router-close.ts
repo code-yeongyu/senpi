@@ -180,6 +180,9 @@ export async function finalizeClose(
 		// terminal records must still observe the exit callback's registry removal.
 		await host.registry.peek(sessionId)?.closeCompletion;
 		terminal?.();
+		// Only the finalizer knows the runtime is gone and the last status and reply
+		// are queued. A detach must keep the surviving owner's view intact.
+		host.writer.forgetSession(sessionId);
 	} finally {
 		finalization.resolve();
 		host.finalizations.delete(sessionId);
@@ -239,7 +242,6 @@ export async function tearDownReleased(host: RouterContext, sessionId: string, s
 		if (host.handoverParkedDir !== undefined) await clearRetainedRecord(host, host.registry.peek(sessionId));
 		await finalizeClose(host, sessionId, binding, () => host.writer.releaseSession(sessionId, sessionPath));
 	} else await host.finalizations.get(sessionId)?.promise;
-	host.writer.forgetSession(sessionId);
 	return true;
 }
 
@@ -259,7 +261,6 @@ export async function tearDownUnloaded(host: RouterContext, sessionId: string, s
 	if (claim.finalizer)
 		await finalizeClose(host, sessionId, binding, () => host.writer.parkSession(sessionId, sessionPath, "unloaded"));
 	else await host.finalizations.get(sessionId)?.promise;
-	host.writer.forgetSession(sessionId);
 	return true;
 }
 
@@ -299,7 +300,6 @@ export async function dispose(host: RouterContext): Promise<void> {
 							),
 				);
 			} else await host.finalizations.get(sessionId)?.promise;
-			host.writer.forgetSession(sessionId);
 		}),
 	);
 	host.bindings.clear();

@@ -297,10 +297,6 @@ async function evictIdleSession(
 		forgetSessionOwnership(host, sessionId);
 		await host.onHandoffParked?.(owners.filter((connection) => !host.sessionsByConnection.has(connection)));
 	}
-	// The runtime is disposed and routing handles are unique per process
-	// epoch, so nothing can emit under this id again: drop the writer's
-	// per-session bookkeeping instead of retaining it for the host's life.
-	host.writer.forgetSession(sessionId);
 }
 
 export function stopSweep(host: RouterContext): void {
