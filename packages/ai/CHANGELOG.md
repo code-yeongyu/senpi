@@ -1,10 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.13-7] - 2026-12-14
 
 ### Breaking Changes
 
 ### Added
+
+- `capCacheBreakpoints`, `countCacheBreakpoints` and `MAX_ANTHROPIC_CACHE_BREAKPOINTS` (`@earendil-works/pi-ai/api/anthropic-cache-breakpoints`); the Anthropic request builder ends with the cap ([#8629](https://github.com/code-yeongyu/senpi/pull/8629))
 
 ### Changed
 

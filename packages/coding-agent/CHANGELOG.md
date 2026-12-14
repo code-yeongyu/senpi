@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.13-7] - 2026-12-14
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Claude subscription (`claude-sdk-oauth`) turns no longer fail with `400 A maximum of 4 blocks with cache_control may be provided. Found 5` on a lane's first turn or after a seeded resume; a session seeded by v2026.12.8-v2026.12.12 that hits this 400, or the cache lifetime order 400, re-seeds once and continues ([#8629](https://github.com/code-yeongyu/senpi/pull/8629))
 
 ### Removed
 
