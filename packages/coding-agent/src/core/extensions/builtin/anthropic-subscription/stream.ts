@@ -145,11 +145,9 @@ export function streamAnthropicSubscription(
 					},
 				});
 				if (mcpServers) queryOptions.mcpServers = mcpServers;
-				// The one-shot prompt is built after this, for the lane this attempt resolved (senpi#2982). A resident
-				// lane that may seed native frames pins the same lifetime, so the seed's breakpoint matches every
-				// process that later resumes it.
-				if (!useResidentSession || coldSeedReplay === "frames") {
-					const ttl = pinOneShotPromptCacheTtl(
+				// The one-shot prompt is built after this, for the lane this attempt resolved (senpi#2982).
+				if (!useResidentSession) {
+					oneShotCacheTtl = pinOneShotPromptCacheTtl(
 						queryOptions,
 						authLane ?? providerSettings.tokenInjection ?? "ambient",
 						{ ...process.env, ...options?.env },
@@ -159,7 +157,6 @@ export function streamAnthropicSubscription(
 							? settingsEnv
 							: undefined,
 					);
-					if (!useResidentSession) oneShotCacheTtl = ttl;
 				}
 				oneShotFrames =
 					!useResidentSession && oneShotFramesEnabled && historyTranscript

@@ -11,7 +11,6 @@ import {
 import { buildColdSeedFrames, framesApply, seedConfigDir, withFlatFallbackOnce } from "./cold-seed-frames.ts";
 import { loadHistoryTranscript } from "./history-transcript.lazy.ts";
 import { buildPromptBlocks } from "./prompt-bridge.ts";
-import { pinnedPromptCacheTtl } from "./prompt-cache-ttl.ts";
 import { dedupeUltraworkBlocks, serializedPayloadBytes } from "./prompt-directive-dedupe.ts";
 import type { SDKMessage, SDKUserMessage } from "./sdk-boundary.ts";
 import { getSdkBoundary } from "./sdk-boundary.ts";
@@ -210,7 +209,8 @@ async function createResidentAttempt(
 		framesApply(input.context)
 			? await loadHistoryTranscript()
 			: undefined;
-	const cacheTtl = pinnedPromptCacheTtl(auth.options.env);
+	// No senpi breakpoint in a resident seed: the transcript persists, and the marker would ride every later request
+	// beside the ones Claude Code places itself (senpi#8628).
 	const framesSeed =
 		historyTranscript && cwd !== undefined
 			? buildColdSeedFrames(historyTranscript, input.context, {
@@ -219,7 +219,6 @@ async function createResidentAttempt(
 					model: input.model,
 					customToolNameToSdk: input.customToolNameToSdk,
 					...(input.toolWatchNote === undefined ? {} : { toolWatchNote: input.toolWatchNote }),
-					...(cacheTtl === undefined ? {} : { cacheTtl }),
 				})
 			: undefined;
 	const flattenResult =
