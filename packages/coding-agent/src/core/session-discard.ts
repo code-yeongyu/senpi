@@ -10,7 +10,7 @@ export async function discardUnchangedTranscript(
 ): Promise<boolean> {
 	const expected = Buffer.from(entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
 	try {
-		return await withTranscriptLock(path, "exclusive", async (assertHeld, target) => {
+		return await withTranscriptLock(path, async (assertHeld, target) => {
 			const file = await open(target, "r");
 			try {
 				if ((await file.stat()).size !== expected.length) return false;

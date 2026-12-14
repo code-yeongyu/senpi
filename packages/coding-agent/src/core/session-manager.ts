@@ -99,7 +99,7 @@ import { TranscriptFile } from "./session-transcript-file.ts";
 import type { SessionOwnership } from "./session-move/ownership.ts";
 import { SessionWriteGuard } from "./session-move/write-guard.ts";
 import { type ResidentStoreStats, ResidentStringStore } from "./session-resident-store.ts";
-import { OwnedAppend } from "./session-owned-append.ts";
+import { OwnedAppend, prepareAdoption } from "./session-owned-append.ts";
 import { discardUnchangedTranscript } from "./session-discard.ts";
 import { SessionWriteFence } from "./session-write-fence.ts";
 import {
@@ -1849,7 +1849,7 @@ export class SessionManager {
 		if (!sessionFile) return;
 		this._assertCompleteTranscript();
 		this.writeGuard.assertRewritable(this.fileEntries, sessionFile);
-		const release = lockTranscript(sessionFile, true);
+		const release = lockTranscript(sessionFile);
 		try {
 			this.writeFence.assertOwned(sessionFile);
 			reserveSessionWrite(sessionFile);
@@ -2159,7 +2159,7 @@ export class SessionManager {
 
 	private async _writeHeaderAsync(sessionFile: string): Promise<void> {
 		const entries = this.fileEntries;
-		return withTranscriptLock(sessionFile, "exclusive", async (assertHeld) => {
+		return withTranscriptLock(sessionFile, async (assertHeld) => {
 			this.writeFence.assertOwned(sessionFile);
 			reserveSessionWrite(sessionFile);
 			const serialize = (batch: readonly FileEntry[]): string =>
@@ -2210,36 +2210,46 @@ export class SessionManager {
 	/**
 	 * The first flush found the minted file holding this session's header, written by a second manager that opened the
 	 * path first (senpi#3904). Appends every buffered entry after that header; a file holding anything beyond the one
-	 * header line is never touched. That manager may append at any time and no lock excludes it, so every append is a
-	 * compare-and-append (OwnedAppend) and nothing is ever cut: a failure before the first byte lets the next
+	 * header line at the initial read is never touched. A peer may append while the first batch is staged.
+	 * All live writes then share a lock and nothing is ever cut: a failure before the first byte lets the next
 	 * conversation entry retry, a failure after it leaves the bytes in place and later adoptions refuse the file. Never
 	 * rejects: a failure stays readable through transcriptCommitted().
 	 */
 	private async _adoptHeaderAsync(sessionFile: string, adopted: SessionHeader, collision: unknown): Promise<void> {
 		const entries = this.fileEntries;
 		try {
-			await withTranscriptLock(sessionFile, "adopt", async (assertHeld) => {
+			const serialize = (batch: readonly FileEntry[]): Buffer =>
+				Buffer.from(batch.map((e) => `${this._transcriptEntryBytes(e)}\n`).join(""));
+			const candidate = await open(sessionFile, constants.O_RDONLY | constants.O_NOFOLLOW);
+			let bytes: Buffer;
+			try {
+				const { size, nlink } = await candidate.stat();
+				if (nlink !== 1 || size === 0 || size > MAX_SESSION_HEADER_SCAN_BYTES) throw collision;
+				bytes = Buffer.alloc(size);
+				const { bytesRead } = await candidate.read(bytes, 0, size, 0);
+				if (bytesRead !== size || bytes.indexOf(10) !== size - 1) throw collision;
+				if (parseSessionHeaderCandidate(bytes.toString("utf8"))?.id !== adopted.id) throw collision;
+			} finally {
+				await candidate.close();
+			}
+			let written = entries.length;
+			const first = await prepareAdoption(sessionFile, serialize(entries.slice(1)));
+			await withTranscriptLock(sessionFile, async (assertHeld) => {
 				this.writeFence.assertOwned(sessionFile);
-				const serialize = (batch: readonly FileEntry[]): Buffer =>
-					Buffer.from(batch.map((e) => `${this._transcriptEntryBytes(e)}\n`).join(""));
+				if (this.sessionFile !== sessionFile || this.fileEntries !== entries) throw collision;
 				let handle: FileHandle | undefined;
 				let failure: unknown;
 				try {
 					handle = await open(sessionFile, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW);
-					const { size } = await handle.stat();
-					if (size === 0 || size > MAX_SESSION_HEADER_SCAN_BYTES) throw collision;
-					const bytes = Buffer.alloc(size);
-					const { bytesRead } = await handle.read(bytes, 0, size, 0);
-					if (bytesRead !== size || bytes.indexOf(10) !== size - 1) throw collision;
-					if (parseSessionHeaderCandidate(bytes.toString("utf8"))?.id !== adopted.id) throw collision;
 					if (this.capturesTranscriptBase && this.sessionFile === sessionFile && this.fileEntries === entries) {
 						this._captureTranscriptBase(captureFileIdentity(handle.fd, sessionFile));
 						await this.transcriptFile.ready;
 					}
-					const appended = new OwnedAppend(handle, sessionFile, size);
+					const appended = new OwnedAppend(handle, sessionFile, bytes.length);
+					await assertHeld();
+					await appended.append(first, bytes);
 					// entries[0] is this manager's own header; the file keeps the one it found. Entries persisted while an append
 					// runs are picked up by the next pass, until a pass finds nothing new.
-					let written = 1;
 					while (written < entries.length && this.sessionFile === sessionFile && this.fileEntries === entries) {
 						const batch = entries.slice(written);
 						written += batch.length;
@@ -2305,7 +2315,7 @@ export class SessionManager {
 	private _settleFinalLine(sessionFile: string, cause: SessionRecoveryCause): void {
 		let release: (() => void) | undefined;
 		try {
-			release = lockTranscript(sessionFile, true);
+			release = lockTranscript(sessionFile);
 			const repair = terminateFinalSessionLine(sessionFile, cause);
 			if (repair?.kind === "set_aside") this._reportRecovery(repair.recovery);
 			if (repair?.kind === "deferred") {
@@ -2348,7 +2358,7 @@ export class SessionManager {
 					return bound.line;
 				}
 				try {
-					release = lockTranscript(sessionFile, this.tailMayBeTorn);
+					release = lockTranscript(sessionFile);
 				} catch (error) {
 					if (!durable || !bound) throw error;
 					durable.projectionFailed(sessionFile, error);
@@ -2388,7 +2398,7 @@ export class SessionManager {
 			// Only the first flush may create a file. A missing append target must never become a headerless tail.
 			let fd: number;
 			try {
-				release ??= lockTranscript(sessionFile, true);
+				release ??= lockTranscript(sessionFile);
 				fd = openSync(sessionFile, this.flushed ? constants.O_WRONLY | constants.O_APPEND : "wx");
 			} catch (error) {
 				if (durable) {
@@ -4051,7 +4061,7 @@ export class SessionManager {
 			parentSession: resolvedSourcePath,
 		};
 		reserveSessionWrite(newSessionFile);
-		const release = lockTranscript(newSessionFile, true);
+		const release = lockTranscript(newSessionFile);
 		try {
 			writeFileSync(newSessionFile, `${JSON.stringify(newHeader)}\n`, { flag: "wx" });
 

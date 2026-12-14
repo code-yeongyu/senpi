@@ -1,6 +1,7 @@
 import {
 	appendFileSync,
 	existsSync,
+	linkSync,
 	mkdirSync,
 	readFileSync,
 	renameSync,
@@ -35,13 +36,13 @@ it.skipIf(process.platform === "win32").each(["direct", "host"])(
 		const exercise = async () => {
 			const writer = SessionManager.open(alias);
 			const original = readFileSync(file);
-			await withTranscriptLock(file, "exclusive", async () => {
+			await withTranscriptLock(file, async () => {
 				expect(() => writer.appendCustomEntry("peer", {})).toThrow(expect.objectContaining({ code: "ELOCKED" }));
 			});
-			const release = lockTranscript(alias, true);
+			const release = lockTranscript(alias);
 			try {
-				await expect(withTranscriptLock(file, "adopt", async () => {})).rejects.toMatchObject({ code: "ELOCKED" });
-				await expect(withTranscriptLock(file, "exclusive", async () => {})).rejects.toMatchObject({
+				await expect(withTranscriptLock(alias, async () => {})).rejects.toMatchObject({ code: "ELOCKED" });
+				await expect(withTranscriptLock(file, async () => {})).rejects.toMatchObject({
 					code: "ELOCKED",
 				});
 			} finally {
@@ -173,6 +174,47 @@ it("leaves an independently held file in place during cleanup", async () => {
 		rmdirSync(`${file}.lock`);
 	}
 	expect(await owner.discardHeaderOnlyFile()).toBe(true);
+});
+
+it("serializes ordinary append and adoption across a short write", async () => {
+	const { file, owner } = await started();
+	const before = readFileSync(file);
+	await withTranscriptLock(file, async () => {
+		appendFileSync(file, '{"type":"custom","id":"one",');
+		expect(() => owner.appendCustomEntry("conflict", {})).toThrow(expect.objectContaining({ code: "ELOCKED" }));
+		appendFileSync(file, '"parentId":null,"customType":"first"}\n');
+	});
+	const release = lockTranscript(file);
+	try {
+		await expect(withTranscriptLock(file, async () => {})).rejects.toMatchObject({ code: "ELOCKED" });
+	} finally {
+		release();
+	}
+	const next = owner.appendCustomEntry("next", {});
+	const raw = readFileSync(file);
+	expect(raw.subarray(0, before.length)).toEqual(before);
+	expect(
+		raw
+			.subarray(before.length)
+			.toString()
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line).id),
+	).toEqual(["one", next]);
+});
+
+it("preserves a hard-linked tail through open and deferred repair until the other name is gone", async () => {
+	const { file } = await started();
+	const other = `${file}.peer`;
+	linkSync(file, other);
+	appendFileSync(other, '{"type":"custom","id":"partial",');
+	const partial = readFileSync(other);
+	const reader = SessionManager.open(file);
+	expect(readFileSync(other)).toEqual(partial);
+	expect(() => reader.appendCustomEntry("blocked", {})).toThrow(/link/i);
+	expect(readFileSync(other)).toEqual(partial);
+	appendFileSync(other, '"parentId":null,"customType":"peer"}\n');
+	expect(SessionManager.open(file).getLeafId()).toBe("partial");
 });
 
 it("refuses an append and a first flush while another process owns the file", async () => {

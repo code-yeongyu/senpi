@@ -65,7 +65,8 @@ export function truncateToLastCompleteLine(
 ): SessionRecovery | "complete" | undefined {
 	const fd = openSync(path, "r+");
 	try {
-		const size = fstatSync(fd).size;
+		const { size, nlink } = fstatSync(fd);
+		if (nlink !== 1) throw new Error("Cannot repair a multiply linked session; reopen with a single link");
 		const chunk = Buffer.alloc(Math.min(SCAN_CHUNK_BYTES, size));
 		const tail: Buffer[] = [];
 		let end = size;

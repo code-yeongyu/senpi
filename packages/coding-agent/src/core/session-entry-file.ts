@@ -265,7 +265,10 @@ export function terminateFinalSessionLine(
 	if (!existsSync(filePath) || !statSync(filePath).isFile()) return undefined;
 	const fd = openSync(filePath, "r+");
 	try {
-		const size = fstatSync(fd).size;
+		const { size, nlink } = fstatSync(fd);
+		// Another name for the inode has its own sibling lock. Do not even terminate a
+		// line under that uncertainty: the writer at the other name may still be active.
+		if (nlink !== 1) return { kind: "deferred" };
 		const segmentStart = finalSegmentStart(fd, size);
 		if (segmentStart === size) return undefined;
 		const segment = Buffer.alloc(size - segmentStart);

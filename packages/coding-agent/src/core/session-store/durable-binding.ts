@@ -116,7 +116,7 @@ async function repairProjection(
 	path: string,
 	id: string,
 ): Promise<string> {
-	return withTranscriptLock(path, "exclusive", async (assertHeld, target) => {
+	return withTranscriptLock(path, async (assertHeld, target) => {
 		const check = async () => {
 			await assertHeld();
 			hooks.beforeWrite(path);
