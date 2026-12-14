@@ -17,6 +17,7 @@ export class RecoveryTextProjection {
 	private readonly mask = createRecoveryCodeMask();
 	private activeInvoke = false;
 	private textBuffer = "";
+	private received = "";
 	private sawToolCall = false;
 	private finished = false;
 
@@ -43,12 +44,34 @@ export class RecoveryTextProjection {
 	}
 
 	feed(text: string): boolean {
+		this.received += text;
 		for (let index = 0; index < text.length; index += 1) {
 			const character = text.charAt(index);
 			const options = this.activeInvoke || this.parser.inArguments ? { activeInvoke: true } : undefined;
 			for (const segment of this.mask.feed(character, options)) this.processSegment(segment);
 		}
 		this.flushText();
+		return this.sawToolCall;
+	}
+
+	/** Responses may supply the entire answer, or just its missing tail, at output_item.done. */
+	complete(content: string, source: AssistantMessage): boolean {
+		if (content.startsWith(this.received)) {
+			this.feed(content.slice(this.received.length));
+		} else if (this.pendingReplay) {
+			// A terminal correction invalidates a held candidate.
+			this.projectParserEvents(this.parser.interrupt());
+		}
+		const original = source.content[this.innerIndex];
+		const projected = this.projection.message.content.at(-1);
+		if (
+			original?.type === "text" &&
+			original.textSignature &&
+			projected?.type === "text" &&
+			projected.text === content
+		) {
+			projected.textSignature = original.textSignature;
+		}
 		return this.sawToolCall;
 	}
 

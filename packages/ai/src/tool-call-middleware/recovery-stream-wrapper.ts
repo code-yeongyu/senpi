@@ -188,8 +188,9 @@ export function wrapStreamWithInvokeRecovery(
 						break;
 					case "text_end":
 						if (!isActive(event.type, event.partial, event.contentIndex, "text")) return;
-						if (!prepareContentEvent(event.partial, event.contentIndex)) return;
-						if (!textProjection?.pendingReplay) finishText();
+						if (!prepareContentEvent(event.partial, event.contentIndex) || !textProjection) return;
+						sawToolCall = textProjection.complete(event.content, event.partial) || sawToolCall;
+						if (!textProjection.pendingReplay) finishText();
 						contentLifecycle.end(event.contentIndex, "text");
 						break;
 					case "done":
@@ -231,6 +232,7 @@ export function wrapStreamWithInvokeRecovery(
 							return;
 						}
 						contentLifecycle.start(event.contentIndex, "toolCall");
+						terminal.nativeStart();
 						sawToolCall = true;
 						break;
 					}

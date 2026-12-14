@@ -41,10 +41,20 @@ export function rewriteHint(rewrittenFrom: number | undefined): { rewrittenFrom:
 /** Emits one terminal event after recovery projection state has been flushed. */
 export class RecoveryStreamTerminal {
 	private emitted = false;
+	private nativeCallStarted = false;
 	private readonly stream: AssistantMessageEventStream;
 
 	constructor(stream: AssistantMessageEventStream) {
 		this.stream = stream;
+	}
+
+	nativeStart(): void {
+		this.nativeCallStarted = true;
+	}
+
+	// Some adapters announce a call only on the terminal; others omit it from an error snapshot.
+	private hasNativeCall(source: AssistantMessage): boolean {
+		return this.nativeCallStarted || source.content.some((block) => block.type === "toolCall");
 	}
 
 	done(
@@ -59,7 +69,8 @@ export class RecoveryStreamTerminal {
 		const superseded = supersededBoundary(message) >= 0;
 		const rewrittenFrom = discardSupersededTools(message);
 		const recovered = (!superseded && sawToolCall) || message.content.some((block) => block.type === "toolCall");
-		const finalReason = recovered && (reason === "stop" || reason === "length") ? "toolUse" : reason;
+		const truncatedNative = reason === "length" && this.hasNativeCall(source);
+		const finalReason = recovered && !truncatedNative ? "toolUse" : reason;
 		message.stopReason = finalReason;
 		this.emit({ type: "done", reason: finalReason, message }, rewrittenFrom);
 	}
@@ -86,7 +97,7 @@ export class RecoveryStreamTerminal {
 			this.emit({ type: "error", reason: "aborted", error: message }, firstIndex(rewrittenFrom, aborted));
 			return;
 		}
-		if (projection.hasFinalizedToolCallContent()) {
+		if (!this.hasNativeCall(source) && projection.hasFinalizedToolCallContent()) {
 			message.stopReason = "toolUse";
 			this.emit({ type: "done", reason: "toolUse", message }, rewrittenFrom);
 			return;

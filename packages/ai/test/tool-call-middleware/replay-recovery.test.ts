@@ -109,6 +109,34 @@ describe("replay recovery after switching models (#8575)", () => {
 
 // #8669: the destination need not be the adapter that once wrote the header.
 describe("copied calls on a different provider", () => {
+	const responses: Model<"openai-responses"> = { ...model, api: "openai-responses", id: "gpt-5", compat: undefined };
+
+	it.each(["length", "error"] as const)("does not turn a native %s into an execution", async (reason) => {
+		const source = new NativeStreamHarness();
+		const stream = wrapStreamWithModelRecovery(source.inner, responses, tools);
+		const call = { type: "toolCall" as const, name: "read", id: "native", arguments: { path: "partial" } };
+		source.start();
+		source.endNative(source.startNative(call), call);
+		if (reason === "length") source.finish(reason);
+		else source.inner.push({ type: "error", reason, error: { ...source.partial, stopReason: reason } });
+		expect((await collectEvents(stream)).at(-1)).toMatchObject({ reason });
+		expect((await stream.result()).stopReason).toBe(reason);
+	});
+
+	it.each(["", "ans"])("keeps text supplied only at text_end after prefix %j", async (prefix) => {
+		const source = new NativeStreamHarness();
+		const stream = wrapStreamWithModelRecovery(source.inner, responses, tools);
+		source.start();
+		const index = source.startText();
+		if (prefix) source.textDelta(index, prefix);
+		source.partial.content[index] = { type: "text", text: "answer", textSignature: "final-id" };
+		source.endText(index);
+		source.finish("stop");
+		const events = await collectEvents(stream);
+		expect(events.flatMap((e) => (e.type === "text_delta" ? [e.delta] : [])).join("")).toBe("answer");
+		expect((await stream.result()).content).toEqual([{ type: "text", text: "answer", textSignature: "final-id" }]);
+	});
+
 	it.each([
 		["anthropic-messages", "claude-fable-5"],
 		["openai-responses", "gpt-5"],
@@ -153,11 +181,7 @@ describe("copied calls on a different provider", () => {
 
 	it("keeps the source's pending local work visible to the idle watchdog", async () => {
 		const source = new NativeStreamHarness();
-		const stream = wrapStreamWithModelRecovery(
-			source.inner,
-			{ ...model, api: "openai-responses", id: "gpt-5", compat: undefined },
-			tools,
-		);
+		const stream = wrapStreamWithModelRecovery(source.inner, responses, tools);
 		const work = source.inner.trackLocalWork(Promise.resolve());
 		expect(stream.hasPendingLocalWork()).toBe(true);
 		await work;
