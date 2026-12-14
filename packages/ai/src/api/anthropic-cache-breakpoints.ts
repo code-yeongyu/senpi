@@ -22,7 +22,8 @@ function markedBlocks(content: unknown): Marked[] {
 	const marked: Marked[] = [];
 	for (const block of blocksOf(content)) {
 		if (isMarked(block)) marked.push(block);
-		if (typeof block === "object" && block !== null && "content" in block) marked.push(...markedBlocks(block.content));
+		if (typeof block === "object" && block !== null && "content" in block)
+			marked.push(...markedBlocks(block.content));
 	}
 	return marked;
 }

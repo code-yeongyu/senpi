@@ -74,7 +74,13 @@ function firstTurnAfterInjectedContext(): Context {
 function toolTurn(): Message[] {
 	return [
 		{ role: "user", content: "U1", timestamp: 1 },
-		assistant([{ type: "text", text: "A1" }, { type: "toolCall", id: "toolu_1", name: "read", arguments: {} }], 2),
+		assistant(
+			[
+				{ type: "text", text: "A1" },
+				{ type: "toolCall", id: "toolu_1", name: "read", arguments: {} },
+			],
+			2,
+		),
 		{
 			role: "toolResult",
 			toolCallId: "toolu_1",
@@ -96,7 +102,11 @@ function sse(text: string): string {
 	const message = { id: "msg_fake", type: "message", role: "assistant", model: model.id, content: [], usage };
 	return [
 		event("message_start", { type: "message_start", message }),
-		event("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }),
+		event("content_block_start", {
+			type: "content_block_start",
+			index: 0,
+			content_block: { type: "text", text: "" },
+		}),
 		event("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } }),
 		event("content_block_stop", { type: "content_block_stop", index: 0 }),
 		event("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn" }, usage }),
@@ -171,7 +181,8 @@ function gatedMarkerTarget(request: WireRequest): Block | undefined {
 		const last = blocks(request.messages[index] as WireMessage).at(-1);
 		if (last === undefined) continue;
 		if (request.messages[index]?.role === "user") return last;
-		if (last.type !== "thinking" && last.type !== "redacted_thinking" && (last.text ?? "x").trim() !== "") return last;
+		if (last.type !== "thinking" && last.type !== "redacted_thinking" && (last.text ?? "x").trim() !== "")
+			return last;
 	}
 	return undefined;
 }
@@ -243,7 +254,11 @@ describe.runIf(executable !== undefined)("senpi#8628: Claude Code requests stay 
 		await turn({ systemPrompt: "SYSTEM", messages }, "answer-tail");
 
 		const request = requests[0] as WireRequest;
-		expect(gatedMarkerTarget(request)).toEqual({ type: "text", text: "A2", cache_control: { type: "ephemeral", ttl: "1h" } });
+		expect(gatedMarkerTarget(request)).toEqual({
+			type: "text",
+			text: "A2",
+			cache_control: { type: "ephemeral", ttl: "1h" },
+		});
 		expect(breakpointsWithGatedMarker(request)).toBe(MAX_ANTHROPIC_CACHE_BREAKPOINTS);
 	});
 });

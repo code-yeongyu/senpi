@@ -16,7 +16,13 @@ function request() {
 			{ role: "assistant", content: [{ type: "text", text: "older", cache_control: marker }] },
 			{
 				role: "user",
-				content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: "r", cache_control: marker }] }],
+				content: [
+					{
+						type: "tool_result",
+						tool_use_id: "t1",
+						content: [{ type: "text", text: "r", cache_control: marker }],
+					},
+				],
 			},
 			{ role: "user", content: [{ type: "text", text: "latest", cache_control: marker }] },
 		],
@@ -42,7 +48,10 @@ describe("Anthropic cache breakpoint cap (senpi#8628)", () => {
 	});
 
 	it("leaves a request within the limit unchanged", () => {
-		const within = { system: "SYSTEM", messages: [{ role: "user", content: [{ type: "text", text: "q", cache_control: marker }] }] };
+		const within = {
+			system: "SYSTEM",
+			messages: [{ role: "user", content: [{ type: "text", text: "q", cache_control: marker }] }],
+		};
 		const before = JSON.stringify(within);
 		capCacheBreakpoints(within);
 		expect(JSON.stringify(within)).toBe(before);
