@@ -106,7 +106,17 @@ export function createSessionLivenessWatcher(
 			const source = bound;
 			if (source) refreshFor(source);
 			listeners.add(listener);
-			if (source && !stopPoll) stopPoll = schedulePoll(() => void fold(children(source)), CHILD_TASK_POLL_MS);
+			if (source && !stopPoll) {
+				// Removing a poll cannot retract a tick already copied by the shared interval.
+				let active = true;
+				const cancel = schedulePoll(() => {
+					if (active) void fold(children(source));
+				}, CHILD_TASK_POLL_MS);
+				stopPoll = () => {
+					active = false;
+					cancel();
+				};
+			}
 			return () => {
 				if (listeners.delete(listener) && listeners.size === 0) stopPolling();
 			};

@@ -113,6 +113,13 @@ describe("session liveness child-record poll (senpi#1146)", () => {
 
 		await session.emit("session_shutdown");
 		expect(session.polls).toEqual({ started: 1, stopped: 1 });
+
+		// senpi#8561: the shared interval may already have copied the old tick before shutdown.
+		await session.emit("session_start");
+		session.consumer();
+		const before = session.scans();
+		for (const tick of session.ticks) tick();
+		expect(session.scans()).toBe(before + 1);
 	});
 
 	// senpi#8561: a poll tick that fires after the bound ctx went stale threw StaleExtensionContextError from a timer.
