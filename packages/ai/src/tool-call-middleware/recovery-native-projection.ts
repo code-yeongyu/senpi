@@ -33,8 +33,7 @@ export class RecoveryNativeProjection {
 	constructor(stream: AssistantMessageEventStream, message: AssistantMessage, protocol: RecoveryProtocol = "antml") {
 		this.stream = stream;
 		this.message = message;
-		this.recoveredIdPrefix =
-			protocol === "google-replay" ? `recovered-${globalThis.crypto.randomUUID()}-` : `recovered-${protocol}-`;
+		this.recoveredIdPrefix = `recovered-${protocol}-`;
 	}
 
 	reserveVisibleIds(source: AssistantMessage): void {
@@ -134,10 +133,10 @@ export class RecoveryNativeProjection {
 		return true;
 	}
 
-	assignRecoveredIds(events: readonly StreamParserEvent[]): StreamParserEvent[] {
+	assignRecoveredIds(events: readonly StreamParserEvent[], protocol: RecoveryProtocol): StreamParserEvent[] {
 		return events.map((event) => {
 			if (event.type === "toolcall_start") {
-				const id = this.allocateRecoveredId();
+				const id = this.allocateRecoveredId(protocol);
 				this.recoveredIdByParserIndex.set(event.index, id);
 				return { ...event, id };
 			}
@@ -171,9 +170,12 @@ export class RecoveryNativeProjection {
 		return true;
 	}
 
-	private allocateRecoveredId(): string {
+	private allocateRecoveredId(protocol: RecoveryProtocol): string {
 		for (;;) {
-			const id = `${this.recoveredIdPrefix}${this.nextRecoveredId}`;
+			const id =
+				protocol === "replay"
+					? `recovered-${globalThis.crypto.randomUUID()}`
+					: `${this.recoveredIdPrefix}${this.nextRecoveredId}`;
 			this.nextRecoveredId += 1;
 			if (this.reservedIds.has(id)) continue;
 			this.reservedIds.add(id);

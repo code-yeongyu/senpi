@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { wrapStreamWithModelRecovery } from "../../src/tool-call-middleware/index.ts";
-import type { Model, Tool } from "../../src/types.ts";
+import type { Api, Model, Tool } from "../../src/types.ts";
 import { claudeModel } from "./capture-terminal-fixtures.ts";
 import { collectEvents, NativeStreamHarness, textFrom } from "./invoke-recovery-stream-fixtures.ts";
 
@@ -25,10 +25,7 @@ const tools: Tool[] = [
 const prefix = "I will check the file.\n\n";
 const read = '[Tool Call: read (id: toolu_example)]\nArguments: {\n  "path": "a}b",\n  "offset": 1,\n  "limit": 5\n}';
 
-async function run(
-	text: string,
-	options: { target?: typeof model; reason?: "length" | "stop"; native?: boolean } = {},
-) {
+async function run(text: string, options: { target?: Model<Api>; reason?: "length" | "stop"; native?: boolean } = {}) {
 	const source = new NativeStreamHarness();
 	const stream = wrapStreamWithModelRecovery(source.inner, options.target ?? model, tools);
 	source.start();
@@ -107,5 +104,66 @@ describe("replay recovery after switching models (#8575)", () => {
 		expect((await run(read, { target: { ...model, id: "gemini-2.5-pro" } })).calls).toEqual([]);
 		expect((await run(read, { target: { ...model, recoverTextToolCalls: false } })).calls).toEqual([]);
 		expect((await run(read, { native: true })).calls).toMatchObject([{ id: "native" }]);
+	});
+});
+
+// #8669: the destination need not be the adapter that once wrote the header.
+describe("copied calls on a different provider", () => {
+	it.each([
+		["anthropic-messages", "claude-fable-5"],
+		["openai-responses", "gpt-5"],
+		["openai-completions", "gpt-5"],
+		["openai-codex-responses", "gpt-5-codex"],
+		["google-interactions", "gemini-4-neon"],
+		["openai-completions", "kimi-k3"],
+	])("withholds a split candidate and emits one executable call on %s (%s)", async (api, id) => {
+		const target = { ...model, api, id };
+		const { events, calls, message } = await run(prefix + read, { target });
+		expect(message.stopReason).toBe("toolUse");
+		expect(calls).toMatchObject([{ name: "read", arguments: { path: "a}b" } }]);
+		expect(events.flatMap((e) => (e.type === "text_delta" ? [e.delta] : [])).join("")).toBe(prefix);
+		expect(events.filter((e) => e.type === "toolcall_end")).toHaveLength(1);
+		expect((await run(read, { target, native: true })).calls).toMatchObject([{ id: "native" }]);
+		expect((await run(read, { target, reason: "length" })).calls).toEqual([]);
+		expect((await run("```\n" + read + "\n```", { target })).calls).toEqual([]);
+	});
+
+	it("commits a batch only if every call validates and the historical IDs are distinct", async () => {
+		const second = read.replace("toolu_example", "toolu_second").replace("a}b", "second");
+		const { message, calls } = await run(read + "\n\n" + second);
+		expect(calls.map((call) => call.arguments.path)).toEqual(["a}b", "second"]);
+		expect(new Set(calls.map((call) => call.id)).size).toBe(2);
+		expect(textFrom(message)).toBe("");
+		expect((await run(read + "\n" + second.replace("path", "wrong"))).calls).toEqual([]);
+	});
+
+	it("cannot promote a valid tail after the batch exceeded its bound", async () => {
+		const source = new NativeStreamHarness();
+		const stream = wrapStreamWithModelRecovery(source.inner, claudeModel, tools);
+		const text = read.replace("a}b", "x".repeat(65536)) + "\n" + read;
+		source.start();
+		const index = source.startText();
+		source.textDelta(index, text);
+		source.endText(index);
+		source.finish("stop");
+		const message = await stream.result();
+		expect(message.stopReason).toBe("stop");
+		expect(textFrom(message)).toBe(text);
+	});
+
+	it("keeps the source's pending local work visible to the idle watchdog", async () => {
+		const source = new NativeStreamHarness();
+		const stream = wrapStreamWithModelRecovery(
+			source.inner,
+			{ ...model, api: "openai-responses", id: "gpt-5", compat: undefined },
+			tools,
+		);
+		const work = source.inner.trackLocalWork(Promise.resolve());
+		expect(stream.hasPendingLocalWork()).toBe(true);
+		await work;
+		expect(stream.hasPendingLocalWork()).toBe(false);
+		source.start();
+		source.finish("stop");
+		await stream.result();
 	});
 });

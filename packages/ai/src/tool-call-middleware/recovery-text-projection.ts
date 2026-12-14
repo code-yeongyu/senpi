@@ -52,11 +52,16 @@ export class RecoveryTextProjection {
 		return this.sawToolCall;
 	}
 
+	get pendingReplay(): boolean {
+		return this.parser.inArguments === true;
+	}
+
 	finish(normalStop = false): boolean {
 		if (this.finished) return this.sawToolCall;
 		for (const segment of this.mask.finish()) this.processSegment(segment);
-		if (this.protocol === "google-replay" && !normalStop) this.projectParserEvents(this.parser.interrupt());
-		this.projectParserEvents(this.parser.finish());
+		const replay = this.pendingReplay;
+		if (replay && !normalStop) this.projectParserEvents(this.parser.interrupt());
+		this.projectParserEvents(this.parser.finish(), replay ? "replay" : this.protocol);
 		this.flushText();
 		this.projection.finishText();
 		this.nativeProjection.extendText(this.innerIndex);
@@ -70,8 +75,8 @@ export class RecoveryTextProjection {
 		else this.textBuffer += segment.text;
 	}
 
-	private projectParserEvents(events: readonly StreamParserEvent[]): void {
-		for (const event of this.nativeProjection.assignRecoveredIds(events)) {
+	private projectParserEvents(events: readonly StreamParserEvent[], protocol = this.protocol): void {
+		for (const event of this.nativeProjection.assignRecoveredIds(events, protocol)) {
 			if (event.type === "text") {
 				this.textBuffer += event.text;
 				continue;
@@ -83,7 +88,7 @@ export class RecoveryTextProjection {
 			if (event.type === "toolcall_end") {
 				this.activeInvoke = false;
 				for (const toolCall of result.completedToolCalls) {
-					appendRecoveryDiagnostic(this.projection, toolCall, this.protocol);
+					appendRecoveryDiagnostic(this.projection, toolCall, protocol);
 				}
 			}
 		}
