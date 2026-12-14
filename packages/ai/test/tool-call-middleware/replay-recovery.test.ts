@@ -128,6 +128,24 @@ describe("copied calls on a different provider", () => {
 		expect((await stream.result()).stopReason).toBe(reason);
 	});
 
+	it("requires every surviving native call to close after a server switch", async () => {
+		const source = new NativeStreamHarness();
+		const stream = wrapStreamWithModelRecovery(source.inner, claudeModel, tools);
+		source.start();
+		source.partial.content.push({
+			type: "providerNative",
+			subtype: "fallback",
+			raw: { type: "fallback", from: { model: "old" }, to: { model: "new" } },
+		});
+		const call = { type: "toolCall" as const, name: "read", id: "closed", arguments: { path: "one" } };
+		source.endNative(source.startNative(call), call);
+		source.startNative({ ...call, id: "unclosed" });
+		source.inner.push({ type: "error", reason: "error", error: { ...source.partial, stopReason: "error" } });
+		const terminal = (await collectEvents(stream)).at(-1);
+		expect(terminal).toMatchObject({ type: "error", reason: "error" });
+		expect((await stream.result()).stopReason).toBe("error");
+	});
+
 	it.each(["", "ans"])("keeps text supplied only at text_end after prefix %j", async (prefix) => {
 		const source = new NativeStreamHarness();
 		const stream = wrapStreamWithModelRecovery(source.inner, responses, tools);

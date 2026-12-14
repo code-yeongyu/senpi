@@ -117,6 +117,18 @@ export class RecoveryNativeProjection {
 		return true;
 	}
 
+	/** A server switch demotes the abandoned calls to providerNative blocks in place. */
+	hasCompletedReplacement(source: AssistantMessage, boundary: number): boolean {
+		if (boundary < 0) return false;
+		let completed = false;
+		for (const [index, block] of source.content.entries()) {
+			if (block.type !== "toolCall") continue;
+			if (index <= boundary || this.nativeLifecycleByInnerIndex.get(index) !== "ended") return false;
+			completed = true;
+		}
+		return completed;
+	}
+
 	projectNativeEnd(innerIndex: number, toolCall: ToolCall): boolean {
 		if (this.nativeLifecycleByInnerIndex.get(innerIndex) !== "started") return false;
 		const outerIndex = this.rangesByInnerIndex.get(innerIndex)?.start;

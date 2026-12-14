@@ -1,5 +1,6 @@
 import type { AssistantMessage, AssistantMessageEventStream, StopReason } from "../types.ts";
 import { parseServerFallbackReceipt, SERVER_FALLBACK_ABORTED_DIAGNOSTIC } from "../utils/server-fallback-receipt.ts";
+import type { RecoveryNativeProjection } from "./recovery-native-projection.ts";
 import type { StreamMessageProjection } from "./stream-wrapper-shared.ts";
 
 function errorText(error: unknown): string {
@@ -80,6 +81,7 @@ export class RecoveryStreamTerminal {
 		source: AssistantMessage,
 		sawToolCall: boolean,
 		reason: Extract<StopReason, "aborted" | "error">,
+		native: RecoveryNativeProjection | null,
 	): void {
 		if (this.emitted) return;
 		// The forwarded source holds source indices, not the projected ones the stream announced: no index is provable.
@@ -97,7 +99,10 @@ export class RecoveryStreamTerminal {
 			this.emit({ type: "error", reason: "aborted", error: message }, firstIndex(rewrittenFrom, aborted));
 			return;
 		}
-		if (!this.hasNativeCall(source) && projection.hasFinalizedToolCallContent()) {
+		// A replacement turn can close its tool blocks before the transport loses
+		// message_stop. Never infer completion from the abandoned or unfinished calls.
+		const completedReplacement = native?.hasCompletedReplacement(source, supersededBoundary(source));
+		if ((!this.hasNativeCall(source) || completedReplacement) && projection.hasFinalizedToolCallContent()) {
 			message.stopReason = "toolUse";
 			this.emit({ type: "done", reason: "toolUse", message }, rewrittenFrom);
 			return;

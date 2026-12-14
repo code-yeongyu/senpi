@@ -212,7 +212,7 @@ export function wrapStreamWithInvokeRecovery(
 						}
 						if (!synchronizeTerminal(event.error)) return;
 						if (!outerStream.markSourceClosed()) return;
-						terminal.sourceError(projection, event.error, sawToolCall, event.reason);
+						terminal.sourceError(projection, event.error, sawToolCall, event.reason, nativeProjection);
 						return;
 					case "toolcall_start": {
 						if (
