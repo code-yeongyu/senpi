@@ -11,11 +11,13 @@ afterEach(() => vi.useRealTimers());
 
 describe("config reload during first-message admission", () => {
 	it("does not dispatch a veto to extensions when a prompt is already being admitted", async () => {
-		const veto = vi.fn(() => undefined);
+		let vetoCalls = 0;
 		const h = await createHarness({
 			extensionFactories: [
 				(pi) => {
-					pi.on("session_before_reload", veto);
+					pi.on("session_before_reload", () => {
+						vetoCalls++;
+					});
 				},
 			],
 		});
@@ -25,11 +27,11 @@ describe("config reload during first-message admission", () => {
 			const result = await h.session.reload();
 			await prompt;
 			expect(result.cancelled).toBe(true);
-			expect(veto).not.toHaveBeenCalled();
+			expect(vetoCalls).toBe(0);
 
 			// The same handler must be reachable once admission ends.
 			expect((await h.session.reload()).cancelled).toBe(false);
-			expect(veto).toHaveBeenCalledTimes(1);
+			expect(vetoCalls).toBe(1);
 		} finally {
 			h.cleanup();
 		}
