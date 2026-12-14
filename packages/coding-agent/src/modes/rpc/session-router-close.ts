@@ -165,6 +165,7 @@ export async function finalizeClose(
 	const finalization = host.finalizations.get(sessionId) ?? createFinalization();
 	host.finalizations.set(sessionId, finalization);
 	try {
+		const workerExit = host.registry.peek(sessionId)?.worker?.exited;
 		try {
 			await disposeWithinGrace(binding, host.registry.closeGraceMs, sessionId);
 		} catch (cause) {
@@ -180,6 +181,10 @@ export async function finalizeClose(
 		// terminal records must still observe the exit callback's registry removal.
 		await host.registry.peek(sessionId)?.closeCompletion;
 		terminal?.();
+		// After a grace timeout the registry releases closeCompletion before the worker
+		// publishes its pending failure. Keep the seal until that last producer is done.
+		if (workerExit) await workerExit;
+		host.writer.forgetSession(sessionId);
 	} finally {
 		finalization.resolve();
 		host.finalizations.delete(sessionId);
@@ -239,7 +244,6 @@ export async function tearDownReleased(host: RouterContext, sessionId: string, s
 		if (host.handoverParkedDir !== undefined) await clearRetainedRecord(host, host.registry.peek(sessionId));
 		await finalizeClose(host, sessionId, binding, () => host.writer.releaseSession(sessionId, sessionPath));
 	} else await host.finalizations.get(sessionId)?.promise;
-	host.writer.forgetSession(sessionId);
 	return true;
 }
 
@@ -259,7 +263,6 @@ export async function tearDownUnloaded(host: RouterContext, sessionId: string, s
 	if (claim.finalizer)
 		await finalizeClose(host, sessionId, binding, () => host.writer.parkSession(sessionId, sessionPath, "unloaded"));
 	else await host.finalizations.get(sessionId)?.promise;
-	host.writer.forgetSession(sessionId);
 	return true;
 }
 
@@ -299,7 +302,6 @@ export async function dispose(host: RouterContext): Promise<void> {
 							),
 				);
 			} else await host.finalizations.get(sessionId)?.promise;
-			host.writer.forgetSession(sessionId);
 		}),
 	);
 	host.bindings.clear();
