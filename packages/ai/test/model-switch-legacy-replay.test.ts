@@ -26,8 +26,8 @@ const result: Message = {
 const leaked = createAssistantMessage([{ type: "text", text: "Checking.\n" + leak }]);
 const user: Message = { role: "user", content: "Continue", timestamp: 0 };
 
-it("leaves a fenced example intact while neutralizing a subsequent saved action", () => {
-	const example = "```text\n" + leak + "\n```";
+it.each(["```", "~~~"])("preserves a %s example but neutralizes a subsequent saved action", (fence) => {
+	const example = fence + "text\n" + leak + "\n" + fence;
 	const saved = createAssistantMessage([{ type: "text", text: example + "\n" + leak }]);
 	const wire = convertMessages(google, normalizeContext({ messages: [user, saved] }));
 	const text = wire[1]?.parts?.[0]?.text;

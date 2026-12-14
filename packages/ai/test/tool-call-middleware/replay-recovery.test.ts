@@ -85,6 +85,7 @@ describe("replay recovery after switching models (#8575)", () => {
 
 	it.each([
 		"```text\n" + read + "\n```",
+		"~~~text\n" + read,
 		"`" + read + "`",
 		"> " + read,
 		read + "\nExplanation",
