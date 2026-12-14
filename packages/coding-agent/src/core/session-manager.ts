@@ -2220,8 +2220,8 @@ export class SessionManager {
 		try {
 			// Snapshot a batch only when the preceding write has settled. The same
 			// cursor spans the private first batch and any entries buffered in flight.
+			let written = 1;
 			function* serialize(manager: SessionManager): Generator<Buffer, void> {
-				let written = 1;
 				while (written < entries.length && manager.sessionFile === sessionFile && manager.fileEntries === entries) {
 					const batch = entries.slice(written);
 					written += batch.length;
@@ -2243,39 +2243,41 @@ export class SessionManager {
 			const batches = serialize(this);
 			const initial = batches.next();
 			if (initial.done) throw collision;
-			const first = await prepareAdoption(sessionFile, initial.value);
+			let first: Buffer | undefined = await prepareAdoption(sessionFile, initial.value);
 			await withTranscriptLock(sessionFile, async (assertHeld) => {
-				this.writeFence.assertOwned(sessionFile);
-				if (this.sessionFile !== sessionFile || this.fileEntries !== entries) throw collision;
-				let handle: FileHandle | undefined;
-				let failure: unknown;
-				try {
-					handle = await open(sessionFile, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW);
-					if (this.capturesTranscriptBase && this.sessionFile === sessionFile && this.fileEntries === entries) {
-						this._captureTranscriptBase(captureFileIdentity(handle.fd, sessionFile));
-						await this.transcriptFile.ready;
-					}
-					const appended = new OwnedAppend(handle, sessionFile, bytes.length);
+				let end = bytes.length;
+				// A close can itself race a buffered append. Keep the same lock and cursor,
+				// reopening at the verified end until a close leaves no uncommitted entries.
+				do {
+					if (this.sessionFile !== sessionFile || this.fileEntries !== entries) return;
 					await assertHeld();
-					await appended.append(first, bytes);
-					for (const batch of batches) {
-						await assertHeld();
-						await appended.append(batch);
+					this.writeFence.assertOwned(sessionFile);
+					const handle = await open(sessionFile, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW);
+					try {
+						const appended = new OwnedAppend(handle, sessionFile, end);
+						if (first) {
+							if (this.capturesTranscriptBase && this.sessionFile === sessionFile && this.fileEntries === entries) {
+								this._captureTranscriptBase(captureFileIdentity(handle.fd, sessionFile));
+								await this.transcriptFile.ready;
+							}
+							await assertHeld();
+							await appended.append(first, bytes);
+							end += first.length;
+							first = undefined;
+						}
+						while (written < entries.length) {
+							const batch = batches.next();
+							if (batch.done) return;
+							await assertHeld();
+							await appended.append(batch.value);
+							end += batch.value.length;
+						}
+					} finally {
+						await handle.close();
 					}
-				} catch (error) {
-					failure = error;
-				}
-				try {
-					await handle?.close();
-				} catch (closing) {
-					failure ??= closing;
-				}
-				if (failure !== undefined) {
-					this.adoptionFailure = failure;
-					return;
-				}
+				} while (written < entries.length);
 				// Synchronous with the last check above: no entry can land between it and the flag.
-				if (this.sessionFile === sessionFile && this.fileEntries === entries) {
+				if (written === entries.length && this.sessionFile === sessionFile && this.fileEntries === entries) {
 					entries[0] = adopted;
 					this.adoptionFailure = undefined;
 					this.flushed = true;
