@@ -45,6 +45,7 @@ export function answerProtocolInfo(
 			// The asking connection's own id, the value `raisedBy` and effect receipts name it by (senpi#5393).
 			...connectionIdentity(host.writer.currentConnection()),
 			...protocolIdentity(host.defaults.agentDir),
+			restoring: host.inheritedHandover !== undefined,
 			memory_pressure: host.memoryPressure,
 			path_identity_resolver: pathIdentityResolverStatus(sharedPathIdentityResolver()),
 		},

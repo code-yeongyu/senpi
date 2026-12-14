@@ -65,7 +65,7 @@ export interface HostStatusReport {
 	readonly reachable: boolean;
 	/** The host answered but could not be proven from the key root: nothing else was read from it (omo#15197). */
 	readonly refusal: { readonly code: RpcEndpointAuthErrorCode; readonly detail: string } | null;
-	readonly lifecycle: HostLifecycle | null;
+	readonly lifecycle: HostLifecycle | "restoring" | null;
 	/**
 	 * Set while the supervisor answers for a host child that stopped answering new connections (oh-my-openagent#14659):
 	 * since when, and when the child last answered. The process is alive (`pid`), unlike an endpoint nothing answers.
@@ -201,13 +201,18 @@ async function probeHostStatusInKeyRoot(
 		host?.lifecycle === "stopping" || host?.lifecycle === "unresponsive"
 			? Math.min(timeoutMs, STOPPING_LISTING_TIMEOUT_MS)
 			: timeoutMs;
-	const listing: readonly HostSessionRow[] =
-		host === undefined ? [] : ((await readSessionListing(options.socket, includeWorkers, listingMs)) ?? []);
+	const snapshot =
+		host === undefined ? undefined : await readSessionListing(options.socket, includeWorkers, listingMs);
+	const listing = snapshot?.rows ?? [];
 	const claims = await readClaimRows(paths, generations);
 	const report: HostStatusReport = {
 		reachable: host !== undefined || refused !== undefined,
 		refusal: refused === undefined ? null : { code: refused.refused, detail: refused.detail },
-		lifecycle: host?.lifecycle ?? null,
+		// Prefer the newer listing, but a missed listing must not erase a takeover the hello witnessed.
+		lifecycle:
+			host?.lifecycle === "ready" && (snapshot?.restoring ?? host.restoring)
+				? "restoring"
+				: (host?.lifecycle ?? null),
 		unresponsive: host?.unresponsive ?? null,
 		socket: options.socket,
 		pid: owner.pid,
@@ -255,20 +260,28 @@ export async function readSessionCounts(
 	includeWorkers: boolean,
 ): Promise<HostSessionCounts | undefined> {
 	const listing = await readSessionListing(socket, includeWorkers);
-	return listing === undefined ? undefined : countSessions(listing);
+	return listing === undefined ? undefined : countSessions(listing.rows);
 }
 
 async function readSessionListing(
 	socket: string,
 	includeWorkers: boolean,
 	timeoutMs = STATUS_PROBE_TIMEOUT_MS,
-): Promise<readonly HostSessionRow[] | undefined> {
+): Promise<{ readonly rows: readonly HostSessionRow[]; readonly restoring: boolean } | undefined> {
 	const reply = await requestOnSocket(
 		socket,
 		{ type: "list_sessions", [OBSERVE_REQUEST_FIELD]: true, ...(includeWorkers ? { include_workers: true } : {}) },
 		timeoutMs,
 	);
-	return parseSessionRows(reply);
+	const rows = parseSessionRows(reply);
+	if (rows === undefined) return undefined;
+	const progress = typeof reply === "object" && reply !== null && "handover" in reply ? reply.handover : undefined;
+	const restoring =
+		typeof progress === "object" &&
+		progress !== null &&
+		(("pending" in progress && typeof progress.pending === "number" && progress.pending > 0) ||
+			("predecessor_draining" in progress && progress.predecessor_draining === true));
+	return { rows, restoring };
 }
 
 function countSessions(rows: readonly HostSessionRow[]): HostSessionCounts {
