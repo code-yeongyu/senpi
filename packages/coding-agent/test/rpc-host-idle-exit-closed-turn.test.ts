@@ -171,10 +171,37 @@ describe.skipIf(process.platform === "win32")("idle exit under a connected clien
 		await idle;
 
 		expect(await advance(IDLE_EXIT_MS - 1)).toMatchObject({ shuttingDown: false, decision: "idle" });
+		// #8645: this same socket now only observes. Its reads must not renew the released lease.
+		expect(await client.request({ id: "poll", type: "list_sessions", observe: true })).toMatchObject({
+			success: true,
+		});
+		expect(await client.request({ id: "barrier", type: "get_protocol_info", observe: true })).toMatchObject({
+			success: true,
+		});
 		expect(await advance(IDLE_EXIT_MS)).toMatchObject({ shuttingDown: true, decision: "exit" });
 		expect(await exited).toEqual([0, null]);
 		expect(stderr()).toContain("senpi rpc host supervisor: idle shutdown");
 		await client.waitForClose();
+	});
+
+	// #8645: the last close releases the session, not a remote viewer's explicit lease.
+	it("honors a viewer lease on a connection that has already closed a worker", async ({ signal }) => {
+		const { qa, client, message, advance } = await clockHostWithHeldTurn("lease", signal);
+		const sessionId = openedSessionId(
+			await client.request({ id: "open", type: "open_session", cwd: qa.cwd, kind: "worker" }),
+		);
+		expect(await advance(0)).toMatchObject({ decision: "active" });
+		const idle = message("activity", sessionless);
+		await client.request({ id: "close", type: "close_session", sessionId });
+		await idle;
+		const lease = (hold: boolean) =>
+			client.request({ id: `hold-${hold}`, type: "get_protocol_info", observe: true, hold_host: hold });
+		await lease(true);
+		await message("activity", (record) => record.decision === "active");
+		expect(await advance(IDLE_EXIT_MS * 2)).toMatchObject({ shuttingDown: false, decision: "active" });
+		await lease(false);
+		await message("activity", sessionless);
+		expect(await advance(IDLE_EXIT_MS * 3)).toMatchObject({ shuttingDown: true, decision: "exit" });
 	});
 
 	it("stays up past the window while the connected client still holds an idle session", async ({ signal }) => {

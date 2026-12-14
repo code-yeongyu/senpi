@@ -1,9 +1,9 @@
-import { HOST_OCCUPANCY_RECORD } from "./host-observe-request.ts";
+import { HOST_OCCUPANCY_RECORD, isObservingRequest, observingHoldChange } from "./host-observe-request.ts";
 
 /**
  * A socket host's answer to `watch_host_occupancy` (oh-my-openagent#14272): how many of its attached connections
  * still occupy it, sent to every watcher at once and again whenever the number changes. A connection occupies the
- * host while it holds a session, has an open or a command in flight, or has never held a session at all (an
+ * host while it holds a session or viewer lease, has a non-observing command in flight, or has never held a session (an
  * ensure's attach hold, a client that has not opened yet). One whose sessions have all closed stops counting, so a
  * parent that keeps its shard connection after its last session does not keep a 0-session host alive.
  *
@@ -23,6 +23,7 @@ export class HostOccupancyWatch {
 	private readonly inFlight = new Map<string, number>();
 	/** Connections that held a session here at least once: only these stop counting once they hold nothing. */
 	private readonly heldOnce = new Set<string>();
+	private readonly leases = new Set<string>();
 	private reported: number | undefined;
 	private readonly ports: HostOccupancyWatchPorts;
 
@@ -40,13 +41,22 @@ export class HostOccupancyWatch {
 		this.ports.send(connection, { type: HOST_OCCUPANCY_RECORD, holders: this.reported });
 	}
 
-	/** A command from `connection` started; it holds the host until `end`. */
-	begin(connection: string): void {
+	/** A marked poll after the last close must not restart the idle window, even for one observer tick. */
+	begin(connection: string, line: string): () => void {
+		if (this.ports.attached(connection) && line.includes("observe") && isObservingRequest(line)) {
+			// ClientOccupancy tracks leases only until the first non-observing command.
+			const hold = observingHoldChange(line);
+			if (hold === true) this.leases.add(connection);
+			if (hold === false) this.leases.delete(connection);
+			if (hold !== undefined) this.refresh();
+			return () => {};
+		}
 		this.inFlight.set(connection, (this.inFlight.get(connection) ?? 0) + 1);
 		this.refresh();
+		return () => this.end(connection);
 	}
 
-	end(connection: string): void {
+	private end(connection: string): void {
 		if (this.ports.holdsSessions(connection)) this.heldOnce.add(connection);
 		const left = (this.inFlight.get(connection) ?? 0) - 1;
 		if (left > 0) this.inFlight.set(connection, left);
@@ -58,6 +68,7 @@ export class HostOccupancyWatch {
 		this.watchers.delete(connection);
 		this.inFlight.delete(connection);
 		this.heldOnce.delete(connection);
+		this.leases.delete(connection);
 		this.refresh();
 	}
 
@@ -75,7 +86,8 @@ export class HostOccupancyWatch {
 			if (this.watchers.has(connection) || !this.ports.attached(connection)) continue;
 			const holding = this.ports.holdsSessions(connection);
 			if (holding) this.heldOnce.add(connection);
-			if (holding || this.inFlight.has(connection) || !this.heldOnce.has(connection)) holders++;
+			if (holding || this.leases.has(connection) || this.inFlight.has(connection) || !this.heldOnce.has(connection))
+				holders++;
 		}
 		return holders;
 	}

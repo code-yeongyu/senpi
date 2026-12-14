@@ -649,14 +649,14 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 				}
 				// Do not serialize awaited commands: extension_ui_response and other
 				// re-entrant frames must be able to resolve a command already awaiting them.
-				occupancyWatch.begin(id);
+				const endActivity = occupancyWatch.begin(id, line);
 				replies.track(
 					writer
 						.withConnection(id, () => handle(line))
 						.catch((cause) => {
 							process.stderr.write(`senpi rpc connection ${id} failed: ${errorMessage(cause)}\n`);
 						})
-						.finally(() => occupancyWatch.end(id)),
+						.finally(endActivity),
 				);
 			},
 			{

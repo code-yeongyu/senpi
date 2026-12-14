@@ -24,6 +24,8 @@ export interface HostProtocolInfo {
 	 * child stopped answering new connections (oh-my-openagent#14659): it refuses new work until a successor takes over.
 	 */
 	readonly lifecycle?: HostLifecycle;
+	/** Supervisor observation only, never permission for another process to stop this host. */
+	readonly reclaim_reason?: "owner_gone";
 	/** Present exactly when `lifecycle` is `unresponsive`: since when, and when the child last answered (ISO 8601). */
 	readonly unresponsive?: { readonly since: string; readonly last_answered_at: string | null };
 	readonly protocolVersion: number;
@@ -85,6 +87,7 @@ export function parseHostProtocolInfo(data: unknown): HostProtocolInfo | undefin
 		serverVersion: data.serverVersion,
 		capabilities: data.capabilities,
 		...(lifecycle !== undefined && { lifecycle }),
+		...(lifecycle === "ready" && data.reclaim_reason === "owner_gone" && { reclaim_reason: data.reclaim_reason }),
 		...(lifecycle === "unresponsive" && unresponsive !== undefined && { unresponsive }),
 		...(typeof data.instanceId === "string" && { instanceId: data.instanceId }),
 		...(typeof data.connectionId === "string" && { connectionId: data.connectionId }),
