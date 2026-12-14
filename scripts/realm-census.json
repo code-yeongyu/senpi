@@ -6650,6 +6650,11 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/core/delivery-timing.ts#currentGate": {
+			"class": "per-copy-safe",
+			"reason": "diagnostic attribution only; a split loses timing labels, never an admission or compaction decision",
+			"ground": "ii"
+		},
 		"packages/coding-agent/src/core/generated-shim-banner.ts#GENERATED_SHIM_BANNER": {
 			"class": "constant",
 			"reason": "value computed or aliased at load; never written after load"

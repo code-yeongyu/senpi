@@ -11,6 +11,8 @@ import type {
 	UserMessage,
 } from "@earendil-works/pi-ai";
 import { getCurrentSystemMessage, normalizeProviderId } from "@earendil-works/pi-ai";
+import { beginDeliveryPhase } from "./delivery-timing.ts";
+import { SESSION_CONTROL_DELIVERY_TYPE } from "./extensions/session-control-types.ts";
 import { randomBytes, randomUUID } from "crypto";
 import {
 	appendFileSync,
@@ -3072,7 +3074,13 @@ export class SessionManager {
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 		};
-		this._appendEntry(entry, undefined, options?.recoveryOwner);
+		// Ticket consumption can append at message_start, before message_end sees the existing entry.
+		const finish = customType === SESSION_CONTROL_DELIVERY_TYPE ? beginDeliveryPhase("persist") : undefined;
+		try {
+			this._appendEntry(entry, undefined, options?.recoveryOwner);
+		} finally {
+			finish?.();
+		}
 		return entry.id;
 	}
 

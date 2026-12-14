@@ -292,6 +292,7 @@ async function generateTurnPrefixSummary(
 			retry,
 			callbacks,
 			summarizationMaxDurationMs,
+			"prefix",
 		);
 		if (!boundsTurn || !isContextOverflow(response, model.contextWindow)) break;
 		overflowAttempts += 1;

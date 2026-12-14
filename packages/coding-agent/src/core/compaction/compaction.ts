@@ -29,6 +29,7 @@ import type {
 	Usage,
 } from "@earendil-works/pi-ai/compat";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
+import { beginDeliveryOperation, observeSummaryRetries } from "../delivery-timing.ts";
 import { estimateContextTokens as estimateProviderContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
 	allowOverflowRetry,
@@ -869,6 +870,7 @@ export async function completeSummarization(
 	retry?: RetryPolicy,
 	callbacks?: RetryCallbacks,
 	summarizationMaxDurationMsOverride?: number,
+	summaryKind: "history" | "prefix" = "history",
 ): Promise<AssistantMessage> {
 	// Summary requests retain the fork's request-identity split: each request gets a
 	// fresh identity while affinity follows the caller. Cache-friendly callers may
@@ -898,6 +900,7 @@ export async function completeSummarization(
 			if (callerSignal.aborted) onCallerAbort();
 			else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
 		}
+		const finish = beginDeliveryOperation(summaryKind === "prefix" ? "summary_prefix" : "summary_history");
 		try {
 			const requestOptions = {
 				...isolatedOptions,
@@ -916,10 +919,11 @@ export async function completeSummarization(
 				settle: async () => await (await responseStream).result(),
 			});
 		} finally {
+			finish?.();
 			if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
 		}
 	};
-	return retryAssistantCall(produce, retry, callerSignal, callbacks);
+	return retryAssistantCall(produce, retry, callerSignal, observeSummaryRetries(callbacks));
 }
 
 async function transformSummarySource(
