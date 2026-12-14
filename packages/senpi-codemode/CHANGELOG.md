@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.13-5] - 2026-12-14
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- `completion()` in an eval cell keeps its `smol` and `slow` tiers inside the session's model scope (`--models`, `enabledModels`) instead of picking from every model with credentials ([#8621](https://github.com/code-yeongyu/senpi/pull/8621))
 
 ### Removed
 
