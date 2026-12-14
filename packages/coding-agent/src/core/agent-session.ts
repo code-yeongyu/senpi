@@ -320,6 +320,7 @@ import { normalizeToolExposure, RUNTIME_EXTENSION_PATH, SESSION_CONTROL_DELIVERY
 import { createUserActivitySource, emitUserActivity, type UserActivityKind } from "./extensions/user-activity.ts";
 import { extensionFailureFields } from "./extensions/user-facing-error.ts";
 import { deliveryIdOf, isNoticeDelivery, writtenDeliveryIds } from "./delivery-ids.ts";
+import { beginDeliveryOperation, beginDeliveryPhase, deliveryGate } from "./delivery-timing.ts";
 import { ExternalAdmission, type InputHold, type SessionControlDeliveryMessage } from "./external-admission.ts";
 import { holdsKeepingPeerDelivery } from "./peer-delivery-hold.ts";
 import { HELD_INPUT_ENTRY, type HeldInput, HeldInputs, type HoldInputResult, heldInputHistory } from "./held-inputs.ts";
@@ -8459,9 +8460,15 @@ export class AgentSession {
 		const activeCompactionGeneration =
 			this._compactionLifecycle.state.status === "running" ? this._compactionLifecycle.state.generation : undefined;
 		let finishSessionWork: (() => void) | undefined;
+		const delivery = deliveryIdOf(appMessage) !== undefined;
 		try {
 			if (waitForExistingSessionWork) {
-				await this._waitForSettledSessionWork();
+				const settled = delivery ? beginDeliveryPhase("existing_work") : undefined;
+				try {
+					await this._waitForSettledSessionWork();
+				} finally {
+					settled?.();
+				}
 				if (userAbortGeneration !== this._userAbortGeneration) {
 					// A plain wake is dropped here; an itemized batch is decided again so no item leaves custody.
 					this._persistWatchers.delete(appMessage);
@@ -8525,24 +8532,26 @@ export class AgentSession {
 					if (this._extensionBindingPromptReadiness === undefined && !this._lifecycleBinding.isRestored)
 						await this._lifecycleBinding.restore();
 					await this._assertModelReadyForTurn();
-					await this._enforceCompactionBeforeProvider(this._findLastAssistantMessage(), false, "pre_prompt");
+					await deliveryGate(delivery, "pre_prompt", () =>
+						this._enforceCompactionBeforeProvider(this._findLastAssistantMessage(), false, "pre_prompt"),
+					);
 					this._refreshToolDeclarationsForModel();
 					this._promptCachePrefixBuilds.cancelAll();
-					const result = await this._extensionRunner.emitBeforeAgentStart(
-						contentText(appMessage.content, ""),
-						undefined,
-						this._baseSystemPrompt,
-						this._baseSystemPromptOptions,
-						{
-							trigger: deliveryIdOf(appMessage) === undefined ? "extension" : "delivery",
-						},
+					const result = await deliveryGate(delivery, "before_agent_start", () =>
+						this._extensionRunner.emitBeforeAgentStart(
+							contentText(appMessage.content, ""),
+							undefined,
+							this._baseSystemPrompt,
+							this._baseSystemPromptOptions,
+							{ trigger: delivery ? "delivery" : "extension" },
+						),
 					);
 					if (userAbortGeneration !== this._userAbortGeneration) {
 						queueTriggerForLater();
 						return;
 					}
 					this._applyBeforeAgentStartResult(messages, result, appMessage);
-					await this._enforceFinalProviderAdmission(messages);
+					await deliveryGate(delivery, "final", () => this._enforceFinalProviderAdmission(messages));
 					if (userAbortGeneration !== this._userAbortGeneration) {
 						queueTriggerForLater();
 						return;
@@ -13182,6 +13191,7 @@ export class AgentSession {
 		this._claimCompactionController(controller, "compaction");
 		this._emit({ type: "compaction_start", reason, requestId });
 
+		const finishCompaction = beginDeliveryOperation("compact");
 		try {
 			const execution = await this._executeCompaction({
 				controller,
@@ -13223,6 +13233,7 @@ export class AgentSession {
 			});
 			return false;
 		} finally {
+			finishCompaction?.();
 			if (this._compactionAbortController === controller && this._compactionLifecycle.state.status !== "running") {
 				this._compactionAbortController = undefined;
 			}

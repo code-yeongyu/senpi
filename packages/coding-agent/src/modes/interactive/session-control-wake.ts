@@ -12,6 +12,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createFsWatchEventSource } from "../../core/extensions/builtin/config-reload/watch-event-source.ts";
+import { beginDeliveryPhase } from "../../core/delivery-timing.ts";
 import type {
 	SessionControlDrainResult,
 	SessionControlWakeEvent,
@@ -32,6 +33,7 @@ const REASON_PRIORITY: readonly SessionControlWakeReason[] = [
 type WakePass = (event: SessionControlWakeEvent) => Promise<SessionControlDrainResult>;
 
 interface WakeBatch {
+	finishWait?: () => void;
 	readonly reasons: Set<SessionControlWakeReason>;
 	readonly deliveryIds: Set<string>;
 	readonly waiters: Array<(result: SessionControlDrainResult) => void>;
@@ -56,6 +58,7 @@ export class WakeScheduler {
 		if (this.disposed) return Promise.resolve(EMPTY_RESULT);
 		this.next ??= { reasons: new Set(), deliveryIds: new Set(), waiters: [] };
 		const batch = this.next;
+		if (reason === "emitted" && !batch.reasons.has(reason)) batch.finishWait = beginDeliveryPhase("reconcile_wait");
 		batch.reasons.add(reason);
 		for (const id of deliveryIds ?? []) batch.deliveryIds.add(id);
 		const settled = new Promise<SessionControlDrainResult>((resolve) => batch.waiters.push(resolve));
@@ -67,6 +70,7 @@ export class WakeScheduler {
 		this.disposed = true;
 		const batch = this.next;
 		this.next = undefined;
+		batch?.finishWait?.();
 		for (const waiter of batch?.waiters ?? []) waiter(EMPTY_RESULT);
 	}
 
@@ -76,10 +80,16 @@ export class WakeScheduler {
 			for (let batch = this.next; batch !== undefined && !this.disposed; batch = this.next) {
 				this.next = undefined;
 				let result = EMPTY_RESULT;
+				batch.finishWait?.();
+				// Both endpoints run the extension hook and inbox drain in this pass.
+				// An emitted edge can be coalesced under another wake's higher priority.
+				const finish = batch.finishWait && beginDeliveryPhase("reconcile_pass");
 				try {
 					result = await this.pass(wakeEvent(batch));
 				} catch (error) {
 					this.onError(error);
+				} finally {
+					finish?.();
 				}
 				for (const waiter of batch.waiters) waiter(result);
 			}
