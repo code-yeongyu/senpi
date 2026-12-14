@@ -109,13 +109,12 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 
 	it("gates the stamp job on the preflight outside publish-only, and on rest and every shard only when force_tests is set", () => {
 		const condition = jobExpression(workflowJob(workflow, "stamp"), "if");
-		const runs = ({ publishOnly = false, forceTests = false, preflight = "success", credential = "success", rest = "skipped", shard = "skipped" }) =>
+		const runs = ({ publishOnly = false, forceTests = false, preflight = "success", rest = "skipped", shard = "skipped" }) =>
 			isTruthy(
 				evaluateExpression(condition, {
 					inputs: { "publish-only": publishOnly, force_tests: forceTests },
 					needs: {
 						preflight: { result: preflight, outputs: {} },
-						"push-credential": { result: credential, outputs: {} },
 						"forced-rest": { result: rest, outputs: {} },
 						"forced-shard": { result: shard, outputs: {} },
 					},
@@ -124,7 +123,6 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 		assert.equal(runs({}), true, "a release without force_tests must still run with the matrix skipped");
 		for (const result of ["failure", "cancelled", "skipped"]) {
 			assert.equal(runs({ preflight: result }), false, `the release ran with preflight ${result}`);
-			assert.equal(runs({ credential: result }), false, `the release ran with the push credential check ${result}`);
 		}
 		assert.equal(runs({ publishOnly: true }), false);
 		assert.equal(runs({ publishOnly: true, forceTests: true, rest: "success", shard: "success" }), false);
@@ -135,7 +133,7 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 				assert.equal(runs({ ...green, [job]: result }), false, `the release ran with ${job} ${result}`);
 			}
 		}
-		assert.match(workflowJob(workflow, "stamp"), /\n    needs: \[preflight, forced-rest, forced-shard, push-credential\]\n/);
+		assert.match(workflowJob(workflow, "stamp"), /\n    needs: \[preflight, forced-rest, forced-shard\]\n/);
 		const jobRuns = (name, forceTests, publishOnly) =>
 			isTruthy(evaluateExpression(jobExpression(workflowJob(workflow, name), "if"), { inputs: { force_tests: forceTests, "publish-only": publishOnly } }));
 		assert.deepEqual(

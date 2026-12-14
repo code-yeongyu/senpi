@@ -439,8 +439,8 @@ jobs:
   # A fresh InstaBox VM per stamp, destroyed after the job. Keep caches restore-only and upload no artifact but the
   # release refs bundle.
   stamp:
-    needs: [preflight, forced-rest, forced-shard, push-credential]
-    if: ${{ always() && inputs.publish-only != true && needs.preflight.result == 'success' && needs.push-credential.result == 'success' && (inputs.force_tests != true || (needs.forced-rest.result == 'success' && needs.forced-shard.result == 'success')) }}
+    needs: [preflight, forced-rest, forced-shard]
+    if: ${{ always() && inputs.publish-only != true && needs.preflight.result == 'success' && (inputs.force_tests != true || (needs.forced-rest.result == 'success' && needs.forced-shard.result == 'success')) }}
     runs-on: instabox-large
     permissions:
       actions: read
@@ -701,8 +701,8 @@ jobs:
   # refuses a bundle whose sha256 or commits are not what the stamp job reported, then pushes the release branch and
   # tag without force. The tag push starts Build Binaries.
   push-release:
-    needs: [preflight, stamp]
-    if: ${{ inputs.publish-only != true && inputs.dry_run != true && github.ref == 'refs/heads/main' && needs.stamp.result == 'success' }}
+    needs: [preflight, stamp, push-credential]
+    if: ${{ inputs.publish-only != true && inputs.dry_run != true && github.ref == 'refs/heads/main' && needs.stamp.result == 'success' && needs.push-credential.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -764,21 +764,22 @@ jobs:
           push_ref "refs/tags/$TAG"
 
 
-  # senpi#7894: the first-minute check that the push token is set, on GitHub-hosted Ubuntu so the token never reaches an
-  # InstaBox machine (preflight used to read it there). A dry run or a dispatch off main never pushes and passes.
+  # senpi#7894: the early check that the push token is set, on GitHub-hosted Ubuntu so the token never reaches an
+  # InstaBox machine (preflight used to read it there; a runner receives every secret its job references). It runs only
+  # for a live release on main and beside the stamp, never in front of it: the stamp must not wait in the hosted queue.
+  # A missing token fails the run here while the stamp runs; push-release, which needs this job, then never pushes.
   push-credential:
     name: Release push credential
-    if: ${{ inputs.publish-only != true }}
+    if: ${{ inputs.publish-only != true && inputs.dry_run != true && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions: {}
     steps:
-      - name: Require the push token for a live release on main
+      - name: Require the push token
         env:
           PUSH_TOKEN_SET: ${{ secrets.UPSTREAM_AUTOMATION_TOKEN != '' }}
-          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          if [ "$GITHUB_REF" = "refs/heads/main" ] && [ "$DRY_RUN" != "true" ] && [ "$PUSH_TOKEN_SET" != "true" ]; then
+          if [ "$PUSH_TOKEN_SET" != "true" ]; then
             echo "::error::UPSTREAM_AUTOMATION_TOKEN is required to push release commits and tags through branch protection."
             exit 1
           fi
