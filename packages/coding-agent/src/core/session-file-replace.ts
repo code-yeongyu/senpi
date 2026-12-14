@@ -25,6 +25,7 @@ const DIRECTORY_NOT_WRITABLE = new Set(["EACCES", "EPERM", "EROFS"]);
 type ReplaceTarget = {
 	readonly path: string;
 	readonly mode: number | undefined;
+	readonly size?: number;
 };
 
 function errnoCode(error: unknown): string | undefined {
@@ -35,7 +36,8 @@ function errnoCode(error: unknown): string | undefined {
 function resolveTarget(filePath: string): ReplaceTarget {
 	try {
 		const path = realpathSync(filePath);
-		return { path, mode: statSync(path).mode & 0o7777 };
+		const stat = statSync(path);
+		return { path, mode: stat.mode & 0o7777, size: stat.size };
 	} catch (error) {
 		if (errnoCode(error) === "ENOENT") return { path: filePath, mode: undefined };
 		throw error;
@@ -107,6 +109,7 @@ export function replaceFileAtomically(
 	filePath: string,
 	chunks: Iterable<string | Uint8Array>,
 	capture?: CaptureIdentity,
+	expectedSize?: number,
 ): void {
 	let identity: Promise<FileIdentity | undefined> | undefined;
 	const captured: CaptureIdentity | undefined = capture
@@ -115,6 +118,10 @@ export function replaceFileAtomically(
 			}
 		: undefined;
 	const target = resolveTarget(filePath);
+	if (expectedSize !== undefined) {
+		if ((target.size ?? 0) !== expectedSize) throw new Error("Session changed before replacement; reopen it");
+		if (target.mode !== undefined && (target.mode & 0o222) === 0) throw new SessionStagingError("EACCES", undefined);
+	}
 	const tempPath = join(dirname(target.path), `.${basename(target.path)}.${randomUUID()}.tmp`);
 	const tempFd = openTemp(tempPath);
 	try {
@@ -131,6 +138,12 @@ export function replaceFileAtomically(
 		}
 		throw error;
 	}
-	syncDirectory(dirname(target.path));
 	if (identity) capture?.(identity);
+	try {
+		syncDirectory(dirname(target.path));
+	} catch (cause) {
+		throw Object.assign(new Error("Session replacement committed but directory sync failed", { cause }), {
+			committed: true,
+		});
+	}
 }

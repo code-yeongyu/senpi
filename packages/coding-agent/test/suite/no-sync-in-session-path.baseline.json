@@ -736,9 +736,8 @@
 		{
 			"file": "src/core/session-manager.ts",
 			"callee": "statSync",
-			"symbol": "_readCandidate",
-			"count": 1,
-			"reason": "senpi#8483: the reload's existing empty-file check now validates a switch before the writer changes paths."
+			"symbol": "reloadFromDisk",
+			"count": 1
 		},
 		{
 			"file": "src/core/session-resident-store.ts",

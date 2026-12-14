@@ -46,6 +46,8 @@ export interface SessionEntryPager {
 
 /** The pager a load ran its entries through, keyed by the entries it returned (like the file identities). */
 export const loadedPages = new WeakMap<readonly FileEntry[], SessionEntryPager>();
+/** Actual bytes consumed by the loader, including lines the parser rejected. */
+export const loadedFileSizes = new WeakMap<readonly FileEntry[], number>();
 
 /**
  * The byte range of each line a `SessionLineSplitter` returns for the same chunks. A newline byte never sits inside a
@@ -114,7 +116,11 @@ function countEntry(
 function acceptSessionEntries(entries: FileEntry[]): FileEntry[] {
 	if (entries.length === 0) return entries;
 	const header = entries[0];
-	if (header?.type !== "session" || typeof header.id !== "string") return [];
+	if (header?.type !== "session" || typeof header.id !== "string") {
+		const rejected: FileEntry[] = [];
+		loadedFileSizes.set(rejected, loadedFileSizes.get(entries) ?? 0);
+		return rejected;
+	}
 	return entries;
 }
 
@@ -169,11 +175,13 @@ function readRawEntriesFromFile(filePath: string, captureIdentity = false, pager
 	const ranges = pager ? new LineByteRanges() : undefined;
 	const content = captureIdentity ? new BaseContentHash() : undefined;
 	const fd = openSync(resolvedFilePath, "r");
+	let size = 0;
 	try {
 		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
 		while (true) {
 			const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
 			if (bytesRead === 0) break;
+			size += bytesRead;
 			const chunk = buffer.subarray(0, bytesRead);
 			const bounds = ranges?.push(chunk);
 			for (const [index, line] of splitter.push(chunk).entries())
@@ -185,6 +193,7 @@ function readRawEntriesFromFile(filePath: string, captureIdentity = false, pager
 		if (captureIdentity) loadedFileIdentities.set(entries, captureAndCloseFileIdentity(fd, resolvedFilePath));
 		else closeSync(fd);
 	}
+	loadedFileSizes.set(entries, size);
 	if (content) loadedContentFingerprints.set(entries, content.digest());
 	return entries;
 }
@@ -207,11 +216,13 @@ export async function loadEntriesFromFileAsync(
 	const ranges = pager ? new LineByteRanges() : undefined;
 	const content = captureIdentity ? new BaseContentHash() : undefined;
 	const handle = await open(resolvedFilePath, "r");
+	let size = 0;
 	try {
 		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
 		while (true) {
 			const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
 			if (bytesRead === 0) break;
+			size += bytesRead;
 			const chunk = buffer.subarray(0, bytesRead);
 			const bounds = ranges?.push(chunk);
 			for (const [index, line] of splitter.push(chunk).entries()) {
@@ -230,6 +241,7 @@ export async function loadEntriesFromFileAsync(
 		}
 		await handle.close();
 	}
+	loadedFileSizes.set(entries, size);
 	return notePages(acceptSessionEntries(entries), pager);
 }
 

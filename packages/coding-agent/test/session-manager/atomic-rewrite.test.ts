@@ -23,7 +23,7 @@ import { SessionManager } from "../../src/core/session-manager.ts";
  * then fails with ENOSPC, the way a full volume answers a large write.
  */
 const disk = vi.hoisted(() => {
-	const state = { bytesLeft: Number.POSITIVE_INFINITY };
+	const state = { bytesLeft: Number.POSITIVE_INFINITY, failDirectorySync: false };
 	function withBudget(actual: typeof FsModule): typeof FsModule {
 		const writeFileSync: typeof actual.writeFileSync = (file, data, options) => {
 			if (typeof file !== "number" || state.bytesLeft === Number.POSITIVE_INFINITY) {
@@ -45,7 +45,14 @@ const disk = vi.hoisted(() => {
 				syscall: "write",
 			});
 		};
-		return { ...actual, writeFileSync };
+		return {
+			...actual,
+			writeFileSync,
+			fsyncSync(fd) {
+				if (state.failDirectorySync && actual.fstatSync(fd).isDirectory()) throw new Error("directory sync failed");
+				actual.fsyncSync(fd);
+			},
+		};
 	}
 	return { state, withBudget };
 });
@@ -109,7 +116,28 @@ describe("SessionManager whole-file rewrite", () => {
 
 	afterEach(() => {
 		disk.state.bytesLeft = Number.POSITIVE_INFINITY;
+		disk.state.failDirectorySync = false;
 		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it.skipIf(process.platform === "win32")("reports when the migration landed but directory sync failed", () => {
+		disk.state.failDirectorySync = true;
+		expect(() => SessionManager.open(file, dir)).toThrow(expect.objectContaining({ committed: true }));
+		expect(readFileSync(file, "utf8")).toBe(migratedV2());
+	});
+
+	it.skipIf(!POSIX_PERMISSIONS_APPLY)("reads a read-only legacy file without changing it", () => {
+		const original = readFileSync(file);
+		chmodSync(file, 0o444);
+		expect(SessionManager.open(file, dir).getHeader()?.version).toBe(3);
+		expect(readFileSync(file)).toEqual(original);
+	});
+
+	it("does not migrate while an independent writer owns the file", () => {
+		const original = readFileSync(file);
+		mkdirSync(`${file}.lock`);
+		expect(SessionManager.open(file, dir).getHeader()?.version).toBe(3);
+		expect(readFileSync(file)).toEqual(original);
 	});
 
 	it("keeps an old-version transcript byte-identical when the migration rewrite fails part-way", () => {

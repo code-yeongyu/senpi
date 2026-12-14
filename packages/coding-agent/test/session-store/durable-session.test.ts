@@ -50,6 +50,29 @@ function fileOf(session: SessionManager): string {
 }
 
 describe("a SessionManager bound to the durable store (S20b)", () => {
+	it.each(["repair", "reopen"])("preserves a peer append before stale projection on %s", async (mode) => {
+		const { session } = await durableSession();
+		session.appendMessage(userMsg("question"));
+		await session.settleDurableProjection();
+		const path = fileOf(session);
+		chmodSync(path, 0o444);
+		const missing = session.appendMessage(assistantMsg("store only"));
+		chmodSync(path, 0o644);
+		const other = SessionManager.open(path);
+		const peer = other.appendMessage(userMsg("peer"));
+		other.dispose();
+		if (mode === "repair") {
+			session.appendCustomEntry("note", { after: true });
+			await session.settleDurableProjection();
+		} else {
+			await durableSession(path);
+		}
+		const ids = (await SessionManager.open(path).getEntries()).map((entry) => entry.id);
+		expect(ids).toEqual(expect.arrayContaining([missing, peer]));
+		expect(new Set(ids).size).toBe(ids.length);
+		expect(await storeImage(session.getSessionId())).toBe(readFileSync(path, "utf8"));
+	});
+
 	it("commits every write to the store and projects the JSONL byte for byte", async () => {
 		const { session, warnings } = await durableSession();
 

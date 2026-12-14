@@ -3,6 +3,7 @@ import { closeSync, fstatSync, ftruncateSync, openSync, readSync, rmSync } from 
 import { type FileHandle, rm } from "node:fs/promises";
 import { shortenPath } from "../utils/paths.ts";
 import { replaceFileAtomically } from "./session-file-replace.ts";
+import { entryAfterTornPrefix } from "./session-torn-line.ts";
 
 const NEWLINE = 0x0a;
 const SCAN_CHUNK_BYTES = 64 * 1024;
@@ -58,7 +59,10 @@ export function backupTornBytes(path: string, bytes: Buffer, cause: SessionRecov
  * entries on reload. A file that already ends in a newline is left untouched and returns undefined; a refused copy
  * throws before anything is cut.
  */
-export function truncateToLastCompleteLine(path: string, cause: SessionRecoveryCause): SessionRecovery | undefined {
+export function truncateToLastCompleteLine(
+	path: string,
+	cause: SessionRecoveryCause,
+): SessionRecovery | "complete" | undefined {
 	const fd = openSync(path, "r+");
 	try {
 		const size = fstatSync(fd).size;
@@ -73,7 +77,17 @@ export function truncateToLastCompleteLine(path: string, cause: SessionRecoveryC
 				const completeLength = start + newline + 1;
 				if (completeLength >= size) return undefined;
 				tail.unshift(Buffer.from(chunk.subarray(newline + 1, read)));
-				const recovery = backupTornBytes(path, Buffer.concat(tail), cause);
+				// A peer may have completed the row while repair was deferred. In this case the
+				// append adds the missing LF instead of cutting a committed entry.
+				const bytes = Buffer.concat(tail);
+				const line = bytes.toString("utf8");
+				try {
+					JSON.parse(line);
+					return "complete";
+				} catch {
+					if (entryAfterTornPrefix(line)) return "complete";
+				}
+				const recovery = backupTornBytes(path, bytes, cause);
 				ftruncateSync(fd, completeLength);
 				return recovery;
 			}
@@ -115,6 +129,7 @@ export async function discardFailedFirstFlushAsync(
 	path: string,
 	handle: FileHandle | undefined,
 	writeError: unknown,
+	assertHeld: () => Promise<void>,
 ): Promise<never> {
 	const cleanupErrors: unknown[] = [];
 	if (handle !== undefined) {
@@ -125,6 +140,7 @@ export async function discardFailedFirstFlushAsync(
 		}
 	}
 	try {
+		await assertHeld();
 		await rm(path, { force: true });
 	} catch (removeError) {
 		cleanupErrors.push(removeError);

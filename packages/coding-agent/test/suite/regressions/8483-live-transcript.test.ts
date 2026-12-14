@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -83,4 +83,89 @@ it("keeps writing to the original session after rejecting a headerless switch", 
 
 	expect(readFileSync(other, "utf8")).toBe(tail);
 	expect((await SessionManager.open(file).getEntries()).map((entry) => entry.id)).toEqual([first, next]);
+});
+
+it("rejects a non-component session ID before switching or repairing its file", async () => {
+	const { owner, file } = await started();
+	const candidate = `${file}.import`;
+	const input = JSON.stringify({ ...owner.getHeader(), id: "group/subgroup" });
+	writeFileSync(candidate, input);
+	await expect(SessionManager.openAsync(candidate)).rejects.toMatchObject({ name: "SessionHeaderError" });
+	expect(() => owner.setSessionFile(candidate)).toThrow(expect.objectContaining({ name: "SessionHeaderError" }));
+	expect(owner.getSessionFile()).toBe(file);
+	expect(readFileSync(candidate, "utf8")).toBe(input);
+});
+
+it("retains an unchanged header while another writer still has it open", async () => {
+	const { owner, file } = await started();
+	const other = SessionManager.open(file);
+	try {
+		expect(await owner.discardHeaderOnlyFile()).toBe(false);
+		other.appendMessage({ role: "user", content: "first", timestamp: 1 });
+		expect(SessionManager.open(file).getHeader()?.id).toBe(owner.getSessionId());
+	} finally {
+		other.dispose();
+	}
+});
+
+// A live on-disk writer lock has no entry in this process's manager registry.
+it("leaves an independently held file in place during cleanup", async () => {
+	const { owner, file } = await started();
+	mkdirSync(`${file}.lock`);
+	try {
+		expect(await owner.discardHeaderOnlyFile()).toBe(false);
+		expect(existsSync(file)).toBe(true);
+	} finally {
+		rmdirSync(`${file}.lock`);
+	}
+	expect(await owner.discardHeaderOnlyFile()).toBe(true);
+});
+
+it("refuses an append and a first flush while another process owns the file", async () => {
+	const { owner, file } = await started();
+	const fresh = SessionManager.create(tmpdir(), makeTempDir(join(tmpdir(), "locked-flush-")));
+	for (const manager of [owner, fresh]) {
+		const path = manager.getSessionFile();
+		if (!path) throw new Error("expected a session path");
+		mkdirSync(`${path}.lock`);
+		try {
+			expect(() => manager.appendMessage({ role: "user", content: "blocked", timestamp: 1 })).toThrow(
+				expect.objectContaining({ code: "ELOCKED" }),
+			);
+			expect(manager.getLeafId()).toBeNull();
+			expect(existsSync(path)).toBe(path === file);
+		} finally {
+			rmdirSync(`${path}.lock`);
+		}
+	}
+});
+
+it("does not cut an unfinished tail held by an independent writer", async () => {
+	const { owner, file } = await started();
+	owner.dispose();
+	appendFileSync(file, '{"type":"custom","id":"peer",');
+	const partial = readFileSync(file);
+	mkdirSync(`${file}.lock`);
+	try {
+		const reader = SessionManager.open(file);
+		expect(readFileSync(file)).toEqual(partial);
+		appendFileSync(file, '"parentId":null,"customType":"work-custody"}\n');
+		reader.dispose();
+	} finally {
+		rmdirSync(`${file}.lock`);
+	}
+	expect(SessionManager.open(file).getLeafId()).toBe("peer");
+});
+
+it("rechecks a deferred tail before the next append and keeps a newly completed row without a newline", async () => {
+	const { file } = await started();
+	mkdirSync(`${file}.lock`);
+	const reader = SessionManager.open(file);
+	try {
+		appendFileSync(file, JSON.stringify({ type: "custom", id: "peer", parentId: null, customType: "held" }));
+	} finally {
+		rmdirSync(`${file}.lock`);
+	}
+	const next = reader.appendCustomEntry("after", {});
+	expect((await SessionManager.open(file).getEntries()).map((entry) => entry.id)).toEqual(["peer", next]);
 });
