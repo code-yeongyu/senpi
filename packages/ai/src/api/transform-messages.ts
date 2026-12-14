@@ -9,7 +9,6 @@ import type {
 	ToolResultMessage,
 } from "../types.ts";
 import { isVideoMimeType } from "../types.ts";
-import { describeReplayHistory, describeReplayText } from "../utils/replay-header.ts";
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
@@ -188,7 +187,7 @@ export function transformMessages<TApi extends Api>(
 
 		// Assistant messages need transformation check
 		if (msg.role === "assistant") {
-			const assistantMsg = describeReplayHistory(msg);
+			const assistantMsg = msg as AssistantMessage;
 			const isSameModel =
 				assistantMsg.provider === model.provider &&
 				assistantMsg.api === model.api &&
@@ -217,7 +216,7 @@ export function transformMessages<TApi extends Api>(
 					}
 					return {
 						type: "text" as const,
-						text: describeReplayText(block.thinking),
+						text: block.thinking,
 					};
 				}
 

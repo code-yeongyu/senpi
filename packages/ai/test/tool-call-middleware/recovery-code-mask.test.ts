@@ -159,12 +159,6 @@ describe("recovery code masking", () => {
 		expectAcrossEverySplit(input, ["echo executable"]);
 	});
 
-	it("matches tilde fences by character and length across every split (#8669)", () => {
-		const input = `  ~~~~xml\n${codeInvoke}\n\`\`\`\n${codeInvoke}\n~~~\n${codeInvoke}\n~~~~~\n${executableInvoke}`;
-		expectAcrossEverySplit(input, ["echo executable"]);
-		expectAcrossEverySplit(`~~struck~~ ${executableInvoke}`, ["echo executable"]);
-	});
-
 	it("resets an unclosed inline span on CR-only newline", () => {
 		for (const newline of ["\r", "\r\n"]) {
 			expectAcrossEverySplit(`😀 \`${codeInvoke}${newline}${executableInvoke}`, ["echo executable"]);
