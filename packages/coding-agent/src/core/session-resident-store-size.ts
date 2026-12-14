@@ -17,7 +17,7 @@ const WIDE_CODE_UNIT = /[\u0100-\uffff]/;
  * (an 8-bit string), two per unit otherwise (a 16-bit string). A mostly ASCII log holding one arrow takes twice its
  * UTF-8 length.
  */
-export function stringRepresentationBytes(text: string): number {
+function stringRepresentationBytes(text: string): number {
 	return WIDE_CODE_UNIT.test(text) ? text.length * 2 : text.length;
 }
 

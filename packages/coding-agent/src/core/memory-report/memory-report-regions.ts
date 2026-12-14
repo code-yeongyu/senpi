@@ -62,7 +62,7 @@ function sizeBytes(token: string): number | undefined {
  * RESIDENT DIRTY SWAPPED ... REGION); each row is a region name of any number of words, one value per column, and an
  * optional note such as `see MALLOC ZONE table below`.
  */
-export function parseVmmapSummary(text: string): FootprintRegions {
+function parseVmmapSummary(text: string): FootprintRegions {
 	const footprint = /^Physical footprint:\s+(\S+)/m.exec(text)?.[1];
 	const footprintBytes = footprint === undefined ? undefined : sizeBytes(footprint);
 	const reading = (top: FootprintRegion[]): FootprintRegions => ({
