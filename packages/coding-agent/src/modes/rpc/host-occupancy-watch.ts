@@ -43,8 +43,9 @@ export class HostOccupancyWatch {
 
 	/** A marked poll after the last close must not restart the idle window, even for one observer tick. */
 	begin(connection: string, line: string): () => void {
-		if (this.ports.attached(connection) && line.includes("observe") && isObservingRequest(line)) {
-			// ClientOccupancy tracks leases only until the first non-observing command.
+		if (line.includes("observe") && isObservingRequest(line)) {
+			// ClientOccupancy stops tracking the observer on attachment. Remember even a lease taken
+			// before the first open, so closing that session cannot release the viewer's hold.
 			const hold = observingHoldChange(line);
 			if (hold === true) this.leases.add(connection);
 			if (hold === false) this.leases.delete(connection);

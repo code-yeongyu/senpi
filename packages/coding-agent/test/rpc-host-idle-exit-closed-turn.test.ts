@@ -185,6 +185,21 @@ describe.skipIf(process.platform === "win32")("idle exit under a connected clien
 	});
 
 	// #8645: the last close releases the session, not a remote viewer's explicit lease.
+	it("retains a viewer lease acquired before the worker opened", async ({ signal }) => {
+		const { qa, client, advance, message } = await clockHostWithHeldTurn("held", signal);
+		await client.request({ id: "hold", type: "get_protocol_info", observe: true, hold_host: true });
+		const sessionId = openedSessionId(
+			await client.request({ id: "open", type: "open_session", cwd: qa.cwd, kind: "worker" }),
+		);
+		await client.request({ id: "close", type: "close_session", sessionId });
+		await client.request({ id: "poll", type: "list_sessions", observe: true });
+		expect(await advance(IDLE_EXIT_MS * 2)).toMatchObject({ shuttingDown: false, decision: "active" });
+		const idle = message("activity", sessionless);
+		await client.request({ id: "release", type: "get_protocol_info", observe: true, hold_host: false });
+		await idle;
+		expect(await advance(IDLE_EXIT_MS * 3)).toMatchObject({ shuttingDown: true, decision: "exit" });
+	});
+
 	it("honors a viewer lease on a connection that has already closed a worker", async ({ signal }) => {
 		const { qa, client, message, advance } = await clockHostWithHeldTurn("lease", signal);
 		const sessionId = openedSessionId(
