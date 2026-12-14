@@ -4471,6 +4471,10 @@
 			"class": "per-copy-safe",
 			"reason": "the facts of the synchronous permission section running now; set and restored within one synchronous call of one copy, never read across copies or across an await"
 		},
+		"packages/coding-agent/src/core/model-window-overlays.ts#modelsWithWindowOverlay": {
+			"class": "per-copy-safe",
+			"reason": "WeakSet of the model objects this copy's own extension generations widened; another copy keeps its own marks, which is what its own window state means"
+		},
 		"packages/coding-agent/src/core/reply-language-reading.ts#LANGUAGE_OF_SCRIPT": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
