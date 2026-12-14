@@ -35,6 +35,10 @@ env:
   SENPI_TEST_TEMP_GUARD: "1"
   CODING_AGENT_BUN_VERSION: "1.4.4"
 
+# Runners (senpi#7894): this repository's own push, dispatch and same-repository pull request runs put every Linux job on
+# InstaBox (a fresh machine per job, deleted after it; instabox-large = 8 vCPU / 16 GiB, the memory of the hosted Ubuntu
+# runner); a fork pull request runs them on GitHub-hosted Ubuntu. Windows stays hosted (no InstaBox Windows runner).
+# scripts/workflow-runner-policy.test.mjs fails on any other GitHub-hosted job.
 jobs:
   # Measured 2026-11-21 over 51 CI runs: tuned job caps are ceil(2 × runner-duration p95), with a 5-minute floor.
   # Hosted macOS and Windows runners are scarce, so a pull request never runs the jobs that need one
@@ -42,7 +46,7 @@ jobs:
   # revert of the culprit merge when that run is red (senpi#7969).
   platform-scope:
     name: Platform scope
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -71,7 +75,7 @@ jobs:
   # alone. Every other event runs every case already, so it selects nothing.
   prompt-eq-scope:
     name: Prompt EQ scope
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -102,7 +106,7 @@ jobs:
 
   codemode-gate:
     name: codemode-gate
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 22
     steps:
       - name: Checkout
@@ -165,7 +169,7 @@ jobs:
     name: codemode-tests
     needs: platform-scope
     if: needs.platform-scope.outputs.heavy == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -250,7 +254,7 @@ jobs:
 
   check:
     name: Static checks
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 6
     steps:
       - name: Checkout
@@ -370,7 +374,7 @@ jobs:
     name: Build (coding-agent shards)
     needs: platform-scope
     if: needs.platform-scope.outputs.heavy == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
       CODING_AGENT_SHARD_COUNT: "13"
@@ -457,7 +461,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -567,7 +571,7 @@ jobs:
     name: Fused equivalence (EQ E01-E20, Node smoke)
     needs: [platform-scope, prompt-eq-scope]
     if: needs.platform-scope.outputs.heavy == 'true' || needs.prompt-eq-scope.outputs.cases != ''
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 10
     env:
       # Empty runs every case: a heavy run, and a pull request whose prompt change reaches every golden.
@@ -660,7 +664,7 @@ jobs:
 
 
   grep-native-contract:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -1400,7 +1404,7 @@ jobs:
       matrix:
         # Windows only for a full run (senpi#3957); Linux always.
         os: ${{ fromJSON(needs.platform-scope.outputs.full == 'true' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || matrix.os }}
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -1644,7 +1648,7 @@ jobs:
               --workspace packages/server
               --workspace packages/telemetry
               --workspace packages/tui
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 7
     steps:
       - name: Checkout
@@ -1708,7 +1712,7 @@ jobs:
 
   test-scripts:
     name: Test (scripts)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -1830,7 +1834,7 @@ jobs:
         test-scripts,
       ]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Checkout the gate verifier
