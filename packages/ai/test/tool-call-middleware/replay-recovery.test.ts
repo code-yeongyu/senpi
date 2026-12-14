@@ -202,6 +202,22 @@ describe("copied calls on a different provider", () => {
 		expect(calls).toMatchObject([{ id: "native" }]);
 	});
 
+	it("keeps only the native call when it first appears in the stop snapshot", async () => {
+		const source = new NativeStreamHarness();
+		const stream = wrapStreamWithModelRecovery(source.inner, responses, tools);
+		source.start();
+		const index = source.startText();
+		source.textDelta(index, read);
+		source.endText(index);
+		const native = { type: "toolCall" as const, name: "read", id: "native", arguments: { path: "one" } };
+		source.partial.content.push(native);
+		source.finish("stop");
+
+		const result = await stream.result();
+		expect(result.stopReason).toBe("toolUse");
+		expect(result.content.filter((block) => block.type === "toolCall")).toEqual([native]);
+	});
+
 	it("keeps opted-out, externally executed and ambiguous calls literal", async () => {
 		for (const target of [
 			{ ...responses, recoverTextToolCalls: false },
