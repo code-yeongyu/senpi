@@ -3562,6 +3562,10 @@ confirmed the policy the change produces. Refusals: `invalid_telemetry_consent` 
 
 #### Session retirement (`session_retirement`)
 
+After the final attachment closes, the host queues the terminal status and close reply before
+discarding the handle's in-memory status. Closing one of several attachments keeps that status
+available to the others. Discarding a handle does not retire its transcript.
+
 Retirement is always explicit. `close_session` with `retire: true` retires a disk-backed session when
 that close is its final one; a plain `close_session` does not, and the closed session still reopens
 from its file with a plain `open_session`. A detach, idle park, host stop, or `release_session` never
