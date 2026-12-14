@@ -23,6 +23,9 @@ const marker = "test-only-push-marker";
 // the GitHub-hosted push-release job, which pushes the refs the InstaBox stamp job bundled after its checks.
 test("only a live stamp on main receives the push token, and only after the checks", () => {
 	assert.ok(stamp.steps.indexOf(bundle) > stamp.steps.indexOf(prepare));
+	// A dry run packs only after release.mjs checked the working tree: packing rewrites build output, and an earlier
+	// pack turned the dry run's "working tree clean" into a dirty-tree warning (senpi#8668).
+	assert.ok(stamp.steps.indexOf(step(stamp, "Pack and verify the npm tarballs (dry run)")) > stamp.steps.indexOf(prepare));
 	assert.ok(stamp.steps.indexOf(upload) > stamp.steps.indexOf(bundle));
 	assert.equal(prepare.env.GH_TOKEN, "${{ github.token }}");
 	assert.equal(prepare.env.SENPI_DEFER_RELEASE_PUSH, "1");

@@ -575,30 +575,6 @@ jobs:
           path: ${{ runner.temp }}/forced-suite-results
           merge-multiple: true
 
-      # senpi#7894: a dry run packs this tree the way the publish-only pack job packs a tag, and checks the tarballs the
-      # way the release job does before it publishes (a publish dry run of every version npm does not have yet), so
-      # a release dry run proves the npm hand-off without a tag. A live release never runs it. It runs before the release
-      # because a dry run changes nothing, and so a dry run dispatched on a branch (which release.mjs then refuses) still
-      # proves the pack.
-      - name: Pack and verify the npm tarballs (dry run)
-        if: inputs.publish-only != true && inputs.dry_run == true
-        run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/npm-tarballs"
-          node scripts/publish.mjs --pack-dir="$dir"
-          version="$(node -p 'require("./packages/coding-agent/package.json").version')"
-          manifest_sha256="$(sha256sum "$dir/manifest.json" | cut -d' ' -f1)"
-          node scripts/publish-tarballs.mjs --dir "$dir" --version "$version" --manifest-sha256 "$manifest_sha256" --dry-run
-          {
-            echo "### npm tarballs (dry run)"
-            echo
-            echo "manifest.json sha256 \`$manifest_sha256\`"
-            echo
-            echo "| Tarball | sha256 |"
-            echo "| --- | --- |"
-            jq -r '.packages[] | "| \(.tarball) | \(.sha256) |"' "$dir/manifest.json"
-          } >> "$GITHUB_STEP_SUMMARY"
-
       - name: Run release
         id: stamp
         if: inputs.publish-only != true && (inputs.dry_run == true || github.ref == 'refs/heads/main')
@@ -640,6 +616,29 @@ jobs:
             ARGS+=(--hotfix-base "$HOTFIX_BASE" --hotfix-picks "$HOTFIX_PICKS")
           fi
           npm run release -- "${ARGS[@]}"
+
+      # senpi#7894: a dry run packs this tree the way the publish-only pack job packs a tag, and checks the tarballs the
+      # way the release job does before it publishes (a publish dry run of every version npm does not have yet), so
+      # a release dry run proves the npm hand-off without a tag. A live release never runs it. It runs after the release
+      # step: packing rewrites build output, and release.mjs must judge the working tree the build left (senpi#8668).
+      - name: Pack and verify the npm tarballs (dry run)
+        if: inputs.publish-only != true && inputs.dry_run == true
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/npm-tarballs"
+          node scripts/publish.mjs --pack-dir="$dir"
+          version="$(node -p 'require("./packages/coding-agent/package.json").version')"
+          manifest_sha256="$(sha256sum "$dir/manifest.json" | cut -d' ' -f1)"
+          node scripts/publish-tarballs.mjs --dir "$dir" --version "$version" --manifest-sha256 "$manifest_sha256" --dry-run
+          {
+            echo "### npm tarballs (dry run)"
+            echo
+            echo "manifest.json sha256 \`$manifest_sha256\`"
+            echo
+            echo "| Tarball | sha256 |"
+            echo "| --- | --- |"
+            jq -r '.packages[] | "| \(.tarball) | \(.sha256) |"' "$dir/manifest.json"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # senpi#7894: this InstaBox job never holds the push token. It bundles the release branch and tag it stamped; the
       # push-release job (GitHub-hosted) checks the bundle's sha256 and pushes them with the token.
