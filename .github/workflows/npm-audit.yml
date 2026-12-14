@@ -13,6 +13,8 @@ permissions:
 jobs:
   audit:
     runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-medium' || 'ubuntu-latest' }}
+    # 30-39 s over its last 8 runs; npm audit queries the registry, so the cap leaves room for a slow one.
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
