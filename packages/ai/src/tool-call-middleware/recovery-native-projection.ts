@@ -120,6 +120,11 @@ export class RecoveryNativeProjection {
 	/** A server switch demotes the abandoned calls to providerNative blocks in place. */
 	hasCompletedReplacement(source: AssistantMessage, boundary: number): boolean {
 		if (boundary < 0) return false;
+		// An adapter can omit an unfinished block from its error snapshot. Cross-check
+		// both directions so a partial batch can never look like a completed one.
+		for (const [index, lifecycle] of this.nativeLifecycleByInnerIndex) {
+			if (index > boundary && (lifecycle !== "ended" || source.content[index]?.type !== "toolCall")) return false;
+		}
 		let completed = false;
 		for (const [index, block] of source.content.entries()) {
 			if (block.type !== "toolCall") continue;

@@ -25,9 +25,12 @@ const tools: Tool[] = [
 const prefix = "I will check the file.\n\n";
 const read = '[Tool Call: read (id: toolu_example)]\nArguments: {\n  "path": "a}b",\n  "offset": 1,\n  "limit": 5\n}';
 
-async function run(text: string, options: { target?: Model<Api>; reason?: "length" | "stop"; native?: boolean } = {}) {
+async function run(
+	text: string,
+	options: { target?: Model<Api>; reason?: "length" | "stop"; native?: boolean; declared?: Tool[] } = {},
+) {
 	const source = new NativeStreamHarness();
-	const stream = wrapStreamWithModelRecovery(source.inner, options.target ?? model, tools);
+	const stream = wrapStreamWithModelRecovery(source.inner, options.target ?? model, options.declared ?? tools);
 	source.start();
 	const index = source.startText();
 	for (const char of text) source.textDelta(index, char);
@@ -36,7 +39,7 @@ async function run(text: string, options: { target?: Model<Api>; reason?: "lengt
 		const call = { type: "toolCall" as const, name: "read", id: "native", arguments: { path: "native" } };
 		source.endNative(source.startNative(call), call);
 	}
-	source.finish(options.native ? "toolUse" : (options.reason ?? "stop"));
+	source.finish(options.reason ?? (options.native ? "toolUse" : "stop"));
 	const events = await collectEvents(stream);
 	const message = await stream.result();
 	return { events, message, calls: message.content.filter((block) => block.type === "toolCall") };
@@ -90,6 +93,8 @@ describe("replay recovery after switching models (#8575)", () => {
 		"```text\n```   `\n" + read,
 		"~~~text\n~~~`\n\n" + read,
 		"```text\n```   `\n\n" + read,
+		"```text\n" + read + "\n~~~\n" + read,
+		"~~~text\n" + read + "\n```\n" + read,
 		"`" + read + "`",
 		"> " + read,
 		read + "\nExplanation",
@@ -128,7 +133,7 @@ describe("copied calls on a different provider", () => {
 		expect((await stream.result()).stopReason).toBe(reason);
 	});
 
-	it("requires every surviving native call to close after a server switch", async () => {
+	it.each([true, false])("requires all survivors to close even if the error omits the last: %s", async (omit) => {
 		const source = new NativeStreamHarness();
 		const stream = wrapStreamWithModelRecovery(source.inner, claudeModel, tools);
 		source.start();
@@ -140,10 +145,28 @@ describe("copied calls on a different provider", () => {
 		const call = { type: "toolCall" as const, name: "read", id: "closed", arguments: { path: "one" } };
 		source.endNative(source.startNative(call), call);
 		source.startNative({ ...call, id: "unclosed" });
-		source.inner.push({ type: "error", reason: "error", error: { ...source.partial, stopReason: "error" } });
+		const content = omit ? source.partial.content.slice(0, -1) : source.partial.content;
+		source.inner.push({ type: "error", reason: "error", error: { ...source.partial, content, stopReason: "error" } });
 		const terminal = (await collectEvents(stream)).at(-1);
 		expect(terminal).toMatchObject({ type: "error", reason: "error" });
 		expect((await stream.result()).stopReason).toBe("error");
+	});
+
+	it("does not double execute a suffix when the provider reports stop after a native call", async () => {
+		const { calls } = await run(read, { target: responses, native: true, reason: "stop" });
+		expect(calls).toMatchObject([{ id: "native" }]);
+	});
+
+	it("keeps opted-out, externally executed and ambiguous calls literal", async () => {
+		for (const target of [
+			{ ...responses, recoverTextToolCalls: false },
+			{ ...responses, api: "cursor-agent" },
+		]) {
+			const { calls, message } = await run(read, { target });
+			expect(calls).toEqual([]);
+			expect(textFrom(message)).toBe(read);
+		}
+		expect((await run(read, { target: responses, declared: [...tools, ...tools] })).calls).toEqual([]);
 	});
 
 	it.each(["", "ans"])("keeps text supplied only at text_end after prefix %j", async (prefix) => {
