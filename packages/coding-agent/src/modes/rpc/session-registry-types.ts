@@ -204,6 +204,9 @@ export interface RpcSessionRow {
 	 * generation; a command that brings work (an attach, a prompt) loads it under this handle first, a read does not.
 	 */
 	dormant?: true;
+	/** Dormant transcript times in ISO 8601: header timestamp when known, and file modification time. */
+	readonly createdAt?: string;
+	readonly updatedAt?: string;
 }
 
 export interface OpenRpcSession {
