@@ -159,7 +159,10 @@ export class MonitorAwareGoalContinuation {
 	#limitParked = false;
 	#goalWakeMode: GoalWakeMode = "default";
 	#suppressedMonitorWait = false;
-	/** A monitor wait this generation requested (armed or parked), surviving the command input's cancel. */
+	/**
+	 * A monitor wait this generation requested (armed or parked); a direct user prompt's admission
+	 * cancels the timer but preserves this intent for the turn end or a later mode transition.
+	 */
 	#monitorWaitRequested = false;
 
 	constructor(
@@ -487,9 +490,10 @@ export class MonitorAwareGoalContinuation {
 		const goal = this.#goal;
 		const hasLiveSources = this.#activeWakeSourceCount() > 0;
 		const requestedWait = this.#monitorWaitRequested || this.#suppressedMonitorWait;
-		// A slash command's own input admission calls noteUserPrompt -> cancelTimer before its handler
-		// runs, so a parked/live monitor may already be gone here. Re-arm only when this generation had
-		// requested a monitor wait; never invent one because the sources merely exist.
+		// Extension slash commands dispatch before input events, so this command does not cancel the
+		// timer itself. A real user prompt's admission calls noteUserPrompt -> cancelTimer and leaves
+		// #monitorWaitRequested set. Re-arm only when this generation had requested a monitor wait;
+		// never invent one because the sources merely exist.
 		const nothingArmed =
 			this.#scheduledContinuationKind === undefined || this.#suppressedMonitorWait;
 		if (

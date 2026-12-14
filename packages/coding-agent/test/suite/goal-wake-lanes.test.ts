@@ -247,6 +247,27 @@ describe("/goal-wake lanes (#8684)", () => {
 		expect(harness.sent).toHaveLength(1);
 	});
 
+	it("keeps the guarded silent drain after the production status command", async () => {
+		const notices: string[] = [];
+		const { harness, ctx } = await setup({
+			threadId: "goal-wake-status-drain",
+			lanes: true,
+			sources: [["senpi-task", 1]],
+			notices,
+		});
+		await endGoalTurn(harness, ctx);
+
+		await runGoalWakeCommand(harness, "status", ctx);
+		expect(notices.join("\n")).toMatch(/parked by \/goal-wake lanes/i);
+
+		emitWakeSource(harness, "senpi-task", 0, { kind: "children" });
+		await harness.events.flush();
+		const delivered = waitForSentCount(harness, 1);
+		await vi.advanceTimersByTimeAsync(1_000);
+		await delivered;
+		expect(harness.sent).toHaveLength(1);
+	});
+
 	it("does not duplicate the drain when a delivered result owns the turn", async () => {
 		const { harness, ctx, state } = await setup({
 			threadId: "goal-wake-dedup-delivered",
@@ -349,6 +370,40 @@ describe("/goal-wake lanes (#8684)", () => {
 		);
 		await expect(fireNow?.(undefined)).resolves.toMatchObject({ fired: true, kind: "monitor" });
 		expect(harness.sent).toHaveLength(1);
+	});
+
+	it("re-parks the suppressed wait after a real user turn and still drains once", async () => {
+		const { harness, ctx, state } = await setup({
+			threadId: "goal-wake-real-user-turn",
+			lanes: true,
+			sources: [["senpi-task", 1]],
+		});
+		await endGoalTurn(harness, ctx);
+
+		await runGoalHandlers(
+			harness.handlers,
+			"input",
+			{ type: "input", inputId: "real-user-turn", text: "do a step", source: "interactive" },
+			ctx,
+		);
+		await runGoalHandlers(
+			harness.handlers,
+			"input_disposition",
+			{ type: "input_disposition", inputId: "real-user-turn", disposition: "started" },
+			ctx,
+		);
+		state.idle = false;
+		await endGoalTurn(harness, ctx);
+		state.idle = true;
+		await runGoalHandlers(harness.handlers, "agent_settled", { type: "agent_settled" }, ctx);
+
+		const beforeDrain = harness.sent.length;
+		emitWakeSource(harness, "senpi-task", 0, { kind: "children" });
+		await harness.events.flush();
+		const delivered = waitForSentCount(harness, beforeDrain + 1);
+		await vi.advanceTimersByTimeAsync(1_000);
+		await delivered;
+		expect(harness.sent).toHaveLength(beforeDrain + 1);
 	});
 
 	it("does not revive a stopped parked wait from a fresh idle source snapshot", async () => {
