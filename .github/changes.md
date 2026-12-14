@@ -1,3 +1,77 @@
+## 2026-12-14 - A release dry run packs after the release step again (senpi#8677)
+
+### What changed
+- `.github/workflows/publish-npm.yml`: the dry-run "Pack and verify the npm tarballs" step runs after `Run release`, so `release.mjs` checks the working tree before packing rewrites build output.
+
+### Why
+- With the pack first, a dry run on main reported uncommitted changes where the tree a live release sees is clean (senpi#8668).
+
+### Why an extension could not handle it
+- Release workflow step order is repository CI configuration.
+
+### Expected merge conflict zones
+- LOW: the stamp job's steps around `Run release` in `.github/workflows/publish-npm.yml`.
+
+## 2026-12-14 - Release credentials stay on minimal GitHub-hosted jobs (senpi#8668)
+
+### What changed
+- `.github/workflows/publish-npm.yml`: the publish-only build moves to an InstaBox `pack` job that uploads every npm tarball and a sha256 manifest; the `release` job keeps the npm OIDC grant, installs and builds nothing, verifies the manifest and tarballs and publishes them. The `stamp` job bundles the release branch and tag; a GitHub-hosted `push-release` job verifies the bundle and pushes it with the automation token, and `push-credential` checks that token instead of the InstaBox preflight. A release dry run also packs and verifies the tarballs.
+
+### Why
+- The npm OIDC grant and the push token sat in jobs that also installed, built and ran the release on the machine that held them (senpi#7894).
+
+### Why an extension could not handle it
+- Release jobs, their runners and their credentials are defined by the repository's workflows.
+
+### Expected merge conflict zones
+- MEDIUM: `.github/workflows/publish-npm.yml` release, stamp and preflight jobs.
+
+## 2026-12-14 - Catalog refresh generates on InstaBox and opens its PR from a minimal hosted job (senpi#8667)
+
+### What changed
+- `.github/workflows/model-catalog-refresh.yml`, `.github/workflows/opengateway-catalog-refresh.yml`: a `generate` job on InstaBox (GitHub-hosted Ubuntu for a fork pull request; the dry run on a pull request) regenerates the catalog and uploads it as one binary patch with `SHA256SUMS`; a `publish` job on `ubuntu-latest` installs nothing, refuses a sha256 mismatch or a path outside the catalog, applies the patch to the commit `generate` read and opens or updates the refresh PR with the automation token.
+- `.github/workflows/publish-model-catalog.yml`: `generate` runs on InstaBox; the bucket-key `publish` job is unchanged.
+
+### Why
+- The repository push token was present in the same job that installed and ran the whole dependency tree (senpi#7894).
+
+### Why an extension could not handle it
+- GitHub Actions picks runners and secret scope before any extension runs.
+
+### Expected merge conflict zones
+- LOW: the `jobs:` sections of the two refresh workflows and the guard lists in `scripts/workflow-runner-policy.test.mjs`.
+
+## 2026-12-14 - Release Linux jobs run on InstaBox for every trusted run (senpi#8665)
+
+### What changed
+- `.github/workflows/build-binaries.yml`: `stage-github-release`, the `publish-npm` dispatcher and `finalize-release` run on `instabox-small` again (reland of senpi#8635); the Ubuntu smoke row runs on `instabox-small` under its unchanged `ubuntu-latest` row value.
+- `.github/workflows/native-prebuilds.yml`: `plan`, `save`, `ready` and the Linux build rows run on InstaBox for every run of this repository, not only a Release dispatch; a fork pull request stays on GitHub-hosted Ubuntu without reading matrix data.
+
+### Why
+- The Build Binaries run of v2026.12.13-7 waited 61.7 minutes for hosted runners in native-prebuilds before its 1.6-minute build (senpi#6850, senpi#7894).
+
+### Why an extension could not handle it
+- GitHub Actions picks runners before any extension runs.
+
+### Expected merge conflict zones
+- LOW: job-level `runs-on` lines of the two workflows and `scripts/release-runner-event-guard.test.mjs`.
+
+## 2026-12-14 - Linux CI jobs run on InstaBox; fork pull requests stay hosted (senpi#8664)
+
+### What changed
+- `.github/workflows/ci.yml`, `.github/workflows/read-summary-binary-parity.yml`, `.github/workflows/session-worker-compile.yml`, `.github/workflows/registry-packages-published.yml`, `.github/workflows/perf-trend.yml`, `.github/workflows/releasability.yml`, `.github/workflows/verify-package-managers.yml`, `.github/workflows/npm-audit.yml`, `.github/workflows/changelog-gate.yml`, `.github/workflows/ci-checkpoint.yml`: every Linux job runs on an InstaBox size for this repository's push, dispatch, schedule and same-repository pull request runs, and on GitHub-hosted Ubuntu for a fork pull request. Windows and macOS rows keep their labels.
+- `.github/actionlint.yaml`: `instabox-medium` is a known self-hosted label.
+- `scripts/workflow-runner-policy.test.mjs`: a guard over every workflow that fails on an unlisted GitHub-hosted job, a non-hosted runner for a fork pull request or an issue event, and a key job off GitHub-hosted or with build steps.
+
+### Why
+- Main-push CI waited up to 136 minutes before its jobs were created and macOS 45 minutes per job in the account's shared hosted pool (senpi#7894).
+
+### Why an extension could not handle it
+- GitHub Actions picks runners before any extension runs.
+
+### Expected merge conflict zones
+- LOW: job-level `runs-on` lines of the listed workflows and `scripts/ci-platform-scope.test.mjs`.
+
 ## 2026-12-09 - Windows CI runs a Python cell under the permission core with the kill guard on (senpi#8463)
 
 ### What changed

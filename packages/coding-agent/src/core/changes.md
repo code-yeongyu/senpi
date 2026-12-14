@@ -1,3 +1,21 @@
+## 2026-12-14 - Share the session header with the dormant listing (senpi#8653)
+
+### What changed
+
+- `packages/coding-agent/src/core/foreign-session-holders.ts` makes the header available to the listing while preserving the ID lookup for existing callers.
+
+### Why
+
+- A rehost must retain the original creation time without a second transcript read.
+
+### Why an extension could not handle it
+
+- Dormant sessions have no running extensions.
+
+### Expected merge conflict zones
+
+- The asynchronous session header reader.
+
 ## 2026-12-13 - Read the existing auth store asynchronously during cleanup (senpi#8610)
 
 ### What changed

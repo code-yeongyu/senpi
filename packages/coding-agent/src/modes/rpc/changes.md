@@ -1,3 +1,41 @@
+## 2026-12-14 - Keep live sessions reachable during successor restore (senpi#8653)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-handover-parked.ts` and `packages/coding-agent/src/modes/rpc/host-handover-reopen.ts` recheck one atomic park file per reopen.
+- `packages/coding-agent/src/modes/rpc/session-router-dormant.ts` indexes loaded paths once per snapshot and passes transcript times to the dormant rows in `packages/coding-agent/src/modes/rpc/session-registry-types.ts`.
+- `packages/coding-agent/src/modes/rpc/session-router-host-reads.ts`, `packages/coding-agent/src/modes/rpc/rpc-protocol-info-types.ts` and `packages/coding-agent/src/modes/rpc/host-protocol-info.ts` carry the restore flag. `packages/coding-agent/src/modes/rpc/host-status.ts` reports the phase from the listing or, if unavailable, the initial probe.
+
+### Why
+
+- Rechecking all parks for each reopen and resolving each loaded path for each dormant row delayed clients. Status said ready throughout recovery.
+
+### Why an extension could not handle it
+
+- The host owns recovery, listings and the status probe before a session extension runs.
+
+### Expected merge conflict zones
+
+- The park reader, dormant row projection and protocol identity fields.
+
+## 2026-12-14 - Release status records after final RPC close (senpi#8650)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-close.ts` releases the writer's per-handle state after the terminal records have been queued. This replaces caller-specific cleanup in `session-router-occupancy.ts`, `session-router-park.ts` and `session-attachment-commands.ts`.
+
+### Why
+
+- Explicit closes and last-owner disconnects could leave status records on a long-running host after the registry was empty. A nonfinal detach must keep the surviving attachment's state.
+
+### Why an extension could not handle it
+
+- Only the host finalizer observes registry removal and admission of the terminal reply.
+
+### Expected merge conflict zones
+
+- Low: RPC close and park finalization.
+
 ## 2026-12-13 - Reuse the selected settings file for permission checks (senpi#8610)
 
 ### What changed
