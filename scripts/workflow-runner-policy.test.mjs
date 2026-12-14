@@ -66,8 +66,6 @@ const HOSTED_ALLOWED = {
 	"native-prebuilds.yml#save": "release pipeline: moves in its own pull request (senpi#7894)",
 	"native-prebuilds.yml#ready": "release pipeline: moves in its own pull request (senpi#7894)",
 	"native-prebuilds.yml#build@ubuntu-latest": "release pipeline: moves in its own pull request (senpi#7894)",
-	"publish-model-catalog.yml#generate": "key split: moves in its own pull request (senpi#7894)",
-	"opengateway-catalog-refresh.yml#dry-run": "key split: moves in its own pull request (senpi#7894)",
 };
 
 // Key jobs that still break a rule, each with the pull request that removes the exception.
@@ -77,8 +75,6 @@ const KEY_JOB_EXCEPTIONS = {
 	"publish-npm.yml#stamp": "builds and pushes the release commit in one InstaBox job; split in its own pull request (senpi#7894)",
 	"publish-npm.yml#preflight": "reads whether the push token is set; moves with the stamp split (senpi#7894)",
 	"publish-npm.yml#release": "installs and builds before the OIDC publish; split in its own pull request (senpi#7894)",
-	"model-catalog-refresh.yml#refresh": "regenerates and opens the refresh PR in one job; split in its own pull request (senpi#7894)",
-	"opengateway-catalog-refresh.yml#refresh": "regenerates and opens the refresh PR in one job; split in its own pull request (senpi#7894)",
 };
 
 const triggersOf = (on) => (typeof on === "string" ? [on] : Array.isArray(on) ? on : Object.keys(on ?? {}));
