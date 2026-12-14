@@ -6,7 +6,6 @@ import { applyAccountOrder, rendezvousOrder } from "@earendil-works/pi-ai/auth/p
 import { accountLabel, type PooledCredential } from "@earendil-works/pi-ai/auth/pool/slots";
 import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../core/agent-session.ts";
-import { hasInferredWindow } from "../../../core/custom-model.ts";
 import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "../../../core/extensions/builtin/anthropic-subscription/provider-id.ts";
 import type { ReadonlyFooterDataProvider } from "../../../core/footer-data-provider.ts";
 import { theme } from "../theme/theme.ts";
@@ -257,9 +256,10 @@ export class FooterComponent implements Component {
 
 		const autoIndicator = this.autoCompactEnabled ? " (auto)" : "";
 		const delegationIndicator = this.compactionDelegated ? " (SDK)" : "";
-		const estimate = state.model && hasInferredWindow(state.model) ? "~" : "";
-		const percentage = contextPercent === "?" ? "?" : `${contextPercent}%`;
-		const ctxBase = `${contextTokens}/${estimate}${formatTokens(contextWindow)} (${percentage})${autoIndicator}`;
+		const ctxBase =
+			contextPercent === "?"
+				? `${contextTokens}/${formatTokens(contextWindow)} (?)${autoIndicator}`
+				: `${contextTokens}/${formatTokens(contextWindow)} (${contextPercent}%)${autoIndicator}`;
 		const colorCtx = (text: string): string =>
 			contextPercentValue > 90
 				? theme.fg("error", text)

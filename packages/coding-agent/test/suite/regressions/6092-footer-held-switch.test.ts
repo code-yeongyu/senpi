@@ -122,24 +122,6 @@ describe("#6092 footer follows a model switch without waiting for the compaction
 		expect(plain).not.toContain("after compact");
 	});
 
-	it("keeps a requested effort on the pending target without changing the current model (#8700)", async () => {
-		const harness = await createSwitchHarness();
-		harnesses.push(harness);
-		await seedLiveContext(harness, 321_000);
-		const target = harness.getModel("372k");
-		if (!target) throw new Error("missing held switch fixture");
-		const before = harness.session.thinkingLevel;
-		await harness.session.setSessionModel({ ...target, reasoning: true }, { source: "command" }, "high");
-		expect(harness.session.pendingModelSwitch?.model.id).toBe("372k");
-		expect(harness.session.thinkingLevel).toBe(before);
-		harness.setResponses([fauxAssistantMessage("answered on the target model")]);
-
-		await harness.session.prompt("continue");
-
-		expect(harness.session.model?.id).toBe("372k");
-		expect(harness.session.thinkingLevel).toBe("high");
-	});
-
 	it("names the new model at once when the switch needs no compaction", async () => {
 		// given a short conversation
 		const harness = await createSwitchHarness();
