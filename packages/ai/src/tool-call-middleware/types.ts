@@ -22,7 +22,7 @@ export type ToolCallFormat =
 	| "kimi-xtml";
 
 /** Replay is only recognized on output, never advertised as a tool format. */
-export type RecoveryProtocol = ToolCallFormat | "replay";
+export type RecoveryProtocol = ToolCallFormat | "google-replay";
 
 /**
  * Content type for tool results (text or image)

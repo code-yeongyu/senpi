@@ -33,7 +33,8 @@ export class RecoveryNativeProjection {
 	constructor(stream: AssistantMessageEventStream, message: AssistantMessage, protocol: RecoveryProtocol = "antml") {
 		this.stream = stream;
 		this.message = message;
-		this.recoveredIdPrefix = `recovered-${protocol}-`;
+		this.recoveredIdPrefix =
+			protocol === "google-replay" ? `recovered-${globalThis.crypto.randomUUID()}-` : `recovered-${protocol}-`;
 	}
 
 	reserveVisibleIds(source: AssistantMessage): void {
@@ -117,23 +118,6 @@ export class RecoveryNativeProjection {
 		return true;
 	}
 
-	/** A server switch demotes the abandoned calls to providerNative blocks in place. */
-	hasCompletedReplacement(source: AssistantMessage, boundary: number): boolean {
-		if (boundary < 0) return false;
-		// An adapter can omit an unfinished block from its error snapshot. Cross-check
-		// both directions so a partial batch can never look like a completed one.
-		for (const [index, lifecycle] of this.nativeLifecycleByInnerIndex) {
-			if (index > boundary && (lifecycle !== "ended" || source.content[index]?.type !== "toolCall")) return false;
-		}
-		let completed = false;
-		for (const [index, block] of source.content.entries()) {
-			if (block.type !== "toolCall") continue;
-			if (index <= boundary || this.nativeLifecycleByInnerIndex.get(index) !== "ended") return false;
-			completed = true;
-		}
-		return completed;
-	}
-
 	projectNativeEnd(innerIndex: number, toolCall: ToolCall): boolean {
 		if (this.nativeLifecycleByInnerIndex.get(innerIndex) !== "started") return false;
 		const outerIndex = this.rangesByInnerIndex.get(innerIndex)?.start;
@@ -150,10 +134,10 @@ export class RecoveryNativeProjection {
 		return true;
 	}
 
-	assignRecoveredIds(events: readonly StreamParserEvent[], protocol: RecoveryProtocol): StreamParserEvent[] {
+	assignRecoveredIds(events: readonly StreamParserEvent[]): StreamParserEvent[] {
 		return events.map((event) => {
 			if (event.type === "toolcall_start") {
-				const id = this.allocateRecoveredId(protocol);
+				const id = this.allocateRecoveredId();
 				this.recoveredIdByParserIndex.set(event.index, id);
 				return { ...event, id };
 			}
@@ -187,12 +171,9 @@ export class RecoveryNativeProjection {
 		return true;
 	}
 
-	private allocateRecoveredId(protocol: RecoveryProtocol): string {
+	private allocateRecoveredId(): string {
 		for (;;) {
-			const id =
-				protocol === "replay"
-					? `recovered-${globalThis.crypto.randomUUID()}`
-					: `${this.recoveredIdPrefix}${this.nextRecoveredId}`;
+			const id = `${this.recoveredIdPrefix}${this.nextRecoveredId}`;
 			this.nextRecoveredId += 1;
 			if (this.reservedIds.has(id)) continue;
 			this.reservedIds.add(id);

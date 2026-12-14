@@ -25,7 +25,7 @@ export function wrapStreamWithInvokeRecovery(
 	tools: readonly Tool[],
 	options: InvokeRecoveryOptions | ((tools: readonly Tool[]) => RecoveryStreamParser) = {},
 ): AssistantMessageEventStream {
-	const outerStream = new RecoveryAssistantMessageEventStream(innerStream);
+	const outerStream = new RecoveryAssistantMessageEventStream();
 	const resolvedOptions = typeof options === "function" ? { createParser: options } : options;
 	const createParser = resolvedOptions.createParser ?? createAntmlInvokeRecoveryStreamParser;
 	const protocol = resolvedOptions.protocol ?? "antml";
@@ -141,7 +141,7 @@ export function wrapStreamWithInvokeRecovery(
 			nativeProjection ??= new RecoveryNativeProjection(outerStream, projection.message, protocol);
 			projection.sync(source);
 			nativeProjection.reserveVisibleIds(source);
-			finishText(normalStop && !sawToolCall && !source.content.some((block) => block.type === "toolCall"));
+			finishText(normalStop && !source.content.some((block) => block.type === "toolCall"));
 			if (nativeProjection.synchronizeRemaining(source)) return true;
 			terminateForFailure(source, "collision");
 			return false;
@@ -152,7 +152,7 @@ export function wrapStreamWithInvokeRecovery(
 				if (cancellationRequested) continue;
 				// A text_end can still be followed by a native call, an error, or a length stop.
 				if (
-					textProjection?.pendingReplay &&
+					protocol === "google-replay" &&
 					(event.type === "toolcall_start" || event.type === "thinking_start" || event.type === "text_start")
 				)
 					finishText();
@@ -188,9 +188,8 @@ export function wrapStreamWithInvokeRecovery(
 						break;
 					case "text_end":
 						if (!isActive(event.type, event.partial, event.contentIndex, "text")) return;
-						if (!prepareContentEvent(event.partial, event.contentIndex) || !textProjection) return;
-						sawToolCall = textProjection.complete(event.content, event.partial) || sawToolCall;
-						if (!textProjection.pendingReplay) finishText();
+						if (!prepareContentEvent(event.partial, event.contentIndex)) return;
+						if (protocol !== "google-replay") finishText();
 						contentLifecycle.end(event.contentIndex, "text");
 						break;
 					case "done":
@@ -212,7 +211,7 @@ export function wrapStreamWithInvokeRecovery(
 						}
 						if (!synchronizeTerminal(event.error)) return;
 						if (!outerStream.markSourceClosed()) return;
-						terminal.sourceError(projection, event.error, sawToolCall, event.reason, nativeProjection);
+						terminal.sourceError(projection, event.error, sawToolCall, event.reason);
 						return;
 					case "toolcall_start": {
 						if (
@@ -232,7 +231,6 @@ export function wrapStreamWithInvokeRecovery(
 							return;
 						}
 						contentLifecycle.start(event.contentIndex, "toolCall");
-						terminal.nativeStart();
 						sawToolCall = true;
 						break;
 					}

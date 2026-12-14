@@ -1,6 +1,5 @@
 import { requiresThoughtSignatureReplay } from "../google-thinking-generation.ts";
 import type { Api, AssistantMessageEventStream, Model, OpenAICompletionsCompat, Tool } from "../types.ts";
-import { createAntmlInvokeRecoveryStreamParser } from "./protocols/antml/recovery-stream.ts";
 import { createXtmlRecoveryStreamParser } from "./protocols/kimi-xtml/recovery-stream.ts";
 import { wrapStreamWithKimiThinkingRecovery } from "./protocols/kimi-xtml/thinking-recovery-stream.ts";
 import { wrapStreamWithInvokeRecovery } from "./recovery-stream-wrapper.ts";
@@ -84,22 +83,18 @@ export function wrapStreamWithModelRecovery<TApi extends Api>(
 	const recoveredStream = hasKimiTextToolCallRecovery(model)
 		? wrapStreamWithKimiThinkingRecovery(innerStream)
 		: innerStream;
-	if (tools.length === 0 || getToolCallFormat(model) !== undefined) return recoveredStream;
-	const enabled = shouldRecoverTextToolCalls(model);
-	// A copied transcript can follow the session to a different model. Do not enable
-	// general XML recovery or the empty-turn retry policy on that account.
-	if (!enabled && (model.recoverTextToolCalls !== undefined || model.api === "cursor-agent")) return recoveredStream;
-	if (!enabled && (model.api === "google-generative-ai" || model.api === "google-vertex")) return recoveredStream;
-	if (!enabled || usesUnsignedReplay(model)) {
+	if (!shouldRecoverTextToolCalls(model) || tools.length === 0) return recoveredStream;
+	if (usesUnsignedReplay(model)) {
 		return wrapStreamWithInvokeRecovery(recoveredStream, tools, {
 			createParser: createReplayRecoveryParser,
-			protocol: "replay",
+			protocol: "google-replay",
 		});
 	}
-	const kimi = hasKimiTextToolCallRecovery(model);
-	const primary = kimi ? createXtmlRecoveryStreamParser : createAntmlInvokeRecoveryStreamParser;
-	return wrapStreamWithInvokeRecovery(recoveredStream, tools, {
-		createParser: (active) => createReplayRecoveryParser(active, primary(active)),
-		protocol: kimi ? "kimi-xtml" : "antml",
-	});
+	return wrapStreamWithInvokeRecovery(
+		recoveredStream,
+		tools,
+		hasKimiTextToolCallRecovery(model)
+			? { createParser: createXtmlRecoveryStreamParser, protocol: "kimi-xtml" }
+			: undefined,
+	);
 }

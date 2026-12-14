@@ -20,7 +20,7 @@ export interface RecoveryCodeMask {
 type MaskState =
 	| { readonly kind: "plain" }
 	| { readonly kind: "inline"; readonly delimiterLength: number }
-	| { readonly kind: "fenced"; readonly marker: string; readonly delimiterLength: number; closingLine: boolean };
+	| { readonly kind: "fenced"; readonly delimiterLength: number; closingLine: boolean };
 
 function emit(segments: RecoveryCodeMaskSegment[], text: string, scan: boolean, recoveryBoundary = false): void {
 	if (text.length === 0) {
@@ -44,7 +44,6 @@ export function createRecoveryCodeMask(): RecoveryCodeMask {
 	let atLineStart = true;
 	let leadingSpaces = 0;
 	let plainIndent = "";
-	let pendingMarker = "";
 	let pendingTickCount = 0;
 	let pendingDeferredTicks = 0;
 	let pendingAtLineStart = false;
@@ -76,11 +75,7 @@ export function createRecoveryCodeMask(): RecoveryCodeMask {
 		if (state.kind === "plain") {
 			if (startedAtLineStart && tickCount >= 3) {
 				flushPlainIndent(segments, false, true);
-				state = { kind: "fenced", marker: pendingMarker, delimiterLength: tickCount, closingLine: false };
-			} else if (pendingMarker === "~") {
-				// A short tilde run is ordinary prose, not inline code.
-				flushPlainIndent(segments, true);
-				emit(segments, "~".repeat(tickCount), true);
+				state = { kind: "fenced", delimiterLength: tickCount, closingLine: false };
 			} else {
 				flushPlainIndent(segments, true);
 				if (pendingDeferredTicks > 0) {
@@ -92,7 +87,7 @@ export function createRecoveryCodeMask(): RecoveryCodeMask {
 			if (tickCount === state.delimiterLength) {
 				state = { kind: "plain" };
 			}
-		} else if (startedAtLineStart && pendingMarker === state.marker && tickCount >= state.delimiterLength) {
+		} else if (startedAtLineStart && tickCount >= state.delimiterLength) {
 			state.closingLine = true;
 		}
 		pendingDeferredTicks = 0;
@@ -103,18 +98,16 @@ export function createRecoveryCodeMask(): RecoveryCodeMask {
 	function appendTicks(segments: RecoveryCodeMaskSegment[], ticks: string): void {
 		if (pendingTickCount === 0) {
 			pendingAtLineStart = atLineStart;
-			pendingMarker = ticks.charAt(0);
 		}
 		pendingTickCount += ticks.length;
 		let offset = 0;
-		const defer = plainIndent.length > 0 || pendingMarker === "~";
-		if (state.kind === "plain" && pendingAtLineStart && defer && pendingTickCount - ticks.length < 3) {
+		if (state.kind === "plain" && pendingAtLineStart && plainIndent.length > 0 && pendingDeferredTicks < 3) {
 			const deferred = Math.min(3 - pendingDeferredTicks, ticks.length);
 			pendingDeferredTicks += deferred;
 			offset = deferred;
 			if (pendingDeferredTicks === 3) {
 				flushPlainIndent(segments, false, true);
-				emit(segments, pendingMarker.repeat(3), false, true);
+				emit(segments, "```", false);
 				pendingDeferredTicks = 0;
 			}
 		}
@@ -151,31 +144,25 @@ export function createRecoveryCodeMask(): RecoveryCodeMask {
 			leadingSpaces += 1;
 			return;
 		}
-		// The newline after a valid closing fence starts a fresh scannable line.
-		const closes = state.closingLine && isLineBreak(character);
-		emit(segments, character, closes);
-		if (closes) state = { kind: "plain" };
-		else if (character !== " " && character !== "\t") state.closingLine = false;
+		emit(segments, character, false);
+		if (state.closingLine && isLineBreak(character)) {
+			state = { kind: "plain" };
+		}
 		updateLinePosition(character);
 	}
 
 	function processText(segments: RecoveryCodeMaskSegment[], text: string): void {
 		for (let index = 0; index < text.length; ) {
-			const marker = text.charAt(index);
-			if (pendingTickCount && pendingMarker !== marker) completePendingTicks(segments);
-			const delimiter =
-				state.kind === "fenced"
-					? atLineStart && marker === state.marker
-					: marker === "`" || (marker === "~" && atLineStart && state.kind === "plain");
-			if (delimiter) {
+			if (text[index] === "`") {
 				let end = index + 1;
-				while (text[end] === marker) {
+				while (text[end] === "`") {
 					end += 1;
 				}
 				appendTicks(segments, text.slice(index, end));
 				index = end;
 				continue;
 			}
+			completePendingTicks(segments);
 			const character = text.charAt(index);
 			if (state.kind === "plain") {
 				processPlainCharacter(segments, character);
