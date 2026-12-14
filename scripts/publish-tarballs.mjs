@@ -21,7 +21,7 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const sha256Of = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 /** Read and check the pack job's manifest; returns its packages in publish order. */
-export function readVerifiedManifest({ dir, version, manifestSha256 }) {
+function readVerifiedManifest({ dir, version, manifestSha256 }) {
 	if (!SHA256.test(manifestSha256 ?? "")) throw new Error(`expected the pack job's manifest sha256, got '${manifestSha256}'`);
 	const manifestPath = join(dir, "manifest.json");
 	const actual = sha256Of(manifestPath);
