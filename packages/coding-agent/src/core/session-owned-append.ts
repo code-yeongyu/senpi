@@ -1,14 +1,13 @@
 /**
  * Compare-and-append on a session file that another manager may append to at the same time (senpi#3904).
  *
- * Session writers share no lock: a flushed manager appends synchronously through O_APPEND, from this process or
- * another. Nothing can therefore give an adoption exclusive ownership of the file's tail, and a cut made after any
- * check could remove an entry another writer committed in between. So an adoption never cuts the file: it appends
- * only while the file still ends where it last left it, and when it fails part-way its bytes stay where they are.
+ * A peer may commit while the adopting writer stages its first batch. Publication checks the original header
+ * under the shared lock and keeps it through the entire short-write loop. Adoption never cuts the file.
  * A write that stopped part-way is completed, or, when the rest is refused, its line is ended, so the next writer's
  * entry starts on a line of its own; the loader skips the unparsable fragment.
  */
-import type { FileHandle } from "fs/promises";
+import { randomUUID } from "node:crypto";
+import { type FileHandle, open, unlink } from "fs/promises";
 import { basename } from "path";
 
 function sessionAppendError(code: string, message: string, cause?: unknown): Error {
@@ -19,6 +18,24 @@ async function holdsAt(handle: FileHandle, bytes: Buffer, position: number): Pro
 	const found = Buffer.alloc(bytes.length);
 	const { bytesRead } = await handle.read(found, 0, bytes.length, position);
 	return bytesRead === bytes.length && found.equals(bytes);
+}
+
+/** Verify the batch on private storage before publishing any bytes. Failures while
+ * preparing a large first write cannot tear the transcript another writer owns. */
+export async function prepareAdoption(path: string, bytes: Buffer): Promise<Buffer> {
+	const name = `${path}.${randomUUID()}.pending`;
+	const file = await open(name, "ax+", 0o600);
+	try {
+		await new OwnedAppend(file, name, 0).append(bytes);
+		await file.sync();
+		return bytes;
+	} finally {
+		try {
+			await file.close();
+		} finally {
+			await unlink(name);
+		}
+	}
 }
 
 /** The bytes one adoption appended through `handle`, which must be opened with O_APPEND. */
@@ -34,8 +51,12 @@ export class OwnedAppend {
 	}
 
 	/** Appends `bytes` (whole lines) after this adoption's last byte, or throws; it never removes a byte. */
-	async append(bytes: Buffer): Promise<void> {
-		if ((await this.handle.stat()).size !== this.end) throw this.advanced();
+	async append(bytes: Buffer, header?: Buffer): Promise<void> {
+		const { size, nlink } = await this.handle.stat();
+		if (nlink !== 1 || size < this.end) throw this.advanced();
+		if (header && !(await holdsAt(this.handle, header, 0))) throw this.advanced();
+		const advanced = size !== this.end;
+		if (advanced && (!header || !(await holdsAt(this.handle, Buffer.from("\n"), size - 1)))) throw this.advanced();
 		let written = 0;
 		while (written < bytes.length) {
 			let taken: number;
@@ -49,7 +70,7 @@ export class OwnedAppend {
 			written += taken;
 		}
 		// Another writer's bytes landed before or inside this write: the entries stay where they landed.
-		if (!(await holdsAt(this.handle, bytes, this.end))) throw this.advanced();
+		if (advanced || !(await holdsAt(this.handle, bytes, this.end))) throw this.advanced();
 		this.end += bytes.length;
 	}
 
