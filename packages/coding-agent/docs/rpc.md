@@ -1793,7 +1793,11 @@ The supervisor closes admission synchronously when shutdown or a drain begins,
 including owner-expiry shutdown. It keeps answering protocol probes while waiting
 for its child to exit, even if the child no longer responds. `senpi host status`
 and `status --all` expose the same `lifecycle` field (`null` for an older or
-unreachable host). A connection made after stopping began is answered two reads:
+unreachable host). They report `restoring` instead of `ready` while `list_sessions`
+reports pending inherited sessions or a draining predecessor. If the listing does
+not answer, status uses `restoring: true` from `get_protocol_info` instead. This
+field is absent outside takeover. The successor still accepts work for live sessions
+during restore. A connection made after stopping began is answered two reads:
 `get_protocol_info` (`lifecycle: "stopping"`) and `list_sessions`, which the
 supervisor reads from its child over the link it opened at startup, so a stop
 decision sees the sessions a draining host still holds (senpi#7132). Every other
@@ -4299,7 +4303,9 @@ What the host does enforce are lifecycle windows, and they only ever return memo
   one, and no later generation reopens it by itself. Every such park stays listed: `list_sessions` gives it a
   `dormant: true` row with its `durableSessionId`, `sessionPath`, `retain_on_disconnect`, the name, archived and Done
   flags the host last recorded, `status: "open"`, `attachments: 0`, `activity: "idle"` and a `sessionId` handle of
-  this host, and no memory, presence or generation fields. A command that brings work naming that handle (an
+  this host, and no memory, presence or generation fields. The row carries `updatedAt` from the transcript's
+  modification time and `createdAt` from its header when available, both in ISO 8601 UTC.
+  A command that brings work naming that handle (an
   `attach_session`, a prompt, steer or follow-up) loads the session first, once however
   many race, and then runs as on a loaded session under the same `sessionId`; `open_session { sessionPath }` loads it
   under that handle too. A `close_session` or `unload_session` targeting the dormant handle removes the park
