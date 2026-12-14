@@ -3829,6 +3829,7 @@ export class AgentSession {
 		this._agentSettledDelivery.begin(this._userAbortGeneration);
 		const settlementEpoch = ++this._settlementEpoch;
 		const fallbackExhausted = this._takeRunFallbackExhaustion();
+		const delivery = Promise.withResolvers<void>();
 		try {
 			// agent_settled is notification-only: the run has settled, so subscribers (RPC clients, the TUI) hear it now.
 			// Waiting on extension handlers first let one slow handler hold every client's settle edge (omo#11419);
@@ -3838,6 +3839,7 @@ export class AgentSession {
 			this._emit({ type: "agent_settled" });
 			const handlers = this._extensionRunner.emit({
 				type: "agent_settled",
+				deliveryDone: delivery.promise,
 				...(fallbackExhausted === undefined ? {} : { fallbackExhausted }),
 			});
 			// A subscriber above may already have sent a person's prompt, before any handler was held.
@@ -3858,6 +3860,7 @@ export class AgentSession {
 			));
 		} finally {
 			this._agentSettledDelivery.cancel();
+			delivery.resolve();
 			this._settledHandlersYield = undefined;
 			this._abortProvenance.closeAgentEndBoundary();
 			this._resolveIdleWaitIfIdle();
@@ -14434,7 +14437,8 @@ export class AgentSession {
 		if (veto.cancelled) {
 			return veto;
 		}
-		if (this._promptStartPending) return this.checkReloadVeto();
+		const reason = this._reloadBusyReason();
+		if (reason) return { cancelled: true, reason };
 		// Prompts admitted from here on wait for the rebuilt runtime instead of starting on the retiring one.
 		const finishReloadWork = this._sessionWorkBarrier.begin();
 		try {
@@ -14660,6 +14664,14 @@ export class AgentSession {
 		return { cancelled: false };
 	}
 
+	private _reloadBusyReason(): string | undefined {
+		if (this._promptStartPending) return "A prompt is being admitted.";
+		if (this._sessionStartDispatching) return "A session is starting.";
+		// The run is idle, but replacing its runner here would retire the remaining observers (#8681).
+		if (this._agentSettledDelivery.active) return "A turn is settling.";
+		return undefined;
+	}
+
 	/**
 	 * Ask extensions whether a full session reload may proceed by emitting the
 	 * cancellable `session_before_reload` event. `reload()` always consults this
@@ -14668,11 +14680,7 @@ export class AgentSession {
 	 * without starting their reload UI.
 	 */
 	async checkReloadVeto(): Promise<{ cancelled: boolean; reason?: string }> {
-		return checkSessionReloadVeto(
-			this._extensionRunner,
-			() => this._promptStartPending,
-			() => this._sessionStartDispatching,
-		);
+		return checkSessionReloadVeto(this._extensionRunner, () => this._reloadBusyReason());
 	}
 
 	// =========================================================================
