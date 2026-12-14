@@ -28,6 +28,7 @@ Example: {"op":"init","list":[{"phase":"Setup","items":["Survey code","Write tes
 - **Phase name**: short noun phrase in the user's language (e.g. Foundation, Auth, Verification). Unique identifier. NEVER prefix 1., A), Phase 1:.
 
 ## Rules
+- Omit fields the operation does not use: "init" takes "list" OR "items" alone, never with "task"; "append" takes "phase" + "items" with no "list" or "task".
 - Mark tasks done immediately after finishing, then re-check the list against the newest user message. Complete phases in order.
 - NEVER end a turn with a todo call as its only tool call - batch it with the real work: init with the first reads/edits, each done/start with the next action.
 - Blocked? append a task to the active phase, or drop.

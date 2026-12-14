@@ -121,7 +121,9 @@ describe("todo correction wiring", () => {
 		expect(schemaDescription(TODO_PARAMS_SCHEMA.properties.phase)).toBe(
 			"Exact phase name copied from the previous todo result",
 		);
-		expect(schemaDescription(TODO_PARAMS_SCHEMA.properties.items)).toBe("Task texts to append");
+		expect(schemaDescription(TODO_PARAMS_SCHEMA.properties.items)).toBe(
+			"Flat task texts for init (single phase, optionally named by phase) or append; never send beside list on init",
+		);
 		expect(JSON.stringify(TODO_PARAMS_SCHEMA).toLowerCase()).not.toContain("auto-correct");
 	});
 
