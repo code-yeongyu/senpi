@@ -2,9 +2,9 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { type RpcSessionLaunchProfile, RpcSessionRegistry } from "../src/modes/rpc/session-registry.ts";
 import {
+	closeRegistryOnTeardown,
 	createRuntimeFactory,
 	fakeBindingFactory,
-	onTeardown,
 	recordingWriter,
 	startHostCore,
 	useOccupancyLifecycle,
@@ -31,9 +31,7 @@ describe("shared RPC host session cap", () => {
 		const { createRuntime } = createRuntimeFactory();
 		// No maxSessions and no SENPI_RPC_MAX_SESSIONS: the production default.
 		const registry = new RpcSessionRegistry({ agentDir: dir, createRuntime });
-		onTeardown(async () => {
-			for (const { sessionId } of registry.list()) await registry.close(sessionId);
-		});
+		closeRegistryOnTeardown(registry);
 		const opens = 12;
 
 		const sessions = [];

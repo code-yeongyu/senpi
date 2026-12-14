@@ -38,8 +38,17 @@ export interface FakeRuntimeState {
  */
 const teardowns: Array<() => Promise<void>> = [];
 
-export function onTeardown(teardown: () => Promise<void>): void {
-	teardowns.push(teardown);
+/**
+ * Ends every session a bare registry still lists. `close` releases one attachment and the runtime ends only with the
+ * last (`beginSessionClose`), so a row attached N times takes N closes; an unattached live entry still takes one.
+ */
+export function closeRegistryOnTeardown(registry: RpcSessionRegistry): void {
+	teardowns.push(async () => {
+		for (const { sessionId, attachments } of registry.list()) {
+			for (let close = 0; close < Math.max(1, attachments); close += 1) await registry.close(sessionId);
+		}
+		expect(registry.list()).toEqual([]);
+	});
 }
 
 async function holderRecords(dir: string): Promise<string[]> {
