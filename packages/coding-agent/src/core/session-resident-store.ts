@@ -10,6 +10,34 @@ const DEFAULT_RESIDENT_STRING_BUDGET_BYTES = 64 * 1024 * 1024;
 export const RESIDENT_STRING_PREFIX = "\u0000senpi-resident-string:v1:";
 /** Marks a token id as a page of the opened file (senpi#3968); the store's own ids are SHA-256 hex and never hold it. */
 export const PAGE_ID_MARK = "@";
+// The exact bytes `_writeBlob`'s `JSON.stringify({ v: 1, text })` puts around the text.
+const BLOB_ENVELOPE_HEAD = '{"v":1,"text":"';
+const BLOB_ENVELOPE_TAIL = '"}';
+// What a JSON string literal never holds raw: a quote, a backslash, or a U+0000-U+001F control character.
+const JSON_STRING_SPECIAL = /["\\\u0000-\u001f]/;
+// On Bun (JavaScriptCore) scanning a multi-MB body for those characters costs about a third of JSON.parse;
+// on Node (V8) JSON.parse is faster than the scan, so Node always parses.
+const SCAN_BLOB_ENVELOPE = process.versions.bun !== undefined;
+
+/**
+ * The text of a blob envelope, or undefined when the envelope holds none. On Bun, an envelope in the exact shape
+ * `_writeBlob` writes whose body has nothing JSON would escape decodes to that body as is: JSON.parse would
+ * return the identical string, so the image blobs that dominate hydration skip a full parse and copy.
+ * Anything else (escaped text, another shape, damage) goes through JSON.parse, which throws on damage.
+ */
+function blobEnvelopeText(raw: string): string | undefined {
+	if (
+		SCAN_BLOB_ENVELOPE &&
+		raw.length >= BLOB_ENVELOPE_HEAD.length + BLOB_ENVELOPE_TAIL.length &&
+		raw.startsWith(BLOB_ENVELOPE_HEAD) &&
+		raw.endsWith(BLOB_ENVELOPE_TAIL)
+	) {
+		const body = raw.slice(BLOB_ENVELOPE_HEAD.length, raw.length - BLOB_ENVELOPE_TAIL.length);
+		if (!JSON_STRING_SPECIAL.test(body)) return body;
+	}
+	const parsed = JSON.parse(raw) as { text?: unknown };
+	return typeof parsed.text === "string" ? parsed.text : undefined;
+}
 
 export interface ResidentStoreStats {
 	blobCount: number;
@@ -265,9 +293,9 @@ export class ResidentStringStore {
 		}
 		const file = join(dir, `${id}.blob`);
 		try {
-			const parsed = JSON.parse(readFileSync(file, "utf8")) as { text?: unknown };
-			if (typeof parsed.text === "string") {
-				return parsed.text;
+			const text = blobEnvelopeText(readFileSync(file, "utf8"));
+			if (text !== undefined) {
+				return text;
 			}
 		} catch {}
 		// The blob is missing or unusable. Drop whatever is there so the next eviction
