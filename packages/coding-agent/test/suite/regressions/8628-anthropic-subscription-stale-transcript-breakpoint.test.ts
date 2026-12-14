@@ -74,9 +74,11 @@ function carriesOldMarker(request: WireRequest): boolean {
 
 const RESEED_THROWS_SESSION = "stale-seed-marker-reseed-throws";
 
-afterEach(cleanupLanes);
-// The learned calibration is module state.
-afterEach(() => forgetColdSeedCalibration(RESEED_THROWS_SESSION));
+afterEach(async () => {
+	await cleanupLanes();
+	// The learned calibration is module state.
+	forgetColdSeedCalibration(RESEED_THROWS_SESSION);
+});
 
 describe.runIf(claudeCodeExecutable !== undefined)(
 	"senpi#8628: a stored transcript that kept senpi's breakpoint",
