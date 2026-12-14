@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parse } from "yaml";
+import { RUNNER_CONTEXTS, runnerFor } from "./workflow-text.test-support.mjs";
 
 const { jobs } = parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
 const combined = jobs["macos-combined"];
@@ -44,11 +45,12 @@ function assertSuiteConditions(steps) {
 // Runner allocation and required-status wiring are CI configuration contracts (#3130).
 test("CI allocates one macOS runner while retaining the other matrix legs", () => {
 	assert.ok(combined);
-	assert.equal(combined["runs-on"], "macos-latest");
+	// macos-latest unless SENPI_MACOS_RUNNER names another pool (senpi#3457, workflow-runner-policy.test.mjs).
+	assert.equal(runnerFor(combined, { github: RUNNER_CONTEXTS.push }), "macos-latest");
 	// Pull requests never run it; every push to main does (senpi#6834, senpi#7969, ci-platform-scope.test.mjs).
 	assert.equal(combined.if, "needs.platform-scope.outputs.full == 'true'");
 	assert.deepEqual(Object.keys(jobs).filter((name) =>
-		JSON.stringify(jobs[name]["runs-on"]).includes("macos") ||
+		runnerFor(jobs[name], { github: RUNNER_CONTEXTS.push, matrix: {} }) === "macos-latest" ||
 		jobs[name].strategy?.matrix.os?.includes("macos-latest")), ["macos-combined"]);
 	// Linux always, Windows only for a full run (senpi#3957); never macOS.
 	assert.match(jobs["webview-kernel"].strategy.matrix.os,
@@ -210,7 +212,7 @@ const FULL_IF = "needs.platform-scope.outputs.full == 'true'";
 
 test("CI runs the Windows-only suites on two shared-setup runners and gates on both", () => {
 	for (const name of Object.keys(WINDOWS_PARTS)) {
-		assert.equal(jobs[name]["runs-on"], "windows-latest", name);
+		assert.equal(runnerFor(jobs[name], { github: RUNNER_CONTEXTS.push }), "windows-latest", name);
 		assert.equal(jobs[name].if, FULL_IF, name);
 		assert.equal(jobs[name].needs, "platform-scope", name);
 		assert.ok(jobs["check-and-test"].needs.includes(name), name);
@@ -220,7 +222,7 @@ test("CI runs the Windows-only suites on two shared-setup runners and gates on b
 	assert.equal(jobs["windows-combined-build"].name, "Windows combined (build)");
 	for (const former of Object.values(WINDOWS_PARTS).flatMap(Object.keys)) assert.equal(jobs[former], undefined, former);
 	// Their setup differs (Rust only; setup-python with a frozen bun install), so they keep their own runners.
-	for (const name of ["socket-secret-native-windows", "python-kernel-windows"]) assert.equal(jobs[name]["runs-on"], "windows-latest", name);
+	for (const name of ["socket-secret-native-windows", "python-kernel-windows"]) assert.equal(runnerFor(jobs[name], { github: RUNNER_CONTEXTS.push }), "windows-latest", name);
 });
 
 test("each Windows runner installs once, builds only in the build job, and caps the job at its suites plus setup", () => {

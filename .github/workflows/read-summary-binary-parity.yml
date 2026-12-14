@@ -59,7 +59,7 @@ jobs:
   parity:
     needs: platform-scope
     name: Read binary parity (${{ matrix.os }})
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || matrix.os == 'macos-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) || matrix.os == 'windows-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
