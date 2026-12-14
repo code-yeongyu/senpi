@@ -1338,7 +1338,13 @@ export class ModelRuntime implements Models {
 			const inner = await this.providerSemaphores.bracket(prepared.model.provider, prepared.options.signal, () =>
 				send(capturing),
 			);
-			const stream = wrapStreamWithModelRecovery(inner, model, getCurrentTools(transcript.messages));
+			const declared = getCurrentTools(transcript.messages);
+			const active = transcript.activeToolNames;
+			const stream = wrapStreamWithModelRecovery(
+				inner,
+				model,
+				active ? declared.filter((tool) => active.includes(tool.name)) : declared,
+			);
 			this.servedCredentials.observe(stream.result(), {
 				provider: prepared.model.provider,
 				baseUrl: prepared.model.baseUrl,
