@@ -95,6 +95,29 @@ afterAll(() => {
 });
 
 describe("read-only agent-directory command", () => {
+	it("answers malformed direct metadata requests without loading the provider graph", () => {
+		const box = fixture({ branded: true });
+		const preload = join(box.root, "no-provider.mjs");
+		writeFileSync(
+			preload,
+			`Bun.plugin({
+				name: "no-provider",
+				setup(build) {
+					build.onLoad({ filter: /stale-extension-containment\\.ts$/, namespace: "file" }, () => {
+						throw new Error("metadata must not initialize the provider registry");
+					});
+				}
+			});`,
+		);
+		const result = spawnSync(
+			"bun",
+			["--preload", preload, join(packageRoot, "src/cli-main.ts"), "config", "agent-dir", "--json", "extra"],
+			{ cwd: box.cwd, env: box.env, encoding: "utf8", timeout: 10_000 },
+		);
+		expect(result.status, exit(result)).toBe(2);
+		expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, code: "invalid_arguments" });
+	});
+
 	it.each([
 		{ selector: "SENPI_CODING_AGENT_DIR", branded: false, project: false, rule: "environment" },
 		{ selector: "PI_CODING_AGENT_DIR", branded: false, project: false, rule: "environment" },
