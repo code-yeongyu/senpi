@@ -105,6 +105,7 @@ import {
 	resolveClaudeAccountPin,
 } from "../../core/extensions/builtin/anthropic-subscription/account-command.ts";
 import { loadAnthropicSubscriptionProviderSettingsFromDisk } from "../../core/extensions/builtin/anthropic-subscription/settings.ts";
+import { registerTranscriptFigures } from "../../core/memory-report/memory-report-registry.ts";
 import { formatAccountFailoverNotice } from "./account-failover-notice.ts";
 import {
 	askUserAnswerDetails,
@@ -270,6 +271,7 @@ import {
 	DEFAULT_TAIL_BUDGET,
 	DEFAULT_WARM_CHUNK_SIZE,
 	defaultHistoryMarker,
+	type TranscriptViewport,
 } from "./components/progressive-transcript-container.ts";
 import { builtInMessageRenderer } from "./components/remote-delivery-message.ts";
 import { ScopedModelsSelectorComponent } from "./components/scoped-models-selector.ts";
@@ -288,6 +290,7 @@ import {
 import { ThemedText } from "./components/themed-text.ts";
 import { ThinkingSelectorComponent } from "./components/thinking-selector.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
+import type { TranscriptRunSource, TranscriptSegment } from "./components/transcript-run.ts";
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
@@ -553,6 +556,12 @@ function applyInOrder(owner: object, update: () => Promise<void>): Promise<void>
 	return applied;
 }
 
+/** A replay segment may close at an assistant message once it holds this many entries (see `renderSessionItems`). */
+const REPLAY_SEGMENT_ENTRIES = 60;
+
+/** Entry ids of the notices `sessionEntryItemsOf` derives from entries; messages carry theirs (`getSessionContextEntryId`). */
+const derivedItemEntryIds = new WeakMap<object, string>();
+
 /** The chat items of session entries, for the initial load and the rebuilds after compaction or a settings change. */
 function sessionEntryItemsOf(entries: readonly SessionEntry[]): RenderSessionItem[] {
 	return entries.flatMap((entry): RenderSessionItem[] => {
@@ -561,15 +570,77 @@ function sessionEntryItemsOf(entries: readonly SessionEntry[]): RenderSessionIte
 		}
 		if (entry.type === "model_change") {
 			const notice = replayedModelChangeNotice(entry);
+			if (notice !== undefined) derivedItemEntryIds.set(notice, entry.id);
 			return notice === undefined ? [] : [notice];
 		}
 		const messages = sessionEntryToContextMessages(entry);
 		if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage && messages.length > 0) {
-			return [...messages, { type: "compaction_cost", kind: entry.type, usage: entry.usage }];
+			const notice: CompactionCostNotice = { type: "compaction_cost", kind: entry.type, usage: entry.usage };
+			derivedItemEntryIds.set(notice, entry.id);
+			return [...messages, notice];
 		}
 		return messages;
 	});
 }
+
+/**
+ * The assistant message shows text before its first tool call: its first row is never an exploration detail, so it
+ * closes any exploration group and a replay segment may start there without splitting one.
+ */
+function headShowsText(message: AssistantMessage): boolean {
+	for (const block of message.content) {
+		if (block.type === "toolCall") return false;
+		if (block.type === "text" && block.text.trim() !== "") return true;
+	}
+	return false;
+}
+
+/** The session entry a transcript item was read from, when it was read from one. */
+function transcriptItemEntryId(item: RenderSessionItem): string | undefined {
+	if (isCustomSessionEntry(item)) return item.id;
+	if (isCompactionCostNotice(item) || isModelChangeNotice(item)) return derivedItemEntryIds.get(item);
+	return getSessionContextEntryId(item);
+}
+
+/**
+ * Transcript children the replay path built from session entries, from a user message on, and the replay state at
+ * that start: enough to build the same children from the same entries again (see `rebuildTranscriptRun`). It holds
+ * entry ids, never their content.
+ */
+class ReplaySegment implements TranscriptRunSource {
+	readonly entryIds: readonly string[];
+	/** The transcript had children before the segment, so a user message there is preceded by a spacer. */
+	readonly chatHadChildren: boolean;
+	/** `copilotToolLimitNoticeSessionId` when the segment started: that once-per-session notice was already shown. */
+	readonly copilotNoticeSessionId: string | undefined;
+	/** The segment's children while they are mounted; dropped once they are released. */
+	children: Component[] | undefined;
+
+	constructor(
+		entryIds: readonly string[],
+		chatHadChildren: boolean,
+		copilotNoticeSessionId: string | undefined,
+		children: Component[],
+	) {
+		this.entryIds = entryIds;
+		this.chatHadChildren = chatHadChildren;
+		this.copilotNoticeSessionId = copilotNoticeSessionId;
+		this.children = children;
+	}
+
+	get entryCount(): number {
+		return this.entryIds.length;
+	}
+}
+
+/** A replay segment while its items are built; `rebuildable` turns false at anything a rebuild would not repeat. */
+type ReplaySegmentDraft = {
+	readonly start: number;
+	readonly entryIds: string[];
+	readonly chatHadChildren: boolean;
+	readonly copilotNoticeSessionId: string | undefined;
+	rebuildable: boolean;
+};
 
 /**
  * The entries before `message`'s own. The UI applies events in order, so a message_end can reach its handler after the
@@ -1087,6 +1158,9 @@ export class InteractiveMode {
 	private mainScreenRenderState: TuiMainScreenRenderState | undefined;
 	private loadedResourcesContainer: Container;
 	private chatContainer: Container;
+	/** The transcript `chatContainer` holds outside a sandbox replay (`replayInSandbox`). */
+	private readonly transcript: ExplorationTranscriptContainer;
+	private unregisterTranscriptFigures: (() => void) | undefined;
 	private documentContainer: Container;
 	private transcriptScrollView: TuiLayouts.ScrollView | undefined;
 	private fullscreenLayoutRoot: Component | undefined;
@@ -1098,7 +1172,8 @@ export class InteractiveMode {
 	private startupProviderGuidanceShown = false;
 	private lastInputWasPaste = false;
 	private sessionLogger: SessionLogger | undefined;
-	private readonly continuityNotices = new ContinuityNoticeTracker();
+	/** Reassigned only while a dormant transcript run replays in its sandbox (`replayInSandbox`). */
+	private continuityNotices = new ContinuityNoticeTracker();
 	private readonly turnWorkingTip = new WorkingTipCache();
 	private hookStatusContainer: Container;
 	private defaultEditor: CustomEditor;
@@ -1382,12 +1457,25 @@ export class InteractiveMode {
 		// Resuming a long session paints a bounded, fully-styled tail first and warms
 		// the earlier history in background chunks, so /resume is not blocked on
 		// Markdown-rendering every persisted message before the first frame.
-		this.chatContainer = new ExplorationTranscriptContainer({
+		const transcript = new ExplorationTranscriptContainer({
 			tailBudget: DEFAULT_TAIL_BUDGET,
 			warmChunkSize: DEFAULT_WARM_CHUNK_SIZE,
 			requestRender: () => this.ui.requestRender(),
 			historyMarker: (hidden) => theme.fg("muted", ` ${defaultHistoryMarker(hidden)}`),
+			viewport: () => this.transcriptViewport(),
 		});
+		// Settled history above the main-screen window goes dormant; switching to fullscreen first rebuilds it from the
+		// session entries it was read from (`switchWhenTranscriptReady`).
+		transcript.setMaterializer({
+			segmentOf: (child) => this.releasableSegmentOf(child),
+			rebuild: (source) => this.rebuildTranscriptRun(source),
+			released: (source) => {
+				if (source instanceof ReplaySegment) source.children = undefined;
+			},
+		});
+		this.transcript = transcript;
+		this.unregisterTranscriptFigures = registerTranscriptFigures(() => transcript.transcriptFigures());
+		this.chatContainer = transcript;
 		this.documentContainer = new Container();
 		this.documentContainer.addChild(this.headerContainer);
 		this.documentContainer.addChild(this.loadedResourcesContainer);
@@ -5552,6 +5640,7 @@ export class InteractiveMode {
 		switch (event.type) {
 			case "agent_start":
 				this.agentIdle = false;
+				this.openLiveRun?.();
 				// Keep a scrolled-up reader in place for this turn: rows re-laid out above the viewport are not
 				// replayed until the next key press (#2836). No catch-up here: a turn nobody typed (auto-retry,
 				// an extension's triggerTurn) can start while the reader is still scrolled up, and a turn the user
@@ -5599,6 +5688,7 @@ export class InteractiveMode {
 				break;
 
 			case "entry_appended":
+				this.noteAppendedEntry?.(event.entry);
 				if (this.entriesRenderedByBoundaryCompaction.delete(event.entry.id)) break;
 				if (event.entry.type === "custom") {
 					this.addCustomEntryToChat(event.entry);
@@ -5914,6 +6004,7 @@ export class InteractiveMode {
 					!episodeOwnsFailure(event.messages, this.providerErrors, this.session)
 				)
 					this.showError(formatProviderFailure(event.failure));
+				this.settleLiveRun?.();
 
 				this.ui.requestRender();
 				break;
@@ -6468,15 +6559,16 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	private addCustomEntryToChat(entry: Extract<SessionEntry, { type: "custom" }>): void {
+	/** Adds a custom entry's card; returns the index of the card it replaced in place, or -1. */
+	private addCustomEntryToChat(entry: Extract<SessionEntry, { type: "custom" }>): number {
 		const renderer = this.session.extensionRunner.getEntryRenderer(entry.customType);
 		if (!renderer) {
-			return;
+			return -1;
 		}
 		const component = new CustomEntryComponent(entry, renderer);
 		component.setExpanded(this.toolOutputExpanded);
 		if (!component.hasContent()) {
-			return;
+			return -1;
 		}
 
 		const children = this.chatContainer.children;
@@ -6492,14 +6584,15 @@ export class InteractiveMode {
 		);
 		if (replacedIndex >= 0) {
 			children.splice(replacedIndex, 1, component);
-			return;
+			return replacedIndex;
 		}
 		if (streamingIndex >= 0) {
 			children.splice(streamingIndex, 0, component);
-			return;
+			return -1;
 		}
 
 		this.chatContainer.addChild(component);
+		return -1;
 	}
 
 	private renderPendingUserEcho(text: string): OptimisticUserEchoRenderHandle {
@@ -6805,7 +6898,10 @@ export class InteractiveMode {
 
 	/** Cache misses the replayed assistant messages paid, read by `prepareTranscript` before they render. */
 	private readonly replayedCacheMisses = new WeakMap<AgentMessage, CacheMiss>();
-
+	/** The same misses by the entry id of the message that paid them, for runs rebuilt later (`rebuildTranscriptRun`). */
+	private replayedCacheMissesByEntry = new Map<string, CacheMiss>();
+	/** The replay segment each transcript child built from session entries belongs to. */
+	private readonly replaySegments = new WeakMap<Component, ReplaySegment>();
 	/**
 	 * Reads what rendering `items` takes from the session before the chat is touched, so the render stays one synchronous
 	 * step (senpi#3968): the headers of ask_user answers among them and, when those notices are shown, the cache misses
@@ -6823,6 +6919,7 @@ export class InteractiveMode {
 			const miss = misses.get(entry.message);
 			if (miss) missesByEntry.set(entry.id, miss);
 		}
+		this.replayedCacheMissesByEntry = missesByEntry;
 		for (const item of items) {
 			if (!("role" in item) || item.role !== "assistant") continue;
 			const entryId = getSessionContextEntryId(item);
@@ -6832,13 +6929,19 @@ export class InteractiveMode {
 		return items;
 	}
 
+	/**
+	 * Builds the chat children of `items` at the end of the chat. The children are recorded as replay segments (see
+	 * `ReplaySegment`), so settled ones above the main-screen window can go dormant and be rebuilt from their entries.
+	 * `rebuilding` replays one such segment again, from its recorded state, into the sandbox `replayInSandbox` set up.
+	 */
 	private renderSessionItems(
 		items: readonly RenderSessionItem[],
 		options: { updateFooter?: boolean; populateHistory?: boolean } = {},
+		rebuilding?: ReplaySegment,
 	): void {
 		this.providerErrors = undefined;
-		this.copilotToolLimitNoticeSessionId = undefined;
-		this.clearPendingTools();
+		this.copilotToolLimitNoticeSessionId = rebuilding?.copilotNoticeSessionId;
+		if (rebuilding === undefined) this.clearPendingTools();
 		// The rebuilt transcript re-derives continuity notices from persisted
 		// messages, so the tracker's suppression state must not survive the
 		// rebuild (or a session switch) — otherwise the first disabled notice
@@ -6853,29 +6956,73 @@ export class InteractiveMode {
 			this.updateEditorBorderColor();
 		}
 
+		// A segment starts at a user message, or at an assistant message once it holds REPLAY_SEGMENT_ENTRIES entries and
+		// the turn so far has neither an error nor a call still waiting for its result. It never splits one entry's items.
+		const segments: ReplaySegmentDraft[] = [];
+		const callSegments = new Map<string, ReplaySegmentDraft>();
+		let previousEntryId: string | undefined;
+		let turnClean = true;
 		for (const item of items) {
+			const entryId = transcriptItemEntryId(item);
+			const message =
+				isCustomSessionEntry(item) || isCompactionCostNotice(item) || isModelChangeNotice(item) ? undefined : item;
+			if (message?.role === "user") turnClean = true;
+			const current = segments.at(-1);
+			const startsSegment =
+				current === undefined ||
+				(entryId !== previousEntryId &&
+					(message?.role === "user" ||
+						(message?.role === "assistant" &&
+							turnClean &&
+							renderedPendingTools.size === 0 &&
+							current.entryIds.length >= REPLAY_SEGMENT_ENTRIES &&
+							headShowsText(message))));
+			const segment: ReplaySegmentDraft =
+				current === undefined || startsSegment
+					? {
+							start: this.chatContainer.children.length,
+							entryIds: [],
+							chatHadChildren: this.chatContainer.children.length > 0,
+							copilotNoticeSessionId: this.copilotToolLimitNoticeSessionId,
+							rebuildable: true,
+						}
+					: current;
+			if (segment !== current) segments.push(segment);
+			if (entryId === undefined) segment.rebuildable = false;
+			else if (segment.entryIds.at(-1) !== entryId) segment.entryIds.push(entryId);
+			previousEntryId = entryId;
+
 			if (isCustomSessionEntry(item)) {
-				this.addCustomEntryToChat(item);
+				const replaced = this.addCustomEntryToChat(item);
+				// A card replaced in an earlier segment ties both: neither can be rebuilt without the other.
+				if (replaced >= 0 && replaced < segment.start) {
+					segment.rebuildable = false;
+					const owner = segments.findLast((candidate) => candidate.start <= replaced);
+					if (owner !== undefined) owner.rebuildable = false;
+				}
 				continue;
 			}
 			if (isCompactionCostNotice(item)) {
 				this.addCompactionCostNotice(item);
 				continue;
 			}
-			if (isModelChangeNotice(item)) {
-				this.addModelChangeNotice(item);
+			if (isModelChangeNotice(item) || message === undefined) {
+				if (isModelChangeNotice(item)) this.addModelChangeNotice(item);
 				continue;
 			}
 
-			const message = item;
 			// Assistant messages need special handling for tool calls
 			if (message.role === "assistant") {
+				if (message.stopReason !== "stop" && message.stopReason !== "toolUse") turnClean = false;
 				replayAssistantTools(message, {
 					expanded: this.toolOutputExpanded,
 					addMessage: (part, ownsTurnNotice) =>
 						this.addMessageToChat(part, { replayOwnsTurnNotice: ownsTurnNotice }),
 					addChild: (component) => this.chatContainer.addChild(component),
-					createTool: (name, id, args) => this.createToolExecutionComponent(name, id, args),
+					createTool: (name, id, args) => {
+						callSegments.set(id, segment);
+						return this.createToolExecutionComponent(name, id, args);
+					},
 					pending: renderedPendingTools,
 				});
 				if (message.stopReason !== "aborted" && message.stopReason !== "error") {
@@ -6889,13 +7036,20 @@ export class InteractiveMode {
 				// Continuity notices are not persisted either; re-inject them while
 				// rendering persisted assistant messages the same way the live
 				// streaming path does. Optional-chained for minimal-`this` tests.
-				this.addContinuityNotice?.(message);
+				const notice = this.addContinuityNotice?.(message);
+				// A notice the tracker's earlier state decided (a repeated "disabled") would not replay alone.
+				if (notice !== new ContinuityNoticeTracker().noticeFor(message)) segment.rebuildable = false;
 			} else if (message.role === "toolResult") {
 				// Match tool results to pending tool components
 				const component = renderedPendingTools.get(message.toolCallId);
 				if (component) {
 					component.updateResult(message);
 					renderedPendingTools.delete(message.toolCallId);
+					const callSegment = callSegments.get(message.toolCallId);
+					if (callSegment !== undefined && callSegment !== segment) {
+						callSegment.rebuildable = false;
+						segment.rebuildable = false;
+					}
 				}
 			} else {
 				// All other messages use standard rendering
@@ -6903,10 +7057,234 @@ export class InteractiveMode {
 			}
 		}
 
-		for (const [toolCallId, component] of renderedPendingTools) {
-			this.pendingTools.set(toolCallId, component);
+		if (rebuilding === undefined) {
+			this.recordReplaySegments?.(segments, renderedPendingTools);
+			for (const [toolCallId, component] of renderedPendingTools) {
+				this.pendingTools.set(toolCallId, component);
+			}
 		}
 		this.ui.requestRender();
+	}
+
+	/**
+	 * Registers the rebuildable segments of a replay. A segment whose children include a tool call still waiting for its
+	 * result stays mounted: the result may yet arrive live.
+	 */
+	private recordReplaySegments(
+		segments: readonly ReplaySegmentDraft[],
+		pending: ReadonlyMap<string, ToolExecutionComponent>,
+	): void {
+		// Optional-chained: hosts made with `Object.create(InteractiveMode.prototype)` replay without the registry.
+		const registry: WeakMap<Component, ReplaySegment> | undefined = this.replaySegments;
+		if (registry === undefined) return;
+		const children = this.chatContainer.children;
+		const pendingCards = new Set<Component>(pending.values());
+		for (const [index, draft] of segments.entries()) {
+			const members = children.slice(draft.start, segments[index + 1]?.start ?? children.length);
+			if (!draft.rebuildable || draft.entryIds.length === 0 || members.length === 0) continue;
+			if (members.some((member) => pendingCards.has(member))) continue;
+			const segment = new ReplaySegment(
+				draft.entryIds,
+				draft.chatHadChildren,
+				draft.copilotNoticeSessionId,
+				members,
+			);
+			for (const member of members) registry.set(member, segment);
+		}
+	}
+
+	/**
+	 * The segment `child` starts, when all of it may go dormant now: built by the replay from session entries, settled
+	 * (nothing pending, streaming or a live status row) and showing nothing a rebuild would lose (a card or thinking run
+	 * toggled by a click).
+	 */
+	private releasableSegmentOf(child: Component): TranscriptSegment | undefined {
+		const segment = this.replaySegments.get(child);
+		const children = segment?.children;
+		if (segment === undefined || children === undefined || children[0] !== child) return undefined;
+		const live = new Set<Component>([...this.pendingTools.values(), ...this.assistantTextSegments.values()]);
+		for (const member of children) {
+			if (
+				live.has(member) ||
+				member === this.streamingComponent ||
+				member === this.lastStatusText ||
+				member === this.lastStatusSpacer ||
+				(member instanceof AssistantMessageComponent && member.hasLocalToggles) ||
+				(member instanceof ToolExecutionComponent &&
+					(member.getRenderRevision() === undefined ||
+						member.presentationSnapshot.state.expanded !== this.toolOutputExpanded))
+			) {
+				return undefined;
+			}
+		}
+		return { source: segment, children };
+	}
+
+	/**
+	 * Rebuilds a dormant transcript run: re-reads its entries by id (asynchronously, from the session file), reads what
+	 * rendering them takes (ask_user headers; cache misses were kept by entry id) and replays them from the state the
+	 * segment started in.
+	 */
+	private async rebuildTranscriptRun(source: TranscriptRunSource): Promise<TranscriptSegment | undefined> {
+		if (!(source instanceof ReplaySegment)) return undefined;
+		const children = await this.replayFromSession(source);
+		if (children === undefined) return undefined;
+		source.children = children;
+		for (const child of children) this.replaySegments.set(child, source);
+		return { source, children };
+	}
+
+	/** The children a segment's entries replay into now, read back from the session; nothing is registered. */
+	private async replayFromSession(source: ReplaySegment): Promise<Component[] | undefined> {
+		const sessionManager = this.sessionManager;
+		const read = await Promise.all(source.entryIds.map((id) => sessionManager.getEntry(id)));
+		const entries = read.filter((entry): entry is SessionEntry => entry !== undefined);
+		if (entries.length !== read.length || this.sessionManager !== sessionManager) return undefined;
+		const items = sessionEntryItemsOf(entries);
+		await this.readAskUserAnswerHeaders(items);
+		if (this.sessionManager !== sessionManager) return undefined;
+		for (const item of items) {
+			if (isCustomSessionEntry(item) || isCompactionCostNotice(item) || isModelChangeNotice(item)) continue;
+			const entryId = item.role === "assistant" ? getSessionContextEntryId(item) : undefined;
+			const miss = entryId === undefined ? undefined : this.replayedCacheMissesByEntry.get(entryId);
+			if (miss !== undefined) this.replayedCacheMisses.set(item, miss);
+		}
+		return this.replayInSandbox(source, items);
+	}
+
+	/** A live run from `agent_start` on: where its children start, the replay state there, and the entries it appended. */
+	private liveRun:
+		| {
+				readonly start: number;
+				readonly chatHadChildren: boolean;
+				readonly copilotNoticeSessionId: string | undefined;
+				readonly entries: { readonly id: string; readonly userPrompt: boolean }[];
+		  }
+		| undefined;
+
+	private openLiveRun(): void {
+		const children = this.chatContainer.children;
+		this.liveRun = {
+			start: children.length,
+			chatHadChildren: children.length > 0,
+			copilotNoticeSessionId: this.copilotToolLimitNoticeSessionId,
+			entries: [],
+		};
+	}
+
+	/**
+	 * At `agent_end` the live run's children may become a replay segment, so they can go dormant like resumed history.
+	 * They do only when replaying the run's entries paints exactly their lines (`verifyLiveRun`); a run with live-only
+	 * rows (a status line, a thinking-drop or retry notice) stays mounted. The prompt the run answers is part of it only
+	 * when its row sits inside the run (no optimistic echo above it).
+	 */
+	private settleLiveRun(): void {
+		const run = this.liveRun;
+		this.liveRun = undefined;
+		const children = run === undefined ? [] : this.chatContainer.children.slice(run.start);
+		if (run === undefined || children.length === 0) return;
+		const first = children.find((child) => !(child instanceof Spacer));
+		const promptInside = first instanceof UserMessageComponent || first instanceof SkillInvocationMessageComponent;
+		let leading = 0;
+		while (!promptInside && run.entries[leading]?.userPrompt === true) leading++;
+		const entryIds = run.entries.slice(leading).map((entry) => entry.id);
+		if (entryIds.length === 0) return;
+		const segment = new ReplaySegment(entryIds, run.chatHadChildren, run.copilotNoticeSessionId, children);
+		void this.verifyLiveRun(segment, children).catch(() => {});
+	}
+
+	private async verifyLiveRun(segment: ReplaySegment, children: readonly Component[]): Promise<void> {
+		const replayed = await this.replayFromSession(segment);
+		const width = this.ui.terminal.columns;
+		if (replayed === undefined) return;
+		const render = (components: readonly Component[]): string =>
+			components.map((component) => component.render(width).join("\n")).join("\n");
+		const same =
+			width > 0 &&
+			children.every((child) => child.getRenderRevision?.() !== undefined) &&
+			render(children) === render(replayed);
+		for (const component of replayed) component.dispose?.();
+		const chat = this.chatContainer.children;
+		const [first] = children;
+		const at = first === undefined ? -1 : chat.indexOf(first);
+		if (!same || at < 0 || children.some((child, offset) => chat[at + offset] !== child)) return;
+		for (const child of children) this.replaySegments.set(child, segment);
+	}
+
+	/**
+	 * Replays a segment's items through `renderSessionItems` into a detached container, starting from the state the
+	 * segment recorded and leaving the live transcript's state (provider errors, continuity, notices, status rows) as is.
+	 */
+	private replayInSandbox(segment: ReplaySegment, items: readonly RenderSessionItem[]): Component[] {
+		const chat = this.chatContainer;
+		const providerErrors = this.providerErrors;
+		const continuityNotices = this.continuityNotices;
+		const copilotNoticeSessionId = this.copilotToolLimitNoticeSessionId;
+		const streamingComponent = this.streamingComponent;
+		const lastStatusText = this.lastStatusText;
+		const lastStatusSpacer = this.lastStatusSpacer;
+		const sandbox = new Container();
+		// A user message after earlier transcript children gets a spacer: the sandbox then starts non-empty as well.
+		const lead = segment.chatHadChildren ? new Spacer(1) : undefined;
+		if (lead !== undefined) sandbox.addChild(lead);
+		this.chatContainer = sandbox;
+		this.continuityNotices = new ContinuityNoticeTracker();
+		this.streamingComponent = undefined;
+		this.lastStatusText = undefined;
+		this.lastStatusSpacer = undefined;
+		try {
+			this.renderSessionItems(items, {}, segment);
+		} finally {
+			this.chatContainer = chat;
+			this.providerErrors = providerErrors;
+			this.continuityNotices = continuityNotices;
+			this.copilotToolLimitNoticeSessionId = copilotNoticeSessionId;
+			this.streamingComponent = streamingComponent;
+			this.lastStatusText = lastStatusText;
+			this.lastStatusSpacer = lastStatusSpacer;
+		}
+		return sandbox.children.filter((child) => child !== lead);
+	}
+
+	/** Notes a just-appended entry for the live run (`settleLiveRun`). */
+	private noteAppendedEntry(entry: SessionEntry): void {
+		this.liveRun?.entries.push({
+			id: entry.id,
+			userPrompt: entry.type === "message" && entry.message.role === "user",
+		});
+	}
+
+	/**
+	 * Runs `switchMode` (a switch to `mode`) once `mode` can paint the transcript as it is. Fullscreen shows all of it, so
+	 * the history that went dormant on the main screen is rebuilt from the session first while the main screen keeps
+	 * painting what it shows: fullscreen never holds a dormant run, so every frame it paints and the transcript it leaves
+	 * on the main screen come from real components. At once for the main screen, or when nothing is dormant.
+	 */
+	private switchWhenTranscriptReady(mode: TuiMode, switchMode: () => void): void {
+		if (mode !== "fullscreen") {
+			switchMode();
+			return;
+		}
+		this.transcript
+			.materializeAll(switchMode)
+			.catch((error: unknown) => this.showError(error instanceof Error ? error.message : String(error)));
+	}
+
+	/**
+	 * The fullscreen viewport over the transcript's document, for its retention window: what the scroll view shows and
+	 * the rows the screen reads beyond it. `undefined` on the main screen.
+	 */
+	private transcriptViewport(): TranscriptViewport | undefined {
+		const renderer = this.renderer;
+		const view = this.transcriptScrollView;
+		if (!(renderer instanceof TuiAltScreen) || view === undefined || view.viewportHeight <= 0) return undefined;
+		const keep = renderer.contentRowsInUse(view);
+		return {
+			scrollTop: view.scrollTop,
+			height: view.viewportHeight,
+			followingEnd: view.isFollowingEnd,
+			...(keep === undefined ? {} : { keep }),
+		};
 	}
 
 	/** The chat items of session entries; see `sessionEntryItemsOf`. */
@@ -7013,12 +7391,13 @@ export class InteractiveMode {
 	 * significant cache miss. Only states observable facts: the miss itself,
 	 * a model switch, or an idle gap past the cache TTL.
 	 */
-	/** Muted single-line notice for degraded session continuity; healthy turns stay silent. */
-	private addContinuityNotice(message: AssistantMessage): void {
+	/** Muted single-line notice for degraded session continuity; healthy turns stay silent. Returns the notice shown. */
+	private addContinuityNotice(message: AssistantMessage): string | undefined {
 		const notice = this.continuityNotices.noticeFor(message);
-		if (!notice) return;
+		if (!notice) return notice;
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(new Text(notice, 1, 0));
+		return notice;
 	}
 
 	private async maybeShowCacheMissNotice(message: AssistantMessage): Promise<void> {
@@ -8471,14 +8850,16 @@ export class InteractiveMode {
 						this.refreshAsyncWidget();
 					},
 					onTuiModeChange: (mode) => {
-						if (!this.switchTuiMode(mode)) {
-							selector?.getSettingsList().updateValue("tui-mode", this.ui.mode);
-							this.showStatus("Close active overlays before changing TUI mode");
-							return;
-						}
-						this.settingsManager.setTuiMode(mode);
-						if (!this.activeStatusIndicator) this.statusContainer.clear();
-						this.showStatus(`TUI mode: ${mode}`);
+						this.switchWhenTranscriptReady(mode, () => {
+							if (!this.switchTuiMode(mode)) {
+								selector?.getSettingsList().updateValue("tui-mode", this.ui.mode);
+								this.showStatus("Close active overlays before changing TUI mode");
+								return;
+							}
+							this.settingsManager.setTuiMode(mode);
+							if (!this.activeStatusIndicator) this.statusContainer.clear();
+							this.showStatus(`TUI mode: ${mode}`);
+						});
 					},
 					onFullscreenExitOutputChange: (output) => {
 						this.settingsManager.setFullscreenExitOutput(output);
@@ -10854,6 +11235,8 @@ export class InteractiveMode {
 		this.stopChatToolAnimations();
 		this.clearActiveToolExecutionStatus();
 		this.clearToolHookStatuses();
+		this.unregisterTranscriptFigures?.();
+		this.unregisterTranscriptFigures = undefined;
 		this.themeController.disableAutoSync();
 		this.clearExtensionTerminalInputListeners();
 		this.footer.dispose();

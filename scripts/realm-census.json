@@ -12793,6 +12793,50 @@
 		"packages/coding-agent/src/core/extensions/builtin/permission-system/config.ts#narrowOnlyRules": {
 			"class": "per-copy-safe",
 			"reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
+		},
+		"packages/coding-agent/src/core/memory-report/memory-report-build.ts#tuiCacheTotalsSchema": {
+			"class": "constant",
+			"reason": "schema object built at load; never written after load"
+		},
+		"packages/coding-agent/src/core/memory-report/memory-report-regions.ts#runFile": {
+			"class": "constant",
+			"reason": "promisified execFile bound at load; never written after load"
+		},
+		"packages/coding-agent/src/core/memory-report/memory-report-regions.ts#UNIT_BYTES": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/modes/interactive/components/tool-execution-cache.ts#renderedLines": {
+			"class": "per-copy-safe",
+			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
+		},
+		"packages/coding-agent/src/modes/interactive/components/tool-execution-cache.ts#nextCardKey": {
+			"class": "per-copy-safe",
+			"reason": "counter or id sequence for this copy's own objects; a split cannot collide across them"
+		},
+		"packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts#convertedImages": {
+			"class": "per-copy-safe",
+			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
+		},
+		"packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts#nextImagesKey": {
+			"class": "per-copy-safe",
+			"reason": "counter or id sequence for this copy's own objects; a split cannot collide across them"
+		},
+		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#derivedItemEntryIds": {
+			"class": "per-copy-safe",
+			"reason": "weak side table of this copy's transcript components to their session entry ids; a split only loses the rebuild source of components it never owned"
+		},
+		"packages/tui/src/utils.ts#widthCacheBudget": {
+			"class": "per-copy-safe",
+			"reason": "this copy's account against the shared cache ledger, which itself lives on a Symbol.for global; a split only loses caches or counters"
+		},
+		"packages/tui/src/utils.ts#widthCacheCurrentBytes": {
+			"class": "per-copy-safe",
+			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
+		},
+		"packages/tui/src/utils.ts#widthCachePreviousBytes": {
+			"class": "per-copy-safe",
+			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
 		}
 	}
 }
