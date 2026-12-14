@@ -14,8 +14,8 @@ const STATE = Symbol.for("senpi.private-fds.v3");
 export type PrivateFdEntry = number | readonly [number, number] | null;
 
 /**
- * The compiled-runtime proof and old-parser control passed on Windows with Bun 1.4.5 in run 44901814629,
- * job 136839252798 (#7163, #4898). Every Bun bump invalidates this proof; re-run both before recording a new version.
+ * The compiled-runtime proof and old-parser control passed on Windows with Bun 1.4.5 in run 49411095155,
+ * job 152086537941 (#7163, #4898). Every Bun bump invalidates this proof; re-run both before recording a new version.
  */
 const WINDOWS_PRIVATE_FD_PAIR_PROVEN: { readonly bun: string } | false = { bun: "1.4.5" };
 
