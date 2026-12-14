@@ -86,6 +86,10 @@ describe("replay recovery after switching models (#8575)", () => {
 	it.each([
 		"```text\n" + read + "\n```",
 		"~~~text\n" + read,
+		"~~~text\n~~~`\n" + read,
+		"```text\n```   `\n" + read,
+		"~~~text\n~~~`\n\n" + read,
+		"```text\n```   `\n\n" + read,
 		"`" + read + "`",
 		"> " + read,
 		read + "\nExplanation",
@@ -164,6 +168,13 @@ describe("copied calls on a different provider", () => {
 		expect(new Set(calls.map((call) => call.id)).size).toBe(2);
 		expect(textFrom(message)).toBe("");
 		expect((await run(read + "\n" + second.replace("path", "wrong"))).calls).toEqual([]);
+	});
+
+	it("recovers a call on the first line outside a closed fence", async () => {
+		const example = "~~~text\n" + read + "\n~~~\n";
+		const result = await run(example + read);
+		expect(textFrom(result.message)).toBe(example);
+		expect(result.calls).toHaveLength(1);
 	});
 
 	it("cannot promote a valid tail after the batch exceeded its bound", async () => {

@@ -151,11 +151,11 @@ export function createRecoveryCodeMask(): RecoveryCodeMask {
 			leadingSpaces += 1;
 			return;
 		}
-		emit(segments, character, false);
-		if (state.closingLine) {
-			if (isLineBreak(character)) state = { kind: "plain" };
-			else if (character !== " " && character !== "\t") state.closingLine = false;
-		}
+		// The newline after a valid closing fence starts a fresh scannable line.
+		const closes = state.closingLine && isLineBreak(character);
+		emit(segments, character, closes);
+		if (closes) state = { kind: "plain" };
+		else if (character !== " " && character !== "\t") state.closingLine = false;
 		updateLinePosition(character);
 	}
 
@@ -163,7 +163,11 @@ export function createRecoveryCodeMask(): RecoveryCodeMask {
 		for (let index = 0; index < text.length; ) {
 			const marker = text.charAt(index);
 			if (pendingTickCount && pendingMarker !== marker) completePendingTicks(segments);
-			if (marker === "`" || (marker === "~" && atLineStart && state.kind !== "inline")) {
+			const delimiter =
+				state.kind === "fenced"
+					? atLineStart && marker === state.marker
+					: marker === "`" || (marker === "~" && atLineStart && state.kind === "plain");
+			if (delimiter) {
 				let end = index + 1;
 				while (text[end] === marker) {
 					end += 1;
