@@ -65,8 +65,8 @@ describe("SelectList renderRow presentation seam", () => {
 		const narrowLines = narrow.render(30);
 		assert.deepStrictEqual(narrowLines, ["ROW|[BLUE]→ [/BLUE]|help|-|true", "ROW|  |quit|-|false"]);
 		assert.deepStrictEqual(seen, [
-			{ prefix: "[BLUE]→ [/BLUE]", primary: "help", description: undefined, isSelected: true },
-			{ prefix: "  ", primary: "quit", description: undefined, isSelected: false },
+			{ prefix: "[BLUE]→ [/BLUE]", primary: "help", description: undefined, isSelected: true, width: 30 },
+			{ prefix: "  ", primary: "quit", description: undefined, isSelected: false, width: 30 },
 		]);
 
 		// Wide width: the description part carries the column-alignment spacing.

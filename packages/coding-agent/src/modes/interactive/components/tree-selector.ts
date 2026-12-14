@@ -105,6 +105,35 @@ interface ToolCallInfo {
 }
 
 class TreeList implements Component {
+	getPaletteView(width: number, maxRows: number): { title: string; query: string; rows: string[]; selectedRow: number; footer?: string[] } {
+		const startIndex = Math.max(0, Math.min(this.selectedIndex - Math.floor(maxRows / 2), this.filteredNodes.length - maxRows));
+		const visibleNodes = this.filteredNodes.slice(startIndex, startIndex + maxRows);
+		const rows = visibleNodes.map((flatNode) => {
+			const entry = flatNode.node.entry;
+			const displayIndent = this.multipleRoots ? Math.max(0, flatNode.indent - 1) : flatNode.indent;
+			const connector = flatNode.showConnector && !flatNode.isVirtualRootChild ? (flatNode.isLast ? "└─ " : "├─ ") : "";
+			const connectorPosition = connector ? displayIndent - 1 : -1;
+			const prefixChars: string[] = [];
+			for (let i = 0; i < displayIndent * 3; i++) {
+				const level = Math.floor(i / 3);
+				const posInLevel = i % 3;
+				const gutter = flatNode.gutters.find((item) => item.position === level);
+				if (gutter) prefixChars.push(posInLevel === 0 && gutter.show ? "│" : " ");
+				else if (connector && level === connectorPosition) {
+					prefixChars.push(posInLevel === 0 ? (flatNode.isLast ? "└" : "├") : posInLevel === 1 ? (this.foldedNodes.has(entry.id) ? "⊞" : this.isFoldable(entry.id) ? "⊟" : "─") : " ");
+				} else prefixChars.push(" ");
+			}
+			const showsFoldInConnector = flatNode.showConnector && !flatNode.isVirtualRootChild;
+			const foldMarker = this.foldedNodes.has(entry.id) && !showsFoldInConnector ? "⊞ " : "";
+			const pathMarker = this.activePathIds.has(entry.id) ? "• " : "";
+			const label = flatNode.node.label ? `[${flatNode.node.label}] ` : "";
+			const timestamp = this.showLabelTimestamps && flatNode.node.label && flatNode.node.labelTimestamp ? `${this.formatLabelTimestamp(flatNode.node.labelTimestamp)} ` : "";
+			return truncateToWidth(`${prefixChars.join("")}${foldMarker}${pathMarker}${label}${timestamp}${this.getEntryDisplayText(flatNode.node, false)}`, width);
+		});
+		const selectedRow = this.selectedIndex >= startIndex && this.selectedIndex < startIndex + rows.length ? this.selectedIndex - startIndex : -1;
+		return { title: "Session Tree", query: this.searchQuery, rows, selectedRow, footer: [this.getStatusLabels().trim()].filter(Boolean) };
+	}
+
 	private flatNodes: FlatNode[] = [];
 	private filteredNodes: FlatNode[] = [];
 	private selectedIndex = 0;
@@ -1367,6 +1396,13 @@ class LabelInput implements Component, Focusable {
  * Component that renders a session tree selector for navigation
  */
 export class TreeSelectorComponent extends Container implements Focusable {
+	getPaletteView(width: number, maxRows: number): { title: string; query: string; rows: string[]; selectedRow: number; footer?: string[] } {
+		if (this.labelInput) {
+			return { title: "Edit Label", query: "", rows: this.labelInput.render(width).slice(0, maxRows), selectedRow: -1 };
+		}
+		return this.treeList.getPaletteView(width, maxRows);
+	}
+
 	private treeList: TreeList;
 	private labelInput: LabelInput | null = null;
 	private labelInputContainer: Container;
@@ -1462,6 +1498,11 @@ export class TreeSelectorComponent extends Container implements Focusable {
 		} else {
 			this.treeList.handleInput(keyData);
 		}
+	}
+
+	getPaletteEditView(width: number, maxRows: number): { title: string; query: string; rows: string[]; selectedRow: number; footer?: string[] } | null {
+		if (!this.labelInput) return null;
+		return { title: "Edit Label", query: "", rows: this.labelInput.render(width).slice(0, maxRows), selectedRow: -1 };
 	}
 
 	getTreeList(): TreeList {

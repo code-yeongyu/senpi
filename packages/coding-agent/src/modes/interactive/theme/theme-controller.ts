@@ -1,6 +1,6 @@
 import type { RgbColor, TerminalColors, TUI } from "@earendil-works/pi-tui";
 import type { SettingsManager } from "../../../core/settings-manager.ts";
-import { readTerminalThemeHint, writeTerminalThemeHint } from "./terminal-theme-cache.ts";
+import { readTerminalThemeHint, writeTerminalThemeHint } from "./terminal-theme-cache.ts"
 import {
 	getTerminalTheme,
 	initTheme,
@@ -15,6 +15,9 @@ import {
 	type TerminalTheme,
 	type Theme,
 } from "./theme.ts";
+
+/** The theme used when no setting or profile selects one: the generated `system` theme. */
+export const DEFAULT_THEME_NAME = SYSTEM_THEME_NAME;
 
 type ThemeResult = { success: boolean; error?: string };
 
@@ -178,12 +181,14 @@ export class InteractiveThemeController {
 
 	/** The theme for the current setting and terminal appearance. Without a setting, pi uses the system theme. */
 	private resolveThemeName(): string {
-		return resolveThemeSetting(this.getThemeSetting(), getTerminalTheme()) ?? SYSTEM_THEME_NAME;
+		// With nothing set, the product's own palette is the default: the system theme follows the
+		// terminal, and a green-on-black terminal then paints the whole transcript green.
+		return resolveThemeSetting(this.getThemeSetting(), getTerminalTheme()) ?? DEFAULT_THEME_NAME;
 	}
 
 	private applyThemeName(themeName: string, showError = false): ThemeResult {
 		const result = setTheme(themeName, true);
-		this.activeThemeName = result.success ? themeName : SYSTEM_THEME_NAME;
+		this.activeThemeName = result.success ? themeName : DEFAULT_THEME_NAME;
 		this.notifyChanged();
 		if (!result.success && showError) {
 			this.showError(`Failed to load theme "${themeName}": ${result.error}\nFell back to the system theme.`);

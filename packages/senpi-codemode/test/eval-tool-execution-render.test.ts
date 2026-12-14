@@ -26,9 +26,9 @@ async function renderOnlyTui(): Promise<TUI> {
 const CODE = "d = {}\nd['favoriteModels'] = ['apitopia/kimi-k3']\nprint(d)";
 const OUTPUT = "{'favoriteModels': ['apitopia/kimi-k3']}";
 
-/** Each eval row starts with one lead-in: `╭─` for a framed row, `╶─` for a one-line live row (senpi#2802). */
+/** Each eval row starts with one lead-in: `╭─` for a framed row, `- ` for a one-line live row (senpi#2802). */
 function countBoxes(lines: readonly string[]): number {
-	return lines.filter((line) => line.includes("╭─") || line.includes("╶─")).length;
+	return lines.filter((line) => line.includes("╭─") || line.includes("- ")).length;
 }
 
 function stripAnsi(text: string): string {
@@ -103,7 +103,7 @@ describe("eval ToolExecutionComponent lifecycle", () => {
 		const doneRows = done.map(stripAnsi).filter((line) => line.includes("eval py done"));
 		expect.soft(countBoxes(done)).toBe(1); // was 2: a stale pending frame stacked above the done frame
 		expect.soft(doneRows).toHaveLength(1);
-		expect.soft(doneRows[0]).toMatch(/╶─ ✓/u);
+		expect.soft(doneRows[0]).toMatch(/- ✓/u);
 		expect.soft(doneText).not.toContain("pending");
 		expect.soft(doneText).not.toContain("running");
 		expect.soft(doneText).not.toContain("favoriteModels");
@@ -230,7 +230,7 @@ describe("eval summary in transcript frames", () => {
 		const plain = lines.map(stripAnsi);
 		const doneRows = plain.filter((line) => line.includes("eval py done"));
 		expect.soft(doneRows).toHaveLength(1);
-		expect.soft(doneRows[0]).toMatch(/╶─ ✓ collect progress · eval py done/u);
+		expect.soft(doneRows[0]).toMatch(/- ✓ collect progress · eval py done/u);
 		component.stopAnimation();
 	});
 

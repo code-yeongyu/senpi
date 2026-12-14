@@ -35,6 +35,8 @@ export interface SelectListRowParts {
 	 */
 	description?: string;
 	isSelected: boolean;
+	/** Columns the row may occupy, so a composer can paint a full-width selected background. */
+	width: number;
 }
 
 /** Custom row composer for {@link SelectListTheme.renderRow}. */
@@ -234,22 +236,29 @@ export class SelectList implements Component {
 
 			if (remainingWidth > MIN_DESCRIPTION_WIDTH) {
 				const truncatedDesc = truncateToWidth(descriptionSingleLine, remainingWidth, "");
-				return this.composeRow(prefix, truncatedValue, spacing + truncatedDesc, isSelected);
+				return this.composeRow(prefix, truncatedValue, spacing + truncatedDesc, isSelected, width);
 			}
 		}
 
 		const maxWidth = width - prefixWidth - 2;
 		const truncatedValue = this.truncatePrimary(item, isSelected, maxWidth, maxWidth);
-		return this.composeRow(prefix, truncatedValue, undefined, isSelected);
+		return this.composeRow(prefix, truncatedValue, undefined, isSelected, width);
 	}
 
-	private composeRow(prefix: string, primary: string, description: string | undefined, isSelected: boolean): string {
+	private composeRow(
+		prefix: string,
+		primary: string,
+		description: string | undefined,
+		isSelected: boolean,
+		width: number,
+	): string {
 		if (this.theme.renderRow) {
 			return this.theme.renderRow({
 				prefix: isSelected ? this.theme.selectedPrefix(prefix) : prefix,
 				primary,
 				description,
 				isSelected,
+				width,
 			});
 		}
 
@@ -306,6 +315,14 @@ export class SelectList implements Component {
 		if (selectedItem && this.onSelectionChange) {
 			this.onSelectionChange(selectedItem);
 		}
+	}
+
+	getItems(): readonly SelectItem[] {
+		return this.filteredItems;
+	}
+
+	getSelectedIndex(): number {
+		return this.selectedIndex;
 	}
 
 	getSelectedItem(): SelectItem | null {

@@ -43,7 +43,7 @@ describe("seedKeybindingsFile", () => {
 describe("applyKeybindingsFileEdit", () => {
 	it("reloads the live manager so a rewritten binding takes effect without restart", () => {
 		const manager = new KeybindingsManager({}, configPath);
-		expect(manager.getKeys("app.thinking.cycle")).toEqual(["shift+tab"]);
+		expect(manager.getKeys("app.thinking.cycle")).toEqual(["ctrl+t"]);
 
 		writeFileSync(configPath, JSON.stringify({ "app.thinking.cycle": "ctrl+y" }), "utf-8");
 		const result = applyKeybindingsFileEdit(configPath, manager);
@@ -59,7 +59,7 @@ describe("applyKeybindingsFileEdit", () => {
 		const result = applyKeybindingsFileEdit(configPath, manager);
 
 		expect(result.status).toBe("invalid");
-		expect(manager.getKeys("app.thinking.cycle")).toEqual(["shift+tab"]);
+		expect(manager.getKeys("app.thinking.cycle")).toEqual(["ctrl+t"]);
 		expect(readFileSync(configPath, "utf-8")).toBe("{ not valid json");
 	});
 });

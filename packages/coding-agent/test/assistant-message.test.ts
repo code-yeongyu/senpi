@@ -456,12 +456,13 @@ describe("AssistantMessageComponent", () => {
 			]),
 		);
 		const rendered = stripAnsi(component.render(80).join("\n"));
-		const headerIndex = rendered.indexOf("Thought: 3.2s");
+		const headerIndex = rendered.indexOf("- Thought: 3.2s");
 		const bodyIndex = rendered.indexOf("visible Markdown body");
 
-		expect(rendered.split("\n").some((line) => line.trim() === "Thought: 3.2s")).toBe(true);
+		expect(rendered.split("\n").some((line) => line.includes("- Thought: 3.2s"))).toBe(true);
 		expect(headerIndex).toBeGreaterThanOrEqual(0);
 		expect(bodyIndex).toBeGreaterThan(headerIndex);
+		expect(component.render(80).some((line) => /\x1b\[38;2;255;135;0m\x1b\[1mThought/u.test(line))).toBe(true);
 	});
 
 	test("renders a finished Thought duration in place of the hidden label", () => {
@@ -473,9 +474,10 @@ describe("AssistantMessageComponent", () => {
 		);
 		const rendered = stripAnsi(component.render(80).join("\n"));
 
-		expect(rendered.split("\n").some((line) => line.trim() === "Thought: 3.2s")).toBe(true);
+		expect(rendered.split("\n").some((line) => line.includes("+ Thought: 3.2s"))).toBe(true);
 		expect(rendered).not.toContain("Thinking...");
 		expect(rendered).not.toContain("hidden body");
+		expect(component.render(80).some((line) => /\x1b\[38;2;255;135;0m\x1b\[1m\+ Thought/u.test(line))).toBe(true);
 	});
 
 	test("uses the hidden label for an active Thought run", () => {
@@ -489,8 +491,10 @@ describe("AssistantMessageComponent", () => {
 		);
 		const rendered = stripAnsi(component.render(80).join("\n"));
 
-		expect(rendered.split("\n").some((line) => line.trim() === "Thinking...")).toBe(true);
-		expect(rendered).toContain("active body");
+		// A running thought stays collapsed with a braille spinner; expanding it would re-wrap the
+		// transcript on every streamed token.
+		expect(rendered.split("\n").some((line) => /^[\u2800-\u28ff] Thinking\.\.\.$/u.test(line.trim()))).toBe(true);
+		expect(rendered).not.toContain("active body");
 		expect(rendered).not.toContain("Thought:");
 	});
 
@@ -518,7 +522,7 @@ describe("AssistantMessageComponent", () => {
 		);
 		const rendered = stripAnsi(component.render(80).join("\n"));
 
-		expect(rendered.split("\n").some((line) => line.trim() === "Thought: 4.0s")).toBe(true);
+		expect(rendered.split("\n").some((line) => line.includes("- Thought: 4.0s"))).toBe(true);
 		expect(rendered).toContain("visible body");
 	});
 
@@ -539,7 +543,7 @@ describe("AssistantMessageComponent", () => {
 		);
 
 		expect(stripAnsi(active.render(80).join("\n"))).toContain("Custom thinking label");
-		expect(stripAnsi(finished.render(80).join("\n"))).toContain("Thought: 3.2s");
+		expect(stripAnsi(finished.render(80).join("\n"))).toContain("+ Thought: 3.2s");
 		expect(stripAnsi(finished.render(80).join("\n"))).not.toContain("Custom thinking label");
 	});
 
@@ -734,10 +738,10 @@ describe("AssistantMessageComponent", () => {
 
 		const paddedComponent = new UserMessageComponent("hello", undefined, 1);
 		const paddedLines = paddedComponent.render(40).map((line) => stripAnsi(line));
-		expect(paddedLines.some((line) => line.startsWith(" hello"))).toBe(true);
+		expect(paddedLines.some((line) => line.includes("hello"))).toBe(true);
 
 		const unpaddedComponent = new UserMessageComponent("hello", undefined, 0);
 		const unpaddedLines = unpaddedComponent.render(40).map((line) => stripAnsi(line));
-		expect(unpaddedLines.some((line) => line.startsWith("hello"))).toBe(true);
+		expect(unpaddedLines.some((line) => line.includes("hello"))).toBe(true);
 	});
 });

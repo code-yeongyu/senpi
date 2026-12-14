@@ -43,7 +43,7 @@ Modifier combinations: `ctrl+shift+x`, `alt+ctrl+x`, `ctrl+shift+alt+x`, `super+
 | `tui.editor.pageUp` | `pageUp`, `ctrl+pageUp` | Scroll up by page |
 | `tui.editor.pageDown` | `pageDown`, `ctrl+pageDown` | Scroll down by page |
 
-The dedicated history actions always change history entries, regardless of the cursor position in a multiline prompt. Explicit history bindings take precedence over application actions while the main editor is focused, so binding `tui.editor.historyPrevious` to `ctrl+p` overrides model cycling in that context without changing `Ctrl+P` in selectors.
+The dedicated history actions always change history entries, regardless of the cursor position in a multiline prompt. Explicit history bindings take precedence over application actions while the main editor is focused, so binding `tui.editor.historyPrevious` to `ctrl+p` overrides the command palette in that context without changing `Ctrl+P` elsewhere.
 
 ### TUI Editor Deletion
 
@@ -180,12 +180,15 @@ User-verified image attachment after Ctrl+V in Warp on WSL:
 | Keybinding id | Default | Description |
 |--------|---------|-------------|
 | `app.model.select` | `ctrl+l` | Open model selector |
-| `app.model.cycleForward` | `ctrl+p` | Cycle to next model |
-| `app.model.cycleBackward` | `shift+ctrl+p` (`alt+p` on Windows and WSL) | Cycle to previous model |
+| `app.commandPalette.show` | `ctrl+p` | Open the command palette |
+| `app.model.cycleForward` | `alt+m` | Cycle to next model |
+| `app.model.cycleBackward` | `alt+shift+m` | Cycle to previous model |
 | `app.models.save` | `ctrl+s` | In the model picker, select the highlighted model and make it the default for new sessions; in the scoped models selector, save the configuration |
 | `app.thinking.cycle` | `shift+tab` | Cycle thinking level |
 | `app.thinking.save` | `ctrl+s` | Save current thinking level to settings |
 | `app.thinking.toggle` | `ctrl+t` | Collapse or expand thinking blocks |
+
+`ctrl+p` opens the command palette: type to filter, `enter` runs a command that needs no arguments, `enter` on a command that needs arguments leaves `/name ` in the composer, and `escape` returns to the untouched draft.
 
 ### Display and Message Queue
 
@@ -239,8 +242,8 @@ Create `~/.senpi/agent/keybindings.json`:
 
 ```json
 {
-  "tui.editor.historyPrevious": "ctrl+p",
-  "tui.editor.historyNext": "ctrl+n",
+  "tui.editor.historyPrevious": "alt+p",
+  "tui.editor.historyNext": "alt+n",
   "tui.editor.deleteWordBackward": ["ctrl+w", "alt+backspace"]
 }
 ```
@@ -253,8 +256,8 @@ On native Windows, `app.suspend` has no default binding because Windows terminal
 
 ```json
 {
-  "tui.editor.historyPrevious": "ctrl+p",
-  "tui.editor.historyNext": "ctrl+n",
+  "tui.editor.historyPrevious": "alt+p",
+  "tui.editor.historyNext": "alt+n",
   "tui.editor.cursorLeft": ["left", "ctrl+b"],
   "tui.editor.cursorRight": ["right", "ctrl+f"],
   "tui.editor.cursorWordLeft": ["alt+left", "alt+b"],

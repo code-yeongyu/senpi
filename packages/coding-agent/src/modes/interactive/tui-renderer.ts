@@ -33,6 +33,12 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
 		const styleSearchMatch = (text: string) => theme.bg("searchMatchBg", theme.fg("searchMatchText", text));
 		return new TuiAltScreen(terminal, options.showHardwareCursor, options.logDirectory, {
 			mouse: options.mouse,
+			flashStyle: (message) => theme.bg("selectedBg", theme.fg("text", message)),
+			selectionStyle: {
+				start: theme.getBgAnsi("selectedBg"),
+				resume: theme.getBgAnsi("selectedBg"),
+				end: "\x1b[49m",
+			},
 			searchMatchStyle: (text) => theme.underline(styleSearchMatch(text)),
 			searchCurrentMatchStyle: (text) => theme.bold(theme.inverse(styleSearchMatch(text))),
 			searchNavigationButtonStyle: (text, hovered) => (hovered ? theme.underline(text) : text),

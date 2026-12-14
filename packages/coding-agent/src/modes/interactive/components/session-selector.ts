@@ -192,6 +192,24 @@ class SessionSelectorHeader implements Component {
  * Custom session list component with multi-line items and search
  */
 class SessionList implements Component, Focusable {
+	getPaletteView(width: number, maxRows: number): { title: string; query: string; rows: string[]; selectedRow: number; footer?: string[] } {
+		const query = this.searchInput.getValue();
+		const startIndex = Math.max(0, Math.min(this.selectedIndex - Math.floor(maxRows / 2), this.filteredSessions.length - maxRows));
+		const visibleSessions = this.filteredSessions.slice(startIndex, startIndex + maxRows);
+		const rows = visibleSessions.map((node) => {
+			const session = node.session;
+			const prefix = this.buildTreePrefix(node);
+			const displayText = (session.name ?? session.firstMessage).replace(/[\x00-\x1f\x7f]/g, " ").trim();
+			const age = formatSessionDate(session.modified);
+			let rightPart = `${session.messageCount} ${age}`;
+			if ((this.showCwd || session.moved) && session.cwd) rightPart = `${shortenPath(session.cwd)} ${rightPart}`;
+			if (this.showPath) rightPart = `${shortenPath(session.path)} ${rightPart}`;
+			return truncateToWidth(`${prefix}${displayText}  ${rightPart}`, width);
+		});
+		const selectedRow = this.selectedIndex >= startIndex && this.selectedIndex < startIndex + rows.length ? this.selectedIndex - startIndex : -1;
+		return { title: this.showCwd ? "Resume Session (All)" : "Resume Session (Current Folder)", query, rows, selectedRow };
+	}
+
 	public getSelectedSessionPath(): string | undefined {
 		const selected = this.filteredSessions[this.selectedIndex];
 		return selected?.session.path;
@@ -633,6 +651,13 @@ export async function deleteSessionFile(
  * Component that renders a session selector
  */
 export class SessionSelectorComponent extends Container implements Focusable {
+	getPaletteView(width: number, maxRows: number): { title: string; query: string; rows: string[]; selectedRow: number; footer?: string[] } {
+		if (this.mode === "rename") {
+			return { title: "Rename Session", query: this.renameInput.getValue(), rows: [], selectedRow: -1 };
+		}
+		return this.sessionList.getPaletteView(width, maxRows);
+	}
+
 	handleInput(data: string): void {
 		if (this.mode === "rename") {
 			const kb = getKeybindings();

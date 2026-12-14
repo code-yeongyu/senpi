@@ -148,6 +148,25 @@ export class ThinkingSelectorComponent extends Container implements Focusable {
 		this.applyFilter(this.searchInput.getValue());
 	}
 
+	getPaletteView(
+		_width: number,
+		maxRows: number,
+	): { title: string; query: string; rows: string[]; selectedRow: number } {
+		const maxVisible = Math.max(1, Math.floor(maxRows));
+		const items = this.selectList.getItems();
+		const selected = this.selectList.getSelectedIndex();
+		const start = Math.max(0, Math.min(selected - Math.floor(maxVisible / 2), items.length - maxVisible));
+		const rows = items
+			.slice(start, start + maxVisible)
+			.map((item) => `${item.label}${item.description ? `  ${item.description}` : ""}`);
+		return {
+			title: "Thinking Level",
+			query: this.searchInput.getValue(),
+			rows,
+			selectedRow: items.length === 0 ? -1 : selected - start,
+		};
+	}
+
 	getSelectList(): SelectList {
 		return this.selectList;
 	}

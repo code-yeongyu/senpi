@@ -35,6 +35,12 @@ export class AltScreenFlashContainer implements Component {
 		this.requestRender();
 	}
 
+	private style?: (message: string) => string;
+
+	setStyle(style: ((message: string) => string) | undefined): void {
+		this.style = style;
+	}
+
 	dispose(): void {
 		for (const entry of this.entries) clearTimeout(entry.timer);
 		this.entries.length = 0;
@@ -45,7 +51,9 @@ export class AltScreenFlashContainer implements Component {
 	render(width: number): string[] {
 		return this.entries.map((entry) => {
 			const message = truncateToWidth(` ${entry.message} `, width, "");
-			return `\x1b[7m${message}\x1b[27m`;
+			// Reverse video means "swap the terminal's own colours", which turns a green-on-black
+			// terminal into a green slab. A caller that knows its theme paints the toast instead.
+			return this.style === undefined ? `\x1b[7m${message}\x1b[27m` : this.style(message);
 		});
 	}
 }

@@ -58,6 +58,45 @@ describe("model selector", () => {
 		selector.dispose();
 	});
 
+	it("returns searchable palette rows without selection chrome and windows around the selection", async () => {
+		harness = await createHarness({
+			models: [
+				{ id: "model-a", name: "Model A", reasoning: true },
+				{ id: "model-b", name: "Model B", reasoning: true },
+				{ id: "model-c", name: "Model C", reasoning: true },
+			],
+		});
+		const selector = new ModelSelectorComponent(
+			createFakeTui(),
+			undefined,
+			harness.settingsManager,
+			harness.session.modelRuntime,
+			[],
+			() => {},
+			() => {},
+		);
+
+		const initial = selector.getPaletteView(120, 2);
+		expect(initial.title).toBe("Models");
+		expect(initial.query).toBe("");
+		expect(initial.rows).toHaveLength(2);
+		expect(initial.rows[0]).not.toContain("→");
+		expect(initial.selectedRow).toBe(0);
+
+		selector.handleInput("m");
+		selector.handleInput("o");
+		selector.handleInput("d");
+		selector.handleInput("e");
+		selector.handleInput("l");
+		selector.handleInput("-");
+		selector.handleInput("c");
+		const searched = selector.getPaletteView(120, 2);
+		expect(searched.query).toBe("model-c");
+		expect(searched.rows).toEqual([expect.stringContaining("model-c")]);
+		expect(searched.selectedRow).toBe(0);
+		selector.dispose();
+	});
+
 	// #2327: models available only through ambient cloud credentials (AWS env, Google ADC) stay
 	// listed but never lead the list ahead of providers the user configured.
 	it("lists ambient-only providers after configured providers", async () => {

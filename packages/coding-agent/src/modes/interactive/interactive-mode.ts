@@ -4,6 +4,7 @@
  */
 
 import * as fs from "node:fs";
+
 import { resolveSecretInputTimeout } from "../../core/extensions/secret-input.ts";
 import type { ExtensionUIInputOptions } from "../../core/extensions/types.ts";
 import * as os from "node:os";
@@ -60,6 +61,7 @@ import {
 } from "@earendil-works/pi-tui";
 import chalk from "chalk";
 import { spawn } from "child_process";
+import { defaultCompletionSoundDeps, playCompletionSound } from "./completion-sound.ts";
 import {
 	APP_COMMAND,
 	APP_NAME,
@@ -212,7 +214,7 @@ import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import { checkForNewPiVersion, getReleaseChangelogUrl } from "../../utils/version-check.ts";
 import { abortedMessageForRendering, isCompactionPause, unrunToolCallText } from "./aborted-error-label.ts";
-import { createChatViewport } from "./chat-viewport.ts";
+import { ComposerContainer, createChatViewport } from "./chat-viewport.ts";
 import {
 	type CompactionQueuedMessage,
 	transferCompactionQueue,
@@ -239,9 +241,20 @@ import { BranchSummaryMessageComponent } from "./components/branch-summary-messa
 import { CompactionSummaryMessageComponent } from "./components/compaction-summary-message.ts";
 import { ContinuityNoticeTracker } from "./components/continuity-notice.ts";
 import { CustomEditor } from "./components/custom-editor.ts";
+import { CommandPalette, type CommandPaletteMode } from "./components/command-palette.ts";
 import { CustomEntryComponent, replacedEntryCardIndex } from "./components/custom-entry.ts";
 import { CustomMessageComponent } from "./components/custom-message.ts";
 import { DaxnutsComponent } from "./components/daxnuts.ts";
+import {
+	animationFor,
+	colorFor,
+	applyAgentMode,
+	cycleAgentMode,
+	DEFAULT_AGENT_MODE,
+	findAgentMode,
+	renderWorkingModeFrame,
+	type AgentModeId,
+} from "./agent-modes.ts"
 import { DynamicBorder } from "./components/dynamic-border.ts";
 import { EarendilAnnouncementComponent } from "./components/earendil-announcement.ts";
 import { ExplorationTranscriptContainer } from "./components/exploration-transcript-container.ts";
@@ -285,6 +298,7 @@ import {
 	type StatusIndicator,
 	WorkingStatusIndicator,
 } from "./components/status-indicator.ts";
+import { startupCardLines } from "./components/startup-card.ts";
 import { ThemedText } from "./components/themed-text.ts";
 import { ThinkingSelectorComponent } from "./components/thinking-selector.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
@@ -381,11 +395,11 @@ import { readToolProgress } from "./tool-progress.ts";
 import { ToolResultRevealController } from "./tool-result-reveal.ts";
 import { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
 import { reportUnknownCommand, submitsCommandAsText } from "./unknown-command-feedback.ts";
-import { formatDisplayVersion } from "./version-label.ts";
 import {
 	blendWorkingStatusShimmerRgbColor,
 	formatActiveToolWorkingLabel,
 	formatToolHookStatusMessageFrame,
+	formatWorkingElapsedSeconds,
 	formatWorkingStatusMessageFrame,
 	largeSessionWorkingStatusInterval,
 	sanitizeWorkingStatusPlainText,
@@ -404,6 +418,8 @@ interface Expandable {
 
 interface ActiveEditor extends EditorComponent {
 	getCursor?(): { line: number; col: number };
+	/** The built-in editor can draw a rounded frame; extension-supplied editors may not. */
+	boxed?: boolean;
 }
 
 interface WorkingStatusEditor extends EditorComponent {
@@ -441,6 +457,11 @@ function isWorkingStatusEditor(editor: EditorComponent): editor is WorkingStatus
 	);
 }
 
+/** The rail composer paints no frame and has nowhere to host an embedded status: it uses its counts row. */
+function isRailComposer(editor: EditorComponent): boolean {
+	return "rail" in editor && editor.rail === true;
+}
+
 /**
  * Hand the active status indicator to the editor border. Returns whether it was embedded; when it
  * was not, the caller keeps the indicator in the standalone status row. The base editor may be
@@ -454,6 +475,9 @@ function embedStatusIndicatorInEditor(
 ): boolean {
 	if (defaultEditor && isWorkingStatusEditor(defaultEditor)) defaultEditor.setWorkingStatusIndicator(undefined);
 	if (!editor || !isWorkingStatusEditor(editor)) return false;
+	// A rail composer paints no top border, so an "embedded" indicator would never be drawn; it
+	// would only keep a timer repainting the whole strip. The status row owns it instead.
+	if ("boxed" in editor && editor.boxed === false) return false;
 	editor.setWorkingStatusIndicator(indicator);
 	return true;
 }
@@ -468,17 +492,39 @@ function isExpandable(obj: unknown): obj is Expandable {
 
 class ExpandableText extends ThemedText implements Expandable {
 	private readonly state: { expanded: boolean };
+	/** The width the current text was built for; a resize must rebuild, or the block keeps its old size. */
+	private readonly dimensions: { width: number };
+	private readonly cardPaddingX: number;
 
 	constructor(
-		getCollapsedText: () => string,
-		getExpandedText: () => string,
+		getCollapsedText: (width: number) => string,
+		getExpandedText: (width: number) => string,
 		expanded = false,
 		paddingX = 0,
 		paddingY = 0,
 	) {
 		const state = { expanded };
-		super(() => (state.expanded ? getExpandedText() : getCollapsedText()), paddingX, paddingY);
+		const dimensions = { width: 0 };
+		super(
+			() => (state.expanded ? getExpandedText(dimensions.width) : getCollapsedText(dimensions.width)),
+			paddingX,
+			paddingY,
+		);
 		this.state = state;
+		this.dimensions = dimensions;
+		this.cardPaddingX = paddingX;
+	}
+
+	override render(width: number): string[] {
+		// The text is composed against the column it is painted into, minus Text's own horizontal
+		// padding. Text caches by width, but the string is built once, so without this a resize
+		// left the card at its startup width.
+		const contentWidth = Math.max(1, width - this.cardPaddingX * 2);
+		if (this.dimensions.width !== contentWidth) {
+			this.dimensions.width = contentWidth;
+			this.invalidate();
+		}
+		return super.render(width);
 	}
 
 	setExpanded(expanded: boolean): void {
@@ -486,6 +532,14 @@ class ExpandableText extends ThemedText implements Expandable {
 		this.invalidate();
 	}
 }
+
+/** Animation heartbeat: one tick repaints the composer, six ticks flip the caret. */
+const ANIMATION_TICK_MS = 500;
+
+/** Every command palette level shares this frame, so nesting never resizes it. */
+const COMMAND_PALETTE_WIDTH: `${number}%` = "42%";
+const COMMAND_PALETTE_HEIGHT = 18;
+const CARET_BLINK_TICKS = 1;
 
 type ToolExecutionStartEvent = Extract<AgentSessionEvent, { type: "tool_execution_start" }>;
 type ToolExecutionEndEvent = Extract<AgentSessionEvent, { type: "tool_execution_end" }>;
@@ -773,6 +827,9 @@ export function showsStartupHeader(verbose: boolean | undefined, quietStartup: Q
 export function showsStartupDetails(verbose: boolean | undefined, quietStartup: QuietStartup): boolean {
 	return verbose === true || quietStartup === false;
 }
+
+/** Beyond this many same-name collisions the startup list folds to one line; ctrl+o expands. */
+const MAX_LISTED_COLLISIONS = 3;
 
 const AUTH_TYPE_ORDER = { oauth: 0, api_key: 1 } satisfies Record<AuthSelectorProvider["authType"], number>;
 
@@ -1093,7 +1150,14 @@ export class InteractiveMode {
 	private pendingMessagesContainer: Container;
 	private statusContainer: Container;
 	private readonly sessionShownTipIds = new Set<string>();
+	/** A tip belongs to the startup screen: the first message dismisses it for good. */
+	private tipsDismissed = false;
 	private shortcutOverlay: ShortcutOverlay | undefined;
+	/** The one overlay host both command surfaces share; only one mode is visible at a time. */
+	private commandSurfaceOverlay: { handle: OverlayHandle; component: CommandPalette; mode: CommandPaletteMode } | undefined;
+	private commandPalettePreviousEditorVisibility?: boolean;
+	private commandPalettePreviousHardwareCursor?: boolean;
+	private commandPaletteBlinkTimer?: ReturnType<typeof setInterval>;
 	private lastEditorText = "";
 	private startupProviderGuidanceShown = false;
 	private lastInputWasPaste = false;
@@ -1101,16 +1165,26 @@ export class InteractiveMode {
 	private readonly continuityNotices = new ContinuityNoticeTracker();
 	private readonly turnWorkingTip = new WorkingTipCache();
 	private hookStatusContainer: Container;
+	private tipContainer: Container;
 	private defaultEditor: CustomEditor;
 	private editor: ActiveEditor;
 	private editorComponentFactory: EditorFactory | undefined;
 	private autocompleteProvider: AutocompleteProvider | undefined;
 	private autocompleteProviderWrappers: AutocompleteProviderFactory[] = [];
 	private fdPath: string | undefined;
-	private editorContainer: Container;
+	private editorContainer: ComposerContainer;
 	private footer: InteractiveFooter;
 	private activeSelectorToken?: object;
 	private activeSelectorDispose?: () => void;
+	private activeSelectorComponent?: Component & {
+		getPaletteView?: (width: number, maxRows: number) => { title: string; query: string; rows: string[]; selectedRow: number; footer?: string[] };
+		handlePaletteInput?: (data: string) => boolean;
+		handlePaletteMouse?: (event: import("@earendil-works/pi-tui").TuiMouseEvent) => boolean;
+		activateById?: (id: string) => void;
+		handleInput?: (data: string) => void;
+	};
+	private activeSelectorQuery = "";
+	private activeSelectorSelection = 0;
 	private footerContainer: Container;
 	private footerDataProvider: FooterDataProvider;
 	// Stored so the same manager can be injected into custom editors, selectors, and extension UI.
@@ -1154,6 +1228,8 @@ export class InteractiveMode {
 	private workingIndicatorOptions: WorkingIndicatorOptions | undefined = undefined;
 	private workingStartedAt: number | undefined = undefined;
 	private readonly defaultWorkingMessage = "Working";
+	/** Brightness clock for the in-place breathing mark on the counts row. */
+	private workingPulseTimer?: NodeJS.Timeout;
 	private readonly defaultHiddenThinkingLabel = "Thinking...";
 	private hiddenThinkingLabel = this.defaultHiddenThinkingLabel;
 	private activeToolExecutions = new Map<string, string>();
@@ -1305,6 +1381,37 @@ export class InteractiveMode {
 
 	// Built-in header (logo + keybinding hints + changelog)
 	private builtInHeader: Component | undefined = undefined;
+	/** The welcome block while it is still on screen; cleared by the first submission. */
+	private startupCardMounted: Component | undefined = undefined;
+	/** The first session of this process reopened history: hide the card until a new session starts. */
+	private resumedLaunch = false;
+
+	/** Startup notices held back for the welcome page's folded detail. */
+	private startupNotices: string[] = [];
+
+	/** False once the session has started; until then the first screen is the title page. */
+	private titlePageUp = true;
+
+	/** Drives the painted caret; cleared on dispose so no timer survives the session. */
+	private caretBlinkTimer?: ReturnType<typeof setInterval>;
+
+	/** The blank line that separates the title page from the composer. */
+	private startupSpacer: Component | undefined;
+
+
+
+	/** An extension header that arrived while the title page was up. */
+	private heldHeader?: ((tui: TUI, thm: Theme) => Component & { dispose?(): void }) | undefined;
+
+	/** Widgets an extension installed before the first message: they belong after the title page. */
+	private heldWidgets: Array<{
+		key: string;
+		content: string[] | ((tui: TUI, thm: Theme) => Component & { dispose?(): void });
+		options?: ExtensionWidgetOptions;
+	}> = [];
+
+	/** The working mode the composer submits under; it never changes the session or the input. */
+	private agentMode: AgentModeId = DEFAULT_AGENT_MODE;
 
 	// Custom header from extension (undefined = use built-in header)
 	private customHeader: (Component & { dispose?(): void }) | undefined = undefined;
@@ -1389,12 +1496,16 @@ export class InteractiveMode {
 			historyMarker: (hidden) => theme.fg("muted", ` ${defaultHistoryMarker(hidden)}`),
 		});
 		this.documentContainer = new Container();
-		this.documentContainer.addChild(this.headerContainer);
+		// The welcome block sits last, directly above the chat: main-screen mode scrolls everything
+		// above the viewport away, so a block first in the document is invisible on a real install
+		// whose loaded-resource diagnostics run to a dozen lines.
 		this.documentContainer.addChild(this.loadedResourcesContainer);
+		this.documentContainer.addChild(this.headerContainer);
 		this.documentContainer.addChild(this.chatContainer);
 		this.pendingMessagesContainer = new Container();
 		this.statusContainer = new Container();
 		this.hookStatusContainer = new Container();
+		this.tipContainer = new Container();
 		this.widgetContainerAbove = new Container();
 		this.widgetContainerBelow = new Container();
 		this.keybindings = KeybindingsManager.create();
@@ -1415,9 +1526,65 @@ export class InteractiveMode {
 			});
 		}
 		this.editor = this.defaultEditor;
+		// The slash command-name list is drawn by a non-capturing overlay above the composer.
+		// Only the viewport renderer publishes a layout frame to anchor it; regular mode keeps
+		// the inline list rather than losing it.
+		this.syncCommandSurfaceMode();
+		this.defaultEditor.onSlashMenuChange = () => this.syncSlashMenuOverlay();
+		this.defaultEditor.onSlashNamespaceSelect = (value) => {
+			this.showCommandPalette(value);
+			return true;
+		};
 		observeComposerActivity(this.defaultEditor, () => emitUserActivity(this.session, "draft"));
-		this.editorContainer = new Container();
+		this.editorContainer = new ComposerContainer();
+		const composerBox = this.editor as { boxed?: boolean; rail?: boolean; minRows?: number };
+		if (composerBox.rail !== undefined) {
+			composerBox.rail = true;
+			this.ui.setShowHardwareCursor(false);
+			composerBox.minRows = 1;
+			const railBox = composerBox as { railBackground?: string; railForeground?: string };
+			railBox.railBackground = "\u001b[48;5;235m";
+			railBox.railForeground = "\u001b[38;5;253m";
+		} else if (composerBox.boxed !== undefined) composerBox.boxed = true;
+		const composer = this.editor as { modeLabel?: () => string };
+		composer.modeLabel = () => this.composerLeftLabel();
+		const rightComposer = this.editor as { composeRightLabel?: () => string };
+		const leftComposer = this.editor as { composeBottomLeft?: () => string };
+		leftComposer.composeBottomLeft = () => {
+			if (this.activeStatusIndicator?.kind !== "working" || !this.workingVisible) {
+				return theme.fg("dim", process.cwd().replace(process.env.HOME ?? "\u0000", "~"));
+			}
+			const message = this.getWorkingLoaderMessage();
+			const elapsed = formatWorkingElapsedSeconds(this.getWorkingElapsedSeconds());
+			return `${this.workingGlyph(this.agentMode)} ${theme.fg("muted", message)} ${theme.fg("dim", `(${elapsed} • ${keyText("app.interrupt")} to interrupt)`)}`;
+		};
+		rightComposer.composeRightLabel = () => {
+			const usage = this.session.getContextUsage?.();
+			const used = usage?.tokens;
+			const percent = usage?.percent;
+			const count =
+				typeof used === "number" ? `${formatTokens(used)}${typeof percent === "number" ? ` (${Math.round(percent)}%)` : ""}  ` : "";
+			return `${theme.fg("muted", count)}${theme.fg("muted", "ctrl+p commands")}`;
+		};
 		this.editorContainer.addChild(this.editor as Component);
+		const caretOwner = this.editor as { cursorVisible?: boolean };
+		if (caretOwner.cursorVisible !== undefined) {
+			// One timer drives both motions: the pulse reads the clock on every repaint, and the
+			// caret flips on a slower divisor of the same tick. Two timers would fight over repaints.
+			let tick = 0;
+			this.caretBlinkTimer = setInterval(() => {
+				tick += 1;
+				const flip = tick % CARET_BLINK_TICKS === 0;
+				if (flip) caretOwner.cursorVisible = !caretOwner.cursorVisible;
+				// Repaint only when something actually changed: a 80ms full redraw of the alt screen
+				// reads as the whole bottom of the terminal flashing.
+				if (flip) this.ui.requestRender();
+			}, ANIMATION_TICK_MS);
+			this.caretBlinkTimer.unref?.();
+		}
+		// Show the terminal's own cursor. The shape is left to the terminal profile: DECSCUSR is
+		// not understood by every emulator, and Terminal.app garbles the sequence that follows it.
+		if (process.stdout.isTTY === true) process.stdout.write("\u001b[?25h");
 		this.footerDataProvider = new FooterDataProvider(this.sessionManager.getCwd());
 		this.footer = this.chrome
 			? this.chrome.createFooter(this.session, this.footerDataProvider)
@@ -1436,9 +1603,12 @@ export class InteractiveMode {
 							undefined,
 						),
 				});
+		// The footer is built but never mounted: the composer row states mode, model and effort,
+		// and a mounted-then-cleared footer still paints one frame after a session switch.
 		this.footer.setAutoCompactEnabled(this.session.autoCompactionEnabled);
+		// The strip under the composer repeated the panel (branch, tokens, model, memory) on its own
+		// line. The composer's own row states the mode, model and effort, so the strip stays empty.
 		this.footerContainer = new Container();
-		this.footerContainer.addChild(this.footer);
 
 		// Load hide thinking block setting
 		this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
@@ -1504,13 +1674,31 @@ export class InteractiveMode {
 			}));
 	}
 
-	private createBaseAutocompleteProvider(): AutocompleteProvider {
-		// Define commands for autocomplete
-		const slashCommands: SlashCommand[] = BUILTIN_SLASH_COMMANDS.map((command) => ({
+	/**
+	 * Every slash-shaped command the composer and the palette share: built-ins,
+	 * prompt templates, extension commands and skills. Built-ins carry the
+	 * argument completion providers the inline editor already uses.
+	 */
+	private buildSlashCommandItems(): (SlashCommand | AutocompleteItem)[] {
+		// The bare "/" menu follows OpenCode's category order: new/model/session/settings
+		// commands first, then the remaining built-ins, then templates, extensions/MCP and skills.
+		const commonOrder = new Map<string, number>([
+			["new", 0],
+			["model", 1],
+			["sessions", 2],
+			["settings", 3],
+			["session", 4],
+			["resume", 5],
+			["compact", 6],
+			["rename", 7],
+			["name", 8],
+		]);
+		const slashCommands: SlashCommand[] = BUILTIN_SLASH_COMMANDS.map((command, index) => ({
 			name: command.name,
 			description: command.description,
 			...(command.argumentHint && { argumentHint: command.argumentHint }),
 			...(command.requiresArguments !== undefined && { requiresArguments: command.requiresArguments }),
+			order: commonOrder.get(command.name) ?? 100 + index,
 		}));
 
 		const modelCommand = slashCommands.find((command) => command.name === "model");
@@ -1565,11 +1753,12 @@ export class InteractiveMode {
 		}
 
 		// Convert prompt templates to SlashCommand format for autocomplete
-		const templateCommands: SlashCommand[] = this.session.promptTemplates.map((cmd) => ({
+		const templateCommands: SlashCommand[] = this.session.promptTemplates.map((cmd, index) => ({
 			name: cmd.name,
 			description: this.prefixAutocompleteDescription(cmd.description, cmd.sourceInfo),
 			...(cmd.argumentHint && { argumentHint: cmd.argumentHint }),
 			...(cmd.requiresArguments !== undefined && { requiresArguments: cmd.requiresArguments }),
+			order: 1000 + index,
 		}));
 
 		// Convert extension commands to SlashCommand format
@@ -1577,19 +1766,20 @@ export class InteractiveMode {
 		const extensionCommands: SlashCommand[] = this.session.extensionRunner
 			.getRegisteredCommands()
 			.filter((cmd) => !builtinCommandNames.has(cmd.name))
-			.map((cmd) => ({
+			.map((cmd, index) => ({
 				name: cmd.invocationName,
 				description: this.prefixAutocompleteDescription(cmd.description, cmd.sourceInfo),
 				...(cmd.argumentHint && { argumentHint: cmd.argumentHint }),
 				...(cmd.requiresArguments !== undefined && { requiresArguments: cmd.requiresArguments }),
 				getArgumentCompletions: cmd.getArgumentCompletions,
+				order: 2000 + index,
 			}));
 
 		// Build skill commands from session.skills (if enabled)
 		this.skillCommands.clear();
 		const skillCommandList: SlashCommand[] = [];
 		if (this.settingsManager.getEnableSkillCommands()) {
-			for (const skill of this.session.resourceLoader.getSkills().skills) {
+			for (const [index, skill] of this.session.resourceLoader.getSkills().skills.entries()) {
 				const commandName = `skill:${skill.name}`;
 				this.skillCommands.set(commandName, skill.filePath);
 				skillCommandList.push({
@@ -1597,12 +1787,17 @@ export class InteractiveMode {
 					description: this.prefixAutocompleteDescription(skill.description, skill.sourceInfo),
 					...(skill.argumentHint && { argumentHint: skill.argumentHint }),
 					...(skill.requiresArguments !== undefined && { requiresArguments: skill.requiresArguments }),
+					order: 3000 + index,
 				});
 			}
 		}
 
+		return [...slashCommands, ...templateCommands, ...extensionCommands, ...skillCommandList];
+	}
+
+	private createBaseAutocompleteProvider(): AutocompleteProvider {
 		return new CombinedAutocompleteProvider(
-			[...slashCommands, ...templateCommands, ...extensionCommands, ...skillCommandList],
+			this.buildSlashCommandItems(),
 			this.sessionManager.getCwd(),
 			this.fdPath,
 		);
@@ -1751,6 +1946,7 @@ export class InteractiveMode {
 		}
 		this.renderer = nextUi;
 		this.options.tuiMode = mode;
+		this.syncCommandSurfaceMode();
 		this.mountInteractiveTui(nextUi, components);
 		nextUi.invalidate();
 		nextUi.setFocus(focus);
@@ -1804,11 +2000,14 @@ export class InteractiveMode {
 		this.renderWidgets(); // Initialize with default spacer
 		const viewport = createChatViewport({
 			document: this.documentContainer,
+			...(isRailComposer(this.editor) ? { transcriptInset: 2 } : {}),
 			pendingMessages: this.pendingMessagesContainer,
 			status: this.statusContainer,
 			hookStatus: this.hookStatusContainer,
+			tip: this.tipContainer,
 			widgetsAbove: this.widgetContainerAbove,
 			editor: this.editorContainer,
+			editorVisible: () => this.editorContainer.visible,
 			widgetsBelow: this.widgetContainerBelow,
 			footer: this.footerContainer,
 			scrollbar: this.settingsManager.getFullscreenScrollbar(),
@@ -1858,20 +2057,58 @@ export class InteractiveMode {
 		// The header and startup notices bake theme colors into their text, so build them once the terminal
 		// reported its colors. This ends at the terminal's DA1 reply, or after 100 ms if it answers nothing.
 		await this.themeController.waitForTerminalColors();
+		this.updateEditorBorderColor();
 		time("theme", "tui");
 
-		// Add header with keybindings from config (unless silenced)
+		// Add header with keybindings from config (unless silenced). A resumed session opens on its
+		// own transcript: the welcome card, its tips and the self-check belong to a fresh start.
+		// The launcher marks a launch that reopened existing history. Consume it once: later /new
+		// sessions in this same process must get their welcome card back.
+		const hasHistory = process.env.OMO_RESUMED === "1";
+		this.resumedLaunch = hasHistory;
+		if (process.env.OMO_RESUMED !== undefined) delete process.env.OMO_RESUMED;
 		if (this.chrome) {
 			this.builtInHeader = this.chrome.createWelcomeContent(APP_NAME, this.version);
-			this.headerContainer.addChild(new Spacer(1));
-			this.headerContainer.addChild(this.builtInHeader);
-			this.headerContainer.addChild(new Spacer(1));
+			if (!hasHistory) {
+				this.headerContainer.addChild(new Spacer(1));
+				this.headerContainer.addChild(this.builtInHeader);
+				this.headerContainer.addChild(new Spacer(1));
+			}
 		} else if (showsStartupHeader(this.options.verbose, this.settingsManager.getQuietStartup())) {
 			const showDetails = showsStartupDetails(this.options.verbose, this.settingsManager.getQuietStartup());
 			// Built on demand so the header follows theme changes (the system theme recolors once the
 			// terminal reports its colors).
-			const logo = () =>
-				theme.bold(theme.fg("accent", APP_NAME)) + theme.fg("dim", ` ${formatDisplayVersion(this.version)}`);
+			const quickActions = () =>
+				[
+					`${keyText("app.model.select")} model`,
+					`${keyText("app.thinking.cycle")} thinking`,
+					`${keyText("app.history.search")} history`,
+					`${keyText("app.tools.expand")} more`,
+					`/resume sessions`,
+					// Coloured piece by piece: an outer fg() would be cut off by the separator's reset,
+					// and the shortcuts inherit whatever the theme calls plain text instead of standing out.
+				]
+					.map((action) => theme.fg("text", action))
+					.join(theme.fg("muted", " · "));
+			const startupCard = (width: number, hints: string, detail?: string, titleOnly = false) =>
+				startupCardLines({
+					appName: APP_NAME,
+					version: this.version,
+					selfCheck: this.selfCheckLines(),
+					cwd: process.cwd(),
+					actions: quickActions(),
+					hints,
+					columns: width,
+					model: this.session.model?.id ?? "",
+					examples: titleOnly
+						? []
+						: [
+								"explain how this repository is wired",
+								"find the cause of a failing test",
+								"run the QA for a change and leave evidence",
+							],
+					detail,
+				}).join("\n");
 
 			// Build startup instructions using keybinding hint helpers
 			const hint = (keybinding: AppKeybinding, description: string) => keyHint(keybinding, description);
@@ -1914,31 +2151,53 @@ export class InteractiveMode {
 					"dim",
 					`Press ${keyText("app.tools.expand")} to show full startup help${showDetails ? " and loaded resources" : ""}.`,
 				);
-			const startupTips = resolveStartupTips({
-				settings: this.settingsManager,
-				now: Date.now(),
-				modelReasoning: () => this.session.state.model?.reasoning === true,
-				hasCommand: (command) => this.hasRegisteredCommand(command),
-				keys: keyText,
-				displayKeys: keyDisplayText,
-			});
-			for (const tipId of startupTips?.tipIds ?? []) this.sessionShownTipIds.add(tipId);
-			const tipLine = startupTips ? theme.fg("dim", startupTips.text) : undefined;
 			const onboarding = () =>
-				theme.fg("dim", `Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.`);
+				theme.fg(
+					"dim",
+					`${APP_NAME} can explain its own features and look up its docs. Ask it how to use or extend ${APP_NAME}.`,
+				);
 			this.builtInHeader = new ExpandableText(
-				() => `${logo()}\n${compactInstructions()}\n${compactOnboarding()}\n\n${onboarding()}`,
-				() => `${logo()}\n${expandedInstructions()}\n\n${onboarding()}`,
+				(width) => startupCard(width, "", "", true),
+				(width) =>
+					startupCard(
+						width,
+						expandedInstructions(),
+						[this.startupNotices.length === 0 ? "" : `Notices (${this.startupNotices.length}):`, ...this.startupNotices.map((notice: string) => `  - ${notice}`)]
+							.filter((line) => line !== "")
+							.join("\n") || onboarding(),
+					),
 				this.getStartupExpansionState(),
 				1,
 				0,
 			);
 
-			appendStartupHeader(this.headerContainer, this.builtInHeader, tipLine);
+			// Last in the document, so it sits against the editor and stays visible however many
+			// startup notices print above it. Mounted first in the document it was scrollback: the
+			// notices pushed it off a normal terminal, which read as "there is no startup screen".
+			if (!hasHistory) {
+				this.documentContainer.addChild(new Spacer(1));
+				this.documentContainer.addChild(this.builtInHeader);
+				this.startupCardMounted = this.builtInHeader;
+			}
 		} else {
 			// Minimal header when silenced
 			this.builtInHeader = new Text("", 0, 0);
 			this.headerContainer.addChild(this.builtInHeader);
+		}
+
+		// Startup tips live in their own dock row, independent of which header renders: the chrome
+		// welcome card and the plain card both keep them, and the first message removes them.
+		const startupTips = resolveStartupTips({
+			settings: this.settingsManager,
+			now: Date.now(),
+			modelReasoning: () => this.session.state.model?.reasoning === true,
+			hasCommand: (command) => this.hasRegisteredCommand(command),
+			keys: keyText,
+			displayKeys: keyDisplayText,
+		});
+		for (const tipId of startupTips?.tipIds ?? []) this.sessionShownTipIds.add(tipId);
+		if (!hasHistory && startupTips !== undefined) {
+			appendTipLine(this.tipContainer, theme.fg("dim", startupTips.text));
 		}
 		this.ui.requestRender();
 
@@ -1954,6 +2213,7 @@ export class InteractiveMode {
 
 		// Initialize extensions first so resources are shown before messages
 		await this.rebindCurrentSession();
+		this.resumedLaunch = false;
 		time("rebindSession", "tui");
 
 		// Render initial messages AFTER showing loaded resources
@@ -2428,6 +2688,151 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
+	/**
+	 * The slash command-name list lives in a non-capturing overlay anchored above
+	 * the composer. It never takes focus or shifts the transcript, sidebar or
+	 * dock; the editor keeps every key and still owns filtering and selection.
+	 * Pointer selection only works when terminal mouse capture is on (the
+	 * `whilePending` default leaves the drawer keyboard-only); TUI still forwards
+	 * events to it when capture is active.
+	 */
+	private syncSlashMenuOverlay(): void {
+		const editor = this.defaultEditor;
+		const visible =
+			this.editor === editor &&
+			editor.isExternalSlashMenuActive() &&
+			editor.focused &&
+			this.ui.getFocusedComponent() === (editor as Component);
+		if (!visible) {
+			this.hideSlashMenuOverlay();
+			return;
+		}
+		if (this.commandSurfaceOverlay?.mode === "slash") return;
+		const palette = new CommandPalette({
+			mode: "slash",
+			selectListTheme: getSelectListTheme(),
+			borderStyle: (text) => theme.fg("border", text),
+			selectedRowStyle: (text) =>
+				theme.style(text, { bg: theme.colors.accent, fg: { kind: "rgb", r: 0, g: 0, b: 0 } }),
+			renderSlashMenu: (width) => editor.renderExternalSlashMenu(width),
+			handleSlashMenuMouse: (event) => editor.handleExternalSlashMenuMouse(event),
+			slashRightGap: 2 + editor.railRightGap,
+		});
+		const handle = this.ui.showOverlay(palette, {
+			target: this.editorContainer as Component,
+			width: "100%",
+			maxHeight: 10,
+			nonCapturing: true,
+		});
+		this.commandSurfaceOverlay = { handle, component: palette, mode: "slash" };
+	}
+
+	private hideSlashMenuOverlay(): void {
+		const overlay = this.commandSurfaceOverlay;
+		if (overlay?.mode !== "slash") return;
+		this.commandSurfaceOverlay = undefined;
+		overlay.handle.hide();
+	}
+
+	/** Ctrl+P or a slash namespace: one capturing palette over the same command provider. */
+	private showCommandPalette(initialQuery?: string): void {
+		if (this.commandSurfaceOverlay?.mode === "palette") {
+			this.hideCommandPaletteOverlay(true);
+			return;
+		}
+		this.hideSlashMenuOverlay();
+		this.commandPalettePreviousHardwareCursor = this.ui.getShowHardwareCursor();
+		this.commandPalettePreviousEditorVisibility = this.editorContainer.visible;
+		this.editorContainer.visible = false;
+		this.ui.setShowHardwareCursor(false);
+		const palette = new CommandPalette({
+			mode: "palette",
+			selectListTheme: getSelectListTheme(),
+			borderStyle: (text) => theme.fg("border", text),
+			initialQuery,
+			searchTextStyle: (text) => theme.fg("dim", text),
+			selectedRowStyle: (text) =>
+				theme.style(text, { bg: theme.colors.accent, fg: { kind: "rgb", r: 0, g: 0, b: 0 } }),
+			provider: new CombinedAutocompleteProvider(
+				this.buildSlashCommandItems(),
+				this.sessionManager.getCwd(),
+				this.fdPath,
+			),
+			executeCommand: (value) => {
+				this.hideCommandPaletteOverlay(true);
+				this.editor.onSubmit?.(`/${value}`);
+			},
+			stageCommand: (value) => {
+				this.hideCommandPaletteOverlay(true);
+				// One undoable edit: setText snapshots the current draft before replacing it.
+				this.editor.setText(`/${value} `);
+				this.ui.setFocus(this.editor as Component);
+				this.ui.requestRender();
+			},
+			close: () => this.hideCommandPaletteOverlay(true),
+			onChanged: () => this.ui.requestRender(),
+			fixedHeight: COMMAND_PALETTE_HEIGHT,
+		});
+		const handle = this.ui.showOverlay(palette, {
+			width: COMMAND_PALETTE_WIDTH,
+			maxHeight: COMMAND_PALETTE_HEIGHT,
+			anchor: "center",
+			scrim: true,
+		});
+		this.commandSurfaceOverlay = { handle, component: palette, mode: "palette" };
+		this.ui.setFocus(palette);
+		this.fullscreenLayoutRoot?.invalidate?.();
+		this.editorContainer.invalidate();
+		this.ui.invalidate();
+		let paletteBlinkTick = 0;
+		this.commandPaletteBlinkTimer = setInterval(() => {
+			if (this.commandSurfaceOverlay?.component !== palette) return;
+			paletteBlinkTick += 1;
+			palette.setCursorVisible(paletteBlinkTick % 2 === 0);
+			this.ui.requestRender();
+		}, ANIMATION_TICK_MS);
+		this.commandPaletteBlinkTimer.unref?.();
+		this.ui.requestRender();
+	}
+
+	private hideCommandPaletteOverlay(restoreFocus: boolean): void {
+		const overlay = this.commandSurfaceOverlay;
+		if (overlay?.mode !== "palette") return;
+		this.commandSurfaceOverlay = undefined;
+		overlay.handle.hide();
+		this.activeSelectorComponent = undefined;
+		this.editorContainer.visible = this.commandPalettePreviousEditorVisibility ?? true;
+		this.commandPalettePreviousEditorVisibility = undefined;
+		this.editorContainer.invalidate();
+		if (this.commandPaletteBlinkTimer) clearInterval(this.commandPaletteBlinkTimer);
+		this.commandPaletteBlinkTimer = undefined;
+		if (this.commandPalettePreviousHardwareCursor !== undefined) {
+			this.ui.setShowHardwareCursor(this.commandPalettePreviousHardwareCursor);
+			this.commandPalettePreviousHardwareCursor = undefined;
+		}
+		if (restoreFocus) {
+			this.ui.setFocus(this.editor as Component);
+			this.fullscreenLayoutRoot?.invalidate?.();
+			this.ui.invalidate();
+			this.ui.requestRender();
+			this.syncSlashMenuOverlay();
+		}
+	}
+
+	/** Drop both command surfaces, e.g. before an editor swap, session switch or teardown. */
+	private hideCommandSurfaces(): void {
+		this.hideCommandPaletteOverlay(false);
+		this.hideSlashMenuOverlay();
+	}
+	/** Target-anchored overlays need the viewport renderer's layout frame. */
+	private syncCommandSurfaceMode(): void {
+		const external = TuiLayouts.isViewportTUI(this.ui);
+		if (this.defaultEditor.externalSlashMenu === external) return;
+		this.defaultEditor.externalSlashMenu = external;
+		if (external) this.syncSlashMenuOverlay();
+		else this.hideSlashMenuOverlay();
+	}
+
 	private recordShownTip(tipId: string): void {
 		this.sessionShownTipIds.add(tipId);
 		const next = recordTipShown(this.settingsManager.getTipsHistory(), tipId, Date.now());
@@ -2643,6 +3048,22 @@ export class InteractiveMode {
 			}
 		}
 
+		// One line per collision when there are many: a real install can collide on a dozen skills,
+		// and the expanded list would push the welcome block out of the first screen entirely.
+		const compactCollisions = collisions.size > MAX_LISTED_COLLISIONS;
+		if (compactCollisions) {
+			const names = [...collisions.keys()].sort();
+			lines.push({
+				text: `  ${collisions.size} skill name(s) collide; ctrl+o lists them (${names.slice(0, 6).join(", ")}${names.length > 6 ? ", …" : ""})`,
+				tone: "warning",
+			});
+			for (const d of otherDiagnostics) {
+				const tone = d.type === "error" ? "error" : "warning";
+				lines.push({ text: `  ${d.message}`, tone });
+			}
+			return lines;
+		}
+
 		// Format collision diagnostics grouped by name
 		for (const [name, collisionList] of collisions) {
 			const first = collisionList[0]?.collision;
@@ -2687,9 +3108,13 @@ export class InteractiveMode {
 		// Resource rendering is idempotent; chat clears no longer clear this separate container.
 		this.loadedResourcesContainer.clear();
 
-		const showListing =
-			options?.force || showsStartupDetails(this.options.verbose, this.settingsManager.getQuietStartup());
-		const showDiagnostics = showListing || options?.showDiagnosticsWhenQuiet === true;
+		// The listing is a ctrl+o detail now: printed at startup it buries the welcome block with
+		// [Context]/[Skills] lines that answer a question nobody asked yet.
+		const showListing = options?.force === true || this.toolOutputExpanded === true;
+		// Collision notices are a ctrl+o detail: printed at startup they are dozens of lines and bury
+		// the welcome block, which is what made the startup screen look absent.
+		const showDiagnostics =
+			options?.force === true || this.options.verbose === true || this.toolOutputExpanded;
 		if (!showListing && !showDiagnostics) {
 			return;
 		}
@@ -3091,7 +3516,9 @@ export class InteractiveMode {
 
 		const extensionRunner = this.session.extensionRunner;
 		this.setupExtensionShortcuts(extensionRunner);
-		this.showLoadedResources({ force: false, showDiagnosticsWhenQuiet: true });
+		// Startup prints the onboarding block, not a wall of collision notices: those stay one
+		// ctrl+o away, and on a real install they are long enough to hide the block entirely.
+		this.showLoadedResources({ force: false, showDiagnosticsWhenQuiet: false });
 		this.showStartupNoticesIfNeeded();
 	}
 
@@ -3113,7 +3540,7 @@ export class InteractiveMode {
 		this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
 		this.outputPad = this.settingsManager.getOutputPad();
 		this.applySmoothStreamingRenderFps();
-		this.ui.setShowHardwareCursor(this.settingsManager.getShowHardwareCursor());
+		this.ui.setShowHardwareCursor(!isRailComposer(this.editor) && this.settingsManager.getShowHardwareCursor());
 		const clearOnShrink = this.settingsManager.getClearOnShrink();
 		this.ui.setClearOnShrink(clearOnShrink);
 		if (!clearOnShrink && !this.activeStatusIndicator) {
@@ -3130,6 +3557,7 @@ export class InteractiveMode {
 	}
 
 	private async rebindCurrentSession(options: { renderBeforeBind?: boolean } = {}): Promise<void> {
+		this.hideCommandSurfaces();
 		InteractiveMode.restoreCompactionEscapeOverride(this);
 		// A session switch/reset ends any external-owner delegation episode.
 		this.externalOwnerCompactionNoticeShown = false;
@@ -3139,6 +3567,10 @@ export class InteractiveMode {
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
 		this.applyRuntimeSettings();
+		this.showAgentMode();
+		this.armTitlePage();
+		// A session switch re-adds the engine footer; the composer already states all of it.
+		this.footerContainer.clear();
 
 		if (options.renderBeforeBind) {
 			this.renderCurrentSessionState();
@@ -3562,6 +3994,15 @@ export class InteractiveMode {
 		this.activeStatusIndicator?.dispose();
 		this.activeStatusIndicator = indicator;
 		this.statusContainer.clear();
+		const railWorkingStatus = indicator.kind === "working" && isRailComposer(this.editor);
+		if (railWorkingStatus) {
+			// The rail composer shows the working label on its own counts row; the loaded animation
+			// would start an 8 fps repaint of the whole strip and never be drawn anywhere.
+			indicator.dispose();
+			this.startWorkingPulse();
+		} else {
+			this.stopWorkingPulse();
+		}
 		const embedded = embedStatusIndicatorInEditor(this.defaultEditor, this.editor, indicator);
 		this.activeWorkingIndicatorEmbedded = embedded;
 
@@ -3569,6 +4010,10 @@ export class InteractiveMode {
 		// then only carries the optional working tip instead of a second spinner line.
 		const workingTip = indicator.kind === "working" ? this.resolveTurnWorkingTip() : undefined;
 		if (embedded) {
+			if (workingTip) appendTipLine(this.statusContainer, theme.fg("dim", workingTip.line));
+			return;
+		}
+		if (railWorkingStatus) {
 			if (workingTip) appendTipLine(this.statusContainer, theme.fg("dim", workingTip.line));
 			return;
 		}
@@ -3584,6 +4029,7 @@ export class InteractiveMode {
 	}
 
 	private resolveTurnWorkingTip(): WorkingTipLine | undefined {
+		if (this.tipsDismissed) return undefined;
 		return this.turnWorkingTip.resolve(
 			() =>
 				resolveWorkingTipLine({
@@ -3609,6 +4055,7 @@ export class InteractiveMode {
 		if (kind && this.activeStatusIndicator?.kind !== kind) {
 			return;
 		}
+		this.stopWorkingPulse();
 		const hadActiveStatusIndicator = this.activeStatusIndicator !== undefined;
 		const isClearingWorking = this.activeStatusIndicator?.kind === "working";
 		const clearedIndicatorWasEmbedded = this.activeWorkingIndicatorEmbedded;
@@ -3633,6 +4080,7 @@ export class InteractiveMode {
 	}
 
 	private showWorkingStatusIndicator(): void {
+		const { frames, intervalMs } = animationFor(this.agentMode);
 		const colorFn = isWorkingStatusEditor(this.editor)
 			? (text: string) =>
 					(this.editor.borderColor ?? theme.getThinkingBorderColor(this.session.thinkingLevel || "off"))(text)
@@ -3640,8 +4088,17 @@ export class InteractiveMode {
 		this.showStatusIndicator(
 			new WorkingStatusIndicator(
 				this.ui,
-				this.workingMessage ?? this.defaultWorkingMessage,
-				this.getWorkingIndicatorOptions(),
+				// The pulse replaces the loader glyph and says what the session is doing; the abort
+				// key rides along on the same line, the way the host composer advertises it.
+				this.workingMessage ?? "thinking",
+				{
+					...this.getWorkingIndicatorOptions(),
+					// The loader advances these on its own interval while the status is mounted, so
+					// the pulse needs no timer and stops with the status.
+					frames: frames.map((_, index) => renderWorkingModeFrame(this.agentMode, index * intervalMs)),
+					indicatorFormatter: undefined,
+					intervalMs,
+				},
 				colorFn,
 			),
 		);
@@ -3714,7 +4171,19 @@ export class InteractiveMode {
 
 		if (content === undefined) {
 			removeFrom(targetMap);
+			this.heldWidgets = this.heldWidgets.filter((held) => held.key !== key);
 			this.renderWidgets();
+			return;
+		}
+
+		// Before the first message the screen is the title page. An extension widget mounted now
+		// ("optimized system prompt applied", the settings source) pushes it down and reads as
+		// clutter; it is held and mounts when the session starts.
+		// Only plain text lines are held. A component factory is a mounted surface (the side panel
+		// builds its column this way) and holding it leaves the first screen without a sidebar.
+		if (this.titlePageUp && Array.isArray(content)) {
+			this.heldWidgets = this.heldWidgets.filter((held) => held.key !== key);
+			this.heldWidgets.push({ key, content, ...(options === undefined ? {} : { options }) });
 			return;
 		}
 
@@ -3764,6 +4233,7 @@ export class InteractiveMode {
 	}
 
 	private resetExtensionUI(): void {
+		this.hideCommandSurfaces();
 		if (this.extensionSelector) {
 			this.hideExtensionSelector();
 		}
@@ -3816,6 +4286,9 @@ export class InteractiveMode {
 	private renderWidgets(): void {
 		if (!this.widgetContainerAbove || !this.widgetContainerBelow) return;
 		this.renderWidgetContainer(this.widgetContainerAbove, this.extensionWidgetsAbove, true, true);
+		// The welcome block lives in the fixed area above the editor. Extension-widget maps are
+		// cleared on a session rebind, which is exactly when a resumed launch needs it back.
+
 		this.renderWidgetContainer(this.widgetContainerBelow, this.extensionWidgetsBelow, false, false);
 		this.ui.requestRender();
 	}
@@ -3864,7 +4337,7 @@ export class InteractiveMode {
 		} else {
 			// Restore built-in footer
 			this.customFooter = undefined;
-			this.footerContainer.addChild(this.footer);
+
 		}
 
 		this.ui.requestRender();
@@ -3874,6 +4347,12 @@ export class InteractiveMode {
 	 * Set a custom header component, or restore the built-in header.
 	 */
 	private setExtensionHeader(factory: ((tui: TUI, thm: Theme) => Component & { dispose?(): void }) | undefined): void {
+		// The title page owns the first screen: an extension header mounted now would sit above the
+		// logo. It is applied when the session starts instead.
+		if (this.titlePageUp) {
+			this.heldHeader = factory;
+			return;
+		}
 		// Header may not be initialized yet if called during early initialization
 		if (!this.builtInHeader) {
 			return;
@@ -3884,30 +4363,28 @@ export class InteractiveMode {
 			this.customHeader.dispose();
 		}
 
-		// Find the index of the current header in the header container
-		const currentHeader = this.customHeader || this.builtInHeader;
-		const index = this.headerContainer.children.indexOf(currentHeader);
+		// A header set by an extension is a line of its own, appended under the built-in branding
+		// rather than replacing it: the welcome block carries the product and its starting points,
+		// and a one-line notice about the prompt preset is not a reason to hide that.
+		const children = this.headerContainer.children;
+		const previous = this.customHeader;
+		if (previous !== undefined) {
+			const at = children.indexOf(previous);
+			if (at !== -1) children.splice(at, 1);
+		}
 
 		if (factory) {
-			// Create and add custom header
 			this.customHeader = factory(this.ui, theme);
 			if (isExpandable(this.customHeader)) {
 				this.customHeader.setExpanded(this.toolOutputExpanded);
 			}
-			if (index !== -1) {
-				this.headerContainer.children[index] = this.customHeader;
-			} else {
-				// If not found (e.g. builtInHeader was never added), add at the top
-				this.headerContainer.children.unshift(this.customHeader);
-			}
+			const anchor = children.indexOf(this.builtInHeader);
+			if (anchor !== -1) children.splice(anchor + 1, 0, this.customHeader);
+			else children.unshift(this.customHeader);
 		} else {
-			// Restore built-in header
 			this.customHeader = undefined;
 			if (isExpandable(this.builtInHeader)) {
 				this.builtInHeader.setExpanded(this.toolOutputExpanded);
-			}
-			if (index !== -1) {
-				this.headerContainer.children[index] = this.builtInHeader;
 			}
 		}
 
@@ -4687,7 +5164,9 @@ export class InteractiveMode {
 	 * with neither capability never had expandable markers).
 	 */
 	private getExpandedEditorText(): string {
-		return expandEditorSubmission(this.editor, this.editor.getText());
+		// One place attaches the working mode's command: every submit path reads the composer here,
+		// so none of them can forget it and none of them can attach it twice.
+		return applyAgentMode(expandEditorSubmission(this.editor, this.editor.getText()), this.agentMode);
 	}
 
 	/**
@@ -4695,6 +5174,7 @@ export class InteractiveMode {
 	 * Pass undefined to restore the default editor.
 	 */
 	private setCustomEditorComponent(factory: EditorFactory | undefined): void {
+		this.hideCommandSurfaces();
 		this.editorComponentFactory = factory;
 		if (!factory && this.editor === this.defaultEditor) return;
 
@@ -4959,11 +5439,14 @@ export class InteractiveMode {
 				this.showError(error instanceof Error ? error.message : String(error)),
 			);
 		});
+		this.defaultEditor.onAction("app.commandPalette.show", () => this.showCommandPalette());
 		this.defaultEditor.onAction("app.model.cycleForward", () => this.cycleModel("forward"));
 		this.defaultEditor.onAction("app.model.cycleBackward", () => this.cycleModel("backward"));
 
 		// Global debug handler on TUI (works regardless of focus)
 		this.ui.onDebug = () => this.handleDebugCommand();
+		this.defaultEditor.onAction("app.agent.cycle", () => this.cycleAgentMode(1));
+		this.defaultEditor.onAction("app.agent.cycleBackward", () => this.cycleAgentMode(-1));
 		this.defaultEditor.onAction("app.model.select", () => this.showModelSelector());
 		this.defaultEditor.onAction("app.history.search", async () => {
 			try {
@@ -5200,11 +5683,56 @@ export class InteractiveMode {
 		) {
 			return undefined;
 		}
+		// Every real user submission takes the welcome block away, however it was submitted.
+		this.dismissStartupCard()
 		return this.optimisticUserEchoes.begin(text);
+	}
+
+	/** Put the title page back: a new session looks exactly like a first launch. */
+	private armTitlePage(): void {
+		if (this.resumedLaunch) return;
+		if (this.startupCardMounted !== undefined) return;
+		this.titlePageUp = true;
+		this.heldHeader = undefined;
+		this.heldWidgets = [];
+		this.startupSpacer = new Spacer(1);
+		this.documentContainer.addChild(this.startupSpacer);
+		if (this.builtInHeader !== undefined) {
+			this.startupCardMounted = this.builtInHeader;
+			this.documentContainer.addChild(this.builtInHeader);
+		}
+		this.ui.requestRender();
+	}
+
+	private dismissStartupCard(): void {
+		const card = this.startupCardMounted
+		if (card === undefined) return
+		this.startupCardMounted = undefined
+		this.titlePageUp = false
+		if (this.startupSpacer !== undefined) {
+			this.documentContainer.removeChild(this.startupSpacer)
+			this.startupSpacer = undefined
+		}
+		this.documentContainer.removeChild(card)
+		this.tipsDismissed = true;
+		this.tipContainer.clear();
+		this.ui.requestRender()
+
+		// Exactly the widgets that arrived while the title page was up, in arrival order.
+		const held = this.heldWidgets
+		this.heldWidgets = []
+		for (const widget of held) this.setExtensionWidget(widget.key, widget.content, widget.options)
+		const header = this.heldHeader
+		this.heldHeader = undefined
+		if (header !== undefined) this.setExtensionHeader(header)
+		this.ui.requestRender()
+		this.ui.requestRender()
 	}
 
 	private setupEditorSubmitHandler(): void {
 		this.defaultEditor.onSubmit = async (text: string, details?: EditorSubmitDetails) => {
+			this.hideCommandSurfaces();
+			this.dismissStartupCard()
 			try {
 				// Capture-then-clear BEFORE any branch: handleFollowUp's non-streaming
 				// path pre-resolves images and hands off here, but slash / extension /
@@ -5306,6 +5834,13 @@ export class InteractiveMode {
 					} finally {
 						hold?.end();
 					}
+					return;
+				}
+				if (text === "/theme" || text.startsWith("/theme ")) {
+					this.editor.setText("");
+					const themeArgument = text.slice("/theme".length).trim();
+					if (themeArgument === "") this.showThemeSelector();
+					else this.handleThemeCommand(themeArgument);
 					return;
 				}
 				if (text === "/hotkeys") {
@@ -5918,8 +6453,10 @@ export class InteractiveMode {
 				this.ui.requestRender();
 				break;
 
-			case "agent_idle":
+			case "agent_idle": {
+				const finishedTurn = !this.agentIdle;
 				this.agentIdle = true;
+				if (finishedTurn) this.playCompletionSound();
 				this.providerErrors?.finish();
 				if (this.pendingUserInputs.length === 0) {
 					this.clearStatusIndicator("working");
@@ -5928,6 +6465,7 @@ export class InteractiveMode {
 				// After the settle-time extension handlers drained, not at agent_settled while they may still run (omo#11419).
 				await this.checkShutdownRequested();
 				break;
+			}
 
 			case "session_recovered":
 				this.showWarning(sanitizeTerminalLabel(event.notice));
@@ -7200,6 +7738,7 @@ export class InteractiveMode {
 	private async shutdown(options?: { fromSignal?: boolean }): Promise<void> {
 		if (this.isShuttingDown) return;
 		this.isShuttingDown = true;
+		this.hideCommandSurfaces();
 		this.mcpMrtrPresentationLifetime?.abort();
 		// Keep signal handlers registered until terminal cleanup has completed.
 		// `signal-exit` checks the listener list during the same SIGTERM/SIGHUP
@@ -7577,11 +8116,65 @@ export class InteractiveMode {
 			});
 		} else if (this.isBashMode) {
 			this.editor.borderColor = theme.getBashModeBorderColor();
+		} else if (isRailComposer(this.editor)) {
+			// The rail is the composer's identity: keep it the accent bar at every thinking level.
+			this.editor.borderColor = (text: string) => theme.fg("accent", text);
 		} else {
 			const level = this.session.thinkingLevel || "off";
 			this.editor.borderColor = theme.getThinkingBorderColor(level);
 		}
 		this.activeStatusIndicator?.invalidate();
+		this.ui.requestRender();
+	}
+
+	/** Tab and Shift+Tab: the input text and the session are left exactly as they were. */
+	private cycleAgentMode(direction: 1 | -1): void {
+		this.agentMode = cycleAgentMode(this.agentMode, direction);
+		if (this.workingPulseTimer !== undefined) {
+			this.stopWorkingPulse();
+			this.startWorkingPulse();
+		}
+		this.ui.requestRender();
+	}
+
+	private workingGlyph(id: AgentModeId): string {
+		return renderWorkingModeFrame(id, Math.max(0, Date.now() - (this.workingStartedAt ?? Date.now())));
+	}
+
+	private startWorkingPulse(): void {
+		if (this.workingPulseTimer !== undefined) return;
+		this.workingPulseTimer = setInterval(() => {
+			if (this.activeStatusIndicator?.kind !== "working") {
+				this.stopWorkingPulse();
+				return;
+			}
+			this.ui.requestRender();
+		}, animationFor(this.agentMode).intervalMs);
+		this.workingPulseTimer.unref?.();
+	}
+
+	private stopWorkingPulse(): void {
+		if (this.workingPulseTimer === undefined) return;
+		clearInterval(this.workingPulseTimer);
+		this.workingPulseTimer = undefined;
+	}
+
+	private composerLeftLabel(): string {
+		const model = this.session.model?.id ?? "";
+		const effort = this.session.thinkingLevel || "off";
+		const parts = [this.agentModeLabel()];
+		if (model !== "") parts.push(`\u001b[0m\u001b[38;5;253m${model}\u001b[0m`);
+		parts.push(`\u001b[0m\u001b[38;5;221m${effort}\u001b[0m`);
+		return `\u001b[0m${parts.join(theme.fg("dim", " · "))}\u001b[0m`;
+	}
+
+	private agentModeLabel(): string {
+		const mode = findAgentMode(this.agentMode);
+		const colour = `\u001b[38;5;${colorFor(mode.id)}m`;
+		return `${colour}${mode.label}\u001b[39m`;
+	}
+
+	private showAgentMode(): void {
 		this.ui.requestRender();
 	}
 
@@ -7630,7 +8223,48 @@ export class InteractiveMode {
 	}
 
 	private toggleToolOutputExpansion(): void {
+		// While the startup card is up, Ctrl+O means "print the self-check into the transcript";
+		// the card itself never grows, so the welcome screen keeps its shape.
+		if (this.startupCardMounted !== undefined) {
+			this.showSelfCheck(true);
+			return;
+		}
 		this.setToolsExpanded(!this.toolOutputExpanded);
+	}
+
+	/** The collapsed self-check rows inside the welcome card. */
+	private selfCheckLines(): string[] {
+		const notices = this.startupNotices;
+		if (notices.length === 0) return ["No startup notices"];
+		// One clean sentence per notice: the raw block can be several paragraphs and a hard cut
+		// mid-word is what left a stray "a" at the end of the card row.
+		const heads = notices
+			.map((notice) => notice.replace(/\s+/gu, " ").trim())
+			.filter((notice) => notice !== "")
+			.slice(0, 3);
+		const hidden = notices.length - heads.length;
+		if (hidden > 0) heads.push(`+${hidden} more`);
+		return heads;
+	}
+
+	/** Startup self-check: one brief row, or the full list the Ctrl+O hint promises. */
+	private showSelfCheck(detailed: boolean): void {
+		const model = this.session.model?.id ?? "no model";
+		const notices = this.startupNotices;
+		const rows: string[] = [];
+		if (detailed) {
+			rows.push(`Self-check · ${this.version} · ${model}`);
+			rows.push(`startup notices: ${notices.length}`);
+			for (const notice of notices.slice(0, 20)) rows.push(`  - ${notice}`);
+			if (notices.length === 0) rows.push("  - none");
+			rows.push(`model catalogs: ${this.session.model === undefined ? "unavailable" : "ready"}`);
+		} else {
+			rows.push(`Self-check · ${this.version} · ${model} · notices ${notices.length}`);
+			rows.push(`Press ${keyText("app.tools.expand")} to print the full check here.`);
+		}
+		this.chatContainer.addChild(new Spacer(1));
+		for (const row of rows) this.chatContainer.addChild(new Text(theme.fg("dim", row), 1, 0));
+		this.ui.requestRender();
 	}
 
 	private setToolsExpanded(expanded: boolean): void {
@@ -7756,6 +8390,14 @@ export class InteractiveMode {
 	}
 
 	showWarning(warningMessage: string): void {
+		// Before the first prompt the startup page is the only thing on screen. Notices belong in
+		// its folded detail, not printed above the welcome block where they bury the brand.
+		if (this.startupCardMounted !== undefined) {
+			this.startupNotices.push(warningMessage);
+			this.builtInHeader?.invalidate();
+			this.ui.requestRender();
+			return;
+		}
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", `Warning: ${warningMessage}`), 1, 0));
 		this.ui.requestRender();
@@ -7893,16 +8535,20 @@ export class InteractiveMode {
 		);
 		this.pendingMessagesContainer.clear();
 		const { steering: steeringMessages, followUp: followUpMessages } = this.getAllQueuedMessages();
+		const queuedBadge = theme.style(" QUEUED ", {
+			bg: theme.colors.accent,
+			fg: { kind: "rgb", r: 0, g: 0, b: 0 },
+		});
+		const queuedRow = (message: string, lane: string): void => {
+			this.pendingMessagesContainer.addChild(new TruncatedText(theme.fg("text", message), 1, 0));
+			this.pendingMessagesContainer.addChild(
+				new TruncatedText(`${queuedBadge} ${theme.fg("dim", lane)}`, 1, 0),
+			);
+		};
 		if (steeringMessages.length > 0 || followUpMessages.length > 0) {
 			this.pendingMessagesContainer.addChild(new Spacer(1));
-			for (const message of steeringMessages) {
-				const text = theme.fg("dim", `Steering: ${message}`);
-				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
-			}
-			for (const message of followUpMessages) {
-				const text = theme.fg("dim", `Follow-up: ${message}`);
-				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
-			}
+			for (const message of steeringMessages) queuedRow(message, "steering");
+			for (const message of followUpMessages) queuedRow(message, "follow-up");
 			const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
 			const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit all queued messages`);
 			this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
@@ -7911,7 +8557,7 @@ export class InteractiveMode {
 		if (this.pendingUserInputs.length > 0 && steeringMessages.length + followUpMessages.length === 0)
 			this.pendingMessagesContainer.addChild(new Spacer(1));
 		for (const input of this.pendingUserInputs) {
-			this.pendingMessagesContainer.addChild(new TruncatedText(theme.fg("dim", `Follow-up: ${input.text}`), 1, 0));
+			queuedRow(input.text, "follow-up");
 		}
 	}
 
@@ -8195,11 +8841,14 @@ export class InteractiveMode {
 		const dispose = this.activeSelectorDispose;
 		this.activeSelectorToken = undefined;
 		this.activeSelectorDispose = undefined;
+		this.activeSelectorComponent = undefined;
+		this.activeSelectorQuery = "";
+		this.activeSelectorSelection = 0;
 		dispose?.();
 	}
 
 	/**
-	 * Shows a selector component in place of the editor.
+	 * Shows a selector component in a centered modal above the composer.
 	 * @param create Factory that receives a `done` callback and returns the component and focus target
 	 */
 	private showSelector(
@@ -8212,13 +8861,12 @@ export class InteractiveMode {
 		const token = {};
 		let dispose: (() => void) | undefined;
 		const done = () => {
-			dispose?.();
 			if (this.activeSelectorToken !== token) return;
 			this.activeSelectorToken = undefined;
 			this.activeSelectorDispose = undefined;
-			this.editorContainer.clear();
-			this.editorContainer.addChild(this.editor);
-			this.ui.setFocus(this.editor);
+			this.activeSelectorComponent = undefined;
+			dispose?.();
+			this.hideCommandPaletteOverlay(true);
 		};
 		const created = create(done);
 		dispose = created.dispose;
@@ -8231,18 +8879,64 @@ export class InteractiveMode {
 		this.lastStatusText = undefined;
 		this.activeSelectorToken = token;
 		this.activeSelectorDispose = dispose;
-		this.editorContainer.clear();
-		this.editorContainer.addChild(created.component);
-		this.ui.setFocus(created.focus);
-		this.ui.requestRender();
+		this.activeSelectorComponent = created.component as typeof this.activeSelectorComponent;
+		this.activeSelectorQuery = this.activeSelectorComponent?.getPaletteView?.(40, 12).query ?? "";
+		this.activeSelectorSelection = this.activeSelectorComponent?.getPaletteView?.(40, 12).selectedRow ?? 0;
+		const palette = new CommandPalette({
+			mode: "palette",
+			title: "Select",
+			flat: true,
+			selectListTheme: getSelectListTheme(),
+			borderStyle: (text) => theme.fg("border", text),
+			searchTextStyle: (text) => theme.fg("dim", text),
+			selectedRowStyle: (text) => theme.style(text, { bg: theme.colors.accent, fg: { kind: "rgb", r: 0, g: 0, b: 0 } }),
+			paletteView: (width, maxRows) => this.resolveSelectorPaletteView(width, maxRows),
+			handlePaletteInput: (data) => {
+				const component = this.activeSelectorComponent;
+				if (!component) return false;
+				if (component.handlePaletteInput) return component.handlePaletteInput(data);
+				component.handleInput?.(data);
+				return true;
+			},
+			handlePaletteMouse: (event) => this.activeSelectorComponent?.handlePaletteMouse?.(event) ?? false,
+			fixedHeight: COMMAND_PALETTE_HEIGHT,
+			close: done,
+			onChanged: () => this.ui.requestRender(),
+		});
+		this.showCommandPaletteComponent(palette, COMMAND_PALETTE_WIDTH, COMMAND_PALETTE_HEIGHT);
+	}
+
+	private resolveSelectorPaletteView(
+		width: number,
+		maxRows: number,
+	): { title: string; query: string; rows: string[]; selectedRow: number; footer?: string[] } | undefined {
+		const component = this.activeSelectorComponent;
+		if (!component) return undefined;
+		const view = component.getPaletteView?.(width, maxRows);
+		if (view !== undefined) return view;
+		const plain = (line: string) => line.replace(/\x1b\[[\d;]*m/gu, "");
+		const rows = component
+			.render(width)
+			.filter((line) => {
+				const text = plain(line).trim();
+				return text !== "" && !/^[─━╭╮╰╯│┌┐└┘├┤┬┴┼▔▁]+$/u.test(text) && !/Enter to|Esc to|Tab to/u.test(text);
+			})
+			.slice(0, maxRows);
+		return { title: "Select", query: "", rows, selectedRow: -1 };
+	}
+
+	private playCompletionSound(): void {
+		const settings = this.settingsManager.getCompletionSoundSettings();
+		playCompletionSound(settings, {
+			...defaultCompletionSoundDeps,
+			writeBell: () => this.ui.terminal.write("\x07"),
+		});
 	}
 
 	private async showSettingsSelector(): Promise<void> {
 		const availableThinkingLevels = this.session.getAvailableThinkingLevels();
-		this.showSelector((done) => {
-			// oxlint-disable-next-line eslint/prefer-const -- a closure reads it; const would throw in the TDZ if that closure ran before the assignment, so the rewrite is reviewed separately
-			let selector: SettingsSelectorComponent | undefined;
-			selector = new SettingsSelectorComponent(
+		const done = (): void => this.hideCommandPaletteOverlay(true);
+		const selector = new SettingsSelectorComponent(
 				{
 					autoCompact: this.session.autoCompactionEnabled,
 					showImages: this.settingsManager.getShowImages(),
@@ -8269,6 +8963,7 @@ export class InteractiveMode {
 					treeFilterMode: this.settingsManager.getTreeFilterMode(),
 					showHardwareCursor: this.settingsManager.getShowHardwareCursor(),
 					showCacheMissNotices: this.settingsManager.getShowCacheMissNotices(),
+					completionSound: this.settingsManager.getCompletionSoundSettings().enabled,
 					defaultProjectTrust: this.settingsManager.getDefaultProjectTrust(),
 					editorPaddingX: this.settingsManager.getEditorPaddingX(),
 					outputPad: this.settingsManager.getOutputPad(),
@@ -8393,6 +9088,9 @@ export class InteractiveMode {
 						this.settingsManager.setShowCacheMissNotices(shown);
 						this.queueChatRebuild();
 					},
+					onCompletionSoundChange: (enabled) => {
+						this.settingsManager.setCompletionSoundEnabled(enabled);
+					},
 					onCollapseChangelogChange: (collapsed) => {
 						this.settingsManager.setCollapseChangelog(collapsed);
 					},
@@ -8413,7 +9111,7 @@ export class InteractiveMode {
 					},
 					onShowHardwareCursorChange: (enabled) => {
 						this.settingsManager.setShowHardwareCursor(enabled);
-						this.ui.setShowHardwareCursor(enabled);
+						this.ui.setShowHardwareCursor(!isRailComposer(this.editor) && enabled);
 					},
 					onEditorPaddingXChange: (padding) => {
 						this.settingsManager.setEditorPaddingX(padding);
@@ -8503,9 +9201,9 @@ export class InteractiveMode {
 						this.ui.requestRender();
 					},
 				},
-			);
-			return { component: selector, focus: selector.getSettingsList() };
-		});
+		);
+		const settingsList = selector.getSettingsList();
+		this.showSelector(() => ({ component: settingsList, focus: settingsList }));
 	}
 
 	private async handleThinkingCommand(searchTerm?: string): Promise<void> {
@@ -8556,20 +9254,20 @@ export class InteractiveMode {
 
 	private async showThinkingSelector(): Promise<void> {
 		const availableLevels = this.session.getAvailableThinkingLevels();
+		const current = this.session.thinkingLevel;
 		this.showSelector((done) => {
-			const selectLevel = (level: ThinkingLevel, persist: boolean) => {
-				this.selectThinkingLevel(level, persist);
-				done();
-			};
 			const selector = new ThinkingSelectorComponent(
-				this.session.thinkingLevel,
+				current,
 				availableLevels,
-				(level) => selectLevel(level, false),
-				() => {
+				(level) => {
+					this.selectThinkingLevel(level, false);
 					done();
-					this.ui.requestRender();
 				},
-				(level) => selectLevel(level, true),
+				done,
+				(level) => {
+					this.selectThinkingLevel(level, true);
+					done();
+				},
 				this.settingsManager.getDefaultThinkingLevel(),
 			);
 			return { component: selector, focus: selector };
@@ -10535,6 +11233,169 @@ export class InteractiveMode {
 		return keyDisplayText(action);
 	}
 
+	/**
+	 * `/theme` on its own opens a picker, the way `/model` does: arrows to move, Enter to take
+	 * the highlighted theme. Moving the highlight applies the theme straight away, so the
+	 * choice is seen before it is committed; Escape restores the one in use.
+	 */
+	private showPalettePicker(options: {
+		title: string;
+		items: () => readonly { value: string; label: string; description?: string }[];
+		onSelect: (value: string) => void;
+		onPreview?: (value: string) => void;
+		onCancel?: () => void;
+		initialQuery?: string;
+		maxVisible?: number;
+		width?: number | `${number}%`;
+		maxHeight?: number;
+	}): { close: () => void; reload: () => void } {
+		this.disposeActiveSelector();
+		const previousVisibility = this.editorContainer.visible;
+		const previousHardwareCursor = this.ui.getShowHardwareCursor();
+		this.editorContainer.visible = false;
+		this.ui.setShowHardwareCursor(false);
+		let closed = false;
+		const close = (cancel: boolean): void => {
+			if (closed) return;
+			closed = true;
+			if (cancel) options.onCancel?.();
+			const selectorActive = this.activeSelectorToken !== undefined;
+			const overlay = this.commandSurfaceOverlay;
+			this.commandSurfaceOverlay = undefined;
+			this.activeSelectorComponent = undefined;
+			overlay?.handle.hide();
+			this.editorContainer.visible = previousVisibility;
+			this.ui.setShowHardwareCursor(previousHardwareCursor);
+			if (!selectorActive) this.ui.setFocus(this.editor as Component);
+			this.fullscreenLayoutRoot?.invalidate?.();
+			this.ui.invalidate();
+			this.ui.requestRender();
+		};
+		const provider = {
+			async getSuggestions(lines: readonly string[]) {
+				const query = (lines[0] ?? "").replace(/^\//u, "").toLowerCase();
+				return {
+					items: options
+						.items()
+						.filter(
+							(item) =>
+								item.label.toLowerCase().includes(query) ||
+								item.value.toLowerCase().includes(query),
+						)
+						.map((item) => ({ value: item.value, label: item.label, ...(item.description ? { description: item.description } : {}) })),
+					prefix: lines[0] ?? "",
+				};
+			},
+		};
+		const palette = new CommandPalette({
+			mode: "palette",
+			title: options.title,
+			flat: true,
+			initialQuery: options.initialQuery ?? "",
+			maxVisible: options.maxVisible ?? 16,
+			selectListTheme: getSelectListTheme(),
+			borderStyle: (text) => theme.fg("border", text),
+			searchTextStyle: (text) => theme.fg("dim", text),
+			selectedRowStyle: (text) =>
+				theme.style(text, { bg: theme.colors.accent, fg: { kind: "rgb", r: 0, g: 0, b: 0 } }),
+			provider,
+			onSelectionChange: options.onPreview,
+			paletteView: (width, maxRows) => this.resolveSelectorPaletteView(width, maxRows),
+			handlePaletteInput: (data) => {
+				const component = this.activeSelectorComponent;
+				if (!component) return false;
+				if (component.handlePaletteInput) return component.handlePaletteInput(data);
+				component.handleInput?.(data);
+				return true;
+			},
+			executeCommand: options.onSelect,
+			close: () => close(true),
+			onChanged: () => this.ui.requestRender(),
+			fixedHeight: options.maxHeight ?? COMMAND_PALETTE_HEIGHT,
+		});
+		this.showCommandPaletteComponent(
+			palette,
+			options.width ?? COMMAND_PALETTE_WIDTH,
+			options.maxHeight ?? COMMAND_PALETTE_HEIGHT,
+		);
+		return { close: () => close(false), reload: () => void palette.reload() };
+	}
+
+	private showCommandPaletteComponent(palette: CommandPalette, width: number | `${number}%` = "55%", maxHeight = 20): void {
+		const previousVisibility = this.editorContainer.visible;
+		this.commandPalettePreviousEditorVisibility = previousVisibility;
+		this.commandPalettePreviousHardwareCursor = this.ui.getShowHardwareCursor();
+		this.editorContainer.visible = false;
+		this.ui.setShowHardwareCursor(false);
+		const handle = this.ui.showOverlay(palette, { width, maxHeight, anchor: "center", scrim: true });
+		this.commandSurfaceOverlay = { handle, component: palette, mode: "palette" };
+		this.ui.setFocus(palette);
+		this.fullscreenLayoutRoot?.invalidate?.();
+		this.ui.invalidate();
+		this.ui.requestRender();
+	}
+
+	private showThemeSelector(): void {
+		const themes = getAvailableThemes();
+		if (themes.length === 0) {
+			this.showWarning("No themes are installed.");
+			return;
+		}
+		const original = this.themeController.getThemeSelection() || SYSTEM_THEME_NAME;
+		this.showPalettePicker({
+			title: "Themes",
+			items: () => themes.map((name) => ({ value: name, label: name, ...(name === original ? { description: "(current)" } : {}) })),
+			onPreview: (value) => this.themeController.preview(value),
+			onSelect: (value) => {
+				this.settingsManager.setTheme(value);
+				this.themeController.applyFromSettings();
+				this.hideCommandPaletteOverlay(true);
+			},
+			onCancel: () => this.themeController.preview(original),
+		});
+	}
+
+	/**
+	 * `/theme` with no argument lists the installed themes without touching anything, and
+	 * `/theme <name>` swaps over. A name that is not installed is reported, never silently
+	 * ignored: the theme decides every colour on screen, so a typo must not pass for a switch.
+	 */
+	private handleThemeCommand(name: string): void {
+		const available = getAvailableThemes();
+		const current = this.themeController.getThemeSelection() || SYSTEM_THEME_NAME;
+		if (name === "") {
+			this.chatContainer.addChild(
+				new Markdown(
+					`**Themes** (current: \`${current}\`)\n\n${available.map((theme) => `- \`${theme}\``).join("\n")}\n\nRun \`/theme <name>\` to switch.`,
+					1,
+					1,
+					this.getMarkdownThemeWithSettings(),
+				),
+			);
+			this.ui.requestRender();
+			return;
+		}
+		if (!available.includes(name)) {
+			this.chatContainer.addChild(
+				new Markdown(
+					`No theme named \`${name}\`. Installed: ${available.map((theme) => `\`${theme}\``).join(", ")}.`,
+					1,
+					1,
+					this.getMarkdownThemeWithSettings(),
+				),
+			);
+			this.ui.requestRender();
+			return;
+		}
+		this.settingsManager.setTheme(name);
+		this.themeController.applyFromSettings();
+		this.ui.requestRender();
+		this.chatContainer.addChild(
+			new Markdown(`Theme switched to \`${name}\`.`, 1, 1, this.getMarkdownThemeWithSettings()),
+		);
+		this.ui.requestRender();
+	}
+
 	private handleHotkeysCommand(): void {
 		// Navigation keybindings
 		const cursorUp = this.getEditorKeyDisplay("tui.editor.cursorUp");
@@ -10849,6 +11710,8 @@ export class InteractiveMode {
 		// The terminal drops working/blocked records only when the process exits; clear before handing it back.
 		this.setProgramStatus(undefined);
 		this.programStatusClosed = true;
+		clearInterval(this.caretBlinkTimer);
+		this.caretBlinkTimer = undefined;
 		this.clearStatusIndicator();
 		this.clearPendingTools();
 		this.stopChatToolAnimations();

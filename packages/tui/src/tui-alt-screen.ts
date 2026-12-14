@@ -175,6 +175,15 @@ export interface TuiAltScreenOptions {
 	wheelScrollLines?: WheelScrollLines;
 	/** Capture mouse events for viewport scrolling and application-owned text selection. */
 	mouse?: boolean;
+	/**
+	 * SGR pair that paints an application-owned drag selection: `start` opens it, `resume` reapplies
+	 * it after any inner escape, and `end` closes it. Reverse video is the default because it is
+	 * always readable; a theme that knows its own colours passes an explicit background instead,
+	 * so the selection does not turn into whatever the terminal does to reversed text.
+	 */
+	selectionStyle?: { readonly start: string; readonly resume: string; readonly end: string };
+	/** Paints the transient toast ("Copied!"); without it the toast falls back to reverse video. */
+	flashStyle?: (message: string) => string;
 	/** Style a non-current transcript search match. */
 	searchMatchStyle?: (text: string) => string;
 	/** Style the current transcript search match. */
@@ -205,6 +214,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	readonly mode = "fullscreen" as const;
 	readonly [VIEWPORT_TUI] = true as const;
 	private previousScreen: string[] = [];
+	private lastFrameWasFullRedraw = false;
 	private lastDocument: string[] = [];
 	private previousScreenWidth = 0;
 	private previousScreenHeight = 0;
@@ -254,6 +264,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private copyOnSelect: boolean;
 	private readonly copySelection?: (text: string) => Promise<boolean | string>;
 
+	private selectionStyle?: { readonly start: string; readonly resume: string; readonly end: string };
 	constructor(
 		terminal: Terminal,
 		showHardwareCursor?: boolean,
@@ -261,6 +272,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		options: TuiAltScreenOptions = {},
 	) {
 		super(terminal, showHardwareCursor, logDirectory);
+		this.selectionStyle = options.selectionStyle;
 		this.implicitDocument = {
 			render: (width) => super.render(width),
 			handleMouse: (event) => super.handleMouse(event),
@@ -270,6 +282,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		};
 		this.implicitScrollView = new ScrollView(this.implicitDocument, { follow: "end", primary: true });
 		this.flashes = new AltScreenFlashContainer(() => this.requestRender());
+		this.flashes.setStyle(options.flashStyle);
 		this.wheelScroll = new WheelScrollAccelerator(options.wheelScrollLines ?? 1);
 		this.mouseEnabled = options.mouse ?? true;
 		this.searchMatchStyle = options.searchMatchStyle ?? ((text) => `\x1b[4m${text}\x1b[24m`);
@@ -1546,8 +1559,17 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		return result;
 	}
 
+	get renderedFullRedraw(): boolean {
+		return this.lastFrameWasFullRedraw;
+	}
+
 	private applySelectionHighlight(text: string): string {
-		let result = "\x1b[7m";
+		const style = this.selectionStyle ?? {
+			start: "\x1b[7m",
+			resume: "\x1b[7m",
+			end: "\x1b[27m",
+		};
+		let result = style.start;
 		let index = 0;
 		while (index < text.length) {
 			const ansi = extractAnsiCode(text, index);
@@ -1557,10 +1579,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				continue;
 			}
 			result += ansi.code;
-			if (ansi.code.endsWith("m")) result += "\x1b[7m";
+			if (ansi.code.endsWith("m")) result += style.resume;
 			index += ansi.length;
 		}
-		return `${result}\x1b[27m`;
+		return `${result}${style.end}`;
 	}
 
 	private applySelection(screen: string[], layout = this.currentLayout): string[] {
@@ -1666,7 +1688,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		let screen = nextLayout.lines.map((line) => line.replace(OSC133_ZONE_PREFIX, ""));
 		screen = this.applySearchHighlights(screen, nextLayout);
 		screen = this.compositeScrollToEndIndicator(screen, nextLayout, width);
-		screen = this.compositeOverlays(screen, width, height);
+		screen = this.compositeOverlays(screen, width, height, nextLayout);
 		if (screen.length > height) screen = screen.slice(screen.length - height);
 		screen = this.applySelection(screen, nextLayout);
 		screen = this.compositeFlashes(screen, width, height);
@@ -1679,6 +1701,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 		const fullRedraw =
 			this.previousScreen.length === 0 || this.previousScreenWidth !== width || this.previousScreenHeight !== height;
+		this.lastFrameWasFullRedraw = fullRedraw;
 		const imagesNeedRedraw = screen.some(
 			(line, row) =>
 				line !== this.previousScreen[row] && (isImageLine(line) || isImageLine(this.previousScreen[row] ?? "")),
@@ -1721,7 +1744,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 		for (let row = 0; row < height; row++) {
 			if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
-			buffer += `\x1b[${row + 1};1H${clearRowsBeforeKittyImages ? "" : "\x1b[2K"}${preparedKittyScreen.lines[row] ?? ""}`;
+			const line = preparedKittyScreen.lines[row] ?? "";
+			// A full-width line overwrites every cell, so erasing it first only blanks the row for the
+			// bytes in between. On an animated row that erase is the whole-line flash users read as a
+			// marquee; only rows that do not cover the width still need the erase.
+		const erase = clearRowsBeforeKittyImages || isImageLine(line) || visibleWidth(line) < width ? "\x1b[2K" : "";
+			buffer += `\x1b[${row + 1};1H${erase}${line}`;
 		}
 
 		if (cursorPos) {

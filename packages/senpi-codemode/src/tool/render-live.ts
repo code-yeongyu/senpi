@@ -29,7 +29,9 @@ export type CellBadges = {
 	readonly streaming?: boolean;
 };
 
-export const LIVE_LINE_PREFIX: PrefixStyle = { prefix: "╶─ ", continuation: "   ", color: "borderAccent" };
+// The thinking toggle owns the expander vocabulary: a minus, in the same warning colour, so a
+// finished cell never reads as a stray "一".
+export const LIVE_LINE_PREFIX: PrefixStyle = { prefix: "- ", continuation: "  ", color: "warning" };
 const FRAME_HEADER_PREFIX: PrefixStyle = { prefix: "╭─ ", continuation: "│  ", color: "borderAccent" };
 const FRAME_INNER_PREFIX: PrefixStyle = { prefix: "│ ", continuation: "│ ", color: "borderMuted" };
 const FRAME_SECTION_PREFIX: PrefixStyle = { prefix: "├─ ", continuation: "│  ", color: "dim" };
@@ -218,7 +220,7 @@ export function renderLiveCellFrame(
 	const codeRows = tail.length === 0 ? LIVE_BODY_ROWS : LIVE_BODY_ROWS - LIVE_TAIL_ROWS;
 	appendLines(lines, liveCodeWindow(cell, environment, codeRows));
 	appendLines(lines, tail);
-	lines.push(style(environment.theme, "borderMuted", "╰─"));
+	lines.push(style(environment.theme, "warning", "╰─"));
 	return lines;
 }
 

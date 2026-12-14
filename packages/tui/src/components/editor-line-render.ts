@@ -1,9 +1,13 @@
 import type { MentionRange } from "../autocomplete.ts";
 
+/** Indexed block cursor: reverse video would take the terminal's own colours (often green here). */
+const CURSOR_BLOCK = "\u001b[48;5;253m\u001b[38;5;235m";
+
 export interface EditorLineCursor {
 	readonly pos: number;
 	readonly marker: string;
 	readonly drawFakeCursor: boolean;
+	readonly drawCursorBlock?: boolean;
 }
 
 /** A keyword-run piece on one row; `runStart` may be negative when the run began on an earlier row. */
@@ -27,8 +31,6 @@ export interface EditorLineRenderResult {
 	/** True when a fake cursor cell was appended past the text (adds one column). */
 	readonly cursorAppended: boolean;
 }
-
-const FAKE_CURSOR_END = "\x1b[7m \x1b[0m";
 
 function clampMentions(mentions: readonly MentionRange[], length: number): MentionRange[] {
 	return mentions
@@ -108,8 +110,9 @@ export function renderEditorLine(input: EditorLineRenderInput): EditorLineRender
 			)
 		: [];
 	const cursorInText = cursor !== undefined && cursor.pos < text.length;
+	const drawCursorBlock = cursor?.drawCursorBlock ?? cursor?.drawFakeCursor ?? false;
 	const cursorGlyph =
-		cursorInText && cursor.drawFakeCursor
+		cursorInText && (drawCursorBlock || cursor.marker !== "")
 			? { start: cursor.pos, end: cursor.pos + input.firstGrapheme(text.slice(cursor.pos)).length }
 			: undefined;
 	const points = cutPoints(text.length, [...mentions, ...clampMentions(keywords, text.length)], cursorGlyph);
@@ -121,7 +124,8 @@ export function renderEditorLine(input: EditorLineRenderInput): EditorLineRender
 		if (cursorInText && from === cursor.pos) out += cursor.marker;
 		const segment = text.slice(from, to);
 		if (cursorGlyph && from === cursorGlyph.start) {
-			out += `\x1b[7m${segment}\x1b[0m`;
+			if (drawCursorBlock) out += `${CURSOR_BLOCK}${segment}\x1b[0m`;
+			else out += segment;
 		} else if (mentions.some((range) => from >= range.start && to <= range.end)) {
 			out += input.mentionStyle(segment);
 		} else if (keywordStyle) {
@@ -134,7 +138,7 @@ export function renderEditorLine(input: EditorLineRenderInput): EditorLineRender
 
 	if (cursor !== undefined && !cursorInText) {
 		out += cursor.marker;
-		if (cursor.drawFakeCursor) return { text: out + FAKE_CURSOR_END, cursorAppended: true };
+		if (drawCursorBlock) return { text: out + `${CURSOR_BLOCK} \x1b[0m`, cursorAppended: true };
 	}
 	return { text: out, cursorAppended: false };
 }

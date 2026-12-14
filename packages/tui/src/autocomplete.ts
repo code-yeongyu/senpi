@@ -272,6 +272,8 @@ export interface SlashCommand {
 	argumentHint?: string;
 	/** Whether picker Enter must wait for arguments. Omitted means: wait only when `argumentHint` is set. */
 	requiresArguments?: boolean;
+	/** Menu order for a bare slash: common commands first, extensions and skills last. */
+	order?: number;
 	// Function to get argument completions for this command
 	// Returns null if no argument completion is available
 	getArgumentCompletions?(argumentPrefix: string): Awaitable<AutocompleteItem[] | null>;

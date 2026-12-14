@@ -33,7 +33,7 @@ describe("footer reasoning level and cycle key (senpi#3090)", () => {
 			reasoning: true,
 			thinkingLevel: "high",
 		});
-		expect(plain).toContain("claude-opus-5-5 • effort high (shift+tab)");
+		expect(plain).toContain("claude-opus-5-5 • effort high (ctrl+t)");
 		expect(plain).not.toContain("claude-opus-5-5:high");
 	});
 
@@ -64,7 +64,7 @@ describe("footer reasoning level and cycle key (senpi#3090)", () => {
 	it("shows `effort off` with the key for a reasoning model at level off", () => {
 		setKeybindings(new KeybindingsManager());
 		const plain = renderPlain(WIDE, { sessionName: "", modelId: "gpt-5.6", reasoning: true, thinkingLevel: "off" });
-		expect(plain).toContain("gpt-5.6 • effort off (shift+tab)");
+		expect(plain).toContain("gpt-5.6 • effort off (ctrl+t)");
 	});
 
 	it("shows nothing new for a model without reasoning", () => {
@@ -91,7 +91,7 @@ describe("footer reasoning level and cycle key (senpi#3090)", () => {
 			usage: { input: 12_345, output: 6_789, cacheRead: 50, cacheWrite: 50, cost: { total: 1.234 } },
 		};
 		const wide = renderPlain(200, options, 2);
-		expect(wide).toContain("(test) claude-opus-5-5 • effort high (shift+tab)");
+		expect(wide).toContain("(test) claude-opus-5-5 • effort high (ctrl+t)");
 
 		const medium = renderPlain(100, options, 2);
 		expect(medium).toContain("(test) claude-opus-5-5:high");
@@ -118,7 +118,7 @@ describe("footer reasoning level and cycle key (senpi#3090)", () => {
 		let hintSeen = false;
 		for (let width = 60; width <= 200; width++) {
 			const plain = renderPlain(width, options, 2);
-			if (!plain.includes("(shift+tab)")) continue;
+			if (!plain.includes("(ctrl+t)")) continue;
 			hintSeen = true;
 			expect(plain, `width ${width}`).toContain("$1.234");
 			expect(plain, `width ${width}`).toContain("CH25.0%");
@@ -166,6 +166,6 @@ describe("footer reasoning level and cycle key (senpi#3090)", () => {
 		const session = createFooterSession({ sessionName: "", modelId: "auto", reasoning: true, thinkingLevel: "high" });
 		Object.assign(session, { routedModel: { model: { id: "gpt-5.6-luna" }, thinkingLevel: "medium" } });
 		const plain = stripAnsi(new FooterComponent(session, createFooterData(1)).render(WIDE)[0] ?? "");
-		expect(plain).toContain("auto → gpt-5.6-luna:medium • effort high (shift+tab)");
+		expect(plain).toContain("auto → gpt-5.6-luna:medium • effort high (ctrl+t)");
 	});
 });

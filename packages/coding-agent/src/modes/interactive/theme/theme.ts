@@ -22,6 +22,7 @@ import {
 	type TerminalColorMode,
 	type TerminalColors,
 	type TextAttributes,
+	visibleWidth,
 } from "@earendil-works/pi-tui";
 import chalk from "chalk";
 import { getCustomThemesDir, getThemesDir } from "../../../config.ts";
@@ -478,16 +479,23 @@ let BUILTIN_THEMES: Record<string, ThemeJson> | undefined;
 function getBuiltinThemes(): Record<string, ThemeJson> {
 	if (!BUILTIN_THEMES) {
 		const themesDir = getThemesDir();
-		const darkPath = path.join(themesDir, "dark.json");
-		const lightPath = path.join(themesDir, "light.json");
-		const grokNightPath = path.join(themesDir, "grok-night.json");
-		const grokDayPath = path.join(themesDir, "grok-day.json");
-		BUILTIN_THEMES = {
-			dark: JSON.parse(fs.readFileSync(darkPath, "utf-8")) as ThemeJson,
-			light: JSON.parse(fs.readFileSync(lightPath, "utf-8")) as ThemeJson,
-			"grok-night": JSON.parse(fs.readFileSync(grokNightPath, "utf-8")) as ThemeJson,
-			"grok-day": JSON.parse(fs.readFileSync(grokDayPath, "utf-8")) as ThemeJson,
-		};
+		const themes: Record<string, ThemeJson> = {};
+		// Ship every theme file as a built-in, keyed by file name; skip the schema and unparsable files.
+		for (const file of fs.readdirSync(themesDir).sort()) {
+			if (!file.endsWith(".json") || file === "theme-schema.json") {
+				continue;
+			}
+			const themePath = path.join(themesDir, file);
+			try {
+				themes[file.slice(0, -".json".length)] = parseThemeJsonContent(
+					themePath,
+					fs.readFileSync(themePath, "utf-8"),
+				);
+			} catch {
+				// Invalid theme files are not offered as built-ins.
+			}
+		}
+		BUILTIN_THEMES = themes;
 	}
 	return BUILTIN_THEMES;
 }
@@ -513,8 +521,9 @@ export function getAvailableThemesWithPaths(): ThemeInfo[] {
 		result.push(themeInfo);
 	};
 
-	// Built-in themes. The system theme is generated, so it has no file.
-	addTheme({ name: SYSTEM_THEME_NAME, path: undefined });
+	// Built-in themes. The system theme is generated unless the user overrides it with system.json.
+	const systemOverride = path.join(getCustomThemesDir(), `${SYSTEM_THEME_NAME}.json`);
+	addTheme({ name: SYSTEM_THEME_NAME, path: fs.existsSync(systemOverride) ? systemOverride : undefined });
 	for (const name of Object.keys(getBuiltinThemes())) {
 		addTheme({ name, path: path.join(themesDir, `${name}.json`) });
 	}
@@ -666,8 +675,11 @@ export function loadThemeFromPath(themePath: string, mode?: TerminalColorMode): 
 }
 
 function loadTheme(name: string, mode?: TerminalColorMode): Theme {
-	// The system theme name is reserved: it takes precedence over custom themes of the same name.
-	if (name === SYSTEM_THEME_NAME) return createSystemTheme(mode);
+	if (name === SYSTEM_THEME_NAME) {
+		const override = path.join(getCustomThemesDir(), `${SYSTEM_THEME_NAME}.json`);
+		if (fs.existsSync(override)) return loadThemeFromPath(override, mode);
+		return createSystemTheme(mode);
+	}
 	const registeredTheme = registeredThemes.get(name);
 	if (registeredTheme) {
 		return registeredTheme;
@@ -1210,6 +1222,19 @@ export function getSelectListTheme(): SelectListTheme {
 		description: (text: string) => theme.fg("muted", text),
 		scrollInfo: (text: string) => theme.fg("muted", text),
 		noMatch: (text: string) => theme.fg("muted", text),
+		// The reference palette marks the active row with a filled band and puts the command and its
+		// description on the same line in two columns; the arrow must stay inside the band so the
+		// selection remains visible on themes whose selected background resolves to default.
+		renderRow: ({ prefix, primary, description, isSelected, width }) => {
+			const row = `${prefix}${primary}${description ?? ""}`;
+			if (isSelected) {
+				const fill = " ".repeat(Math.max(0, width - visibleWidth(row)));
+				return theme.bg("selectedBg", theme.bold(theme.fg("text", `${row}${fill}`)));
+			}
+			// Only the selected row spans the full width: unselected rows keep their natural
+			// length so callers that join or re-measure them (settings submenus) stay unpadded.
+			return `${prefix}${theme.fg("text", primary)}${theme.fg("muted", description ?? "")}`;
+		},
 	};
 }
 
@@ -1235,7 +1260,7 @@ export function getSettingsListTheme(): SettingsListTheme {
 		label: (text: string, selected: boolean) => (selected ? theme.fg("accent", text) : text),
 		value: (text: string, selected: boolean) => (selected ? theme.fg("accent", text) : theme.fg("muted", text)),
 		description: (text: string) => theme.fg("dim", text),
-		cursor: theme.fg("accent", "→ "),
+		cursor: theme.fg("accent", "❯ "),
 		hint: (text: string) => theme.fg("dim", text),
 	};
 }

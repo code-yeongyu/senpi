@@ -2,6 +2,7 @@ import assert from "node:assert";
 import { describe, it } from "node:test";
 import type { AutocompleteProvider } from "../src/autocomplete.ts";
 import { Editor, type EditorTheme } from "../src/components/editor.ts";
+import { renderEditorLine } from "../src/components/editor-line-render.ts";
 import { TUI } from "../src/tui.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
@@ -21,6 +22,39 @@ async function flushAutocomplete(): Promise<void> {
  * autocomplete/slash list that the private createAutocompleteList() builds.
  */
 describe("Editor autocomplete renderRow threading", () => {
+	it("keeps a zero-width cursor marker without drawing a second cursor block", () => {
+		const marker = "\x1b_pi:c\x07";
+		const rendered = renderEditorLine({
+			text: "/a",
+			mentions: [],
+			mentionStyle: (text) => text,
+			cursor: { pos: 2, marker, drawFakeCursor: true, drawCursorBlock: false },
+			firstGrapheme: (text) => [...text][0] ?? "",
+		});
+
+		assert.strictEqual(rendered.text, `/a${marker}`);
+		assert.strictEqual(rendered.cursorAppended, false);
+		const blockSuppressed = renderEditorLine({
+			text: "/a",
+			mentions: [],
+			mentionStyle: (text) => text,
+			cursor: { pos: 2, marker, drawFakeCursor: true, drawCursorBlock: false },
+			firstGrapheme: (text) => [...text][0] ?? "",
+		});
+		assert.strictEqual(blockSuppressed.text.includes("\x1b[48;5;253m"), false);
+		assert.strictEqual(blockSuppressed.text, `/a${marker}`);
+		assert.strictEqual(blockSuppressed.cursorAppended, false);
+		const inText = renderEditorLine({
+			text: "/a",
+			mentions: [],
+			mentionStyle: (text) => text,
+			cursor: { pos: 1, marker, drawFakeCursor: true, drawCursorBlock: false },
+			firstGrapheme: (text) => [...text][0] ?? "",
+		});
+		assert.strictEqual(inText.text, `/\x1b_pi:c\x07a`);
+		assert.strictEqual(inText.cursorAppended, false);
+	});
+
 	it("routes the editor theme's selectList renderRow into the slash autocomplete list", async () => {
 		const editorTheme: EditorTheme = {
 			borderColor: (text) => text,

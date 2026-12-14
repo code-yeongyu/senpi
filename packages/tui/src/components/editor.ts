@@ -291,6 +291,14 @@ export interface EditorTheme {
 export interface EditorOptions {
 	paddingX?: number;
 	autocompleteMaxVisible?: number;
+	/**
+	 * Opt-in: the slash command-name list is rendered by an overlay the owner
+	 * anchors above the editor, instead of as rows inside the editor. Every
+	 * other completion (files, `@`/`$` mentions, slash arguments) stays inline.
+	 */
+	externalSlashMenu?: boolean;
+	/** Lets the owner open a secondary command surface for a namespace such as `skill:`. */
+	onSlashNamespaceSelect?: (value: string) => boolean;
 	/** Test seam for terminal-specific input normalization. */
 	terminalEnvironment?: NodeJS.ProcessEnv;
 	terminalPlatform?: NodeJS.Platform;
@@ -382,6 +390,37 @@ export class Editor implements Component, Focusable {
 
 	// Border color (can be changed dynamically)
 	public borderColor: (str: string) => string;
+	/** Draw the four sides as a rounded box, the way the host's composer looks. */
+	public boxed = false;
+	/** A thick rail down the left edge only, the way the OpenCode composer reads. */
+	public rail = false;
+	/** Rows the composer keeps even when empty, so it reads as a text area. */
+	public minRows = 1;
+	/** Host-driven blink phase: false hides the painted caret for one tick. */
+	public cursorVisible = true;
+	public cursorBlockVisible?: boolean;
+	/** Background for the rail rows: one shade lighter than the transcript behind them. */
+	public railBackground?: string;
+	/** Columns of page background kept between the rail band and the pane's right edge. */
+	public railRightGap = 0;
+	/** Default foreground for the rail rows: unstyled text would take the terminal's own colour. */
+	public railForeground?: string;
+	/**
+	 * Drawn at the start of the first content row as part of the same line, so the frame, the
+	 * wrapping width and the cursor all agree. Overlaying it afterwards eats the frame.
+	 */
+	public prompt?: () => string;
+	/** Shown in the first row while the composer is empty; never part of the value. */
+	public placeholder?: () => string;
+	/**
+	 * One extra row inside the frame, under the text: where the host says which mode the composer
+	 * is in. Inside, because the frame is the composer and a line below it reads as unrelated.
+	 */
+	public footerLine?: () => string;
+	/** Right-hand text of that same row: counts and shortcuts, the way the host composer reads. */
+	public footerRight?: () => string;
+	/** Left-hand text of the counts row: where the session runs, shown while idle. */
+	public footerBottomLeft?: () => string;
 
 	// Autocomplete support
 	private autocompleteProvider?: AutocompleteProvider;
@@ -467,6 +506,16 @@ export class Editor implements Component, Focusable {
 	 */
 	public restoreAttachmentState?: (state: unknown) => void;
 	public disableSubmit: boolean = false;
+	/**
+	 * When true, the slash command-name list is not appended to render() output;
+	 * the owner draws it with {@link renderExternalSlashMenu}. Input handling,
+	 * filtering and selection stay exactly the same.
+	 */
+	public externalSlashMenu: boolean;
+	/** Fired when the external slash menu opens, changes owner visibility, or closes. */
+	public onSlashMenuChange?: (visible: boolean) => void;
+	/** Called for a slash namespace selection; true means the owner takes over with a secondary surface. */
+	public onSlashNamespaceSelect?: (value: string) => boolean;
 
 	constructor(tui: TUI, theme: EditorTheme, options: EditorOptions = {}) {
 		this.tui = tui;
@@ -479,6 +528,8 @@ export class Editor implements Component, Focusable {
 		this.terminalSocketExists = options.terminalSocketExists;
 		const maxVisible = options.autocompleteMaxVisible ?? 5;
 		this.autocompleteMaxVisible = Number.isFinite(maxVisible) ? Math.max(3, Math.min(20, Math.floor(maxVisible))) : 5;
+		this.externalSlashMenu = options.externalSlashMenu === true;
+		this.onSlashNamespaceSelect = options.onSlashNamespaceSelect;
 	}
 
 	/** Segment text with marker awareness, only merging exact canonical markers. */
@@ -688,13 +739,21 @@ export class Editor implements Component, Focusable {
 	}
 
 	protected renderTopBorder(width: number, hiddenLineCount: number): string {
-		const border = hiddenLineCount > 0 ? createScrollBorder("↑", hiddenLineCount, width) : "─".repeat(width);
-		return this.borderColor(border);
+		if (!this.boxed) {
+			const border = hiddenLineCount > 0 ? createScrollBorder("↑", hiddenLineCount, width) : "─".repeat(width);
+			return this.borderColor(border);
+		}
+		const inner = hiddenLineCount > 0 ? createScrollBorder("↑", hiddenLineCount, width - 2) : "─".repeat(width - 2);
+		return `╭${this.borderColor(inner)}╮`;
 	}
 
 	protected renderBottomBorder(width: number, hiddenLineCount: number): string {
-		const border = hiddenLineCount > 0 ? createScrollBorder("↓", hiddenLineCount, width) : "─".repeat(width);
-		return this.borderColor(border);
+		if (!this.boxed) {
+			const border = hiddenLineCount > 0 ? createScrollBorder("↓", hiddenLineCount, width) : "─".repeat(width);
+			return this.borderColor(border);
+		}
+		const inner = hiddenLineCount > 0 ? createScrollBorder("↓", hiddenLineCount, width - 2) : "─".repeat(width - 2);
+		return `╰${this.borderColor(inner)}╯`;
 	}
 
 	private keywordRangesByLine(highlight: EditorKeywordHighlight): Map<number, EditorKeywordRange[]> {
@@ -706,9 +765,19 @@ export class Editor implements Component, Focusable {
 	}
 
 	render(width: number): string[] {
+		// A parent can offer more columns than the window has (a side panel is laid out first);
+		// without the clamp the frame's right edge falls off the screen.
+		const columns = this.tui.terminal.columns;
+		if (columns > 0) width = Math.min(width, columns);
+		// The rail keeps a page-coloured gap on its right so a terminal pre-edit shift lands there
+		// instead of in the side panel; the wrapping width follows, applied before layout.
+		if (this.rail) width = Math.max(4, width - 4 - this.railRightGap);
 		const maxPadding = Math.max(0, Math.floor((width - 1) / 2));
 		const paddingX = Math.min(this.paddingX, maxPadding);
-		const contentWidth = Math.max(1, width - paddingX * 2);
+		const frame = this.boxed ? 2 : this.rail ? 2 : 0;
+		const promptText = this.prompt?.() ?? "";
+		const promptWidth = promptText === "" ? 0 : visibleWidth(promptText) + 1;
+		const contentWidth = Math.max(1, width - paddingX * 2 - frame - promptWidth);
 
 		// Layout width: with padding the cursor can overflow into it,
 		// without padding we reserve 1 column for the cursor.
@@ -747,15 +816,23 @@ export class Editor implements Component, Focusable {
 		const leftPadding = " ".repeat(paddingX);
 		const rightPadding = leftPadding;
 
-		// Render top border (with scroll indicator if scrolled down)
-		result.push(this.renderTopBorder(width, this.scrollOffset));
+		if (!this.rail) result.push(this.renderTopBorder(width, this.scrollOffset));
+
+		if (this.rail) {
+			const pad = `  ${this.railBackground ?? ""}${this.borderColor("▌ ")}${" ".repeat(Math.max(0, width - 2))}\x1b[49m`;
+			result.push(pad);
+		}
 
 		// Render each visible layout line
 		// Emit hardware cursor marker when focused so TUI can position the
 		// hardware cursor for IME candidate-window placement even while
 		// autocomplete (e.g. slash-command menu) is visible.
 		const emitCursorMarker = this.focused;
-		const drawFakeCursor = !this.tui.getShowHardwareCursor();
+		// The rail draws the caret itself: hardware-cursor positioning is unreliable in some
+		// terminals the standalone runs in, and a missing caret reads as a broken input.
+		// The caret is painted and toggled by the host: a terminal cursor is hidden by this TUI's
+		// own render loop, so blinking has to be driven from here (the way OpenCode's renderer does).
+		const drawFakeCursor = !this.tui.getShowHardwareCursor() && this.cursorVisible !== false;
 
 		const mentionStyle = this.theme.mention;
 		const mentionRangesByLine = new Map<number, readonly MentionRange[]>();
@@ -787,10 +864,18 @@ export class Editor implements Component, Focusable {
 			let cursorInPadding = false;
 
 			// Hardware cursor marker (zero-width, emitted before fake cursor for IME positioning)
-			const cursor =
-				layoutLine.hasCursor && layoutLine.cursorPos !== undefined
-					? { pos: layoutLine.cursorPos, marker: emitCursorMarker ? CURSOR_MARKER : "", drawFakeCursor }
-					: undefined;
+		const cursor =
+			layoutLine.hasCursor && layoutLine.cursorPos !== undefined
+				? {
+						pos: layoutLine.cursorPos,
+						marker: emitCursorMarker ? CURSOR_MARKER : "",
+						drawFakeCursor,
+						drawCursorBlock:
+							this.cursorBlockVisible === undefined
+								? drawFakeCursor
+								: drawFakeCursor && this.cursorBlockVisible,
+					}
+				: undefined;
 			const rendered = renderEditorLine({
 				text: layoutLine.text,
 				mentions: mentionRangesFor(layoutLine),
@@ -813,17 +898,58 @@ export class Editor implements Component, Focusable {
 			const padding = " ".repeat(Math.max(0, contentWidth - lineVisibleWidth));
 			const lineRightPadding = cursorInPadding ? rightPadding.slice(1) : rightPadding;
 
-			// Render the line (no side borders, just horizontal lines above and below)
-			result.push(`${leftPadding}${displayText}${padding}${lineRightPadding}`);
+			const lead = layoutLine === visibleLines[0] && this.scrollOffset === 0 ? promptText : "";
+			const emptyBody = this.state.lines.length === 1 && (this.state.lines[0] ?? "") === "";
+			let body = `${leftPadding}${lead === "" ? "" : `${lead} `}${displayText}${padding}${lineRightPadding}`;
+			if (this.rail) {
+				const fg = this.railForeground ?? "";
+				body = body.trimStart();
+				const bg = this.railBackground ?? "";
+				// Any reset inside the body drops the rail's background, so it is re-applied after
+				// each one; otherwise the row's tint stops at the first styled fragment.
+				const painted = bg === "" ? body : body.replaceAll("\x1b[0m", `\x1b[0m${bg}`);
+				result.push(`  ${bg}${this.borderColor("▌ ")}${fg}${painted}\x1b[39m\x1b[49m`);
+			}
+			else result.push(this.boxed ? `│${body}│` : body);
 		}
 
-		// Render bottom border (with scroll indicator if more content below)
-		const linesBelow = layoutLines.length - (this.scrollOffset + visibleLines.length);
-		result.push(this.renderBottomBorder(width, linesBelow));
+		// A text area, not a single line: keep the rail tall even while the value is empty.
+		if (this.rail) {
+			while (result.length < this.minRows) {
+				const blank = " ".repeat(Math.max(0, width - 2));
+				result.push(`  ${this.railBackground ?? ""}${this.borderColor("▌")} ${blank}\x1b[49m`);
+			}
+		}
 
-		// Add autocomplete list if active
+		if (this.footerLine !== undefined) {
+			const bg = this.railBackground ?? "";
+			const railRow = (content: string, tinted: boolean) =>
+				this.rail
+					? `  ${tinted ? bg : ""}${this.borderColor("▌ ")}${content.replaceAll("\x1b[0m", tinted ? `\x1b[0m${bg}` : "\x1b[0m")}\x1b[39m\x1b[49m`
+					: content;
+			result.push(railRow(`${" ".repeat(Math.max(0, contentWidth))}`, true));
+			const left = this.footerLine();
+			result.push(
+				railRow(`${leftPadding}${left}${" ".repeat(Math.max(1, contentWidth - visibleWidth(left)))}${rightPadding}`, true),
+			);
+			result.push(railRow(" ".repeat(Math.max(0, contentWidth)), true));
+			const right = this.footerRight?.() ?? "";
+			const bottomLeft = this.footerBottomLeft?.() ?? "";
+			if (right !== "" || bottomLeft !== "") {
+				const gap = Math.max(1, width - visibleWidth(bottomLeft) - visibleWidth(right));
+				result.push(`  ${bottomLeft}${" ".repeat(gap)}${right}`);
+			}
+		}
+
+		if (!this.rail) {
+			const linesBelow = layoutLines.length - (this.scrollOffset + visibleLines.length);
+			result.push(this.renderBottomBorder(width, linesBelow));
+		}
+
+		// Add autocomplete list if active. The slash command-name list can live in an
+		// owner-anchored overlay instead; it then occupies no editor rows at all.
 		this.renderedAutocompleteHeight = 0;
-		if (this.autocompleteState && this.autocompleteList) {
+		if (this.autocompleteState && this.autocompleteList && !this.isExternalSlashMenuActive()) {
 			const autocompleteResult = this.autocompleteList.render(contentWidth);
 			this.renderedAutocompleteHeight = autocompleteResult.length;
 			for (const line of autocompleteResult) {
@@ -846,10 +972,11 @@ export class Editor implements Component, Focusable {
 		) {
 			const maxPadding = Math.max(0, Math.floor((event.width - 1) / 2));
 			const paddingX = Math.min(this.paddingX, maxPadding);
-			const contentWidth = Math.max(1, event.width - paddingX * 2);
+			const frame = this.boxed ? 2 : 0;
+			const contentWidth = Math.max(1, event.width - paddingX * 2 - frame);
 			const result = this.autocompleteList.handleMouse?.({
 				...event,
-				x: event.x - paddingX,
+				x: event.x - paddingX - (this.boxed ? 1 : 0),
 				y: event.y - autocompleteStartRow,
 				width: contentWidth,
 				height: this.renderedAutocompleteHeight,
@@ -873,7 +1000,7 @@ export class Editor implements Component, Focusable {
 		const chunk = logicalLine.slice(visualLine.startCol, chunkEnd);
 		const maxPadding = Math.max(0, Math.floor((event.width - 1) / 2));
 		const paddingX = Math.min(this.paddingX, maxPadding);
-		const targetColumn = Math.max(0, event.x - paddingX);
+		const targetColumn = Math.max(0, event.x - paddingX - (this.boxed ? 1 : 0));
 		let visibleColumn = 0;
 		let targetIndex = chunk.length;
 		let lastGraphemeIndex = 0;
@@ -994,6 +1121,11 @@ export class Editor implements Component, Focusable {
 				const selected = this.autocompleteList.getSelectedItem();
 				if (selected && this.autocompleteProvider) {
 					const drillsIntoNamespace = this.isSlashNamespaceSelection(selected.value);
+					if (drillsIntoNamespace && this.onSlashNamespaceSelect?.(selected.value) === true) {
+						this.cancelAutocomplete();
+						if (this.onChange) this.onChange(this.getText());
+						return;
+					}
 					this.pushUndoSnapshot();
 					this.lastAction = null;
 					const result = this.autocompleteProvider.applyCompletion(
@@ -1021,6 +1153,11 @@ export class Editor implements Component, Focusable {
 				const selected = this.autocompleteList.getSelectedItem();
 				if (selected && this.autocompleteProvider) {
 					const drillsIntoNamespace = this.isSlashNamespaceSelection(selected.value);
+					if (drillsIntoNamespace && this.onSlashNamespaceSelect?.(selected.value) === true) {
+						this.cancelAutocomplete();
+						if (this.onChange) this.onChange(this.getText());
+						return;
+					}
 					this.pushUndoSnapshot();
 					this.lastAction = null;
 					const result = this.autocompleteProvider.applyCompletion(
@@ -1580,6 +1717,11 @@ export class Editor implements Component, Focusable {
 
 		if (this.onChange) {
 			this.onChange(this.getText());
+		}
+
+		if (this.externalSlashMenu && this.autocompleteState === "regular" && this.autocompletePrefix.startsWith("/")) {
+			this.updateAutocomplete();
+			return;
 		}
 
 		// Check if we should trigger or update autocomplete
@@ -2818,6 +2960,11 @@ export class Editor implements Component, Focusable {
 		}
 
 		this.autocompleteState = state;
+		this.notifySlashMenuChange();
+	}
+
+	private notifySlashMenuChange(): void {
+		if (this.externalSlashMenu) this.onSlashMenuChange?.(this.isExternalSlashMenuActive());
 	}
 
 	private cancelAutocompleteRequest(): void {
@@ -2836,6 +2983,7 @@ export class Editor implements Component, Focusable {
 		this.autocompleteItems = [];
 		this.autocompletePrefix = "";
 		this.autocompleteListSnapshot = undefined;
+		this.notifySlashMenuChange();
 	}
 
 	private isAutocompleteListStale(): boolean {
@@ -2874,6 +3022,44 @@ export class Editor implements Component, Focusable {
 	private isCursorPastAnyToken(): boolean {
 		const before = (this.state.lines[this.state.cursorLine] || "").slice(0, this.state.cursorCol);
 		return /\s$/u.test(before) && !this.isInSlashCommandContext(before);
+	}
+
+	/**
+	 * True when the current autocomplete is the slash command-name list: the
+	 * token starts the first line with `/`, contains no path separator, and the
+	 * provider treats it as a command name (not `/command <argument>`).
+	 */
+	private isSlashCommandMenuActive(): boolean {
+		if (!this.autocompleteState || !this.autocompleteList) return false;
+		const prefix = this.autocompletePrefix;
+		if (!prefix.startsWith("/") || prefix.slice(1).includes("/")) return false;
+		if (!this.isSlashMenuAllowed()) return false;
+		const line = this.state.lines[this.state.cursorLine] ?? "";
+		const beforePrefix = line.slice(0, Math.max(0, this.state.cursorCol - prefix.length));
+		return beforePrefix.trim() === "";
+	}
+
+	/** True when the external slash menu should be on screen. */
+	public isExternalSlashMenuActive(): boolean {
+		return this.externalSlashMenu && this.isSlashCommandMenuActive();
+	}
+
+	/**
+	 * The visible slash command-name list, for an owner that draws it in an
+	 * overlay above the editor. Undefined when no such list is open.
+	 */
+	public renderExternalSlashMenu(width: number): string[] | undefined {
+		if (!this.isExternalSlashMenuActive() || !this.autocompleteList) return undefined;
+		return this.autocompleteList.render(Math.max(1, Math.floor(width)));
+	}
+
+	/**
+	 * Forward a mouse event from the owner's overlay into the same SelectList the
+	 * inline menu uses. Coordinates are already relative to the overlay.
+	 */
+	public handleExternalSlashMenuMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (!this.isExternalSlashMenuActive() || !this.autocompleteList) return undefined;
+		return this.autocompleteList.handleMouse?.(event);
 	}
 
 	private updateAutocomplete(): void {

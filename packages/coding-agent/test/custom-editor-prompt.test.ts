@@ -28,13 +28,13 @@ describe("CustomEditor prompt marker", () => {
 
 		const rendered = editor.render(12);
 		const plainRows = rendered.map(plain);
-		const promptRow = plainRows.find((row) => row.includes("❯"));
+		const promptRow = plainRows.find((row) => row.includes("abcdefghij"));
 		const wrappedRow = plainRows.find((row) => row.includes("ij"));
 
 		expect(editor.getPaddingX()).toBe(0);
-		expect(rendered.join("").split("❯")).toHaveLength(2);
-		expect(promptRow?.indexOf("a")).toBeGreaterThan(0);
-		expect(wrappedRow?.indexOf("i")).toBe(promptRow?.indexOf("a"));
+		expect(rendered.join("").split("❯")).toHaveLength(1);
+		expect(promptRow?.indexOf("a")).toBeGreaterThanOrEqual(0);
+		expect(wrappedRow?.indexOf("i")).toBe(8);
 		expect(rendered.every((line) => visibleWidth(line) <= 12)).toBe(true);
 	});
 

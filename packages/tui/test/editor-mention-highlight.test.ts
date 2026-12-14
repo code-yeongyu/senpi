@@ -54,7 +54,7 @@ describe("Editor skill mention highlight", () => {
 
 		const line = editor.render(80)[1] ?? "";
 
-		assert.ok(line.includes(`${styled("$debug")}\x1b[7mg\x1b[0m${styled("ing")}`), JSON.stringify(line));
+		assert.ok(line.includes(`${styled("$debug")}\x1b[48;5;253m\x1b[38;5;235mg\x1b[0m${styled("ing")}`), JSON.stringify(line));
 	});
 
 	it("styles a mention on every logical line and across wrap chunks", () => {

@@ -60,6 +60,12 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 
 	const syncWidget = (ctx: ExtensionContext, completedTasks: readonly TodoCompletionTransition[] = []): void => {
 		const model = getTodoWidgetModel(currentState.phases, { working: isSessionWorking() });
+		// With the sidebar visible the list already has a home there; the todowrite card in the
+		// transcript is the scrolling record, so a pinned copy would only repeat it.
+		if (process.env.OMO_SIDE_PANEL === "1") {
+			ctx.ui.setWidget("todo-sidebar", undefined);
+			return;
+		}
 		ctx.ui.setWidget(
 			"todo-sidebar",
 			model ? (tui, theme) => new TodoWidgetComponent(tui, theme, model, completedTasks) : undefined,

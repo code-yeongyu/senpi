@@ -9,6 +9,8 @@ import {
 	visibleWidth,
 } from "@earendil-works/pi-tui";
 import type { AppKeybinding, KeybindingsManager } from "../../../core/keybindings.ts";
+
+import { theme } from "../theme/theme.ts"
 import type { StatusIndicator } from "./status-indicator.ts";
 
 export type CustomEditorOptions = EditorOptions & {
@@ -30,6 +32,12 @@ export class CustomEditor extends Editor {
 	private workingStatusIndicator: StatusIndicator | undefined;
 	private replyLabel: string | undefined;
 	public readonly embedWorkingStatus: boolean;
+	/** Supplied by the host: the working mode, drawn inside the composer's own frame. */
+	public modeLabel?: () => string;
+	/** Supplied by the host: counts and shortcuts, right-aligned on the same row. */
+	public composeRightLabel?: () => string;
+	/** Supplied by the host: the project path, left-aligned on the counts row. */
+	public composeBottomLeft?: () => string;
 	public actionHandlers: Map<AppKeybinding, () => void> = new Map();
 
 	// Special handlers that can be dynamically replaced
@@ -41,7 +49,7 @@ export class CustomEditor extends Editor {
 
 	constructor(tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager, options?: CustomEditorOptions) {
 		const configuredPaddingX = configuredPadding(options?.paddingX);
-		const promptPaddingX = Math.max(2, configuredPaddingX);
+		const promptPaddingX = configuredPaddingX;
 		super(tui, theme, { ...options, paddingX: promptPaddingX });
 		this.keybindings = keybindings;
 		this.configuredPaddingX = configuredPaddingX;
@@ -55,16 +63,19 @@ export class CustomEditor extends Editor {
 
 	override setPaddingX(padding: number): void {
 		this.configuredPaddingX = configuredPadding(padding);
-		this.promptPaddingX = Math.max(2, this.configuredPaddingX);
+		this.promptPaddingX = this.configuredPaddingX;
 		super.setPaddingX(this.promptPaddingX);
 	}
 
 	override render(width: number): string[] {
-		const lines = super.render(width);
-		if (width < 5 || lines[0]?.includes("↑")) return lines;
-		return lines.map((line, index) =>
-			index === 1 ? `${this.borderColor("❯")} ${line.slice(this.promptPaddingX)}` : line,
-		);
+		// The prompt is drawn by the editor itself, inside the frame and inside the wrapping width;
+		// painting it over the rendered row used to eat the left wall of that row.
+		// No glyph: the terminal's own cursor is the caret, so it blinks instead of a fixed mark.
+		this.prompt = () => "";
+		this.footerLine = () => this.modeLabel?.() ?? "";
+		this.footerRight = () => this.composeRightLabel?.() ?? "";
+		this.footerBottomLeft = () => this.composeBottomLeft?.() ?? "";
+		return super.render(width);
 	}
 
 	setWorkingStatusIndicator(indicator: StatusIndicator | undefined): void {

@@ -29,7 +29,9 @@ describe("Windows keybinding defaults", () => {
 		);
 		expect(KEYBINDINGS["tui.altScreen.search"].defaultKeys).toBe(windowsKeybindings ? "ctrl+f" : "ctrl+shift+f");
 		expect(KEYBINDINGS["app.message.followUp"].defaultKeys).toBe(windowsKeybindings ? "ctrl+q" : "alt+enter");
-		expect(KEYBINDINGS["app.model.cycleBackward"].defaultKeys).toBe(windowsKeybindings ? "alt+p" : "shift+ctrl+p");
+		expect(KEYBINDINGS["app.commandPalette.show"].defaultKeys).toBe("ctrl+p");
+		expect(KEYBINDINGS["app.model.cycleForward"].defaultKeys).toBe("alt+m");
+		expect(KEYBINDINGS["app.model.cycleBackward"].defaultKeys).toBe("alt+shift+m");
 		expect(KEYBINDINGS["tui.editor.undo"].defaultKeys).toBe(
 			nativeWindows ? "ctrl+z" : windowsKeybindings ? "alt+z" : "ctrl+-",
 		);

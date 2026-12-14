@@ -9,6 +9,7 @@ import {
 	matchesKey,
 	Spacer,
 	Text,
+	truncateToWidth,
 } from "@earendil-works/pi-tui";
 import { getModelSearchText } from "../model-search.ts";
 import { theme } from "../theme/theme.ts";
@@ -96,6 +97,7 @@ export class ScopedModelsSelectorComponent extends Container implements Focusabl
 	private maxVisible = 8;
 	private isDirty = false;
 	private refreshStatusText?: Text;
+	private refreshStatusMessage?: string;
 
 	get focused(): boolean {
 		return this._focused;
@@ -158,6 +160,7 @@ export class ScopedModelsSelectorComponent extends Container implements Focusabl
 	}
 
 	setRefreshStatus(message: string, kind: "muted" | "success" | "warning"): void {
+		this.refreshStatusMessage = message;
 		// Every line of a multi-line status (one row per failed provider) keeps the status indent.
 		const indented = message
 			.split("\n")
@@ -353,5 +356,39 @@ export class ScopedModelsSelectorComponent extends Container implements Focusabl
 
 	getSearchInput(): Input {
 		return this.searchInput;
+	}
+
+	getPaletteView(_width: number, maxRows: number): {
+		title: string;
+		query: string;
+		rows: string[];
+		selectedRow: number;
+		footer?: string[];
+	} {
+		const count = Math.max(0, Math.floor(maxRows));
+		const start = Math.max(0, Math.min(this.selectedIndex - Math.floor(count / 2), this.filteredItems.length - count));
+		const visible = this.filteredItems.slice(start, start + count);
+		const rows = visible.map((item) => {
+			const id = item.model?.id ?? item.fullId;
+			const status = item.model && item.enabled ? "✓ " : "  ";
+			const provider = item.model?.provider ?? "unavailable";
+			return `${status}${id} [${provider}]`;
+		});
+		if (rows.length === 0 && count > 0) rows.push("No matching models");
+		const selectedRow = this.selectedIndex >= start && this.selectedIndex < start + visible.length
+			? this.selectedIndex - start
+			: -1;
+		const footer = [this.getFooterText(), this.refreshStatusMessage]
+			.filter((line): line is string => Boolean(line))
+			.flatMap((line) => line.split("\n"));
+		return {
+			title: "Model Configuration",
+			query: this.searchInput.getValue(),
+			rows: rows.map((row) => truncateToWidth(row, _width, "")),
+			selectedRow,
+			...(footer.length > 0
+				? { footer: footer.slice(-2).map((line) => truncateToWidth(line, _width, "")) }
+				: {}),
+		};
 	}
 }

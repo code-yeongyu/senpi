@@ -19,7 +19,10 @@ export interface AppKeybindings {
 	"app.exit": true;
 	"app.suspend": true;
 	"app.thinking.cycle": true;
+	"app.agent.cycle": true;
+	"app.agent.cycleBackward": true;
 	"app.thinking.save": true;
+	"app.commandPalette.show": true;
 	"app.model.cycleForward": true;
 	"app.model.cycleBackward": true;
 	"app.model.select": true;
@@ -110,19 +113,32 @@ export const KEYBINDINGS = {
 		description: "Suspend to background",
 	},
 	"app.thinking.cycle": {
-		defaultKeys: "shift+tab",
+		// Shift+Tab now walks the working modes, the way the OpenCode plugin does.
+		defaultKeys: "ctrl+t",
 		description: "Cycle thinking level",
+	},
+	"app.agent.cycle": {
+		defaultKeys: "tab",
+		description: "Next working mode",
+	},
+	"app.agent.cycleBackward": {
+		defaultKeys: "shift+tab",
+		description: "Previous working mode",
 	},
 	"app.thinking.save": {
 		defaultKeys: "ctrl+s",
 		description: "Save thinking level",
 	},
-	"app.model.cycleForward": {
+	"app.commandPalette.show": {
 		defaultKeys: "ctrl+p",
+		description: "Open the command palette",
+	},
+	"app.model.cycleForward": {
+		defaultKeys: "alt+m",
 		description: "Cycle to next model",
 	},
 	"app.model.cycleBackward": {
-		defaultKeys: windowsKeybindings ? "alt+p" : "shift+ctrl+p",
+		defaultKeys: "alt+shift+m",
 		description: "Cycle to previous model",
 	},
 	"app.model.select": { defaultKeys: "ctrl+l", description: "Open model selector" },
@@ -304,6 +320,7 @@ const KEYBINDING_NAME_MIGRATIONS = {
 	exit: "app.exit",
 	suspend: "app.suspend",
 	cycleThinkingLevel: "app.thinking.cycle",
+	openCommandPalette: "app.commandPalette.show",
 	cycleModelForward: "app.model.cycleForward",
 	cycleModelBackward: "app.model.cycleBackward",
 	selectModel: "app.model.select",

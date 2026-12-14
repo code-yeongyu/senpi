@@ -89,6 +89,52 @@ export class SettingsList implements Component {
 		}
 	}
 
+	activateById(id: string): void {
+		this.selectItem(id);
+		this.activateItem();
+	}
+
+	getPaletteView(width: number, maxRows: number): { title: string; query: string; rows: string[]; selectedRow: number; footer?: string[] } {
+		const submenuLines = this.submenuComponent?.render(width);
+		if (submenuLines !== undefined) {
+			const rows = submenuLines
+				.map((line) => line.replace(/\x1b\[[\d;]*m/gu, "").replace(/\s+$/u, ""))
+				.filter((line) => line.trim() !== "" && !/Enter to select|Esc to go back/u.test(line));
+			const title = rows.shift()?.trim() ?? "Settings";
+			const displayItems = this.getDisplayItems();
+			const selected = displayItems[this.selectedIndex];
+			const selectedLabel = selected ? this.theme.label(selected.label, true).replace(/\x1b\[[\d;]*m/gu, "") : "";
+			const selectedRow = selectedLabel === "" ? -1 : rows.findIndex((row) => row.includes(selectedLabel));
+			const start = Math.max(0, Math.min(selectedRow - Math.floor(maxRows / 2), rows.length - maxRows));
+			return {
+				title,
+				query: this.searchInput?.getValue() ?? "",
+				rows: rows.slice(start, start + maxRows),
+				selectedRow: selectedRow < 0 ? -1 : selectedRow - start,
+			};
+		}
+		const displayItems = this.getDisplayItems();
+		const selectedRow = displayItems.length === 0 ? -1 : this.selectedIndex;
+		const start = Math.max(0, Math.min(selectedRow - Math.floor(maxRows / 2), displayItems.length - maxRows));
+		const rows = displayItems
+			.slice(start, start + maxRows)
+			.map((item) => `${item.label}  ${item.currentValue}`);
+		const selected = displayItems[this.selectedIndex];
+		const footer = selected?.description ? [selected.description] : undefined;
+		return {
+			title: "Settings",
+			query: this.searchInput?.getValue() ?? "",
+			rows,
+			selectedRow: selectedRow < 0 ? -1 : selectedRow - start,
+			...(footer ? { footer } : {}),
+		};
+	}
+
+	handlePaletteInput(data: string): boolean {
+		this.handleInput(data);
+		return true;
+	}
+
 	invalidate(): void {
 		this.submenuComponent?.invalidate?.();
 	}
@@ -174,6 +220,11 @@ export class SettingsList implements Component {
 		this.addHintLine(lines, width);
 
 		return lines;
+	}
+
+	handlePaletteMouse(event: TuiMouseEvent): boolean {
+		const y = event.y + (this.searchEnabled ? 2 : 0);
+		return this.handleMouse({ ...event, y }) !== undefined;
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {

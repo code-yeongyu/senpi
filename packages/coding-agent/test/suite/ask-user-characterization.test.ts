@@ -19,6 +19,7 @@ const ESC = "\x1b";
 const ALT_A = "\x1ba";
 const ALT_UP = "\x1b[1;3A";
 const SHIFT_TAB = "\x1b[Z";
+const CTRL_T = "\x14";
 const TAB = "\t";
 const NOW = 1_800_000_000_000;
 const controllers: AbortController[] = [];
@@ -213,13 +214,14 @@ describe("ask-user characterization", () => {
 		]);
 	});
 
-	it("j1: shift+tab still cycles thinking with a pending question", () => {
+	// The local keybinding port moved the reasoning-level cycle to Ctrl+T (Shift+Tab walks working modes).
+	it("j1: ctrl+t still cycles thinking with a pending question", () => {
 		const { fake, editor } = withEditor();
 		const cycleThinkingLevel = vi.fn(async () => "high");
 		Object.assign(fake.session, { cycleThinkingLevel });
 		(fake as unknown as { setupKeyHandlers(): void }).setupKeyHandlers();
 		void ask(fake);
-		editor.handleInput(SHIFT_TAB);
+		editor.handleInput(CTRL_T);
 		expect(cycleThinkingLevel).toHaveBeenCalledExactlyOnceWith();
 		expect(component(fake)).toBeUndefined();
 	});
