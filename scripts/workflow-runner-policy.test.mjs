@@ -57,17 +57,12 @@ const HOSTED_ALLOWED = {
 	"build-binaries.yml#smoke-test-binaries@macos-latest": "macOS: moves to instabox-macos in a follow-up (senpi#7894)",
 	"native-prebuilds.yml#build@macos-latest": "macOS: moves to instabox-macos in a follow-up (senpi#7894)",
 	"pty-prebuild-refresh.yml#build": "macOS: moves to instabox-macos in a follow-up (senpi#7894)",
-	// The release pipeline's jobs move in their own pull requests (senpi#7894).
-	"publish-model-catalog.yml#generate": "key split: moves in its own pull request (senpi#7894)",
-	"opengateway-catalog-refresh.yml#dry-run": "key split: moves in its own pull request (senpi#7894)",
 };
 
 // Key jobs that still break a rule, each with the pull request that removes the exception.
 const KEY_JOB_EXCEPTIONS = {
 	"issue-analysis.yml#analyze":
 		"runs the agent over an untrusted issue with model auth: it stays on a fresh GitHub-hosted runner, and the install is the agent it runs",
-	"model-catalog-refresh.yml#refresh": "regenerates and opens the refresh PR in one job; split in its own pull request (senpi#7894)",
-	"opengateway-catalog-refresh.yml#refresh": "regenerates and opens the refresh PR in one job; split in its own pull request (senpi#7894)",
 };
 
 const triggersOf = (on) => (typeof on === "string" ? [on] : Array.isArray(on) ? on : Object.keys(on ?? {}));
