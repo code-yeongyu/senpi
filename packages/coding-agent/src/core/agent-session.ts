@@ -10535,8 +10535,9 @@ export class AgentSession {
 		projection: ModelUsabilityBudgetProjection,
 		persistDefault: boolean,
 		origin: ModelChangeOrigin,
+		requestedThinkingLevel?: ThinkingLevel,
 	): void {
-		const pending = createPendingModelSwitch({ model, projection, persistDefault, origin });
+		const pending = createPendingModelSwitch({ model, projection, persistDefault, origin, requestedThinkingLevel });
 		this._clearPendingModelSwitch();
 		this._pendingModelSwitch = pending;
 		this._pendingSwitchTokenScale = this._switchTokenScale(projection.liveContextTokens);
@@ -10759,6 +10760,7 @@ export class AgentSession {
 				// `_projectSwitchFit` charges the kept first message, so the admitted figure is a downswitch charge.
 				admittedFitCharge: { downswitch: true, liveContextTokens: projection.liveContextTokens },
 				origin: heldSwitchOrigin(pending.origin),
+				requestedThinkingLevel: pending.requestedThinkingLevel,
 			});
 		} catch (error) {
 			this._emit({
@@ -10873,8 +10875,9 @@ export class AgentSession {
 	async setSessionModel(
 		model: Model<Api>,
 		origin: ModelChangeOrigin = SDK_MODEL_CHANGE,
+		requestedThinkingLevel?: ThinkingLevel,
 	): Promise<SystemPromptChangeEvent | undefined> {
-		return this._setModel(model, false, origin);
+		return this._setModel(model, false, origin, requestedThinkingLevel);
 	}
 
 	/**
@@ -10948,6 +10951,7 @@ export class AgentSession {
 		model: Model<Api>,
 		updateGlobalDefaults: boolean,
 		origin: ModelChangeOrigin,
+		requestedThinkingLevel?: ThinkingLevel,
 	): Promise<SystemPromptChangeEvent | undefined> {
 		const charge = this._getSwitchFitCharge(model);
 		const deferral = this._projectSwitchDeferral(model, charge);
@@ -10963,7 +10967,7 @@ export class AgentSession {
 		// once it is otherwise good: a pending switch to a model with no key would
 		// surface its failure a whole message later.
 		if (deferral !== undefined) {
-			this._admitSwitchCompactionRequired(model, deferral, updateGlobalDefaults, origin);
+			this._admitSwitchCompactionRequired(model, deferral, updateGlobalDefaults, origin, requestedThinkingLevel);
 			return undefined;
 		}
 
@@ -10977,6 +10981,7 @@ export class AgentSession {
 
 		const systemPromptChange = await this._switchActiveModel(model, {
 			persistDefault: updateGlobalDefaults,
+			requestedThinkingLevel,
 			appendSessionEntry: true,
 			emitModelSelect: true,
 			modelSelectSource: "set",
@@ -11031,6 +11036,7 @@ export class AgentSession {
 			modelSelectSource: ModelSelectSource;
 			invalidateCompaction: boolean;
 			ephemeralThinkingLevel?: ThinkingLevel;
+			requestedThinkingLevel?: ThinkingLevel;
 			/**
 			 * Off for the paths that must settle now (#1873): applying a held switch,
 			 * where re-holding would defer the same switch forever, and the fallback
@@ -11063,7 +11069,12 @@ export class AgentSession {
 		) {
 			this._invalidateCompactionForModelSelection();
 		}
-		const thinking = this._getThinkingForModelSwitch(model, opts.ephemeralThinkingLevel, undefined, true);
+		const thinking = this._getThinkingForModelSwitch(
+			model,
+			opts.ephemeralThinkingLevel ?? opts.requestedThinkingLevel,
+			undefined,
+			opts.ephemeralThinkingLevel !== undefined ? "fallback" : "explicit",
+		);
 		const charge = this._getSwitchFitCharge(model);
 		// Snapshot before any mutation: the baseline reset below used to run first, so the
 		// "previous" value captured the already-cleared one and a refused switch restored
@@ -11115,7 +11126,7 @@ export class AgentSession {
 				this.agent.state.reasoningBaseline = previousReasoningBaseline;
 				this.agent.abortServerSideFallback = previousAbortServerSideFallback;
 				this._currentServiceTier = previousTier;
-				this._admitSwitchCompactionRequired(model, deferral, opts.persistDefault, opts.origin);
+				this._admitSwitchCompactionRequired(model, deferral, opts.persistDefault, opts.origin, opts.requestedThinkingLevel);
 				return undefined;
 			}
 			const admittedFitCharge =
@@ -11572,11 +11583,11 @@ export class AgentSession {
 		model: Model<Api>,
 		explicitLevel?: ThinkingLevel,
 		explicitSelection?: ThinkingSelection,
-		ephemeral = false,
+		priority?: "fallback" | "explicit",
 	): { level: ThinkingLevel; selection?: ThinkingSelection; source: ThinkingLevelSource } {
 		const candidates: ReadonlyArray<readonly [ThinkingLevel | undefined, ThinkingLevelSource]> =
-			ephemeral && explicitLevel !== undefined
-				? [[explicitLevel, "fallback"]]
+			priority && explicitLevel !== undefined
+				? [[explicitLevel, priority]]
 				: [
 						[this._sessionThinkingMemory.levelFor(model), "session"],
 						[explicitLevel, "explicit"],
