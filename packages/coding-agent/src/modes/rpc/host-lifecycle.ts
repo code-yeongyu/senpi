@@ -239,6 +239,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	const admission = new HostAdmission(
 		{ protocolVersion: 1, serverVersion: VERSION, capabilities: [], instanceId },
 		(request) => activity.listSessions(request),
+		() => owner.reclaimable(activity),
 	);
 	const drain = new SupervisorDrain(
 		child,

@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { classify, HEAVY_JOBS, PLATFORM_JOBS, verifyNeeds } from "./ci-platform-scope.mjs";
-import { alwaysLinux, RUNNER_CONTEXTS, runnerFor } from "./workflow-text.test-support.mjs";
+import { alwaysLinux, RUNNER_CONTEXTS, runnerFor, switchExpression } from "./workflow-text.test-support.mjs";
 
 const workflowDir = new URL("../.github/workflows/", import.meta.url);
 const workflow = (file) => parse(readFileSync(new URL(file, workflowDir), "utf8"));
@@ -25,8 +25,15 @@ const PLATFORM_WORKFLOWS = {
 	"session-worker-compile.yml": "Compiled session worker",
 };
 const LINUX_MATRIX = (job) => Array.isArray(job.strategy?.matrix?.os) && job.strategy.matrix.os.every((label) => /^ubuntu-/.test(label));
-// A matrix leg's runner: the row's own label, or InstaBox for an Ubuntu row outside a fork pull request.
-const MATRIX_OS = /^\$\{\{ (matrix\.os == 'ubuntu-latest' && \(github\.event\.pull_request\.head\.repo\.full_name \|\| github\.repository\) == github\.repository && 'instabox-(small|medium|large)' \|\| )?matrix\.os \}\}$/;
+// A matrix leg's runner: the row's own label, or outside a fork pull request InstaBox for an Ubuntu row and the
+// macOS/Windows switch for those rows (senpi#3457).
+const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const TRUSTED = "(github.event.pull_request.head.repo.full_name || github.repository) == github.repository";
+const MATRIX_OS = new RegExp(
+	`^\\$\\{\\{ (${escape(`matrix.os == 'ubuntu-latest' && ${TRUSTED} && `)}'instabox-(small|medium|large)' \\|\\| )?` +
+		`(${escape(`matrix.os == 'macos-latest' && ${TRUSTED} && ${switchExpression("macos-latest")} || `)})?` +
+		`(${escape(`matrix.os == 'windows-latest' && ${TRUSTED} && ${switchExpression("windows-latest")} || `)})?matrix\\.os \\}\\}$`,
+);
 
 // Runs a workflow's own classify step (its run text and env expressions) the way the runner would, for one event.
 function decide(file, jobName, { event }) {
@@ -103,7 +110,7 @@ describe("pull request runners across every workflow (senpi#6834)", () => {
 					if (name !== "build") continue;
 				} else if (alwaysLinux(job)) continue;
 				const where = `${file}: ${name} (runs-on ${runsOn})`;
-				if (/macos|windows/.test(runsOn)) {
+				if (!native && !runsOn.includes("matrix.") && /macos|windows/.test(runsOn)) {
 					assert.equal(job.if, FULL_IF, where);
 					assert.ok([job.needs].flat().includes("platform-scope"), where);
 				} else if (MATRIX_OS.test(runsOn)) {
@@ -198,7 +205,10 @@ describe("ci.yml wiring", () => {
 	const { jobs, on } = workflow("ci.yml");
 
 	it("gates exactly the macOS/Windows-only jobs on the platform scope", () => {
-		const platformOnly = Object.keys(jobs).filter((name) => /macos|windows/.test(String(jobs[name]["runs-on"])));
+		const platformOnly = Object.keys(jobs).filter((name) => {
+			const runsOn = String(jobs[name]["runs-on"]);
+			return !runsOn.includes("matrix.") && /macos|windows/.test(runsOn);
+		});
 		assert.deepEqual(platformOnly.sort(), [...PLATFORM_JOBS].sort());
 		for (const [name, job] of Object.entries(jobs)) {
 			if (!PLATFORM_JOBS.includes(name)) assert.notEqual(job.if, FULL_IF, name);
