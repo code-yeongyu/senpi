@@ -6,6 +6,7 @@ import anthropicWebSearchExtension from "./anthropic-web-search/index.ts";
 import askUserExtension from "./ask-user/index.ts";
 import bashTimeoutExtension from "./bash-timeout/index.ts";
 import btwExtension from "./btw/index.ts";
+import stopExtension from "./stop/index.ts";
 import cacheKeepAliveExtension from "./cache-keepalive/index.ts";
 import chatReplyScrubExtension from "./chat-reply-scrub/index.ts";
 import compactionExtension from "./compaction/index.ts";
@@ -54,9 +55,11 @@ import toolSearchExtension from "./tool-search/index.ts";
 import tpsExtension from "./tps.ts";
 import ttsrExtension from "./ttsr/index.ts";
 import vertexModelGardenExtension from "./vertex-model-garden/index.ts";
+import googlePerUserQuotaExtension from "./google-per-user-quota/index.ts";
 import videoInExtension from "./video-in/index.ts";
 import webfetchExtension from "./webfetch/index.ts";
 import websearchExtension from "./websearch/index.ts";
+import { globalDefaultExtensionIds } from "./global-default-extension-ids.ts";
 
 export interface BuiltinExtensionFactory {
 	id: string;
@@ -70,7 +73,7 @@ export interface BuiltinExtensionFactory {
 	internal?: true;
 }
 
-export const globalDefaultExtensionIds = ["diff", "files", "prompt-url-widget", "tps"] as const;
+export { globalDefaultExtensionIds };
 
 export const globalDefaultExtensionFactories = {
 	diff: diffExtension,
@@ -133,6 +136,8 @@ export const builtinExtensions: BuiltinExtensionFactory[] = [
 	{ id: "nested-agents-md", factory: nestedAgentsMdExtension },
 	{ id: "rules", factory: piRulesExtension },
 	{ id: "goal", factory: goalExtension },
+	// One stop for everything the session owns (oh-my-openagent#14390); owners answer `session_stop`, so order is not load-bearing.
+	{ id: "stop", factory: stopExtension },
 	{ id: "loop", factory: loopExtension },
 	// Durable counterpart of `loop`: writes job files a separate `senpi schedule run` fires later.
 	{ id: "schedule", factory: scheduleExtension },
@@ -152,6 +157,7 @@ export const builtinExtensions: BuiltinExtensionFactory[] = [
 	{ id: "cursor-cli-oauth", factory: cursorCliOauthExtension },
 	// Provider-only lane beside the other provider registrations; no hooks, so order is not load-bearing.
 	{ id: "vertex-model-garden", factory: vertexModelGardenExtension },
+	{ id: "google-per-user-quota", factory: googlePerUserQuotaExtension },
 	// Config reload follows settings-dependent builtins so reloads rebuild their resolved settings before catalog feeders observe them.
 	{ id: "config-reload", factory: configReloadExtension },
 	// Shared catalog wiring loads before MCP, which feeds its tools into the shared catalog as the final builtin.

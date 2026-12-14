@@ -40,6 +40,6 @@ export function redactLogText(text: string): string {
  */
 export function redactSecrets(text: string, replacement = "[REDACTED]"): string {
 	const session = redactSensitiveOutput(text);
-	const marked = replacement === "[REDACTED]" ? session : session.replaceAll("[REDACTED]", replacement);
+	const marked = replacement === "[REDACTED]" ? session : session.replaceAll("[REDACTED]", () => replacement);
 	return redactProviderSecrets(redactSensitiveTokenValues(marked, replacement), replacement);
 }

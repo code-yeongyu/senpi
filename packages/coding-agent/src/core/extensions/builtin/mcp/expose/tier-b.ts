@@ -18,7 +18,7 @@ import type { McpToolCatalogEntry } from "../catalog.ts";
 import type { McpSettings } from "../config-schema.ts";
 import { createMcpProxyTool } from "./proxy.ts";
 import {
-	buildMcpToolDefinitions,
+	createMcpToolDefinition,
 	type McpToolDefinition,
 	type McpToolDetails,
 	mapMcpCatalogNames,
@@ -28,6 +28,7 @@ type McpToolRegistrar = Pick<ExtensionAPI, "getActiveTools" | "setActiveTools" |
 type WarnFn = (message: string) => void;
 
 export interface McpTierBRegistrationInput {
+	readonly previous?: McpTierBRegistration;
 	/** Full catalog to register (all filtered tools across all servers). */
 	readonly registeredEntries: readonly McpToolCatalogEntry[];
 	/** Subset kept active immediately (direct-mode servers + directTools). */
@@ -48,14 +49,26 @@ export interface SearchableMcpTool {
 	readonly server: string;
 }
 
+interface RegisteredTool {
+	readonly entry: McpToolCatalogEntry;
+	readonly full: McpToolDefinition;
+	readonly document: ToolSearchDocument;
+	readonly searchable: SearchableMcpTool;
+}
+
 export interface McpTierBRegistration {
+	readonly tools: ReadonlyMap<string, RegisteredTool>;
+	readonly gateways: ReadonlyMap<readonly McpToolCatalogEntry[], string>;
+	readonly stubbed: ReadonlySet<string>;
 	/** Searchable catalog (for reuse by /mcp status and list_changed). */
 	readonly searchable: SearchableMcpTool[];
 	/** Activate registered tools through the shared feeder hook. */
 	activate(names: readonly string[]): void;
 }
 
-const managedNamesByRegistrar = new WeakMap<object, ReadonlySet<string>>();
+// Every name MCP has registered on a session. Ownership is proven by this record, never by
+// naming convention: another extension may register `mcp_`-prefixed tools of its own (#8546).
+const ownedNamesByRegistrar = new WeakMap<object, Set<string>>();
 // Names a by-name call already promoted from stub to full. A cold lazy server's
 // background connect re-registers the whole catalog; without this memory that
 // refresh would hand the promoted tool back to the model as a stub.
@@ -69,34 +82,29 @@ export function registerMcpTierBTools(
 	warn?: WarnFn,
 ): McpTierBRegistration {
 	const named = mapMcpCatalogNames(input.registeredEntries, warn);
-	const searchable: SearchableMcpTool[] = named.map(({ entry, name }) => ({
-		name,
-		toolName: entry.tool,
-		description: entry.description,
-		server: entry.server,
-	}));
-	const documents: ToolSearchDocument[] = named.map(({ entry, name }) => ({
-		name,
-		label: entry.tool,
-		aliases: [entry.tool],
-		description: entry.description,
-		keywords: [],
-		source: "mcp",
-		group: entry.server,
-		ownerLabel: entry.server,
-		registrationId: deriveMcpRegistrationId(entry.server, entry.tool),
-	}));
-	const fullDefs = buildMcpToolDefinitions(input.registeredEntries, warn);
-	const fullByName = new Map(fullDefs.map((def) => [def.name, def] as const));
+	const tools = new Map<string, RegisteredTool>();
+	const searchable: SearchableMcpTool[] = [];
+	const documents: ToolSearchDocument[] = [];
+	for (const { entry, name } of named) {
+		const prior = input.previous?.tools.get(name);
+		const tool = prior?.entry === entry ? prior : prepareTool(entry, name);
+		tools.set(name, tool);
+		searchable.push(tool.searchable);
+		if (input.searchMode) documents.push(tool.document);
+	}
 	const promoted = promotedNamesByRegistrar.get(pi as object) ?? new Set<string>();
 	promotedNamesByRegistrar.set(pi as object, promoted);
 	const gatewayNames: string[] = [];
-	const serverGatewayNames: string[] = [];
+	const gateways = new Map<readonly McpToolCatalogEntry[], string>();
 	for (const gateway of input.proxyGateways ?? []) {
-		const tool = createMcpProxyTool(gateway.server, gateway.entries);
-		pi.registerTool(tool);
-		gatewayNames.push(tool.name);
-		serverGatewayNames.push(tool.name);
+		let name = input.previous?.gateways.get(gateway.entries);
+		if (name === undefined) {
+			const tool = createMcpProxyTool(gateway.server, gateway.entries);
+			pi.registerTool(tool);
+			name = tool.name;
+		}
+		gateways.set(gateway.entries, name);
+		gatewayNames.push(name);
 	}
 	for (const tool of input.utilityTools ?? []) {
 		pi.registerTool(tool);
@@ -105,85 +113,96 @@ export function registerMcpTierBTools(
 
 	const activeMcpNames = [
 		...mapMcpCatalogNames(input.activeEntries).map(({ name }) => name),
-		...fullDefs.filter((def) => input.searchMode && promoted.has(def.name)).map((def) => def.name),
+		...[...tools.keys()].filter((name) => input.searchMode && promoted.has(name)),
 		...gatewayNames,
 	];
-	const managedNames = new Set([...fullDefs.map((def) => def.name), ...gatewayNames]);
-	const previousManagedNames = managedNamesByRegistrar.get(pi as object) ?? new Set<string>();
-	managedNamesByRegistrar.set(pi as object, managedNames);
+	const managedNames = new Set([...tools.keys(), ...gatewayNames]);
+	const ownedNames = ownedNamesByRegistrar.get(pi as object) ?? new Set<string>();
+	ownedNamesByRegistrar.set(pi as object, ownedNames);
 
 	const stubSwap = input.searchMode && input.settings.stubSwap === true;
 	const stubbed = new Set<string>();
-	const registeredNames = new Set(fullDefs.map((def) => def.name));
 	// Per-server MCP names sort by name like shared-catalog members: in direct mode they are not
 	// in the search catalog, and keeping their reference order made the tool list follow
 	// which server finished connecting first (#5289). The fixed utility tools keep their
 	// reference place ahead of them; their position never depended on connect order.
 	const catalogNames = new Set([
 		...toolSearchService.getCatalog().map((doc) => doc.name),
-		...fullDefs.map((def) => def.name),
-		...serverGatewayNames,
+		...tools.keys(),
+		...gateways.values(),
 	]);
 
 	const activate = (names: readonly string[]): void => {
-		const known = [...new Set(names.filter((name) => registeredNames.has(name)))];
+		const known = [...new Set(names.filter((name) => tools.has(name)))];
 		if (known.length === 0) return;
 		for (const name of known) promoted.add(name);
-		if (stubSwap) swapStubsToFull(pi, known, stubbed, fullByName);
+		if (stubSwap) swapStubsToFull(pi, known, stubbed, tools);
 		const current = pi.getActiveTools();
 		pi.setActiveTools(orderActiveSet(unionStable(current, known), current, catalogNames));
 	};
 
-	toolSearchService.feed("mcp", input.searchMode ? documents : [], { activate });
+	toolSearchService.feed("mcp", documents, { activate });
 	for (const doc of toolSearchService.getCatalog()) catalogNames.add(doc.name);
 
 	const reference = pi.getActiveTools();
-	// MCP owns only names from its previous/current registration generation.
-	// Everything else is a base tool, regardless of naming convention.
-	const currentBase = reference.filter(
-		(name) => !isLegacyMcpRegistrationName(name) && !previousManagedNames.has(name) && !managedNames.has(name),
-	);
+	// MCP owns only names it registered on this session; one it no longer manages is stale.
+	// The session never keeps an unregistered name active, so this record covers every stale
+	// MCP name, and a tool another extension registered stays a base tool whatever its name.
+	const currentBase = reference.filter((name) => !ownedNames.has(name) && !managedNames.has(name));
+	for (const name of managedNames) ownedNames.add(name);
 
-	if (!input.searchMode) {
-		registerToolsPreservingActiveSet(
-			pi,
-			fullDefs,
-			orderActiveSet([...currentBase, ...activeMcpNames], reference, catalogNames),
-		);
-		return { activate, searchable };
-	}
-
-	if (!stubSwap) {
-		// Default search mode: full defs registered, only directTools plus the
-		// shared service-managed tool_search are active. Promotions append on the
-		// activation turn (an accepted cache miss).
-		const active = orderActiveSet([...currentBase, ...activeMcpNames], reference, catalogNames);
-		registerToolsPreservingActiveSet(pi, fullDefs, active);
-		return { activate, searchable };
-	}
-
-	// stubSwap: every search-mode tool is registered as a tiny stub and kept
-	// active so the tools array is length-stable; direct tools stay full.
 	const directActive = new Set(activeMcpNames);
-	const toRegister: McpToolDefinition[] = fullDefs.map((def) => {
-		if (directActive.has(def.name) || promoted.has(def.name)) return def;
-		stubbed.add(def.name);
-		return buildMcpStubDefinition(def.name, { full: def, promote: () => activate([def.name]) });
-	});
-	const active = orderActiveSet([...currentBase, ...fullDefs.map((def) => def.name)], reference, catalogNames);
+	const toRegister: McpToolDefinition[] = [];
+	for (const [name, tool] of tools) {
+		const stub = stubSwap && !directActive.has(name);
+		if (stub) stubbed.add(name);
+		if (input.previous?.tools.get(name) === tool && input.previous.stubbed.has(name) === stub) continue;
+		toRegister.push(
+			stub
+				? buildMcpStubDefinition(name, {
+						full: tool.full,
+						promote: () => toolSearchService.activateTool(name),
+					})
+				: tool.full,
+		);
+	}
+	const active = orderActiveSet(
+		[...currentBase, ...(stubSwap ? tools.keys() : activeMcpNames)],
+		reference,
+		catalogNames,
+	);
 	registerToolsPreservingActiveSet(pi, toRegister, active);
-	return { activate, searchable };
+	return { activate, searchable, tools, gateways, stubbed };
+}
+
+function prepareTool(entry: McpToolCatalogEntry, name: string): RegisteredTool {
+	return {
+		entry,
+		full: createMcpToolDefinition(entry, name),
+		searchable: { name, toolName: entry.tool, description: entry.description, server: entry.server },
+		document: {
+			name,
+			label: entry.tool,
+			aliases: [entry.tool],
+			description: entry.description,
+			keywords: [],
+			source: "mcp",
+			group: entry.server,
+			ownerLabel: entry.server,
+			registrationId: deriveMcpRegistrationId(entry.server, entry.tool),
+		},
+	};
 }
 
 function swapStubsToFull(
 	pi: McpToolRegistrar,
 	names: readonly string[],
 	stubbed: Set<string>,
-	fullByName: ReadonlyMap<string, McpToolDefinition>,
+	tools: ReadonlyMap<string, RegisteredTool>,
 ): void {
 	for (const name of names) {
 		if (!stubbed.has(name)) continue;
-		const full = fullByName.get(name);
+		const full = tools.get(name)?.full;
 		if (full === undefined) continue;
 		pi.registerTool(full);
 		stubbed.delete(name);
@@ -212,12 +231,6 @@ function unionStable(current: readonly string[], added: readonly string[]): stri
 	return [...new Set([...current, ...added])];
 }
 
-/** Preserve the existing stale-generation cleanup for active sets created
- * before MCP catalog ownership was tracked. Ordering itself is catalog-based. */
-function isLegacyMcpRegistrationName(name: string): boolean {
-	return name.startsWith("mcp_");
-}
-
 /** How a stub promotes itself: swap to the full definition, then run that definition. */
 export interface McpStubPromotion {
 	readonly full: McpToolDefinition;
@@ -228,7 +241,7 @@ export interface McpStubPromotion {
  * array length-stable under stubSwap. Calling it by name promotes the full
  * definition and runs the call in the same turn, so the model never needs a
  * tool_search round trip; without a promotion hook it only points at tool_search. */
-export function buildMcpStubDefinition(name: string, promotion?: McpStubPromotion): McpToolDefinition {
+function buildMcpStubDefinition(name: string, promotion?: McpStubPromotion): McpToolDefinition {
 	const parameters = Type.Object({}, { additionalProperties: true });
 	if (promotion !== undefined) {
 		registerDispatchIdentity(parameters, (input) => getDispatchIdentity(promotion.full.parameters, input));

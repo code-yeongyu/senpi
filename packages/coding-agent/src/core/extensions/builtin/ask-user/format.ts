@@ -6,6 +6,7 @@ import {
 	type QuestionRequest,
 	type QuestionResponse,
 } from "./schema.ts";
+import { TYPED_MESSAGE } from "./typed-message.ts";
 import {
 	INLINE_WORDS,
 	readUserWordBlocks,
@@ -159,10 +160,12 @@ function formatBody(response: QuestionResponse, questions: Questions, words: Wor
 			return [...answeredLines(response, questions, words), ...unansweredLine(response, questions)].join("\n");
 		case "comment-submitted": {
 			const comment = response.comment?.trim() ?? "";
+			// A typed message answers the whole question, so no part of it reads as unanswered.
+			const typed = response.resolvedBy === TYPED_MESSAGE;
 			const lines = [
-				`The user responded: ${comment.length > 0 ? words.comment(comment) : ""}`,
+				`${typed ? "The user answered with a message" : "The user responded"}: ${comment.length > 0 ? words.comment(comment) : ""}`,
 				...answeredLines(response, questions, words),
-				...unansweredLine(response, questions),
+				...(typed ? [] : unansweredLine(response, questions)),
 			];
 			return lines.join("\n");
 		}
@@ -228,6 +231,14 @@ export function formatModelAnswer(
  * structure, then each of the user's words after its own label block. An answer with no typed
  * words stays the single framed string it always was.
  */
+/**
+ * The marker on every engine-sent ask-user answer frame (senpi#3888): it tells the stored message and the RPC entry
+ * apart from identical text a person typed. One definition for every sender, the builtin and `/answer skip`.
+ */
+export function askUserAnswerDetails(requestId: string): { origin: "ask-user-answer"; requestId: string } {
+	return { origin: "ask-user-answer", requestId };
+}
+
 export function formatUserMessage(
 	response: QuestionResponse,
 	requestId: string,

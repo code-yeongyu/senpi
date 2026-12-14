@@ -120,3 +120,43 @@ export function evaluateExpression(source, context) {
 }
 
 export const isTruthy = truthy;
+
+/** Resolve a literal or expression-valued runs-on label from a parsed workflow job. */
+export function runnerFor(job, context) {
+	const runner = job["runs-on"];
+	const expression = runner.match(/^\$\{\{(.+)\}\}$/s);
+	return expression ? evaluateExpression(expression[1], context) : runner;
+}
+
+/**
+ * The runner contexts a job's `runs-on` is resolved in: this repository's push, dispatch and schedule runs, a pull
+ * request from a branch of this repository, and a pull request from a fork. Only the fork pull request is untrusted:
+ * the public repository runs its jobs on InstaBox for the first four and on GitHub-hosted runners for the last.
+ */
+export const REPOSITORY = "code-yeongyu/senpi";
+export const RUNNER_CONTEXTS = {
+	push: { event_name: "push", repository: REPOSITORY, event: {} },
+	workflow_dispatch: { event_name: "workflow_dispatch", repository: REPOSITORY, event: { inputs: {} } },
+	schedule: { event_name: "schedule", repository: REPOSITORY, event: {} },
+	"same-repository pull request": {
+		event_name: "pull_request",
+		repository: REPOSITORY,
+		event: { pull_request: { head: { repo: { full_name: REPOSITORY, fork: false } } } },
+	},
+	"fork pull request": {
+		event_name: "pull_request",
+		repository: REPOSITORY,
+		event: { pull_request: { head: { repo: { full_name: "someone/senpi", fork: true } } } },
+	},
+};
+
+/** The InstaBox CI labels (https://instabox.sh/docs/use-cases/ci): Linux sizes. */
+const INSTABOX_LINUX = /^instabox-(small|medium|large)$/;
+
+/** True when `runs-on` resolves to a Linux runner (GitHub-hosted Ubuntu or an InstaBox Linux size) in every context. */
+export function alwaysLinux(job, matrix = {}) {
+	return Object.values(RUNNER_CONTEXTS).every((github) => {
+		const label = runnerFor(job, { github, matrix });
+		return /^ubuntu-/.test(label) || INSTABOX_LINUX.test(label);
+	});
+}
