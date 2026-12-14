@@ -1,13 +1,17 @@
-import { mkdir, realpath, rmdir, stat, utimes } from "node:fs/promises";
+import { mkdir, realpath, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { lockStoreSync } from "./file-lock.ts";
 import { FILE_STORAGE_LOCK_OPTIONS } from "./lockfile-policy.ts";
 
 // All published writes use the same canonical lock, including the entire short-write loop.
 export function lockTranscript(path: string): () => void {
+	// A paused process may resume between backing up a tail and truncating it.
+	// Age cannot establish owner death. Both contenders leave an orphan in place
+	// until ownership can be established independently; never time out the owner.
+	const options = { ...FILE_STORAGE_LOCK_OPTIONS, stale: Number.POSITIVE_INFINITY };
 	let release: ReturnType<typeof lockStoreSync>;
 	try {
-		release = lockStoreSync(path, { ...FILE_STORAGE_LOCK_OPTIONS, realpath: true });
+		release = lockStoreSync(path, { ...options, realpath: true });
 		if (!release.target) {
 			release();
 			throw new Error("Session lock did not report its resolved target");
@@ -16,13 +20,12 @@ export function lockTranscript(path: string): () => void {
 		if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
 		// A new file has no realpath. Creating its sibling lock resolves the
 		// parent directory, including any directory aliases, in the filesystem.
-		release = lockStoreSync(path, FILE_STORAGE_LOCK_OPTIONS);
+		release = lockStoreSync(path, options);
 	}
 	return release;
 }
 
-// Same mkdir exclusion and heartbeat interval as synchronous store locks. Async callers
-// never remove another owner's directory, even if the owner appears to be stale.
+// Same mkdir exclusion as synchronous store locks, with no lease to refresh.
 async function acquire(path: string) {
 	const dir = `${path}.lock`;
 	try {
@@ -40,28 +43,9 @@ async function acquire(path: string) {
 			throw new Error("Session write lock changed owners");
 		}
 	};
-	let released = false;
-	let lost: unknown;
-	const timer = setInterval(() => {
-		void held()
-			.then(async () => {
-				if (released) return;
-				const now = new Date();
-				await utimes(dir, now, now);
-			})
-			.catch((error: unknown) => {
-				lost = error;
-			});
-	}, FILE_STORAGE_LOCK_OPTIONS.update);
-	timer.unref();
 	return {
-		assertHeld: async () => {
-			if (lost) throw lost;
-			await held();
-		},
+		assertHeld: held,
 		release: async () => {
-			released = true;
-			clearInterval(timer);
 			await held();
 			await rmdir(dir);
 		},

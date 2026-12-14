@@ -2218,8 +2218,16 @@ export class SessionManager {
 	private async _adoptHeaderAsync(sessionFile: string, adopted: SessionHeader, collision: unknown): Promise<void> {
 		const entries = this.fileEntries;
 		try {
-			const serialize = (batch: readonly FileEntry[]): Buffer =>
-				Buffer.from(batch.map((e) => `${this._transcriptEntryBytes(e)}\n`).join(""));
+			// Snapshot a batch only when the preceding write has settled. The same
+			// cursor spans the private first batch and any entries buffered in flight.
+			function* serialize(manager: SessionManager): Generator<Buffer, void> {
+				let written = 1;
+				while (written < entries.length && manager.sessionFile === sessionFile && manager.fileEntries === entries) {
+					const batch = entries.slice(written);
+					written += batch.length;
+					yield Buffer.from(batch.map((e) => `${manager._transcriptEntryBytes(e)}\n`).join(""));
+				}
+			}
 			const candidate = await open(sessionFile, constants.O_RDONLY | constants.O_NOFOLLOW);
 			let bytes: Buffer;
 			try {
@@ -2232,8 +2240,10 @@ export class SessionManager {
 			} finally {
 				await candidate.close();
 			}
-			let written = entries.length;
-			const first = await prepareAdoption(sessionFile, serialize(entries.slice(1)));
+			const batches = serialize(this);
+			const initial = batches.next();
+			if (initial.done) throw collision;
+			const first = await prepareAdoption(sessionFile, initial.value);
 			await withTranscriptLock(sessionFile, async (assertHeld) => {
 				this.writeFence.assertOwned(sessionFile);
 				if (this.sessionFile !== sessionFile || this.fileEntries !== entries) throw collision;
@@ -2248,13 +2258,9 @@ export class SessionManager {
 					const appended = new OwnedAppend(handle, sessionFile, bytes.length);
 					await assertHeld();
 					await appended.append(first, bytes);
-					// entries[0] is this manager's own header; the file keeps the one it found. Entries persisted while an append
-					// runs are picked up by the next pass, until a pass finds nothing new.
-					while (written < entries.length && this.sessionFile === sessionFile && this.fileEntries === entries) {
-						const batch = entries.slice(written);
-						written += batch.length;
+					for (const batch of batches) {
 						await assertHeld();
-						await appended.append(serialize(batch));
+						await appended.append(batch);
 					}
 				} catch (error) {
 					failure = error;

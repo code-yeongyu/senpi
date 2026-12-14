@@ -7,6 +7,7 @@ import {
 	renameSync,
 	rmdirSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -201,6 +202,28 @@ it("serializes ordinary append and adoption across a short write", async () => {
 			.split("\n")
 			.map((line) => JSON.parse(line).id),
 	).toEqual(["one", next]);
+});
+
+it.each(["direct", "host"])("does not reclaim a paused writer's lock during repair (%s)", async (mode) => {
+	const { owner, file } = await started();
+	const exercise = async () => {
+		await withTranscriptLock(file, async (assertHeld) => {
+			appendFileSync(file, '{"type":"custom","id":"paused",');
+			const before = readFileSync(file);
+			// Simulate suspension past any ordinary lease without sleeping or racing a heartbeat.
+			utimesSync(`${file}.lock`, new Date(0), new Date(0));
+			const peer = SessionManager.open(file);
+			expect(readFileSync(file)).toEqual(before);
+			expect(() => peer.appendCustomEntry("contender", {})).toThrow(expect.objectContaining({ code: "ELOCKED" }));
+			await assertHeld();
+			appendFileSync(file, '"parentId":null,"customType":"held"}\n');
+			peer.dispose();
+		});
+		const next = owner.appendCustomEntry("after", {});
+		expect((await SessionManager.open(file).getEntries()).map((entry) => entry.id)).toEqual(["paused", next]);
+	};
+	if (mode === "host") await withSessionStoreLocks(exercise);
+	else await exercise();
 });
 
 it("preserves a hard-linked tail through open and deferred repair until the other name is gone", async () => {
