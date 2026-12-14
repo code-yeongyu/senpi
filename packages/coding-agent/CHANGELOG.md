@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.14-4] - 2026-12-14
 
 ### Breaking Changes
 
@@ -9,6 +9,15 @@
 ### Changed
 
 ### Fixed
+
+- An RPC shard can exit after its owner leaves even if a former client keeps observing it. `host status --all` shows when the shard is reclaimable ([#8659](https://github.com/code-yeongyu/senpi/pull/8659)).
+- The native tool search setting no longer keeps a closed worker's extension callbacks alive ([#8660](https://github.com/code-yeongyu/senpi/pull/8660)).
+- Listing sessions reads the shared host heap once per request instead of once per session ([#8662](https://github.com/code-yeongyu/senpi/pull/8662)).
+- Resumed and compacted sessions no longer present old text-only tool calls as actions to repeat ([#8686](https://github.com/code-yeongyu/senpi/pull/8686)).
+- Visible thoughts under one second no longer add a millisecond heading or split the surrounding answer in the TUI ([#8695](https://github.com/code-yeongyu/senpi/pull/8695)).
+- Replacing a paused session from an extension command no longer restores a hold on the old session or reports stale extension contexts ([#8696](https://github.com/code-yeongyu/senpi/pull/8696)).
+- Question timeouts no longer add Korean text that can change the agent's reply language in an English conversation ([#8698](https://github.com/code-yeongyu/senpi/pull/8698)).
+- Select unlisted models in a running session with `/model --custom provider/id[:effort]`. The footer marks estimated context windows with `~`; use `--context-window <tokens>` to specify the limit ([#8703](https://github.com/code-yeongyu/senpi/pull/8703)).
 
 ### Removed
 

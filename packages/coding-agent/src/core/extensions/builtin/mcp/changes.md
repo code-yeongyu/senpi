@@ -1,3 +1,21 @@
+## 2026-12-14 - Release the native search gate on extension retirement (senpi#8655)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/index.ts` releases its gate on quit, reload and removal.
+
+### Why
+
+- The callback captured the worker's extension runtime and final messages.
+
+### Why an extension could not handle it
+
+- The MCP builtin owns the callback registration.
+
+### Expected merge conflict zones
+
+- MCP shutdown and extension removal handlers.
+
 ## 2026-12-14 - Register sorted MCP definitions together (senpi#8651)
 
 ### What changed

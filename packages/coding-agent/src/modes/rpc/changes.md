@@ -1,3 +1,41 @@
+## 2026-12-14 - Sample host memory once per session listing (senpi#8657)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-host-reads.ts` takes one memory snapshot when listing loaded rows. `packages/coding-agent/src/modes/rpc/session-router-observation.ts` groups kernel measurements by session and uses the same main heap reading for every row.
+
+### Why
+
+- Every poll walked the entire heap once per session and could report different main heap values in the same response.
+
+### Why an extension could not handle it
+
+- The RPC router projects the host memory view into the session listing.
+
+### Expected merge conflict zones
+
+- The loaded rows in `answerListSessions` and the memory projection.
+
+## 2026-12-14 - Release a shard when its last client returns to observing (senpi#8645)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-occupancy-watch.ts` and `packages/coding-agent/src/modes/rpc/multi-session-host.ts` distinguish marked observation from work and explicit viewer leases after the last close.
+- `packages/coding-agent/src/modes/rpc/host-lifecycle-activity.ts` uses the reported holders for owner loss. `packages/coding-agent/src/modes/rpc/host-lifecycle.ts` and `packages/coding-agent/src/modes/rpc/host-admission.ts` publish the supervisor's verdict.
+- `packages/coding-agent/src/modes/rpc/host-protocol-info.ts` and `packages/coding-agent/src/modes/rpc/host-status-all.ts` report reclaimable hosts during the owner exit grace period.
+
+### Why
+
+- Polling from a former client restarted the idle window, and the owner check waited for the socket to close.
+
+### Why an extension could not handle it
+
+- The supervisor owns both exit decisions and only the host knows which clients still hold sessions.
+
+### Expected merge conflict zones
+
+- Supervisor activity and protocol replies, socket command dispatch and endpoint status.
+
 ## 2026-12-14 - Stop abandoned admissions before starting a header write (senpi#8483)
 
 ### What changed

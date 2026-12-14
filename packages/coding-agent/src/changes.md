@@ -1,3 +1,21 @@
+## 2026-12-14 - Keep provider imports out of metadata commands (senpi#8669)
+
+### What changed
+
+- `packages/coding-agent/src/cli-main.ts` loads extension error handling and HTTP setup after metadata dispatch, before starting the agent.
+
+### Why
+
+- A directory query used to load the provider graph through the extension crash logger even to report invalid arguments. That work was unnecessary and made the direct entry miss its Windows startup deadline.
+
+### Why an extension could not handle it
+
+- The query exits before extension loading.
+
+### Expected merge conflict zones
+
+- LOW near startup imports.
+
 ## 2026-12-14 - Export SessionHeaderError (senpi#8483)
 
 ### What changed

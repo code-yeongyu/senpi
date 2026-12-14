@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.14-4] - 2026-12-14
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- After a model switch, a complete copied tool call can run through normal tool handling instead of ending the turn as text ([#8686](https://github.com/code-yeongyu/senpi/pull/8686)).
 
 ### Removed
 

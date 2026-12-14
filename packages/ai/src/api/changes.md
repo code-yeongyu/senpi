@@ -1,3 +1,21 @@
+## 2026-12-14 - Stop replaying copied action headers (senpi#8669)
+
+### What changed
+
+- `packages/ai/src/api/transform-messages.ts` describes saved text-only calls as proposals, including when converting foreign thinking to prose. Native calls and their results keep their original pairing rules.
+
+### Why
+
+- Old transcripts can still teach a model to print a tool call instead of making one.
+
+### Why an extension could not handle it
+
+- The shared adapter converts foreign reasoning after extension hooks run.
+
+### Expected merge conflict zones
+
+- LOW in the assistant branch of `transformMessages`.
+
 ## 2026-12-14 - Anthropic requests stay within four cache breakpoints (senpi#8628)
 
 ### What changed

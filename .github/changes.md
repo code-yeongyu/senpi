@@ -1,3 +1,62 @@
+## 2026-12-15 - A stalled coding-agent shard report upload is cut and retried (senpi#8699)
+
+### What changed
+- `.github/workflows/ci.yml`: the `test-coding-agent` "Upload coding-agent shard report" step has a 2-minute cap and continues on error; a retry step with `overwrite` uploads the report once more when it failed.
+
+### Why
+- One report upload from an InstaBox runner stalled for over 15 minutes after its shard passed in 5.4 minutes and held the run until the 30-minute job cap (senpi#3457).
+
+### Why an extension could not handle it
+- CI step limits are repository configuration.
+
+### Expected merge conflict zones
+- LOW: the upload steps of `test-coding-agent` in `.github/workflows/ci.yml`.
+
+## 2026-12-15 - Every workflow job has a timeout (senpi#8692)
+
+### What changed
+- `.github/workflows/issue-analysis.yml`, `.github/workflows/issue-triage-labels.yml`, `.github/workflows/remove-inprogress-on-close.yml`, `.github/workflows/npm-audit.yml`, `.github/workflows/publish-npm.yml` (`require-version`) and `.github/workflows/publish-model-catalog.yml`: `timeout-minutes` from each job's measured run times.
+- `scripts/workflow-timeouts.test.mjs`: fails on a job that runs steps without `timeout-minutes`.
+
+### Why
+- Without a cap a hung step holds its runner for GitHub's 360-minute default (senpi#3457).
+
+### Why an extension could not handle it
+- Job timeouts are repository CI configuration.
+
+### Expected merge conflict zones
+- LOW: the job headers of the listed workflows.
+
+## 2026-12-15 - The release draft is staged beside the binary smoke (senpi#8691)
+
+### What changed
+- `.github/workflows/build-binaries.yml`: `stage-github-release` needs only `build`, so the private draft uploads while the smoke rows run; `build`, `smoke-test-binaries` and `stage-github-release` get `timeout-minutes`.
+
+### Why
+- Staging waited for the hosted macOS smoke and then uploaded for 4.6 minutes, on the critical path of every release (senpi#3457).
+
+### Why an extension could not handle it
+- Release job ordering is repository CI configuration.
+
+### Expected merge conflict zones
+- LOW: the `stage-github-release` job header and the `build`/`smoke-test-binaries` job headers in `.github/workflows/build-binaries.yml`.
+
+## 2026-12-15 - macOS and Windows jobs follow a repository-variable runner switch (senpi#8690)
+
+### What changed
+- `.github/workflows/ci.yml`, `.github/workflows/read-summary-binary-parity.yml`, `.github/workflows/session-worker-compile.yml`, `.github/workflows/build-binaries.yml`, `.github/workflows/native-prebuilds.yml`, `.github/workflows/pty-prebuild-refresh.yml`: every macOS job reads `SENPI_MACOS_RUNNER` and every Windows job reads `SENPI_WINDOWS_RUNNER` (a dispatch can override them for its run with `macos_runner` / `windows_runner`). Unset, nothing changes; set, trusted runs use the named pool and a fork pull request stays GitHub-hosted.
+- `.github/workflows/ci.yml` `macos-combined` installs Google's signed stable Chrome when the runner has none (the WebView suites need it), and `.github/workflows/native-prebuilds.yml` / `.github/workflows/pty-prebuild-refresh.yml` install rustup when it is missing; GitHub's images have both, so hosted runs skip these.
+- `scripts/workflow-runner-policy.test.mjs`: resolves every job under every variable state and fails on a macOS/Windows job that ignores the switch.
+
+### Why
+- Hosted macOS and Windows queues are the critical path of main CI and Build Binaries (senpi#3457); moving those jobs to InstaBox macOS or another pool becomes a variable change instead of a code change.
+
+### Why an extension could not handle it
+- Job runners are repository CI configuration.
+
+### Expected merge conflict zones
+- LOW: the `runs-on` lines of the macOS/Windows jobs and the `workflow_dispatch` inputs of the six workflows.
+
 ## 2026-12-14 - A release dry run packs after the release step again (senpi#8677)
 
 ### What changed

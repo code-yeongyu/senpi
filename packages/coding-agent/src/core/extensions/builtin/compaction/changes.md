@@ -1,3 +1,21 @@
+## 2026-12-14 - Carry requested effort with a deferred switch (senpi#8700)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/switch-admission.ts` keeps the optional requested effort with the target model.
+
+### Why
+
+The current model stays active until compaction makes room for the target.
+
+### Why an extension could not handle it
+
+The pending switch is internal to the session.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/switch-admission.ts` pending switch fields.
+
 ## 2026-12-12 - Keep tool calls and thinking from displacing compaction summaries
 
 ### What changed

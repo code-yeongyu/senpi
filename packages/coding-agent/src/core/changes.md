@@ -1,3 +1,59 @@
+## 2026-12-14 - Share unlisted model selection between the CLI and TUI (senpi#8700)
+
+### What changed
+
+- `packages/coding-agent/src/core/model-resolver.ts` delegates CLI fallback to `packages/coding-agent/src/core/custom-model.ts`. It preserves nested IDs, clears the template's upstream alias and marks the provider-local window estimate.
+- `packages/coding-agent/src/core/agent-session.ts` applies an explicit effort at model switch time, including after compaction.
+
+### Why
+
+The CLI could start with an unlisted ID but silently displayed a different model's window as exact. A separate effort change could affect the old model during a deferred switch.
+
+### Why an extension could not handle it
+
+The CLI resolves the initial model before a session exists. The session owns admission and thinking-level selection.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/model-resolver.ts` CLI fallback and `packages/coding-agent/src/core/agent-session.ts` switch admission.
+
+## 2026-12-14 - Stop settling input releases after session disposal (senpi#4670)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_settleInputRelease()` returns when the session has been disposed. A live session still restores a hold when a command starts no turn.
+
+### Why
+
+- A command can replace a paused session before its prompt returns. Restoring the hold then writes to the old session file and sends a pause event to extensions whose context has expired.
+
+### Why an extension could not handle it
+
+- The session owns the pending input release. By the time an extension receives the event, the engine has already attempted the write.
+
+### Expected merge conflict zones
+
+- LOW: the initial pending-release check in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-14 - Keep historical proposals separate from active tools (senpi#8669)
+
+### What changed
+
+- `packages/coding-agent/src/core/messages.ts` neutralizes old action headers in assistant turns and summaries before compaction or transport.
+- `packages/coding-agent/src/core/model-runtime.ts` supplies the request history and restricts recovery to the current request's active tool names.
+
+### Why
+
+- A saved leak can survive compaction, and a declared tool need not be callable in the current turn.
+
+### Why an extension could not handle it
+
+- Core owns summary conversion and resolves tool availability immediately before projecting provider events.
+
+### Expected merge conflict zones
+
+- LOW in `convertToLlm` and `attemptWithTokenRecovery`.
+
 ## 2026-12-14 - Keep the runner live during settlement (#8681)
 
 ### What changed

@@ -1,3 +1,21 @@
+## 2026-12-14 - Keep generated question timeout notices in English (senpi#8697)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts` uses one English timeout sentence for optional and required questions. The two actions on no answer remain distinct.
+
+### Why
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts` appended a Korean translation that could look like a language switch when a resumed question delivered the timeout as a user message.
+
+### Why an extension could not handle it
+
+- The ask-user builtin owns both delivery paths in `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts`. Filtering the resulting message elsewhere could also strip a real answer.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts`, the timeout branches of `formatGatedNoAnswer` and `formatBody`.
+
 ## 2026-12-12 - The hooks trust store releases its lock only while its owner token is its own (senpi#6431)
 
 ### What changed
