@@ -3284,6 +3284,11 @@ export interface ExtensionAPI {
 		tool: ToolDefinition<TParams, TDetails, TState>,
 	): void;
 
+	/** Validate a catalog before publishing its definitions with one synchronous registry refresh. */
+	registerTools?<TParams extends TSchema, TDetails, TState>(
+		tools: readonly ToolDefinition<TParams, TDetails, TState>[],
+	): void;
+
 	/** Register migration guidance returned when an intentionally removed tool is called. */
 	registerRemovedToolHint(name: string, hint: string): void;
 
