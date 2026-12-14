@@ -151,8 +151,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The Ubuntu row runs on InstaBox like build; the row value (and so the job name release-finalize.mjs reads) stays
+  # ubuntu-latest. Windows has no InstaBox runner (senpi#7894).
   smoke-test-binaries:
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'ubuntu-latest' && 'instabox-small' || matrix.runner }}
     needs: build
     strategy:
       fail-fast: false

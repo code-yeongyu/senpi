@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { parse } from "yaml";
-import { evaluateExpression, runnerFor } from "./workflow-text.test-support.mjs";
+import { evaluateExpression, RUNNER_CONTEXTS, runnerFor } from "./workflow-text.test-support.mjs";
 
 const workflow = (file) => parse(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8"));
 
@@ -92,31 +92,38 @@ describe("release runner and event guard", () => {
 	});
 
 	it("keeps fork PRs hosted even with the Release name and a runner label supplied by the PR", () => {
-		const github = { ...dispatch, event_name: "pull_request", event: { pull_request: { head: { repo: { fork: true } } } } };
+		const github = { ...RUNNER_CONTEXTS["fork pull request"], workflow: release.name };
 		const matrix = { linux: true, runner: "instabox-large" };
 		for (const [name, job] of Object.entries(native.jobs)) {
 			assert.equal(runnerFor(job, { github, matrix }), "ubuntu-latest", name);
 		}
 	});
 
-	it("routes only Linux native prebuilds called by Release to InstaBox", () => {
-		const hosted = { linux: "ubuntu-latest", win32: "windows-latest", darwin: "macos-latest" };
+	// senpi#7894: every run of this repository (Release, Build Binaries, its own push or dispatch, a same-repository pull
+	// request) builds the Linux prebuilds on InstaBox; macOS and Windows rows keep their own runner.
+	it("routes the Linux native prebuilds of every trusted run to InstaBox", () => {
 		const targets = JSON.parse(readFileSync(new URL("./native-prebuild-targets.json", import.meta.url), "utf8"));
-		for (const github of [
-			dispatch,
-			{ ...dispatch, event_name: "push" },
-			{ ...dispatch, workflow: native.name },
-			{ ...dispatch, workflow: workflow("build-binaries.yml").name },
-		]) {
-			const dedicated = github === dispatch;
-			for (const [name, job] of Object.entries(native.jobs)) {
-				if (name === "build") continue;
-				assert.equal(runnerFor(job, { github }), dedicated ? "instabox-small" : "ubuntu-latest", name);
-			}
-			for (const matrix of targets) {
-				const expected = dedicated && matrix.node_platform === "linux" ? "instabox-large" : hosted[matrix.node_platform];
-				assert.equal(runnerFor(native.jobs.build, { github, matrix }), expected, matrix.artifact);
+		const callers = [release.name, workflow("build-binaries.yml").name, native.name];
+		for (const [label, context] of Object.entries(RUNNER_CONTEXTS)) {
+			const trusted = label !== "fork pull request";
+			for (const caller of callers) {
+				const github = { ...context, workflow: caller };
+				for (const [name, job] of Object.entries(native.jobs)) {
+					if (name === "build") continue;
+					assert.equal(runnerFor(job, { github }), trusted ? "instabox-small" : "ubuntu-latest", `${name} ${label} ${caller}`);
+				}
+				for (const matrix of targets) {
+					const expected = !trusted ? "ubuntu-latest" : matrix.node_platform === "linux" ? "instabox-large" : matrix.runner;
+					assert.equal(runnerFor(native.jobs.build, { github, matrix }), expected, `${matrix.artifact} ${label} ${caller}`);
+				}
 			}
 		}
+	});
+
+	it("smoke-tests the Ubuntu row on InstaBox under its unchanged ubuntu-latest name", () => {
+		const smoke = workflow("build-binaries.yml").jobs["smoke-test-binaries"];
+		assert.deepEqual(smoke.strategy.matrix.runner, ["ubuntu-latest", "macos-latest", "windows-latest"]);
+		const resolved = Object.fromEntries(smoke.strategy.matrix.runner.map((runner) => [runner, runnerFor(smoke, { matrix: { runner } })]));
+		assert.deepEqual(resolved, { "ubuntu-latest": "instabox-small", "macos-latest": "macos-latest", "windows-latest": "windows-latest" });
 	});
 });
