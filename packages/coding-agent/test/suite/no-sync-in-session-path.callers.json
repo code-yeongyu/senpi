@@ -608,7 +608,7 @@
 		"src/core/agent-session.ts beginResume <- src/modes/rpc/connection-handler.ts handleCommand": 1,
 		"src/core/agent-session.ts bindExtensions <- src/modes/rpc/connection-handler.ts rebindSession": 1,
 		"src/core/agent-session.ts changeQueuedInput <- src/modes/rpc/effect-commands.ts runQueuedInputChange": 1,
-		"src/core/agent-session.ts checkReloadVeto <- src/core/agent-session.ts reload": 2,
+		"src/core/agent-session.ts checkReloadVeto <- src/core/agent-session.ts reload": 1,
 		"src/core/agent-session.ts checkReloadVeto <- src/modes/rpc/connection-handler.ts handleCommand": 1,
 		"src/core/agent-session.ts clearQueue <- src/modes/rpc/connection-handler.ts handleCommand": 1,
 		"src/core/agent-session.ts clearQueue <- src/modes/rpc/effect-commands.ts runAbort": 1,
