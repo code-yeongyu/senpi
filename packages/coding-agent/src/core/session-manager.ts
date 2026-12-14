@@ -1436,17 +1436,19 @@ export class SessionManager {
 		// A live session file can be observed between truncate and rewrite. Treat
 		// that window (and an invalid replacement) as unavailable rather than
 		// routing it through the create/recover path in _setSessionFile().
-		const fileEntries = loadEntriesFromFile(
-			this.sessionFile,
-			this.capturesTranscriptBase,
-			pagerFor(this.sessionFile),
-		);
-		if (fileEntries.length === 0) {
-			if (statSync(this.sessionFile).size === 0) return;
-			throw new SessionHeaderError(this.sessionFile);
-		}
+		const fileEntries = this._readCandidate(this.sessionFile);
+		if (fileEntries.length === 0) return;
 		this._setSessionFile(this.sessionFile, fileEntries);
 		this._journalReplace();
+	}
+
+	/** Reject an invalid replacement before changing the live writer's path, fence or resident history. */
+	private _readCandidate(path: string): FileEntry[] {
+		const entries = loadEntriesFromFile(path, this.capturesTranscriptBase, pagerFor(path));
+		if (entries.length === 0 && statSync(path, { throwIfNoEntry: false })?.size) {
+			throw new SessionHeaderError(path);
+		}
+		return entries;
 	}
 
 	/** Brings `id` back into the mirror by reloading the whole file when the mirror does not hold it. */
@@ -1462,7 +1464,8 @@ export class SessionManager {
 
 	/** Switch to a different session file (used for resume and branching) */
 	setSessionFile(sessionFile: string): void {
-		this._setSessionFile(sessionFile);
+		const path = resolvePath(sessionFile);
+		this._setSessionFile(path, this._readCandidate(path));
 		this._journalReplace();
 	}
 

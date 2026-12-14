@@ -70,3 +70,17 @@ it("keeps the buffered prefix when compaction runs before the first flush", asyn
 	if (!file) throw new Error("expected a session file");
 	expect(await SessionManager.open(file).getEntry(original)).toMatchObject({ content: "before the first turn" });
 });
+
+it("keeps writing to the original session after rejecting a headerless switch", async () => {
+	const { owner, file } = await started();
+	const first = owner.appendMessage({ role: "user", content: "original", timestamp: 1 });
+	const other = `${file}.invalid`;
+	const tail = '{"type":"custom","id":"orphan","parentId":null}\n';
+	writeFileSync(other, tail);
+
+	expect(() => owner.setSessionFile(other)).toThrow(expect.objectContaining({ name: "SessionHeaderError" }));
+	const next = owner.appendMessage({ role: "user", content: "after rejection", timestamp: 2 });
+
+	expect(readFileSync(other, "utf8")).toBe(tail);
+	expect((await SessionManager.open(file).getEntries()).map((entry) => entry.id)).toEqual([first, next]);
+});
