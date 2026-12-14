@@ -200,6 +200,7 @@ describe("first-turn tool_choice through the faux pi shape", () => {
 				if (params.tool_choice !== undefined) throw refusal;
 				return "ok";
 			},
+			prime: async (result) => result,
 		});
 		const faux = fauxTodotoolsPi(tempDirs);
 		await faux.startTurn();

@@ -208,12 +208,19 @@ export type ForcedToolChoiceRequest<TParams extends { tool_choice?: unknown }, T
 	readonly acceptsForcedToolChoice: boolean;
 	readonly isForced: (toolChoice: TParams["tool_choice"]) => boolean;
 	readonly send: (params: TParams) => Promise<TResult>;
+	/**
+	 * Reads a sent forced request's response up to its first content (through `primeStreamUntilContent`
+	 * or the adapter's equivalent), so a refusal a keepalive gateway sends in-band after answering 200
+	 * is raised while the request can still be retried (senpi#2801, senpi#8636). Applied only while the
+	 * request still forces a choice. Every adapter supplies it, so none can skip the in-band path.
+	 */
+	readonly prime: (result: TResult) => Promise<TResult>;
 };
 
 /**
  * Sends a request whose `tool_choice` may force a tool. A model declared or remembered as refusing
  * forced choices gets the request without `tool_choice` up front. Otherwise a 400 refusing the forced
- * choice is retried once without it, and the model is remembered once that retry is accepted, unless
+ * choice, or the same refusal sent in-band before any content (read by `prime`), is retried once without it, and the model is remembered once that retry is accepted, unless
  * the refusal blamed thinking; a retry that fails too surfaces its own error and records nothing.
  */
 export async function sendWithForcedToolChoiceFallback<TParams extends { tool_choice?: unknown }, TResult>(
@@ -225,7 +232,8 @@ export async function sendWithForcedToolChoiceFallback<TParams extends { tool_ch
 		return { params, result: await request.send(params) };
 	}
 	try {
-		return { params: request.params, result: await request.send(request.params) };
+		const sent = await request.send(request.params);
+		return { params: request.params, result: forced ? await request.prime(sent) : sent };
 	} catch (error) {
 		if (
 			!isForcedToolChoiceUnsupportedError(error, forced) &&

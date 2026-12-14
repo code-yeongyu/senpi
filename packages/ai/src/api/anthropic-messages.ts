@@ -82,7 +82,7 @@ import {
 } from "../utils/server-fallback-receipt.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import { normalizeToolCallId } from "../utils/tool-call-id.ts";
-import { sendWithForcedToolChoiceFallback } from "../utils/tool-choice-fallback.ts";
+import { primeStreamUntilContent, sendWithForcedToolChoiceFallback } from "../utils/tool-choice-fallback.ts";
 import { resolveRootObjectSchema } from "../utils/tool-schema-compat.ts";
 import {
 	getCurrentTools,
@@ -1271,6 +1271,46 @@ async function* iterateAnthropicEvents(
 	}
 }
 
+/**
+ * Reads a forced request's stream up to its first content block, so an `event: error` refusal a keepalive
+ * gateway sends after answering 200 is raised while the request can still be retried without
+ * `tool_choice` (senpi#8636). The bytes read are parsed by the reader the turn itself uses, and the returned
+ * response replays them before the rest of the body.
+ */
+async function primeAnthropicResponse(response: Response, signal?: AbortSignal): Promise<Response> {
+	if (!response.body) return response;
+	const reader = response.body.getReader();
+	const read: Uint8Array[] = [];
+	const pullInto = async (controller: ReadableStreamDefaultController<Uint8Array>, record: boolean) => {
+		const next = await reader.read();
+		if (next.done) return controller.close();
+		if (record) read.push(next.value);
+		controller.enqueue(next.value);
+	};
+	// No high-water mark, so nothing is read past what the probe asked for.
+	const recording = new ReadableStream<Uint8Array>({ pull: (c) => pullInto(c, true) }, { highWaterMark: 0 });
+	const probe = iterateAnthropicEvents(new Response(recording), signal);
+	try {
+		await primeStreamUntilContent(probe, (event) => event.type !== "message_start");
+	} catch (error) {
+		await reader.cancel(error);
+		throw error;
+	} finally {
+		await probe.return(undefined);
+	}
+	const body = new ReadableStream<Uint8Array>(
+		{
+			start: (controller) => {
+				for (const chunk of read) controller.enqueue(chunk);
+			},
+			pull: (controller) => pullInto(controller, false),
+			cancel: (reason) => reader.cancel(reason),
+		},
+		{ highWaterMark: 0 },
+	);
+	return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+
 export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 	model: Model<"anthropic-messages">,
 	context: TranscriptContext,
@@ -1416,6 +1456,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					acceptsForcedToolChoice: getAnthropicCompat(model).supportsForcedToolChoice,
 					isForced: isForcedAnthropicToolChoice,
 					send,
+					prime: (response) => primeAnthropicResponse(response, requestSignal),
 				});
 				return { params: sent.params, response: sent.result };
 			};
