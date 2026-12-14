@@ -32,6 +32,8 @@ export interface DecisionContext {
 	readonly preset: PermissionPresetName | undefined;
 	/** Where `preset` came from; a project's own Full access never collapses the user's asks (senpi#6918). */
 	readonly presetLayer: PermissionPresetLayer;
+	/** True when `preset` is the parent's mode this session follows, not a mode this session chose (omo#13119). */
+	readonly presetFollowed?: boolean;
 	readonly protectedStorePath: string | undefined;
 	identityMatcher(permission: string, identity: IdentityInput | undefined): IdentityMatcher | undefined;
 }
@@ -98,13 +100,16 @@ export function decideTarget(
 		// Full access means no prompts: a settings/CLI ask collapses to allow here, while a deny
 		// stays denied. This is the one dedicated full-access decision (senpi#2465). It applies only
 		// when the person chose Full access (CLI, global settings or the default); a repository's own
-		// `.senpi/settings.json` naming it must not silence the user's asks (senpi#6918).
+		// `.senpi/settings.json` naming it must not silence the user's asks (senpi#6918), and a mode
+		// followed from a parent is not a choice of the child either (omo#13119).
 		const userAsk = userRules.includes(userRule) && userRule.action === "ask";
 		const decided = userAsk ? userRule : configured;
 		const approvable = decided.action === "ask" && options.autoApproveAsk === true && !userAsk;
 		// An allowlist of the layers a person chooses: any other value, a missing one included, fails closed.
+		// A preset followed from a parent is not a choice of this session (omo#13119).
 		const userChosen =
-			context.presetLayer === "cli" || context.presetLayer === "global" || context.presetLayer === "default";
+			context.presetFollowed !== true &&
+			(context.presetLayer === "cli" || context.presetLayer === "global" || context.presetLayer === "default");
 		const fullAccess = context.preset === "full-access" && userChosen;
 		const action = (fullAccess && decided.action === "ask") || approvable ? "allow" : decided.action;
 		return { action, rules: [{ ...decided }] };

@@ -257,6 +257,8 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		loadedPermissionFlag = permissionFlag;
 		const permissionPresetFlag = decisionPresetFlag();
 		loadedPresetFlag = { value: permissionPresetFlag };
+		// A child follows its parent's mode; a preset the operator named for this session is not followed.
+		const followedPreset = cellSession !== undefined && readDecisionPresetOverride(cellSession) !== undefined;
 		cliRuleset = typeof permissionFlag === "string" ? parsePermissionFlag(permissionFlag) : [];
 		const cliPreset =
 			typeof permissionPresetFlag === "string" ? parsePermissionPresetFlag(permissionPresetFlag) : undefined;
@@ -274,6 +276,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 			cliPreset,
 			agentDir,
 			sessionProjectTrusted(),
+			followedPreset,
 		);
 		staticRuleset = loadedSettings.staticRuleset;
 		activePreset = loadedSettings.preset;
@@ -285,7 +288,11 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 			staticRuleset,
 			[...approved, ...sessionApproved],
 			createEventEmitter(pi),
-			{ name: loadedSettings.preset, layer: loadedSettings.presetLayer },
+			{
+				name: loadedSettings.preset,
+				layer: loadedSettings.presetLayer,
+				followed: loadedSettings.presetFollowed,
+			},
 			cwd,
 			agentDir,
 			sharedPathIdentityResolver(),

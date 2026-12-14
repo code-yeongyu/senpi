@@ -261,6 +261,7 @@ export class PermissionService {
 			preset: this.preset?.name,
 			// No preset: nothing collapses, and the layer is the most restrictive one (senpi#6918).
 			presetLayer: this.preset?.layer ?? "project",
+			presetFollowed: this.preset?.followed === true,
 			protectedStorePath: this.protectedStorePath,
 			identityMatcher: (candidate: string, identity: IdentityInput | undefined) =>
 				this.identityMatcher(candidate, identity),

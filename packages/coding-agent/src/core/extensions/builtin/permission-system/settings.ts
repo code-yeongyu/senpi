@@ -22,9 +22,14 @@ type PermissionSettings = {
  *
  * Merge order (highest precedence last):
  *   1. Default preset
- *   2. Global preset and rules (~/.senpi/agent/settings.json)
- *   3. Project preset and rules (.senpi/settings.json)
- *   4. CLI preset and rules
+ *   2. A preset followed from the parent, when this session is a child (omo#13119)
+ *   3. Global preset and rules (~/.senpi/agent/settings.json)
+ *   4. Project preset and rules (.senpi/settings.json)
+ *   5. CLI preset and rules (an operator's own --permission-preset)
+ *
+ * A followed preset is the parent's mode, not this session's choice: it fills gaps the child's own
+ * settings leave, but never overwrites them. An operator's --permission-preset keeps the highest
+ * precedence.
  *
  * Runtime approvals are stored separately in .senpi/permissions-approved.jsonl
  * and loaded via loadApproved() from storage.ts.
@@ -37,11 +42,14 @@ export function loadPermissionSettings(
 	agentDir?: string,
 	/** The session's trust decision for the project; defaults to the decision `settingsManager` holds (senpi#8324). */
 	projectTrusted = settingsManager.isProjectTrusted(),
+	/** True when the session follows a parent's mode rather than the operator naming one (omo#13119). */
+	followedPreset = false,
 ): {
 	staticRuleset: Ruleset;
 	approved: Ruleset;
 	preset: PermissionPresetName;
 	presetLayer: PermissionPresetLayer;
+	presetFollowed: boolean;
 	notice: string | undefined;
 } {
 	const globalSettings = settingsManager.getGlobalSettings() as Settings & PermissionSettings;
@@ -76,19 +84,31 @@ export function loadPermissionSettings(
 	// redundant; re-appending it would only mask a user's explicit settings/CLI deny (senpi#2465).
 	const cliPresetRuleset =
 		cliPresetOverride && cliPresetOverride !== DEFAULT_PERMISSION_PRESET ? rulesForPreset(cliPresetOverride) : [];
+	// A followed preset is the parent's mode, not this session's choice: merge it before the child's
+	// own settings so the child's stricter rules win. An operator's preset stays after them (omo#13119).
+	const followedRules = followedPreset ? [cliPresetRuleset] : [];
+	const chosenRules = followedPreset ? [] : [cliPresetRuleset];
 	const staticRuleset = merge(
 		rulesForPreset(DEFAULT_PERMISSION_PRESET),
+		...followedRules,
 		globalPresetRuleset,
 		globalRuleset,
 		projectPresetRuleset,
 		projectRuleset,
-		cliPresetRuleset,
+		...chosenRules,
 		cliOverride,
 	);
 	const approved = agentDir === undefined ? [] : loadApproved(agentDir, projectDir);
 
 	const { preset, layer } = pickPermissionPreset(cliPresetOverride, projectPreset, globalPreset);
-	return { staticRuleset, approved, preset, presetLayer: layer, notice };
+	return {
+		staticRuleset,
+		approved,
+		preset,
+		presetLayer: layer,
+		presetFollowed: followedPreset && cliPresetOverride !== undefined,
+		notice,
+	};
 }
 
 /**
