@@ -153,6 +153,19 @@ describe("copied calls on a different provider", () => {
 		expect(await collectEvents(stream)).toEqual([]);
 	});
 
+	it("rejects an SDK end(toolUse) when a native call started but never ended", async () => {
+		const source = new NativeStreamHarness();
+		const stream = wrapStreamWithModelRecovery(source.inner, claudeModel, tools);
+		const call = { type: "toolCall" as const, name: "read", id: "unfinished", arguments: { path: "one" } };
+		source.start();
+		source.startNative(call);
+		source.inner.end(createAssistantMessage([call], "toolUse"));
+
+		const events = await collectEvents(stream);
+		expect((await stream.result()).stopReason).toBe("error");
+		expect(events.at(-1)).toMatchObject({ type: "error", reason: "error" });
+	});
+
 	it.each(["length", "error"] as const)("does not turn a native %s into an execution", async (reason) => {
 		const source = new NativeStreamHarness();
 		const stream = wrapStreamWithModelRecovery(source.inner, responses, tools);
