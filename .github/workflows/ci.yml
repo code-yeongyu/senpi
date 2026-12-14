@@ -1968,11 +1968,12 @@ jobs:
           curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$dmg" https://dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg
           mount="$(mktemp -d)"
           hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" > /dev/null
-          mkdir -p "$RUNNER_TEMP/chrome"
-          cp -R "$mount/Google Chrome.app" "$RUNNER_TEMP/chrome/"
-          hdiutil detach "$mount" > /dev/null
+          # Verify the pristine copy on the read-only image, then copy it with ditto, which keeps the bundle as signed.
+          codesign --verify --deep --strict "$mount/Google Chrome.app"
+          codesign --verify -R='anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"' "$mount/Google Chrome.app"
           app="$RUNNER_TEMP/chrome/Google Chrome.app"
-          codesign --verify --deep --strict "$app"
+          ditto "$mount/Google Chrome.app" "$app"
+          hdiutil detach "$mount" > /dev/null
           codesign --verify -R='anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"' "$app"
           echo "BUN_CHROME_PATH=$app/Contents/MacOS/Google Chrome" >> "$GITHUB_ENV"
           echo "Installed $("$app/Contents/MacOS/Google Chrome" --version)"
