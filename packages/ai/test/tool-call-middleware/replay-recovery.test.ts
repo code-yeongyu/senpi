@@ -146,6 +146,7 @@ describe("copied calls on a different provider", () => {
 		]);
 		const { inner } = new NativeStreamHarness();
 		const stream = wrapStreamWithModelRecovery(inner, responses, tools, [previous]);
+		expect(stream).not.toBe(inner);
 		const answer = createAssistantMessage([{ type: "text", text: "completed" }]);
 		inner.end(answer);
 		expect(await stream.result()).toEqual(answer);

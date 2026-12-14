@@ -95,7 +95,7 @@ afterAll(() => {
 });
 
 describe("read-only agent-directory command", () => {
-	it("answers malformed direct metadata requests without loading the provider graph", () => {
+	it("answers malformed direct metadata requests before loading stale extension containment", () => {
 		const box = fixture({ branded: true });
 		const preload = join(box.root, "no-provider.mjs");
 		writeFileSync(
@@ -104,7 +104,7 @@ describe("read-only agent-directory command", () => {
 				name: "no-provider",
 				setup(build) {
 					build.onLoad({ filter: /stale-extension-containment\\.ts$/, namespace: "file" }, () => {
-						throw new Error("metadata must not initialize the provider registry");
+						throw new Error("metadata must not load stale extension containment");
 					});
 				}
 			});`,
