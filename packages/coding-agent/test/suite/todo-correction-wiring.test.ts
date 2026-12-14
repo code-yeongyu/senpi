@@ -224,6 +224,25 @@ describe("todo correction wiring", () => {
 		expect(getCurrentPhases()).toEqual(initialPhases);
 	});
 
+	it("rejects a padded task-only init without clearing seeded state", async () => {
+		const initialPhases: TodoPhase[] = [
+			{ name: "Setup", tasks: [{ content: "Existing pending task", status: "pending" }] },
+		];
+		const { tool, getCurrentPhases, context } = await captureTodoTool(initialPhases);
+		if (!tool.execute) throw new Error("Expected todo execute");
+
+		await expect(
+			tool.execute(
+				"padded-task-only-init",
+				{ op: "init", task: "Replacement task", phase: "Setup", list: [], items: [] } as TodoParams,
+				undefined,
+				undefined,
+				context as ExtensionToolContext,
+			),
+		).rejects.toThrow('conflicting shapes: "init" does not accept "task"');
+		expect(getCurrentPhases()).toEqual(initialPhases);
+	});
+
 	it("renders all corrected-init phases while the widget remains limited to the active phase", async () => {
 		const { tool } = await captureTodoTool();
 		if (!tool.renderResult) throw new Error("Expected todo result renderer");

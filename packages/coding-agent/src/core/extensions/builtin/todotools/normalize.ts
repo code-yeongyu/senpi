@@ -497,7 +497,12 @@ export function normalizeTodoParams(
 			// when items is absent or empty, preserving list:[] semantics.
 			const emptyListDropped = Boolean(effectiveList && effectiveList.length === 0 && effectiveItems);
 			if (emptyListDropped) droppedInitFields.push("list");
-			if (task && !effectiveList && !effectiveItems) {
+			// A nonblank task is only droppable when real init content (a
+			// non-empty list or items) makes the intent unambiguous. With
+			// neither, an empty list is padding, not an explicit clear:
+			// dropping the task and forwarding list:[] would silently clear
+			// every existing todo on a content-free call.
+			if (task && !hasNonEmptyList && !effectiveItems) {
 				return unexpectedFields("init", ["task"], '{"op":"init","list":[{"phase":"Setup","items":["..."]}]}');
 			}
 			// task never applies to init; phase only names a flattened init's

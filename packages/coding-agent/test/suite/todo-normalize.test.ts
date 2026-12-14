@@ -347,6 +347,15 @@ describe("normalizeTodoParams trapped init payloads (2026-12-14)", () => {
 		expect(caught).toContain('"task"');
 		expect(caught).toContain('{"op":"init","list":');
 	});
+
+	it("rejects a padded task-only init instead of treating empty list as a clear", () => {
+		const caught = expectError(
+			{ op: "init", task: "Replacement task", phase: "Setup", list: [], items: [] },
+			populatedPhases,
+		);
+		expect(caught).toContain("conflicting shapes");
+		expect(caught).toContain('"task"');
+	});
 });
 
 describe("normalizeTodoParams rm both-blank padding", () => {
