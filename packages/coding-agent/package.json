@@ -249,7 +249,7 @@
 		"hosted-git-info": "10.1.1",
 		"linkedom": "0.18.13",
 		"marked": "18.0.13",
-		"minimatch": "11.0.5",
+		"minimatch": "11.0.7",
 		"picomatch": "4.0.7",
 		"re2js": "2.8.8",
 		"semver": "7.8.5",
