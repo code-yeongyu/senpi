@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { parse } from "yaml";
-import { REPOSITORY, runnerFor } from "./workflow-text.test-support.mjs";
+import { REPOSITORY, RUNNER_CONTEXTS, runnerFor } from "./workflow-text.test-support.mjs";
 
 const workflowDir = new URL("../.github/workflows/", import.meta.url);
 const files = readdirSync(workflowDir).filter((file) => /\.ya?ml$/.test(file)).sort();
@@ -74,20 +74,15 @@ const KEY_JOB_EXCEPTIONS = {
 };
 
 const triggersOf = (on) => (typeof on === "string" ? [on] : Array.isArray(on) ? on : Object.keys(on ?? {}));
-const pullRequest = (fork) => ({
-	event_name: "pull_request",
-	repository: REPOSITORY,
-	event: { pull_request: { head: { repo: { full_name: fork ? "someone/senpi" : REPOSITORY, fork } } } },
-});
 // Each trigger's runs, as `[label, github context, trusted]`.
 const TRIGGER_CONTEXTS = {
-	push: [["push", { event_name: "push", repository: REPOSITORY, event: {} }, true]],
-	workflow_dispatch: [["workflow_dispatch", { event_name: "workflow_dispatch", repository: REPOSITORY, event: { inputs: {} } }, true]],
-	schedule: [["schedule", { event_name: "schedule", repository: REPOSITORY, event: {} }, true]],
+	push: [["push", RUNNER_CONTEXTS.push, true]],
+	workflow_dispatch: [["workflow_dispatch", RUNNER_CONTEXTS.workflow_dispatch, true]],
+	schedule: [["schedule", RUNNER_CONTEXTS.schedule, true]],
 	workflow_run: [["workflow_run", { event_name: "workflow_run", repository: REPOSITORY, event: { workflow_run: {} } }, true]],
 	pull_request: [
-		["same-repository pull request", pullRequest(false), true],
-		["fork pull request", pullRequest(true), false],
+		["same-repository pull request", RUNNER_CONTEXTS["same-repository pull request"], true],
+		["fork pull request", RUNNER_CONTEXTS["fork pull request"], false],
 	],
 	issues: [["issues", { event_name: "issues", repository: REPOSITORY, event: { issue: {} } }, false]],
 	issue_comment: [["issue_comment", { event_name: "issue_comment", repository: REPOSITORY, event: { issue: {}, comment: {} } }, false]],
