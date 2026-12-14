@@ -1,8 +1,19 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmdirSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { makeTempDir } from "../../../../../scripts/vitest-temp.ts";
+import { lockTranscript, withTranscriptLock } from "../../../src/core/session-file-lock.ts";
+import { withSessionStoreLocks } from "../../../src/core/file-lock.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 
 // senpi#8483: the TUI that created the header can close with an older view than the writer.
@@ -14,6 +25,49 @@ async function started() {
 	if (!file) throw new Error("expected a session file");
 	return { owner, file };
 }
+
+it.skipIf(process.platform === "win32").each(["direct", "host"])(
+	"excludes an alias and the original in both writer directions (%s)",
+	async (mode) => {
+		const { file } = await started();
+		const alias = `${file}.alias`;
+		symlinkSync(file, alias);
+		const exercise = async () => {
+			const writer = SessionManager.open(alias);
+			const original = readFileSync(file);
+			await withTranscriptLock(file, "exclusive", async () => {
+				expect(() => writer.appendCustomEntry("peer", {})).toThrow(expect.objectContaining({ code: "ELOCKED" }));
+			});
+			const release = lockTranscript(alias, true);
+			try {
+				await expect(withTranscriptLock(file, "adopt", async () => {})).rejects.toMatchObject({ code: "ELOCKED" });
+				await expect(withTranscriptLock(file, "exclusive", async () => {})).rejects.toMatchObject({
+					code: "ELOCKED",
+				});
+			} finally {
+				release();
+			}
+			expect(readFileSync(file)).toEqual(original);
+			const id = writer.appendCustomEntry("after", {});
+			expect(SessionManager.open(file).getLeafId()).toBe(id);
+		};
+		if (mode === "host") await withSessionStoreLocks(exercise);
+		else await exercise();
+	},
+);
+
+it.each([{ id: "group/subgroup" }, { timestamp: "not/a/time" }])(
+	"rejects an invalid in-memory header before allocating a file: %o",
+	async (invalid) => {
+		const dir = makeTempDir(join(tmpdir(), "sdk-persistence-"));
+		const session = SessionManager.inMemory(dir, undefined, [
+			{ type: "session", id: "sdk", timestamp: new Date(0).toISOString(), cwd: dir, version: 3, ...invalid },
+		]);
+		await expect(session.enablePersistence()).rejects.toThrow();
+		expect(session.isPersisted()).toBe(false);
+		expect(session.getSessionFile()).toBeUndefined();
+	},
+);
 
 it.each(["live", "closed"])("keeps the conversation written by a %s second manager on cleanup", async (state) => {
 	const { owner, file } = await started();

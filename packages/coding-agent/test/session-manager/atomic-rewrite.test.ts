@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EventLoopSlicer } from "../../src/core/event-loop-slicer.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 
 /**
@@ -138,6 +139,17 @@ describe("SessionManager whole-file rewrite", () => {
 		mkdirSync(`${file}.lock`);
 		expect(SessionManager.open(file, dir).getHeader()?.version).toBe(3);
 		expect(readFileSync(file)).toEqual(original);
+	});
+
+	it("refuses a same-length change while loading a legacy file", async () => {
+		const replacement = readFileSync(file, "utf8").replace("hello", "peer!");
+		const slicer = new EventLoopSlicer({ budgetMs: 0 });
+		vi.spyOn(slicer, "yield").mockImplementationOnce(async () => {
+			writeFileSync(file, replacement);
+		});
+		await expect(SessionManager.openAsync(file, dir, dir, undefined, slicer)).rejects.toThrow(/changed/i);
+		expect(readFileSync(file, "utf8")).toBe(replacement);
+		expect(tempFilesIn(dir)).toEqual([]);
 	});
 
 	it("keeps an old-version transcript byte-identical when the migration rewrite fails part-way", () => {

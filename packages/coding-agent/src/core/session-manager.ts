@@ -616,6 +616,13 @@ function sessionCacheDirectory(dir: string, id: string): string | undefined {
 	return dirname(path) === root && basename(path) === id ? path : undefined;
 }
 
+/** Only legacy opens need a second pass. Hash one row at a time before migration mutates it. */
+function migrationFingerprint(entries: readonly FileEntry[]): string {
+	const content = new BaseContentHash();
+	for (const entry of entries) content.line(JSON.stringify(entry));
+	return content.digest();
+}
+
 /** Generate a unique short ID (8 hex chars, collision-checked) */
 function generateId(byId: { has(id: string): boolean }): string {
 	for (let i = 0; i < 100; i++) {
@@ -1579,7 +1586,7 @@ export class SessionManager {
 		// the file has to answer to it now, or a reopen before the first reply would mint a
 		// different identity and the caller's record would point at nothing (#2010).
 		if (created?.id !== undefined) {
-			this._rewriteFile();
+			this._rewriteFile(0);
 			this.flushed = true;
 		}
 		return undefined;
@@ -1601,12 +1608,16 @@ export class SessionManager {
 			// allocating a second path would take a grant no writer ever uses.
 			// An empty file carries no identity yet, so a caller-supplied id still applies.
 			this._resetToNewSession(withFileNameId(sessionFile, newSessionOptions));
-			this._rewriteFile();
+			this._rewriteFile(0);
 			this.flushed = true;
 			return false;
 		}
 
 		const header = entries[0];
+		const original =
+			header.type === "session" && (header.version ?? 1) < CURRENT_SESSION_VERSION
+				? migrationFingerprint(entries)
+				: undefined;
 		this.fileEntries = entries;
 		this.callKeys.adopt(entries);
 
@@ -1619,7 +1630,7 @@ export class SessionManager {
 		this.deferredMigration = undefined;
 		if (migrateToCurrentVersion(this.fileEntries) && this.writeGuard.isWritable(this.fileEntries)) {
 			try {
-				this._rewriteFile(loadedFileSizes.get(entries));
+				this._rewriteFile(loadedFileSizes.get(entries), original);
 			} catch (error) {
 				if (!(error instanceof SessionStagingError) && !unavailable(error)) throw error;
 				// Readers can use the migrated view, but its generated IDs may not exist on disk yet.
@@ -1745,7 +1756,7 @@ export class SessionManager {
 			this.sessionId = header.id;
 
 			if (migrateToCurrentVersion(this.fileEntries)) {
-				this._rewriteFile();
+				this._rewriteFile(0);
 			}
 		} else {
 			this.newSession(options);
@@ -1833,7 +1844,7 @@ export class SessionManager {
 		}
 	}
 
-	private _rewriteFile(expectedSize = 0): void {
+	private _rewriteFile(expectedSize?: number, original = expectedSize === undefined ? "current" : undefined): void {
 		const sessionFile = this.persistedFile();
 		if (!sessionFile) return;
 		this._assertCompleteTranscript();
@@ -1844,7 +1855,7 @@ export class SessionManager {
 			reserveSessionWrite(sessionFile);
 			const durable = this.durable;
 			if (durable) {
-				durable.commitRewrite(this._headerLine(), this._storedEntries(this.fileEntries));
+				durable.commitRewrite(this._headerLine(), this._storedEntries(this.fileEntries, original));
 				if (durable.projectionStale()) {
 					durable.scheduleRepair(sessionFile);
 					return;
@@ -1853,7 +1864,7 @@ export class SessionManager {
 			try {
 				replaceFileAtomically(
 					sessionFile,
-					this._serializedFileEntries(),
+					this._serializedFileEntries(original),
 					this.capturesTranscriptBase
 						? (identity) => this._captureTranscriptBase(identity, this.fileEntries)
 						: undefined,
@@ -1942,9 +1953,9 @@ export class SessionManager {
 		return bytes;
 	}
 
-	private *_serializedFileEntries(): Generator<string> {
+	private *_serializedFileEntries(original?: string): Generator<string> {
 		const content = this.capturesTranscriptBase ? new BaseContentHash() : undefined;
-		for (const entry of this._hydrate(this.fileEntries)) {
+		for (const entry of this._hydrate(this.fileEntries, original)) {
 			const bytes = this._transcriptEntryBytes(entry);
 			if (this.capturesTranscriptBase && !this.transcriptFile.unavailable) this.transcriptBytes.set(entry, bytes);
 			content?.line(bytes);
@@ -1960,10 +1971,22 @@ export class SessionManager {
 	/** Give an unclaimed in-memory session its first file without rebuilding or changing its identity. */
 	async enablePersistence(): Promise<void> {
 		if (this.persist) return;
+		const header = this.fileEntries[0];
+		if (header?.type !== "session" || typeof header.id !== "string" || header.id !== this.sessionId) {
+			throw new Error("Cannot persist a session without a matching header");
+		}
+		assertValidSessionId(header.id);
+		if (typeof header.timestamp !== "string" || !Number.isFinite(Date.parse(header.timestamp))) {
+			throw new Error("Cannot persist an invalid session timestamp");
+		}
 		const dir = getDefaultSessionDirPath(this.cwd);
+		const stamp = new Date(header.timestamp).toISOString().replace(/[:.]/g, "-");
+		const path = resolve(dir, `${stamp}_${header.id}.jsonl`);
+		if (dirname(path) !== resolve(dir)) throw new Error("Invalid session file location");
 		await mkdir(dir, { recursive: true });
-		const header = this.fileEntries[0] as SessionHeader;
-		const path = join(dir, `${header.timestamp.replace(/[:.]/g, "-")}_${this.sessionId}.jsonl`);
+		if (this.fileEntries[0] !== header || this.sessionId !== header.id) {
+			throw new Error("Session changed while enabling persistence");
+		}
 		reserveSessionWrite(path);
 		this.sessionDir = dir;
 		this.sessionFile = path;
@@ -2523,8 +2546,8 @@ export class SessionManager {
 		return this._transcriptEntryBytes(header);
 	}
 
-	private _storedEntries(entries: readonly FileEntry[]): { key: string; line: string }[] {
-		return this._hydrate(entries).flatMap((entry) =>
+	private _storedEntries(entries: readonly FileEntry[], original?: string): { key: string; line: string }[] {
+		return this._hydrate(entries, original).flatMap((entry) =>
 			entry.type === "session" ? [] : [{ key: storeKeyOf(entry.id), line: this._transcriptEntryBytes(entry) }],
 		);
 	}
@@ -3258,12 +3281,22 @@ export class SessionManager {
 	 * serialize earlier entries (a rewrite, a durable store's import, a journaled branch move). One pass of the loader keeps
 	 * only those entries whole; the result is the caller's and nothing it holds stays in the mirror.
 	 */
-	private _hydrate<T extends FileEntry>(entries: readonly T[]): T[] {
+	private _hydrate<T extends FileEntry>(entries: readonly T[], original?: string): T[] {
 		const wanted = new Set(entries.filter(isSkeleton).map((entry) => (entry as SessionEntry).id));
-		if (wanted.size === 0 || !this.sessionFile) return [...entries];
+		if ((!original && wanted.size === 0) || !this.sessionFile) return [...entries];
 		const whole = new Map<string, FileEntry>();
-		const pages = pagerFor(this.sessionFile, { fold: false, form: "stub", keep: wanted });
-		for (const entry of loadEntriesFromFile(this.sessionFile, false, pages)) {
+		const pages = original ? undefined : pagerFor(this.sessionFile, { fold: false, form: "stub", keep: wanted });
+		const current = loadEntriesFromFile(this.sessionFile, false, pages);
+		if (original === "current") {
+			// An explicit refresh can only re-emit the same history. Read paged bodies
+			// from the locked file and reject extra, missing or reordered rows.
+			if (current.length !== entries.length || current.some((entry, index) => entry.id !== entries[index]?.id)) {
+				throw new Error("Session changed before rewrite; reopen it");
+			}
+		} else if (original && migrationFingerprint(current) !== original) {
+			throw new Error("Session changed during migration; reopen it before writing");
+		}
+		for (const entry of current) {
 			if (entry.type !== "session" && wanted.has(entry.id) && !isSkeleton(entry))
 				whole.set(entry.id, this.callKeys.strip(entry));
 		}
@@ -3841,7 +3874,7 @@ export class SessionManager {
 			// Use the same rule as _persist(): write now if the branched path already
 			// has a conversation, otherwise let _persist() create the file later.
 			if (this._hasConversation()) {
-				this._rewriteFile();
+				this._rewriteFile(0);
 				this.flushed = true;
 			} else {
 				this.flushed = false;

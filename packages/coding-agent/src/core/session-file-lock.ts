@@ -7,10 +7,24 @@ import { FILE_STORAGE_LOCK_OPTIONS } from "./lockfile-policy.ts";
 // Anything that can remove, cut, replace or publish the file needs BOTH lanes, in this
 // order, for the entire read/validate/commit operation. Never wait on a busy event loop.
 export function lockTranscript(path: string, exclusive: boolean): () => void {
-	const release = lockStoreSync(path, FILE_STORAGE_LOCK_OPTIONS);
+	let release: ReturnType<typeof lockStoreSync>;
+	let target = path;
+	try {
+		release = lockStoreSync(path, { ...FILE_STORAGE_LOCK_OPTIONS, realpath: true });
+		if (!release.target) {
+			release();
+			throw new Error("Session lock did not report its resolved target");
+		}
+		target = release.target;
+	} catch (error) {
+		if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+		// A new file has no realpath. Creating its sibling lock resolves the
+		// parent directory, including any directory aliases, in the filesystem.
+		release = lockStoreSync(path, FILE_STORAGE_LOCK_OPTIONS);
+	}
 	if (!exclusive) return release;
 	try {
-		const releaseAdoption = lockStoreSync(`${path}.adoption`, FILE_STORAGE_LOCK_OPTIONS);
+		const releaseAdoption = lockStoreSync(`${target}.adoption`, FILE_STORAGE_LOCK_OPTIONS);
 		return () => {
 			try {
 				releaseAdoption();
