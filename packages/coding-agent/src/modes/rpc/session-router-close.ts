@@ -165,6 +165,7 @@ export async function finalizeClose(
 	const finalization = host.finalizations.get(sessionId) ?? createFinalization();
 	host.finalizations.set(sessionId, finalization);
 	try {
+		const workerExit = host.registry.peek(sessionId)?.worker?.exited;
 		try {
 			await disposeWithinGrace(binding, host.registry.closeGraceMs, sessionId);
 		} catch (cause) {
@@ -180,8 +181,9 @@ export async function finalizeClose(
 		// terminal records must still observe the exit callback's registry removal.
 		await host.registry.peek(sessionId)?.closeCompletion;
 		terminal?.();
-		// Only the finalizer knows the runtime is gone and the last status and reply
-		// are queued. A detach must keep the surviving owner's view intact.
+		// After a grace timeout the registry releases closeCompletion before the worker
+		// publishes its pending failure. Keep the seal until that last producer is done.
+		if (workerExit) await workerExit;
 		host.writer.forgetSession(sessionId);
 	} finally {
 		finalization.resolve();
