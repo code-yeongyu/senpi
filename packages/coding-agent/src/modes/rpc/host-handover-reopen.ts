@@ -12,6 +12,7 @@ import {
 	dropHandoverParkedSessionIfFileGone,
 	type HandoverParkedEntry,
 	parkWithoutWork,
+	readHandoverParkedSession,
 	readHandoverParkedSessions,
 } from "./host-handover-parked.ts";
 import { type ParkClassification, parkClassifier } from "./host-handover-resume-fact.ts";
@@ -277,8 +278,8 @@ async function reopenOne(
 	// pass read the record was closed, never reopened from that stale read (senpi#4791). A park written again for the
 	// same path since (this host's own idle sweep, a writer still running) is a different park: it is not reopened
 	// from what this pass read either.
-	const current = await readHandoverParkedSessions(daemonDir);
-	if (!current.some((park) => isSamePark(park, entry))) return;
+	const current = await readHandoverParkedSession(daemonDir, entry.sessionPath);
+	if (current === undefined || !isSamePark(current, entry)) return;
 	// A live standalone process (a TUI) runs this session: it is that process's, not this host's to restore, and a park
 	// kept for it would be offered to every later start again (oh-my-openagent#16533).
 	if (await heldByStandaloneProcess(entry.sessionPath, entry.durableSessionId)) {
