@@ -317,6 +317,12 @@ jobs:
         run: |
           set -euo pipefail
 
+          # senpi#3457: GitHub's images ship rustup; a runner without it (InstaBox macOS) installs it for this job.
+          if ! command -v rustup > /dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add "${RUST_TARGET}"
