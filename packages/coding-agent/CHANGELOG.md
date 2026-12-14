@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2026.12.14-5] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+- Set `SENPI_DELIVERY_TIMING=1` to see where incoming messages wait. Diagnostics on stderr show fixed phase names and elapsed milliseconds without message content or identifiers ([#8704](https://github.com/code-yeongyu/senpi/issues/8704)).
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.14-4] - 2026-12-14
 
 ### Breaking Changes
