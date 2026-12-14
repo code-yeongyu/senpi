@@ -24,14 +24,33 @@ function start(phase: Phase): () => void {
 	return () => write(`${phase} finish ${(performance.now() - begin).toFixed(3)}ms`);
 }
 
+// Serialize the short records without blocking session work or accumulating
+// unbounded output if the reader stalls. Only fixed diagnostic strings queue.
+const pending: string[] = [];
+
 function write(line: string): void {
-	// The supervised stream decorates writes with time and process identity.
-	// Write only our short record to fd 2; a broken pipe then fails here,
-	// not in a later stream error shared with ordinary stderr users.
+	if (pending.length >= 64) return;
+	pending.push(`senpi delivery-timing ${line}\n`);
+	if (pending.length === 1) flush();
+}
+
+function flush(): void {
+	const record = pending[0];
+	if (!record) return;
+	// The supervised stream decorates writes with process identity. Use fd 2
+	// directly so a broken pipe also stays out of ordinary stderr's error path.
 	try {
-		fs.writeSync(2, `senpi delivery-timing ${line}\n`);
+		fs.write(2, record, (error, written) => {
+			if (error || written === 0) {
+				pending.length = 0;
+				return;
+			}
+			if (written === record.length) pending.shift();
+			else pending[0] = record.slice(written);
+			flush();
+		});
 	} catch {
-		// A closed diagnostic stream must not change delivery custody or mask an abort.
+		pending.length = 0;
 	}
 }
 

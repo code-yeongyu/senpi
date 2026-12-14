@@ -25,7 +25,9 @@ async function supervised(closeReader: boolean) {
 			return 42;
 		});
 		await setImmediate();
-		if (ordinary) process.stderr.write("ordinary after\\n");
+		// The diagnostic fd is asynchronous. Frame the completed writes without
+		// guessing how many event-loop turns the real pipe needs.
+		if (ordinary) process.once("beforeExit", () => process.stderr.write("ordinary after\\n"));
 		process.stdout.write("continued:" + result + "\\n");
 	`;
 	const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", script], {

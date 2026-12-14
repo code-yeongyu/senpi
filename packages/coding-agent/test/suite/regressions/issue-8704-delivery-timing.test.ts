@@ -10,19 +10,38 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-function capture() {
+function capture(hold?: (complete: (error: Error | null, written: number) => void) => void) {
 	vi.stubEnv("SENPI_DELIVERY_TIMING", "1");
 	const lines: string[] = [];
-	const write = fs.writeSync;
-	vi.spyOn(fs, "writeSync").mockImplementation((fd, chunk, ...args) => {
-		if (fd !== 2 || typeof chunk !== "string" || !chunk.startsWith("senpi delivery-timing ")) {
+	const write = fs.write;
+	vi.spyOn(fs, "write").mockImplementation((fd, chunk, ...args) => {
+		if (fd !== 2 || typeof chunk !== "string" || (!hold && !chunk.startsWith("senpi delivery-timing "))) {
 			return Reflect.apply(write, fs, [fd, chunk, ...args]);
 		}
-		lines.push(chunk.slice("senpi delivery-timing ".length).trim());
-		return chunk.length;
+		lines.push(chunk.replace(/^senpi delivery-timing /, "").trim());
+		const callback = args.at(-1);
+		if (typeof callback !== "function") throw new Error("diagnostic write needs a completion callback");
+		if (hold) hold((error, written) => callback(error, written, chunk));
+		else callback(null, chunk.length, chunk);
 	});
 	return lines;
 }
+
+it("never waits on a stalled diagnostic reader and resumes after a partial write and a broken pipe", async () => {
+	const writes: Array<(error: Error | null, written: number) => void> = [];
+	const lines = capture((complete) => writes.push(complete));
+	await expect(deliveryGate(true, "final", async () => 42)).resolves.toBe(42);
+	expect(lines).toEqual(["final start"]);
+	expect(writes).toHaveLength(1);
+	writes[0](null, "senpi delivery-timing final ".length);
+	expect(lines[1]).toBe("start");
+	writes[1](null, "start\n".length);
+	expect(lines[2]).toMatch(/^final finish \d+\.\d{3}ms$/);
+	writes[2](new Error("disconnected"), 0);
+	await expect(deliveryGate(true, "pre_prompt", async () => 43)).resolves.toBe(43);
+	expect(lines[3]).toBe("pre_prompt start");
+	writes[3](new Error("disconnected"), 0);
+});
 
 it.each(["pre_prompt", "final"] as const)(
 	"distinguishes the %s gate when both compactions report pre_prompt",
