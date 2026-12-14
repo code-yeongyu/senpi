@@ -1,3 +1,17 @@
+## 2026-12-14 - Time reconciliation after delivery emission (#8704)
+
+### What changed
+- `packages/coding-agent/src/modes/interactive/session-control-wake.ts` separates the emitted edge's wait from its drain pass, even when wakes coalesce.
+
+### Why
+An earlier drain may still be busy when a delivery reaches the transcript.
+
+### Why an extension could not handle it
+Extensions see the pass, not the scheduler queue that precedes it.
+
+### Expected merge conflict zones
+Wake batch creation, disposal and completion.
+
 ## 2026-12-14 - Select an unlisted ID explicitly (senpi#8700)
 
 ### What changed
