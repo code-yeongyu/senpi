@@ -30,18 +30,33 @@ describe("release runner and event guard", () => {
 		assert.deepEqual(Object.keys(release.on), ["workflow_dispatch"]);
 		assert.equal(release.on.workflow_dispatch.inputs["publish-only"].type, "boolean");
 		checkPublishBoundary(release);
-		assert.equal(publisher.needs, "native-prebuilds");
-		const publishers = Object.entries(release.jobs).filter(([, job]) =>
-			job.steps?.some((step) => /scripts\/publish\.mjs|npm publish/.test(step.run ?? "")));
-		assert.deepEqual(publishers.map(([name]) => name), ["release"]);
+		// senpi#7894: pack builds the tarballs on InstaBox; release only verifies and publishes them.
+		assert.deepEqual(publisher.needs, ["native-prebuilds", "pack"]);
+		// A command line that names --dry-run itself never publishes; the stamp job's dry-run proof is the only one.
+		const runsIn = (pattern) => Object.entries(release.jobs)
+			.filter(([, job]) => job.steps?.some((step) => pattern.test(step.run ?? "")))
+			.map(([name]) => name);
+		assert.deepEqual(runsIn(/^(?!.*--dry-run).*(scripts\/publish-tarballs\.mjs|npm publish)/m), ["release"]);
+		assert.deepEqual(runsIn(/scripts\/publish\.mjs --pack-dir=/), ["pack", "stamp"]);
+		const proof = release.jobs.stamp.steps.find(({ name }) => name === "Pack and verify the npm tarballs (dry run)");
+		assert.equal(proof.if, "inputs.publish-only != true && inputs.dry_run == true");
+		assert.match(proof.run, /\n *node scripts\/publish-tarballs\.mjs [^\n]* --dry-run\n/);
 		for (const publishOnly of [true, false]) {
 			for (const ready of ["true", ""]) {
-				const context = {
-					inputs: { "publish-only": publishOnly },
-					needs: { "native-prebuilds": { outputs: { ready } }, preflight: { result: "success" } },
-				};
-				assert.equal(evaluateExpression(publisher.if.slice(3, -2), context), publishOnly && ready === "true");
-				assert.equal(evaluateExpression(release.jobs.stamp.if.slice(3, -2), context), !publishOnly);
+				for (const packed of ["success", "failure", "skipped"]) {
+					const context = {
+						inputs: { "publish-only": publishOnly },
+						needs: {
+							"native-prebuilds": { outputs: { ready } },
+							pack: { result: packed },
+							preflight: { result: "success" },
+							"push-credential": { result: "success" },
+						},
+					};
+					assert.equal(evaluateExpression(release.jobs.pack.if.slice(3, -2), context), publishOnly && ready === "true");
+					assert.equal(evaluateExpression(publisher.if.slice(3, -2), context), publishOnly && ready === "true" && packed === "success");
+					assert.equal(evaluateExpression(release.jobs.stamp.if.slice(3, -2), context), !publishOnly);
+				}
 			}
 		}
 	});
@@ -61,11 +76,14 @@ describe("release runner and event guard", () => {
 		assert.throws(() => checkPublishBoundary(elevated), /only release may mint/);
 	});
 
-	it("keeps every other release job on dedicated runners", () => {
+	it("keeps every other release job on dedicated runners, and only the token checks and the push on GitHub", () => {
 		assert.equal(prebuilds.uses, "./.github/workflows/native-prebuilds.yml");
 		assert.deepEqual(Object.fromEntries(Object.entries(others).map(([name, other]) => [name, other["runs-on"]])), {
 			"require-version": "instabox-small",
+			pack: "instabox-large",
 			stamp: "instabox-large",
+			"push-release": "ubuntu-latest",
+			"push-credential": "ubuntu-latest",
 			preflight: "instabox-small",
 			"forced-rest": "instabox-large",
 			"forced-shard": "instabox-large",

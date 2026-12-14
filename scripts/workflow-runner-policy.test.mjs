@@ -66,9 +66,6 @@ const HOSTED_ALLOWED = {
 const KEY_JOB_EXCEPTIONS = {
 	"issue-analysis.yml#analyze":
 		"runs the agent over an untrusted issue with model auth: it stays on a fresh GitHub-hosted runner, and the install is the agent it runs",
-	"publish-npm.yml#stamp": "builds and pushes the release commit in one InstaBox job; split in its own pull request (senpi#7894)",
-	"publish-npm.yml#preflight": "reads whether the push token is set; moves with the stamp split (senpi#7894)",
-	"publish-npm.yml#release": "installs and builds before the OIDC publish; split in its own pull request (senpi#7894)",
 	"model-catalog-refresh.yml#refresh": "regenerates and opens the refresh PR in one job; split in its own pull request (senpi#7894)",
 	"opengateway-catalog-refresh.yml#refresh": "regenerates and opens the refresh PR in one job; split in its own pull request (senpi#7894)",
 };
