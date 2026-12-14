@@ -1,6 +1,7 @@
 import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import {
+	formatModelAnswer,
 	formatResultDetails,
 	formatResultText,
 	formatUserMessage,
@@ -215,6 +216,55 @@ describe("ask-user formatters", () => {
 		expect("questions" in codex).toBe(false);
 		if (!("questions" in codex)) {
 			expect(codex.answers.q1).toEqual({ answers: ["OAuth", "API keys"] });
+		}
+	});
+
+	// senpi#8211: a note typed after ticking options reaches the model beside the picks instead of being dropped.
+	it("(g) multi-select note travels beside the ticked options; a single-select pick still wins", () => {
+		const questions: QuestionRequest["questions"] = [
+			{
+				id: "q1",
+				header: "Features",
+				question: "Which features do you want to enable?",
+				options: [{ label: "OAuth" }, { label: "API keys" }, { label: "SSO" }],
+				multiSelect: true,
+			},
+			{
+				id: "q2",
+				header: "Auth",
+				question: "Which auth flow?",
+				options: [{ label: "OAuth" }, { label: "API keys" }],
+				multiSelect: false,
+			},
+		];
+		const response: QuestionResponse = {
+			status: "answered",
+			answers: {
+				q1: { selected: ["OAuth", "API keys"], text: "SSO later" },
+				q2: { selected: ["OAuth"], text: "stale draft" },
+			},
+			unanswered: [],
+		};
+
+		expect(formatResultText("claude", response, questions)).toBe("Features: OAuth, API keys; SSO later\nAuth: OAuth");
+		const model = formatModelAnswer(response, "req-g", questions);
+		expect(model.text).toBe(
+			"Features: OAuth, API keys; (see [The user's answer to Features for question req-g] below)\nAuth: OAuth",
+		);
+		expect(model.words).toEqual([{ label: "The user's answer to Features for question req-g", text: "SSO later" }]);
+		const claude = formatResultDetails("claude", response, "req-g", questions);
+		expect("questions" in claude).toBe(true);
+		if ("questions" in claude) {
+			expect(claude.answers["Which features do you want to enable?"]).toBe("OAuth, API keys; SSO later");
+			expect(claude.answers["Which auth flow?"]).toBe("OAuth");
+		}
+		const codex = formatResultDetails("codex", response, "req-g", questions);
+		expect("questions" in codex).toBe(false);
+		if (!("questions" in codex)) {
+			expect(codex.answers).toEqual({
+				q1: { answers: ["OAuth", "API keys", "SSO later"] },
+				q2: { answers: ["OAuth"] },
+			});
 		}
 	});
 });

@@ -191,11 +191,16 @@ export class AskUserQuestionState {
 		this.notice = undefined;
 	}
 
-	/** Replace the question's answer with typed text; empty text is a no-op so existing option selections survive. */
+	/**
+	 * Record typed text for the question; empty text is a no-op so existing option selections survive.
+	 * On a single-select question the text replaces the picked option (it is the "other" answer); on a
+	 * multi-select question it is a note beside the ticked options, which stay selected (senpi#8211).
+	 */
 	setOwnAnswer(questionId: string, text: string): void {
 		const trimmed = text.trim();
 		if (trimmed === "") return;
-		this.selected.delete(questionId);
+		const question = this.request.questions.find((entry) => entry.id === questionId);
+		if (!question?.multiSelect) this.selected.delete(questionId);
 		this.texts.set(questionId, trimmed);
 		this.notice = undefined;
 	}

@@ -46,9 +46,21 @@ function questionTextFor(id: string, questions: Questions): string {
 }
 
 function typedText(answer: { selected: string[]; text?: string }): string | undefined {
-	if (answer.selected.length > 0) return undefined;
 	const text = answer.text?.trim();
 	return text === undefined || text.length === 0 ? undefined : text;
+}
+
+/**
+ * The user's note beside the ticked options of a multi-select question (senpi#8211). On a single-select
+ * question a picked option wins over typed text, as before.
+ */
+function noteBesidePicks(
+	answer: { selected: string[]; text?: string },
+	question: Question | undefined,
+): string | undefined {
+	if (question?.multiSelect !== true || answer.selected.length === 0) return undefined;
+	const text = typedText(answer);
+	return text === undefined || answer.selected.includes(text) ? undefined : text;
 }
 
 /** A typed text that repeats an offered label (clients that report picks as text) is not the user's own words. */
@@ -56,20 +68,24 @@ function answerBody(
 	answer: { selected: string[]; text?: string } | undefined,
 	header: string,
 	words: WordPlacement = INLINE_WORDS,
-	offered: Question["options"] = [],
+	question?: Question,
 ): string | undefined {
 	if (!answer) return undefined;
-	if (answer.selected.length > 0) return answer.selected.join(", ");
+	if (answer.selected.length > 0) {
+		const picks = answer.selected.join(", ");
+		const note = noteBesidePicks(answer, question);
+		return note === undefined ? picks : `${picks}; ${words.typed(header, note)}`;
+	}
 	const text = typedText(answer);
 	if (text === undefined) return undefined;
-	return offered.some((option) => option.label === text) ? text : words.typed(header, text);
+	return question?.options.some((option) => option.label === text) ? text : words.typed(header, text);
 }
 
 function answeredLines(response: QuestionResponse, questions: Questions, words: WordPlacement): string[] {
 	const lines: string[] = [];
 	const seen = new Set<string>();
 	for (const question of questions) {
-		const body = answerBody(response.answers[question.id], question.header, words, question.options);
+		const body = answerBody(response.answers[question.id], question.header, words, question);
 		if (body !== undefined) {
 			lines.push(`${question.header}: ${body}`);
 			seen.add(question.id);
@@ -270,8 +286,11 @@ export function parseAskUserAnswerFrame(text: string): AskUserAnswerFrame | unde
 	return match ? { requestId: match[1], body: match[2] } : undefined;
 }
 
-function selectedAnswers(answer: { selected: string[]; text?: string }): string[] {
-	if (answer.selected.length > 0) return answer.selected;
+function selectedAnswers(answer: { selected: string[]; text?: string }, question: Question | undefined): string[] {
+	if (answer.selected.length > 0) {
+		const note = noteBesidePicks(answer, question);
+		return note === undefined ? answer.selected : [...answer.selected, note];
+	}
 	const text = answer.text?.trim();
 	return text === undefined || text.length === 0 ? [] : [text];
 }
@@ -287,7 +306,12 @@ export function formatResultDetails(
 	if (variant === "codex") {
 		const answers: CodexResultDetails["answers"] = {};
 		for (const [id, answer] of Object.entries(response.answers)) {
-			answers[id] = { answers: selectedAnswers(answer) };
+			answers[id] = {
+				answers: selectedAnswers(
+					answer,
+					questions.find((question) => question.id === id),
+				),
+			};
 		}
 		const details: CodexResultDetails = {
 			...(response.resolvedBy !== undefined ? { resolvedBy: response.resolvedBy } : {}),
@@ -301,7 +325,8 @@ export function formatResultDetails(
 	}
 	const answers: Record<string, string> = {};
 	for (const [id, answer] of Object.entries(response.answers)) {
-		const body = answerBody(answer, headerFor(id, questions));
+		const question = questions.find((entry) => entry.id === id);
+		const body = answerBody(answer, headerFor(id, questions), INLINE_WORDS, question);
 		if (body !== undefined) answers[questionTextFor(id, questions)] = body;
 	}
 	const details: ClaudeResultDetails = {
