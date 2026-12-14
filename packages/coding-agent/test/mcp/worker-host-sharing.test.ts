@@ -126,7 +126,7 @@ describe("task workers in one RPC host", () => {
 		const other = makeRoot("other-worker", cleanup);
 		setConfig(root, {
 			fx: { ...server, env: { PROJECT_CWD: root.cwd } },
-			private: { ...server, env: { SESSION_ID: "private" } },
+			private: { ...server, env: { PROJECT_CWD: root.cwd, LABEL: `\${SESSION_ID:-private}` } },
 		});
 		const first = await worker();
 		const second = await worker();

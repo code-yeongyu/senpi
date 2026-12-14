@@ -6,14 +6,14 @@ import { ServerConnection } from "./connection.ts";
 import type { McpElicitationUiProvider } from "./elicitation.ts";
 import type { McpOutputArtifacts } from "./guard/output-guard.ts";
 import { markMcpConnectionNeedsAuth } from "./health.ts";
-import { type HostMcpRegistry, shareable } from "./host-registry.ts";
+import type { HostMcpRegistry } from "./host-registry.ts";
 import { configureMcpConnectionLifecycle, disposeMcpConnectionLifecycle } from "./idle.ts";
 import { createMcpLogger } from "./log.ts";
 import { getProjectMcpAuthority } from "./project-skill-policy.ts";
 import { configureMcpReconnect, disposeMcpReconnect } from "./reconnect.ts";
 import type { McpConnectionEntry, McpSessionOptions } from "./service-types.ts";
 import { SharedMcpLease } from "./shared-lease.ts";
-import { shareableWithinDirectory } from "./sharing-policy.ts";
+import { mcpSharingScope } from "./sharing-policy.ts";
 import { connectAndRefreshMcpCatalog } from "./startup-race.ts";
 import type { McpShutdownMode } from "./transport.ts";
 
@@ -79,10 +79,10 @@ export function createMcpSessionConnection(options: SessionConnectionOptions): M
 		...(renewal === undefined ? {} : { resolveConfig: renewal.resolveConfig, onGenerationChanged: rekey }),
 	};
 	// A worker's project can differ from the process cwd even for identical global declarations.
-	const hostWide = shareable(config, options.cwd);
-	const workerCwd = !hostWide && options.worker && shareableWithinDirectory(config) ? options.cwd : undefined;
+	const scope = mcpSharingScope(config, options.cwd);
+	const workerCwd = scope === "directory" && options.worker ? options.cwd : undefined;
 	const connection =
-		options.share && session.agentDir !== undefined && (hostWide || workerCwd !== undefined)
+		options.share && session.agentDir !== undefined && (scope === "host" || workerCwd !== undefined)
 			? registry.attachShared(key, options.owner, {
 					...connectionOptions,
 					workerCwd,
