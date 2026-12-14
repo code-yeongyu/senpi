@@ -151,7 +151,7 @@ export const RUNNER_CONTEXTS = {
 };
 
 /** The InstaBox CI labels (https://instabox.sh/docs/use-cases/ci): Linux sizes. */
-export const INSTABOX_LINUX = /^instabox-(small|medium|large)$/;
+const INSTABOX_LINUX = /^instabox-(small|medium|large)$/;
 
 /** True when `runs-on` resolves to a Linux runner (GitHub-hosted Ubuntu or an InstaBox Linux size) in every context. */
 export function alwaysLinux(job, matrix = {}) {
