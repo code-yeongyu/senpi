@@ -549,7 +549,24 @@ jobs:
           SHARD_LABEL: Test (coding-agent ${{ matrix.shard }}/18)
         run: node scripts/ci-shard-budget.mjs
 
+      # The report is a few KB and uploads in seconds, but one upload from an InstaBox runner stalled for over 15 min
+      # after its shard's tests passed in 5.4 min (run 49325995740, shard 6/18), holding the run until the job cap.
+      # A stalled upload is cut at 2 minutes and tried once more; overwrite replaces anything the first try left.
       - name: Upload coding-agent shard report
+        id: report_upload
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: coding-agent-report-${{ matrix.shard }}
+          path: ${{ runner.temp }}/report-${{ matrix.shard }}.json
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Retry the coding-agent shard report upload
+        if: steps.report_upload.outcome == 'failure'
+        timeout-minutes: 3
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: coding-agent-report-${{ matrix.shard }}
