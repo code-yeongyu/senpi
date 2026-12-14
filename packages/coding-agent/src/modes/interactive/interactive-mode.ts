@@ -167,7 +167,6 @@ import {
 	type ScopedModel,
 } from "../../core/model-resolver.ts";
 import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
-import { customModelCommand } from "./custom-model-command.ts";
 import { formatProviderFailure } from "../../core/provider-failure.ts";
 import { failureAlreadyDescribed, headNoticeShownElsewhere } from "./provider-error-description.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
@@ -8578,17 +8577,6 @@ export class InteractiveMode {
 	}
 
 	private async handleModelCommand(argument?: string): Promise<void> {
-		const custom = customModelCommand(argument?.trim() ?? "", this.session);
-		if (custom) {
-			if ("error" in custom) return this.showWarning(custom.error);
-			await this.selectModelFromUi(custom.model, undefined, {
-				origin: { source: "command" },
-				persistDefault: false,
-				thinkingLevel: custom.thinkingLevel,
-				warning: custom.warning,
-			});
-			return;
-		}
 		const { searchTerm, asDefault } = parseModelCommandArgument(argument);
 		// --default needs the model it names; in the picker, the save chord does the same (senpi#2870).
 		if (asDefault && !searchTerm) {
@@ -8652,12 +8640,7 @@ export class InteractiveMode {
 	private async selectModelFromUi(
 		model: Model<any>,
 		done: (() => void) | undefined,
-		selection: {
-			readonly origin: ModelChangeOrigin;
-			readonly persistDefault: boolean;
-			readonly thinkingLevel?: ThinkingLevel;
-			readonly warning?: string;
-		},
+		selection: { readonly origin: ModelChangeOrigin; readonly persistDefault: boolean },
 	): Promise<void> {
 		// The selector overlay is already disposed on Enter, so releasing it only
 		// after setModel resolves leaves a stale frozen frame for the whole provider
@@ -8665,14 +8648,7 @@ export class InteractiveMode {
 		done?.();
 		this.ui?.requestRender();
 		try {
-			await InteractiveMode.applyModelSelection(
-				this,
-				model,
-				selection.origin,
-				selection.persistDefault,
-				selection.thinkingLevel,
-			);
-			if (selection.warning) this.showWarning(selection.warning);
+			await InteractiveMode.applyModelSelection(this, model, selection.origin, selection.persistDefault);
 		} catch (error) {
 			this.showError(error instanceof Error ? error.message : String(error));
 		}
@@ -8687,12 +8663,11 @@ export class InteractiveMode {
 		model: Model<any>,
 		origin: ModelChangeOrigin,
 		persistDefault = false,
-		thinkingLevel?: ThinkingLevel,
 	): Promise<SystemPromptChangeEvent | undefined> {
 		// A selection applies to this session; only an explicit request changes the default for new sessions (senpi#2870).
 		const systemPromptChange = persistDefault
 			? await mode.session.setModel(model, origin)
-			: await mode.session.setSessionModel(model, origin, thinkingLevel);
+			: await mode.session.setSessionModel(model, origin);
 		mode.footer.invalidate();
 		// A model switch ends any external-owner delegation episode.
 		mode.externalOwnerCompactionNoticeShown = false;

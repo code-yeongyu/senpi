@@ -7,6 +7,7 @@ import {
 	type Api,
 	type AuthOperationOptions,
 	getCursorVariantAlias,
+	type KnownProvider,
 	type Model,
 	type ModelThinkingLevel,
 	modelsAreEqual,
@@ -16,7 +17,6 @@ import {
 import chalk from "chalk";
 import { minimatch } from "minimatch";
 import { isValidThinkingLevel } from "../cli/args.ts";
-import { resolveCustomModel } from "./custom-model.ts";
 import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "./extensions/builtin/anthropic-subscription/account-management.ts";
 import type { ServiceTier } from "./extensions/builtin/service-tier.ts";
 import type { ModelRegistry } from "./model-registry.ts";
@@ -388,6 +388,22 @@ export interface ParsedModelResult {
 	thinkingSelection?: ThinkingSelection;
 	serviceTier?: ServiceTier;
 	warning: string | undefined;
+}
+
+function buildFallbackModel(provider: string, modelId: string, availableModels: Model<Api>[]): Model<Api> | undefined {
+	const providerModels = availableModels.filter((m) => m.provider === provider);
+	if (providerModels.length === 0) return undefined;
+
+	const defaultId = defaultModelPerProvider[provider as KnownProvider];
+	const baseModel = defaultId
+		? (providerModels.find((m) => m.id === defaultId) ?? providerModels[0])
+		: providerModels[0];
+
+	return {
+		...baseModel,
+		id: modelId,
+		name: modelId,
+	};
 }
 
 const SERVICE_TIER_VALUES: readonly ServiceTier[] = ["auto", "flex", "priority", "ultrafast"];
@@ -926,11 +942,38 @@ export function resolveCliModel(options: {
 	}
 
 	if (provider) {
-		const custom = resolveCustomModel(candidates, pattern, {
-			defaultId: defaultModelPerProvider[provider],
-			cliThinking,
-		});
-		if (custom) return { ...custom, serviceTier, error: undefined };
+		// Parse thinking level suffix from the pattern before building the fallback model,
+		// but only when --thinking is not explicitly provided.
+		// e.g. "zai-org/GLM-5.1-FP8:high" → modelId="zai-org/GLM-5.1-FP8", fallbackThinking="high"
+		let fallbackPattern = pattern;
+		let fallbackThinking: ThinkingLevel | undefined;
+		if (!cliThinking) {
+			const lastColon = pattern.lastIndexOf(":");
+			if (lastColon !== -1) {
+				const suffix = pattern.substring(lastColon + 1);
+				if (isValidThinkingLevel(suffix)) {
+					fallbackPattern = pattern.substring(0, lastColon);
+					fallbackThinking = suffix;
+				}
+			}
+		}
+
+		const fallbackModel = buildFallbackModel(provider, fallbackPattern, availableModels);
+		if (fallbackModel) {
+			const requestedThinking = cliThinking ?? fallbackThinking;
+			const model =
+				requestedThinking && requestedThinking !== "off" ? { ...fallbackModel, reasoning: true } : fallbackModel;
+			const fallbackWarning = warning
+				? `${warning} Model "${fallbackPattern}" not found for provider "${provider}". Using custom model id.`
+				: `Model "${fallbackPattern}" not found for provider "${provider}". Using custom model id.`;
+			return {
+				model,
+				thinkingLevel: fallbackThinking,
+				serviceTier,
+				warning: fallbackWarning,
+				error: undefined,
+			};
+		}
 	}
 
 	const display = provider ? `${provider}/${pattern}` : cliModel;

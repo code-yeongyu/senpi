@@ -390,8 +390,7 @@ export class ModelSelectorComponent extends Container implements Focusable {
 				this.listContainer.addChild(new Text(theme.fg("error", line), 0, 0));
 			}
 		} else if (this.filteredModels.length === 0) {
-			const hint = this.scopedModels.length ? "" : ". For an unlisted ID: /model --custom provider/id[:effort]";
-			this.listContainer.addChild(new Text(theme.fg("muted", `  No matching models${hint}`), 0, 0));
+			this.listContainer.addChild(new Text(theme.fg("muted", "  No matching models"), 0, 0));
 		} else {
 			const selected = this.filteredModels[this.selectedIndex];
 			this.listContainer.addChild(new Spacer(1));
