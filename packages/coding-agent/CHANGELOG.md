@@ -12,6 +12,34 @@
 
 ### Removed
 
+## [2026.12.13-6] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `completion()`'s `smol` and `slow` tiers work in an eval cell on a hand again: the hand receives the brain session's model scope with each call, so `ctx.scopedModels` there is that scope instead of a loop-side refusal ([#8625](https://github.com/code-yeongyu/senpi/pull/8625))
+
+### Removed
+
+## [2026.12.13-5] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Agent shells get exactly the session's environment again on every terminal backend: a variable deleted from `process.env` under Bun, or passed as `undefined`, no longer reaches the child through the OS environment (the engine trust CA closure leaked into macOS agent shells this way). Re-lands [#5521](https://github.com/code-yeongyu/senpi/pull/5521) after its revert ([#8417](https://github.com/code-yeongyu/senpi/pull/8417))
+
+### Removed
+
 ## [2026.12.13-4] - 2026-12-13
 
 ### Breaking Changes

@@ -12,6 +12,32 @@
 
 ### Removed
 
+## [2026.12.13-6] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+- A remote invoke carries the issuing session's model scope (`RemoteInvoke.scopedModels`, `RemoteScopedModel`), read by the remote ToolHost for each batch ([#8625](https://github.com/code-yeongyu/senpi/pull/8625))
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-5] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.13-4] - 2026-12-13
 
 ### Breaking Changes
