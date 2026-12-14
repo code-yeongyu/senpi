@@ -222,11 +222,8 @@ jobs:
           "${{ steps.binary.outputs.binary }}" --help
           "${{ steps.binary.outputs.binary }}" --version
 
-  # stage-github-release, publish-npm and finalize-release run on InstaBox like build (same trigger rule): on the
-  # hosted pool each of them waited up to 20-39 minutes per release while build started in seconds. They hold only
-  # this run's GITHUB_TOKEN with the permissions below and no OIDC grant; npm itself publishes from publish-npm.yml.
   stage-github-release:
-    runs-on: instabox-small
+    runs-on: ubuntu-latest
     needs:
       - build
       - smoke-test-binaries
@@ -327,7 +324,7 @@ jobs:
   # whichever of finalize-release (below) and the publish run's
   # finalize-github-release job sees both halves done finishes the release.
   publish-npm:
-    runs-on: instabox-small
+    runs-on: ubuntu-latest
     needs: build
     if: ${{ inputs.dry_run != true }}
     timeout-minutes: 15
@@ -394,7 +391,7 @@ jobs:
   # it leaves all of that to the publish run's finalize-github-release job, which runs the same script once npm is
   # done. The shared concurrency group runs the two one at a time, and every action is idempotent.
   finalize-release:
-    runs-on: instabox-small
+    runs-on: ubuntu-latest
     needs:
       - build
       - smoke-test-binaries
