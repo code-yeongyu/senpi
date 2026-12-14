@@ -55,11 +55,6 @@ export class RpcSessionRegistry {
 		return this.options.agentDir;
 	}
 
-	/** Idle transports outlive the final session, but never the in-process host. */
-	async disposeMcp(): Promise<void> {
-		await this.options.mcpRegistry?.dispose("exit");
-	}
-
 	constructor(options: RpcSessionRegistryOptions) {
 		if (options.createRuntime.prepare) {
 			const warming = createRegistryWarm(options.createRuntime.prepare, {

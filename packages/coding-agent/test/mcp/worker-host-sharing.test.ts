@@ -1,10 +1,8 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { HostMcpRegistry } from "../../src/core/extensions/builtin/mcp/host-registry.ts";
 import { McpService } from "../../src/core/extensions/builtin/mcp/service.ts";
-import { SessionCommandRouter } from "../../src/modes/rpc/session-command-router.ts";
+import { createHostCore } from "../../src/modes/rpc/multi-session-host.ts";
 import { SessionEventWriter } from "../../src/modes/rpc/session-event-writer.ts";
-import { RpcSessionRegistry } from "../../src/modes/rpc/session-registry.ts";
 import { waitForReconnect } from "./fixtures/reconnect.ts";
 import {
 	cleanupRoots,
@@ -21,8 +19,21 @@ afterEach(() => cleanupRoots(cleanup));
 
 function fixture() {
 	const root = makeRoot("worker-sharing", cleanup);
-	const mcpRegistry = new HostMcpRegistry();
-	cleanup.push(() => mcpRegistry.dispose());
+	const host = createHostCore(
+		{
+			...root,
+			createRuntime: async () => {
+				throw new Error("fixture workers attach directly to the host registry");
+			},
+		},
+		new SessionEventWriter(() => {}),
+	);
+	cleanup.push(
+		() => host.machineOps.dispose(),
+		() => host.disposeSessions(),
+	);
+	const { mcpRegistry } = host;
+	if (!mcpRegistry) throw new Error("missing in-process host registry");
 	const server = { ...stdioServer(["--tools", "1"]), lifecycle: "eager" };
 	async function worker(cwd = root.cwd, env?: Record<string, string>) {
 		const service = new McpService({ mcpRegistry });
@@ -37,7 +48,7 @@ function fixture() {
 		expect(await service.whenAttachSettled(10_000)).toBe("settled");
 		return service;
 	}
-	return { root, mcpRegistry, server, worker };
+	return { root, host, server, worker };
 }
 
 function connection(service: McpService) {
@@ -103,21 +114,13 @@ describe("task workers in one RPC host", () => {
 	});
 
 	it("reaps idle servers when the RPC host shuts down", async () => {
-		const { root, mcpRegistry, server, worker } = fixture();
+		const { root, host, server, worker } = fixture();
 		setConfig(root, { fx: server });
 		const child = await worker();
 		const pid = requiredPid(child, "fx");
 		await child.dispose("quit");
 		process.kill(pid, 0);
-		const registry = new RpcSessionRegistry({
-			agentDir: root.agentDir,
-			mcpRegistry,
-			createRuntime: async () => {
-				throw new Error("no new sessions during shutdown");
-			},
-		});
-		const router = new SessionCommandRouter(registry, new SessionEventWriter(() => {}), { cwd: root.cwd });
-		await router.dispose();
+		await host.disposeSessions();
 		expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
 	});
 
