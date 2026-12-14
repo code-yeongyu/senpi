@@ -135,7 +135,10 @@ describe.runIf(claudeCodeExecutable !== undefined)(
 		});
 
 		it("resident lane: a re-seed that fails before dispatch leaves no stale lineage bound", async () => {
-			const { requests, refused, send, claudeConfigDir } = await lane({}, { ttl: "1h", gatedMarker: "next-to-last" });
+			const { requests, refused, send, claudeConfigDir } = await lane(
+				{},
+				{ ttl: "1h", gatedMarker: "next-to-last" },
+			);
 			const sessionId = RESEED_THROWS_SESSION;
 			const first = await send(history(), sessionId);
 			expect(first.errorMessage).toBeUndefined();
