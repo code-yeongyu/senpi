@@ -54,3 +54,17 @@ it("does not leak a partial catalog into a later refresh when a reserved name is
 		harness.cleanup();
 	}
 });
+
+// #8651: Array.map skips holes but the publication loop iterates them.
+it("rejects a sparse batch before the first tool can appear on a later refresh", async () => {
+	const { owner, harness } = await worker();
+	try {
+		const batch = [tool("mcp_fx_first")];
+		batch.length = 2;
+		expect(() => owner.registerTools?.(batch)).toThrow(/Missing tool definition/);
+		owner.registerTool(tool("mcp_fx_later"));
+		expect(owner.getAllTools().map(({ name }) => name)).not.toContain("mcp_fx_first");
+	} finally {
+		harness.cleanup();
+	}
+});

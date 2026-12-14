@@ -525,8 +525,12 @@ function createExtensionAPI(
 		runtime.assertActive();
 		if (tools.length === 0) return;
 		// Validate the entire catalog before publishing any of it. A refresh rebuilds every tool and the prompt.
-		const prepared = tools.map(prepareTool);
-		for (const tool of prepared) extension.tools.set(tool.definition.name, tool);
+		const prepared = new Map<string, RegisteredTool>();
+		for (const tool of tools) {
+			if (!tool) throw new TypeError("Missing tool definition in registration batch.");
+			prepared.set(tool.name, prepareTool(tool));
+		}
+		for (const [name, tool] of prepared) extension.tools.set(name, tool);
 		runtime.refreshTools();
 	}
 
