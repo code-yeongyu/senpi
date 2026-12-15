@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { opened } from "./rpc-inprocess-host-metrics.ts";
 import { createInProcessRig } from "./rpc-inprocess-host-support.ts";
 
+// senpi#8726. Neither maintenance timer needs a public session listing.
 it("checks activity and holds a draining turn without building public session listings", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "rpc-maintenance-"));
 	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
