@@ -508,9 +508,10 @@ function toReplayableReasoningDetails(details: readonly OpenAIReasoningDetail[])
 
 type OpenAICompletionsReasoningField = "reasoning" | "reasoning_content" | "reasoning_text";
 
+/** In stream precedence order: a delta's thinking comes from the first non-empty field. */
 const OPENAI_COMPLETIONS_REASONING_FIELDS: readonly OpenAICompletionsReasoningField[] = [
-	"reasoning",
 	"reasoning_content",
+	"reasoning",
 	"reasoning_text",
 ];
 
@@ -939,10 +940,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						typeof choice.delta.content === "string" && choice.delta.content.length > 0
 							? choice.delta.content
 							: null;
-					const reasoningFields = ["reasoning_content", "reasoning", "reasoning_text"];
 					const deltaFields = choice.delta as Record<string, unknown>;
 					let foundReasoningField: string | null = null;
-					for (const field of reasoningFields) {
+					for (const field of OPENAI_COMPLETIONS_REASONING_FIELDS) {
 						const value = deltaFields[field];
 						if (typeof value === "string" && value.length > 0) {
 							foundReasoningField = field;
