@@ -12048,6 +12048,10 @@
 			"class": "per-copy-safe",
 			"reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
 		},
+		"packages/tui/src/selection-source.ts#deferred": {
+			"class": "per-copy-safe",
+			"reason": "joins whose source-mapping copies have not run, keyed by rendered line arrays and copied into this copy's own sources map on first read; no A1-A3 decision; a split only makes a selection copy the rendered text instead of its source"
+		},
 		"packages/tui/src/selection-source.ts#sources": {
 			"class": "per-copy-safe",
 			"reason": "source mapping for text selection, keyed by rendered line arrays; no A1-A3 decision; a split only makes a selection copy the rendered text instead of its source"

@@ -14,7 +14,7 @@ import {
 	parseKittyGraphicsProbeResponse,
 } from "./kitty-graphics-probe.ts";
 import { isMultiplexerSession, useLegacyMuxRender, viewportRenderEnabled } from "./mux.ts";
-import { copyLineSources } from "./selection-source.ts";
+import { deferLineSources } from "./selection-source.ts";
 import { type Terminal, terminalTitleSequence } from "./terminal.ts";
 import {
 	parseOscColorResponse,
@@ -830,7 +830,10 @@ export class CompositeRevision {
 			if (children[index] !== this.children[index]) replaced = true;
 		}
 		if (!replaced && this.checkedAt === renderRevisionClock) return this.revision;
-		const revisions: number[] = [];
+		// Revisions are compared in place: a clock that moved elsewhere re-reads every child of every container, and a new
+		// array is made only from the first one that differs.
+		let revisions: number[] | undefined;
+		let index = 0;
 		for (const child of children) {
 			const revision = child.getRenderRevision?.();
 			if (revision === undefined) {
@@ -840,14 +843,17 @@ export class CompositeRevision {
 				this.checkedAt = -1;
 				return undefined;
 			}
-			revisions.push(revision);
+			if (revisions === undefined && (replaced || revision !== this.childRevisions[index])) {
+				revisions = this.childRevisions.slice(0, index);
+			}
+			revisions?.push(revision);
+			index++;
 		}
-		const changed = replaced || revisions.some((revision, index) => revision !== this.childRevisions[index]);
-		if (changed) {
+		if (revisions !== undefined) {
 			this.revision = nextRenderRevision();
 			this.children = [...children];
+			this.childRevisions = revisions;
 		}
-		this.childRevisions = revisions;
 		this.checkedAt = renderRevisionClock;
 		return this.revision;
 	}
@@ -1017,15 +1023,7 @@ const JOIN_BATCH = 1024;
  * which keeps a frame over a long transcript from paying a per-line iterator and push.
  */
 export function joinLineArrays(chunks: readonly (readonly string[])[]): string[] {
-	if (chunks.length <= JOIN_BATCH) {
-		const result = ([] as string[]).concat(...chunks);
-		let offset = 0;
-		for (const chunk of chunks) {
-			copyLineSources(chunk, result, offset);
-			offset += chunk.length;
-		}
-		return result;
-	}
+	if (chunks.length <= JOIN_BATCH) return deferLineSources(chunks, ([] as string[]).concat(...chunks));
 	const batches: string[][] = [];
 	for (let start = 0; start < chunks.length; start += JOIN_BATCH) {
 		batches.push(joinLineArrays(chunks.slice(start, start + JOIN_BATCH)));
@@ -2717,22 +2715,29 @@ export abstract class TuiBase extends Container {
 			}
 		}
 
+		if (firstRawChanged === -1) {
+			// Every row equals the held frame, whose normalized rows are already held: a frame without changes writes
+			// nothing and commits nothing, so it reads them in place instead of copying the whole frame. The rows this
+			// frame published are then rows of the held frame too, so the next frame skips them even if this one is the
+			// first to publish that array.
+			this.#heldStableRows = this.#frameStableRows;
+			recordViewportRenderStats(0, "bounded");
+			return { lines: this.previousLines, firstRawChanged, compareEndExclusive: windowEnd, bounded: true };
+		}
 		const previousHadImage = this.previousLinesHaveImage();
 		const lines = this.previousLines.slice();
 		let normalizedCount = 0;
 		let changedImage = false;
-		if (firstRawChanged !== -1) {
-			for (let i = windowStart; i < windowEnd; i++) {
-				if (rawLines[i] === this.previousRawLines[i]) {
-					continue;
-				}
-				const raw = rawLines[i] ?? "";
-				if (isImageLine(raw)) changedImage = true;
-				const normalized = this.normalizeLine(raw);
-				lines[i] = normalized.line;
-				if (normalized.normalized) {
-					normalizedCount += 1;
-				}
+		for (let i = windowStart; i < windowEnd; i++) {
+			if (rawLines[i] === this.previousRawLines[i]) {
+				continue;
+			}
+			const raw = rawLines[i] ?? "";
+			if (isImageLine(raw)) changedImage = true;
+			const normalized = this.normalizeLine(raw);
+			lines[i] = normalized.line;
+			if (normalized.normalized) {
+				normalizedCount += 1;
 			}
 		}
 
