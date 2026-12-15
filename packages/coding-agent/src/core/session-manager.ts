@@ -477,6 +477,8 @@ export type SessionEntry =
 /** Raw file entry (includes header) */
 export type FileEntry = SessionHeader | SessionEntry;
 
+type EntrySnapshot = (reader: SessionBodyReader) => Promise<readonly SessionEntry[]>;
+
 /**
  * The whole history of a trimmed mirror in its token-bearing form (senpi#3968): `entries` as `pages` indexed them, then
  * the mirror's entries from `length` on. Valid while the mirror is still `source`.
@@ -3441,6 +3443,7 @@ export class SessionManager {
 	entries(options: EntriesOptions = {}): AsyncIterableIterator<SessionEntry> {
 		const { branch, signal, tail } = options;
 		if (tail !== undefined && (!Number.isInteger(tail) || tail < 1)) throw new RangeError("Invalid entry tail");
+		let snapshot: EntrySnapshot | undefined;
 		// Only the verbatim suffix is guaranteed to match file order after compaction.
 		if (tail !== undefined && branch === undefined) {
 			const count = Math.min(tail, this.fullEntryCount);
@@ -3448,12 +3451,15 @@ export class SessionManager {
 				const suffix = this.fileEntries
 					.slice(this.fileEntries.length - count)
 					.filter((entry): entry is SessionEntry => entry.type !== "session");
-				if (suffix.length === count) return this._streamEntries(async () => suffix, signal);
+				if (suffix.length === count) snapshot = async () => suffix;
 			}
 		}
-		const snapshot = this._historySnapshot(branch, this.fullEntryCount);
-		// A trimmed mirror may need to reload the index. Slice before materializing bodies.
-		return this._streamEntries(tail === undefined ? snapshot : async (reader) => (await snapshot(reader)).slice(-tail), signal);
+		if (snapshot === undefined) {
+			// A trimmed mirror may need to reload the index. Slice before materializing bodies.
+			const history = this._historySnapshot(branch, this.fullEntryCount);
+			snapshot = tail === undefined ? history : async (reader) => (await history(reader)).slice(-tail);
+		}
+		return this._streamEntries(snapshot, signal);
 	}
 
 	/**
@@ -3540,7 +3546,7 @@ export class SessionManager {
 		branch: string | undefined,
 		count: number,
 		keep = true,
-	): (reader: SessionBodyReader) => Promise<readonly SessionEntry[]> {
+	): EntrySnapshot {
 		const held = this._heldHistory();
 		const sessionFile = this.sessionFile;
 		const source = this.fileEntries;
@@ -3586,7 +3592,7 @@ export class SessionManager {
 
 	/** The snapshot's entries with their bodies, one at a time, through one reader (senpi#3968). */
 	private async *_streamEntries(
-		snapshot: (reader: SessionBodyReader) => Promise<readonly SessionEntry[]>,
+		snapshot: EntrySnapshot,
 		signal: AbortSignal | undefined,
 	): AsyncGenerator<SessionEntry, void, undefined> {
 		const reader = this._openReader(signal);
