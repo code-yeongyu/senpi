@@ -19,92 +19,46 @@ import { renderToolDiff } from "../diff-render.ts";
 import { normalizeDisplayText, renderToolPath, replaceTabs, str } from "../render-utils.ts";
 import { formatWriteResult } from "../write-result.ts";
 
-type WriteHighlightCache = {
+/**
+ * Streamed content kept line by line, so a delta normalizes and styles only the lines it changed. Normalizing drops
+ * `\r` and expands tabs one character at a time, so a normalized delta appended to the kept lines equals the whole
+ * content normalized.
+ */
+type WriteStreamCache = {
 	rawPath: string | null;
-	lang: string;
-	/** The theme every highlighted line was styled with; another active theme rebuilds the cache. */
-	theme: Theme | undefined;
+	lang: string | undefined;
+	/** The renderer theme and the active theme every styled line was made with; other ones rebuild the cache. */
+	theme: Theme;
+	activeTheme: Theme | undefined;
 	rawContent: string;
 	normalizedLines: string[];
-	highlightedLines: string[];
+	styledLines: string[];
 	/** Whether a delta highlighted the first lines as one block since the cache was built. */
 	prefixHighlighted: boolean;
+	/** The lines up to the last one with text: the lines `trimTrailingEmptyLines` keeps. */
+	textLines: number;
 };
 class WriteCallRenderComponent extends Text {
-	cache?: WriteHighlightCache;
+	stream?: WriteStreamCache;
 
 	constructor() {
 		super("", 0, 0);
 	}
 }
 const WRITE_PARTIAL_FULL_HIGHLIGHT_LINES = 50;
-type WriteCallRenderOptions = ToolRenderResultOptions & {
-	argsComplete: boolean;
-};
 function highlightSingleLine(line: string, lang: string): string {
 	const highlighted = highlightCode(line, lang);
 	return highlighted[0] ?? "";
 }
-function refreshWriteHighlightPrefix(cache: WriteHighlightCache): void {
+function refreshWriteHighlightPrefix(cache: WriteStreamCache, lang: string): void {
 	const prefixCount = Math.min(WRITE_PARTIAL_FULL_HIGHLIGHT_LINES, cache.normalizedLines.length);
 	if (prefixCount === 0) return;
 	const prefixSource = cache.normalizedLines.slice(0, prefixCount).join("\n");
-	const prefixHighlighted = highlightCode(prefixSource, cache.lang);
+	const prefixHighlighted = highlightCode(prefixSource, lang);
 	for (let i = 0; i < prefixCount; i++) {
-		cache.highlightedLines[i] =
-			prefixHighlighted[i] ?? highlightSingleLine(cache.normalizedLines[i] ?? "", cache.lang);
+		cache.styledLines[i] = prefixHighlighted[i] ?? highlightSingleLine(cache.normalizedLines[i] ?? "", lang);
 	}
 	cache.prefixHighlighted = true;
-}
-function rebuildWriteHighlightCacheFull(rawPath: string | null, fileContent: string): WriteHighlightCache | undefined {
-	const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
-	if (!lang) return undefined;
-	const displayContent = normalizeDisplayText(fileContent);
-	const normalized = replaceTabs(displayContent);
-	return {
-		rawPath,
-		lang,
-		theme: getActiveTheme(),
-		rawContent: fileContent,
-		normalizedLines: normalized.split("\n"),
-		highlightedLines: highlightCode(normalized, lang),
-		prefixHighlighted: false,
-	};
-}
-function updateWriteHighlightCacheIncremental(
-	cache: WriteHighlightCache | undefined,
-	rawPath: string | null,
-	fileContent: string,
-): WriteHighlightCache | undefined {
-	const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
-	if (!lang) return undefined;
-	if (!cache) return rebuildWriteHighlightCacheFull(rawPath, fileContent);
-	if (cache.lang !== lang || cache.rawPath !== rawPath || cache.theme !== getActiveTheme()) {
-		return rebuildWriteHighlightCacheFull(rawPath, fileContent);
-	}
-	if (!fileContent.startsWith(cache.rawContent)) return rebuildWriteHighlightCacheFull(rawPath, fileContent);
-	if (fileContent.length === cache.rawContent.length) return cache;
-
-	const deltaRaw = fileContent.slice(cache.rawContent.length);
-	const deltaDisplay = normalizeDisplayText(deltaRaw);
-	const deltaNormalized = replaceTabs(deltaDisplay);
-	cache.rawContent = fileContent;
-	if (cache.normalizedLines.length === 0) {
-		cache.normalizedLines.push("");
-		cache.highlightedLines.push("");
-	}
-
-	const segments = deltaNormalized.split("\n");
-	const lastIndex = cache.normalizedLines.length - 1;
-	cache.normalizedLines[lastIndex] += segments[0];
-	cache.highlightedLines[lastIndex] = highlightSingleLine(cache.normalizedLines[lastIndex], cache.lang);
-	for (let i = 1; i < segments.length; i++) {
-		cache.normalizedLines.push(segments[i]);
-		cache.highlightedLines.push(highlightSingleLine(segments[i], cache.lang));
-	}
-	// Only lines from `lastIndex` on changed, so a prefix that ends before them stays as the last delta highlighted it.
-	if (lastIndex < WRITE_PARTIAL_FULL_HIGHLIGHT_LINES || !cache.prefixHighlighted) refreshWriteHighlightPrefix(cache);
-	return cache;
 }
 function trimTrailingEmptyLines(lines: string[]): string[] {
 	let end = lines.length;
@@ -112,6 +66,58 @@ function trimTrailingEmptyLines(lines: string[]): string[] {
 		end--;
 	}
 	return lines.slice(0, end);
+}
+function buildWriteStreamCache(rawPath: string | null, fileContent: string, theme: Theme): WriteStreamCache {
+	const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
+	const normalized = replaceTabs(normalizeDisplayText(fileContent));
+	const normalizedLines = normalized.split("\n");
+	return {
+		rawPath,
+		lang,
+		theme,
+		activeTheme: getActiveTheme(),
+		rawContent: fileContent,
+		normalizedLines,
+		styledLines: lang ? highlightCode(normalized, lang) : normalizedLines.map((line) => theme.fg("toolOutput", line)),
+		prefixHighlighted: false,
+		textLines: trimTrailingEmptyLines(normalizedLines).length,
+	};
+}
+function updateWriteStreamCache(
+	cache: WriteStreamCache | undefined,
+	rawPath: string | null,
+	fileContent: string,
+	theme: Theme,
+): WriteStreamCache {
+	if (
+		cache === undefined ||
+		cache.rawPath !== rawPath ||
+		cache.theme !== theme ||
+		cache.activeTheme !== getActiveTheme() ||
+		!fileContent.startsWith(cache.rawContent)
+	) {
+		return buildWriteStreamCache(rawPath, fileContent, theme);
+	}
+	if (fileContent.length === cache.rawContent.length) return cache;
+
+	const segments = replaceTabs(normalizeDisplayText(fileContent.slice(cache.rawContent.length))).split("\n");
+	cache.rawContent = fileContent;
+	const lastIndex = cache.normalizedLines.length - 1;
+	cache.normalizedLines[lastIndex] += segments[0];
+	for (let i = 1; i < segments.length; i++) cache.normalizedLines.push(segments[i]);
+	const { lang } = cache;
+	// Only lines from `lastIndex` on changed. A delta that reaches the prefix highlights it again as one block, which
+	// restyles every line in it; a prefix that ends before `lastIndex` stays as the last delta highlighted it.
+	const refreshPrefix =
+		lang !== undefined && (lastIndex < WRITE_PARTIAL_FULL_HIGHLIGHT_LINES || !cache.prefixHighlighted);
+	for (let index = lastIndex; index < cache.normalizedLines.length; index++) {
+		const line = cache.normalizedLines[index];
+		if (refreshPrefix && index < WRITE_PARTIAL_FULL_HIGHLIGHT_LINES) cache.styledLines[index] = "";
+		else cache.styledLines[index] = lang ? highlightSingleLine(line, lang) : theme.fg("toolOutput", line);
+		if (line !== "") cache.textLines = index + 1;
+	}
+	if (refreshPrefix) refreshWriteHighlightPrefix(cache, lang);
+	return cache;
 }
 /** Unified `+`-prefixed preview of a whole-file write, used once the model finished streaming args. */
 function generateAddedContentDiff(content: string, visibleLineCount: number): string {
@@ -124,45 +130,41 @@ function generateAddedContentDiff(content: string, visibleLineCount: number): st
 	if (visibleLines.length > visibleLineCount) output.push(` ${"".padStart(lineNumWidth, " ")} ...`);
 	return output.join("\n");
 }
+/** `stream` holds the lines of content that is still streaming; complete content renders as the diff view. */
 function formatWriteCall(
 	args: { path?: string; file_path?: string; content?: string } | undefined,
-	options: WriteCallRenderOptions,
+	options: ToolRenderResultOptions,
 	theme: Theme,
-	cache: WriteHighlightCache | undefined,
+	stream: WriteStreamCache | undefined,
 	cwd: string,
 ): string {
 	const rawPath = str(args?.file_path ?? args?.path);
 	const fileContent = str(args?.content);
 	const pathDisplay = renderToolPath(rawPath, theme, cwd);
-	let text = `${theme.fg("toolTitle", theme.bold("write"))} ${pathDisplay}`;
+	const title = `${theme.fg("toolTitle", theme.bold("write"))} ${pathDisplay}`;
+	if (fileContent === null) return `${title}\n\n${theme.fg("error", "[invalid content arg - expected string]")}`;
+	if (!fileContent) return title;
 
-	if (fileContent === null) {
-		text += `\n\n${theme.fg("error", "[invalid content arg - expected string]")}`;
-	} else if (fileContent) {
-		const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
+	let totalLines: number;
+	let maxLines: number;
+	let body: string;
+	if (stream) {
+		totalLines = stream.textLines;
+		maxLines = options.expanded ? totalLines : 10;
+		// Highlighted lines keep the trailing empty lines that fall within the first ten; plain lines are trimmed first.
+		body = stream.styledLines.slice(0, stream.lang ? maxLines : Math.min(maxLines, totalLines)).join("\n");
+	} else {
 		const normalizedContent = replaceTabs(normalizeDisplayText(fileContent));
-		const lines = trimTrailingEmptyLines(normalizedContent.split("\n"));
-		const totalLines = lines.length;
-		const maxLines = options.expanded ? lines.length : 10;
-		const remaining = lines.length - maxLines;
-		if (options.argsComplete) {
-			text += `\n\n${renderToolDiff(generateAddedContentDiff(normalizedContent, maxLines), {
-				filePath: rawPath ?? undefined,
-				theme,
-			})}`;
-		} else {
-			const renderedLines = lang ? (cache?.highlightedLines ?? highlightCode(normalizedContent, lang)) : lines;
-			text += `\n\n${renderedLines
-				.slice(0, maxLines)
-				.map((line) => (lang ? line : theme.fg("toolOutput", line)))
-				.join("\n")}`;
-		}
-		if (remaining > 0) {
-			text += `${theme.fg("muted", `\n... (${remaining} more lines, ${totalLines} total,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
-		}
+		totalLines = trimTrailingEmptyLines(normalizedContent.split("\n")).length;
+		maxLines = options.expanded ? totalLines : 10;
+		body = renderToolDiff(generateAddedContentDiff(normalizedContent, maxLines), {
+			filePath: rawPath ?? undefined,
+			theme,
+		});
 	}
-
-	return text;
+	const remaining = totalLines - maxLines;
+	if (remaining <= 0) return `${title}\n\n${body}`;
+	return `${title}\n\n${body}${theme.fg("muted", `\n... (${remaining} more lines, ${totalLines} total,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
 }
 
 export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "renderResult"> = {
@@ -172,17 +174,17 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 		const fileContent = str(renderArgs?.content);
 		const component =
 			(context.lastComponent as WriteCallRenderComponent | undefined) ?? new WriteCallRenderComponent();
-		// Complete arguments render through the diff view, which reads no streaming highlight cache.
-		component.cache =
+		// Complete arguments render through the diff view, which reads no streamed lines.
+		component.stream =
 			fileContent !== null && !context.argsComplete
-				? updateWriteHighlightCacheIncremental(component.cache, rawPath, fileContent)
+				? updateWriteStreamCache(component.stream, rawPath, fileContent, theme)
 				: undefined;
 		component.setText(
 			formatWriteCall(
 				renderArgs,
-				{ argsComplete: context.argsComplete, expanded: context.expanded, isPartial: context.isPartial },
+				{ expanded: context.expanded, isPartial: context.isPartial },
 				theme,
-				component.cache,
+				component.stream,
 				context.cwd,
 			),
 		);
