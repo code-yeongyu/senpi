@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2026.12.15-2] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Harness skill walks stop when a linked directory points at its own ancestor; each skill loads once instead of once per recursion level ([#7253](https://github.com/code-yeongyu/senpi/pull/7253)).
+
+### Removed
+
 ## [2026.12.15] - 2026-12-15
 
 ### Breaking Changes

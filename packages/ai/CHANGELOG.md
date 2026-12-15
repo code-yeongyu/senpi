@@ -12,6 +12,21 @@
 
 ### Removed
 
+## [2026.12.15-2] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- First-party Claude Mythos models (`claude-mythos-*`, `claude-mythos-preview`) now default to tool-reference support, and the default applies only to the api.anthropic.com endpoint, not to gateways configured under the `anthropic` provider id ([#7324](https://github.com/code-yeongyu/senpi/pull/7324))
+- Incomplete assistant text blocks no longer interrupt replay when you send the next message ([#8725](https://github.com/code-yeongyu/senpi/pull/8725)).
+
+### Removed
+
 ## [2026.12.15] - 2026-12-15
 
 ### Breaking Changes

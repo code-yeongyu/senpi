@@ -1,3 +1,39 @@
+## 2026-12-15 - Preserve co-authorship on automated release commits (senpi#8733)
+
+### What changed
+
+- `scripts/release-commands.mjs` includes the maintainer trailer on the bot's release, next-cycle and main reconciliation commits.
+
+### Why
+
+- Both immediate merges and explicit commits can be created while stamping.
+
+### Why an extension could not handle it
+
+- The release driver runs outside a session.
+
+### Expected merge conflict zones
+
+- Release Git command execution.
+
+## 2026-12-14 - Classify the new memory module state (senpi#8633)
+
+### What changed
+
+- `scripts/realm-census.json` classifies the new module bindings of the shared cache budget, the tool card caches, the memory report regions and the transcript entry-id side table.
+
+### Why
+
+The census requires every module-scope binding in an engine-realm root to be classified.
+
+### Why an extension could not handle it
+
+The repository's static check reads the census before runtime.
+
+### Expected merge conflict zones
+
+Census entries next to `markdown.ts`, `utils.ts`, `tool-execution-cache.ts` and `interactive-mode.ts`.
+
 ## 2026-12-14 - Classify the custom model estimate marker (senpi#8700)
 
 ### What changed
