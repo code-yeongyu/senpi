@@ -1,38 +1,15 @@
-import type * as WorkerThreads from "node:worker_threads";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type * as ImageResizeCore from "../../src/utils/image-resize-core.ts";
-
-const workers = vi.hoisted(() => ({
-	attempts: 0,
-	spawned: 0,
-	live: new Set<{ terminate(): Promise<number> }>(),
-	failSpawn: false,
-}));
-
-// A pass-through Worker that counts spawns and tracks liveness; its exit listener is registered before
-// terminate() is awaited, so a resolved terminate() means the worker has already left `live`.
-vi.mock("node:worker_threads", async (importOriginal) => {
-	const original = await importOriginal<typeof WorkerThreads>();
-	class CountingWorker extends original.Worker {
-		constructor(...args: ConstructorParameters<typeof original.Worker>) {
-			workers.attempts++;
-			if (workers.failSpawn) throw new Error("worker entrypoint unavailable");
-			super(...args);
-			workers.spawned++;
-			workers.live.add(this);
-			this.once("exit", () => workers.live.delete(this));
-		}
-	}
-	return { ...original, Worker: CountingWorker };
-});
-
-vi.mock("../../src/utils/image-resize-core.ts", async (importOriginal) => {
-	const original = await importOriginal<typeof ImageResizeCore>();
-	return { ...original, resizeImageInProcess: vi.fn(original.resizeImageInProcess) };
-});
-
+import { Worker } from "node:worker_threads";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as core from "../../src/utils/image-resize-core.ts";
 import { resizeImageInProcess } from "../../src/utils/image-resize-core.ts";
 import { type ImageResizeWorker, resizeImage, withImageResizeWorker } from "../../src/utils/image-resize.ts";
+
+const workers = { spawned: 0, live: new Set<Worker>() };
+function trackWorker(worker: Worker): void {
+	workers.spawned++;
+	workers.live.add(worker);
+	worker.once("exit", () => workers.live.delete(worker));
+}
 
 function png(base64: string): Uint8Array {
 	return new Uint8Array(Buffer.from(base64, "base64"));
@@ -68,10 +45,14 @@ async function inProcessResults(): Promise<Array<Awaited<ReturnType<typeof resiz
 
 describe("withImageResizeWorker", () => {
 	beforeEach(() => {
-		workers.attempts = 0;
 		workers.spawned = 0;
-		workers.failSpawn = false;
-		vi.mocked(resizeImageInProcess).mockClear();
+		process.on("worker", trackWorker);
+		vi.spyOn(core, "resizeImageInProcess");
+	});
+
+	afterEach(() => {
+		process.off("worker", trackWorker);
+		vi.restoreAllMocks();
 	});
 
 	it("Given several images resized concurrently in one scope then one worker serves them in call order and is terminated", async () => {
@@ -141,13 +122,15 @@ describe("withImageResizeWorker", () => {
 			"after its scope ended",
 		);
 
-		expect(workers.attempts).toBe(0);
+		expect(workers.spawned).toBe(0);
 		expect(workers.live.size).toBe(0);
 	});
 
-	it("Given no worker entrypoint loads then each one is tried once per scope and every image resizes in-process", async () => {
+	it("Given workers cannot accept messages then each entrypoint is tried once and every image resizes in-process", async () => {
 		const expected = await inProcessResults();
-		workers.failSpawn = true;
+		const send = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(() => {
+			throw new Error("worker unavailable");
+		});
 
 		const results = await withImageResizeWorker(async (worker) => {
 			const resized = [];
@@ -156,7 +139,8 @@ describe("withImageResizeWorker", () => {
 		});
 
 		expect(results).toEqual(expected);
-		expect(workers.attempts).toBe(typeof process.versions.bun === "string" ? 2 : 1);
+		expect(send).toHaveBeenCalledTimes(typeof process.versions.bun === "string" ? 2 : 1);
+		expect(workers.live.size).toBe(0);
 		expect(resizeImageInProcess).toHaveBeenCalledTimes(IMAGES.length);
 	});
 

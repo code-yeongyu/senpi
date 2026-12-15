@@ -1,22 +1,13 @@
-import type * as WorkerThreads from "node:worker_threads";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-const workers = vi.hoisted(() => ({ spawned: 0, live: new Set<object>() }));
-
-vi.mock("node:worker_threads", async (importOriginal) => {
-	const original = await importOriginal<typeof WorkerThreads>();
-	class CountingWorker extends original.Worker {
-		constructor(...args: ConstructorParameters<typeof original.Worker>) {
-			super(...args);
-			workers.spawned++;
-			workers.live.add(this);
-			this.once("exit", () => workers.live.delete(this));
-		}
-	}
-	return { ...original, Worker: CountingWorker };
-});
-
+import type { Worker } from "node:worker_threads";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EvalOutputCollector } from "../../src/tool/image.ts";
+
+const workers = { spawned: 0, live: new Set<Worker>() };
+function trackWorker(worker: Worker): void {
+	workers.spawned++;
+	workers.live.add(worker);
+	worker.once("exit", () => workers.live.delete(worker));
+}
 
 // Solid-color RGB PNGs: 8x8, 16x4, and 4x16.
 const DISPLAYED = [
@@ -40,6 +31,10 @@ function collectorWith(imageResizer?: ConstructorParameters<typeof EvalOutputCol
 describe("eval display image worker reuse", () => {
 	beforeEach(() => {
 		workers.spawned = 0;
+		process.on("worker", trackWorker);
+	});
+	afterEach(() => {
+		process.off("worker", trackWorker);
 	});
 
 	it("Given several display images in one cell when it finishes then one resize worker serves them in order and is gone", async () => {
