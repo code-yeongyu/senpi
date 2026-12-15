@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.15-4] - 2026-12-15
 
 ### Breaking Changes
 
@@ -8,7 +8,26 @@
 
 ### Changed
 
+- Permission checks of file paths repeat less work: one decision reuses its path walks, automount answers and bundled resource roots across its fact rounds, and automount checks skip paths outside autofs mounts ([#8710](https://github.com/code-yeongyu/senpi/pull/8710))
+- The first launch of a new build prepares its runtime in a short-lived child, so the session it starts loads warm instead of carrying the cold load for its whole lifetime ([#8711](https://github.com/code-yeongyu/senpi/pull/8711))
+- Extension imports release the es-module-lexer heap after each import instead of keeping it for the process lifetime ([#8711](https://github.com/code-yeongyu/senpi/pull/8711))
+- Under Bun, undici loads on first use by the webfetch tool or the experimental Radius relay unless the environment names a proxy ([#8711](https://github.com/code-yeongyu/senpi/pull/8711))
+- Streaming takes less CPU per delta: session events reach listeners without copying the listener list, extension handler budget timers start only for handlers that may still be running asynchronously, each event reuses its handler list, and an assistant message skips rebuilds for updates that repeat what it shows ([#8712](https://github.com/code-yeongyu/senpi/pull/8712))
+- The interactive TUI takes less CPU per frame while a turn streams: the footer, the working-row shimmer and the assistant message rebuild only what changed, tool cards, todo strikes and the hook row animate on one shared clock, window titles are written with the next frame, and the reveal segments only the text it reveals ([#8713](https://github.com/code-yeongyu/senpi/pull/8713))
+- The interactive transcript reuses its painted prefix, kept window, fullscreen ranges and exploration projection instead of walking its whole history on every frame, so a long session's frames cost far less ([#8770](https://github.com/code-yeongyu/senpi/pull/8770))
+
 ### Fixed
+
+- A session title is no longer lost on a model that always thinks and refuses a thinking-off request in its own words: the title request now retries with reasoning on that refusal too, as it already did for "reasoning is mandatory" ([#6552](https://github.com/code-yeongyu/senpi/pull/6552)).
+- An RPC client attached to a host that retires during a generation handoff now always receives `session_closed { reason: "handoff_parked" }` before its connection closes ([#8637](https://github.com/code-yeongyu/senpi/pull/8637))
+- Full-access and an explicit `external_directory=allow` rule now decide a bash argument that looks like a path but cannot be resolved (for example a quoted `/reply ...` comment body over 255 bytes) instead of stopping on "Permission required: external_directory"; Windows network roots are judged by their text and never probed ([#8639](https://github.com/code-yeongyu/senpi/pull/8639))
+- A quit that outlives the quit budget while an extension holds the turn writes the messages the turn already finished to the session file before shutdown; they were left to processing that ran only after the session closed, if at all ([#8708](https://github.com/code-yeongyu/senpi/pull/8708))
+- A turn-end notice posted while the Working dock still shows no longer pushes rows into scrollback and leaves blank rows when the dock goes; it replaces the dock in one frame ([#8713](https://github.com/code-yeongyu/senpi/pull/8713))
+- A GPT-6.3 or GPT-6.2 Astra session whose account hits its usage limit now falls back to Claude Opus 5.5 instead of failing every turn, and a usage limit on a model with no fallback chain now emits `retry_fallback_unavailable` with a warning instead of failing silently ([#8758](https://github.com/code-yeongyu/senpi/issues/8758)).
+- Signing out an account aborts a turn already running on that account before its token is revoked; turns on other accounts keep running ([#8763](https://github.com/code-yeongyu/senpi/pull/8763))
+- On Windows, an rpc host's named pipe now proves the host's launch before a client sends anything: the host publishes its launch key record (in an owner-only directory) and answers the challenge, and clients verify the proof instead of writing the pipe secret first, refusing an unproven pipe host with `host_identity_unproven`. Clients of earlier releases that send the pipe secret are still served ([#8765](https://github.com/code-yeongyu/senpi/pull/8765)).
+- `read`, `ls`, `write` and `edit` on a path whose filesystem lookup the OS holds instead of answering (a macOS privacy-protected folder awaiting access approval, a stalled mount) now fail within seconds with an error naming the path. Before, the call stayed pending until the OS answered, which took about 30 minutes in the report. An unanswered lookup is no longer reported as a missing path ([#8768](https://github.com/code-yeongyu/senpi/pull/8768)).
+- The clarified first-turn todo reminder, which says planning does not restrict the other offered tools, now reaches every provider, not only Anthropic (oh-my-openagent#14017).
 
 ### Removed
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.15-4] - 2026-12-15
 
 ### Breaking Changes
 
@@ -8,7 +8,11 @@
 
 ### Changed
 
+- The live eval row repaints on the host's shared ticker clock, on its running cell's spinner frames, so its repaints land in the frames the TUI already writes ([#8713](https://github.com/code-yeongyu/senpi/pull/8713))
+
 ### Fixed
+
+- Python kernel permission checks on Windows: a bare program started with `subprocess.Popen` is resolved once in CreateProcess search order with PATHEXT, and exactly the checked path runs. A program that resolves to a batch file is refused ([#8764](https://github.com/code-yeongyu/senpi/pull/8764))
 
 ### Removed
 

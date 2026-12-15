@@ -1,3 +1,77 @@
+## 2026-12-15 - Share the replay header grammar with quotation checks (senpi#8682)
+
+### What changed
+
+- `packages/ai/src/utils/replay-header.ts` builds `replayHeader` from a single name-and-id pattern and adds `replayCallKey` and `replayCallKeys`. These list every header a text mentions, at any position.
+
+### Why
+
+- Recovery must recognize a header the request already showed as text, using the same grammar it uses to parse candidates, so the two checks cannot drift.
+
+### Why an extension could not handle it
+
+- The grammar lives in the shared replay helper used by provider adapters and recovery.
+
+### Expected merge conflict zones
+
+- LOW: the pattern constants at the top of `replay-header.ts`.
+
+## 2026-12-15 - Recognize Google's structured invalid-key reason (#8753)
+
+### What changed
+
+- `packages/ai/src/utils/provider-diagnostic-sources.ts` reads the bounded ErrorInfo envelope. `packages/ai/src/utils/provider-diagnostic-vocabulary.ts` accepts `API_KEY_INVALID` with HTTP 400 as auth.
+
+### Why
+
+- `packages/ai/src/utils/provider-diagnostic-sources.ts` needs a precise reason because other HTTP 400 responses describe invalid requests. `packages/ai/src/utils/provider-diagnostic-vocabulary.ts` must preserve that distinction across serialization.
+
+### Why an extension could not handle it
+
+- Extensions cannot supply trusted evidence to `packages/ai/src/utils/provider-diagnostic-sources.ts` or change the validation rules in `packages/ai/src/utils/provider-diagnostic-vocabulary.ts`.
+
+### Expected merge conflict zones
+
+- `packages/ai/src/utils/provider-diagnostic-sources.ts`: envelope size bound and readers. `packages/ai/src/utils/provider-diagnostic-vocabulary.ts`: code and status switches.
+
+## 2026-12-15 - Streaming tool arguments skip parse attempts that cannot succeed, and consumed stream events are released at once (senpi#8709)
+
+### What changed
+
+- `packages/ai/src/utils/json-parse.ts`: `parseStreamingJson` scans the accumulated text first (`endsIncomplete`). When it ends inside a string or leaves an object or array open, it goes straight to the partial parser (`parsePartialJson`) instead of first calling `JSON.parse` and the repair pass, which both throw on such input. Other text takes the previous path.
+- `packages/ai/src/utils/event-stream.ts`: `EventStream` clears a queue slot when `#dequeue` takes its entry, and the `queue` getter skips cleared slots, so a consumed event is no longer referenced by the queue until the next compaction.
+
+### Why
+
+- Every tool-call argument delta re-parsed the whole accumulated JSON, threw and caught at least once, and ran the repair pass over the full text. Parsed results are identical for every prefix; parsing a 4 KB argument stream in 120 deltas costs about 60% less.
+- The queue compacts only after more than 1,024 entries were consumed, and until then it kept every consumed event reachable, with the partial message each delta event carries.
+
+### Why an extension could not handle it
+
+- Provider stream parsing and the event stream run inside `packages/ai` before any extension sees an event.
+
+### Expected merge conflict zones
+
+- LOW: `parseStreamingJson` and the helpers above it in `json-parse.ts`; the `#queue` declaration, the `queue` getter and `#dequeue` in `event-stream.ts`.
+
+## 2026-12-14 - The forced tool_choice fallback primes every forced response (senpi#8636)
+
+### What changed
+
+- `packages/ai/src/utils/tool-choice-fallback.ts`: `ForcedToolChoiceRequest` gains a required `prime(result)` step. `sendWithForcedToolChoiceFallback` applies it to an attempt that still forces a choice, inside the same `try`, so a refusal a stream raises in-band before any content is classified and retried exactly like the 400.
+
+### Why
+
+- The in-band read-ahead (senpi#2801) was wired into one adapter only, and the same one-adapter drift had already happened for the 400 path (senpi#2224). A required step makes every adapter state how it reads a forced response.
+
+### Why an extension could not handle it
+
+- The fallback runs inside the provider adapters' request path, below any extension hook.
+
+### Expected merge conflict zones
+
+- LOW: `ForcedToolChoiceRequest` and the `try` in `sendWithForcedToolChoiceFallback`.
+
 ## 2026-12-15 - Keep incomplete assistant text from interrupting replay (senpi#8722)
 
 ### What changed

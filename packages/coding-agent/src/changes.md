@@ -1,3 +1,82 @@
+## 2026-12-15 - Print mode reports a usage limit no fallback chain covers (senpi#8758)
+
+### What changed
+
+- `packages/coding-agent/src/modes/print-mode.ts` prints `Model fallback unavailable: <model> ...` on `retry_fallback_unavailable`.
+
+### Why
+
+- A one-shot run on a spent account otherwise ends with only the provider error and no hint that no fallback exists.
+
+### Why an extension could not handle it
+
+- Print mode's stderr notices are written by the mode itself.
+
+### Expected merge conflict zones
+
+- The fallback branch of the `session.subscribe` handler in `runPrintMode`.
+
+## 2026-12-15 - The package exports the shared ticker clock (senpi#8713)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: re-exports `TICKER_GRID_MS`, `Ticker` and `tickerClock` from `@earendil-works/pi-tui`.
+
+### Why
+
+- The codemode eval row repaints on the host's ticker clock, so its repaints land in the same frames as the working row and the tool cards (see the `packages/tui/src/changes.md` entry of the same date). Extensions import the host through `@code-yeongyu/senpi`, which the extension loader maps to the running host's modules; codemode does not depend on `@earendil-works/pi-tui`.
+
+### Why an extension could not handle it
+
+- An extension cannot add exports to the package it imports.
+
+### Expected merge conflict zones
+
+- LOW: the `@earendil-works/pi-tui` re-export line near the top of `index.ts`.
+
+## 2026-12-15 - The first launch of a build prepares in a child and starts warm (senpi#8711)
+
+### What changed
+
+- `packages/coding-agent/src/runtime-snapshot/prepare-child.ts` (new): `runPrepareChild()` runs the snapshot's CLI entry once as a prepare child (`SENPI_RUNTIME_PREPARE_CHILD=1`, `PI_OFFLINE=1`, every stdio slot on the null device, no OSC 7577 token, no coordinated-start hand-off) and settles on `prepared`, `failed` or `timed-out`; it never rejects. It kills the child after `PREPARE_CHILD_TIMEOUT_MS` (30 s). While it waits, SIGINT, SIGTERM and SIGHUP kill the child first and are re-raised when nothing else listens, so the launch ends of them exactly as it did without a child. `prepareInChild()` returns that step, or undefined inside a prepare child, so no child starts another.
+- `packages/coding-agent/src/runtime-snapshot/enter.ts`: `prepareRuntimeSnapshot()` takes an optional `prepareBuilt` step and runs it with the snapshot's entry only when this call materialized the snapshot, before it releases the build lock. A launch that finds the snapshot built, or runs from inside it, never runs the step; whatever the step's outcome, the launch claims and hands off as before.
+- `packages/coding-agent/src/cli.ts`: the launcher passes the step when the launch caches compiled code (`enableStartupCompileCache()` resolved true), carries no launcher descriptor (no private-fd table, nothing `reexecStdio()` would carry) and has no Inspector option.
+- `packages/coding-agent/src/compile-cache.ts`: `enableStartupCompileCache()` resolves whether this process caches compiled code; every metadata exemption resolves false.
+- `packages/coding-agent/src/main.ts`: a prepare child's `main()` builds the launch's services through the CLI runtime factory's `prepare` (the host `warm` path, senpi#2314), imports the mode module the launch loads before its first paint (RPC or interactive) and exits 0 before any other branch runs: no session or session file, no migration, no launch key, no stdout takeover. An unref'd deadline of its own exits 1 if the launch waiting for it dies first.
+- `scripts/realm-census.json`: classifies `cli.ts#compileCacheEnabled` and `prepare-child.ts#ENDING_SIGNALS` as constants.
+
+### Why
+
+- The first launch of a build and agent directory built the snapshot and then loaded the engine from the new snapshot paths in the same process. The compile cache keys entries by absolute path, so every module missed and its transpiled text stayed in memory until exit, and the prepared-source cache missed for every extension file (246 for codemode). A fresh agent directory idled 34.2 MiB above a reused one (158.2 against 124.0 MiB), with first paint at 1.5-1.7 s against 0.6 s. The prepare child pays the cold load and exits, which persists the compile cache; the launch then imports the snapshot warm. Later launches of the build never take this path.
+
+### Why an extension could not handle it
+
+- It runs in the launcher, before the engine or any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the `prepareRuntimeSnapshot` call and `mayPrepareInChild` beside `requiresIsolatedProcess` in `cli.ts`, the prepare branch at the top of `main()`, and the return statements of `enableStartupCompileCache`.
+
+## 2026-12-15 - The entry points await the dispatcher step, so Bun loads undici only when it is used (senpi#8711)
+
+### What changed
+
+- `packages/coding-agent/src/cli-main.ts` and `packages/coding-agent/src/rpc-entry.ts` await `prepareHttpDispatcher()` from `packages/coding-agent/src/core/undici.lazy.ts` where they called `configureHttpDispatcher()`. `packages/coding-agent/src/experimental/cli.ts` awaits `setupCli()`, which now does the same.
+- `packages/coding-agent/src/main.ts`: both dispatcher calls in `main()`, after the bootstrap proxy settings and after the services load with the configured idle timeout, await `prepareHttpDispatcher`. A proxy the settings just applied must still fail at that step under Bun, and an SDK caller of `main()` under Node may not have run an entry point's step.
+- `packages/coding-agent/src/experimental/radius-relay.ts`: without a caller's own WebSocket factory, the relay host and the client transport build the default factory from `loadUndici()` when they connect, instead of a static `undici` import.
+
+### Why
+
+- Under Bun the CLI keeps Bun's native fetch, so undici serves only the webfetch tool and the experimental Radius relay, yet every start loaded it through static imports. See the `packages/coding-agent/src/core/changes.md` entry of the same date.
+
+### Why an extension could not handle it
+
+- The entry points run before any extension loads, and the relay transport is a core module.
+
+### Expected merge conflict zones
+
+- LOW: the dispatcher import and call in `cli-main.ts`, `rpc-entry.ts` and `experimental/cli.ts`; the two `prepareHttpDispatcher` calls and the import list in `main.ts`; `loadDefaultWebSocketFactory` and its two call sites in `radius-relay.ts`.
+
 ## 2026-12-15 - Keep the Bun 1.4.4 Windows descriptor proof beside 1.4.5
 
 ### What changed

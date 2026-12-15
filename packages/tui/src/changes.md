@@ -1,3 +1,321 @@
+## 2026-12-15 - A frame no longer copies line sources or the held frame, and composite revisions compare in place (senpi#8770)
+
+### What changed
+
+- `packages/tui/src/selection-source.ts`: `deferLineSources(chunks, to, rowOffset)` records that `to` holds `chunks` one after another from `rowOffset`, instead of copying their line sources row by row. A join's copies run, in the order the joins were recorded, the first time anything reads or writes that array's sources (`getLineSources`, `setLineSource`, `copyLineSources` from or into it, `resolveSourceSelection`). `setLineSources` drops them, as it replaced the eager copies' result. The result is the mapping the eager copies produced, holes and over-long mappings included: the same `copyLineSources` loop runs over the same chunks with the same target length, and published arrays keep their sources. Until then `to` keeps its chunks alive, so a long-lived array must name the arrays it was made of, not an earlier join of them.
+- `packages/tui/src/tui.ts`:
+  - `joinLineArrays` records its chunks with one `deferLineSources` call instead of copying their line sources, so a join costs one native concat and one record however many rows carry provenance.
+  - `applyViewportLineResets`: a frame whose raw rows all equal the held frame returns the held normalized frame itself instead of a copy of it. Such a frame changes nothing, so it writes nothing and commits nothing (the catch-up replay and the multiplexer repaint commit the same rows they read). Its published stable rows become the held ones, so the next frame skips comparing them even when the frame that published that array committed nothing.
+  - `CompositeRevision.read` compares the children's revisions with the recorded ones in place and makes a new array only from the first revision that differs. A clock that moved anywhere makes every container re-read its children, and each read allocated an array before.
+- `packages/tui/src/index.ts`: exports `deferLineSources`.
+- `scripts/realm-census.json`: classifies the new module-level `deferred` map of `selection-source.ts` as per-copy-safe, like its `sources` map.
+
+### Why
+
+- A long session made every frame pay for its whole history. On the deterministic r22 harness (a realistic transcript of user prompts, CJK Markdown answers, read/grep exploration groups, edit diffs and bash output; the 1,000,000-line scrollback setting; 120x40), the render time of one frame grew by 62 to 430 us per 5,000 lines of history in every operation but resize, which rewrites the history by design, and a frame that changed nothing cost 433 us on the main screen and 665 us in fullscreen at 30,000 lines. A sampling profile put the per-chunk line-source copy in `joinLineArrays` first (13-29% of samples) and the frame copies' allocations behind most of the GC.
+- At 30,000 lines, with these changes and the transcript changes in the `packages/coding-agent/src/modes/interactive/changes.md` entry of the same date, render time per frame went down as follows (medians of 6 interleaved reps per side):
+  - Main screen: idle 433 -> 132 us, status tick 450 -> 134 us, a tool card landing 1,610 -> 716 us, a card toggle 1,433 -> 641 us, a streamed answer 1,185 -> 276 us, the doriterm#3866 patch print 573 -> 293 us. Growth per 5,000 lines fell from 69-217 us to 17-73 us.
+  - Fullscreen: idle 665 -> 382 us, status tick 882 -> 413 us, a tool card landing 3,264 -> 1,581 us, a card toggle 2,801 -> 1,800 us, scrolling 1,431 -> 541 us, a streamed answer 1,488 -> 616 us, the patch print 1,184 -> 590 us. Growth per 5,000 lines fell from 62-430 us to 15-233 us.
+  - Resize rewrites the history at the new width and is unchanged: 210 -> 213 ms on the main screen and 300 -> 299 ms in fullscreen, inside run-to-run spread.
+- Output is unchanged. The r22 harness rendered one scripted session (load, idle and status-tick frames, a tool-card toggle, fullscreen page/wheel/home/end scrolling, a 120x40 -> 80x24 -> 120x40 resize, the doriterm#3866 137-line apply_patch print streamed in 40-character deltas, and a streamed answer) through a snapshot of HEAD and the same snapshot with only the changed files, at 5,000, 10,000, 15,000, 20,000 and 30,000 lines, on the main screen and in fullscreen: every frame's bytes were equal (10 runs, 1,610 to 1,811 frames each). Making the fullscreen prefix ignore retention flips failed it at 15,000 and 30,000 lines.
+
+### Why an extension could not handle it
+
+- The copies and comparisons run inside `joinLineArrays`, `TuiBase.doRender` and `CompositeRevision`; no extension hook sees how a frame is joined, normalized or compared.
+
+### Expected merge conflict zones
+
+- LOW: `joinLineArrays` (one call); the no-change early return at the top of the bounded path in `applyViewportLineResets`; the body of `CompositeRevision.read`; the `deferred` map, `mappingOf` and `deferLineSources` in `selection-source.ts` and the `mappingOf` reads in its four readers; one export line in `index.ts`.
+
+## 2026-12-15 - A key typed during a turn no longer replays the whole scrollback for rows that are still streaming (doriterm#3866, senpi#8770)
+
+### What changed
+
+- `packages/tui/src/tui.ts`: `#scrollbackStale` records what held frames left stale. It is `"settled"` when a held frame changed a row of the settled rows the previous frame published (`publishStableRows`), or when that frame published none. It is `"live"` when held frames changed only rows below them. While the scrollback hold is on (a turn), a key press catches up only `"settled"` staleness. Once the hold is released (the first key after the turn, `"until-input"`) or was never set, a key catches up any staleness, as before. A catch-up that a resize frame deferred keeps its claim (`"settled"`).
+
+### Why
+
+- doriterm#3866: a streaming card taller than the viewport (an apply_patch box of 150-250 character lines at 80 columns) changes its header, above the viewport, with every patch line. The hold keeps those frames to viewport repaints, but every key typed during the turn replayed the whole transcript (ESC[3J and a full rewrite), and the next streamed line made the same rows stale again.
+- On the r22 harness at 80x40, with a key press every 25 streamed frames, one 137-line patch print wrote 26, 26 and 25 full replays (20.7, 59.7 and 112.9 MB) at 5,000, 15,000 and 30,000 lines of history. It now writes no replay and 1.07, 1.07 and 1.06 MB, what the same print writes when nobody types. After the next turn's Enter (the catch-up), xterm.js's whole buffer, screen and scrollback (5,121, 15,193 and 30,126 rows), is identical to the old code's. Replayed in Ghostty 1.4.0, kitty and Terminal.app at 30,000 lines (rounds interleaved; medians of 12, 12 and 2 rounds per side), the terminal's CPU time fell 57%, 63% and 72% and its CPU energy 90%, 93% and 97%. Its GPU time rose 11% and 10% in Ghostty and kitty and 2% in Terminal.app, because the terminal now draws the streamed frames it coalesced while parsing each 4.47 MB replay (10% and 7% more GPU submissions); GPU time per submission moved -1% and +3%, and every frame senpi sends is byte-identical or smaller.
+- A change to rows the transcript had settled, such as Ctrl+O expanding a finished card above the viewport, is still caught up at the next key of the turn. Rows still streaming are caught up at the first key after the turn, which already caught up every held frame of a turn nobody typed in.
+
+### Why an extension could not handle it
+
+- The catch-up decision, the held repaint and the key routing that triggers the replay are private to `TuiBase`.
+
+### Expected merge conflict zones
+
+- LOW: the `#scrollbackStale` declaration, the key-press condition in `handleInput`, the classification at the end of `renderHeldRepaint`, the deferred catch-up in `doRender`, and the `setScrollbackReplayHold` doc comment.
+
+## 2026-12-15 - Animation tickers share one clock and land in one frame per tick (senpi#8713)
+
+### What changed
+
+- `packages/tui/src/ticker-clock.ts` (new): `TickerClock` and the module's `tickerClock`. `every(periodMs, step, phaseMs = 0)` starts a ticker that steps once per period on its own phase: the first step is one period away, or the rest of the period when `phaseMs` says how far into its period the ticker's content already is. A step runs at the first tick of a 32 ms grid (`TICKER_GRID_MS`, the working-row shimmer's frame) at or after its due time, and every step due by a tick runs in that tick's one timer callback, so the render requests the steps make coalesce into one frame. The grid starts at the first due step of the ticker that starts an idle clock. The clock holds one unref'd timeout for the next tick with a step due, re-arms it on every start and stop, and clears it while no ticker runs. A step that a blocked event loop left a whole period behind is skipped, as an interval timer does, instead of replayed in a burst. A ticker faster than the grid keeps an interval timer of its own.
+- `packages/tui/src/components/loader.ts`: `Loader` runs its indicator frames and its message animation on `tickerClock` (`indicatorTicker`, `messageTicker`) instead of two `setInterval`s. The message animation registers first, so the working row's shimmer sets the grid when it starts an idle clock.
+- `packages/tui/src/index.ts`: exports `TICKER_GRID_MS`, `Ticker` and `tickerClock`.
+- `scripts/realm-census.json`: classifies `packages/tui/src/ticker-clock.ts#tickerClock` as per-copy-safe and `packages/coding-agent/src/modes/interactive/interactive-mode.ts#DEFAULT_WORKING_STATUS_MESSAGE_ANIMATION_INTERVAL_MS` as a constant.
+
+### Why
+
+- Every animation asked for a render on its own phase: the working-row shimmer (32 ms), the hook-status row (32 ms), one 80 ms spinner per running tool card, 65 ms todo strikes, the 100 ms eval row and the 600 ms working dots. The 16 ms render throttle caps the total but merges nothing, and a terminal presents once per frame however little the frame changes (round-3 fact A).
+- Fake timers, a real TUI, one row per ticker that changes on each step, 30.016 s: the shimmer, the hook row and three spinners write 1,875 frames on their own intervals (62.5/s) and 938 on the clock (31.25/s, -50%); the shimmer and three spinners 1,687 against 938 (-44%); three spinners alone 1,124 against 936 (-17%). Each ticker took the same number of steps in both runs.
+- No ticker changes its rate: at the grid tick that closes a 1 s, 5 s or 30 s window, each of eight tickers (32, 32, 65, 100, 600 and three 80 ms periods, on scattered phases) has taken exactly the steps of its own interval timer, and every step ran 0-31 ms after its due time (`test/ticker-clock.test.ts`). Waking the clock at each due time instead of on the grid fails seven of its eleven tests, among them 313 frames where one per tick is 157.
+- In the real interactive mode, three running tool cards write 22% fewer frames: see the `packages/coding-agent/src/modes/interactive/changes.md` entry of the same date.
+
+### Why an extension could not handle it
+
+- The timers live inside `Loader` and the interactive and eval components; no extension sees or schedules them.
+
+### Expected merge conflict zones
+
+- LOW: the ticker fields, `stop` and `restartAnimation` of `Loader`; one export line after `terminal-text.ts` in `index.ts`.
+
+## 2026-12-15 - A frame copies and compares the kept transcript fewer times (senpi#8713)
+
+### What changed
+
+- `packages/tui/src/tui.ts`:
+  - `TuiBase` reads `PI_DEBUG_REDRAW` and `PI_TUI_DEBUG` once, at construction (`debugRedraw`, `debugFrames`), instead of on every frame.
+  - `collectKittyImageIds()` scans the committed frame only when it holds an image line (`previousLinesHaveImage()`, which normalization already measured). A Kitty image id needs the `\x1b_G` prefix that `isImageLine` matches, so a frame without an image line holds no id. For the same reason `changedRangeNeedsKittyImageExpansion` no longer parses ids on lines `isImageLine` rejected.
+  - `Container.render` collects its children through the new protected `renderLineChunks(width, row, chunks, withoutSources)` and joins them as before. The mouse layout `handleMouse` reads is rebuilt only from the first child whose rows moved, so a frame that moves no child allocates nothing for it.
+  - The main-screen frame (`TuiBase.doRender`, when the root renders with `Container.prototype.render`) joins the root's chunks with `concatLines`, which carries no line sources: nothing reads them from that frame (normalized frames have none and `previousRawLines` is private). With `withoutSources` a child that renders as a plain `Container` adds its own chunks instead of a joined copy of them. `Container.render` and every other caller keep `joinLineArrays` and the nested joins exactly as they were.
+  - `publishStableRows(output, lines, start)` lets a container state, during a main-screen frame, that `output[start + i]` is `lines[i]`, where `lines` is an array it never changes. When the published `output` is one of the root's chunks and the held frame placed the same `lines` at the same frame row, `applyViewportLineResets` and `applyResizedLineResets` do not compare those rows. A frame with overlays, or whose cursor marker row lies inside them, publishes nothing.
+  - `renderViewportInsertScroll` and the deleted-lines path pass the unchanged prefix to `setPreviousLines`, so the frame-line byte total re-sums only the changed tail there too.
+- `packages/tui/src/index.ts`: exports `publishStableRows`.
+
+### Why
+
+- A streaming main-screen frame passed over the whole kept transcript several times. Measured per pass over 20,000 lines on Bun 1.4.5: the Kitty id scan 217 µs, each line-source copy 52-62 µs (four per frame: the transcript's join, the history marker's shift, the document container's join and the root's join), the marker spread 44 µs, the byte total 27 µs, the row comparison 17 µs and each concat 11 µs.
+- Old against new on Bun 1.4.5, the interactive mode's main-screen tree (document [header, loaded resources, transcript behind an exploration-style passthrough], pending, status, editor, footer) with a streaming Markdown message, the history marker shown, 33 interleaved rounds of 60 frames, medians of `renderNow()`:
+  - 5,029 frame lines: 102.7 µs to 38.0 µs per frame (-63.0%), p95 274.3 to 172.8 µs. New was faster in 33 of 33 rounds.
+  - 20,030 frame lines: 298.4 µs to 119.9 µs per frame (-59.8%), p95 781.5 to 292.8 µs. New was faster in 33 of 33 rounds.
+  - Both sides wrote the same bytes (1,443,336 and 4,004,261).
+- Output is unchanged. A differential harness rendered one scripted session through a snapshot of the old tree and the changed one in lockstep: 9 configurations of 300 steps (main screen 120x40 to 80x24 to 120x40, a history window with the marker, hardware cursor, Kitty images, multiplexer, scrollback hold, fullscreen twice with wheel, `scrollBy`, clicks and a drag selection, and a main-screen to fullscreen to main-screen switch). After every step the terminal bytes, each TUI's frame-line byte total (also against a recount), the held Kitty image ids, every mouse dispatch result and every copied selection were equal. One deliberate break of each change failed it; the construction-time env read is held by `test/tui-render.test.ts` instead.
+
+### Why an extension could not handle it
+
+- The passes run inside `TuiBase.doRender`, `Container.render` and the frame commit. No extension hook sees how a frame is assembled or compared.
+
+### Expected merge conflict zones
+
+- MEDIUM: `Container.render` (now `renderLineChunks`), since upstream owns the base container.
+- LOW: `concatLines` after `joinLineArrays`; the `renderFrame` fields and `publishStableRows`/`publishedStableRows` after `claimFrameRow`; the `#frameStableRows`/`#heldStableRows` and `debugRedraw`/`debugFrames` fields; `setPreviousLines`/`dropPreviousLines`; the compare loops in `applyViewportLineResets` and `applyResizedLineResets`; `repeatedRawRows` and `collectKittyImageIds` with its call sites; the `renderViewportInsertScroll` signature; the root render block, `logRedraw` and the `PI_TUI_DEBUG` check in `doRender`; one export line in `index.ts`.
+
+## 2026-12-15 - The growing Markdown block reuses its finished lines (senpi#8713)
+
+### What changed
+
+- `packages/tui/src/components/markdown.ts`: each `Markdown` instance keeps the last block of its previous render as a map from every line the wrap takes on its own (a rendered row, or one line of a row that holds line breaks, prefixed with the ANSI codes still active before it) to that line's finished lines: wrapped to the content width, given margins, and padded or given the background to the full width. The next render reuses an entry when the line is equal and so is the key of every other input a finished line depends on: width, content width, `paddingX`, the theme object's identity and the background function's identity. The map holds the lines of one render and the next render replaces it. Source-collecting renders bypass it, and image rows pass through unchanged as before. `invalidate()` drops the map, because a theme switch keeps a background function and changes its color. `setText()` keeps it. `renderBlock` finishes lines through one `finish` helper on both paths; the source-mapped two-pass path is otherwise unchanged.
+- `packages/tui/src/utils.ts`: the new `splitLinesWithAnsi(text)` returns the lines of a text as `wrapTextWithAnsi` wraps them, each after the first prefixed with the ANSI codes still active before it. `wrapTextWithAnsi` itself is unchanged.
+
+### Why
+
+- The block cache never holds the last block, which is the block a stream grows, so every reveal step wrapped, margined and padded each of its lines again. The bench answer is one paragraph of 90 soft-broken lines, which renders as a single row with line breaks. The reuse therefore works per line of a row; keying whole rows would never hit on that answer.
+- Old against new on Bun 1.4.5: one component revealed with `setText(prefix, true)` and `render(120)`, 33 interleaved rounds per side, medians, with equal output asserted for every step.
+  - The 90-line answer (6,858 code points, 330 steps): 14.88 ms to 11.83 ms per reveal (-20.5%, 45.1 to 35.8 µs per step, CPU 15.55 to 12.30 ms). New was faster in 33 of 33 rounds.
+  - A heavy answer with a list, a table, a quote and a 150-line fence (9,800 code points, 500 steps): 77.86 ms to 65.96 ms (-15.3%, 155.7 to 131.9 µs per step, CPU 83.61 to 71.01 ms). New was faster in 32 of 33 rounds.
+- Routing `wrapTextWithAnsi` through a shared per-line callback made it 24% slower on single-line rows, so the splitter is a separate function and `wrapTextWithAnsi` stays as it was (measured within noise: -2.3% on single-line rows, +1.1% on multi-line texts). `test/wrap-ansi.test.ts` checks that wrapping each split line on its own concatenates to the whole wrap.
+- A finished line is a pure function of the line and the keyed inputs, so output is unchanged.
+  - A scratch run of HEAD against the change found no differing line over 298,905 warm frames: five setups including a background and highlighted code, widths 20, 80 and 120, stream and plain states, widths rotating every five frames, background functions swapped, invalidations, and hyperlinks on and off.
+  - `test/markdown-block-cache.test.ts` streams a soft-broken styled paragraph, mixed blocks and fences, on a background and with hyperlinks, exactly as fresh renders, and settles each one in the warm component.
+  - Another test changes the width, the background function and a theme behind the same function on one live component. It fails when the background identity leaves the key or when `invalidate` keeps the map.
+
+### Why an extension could not handle it
+
+- The reuse sits inside the block loop of `Markdown.render` and in the wrap's line split. No extension hook sees a block's rows or their finished lines.
+
+### Expected merge conflict zones
+
+- LOW: `setText` and `invalidate`; the `rowsKey` lines before the block loop and the `renderBlock` call in `Markdown.render`; `renderBlock` itself (the new reuse path and the shared `finish` helper); and the new `splitLinesWithAnsi` before `wrapTextWithAnsi` in `utils.ts`.
+
+## 2026-12-15 - A key id is parsed once (senpi#8713)
+
+### What changed
+
+- `packages/tui/src/keys.ts`: `matchesKey` reads the parsed form of its key id (the lower-cased last segment and the folded modifier bits) from a module-level map keyed by the key id string, filled on first use; `parseKeyId` returns the folded modifier itself. The map is cleared when it reaches 1,024 entries, which only a caller that keeps inventing key ids reaches.
+- `packages/tui/src/keys.ts`: `parseKittySequence` and `parseModifyOtherKeysSequence` keep their last data string and its result and return the result while the data repeats; the original bodies are now `parseKittySequenceUncached` and `parseModifyOtherKeysSequenceUncached`. Both memos start at the empty string, which parses to null.
+
+### Why
+
+- Every binding check parsed the key id again (lower-casing, a split, four `includes` and a new object) and the input again (four Kitty regexes, the modifyOtherKeys regex). `KeybindingsManager.matches` calls `matchesKey` once per bound key, the editor's input handler has 33 `kb.matches` call sites, and the bench harness types 12 key events per probe.
+- Microbench, old and new in one process, 33 interleaved rounds alternating which side runs first, app bindings (TUI defaults plus the coding-agent darwin defaults: 91 bindings, 109 key ids), median ns per call: Bun 1.4.5 `matchesKey` 56.3 -> 23.4 on the bench probe inputs (zq0001 then six DEL) and 82.9 -> 24.8 on mixed escape-sequence inputs; `KeybindingsManager.matches` 73.6 -> 34.9 and 104.2 -> 38.1. Node 26.15 `matchesKey` 141.3 -> 26.0 and 152.3 -> 28.7; `KeybindingsManager.matches` 179.9 -> 36.9 and 191.7 -> 40.2. New was faster in 33 of 33 rounds in every case, with the same hit counts. One sweep of all 91 bindings costs 3.5-6.0 us less per key event in Bun at steady state.
+- Both parses are pure functions of their string, so every result is unchanged. `_lastEventType`, the Kitty parser's only side effect, ends each call with the value a fresh parse would leave: a repeat means the previous parse saw the same data and wrote the same value. `test/keys.test.ts` compares `matchesKey` with a frozen copy of the pre-memo matcher (`test/keys-parity.ts`) over 813,120 key id and input pairs: 2,640 key ids, which include every key id used in `packages/tui/src` and in the coding-agent defaults, times 308 raw inputs (text, control bytes, legacy Alt and navigation sequences, Kitty CSI-u with alternate keys, lock bits and event types, modifyOtherKeys, bracketed paste). It runs both call orders (the data repeating as within one key event, and new data on every call), with the Kitty protocol off and on, plus raw backspace bytes in a local Windows Terminal. A key-id memo keyed by the last segment, or a data memo that compares only lengths, fails it.
+
+### Why an extension could not handle it
+
+- Both parses are private steps of `matchesKey`; extensions and `KeybindingsManager` see only its boolean result.
+
+### Expected merge conflict zones
+
+- LOW: `parseKeyId` and the first lines of `matchesKey` (the parsed key id and modifier), the `ParsedKeyId`, `parsedKeyIds` and `getParsedKeyId` block after `parseKeyId`, and the memo wrappers in front of `parseKittySequenceUncached` and `parseModifyOtherKeysSequenceUncached`.
+
+## 2026-12-15 - The window title rides the next frame (senpi#8713)
+
+### What changed
+
+- `packages/tui/src/tui.ts`: `TuiBase.setTitle(title)` keeps the latest title pending and requests a render; a title equal to the one this TUI last wrote is dropped. The render writes the pending title inside its frame's synchronized update (`finishFrame` and the cursor-only frame of `positionHardwareCursor` add it before `FRAME_END`), or on its own through `Terminal.setTitle` when the render writes no frame. Every scheduler path (`renderNow`, the forced `requestRender`, `scheduleRender`, `commitExpeditedRender`) renders through `#render`. `stop()` writes a pending title before any of its own writes and forgets the last title, so the next one is written even if it repeats; a stopped TUI writes titles at once.
+- `packages/tui/src/tui-alt-screen.ts`: a written alt-screen frame carries the pending title before `END_SYNCHRONIZED_OUTPUT`.
+- `packages/tui/src/terminal.ts`: `terminalTitleSequence(title)` holds the OSC 0 encoding (control characters stripped) that `ProcessTerminal.setTitle` and the frame writers share.
+
+### Why
+
+- Interactive mode sets the title on every tool start, end and progress label, every hook stage and every async-widget tick, and each call wrote OSC 0 at once, outside synchronized output: 81 writes per normal bench round and 313-314 per heavy round, 78 and 310 of them replaced within 16 ms. Ghostty presents once per display refresh that saw a batch outside a synchronized update, and every title is a message to its app thread.
+- Replaying the 11 recorded rounds (loop-9 baseline and candidate, m33 smoke) through the new path, with one render per recorded frame plus the render a pending title requests: OSC 0 writes fall from 81 to 4-8 per normal round and from 313-314 to 4-18 per heavy round (dropping repeats alone: 69-71 and 268). Titles written outside a frame fall to 0-3 and 0-10. At every recorded frame boundary the terminal shows the title it showed before, and each round ends on the same title.
+- Grid bytes are unchanged: a frame that carries a title equals the frame without it plus the OSC 0 (`test/terminal-title-frame.test.ts`).
+
+### Why an extension could not handle it
+
+- Frames are assembled inside the renderer; no extension can put bytes into a frame's synchronized update or knows when the next render runs.
+
+### Expected merge conflict zones
+
+- MEDIUM: the head of `stop()`, `renderNow`, `requestRender`, `scheduleRender`, `commitExpeditedRender`, `finishFrame` and `positionHardwareCursor` in `tui.ts`; the frame write at the end of `TuiAltScreen.doRender`.
+- LOW: the `#title`/`#pendingTitle` fields and the `setTitle`/`takePendingTitle`/`#writePendingTitle`/`#render` block after `renderNow` in `tui.ts`; `terminalTitleSequence` above the `Terminal` interface and `ProcessTerminal.setTitle` in `terminal.ts`.
+
+## 2026-12-15 - Stream states stay out of the shared Markdown caches (senpi#8713)
+
+### What changed
+
+- `packages/tui/src/components/markdown.ts`: `Markdown.setText` takes an optional `streaming` flag that marks the text as a stream state, one a longer text replaces next. A render of a stream state computes no content keys, neither looks up nor stores the render and parse caches, and highlights the code block the text ends with (reached through the last list item and blockquotes, the block whose partial closing fence is trimmed) without the highlight cache. Blocks before the last still use the block cache, and closed fences the highlight cache. Without the flag nothing changes. `trimPartialClosingFences` finds its code block through the new `trailingCodeBlock` helper.
+
+### Why
+
+- A stream renders a longer prefix on every reveal step, and each step stored its content key, its token tree, its whole rendered message and, inside a growing fence, the highlight of the code so far, under keys no later render can hit. Replaying the bench answers through the real assistant component (old against new, Bun 1.4.5, medians of 5 fresh processes): the 90-line answer (6,858 characters, 330 steps) left 12.96 MiB in the cache ledger and 4.75 MiB of heap that clearing the caches frees, and the 32,258-character answer (550 steps) left 24.81 MiB and 10.63 MiB. With the flag the ledger holds 0.11 MiB and 0.52 MiB after the settle, the settled message alone. Heap after the round is 4.97 MiB and 10.73 MiB lower, footprint 3.86 MiB and 2.23 MiB, and CPU per reveal step 6.9% and 10.6% (medians of 7 processes, each over 5 consecutive rounds).
+- The block cache is still a hit source while streaming: replaying a 49-line answer with fences, lists and a table, it served 2,645 block renders in both arms, while highlight stores fell from 106 to the 4 closed fences. The settled render no longer finds the last stream state in the render cache and renders once more: 0.16 ms and 0.60 ms for the two bench answers.
+- These caches memoize pure functions, so output is unchanged: `test/markdown-block-cache.test.ts` renders every prefix of five documents as stream states, and then the settled message, exactly as fresh renders with every cache cleared at widths 20, 80 and 120 (fences at the top level, in list items and blockquotes, tables, lists, links, CJK, and a link definition that turns the block cache off), and checks the ledger.
+
+### Why an extension could not handle it
+
+- The caches are module state of the Markdown renderer; no extension hook sees a render or its cache stores.
+
+### Expected merge conflict zones
+
+- LOW: `setText`, the render-key, parse-key and final render-cache lines of `Markdown.render`, `highlightCodeBlock` and `renderCodeBlock`, and `trimPartialClosingFences` with the new `trailingCodeBlock` before it.
+
+## 2026-12-15 - A frame writes only what changes the terminal (senpi#8713)
+
+### What changed
+
+- `packages/tui/src/tui.ts`: the main-screen cursor sequence remembers the column it parked the hardware cursor in and skips the column move when the cursor is already there, so a frame in which no row changed and the cursor row, column and visibility match writes nothing. The column is forgotten after every frame that wrote rows, on resize, `start`, `stop` and forced renders.
+- `packages/tui/src/tui.ts`: the differential row loop passes over rows inside the changed range that equal the frame this TUI painted, with one cursor-down move instead of a rewrite. Only rows on screen qualify, never the last row of the range, and never while an image, a restored frame (`#paintedLines` identity) or a Termux height change is involved.
+- `packages/tui/src/tui.ts`: in the differential loop, its shrink rows and `renderViewportInsertScroll`, a row clear writes the segment reset only while the terminal state is not known to be the default (frame start, after an image line). A row written from the default state drops the parts of its trailing segment reset that cannot change that state (`rowFromDefaultState`, `leavesDefaultState`): printable text and SGR open no hyperlink, and a row with no SGR or ending in SGR 0 leaves the pen default.
+- `packages/tui/src/tui-alt-screen.ts`: a frame remembers the cursor position and visibility it left and writes the cursor move and `?25h`/`?25l` only when rows were written or they changed; a frame with nothing to write writes no synchronized block. Rows after the first written row of a frame drop the no-op part of their trailing reset.
+
+### Why
+
+- Ghostty 1.4.0 and kitty 0.51.1 present every synchronized update, even an empty one. 3-6% of a bench round's frames were cursor-only no-ops (`ESC[?2026h ESC[?7l ESC[3G ESC[?7h ESC[?2026l` in regular mode, `ESC[?2026h ESC[37;3H ESC[?25l ESC[?2026l` in fullscreen). Replaying the loop-9 recordings through the old and new renderer drops exactly those frames: modeled Ghostty presents -3.4% to -6.9%, kitty -3.4% to -7.1%.
+- Rewritten unchanged rows and duplicate resets only cost the terminal parse work: replayed round bytes -26% to -34% in regular mode and -9% to -10% in fullscreen.
+- Cells (text, width, colors, attributes, hyperlinks), wrap flags, scrollback, cursor position and visibility, pen and parser state stay identical after every frame in an old/new differential replay through @xterm/headless (`test/frame-write-equivalence.test.ts` keeps the contract against a from-scratch paint).
+
+### Why an extension could not handle it
+
+- Frame bytes are assembled inside the renderer's `doRender` paths; no extension hook sees or shapes them.
+
+### Expected merge conflict zones
+
+- MEDIUM: the changed-row loop and shrink loop at the end of `TuiBase.doRender`, the row loops of `renderViewportInsertScroll`, `buildHardwareCursorSequence` and `finishFrame` in `tui.ts`; the row loop and cursor tail of `TuiAltScreen.doRender`.
+- LOW: the helpers after `SEGMENT_RESET`, the `#paintedLines` and `#hardwareCursorCol` fields and their resets in `start`, `stop`, `resetForcedRenderState` and `setPreviousLines` in `tui.ts`; the `#cursorPosition`/`#cursorVisible` fields and `resetRenderState` in `tui-alt-screen.ts`.
+
+## 2026-12-15 - An explicit history size may reach 1,000,000 lines, and the frame byte total re-sums only changed tails (senpi#8713)
+
+### What changed
+
+- `packages/tui/src/tui.ts`: an explicit `PI_TUI_HISTORY_LINES` may ask for up to 1,000,000 lines of main-screen history (`MAX_EXPLICIT_HISTORY_LINES`) instead of at most 5,000. A tmux `history-limit` is capped at `MAX_HISTORY_LINES` (5,000), now exported, when it is read; `mainScreenHistoryLines` returns the explicit, tmux or default (2,000) size, but never less than two screens up to 5,000.
+- `packages/tui/src/tui.ts`: `setPreviousLines` takes the length of the prefix that equals the held frame and, when that is cheaper than a full rescan, re-sums the frame-line byte total over the old and new tails only. The differential render passes the smaller of its first changed line and the normalized frame's first changed raw line.
+- `packages/tui/src/index.ts`: exports `MAX_HISTORY_LINES`.
+
+### Why
+
+- A user who set `PI_TUI_HISTORY_LINES` to keep a long session in the terminal's scrollback got at most 5,000 lines. With a history that long, re-summing the byte total over every held line was a pass over the whole history on every frame, although a streaming frame changes only its tail.
+
+### Why an extension could not handle it
+
+- History sizing and the held frame are internals of the renderer.
+
+### Expected merge conflict zones
+
+- LOW: the history constants, `readTerminalScrollbackLines` and `mainScreenHistoryLines`; `setPreviousLines` and the `unchangedPrefix` computation in `doRender`; one export line in `index.ts`.
+
+## 2026-12-15 - Lexing, mention ranges and nested stacks skip work that cannot change a frame (senpi#8713)
+
+### What changed
+
+- `packages/tui/src/components/markdown.ts`: the new `lexMarkdownTokens(text, options)` lexes as `Markdown` renders and turns the setext-heading rule off for a lex whose text has no line ending in `=` or `-` before trailing whitespace (`SETEXT_UNDERLINE_CANDIDATE`). `MarkdownTokenizer`, which replaces `StrictStrikethroughTokenizer`, reads that flag from the options of the lex in progress; `setextPrefilter: false` keeps the rule for every text.
+- `packages/tui/src/autocomplete.ts`: `CombinedAutocompleteProvider` copies the command list it is given and keeps the skill-name set built from it until the list is replaced, instead of building the set on every `getMentionRanges` call.
+- `packages/tui/src/layout.ts`: while `renderLayoutFrame` runs, the new `layoutFrameLines(component, width)` returns the lines that layout pass already rendered for the component at that width.
+- `packages/tui/src/components/v-stack.ts`: `VStack.render` takes a child's lines from `layoutFrameLines` when the layout pass already rendered that child, and renders it otherwise.
+- `scripts/realm-census.json`: classifies `layout.ts#activeFrame`.
+
+### Why
+
+- Marked tries its multi-line setext-heading rule at the start of every block, but every setext underline is a line ending in `=` or `-` at any nesting depth, so a text without one cannot hold a setext heading; `packages/tui/test/markdown-setext-prefilter.test.ts` compares the prefiltered lex with the unfiltered one. The editor asks for mention ranges on every render. A stack inside a scroll view or measured for its intrinsic size rendered its children a second time in the same layout pass, although the frame paints the renders layout made, in the order it made them.
+
+### Why an extension could not handle it
+
+- These are steps inside the Markdown lexer setup, the editor's autocomplete provider and the layout pass.
+
+### Expected merge conflict zones
+
+- LOW: the tokenizer class and `markdownParser.setOptions`, `lexMarkdownTokens` and the lex call in `Markdown.render`; the constructor and `getMentionRanges` of `CombinedAutocompleteProvider`; `layoutFrameLines` and the body of `renderLayoutFrame`; the child render in `VStack.render`.
+
+## 2026-12-15 - Text that cannot join a neighbour is iterated without the ICU segmenter (senpi#8713)
+
+### What changed
+
+- `packages/tui/src/utils.ts`: `graphemeSegments(text)`, now exported, iterates printable-ASCII text, and text without a code point that can share a cluster with a neighbour (`GRAPHEME_JOINING_REGEX`), as a string of code points; other text still goes through the shared `Intl.Segmenter`. `visibleWidth`, `truncateToWidth`, `sliceWithWidth`, `extractSegments`, `getGraphemeCellRange`, `getOsc8LinkAtColumn`, the long-word breaker and the fragment truncation iterate through it.
+- `packages/tui/src/index.ts`: exports `graphemeSegments`.
+
+### Why
+
+- `Intl.Segmenter` clones an ICU break iterator, about 1.5 KB of system malloc whose pages stay dirty after a collection frees it, for every `segment()` call and again for every iteration of the result, and width measurement, truncation and wrapping segment every text run they handle. In text without a joining code point every code point is its own cluster, so the clusters are the same. The regex matches each joining class of UAX #29 (GB3-GB13) through a property JavaScript exposes, and sends private-use and unassigned code points and lone surrogates to the segmenter. `packages/tui/test/grapheme-segments.test.ts` compares the clusters with the segmenter's for each joining class and replays width, truncation, slicing and wrapping against the segmenter-only implementation.
+
+### Why an extension could not handle it
+
+- Width measurement and wrapping are TUI utilities that every component calls.
+
+### Expected merge conflict zones
+
+- LOW: `GRAPHEME_JOINING_REGEX` and `graphemeSegments` after `getWordSegmenter`, the segmenter loops it replaced in `utils.ts`, and one export line in `index.ts`.
+
+## 2026-12-15 - Markdown caches each finished block (senpi#8713)
+
+### What changed
+
+- `packages/tui/src/components/markdown.ts`: a render stores the finished lines (rendered, wrapped, given margins and padded) of every block but the last in the new shared `blockRenderCache` (2,048 entries, 8 MiB) and reuses them in later renders. The key holds every render parameter a block's lines depend on (width, content width, `paddingX`, code block indent, option flags, theme, default text style, image and hyperlink capabilities), the block's type, the next block's type and the block's raw source. No block is cached for a source-collecting render, a text of one block, a text that defines a link reference (definitions resolve in every block) or a text in which an inline tag left Marked's link or raw-block lexer state on (`blockKeyPrefix`, `holdsLexerStateTag`). The per-block steps move into `renderBlock`, and `clearRenderCache` clears the new cache.
+- `scripts/realm-census.json`: classifies `markdown.ts#blockRenderCache`.
+
+### Why
+
+- A streamed message renders again on every reveal step, and each render rebuilt every block although only the last one grows. Outside those exceptions a block's lines are a pure function of the key, so output is unchanged: `packages/tui/test/markdown-block-cache.test.ts` streams every prefix of mixed documents exactly as fresh renders.
+
+### Why an extension could not handle it
+
+- The cache sits inside the block loop of `Markdown.render`.
+
+### Expected merge conflict zones
+
+- LOW: the cache declarations and `blockKeyPrefix` with its helpers before `clearRenderCache`; the render key, the block loop and the new `renderBlock` in `Markdown.render`.
+
+## 2026-12-15 - Editor undo snapshots are copied by their own shape (senpi#8713)
+
+### What changed
+
+- `packages/tui/src/undo-stack.ts`: `UndoStack` takes an optional `clone` for its snapshots, which must share no mutable state with its input; the default is still `structuredClone`.
+- `packages/tui/src/components/editor.ts`: the editor's undo stack copies an `EditorSnapshot` with `cloneEditorSnapshot`, which copies the lines, the paste and marker maps and the image id list, all holding only primitives, and still deep-clones the owner's attachment payload with `structuredClone`.
+
+### Why
+
+- Every undoable edit pushes a snapshot, and `structuredClone` ran the structured-clone algorithm over the whole snapshot, every line of the buffer included. The copy equals `structuredClone` for this shape; `packages/tui/test/editor-image-marker.test.ts` checks that an undo still hands back the attachment payloads captured by the undone edit after the owner mutated them in place.
+
+### Why an extension could not handle it
+
+- The undo stack is internal to the editor component.
+
+### Expected merge conflict zones
+
+- LOW: the `UndoStack` constructor and `push`; `cloneEditorSnapshot` after `EditorSnapshot` and the `undoStack` field in `editor.ts`.
+
 ## 2026-12-14 - Bound render caches by bytes under one shared budget (senpi#8633)
 
 ### What changed

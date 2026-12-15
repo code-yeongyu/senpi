@@ -1,3 +1,21 @@
+## 2026-12-15 - Sign-out abort signal for callers that dispatch with getAuth (senpi#8391)
+
+### What changed
+
+- `packages/ai/src/models.ts`: `Models.signOutSignal(providerId, slotName)` returns the abort signal a sign-out covering that request fires before any token is revoked, or `undefined` when the provider cannot revoke a sign-in. `applyAuth` attaches it through this method instead of reading `SignOutGate` inline.
+
+### Why
+
+- `packages/ai/src/models.ts`: senpi#8391: only `Models.stream`/`complete` carried the sign-out abort signal; a caller that resolves auth with `getAuth` and dispatches to the provider itself had no way to attach it.
+
+### Why an extension could not handle it
+
+- `packages/ai/src/models.ts` owns the sign-out gate and request auth; the gate is private to `Models`.
+
+### Expected merge conflict zones
+
+- LOW: the `Models` interface next to `getAuth`, the new method before `login`, and the signal block at the head of `applyAuth` in `packages/ai/src/models.ts`.
+
 ## 2026-12-05 - Optional details on user messages (senpi#3888)
 
 ### What changed

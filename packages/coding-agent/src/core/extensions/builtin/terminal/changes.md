@@ -1,3 +1,17 @@
+## 2026-12-15 - The rpc monitor observer proves a Windows pipe host's launch (senpi#7571)
+
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/terminal/rpc-monitor-observer.ts`: a host endpoint is reached through the launch-key challenge on every platform; only a terminal control socket is still sent its secret first.
+
+### Why
+- The observer wrote a Windows pipe's secret before the host proved its launch (senpi#7571).
+
+### Why an extension could not handle it
+- The observer is this builtin's own transport.
+
+### Expected merge conflict zones
+- LOW: the connection setup at the top of `openRpcObserver`.
+
 ## 2026-12-14 - Release settled terminal restore decisions (senpi#8644)
 
 ### What changed
