@@ -14,6 +14,7 @@ import {
 	HOST_MINTED_ID_PREFIX,
 	type RpcClientInput,
 } from "./client-admission-record.ts";
+import { deliveryUnder, messageDigest, writtenDeliveriesOf } from "./admission-id-book.ts";
 
 export type AdmissionHooks = {
 	/** The identity to stamp on the input: the client's, or the one the host minted for an id-less queued input. */
@@ -27,7 +28,10 @@ type ClientAdmissionIntake = {
 	hasIdentities: boolean;
 	readonly session: AgentSession;
 	readonly records: Map<string, ClientAdmissionRecord>;
-	readonly pending: Map<string, { readonly fingerprint: string; readonly result: Promise<ClientMessageAdmission> }>;
+	readonly pending: Map<
+		string,
+		{ readonly fingerprint: string; readonly messageDigest: string; readonly result: Promise<ClientMessageAdmission> }
+	>;
 	readonly save: (record: ClientAdmissionRecord) => void;
 };
 
@@ -35,14 +39,17 @@ export async function admitClientInput(
 	this: ClientAdmissionIntake,
 	command: RpcClientInput,
 	invoke: (hooks: AdmissionHooks) => Promise<PromptDisposition>,
+	signal?: AbortSignal,
 ): Promise<ClientMessageAdmission | undefined> {
 	// Restored input keeps its place ahead of anything delivered after the ledger opened,
 	// including deliveries that reach a freshly rebound session before its bind awaited this.
 	await this.ready;
+	signal?.throwIfAborted();
 	this.hasIdentities ||= command.clientMessageId !== undefined || command.clientTurnId !== undefined;
 	// An id-less steer/follow_up is still made durable under a host-minted id, so a reopen restores it;
-	// that id is never answered back as the client's own. An id-less prompt keeps today's path.
-	const hostMinted = command.clientMessageId === undefined && command.type !== "prompt";
+	// that id is never answered back as the client's own. An id-less prompt keeps today's path, except on a draining
+	// generation, which may hold it for its successor and must make it durable to do so (senpi#8533).
+	const hostMinted = command.clientMessageId === undefined && (command.type !== "prompt" || this.session.drainHeld);
 	if (command.clientMessageId === undefined && !hostMinted) {
 		await invoke({ identity: {}, queued: () => {}, accepted: () => undefined });
 		return undefined;
@@ -51,6 +58,12 @@ export async function admitClientInput(
 		command.clientMessageId ??
 		`${HOST_MINTED_ID_PREFIX}${this.session.sessionManager.getSessionId()}:${randomUUID()}`;
 	const fingerprint = clientInputFingerprint(command);
+	const digest = messageDigest(command.message, command.images);
+	// Read before the checks below, so they and the pending entry they guard stay one synchronous step.
+	const writtenBook = hostMinted ? undefined : await writtenDeliveriesOf(this.session);
+	// A handoff can abandon the admission while history loads. Do not start a
+	// header write after answering that nothing was recorded (#8061, #8483).
+	signal?.throwIfAborted();
 	const pending = this.pending.get(clientMessageId);
 	const existing = this.records.get(clientMessageId);
 	if ((pending ?? existing)?.fingerprint !== undefined && (pending ?? existing)?.fingerprint !== fingerprint) {
@@ -58,9 +71,22 @@ export async function admitClientInput(
 	}
 	if (pending) return pending.result;
 	if (existing) return admissionSnapshot(existing);
+	// A delivery already admitted under this id (senpi#7479): the same message is that admission, answered in the
+	// prompt's words with nothing of the delivery itself; a different message is the conflict. Nothing runs.
+	const delivered = writtenBook === undefined ? undefined : deliveryUnder(this.session, clientMessageId, writtenBook);
+	if (delivered !== undefined) {
+		if (delivered.digest !== digest) throw new ClientMessageIdConflict(clientMessageId);
+		return {
+			clientMessageId,
+			durableSessionId: this.session.sessionManager.getSessionId(),
+			disposition: delivered.disposition,
+			state: delivered.disposition === "queued" ? "queued" : "completed",
+			...(delivered.turnId === undefined ? {} : { turnId: delivered.turnId }),
+		};
+	}
 
 	const result = Promise.withResolvers<ClientMessageAdmission>();
-	this.pending.set(clientMessageId, { fingerprint, result: result.promise });
+	this.pending.set(clientMessageId, { fingerprint, messageDigest: digest, result: result.promise });
 	// Joiners may attach later; the caller below still receives the original rejection.
 	void result.promise.catch(() => {});
 	try {
@@ -70,6 +96,7 @@ export async function admitClientInput(
 			clientMessageId,
 			durableSessionId: this.session.sessionManager.getSessionId(),
 			fingerprint,
+			messageDigest: digest,
 			...(hostMinted ? { hostMinted: true as const } : {}),
 		};
 		const disposition = await invoke({

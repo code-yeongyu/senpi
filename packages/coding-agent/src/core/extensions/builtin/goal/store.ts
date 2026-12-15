@@ -18,7 +18,7 @@ import { resolveTokenBudget, validateObjective, validateTokenBudget } from "./va
 
 export { goalFilePath };
 
-export function goalHistoryFilePath(ref: GoalStoreRef): string {
+function goalHistoryFilePath(ref: GoalStoreRef): string {
 	return join(ref.baseDir, `${encodedThreadId(ref)}.history.jsonl`);
 }
 
@@ -26,7 +26,7 @@ export function objectiveFullTextFileName(ref: GoalStoreRef): string {
 	return `${encodedThreadId(ref)}.objective-full.txt`;
 }
 
-export function objectiveFullTextFilePath(ref: GoalStoreRef): string {
+function objectiveFullTextFilePath(ref: GoalStoreRef): string {
 	return join(ref.baseDir, objectiveFullTextFileName(ref));
 }
 
@@ -161,7 +161,7 @@ export async function updateGoal(
 	});
 }
 
-export async function archiveGoal(ref: GoalStoreRef, goal: Goal): Promise<void> {
+async function archiveGoal(ref: GoalStoreRef, goal: Goal): Promise<void> {
 	const filePath = goalHistoryFilePath(ref);
 	await mkdir(dirname(filePath), { recursive: true });
 	await appendFile(filePath, `${JSON.stringify(goal)}\n`, "utf8");
@@ -214,6 +214,9 @@ export async function recordContinuationDelivered(
 	return withGoalFileLock(ref, async (held) => {
 		const goal = await readGoalFile(ref);
 		if (!goal || (expectedGoalId !== undefined && goal.id !== expectedGoalId)) return null;
+		// A timer can hold a snapshot from before another caller persisted the stop (#5160).
+		// Only a resume may clear that stop, never delivery of the old wake.
+		if (goal.continuationStoppedDetail?.reason === "awaiting-input") return null;
 		const counted = options.countUnattended === false ? 0 : 1;
 		const next: Goal = {
 			...goal,

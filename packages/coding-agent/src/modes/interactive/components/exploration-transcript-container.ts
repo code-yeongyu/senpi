@@ -4,6 +4,7 @@ import {
 	claimFrameRow,
 	currentRenderRevision,
 	renderAtFrameRow,
+	Spacer,
 	type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import { AssistantMessageComponent } from "./assistant-message.ts";
@@ -14,15 +15,25 @@ import { projectRulesOfCall } from "./exploration-rules.ts";
 import {
 	ProgressiveTranscriptContainer,
 	type ProgressiveTranscriptOptions,
+	type ReleasedTranscriptChild,
+	type TranscriptRetention,
 } from "./progressive-transcript-container.ts";
 import { ToolExecutionComponent } from "./tool-execution.ts";
+import { DormantTranscriptRun, type TranscriptMaterializer } from "./transcript-run.ts";
+
+/** Dormant runs rebuilt at once; the rest wait their turn, so rebuilding a huge history never floods the session reader. */
+const RESTORE_CONCURRENCY = 4;
 
 /**
  * Original children remain the lifecycle/ID/anchor model. A non-owning projection groups their
  * presentation before progressive hydration, so compact frames never render hidden tool results.
  * Re-projecting also handles partial args, late text, and visibility changes without moving cards.
+ *
+ * With a materializer installed it also owns the transcript's dormant runs: whole rebuildable segments above the
+ * main-screen window are replaced by one `DormantTranscriptRun` each, and a run that must be shown again (fullscreen,
+ * see `materializeAll`) is rebuilt from the session and spliced back in its place before anything paints it.
  */
-export class ExplorationTranscriptContainer extends Container {
+export class ExplorationTranscriptContainer extends Container implements TranscriptRetention {
 	private readonly display: ProgressiveTranscriptContainer;
 	private groups = new WeakMap<ToolExecutionComponent, ExplorationGroup>();
 	/** A card's exploration call is a function of its state, so it is recomputed only after the card changes. */
@@ -36,9 +47,26 @@ export class ExplorationTranscriptContainer extends Container {
 		| { readonly source: readonly Component[]; readonly clock: number; readonly projected: Component[] }
 		| undefined;
 
+	private materializer: TranscriptMaterializer | undefined;
+	private readonly restoring = new Set<DormantTranscriptRun>();
+	private restoreQueue: DormantTranscriptRun[] = [];
+	/** Callers waiting for a run to land or be given up (`materializeAll`). */
+	private landingWaiters = new Map<DormantTranscriptRun, (() => void)[]>();
+	/** While `materializeAll` rebuilds the whole transcript, nothing is made dormant. */
+	private releasesHeld = 0;
+
 	constructor(options: ProgressiveTranscriptOptions) {
 		super();
 		this.display = new ProgressiveTranscriptContainer(options);
+	}
+
+	/**
+	 * Lets settled segments above the main-screen window go dormant and be rebuilt from the session; `undefined` keeps
+	 * every child mounted.
+	 */
+	setMaterializer(materializer: TranscriptMaterializer | undefined): void {
+		this.materializer = materializer;
+		this.display.setRetention(materializer === undefined ? undefined : this);
 	}
 
 	override render(width: number): string[] {
@@ -111,6 +139,187 @@ export class ExplorationTranscriptContainer extends Container {
 		return call;
 	}
 
+	/**
+	 * Replaces every whole rebuildable segment among `released` (display children above the main-screen window) with one
+	 * dormant run that keeps its rebuild source and the number of messages it showed.
+	 */
+	release(released: readonly ReleasedTranscriptChild[]): void {
+		const materializer = this.materializer;
+		if (materializer === undefined || released.length === 0 || this.releasesHeld > 0) return;
+		const shownIn = new Map<Component, ReleasedTranscriptChild>();
+		for (const entry of released) {
+			const members = entry.child instanceof ExplorationGroup ? entry.child.children : [entry.child];
+			for (const member of members) shownIn.set(member, entry);
+		}
+		const replacements: {
+			readonly at: number;
+			readonly length: number;
+			readonly run: DormantTranscriptRun;
+			readonly displayAt: number;
+			readonly displayCount: number;
+		}[] = [];
+		for (let index = 0; index < this.children.length; index++) {
+			const child = this.children[index];
+			if (child === undefined || !shownIn.has(child)) continue;
+			const segment = materializer.segmentOf(child);
+			if (segment === undefined || segment.children[0] !== child) continue;
+			const members = new Set(segment.children);
+			const shown: ReleasedTranscriptChild[] = [];
+			let whole = true;
+			for (let offset = 0; offset < segment.children.length && whole; offset++) {
+				const member = this.children[index + offset];
+				const entry = member === undefined ? undefined : shownIn.get(member);
+				whole = member === segment.children[offset] && entry !== undefined;
+				if (whole && entry !== undefined && shown.at(-1) !== entry) shown.push(entry);
+			}
+			// A group that also shows children outside the segment would lose them: such a segment stays mounted.
+			whole &&= shown.every(
+				({ child: shownChild }) =>
+					!(shownChild instanceof ExplorationGroup) || shownChild.children.every((member) => members.has(member)),
+			);
+			const firstShown = shown[0];
+			if (!whole || firstShown === undefined) continue;
+			const messageCount = shown.filter(({ child: shownChild }) => !(shownChild instanceof Spacer)).length;
+			replacements.push({
+				at: index,
+				length: segment.children.length,
+				run: new DormantTranscriptRun(segment.source, messageCount),
+				displayAt: firstShown.index,
+				displayCount: shown.length,
+			});
+			index += segment.children.length - 1;
+		}
+		if (replacements.length === 0) return;
+		// Last first, so the indices of the earlier replacements still hold.
+		for (const { at, length, run, displayAt, displayCount } of replacements.reverse()) {
+			for (const removed of this.children.splice(at, length, run)) removed.dispose?.();
+			materializer.released(run.source);
+			this.display.noteSplice(displayAt, displayCount, 1);
+		}
+		this.projection = undefined;
+		this.display.children = this.project();
+	}
+
+	/**
+	 * Rebuilds every dormant run from the session, then runs `next` with none left; nothing goes dormant in between, and
+	 * the main screen keeps painting its window meanwhile. Fullscreen shows the whole transcript, so the interactive mode
+	 * switches to it from `next`: fullscreen never holds a dormant run. `next` runs at once when nothing is dormant. A run
+	 * the session cannot give back (`lost`) stays dormant, and hydration never publishes it.
+	 */
+	async materializeAll(next: () => void): Promise<void> {
+		this.releasesHeld++;
+		try {
+			let runs = this.rebuildableRuns();
+			while (runs.length > 0) {
+				await Promise.all(runs.map((run) => this.landing(run)));
+				runs = this.rebuildableRuns();
+			}
+			next();
+		} finally {
+			this.releasesHeld--;
+			// What landed sits above the main-screen window: the main screen offers it again whenever it paints next.
+			this.display.offerHeadAgain();
+		}
+	}
+
+	private rebuildableRuns(): DormantTranscriptRun[] {
+		return this.children.filter(
+			(child): child is DormantTranscriptRun => child instanceof DormantTranscriptRun && !child.lost,
+		);
+	}
+
+	private landing(run: DormantTranscriptRun): Promise<void> {
+		return new Promise((resolve) => {
+			this.landingWaiters.set(run, [...(this.landingWaiters.get(run) ?? []), resolve]);
+			this.restore(run);
+			// Nothing lands for a run that is lost, no longer mounted, or that no materializer can rebuild.
+			if (this.materializer === undefined || run.lost || !this.children.includes(run)) this.settleLanding(run);
+		});
+	}
+
+	private settleLanding(run: DormantTranscriptRun): void {
+		const waiters = this.landingWaiters.get(run);
+		this.landingWaiters.delete(run);
+		for (const resolve of waiters ?? []) resolve();
+	}
+
+	private settleAllLandings(): void {
+		const waiters = [...this.landingWaiters.values()].flat();
+		this.landingWaiters = new Map();
+		for (const resolve of waiters) resolve();
+	}
+
+	/** Rebuilds `run` from the session in the background; nothing shows it until it has landed. */
+	restore(run: DormantTranscriptRun): void {
+		if (this.materializer === undefined || run.lost || this.restoring.has(run) || this.restoreQueue.includes(run)) {
+			return;
+		}
+		this.restoreQueue.push(run);
+		this.pumpRestores();
+	}
+
+	private pumpRestores(): void {
+		const materializer = this.materializer;
+		while (materializer !== undefined && this.restoring.size < RESTORE_CONCURRENCY) {
+			const run = this.restoreQueue.shift();
+			if (run === undefined) return;
+			if (!this.children.includes(run)) {
+				this.settleLanding(run);
+				continue;
+			}
+			this.restoring.add(run);
+			materializer.rebuild(run.source).then(
+				(segment) => this.landRestore(run, segment?.children),
+				() => this.landRestore(run, undefined),
+			);
+		}
+	}
+
+	private landRestore(run: DormantTranscriptRun, children: readonly Component[] | undefined): void {
+		this.restoring.delete(run);
+		const index = this.children.indexOf(run);
+		// A cleared or rebuilt transcript no longer holds the run: what was rebuilt for it is dropped.
+		if (index < 0) {
+			for (const child of children ?? []) child.dispose?.();
+		} else if (children === undefined) {
+			run.lost = true;
+			this.display.restored();
+		} else {
+			const displayAt = this.display.children.indexOf(run);
+			const next = displayAt < 0 ? undefined : this.display.children[displayAt + 1];
+			const shownBefore = this.display.children.length;
+			this.children.splice(index, 1, ...children);
+			this.projection = undefined;
+			this.display.children = this.project();
+			if (displayAt >= 0) {
+				const nextAt = next === undefined ? -1 : this.display.children.indexOf(next);
+				const added = nextAt >= 0 ? nextAt - displayAt : this.display.children.length - shownBefore + 1;
+				this.display.noteSplice(displayAt, 1, added);
+			}
+			this.display.restored();
+		}
+		this.settleLanding(run);
+		this.pumpRestores();
+	}
+
+	/** Figures for the memory report: transcript children, dormant runs among them, and the lines the transcript holds. */
+	transcriptFigures(): Readonly<Record<string, number>> {
+		let dormant = 0;
+		let dormantEntries = 0;
+		for (const child of this.children) {
+			if (!(child instanceof DormantTranscriptRun)) continue;
+			dormant++;
+			dormantEntries += child.source.entryCount;
+		}
+		return {
+			children: this.children.length,
+			materialized: this.children.length - dormant,
+			dormant,
+			dormantEntries,
+			retainedLines: this.display.retainedLines(),
+		};
+	}
+
 	/** Theme and capability changes reach the original children; the painted projection's cache must drop too. */
 	override invalidate(): void {
 		this.display.invalidateCache();
@@ -122,6 +331,8 @@ export class ExplorationTranscriptContainer extends Container {
 		this.display.detachAll();
 		this.groups = new WeakMap();
 		this.projection = undefined;
+		this.restoreQueue = [];
+		this.settleAllLandings();
 		super.clear();
 	}
 
@@ -129,12 +340,16 @@ export class ExplorationTranscriptContainer extends Container {
 		this.display.detachAll();
 		this.groups = new WeakMap();
 		this.projection = undefined;
+		this.restoreQueue = [];
+		this.settleAllLandings();
 		super.detachAll();
 	}
 
 	override dispose(): void {
 		this.display.detachAll();
 		this.display.dispose();
+		this.restoreQueue = [];
+		this.settleAllLandings();
 		super.dispose();
 	}
 }

@@ -1,5 +1,6 @@
 // allow: SIZE_OK - existing markdown renderer is oversized; this merge only preserves behavior and cache-key correctness.
 import { Marked, type Token, Tokenizer, type TokenizerExtension, type Tokens } from "marked";
+import { BoundedCache } from "../bounded-cache.ts";
 import {
 	copyLineSources,
 	getLineSources,
@@ -334,20 +335,96 @@ markdownParser.setOptions({
 	tokenizer: new StrictStrikethroughTokenizer(),
 });
 
-const RENDER_CACHE_MAX = 256;
-const PARSE_CACHE_MAX = 128;
-// Original-source work is paid only on copy, with a small cache separate from normal rendering.
-const SOURCE_CACHE_MAX = 8;
-const CONTENT_KEY_CACHE_MAX = 128;
-const HIGHLIGHT_CACHE_MAX = 512;
 const MAX_HIGHLIGHT_BYTES = 200_000;
 const MAX_HIGHLIGHT_LINES = 2000;
-const renderCache = new Map<string, { source: string; transformed: string; lines: string[] }>();
-const parseCache = new Map<string, { source: string; tokens: Token[] }>();
-const sourceRenderCache = new Map<string, { source: string; transformed: string; lines: string[] }>();
-const sourceParseCache = new Map<string, { source: string; tokens: Token[] }>();
-const contentKeyCache = new Map<string, string>();
-const highlightCache = new Map<string, string[]>();
+const MIB = 1024 * 1024;
+
+type RenderCacheEntry = { source: string; transformed: string; lines: string[] };
+type ParseCacheEntry = { source: string; tokens: Token[] };
+
+const TOKEN_STRING_FIELDS = ["raw", "text"] as const;
+// `header` and `rows` hold table cells, `items` list items; each carries its own `text` and `tokens`.
+const TOKEN_CHILD_FIELDS = ["tokens", "items", "header", "rows"] as const;
+
+function linesBytes(lines: readonly string[]): number {
+	let bytes = 0;
+	for (const line of lines) bytes += line.length * 2;
+	return bytes;
+}
+
+function tokenTreeBytes(nodes: readonly unknown[]): number {
+	let bytes = 0;
+	for (const node of nodes) {
+		if (Array.isArray(node)) {
+			bytes += tokenTreeBytes(node);
+			continue;
+		}
+		if (typeof node !== "object" || node === null) continue;
+		for (const field of TOKEN_STRING_FIELDS) {
+			const value: unknown = Reflect.get(node, field);
+			if (typeof value === "string") bytes += value.length * 2;
+		}
+		for (const field of TOKEN_CHILD_FIELDS) {
+			const children: unknown = Reflect.get(node, field);
+			if (Array.isArray(children)) bytes += tokenTreeBytes(children);
+		}
+	}
+	return bytes;
+}
+
+// A transformed text identical to its source is the same string, counted once.
+function renderEntryBytes(key: string, entry: RenderCacheEntry): number {
+	const transformed = entry.transformed === entry.source ? 0 : entry.transformed.length;
+	return (key.length + entry.source.length + transformed) * 2 + linesBytes(entry.lines);
+}
+
+function parseEntryBytes(key: string, entry: ParseCacheEntry): number {
+	return (key.length + entry.source.length) * 2 + tokenTreeBytes(entry.tokens);
+}
+
+// Budgets are bytes in the bounded-cache unit: 2 per UTF-16 code unit of every cached string (keys and
+// values, arrays summed) plus a fixed overhead per entry.
+const renderCache = new BoundedCache<string, RenderCacheEntry>({
+	name: "markdown.render",
+	maxEntries: 256,
+	maxBytes: 12 * MIB, // UTF-16 bytes of the key, the source and transformed text, and the rendered lines
+	sizeOf: renderEntryBytes,
+});
+const parseCache = new BoundedCache<string, ParseCacheEntry>({
+	name: "markdown.parse",
+	maxEntries: 128,
+	maxBytes: 12 * MIB, // UTF-16 bytes of the key, the source text, and every token's raw and text
+	sizeOf: parseEntryBytes,
+});
+// Original-source work is paid only on copy, with small caches separate from normal rendering.
+const sourceRenderCache = new BoundedCache<string, RenderCacheEntry>({
+	name: "markdown.source-render",
+	maxEntries: 8,
+	maxBytes: 2 * MIB, // UTF-16 bytes, measured as in the render cache
+	sizeOf: renderEntryBytes,
+});
+const sourceParseCache = new BoundedCache<string, ParseCacheEntry>({
+	name: "markdown.source-parse",
+	maxEntries: 8,
+	maxBytes: 2 * MIB, // UTF-16 bytes, measured as in the parse cache
+	sizeOf: parseEntryBytes,
+});
+// Keyed by the whole text: a text too large for one entry is hashed again on each render.
+const contentKeyCache = new BoundedCache<string, string>({
+	name: "markdown.content-key",
+	maxEntries: 128,
+	maxBytes: 1 * MIB, // UTF-16 bytes of the text key and its short hash
+	sizeOf: (text, key) => (text.length + key.length) * 2,
+});
+const highlightCache = new BoundedCache<string, string[]>({
+	name: "markdown.highlight",
+	maxEntries: 512,
+	maxBytes: 8 * MIB, // UTF-16 bytes of the key (theme, language, code) and the highlighted lines
+	// One entry may use the whole budget, so a block under the highlight caps is never re-highlighted per
+	// streamed delta for being large.
+	maxEntryBytes: 8 * MIB,
+	sizeOf: (key, lines) => key.length * 2 + linesBytes(lines),
+});
 const objectIds = new WeakMap<object, number>();
 const enclosedTokens = new WeakSet<Token>();
 let nextObjectId = 0;
@@ -361,21 +438,9 @@ function objectId(value: object): number {
 	return id;
 }
 
-function cacheSet<T>(cache: Map<string, T>, key: string, value: T, maxSize: number): void {
-	if (cache.has(key)) cache.delete(key);
-	cache.set(key, value);
-	if (cache.size > maxSize) {
-		const oldest = cache.keys().next().value;
-		if (oldest !== undefined) cache.delete(oldest);
-	}
-}
-
 function contentKey(text: string): string {
 	const cached = contentKeyCache.get(text);
-	if (cached !== undefined) {
-		cacheSet(contentKeyCache, text, cached, CONTENT_KEY_CACHE_MAX);
-		return cached;
-	}
+	if (cached !== undefined) return cached;
 
 	let hash = 2166136261;
 	for (let i = 0; i < text.length; i++) {
@@ -383,7 +448,7 @@ function contentKey(text: string): string {
 		hash = Math.imul(hash, 16777619);
 	}
 	const key = `${text.length}:${(hash >>> 0).toString(36)}`;
-	cacheSet(contentKeyCache, text, key, CONTENT_KEY_CACHE_MAX);
+	contentKeyCache.set(text, key);
 	return key;
 }
 
@@ -583,12 +648,7 @@ export class Markdown implements Component {
 				? lexWithSources(text, markdownParser.defaults)
 				: markdownParser.lexer(text.replace(/\t/g, "   "));
 			trimPartialClosingFences(tokens);
-			cacheSet(
-				selectedParseCache,
-				parseKey,
-				{ source: text, tokens },
-				this.collectSources ? SOURCE_CACHE_MAX : PARSE_CACHE_MAX,
-			);
+			selectedParseCache.set(parseKey, { source: text, tokens });
 		}
 
 		// Convert tokens to styled terminal output
@@ -711,12 +771,7 @@ export class Markdown implements Component {
 		this.cachedText = this.text;
 		this.cachedWidth = width;
 		this.cachedLines = this.ownSources(result);
-		cacheSet(
-			selectedRenderCache,
-			renderKey,
-			{ source: this.text, transformed: text, lines: result },
-			this.collectSources ? SOURCE_CACHE_MAX : RENDER_CACHE_MAX,
-		);
+		selectedRenderCache.set(renderKey, { source: this.text, transformed: text, lines: result });
 
 		return this.cachedLines.length > 0 ? this.cachedLines : [""];
 	}
@@ -896,13 +951,10 @@ export class Markdown implements Component {
 		if (this.exceedsHighlightCap(code)) return null;
 		const key = `${objectId(this.theme)}\x00${lang ?? ""}\x00${code}`;
 		const cached = highlightCache.get(key);
-		if (cached) {
-			cacheSet(highlightCache, key, cached, HIGHLIGHT_CACHE_MAX);
-			return cached;
-		}
+		if (cached) return cached;
 		markdownHighlightCallCount += 1;
 		const highlighted = this.theme.highlightCode(code, lang);
-		cacheSet(highlightCache, key, highlighted, HIGHLIGHT_CACHE_MAX);
+		highlightCache.set(key, highlighted);
 		return highlighted;
 	}
 

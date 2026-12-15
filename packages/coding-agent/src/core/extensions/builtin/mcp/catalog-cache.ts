@@ -12,7 +12,15 @@ import { collectAllPages } from "./expose/pagination.ts";
 import { listMcpTools } from "./tool-client.ts";
 import type { McpListedTool as ListedTool } from "./tool-contracts.ts";
 import { isModernMcpClient } from "./modern/request.ts";
-import { hasSupportedModernToolSchemas } from "./modern/tool-schema.ts";
+import {
+	MCP_LIST_KINDS,
+	McpListCacheHintsRecorder,
+	type McpListHintsByKind,
+	mcpListsPastTtl,
+	normalizeListCacheHints,
+} from "./list-cache-hints.ts";
+
+export { type McpListCacheHints, type McpListKind, mcpListsPastTtl } from "./list-cache-hints.ts";
 
 type ListedResource = Awaited<ReturnType<Client["listResources"]>>["resources"][number];
 type ListedResourceTemplate = Awaited<ReturnType<Client["listResourceTemplates"]>>["resourceTemplates"][number];
@@ -33,6 +41,7 @@ export interface McpCachedServerCatalog {
 	readonly resourceTemplates?: ListedResourceTemplate[];
 	readonly prompts: ListedPrompt[];
 	readonly instructions?: string;
+	readonly listCacheHints?: McpListHintsByKind;
 }
 
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -70,7 +79,7 @@ export function getValidCachedServer(
 }
 
 export function cachedCatalogNeedsRefresh(cached: McpCachedServerCatalog, now = Date.now()): boolean {
-	return now - cached.fetchedAt > CACHE_TTL_MS;
+	return now - cached.fetchedAt > CACHE_TTL_MS || mcpListsPastTtl(cached, MCP_LIST_KINDS, now);
 }
 
 export async function collectServerCatalogForCache(
@@ -80,32 +89,47 @@ export async function collectServerCatalogForCache(
 	credentialIdentity?: string,
 ): Promise<McpCachedServerCatalog> {
 	const client = connection.client;
+	const hints = new McpListCacheHintsRecorder();
 	const tools = await collectAllPages<ListedTool>((cursor) =>
-		listMcpTools(client, cursor === undefined ? {} : { cursor }, {
-			timeout: config.requestTimeoutMs,
-		}),
+		hints.observe(
+			"tools",
+			listMcpTools(client, cursor === undefined ? {} : { cursor }, {
+				timeout: config.requestTimeoutMs,
+			}),
+		),
 	);
 	const resources = await collectOptionalPages<ListedResource>((cursor) =>
-		client.listResources(cursor === undefined ? {} : { cursor }, {
-			timeout: config.requestTimeoutMs,
-		}),
+		hints.observe(
+			"resources",
+			client.listResources(cursor === undefined ? {} : { cursor }, {
+				timeout: config.requestTimeoutMs,
+			}),
+		),
 	);
 	const prompts = await collectOptionalPages<ListedPrompt>((cursor) =>
-		client.listPrompts(cursor === undefined ? {} : { cursor }, {
-			timeout: config.requestTimeoutMs,
-		}),
+		hints.observe(
+			"prompts",
+			client.listPrompts(cursor === undefined ? {} : { cursor }, {
+				timeout: config.requestTimeoutMs,
+			}),
+		),
 	);
 	const resourceTemplates = await collectOptionalPages<ListedResourceTemplate>((cursor) =>
-		client.listResourceTemplates(cursor === undefined ? {} : { cursor }, {
-			timeout: config.requestTimeoutMs,
-		}),
+		hints.observe(
+			"resourceTemplates",
+			client.listResourceTemplates(cursor === undefined ? {} : { cursor }, {
+				timeout: config.requestTimeoutMs,
+			}),
+		),
 	);
+	const listCacheHints = hints.result();
 	return {
 		configHash,
 		...(isModernMcpClient(client) ? { modern: true } : {}),
 		credentialIdentity,
 		fetchedAt: Date.now(),
 		instructions: client.getInstructions(),
+		...(listCacheHints === undefined ? {} : { listCacheHints }),
 		prompts,
 		resources,
 		resourceTemplates,
@@ -194,12 +218,14 @@ function normalizeCachedServer(value: unknown): McpCachedServerCatalog | undefin
 		? (value.resourceTemplates as ListedResourceTemplate[])
 		: [];
 	const instructions = typeof value.instructions === "string" ? value.instructions : undefined;
+	const listCacheHints = normalizeListCacheHints(value.listCacheHints);
 	return {
 		configHash: value.configHash,
 		...(value.modern === true ? { modern: true } : {}),
 		credentialIdentity: typeof value.credentialIdentity === "string" ? value.credentialIdentity : undefined,
 		fetchedAt: value.fetchedAt,
 		instructions,
+		...(listCacheHints === undefined ? {} : { listCacheHints }),
 		prompts,
 		resources,
 		resourceTemplates,
@@ -223,7 +249,9 @@ function normalizeTools(value: unknown, modern: boolean): ListedTool[] | undefin
 				: {}),
 			name: item.name,
 		};
-		if (!modern || hasSupportedModernToolSchemas(tool)) tools.push(tool);
+		// Unusable schemas stay in the cached list: legacy ones are left out when entries are built, modern ones are
+		// compiled and reported on first use (catalog.ts, senpi#5402).
+		tools.push(tool);
 	}
 	return tools;
 }

@@ -10,9 +10,12 @@ import { createHarness, type Harness } from "../harness.ts";
 
 const WIDTH = 200;
 
-function seedLiveContext(harness: Harness, tokens: number): void {
+async function seedLiveContext(harness: Harness, tokens: number): Promise<void> {
 	const timestamp = Date.now();
 	const model = harness.getModel();
+	// The large live context is what the compaction summarizes, not the session's brief: compaction pins the first
+	// user message verbatim (oh-my-openagent#9570), so a small brief leads.
+	harness.sessionManager.appendMessage({ role: "user", content: "session brief", timestamp: timestamp - 2 });
 	harness.sessionManager.appendMessage({
 		role: "user",
 		content: [{ type: "text", text: "large live context ".repeat(30_000) }],
@@ -35,7 +38,7 @@ function seedLiveContext(harness: Harness, tokens: number): void {
 		},
 		timestamp,
 	});
-	harness.session.agent.state.messages = harness.sessionManager.buildSessionContext().messages;
+	harness.session.agent.state.messages = (await harness.sessionManager.buildSessionContext()).messages;
 }
 
 async function createSwitchHarness(): Promise<Harness> {
@@ -84,7 +87,7 @@ describe("#6092 footer follows a model switch without waiting for the compaction
 		// given a transcript the target cannot hold yet
 		const harness = await createSwitchHarness();
 		harnesses.push(harness);
-		seedLiveContext(harness, 321_000);
+		await seedLiveContext(harness, 321_000);
 		const target = harness.getModel("372k");
 		if (!target) throw new Error("missing held switch fixture");
 		expect(footerText(harness)).toMatch(/million$/);
@@ -102,7 +105,7 @@ describe("#6092 footer follows a model switch without waiting for the compaction
 		// given a held switch
 		const harness = await createSwitchHarness();
 		harnesses.push(harness);
-		seedLiveContext(harness, 321_000);
+		await seedLiveContext(harness, 321_000);
 		const target = harness.getModel("372k");
 		if (!target) throw new Error("missing applied switch fixture");
 		await harness.session.setModel(target);
@@ -117,6 +120,24 @@ describe("#6092 footer follows a model switch without waiting for the compaction
 		const plain = footerText(harness);
 		expect(plain).toMatch(/372k$/);
 		expect(plain).not.toContain("after compact");
+	});
+
+	it("keeps a requested effort on the pending target without changing the current model (#8700)", async () => {
+		const harness = await createSwitchHarness();
+		harnesses.push(harness);
+		await seedLiveContext(harness, 321_000);
+		const target = harness.getModel("372k");
+		if (!target) throw new Error("missing held switch fixture");
+		const before = harness.session.thinkingLevel;
+		await harness.session.setSessionModel({ ...target, reasoning: true }, { source: "command" }, "high");
+		expect(harness.session.pendingModelSwitch?.model.id).toBe("372k");
+		expect(harness.session.thinkingLevel).toBe(before);
+		harness.setResponses([fauxAssistantMessage("answered on the target model")]);
+
+		await harness.session.prompt("continue");
+
+		expect(harness.session.model?.id).toBe("372k");
+		expect(harness.session.thinkingLevel).toBe("high");
 	});
 
 	it("names the new model at once when the switch needs no compaction", async () => {
@@ -140,7 +161,7 @@ describe("#6092 footer follows a model switch without waiting for the compaction
 		// given a held switch
 		const harness = await createSwitchHarness();
 		harnesses.push(harness);
-		seedLiveContext(harness, 321_000);
+		await seedLiveContext(harness, 321_000);
 		const held = harness.getModel("372k");
 		const roomy = harness.getModel("900k");
 		if (!held || !roomy) throw new Error("missing supersede fixture");
