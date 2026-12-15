@@ -51,7 +51,7 @@ export async function responses(seed = "", reset = false) {
 		})(),
 		message,
 		stream,
-		getModel("openai", "gpt-5.1") as Model<"openai-responses">,
+		getModel("openai", "gpt-5") as Model<"openai-responses">,
 	);
 	stream.push({ type: "done", reason: "toolUse", message });
 	stream.end(message);

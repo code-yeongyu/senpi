@@ -149,7 +149,7 @@ describe("native producer progress #4272", () => {
 			})(),
 			output,
 			stream,
-			getModel("openai", "gpt-5.1"),
+			getModel("openai", "gpt-5"),
 		);
 		stream.end(output);
 		const records = [];

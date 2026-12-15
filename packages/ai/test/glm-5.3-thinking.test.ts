@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getModel, streamSimple } from "../src/compat.ts";
 import type { Model } from "../src/types.ts";
 
-type Glm53Variant = "glm-5.3-flash";
+type Glm53Variant = "glm-5.3-flash" | "glm-5.3-highspeed";
 
 const mockState = vi.hoisted(() => ({
 	lastParams: undefined as unknown,
@@ -83,14 +83,17 @@ describe("GLM 5.3 openai-completions reasoning effort", () => {
 		mockState.lastParams = undefined;
 	});
 
-	it.each(["glm-5.3-flash"])("maps low effort for the %s through the zai thinking-level map (not raw)", async (id) => {
-		const model = getModel("zai", id as Glm53Variant);
-		expect(model).toBeDefined();
-		const params = await captureParams(model!, "low");
-		expect(params.reasoning_effort).toBe("low");
-	});
+	it.each(["glm-5.3-flash", "glm-5.3-highspeed"])(
+		"maps low effort for the %s through the zai thinking-level map (not raw)",
+		async (id) => {
+			const model = getModel("zai", id as Glm53Variant);
+			expect(model).toBeDefined();
+			const params = await captureParams(model!, "low");
+			expect(params.reasoning_effort).toBe("low");
+		},
+	);
 
-	it.each(["glm-5.3-flash"])("maps high and max effort for the %s", async (id) => {
+	it.each(["glm-5.3-flash", "glm-5.3-highspeed"])("maps high and max effort for the %s", async (id) => {
 		const model = getModel("zai", id as Glm53Variant);
 		expect(model).toBeDefined();
 		await expect(captureParams(model!, "high")).resolves.toMatchObject({ reasoning_effort: "high" });
@@ -107,12 +110,15 @@ describe("GLM 5.3 openai-completions reasoning effort", () => {
 		expect(params.reasoning_effort).toBe("high");
 	});
 
-	it.each(["glm-5.3-flash"])("keeps thinking enabled for %s when reasoning is off", async (id) => {
-		const model = getModel("zai", id as Glm53Variant);
-		expect(model).toBeDefined();
-		const params = await captureParams(model!, "off");
-		expect(params.thinking?.type).toBe("enabled");
-	});
+	it.each(["glm-5.3-flash", "glm-5.3-highspeed"])(
+		"keeps thinking enabled for %s when reasoning is off",
+		async (id) => {
+			const model = getModel("zai", id as Glm53Variant);
+			expect(model).toBeDefined();
+			const params = await captureParams(model!, "off");
+			expect(params.thinking?.type).toBe("enabled");
+		},
+	);
 
 	it("keeps thinking enabled even when no reasoning effort is set", async () => {
 		const params = await captureParams(glm53OnZai());

@@ -80,8 +80,8 @@ describe("OpenAI flagship catalog rows store the input cap", () => {
 		["opencode", "gpt-6.3-astra", 600_000],
 		["opencode", "gpt-6.1-sol", 400_000],
 		["github-copilot", "gpt-6.1-sol", 400_000],
-		["openai", "gpt-5.2-pro", 272_000],
-		["azure-openai-responses", "gpt-5.2-pro", 272_000],
+		["openai", "gpt-5-pro", 272_000],
+		["azure-openai-responses", "gpt-5-pro", 272_000],
 		// #3150: only subscription 6.1 Sol follows the new live Codex default.
 		["chatgpt-subscription", "gpt-6.1-sol", 500_000],
 		["chatgpt-subscription", "gpt-6.1-sol-fast", 500_000],
