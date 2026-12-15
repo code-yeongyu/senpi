@@ -24,7 +24,13 @@ import type {
 	ExtensionContext,
 	ToolDefinition,
 } from "../../src/core/extensions/types.ts";
-import type { CustomEntry, CustomMessageEntry, SessionEntry } from "../../src/core/session-manager.ts";
+import { convertToLlm } from "../../src/core/messages.ts";
+import {
+	SessionManager,
+	type CustomEntry,
+	type CustomMessageEntry,
+	type SessionEntry,
+} from "../../src/core/session-manager.ts";
 import { createHarness, getMessageText, type Harness } from "./harness.ts";
 
 const harnesses: Harness[] = [];
@@ -386,3 +392,45 @@ describe("todo surfaces outside the tool text", () => {
 		expect(rendered?.render(200)[0]?.trimEnd()).toBe("<dim>Ask: migrate the billing service</dim>");
 	});
 });
+
+it("sends mutation receipts to the provider while keeping full todo history and view", async () => {
+	const harness = await createHarness({ extensionFactories: [todotoolsExtension], persistSession: true });
+	harnesses.push(harness);
+	const items = Array.from({ length: 64 }, (_, i) => `Check fixture ${i} with a distinct task label`);
+	await promptWithTodo(
+		harness,
+		"check fixtures",
+		{ op: "init", items },
+		...items.slice(0, 13).map((task) => ({ op: "done", task })),
+		{ op: "view" },
+	);
+	const history = todoResults(harness);
+	const request =
+		harness.faux
+			.getCallLog()
+			.at(-1)
+			?.context.messages.filter((m) => m.role === "toolResult" && m.toolName === "todo")
+			.map(getMessageText) ?? [];
+	expect(history).toHaveLength(15);
+	expect(request).toHaveLength(15);
+	expect(history.every((result) => !result.isError && result.text.includes(items[63]))).toBe(true);
+	expect(request[14]).toBe(history[14].text);
+	const file = harness.sessionManager.getSessionFile();
+	if (!file) throw new Error("Missing persisted session");
+	const replay = (await SessionManager.open(file).buildSessionContext()).messages;
+	const saved = replay.filter((m) => m.role === "toolResult" && m.toolName === "todo");
+	expect(saved.map(getMessageText)).toEqual(history.map((result) => result.text));
+	expect(
+		convertToLlm(replay)
+			.filter((m) => m.role === "toolResult" && m.toolName === "todo")
+			.map(getMessageText),
+	).toEqual(request);
+	const last = saved[13];
+	if (last.role !== "toolResult") throw new Error("Missing mutation");
+	const edited = { ...last, content: [{ type: "text" as const, text: "replacement" }] };
+	expect(convertToLlm([edited]).map(getMessageText)).toEqual(["replacement"]);
+	expect(convertToLlm([{ ...last, isError: true }]).map(getMessageText)).toEqual([history[13].text]);
+	expect(request.slice(0, 14).some((text) => text.includes(items[63]))).toBe(false);
+	expect(request[13]).toContain("Now: " + items[13]);
+	expect(request[13]).toContain("Overall: 13/64 done");
+}, 20_000);

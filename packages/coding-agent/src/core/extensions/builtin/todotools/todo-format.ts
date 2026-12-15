@@ -103,14 +103,23 @@ export function formatSummary(
 	readOnly = false,
 	ask?: TodoAsk,
 ): string {
-	return `${formatAskNowNextHeader(phases, ask)}${formatListSummary(phases, errors, readOnly)}`;
+	return formatTodoSummaries(phases, errors, readOnly, ask).full;
 }
 
-function formatListSummary(phases: readonly TodoPhase[], errors: readonly string[], readOnly: boolean): string {
+export function formatTodoSummaries(
+	phases: readonly TodoPhase[],
+	errors: readonly string[],
+	readOnly: boolean,
+	ask?: TodoAsk,
+): { full: string; receipt: string } {
+	const header = formatAskNowNextHeader(phases, ask);
+
 	const tasks = phases.flatMap((phase) => phase.tasks);
 	if (tasks.length === 0) {
-		if (errors.length > 0) return `Errors: ${errors.join("; ")}`;
-		return readOnly ? "Todo list is empty." : "Todo list cleared.";
+		const full =
+			header +
+			(errors.length ? `Errors: ${errors.join("; ")}` : readOnly ? "Todo list is empty." : "Todo list cleared.");
+		return { full, receipt: full };
 	}
 
 	const remainingByPhase = phases
@@ -144,6 +153,7 @@ function formatListSummary(phases: readonly TodoPhase[], errors: readonly string
 		(phase, index) =>
 			index > currentIdx && phase.tasks.some((task) => task.status === "completed" || task.status === "abandoned"),
 	);
+	const progressStart = lines.length;
 	lines.push(`Overall: ${closedAll}/${tasks.length} done, ${remainingTasks.length} open.`);
 	lines.push(
 		`Active phase ${currentIdx + 1}/${phases.length} "${current.name}" (${done}/${current.tasks.length})${
@@ -152,6 +162,7 @@ function formatListSummary(phases: readonly TodoPhase[], errors: readonly string
 				: "."
 		}`,
 	);
+	const receipt = header + lines.slice(progressStart).join("\n") + "\nUse todo view for the full list.";
 	for (const phase of phases) {
 		lines.push(`  ${phase.name}:`);
 		for (const task of phase.tasks) {
@@ -160,7 +171,7 @@ function formatListSummary(phases: readonly TodoPhase[], errors: readonly string
 			lines.push(`    - ${checkbox} ${task.content}${tag}`);
 		}
 	}
-	return lines.join("\n");
+	return { full: header + lines.join("\n"), receipt };
 }
 
 export function sanitizeTodoText(text: string): string {
