@@ -908,6 +908,18 @@ export type AgentSessionEvent =
 			/** Rungs this turn's walk could not switch to (senpi#3447), each with the guard's reason and numbers. */
 			refusals?: readonly FallbackRungRefusal[];
 	  }
+	| {
+			/**
+			 * A usage limit or spent account ended the turn and no fallback chain governs the model (none configured,
+			 * an empty chain, or `modelFallback` off), so every later turn fails the same way until the limit resets or
+			 * the model is changed (senpi#8758).
+			 */
+			type: "retry_fallback_unavailable";
+			model: string;
+			error: string;
+			/** Epoch ms the provider named for the reset, when it named one. */
+			resetAt?: number;
+	  }
 	| ModelConfigErrorEvent
 	| {
 			type: "server_fallback_aborted";
@@ -3447,6 +3459,19 @@ export class AgentSession {
 		this._emitEntryAppended(entry.id);
 	}
 
+	/**
+	 * A usage limit or spent account ended the turn and no fallback chain governs the model, so every later turn fails
+	 * the same way: report it as a session event and a warn line instead of only a debug `no_chain` (senpi#8758).
+	 */
+	private _emitFallbackUnavailable(message: AssistantMessage): void {
+		const error = message.errorMessage ?? "";
+		if (!this.model || (usageLimitScope(error) === undefined && !isBillingErrorMessage(error))) return;
+		const model = `${this.model.provider}/${this.model.id}`;
+		const resetAt = limitResetAt(message, this._fallbackWallNow());
+		this._retryFallback.noteUnavailable(model);
+		this._emit({ type: "retry_fallback_unavailable", model, error, ...(resetAt === undefined ? {} : { resetAt }) });
+	}
+
 	private _emitFallbackExhausted(chainKey: string, lastError: string): void {
 		const failures = [...this._fallbackTurnFailures];
 		const primaryError = failures[0];
@@ -3471,6 +3496,11 @@ export class AgentSession {
 			this.refreshLifecycle();
 		this._logSessionEvent(event);
 		if (event.type === "retry_fallback_exhausted") this._runFallbackExhausted = true;
+		// Nothing can take the turn, so the run settles as exhausted on a limit: a goal waits for the reset (senpi#8758).
+		if (event.type === "retry_fallback_unavailable") {
+			this._runFallbackExhausted = true;
+			this._runLimitFailure = true;
+		}
 		if (event.type === "entry_appended") {
 			event = { ...event, entry: describeUsageLimitEntry(event.entry) };
 		}
@@ -4864,6 +4894,13 @@ export class AgentSession {
 			if (msg.errorCause?.type === "model_config") {
 				this._modelConfigErrors.report(msg, this.sessionManager.getSessionId());
 			}
+			if (
+				retryOutcome === "not-handled" &&
+				endedInProviderError &&
+				!this._runFallbackExhausted &&
+				!this._retryFallback.hasConfiguredChain()
+			)
+				this._emitFallbackUnavailable(msg);
 			if (retryOutcome === "continued") {
 				this._abortProvenance.closeAgentEndBoundary();
 				return;

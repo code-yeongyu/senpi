@@ -6349,6 +6349,15 @@ export class InteractiveMode {
 				this.setExtensionStatus(FALLBACK_STATUS_KEY, undefined);
 				break;
 
+			case "retry_fallback_unavailable":
+				this.showNoticeBox({
+					title: `✕ No fallback model · ${event.model}`,
+					tone: "error",
+					why: "Its usage limit ended the turn and no fallback chain governs it, so every turn fails until the limit resets. Switch models, or add a chain in retry.fallbackChains.",
+				});
+				this.setExtensionStatus(FALLBACK_STATUS_KEY, undefined);
+				break;
+
 			case "retry_fallback_exhausted": {
 				if (event.refusals !== undefined && event.refusals.length > 0) {
 					this.showNoticeBox({

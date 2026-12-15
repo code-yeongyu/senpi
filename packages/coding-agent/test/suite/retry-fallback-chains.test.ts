@@ -177,8 +177,9 @@ describe("fallback chain selectors", () => {
 	});
 
 	it("keeps every shipped Fable rung on a bare anthropic claude model", () => {
-		const { "claude-opus-5-5": _opus55, ...fableChains } = DEFAULT_FALLBACK_CHAINS;
-		for (const entries of Object.values(fableChains)) {
+		const fableChains = Object.entries(DEFAULT_FALLBACK_CHAINS).filter(([key]) => key.startsWith("claude-fable-"));
+		expect(fableChains.length).toBeGreaterThan(0);
+		for (const [, entries] of fableChains) {
 			expect(entries.length).toBeGreaterThan(0);
 			for (const entry of entries) expect(entry).toMatch(/^claude-(?:opus|fable)-[0-9]/);
 		}
