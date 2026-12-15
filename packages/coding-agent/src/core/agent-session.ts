@@ -10885,12 +10885,16 @@ export class AgentSession {
 		model: Model<Api>,
 		origin: ModelChangeOrigin = SDK_MODEL_CHANGE,
 		requestedThinkingLevel?: ThinkingLevel,
+		stillAdmitted?: () => boolean,
 	): Promise<SystemPromptChangeEvent | undefined> {
-		return this._setModel(model, false, origin, requestedThinkingLevel);
+		return this._setModel(model, false, origin, requestedThinkingLevel, stillAdmitted);
 	}
 
 	/** Unlike an interactive pick, an external settings change must not take over a turn or release a hold. */
-	async applyIdleSessionModel(model: Model<Api>, effectId: string, current: () => boolean): Promise<"interrupted" | "busy" | "selected"> {
+	async applyIdleSessionModel(
+		current: () => boolean,
+		apply: (stillAdmitted: () => boolean) => Promise<SystemPromptChangeEvent | undefined>,
+	): Promise<"interrupted" | "busy" | "selected"> {
 		const allowed = () => current() && !this._disposed && !this._stopHoldLive() && !this.runPaused &&
 			!this._lifecycleBinding.controller.requiresHumanContinuation;
 		if (!allowed()) return "interrupted";
@@ -10900,7 +10904,7 @@ export class AgentSession {
 		const finish = this._sessionWorkBarrier.begin();
 		try {
 			let admitted = false;
-			await this._setModel(model, false, { source: "rpc", effectId }, undefined, () => {
+			await apply(() => {
 				admitted = allowed() && !this.isStreaming && !this.isCompacting;
 				return admitted;
 			});

@@ -16,7 +16,8 @@ import {
 	respond,
 } from "./effect-answers.ts";
 import { EffectLedger } from "./effect-ledger.ts";
-import { applyModelRequest } from "./model-apply.ts";
+import { deliverModel, mismatch } from "./model-apply.ts";
+import { validModelApplyId } from "./model-apply-identity.ts";
 import {
 	contextBudgetOutcome,
 	modelSwitchErrorOutcome,
@@ -25,6 +26,7 @@ import {
 } from "./effect-outcome-copy.ts";
 import {
 	RPC_ERROR_CONTEXT_BUDGET,
+	RPC_ERROR_INVALID_ARGUMENT,
 	RPC_ERROR_MODEL_NOT_FOUND,
 	RPC_ERROR_PROVIDER_UNAVAILABLE,
 	type RpcCommand,
@@ -69,77 +71,127 @@ export async function handleModelCommand(ctx: EffectCommandContext, command: Rpc
 function switchModel(
 	session: AgentSession,
 	scope: Command<"set_model">["scope"],
-	...change: Parameters<AgentSession["setModel"]>
+	model: Parameters<AgentSession["setModel"]>[0],
+	origin: Parameters<AgentSession["setModel"]>[1],
+	stillAdmitted?: () => boolean,
 ) {
-	return scope === "session" ? session.setSessionModel(...change) : session.setModel(...change);
+	return scope === "session"
+		? session.setSessionModel(model, origin, undefined, stillAdmitted)
+		: session.setModel(model, origin);
 }
 
 export async function runSetModel(ctx: EffectCommandContext, command: Command<"set_model">): Promise<RpcResponse> {
-	if (command.settingsRevision !== undefined || command.expectedDurableSessionId !== undefined)
-		return applyModelRequest(ctx, command);
-	const { effectId } = command;
-	const begun = effectId === undefined ? undefined : await beginEffect(ctx, "set_model", { ...command, effectId });
-	if (begun !== undefined && !isEffectBegin(begun)) return begun;
-	if (begun !== undefined && "replay" in begun)
-		return respond(command.id, { command: "set_model", data: effectAnswer(begun.replay, ctx.sessionId, true) });
+	const { effectId, provider, modelId, settingsRevision, expectedDurableSessionId, id } = command;
+	if (settingsRevision !== undefined || expectedDurableSessionId !== undefined) {
+		if (
+			command.scope !== "session" ||
+			!validModelApplyId(effectId) ||
+			!validModelApplyId(settingsRevision) ||
+			!expectedDurableSessionId
+		)
+			return refuse(id, "set_model", "Invalid session model request", RPC_ERROR_INVALID_ARGUMENT, undefined);
+		if (ctx.session.sessionId !== expectedDurableSessionId) return mismatch(id);
+	}
 	const ledger = effectId === undefined ? undefined : EffectLedger.forSession(ctx.session);
-	const models = await ctx.session.modelRegistry.getAvailable();
-	const model = models.find((m) => m.provider === command.provider && m.id === command.modelId);
-	if (!model) {
-		const message = `Model not found: ${command.provider}/${command.modelId}`;
-		const failed =
-			effectId === undefined
-				? undefined
-				: ledger?.transition(effectId, "failed", {
-						outcome: unknownModelOutcome(command.provider, command.modelId),
+	return deliverModel(
+		ctx.session,
+		ledger,
+		command,
+		ctx.sessionId,
+		({ state, patch }) => (effectId === undefined ? undefined : ledger?.transition(effectId, state, patch)),
+		async (delivery) => {
+			if (delivery && ctx.session.sessionId !== expectedDurableSessionId) return mismatch(id);
+			if (effectId !== undefined && !delivery?.resume) {
+				const binding = settingsRevision === undefined ? undefined : { provider, modelId, settingsRevision };
+				const begun = await beginEffect(ctx, "set_model", { ...command, effectId }, binding);
+				if (!isEffectBegin(begun)) return begun;
+				if (delivery && ctx.session.sessionId !== expectedDurableSessionId) return mismatch(id);
+				if ("replay" in begun)
+					return respond(id, { command: "set_model", data: effectAnswer(begun.replay, ctx.sessionId, true) });
+				if (delivery) ledger?.waitingModel?.();
+			}
+			if (delivery && ctx.session.isStreaming) return delivery.defer();
+			const registry = ctx.session.modelRegistry;
+			let models: ReturnType<typeof registry.getAvailable>;
+			try {
+				if (delivery && !registry.modelRuntime.hasAvailabilitySnapshot()) {
+					await registry.modelRuntime.getAvailable();
+					if (!delivery.current() || !registry.modelRuntime.hasAvailabilitySnapshot()) return delivery.finish();
+				}
+				models = await registry.getAvailable();
+			} catch (cause) {
+				if (delivery) return delivery.finish({ kind: "error" });
+				throw cause;
+			}
+			if (delivery && !delivery.current()) return delivery.finish();
+			if (delivery && ctx.session.isStreaming) return delivery.defer();
+			const model = models.find((m) => m.provider === command.provider && m.id === command.modelId);
+			if (!model) {
+				if (delivery) return delivery.finish({ kind: "unknown_model" });
+				const message = `Model not found: ${command.provider}/${command.modelId}`;
+				const failed =
+					effectId === undefined
+						? undefined
+						: ledger?.transition(effectId, "failed", {
+								outcome: unknownModelOutcome(command.provider, command.modelId),
+							});
+				return refuse(
+					command.id,
+					"set_model",
+					message,
+					RPC_ERROR_MODEL_NOT_FOUND,
+					failed && effectAnswer(failed, ctx.sessionId),
+				);
+			}
+			const origin = { source: "rpc", ...(effectId === undefined ? {} : { effectId }) } as const;
+			let systemPromptName: string | undefined;
+			try {
+				if (delivery) {
+					const result = await ctx.session.applyIdleSessionModel(delivery.current, (stillAdmitted) =>
+						switchModel(ctx.session, "session", model, origin, stillAdmitted),
+					);
+					return delivery.finish(result === "selected" ? undefined : { kind: "refused", reason: result });
+				}
+				systemPromptName = (await switchModel(ctx.session, command.scope, model, origin))?.systemPromptName;
+			} catch (cause) {
+				if (delivery)
+					return delivery.finish({
+						kind:
+							cause instanceof ModelSwitchAuthError
+								? "provider_unavailable"
+								: cause instanceof ModelUsabilityBudgetError
+									? "context_budget"
+									: "error",
 					});
-		return refuse(
-			command.id,
-			"set_model",
-			message,
-			RPC_ERROR_MODEL_NOT_FOUND,
-			failed && effectAnswer(failed, ctx.sessionId),
-		);
-	}
-	if (effectId === undefined || ledger === undefined) {
-		const systemPromptChange = await switchModel(ctx.session, command.scope, model, { source: "rpc" });
-		return respond(command.id, {
-			command: "set_model",
-			data: { ...model, systemPromptName: systemPromptChange?.systemPromptName },
-		});
-	}
-	let systemPromptName: string | undefined;
-	try {
-		systemPromptName = (await switchModel(ctx.session, command.scope, model, { source: "rpc", effectId }))
-			?.systemPromptName;
-	} catch (cause) {
-		if (!(cause instanceof ModelUsabilityBudgetError) && !(cause instanceof ModelSwitchAuthError)) {
-			ledger.transition(effectId, "failed", {
-				outcome: modelSwitchErrorOutcome(cause instanceof Error ? cause.message : String(cause)),
+				if (effectId === undefined || ledger === undefined) throw cause;
+				const budget = cause instanceof ModelUsabilityBudgetError;
+				const failed = ledger.transition(effectId, "failed", {
+					outcome: budget
+						? contextBudgetOutcome(cause.message)
+						: cause instanceof ModelSwitchAuthError
+							? providerUnavailableOutcome(cause.message)
+							: modelSwitchErrorOutcome(cause instanceof Error ? cause.message : String(cause)),
+				});
+				if (!budget && !(cause instanceof ModelSwitchAuthError)) throw cause;
+				return refuse(
+					command.id,
+					"set_model",
+					cause.message,
+					budget ? RPC_ERROR_CONTEXT_BUDGET : RPC_ERROR_PROVIDER_UNAVAILABLE,
+					effectAnswer(failed, ctx.sessionId),
+				);
+			}
+			// `done` was written by the ledger when `model_changed` carried this id; a switch held for compaction
+			// stays `accepted` until it lands.
+			const status = effectId === undefined ? undefined : ledger?.status(effectId);
+			return respond(command.id, {
+				command: "set_model",
+				data: {
+					...model,
+					...(effectId === undefined || systemPromptName !== undefined ? { systemPromptName } : {}),
+					...(status === undefined ? {} : effectAnswer(status, ctx.sessionId)),
+				},
 			});
-			throw cause;
-		}
-		const budget = cause instanceof ModelUsabilityBudgetError;
-		const failed = ledger.transition(effectId, "failed", {
-			outcome: budget ? contextBudgetOutcome(cause.message) : providerUnavailableOutcome(cause.message),
-		});
-		return refuse(
-			command.id,
-			"set_model",
-			cause.message,
-			budget ? RPC_ERROR_CONTEXT_BUDGET : RPC_ERROR_PROVIDER_UNAVAILABLE,
-			effectAnswer(failed, ctx.sessionId),
-		);
-	}
-	// `done` was written by the ledger when `model_changed` carried this id; a switch held for compaction
-	// stays `accepted` until it lands.
-	const status = ledger.status(effectId);
-	return respond(command.id, {
-		command: "set_model",
-		data: {
-			...model,
-			systemPromptName,
-			...(status === undefined ? {} : effectAnswer(status, ctx.sessionId)),
 		},
-	});
+	);
 }
