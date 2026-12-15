@@ -1,3 +1,22 @@
+## 2026-12-15 - host session steer starts a turn when none runs (#8778)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-session-runner.ts`: `host session steer` sends its steer with `whenIdle: "start"`, so a session running no turn starts one with it instead of parking it.
+- `packages/coding-agent/src/modes/rpc/rpc-client.ts`: `RpcClient.steer` accepts `whenIdle`.
+
+### Why
+
+- A steer parked on a session waiting only on background work waited for a turn nothing would start, so the session reported running and `wait --until idle` timed out until the background item ended (senpi#8771).
+
+### Why an extension could not handle it
+
+- The host session command builds its RPC request in `packages/coding-agent/src/modes/rpc/host-session-runner.ts` through `packages/coding-agent/src/modes/rpc/rpc-client.ts`; no extension hook sees it.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/rpc/rpc-client.ts` `steer`, and the `steer` case of `packages/coding-agent/src/modes/rpc/host-session-runner.ts`.
+
 ## 2026-12-15 - Windows pipe endpoints prove the host's launch (senpi#7571)
 
 ### What changed

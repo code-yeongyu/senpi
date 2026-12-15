@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.15-5] - 2026-12-15
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- `host session steer` on a session that runs no turn, including one waiting on background work, starts a turn with the message instead of parking it until background work ends ([#8771](https://github.com/code-yeongyu/senpi/issues/8771))
 
 ### Removed
 
