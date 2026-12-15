@@ -1,12 +1,17 @@
-import type { TUI } from "@earendil-works/pi-tui";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { type Component, TICKER_GRID_MS, type TUI } from "@earendil-works/pi-tui";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { createPatchDiff } from "../../src/core/extensions/builtin/gpt-apply-patch/patch-diff.ts";
 import { truncatePreview } from "../../src/core/extensions/builtin/gpt-apply-patch/preview-format.ts";
 import { createApplyPatchTool } from "../../src/core/extensions/builtin/gpt-apply-patch/tool.ts";
 import { renderToolDiff } from "../../src/core/tools/diff-render.ts";
+import { createEditToolDefinition } from "../../src/core/tools/edit.ts";
 import { generateDiffString } from "../../src/core/tools/edit-diff.ts";
+import { createWriteToolDefinition } from "../../src/core/tools/write.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
-import type { ToolExecutionResult } from "../../src/modes/interactive/components/tool-execution-types.ts";
+import type {
+	ToolExecutionResult,
+	ToolRenderers,
+} from "../../src/modes/interactive/components/tool-execution-types.ts";
 import {
 	getLanguageFromPath,
 	highlightCode,
@@ -272,6 +277,67 @@ describe("tool card diff rendering", () => {
 			});
 		}
 	}
+
+	test("spinner steps leave a streaming edit-like card whose renderer does not draw the frame untouched", () => {
+		vi.useFakeTimers();
+		try {
+			const [fixture] = FIXTURES;
+			if (fixture === undefined) throw new Error("missing fixture");
+			const cases: [string, ToolRenderers, unknown][] = [
+				["edit", createEditToolDefinition("/tmp/project"), { path: "file.ts" }],
+				["write", createWriteToolDefinition("/tmp/project"), { path: "file.ts", content: fixture.after }],
+				["apply_patch", applyPatchTool, { input: patchText(fixture) }],
+			];
+			for (const [tool, definition, args] of cases) {
+				let renderCalls = 0;
+				let lineRenders = 0;
+				let renderRequests = 0;
+				const renderCall = definition.renderCall;
+				if (!renderCall) throw new Error(`${tool} has no call renderer`);
+				const countedComponents = new WeakSet<Component>();
+				const counted: ToolRenderers = {
+					...definition,
+					renderCall: (renderArgs, renderTheme, context) => {
+						renderCalls++;
+						const component = renderCall(renderArgs, renderTheme, context);
+						if (!countedComponents.has(component)) {
+							countedComponents.add(component);
+							const render = component.render.bind(component);
+							component.render = (width) => {
+								lineRenders++;
+								return render(width);
+							};
+						}
+						return component;
+					},
+				};
+				const spyUi = {
+					requestRender: () => {
+						renderRequests++;
+					},
+				} as TUI;
+				const card = new ToolExecutionComponent(tool, `${tool}-spin`, args, {}, counted, spyUi, "/tmp/project");
+				const fresh = new ToolExecutionComponent(tool, `${tool}-fresh`, args, {}, definition, ui, "/tmp/project");
+				try {
+					const before = card.render(80);
+					const callsBefore = renderCalls;
+					const linesBefore = lineRenders;
+					vi.advanceTimersByTime(80 * 10 + TICKER_GRID_MS);
+					expect(renderCalls, `${tool} renders`).toBe(callsBefore);
+					expect(renderRequests, `${tool} frame requests`).toBe(0);
+					// A frame the card does not draw stays out of its render signature, so its cached lines still serve.
+					expect(card.render(80), tool).toEqual(before);
+					expect(lineRenders, `${tool} line renders`).toBe(linesBefore);
+					expect(card.render(80), tool).toEqual(fresh.render(80));
+				} finally {
+					card.dispose();
+					fresh.dispose();
+				}
+			}
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 
 	test("highlighted diff content follows the active theme and the file's language", () => {
 		const content = 'def run(): return "x"  # note';
