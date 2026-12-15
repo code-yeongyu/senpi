@@ -92,6 +92,12 @@ export async function primeStreamUntilContent<T>(
 			if (hasContent(next.value)) break;
 		}
 	} catch (error) {
+		// Close the acquired iterator so its request is aborted before a fallback sends another.
+		try {
+			await iterator.return?.();
+		} catch {
+			// A cleanup failure never replaces the error that ended priming.
+		}
 		throw markInBandBeforeContent(error);
 	}
 	return {

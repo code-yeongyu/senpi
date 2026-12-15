@@ -1277,13 +1277,20 @@ async function* iterateAnthropicEvents(
  * `tool_choice` (senpi#8636). The bytes read are parsed by the reader the turn itself uses, and the returned
  * response replays them before the rest of the body.
  */
-async function primeAnthropicResponse(response: Response, signal?: AbortSignal): Promise<Response> {
+async function primeAnthropicResponse(
+	response: Response,
+	signal?: AbortSignal,
+	onTransportActivity?: () => void,
+): Promise<Response> {
 	if (!response.body) return response;
 	const reader = response.body.getReader();
 	const read: Uint8Array[] = [];
+	// Activity is reported here, at the network read, both while priming and after it, so keepalive
+	// frames before the first content refresh the silence bounds and replayed bytes are never counted.
 	const pullInto = async (controller: ReadableStreamDefaultController<Uint8Array>, record: boolean) => {
 		const next = await reader.read();
 		if (next.done) return controller.close();
+		if (next.value.byteLength > 0) onTransportActivity?.();
 		if (record) read.push(next.value);
 		controller.enqueue(next.value);
 	};
@@ -1308,8 +1315,13 @@ async function primeAnthropicResponse(response: Response, signal?: AbortSignal):
 		},
 		{ highWaterMark: 0 },
 	);
-	return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+	const primed = new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+	responsesReportingOwnActivity.add(primed);
+	return primed;
 }
+
+/** Primed responses whose transport activity is already reported at the network read. */
+const responsesReportingOwnActivity = new WeakSet<Response>();
 
 export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 	model: Model<"anthropic-messages">,
@@ -1456,7 +1468,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					acceptsForcedToolChoice: getAnthropicCompat(model).supportsForcedToolChoice,
 					isForced: isForcedAnthropicToolChoice,
 					send,
-					prime: (response) => primeAnthropicResponse(response, requestSignal),
+					prime: (response) => primeAnthropicResponse(response, requestSignal, options?.onTransportActivity),
 				});
 				return { params: sent.params, response: sent.result };
 			};
@@ -1573,7 +1585,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				| (ProviderNativeContent & { partialJson?: string; index?: number });
 			const blocks = output.content as Block[];
 
-			for await (const event of iterateAnthropicEvents(response, requestSignal, options?.onTransportActivity)) {
+			const onBytes = responsesReportingOwnActivity.has(response) ? undefined : options?.onTransportActivity;
+			for await (const event of iterateAnthropicEvents(response, requestSignal, onBytes)) {
 				await options?.onProviderStreamEvent?.(event, model);
 				if (event.type === "message_start") {
 					output.responseId = event.message.id;

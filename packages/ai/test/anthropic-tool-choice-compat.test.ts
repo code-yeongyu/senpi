@@ -29,8 +29,17 @@ const mockState = vi.hoisted<AnthropicMockState>(() => ({
 vi.mock("@anthropic-ai/sdk", () => {
 	function createSseResponse(): Response {
 		const script = mockState.sseScripts.shift();
-		if (script)
-			return new Response(script.join("\n"), { status: 200, headers: { "content-type": "text/event-stream" } });
+		if (script) {
+			// One network chunk per frame, as a keepalive gateway flushes them.
+			const encoder = new TextEncoder();
+			const chunks = new ReadableStream<Uint8Array>({
+				start(controller) {
+					for (const frame of script) controller.enqueue(encoder.encode(`${frame}\n`));
+					controller.close();
+				},
+			});
+			return new Response(chunks, { status: 200, headers: { "content-type": "text/event-stream" } });
+		}
 		const body = [
 			`event: message_start\ndata: ${JSON.stringify({
 				type: "message_start",
@@ -373,6 +382,35 @@ describe("Anthropic forced tool_choice refused inside a 200 stream (senpi#8636)"
 
 		expect(response.stopReason).toBe("error");
 		expect(mockState.createCalls.map((call) => call.tool_choice)).toEqual([{ type: "tool", name: "get_weather" }]);
+	});
+
+	it("#given keepalive frames before the first content #when a forced and an auto request stream #then each network chunk reports transport activity exactly once", async () => {
+		const answer = [
+			messageStart,
+			ping,
+			": keepalive\n",
+			textStart,
+			frame("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hi" } }),
+			frame("content_block_stop", { type: "content_block_stop", index: 0 }),
+			frame("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } }),
+			frame("message_stop", { type: "message_stop" }),
+		];
+		const activityFor = async (toolChoice: "auto" | { type: "tool"; name: string }) => {
+			mockState.sseScripts.push(answer);
+			let activity = 0;
+			const result = await streamAnthropic(gatewayModel, normalizeContext(context), {
+				apiKey: "fake-key",
+				toolChoice,
+				onTransportActivity: () => {
+					activity += 1;
+				},
+			}).result();
+			expect(result.stopReason).toBe("stop");
+			return activity;
+		};
+
+		expect(await activityFor({ type: "tool", name: "get_weather" })).toBe(answer.length);
+		expect(await activityFor("auto")).toBe(answer.length);
 	});
 
 	it("#given a request that forced no tool #when the stream refuses in-band #then it fails as before with no retry", async () => {

@@ -2,7 +2,8 @@ import { Type } from "typebox";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getModel, stream } from "../src/compat.ts";
 import type { Tool } from "../src/types.ts";
-import { clearForcedToolChoiceRefusals } from "../src/utils/tool-choice-fallback.ts";
+import { primeResponsesStream } from "../src/api/openai-responses-forced-choice-prime.ts";
+import { clearForcedToolChoiceRefusals, primeStreamUntilContent } from "../src/utils/tool-choice-fallback.ts";
 
 type MockEvent =
 	| { type: "response.in_progress" }
@@ -321,5 +322,42 @@ describe("openai-responses forced tool_choice refused inside a 200 stream (senpi
 
 		expect(response.stopReason).toBe("error");
 		expect(sentToolChoices()).toEqual(["auto"]);
+	});
+});
+
+describe("forced-choice priming closes the request it read from when priming fails (senpi#8636)", () => {
+	/** An SDK-like stream whose `finally` is where the pinned OpenAI SDK aborts the unfinished request. */
+	function trackedStream<T>(events: readonly T[]) {
+		const state = { finalized: false };
+		async function* generate() {
+			try {
+				yield* events;
+			} finally {
+				state.finalized = true;
+			}
+		}
+		return { state, stream: generate() };
+	}
+
+	it("#given an in-band error frame before any content #when the Responses stream is primed #then priming rejects and the stream is finalized", async () => {
+		const { state, stream } = trackedStream([
+			{ type: "response.created" },
+			{ type: "error", code: "invalid_request_error", message: "tool_choice is not supported", param: null, sequence_number: 1 },
+		] as never[]);
+
+		await expect(primeResponsesStream(stream, false)).rejects.toThrow("tool_choice is not supported");
+		expect(state.finalized).toBe(true);
+	});
+
+	it("#given a content predicate that throws an unrelated error #when a stream is primed #then that error surfaces and the stream is finalized", async () => {
+		const { state, stream } = trackedStream([1, 2, 3]);
+
+		await expect(
+			primeStreamUntilContent(stream, (event) => {
+				if (event === 2) throw new Error("unrelated failure");
+				return false;
+			}),
+		).rejects.toThrow("unrelated failure");
+		expect(state.finalized).toBe(true);
 	});
 });
