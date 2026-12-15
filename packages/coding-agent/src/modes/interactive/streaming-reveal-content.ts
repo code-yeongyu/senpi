@@ -1,5 +1,5 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { getGraphemeSegmenter } from "@earendil-works/pi-tui";
+import { graphemeSegments } from "@earendil-works/pi-tui";
 
 type AssistantContentBlock = AssistantMessage["content"][number];
 export type GraphemeCounter = (index: number, text: string) => number;
@@ -8,9 +8,11 @@ export type GraphemeSlicer = (index: number, text: string, units: number) => str
 function countGraphemesFrom(text: string, start: number): { count: number; tailStart: number } {
 	let count = 0;
 	let tailStart = start;
-	for (const segment of getGraphemeSegmenter().segment(start === 0 ? text : text.slice(start))) {
+	let end = start;
+	for (const segment of graphemeSegments(start === 0 ? text : text.slice(start))) {
 		count += 1;
-		tailStart = start + segment.index;
+		tailStart = end;
+		end += segment.length;
 	}
 	return { count, tailStart };
 }
@@ -19,10 +21,10 @@ function segmentFrom(text: string, start: number, clusters: number): { count: nu
 	let count = 0;
 	let end = start;
 	let lastStart = start;
-	for (const segment of getGraphemeSegmenter().segment(start === 0 ? text : text.slice(start))) {
+	for (const segment of graphemeSegments(start === 0 ? text : text.slice(start))) {
 		count += 1;
-		lastStart = start + segment.index;
-		end = lastStart + segment.segment.length;
+		lastStart = end;
+		end += segment.length;
 		if (count >= clusters) break;
 	}
 	return { count, end, lastStart };

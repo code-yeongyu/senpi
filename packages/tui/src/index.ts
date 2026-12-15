@@ -278,6 +278,7 @@ export {
 	getGraphemeSegmenter,
 	getOsc8LinkAtColumn,
 	getWordSegmenter,
+	graphemeSegments,
 	sliceByColumn,
 	stripTerminalSequences,
 	truncateToWidth,

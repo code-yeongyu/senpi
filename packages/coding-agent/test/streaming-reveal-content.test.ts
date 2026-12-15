@@ -16,6 +16,8 @@ describe("BlockUnitCounter", () => {
 		["CJK", ["中", "中文", "中文汉"]],
 		["emoji ZWJ", ["👨", "👨‍👩", "👨‍👩‍👧", "👨‍👩‍👧‍👦", "👨‍👩‍👧‍👦!"]],
 		["combining marks", ["e", "e\u0301", "e\u0301x", "e\u0301x\u0323"]],
+		["Hangul and astral", ["한", "한글", "한글\u{20000}", "한글\u{20000}\u{1F600}", "한글\u{20000}\u{1F600}!"]],
+		["fast path then joining", ["ab", "ab한", "ab한\u0301", "ab한\u0301\u{1F1F0}", "ab한\u0301\u{1F1F0}\u{1F1F7}"]],
 	] as const)(
 		"#given an append-only %s stream #when counting and slicing deltas #then matches a full grapheme recount",
 		(_name, sequence) => {
