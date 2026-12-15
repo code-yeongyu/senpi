@@ -8603,6 +8603,17 @@
 			],
 			"reason": "senpi#8621 (fixes #8620): completion()'s smol and slow tiers pick only among the session's scoped models (--models / enabledModels) that have credentials, reject a tier when none has, and refuse it where the runtime has no session to read the scope from. The five new contracts cover those cases; the two unscoped tier contracts keep their names and outcomes. No prompt, schema or import changes.",
 			"changes": []
+		},
+		"senpi#8764": {
+			"additions": [
+				"legacyContracts/test/py-kernel-permission-windows-path.test.ts/Python permission core: Windows Popen program lookup (senpi#8370) a PATH the cell rewrote: an argument list is judged by the program CreateProcess would find",
+				"legacyContracts/test/py-kernel-permission-windows-path.test.ts/Python permission core: Windows Popen program lookup (senpi#8370) a PATH the cell rewrote: a command line is judged by the program CreateProcess would find",
+				"legacyContracts/test/py-kernel-permission-windows-path.test.ts/Python permission core: Windows Popen program lookup (senpi#8370) an allowed program found on a PATH the cell rewrote is the one that runs",
+				"legacyContracts/test/py-kernel-permission-windows-path.test.ts/Python permission core: Windows Popen program lookup (senpi#8370) a PATHEXT that finds a batch file is refused: cmd.exe would look the name up again",
+				"legacyContracts/test/py-kernel-permission-windows-path.test.ts/Python permission core: Windows Popen program lookup (senpi#8370) a program found on the kernel's own search path is still checked by the name the cell wrote"
+			],
+			"reason": "senpi#8764 (fixes #8370): Windows Popen under the Python permission core resolves a bare program once in CreateProcess search order with PATHEXT, pins that path and refuses batch files. The five new contracts run only on Windows (skipped elsewhere) and the python-kernel-windows CI job requires all of them to pass. No prompt, schema or import changes.",
+			"changes": []
 		}
 	}
 }

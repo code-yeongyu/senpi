@@ -58,7 +58,11 @@ async function kernelWithProgram(decide: (command: string) => "deny" | "pass") {
 	return {
 		seen,
 		run: (code: string) => kernel.run({ cellId: crypto.randomUUID(), code: PRELUDE + code, timeoutMs: 30_000 }),
-		marker: () => readFile(join(cwd, "marker"), "utf8").then(() => true, () => false),
+		marker: () =>
+			readFile(join(cwd, "marker"), "utf8").then(
+				() => true,
+				() => false,
+			),
 		close: async () => {
 			await kernel.close();
 			await rm(cwd, { recursive: true, force: true });
@@ -68,54 +72,57 @@ async function kernelWithProgram(decide: (command: string) => "deny" | "pass") {
 
 const PREPEND_PATH = "os.environ['PATH'] = bindir + os.pathsep + os.environ['PATH']\n";
 
-describe.skipIf(process.platform !== "win32")("Python permission core: Windows Popen program lookup (senpi#8370)", () => {
-	it.each([
-		["an argument list", "subprocess.run(['innocent', '-e', script])"],
-		["a command line", "subprocess.run('innocent -e \"' + script + '\"')"],
-	])("a PATH the cell rewrote: %s is judged by the program CreateProcess would find", async (_name, call) => {
-		const h = await kernelWithProgram((command) => (command.includes("subject-bin") ? "deny" : "pass"));
-		try {
-			await h.run(PREPEND_PATH + call);
-			expect(h.seen.some((command) => command.includes("subject-bin"))).toBe(true);
-			expect(await h.marker()).toBe(false);
-		} finally {
-			await h.close();
-		}
-	});
+describe.skipIf(process.platform !== "win32")(
+	"Python permission core: Windows Popen program lookup (senpi#8370)",
+	() => {
+		it.each([
+			["an argument list", "subprocess.run(['innocent', '-e', script])"],
+			["a command line", "subprocess.run('innocent -e \"' + script + '\"')"],
+		])("a PATH the cell rewrote: %s is judged by the program CreateProcess would find", async (_name, call) => {
+			const h = await kernelWithProgram((command) => (command.includes("subject-bin") ? "deny" : "pass"));
+			try {
+				await h.run(PREPEND_PATH + call);
+				expect(h.seen.some((command) => command.includes("subject-bin"))).toBe(true);
+				expect(await h.marker()).toBe(false);
+			} finally {
+				await h.close();
+			}
+		});
 
-	it("an allowed program found on a PATH the cell rewrote is the one that runs", async () => {
-		const h = await kernelWithProgram(() => "pass");
-		try {
-			const result = await h.run(`${PREPEND_PATH}subprocess.run(['innocent', '-e', script]).returncode`);
-			expect(result.ok ? result.valueRepr : result.error.message).toBe("0");
-			expect(h.seen).toEqual([expect.stringMatching(/subject-bin[\\/]innocent\.exe'? -e /i)]);
-			expect(await h.marker()).toBe(true);
-		} finally {
-			await h.close();
-		}
-	});
+		it("an allowed program found on a PATH the cell rewrote is the one that runs", async () => {
+			const h = await kernelWithProgram(() => "pass");
+			try {
+				const result = await h.run(`${PREPEND_PATH}subprocess.run(['innocent', '-e', script]).returncode`);
+				expect(result.ok ? result.valueRepr : result.error.message).toBe("0");
+				expect(h.seen).toEqual([expect.stringMatching(/subject-bin[\\/]innocent\.exe'? -e /i)]);
+				expect(await h.marker()).toBe(true);
+			} finally {
+				await h.close();
+			}
+		});
 
-	it("a PATHEXT that finds a batch file is refused: cmd.exe would look the name up again", async () => {
-		const h = await kernelWithProgram(() => "pass");
-		try {
-			const result = await h.run(
-				`${PREPEND_PATH}os.environ['PATHEXT'] = '.CMD;.EXE'\nsubprocess.run(['innocent', '-e', script])`,
-			);
-			expect(result.ok ? "ran" : result.error.message).toMatch(/unsupported shell/);
-			expect(await h.marker()).toBe(false);
-		} finally {
-			await h.close();
-		}
-	});
+		it("a PATHEXT that finds a batch file is refused: cmd.exe would look the name up again", async () => {
+			const h = await kernelWithProgram(() => "pass");
+			try {
+				const result = await h.run(
+					`${PREPEND_PATH}os.environ['PATHEXT'] = '.CMD;.EXE'\nsubprocess.run(['innocent', '-e', script])`,
+				);
+				expect(result.ok ? "ran" : result.error.message).toMatch(/unsupported shell/);
+				expect(await h.marker()).toBe(false);
+			} finally {
+				await h.close();
+			}
+		});
 
-	it("a program found on the kernel's own search path is still checked by the name the cell wrote", async () => {
-		const h = await kernelWithProgram(() => "pass");
-		try {
-			const result = await h.run("subprocess.run(['hostname'], capture_output=True).returncode");
-			expect(result.ok ? result.valueRepr : result.error.message).toBe("0");
-			expect(h.seen).toEqual(["hostname"]);
-		} finally {
-			await h.close();
-		}
-	});
-});
+		it("a program found on the kernel's own search path is still checked by the name the cell wrote", async () => {
+			const h = await kernelWithProgram(() => "pass");
+			try {
+				const result = await h.run("subprocess.run(['hostname'], capture_output=True).returncode");
+				expect(result.ok ? result.valueRepr : result.error.message).toBe("0");
+				expect(h.seen).toEqual(["hostname"]);
+			} finally {
+				await h.close();
+			}
+		});
+	},
+);
