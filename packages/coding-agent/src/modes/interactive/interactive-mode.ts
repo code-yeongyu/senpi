@@ -860,10 +860,29 @@ type OptimisticUserEchoRecord = {
  * Text painted between tool cards lives in persistent per-segment components
  * below the cards (regression 1064), so the head must never reabsorb it.
  */
-function assistantStreamingHeadMessage(message: AssistantMessage): AssistantMessage {
-	const firstToolIndex = message.content.findIndex((block) => block.type === "toolCall");
+function assistantStreamingHeadMessage(
+	message: AssistantMessage,
+	firstToolIndex = firstToolCallIndex(message.content),
+): AssistantMessage {
 	if (firstToolIndex === -1) return message;
 	return { ...message, content: message.content.slice(0, firstToolIndex + 1) };
+}
+
+/** Index of the first toolCall block, or -1. */
+function firstToolCallIndex(content: AssistantMessage["content"]): number {
+	for (let index = 0; index < content.length; index++) {
+		if (content[index]?.type === "toolCall") return index;
+	}
+	return -1;
+}
+
+/** True when a text block holds more than whitespace. */
+function hasVisibleText(content: AssistantMessage["content"]): boolean {
+	for (let index = 0; index < content.length; index++) {
+		const part = content[index];
+		if (part?.type === "text" && part.text.trim()) return true;
+	}
+	return false;
 }
 
 /** Coordinates render-only user echoes with AgentSession's canonical input lifecycle. */
@@ -5798,12 +5817,15 @@ export class InteractiveMode {
 
 			case "message_update":
 				if (this.streamingComponent && event.message.role === "assistant") {
-					if (event.message.content.some((part) => part.type === "text" && part.text.trim())) {
+					if (hasVisibleText(event.message.content)) {
 						this.providerErrors?.clear();
 						this.clearStatusIndicator("retry");
 					}
 					this.streamingMessage = event.message;
-					this.streamingReveal.setTarget(assistantStreamingHeadMessage(event.message));
+					// One head per update: the reveal and the trailing-text sync below write the same object.
+					const firstToolIndex = firstToolCallIndex(event.message.content);
+					const head = assistantStreamingHeadMessage(event.message, firstToolIndex);
+					this.streamingReveal.setTarget(head);
 
 					for (const content of this.streamingMessage.content) {
 						if (content.type === "toolCall") {
@@ -5823,7 +5845,7 @@ export class InteractiveMode {
 							}
 						}
 					}
-					this.syncTrailingAssistantText(event.message);
+					this.syncTrailingAssistantText(event.message, firstToolIndex, head);
 					this.ui.requestRender();
 				}
 				break;
@@ -6748,12 +6770,16 @@ export class InteractiveMode {
 		}
 	}
 
-	private syncTrailingAssistantText(message: AssistantMessage): void {
+	/** A message_update passes the tool index and head it built for the reveal, so both writers hold one head. */
+	private syncTrailingAssistantText(
+		message: AssistantMessage,
+		firstToolIndex = firstToolCallIndex(message.content),
+		head = assistantStreamingHeadMessage(message, firstToolIndex),
+	): void {
 		if (!this.streamingComponent) return;
 		this.streamingComponent.setProviderErrorOwned(
 			isRetryableProviderMessage(message, this.session) || headNoticeShownElsewhere(message),
 		);
-		const head = assistantStreamingHeadMessage(message);
 		// Single writer: while smooth streaming paces the head (no toolCall block),
 		// streamingReveal owns the streaming component. Overwriting the full head
 		// here makes the next reveal tick repaint a shorter prefix (dual-write
@@ -6763,7 +6789,6 @@ export class InteractiveMode {
 			this.streamingComponent.updateContent(head, true);
 		}
 		const content = message.content;
-		const firstToolIndex = content.findIndex((block) => block.type === "toolCall");
 		if (firstToolIndex === -1) {
 			this.detachAssistantTextSegments();
 			return;

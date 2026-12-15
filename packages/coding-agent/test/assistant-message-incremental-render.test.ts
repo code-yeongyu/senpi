@@ -159,6 +159,58 @@ const renderParityCases: readonly RenderParityCase[] = [
 	},
 ];
 
+type InPlaceEditCase = {
+	readonly initialMessage: () => AssistantMessage;
+	readonly name: string;
+	/** Edits the message object the component drew, as the record renderer edits its active message. */
+	readonly edit: (message: AssistantMessage) => void;
+};
+
+function firstText(message: AssistantMessage): { type: "text"; text: string } {
+	const block = message.content[0];
+	if (block?.type !== "text") throw new TypeError("Expected a text block first");
+	return block;
+}
+
+const inPlaceEditCases: readonly InPlaceEditCase[] = [
+	{
+		name: "its text grown",
+		initialMessage: () => createAssistantMessage([{ type: "text", text: "partial 한글" }], { stopReason: "pending" }),
+		edit: (message) => {
+			firstText(message).text += " 👍🏽 answer";
+		},
+	},
+	{
+		name: "a block pushed",
+		initialMessage: () => createAssistantMessage([{ type: "text", text: "partial" }], { stopReason: "pending" }),
+		edit: (message) => {
+			message.content.push({ type: "thinking", thinking: "漢字 plan" });
+		},
+	},
+	{
+		name: "an error stop",
+		initialMessage: () => createAssistantMessage([{ type: "text", text: "partial" }], { stopReason: "pending" }),
+		edit: (message) => {
+			message.stopReason = "error";
+			message.errorMessage = "network disconnected";
+		},
+	},
+	{
+		name: "its text grown beside a tool call",
+		initialMessage: () =>
+			createAssistantMessage(
+				[
+					{ type: "text", text: "reading" },
+					{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "a.ts" } },
+				],
+				{ stopReason: "pending" },
+			),
+		edit: (message) => {
+			firstText(message).text += " the file";
+		},
+	},
+];
+
 type ChangedDeltaCase = {
 	readonly configuration?: RenderConfiguration;
 	readonly initialMessage: () => AssistantMessage;
@@ -434,6 +486,58 @@ describe("AssistantMessageComponent incremental rendering", () => {
 
 		expect(component.getRenderRevision()).toBe(revision);
 		expect(component.render(80)).toEqual(before);
+	});
+
+	for (const editCase of inPlaceEditCases) {
+		test(`#given the same message object with ${editCase.name} #when updated again #then rebuilds to the fresh render`, () => {
+			const message = editCase.initialMessage();
+			const component = createComponent(message);
+			const before = component.render(80);
+
+			editCase.edit(message);
+			component.updateContent(message);
+			const after = component.render(80);
+
+			expect(after).not.toEqual(before);
+			expect(after).toEqual(createComponent(structuredClone(message)).render(80));
+		});
+	}
+
+	test.each([
+		["a text-only message", [{ type: "text", text: "partial" }]],
+		[
+			"a message with a tool call",
+			[
+				{ type: "text", text: "partial" },
+				{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "a.ts" } },
+			],
+		],
+	] satisfies [string, AssistantMessage["content"]][])(
+		"#given %s edited in place only where nothing renders #when the same object updates again #then keeps the built render",
+		(_name, content) => {
+			const message = createAssistantMessage(content, { stopReason: "pending" });
+			const component = createComponent(message);
+			const before = component.render(80);
+			const revision = component.getRenderRevision();
+
+			message.timestamp = 42;
+			message.responseId = "resp-2";
+			message.usage = { ...message.usage, output: 7, totalTokens: 7 };
+			component.updateContent(message);
+
+			expect(component.getRenderRevision()).toBe(revision);
+			expect(component.render(80)).toEqual(before);
+		},
+	);
+
+	test("#given a drawn message #when drawn again at the same width #then returns its cached lines, marked once", () => {
+		const component = createComponent(createAssistantMessage([{ type: "text", text: "answer" }]));
+
+		const first = component.render(80);
+		const second = component.render(80);
+
+		expect(second).toBe(first);
+		expect(second[0]?.split("\x1b]133;A\x07")).toHaveLength(2);
 	});
 
 	for (const deltaCase of changedDeltaCases) {
