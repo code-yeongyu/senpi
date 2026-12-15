@@ -1206,7 +1206,11 @@ export abstract class TuiBase extends Container {
 	#pendingTitle: string | undefined;
 	#holdScrollbackReplay = false;
 	#releaseHoldOnInput = false;
-	#scrollbackStale = false;
+	/**
+	 * Rows above the viewport a held frame left stale: "live" when held frames changed only rows below the ones the last
+	 * frame published as settled (`publishStableRows`), which keep changing while their content streams.
+	 */
+	#scrollbackStale: false | "live" | "settled" = false;
 	#scrollbackCatchUpPending = false;
 	/** Directory for debug/crash logs. The fork keeps a concrete default (`~/.senpi/agent`) so PI_DEBUG_REDRAW and crash dumps stay in the agent directory. */
 	protected readonly logDirectory: string;
@@ -1974,7 +1978,8 @@ export abstract class TuiBase extends Container {
 	 * (ESC[3J and a full rewrite), which throws a user who scrolled up back to the top (#2836). With the hold
 	 * on, such a frame repaints only the viewport and leaves the off-screen rows stale. The terminal cannot
 	 * report its scroll position in main-screen mode, so the catch-up replay waits for a moment the user is
-	 * surely at the bottom: their next keypress, or `catchUpScrollback()` (the next turn start).
+	 * surely at the bottom: their next keypress, or `catchUpScrollback()` (the next turn start). While the hold is
+	 * on, a keypress catches up only rows that were settled when they changed (see `#scrollbackStale`).
 	 */
 	setScrollbackReplayHold(hold: boolean | "until-input"): void {
 		this.#holdScrollbackReplay = hold !== false;
@@ -2184,7 +2189,9 @@ export abstract class TuiBase extends Container {
 				this.#releaseHoldOnInput = false;
 				this.#holdScrollbackReplay = false;
 			}
-			this.catchUpScrollback();
+			// Rows still streaming change again with the next frame: replaying the whole scrollback for them on every key
+			// typed during a turn was doriterm#3866's replay storm. The first key after the turn catches up everything.
+			if (!this.#holdScrollbackReplay || this.#scrollbackStale === "settled") this.catchUpScrollback();
 		}
 
 		if (this.inputListeners.size > 0) {
@@ -3047,7 +3054,12 @@ export abstract class TuiBase extends Container {
 		buffer = this.finishFrame(buffer, cursorPos, newLines.length, lastRow);
 		writeBounded(this.terminal, buffer);
 
-		this.#scrollbackStale = true;
+		// Without published settled rows every change counts as settled, as before they were published.
+		const settled = this.#heldStableRows;
+		if (this.#scrollbackStale !== "settled") {
+			this.#scrollbackStale =
+				settled === undefined || firstChanged < settled.start + settled.lines.length ? "settled" : "live";
+		}
 		this.cursorRow = Math.max(0, newLines.length - 1);
 		this.maxLinesRendered = newLines.length;
 		this.previousViewportTop = Math.max(0, lastRow + 1 - height);
@@ -3293,7 +3305,7 @@ export abstract class TuiBase extends Container {
 			}
 			// A resize frame takes its own path below; if that path does not rewrite the scrollback, the
 			// rows are still stale and the next key press catches up.
-			if (!preserveMuxScrollback) this.#scrollbackStale = true;
+			if (!preserveMuxScrollback) this.#scrollbackStale = "settled";
 		}
 
 		// Helper to clear scrollback and viewport and render all new lines
