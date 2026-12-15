@@ -257,11 +257,8 @@ describe("OpenAI Responses thinking matrix", () => {
 	});
 
 	it("does not send an unavailable summary-default OpenAI effort", async () => {
-		// A reasoning summary defaults the effort to medium; this model offers no medium effort.
-		const pro = getModel("openai", "gpt-5.2-pro");
-		const model = { ...pro, thinkingLevelMap: { ...pro.thinkingLevelMap, medium: null } };
 		const payload = await capturePayload((onPayload) =>
-			streamOpenAIResponses(model, normalizeContext(context), {
+			streamOpenAIResponses(getModel("openai", "gpt-5-pro"), normalizeContext(context), {
 				apiKey: "test-key",
 				reasoningSummary: "auto",
 				onPayload,

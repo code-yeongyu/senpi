@@ -76,7 +76,7 @@ describe("builtin providers", () => {
 			} else expect(list.length).toBeGreaterThan(0);
 			expect(list.every((m) => m.provider === provider.id)).toBe(true);
 		}
-		expect(getBuiltinModel("radius", "claude-sonnet-5-5")).toMatchObject({
+		expect(getBuiltinModel("radius", "balanced")).toMatchObject({
 			api: "pi-messages",
 			provider: "radius",
 		});
