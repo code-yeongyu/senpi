@@ -5110,6 +5110,10 @@ when the final hold of a non-retained session leaves during a streaming turn, ph
 for settlement. The turn survives even when its original owner disconnected before a temporary
 attacher released. The released hold immediately loses mutation and close authorization.
 A retained session remains live at zero attachments. `close_session` remains the destructive release.
+When the last attachment of a non-retained session leaves by disconnect or `release_attachment`,
+the host emits `session_closed` with reason `last_detach` once the handle ends. Matching subscribers
+receive `session_status` with `status: "closed"`, the same reason and zero attachments. This does
+not retire the transcript: `open_session { sessionPath }` can reopen saved history under a new handle.
 An unattached caller cannot release another connection's hold: a connection with no hold on that
 session receives `session_not_attached` with `errorData: { reason: "not_attached" }`. These
 attachment-command refusals carry `reason` only; only the gate refusal below adds `action`.
@@ -7913,7 +7917,7 @@ Events are streamed to stdout as JSON lines during agent operation. Events do no
 | `model_changed` | Active model changed (any source), with the thinking level in force afterwards |
 | `model_change_cancelled` | A held model switch ended without applying: `origin` carries its source and optional `effectId`, `reason` is `superseded`, `context-budget` or `error`, and optional `detail` describes the failure |
 | `service_tier_changed` | Effective service tier or fast-mode state changed |
-| `session_closed` | Multi-session host: a routing handle ended. Optional `reason`: `client_close`, `idle_evicted`, `host_shutdown`, `replaced`, `handoff_parked`, `session_dir_removed`, `released`, `not_persisted`, `error` |
+| `session_closed` | Multi-session host: a routing handle ended. Optional `reason`: `client_close`, `last_detach`, `idle_evicted`, `host_shutdown`, `replaced`, `handoff_parked`, `session_dir_removed`, `released`, `not_persisted`, `error` |
 | `session_parked` | Multi-session host: a retained session was released to disk at the idle window (`sessionId`, `sessionPath`). Replaces `session_closed` for that handle |
 | `session_released` | Headless engine: a quiet takeover let this connection go (`sessionId`, `reason: "taken_over"`); the session runs on for its new holder. Sent to that connection only |
 | `host_stalled` | Multi-session host: the event loop was blocked past `SENPI_RPC_LOOP_LAG_ERROR_MS`, with the drift and the session/tool blamed for it |
@@ -7942,6 +7946,7 @@ When a multi-session host ends a routing handle it may name why:
 | `reason` | When |
 | --- | --- |
 | `client_close` | An attached client sent `close_session` |
+| `last_detach` | The last attachment left a non-retained session. Any saved history remains available to reopen. |
 | `idle_evicted` | The idle sweep ended a session that was not retained |
 | `session_dir_removed` | The session's transcript directory was deleted and nothing can reopen it: the idle sweep ended it because no client held it (whatever the idle window), or a generation handoff drain ended it instead of parking it. No `sessionPath` |
 | `host_shutdown` | The host process is exiting (SIGTERM, idle-exit, empty-host). A retained session on a socket host is parked instead (`session_parked { reason: "host_shutdown" }`) |
