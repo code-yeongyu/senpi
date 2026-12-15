@@ -1,5 +1,8 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setKeybindings } from "@earendil-works/pi-tui";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "../../src/core/agent-session.ts";
 import type { ReadonlyFooterDataProvider } from "../../src/core/footer-data-provider.ts";
 import { KeybindingsManager } from "../../src/core/keybindings.ts";
@@ -43,13 +46,14 @@ function renderFresh(fixture: FooterFixture): string[] {
 	return footer.render(fixture.width);
 }
 
-function pooledCredential(pinned: string) {
+function pooledCredential(pinned: string, pinnedBlockedUntil?: number) {
 	const slot = (name: string) => ({
 		name,
 		source: "login" as const,
 		access: "a",
 		refresh: "r",
 		expires: 4_102_444_800_000,
+		...(name === pinned && pinnedBlockedUntil !== undefined ? { blockedUntil: pinnedBlockedUntil } : {}),
 	});
 	return {
 		type: "oauth" as const,
@@ -230,5 +234,79 @@ describe("FooterComponent render memo", () => {
 
 		expect(after).not.toEqual(before);
 		expect(after).toEqual(renderFresh(fixture));
+	});
+
+	it("renders what a fresh footer renders while the changes pile up, each rebuilding only some of its lines", () => {
+		const fixture = createFixture({ credential: pooledCredential("work") });
+		fixture.footer.render(fixture.width);
+
+		for (const { name, apply } of INPUT_CHANGES) {
+			apply(fixture);
+			expect(fixture.footer.render(fixture.width), name).toEqual(renderFresh(fixture));
+		}
+	});
+
+	it("rebuilds a truncated status line like a fresh footer when the width or the theme changes", () => {
+		const fixture = createFixture();
+		Object.assign(fixture.data, {
+			getExtensionStatuses: () => new Map([["build", "compiling every package of the workspace"]]),
+		});
+		fixture.width = 24;
+		const changes: Array<[string, () => void]> = [
+			[
+				"width",
+				() => {
+					fixture.width = 16;
+				},
+			],
+			["theme", () => initTheme("light", false)],
+		];
+
+		let before = fixture.footer.render(fixture.width);
+		for (const [name, apply] of changes) {
+			apply();
+			const after = fixture.footer.render(fixture.width);
+
+			expect(after[1], name).not.toEqual(before[1]);
+			expect(after, name).toEqual(renderFresh(fixture));
+			before = after;
+		}
+	});
+
+	it("formats a relative cwd against the process cwd of each render", () => {
+		const previousCwd = process.cwd();
+		const base = realpathSync(mkdtempSync(join(tmpdir(), "footer-cwd-")));
+		mkdirSync(join(base, "home", "project"), { recursive: true });
+		mkdirSync(join(base, "elsewhere", "project"), { recursive: true });
+		process.env.HOME = join(base, "home");
+		const fixture = createFixture({ cwd: "project" });
+		try {
+			process.chdir(join(base, "home"));
+			const insideHome = fixture.footer.render(fixture.width);
+			process.chdir(join(base, "elsewhere"));
+			const outsideHome = fixture.footer.render(fixture.width);
+
+			expect(outsideHome).not.toEqual(insideHome);
+			expect(outsideHome).toEqual(renderFresh(fixture));
+		} finally {
+			process.chdir(previousCwd);
+			rmSync(base, { recursive: true, force: true });
+		}
+	});
+
+	it("follows the clock past a pinned account's block like a fresh footer", () => {
+		vi.useFakeTimers({ now: new Date("2026-12-14T10:00:00Z") });
+		try {
+			const fixture = createFixture({ credential: pooledCredential("default", Date.now() + 60_000) });
+			const blocked = fixture.footer.render(fixture.width);
+
+			vi.setSystemTime(Date.now() + 120_000);
+			const unblocked = fixture.footer.render(fixture.width);
+
+			expect(unblocked).not.toEqual(blocked);
+			expect(unblocked).toEqual(renderFresh(fixture));
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

@@ -18,16 +18,40 @@ function countGraphemesFrom(text: string, start: number): { count: number; tailS
 }
 
 function segmentFrom(text: string, start: number, clusters: number): { count: number; end: number; lastStart: number } {
+	// A tick reveals a few clusters of a long unrevealed tail. A grapheme boundary depends only on the text before it and
+	// the code point after it, so in a window of the tail that ends between code points, every cluster that ends inside
+	// the window is a cluster of the whole tail. Two code units per wanted cluster and one more cluster settle ordinary
+	// text without testing the rest of the tail for joining code points; otherwise the whole tail is segmented.
+	let windowEnd = start + 2 * clusters + 2;
+	if (windowEnd < text.length) {
+		if (splitsSurrogatePair(text, windowEnd)) windowEnd += 1;
+		const window = segmentClusters(text.slice(start, windowEnd), start, clusters);
+		if (window.count === clusters && window.end < windowEnd) return window;
+	}
+	return segmentClusters(start === 0 ? text : text.slice(start), start, clusters);
+}
+
+function segmentClusters(
+	source: string,
+	start: number,
+	clusters: number,
+): { count: number; end: number; lastStart: number } {
 	let count = 0;
 	let end = start;
 	let lastStart = start;
-	for (const segment of graphemeSegments(start === 0 ? text : text.slice(start))) {
+	for (const segment of graphemeSegments(source)) {
 		count += 1;
 		lastStart = end;
 		end += segment.length;
 		if (count >= clusters) break;
 	}
 	return { count, end, lastStart };
+}
+
+function splitsSurrogatePair(text: string, index: number): boolean {
+	const high = text.charCodeAt(index - 1);
+	const low = text.charCodeAt(index);
+	return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff;
 }
 
 export class BlockUnitCounter {

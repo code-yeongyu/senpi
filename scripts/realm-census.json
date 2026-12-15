@@ -8485,11 +8485,11 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
-		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#DARK_DEFAULT_WORKING_BASE_RGB": {
+		"packages/coding-agent/src/modes/interactive/working-status.ts#DARK_DEFAULT_WORKING_BASE_RGB": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
-		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#DARK_DEFAULT_WORKING_TEXT_RGB": {
+		"packages/coding-agent/src/modes/interactive/working-status.ts#DARK_DEFAULT_WORKING_TEXT_RGB": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
@@ -8505,11 +8505,11 @@
 			"class": "per-copy-safe",
 			"reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
 		},
-		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#LIGHT_DEFAULT_WORKING_BASE_RGB": {
+		"packages/coding-agent/src/modes/interactive/working-status.ts#LIGHT_DEFAULT_WORKING_BASE_RGB": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
-		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#LIGHT_DEFAULT_WORKING_TEXT_RGB": {
+		"packages/coding-agent/src/modes/interactive/working-status.ts#LIGHT_DEFAULT_WORKING_TEXT_RGB": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
@@ -12901,6 +12901,14 @@
 			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
 		},
 		"packages/tui/src/utils.ts#widthCachePreviousBytes": {
+			"class": "per-copy-safe",
+			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
+		},
+		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#workingStatusShimmer": {
+			"class": "per-copy-safe",
+			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
+		},
+		"packages/tui/src/components/markdown.ts#blockRenderCache": {
 			"class": "per-copy-safe",
 			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
 		}

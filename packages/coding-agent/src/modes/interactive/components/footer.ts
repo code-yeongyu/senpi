@@ -11,7 +11,7 @@ import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "../../../core/extensions/bui
 import type { ReadonlyFooterDataProvider } from "../../../core/footer-data-provider.ts";
 import { theme } from "../theme/theme.ts";
 import { type FooterSegment, planFooterLayout } from "./footer-layout.ts";
-import { buildRightLabel, colorRightSide } from "./footer-right-label.ts";
+import { buildRightLabel, colorRightSide, type RightLabel, type RightLabelInput } from "./footer-right-label.ts";
 import { keyText } from "./keybinding-hints.ts";
 
 const FAST_MODE_INDICATOR = "\u26a1 ";
@@ -29,7 +29,11 @@ function sanitizeStatusText(text: string): string {
 }
 
 function sameValues(previous: readonly unknown[], next: readonly unknown[]): boolean {
-	return previous.length === next.length && previous.every((value, index) => Object.is(value, next[index]));
+	if (previous.length !== next.length) return false;
+	for (let index = 0; index < previous.length; index++) {
+		if (!Object.is(previous[index], next[index])) return false;
+	}
+	return true;
 }
 
 /**
@@ -146,6 +150,39 @@ export function formatCwdForFooter(cwd: string, home: string | undefined): strin
 	return relativeToHome === "" ? "~" : `~${sep}${relativeToHome}`;
 }
 
+/** Everything the footer's main line reads besides the component's own flags; see the memo keys in render(). */
+interface FooterMainLineInput {
+	readonly width: number;
+	readonly state: AgentSession["state"];
+	readonly usageTotals: ReturnType<AgentSession["sessionManager"]["getUsageTotals"]>;
+	readonly contextUsage: ReturnType<AgentSession["getContextUsage"]>;
+	readonly pwdRaw: string;
+	readonly branch: string | null;
+	readonly sessionName: string | undefined;
+	readonly usingSubscription: boolean;
+	readonly subagentCost: number;
+	readonly fastIndicator: string;
+	readonly routed: AgentSession["routedModel"];
+	readonly pending: AgentSession["pendingModelSwitch"];
+	readonly accountSuffix: string;
+	readonly availableProviderCount: number;
+	/** The active theme instance's `colors` object, which identifies the instance. */
+	readonly themeColors: unknown;
+	/** `keyText("app.thinking.cycle")` for reasoning models, else "". */
+	readonly cycleKey: string;
+}
+
+/** Extension statuses on a single line, sorted by key alphabetically and truncated to the width. */
+function renderStatusLine(statuses: ReadonlyMap<string, string>, width: number): string | undefined {
+	if (statuses.size === 0) return undefined;
+	const statusLine = Array.from(statuses.entries())
+		.sort(([a], [b]) => a.localeCompare(b))
+		.map(([, text]) => sanitizeStatusText(text))
+		.join(" ");
+	// Truncate to terminal width with dim ellipsis for consistency with footer style
+	return truncateToWidth(statusLine, width, theme.fg("dim", "..."));
+}
+
 /**
  * Footer component that shows pwd, token stats, and context usage.
  * Computes token/context stats from session, gets git branch and extension statuses from provider.
@@ -156,7 +193,12 @@ export class FooterComponent implements Component {
 	private autoCompactEnabled = true;
 	private compactionDelegated = false;
 	private resolveAccountPin: ((sessionId: string) => string | undefined) | undefined;
-	private renderMemo: { key: readonly unknown[]; lines: string[] } | undefined;
+	// Last-value memos of the render's pure pieces, each keyed on every value its piece reads (see render()).
+	private mainLineMemo: { key: readonly unknown[]; line: string } | undefined;
+	private statusLineMemo: { key: readonly unknown[]; line: string | undefined } | undefined;
+	private rightLabelMemo: { key: readonly unknown[]; label: RightLabel } | undefined;
+	private cwdLabelMemo: { cwd: string; home: string | undefined; label: string } | undefined;
+	private renderMemo: { mainLine: string; statusLine: string | undefined; lines: string[] } | undefined;
 
 	constructor(
 		session: AgentSession,
@@ -185,8 +227,12 @@ export class FooterComponent implements Component {
 		this.compactionDelegated = delegated;
 	}
 
-	/** Drop the memoized lines; git branch caching is handled by the provider. */
+	/** Drop the memoized lines and labels; git branch caching is handled by the provider. */
 	invalidate(): void {
+		this.mainLineMemo = undefined;
+		this.statusLineMemo = undefined;
+		this.rightLabelMemo = undefined;
+		this.cwdLabelMemo = undefined;
 		this.renderMemo = undefined;
 	}
 
@@ -204,18 +250,11 @@ export class FooterComponent implements Component {
 		// O(1) running totals maintained by SessionManager (identical to summing
 		// usage over all entries; totals are not branch-scoped).
 		const usageTotals = this.session.sessionManager.getUsageTotals();
-		const totalCacheRead = usageTotals.cacheRead;
-		const totalCacheWrite = usageTotals.cacheWrite;
-		const totalCost = usageTotals.cost;
-		const latestCacheHitRate = usageTotals.latestCacheHitRate;
 
 		// Calculate context usage from session (handles compaction correctly).
 		// After compaction, tokens are unknown until the next LLM response.
 		const contextUsage = this.session.getContextUsage();
-		const pwdRaw = formatCwdForFooter(
-			this.session.sessionManager.getCwd(),
-			process.env.HOME || process.env.USERPROFILE,
-		);
+		const pwdRaw = this.cwdLabel(this.session.sessionManager.getCwd(), process.env.HOME || process.env.USERPROFILE);
 		const branch = this.footerData.getGitBranch();
 		const sessionName = this.session.sessionManager.getSessionName();
 		// Kimi Coding is subscription-backed despite using API-key authentication.
@@ -252,19 +291,22 @@ export class FooterComponent implements Component {
 		}
 		const availableProviderCount = this.footerData.getAvailableProviderCount();
 		const extensionStatuses = this.footerData.getExtensionStatuses();
+		const themeColors = theme.colors;
+		const cycleKey = state.model?.reasoning === true ? keyText("app.thinking.cycle") : "";
 
-		// Everything below is a pure function of the values read above, the width, the active theme
-		// instance (each one resolves its own `colors` object) and the thinking-cycle key that
-		// buildRightLabel shows for reasoning models, so equal values reuse the previous lines.
-		const renderKey: unknown[] = [
+		// The main line is a pure function of the values read above except the extension statuses, the width, the
+		// active theme instance (each one resolves its own `colors` object) and the thinking-cycle key that
+		// buildRightLabel shows for reasoning models; the status line is one of the width, the theme and the
+		// statuses. Each line is rebuilt only when a value it reads changes, and equal lines return the previous array.
+		const mainLineKey: unknown[] = [
 			width,
-			theme.colors,
-			state.model?.reasoning === true ? keyText("app.thinking.cycle") : "",
-			totalCacheRead,
-			totalCacheWrite,
-			totalCost,
+			themeColors,
+			cycleKey,
+			usageTotals.cacheRead,
+			usageTotals.cacheWrite,
+			usageTotals.cost,
 			usageTotals.costUnknown,
-			latestCacheHitRate,
+			usageTotals.latestCacheHitRate,
 			contextUsage?.contextWindow,
 			contextUsage?.percent,
 			contextUsage?.tokens,
@@ -287,8 +329,109 @@ export class FooterComponent implements Component {
 			accountSuffix,
 			availableProviderCount,
 		];
-		for (const [key, text] of extensionStatuses) renderKey.push(key, text);
-		if (this.renderMemo && sameValues(this.renderMemo.key, renderKey)) return this.renderMemo.lines;
+		let mainLine = this.mainLineMemo;
+		if (mainLine === undefined || !sameValues(mainLine.key, mainLineKey)) {
+			mainLine = {
+				key: mainLineKey,
+				line: this.renderMainLine({
+					width,
+					state,
+					usageTotals,
+					contextUsage,
+					pwdRaw,
+					branch,
+					sessionName,
+					usingSubscription,
+					subagentCost,
+					fastIndicator,
+					routed,
+					pending,
+					accountSuffix,
+					availableProviderCount,
+					themeColors,
+					cycleKey,
+				}),
+			};
+			this.mainLineMemo = mainLine;
+		}
+
+		const statusLineKey: unknown[] = [width, themeColors];
+		for (const [key, text] of extensionStatuses) statusLineKey.push(key, text);
+		let statusLine = this.statusLineMemo;
+		if (statusLine === undefined || !sameValues(statusLine.key, statusLineKey)) {
+			statusLine = { key: statusLineKey, line: renderStatusLine(extensionStatuses, width) };
+			this.statusLineMemo = statusLine;
+		}
+
+		const rendered = this.renderMemo;
+		if (rendered !== undefined && rendered.mainLine === mainLine.line && rendered.statusLine === statusLine.line) {
+			return rendered.lines;
+		}
+		const lines = statusLine.line === undefined ? [mainLine.line] : [mainLine.line, statusLine.line];
+		this.renderMemo = { mainLine: mainLine.line, statusLine: statusLine.line, lines };
+		return lines;
+	}
+
+	/**
+	 * formatCwdForFooter, reused while (cwd, home) repeat. path.resolve() reads the process cwd for a relative path
+	 * (and on Windows for a path without a drive), so a label is kept only when it is a function of (cwd, home)
+	 * alone: without a home, or for two POSIX-absolute paths.
+	 */
+	private cwdLabel(cwd: string, home: string | undefined): string {
+		const cached = this.cwdLabelMemo;
+		if (cached !== undefined && cached.cwd === cwd && cached.home === home) return cached.label;
+		const label = formatCwdForFooter(cwd, home);
+		const pure = !home || (sep === "/" && cwd.startsWith("/") && home.startsWith("/"));
+		this.cwdLabelMemo = pure ? { cwd, home, label } : undefined;
+		return label;
+	}
+
+	/**
+	 * buildRightLabel is a pure function of its input, the theme instance that colors it and the thinking-cycle key
+	 * it shows for reasoning models, so a context or cost change reuses the previous label.
+	 */
+	private rightLabel(input: RightLabelInput, themeColors: unknown, cycleKey: string): RightLabel {
+		const key = [
+			themeColors,
+			cycleKey,
+			input.modelName,
+			input.fastIndicator,
+			input.routed?.modelId,
+			input.routed?.thinkingLevel,
+			input.pending?.modelId,
+			input.reasoning,
+			input.thinkingLevel,
+			input.providerPrefix,
+			input.separator,
+		];
+		const cached = this.rightLabelMemo;
+		if (cached !== undefined && sameValues(cached.key, key)) return cached.label;
+		const label = buildRightLabel(input);
+		this.rightLabelMemo = { key, label };
+		return label;
+	}
+
+	private renderMainLine(input: FooterMainLineInput): string {
+		const {
+			width,
+			state,
+			usageTotals,
+			contextUsage,
+			pwdRaw,
+			branch,
+			sessionName,
+			usingSubscription,
+			subagentCost,
+			fastIndicator,
+			routed,
+			pending,
+			accountSuffix,
+			availableProviderCount,
+		} = input;
+		const totalCacheRead = usageTotals.cacheRead;
+		const totalCacheWrite = usageTotals.cacheWrite;
+		const totalCost = usageTotals.cost;
+		const latestCacheHitRate = usageTotals.latestCacheHitRate;
 
 		const contextWindow = contextUsage?.contextWindow ?? state.model?.contextWindow ?? 0;
 		const contextPercentValue = contextUsage?.percent ?? 0;
@@ -349,16 +492,20 @@ export class FooterComponent implements Component {
 			(availableProviderCount > 1 || accountSuffix !== "") && state.model
 				? `(${state.model.provider}${accountSuffix}) `
 				: "";
-		const rightLabel = buildRightLabel({
-			modelName,
-			fastIndicator,
-			routed: routed ? { modelId: routed.model.id, thinkingLevel: routed.thinkingLevel } : undefined,
-			pending: pending ? { modelId: pending.model.id } : undefined,
-			reasoning: state.model?.reasoning === true,
-			thinkingLevel: state.thinkingLevel || "off",
-			providerPrefix,
-			separator,
-		});
+		const rightLabel = this.rightLabel(
+			{
+				modelName,
+				fastIndicator,
+				routed: routed ? { modelId: routed.model.id, thinkingLevel: routed.thinkingLevel } : undefined,
+				pending: pending ? { modelId: pending.model.id } : undefined,
+				reasoning: state.model?.reasoning === true,
+				thinkingLevel: state.thinkingLevel || "off",
+				providerPrefix,
+				separator,
+			},
+			input.themeColors,
+			input.cycleKey,
+		);
 		const { forms, floor: floorRight, floorRuns } = rightLabel;
 
 		const marker: FooterSegment = { plain: "…", colored: theme.fg("dim", "…") };
@@ -424,19 +571,6 @@ export class FooterComponent implements Component {
 
 		const rightWidth = visibleWidth(right.plain);
 		const padding = " ".repeat(Math.max(0, width - left.width - rightWidth));
-		const lines = [left.colored + padding + right.colored];
-
-		// Add extension statuses on a single line, sorted by key alphabetically
-		if (extensionStatuses.size > 0) {
-			const sortedStatuses = Array.from(extensionStatuses.entries())
-				.sort(([a], [b]) => a.localeCompare(b))
-				.map(([, text]) => sanitizeStatusText(text));
-			const statusLine = sortedStatuses.join(" ");
-			// Truncate to terminal width with dim ellipsis for consistency with footer style
-			lines.push(truncateToWidth(statusLine, width, theme.fg("dim", "...")));
-		}
-
-		this.renderMemo = { key: renderKey, lines };
-		return lines;
+		return left.colored + padding + right.colored;
 	}
 }

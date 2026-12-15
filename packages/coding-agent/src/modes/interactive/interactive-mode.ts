@@ -387,13 +387,12 @@ import { createInteractiveTui, createInteractiveTuiReference } from "./tui-rende
 import { reportUnknownCommand, submitsCommandAsText } from "./unknown-command-feedback.ts";
 import { formatDisplayVersion } from "./version-label.ts";
 import {
-	blendWorkingStatusShimmerRgbColor,
 	formatActiveToolWorkingLabel,
 	formatToolHookStatusMessageFrame,
 	formatWorkingStatusMessageFrame,
 	largeSessionWorkingStatusInterval,
 	sanitizeWorkingStatusPlainText,
-	type WorkingStatusRgbColor,
+	WorkingStatusShimmer,
 } from "./working-status.ts";
 
 /** Footer statuses the host owns: an extension UI reset (e.g. /reload) keeps them. */
@@ -682,68 +681,17 @@ const LARGE_SESSION_WORKING_STATUS_MESSAGE_INTERVAL_MS = 1_000;
 // line for one frame and shift the transcript (senpi#8259).
 const TOOL_HOOK_STATUS_VISIBILITY_DELAY_MS = 400;
 const FALLBACK_STATUS_KEY = "fallback";
-const RGB_FOREGROUND_PATTERN = /\x1b\[38;2;(\d+);(\d+);(\d+)m/;
+const workingStatusShimmer = new WorkingStatusShimmer(theme);
 
-const DARK_DEFAULT_WORKING_TEXT_RGB: WorkingStatusRgbColor = {
-	r: 229,
-	g: 229,
-	b: 231,
-};
-const LIGHT_DEFAULT_WORKING_TEXT_RGB: WorkingStatusRgbColor = {
-	r: 17,
-	g: 17,
-	b: 17,
-};
-const DARK_DEFAULT_WORKING_BASE_RGB: WorkingStatusRgbColor = {
-	r: 102,
-	g: 102,
-	b: 102,
-};
-const LIGHT_DEFAULT_WORKING_BASE_RGB: WorkingStatusRgbColor = {
-	r: 118,
-	g: 118,
-	b: 118,
-};
-
-function parseAnsiRgbForeground(ansi: string): WorkingStatusRgbColor | undefined {
-	const match = RGB_FOREGROUND_PATTERN.exec(ansi);
-	const red = match?.[1];
-	const green = match?.[2];
-	const blue = match?.[3];
-	if (red === undefined || green === undefined || blue === undefined) {
-		return undefined;
-	}
+/** Styles of one working or hook status frame. */
+function workingStatusFrameStyle() {
 	return {
-		r: Number.parseInt(red, 10),
-		g: Number.parseInt(green, 10),
-		b: Number.parseInt(blue, 10),
+		base: (text: string) => theme.fg("dim", text),
+		glow: (text: string) => theme.fg("text", text),
+		highlight: (text: string) => theme.bold(theme.fg("text", text)),
+		shimmer: workingStatusShimmer.frameShimmer(),
+		suffix: (text: string) => theme.fg("dim", text),
 	};
-}
-
-function isWorkingLightTheme(): boolean {
-	return theme.name?.toLowerCase().includes("light") ?? false;
-}
-
-function formatWorkingStatusShimmerText(text: string, intensity: number): string {
-	if (theme.getColorMode() !== "truecolor") {
-		if (intensity < 0.2) {
-			return theme.fg("dim", text);
-		}
-		if (intensity < 0.6) {
-			return theme.fg("text", text);
-		}
-		return theme.bold(theme.fg("text", text));
-	}
-
-	const lightTheme = isWorkingLightTheme();
-	const highlight =
-		parseAnsiRgbForeground(theme.getFgAnsi("dim")) ??
-		(lightTheme ? LIGHT_DEFAULT_WORKING_BASE_RGB : DARK_DEFAULT_WORKING_BASE_RGB);
-	const base =
-		parseAnsiRgbForeground(theme.getFgAnsi("text")) ??
-		(lightTheme ? LIGHT_DEFAULT_WORKING_TEXT_RGB : DARK_DEFAULT_WORKING_TEXT_RGB);
-	const color = blendWorkingStatusShimmerRgbColor(highlight, base, intensity * 0.9);
-	return `\x1b[1m\x1b[38;2;${color.r};${color.g};${color.b}m${text}\x1b[39m\x1b[22m`;
 }
 
 function isDeadTerminalError(error: unknown): boolean {
@@ -3486,13 +3434,13 @@ export class InteractiveMode {
 			const elapsedSeconds = Math.floor(elapsedMs / 1000);
 			this.hookStatusContainer.addChild(
 				new Text(
-					formatToolHookStatusMessageFrame(hook.hookName, hook.statusMessage, elapsedSeconds, elapsedMs, {
-						base: (text) => theme.fg("dim", text),
-						glow: (text) => theme.fg("text", text),
-						highlight: (text) => theme.bold(theme.fg("text", text)),
-						shimmer: formatWorkingStatusShimmerText,
-						suffix: (text) => theme.fg("dim", text),
-					}),
+					formatToolHookStatusMessageFrame(
+						hook.hookName,
+						hook.statusMessage,
+						elapsedSeconds,
+						elapsedMs,
+						workingStatusFrameStyle(),
+					),
 					1,
 					0,
 				),
@@ -3650,7 +3598,7 @@ export class InteractiveMode {
 			),
 			indicatorFormatter:
 				theme.getColorMode() === "truecolor"
-					? (frame, elapsedMs) => formatWorkingStatusShimmerText(frame, elapsedMs)
+					? (frame, elapsedMs) => workingStatusShimmer.frameShimmer()(frame, elapsedMs)
 					: undefined,
 			messageFormatter: (message, animationElapsedMs) =>
 				formatWorkingStatusMessageFrame(
@@ -3658,13 +3606,7 @@ export class InteractiveMode {
 					this.getWorkingElapsedSeconds(),
 					keyText("app.interrupt"),
 					animationElapsedMs,
-					{
-						base: (text) => theme.fg("dim", text),
-						glow: (text) => theme.fg("text", text),
-						highlight: (text) => theme.bold(theme.fg("text", text)),
-						shimmer: formatWorkingStatusShimmerText,
-						suffix: (text) => theme.fg("dim", text),
-					},
+					workingStatusFrameStyle(),
 				),
 			messageIntervalMs: largeSessionWorkingStatusInterval(
 				sessionEntryCount,

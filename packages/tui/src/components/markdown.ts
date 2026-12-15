@@ -461,6 +461,14 @@ const highlightCache = new BoundedCache<string, string[]>({
 	maxEntryBytes: 8 * MIB,
 	sizeOf: (key, lines) => key.length * 2 + linesBytes(lines),
 });
+// One block's finished lines (rendered, wrapped and padded), so a streamed message renders only the blocks that changed.
+// Keyed by blockKeyPrefix() plus the block's type, the next block's type and the block's raw source.
+const blockRenderCache = new BoundedCache<string, string[]>({
+	name: "markdown.block",
+	maxEntries: 2048,
+	maxBytes: 8 * MIB, // UTF-16 bytes of the key, mostly the block's raw source, and of the block's lines
+	sizeOf: (key, lines) => key.length * 2 + linesBytes(lines),
+});
 const objectIds = new WeakMap<object, number>();
 const enclosedTokens = new WeakSet<Token>();
 let nextObjectId = 0;
@@ -488,6 +496,52 @@ function contentKey(text: string): string {
 	return key;
 }
 
+/**
+ * Inline tags that switch Marked's `inLink` (`<a `) or `inRawBlock` (`<pre`, `<code`, `<kbd`, `<script`) state on. The
+ * lexer keeps that state from one block's inline content into the next block's, where `inLink` stops bare URLs from
+ * becoming links. A tab counts as the space because the text is lexed with tabs expanded.
+ */
+const LEXER_STATE_TAG = /<(?:a[ \t]|(?:pre|code|kbd|script)[\s>])/i;
+
+/**
+ * Whether an inline tag left Marked's link or raw-block state on. A tag that switches it on records the new state in
+ * the `html` token it adds; a link whose text it sat in is either kept with that token or dropped with the state
+ * restored.
+ */
+function holdsLexerStateTag(nodes: readonly unknown[]): boolean {
+	for (const node of nodes) {
+		if (Array.isArray(node)) {
+			if (holdsLexerStateTag(node)) return true;
+			continue;
+		}
+		if (typeof node !== "object" || node === null) continue;
+		if (
+			Reflect.get(node, "type") === "html" &&
+			(Reflect.get(node, "inLink") === true || Reflect.get(node, "inRawBlock") === true)
+		) {
+			return true;
+		}
+		for (const field of TOKEN_CHILD_FIELDS) {
+			const children: unknown = Reflect.get(node, field);
+			if (Array.isArray(children) && holdsLexerStateTag(children)) return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * The prefix of this render's block cache keys, or `undefined` when a block's lines may depend on more than its raw
+ * source, its type, the next block's type and `parameters`: when the text defines a link reference (definitions resolve
+ * in every block, and a block holds a definition only when no earlier block defined its label) or an inline tag left
+ * Marked's lexer state on.
+ */
+function blockKeyPrefix(text: string, tokens: Token[], parameters: readonly (number | string)[]): string | undefined {
+	const links: unknown = Reflect.get(tokens, "links");
+	if (typeof links !== "object" || links === null || Object.keys(links).length > 0) return undefined;
+	if (LEXER_STATE_TAG.test(text) && holdsLexerStateTag(tokens)) return undefined;
+	return `${JSON.stringify(parameters)}\x00`;
+}
+
 export function clearRenderCache(): void {
 	renderCache.clear();
 	parseCache.clear();
@@ -495,6 +549,7 @@ export function clearRenderCache(): void {
 	sourceParseCache.clear();
 	contentKeyCache.clear();
 	highlightCache.clear();
+	blockRenderCache.clear();
 }
 
 export function getMarkdownHighlightCallCount(): number {
@@ -646,23 +701,21 @@ export class Markdown implements Component {
 			return result;
 		}
 
-		const styleKey = this.defaultTextStyle ? objectId(this.defaultTextStyle) : -1;
-		const renderKey = [
-			contentKey(this.text),
-			contentKey(text),
+		// Everything besides the source that one block's finished lines depend on.
+		const blockParameters = [
 			width,
 			contentWidth,
 			this.paddingX,
-			this.paddingY,
 			this.theme.codeBlockIndent ?? "  ",
 			(this.options.preserveOrderedListMarkers ? 1 : 0) |
 				(this.options.preserveBackslashEscapes ? 2 : 0) |
 				(this.options.renderLatex === false ? 4 : 0),
 			objectId(this.theme),
-			styleKey,
+			this.defaultTextStyle ? objectId(this.defaultTextStyle) : -1,
 			getCapabilities().images ?? "",
 			getCapabilities().hyperlinks ? 1 : 0,
-		].join("\x00");
+		];
+		const renderKey = `${contentKey(this.text)}\x00${contentKey(text)}\x00${this.paddingY}\x00${blockParameters.join("\x00")}`;
 		const selectedRenderCache = this.collectSources ? sourceRenderCache : renderCache;
 		const cachedRender = selectedRenderCache.get(renderKey);
 		if (cachedRender?.source === this.text && cachedRender.transformed === text) {
@@ -692,62 +745,33 @@ export class Markdown implements Component {
 					enclosures: [],
 				})
 			: undefined;
-		const renderedLines: string[] = [];
-
+		// Source-mapped lines are never cached: their ranges point into this message's document. Only blocks before the
+		// last are cached, so a single block needs no key.
+		const blockKey =
+			this.collectSources || tokens.length < 2 ? undefined : blockKeyPrefix(text, tokens, blockParameters);
+		const contentLines: string[] = [];
 		for (let i = 0; i < tokens.length; i++) {
 			const token = tokens[i];
-			const nextToken = tokens[i + 1];
-			const tokenLines = this.renderToken(token, contentWidth, nextToken?.type);
-			const offset = renderedLines.length;
-			for (const tokenLine of tokenLines) {
-				renderedLines.push(tokenLine);
-			}
-			copyLineSources(tokenLines, renderedLines, offset);
-		}
-
-		// Wrap lines (NO padding, NO background yet)
-		const wrappedLines: string[] = [];
-		for (let row = 0; row < renderedLines.length; row++) {
-			const line = renderedLines[row];
-			const mapping = getLineSources(renderedLines)?.[row];
-			const offset = wrappedLines.length;
-			if (isImageLine(line)) {
-				wrappedLines.push(line);
-			} else {
-				const fragments = this.wrapSource(line, contentWidth, mapping);
-				for (const wrappedLine of fragments) {
-					wrappedLines.push(wrappedLine);
+			const nextTokenType = tokens[i + 1]?.type;
+			// The last block is the one a stream still grows, and the only one whose partial closing fence is trimmed.
+			const key =
+				blockKey !== undefined && nextTokenType !== undefined
+					? `${blockKey}${token.type}\x00${nextTokenType}\x00${token.raw}`
+					: undefined;
+			const cachedLines = key === undefined ? undefined : blockRenderCache.get(key);
+			if (cachedLines !== undefined) {
+				for (const line of cachedLines) {
+					contentLines.push(line);
 				}
-				copyLineSources(fragments, wrappedLines, offset);
-			}
-		}
-		// Add margins and background to each wrapped line
-		const leftMargin = " ".repeat(this.paddingX);
-		const rightMargin = " ".repeat(this.paddingX);
-		const bgFn = this.defaultTextStyle?.bgColor;
-		const contentLines: string[] = [];
-
-		for (const line of wrappedLines) {
-			if (isImageLine(line)) {
-				contentLines.push(line);
 				continue;
 			}
-
-			const lineWithMargins = leftMargin + line + rightMargin;
-
-			if (bgFn) {
-				contentLines.push(applyBackgroundToLine(lineWithMargins, width, bgFn));
-			} else {
-				// No background - just pad to width
-				const visibleLen = visibleWidth(lineWithMargins);
-				const paddingNeeded = Math.max(0, width - visibleLen);
-				contentLines.push(lineWithMargins + " ".repeat(paddingNeeded));
-			}
+			const offset = contentLines.length;
+			this.renderBlock(token, nextTokenType, width, contentWidth, contentLines);
+			if (key !== undefined) blockRenderCache.set(key, contentLines.slice(offset));
 		}
 
-		copyLineSources(wrappedLines, contentLines, 0, this.paddingX);
-
 		// Add top/bottom padding (empty lines)
+		const bgFn = this.defaultTextStyle?.bgColor;
 		const emptyLine = " ".repeat(width);
 		const emptyLines: string[] = [];
 		for (let i = 0; i < this.paddingY; i++) {
@@ -808,6 +832,59 @@ export class Markdown implements Component {
 		selectedRenderCache.set(renderKey, { source: this.text, transformed: text, lines: result });
 
 		return this.cachedLines.length > 0 ? this.cachedLines : [""];
+	}
+
+	/** Appends one block's finished lines: rendered at the content width, wrapped, given margins and padded to `width`. */
+	private renderBlock(
+		token: Token,
+		nextTokenType: string | undefined,
+		width: number,
+		contentWidth: number,
+		contentLines: string[],
+	): void {
+		const renderedLines = this.renderToken(token, contentWidth, nextTokenType);
+
+		// Wrap lines (NO padding, NO background yet)
+		const wrappedLines: string[] = [];
+		for (let row = 0; row < renderedLines.length; row++) {
+			const line = renderedLines[row];
+			const mapping = getLineSources(renderedLines)?.[row];
+			const offset = wrappedLines.length;
+			if (isImageLine(line)) {
+				wrappedLines.push(line);
+			} else {
+				const fragments = this.wrapSource(line, contentWidth, mapping);
+				for (const wrappedLine of fragments) {
+					wrappedLines.push(wrappedLine);
+				}
+				copyLineSources(fragments, wrappedLines, offset);
+			}
+		}
+		// Add margins and background to each wrapped line
+		const leftMargin = " ".repeat(this.paddingX);
+		const rightMargin = " ".repeat(this.paddingX);
+		const bgFn = this.defaultTextStyle?.bgColor;
+		const firstRow = contentLines.length;
+
+		for (const line of wrappedLines) {
+			if (isImageLine(line)) {
+				contentLines.push(line);
+				continue;
+			}
+
+			const lineWithMargins = leftMargin + line + rightMargin;
+
+			if (bgFn) {
+				contentLines.push(applyBackgroundToLine(lineWithMargins, width, bgFn));
+			} else {
+				// No background - just pad to width
+				const visibleLen = visibleWidth(lineWithMargins);
+				const paddingNeeded = Math.max(0, width - visibleLen);
+				contentLines.push(lineWithMargins + " ".repeat(paddingNeeded));
+			}
+		}
+
+		copyLineSources(wrappedLines, contentLines, firstRow, this.paddingX);
 	}
 
 	/** Shared render caches must not make two separate messages one source interval. */

@@ -59,6 +59,21 @@ describe("graphemeSegments", () => {
 			}
 		}
 	});
+
+	it("yields every cluster of a prefix but the last as it yields the whole text", () => {
+		// The coding-agent streaming reveal segments a window of the unrevealed text and keeps the clusters ending inside it.
+		const text =
+			"ab 中文 \u{1F468}\u200D\u{1F469}\u200D\u{1F467}x e\u0301\u0323 \u1100\u1161\u11A8\uAC00\u11A8 \u{1F1F0}\u{1F1F7}\u{1F1EF} \u0915\u094D\u0937\u093F \u{1F44D}\u{1F3FD} 1\uFE0F\u20E3 a\r\nb \u{1F600} ok";
+		const boundaries = [0];
+		for (const character of text) boundaries.push((boundaries.at(-1) ?? 0) + character.length);
+		for (const start of boundaries) {
+			const whole = [...graphemeSegments(text.slice(start))];
+			for (const end of boundaries.filter((boundary) => boundary > start)) {
+				const kept = [...graphemeSegments(text.slice(start, end))].slice(0, -1);
+				assert.deepStrictEqual(kept, whole.slice(0, kept.length), JSON.stringify(text.slice(start, end)));
+			}
+		}
+	});
 });
 
 describe("width, truncation, slicing and wrapping on the grapheme fast paths", () => {
