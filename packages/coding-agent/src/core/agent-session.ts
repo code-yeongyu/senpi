@@ -1715,6 +1715,12 @@ export class AgentSession {
 	private readonly _carrierJoiners = new Map<string, number>();
 	/** Call keys minted with a bridge-started call's execution start (RULING-127 (b), senpi#5374). */
 	private readonly _bridgedCallKeys = new BridgedCallKeys();
+	/**
+	 * Queued agent events `_bridgedCallKeys` has not observed yet, in emission order. Processing observes each one before
+	 * emitting it; `persistPendingMessageEnds()` observes them ahead of processing, through each message end it persists,
+	 * so every event is observed once and a persisted call key is the key its live event carries.
+	 */
+	private readonly _bridgeObservationBacklog: AgentEvent[] = [];
 	private _resumeSettlement: Promise<void> = Promise.resolve();
 	private readonly _engineTurnRelease = new EngineTurnRelease();
 	private readonly _engineTurnInput: EngineTurnInput;
@@ -4203,6 +4209,7 @@ export class AgentSession {
 			}
 		}, (held) => this._emit(held));
 		const pendingEnd = pendingMessage;
+		this._bridgeObservationBacklog.push(queuedEvent);
 
 		const deliverThenProcess = (): Promise<void> => {
 			this._lifecycleEvents.release(heldLifecycle, (held) => this._emit(held));
@@ -4635,7 +4642,7 @@ export class AgentSession {
 					: event;
 		const consumedEntry = event.type === "message_end" ? this._lifecycleEntryOf(event.message) : undefined;
 		this._recoveryIdentity?.hint(event, consumedEntry);
-		this._bridgedCallKeys.observe(event);
+		this._observeBridgedCallsThrough(event);
 		this._emit(carryRecovery(event, sessionEvent), event);
 		if (event.type === "agent_end") {
 			if (this._abortProvenance.takeLateUserJoin()) await this._emitSessionAbort();
@@ -5471,14 +5478,28 @@ export class AgentSession {
 	/**
 	 * @internal For a quit that exits the process after its abort outlived the quit budget (senpi#3711): an extension
 	 * still holds an event queued ahead of these message ends, so their queued processing would persist them only after
-	 * the session manager closed, if ever. Persists them now, in emission order, through that same persistence; the
-	 * queued processing still delivers each one without persisting it again.
+	 * the session manager closed, if ever. Persists them now, in emission order, through that same persistence, each after
+	 * the bridge-call observation its processing runs first (the held event and those queued up to it); the queued
+	 * processing still delivers each one without observing or persisting it again.
 	 */
 	persistPendingMessageEnds(): void {
 		for (const [message, event] of this._messageEndsAwaitingPersistence) {
 			this._messageEndsAwaitingPersistence.delete(message);
 			this._messageEndsPersistedAtExit.add(message);
+			this._observeBridgedCallsThrough(event);
 			this._persistMessageEnd(event, this._lifecycleEntryOf(message));
+		}
+	}
+
+	/**
+	 * Observes the queued events up to and including `event` for bridge-call keys, in emission order. An event observed
+	 * ahead of its processing (`persistPendingMessageEnds`) has left the backlog, so nothing observes it twice.
+	 */
+	private _observeBridgedCallsThrough(event: AgentEvent): void {
+		const backlog = this._bridgeObservationBacklog;
+		for (let count = backlog.indexOf(event) + 1; count > 0; count -= 1) {
+			const queued = backlog.shift();
+			if (queued !== undefined) this._bridgedCallKeys.observe(queued);
 		}
 	}
 

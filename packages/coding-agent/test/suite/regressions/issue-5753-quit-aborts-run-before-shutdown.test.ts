@@ -1,4 +1,5 @@
-import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { readFileSync } from "node:fs";
+import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, expect, it } from "vitest";
@@ -10,6 +11,7 @@ import {
 import goalExtension from "../../../src/core/extensions/builtin/goal/index.ts";
 import { createGoal, readGoal } from "../../../src/core/extensions/builtin/goal/store.ts";
 import { goalStoreRef } from "../../../src/core/extensions/builtin/goal/store-ref.ts";
+import { executionCallKey } from "../../../src/core/session-call-keys.ts";
 import { createHarness, getAssistantTexts } from "../harness.ts";
 import { reservationStep } from "../rpc-worker-reservation-support.ts";
 
@@ -206,3 +208,105 @@ it("a turn an extension holds cannot delay quit past the quit budget (#3711)", a
 	unsubscribe();
 	expect(await persistedSlowResults()).toBe(1);
 });
+
+// senpi#8708: the quit that outlived its budget persists a held assistant end itself. A bridge-started call's block
+// joins the key its execution start already carried live only when the end is observed, so the persisted key must be
+// the live one whether the end is processed before the quit or persisted by it.
+it.each(["released before the quit", "held past the quit budget"] as const)(
+	"a bridge-started call's assistant end %s persists the key the call carried live, once (#8708)",
+	async (hold) => {
+		const toolStarted = Promise.withResolvers<void>();
+		const slowTool: AgentTool = {
+			name: "slow",
+			label: "Slow",
+			description: "Runs until aborted",
+			parameters: Type.Object({}),
+			execute: async (_toolCallId, _params, signal) => {
+				toolStarted.resolve();
+				return await new Promise<never>((_resolve, reject) => {
+					signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+				});
+			},
+		};
+		const carriesBridgeCall = (message: AgentMessage) =>
+			message.role === "assistant" &&
+			message.content.some((part) => part.type === "toolCall" && part.id === "bridge-1");
+		const held = Promise.withResolvers<void>();
+		const h = await createHarness({
+			persistSession: true,
+			tools: [slowTool],
+			settings: { sessionShutdownQuitBudgetMs: 100 },
+			extensionFactories: [
+				(pi) => {
+					pi.on("message_end", async (event) => {
+						if (carriesBridgeCall(event.message)) await held.promise;
+					});
+				},
+			],
+		});
+		cleanups.push(h.cleanup);
+		cleanups.push(() => held.resolve());
+		h.setResponses([fauxAssistantMessage([fauxToolCall("slow", {})], { stopReason: "toolUse" })]);
+		const services: AgentSessionServices = {
+			cwd: h.tempDir,
+			agentDir: h.tempDir,
+			authStorage: h.authStorage,
+			modelRegistry: h.modelRegistry,
+			modelRuntime: h.session.modelRuntime,
+			settingsManager: h.settingsManager,
+			resourceLoader: h.session.resourceLoader,
+			diagnostics: [],
+		};
+		const runtime = new AgentSessionRuntime(h.session, services, async () => {
+			throw new Error("no replacement in this test");
+		});
+		void h.session.prompt("work").catch(() => {});
+		await toolStarted.promise;
+		let liveKey: string | undefined;
+		const bridgeEndDelivered = Promise.withResolvers<void>();
+		h.session.subscribe((event) => {
+			if (event.type === "tool_execution_start" && event.toolCallId === "bridge-1")
+				liveKey = executionCallKey(event);
+			if (event.type === "message_end" && carriesBridgeCall(event.message)) bridgeEndDelivered.resolve();
+		});
+
+		// The execution starts while the assistant message is open; its block appears only in the terminal message.
+		const message = fauxAssistantMessage([fauxToolCall("bridged", {}, { id: "bridge-1" })], {
+			stopReason: "toolUse",
+		});
+		await h.session.agent.emitExternalEvent({ type: "message_start", message: { ...message, content: [] } });
+		await h.session.agent.emitExternalEvent({
+			type: "tool_execution_start",
+			toolCallId: "bridge-1",
+			toolName: "bridged",
+			args: {},
+		});
+		await h.session.agent.emitExternalEvent({ type: "message_end", message });
+		if (hold === "released before the quit") {
+			held.resolve();
+			await reservationStep("bridge-end-persisted-before-quit", bridgeEndDelivered.promise);
+		}
+		await reservationStep("bridge-quit", runtime.dispose({ processExit: true, endActiveRun: true }));
+		const persistedKeys = () =>
+			readFileSync(h.sessionManager.getSessionFile() ?? expect.unreachable("no session file"), "utf8")
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line))
+				.filter((entry) => entry.type === "message" && carriesBridgeCall(entry.message))
+				.map((entry) => entry.message.content[0].runtimeItemKey);
+
+		expect(liveKey).toMatch(/^exe:/);
+		expect(persistedKeys()).toEqual([liveKey]);
+		if (hold === "held past the quit budget") {
+			// Its queued processing still delivers the held end once the hold lets go, and writes no second entry.
+			const lateEnd = Promise.withResolvers<void>();
+			const unsubscribe = h.session.subscribe((event) => {
+				if (event.type === "message_end" && carriesBridgeCall(event.message)) lateEnd.resolve();
+			});
+			held.resolve();
+			await reservationStep("held-bridge-end-delivered", lateEnd.promise);
+			unsubscribe();
+			expect(persistedKeys()).toEqual([liveKey]);
+		}
+	},
+);
