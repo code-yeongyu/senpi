@@ -17,6 +17,7 @@ import {
 } from "./host-session-accounts.ts";
 import { detachBeforeClose } from "./host-session-detach.ts";
 import { mapError } from "./host-session-errors.ts";
+import { hostModelApply, type HostModelIdentity } from "./host-session-model.ts";
 import { type HostSessionOpen, openHostSession } from "./host-session-open.ts";
 import { type HostSessionRead, readHostSession } from "./host-session-read.ts";
 import { resolveSessionRef, type SessionRef } from "./host-session-ref.ts";
@@ -43,7 +44,7 @@ export type HostSessionRequest = { target: HostTarget } & (
 			clearQueue: boolean;
 			children: "refuse" | "detach";
 	  }
-	| { action: "model"; ref: SessionRef; model: Model }
+	| ({ action: "model"; ref: SessionRef; model: Model } & HostModelIdentity)
 	| { action: "prompt"; ref: SessionRef; text: string }
 	| { action: "steer"; ref: SessionRef; text: string }
 	| { action: "abort"; ref: SessionRef }
@@ -128,6 +129,11 @@ async function runHostSessionRequestOnce(request: HostSessionRequest, stoppingTi
 		}
 		let sessionId: string | undefined;
 		let durableSessionId: string | undefined;
+		if (
+			request.action === "model" &&
+			(request.effectId !== undefined || request.settingsRevision !== undefined || request.receiptOnly)
+		)
+			return await hostModelApply(client, request, agentDir);
 		if ("ref" in request) {
 			const found = await resolveSessionRef(client, request.ref, agentDir);
 			if (found.kind === "unknown") {
