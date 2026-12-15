@@ -1,11 +1,12 @@
 import { ApiError } from "@google/genai";
 import { afterEach, expect, it, vi } from "vitest";
 import { stream } from "../src/api/google-generative-ai.ts";
-import { getModel, normalizeContext } from "../src/compat.ts";
+import { normalizeContext } from "../src/compat.ts";
 import { sanitizeProviderDiagnostic } from "../src/provider-diagnostic.ts";
 import { isRetryableAssistantError } from "../src/utils/retry.ts";
+import { catalogModel } from "./catalog-model.ts";
 
-const model = { ...getModel("google", "gemini-2.5-flash"), baseUrl: "http://127.0.0.1:1" };
+const model = { ...catalogModel("google", "google-generative-ai"), baseUrl: "http://127.0.0.1:1" };
 const context = normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] });
 const options = { apiKey: "test-key", maxRetries: 1 };
 const keyError = {
