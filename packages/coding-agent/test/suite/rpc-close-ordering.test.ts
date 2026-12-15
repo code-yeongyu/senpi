@@ -54,20 +54,25 @@ async function closeFixture() {
 			case "command":
 			case "prompt_surface":
 			case "browser_engine":
+			case "telemetry_callers":
 			case "permission_preset":
 				queueMicrotask(() => this.emit("message", { type: "result", request: message.request }));
 				break;
 			case "close":
 			case "cancel_ui":
+			case "answerer_presence":
 			case "cancel_grant":
 			case "cancel_secret":
 			case "subscription_limits":
+			case "usage_refreshed":
 			case "owners_retired":
 				break;
 			case "mcp_form_bound":
 			case "mcp_form_availability":
 			case "mcp_form_settlement":
 				throw new Error("Private forms must be disabled in this fixture");
+			case "secret_sealed_answer":
+				throw new Error("This fixture raises no secret prompts");
 			default: {
 				const exhaustive: never = message;
 				throw new Error(`Unexpected message ${exhaustive}`);
@@ -154,6 +159,39 @@ it("publishes successful close only after native exit removes ownership", async 
 			data: { sessions: [] },
 		}),
 	);
+});
+
+it("keeps one terminal reply when a failing worker exits after the explicit close grace", async () => {
+	await using host = await closeFixture();
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	const closing = host.router.handle({ type: "close_session", id: "requested", sessionId: host.sessionId });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(host.registry.peek(host.sessionId)?.closeStarted).toBe(true);
+	host.client.worker.emit("error", new Error("worker-failed-during-close"));
+	await vi.advanceTimersByTimeAsync(100);
+	await host.writer.flush();
+	expect(host.observations).toHaveLength(0);
+	expect(host.registry.size).toBe(1);
+
+	host.client.worker.emit("exit", 1);
+	await Promise.all([closing, host.client.exited]);
+	await host.writer.flush();
+	expect(host.registry.size).toBe(0);
+	expect(host.records).toEqual([
+		{ type: "session_error", sessionId: host.sessionId, error: "worker-failed-during-close" },
+		{ type: "session_closed", sessionId: host.sessionId, reason: "client_close" },
+		{
+			id: "requested",
+			type: "response",
+			command: "close_session",
+			success: true,
+			data: {},
+			sessionId: host.sessionId,
+		},
+	]);
+	expect(host.writer.isSessionSealed(host.sessionId)).toBe(false);
+	expect(host.writer.status["terminals"].size).toBe(0);
+	expect(host.writer.status["lastChanges"].size).toBe(0);
 });
 
 it.each(["error", "failure"] as const)(

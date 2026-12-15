@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
+import { workflowJob } from "./workflow-text.test-support.mjs";
 
 const nativePrebuildWorkflow = readFileSync(new URL("../.github/workflows/native-prebuilds.yml", import.meta.url), "utf8");
 const workflow = readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8");
@@ -23,16 +24,17 @@ describe("publish-only workflow", () => {
 
 	it("calls native prebuilds and stages their consumer-ready artifacts before building", () => {
 		assert.match(nativePrebuildWorkflow, /workflow_call:/);
+		// The call's readiness is an output of the always-running ready job, not needs.<call>.result.
+		assert.match(nativePrebuildWorkflow, /    outputs:\n      ready:\n[\s\S]*?value: \$\{\{ jobs\.ready\.outputs\.ready \}\}/);
+		assert.doesNotMatch(workflow, /needs\.native-prebuilds\.result/);
 		assert.match(
 			nativePrebuildWorkflow,
 			/path: \$\{\{ runner\.temp \}\}\/native-prebuild-artifact\s*$/m,
 		);
 		assert.match(workflow, /native-prebuilds:\s+(?:needs: require-version\s+)?(?:if: [^\n]+\s+)?uses: \.\/\.github\/workflows\/native-prebuilds\.yml/);
 		assert.match(workflow, /native-prebuilds:\s+needs: require-version\s+if: \$\{\{ inputs\.publish-only == true \}\}\s+uses:/);
-		assert.match(
-			workflow,
-			/needs: native-prebuilds\s+if: \$\{\{ always\(\) && \(inputs\.publish-only != true \|\| needs\.native-prebuilds\.result == 'success'\) \}\}/,
-		);
+		// The ready output, including the cache-hit case, gates the hosted publisher.
+		assert.match(workflowJob(workflow, "release"), /always\(\) && inputs\.publish-only == true && needs\.native-prebuilds\.outputs\.ready == 'true'/);
 		const nativeDownload = workflow.match(/- name: Download native prebuilds[\s\S]*?(?=\n      - name: Build all workspaces)/)?.[0];
 		assert.ok(nativeDownload, "expected native prebuild download before workspace builds");
 		assert.match(nativeDownload, /if: inputs\.publish-only == true/);
@@ -50,8 +52,8 @@ describe("publish-only workflow", () => {
 		// index-based copies would mislabel the sorted-first grep addon as PTY.
 		assert.match(nativePrebuildWorkflow, /cp "\$\{pty_file\}" "\$\{prebuild_dir\}\/senpi_pty\.\$\{host\}\.node"/);
 		assert.doesNotMatch(nativePrebuildWorkflow, /node_files\[0\]/);
-		// The grep addon stays in the artifact for its own consumers.
-		assert.match(nativePrebuildWorkflow, /cp "\$\{grep_file\}" "\$\{artifact_dir\}\/"/);
+		// The grep addon lands beside it under the name the grep loader probes (senpi#3513).
+		assert.match(nativePrebuildWorkflow, /cp "\$\{grep_file\}" "\$\{prebuild_dir\}\/senpi_grep\.\$\{host\}\.node"/);
 		// The download goes to an untracked scratch root, never straight into the package.
 		assert.match(nativeDownload, /path: packages\/pty\/\.native-prebuild-artifacts/);
 		assert.match(nativeDownload, /merge-multiple: true/);
@@ -60,20 +62,26 @@ describe("publish-only workflow", () => {
 		const stagingStep = workflow.match(/- name: Stage PTY prebuilds into the pty package[\s\S]*?(?=\n      - name: Build all workspaces)/)?.[0];
 		assert.ok(stagingStep, "expected the PTY prebuild staging step before workspace builds");
 		assert.match(stagingStep, /if: inputs\.publish-only == true/);
-		assert.match(stagingStep, /"\$\{artifacts\}"\/native\/prebuilds\/\*\/senpi_pty\.\*\.node/);
-		assert.match(stagingStep, /packages\/pty\/native\/prebuilds\/\$\{target\}\/senpi_pty\.\$\{target\}\.node/);
+		// The same script stages the standalone archives in build-binaries.sh (senpi#7902).
+		assert.match(stagingStep, /node scripts\/copy-native-pty-prebuilds\.mjs --artifacts packages\/pty\/\.native-prebuild-artifacts --dest packages\/pty\n/);
 		// The producer and consumer blocks are executed with distinct addon bytes in
 		// native-prebuild-staging.test.mjs; this test only pins the workflow wiring.
 	});
 
 	it("reuses the release validation instead of rerunning the full suite", () => {
-		const publishStep = workflow.match(/- name: Publish prepared version[\s\S]*?(?=\n      - name: Workflow summary)/)?.[0];
-		assert.ok(publishStep, "expected publish-only step");
-		assert.match(publishStep, /node scripts\/publish\.mjs/);
-		// Every non-best-effort target is required; win32-arm64 stays best-effort.
-		assert.match(publishStep, /--require-native-prebuilds=darwin-arm64,darwin-x64,linux-x64,linux-arm64,win32-x64/);
-		assert.doesNotMatch(publishStep, /win32-arm64/);
+		// senpi#7894: the pack job validates and packs; the release job only publishes the verified tarballs.
+		const publishStep = workflowJob(workflow, "pack").match(/- name: Pack prepared version[\s\S]*?(?=\n      - name: )/)?.[0];
+		assert.ok(publishStep, "expected the pack step");
+		assert.match(publishStep, /node scripts\/publish\.mjs --pack-dir=/);
+		// Every non-best-effort PTY target is required; win32-arm64 stays best-effort for the PTY (pipe fallback).
+		assert.match(publishStep, /--require-native-prebuilds=darwin-arm64,darwin-x64,linux-x64,linux-arm64,win32-x64(?=\s)/);
+		assert.doesNotMatch(publishStep, /--require-native-prebuilds=[^\s]*win32-arm64/);
+		// The socket-secret bridge has no fallback (sisyphuslabs/omo-desktop-app#4199): both Windows targets are required.
+		assert.match(publishStep, /--require-socket-secret-bridge=win32-x64,win32-arm64/);
 		assert.doesNotMatch(publishStep, /npm run check|npm test/);
+		const releaseStep = workflowJob(workflow, "release").match(/- name: Publish prepared version[\s\S]*?(?=\n      - name: )/)?.[0];
+		assert.match(releaseStep, /MANIFEST_SHA256: \$\{\{ needs\.pack\.outputs\.manifest_sha256 \}\}/);
+		assert.match(releaseStep, /node scripts\/publish-tarballs\.mjs "\$\{ARGS\[@\]\}"/);
 	});
 
 	it("resets only tracked files, so the reset step cannot fail on a removed or untracked path", () => {
@@ -166,10 +174,10 @@ describe("publish-only native addons and inputs", () => {
 	});
 
 	it("reports the published commit in the run summary for publish-only, and the dispatch commit otherwise", () => {
-		const step = workflow.match(/- name: Workflow summary\n[\s\S]*?run: \|\n([\s\S]*?)(?=\n\n|\n      - name: |$)/)?.[1];
-		assert.ok(step, "expected the Workflow summary script");
 		const head = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
 		const render = (publishOnly) => {
+			const step = workflowJob(workflow, publishOnly ? "pack" : "stamp").match(/- name: Workflow summary\n[\s\S]*?run: \|\n([\s\S]*?)(?=\n\n|\n      - name: |$)/)?.[1];
+			assert.ok(step, "expected the Workflow summary script");
 			const script = step
 				.replace(/^ {10}/gm, "")
 				.replaceAll("${{ inputs.publish-only }}", String(publishOnly))
@@ -185,5 +193,7 @@ describe("publish-only native addons and inputs", () => {
 		};
 		assert.equal(render(true), head);
 		assert.equal(render(false), "DISPATCHSHA");
+		// The publishing job has no full checkout: it reports the commit the pack job verified against the tag.
+		assert.match(workflowJob(workflow, "release"), /\n          commit="\$\{\{ needs\.pack\.outputs\.commit \|\| 'unknown' \}\}"\n/);
 	});
 });

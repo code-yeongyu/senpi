@@ -1,7 +1,7 @@
 import type { BuildDynamicSystemPromptOptions, DynamicSystemPromptPart } from "../../../dynamic-prompt/build.ts";
 import { buildClaudeFable5Prompt } from "./claude-fable-5.ts";
 import { buildClaudeFable51Prompt } from "./claude-fable-5-1.ts";
-import { buildClaudeFable55Prompt } from "./claude-fable-5-5.ts";
+import { buildClaudeFable52Prompt } from "./claude-fable-5-2.ts";
 import { buildClaudeHaiku55Prompt } from "./claude-haiku-5-5.ts";
 import { buildClaudeOpus45Prompt } from "./claude-opus-4-5.ts";
 import { buildClaudeOpus46Prompt } from "./claude-opus-4-6.ts";
@@ -12,6 +12,8 @@ import { buildClaudeOpus55Prompt } from "./claude-opus-5-5.ts";
 import { buildClaudeSonnet55Prompt } from "./claude-sonnet-5-5.ts";
 import {
 	type ResolvedPresetName as ContractResolvedPresetName,
+	presetCoreName,
+	presetSharedSections,
 	resolvePresetName as resolveContractPresetName,
 } from "./contract.ts";
 import { buildDeepseekV41FlashPrompt } from "./deepseek-v4-1-flash.ts";
@@ -28,6 +30,8 @@ import { buildGpt55Prompt } from "./gpt-5.5.ts";
 import { buildGpt56Prompt } from "./gpt-5.6.ts";
 import { buildGpt5Prompt } from "./gpt-5.ts";
 import { buildGpt6AstraPrompt } from "./gpt-6-astra.ts";
+import { buildGpt62Prompt } from "./gpt-6.2.ts";
+import { buildGpt63Prompt } from "./gpt-6.3.ts";
 import { buildGrok45Prompt } from "./grok-4.5.ts";
 import { buildGrok46Prompt } from "./grok-4.6.ts";
 import { buildGrok47Prompt } from "./grok-4.7.ts";
@@ -46,6 +50,8 @@ type ResolvedPresetName = ContractResolvedPresetName;
 export interface ResolvedPromptPreset {
 	name: ResolvedPresetName;
 	prompt: string;
+	/** The ids of the rules a rule-table preset rendered, so a host can ask whether the core states a rule. */
+	readonly renderedRuleIds?: readonly string[];
 	readonly parts: readonly DynamicSystemPromptPart[];
 }
 
@@ -65,10 +71,16 @@ export function resolvePresetName(
 	return resolveContractPresetName({ providerID: model.provider, modelID: model.id, name: model.name });
 }
 
-export function buildPreset(name: ResolvedPresetName, options: BuildDynamicSystemPromptOptions): ResolvedPromptPreset {
+export function buildPreset(
+	name: ResolvedPresetName,
+	options: BuildDynamicSystemPromptOptions,
+	model?: ModelWithPromptPresetMetadata,
+): ResolvedPromptPreset {
 	let parts: readonly DynamicSystemPromptPart[] = [];
-	const preset = renderPreset(name, {
+	const core = presetCoreName(name, model);
+	const preset = renderPreset(core, {
 		...options,
+		sharedSections: presetSharedSections(core),
 		onParts: (composed) => {
 			parts = composed.map((part) => ({
 				...part,
@@ -80,7 +92,7 @@ export function buildPreset(name: ResolvedPresetName, options: BuildDynamicSyste
 			options.onParts?.(composed);
 		},
 	});
-	return { ...preset, parts };
+	return { ...preset, name, parts };
 }
 
 function renderPreset(
@@ -88,6 +100,10 @@ function renderPreset(
 	options: BuildDynamicSystemPromptOptions,
 ): Omit<ResolvedPromptPreset, "parts"> {
 	switch (name) {
+		case "gpt-6.3":
+			return { name, ...buildGpt63Prompt(options) };
+		case "gpt-6.2":
+			return { name, ...buildGpt62Prompt(options) };
 		case "gpt-6-astra":
 			return { name, prompt: buildGpt6AstraPrompt(options) };
 		case "gpt-5.6":
@@ -111,7 +127,7 @@ function renderPreset(
 		case "deepseek-v4-flash-0731":
 			return { name, prompt: buildDeepseekV4Flash0731Prompt(options) };
 		case "deepseek-v4-1-flash":
-			return { name, prompt: buildDeepseekV41FlashPrompt(options) };
+			return { name, ...buildDeepseekV41FlashPrompt(options) };
 		case "deepseek-v4-pro":
 			return { name, prompt: buildDeepseekV4ProPrompt(options) };
 		case "grok-4.7":
@@ -134,8 +150,8 @@ function renderPreset(
 			return { name, prompt: buildKimiK26Prompt(options) };
 		case "claude-fable-5-1":
 			return { name, prompt: buildClaudeFable51Prompt(options) };
-		case "claude-fable-5-5":
-			return { name, prompt: buildClaudeFable55Prompt(options) };
+		case "claude-fable-5-2":
+			return { name, prompt: buildClaudeFable52Prompt(options) };
 		case "claude-fable-5":
 			return { name, prompt: buildClaudeFable5Prompt(options) };
 		case "claude-opus-5-5":
@@ -161,8 +177,10 @@ function withDefaults(options: Partial<BuildDynamicSystemPromptOptions> = {}): B
 	return {
 		cwd: options.cwd ?? "",
 		selectedTools: options.selectedTools ?? [],
+		...(options.nativeSearchAvailable === undefined ? {} : { nativeSearchAvailable: options.nativeSearchAvailable }),
 		toolSnippets: options.toolSnippets ?? {},
 		promptGuidelines: options.promptGuidelines ?? [],
+		...(options.fullToolPrompt === undefined ? {} : { fullToolPrompt: options.fullToolPrompt }),
 		contextFiles: options.contextFiles ?? [],
 		skills: options.skills ?? [],
 		surface: options.surface ?? "terminal",
@@ -179,5 +197,5 @@ export function resolvePreset(
 	if (!name) {
 		return undefined;
 	}
-	return buildPreset(name, withDefaults(options));
+	return buildPreset(name, withDefaults(options), model);
 }

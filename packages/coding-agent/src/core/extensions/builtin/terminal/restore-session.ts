@@ -32,12 +32,20 @@ import { sweepTerminalStateDir } from "./terminal-state-gc.ts";
 import type { TerminalToolContext } from "./tools/context.ts";
 import { bindTerminalManifestWriter, unbindTerminalManifestWriter } from "./tools/monitor.ts";
 
-export const RESTORE_STATUS_KEY = "terminal-restore";
+const RESTORE_STATUS_KEY = "terminal-restore";
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** Test-only timing overrides; production uses the modules' own defaults. */
-export const restoreSessionTestHooks: { keeperIntervalMs?: number; graceMs?: number } = {};
+/** Test-only timing overrides and a count, never the session keys or their resolvers. */
+export const restoreSessionTestHooks: {
+	keeperIntervalMs?: number;
+	graceMs?: number;
+	readonly pendingDecisions: number;
+} = {
+	get pendingDecisions() {
+		return decisions.size;
+	},
+};
 
 export interface PersistenceState {
 	ctx: ExtensionContext | undefined;
@@ -51,17 +59,26 @@ export interface PersistenceState {
 	digestSlot: DigestSlot;
 	generation: number;
 	restoreInFlight: Promise<void>;
+	finishDecision?: () => void;
+	/** Re-publish whether persistent monitors survive an unload: a writer bound, or a manifest write failed (senpi#3872). */
+	readonly onMonitorDurability: () => void;
 }
 
 const decisions = new Map<string, { promise: Promise<void>; resolve: () => void }>();
 
-function armDecision(sessionKey: string): () => void {
-	let resolve: () => void = () => {};
-	const promise = new Promise<void>((settle) => {
-		resolve = settle;
-	});
-	decisions.set(sessionKey, { promise, resolve });
-	return resolve;
+function armDecision(state: PersistenceState, sessionKey: string): () => void {
+	state.finishDecision?.();
+	decisions.get(sessionKey)?.resolve();
+	const { promise, resolve } = Promise.withResolvers<void>();
+	// A previous generation's detached restore can complete after the same key was reopened.
+	const finish = () => {
+		if (decisions.get(sessionKey)?.promise === promise) decisions.delete(sessionKey);
+		if (state.finishDecision === finish) delete state.finishDecision;
+		resolve();
+	};
+	state.finishDecision = finish;
+	decisions.set(sessionKey, { promise, resolve: finish });
+	return finish;
 }
 
 /** Settles once this session's current generation has decided its restore (or had nothing to decide). */
@@ -80,6 +97,7 @@ export function flushRestoreDigest(pi: ExtensionAPI, state: PersistenceState): v
 			}),
 		() => {
 			state.keeper?.stop();
+			state.finishDecision?.();
 			state.digestSlot = createDigestSlot();
 		},
 	);
@@ -111,12 +129,13 @@ interface StartOptions {
 export async function startPersistence({ pi, state, toolCtx, sessionKey }: StartOptions): Promise<void> {
 	state.generation += 1;
 	state.digestSlot = createDigestSlot();
-	const decided = armDecision(sessionKey);
 	const ctx = state.ctx;
 	const dir = terminalStateDir(ctx);
 	const sessionManager = ctx?.sessionManager;
-	if (dir === undefined || sessionManager === undefined) return decided();
+	if (dir === undefined || sessionManager === undefined) return state.finishDecision?.();
 	const encoded = encodedSessionId(sessionKey);
+	const hasManifest = existsSync(createTerminalManifestStore(sessionManager).filePath);
+	const decided = armDecision(state, sessionKey);
 	const generation = state.generation;
 	const retire = (): void => {
 		state.keeper?.stop();
@@ -124,14 +143,20 @@ export async function startPersistence({ pi, state, toolCtx, sessionKey }: Start
 		decided();
 	};
 	const retired = (error: unknown): void => {
-		if (!isStaleExtensionContextError(error)) throw error;
+		if (!isStaleExtensionContextError(error)) {
+			decided();
+			throw error;
+		}
 		retire();
 	};
 
 	const own = async (lease: AcquireTerminalLeaseResult & { acquired: true }): Promise<void> => {
 		state.lease = { path: lease.path, pid: lease.pid, token: lease.token };
 		ctx?.ui?.setStatus?.(RESTORE_STATUS_KEY, undefined);
-		const writer = new TerminalManifestWriter({ session: sessionManager });
+		const writer = new TerminalManifestWriter({
+			session: sessionManager,
+			onPersistFailure: () => withTerminalContext(state.onMonitorDurability, retire),
+		});
 		state.manifestWriter = writer;
 		state.recordedBackgroundIds.clear();
 		const bundle = state.bundle;
@@ -161,7 +186,7 @@ export async function startPersistence({ pi, state, toolCtx, sessionKey }: Start
 					)
 					.map((result) => removeMonitorStateDir(dir, result.monitorId)),
 			);
-			if (generation !== state.generation) return;
+			if (generation !== state.generation) return decided();
 			restoredFromReadableManifest = !digest.storeError;
 			if (digest.storeError || digest.results.length > 0 || digest.backgroundSessions.length > 0) {
 				state.digestSlot.set(buildRestoreDigest(digest, { generation, outcome: "decided" }));
@@ -172,8 +197,9 @@ export async function startPersistence({ pi, state, toolCtx, sessionKey }: Start
 		bindTerminalManifestWriter(sessionKey, writer);
 		// A corrupt manifest is left as it was (fail closed); a readable one is rewritten to the truth.
 		if (restoredFromReadableManifest) await writer.persistRestored();
+		state.onMonitorDurability();
 		state.ensurePersistence = null;
-		const self = { pid: process.pid, bootAtMs: processBootAtMs(), processStartedAtMs: ownProcessStartedAtMs() };
+		const self = { pid: process.pid, bootAtMs: await processBootAtMs(), processStartedAtMs: ownProcessStartedAtMs() };
 		// Housekeeping only: a failed sweep leaves the files for the next start to reclaim.
 		void sweepTerminalStateDir(dir, { self, keep: new Set([`${encoded}.lease`, `${encoded}.json`]) }).catch(
 			() => undefined,
@@ -235,7 +261,7 @@ export async function startPersistence({ pi, state, toolCtx, sessionKey }: Start
 		wait(lease.holder);
 	};
 
-	if (existsSync(createTerminalManifestStore(sessionManager).filePath)) return acquire().catch(retired);
+	if (hasManifest) return acquire().catch(retired);
 	// Nothing to restore: the lease and the recorder wait for the first real registration.
 	decided();
 	let binding: Promise<void> | null = null;
@@ -247,8 +273,12 @@ export async function startPersistence({ pi, state, toolCtx, sessionKey }: Start
 	};
 }
 
-/** session_shutdown (not reload): stop waiting, finish any restore, suspend and flush, release. */
-export async function stopPersistence(state: PersistenceState, sessionKey: string): Promise<void> {
+/**
+ * session_shutdown (not reload): stop waiting, finish any restore, suspend and flush, release. A graceful close
+ * (`closed`, oh-my-openagent#14313) records nothing to restore instead of suspending.
+ */
+export async function stopPersistence(state: PersistenceState, sessionKey: string, closed = false): Promise<void> {
+	state.finishDecision?.();
 	const keeper = state.keeper;
 	keeper?.stop();
 	state.keeper = null;
@@ -261,13 +291,13 @@ export async function stopPersistence(state: PersistenceState, sessionKey: strin
 	const writer = state.manifestWriter;
 	if (writer && state.bundle) await writer.observeMonitorState(state.bundle.monitors.snapshot());
 	detachPersistence(state, sessionKey);
-	if (writer) await writer.recordShutdown();
+	if (writer) await (closed ? writer.recordClosed() : writer.recordShutdown());
 	if (lease !== null) await releaseTerminalLease(lease);
-	decisions.get(sessionKey)?.resolve();
 }
 
 /** Detach the manifest recorder without writing (a reload keeps live state instead). */
 export function detachPersistence(state: PersistenceState, sessionKey: string | undefined): void {
+	state.finishDecision?.();
 	state.manifestWriter = null;
 	state.ensurePersistence = null;
 	state.recordedBackgroundIds.clear();

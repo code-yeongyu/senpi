@@ -92,9 +92,11 @@ function createHarness(options?: { withAuth?: boolean }): Harness {
 		cwd: process.cwd(),
 		isProjectTrusted: () => true,
 		sessionManager: {
+			getSessionId: () => "session-test",
 			getEntries: () => [],
 			getBranch: () => [],
 			reduceHistory: (reducer: HistoryReducer<unknown>) => reduceEntries([], reducer),
+			isProjectTrusted: () => true,
 		} as unknown as ExtensionContext["sessionManager"],
 		modelRegistry,
 		model,

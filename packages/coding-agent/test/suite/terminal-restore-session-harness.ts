@@ -62,6 +62,7 @@ export function createSessionGeneration(options: GenerationOptions): SessionGene
 		setActiveTools: (next: string[]) => {
 			activeTools = next;
 		},
+		isLoopRemote: () => false,
 	} as unknown as ExtensionAPI;
 	const ctx = {
 		cwd: options.cwd,
@@ -77,6 +78,7 @@ export function createSessionGeneration(options: GenerationOptions): SessionGene
 			getSessionFile: () => join(options.sessionDir, `${options.sessionId}.jsonl`),
 			getSessionDir: () => options.sessionDir,
 		},
+		isProjectTrusted: () => true,
 	} as unknown as ExtensionContext & { model: unknown };
 	return {
 		pi,

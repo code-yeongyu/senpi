@@ -1,5 +1,59 @@
 # Cache Keep-Alive Extension Changes
 
+## 2026-12-11 - The keep-alive keeps no copy of a reopened session's context (senpi#8528)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/cache-keepalive/index.ts`: `session_start` reads only the last assistant usage and timestamp from the built session context and stores nothing else; `lastMessages` stays undefined until a turn ends. A ping that fires before any turn builds the context when it fires.
+
+### Why
+
+- `session_start` stored a freshly built copy of the whole context, image data included, which a reopened session that ran no turn kept until it closed. A host that reopens many sessions held each context twice (senpi#8525, oh-my-openagent#16561).
+
+### Why an extension could not handle it
+
+- The copy was made by this builtin extension itself; the fix is in the extension, not in core.
+
+### Expected merge conflict zones
+
+- LOW: the `lastMessages` declaration, the `session_start` handler and the first lines of `ping` in `cache-keepalive/index.ts`.
+
+## 2026-11-06 - Keep-alive warms an opted-in Anthropic-compatible gateway (senpi#1248)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/cache-keepalive/index.ts`: `isWarmSupportedModel` calls the shared `supportsAnthropicCacheWarming()` from `@earendil-works/pi-ai` instead of the local `isAnthropicApiBaseUrl(model.baseUrl)` check, and the import list drops `isAnthropicApiBaseUrl`.
+
+### Why
+
+- The hostname-only check kept every gateway seat cold, so a session on an Anthropic-compatible proxy whose model sets `compat.supportsLongCacheRetention: true` never got a refreshing ping even though its requests do carry `cache_control` (senpi#1248).
+
+### Why an extension could not handle it
+
+- The builtin is the caller.
+
+### Expected merge conflict zones
+
+- LOW: the `@earendil-works/pi-ai` import block and `isWarmSupportedModel`.
+
+## 2026-10-27 - Keepalive authenticates as the session's account (senpi#3924)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/cache-keepalive/index.ts`: `getApiKeyAndHeaders` receives the session id.
+
+### Why
+
+- A pooled provider's flat entry is not an account. For a provider-managed pool it is the `<provider>-managed` sentinel with `expires: 0`, so a request that resolved it without a slot sent the sentinel to the token endpoint: every compaction on a pooled `chatgpt-subscription` failed with a 401 while the session's own turns, leased on the pinned slot, kept working.
+
+### Why an extension could not handle it
+
+- The builtin is the caller.
+
+### Expected merge conflict zones
+
+- LOW: the `getApiKeyAndHeaders` call.
+
 ## 2026-10-27 - The keep-alive ping splits the system prompt like the real request (senpi#4447)
 
 ### What changed

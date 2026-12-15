@@ -42,7 +42,9 @@ export function registerWorkspaceSourceResolver(): void {
 	if (!paths) throw new Error(`Source runtime requires compilerOptions.paths in ${tsconfigPath}`);
 
 	const aliases: SourceAlias[] = Object.entries(paths)
-		.filter(([pattern]) => pattern.startsWith("@earendil-works/"))
+		.filter(
+			([pattern]) => pattern.startsWith("@earendil-works/") || pattern.startsWith("@code-yeongyu/senpi-machine-ops"),
+		)
 		.map(([pattern, replacements]) => {
 			const wildcard = pattern.indexOf("*");
 			if (wildcard !== -1 && pattern.indexOf("*", wildcard + 1) !== -1) {
@@ -65,7 +67,10 @@ export function registerWorkspaceSourceResolver(): void {
 				if (wildcard === undefined) continue;
 				matchedPattern ??= alias.pattern;
 				for (const replacement of alias.replacements) {
-					const resolved = resolveSourcePath(repositoryRoot, replacement.replace("*", wildcard));
+					const resolved = resolveSourcePath(
+						repositoryRoot,
+						replacement.replace("*", () => wildcard),
+					);
 					if (resolved) return { url: pathToFileURL(resolved).href, shortCircuit: true };
 				}
 			}

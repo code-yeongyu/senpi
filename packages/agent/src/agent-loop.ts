@@ -10,6 +10,7 @@ import {
 	type AssistantRecord,
 	assistantRecords,
 	carryAssistantCapture,
+	clampThinkingLevel,
 	getAssistantCapture,
 	type Context,
 	type CursorExecResolvedCarrier,
@@ -20,12 +21,14 @@ import {
 	isCursorExecResolved,
 	isAssistantProgress,
 	normalizeContext,
+	sendsTransportKeepAlives,
 	type SystemMessage,
 	supportsAllowedToolChoice,
 	type Tool,
 	type ToolResultMessage,
 	type ToolStateChanges,
 	type TranscriptContext,
+	usageAtPush,
 	validateToolArguments,
 } from "@earendil-works/pi-ai";
 import {
@@ -41,8 +44,17 @@ import { type InternalLoopConfig, internalProgressSink } from "./internal-events
 import { getDefaultStreamFn, withEmptyAssistantRecovery } from "./stream-fn.ts";
 import { createTransportLiveness, StreamKeepAliveTimeoutError, type TransportLiveness } from "./stream-keepalive.ts";
 import { prepareAgentToolCallArguments } from "./tool-arguments.ts";
-import { resolveCallTool, withToolNameCorrection } from "./tool-name-alias.ts";
-import type { ToolHost } from "./execution/tool-host.ts";
+import { StreamTransportSilentError, type TransportSilenceWatch, watchTransportSilence } from "./transport-silence.ts";
+import { withToolNameCorrection } from "./tool-name-alias.ts";
+import { runBody } from "./execution/prepared/executor-body.ts";
+import { createPreparedToolHost } from "./execution/prepared/pipeline-prepared.ts";
+import { BatchStoreMissingError, PreflightCarryMissingError, type ToolHost } from "./execution/tool-host.ts";
+import {
+	createErrorToolResult,
+	createToolResultMessage,
+	emitToolExecutionEnd,
+	emitToolResultMessage,
+} from "./execution/tool-outcome-events.ts";
 import type {
 	AgentContext,
 	AgentEvent,
@@ -211,13 +223,13 @@ export class StreamStartTimeoutError extends Error {
 async function runLoop(
 	initialContext: AgentContext,
 	newMessages: AgentMessage[],
-	initialConfig: AgentLoopConfig,
+	initialConfig: InternalLoopConfig,
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
 ): Promise<void> {
 	let currentContext = initialContext;
-	let config: AgentLoopConfig = {
+	let config: InternalLoopConfig = {
 		...initialConfig,
 		executionScope: initialConfig.executionScope ?? { id: crypto.randomUUID(), root: "" },
 	};
@@ -251,6 +263,8 @@ async function runLoop(
 	};
 	// Check for steering messages at start (user may have typed while waiting)
 	let pendingMessages: AgentMessage[] = await drainSteering();
+	// Follow-ups an error-ended run parked are taken here, so this run writes them even if its request fails.
+	if (pendingMessages.length === 0 && config.takeFollowUpsAtStart) pendingMessages = await drainFollowUp();
 
 	// Outer loop: continues when queued follow-up messages arrive after agent would stop
 	while (true) {
@@ -341,6 +355,7 @@ async function runLoop(
 				newMessages.push(result);
 				toolResults.push(result);
 			}
+			if (config.commitStep) await config.commitStep({ message, providerToolResults });
 
 			if (shouldTerminateAssistantTurn(message)) {
 				// Hard exit: the decision is ignored, but the hook still sees the finished turn before turn_end.
@@ -469,6 +484,20 @@ async function runLoop(
 	await emit({ type: "agent_end", messages: newMessages });
 }
 
+/**
+ * The level a request is sent at. Thinking-off reaches a model whose ladder has no `off` (a thinking-only
+ * model such as Kimi K3.1 Pro) when a level is carried over from another model; that model rejects the
+ * request, so it is raised to the model's lowest supported level instead (omo#12316).
+ */
+function sendableReasoning(
+	model: AgentLoopConfig["model"],
+	reasoning: AgentLoopConfig["reasoning"],
+): AgentLoopConfig["reasoning"] {
+	if (reasoning !== undefined || !model.reasoning) return reasoning;
+	const level = clampThinkingLevel(model, "off");
+	return level === "off" ? undefined : level;
+}
+
 /** Apply a `prepareNextTurn` or `prepareRequest` update to the loop config for this and later requests. */
 function applyLoopUpdate(config: AgentLoopConfig, update: AgentRequestUpdate): AgentLoopConfig {
 	return {
@@ -570,10 +599,11 @@ function withToolChanges(message: SystemMessage, { toolsAdded, toolsRemoved }: T
 
 /**
  * senpi#2095: a model that accepts an allowed-tools restriction receives every declared tool plus the
- * callable subset by name; any other model receives the callable tools alone, as before.
+ * callable subset by name; any other model receives the callable tools alone, as before. Admission estimates
+ * read the same selection so they count exactly the schemas the request sends (senpi#3159).
  */
-function providerTools(
-	context: AgentContext,
+export function providerTools(
+	context: Pick<AgentContext, "tools" | "declaredTools">,
 	model: AgentLoopConfig["model"] | undefined,
 ): Pick<Context, "tools" | "activeToolNames"> {
 	const declaredTools = context.declaredTools;
@@ -612,6 +642,12 @@ export async function buildProviderContext(
  * Stream an assistant response from the LLM.
  * This is where AgentMessage[] gets transformed to Message[] for the LLM.
  */
+/** The partial as its event saw it: the provider keeps writing usage while subscribers run (senpi#8230). */
+function snapshotAtPush(event: object, partial: AssistantMessage): AssistantMessage {
+	const usage = usageAtPush(event);
+	return usage ? { ...partial, usage } : { ...partial };
+}
+
 async function streamAssistantResponse(
 	context: AgentContext,
 	config: InternalLoopConfig,
@@ -649,6 +685,7 @@ async function streamAssistantResponse(
 	// request down itself (idle timeout), not only when the caller aborts.
 	const requestAbortController = new AbortController();
 	const liveness = createTransportLiveness(normalizeTimeoutMs(config.streamKeepAliveTimeoutMs));
+	let silence: TransportSilenceWatch | undefined;
 	let detachCallerAbort: (() => void) | undefined;
 	if (signal !== undefined) {
 		if (signal.aborted) {
@@ -675,14 +712,25 @@ async function streamAssistantResponse(
 		const resolvedApiKey =
 			(config.getApiKey ? await preStream.run(config.getApiKey(config.model.provider)) : undefined) || config.apiKey;
 
+		const reasoning = sendableReasoning(config.model, config.reasoning);
+		const requestSilence = watchTransportSilence({
+			timeoutMs: sendsTransportKeepAlives(config.model)
+				? normalizeTimeoutMs(config.transportSilenceTimeoutMs)
+				: undefined,
+			onExpire: (error) => requestAbortController.abort(error),
+			onStatus: config.onTransportSilence,
+		});
+		silence = requestSilence;
 		responseTiming.requested();
 		const response = await preStream.run(
 			streamFunction(config.model, llmContext, {
 				...config,
+				reasoning,
 				streamKind: "main",
 				apiKey: resolvedApiKey,
 				signal: requestAbortController.signal,
 				onTransportActivity: () => {
+					requestSilence.activity();
 					liveness.noteActivity();
 					config.onTransportActivity?.();
 				},
@@ -708,7 +756,7 @@ async function streamAssistantResponse(
 			},
 		);
 		// Record the requested level, whichever stream function answered.
-		const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
+		const result = async () => Object.assign(await response.result(), { thinkingLevel: reasoning ?? "off" });
 
 		// Without an internal listener the loop reads the public stream exactly as before: no records, no carriers.
 		const sink = config[internalProgressSink];
@@ -724,109 +772,104 @@ async function streamAssistantResponse(
 			normalizeTimeoutMs(config.streamStartTimeoutMs),
 			liveness,
 		);
-		try {
-			while (true) {
-				const next = await eventReader.next();
-				if (next.done) break;
-				const event = next.value;
-				if (isAssistantProgress(event)) {
-					await sink?.(event);
-					continue;
-				}
-				switch (event.type) {
-					case "start":
-						responseTiming.started();
+		while (true) {
+			const next = await eventReader.next();
+			if (next.done) break;
+			requestSilence.activity();
+			const event = next.value;
+			if (isAssistantProgress(event)) {
+				await sink?.(event);
+				continue;
+			}
+			switch (event.type) {
+				case "start":
+					responseTiming.started();
+					partialMessage = event.partial;
+					context.messages.push(partialMessage);
+					addedPartial = true;
+					await emit(
+						carryAssistantCapture(event, {
+							type: "message_start",
+							message: snapshotAtPush(event, partialMessage),
+							streaming: true,
+						}),
+					);
+					break;
+
+				case "text_start":
+				case "text_delta":
+				case "text_end":
+				case "thinking_start":
+				case "thinking_delta":
+				case "thinking_end":
+				case "toolcall_start":
+				case "toolcall_delta":
+				case "toolcall_end":
+					if (partialMessage) {
 						partialMessage = event.partial;
-						context.messages.push(partialMessage);
-						addedPartial = true;
+						responseTiming.observe(event);
+						let timingProgress: AssistantProgress | undefined;
+						if (
+							event.type === "thinking_start" ||
+							event.type === "thinking_delta" ||
+							event.type === "thinking_end"
+						) {
+							let timing = thinkingTiming.get(event.contentIndex);
+							if (event.type === "thinking_start" && timing === undefined) {
+								timing = { startedAt: Date.now() };
+								thinkingTiming.set(event.contentIndex, timing);
+							}
+							if (event.type === "thinking_end" && timing !== undefined) timing.endedAt = Date.now();
+							const block = partialMessage.content[event.contentIndex];
+							if (block?.type === "thinking" && timing !== undefined) {
+								block.startedAt = timing.startedAt;
+								if (timing.endedAt !== undefined) block.endedAt = timing.endedAt;
+								// Stamped after provider capture: it amends this event's seed or end block, so it follows it.
+								if (getAssistantCapture(event) && event.type !== "thinking_delta")
+									timingProgress = Object.freeze({
+										type: "message_block_metadata",
+										contentIndex: event.contentIndex,
+										...timing,
+									});
+							}
+						}
+						context.messages[context.messages.length - 1] = partialMessage;
 						await emit(
 							carryAssistantCapture(event, {
-								type: "message_start",
-								message: { ...partialMessage },
-								streaming: true,
+								type: "message_update",
+								assistantMessageEvent: event,
+								message: snapshotAtPush(event, partialMessage),
 							}),
 						);
-						break;
-
-					case "text_start":
-					case "text_delta":
-					case "text_end":
-					case "thinking_start":
-					case "thinking_delta":
-					case "thinking_end":
-					case "toolcall_start":
-					case "toolcall_delta":
-					case "toolcall_end":
-						if (partialMessage) {
-							partialMessage = event.partial;
-							responseTiming.observe(event);
-							let timingProgress: AssistantProgress | undefined;
-							if (
-								event.type === "thinking_start" ||
-								event.type === "thinking_delta" ||
-								event.type === "thinking_end"
-							) {
-								let timing = thinkingTiming.get(event.contentIndex);
-								if (event.type === "thinking_start" && timing === undefined) {
-									timing = { startedAt: Date.now() };
-									thinkingTiming.set(event.contentIndex, timing);
-								}
-								if (event.type === "thinking_end" && timing !== undefined) timing.endedAt = Date.now();
-								const block = partialMessage.content[event.contentIndex];
-								if (block?.type === "thinking" && timing !== undefined) {
-									block.startedAt = timing.startedAt;
-									if (timing.endedAt !== undefined) block.endedAt = timing.endedAt;
-									// Stamped after provider capture: it amends this event's seed or end block, so it follows it.
-									if (getAssistantCapture(event) && event.type !== "thinking_delta")
-										timingProgress = Object.freeze({
-											type: "message_block_metadata",
-											contentIndex: event.contentIndex,
-											...timing,
-										});
-								}
-							}
-							context.messages[context.messages.length - 1] = partialMessage;
-							await emit(
-								carryAssistantCapture(event, {
-									type: "message_update",
-									assistantMessageEvent: event,
-									message: { ...partialMessage },
-								}),
-							);
-							if (timingProgress) await sink?.(timingProgress);
-						}
-						break;
-
-					case "done":
-					case "error": {
-						const finalMessage = settleStopReason(normalizeTerminalAssistantMessage(await result(), event));
-						stampTiming(finalMessage);
-						if (addedPartial) {
-							context.messages[context.messages.length - 1] = finalMessage;
-						} else {
-							context.messages.push(finalMessage);
-						}
-						if (!addedPartial) {
-							await emit(
-								carryAssistantCapture(
-									event,
-									{
-										type: "message_start",
-										message: { ...finalMessage },
-									},
-									finalMessage,
-								),
-							);
-						}
-						await emit(
-							carryAssistantCapture(event, { type: "message_end", message: finalMessage }, finalMessage),
-						);
-						return { message: finalMessage, providerToolResults };
+						if (timingProgress) await sink?.(timingProgress);
 					}
+					break;
+
+				case "done":
+				case "error": {
+					const finalMessage = settleStopReason(normalizeTerminalAssistantMessage(await result(), event));
+					stampTiming(finalMessage);
+					if (addedPartial) {
+						context.messages[context.messages.length - 1] = finalMessage;
+					} else {
+						context.messages.push(finalMessage);
+					}
+					if (!addedPartial) {
+						await emit(
+							carryAssistantCapture(
+								event,
+								{
+									type: "message_start",
+									message: { ...finalMessage },
+								},
+								finalMessage,
+							),
+						);
+					}
+					await emit(carryAssistantCapture(event, { type: "message_end", message: finalMessage }, finalMessage));
+					return { message: finalMessage, providerToolResults };
 				}
 			}
-		} finally {
-			eventReader.dispose();
 		}
 
 		const finalMessage = settleStopReason(await result());
@@ -879,6 +922,7 @@ async function streamAssistantResponse(
 			signal?.aborted === true &&
 			(error instanceof StreamStartTimeoutError ||
 				error instanceof StreamKeepAliveTimeoutError ||
+				error instanceof StreamTransportSilentError ||
 				isStreamIdleTimeoutError(error) ||
 				error === signal.reason);
 		const finalMessage = createTerminalFailureAssistantMessage(
@@ -897,16 +941,14 @@ async function streamAssistantResponse(
 		await emit({ type: "message_end", message: finalMessage });
 		return { message: finalMessage, providerToolResults };
 	} finally {
+		silence?.dispose();
 		requestAbortController.abort();
 		detachCallerAbort?.();
 	}
 }
 
-const ABORTED = Symbol("aborted");
-
 type AssistantEventReader = {
 	next(): Promise<IteratorResult<AssistantRecord>>;
-	dispose(): void;
 };
 
 const MAX_ABORT_REASON_CHARS = 500;
@@ -1023,21 +1065,6 @@ function createAssistantEventReader(
 	let sawFirstEvent = false;
 	// Provider silence since the last public event: internal progress records re-arm neither bound.
 	let silentMs = 0;
-	let removeAbortListener: (() => void) | undefined;
-	let abortPromise: Promise<typeof ABORTED> | undefined;
-
-	if (signal !== undefined) {
-		if (signal.aborted) {
-			abortPromise = Promise.resolve(ABORTED);
-		} else {
-			abortPromise = new Promise<typeof ABORTED>((resolve) => {
-				const abortHandler = () => resolve(ABORTED);
-				signal.addEventListener("abort", abortHandler, { once: true });
-				removeAbortListener = () => signal.removeEventListener("abort", abortHandler);
-			});
-		}
-	}
-
 	return {
 		next: async () => {
 			if (signal?.aborted) {
@@ -1058,7 +1085,6 @@ function createAssistantEventReader(
 				iterator,
 				readTimeoutMs === undefined ? undefined : Math.max(1, readTimeoutMs - silentMs),
 				makeTimeoutError,
-				abortPromise,
 				onIdleTimeout,
 				stream,
 				signal,
@@ -1074,7 +1100,6 @@ function createAssistantEventReader(
 			}
 			return result;
 		},
-		dispose: () => removeAbortListener?.(),
 	};
 }
 
@@ -1082,13 +1107,12 @@ async function readNextAssistantEvent(
 	iterator: AsyncIterator<AssistantRecord>,
 	idleTimeoutMs: number | undefined,
 	makeTimeoutError: (timeoutMs: number) => Error,
-	abortPromise: Promise<typeof ABORTED> | undefined,
 	onIdleTimeout?: (error: Error) => void,
 	stream?: Pick<AssistantMessageEventStream, "hasPendingLocalWork">,
 	signal?: AbortSignal,
 	keepAlive?: { liveness: TransportLiveness; windowMs: number },
 ): Promise<IteratorResult<AssistantRecord>> {
-	if (idleTimeoutMs === undefined && abortPromise === undefined) {
+	if (idleTimeoutMs === undefined && signal === undefined) {
 		return iterator.next();
 	}
 
@@ -1096,14 +1120,26 @@ async function readNextAssistantEvent(
 	let settled = false;
 
 	return new Promise<IteratorResult<AssistantRecord>>((resolve, reject) => {
+		// One listener per read, removed when the read settles: racing every read against one promise that only abort
+		// settles left a reaction holding each streamed event for the whole turn (oh-my-openagent#16561).
+		const onAbort = (): void => {
+			closeAssistantIterator(iterator);
+			settle(() => reject(abortError(signal?.reason)));
+		};
 		const settle = (complete: () => void): void => {
 			if (settled) return;
 			settled = true;
 			if (timeout !== undefined) {
 				clearTimeout(timeout);
 			}
+			signal?.removeEventListener("abort", onAbort);
 			complete();
 		};
+		if (signal?.aborted) {
+			onAbort();
+			return;
+		}
+		signal?.addEventListener("abort", onAbort, { once: true });
 
 		if (idleTimeoutMs !== undefined) {
 			const onIdleDeadline = () => {
@@ -1131,16 +1167,8 @@ async function readNextAssistantEvent(
 			timeout = setTimeout(onIdleDeadline, idleTimeoutMs);
 		}
 
-		const next = abortPromise ? Promise.race([iterator.next(), abortPromise]) : iterator.next();
-		void next.then(
-			(result) => {
-				if (result === ABORTED) {
-					closeAssistantIterator(iterator);
-					settle(() => reject(abortError(signal?.reason)));
-					return;
-				}
-				settle(() => resolve(result));
-			},
+		void iterator.next().then(
+			(result) => settle(() => resolve(result)),
 			(error: unknown) => settle(() => reject(error)),
 		);
 	});
@@ -1202,225 +1230,35 @@ async function executeToolCalls(
 	const toolCalls = assistantMessage.content.filter(
 		(c): c is AgentToolCall => c.type === "toolCall" && !isCursorExecResolved(c as CursorExecResolvedCarrier),
 	);
-	const host: ToolHost = config.toolHost ?? {
-		execute: async (call, options) => {
-			// Only yield when a witness sink is configured and returns a promise: an unconditional `await` adds a
-			// microtask per call and reorders lifecycle vs message events against today's fused path (EQ E03).
-			const recordWitness = options.recordWitness;
-			if (recordWitness) {
-				for (const raw of call.calls) {
-					const pending = recordWitness({ pipeline: "legacy", toolCallId: raw.id });
-					if (pending) await pending;
-				}
-			}
-			return call.mode === "sequential"
-				? executeToolCallsSequential(
-						currentContext,
-						assistantMessage,
-						toolCalls,
-						config,
-						options.signal,
-						options.emit,
-					)
-				: executeToolCallsParallel(
-						currentContext,
-						assistantMessage,
-						toolCalls,
-						config,
-						options.signal,
-						options.emit,
-					);
-		},
-	};
+	const host: ToolHost = config.toolHost ?? defaultToolHost();
 	return host.execute(
 		{
 			scope: config.executionScope ?? { id: crypto.randomUUID(), root: "" },
 			calls: toolCalls,
 			mode: config.toolExecution ?? "parallel",
+			turn: `${assistantMessage.timestamp}:${assistantMessage.responseId ?? ""}`,
 		},
-		{ signal, emit, recordWitness: config.onExecutionPipeline },
+		{
+			signal,
+			emit,
+			recordWitness: config.onExecutionPipeline,
+			local: { context: currentContext, assistantMessage },
+			...(config.messageRecorded === undefined ? {} : { recorded: config.messageRecorded }),
+		},
 	);
+
+	function defaultToolHost(): ToolHost {
+		if (config.batchStoreFactory === undefined) throw new BatchStoreMissingError();
+		const afterToolFreeze = config.afterToolFreeze;
+		if (afterToolFreeze === undefined) throw new PreflightCarryMissingError();
+		return createPreparedToolHost({ ...config, afterToolFreeze }, config.batchStoreFactory);
+	}
 }
 
 type ExecutedToolCallBatch = {
 	messages: ToolResultMessage[];
 	terminate: boolean;
 };
-
-async function executeToolCallsSequential(
-	currentContext: AgentContext,
-	assistantMessage: AssistantMessage,
-	toolCalls: AgentToolCall[],
-	config: AgentLoopConfig,
-	signal: AbortSignal | undefined,
-	emit: AgentEventSink,
-): Promise<ExecutedToolCallBatch> {
-	const finalizedCalls: FinalizedToolCallOutcome[] = [];
-	const messages: ToolResultMessage[] = [];
-
-	for (const toolCall of toolCalls) {
-		const tool = await resolveCallTool(currentContext, toolCall, config);
-		await emit({
-			type: "tool_execution_start",
-			toolCallId: toolCall.id,
-			toolName: tool?.name ?? toolCall.name,
-			args: toolCall.arguments,
-		});
-
-		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, tool, config, signal);
-		let finalized: FinalizedToolCallOutcome;
-		if (preparation.kind === "immediate") {
-			finalized = {
-				toolCall: preparation.toolCall,
-				result: preparation.result,
-				isError: preparation.isError,
-			};
-		} else {
-			const executed = await executePreparedToolCall(
-				preparation,
-				signal,
-				emitToolExecutionUpdate(preparation.toolCall, emit),
-			);
-			finalized = await finalizeExecutedToolCall(
-				currentContext,
-				assistantMessage,
-				preparation,
-				executed,
-				config,
-				signal,
-			);
-		}
-
-		await emitToolExecutionEnd(finalized, emit);
-		const toolResultMessage = createToolResultMessage(finalized);
-		await emitToolResultMessage(toolResultMessage, emit);
-		finalizedCalls.push(finalized);
-		messages.push(toolResultMessage);
-
-		if (signal?.aborted) {
-			break;
-		}
-	}
-
-	return {
-		messages,
-		terminate: shouldTerminateToolBatch(finalizedCalls),
-	};
-}
-
-async function executeToolCallsParallel(
-	currentContext: AgentContext,
-	assistantMessage: AssistantMessage,
-	toolCalls: AgentToolCall[],
-	config: AgentLoopConfig,
-	signal: AbortSignal | undefined,
-	emit: AgentEventSink,
-): Promise<ExecutedToolCallBatch> {
-	const finalizedCalls: Promise<FinalizedToolCallOutcome>[] = [];
-	const preparedCalls: Array<{
-		preparation: PreparedToolCall | ImmediateToolCallOutcome;
-		isSequential: boolean;
-		dependencies: Promise<FinalizedToolCallOutcome>[];
-	}> = [];
-	let lastSequentialCall: Promise<FinalizedToolCallOutcome> | undefined;
-	let currentParallelWave: Promise<FinalizedToolCallOutcome>[] = [];
-
-	for (const toolCall of toolCalls) {
-		const tool = await resolveCallTool(currentContext, toolCall, config);
-		await emit({
-			type: "tool_execution_start",
-			toolCallId: toolCall.id,
-			toolName: tool?.name ?? toolCall.name,
-			args: toolCall.arguments,
-		});
-
-		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, tool, config, signal);
-		const isSequential = isSequentialToolCall(currentContext, preparation.toolCall);
-		const dependencies = isSequential
-			? [...(lastSequentialCall ? [lastSequentialCall] : []), ...currentParallelWave]
-			: lastSequentialCall
-				? [lastSequentialCall]
-				: [];
-
-		preparedCalls.push({ preparation, isSequential, dependencies });
-
-		if (isSequential) {
-			// Dependencies are assigned in the second phase after all preflight hooks
-			// have completed, so a later preflight abort vetoes every execution.
-			lastSequentialCall = undefined;
-			currentParallelWave = [];
-		} else {
-			currentParallelWave.push(Promise.resolve(undefined as never));
-		}
-
-		if (signal?.aborted) {
-			break;
-		}
-	}
-
-	let previousSequential: Promise<FinalizedToolCallOutcome> | undefined;
-	let previousWave: Promise<FinalizedToolCallOutcome>[] = [];
-	for (const { preparation, isSequential } of preparedCalls) {
-		const dependencies = isSequential
-			? [...(previousSequential ? [previousSequential] : []), ...previousWave]
-			: previousSequential
-				? [previousSequential]
-				: [];
-		const finalizedCall = (async () => {
-			await Promise.all(dependencies);
-			const finalized = signal?.aborted
-				? { toolCall: preparation.toolCall, result: createErrorToolResult("Operation aborted"), isError: true }
-				: await runPreparedToolCall(currentContext, assistantMessage, preparation, config, signal, emit);
-			await emitToolExecutionEnd(finalized, emit);
-			return finalized;
-		})();
-		finalizedCalls.push(finalizedCall);
-		if (isSequential) {
-			previousSequential = finalizedCall;
-			previousWave = [];
-		} else previousWave.push(finalizedCall);
-	}
-	const orderedFinalizedCalls = await Promise.all(finalizedCalls);
-	const messages: ToolResultMessage[] = [];
-	for (const finalized of orderedFinalizedCalls) {
-		const toolResultMessage = createToolResultMessage(finalized);
-		await emitToolResultMessage(toolResultMessage, emit);
-		messages.push(toolResultMessage);
-	}
-
-	return {
-		messages,
-		terminate: shouldTerminateToolBatch(orderedFinalizedCalls),
-	};
-}
-
-async function runPreparedToolCall(
-	currentContext: AgentContext,
-	assistantMessage: AssistantMessage,
-	preparation: PreparedToolCall | ImmediateToolCallOutcome,
-	config: AgentLoopConfig,
-	signal: AbortSignal | undefined,
-	emit: AgentEventSink,
-): Promise<FinalizedToolCallOutcome> {
-	if (preparation.kind === "immediate") {
-		return {
-			toolCall: preparation.toolCall,
-			result: preparation.result,
-			isError: preparation.isError,
-		};
-	}
-
-	const executed = await executePreparedToolCall(
-		preparation,
-		signal,
-		emitToolExecutionUpdate(preparation.toolCall, emit),
-	);
-	return finalizeExecutedToolCall(currentContext, assistantMessage, preparation, executed, config, signal);
-}
-
-function isSequentialToolCall(currentContext: AgentContext, toolCall: AgentToolCall): boolean {
-	return currentContext.tools?.find((tool) => tool.name === toolCall.name)?.executionMode === "sequential";
-}
 
 type PreparedToolCall = {
 	kind: "prepared";
@@ -1451,10 +1289,6 @@ export type ToolCallHooks = Pick<AgentLoopConfig, "beforeToolCall" | "afterToolC
 type ToolPreparationConfig = ToolCallHooks & Pick<AgentLoopConfig, "removedToolHints">;
 
 type ToolUpdateSink = (partialResult: AgentToolResult<any>) => Promise<void> | void;
-
-function shouldTerminateToolBatch(finalizedCalls: FinalizedToolCallOutcome[]): boolean {
-	return finalizedCalls.length > 0 && finalizedCalls.every((finalized) => finalized.result.terminate === true);
-}
 
 export interface PreparedAgentToolCall {
 	toolCall: AgentToolCall;
@@ -1583,34 +1417,10 @@ async function prepareResolvedToolCall(
 	}
 }
 
-/**
- * Resolves as soon as `signal` aborts, so a tool that never settles and never
- * observes its signal cannot pin the run forever. Without this the abort has no
- * wakeup once `execute()` is entered: no `agent_end`, the session never goes
- * idle, and every queued prompt parks behind the session work barrier while the
- * TUI shows "Running <tool>" with a dead ESC.
- */
-function abortReleasePromise(signal: AbortSignal | undefined): Promise<typeof ABORTED> | undefined {
-	if (signal === undefined) return undefined;
-	if (signal.aborted) return Promise.resolve(ABORTED);
-	return new Promise<typeof ABORTED>((resolve) => {
-		signal.addEventListener("abort", () => resolve(ABORTED), { once: true });
-	});
-}
-
-function emitToolExecutionUpdate(toolCall: AgentToolCall, emit: AgentEventSink): ToolUpdateSink {
-	return (partialResult) =>
-		emit({
-			type: "tool_execution_update",
-			toolCallId: toolCall.id,
-			toolName: toolCall.name,
-			args: toolCall.arguments,
-			partialResult,
-		});
-}
-
 /** Options for {@link runToolCall}. */
 export interface RunToolCallOptions extends ToolCallHooks {
+	/** Boundaries for callers recording nested-call stage timings. Immediate outcomes stay in preflight. */
+	onStage?: (stage: "execute" | "after") => void;
 	/** Tools the call resolves against. */
 	tools: readonly AgentTool<any>[];
 	/** Passed to the hooks as the message that issued the call. */
@@ -1637,44 +1447,10 @@ export async function runToolCall(toolCall: AgentToolCall, options: RunToolCallO
 	if (preparation.kind === "immediate") {
 		return { toolCall, result: preparation.result, isError: preparation.isError };
 	}
-	const executed = await executePreparedToolCall(preparation, signal, options.onUpdate ?? (() => {}));
+	options.onStage?.("execute");
+	const executed = await runBody(preparation, signal, options.onUpdate ?? (() => {}));
+	options.onStage?.("after");
 	return finalizeExecutedToolCall(context, assistantMessage, preparation, executed, options, signal);
-}
-
-async function executePreparedToolCall(
-	prepared: PreparedToolCall,
-	signal: AbortSignal | undefined,
-	onUpdate: ToolUpdateSink,
-): Promise<ExecutedToolCallOutcome> {
-	const updateEvents: Promise<void>[] = [];
-	let acceptingUpdates = true;
-
-	try {
-		const execution = prepared.tool.execute(prepared.toolCall.id, prepared.args as never, signal, (partialResult) => {
-			if (!acceptingUpdates) return;
-			updateEvents.push(Promise.resolve(onUpdate(partialResult)));
-		});
-		const abortRelease = abortReleasePromise(signal);
-		const settled = abortRelease ? await Promise.race([execution, abortRelease]) : await execution;
-		if (settled === ABORTED) {
-			void Promise.resolve(execution).catch(() => undefined);
-			acceptingUpdates = false;
-			await Promise.all(updateEvents);
-			return { result: createErrorToolResult("Tool execution aborted"), isError: true };
-		}
-		acceptingUpdates = false;
-		await Promise.all(updateEvents);
-		return { result: settled, isError: settled.isError === true };
-	} catch (error) {
-		acceptingUpdates = false;
-		await Promise.all(updateEvents);
-		return {
-			result: createErrorToolResult(error instanceof Error ? error.message : String(error)),
-			isError: true,
-		};
-	} finally {
-		acceptingUpdates = false;
-	}
 }
 
 async function finalizeExecutedToolCall(
@@ -1730,42 +1506,4 @@ async function finalizeExecutedToolCall(
 		result,
 		isError,
 	};
-}
-
-function createErrorToolResult(message: string): AgentToolResult<unknown> {
-	return {
-		content: [{ type: "text", text: message }],
-		details: {},
-	};
-}
-
-async function emitToolExecutionEnd(finalized: FinalizedToolCallOutcome, emit: AgentEventSink): Promise<void> {
-	await emit({
-		type: "tool_execution_end",
-		toolCallId: finalized.toolCall.id,
-		toolName: finalized.toolCall.name,
-		result: finalized.result,
-		isError: finalized.isError,
-	});
-}
-
-function createToolResultMessage(finalized: FinalizedToolCallOutcome): ToolResultMessage {
-	return {
-		role: "toolResult",
-		toolCallId: finalized.toolCall.id,
-		toolName: finalized.toolCall.name,
-		// Untyped tools (JS extensions) can return results without content; normalize
-		// so the null never enters session history or provider payloads.
-		content: finalized.result.content ?? [],
-		details: finalized.result.details,
-		usage: finalized.result.usage,
-		...(finalized.result.addedToolNames?.length ? { addedToolNames: finalized.result.addedToolNames } : {}),
-		isError: finalized.isError,
-		timestamp: Date.now(),
-	};
-}
-
-async function emitToolResultMessage(toolResultMessage: ToolResultMessage, emit: AgentEventSink): Promise<void> {
-	await emit({ type: "message_start", message: toolResultMessage });
-	await emit({ type: "message_end", message: toolResultMessage });
 }

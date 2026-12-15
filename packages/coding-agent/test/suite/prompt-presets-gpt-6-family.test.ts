@@ -2,6 +2,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { getModels, getProviders } from "@earendil-works/pi-ai/compat";
 import { describe, expect, it } from "vitest";
 import { getApplyPatchWireMode } from "../../src/core/extensions/builtin/gpt-apply-patch/index.ts";
+import { hasGpt62Signal } from "../../src/core/extensions/builtin/prompt-preset/matchers.ts";
 import {
 	type PromptPresetSettings,
 	resolvePreset,
@@ -32,13 +33,16 @@ function hasGpt6SolOrLunaCatalogSignal(model: Model<Api>): boolean {
 	return /(?:^|[/@:._-])gpt[._-]?6(?:[._-]\d+|\d)?[._-](?:sol|luna)(?:$|[/@:._-])/.test(searchable);
 }
 
+// GPT-6.2 rows resolve to their own preset (prompt-presets-gpt-6-2.test.ts owns that sweep).
 function getGpt6SolAndLunaCatalogModels(): Model<Api>[] {
-	return getProviders().flatMap((provider) => getModels(provider).filter(hasGpt6SolOrLunaCatalogSignal));
+	return getProviders().flatMap((provider) =>
+		getModels(provider).filter((model) => hasGpt6SolOrLunaCatalogSignal(model) && !hasGpt62Signal(model.id)),
+	);
 }
 
 // The OpenAI GPT-6 guide ships one set of prompting practices for Astra, 6.1 Sol, Sol and Luna
-// (developers.openai.com/api/docs/guides/latest-model), so the whole family renders the
-// gpt-6-astra preset. The preset name stays "gpt-6-astra" because settings.json already pins it.
+// (developers.openai.com/api/docs/guides/latest-model). They retain the gpt-6-astra preset name
+// because settings.json already pins it. Only base Astra switches to the read-first core.
 describe("GPT-6 Sol / 6.1 Sol / Luna prompt preset", () => {
 	it.each([
 		{ id: "gpt-6-sol", provider: "openai", api: "openai-responses" as const },
@@ -86,7 +90,7 @@ describe("GPT-6 Sol / 6.1 Sol / Luna prompt preset", () => {
 		},
 	);
 
-	it("renders the same prompt for Sol, 6.1 Sol and Luna as for Astra", () => {
+	it("keeps Sol, 6.1 Sol and Luna on the original core while Astra uses the compact core", () => {
 		// given
 		const options = {
 			cwd: "/repo",
@@ -104,9 +108,10 @@ describe("GPT-6 Sol / 6.1 Sol / Luna prompt preset", () => {
 		const luna = resolvePreset(createModel("gpt-6-luna"), AUTO, options);
 
 		// then
-		expect(sol?.prompt).toBe(astra?.prompt);
-		expect(sixOneSol?.prompt).toBe(astra?.prompt);
-		expect(luna?.prompt).toBe(astra?.prompt);
+		expect(sol?.prompt).toBeDefined();
+		expect(sixOneSol?.prompt).toBe(sol?.prompt);
+		expect(luna?.prompt).toBe(sol?.prompt);
+		expect(astra?.prompt).not.toBe(sol?.prompt);
 		expect(sol?.prompt).not.toMatch(/\bAstra\b/);
 	});
 

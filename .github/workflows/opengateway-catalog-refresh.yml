@@ -3,18 +3,27 @@ name: OpenGateway catalog refresh
 # Keeps packages/ai/src/providers/data/opengateway.json current with the gateway
 # (senpi#2552). Daily it regenerates only the OpenGateway catalog, and when the
 # catalog changed it opens (or updates) one refresh PR with a per-model summary
-# and a changelog fragment. It fails loudly when the gateway cannot be read, and when
-# a refresh PR has waited longer than MAX_STALE_DAYS, so a stale shipped catalog
-# is visible instead of silent. Release regeneration keeps the committed catalog on
-# a feed break (--keep-last-good-opengateway); this workflow is the alarm
-# (senpi#4067). Pull requests that touch the pipeline run the regeneration and
-# summary in dry-run mode.
+# and a changelog fragment, labels it for hosted CI and enables auto-merge, so it
+# lands once its required checks are green. A release never regenerates the catalog
+# (senpi#2287): it ships what main committed, so these PRs and model-catalog-refresh.yml
+# are the only way catalog data reaches main. It fails loudly when the gateway cannot
+# be read, and when a refresh PR has waited longer than MAX_STALE_DAYS, so a stale
+# shipped catalog is visible instead of silent. The whole-catalog refresh keeps the
+# committed OpenGateway catalog on a feed break (--keep-last-good-opengateway); this
+# workflow is the alarm (senpi#4067). Pull requests that touch the pipeline run the
+# regeneration and summary in dry-run mode.
+#
+# Runners (senpi#7894): `generate` installs and regenerates on InstaBox (GitHub-hosted Ubuntu for a fork pull request)
+# and hands the catalog change over as one binary patch with its sha256; on a pull request it is the dry run.
+# `publish`, the only job that holds the automation token, runs on a GitHub-hosted runner, installs nothing, checks the
+# patch against that sha256 and the catalog paths, applies it to the commit `generate` read, and opens or updates the
+# refresh PR.
 
 on:
   schedule:
     - cron: '23 1 * * *'
   workflow_dispatch:
-  # #3243: when main's catalog data moves (another refresh, a release regeneration), regenerate the
+  # #3243: when main's catalog data moves (the whole-catalog refresh or a hand change), regenerate the
   # refresh branch on top of it at once, so an open refresh PR never carries an older snapshot.
   push:
     branches: [main]
@@ -31,28 +40,33 @@ on:
 permissions:
   contents: read
 
+# A pull request's dry run is replaced by its newer push (senpi#8348); the scheduled, dispatched and main-push refresh
+# never cancels.
 concurrency:
   group: opengateway-catalog-refresh-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   REFRESH_BRANCH: automation/opengateway-catalog-refresh
   MAX_STALE_DAYS: '14'
 
 jobs:
-  # Pull requests run PR-controlled code, so their dry-run gets a read-only token.
-  dry-run:
-    name: Dry-run the OpenGateway catalog refresh
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+  # Pull requests run PR-controlled code here with a read-only token and no secret; only publish holds the push token.
+  generate:
+    name: Regenerate the OpenGateway catalog
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-medium' || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       contents: read
+    outputs:
+      changed: ${{ steps.summary.outputs.changed }}
+      base_sha: ${{ steps.package.outputs.base_sha }}
+      patch_sha256: ${{ steps.package.outputs.patch_sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || 'main' }}
           persist-credentials: false
 
       - name: Setup Node.js
@@ -87,58 +101,91 @@ jobs:
             --fragment "$RUNNER_TEMP/opengateway-fragment.md" >> "$GITHUB_OUTPUT"
           cat "$RUNNER_TEMP/opengateway-summary.md" >> "$GITHUB_STEP_SUMMARY"
 
-  refresh:
-    name: Regenerate the OpenGateway catalog
+      # The change leaves this job as one binary patch of the two files the refresh PR carries, plus its summary and
+      # fragment; the publish job applies it to base_sha, the commit read here, and refuses a patch whose sha256 differs.
+      - name: Package the catalog change
+        id: package
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/catalog-refresh"
+          mkdir -p "$out"
+          paths=(packages/ai/src/providers/data/opengateway.json packages/ai/src/providers/data/.manifest.json)
+          git add -A -- "${paths[@]}"
+          git diff --cached --binary -- "${paths[@]}" > "$out/catalog.patch"
+          for file in opengateway-fragment.md opengateway-summary.md; do
+            if [[ -f "$RUNNER_TEMP/$file" ]]; then cp "$RUNNER_TEMP/$file" "$out/"; fi
+          done
+          (cd "$out" && sha256sum -- * > SHA256SUMS)
+          echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "patch_sha256=$(sha256sum "$out/catalog.patch" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          echo "Catalog patch: $(wc -c < "$out/catalog.patch") bytes, sha256 $(sha256sum "$out/catalog.patch" | cut -d ' ' -f 1)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the catalog change
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: opengateway-catalog-refresh
+          path: ${{ runner.temp }}/catalog-refresh/
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Open or update the OpenGateway catalog refresh PR
+    needs: generate
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
+    # The push token does every write; this run's own token only lists open refresh PRs.
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+      pull-requests: read
     steps:
-      - name: Checkout
+      - name: Checkout the regenerated commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ needs.generate.outputs.base_sha }}
           persist-credentials: false
 
+      # Only the toolchain: publish-catalog-refresh.mjs and its imports use node built-ins alone, so nothing is installed.
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24'
-          cache: npm
+          package-manager-cache: false
 
-      - name: Install dependencies
-        run: npm ci --ignore-scripts
+      - name: Download the catalog change
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: opengateway-catalog-refresh
+          path: ${{ runner.temp }}/catalog-refresh
 
-      # --strict: a gateway, price-table, or models.dev outage fails this run instead of
-      # silently keeping yesterday's catalog.
-      - name: Regenerate the OpenGateway catalog
-        working-directory: packages/ai
-        run: npx tsx scripts/generate-models.ts --strict --providers opengateway
-
-      - name: Validate model data
-        working-directory: packages/ai
-        run: npx tsx scripts/check-model-data.ts
-
-      - name: Summarize catalog changes
-        id: summary
-        working-directory: packages/ai
+      - name: Check and apply the catalog patch
+        env:
+          EXPECTED_SHA256: ${{ needs.generate.outputs.patch_sha256 }}
         run: |
           set -euo pipefail
-          git show HEAD:packages/ai/src/providers/data/opengateway.json > "$RUNNER_TEMP/opengateway-before.json"
-          npx tsx scripts/opengateway-catalog-diff.ts \
-            --base "$RUNNER_TEMP/opengateway-before.json" \
-            --head src/providers/data/opengateway.json \
-            --markdown "$RUNNER_TEMP/opengateway-summary.md" \
-            --fragment "$RUNNER_TEMP/opengateway-fragment.md" >> "$GITHUB_OUTPUT"
-          cat "$RUNNER_TEMP/opengateway-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          cd "$RUNNER_TEMP/catalog-refresh"
+          sha256sum -c SHA256SUMS
+          actual="$(sha256sum catalog.patch | cut -d ' ' -f 1)"
+          if [[ -z "$EXPECTED_SHA256" || "$actual" != "$EXPECTED_SHA256" ]]; then
+            echo "::error::catalog.patch has sha256 ${actual}, the generate job reported '${EXPECTED_SHA256}'"
+            exit 1
+          fi
+          cd "$GITHUB_WORKSPACE"
+          if [[ -s "$RUNNER_TEMP/catalog-refresh/catalog.patch" ]]; then
+            outside="$(git apply --numstat "$RUNNER_TEMP/catalog-refresh/catalog.patch" | cut -f 3 \
+              | grep -vxE 'packages/ai/src/providers/data/(opengateway\.json|\.manifest\.json)' || true)"
+            if [[ -n "$outside" ]]; then
+              echo "::error::The catalog patch touches files outside the OpenGateway catalog: $outside"
+              exit 1
+            fi
+            git apply --binary "$RUNNER_TEMP/catalog-refresh/catalog.patch"
+          fi
 
-      - name: Open or update the refresh PR
+      - name: Open or update the refresh PR and enable auto-merge
         env:
           # A PAT is required: PRs pushed with GITHUB_TOKEN do not trigger the required CI checks.
           GH_TOKEN: ${{ secrets.UPSTREAM_AUTOMATION_TOKEN }}
-          CHANGED: ${{ steps.summary.outputs.changed }}
+          CHANGED: ${{ needs.generate.outputs.changed }}
         run: |
           set -euo pipefail
           if [[ -z "${GH_TOKEN}" ]]; then
@@ -146,9 +193,9 @@ jobs:
             exit 1
           fi
           node scripts/publish-catalog-refresh.mjs \
-            --fragment "$RUNNER_TEMP/opengateway-fragment.md" \
-            --summary "$RUNNER_TEMP/opengateway-summary.md" \
-            --title "fix(ai): refresh the OpenGateway model catalog" \
+            --fragment "$RUNNER_TEMP/catalog-refresh/opengateway-fragment.md" \
+            --summary "$RUNNER_TEMP/catalog-refresh/opengateway-summary.md" \
+            --title "fix(ai): refresh the OpenGateway model catalog" --auto-merge \
             -- packages/ai/src/providers/data/opengateway.json packages/ai/src/providers/data/.manifest.json
 
       - name: Fail when the shipped catalog has been stale too long

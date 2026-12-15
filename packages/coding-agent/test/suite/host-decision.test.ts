@@ -40,6 +40,11 @@ function profile(extensions: readonly string[]): RpcLaunchProfile {
 	return { profile_id: createHash("sha256").update(JSON.stringify(core)).digest("hex"), core };
 }
 
+function withoutDiscovery(base: RpcLaunchProfile): RpcLaunchProfile {
+	const core = { ...base.core, no_extensions: true } as const;
+	return { profile_id: createHash("sha256").update(JSON.stringify(core)).digest("hex"), core };
+}
+
 function client(overrides: Partial<HostDecisionClient> = {}): HostDecisionClient {
 	return {
 		protocolVersion: HOST_PROTOCOL_VERSION,
@@ -159,6 +164,76 @@ const rows: readonly Row[] = [
 		host: host({ launch_profile: profile([OMO_PLUGIN, MEMBER_BUNDLE]) }),
 		policy: "upgrade",
 		expected: { action: "reuse", reason: "compatible", upgradeable: true, warning: "profile_narrower_attached" },
+	},
+	{
+		name: "newer engine, same list but discovery off, host discovers -> refuse:profile_isolation_unmet, never attached",
+		client: client({ identity: identity("2026.9.18"), launchProfile: withoutDiscovery(profile([OMO_PLUGIN])) }),
+		host: host(),
+		policy: "upgrade",
+		expected: { action: "refuse", reason: "profile_isolation_unmet", upgradeable: false },
+	},
+	{
+		name: "an attach-only client that requires no discovery, host discovers -> refuse:profile_isolation_unmet",
+		client: client({ launchProfile: undefined, requiresNoExtensions: true }),
+		host: host(),
+		policy: "never",
+		expected: { action: "refuse", reason: "profile_isolation_unmet", upgradeable: false },
+	},
+	{
+		name: "requires no discovery, policy fallback with a different engine -> still refuse, never a looser host",
+		client: client({ identity: identity("2026.9.18"), requiresNoExtensions: true }),
+		host: host(),
+		policy: "fallback",
+		expected: { action: "refuse", reason: "profile_isolation_unmet", upgradeable: false },
+	},
+	{
+		name: "requires no discovery, host reports no launch profile -> refuse, isolation cannot be proven",
+		client: client({ launchProfile: undefined, requiresNoExtensions: true }),
+		host: host({ launch_profile: undefined }),
+		policy: "never",
+		expected: { action: "refuse", reason: "profile_isolation_unmet", upgradeable: false },
+	},
+	{
+		name: "requires no discovery on win32, host discovers -> refuse, attach-only is not an exception",
+		client: client({ launchProfile: withoutDiscovery(profile([OMO_PLUGIN])), platform: "win32" }),
+		host: host(),
+		policy: "upgrade",
+		expected: { action: "refuse", reason: "profile_isolation_unmet", upgradeable: false },
+	},
+	{
+		name: "requires no discovery, host runs without it -> reuse, no warning",
+		client: client({ identity: identity("2026.9.16-3"), launchProfile: withoutDiscovery(profile([OMO_PLUGIN])) }),
+		host: host({ launch_profile: withoutDiscovery(profile([OMO_PLUGIN])) }),
+		policy: "upgrade",
+		expected: { action: "reuse", reason: "compatible", upgradeable: true },
+	},
+	{
+		name: "an attach-only client with discovery on, host runs without it -> reuse, loading less is not refused",
+		client: client({ launchProfile: undefined }),
+		host: host({ launch_profile: withoutDiscovery(profile([OMO_PLUGIN])) }),
+		policy: "never",
+		expected: { action: "reuse", reason: "compatible", upgradeable: true, warning: "profile_mismatch_attached" },
+	},
+	{
+		name: "newer engine with discovery on, host with it off -> reuse, a handoff would reopen its sessions with discovery",
+		client: client({ identity: identity("2026.9.18") }),
+		host: host({ launch_profile: withoutDiscovery(profile([OMO_PLUGIN])) }),
+		policy: "upgrade",
+		expected: { action: "reuse", reason: "compatible", upgradeable: true, warning: "profile_mismatch_attached" },
+	},
+	{
+		name: "newer engine, both without discovery -> handoff:newer_engine, the successor keeps the isolation",
+		client: client({ identity: identity("2026.9.18"), launchProfile: withoutDiscovery(profile([OMO_PLUGIN])) }),
+		host: host({ launch_profile: withoutDiscovery(profile([OMO_PLUGIN])) }),
+		policy: "upgrade",
+		expected: { action: "handoff", reason: "newer_engine", upgradeable: true },
+	},
+	{
+		name: "same engine with discovery on, isolated host's install gone -> reuse, never replaced by a discovering one",
+		client: client({ identity: identity("2026.9.16-3") }),
+		host: host({ launch_profile: withoutDiscovery(profile([OMO_PLUGIN])), installPresent: false }),
+		policy: "upgrade",
+		expected: { action: "reuse", reason: "compatible", upgradeable: true, warning: "profile_mismatch_attached" },
 	},
 	{
 		name: "a client with no launch spec never hands off -> reuse with a profile warning",
@@ -281,6 +356,14 @@ const rows: readonly Row[] = [
 		},
 	},
 	{
+		// senpi#7040: a desktop runtime on engine 2026.11.18 handed a compiled omo 5.1.78 host ([5,1,78,0,0]) down.
+		name: "a CalVer client never supersedes a host whose ordinal is an omo version -> reuse",
+		client: client({ identity: identity("2026.11.18") }),
+		host: host({ engineVersion: "5.1.78", engineOrdinal: identity("5.1.78").ordinal }),
+		policy: "upgrade",
+		expected: { action: "reuse", reason: "compatible", upgradeable: true },
+	},
+	{
 		name: "a host that reports no ordinal is uncomparable -> reuse",
 		client: client({ identity: identity("2026.9.18") }),
 		host: host({ engineOrdinal: undefined, engineVersion: undefined, launch_profile: undefined }),
@@ -293,6 +376,36 @@ const rows: readonly Row[] = [
 		host: host(),
 		policy: "upgrade",
 		expected: { action: "reuse", reason: "compatible", upgradeable: true, warning: "profile_mismatch_attached" },
+	},
+	// senpi#7086: another install of the same engine never displaces a host whose own install is still on disk, so two live
+	// installs cannot hand the host back and forth; once the serving install is gone, a present one replaces it.
+	{
+		name: "same engine, the serving install still present -> reuse",
+		client: client({ identity: identity("2026.9.16-3"), launchProfile: profile(PLUGIN_SET_B) }),
+		host: host({ launch_profile: profile(PLUGIN_SET_A), installPresent: true }),
+		policy: "upgrade",
+		expected: { action: "reuse", reason: "compatible", upgradeable: true },
+	},
+	{
+		name: "same engine, the serving install removed -> handoff:install_gone",
+		client: client({ identity: identity("2026.9.16-3"), launchProfile: profile(PLUGIN_SET_B) }),
+		host: host({ launch_profile: profile(PLUGIN_SET_A), installPresent: false }),
+		policy: "upgrade",
+		expected: { action: "handoff", reason: "install_gone", upgradeable: true },
+	},
+	{
+		name: "the serving install removed, but the client may not upgrade -> reuse",
+		client: client({ identity: identity("2026.9.16-3"), launchProfile: profile(PLUGIN_SET_B) }),
+		host: host({ launch_profile: profile(PLUGIN_SET_A), installPresent: false }),
+		policy: "never",
+		expected: { action: "reuse", reason: "compatible", upgradeable: true },
+	},
+	{
+		name: "the serving install removed, but the client runs an older engine -> reuse",
+		client: client({ identity: identity("2026.9.16"), launchProfile: profile(PLUGIN_SET_B) }),
+		host: host({ launch_profile: profile(PLUGIN_SET_A), installPresent: false }),
+		policy: "upgrade",
+		expected: { action: "reuse", reason: "compatible", upgradeable: true },
 	},
 ];
 
@@ -308,5 +421,21 @@ describe("decideHostAction", () => {
 			"session_context",
 			"session_kind",
 		]);
+	});
+
+	// senpi#7086: two live installs of one build alternating ensure never hand the host over.
+	it("two present installs of one build alternating ensure decide reuse every time", () => {
+		const installs = [profile(PLUGIN_SET_A), profile(PLUGIN_SET_B)];
+		let serving = installs[0];
+		for (let round = 0; round < 6; round++) {
+			const asking = installs[(round + 1) % 2];
+			const decision = decideHostAction(
+				client({ identity: identity("2026.9.16-3"), launchProfile: asking }),
+				host({ launch_profile: serving, installPresent: true }),
+				"upgrade",
+			);
+			expect(decision.action).toBe("reuse");
+			if (decision.action === "handoff") serving = asking;
+		}
 	});
 });

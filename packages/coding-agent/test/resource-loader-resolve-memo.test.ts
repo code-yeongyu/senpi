@@ -142,7 +142,9 @@ describe("DefaultResourceLoader package resolution memo", () => {
 			vi.stubEnv("HOME", scratch);
 			mkdirSync(join(cwd, ".git"));
 			const project = join(cwd, CONFIG_DIR_NAME);
-			const skill = (name: string) => `---\nname: ${name}\ndescription: Project skill behind trust.\n---\n`;
+			// allowed-tools makes each skill one that waits for trust; a text-only skill loads untrusted (senpi#8422).
+			const skill = (name: string) =>
+				`---\nname: ${name}\ndescription: Project skill behind trust.\nallowed-tools: Bash\n---\n`;
 			writeFile(join(cwd, ".agents", "skills", "agents-skill", "SKILL.md"), skill("agents-skill"));
 			writeFile(join(project, "skills", "project-skill", "SKILL.md"), skill("project-skill"));
 			writeFile(join(project, "extensions", "project-ext.ts"), "export default function () {}\n");
@@ -194,14 +196,20 @@ describe("DefaultResourceLoader package resolution memo", () => {
 			const loader = makeTrustLoader(false);
 			await loader.reload({
 				resolveProjectTrust: ({ extensionsResult }) =>
-					resolveProjectTrusted({ cwd, trustStore, extensionsResult, projectTrustContext: noPromptContext }),
+					resolveProjectTrusted({
+						cwd,
+						agentDir,
+						trustStore,
+						extensionsResult,
+						projectTrustContext: noPromptContext,
+					}),
 			});
 			const prompt = buildSystemPrompt({ cwd, skills: loader.getSkills().skills });
 			return { resources: projectResources(loader), prompt };
 		};
 
 		it("loads a trusted project's resources, .agents/skills included, with no project settings file", async () => {
-			new ProjectTrustStore(agentDir).set(cwd, true);
+			await new ProjectTrustStore(agentDir).set(cwd, true);
 
 			const { resources, prompt } = await startUp();
 
@@ -210,7 +218,7 @@ describe("DefaultResourceLoader package resolution memo", () => {
 		});
 
 		it("loads none of an untrusted project's resources", async () => {
-			new ProjectTrustStore(agentDir).set(cwd, false);
+			await new ProjectTrustStore(agentDir).set(cwd, false);
 
 			const { resources, prompt } = await startUp();
 
@@ -222,7 +230,7 @@ describe("DefaultResourceLoader package resolution memo", () => {
 			const trusted = makeTrustLoader(true);
 			await trusted.reload();
 			expect(projectResources(trusted)).toEqual(ALL);
-			new ProjectTrustStore(agentDir).set(cwd, false);
+			await new ProjectTrustStore(agentDir).set(cwd, false);
 
 			const { resources, prompt } = await startUp();
 

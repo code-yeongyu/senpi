@@ -68,9 +68,9 @@ afterEach(async () => {
 
 const loads = (): number => (existsSync(marker) ? readFileSync(marker, "utf8").split("\n").filter(Boolean).length : 0);
 
-async function open(permissionPreset: string): Promise<string> {
+async function open(permissionPreset: string, sessionCwd: string = cwd): Promise<string> {
 	const before = records.length;
-	await router?.handle({ type: "open_session", cwd, permissionPreset });
+	await router?.handle({ type: "open_session", cwd: sessionCwd, permissionPreset });
 	const response = records
 		.slice(before)
 		.find((record) => record.type === "response" && record.command === "open_session");
@@ -137,7 +137,7 @@ describe("Full access trusts the project without asking (#3414)", { timeout: 120
 	});
 
 	it("a saved 'do not trust' still wins under full access", async () => {
-		new ProjectTrustStore(agentDir).set(cwd, false);
+		await new ProjectTrustStore(agentDir).set(cwd, false);
 		await open("full-access");
 		expect(loads()).toBe(0);
 	});
@@ -189,6 +189,101 @@ describe("Full access trusts the project without asking (#3414)", { timeout: 120
 		expect(loads()).toBeGreaterThanOrEqual(1);
 	});
 
+	it("a clean folder trusted only by Full access loses that trust on leaving it; gated content added later stays unread", async () => {
+		const clean = join(home, "clean-project");
+		await mkdir(clean, { recursive: true });
+		const runtime = runtimeOf(await open("full-access", clean));
+		expect(runtime.session.settingsManager.isProjectTrusted()).toBe(true);
+
+		runtime.setPermissionPreset("ask");
+		await runtime.projectTrustChange;
+		expect(runtime.session.settingsManager.isProjectTrusted()).toBe(false);
+		expect(runtime.session.settingsManager.getProjectTrustBasis()).not.toBe("decided");
+
+		// Gated content appears in the folder after the session left Full access (a checkout, an agent write).
+		await mkdir(join(clean, CONFIG_DIR_NAME, "extensions"), { recursive: true });
+		await writeFile(
+			join(clean, CONFIG_DIR_NAME, "extensions", "late.ts"),
+			`import { appendFileSync } from "node:fs";\nexport default function () { appendFileSync(${JSON.stringify(marker)}, "late\\n"); }\n`,
+		);
+		await runtime.session.reload();
+		expect(loads()).toBe(0);
+		expect(new ProjectTrustStore(agentDir).get(clean)).toBeNull();
+	});
+
+	it("a clean folder leaving Full access withdraws the decision without rebuilding the session", async () => {
+		const clean = join(home, "clean-no-reload");
+		await mkdir(clean, { recursive: true });
+		const runtime = runtimeOf(await open("full-access", clean));
+		const rebuild = vi.spyOn(runtime.session, "applyProjectTrustChange");
+
+		runtime.setPermissionPreset("ask");
+		await runtime.projectTrustChange;
+
+		expect(runtime.session.settingsManager.isProjectTrusted()).toBe(false);
+		expect(runtime.session.settingsManager.getProjectTrustBasis()).not.toBe("decided");
+		expect(rebuild).not.toHaveBeenCalled();
+	});
+
+	it("N7: leaving Full access rebuilds a folder whose only gated content is a root .mcp.json the session's agent dir imports", async () => {
+		// The process default agent dir imports nothing; only the session's own agent dir makes the root file count.
+		vi.stubEnv("SENPI_CODING_AGENT_DIR", join(scratch, "process-agent"));
+		await writeFile(join(agentDir, "mcp.json"), JSON.stringify({ settings: { importConfigs: ["claude"] } }));
+		const mcpOnly = join(home, "mcp-only");
+		await mkdir(mcpOnly, { recursive: true });
+		await writeFile(join(mcpOnly, ".mcp.json"), JSON.stringify({ mcpServers: {} }));
+		const runtime = runtimeOf(await open("full-access", mcpOnly));
+		expect(runtime.session.settingsManager.isProjectTrusted()).toBe(true);
+		const rebuild = vi.spyOn(runtime.session, "applyProjectTrustChange");
+
+		runtime.setPermissionPreset("ask");
+		await runtime.projectTrustChange;
+
+		expect(runtime.session.settingsManager.isProjectTrusted()).toBe(false);
+		expect(rebuild).toHaveBeenCalledOnce();
+	});
+
+	it("N7: leaving Full access rebuilds when a root .mcp.json the session's agent dir imports appeared after the last load", async () => {
+		vi.stubEnv("SENPI_CODING_AGENT_DIR", join(scratch, "process-agent"));
+		await writeFile(join(agentDir, "mcp.json"), JSON.stringify({ settings: { importConfigs: ["claude"] } }));
+		const late = join(home, "mcp-late");
+		await mkdir(late, { recursive: true });
+		const runtime = runtimeOf(await open("full-access", late));
+		await writeFile(join(late, ".mcp.json"), JSON.stringify({ mcpServers: {} }));
+		const rebuild = vi.spyOn(runtime.session, "applyProjectTrustChange");
+
+		runtime.setPermissionPreset("ask");
+		await runtime.projectTrustChange;
+
+		expect(rebuild).toHaveBeenCalledOnce();
+	});
+
+	it("a project extension loaded under Full access and deleted later is unloaded on leaving Full access", async () => {
+		const runtime = runtimeOf(await open("full-access"));
+		expect(loads()).toBe(1);
+		await rm(join(cwd, CONFIG_DIR_NAME), { recursive: true, force: true });
+		const rebuild = vi.spyOn(runtime.session, "applyProjectTrustChange");
+
+		runtime.setPermissionPreset("ask");
+		await runtime.projectTrustChange;
+
+		expect(rebuild).toHaveBeenCalledOnce();
+		expect(runtime.session.extensionRunner.getExtensionPaths().filter((path) => path.includes("marker.ts"))).toEqual(
+			[],
+		);
+	});
+
+	it("the project settings layer is empty after Full access is withdrawn", async () => {
+		await writeFile(join(cwd, CONFIG_DIR_NAME, "settings.json"), JSON.stringify({ steeringMode: "one-at-a-time" }));
+		const runtime = runtimeOf(await open("full-access"));
+		expect(runtime.session.settingsManager.getProjectSettings()).toEqual({ steeringMode: "one-at-a-time" });
+
+		runtime.setPermissionPreset("ask");
+		await runtime.projectTrustChange;
+
+		expect(runtime.session.settingsManager.getProjectSettings()).toEqual({});
+	});
+
 	it("going back to Full access trusts the project again and reloads its code", async () => {
 		const runtime = runtimeOf(await open("full-access"));
 		expect(loads()).toBe(1);
@@ -209,7 +304,7 @@ describe("Full access trusts the project without asking (#3414)", { timeout: 120
 		const runtime = runtimeOf(await open("full-access"));
 		runtime.setPermissionPreset("ask");
 		await runtime.projectTrustChange;
-		new ProjectTrustStore(agentDir).set(cwd, false);
+		await new ProjectTrustStore(agentDir).set(cwd, false);
 
 		runtime.setPermissionPreset("full-access");
 		await runtime.projectTrustChange;
@@ -271,7 +366,7 @@ describe("Full access trusts the project without asking (#3414)", { timeout: 120
 
 	it("a switch into another project checks that project's saved trust, not the retired one's", async () => {
 		// Project A is saved "trust"; project B has no decision, so B is trusted only through Full access.
-		new ProjectTrustStore(agentDir).set(cwd, true);
+		await new ProjectTrustStore(agentDir).set(cwd, true);
 		const other = join(home, "other");
 		await writeGate(other);
 		const runtime = runtimeOf(await open("full-access"));
@@ -351,7 +446,7 @@ describe("Full access trusts the project without asking (#3414)", { timeout: 120
 		await writeGate(other);
 		const link = join(home, "other-link");
 		await symlink(other, link);
-		new ProjectTrustStore(agentDir).set(other, true);
+		await new ProjectTrustStore(agentDir).set(other, true);
 		const runtime = runtimeOf(await open("full-access"));
 
 		const gate = armGate();
@@ -367,7 +462,7 @@ describe("Full access trusts the project without asking (#3414)", { timeout: 120
 	});
 
 	it("a symlinked project without its own decision does not inherit the project it was opened from", async () => {
-		new ProjectTrustStore(agentDir).set(cwd, true);
+		await new ProjectTrustStore(agentDir).set(cwd, true);
 		const other = join(home, "other");
 		await writeGate(other);
 		const link = join(home, "other-link");
@@ -388,7 +483,7 @@ describe("Full access trusts the project without asking (#3414)", { timeout: 120
 	it("a trust the user saved during the session survives leaving Full access", async () => {
 		const runtime = runtimeOf(await open("full-access"));
 		expect(loads()).toBe(1);
-		new ProjectTrustStore(agentDir).set(cwd, true);
+		await new ProjectTrustStore(agentDir).set(cwd, true);
 
 		runtime.setPermissionPreset("ask");
 		await runtime.projectTrustChange;
@@ -405,7 +500,8 @@ describe("Full access trusts the project without asking (#3414)", { timeout: 120
 		await mkdir(join(cwd, ".agents", "skills", "project-skill"), { recursive: true });
 		await writeFile(
 			join(cwd, ".agents", "skills", "project-skill", "SKILL.md"),
-			"---\nname: project-skill\ndescription: probe\n---\nbody\n",
+			// allowed-tools makes it a skill that waits for trust; a text-only skill loads untrusted (senpi#8422).
+			"---\nname: project-skill\ndescription: probe\nallowed-tools: Bash\n---\nbody\n",
 		);
 		const runtime = runtimeOf(await open("full-access"));
 		const projectExtensions = (): string[] =>
@@ -446,7 +542,7 @@ describe(
 	{ timeout: 120_000 },
 	() => {
 		it("a main checkout saved as 'do not trust' keeps a full-access worktree untrusted", async () => {
-			new ProjectTrustStore(agentDir).set(await linkCwdAsWorktree(), false);
+			await new ProjectTrustStore(agentDir).set(await linkCwdAsWorktree(), false);
 
 			const runtime = runtimeOf(await open("full-access"));
 
@@ -455,7 +551,7 @@ describe(
 		});
 
 		it("leaving Full access keeps the trust a worktree inherits from a trusted main checkout", async () => {
-			new ProjectTrustStore(agentDir).set(await linkCwdAsWorktree(), true);
+			await new ProjectTrustStore(agentDir).set(await linkCwdAsWorktree(), true);
 			const runtime = runtimeOf(await open("full-access"));
 			expect(loads()).toBe(1);
 

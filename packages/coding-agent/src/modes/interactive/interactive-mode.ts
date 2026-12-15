@@ -36,6 +36,7 @@ import {
 	type Component,
 	Container,
 	decodeKittyPrintable,
+	encodeProgramStatus,
 	fuzzyFilter,
 	getCapabilities,
 	hyperlink,
@@ -43,6 +44,7 @@ import {
 	Markdown,
 	matchesKey,
 	outerKittyGraphicsMode,
+	type ProgramStatus,
 	SelectList,
 	Spacer,
 	sanitizeTerminalLabel,
@@ -98,8 +100,15 @@ import { collectEntriesForBranchSummary } from "../../core/compaction/branch-sum
 import { findExtensionStackMatches } from "../../core/crash-log.ts";
 import { AssistantEditError, assistantTextEquals } from "../../core/edited-assistant-message.ts";
 import { subscribeProviderAccountEvents } from "../../core/extensions/builtin/anthropic-subscription/account-events.ts";
+import {
+	getSessionClaudeAccountPin,
+	resolveClaudeAccountPin,
+} from "../../core/extensions/builtin/anthropic-subscription/account-command.ts";
+import { loadAnthropicSubscriptionProviderSettingsFromDisk } from "../../core/extensions/builtin/anthropic-subscription/settings.ts";
+import { registerTranscriptFigures } from "../../core/memory-report/memory-report-registry.ts";
 import { formatAccountFailoverNotice } from "./account-failover-notice.ts";
 import {
+	askUserAnswerDetails,
 	askUserAnswerDisplayText,
 	formatUserMessage,
 	showsPartialAnswers,
@@ -119,11 +128,24 @@ import type {
 	UserBashEventResult,
 	WorkingIndicatorOptions,
 } from "../../core/extensions/index.ts";
+import {
+	describeExtensionError,
+	displayDebugLogPath,
+	type ExtensionFailure,
+} from "../../core/extensions/error-notice.ts";
 import { buildNoticeBox, type NoticeLine, type NoticeSpec } from "../../core/extensions/notice/index.ts";
 import type { QuestionRequest, QuestionResponse, SystemPromptChangeEvent } from "../../core/extensions/types.ts";
 import { emitUserActivity } from "../../core/extensions/user-activity.ts";
 import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/footer-data-provider.ts";
-import { sessionHolderWarning } from "../../core/foreign-session-holders.ts";
+import {
+	admitSessionHolders,
+	describeSessionHolders,
+	SESSION_HOLDER_LOOKUP_FAILED,
+	type SessionAdmission,
+	sessionHolderWarning,
+	stopSessionHolders,
+	takeOverRefusal,
+} from "../../core/foreign-session-holders.ts";
 import { appendUncaughtCrashLog, appendUnhandledRejectionLog } from "../../core/hidden-stdout-log.ts";
 import { buildHighReasoningWarning } from "../../core/high-reasoning-warning.ts";
 import { configureHttpDispatcher, formatHttpIdleTimeoutMs } from "../../core/http-dispatcher.ts";
@@ -131,8 +153,9 @@ import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.t
 import { isManualContinueSubmission } from "../../core/manual-continue.ts";
 import { attachMcpGrantPresentation } from "../../core/mcp-grant-presentations.ts";
 import { registerMcpMrtrPresentation } from "../../core/mcp-mrtr-presentations.ts";
-import { markMcpFormPresented, type McpFormBinding } from "../../core/mcp-form-types.ts";
-import { registerLocalMcpPresenter } from "./mcp-local-presenter.ts";
+import { markMcpFormPresented } from "../../core/mcp-form-types.ts";
+import { type LocalMcpPresenter, registerLocalMcpPresenter } from "./mcp-local-presenter.ts";
+import { raceTerminalSecretInput } from "./terminal-sealed-secrets.ts";
 import { createCompactionSummaryMessage, createCustomMessage } from "../../core/messages.ts";
 import type { ModelChangeOrigin } from "../../core/model-change-origin.ts";
 import {
@@ -145,13 +168,20 @@ import {
 	type ScopedModel,
 } from "../../core/model-resolver.ts";
 import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
+import { customModelCommand } from "./custom-model-command.ts";
 import { formatProviderFailure } from "../../core/provider-failure.ts";
 import { failureAlreadyDescribed, headNoticeShownElsewhere } from "./provider-error-description.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
+import { describeFallbackExhaustion } from "../../core/retry-fallback/exhaustion.ts";
 import { usageLimitCause } from "../../core/retry-fallback/usage-limit.ts";
 import { formatMissingSessionCwdPrompt, MissingSessionCwdError } from "../../core/session-cwd.ts";
 import { createSessionLogger, type SessionLogger } from "../../core/session-log.ts";
-import { type SessionEntry, SessionManager, sessionEntryToContextMessages } from "../../core/session-manager.ts";
+import {
+	getSessionContextEntryId,
+	type SessionEntry,
+	SessionManager,
+	sessionEntryToContextMessages,
+} from "../../core/session-manager.ts";
 import type { FullscreenExitOutput, QuietStartup, TuiMode } from "../../core/settings-manager.ts";
 import { checkGhAuth, uploadSecretGist } from "../../core/share/share-gh.ts";
 import { currentShareRedactionContext } from "../../core/share/share-redaction.ts";
@@ -183,13 +213,14 @@ import { getPiUserAgent } from "../../utils/pi-user-agent.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import { checkForNewPiVersion, getReleaseChangelogUrl } from "../../utils/version-check.ts";
-import { abortedMessageForRendering, unrunToolCallText } from "./aborted-error-label.ts";
+import { abortedMessageForRendering, isCompactionPause, unrunToolCallText } from "./aborted-error-label.ts";
 import { createChatViewport } from "./chat-viewport.ts";
 import {
 	type CompactionQueuedMessage,
 	transferCompactionQueue,
 	waitForPromptDisposition,
 } from "./compaction-queue-transfer.ts";
+import { afterFirstRender } from "./components/after-first-render.ts";
 import { ArminComponent } from "./components/armin.ts";
 import { getAskUserAnswerHeaders, parseAskUserAnswerFrame } from "./components/ask-user-answer-chip.ts";
 import { matchesAskUserAnswerKey } from "./components/ask-user-answer-key.ts";
@@ -241,6 +272,7 @@ import {
 	DEFAULT_TAIL_BUDGET,
 	DEFAULT_WARM_CHUNK_SIZE,
 	defaultHistoryMarker,
+	type TranscriptViewport,
 } from "./components/progressive-transcript-container.ts";
 import { builtInMessageRenderer } from "./components/remote-delivery-message.ts";
 import { ScopedModelsSelectorComponent } from "./components/scoped-models-selector.ts";
@@ -259,13 +291,14 @@ import {
 import { ThemedText } from "./components/themed-text.ts";
 import { ThinkingSelectorComponent } from "./components/thinking-selector.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
+import type { TranscriptRunSource, TranscriptSegment } from "./components/transcript-run.ts";
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
 import { insertProgrammaticComposerInput, observeComposerActivity } from "./composer-user-activity.ts";
 import { expandEditorSubmission, expandSubmittedText, transferEditorContent } from "./editor-paste-transfer.ts";
-import { formatExtensionErrorHeadline, sanitizeTuiErrorMessage } from "./extension-error-format.ts";
+import { extensionErrorNoticeSpec, sanitizeTuiErrorMessage } from "./extension-error-format.ts";
 import { editFileInExternalEditor, editInExternalEditor } from "./external-editor.ts";
 import { GrokChrome, type InteractiveChrome, type InteractiveFooter } from "./grok/chrome.ts";
 import {
@@ -287,8 +320,14 @@ import {
 	type ResourceScopeGroups,
 	type ScopedResource,
 } from "./loaded-resource-scopes.ts";
-import { describeLoginFailure, type LoginFailureNotice } from "./login-outcome.ts";
-import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
+import { getConfigValueEnvVarNames, isCommandConfigValue } from "../../core/resolve-config-value.ts";
+import { verifyApiKey } from "../../core/verify-api-key.ts";
+import { describeApiKeyVerification, describeLoginFailure, type LoginFailureNotice } from "./login-outcome.ts";
+import {
+	describeModelRefreshErrors,
+	refreshModelCatalogs,
+	refreshModelCatalogsOnRequest,
+} from "./model-catalog-refresh.ts";
 import {
 	liveModelChangeNotice,
 	type ModelChangeNotice,
@@ -298,18 +337,23 @@ import {
 import { getModelSearchText } from "./model-search.ts";
 import { PAUSE_STATUS_KEY, pauseFooterText, resumeCommandTarget } from "./pause-footer.ts";
 import {
+	episodeOwnsFailure,
 	isNetworkProviderError,
-	isNetworkProviderMessage,
 	isRetryableProviderError,
+	isRetryableProviderMessage,
 	ProviderErrorPresentation,
 } from "./provider-error-presentation.ts";
+import { providerErrorReason } from "./provider-error-reason.ts";
+import { ProviderWaitStatus } from "./provider-wait-status.ts";
 import { replayAssistantTools } from "./replay-assistant-tools.ts";
 import { interactiveErrorText } from "./required-compaction-wording.ts";
 import { allScopeSessions, chooseResumePath, currentScopeSessions } from "./resume-rebind.ts";
 import { isRiskyMainModel, RISKY_MAIN_MODEL_WARNING } from "./risky-main-model-warning.ts";
+import { ProgramResumeReporter, programResumeTarget } from "./program-resume-reporter.ts";
 import { maybeShowRuntimeNotice } from "./runtime-notice-presenter.ts";
 import { type SubmissionTicket, TuiSessionControlHost } from "./session-control-host.ts";
 import type { TuiControlContext } from "./session-control-lifecycle.ts";
+import type { PresenterAccountAuthority } from "../rpc/mcp-presenter-account.ts";
 import { formatSessionFailureInfo } from "./session-failure-info.ts";
 import { DEFAULT_SMOOTH_FPS, StreamingRevealController } from "./streaming-reveal.ts";
 import {
@@ -375,6 +419,21 @@ interface WorkingStatusEditor extends EditorComponent {
 function adoptDefaultEditorActions(defaultEditor: CustomEditor, editor: EditorComponent): void {
 	if (editor === defaultEditor || !("actionHandlers" in editor) || !(editor.actionHandlers instanceof Map)) return;
 	for (const [action, handler] of defaultEditor.actionHandlers) editor.actionHandlers.set(action, handler);
+}
+
+/**
+ * Run a submission parked during startup once the real submit path is installed (senpi#5731). The person
+ * already pressed Enter, so the parked text is submitted unless they edited it since. A free function, like
+ * `adoptDefaultEditorActions`, so `init()` gains no new `this` dependency.
+ */
+export function replayStartupSubmission(
+	parked: { readonly text: string; readonly details?: EditorSubmitDetails } | undefined,
+	editor: Pick<EditorComponent, "getText" | "setText">,
+	defaultEditor: { onSubmit?: (text: string, details?: EditorSubmitDetails) => void | Promise<void> } | undefined,
+): void {
+	if (parked === undefined || editor.getText() !== parked.text) return;
+	editor.setText("");
+	void defaultEditor?.onSubmit?.(parked.text, parked.details);
 }
 
 function isWorkingStatusEditor(editor: EditorComponent): editor is WorkingStatusEditor {
@@ -468,6 +527,136 @@ type RenderSessionItem =
 	| CompactionCostNotice
 	| ModelChangeNotice;
 
+/**
+ * UI updates of one interactive mode, each applied after the one queued before it (senpi#3968). The session hands its
+ * events to listeners without awaiting them, and applying one can await a session read: without this queue a later
+ * event, or a transcript rerender started meanwhile, would render before an earlier one finished.
+ */
+const queuedUiUpdates = new WeakMap<object, Promise<void>>();
+
+/** The session the update reads was closed (disposed, or its extension generation retired) while it waited. */
+function isClosedSessionError(error: unknown): boolean {
+	return (
+		error instanceof Error && (error.name === "SessionDisposedError" || error.name === "StaleExtensionContextError")
+	);
+}
+
+function applyInOrder(owner: object, update: () => Promise<void>): Promise<void> {
+	const applied = (queuedUiUpdates.get(owner) ?? Promise.resolve()).then(update).catch((error: unknown) => {
+		// Nothing is left to render for a session that closed during the update's read; any other failure propagates.
+		if (!isClosedSessionError(error)) throw error;
+	});
+	// The next update waits for this one to settle either way; the caller still observes this one's failure.
+	queuedUiUpdates.set(
+		owner,
+		applied.then(
+			() => undefined,
+			() => undefined,
+		),
+	);
+	return applied;
+}
+
+/** A replay segment may close at an assistant message once it holds this many entries (see `renderSessionItems`). */
+const REPLAY_SEGMENT_ENTRIES = 60;
+
+/** Entry ids of the notices `sessionEntryItemsOf` derives from entries; messages carry theirs (`getSessionContextEntryId`). */
+const derivedItemEntryIds = new WeakMap<object, string>();
+
+/** The chat items of session entries, for the initial load and the rebuilds after compaction or a settings change. */
+function sessionEntryItemsOf(entries: readonly SessionEntry[]): RenderSessionItem[] {
+	return entries.flatMap((entry): RenderSessionItem[] => {
+		if (entry.type === "custom") {
+			return [entry];
+		}
+		if (entry.type === "model_change") {
+			const notice = replayedModelChangeNotice(entry);
+			if (notice !== undefined) derivedItemEntryIds.set(notice, entry.id);
+			return notice === undefined ? [] : [notice];
+		}
+		const messages = sessionEntryToContextMessages(entry);
+		if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage && messages.length > 0) {
+			const notice: CompactionCostNotice = { type: "compaction_cost", kind: entry.type, usage: entry.usage };
+			derivedItemEntryIds.set(notice, entry.id);
+			return [...messages, notice];
+		}
+		return messages;
+	});
+}
+
+/**
+ * The assistant message shows text before its first tool call: its first row is never an exploration detail, so it
+ * closes any exploration group and a replay segment may start there without splitting one.
+ */
+function headShowsText(message: AssistantMessage): boolean {
+	for (const block of message.content) {
+		if (block.type === "toolCall") return false;
+		if (block.type === "text" && block.text.trim() !== "") return true;
+	}
+	return false;
+}
+
+/** The session entry a transcript item was read from, when it was read from one. */
+function transcriptItemEntryId(item: RenderSessionItem): string | undefined {
+	if (isCustomSessionEntry(item)) return item.id;
+	if (isCompactionCostNotice(item) || isModelChangeNotice(item)) return derivedItemEntryIds.get(item);
+	return getSessionContextEntryId(item);
+}
+
+/**
+ * Transcript children the replay path built from session entries, from a user message on, and the replay state at
+ * that start: enough to build the same children from the same entries again (see `rebuildTranscriptRun`). It holds
+ * entry ids, never their content.
+ */
+class ReplaySegment implements TranscriptRunSource {
+	readonly entryIds: readonly string[];
+	/** The transcript had children before the segment, so a user message there is preceded by a spacer. */
+	readonly chatHadChildren: boolean;
+	/** `copilotToolLimitNoticeSessionId` when the segment started: that once-per-session notice was already shown. */
+	readonly copilotNoticeSessionId: string | undefined;
+	/** The segment's children while they are mounted; dropped once they are released. */
+	children: Component[] | undefined;
+
+	constructor(
+		entryIds: readonly string[],
+		chatHadChildren: boolean,
+		copilotNoticeSessionId: string | undefined,
+		children: Component[],
+	) {
+		this.entryIds = entryIds;
+		this.chatHadChildren = chatHadChildren;
+		this.copilotNoticeSessionId = copilotNoticeSessionId;
+		this.children = children;
+	}
+
+	get entryCount(): number {
+		return this.entryIds.length;
+	}
+}
+
+/** A replay segment while its items are built; `rebuildable` turns false at anything a rebuild would not repeat. */
+type ReplaySegmentDraft = {
+	readonly start: number;
+	readonly entryIds: string[];
+	readonly chatHadChildren: boolean;
+	readonly copilotNoticeSessionId: string | undefined;
+	rebuildable: boolean;
+};
+
+/**
+ * The entries before `message`'s own. The UI applies events in order, so a message_end can reach its handler after the
+ * message was persisted; what the message is compared against must not include the message itself.
+ */
+function entriesBefore(entries: readonly SessionEntry[], message: AssistantMessage): SessionEntry[] {
+	const own = entries.findIndex(
+		(entry) =>
+			entry.type === "message" &&
+			entry.message.role === "assistant" &&
+			entry.message.timestamp === message.timestamp,
+	);
+	return own === -1 ? [...entries] : entries.slice(0, own);
+}
+
 function isModelChangeNotice(item: RenderSessionItem): item is ModelChangeNotice {
 	return "type" in item && item.type === "model_change_notice";
 }
@@ -489,6 +678,9 @@ const DEFAULT_WORKING_STATUS_REFRESH_INTERVAL_MS = 600;
 const DEFAULT_WORKING_STATUS_MESSAGE_ANIMATION_INTERVAL_MS = 32;
 const LARGE_SESSION_WORKING_STATUS_REFRESH_INTERVAL_MS = 60_000;
 const LARGE_SESSION_WORKING_STATUS_MESSAGE_INTERVAL_MS = 1_000;
+// A hook gets a status row only once it has run this long, so the many hooks that finish in a few ms never add a
+// line for one frame and shift the transcript (senpi#8259).
+const TOOL_HOOK_STATUS_VISIBILITY_DELAY_MS = 400;
 const FALLBACK_STATUS_KEY = "fallback";
 const RGB_FOREGROUND_PATTERN = /\x1b\[38;2;(\d+);(\d+);(\d+)m/;
 
@@ -884,6 +1076,8 @@ async function attachClipboardImage(
 export interface InteractiveModeOptions {
 	/** Opt in to host-issued MCP form authority; ordinary terminal forms remain the default. */
 	mcpPresenterEnforcement?: boolean;
+	/** Lets same-account devices enroll as form presenters on this terminal; injected by the distribution (D11 S3-6b). */
+	presenterAccountAuthority?: PresenterAccountAuthority;
 	/** Renderer mode for the interactive terminal. */
 	uiMode?: TuiMode;
 	/** Providers that were migrated to auth.json (shows warning) */
@@ -892,12 +1086,13 @@ export interface InteractiveModeOptions {
 	legacyPiEditNotice?: string;
 	/** Runtime diagnostics collected during session creation. */
 	startupDiagnostics?: Array<{ type: "info" | "warning" | "error"; message: string }>;
-	/** Credential notices to show once at startup; `markSeen` runs after they are shown (senpi#3486). */
-	authNotices?: { readonly messages: readonly string[]; readonly markSeen: () => void };
+	/**
+	 * Credential notices to show once at startup; `markSeen` runs after the first frame that shows them and returns
+	 * any failure to record them, which is shown too (senpi#3486, senpi#3499).
+	 */
+	authNotices?: { readonly messages: readonly string[]; readonly markSeen: () => readonly string[] };
 	/** Warning message if session model couldn't be restored */
 	modelFallbackMessage?: string;
-	/** Cwd to trust after reload if it gained a .pi directory during this implicitly trusted session. */
-	autoTrustOnReloadCwd?: string;
 	/** Initial message to send on startup (can include @file content) */
 	initialMessage?: string;
 	/** Images to attach to the initial message */
@@ -915,6 +1110,8 @@ export interface InteractiveModeOptions {
 	initialThemeSetting?: string;
 	/** Terminal implementation. Defaults to the current process terminal. */
 	terminal?: Terminal;
+	/** The terminal's OSC 7577 token, taken out of the environment at startup; enables resume reports (senpi#7493). */
+	programResumeToken?: string;
 }
 
 type QuestionOverlayOptions = ExtensionUIDialogOptions & {
@@ -965,6 +1162,9 @@ export class InteractiveMode {
 	private mainScreenRenderState: TuiMainScreenRenderState | undefined;
 	private loadedResourcesContainer: Container;
 	private chatContainer: Container;
+	/** The transcript `chatContainer` holds outside a sandbox replay (`replayInSandbox`). */
+	private readonly transcript: ExplorationTranscriptContainer;
+	private unregisterTranscriptFigures: (() => void) | undefined;
 	private documentContainer: Container;
 	private transcriptScrollView: TuiLayouts.ScrollView | undefined;
 	private fullscreenLayoutRoot: Component | undefined;
@@ -976,7 +1176,8 @@ export class InteractiveMode {
 	private startupProviderGuidanceShown = false;
 	private lastInputWasPaste = false;
 	private sessionLogger: SessionLogger | undefined;
-	private readonly continuityNotices = new ContinuityNoticeTracker();
+	/** Reassigned only while a dormant transcript run replays in its sandbox (`replayInSandbox`). */
+	private continuityNotices = new ContinuityNoticeTracker();
 	private readonly turnWorkingTip = new WorkingTipCache();
 	private hookStatusContainer: Container;
 	private defaultEditor: CustomEditor;
@@ -1023,6 +1224,7 @@ export class InteractiveMode {
 	 * ordinary submission that never references it.
 	 */
 	private preResolvedSubmissionImages?: ImageContent[];
+	private startupParkedSubmission: { readonly text: string; readonly details?: EditorSubmitDetails } | undefined;
 	private activeStatusIndicator: StatusIndicator | undefined = undefined;
 	private activeWorkingIndicatorEmbedded = false;
 	private readonly idleStatus = new IdleStatus();
@@ -1038,8 +1240,13 @@ export class InteractiveMode {
 	private workingMessageBeforeActiveTool: string | undefined = undefined;
 	private activeToolHooks = new Map<string, ToolHookStatusStartEvent>();
 	private hookStatusIntervalId: NodeJS.Timeout | undefined = undefined;
+	private hookStatusRevealTimeoutId: NodeJS.Timeout | undefined = undefined;
 	private activeToolTerminalTitle: string | undefined = undefined;
 	private extensionTerminalTitle: string | undefined = undefined;
+	/** The OSC 7501 report last written while a status is active; undefined once cleared. */
+	private programStatusSequence: string | undefined = undefined;
+	private programStatusClosed = false;
+	private programResume: ProgramResumeReporter | undefined;
 
 	private lastSigintTime = 0;
 	private lastEscapeTime = 0;
@@ -1123,6 +1330,10 @@ export class InteractiveMode {
 	private providerErrors: ProviderErrorPresentation | undefined;
 	private fallbackAppliedBeforeRetryStart = false;
 	private pendingZeroDelayRetryIndicator: PendingZeroDelayRetryIndicator | undefined = undefined;
+	private readonly providerWait = new ProviderWaitStatus((text) => {
+		if (text === undefined) this.updateWorkingIndicatorMessage();
+		else if (this.activeStatusIndicator?.kind === "working") this.activeStatusIndicator.setMessage(text);
+	});
 
 	// Messages queued while compaction is running
 	private compactionQueuedMessages: CompactionQueuedMessage[] = [];
@@ -1158,6 +1369,7 @@ export class InteractiveMode {
 		handler: (data: string) => { consume?: boolean; data?: string } | undefined;
 		unsubscribe: () => void;
 	}>();
+	private extensionIdleEscapeHandlers = new Set<() => boolean>();
 
 	// Extension widgets (components rendered above/below the editor)
 	private extensionWidgetsAbove = new Map<string, Component & { dispose?(): void }>();
@@ -1180,7 +1392,6 @@ export class InteractiveMode {
 	private readonly onRightClickPaste = (): void => {
 		void this.handleRightClickPaste();
 	};
-	private autoTrustOnReloadCwd: string | undefined;
 	private themeController: InteractiveThemeController;
 
 	// Convenience accessors
@@ -1196,11 +1407,18 @@ export class InteractiveMode {
 
 	constructor(runtimeHost: AgentSessionRuntime, options: InteractiveModeOptions = {}) {
 		this.runtimeHost = runtimeHost;
+		if (options.programResumeToken !== undefined && process.stdout.isTTY) {
+			this.programResume = new ProgramResumeReporter({
+				token: options.programResumeToken,
+				pid: process.pid,
+				now: Date.now,
+				write: (sequence) => this.ui.terminal.write(sequence),
+			});
+		}
 		this.optimisticUserEchoes = new OptimisticUserEchoController((text) => this.renderPendingUserEcho(text));
 		const tuiMode = options.tuiMode ?? this.settingsManager.getTuiMode();
 		this.options = { ...options, tuiMode };
 		this.chrome = options.chrome === "grok" ? new GrokChrome() : options.chrome;
-		this.autoTrustOnReloadCwd = options.autoTrustOnReloadCwd;
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
 			InteractiveMode.restoreCompactionEscapeOverride(this);
 			this.resetExtensionUI();
@@ -1244,12 +1462,25 @@ export class InteractiveMode {
 		// Resuming a long session paints a bounded, fully-styled tail first and warms
 		// the earlier history in background chunks, so /resume is not blocked on
 		// Markdown-rendering every persisted message before the first frame.
-		this.chatContainer = new ExplorationTranscriptContainer({
+		const transcript = new ExplorationTranscriptContainer({
 			tailBudget: DEFAULT_TAIL_BUDGET,
 			warmChunkSize: DEFAULT_WARM_CHUNK_SIZE,
 			requestRender: () => this.ui.requestRender(),
 			historyMarker: (hidden) => theme.fg("muted", ` ${defaultHistoryMarker(hidden)}`),
+			viewport: () => this.transcriptViewport(),
 		});
+		// Settled history above the main-screen window goes dormant; switching to fullscreen first rebuilds it from the
+		// session entries it was read from (`switchWhenTranscriptReady`).
+		transcript.setMaterializer({
+			segmentOf: (child) => this.releasableSegmentOf(child),
+			rebuild: (source) => this.rebuildTranscriptRun(source),
+			released: (source) => {
+				if (source instanceof ReplaySegment) source.children = undefined;
+			},
+		});
+		this.transcript = transcript;
+		this.unregisterTranscriptFigures = registerTranscriptFigures(() => transcript.transcriptFigures());
+		this.chatContainer = transcript;
 		this.documentContainer = new Container();
 		this.documentContainer.addChild(this.headerContainer);
 		this.documentContainer.addChild(this.loadedResourcesContainer);
@@ -1283,7 +1514,21 @@ export class InteractiveMode {
 		this.footerDataProvider = new FooterDataProvider(this.sessionManager.getCwd());
 		this.footer = this.chrome
 			? this.chrome.createFooter(this.session, this.footerDataProvider)
-			: new FooterComponent(this.session, this.footerDataProvider);
+			: new FooterComponent(this.session, this.footerDataProvider, {
+					// CLI > settings > stored pin, resolved per render so a
+					// mid-session /claude-account pin or settings change is
+					// picked up (senpi#5983); the stored pin stays the
+					// fallback inside accountFooterSuffix.
+					resolveAccountPin: (sessionId) =>
+						resolveClaudeAccountPin(
+							getSessionClaudeAccountPin(sessionId),
+							loadAnthropicSubscriptionProviderSettingsFromDisk(
+								this.sessionManager.getCwd(),
+								this.settingsManager.isProjectTrusted(),
+							).pinnedAccount,
+							undefined,
+						),
+				});
 		this.footer.setAutoCompactEnabled(this.session.autoCompactionEnabled);
 		this.footerContainer = new Container();
 		this.footerContainer.addChild(this.footer);
@@ -1685,7 +1930,7 @@ export class InteractiveMode {
 		if (this.defaultEditor) {
 			this.defaultEditor.onAction("app.clear", () => this.handleCtrlC());
 			this.defaultEditor.onCtrlD = () => this.handleCtrlD();
-			this.defaultEditor.onSubmit = (text) => this.handleStartupSubmit(text);
+			this.defaultEditor.onSubmit = (text, details) => this.handleStartupSubmit(text, details);
 		}
 		this.ui.setFocus(this.editor);
 
@@ -1805,7 +2050,7 @@ export class InteractiveMode {
 		time("rebindSession", "tui");
 
 		// Render initial messages AFTER showing loaded resources
-		this.renderInitialMessages();
+		await this.renderInitialMessages();
 		this.session.releaseSettledSessionMemory();
 		time("renderInitial", "tui");
 
@@ -1813,8 +2058,11 @@ export class InteractiveMode {
 		// submit accepted earlier painted its echo above the history that startup appended afterwards.
 		this.setupKeyHandlers();
 		this.setupEditorSubmitHandler();
-		this.sessionControlHost?.attachEditor(this.defaultEditor, () => this.composerHold() !== undefined);
+		this.sessionControlHost?.attachEditor(this.defaultEditor, () => this.hasComposerDraft());
 		adoptDefaultEditorActions(this.defaultEditor, this.editor);
+		const parkedSubmission = this.startupParkedSubmission;
+		this.startupParkedSubmission = undefined;
+		replayStartupSubmission(parkedSubmission, this.editor, this.defaultEditor);
 		this.ui.requestRender();
 		time("keyHandlers", "tui");
 
@@ -1859,6 +2107,15 @@ export class InteractiveMode {
 
 	private updateTerminalTitle(): void {
 		this.applyTerminalTitle();
+	}
+
+	private setProgramStatus(status: ProgramStatus | undefined): void {
+		if (this.programStatusClosed) return;
+		const sequence = encodeProgramStatus(status, APP_COMMAND);
+		if (status === undefined ? this.programStatusSequence === undefined : sequence === this.programStatusSequence)
+			return;
+		this.programStatusSequence = status === undefined ? undefined : sequence;
+		if (process.stdout.isTTY) this.ui.terminal.write(sequence);
 	}
 
 	/**
@@ -1934,7 +2191,12 @@ export class InteractiveMode {
 		}
 		if (authNotices && authNotices.messages.length > 0) {
 			for (const message of authNotices.messages) this.showWarning(message);
-			authNotices.markSeen();
+			// Seen only once a frame holding the notices was written; a failed record is shown as well (senpi#3499).
+			this.chatContainer.addChild(
+				afterFirstRender(() => {
+					for (const failure of authNotices.markSeen()) this.showWarning(failure);
+				}),
+			);
 		}
 
 		const modelsJsonError = this.session.modelRuntime.getError();
@@ -2502,6 +2764,9 @@ export class InteractiveMode {
 			} else {
 				lines.push({ text: `  ${d.message}`, tone });
 			}
+			if (d.hint) {
+				lines.push({ text: `    ${d.hint}`, tone });
+			}
 		}
 
 		return lines;
@@ -2721,14 +2986,43 @@ export class InteractiveMode {
 				);
 			}
 
+			const untrustedSkillDiagnostics = skillsResult.diagnostics.filter(
+				(diagnostic) => diagnostic.category === "skill-untrusted",
+			);
+			if (untrustedSkillDiagnostics.length > 0) {
+				addDiagnosticNotice(
+					"Project skills not loaded",
+					untrustedSkillDiagnostics,
+					"This project is not trusted, so its skills that can run code or widen tools did not load. Use /trust to load them.",
+				);
+			}
+
 			const skillDiagnostics = skillsResult.diagnostics.filter(
 				(diagnostic) =>
 					diagnostic.category !== "size-limit" &&
 					diagnostic.category !== "skill-link-blocked" &&
-					diagnostic.category !== "skill-ignored",
+					diagnostic.category !== "skill-ignored" &&
+					diagnostic.category !== "skill-untrusted",
 			);
-			if (skillDiagnostics.length > 0) {
-				addDiagnosticNotice("Skill conflicts", skillDiagnostics);
+			const skillConflicts = skillDiagnostics.filter(
+				(diagnostic) => (diagnostic.kind ?? diagnostic.type) === "collision",
+			);
+			const invalidSkills = skillDiagnostics.filter(
+				(diagnostic) => (diagnostic.kind ?? diagnostic.type) !== "collision",
+			);
+			if (skillConflicts.length > 0) {
+				addDiagnosticNotice(
+					"Skill conflicts",
+					skillConflicts,
+					"Multiple skills claim the same name; only the first is loaded.",
+				);
+			}
+			if (invalidSkills.length > 0) {
+				addDiagnosticNotice(
+					"Invalid skill files",
+					invalidSkills,
+					"Skill files could not be loaded or have invalid metadata.",
+				);
 			}
 
 			const promptDiagnostics = promptsResult.diagnostics;
@@ -2770,7 +3064,7 @@ export class InteractiveMode {
 	private detachMcpGrantPresentation?: () => void;
 	/** A presentation is optional until extension UI is created; shutdown may precede it. */
 	private mcpMrtrPresentationLifetime?: AbortController;
-	private mcpLocalPresenter?: McpFormBinding;
+	private mcpLocalPresenter?: LocalMcpPresenter;
 	private async bindCurrentSessionExtensions(): Promise<void> {
 		this.mcpMrtrPresentationLifetime?.abort();
 		this.mcpMrtrPresentationLifetime = new AbortController();
@@ -2789,8 +3083,12 @@ export class InteractiveMode {
 		await this.session.bindExtensions({
 			uiContext,
 			mode: "tui",
+			// An extension abort stops the running turn, not the person's queued input (senpi#5239): the session keeps
+			// that input queued and starts it as the next turn once idle, unless a Stop or run hold pauses it.
 			abortHandler: () => {
-				this.restoreQueuedMessagesToEditor({ abort: true });
+				void this.session.abort({ keepQueued: true }).catch((error: unknown) => {
+					this.showError(`Extension abort failed: ${error instanceof Error ? error.message : String(error)}`);
+				});
 			},
 			commandContextActions: {
 				waitForIdle: () => this.session.waitForIdle(),
@@ -2826,8 +3124,7 @@ export class InteractiveMode {
 						return { cancelled: true };
 					}
 
-					this.chatContainer.clear();
-					this.renderInitialMessages();
+					await applyInOrder(this, () => this.renderInitialMessages({ clearChat: true }));
 					if (result.editorText && !this.editor.getText().trim()) {
 						this.editor.setText(result.editorText);
 					}
@@ -2844,8 +3141,7 @@ export class InteractiveMode {
 					if (result.cancelled || result.unchanged) {
 						return { cancelled: result.cancelled, unchanged: result.unchanged };
 					}
-					this.chatContainer.clear();
-					this.renderInitialMessages();
+					await applyInOrder(this, () => this.renderInitialMessages({ clearChat: true }));
 					this.showStatus("Replaced assistant response");
 					void this.flushCompactionQueue({ willRetry: false });
 					return { cancelled: false, entryId: result.entryId };
@@ -2859,8 +3155,7 @@ export class InteractiveMode {
 					if (result.cancelled || result.unchanged) {
 						return { cancelled: result.cancelled, unchanged: result.unchanged };
 					}
-					this.chatContainer.clear();
-					this.renderInitialMessages();
+					await applyInOrder(this, () => this.renderInitialMessages({ clearChat: true }));
 					this.showStatus("Replaced user prompt");
 					void this.flushCompactionQueue({ willRetry: false });
 					return { cancelled: false, entryId: result.entryId };
@@ -2957,6 +3252,7 @@ export class InteractiveMode {
 		this.updateAvailableProviderCount();
 		this.updateEditorBorderColor();
 		this.updateTerminalTitle();
+		this.programResume?.sync(programResumeTarget(this.sessionManager));
 	}
 
 	private async handleFatalRuntimeError(prefix: string, error: unknown): Promise<never> {
@@ -3001,7 +3297,15 @@ export class InteractiveMode {
 		this.assistantTextSegments.clear();
 		this.clearPendingTools();
 		this.clearToolHookStatuses();
-		this.renderInitialMessages();
+		// Queued, so the events the new subscription delivers render after the transcript they follow. Input the session
+		// still holds queued stays visible as queued after the repaint, not lost from view (senpi#6425).
+		const session = this.session;
+		void applyInOrder(this, async () => {
+			await this.renderInitialMessages();
+			this.updatePendingMessagesDisplay();
+		}).catch((error: unknown) => {
+			if (this.session === session) this.showError(error instanceof Error ? error.message : String(error));
+		});
 	}
 
 	/**
@@ -3113,7 +3417,9 @@ export class InteractiveMode {
 			if (opts.signal?.aborted) return undefined as T;
 			return await show();
 		}
-		this.session.emitExtensionEvent("herdr:blocked", { active: true, label, id });
+		// A dialog about a tool call is a permission request (ExtensionUIDialogOptions.toolCallId).
+		const kind = opts?.toolCallId === undefined ? {} : { kind: "permission" as const };
+		this.session.emitExtensionEvent("herdr:blocked", { active: true, label, id, ...kind });
 		try {
 			return await show();
 		} finally {
@@ -3149,6 +3455,14 @@ export class InteractiveMode {
 			clearInterval(this.hookStatusIntervalId);
 			this.hookStatusIntervalId = undefined;
 		}
+		this.clearToolHookStatusRevealTimer();
+	}
+
+	private clearToolHookStatusRevealTimer(): void {
+		if (this.hookStatusRevealTimeoutId) {
+			clearTimeout(this.hookStatusRevealTimeoutId);
+			this.hookStatusRevealTimeoutId = undefined;
+		}
 	}
 
 	private refreshToolHookStatuses(): void {
@@ -3159,9 +3473,16 @@ export class InteractiveMode {
 			return;
 		}
 
+		this.clearToolHookStatusRevealTimer();
 		const now = Date.now();
+		let nextRevealInMs: number | undefined;
 		for (const hook of this.activeToolHooks.values()) {
 			const elapsedMs = Math.max(0, now - hook.startedAt);
+			if (elapsedMs < TOOL_HOOK_STATUS_VISIBILITY_DELAY_MS) {
+				const revealInMs = TOOL_HOOK_STATUS_VISIBILITY_DELAY_MS - elapsedMs;
+				nextRevealInMs = nextRevealInMs === undefined ? revealInMs : Math.min(nextRevealInMs, revealInMs);
+				continue;
+			}
 			const elapsedSeconds = Math.floor(elapsedMs / 1000);
 			this.hookStatusContainer.addChild(
 				new Text(
@@ -3177,6 +3498,18 @@ export class InteractiveMode {
 				),
 			);
 		}
+		// A one-shot wake at the earliest threshold shows the row on time; the elapsed-label interval can be as coarse as
+		// LARGE_SESSION_WORKING_STATUS_MESSAGE_INTERVAL_MS and only runs once a row is visible.
+		if (nextRevealInMs !== undefined) {
+			this.hookStatusRevealTimeoutId = setTimeout(() => {
+				this.hookStatusRevealTimeoutId = undefined;
+				this.refreshToolHookStatuses();
+			}, nextRevealInMs);
+			this.hookStatusRevealTimeoutId.unref();
+		}
+		if (this.hookStatusContainer.children.length > 0) {
+			this.startToolHookStatusTimer();
+		}
 		this.ui.requestRender();
 	}
 
@@ -3187,7 +3520,6 @@ export class InteractiveMode {
 			if (this.ui.terminal) {
 				this.applyTerminalTitle();
 			}
-			this.startToolHookStatusTimer();
 			this.refreshToolHookStatuses();
 			return;
 		}
@@ -3727,6 +4059,7 @@ export class InteractiveMode {
 	private clearExtensionTerminalInputListeners(): void {
 		for (const subscription of this.extensionTerminalInputSubscriptions) subscription.unsubscribe();
 		this.extensionTerminalInputSubscriptions.clear();
+		this.extensionIdleEscapeHandlers.clear();
 	}
 
 	/**
@@ -3770,7 +4103,14 @@ export class InteractiveMode {
 				this.withBlockedHostDialog(
 					crypto.randomUUID(),
 					title,
-					() => this.showExtensionInput(title, placeholder, opts),
+					() =>
+						raceTerminalSecretInput(
+							this.mcpLocalPresenter?.sealed,
+							(local) => this.showExtensionInput(title, placeholder, local),
+							title,
+							placeholder,
+							opts,
+						),
 					opts?.secret ? { ...opts, ephemeral: true } : opts,
 				),
 			// Async answers are delivered by the ask-user extension, not here: the
@@ -3780,6 +4120,12 @@ export class InteractiveMode {
 				request.waitForAnswer ? this.showQuestionOverlay(request, opts) : this.showAsyncQuestion(request, opts),
 			notify: (message, type) => this.showExtensionNotify(message, type),
 			onTerminalInput: (handler) => this.addExtensionTerminalInputListener(handler),
+			onIdleEscape: (handler) => {
+				this.extensionIdleEscapeHandlers.add(handler);
+				return () => {
+					this.extensionIdleEscapeHandlers.delete(handler);
+				};
+			},
 			// The host owns the lifecycle status; an extension cannot overwrite or clear it.
 			setStatus: (key, text) => {
 				if (key !== LIFECYCLE_STATUS_KEY) this.setExtensionStatus(key, text);
@@ -3806,6 +4152,7 @@ export class InteractiveMode {
 				this.extensionTerminalTitle = title;
 				this.applyTerminalTitle();
 			},
+			setProgramStatus: (status) => this.setProgramStatus(status),
 			custom: (factory, options) => this.showExtensionCustom(factory, options),
 			pasteToEditor: (text) => insertProgrammaticComposerInput(this.editor, `\x1b[200~${text}\x1b[201~`),
 			setEditorText: (text) => this.editor.setText(text),
@@ -4173,11 +4520,16 @@ export class InteractiveMode {
 	}
 
 	private sessionControlContext(): Omit<TuiControlContext, "editorRevision"> {
+		const account = this.options?.presenterAccountAuthority;
 		return {
+			...(this.mcpLocalPresenter && {
+				mcpPresenter: { local: this.mcpLocalPresenter, ...(account && { account }) },
+			}),
 			session: this.session,
 			agentDir: this.session.agentDir,
 			surface: {
-				draftHold: () => (this.sessionControlHost.submissionInFlight() ? "draft" : this.composerHold()),
+				submissionInFlight: () => this.sessionControlHost.submissionInFlight(),
+				hasDraft: () => this.hasComposerDraft(),
 				blockingQuestion: () => this.askUserQuestion !== undefined,
 				pendingQuestionIds: () => [...this.pendingQuestions.keys()],
 				pendingQuestion: (requestId) => this.pendingQuestions.get(requestId)?.request,
@@ -4192,14 +4544,15 @@ export class InteractiveMode {
 				interruptTurn: async () => {
 					await this.abortAndFireQueuedMessages();
 				},
+				// After the close's answer is on its way: the quit path disposes the endpoint that sends it.
+				closeSession: () => setImmediate(() => void this.shutdown()),
 			},
 		};
 	}
 
-	/** What the user is composing, if anything: a held external delivery waits for it. */
-	private composerHold(): "attachment" | "draft" | undefined {
-		if (this.pendingImages.size > 0) return "attachment";
-		return this.editor.getText().trim() === "" ? undefined : "draft";
+	/** Whether the user is composing (non-blank text or pending images); a delivery never waits for it (senpi#7043). */
+	private hasComposerDraft(): boolean {
+		return this.pendingImages.size > 0 || this.editor.getText().trim() !== "";
 	}
 
 	/** Only the visible surface ticks; extension deadlines remain authoritative. */
@@ -4337,6 +4690,8 @@ export class InteractiveMode {
 				),
 				{
 					deliverAs: this.session.isStreaming ? "steer" : "followUp",
+					// The dismissal is an engine answer frame too (senpi#3888 review): same marker as the builtin's frames.
+					details: askUserAnswerDetails(state.request.requestId),
 				},
 			);
 			return;
@@ -4665,26 +5020,11 @@ export class InteractiveMode {
 	}
 
 	/**
-	 * Show an extension error in the UI.
+	 * Show an extension failure as a calm notice: what happened and what to do, or "Something went
+	 * wrong" plus where the details are. The stack is in the debug log (senpi#4990), never on screen.
 	 */
-	private showExtensionError(error: {
-		readonly extensionPath: string;
-		readonly event?: string;
-		readonly error: string;
-		readonly stack?: string;
-	}): void {
-		const errorMsg = formatExtensionErrorHeadline(error);
-		const errorText = new ThemedText(() => theme.fg("error", errorMsg), 1, 0);
-		this.chatContainer.addChild(errorText);
-		if (error.stack) {
-			// Show stack trace in dim color, indented
-			const stackLines = error.stack.split("\n").slice(1); // Skip first line (duplicates error message)
-			if (stackLines.length > 0) {
-				const renderStack = () => stackLines.map((line) => theme.fg("dim", `  ${line.trim()}`)).join("\n");
-				this.chatContainer.addChild(new ThemedText(renderStack, 1, 0));
-			}
-		}
-		this.ui.requestRender();
+	private showExtensionError(error: ExtensionFailure): void {
+		this.showNoticeBox(extensionErrorNoticeSpec(describeExtensionError(error, { logPath: displayDebugLogPath() })));
 	}
 
 	// =========================================================================
@@ -4706,6 +5046,8 @@ export class InteractiveMode {
 				this.editor.setText("");
 				this.isBashMode = false;
 				this.updateEditorBorderColor();
+			} else if ([...this.extensionIdleEscapeHandlers].some((handler) => handler())) {
+				this.lastEscapeTime = 0;
 			} else if (!this.editor.getText().trim()) {
 				// Double-escape with empty editor triggers /tree, /fork, or nothing based on setting
 				const action = this.settingsManager.getDoubleEscapeAction();
@@ -4713,7 +5055,7 @@ export class InteractiveMode {
 					const now = Date.now();
 					if (now - this.lastEscapeTime < 500) {
 						if (action === "tree") {
-							this.showTreeSelector();
+							void this.showTreeSelector();
 						} else {
 							void this.showUserMessageSelector().catch((error) =>
 								this.showError(error instanceof Error ? error.message : String(error)),
@@ -4759,7 +5101,7 @@ export class InteractiveMode {
 		this.defaultEditor.onAction("app.message.followUp", () => this.handleFollowUp());
 		this.defaultEditor.onAction("app.message.dequeue", () => this.handleDequeue());
 		this.defaultEditor.onAction("app.session.new", () => this.handleClearCommand());
-		this.defaultEditor.onAction("app.session.tree", () => this.showTreeSelector());
+		this.defaultEditor.onAction("app.session.tree", () => void this.showTreeSelector());
 		this.defaultEditor.onAction(
 			"app.session.fork",
 			() =>
@@ -4947,7 +5289,7 @@ export class InteractiveMode {
 		return this.sessionLogger;
 	}
 
-	private handleStartupSubmit(text: string): void {
+	private handleStartupSubmit(text: string, details?: EditorSubmitDetails): void {
 		// Quit is a control action, not a prompt: honor it even while managed-tool setup
 		// is still running. Parking it in the editor would also disable the Ctrl+D quit
 		// escape, which CustomEditor only forwards while the editor is empty.
@@ -4956,6 +5298,7 @@ export class InteractiveMode {
 			void this.shutdown();
 			return;
 		}
+		this.startupParkedSubmission = { text, ...(details === undefined ? {} : { details }) };
 		this.editor.setText(text);
 		this.showStatus("Startup is still in progress");
 	}
@@ -5100,7 +5443,7 @@ export class InteractiveMode {
 					return;
 				}
 				if (text === "/tree") {
-					this.showTreeSelector();
+					void this.showTreeSelector();
 					this.editor.setText("");
 					return;
 				}
@@ -5261,19 +5604,22 @@ export class InteractiveMode {
 				this.flushPendingBashComponents();
 
 				const images = preResolvedImages ?? this.takeSubmissionImages(text);
-				const pendingEchoId = this.beginUserEcho(text, images);
 				const ticket = this.sessionControlHost?.claimHandoff();
 				const submission: InteractiveUserInput = {
 					text,
-					pendingEchoId,
+					pendingEchoId: undefined,
 					...(images.length > 0 ? { images } : {}),
 					...(unknownCommandAsText ? { unknownCommandAsText } : {}),
 					...(ticket ? { ticket } : {}),
 				};
 				if (this.onInputCallback) {
-					this.onInputCallback(submission);
+					this.onInputCallback({ ...submission, pendingEchoId: this.beginUserEcho(text, images) });
 				} else {
+					// The main loop is still inside the previous prompt (its turn ended but settle runs, senpi#6425): the
+					// input waits in the pending region and gets its echo when the loop takes it for the next turn.
 					this.pendingUserInputs.push(submission);
+					this.updatePendingMessagesDisplay();
+					this.ui.requestRender();
 				}
 				this.editor.addToHistory?.(text);
 			} catch (error) {
@@ -5296,7 +5642,7 @@ export class InteractiveMode {
 		const session = this.session;
 		const generation = ++this.agentSubscriptionGeneration;
 		this.showLifecycleStatus(session);
-		this.unsubscribe = session.subscribe(async (event) => {
+		this.unsubscribe = session.subscribe((event) => {
 			if (generation !== this.agentSubscriptionGeneration || session !== this.session) return;
 			if (event.type === "session_lifecycle") {
 				if (event.sessionId !== session.sessionId) return;
@@ -5308,7 +5654,10 @@ export class InteractiveMode {
 					this.setExtensionStatus(LIFECYCLE_STATUS_KEY, text);
 				return;
 			}
-			await this.handleEvent(event);
+			return applyInOrder(this, async () => {
+				if (generation !== this.agentSubscriptionGeneration || session !== this.session) return;
+				await this.handleEvent(event);
+			});
 		});
 	}
 
@@ -5322,6 +5671,7 @@ export class InteractiveMode {
 		switch (event.type) {
 			case "agent_start":
 				this.agentIdle = false;
+				this.openLiveRun?.();
 				// Keep a scrolled-up reader in place for this turn: rows re-laid out above the viewport are not
 				// replayed until the next key press (#2836). No catch-up here: a turn nobody typed (auto-retry,
 				// an extension's triggerTurn) can start while the reader is still scrolled up, and a turn the user
@@ -5369,6 +5719,7 @@ export class InteractiveMode {
 				break;
 
 			case "entry_appended":
+				this.noteAppendedEntry?.(event.entry);
 				if (this.entriesRenderedByBoundaryCompaction.delete(event.entry.id)) break;
 				if (event.entry.type === "custom") {
 					this.addCustomEntryToChat(event.entry);
@@ -5385,13 +5736,14 @@ export class InteractiveMode {
 					);
 					this.ui.requestRender();
 				} else if (event.entry.type === "compaction") {
-					const entries = this.sessionManager.buildContextEntries();
+					const entries = await this.sessionManager.buildContextEntries();
 					if (entries[0]?.id !== event.entry.id) break;
-					this.chatContainer.clear();
-					const branch = this.sessionManager.getBranch();
+					const branch = await this.sessionManager.getBranch();
 					const compactionIndex = branch.findIndex((entry) => entry.id === event.entry.id);
 					const entriesAfterCompaction = new Set(branch.slice(compactionIndex + 1).map((entry) => entry.id));
 					const retainedEntries = entries.slice(1);
+					await this.prepareTranscript(this.sessionEntryItems(retainedEntries));
+					this.chatContainer.clear();
 					this.renderSessionEntries(retainedEntries.filter((entry) => !entriesAfterCompaction.has(entry.id)));
 					this.addMessageToChat(
 						createCompactionSummaryMessage(event.entry.summary, event.entry.tokensBefore, event.entry.timestamp),
@@ -5433,6 +5785,13 @@ export class InteractiveMode {
 			case "model_change_pending":
 				this.showWarning(event.notice);
 				this.footer.invalidate();
+				this.ui.requestRender();
+				break;
+
+			case "model_change_cancelled":
+				// The footer carried the held target (senpi#6092); a hold that ends without landing takes it back off.
+				this.footer.invalidate();
+				this.ui.requestRender();
 				break;
 
 			case "high_reasoning_warning":
@@ -5470,6 +5829,7 @@ export class InteractiveMode {
 					this.addMessageToChat(event.message);
 					this.ui.requestRender();
 				} else if (event.message.role === "user") {
+					await this.readAskUserAnswerHeaders([event.message]);
 					this.providerErrors?.newTurn();
 					if (!this.optimisticUserEchoes.replaceNext(event.message)) this.addMessageToChat(event.message);
 					this.updatePendingMessagesDisplay();
@@ -5528,6 +5888,7 @@ export class InteractiveMode {
 
 			case "message_end":
 				if (event.message.role === "user") break;
+				this.programResume?.sync(programResumeTarget(this.sessionManager));
 				if (this.streamingComponent && event.message.role === "assistant") {
 					this.streamingMessage = event.message;
 					this.streamingReveal.stop();
@@ -5544,7 +5905,7 @@ export class InteractiveMode {
 						this.session.retryAttempt,
 						this.session.currentAbortSource,
 					);
-					if (isNetworkProviderMessage(renderedMessage)) {
+					if (isRetryableProviderMessage(renderedMessage, this.session)) {
 						this.getProviderErrors().record(renderedMessage.errorMessage ?? "", this.toolOutputExpanded);
 					} else if (renderedMessage.stopReason === "stop" || renderedMessage.stopReason === "toolUse") {
 						this.providerErrors?.clear();
@@ -5559,7 +5920,7 @@ export class InteractiveMode {
 						for (const [, component] of this.pendingTools.entries()) {
 							component.updateResult({
 								content: [{ type: "text", text }],
-								isError: true,
+								isError: !isCompactionPause(renderedMessage),
 							});
 						}
 						this.clearPendingTools();
@@ -5569,7 +5930,10 @@ export class InteractiveMode {
 							component.setArgsComplete();
 						}
 						this.maybeShowAssistantDiagnostics(this.streamingMessage);
-						this.maybeShowCacheMissNotice(this.streamingMessage);
+						// Thinking-drop notices are live-only: on replay the branch's last assistant message is not the
+						// previous response the dedupe compares against.
+						await this.maybeShowThinkingDropNotice(this.streamingMessage);
+						await this.maybeShowCacheMissNotice(this.streamingMessage);
 					}
 					this.streamingComponent = undefined;
 					this.streamingMessage = undefined;
@@ -5646,6 +6010,7 @@ export class InteractiveMode {
 			}
 
 			case "agent_end":
+				this.programResume?.sync(programResumeTarget(this.sessionManager));
 				if (this.settingsManager.getShowTerminalProgress() && this.ui.terminal) {
 					this.ui.terminal.setProgress(false);
 				}
@@ -5662,8 +6027,15 @@ export class InteractiveMode {
 				}
 				this.detachAssistantTextSegments();
 				this.clearPendingTools();
-				if (event.failure !== undefined && !event.willRetry && !failureAlreadyDescribed(event.messages))
+				// A failure the quiet episode owns gets its one final notice when the episode finishes (senpi#6012).
+				if (
+					event.failure !== undefined &&
+					!event.willRetry &&
+					!failureAlreadyDescribed(event.messages) &&
+					!episodeOwnsFailure(event.messages, this.providerErrors, this.session)
+				)
 					this.showError(formatProviderFailure(event.failure));
+				this.settleLiveRun?.();
 
 				this.ui.requestRender();
 				break;
@@ -5750,6 +6122,7 @@ export class InteractiveMode {
 				InteractiveMode.restoreCompactionEscapeOverride(this);
 				this.clearStatusIndicator("compaction");
 				this.autoCompactionProgressText = "";
+				let flushScheduled = false;
 				// Checked before `aborted`: production external-owner rejections are
 				// emitted via `_rejectCompaction(..., true, reason)` and carry
 				// `aborted: true`, so this branch must win for auto reasons or the
@@ -5788,21 +6161,27 @@ export class InteractiveMode {
 					// A successful compaction ends the retry episode: no finish is owed, so a later
 					// never-retried terminal failure must not reopen the banner.
 					this.providerErrors?.clear();
+					// The queue flush is scheduled in the event's own synchronous step, before the transcript is read for
+					// the rebuild below; see the queue resolution at the end of this case.
+					void this.flushCompactionQueue({
+						willRetry: event.willRetry,
+						deferAdmission: false,
+					});
+					flushScheduled = true;
 					// Compaction event consumers in the fork are session-backed and do not
 					// necessarily expose InteractiveMode's SessionManager convenience getter.
 					// Keep the structural fallback for focused handler consumers while using
 					// the session-owned manager on the real TUI path.
 					const sessionManager = this.session.sessionManager ?? this.sessionManager;
-					let entries = sessionManager?.buildContextEntries?.() ?? [];
+					let entries = (await sessionManager?.buildContextEntries?.()) ?? [];
 					if (entries[0]?.type !== "compaction") {
 						try {
 							sessionManager?.reloadFromDisk?.();
-							entries = sessionManager?.buildContextEntries?.() ?? entries;
+							entries = (await sessionManager?.buildContextEntries?.()) ?? entries;
 						} catch {
 							// Retain existing entries on reload error
 						}
 					}
-					this.chatContainer.clear();
 					const summaryMessage = createCompactionSummaryMessage(
 						sanitizeTerminalLabel(event.result.summary),
 						event.result.tokensBefore,
@@ -5815,6 +6194,9 @@ export class InteractiveMode {
 							entries[0]?.type === "compaction"
 								? entries.slice(1)
 								: entries.filter((e) => e.type !== "compaction");
+						// Optional-chained: focused handler consumers borrow this handler without the session reads.
+						await this.prepareTranscript?.(sessionEntryItemsOf(entriesToRender));
+						this.chatContainer.clear();
 						this.renderSessionEntries(entriesToRender);
 						this.addMessageToChat(summaryMessage);
 						if (event.result.usage) {
@@ -5826,8 +6208,8 @@ export class InteractiveMode {
 						}
 					} else {
 						// Fork-owned compaction consumers expose the established rebuild helper,
-						// not InteractiveMode's private entry renderer.
-						this.rebuildChatFromMessages();
+						// not InteractiveMode's private entry renderer. It clears the chat itself.
+						await this.rebuildChatFromMessages();
 						this.addMessageToChat(summaryMessage);
 					}
 					this.footer.invalidate();
@@ -5870,10 +6252,12 @@ export class InteractiveMode {
 				// over-threshold context would just repeat the failure.
 				const compactionSucceeded = event.accepted === true || event.result !== undefined;
 				if (compactionSucceeded) {
-					void this.flushCompactionQueue({
-						willRetry: event.willRetry,
-						deferAdmission: false,
-					});
+					// A result already scheduled its flush before its transcript read.
+					if (!flushScheduled)
+						void this.flushCompactionQueue({
+							willRetry: event.willRetry,
+							deferAdmission: false,
+						});
 				} else if (event.willRetry === true) {
 					const heldCount = this.compactionQueuedMessages.length;
 					if (heldCount > 0) {
@@ -5935,7 +6319,7 @@ export class InteractiveMode {
 				this.showNoticeBox({
 					title: `⇄ Model fallback · ${event.from} → ${event.to}`,
 					tone: "warning",
-					why: `${usageLimitCause(event.from, event.limit) ?? `Retry switched models (${event.reason})`}; the turn continues on ${event.to}.`,
+					why: `${usageLimitCause(event.from, event.limit) ?? `Retry switched models (${event.reason})`}; the turn continues on ${event.to}${event.scope === "turn" ? `, and the next turn starts on ${event.from} again` : ""}.`,
 				});
 				this.setExtensionStatus(FALLBACK_STATUS_KEY, `fallback: ${event.to}`);
 				// Provider/model failover ends any external-owner delegation episode:
@@ -5965,27 +6349,40 @@ export class InteractiveMode {
 				this.setExtensionStatus(FALLBACK_STATUS_KEY, undefined);
 				break;
 
-			case "retry_fallback_exhausted":
-				if (isRetryableProviderError(event.lastError)) {
+			case "retry_fallback_exhausted": {
+				if (event.refusals !== undefined && event.refusals.length > 0) {
+					this.showNoticeBox({
+						title: `✕ Fallback refused for context budget · ${event.chainKey}`,
+						tone: "error",
+						why: [describeFallbackExhaustion(event), ...event.refusals.map((refusal) => refusal.detail)].join(
+							"\n",
+						),
+					});
+					this.setExtensionStatus(FALLBACK_STATUS_KEY, undefined);
+					break;
+				}
+				// A walk that started on another failure must lead with it, not the last rung's (senpi#4084).
+				const startedElsewhere = (event.failures?.length ?? 0) > 1;
+				if (isRetryableProviderError(event.lastError) && !startedElsewhere) {
 					this.getProviderErrors().finish(event.lastError);
 					this.setExtensionStatus(FALLBACK_STATUS_KEY, undefined);
 					break;
 				}
+				if (isRetryableProviderError(event.lastError)) this.getProviderErrors().clear();
 				this.showNoticeBox({
 					title: `✕ Fallback chain exhausted · ${event.chainKey}`,
 					tone: "error",
-					why: event.lastError,
+					why: describeFallbackExhaustion(event),
 				});
 				this.setExtensionStatus(FALLBACK_STATUS_KEY, undefined);
 				break;
+			}
 
 			case "server_fallback_aborted":
 				this.showNoticeBox({
 					title: `⚠ Server fallback aborted · ${event.from} → ${event.to}`,
 					tone: "warning",
-					why: event.chainConfigured
-						? "Retrying on your configured fallback chain."
-						: "No fallback chain configured: set one with /fallback.",
+					why: "The model declined this request under its provider's policy, so the turn ends here; the declined exchange is left out of later requests.",
 				});
 				break;
 
@@ -6015,6 +6412,10 @@ export class InteractiveMode {
 				}
 				break;
 			}
+
+			case "provider_wait":
+				this.providerWait.update(event.silentSince);
+				break;
 
 			case "auto_retry_end": {
 				this.pendingZeroDelayRetryIndicator = undefined;
@@ -6121,6 +6522,7 @@ export class InteractiveMode {
 				event.delayMs,
 				indicator,
 				isRetryableProviderError(event.errorMessage),
+				providerErrorReason(event.errorMessage),
 			),
 		);
 		this.ui.requestRender();
@@ -6188,15 +6590,16 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	private addCustomEntryToChat(entry: Extract<SessionEntry, { type: "custom" }>): void {
+	/** Adds a custom entry's card; returns the index of the card it replaced in place, or -1. */
+	private addCustomEntryToChat(entry: Extract<SessionEntry, { type: "custom" }>): number {
 		const renderer = this.session.extensionRunner.getEntryRenderer(entry.customType);
 		if (!renderer) {
-			return;
+			return -1;
 		}
 		const component = new CustomEntryComponent(entry, renderer);
 		component.setExpanded(this.toolOutputExpanded);
 		if (!component.hasContent()) {
-			return;
+			return -1;
 		}
 
 		const children = this.chatContainer.children;
@@ -6212,14 +6615,15 @@ export class InteractiveMode {
 		);
 		if (replacedIndex >= 0) {
 			children.splice(replacedIndex, 1, component);
-			return;
+			return replacedIndex;
 		}
 		if (streamingIndex >= 0) {
 			children.splice(streamingIndex, 0, component);
-			return;
+			return -1;
 		}
 
 		this.chatContainer.addChild(component);
+		return -1;
 	}
 
 	private renderPendingUserEcho(text: string): OptimisticUserEchoRenderHandle {
@@ -6347,7 +6751,7 @@ export class InteractiveMode {
 							this.getMarkdownThemeWithSettings(),
 							this.outputPad,
 							this.getMarkdownTransformers(),
-							answer ? getAskUserAnswerHeaders(this.sessionManager.getBranch(), answer.requestId) : undefined,
+							answer ? (this.askUserAnswerHeaders.get(message) ?? []) : undefined,
 						);
 						this.chatContainer.addChild(userComponent);
 					}
@@ -6358,7 +6762,7 @@ export class InteractiveMode {
 				break;
 			}
 			case "assistant": {
-				if (isNetworkProviderMessage(message)) {
+				if (isRetryableProviderMessage(message, this.session)) {
 					this.getProviderErrors().record(message.errorMessage ?? "", this.toolOutputExpanded);
 					this.providerErrors?.finish();
 				} else if (message.stopReason === "stop" || message.stopReason === "toolUse") {
@@ -6373,7 +6777,7 @@ export class InteractiveMode {
 					this.getMarkdownTransformers(),
 				);
 				assistantComponent.setExpanded(this.toolOutputExpanded);
-				assistantComponent.setProviderErrorOwned(isNetworkProviderMessage(message));
+				assistantComponent.setProviderErrorOwned(isRetryableProviderMessage(message, this.session));
 				if (options?.replayOwnsTurnNotice === true) assistantComponent.setOwnsTurnNotice(true);
 				if (options?.replayOwnsTurnNotice === false) assistantComponent.setProviderErrorOwned(true);
 				this.chatContainer.addChild(assistantComponent);
@@ -6396,7 +6800,7 @@ export class InteractiveMode {
 	private syncTrailingAssistantText(message: AssistantMessage): void {
 		if (!this.streamingComponent) return;
 		this.streamingComponent.setProviderErrorOwned(
-			isNetworkProviderMessage(message) || headNoticeShownElsewhere(message),
+			isRetryableProviderMessage(message, this.session) || headNoticeShownElsewhere(message),
 		);
 		const head = assistantStreamingHeadMessage(message);
 		// Single writer: while smooth streaming paces the head (no toolCall block),
@@ -6428,7 +6832,7 @@ export class InteractiveMode {
 			}
 			const runMessage: AssistantMessage = { ...message, content: runBlocks };
 			// Only the run that ends the message shows the turn's error; earlier runs repeat it otherwise (senpi#4954).
-			const errorShownElsewhere = isNetworkProviderMessage(message) || index < content.length;
+			const errorShownElsewhere = isRetryableProviderMessage(message, this.session) || index < content.length;
 			const existing = this.assistantTextSegments.get(runStart);
 			if (existing) {
 				existing.setProviderErrorOwned(errorShownElsewhere);
@@ -6504,13 +6908,71 @@ export class InteractiveMode {
 		);
 	}
 
+	/** Headers of the ask_user question each answer replies to, read before the answer is rendered. */
+	private readonly askUserAnswerHeaders = new WeakMap<AgentMessage, readonly string[]>();
+
+	/** Reads the branch once for the ask_user answers among `items`, so each renders with its question's headers. */
+	private async readAskUserAnswerHeaders(items: readonly RenderSessionItem[]): Promise<void> {
+		const answers: { readonly message: AgentMessage; readonly requestId: string }[] = [];
+		for (const item of items) {
+			if (!("role" in item) || item.role !== "user") continue;
+			const answer = parseAskUserAnswerFrame(
+				askUserAnswerDisplayText(item.content) ?? this.getUserMessageText(item),
+			);
+			if (answer) answers.push({ message: item, requestId: answer.requestId });
+		}
+		if (answers.length === 0) return;
+		const branch = await this.sessionManager.getBranch();
+		for (const { message, requestId } of answers)
+			this.askUserAnswerHeaders.set(message, getAskUserAnswerHeaders(branch, requestId));
+	}
+
+	/** Cache misses the replayed assistant messages paid, read by `prepareTranscript` before they render. */
+	private readonly replayedCacheMisses = new WeakMap<AgentMessage, CacheMiss>();
+	/** The same misses by the entry id of the message that paid them, for runs rebuilt later (`rebuildTranscriptRun`). */
+	private replayedCacheMissesByEntry = new Map<string, CacheMiss>();
+	/** The replay segment each transcript child built from session entries belongs to. */
+	private readonly replaySegments = new WeakMap<Component, ReplaySegment>();
+	/**
+	 * Reads what rendering `items` takes from the session before the chat is touched, so the render stays one synchronous
+	 * step (senpi#3968): the headers of ask_user answers among them and, when those notices are shown, the cache misses
+	 * their assistant messages paid. Cache-miss notices are not persisted; they are re-derived from the full entry list
+	 * and re-injected after the messages that paid for them. Returns `items`.
+	 */
+	private async prepareTranscript(items: readonly RenderSessionItem[]): Promise<readonly RenderSessionItem[]> {
+		await this.readAskUserAnswerHeaders(items);
+		if (!this.settingsManager.getShowCacheMissNotices()) return items;
+		const entries = await this.sessionManager.getEntries();
+		const misses = collectCacheMisses(entries, this.session.modelRuntime);
+		const missesByEntry = new Map<string, CacheMiss>();
+		for (const entry of entries) {
+			if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+			const miss = misses.get(entry.message);
+			if (miss) missesByEntry.set(entry.id, miss);
+		}
+		this.replayedCacheMissesByEntry = missesByEntry;
+		for (const item of items) {
+			if (!("role" in item) || item.role !== "assistant") continue;
+			const entryId = getSessionContextEntryId(item);
+			const miss = entryId === undefined ? undefined : missesByEntry.get(entryId);
+			if (miss) this.replayedCacheMisses.set(item, miss);
+		}
+		return items;
+	}
+
+	/**
+	 * Builds the chat children of `items` at the end of the chat. The children are recorded as replay segments (see
+	 * `ReplaySegment`), so settled ones above the main-screen window can go dormant and be rebuilt from their entries.
+	 * `rebuilding` replays one such segment again, from its recorded state, into the sandbox `replayInSandbox` set up.
+	 */
 	private renderSessionItems(
 		items: readonly RenderSessionItem[],
 		options: { updateFooter?: boolean; populateHistory?: boolean } = {},
+		rebuilding?: ReplaySegment,
 	): void {
 		this.providerErrors = undefined;
-		this.copilotToolLimitNoticeSessionId = undefined;
-		this.clearPendingTools();
+		this.copilotToolLimitNoticeSessionId = rebuilding?.copilotNoticeSessionId;
+		if (rebuilding === undefined) this.clearPendingTools();
 		// The rebuilt transcript re-derives continuity notices from persisted
 		// messages, so the tracker's suppression state must not survive the
 		// rebuild (or a session switch) — otherwise the first disabled notice
@@ -6519,57 +6981,106 @@ export class InteractiveMode {
 		// minimal `this` that has no tracker instance.
 		this.continuityNotices?.reset?.();
 		const renderedPendingTools = new Map<string, ToolExecutionComponent>();
-		// Cache-miss notices are not persisted; re-derive them from the full entry
-		// list and re-inject them after the assistant messages that paid for them.
-		const cacheMisses = this.settingsManager.getShowCacheMissNotices()
-			? collectCacheMisses(this.sessionManager.getEntries(), this.session.modelRuntime)
-			: new Map<AssistantMessage, CacheMiss>();
 
 		if (options.updateFooter) {
 			this.footer.invalidate();
 			this.updateEditorBorderColor();
 		}
 
+		// A segment starts at a user message, or at an assistant message once it holds REPLAY_SEGMENT_ENTRIES entries and
+		// the turn so far has neither an error nor a call still waiting for its result. It never splits one entry's items.
+		const segments: ReplaySegmentDraft[] = [];
+		const callSegments = new Map<string, ReplaySegmentDraft>();
+		let previousEntryId: string | undefined;
+		let turnClean = true;
 		for (const item of items) {
+			const entryId = transcriptItemEntryId(item);
+			const message =
+				isCustomSessionEntry(item) || isCompactionCostNotice(item) || isModelChangeNotice(item) ? undefined : item;
+			if (message?.role === "user") turnClean = true;
+			const current = segments.at(-1);
+			const startsSegment =
+				current === undefined ||
+				(entryId !== previousEntryId &&
+					(message?.role === "user" ||
+						(message?.role === "assistant" &&
+							turnClean &&
+							renderedPendingTools.size === 0 &&
+							current.entryIds.length >= REPLAY_SEGMENT_ENTRIES &&
+							headShowsText(message))));
+			const segment: ReplaySegmentDraft =
+				current === undefined || startsSegment
+					? {
+							start: this.chatContainer.children.length,
+							entryIds: [],
+							chatHadChildren: this.chatContainer.children.length > 0,
+							copilotNoticeSessionId: this.copilotToolLimitNoticeSessionId,
+							rebuildable: true,
+						}
+					: current;
+			if (segment !== current) segments.push(segment);
+			if (entryId === undefined) segment.rebuildable = false;
+			else if (segment.entryIds.at(-1) !== entryId) segment.entryIds.push(entryId);
+			previousEntryId = entryId;
+
 			if (isCustomSessionEntry(item)) {
-				this.addCustomEntryToChat(item);
+				const replaced = this.addCustomEntryToChat(item);
+				// A card replaced in an earlier segment ties both: neither can be rebuilt without the other.
+				if (replaced >= 0 && replaced < segment.start) {
+					segment.rebuildable = false;
+					const owner = segments.findLast((candidate) => candidate.start <= replaced);
+					if (owner !== undefined) owner.rebuildable = false;
+				}
 				continue;
 			}
 			if (isCompactionCostNotice(item)) {
 				this.addCompactionCostNotice(item);
 				continue;
 			}
-			if (isModelChangeNotice(item)) {
-				this.addModelChangeNotice(item);
+			if (isModelChangeNotice(item) || message === undefined) {
+				if (isModelChangeNotice(item)) this.addModelChangeNotice(item);
 				continue;
 			}
 
-			const message = item;
 			// Assistant messages need special handling for tool calls
 			if (message.role === "assistant") {
+				if (message.stopReason !== "stop" && message.stopReason !== "toolUse") turnClean = false;
 				replayAssistantTools(message, {
 					expanded: this.toolOutputExpanded,
 					addMessage: (part, ownsTurnNotice) =>
 						this.addMessageToChat(part, { replayOwnsTurnNotice: ownsTurnNotice }),
 					addChild: (component) => this.chatContainer.addChild(component),
-					createTool: (name, id, args) => this.createToolExecutionComponent(name, id, args),
+					createTool: (name, id, args) => {
+						callSegments.set(id, segment);
+						return this.createToolExecutionComponent(name, id, args);
+					},
 					pending: renderedPendingTools,
 				});
 				if (message.stopReason !== "aborted" && message.stopReason !== "error") {
-					this.maybeShowAssistantDiagnostics?.(message, { replay: true });
-					const miss = cacheMisses.get(message);
+					this.maybeShowAssistantDiagnostics?.(message);
+					// Optional-chained: minimal-`this` tests replay without the prepared reads.
+					const miss = this.settingsManager?.getShowCacheMissNotices?.()
+						? this.replayedCacheMisses?.get(message)
+						: undefined;
 					if (miss) this.addCacheMissNotice(miss);
 				}
 				// Continuity notices are not persisted either; re-inject them while
 				// rendering persisted assistant messages the same way the live
 				// streaming path does. Optional-chained for minimal-`this` tests.
-				this.addContinuityNotice?.(message);
+				const notice = this.addContinuityNotice?.(message);
+				// A notice the tracker's earlier state decided (a repeated "disabled") would not replay alone.
+				if (notice !== new ContinuityNoticeTracker().noticeFor(message)) segment.rebuildable = false;
 			} else if (message.role === "toolResult") {
 				// Match tool results to pending tool components
 				const component = renderedPendingTools.get(message.toolCallId);
 				if (component) {
 					component.updateResult(message);
 					renderedPendingTools.delete(message.toolCallId);
+					const callSegment = callSegments.get(message.toolCallId);
+					if (callSegment !== undefined && callSegment !== segment) {
+						callSegment.rebuildable = false;
+						segment.rebuildable = false;
+					}
 				}
 			} else {
 				// All other messages use standard rendering
@@ -6577,37 +7088,253 @@ export class InteractiveMode {
 			}
 		}
 
-		for (const [toolCallId, component] of renderedPendingTools) {
-			this.pendingTools.set(toolCallId, component);
+		if (rebuilding === undefined) {
+			this.recordReplaySegments?.(segments, renderedPendingTools);
+			for (const [toolCallId, component] of renderedPendingTools) {
+				this.pendingTools.set(toolCallId, component);
+			}
 		}
 		this.ui.requestRender();
 	}
 
 	/**
-	 * Render session entries to chat. Used for initial load and rebuild after compaction.
+	 * Registers the rebuildable segments of a replay. A segment whose children include a tool call still waiting for its
+	 * result stays mounted: the result may yet arrive live.
+	 */
+	private recordReplaySegments(
+		segments: readonly ReplaySegmentDraft[],
+		pending: ReadonlyMap<string, ToolExecutionComponent>,
+	): void {
+		// Optional-chained: hosts made with `Object.create(InteractiveMode.prototype)` replay without the registry.
+		const registry: WeakMap<Component, ReplaySegment> | undefined = this.replaySegments;
+		if (registry === undefined) return;
+		const children = this.chatContainer.children;
+		const pendingCards = new Set<Component>(pending.values());
+		for (const [index, draft] of segments.entries()) {
+			const members = children.slice(draft.start, segments[index + 1]?.start ?? children.length);
+			if (!draft.rebuildable || draft.entryIds.length === 0 || members.length === 0) continue;
+			if (members.some((member) => pendingCards.has(member))) continue;
+			const segment = new ReplaySegment(
+				draft.entryIds,
+				draft.chatHadChildren,
+				draft.copilotNoticeSessionId,
+				members,
+			);
+			for (const member of members) registry.set(member, segment);
+		}
+	}
+
+	/**
+	 * The segment `child` starts, when all of it may go dormant now: built by the replay from session entries, settled
+	 * (nothing pending, streaming or a live status row) and showing nothing a rebuild would lose (a card or thinking run
+	 * toggled by a click).
+	 */
+	private releasableSegmentOf(child: Component): TranscriptSegment | undefined {
+		const segment = this.replaySegments.get(child);
+		const children = segment?.children;
+		if (segment === undefined || children === undefined || children[0] !== child) return undefined;
+		const live = new Set<Component>([...this.pendingTools.values(), ...this.assistantTextSegments.values()]);
+		for (const member of children) {
+			if (
+				live.has(member) ||
+				member === this.streamingComponent ||
+				member === this.lastStatusText ||
+				member === this.lastStatusSpacer ||
+				(member instanceof AssistantMessageComponent && member.hasLocalToggles) ||
+				(member instanceof ToolExecutionComponent &&
+					(member.getRenderRevision() === undefined ||
+						member.presentationSnapshot.state.expanded !== this.toolOutputExpanded))
+			) {
+				return undefined;
+			}
+		}
+		return { source: segment, children };
+	}
+
+	/**
+	 * Rebuilds a dormant transcript run: re-reads its entries by id (asynchronously, from the session file), reads what
+	 * rendering them takes (ask_user headers; cache misses were kept by entry id) and replays them from the state the
+	 * segment started in.
+	 */
+	private async rebuildTranscriptRun(source: TranscriptRunSource): Promise<TranscriptSegment | undefined> {
+		if (!(source instanceof ReplaySegment)) return undefined;
+		const children = await this.replayFromSession(source);
+		if (children === undefined) return undefined;
+		source.children = children;
+		for (const child of children) this.replaySegments.set(child, source);
+		return { source, children };
+	}
+
+	/** The children a segment's entries replay into now, read back from the session; nothing is registered. */
+	private async replayFromSession(source: ReplaySegment): Promise<Component[] | undefined> {
+		const sessionManager = this.sessionManager;
+		const read = await Promise.all(source.entryIds.map((id) => sessionManager.getEntry(id)));
+		const entries = read.filter((entry): entry is SessionEntry => entry !== undefined);
+		if (entries.length !== read.length || this.sessionManager !== sessionManager) return undefined;
+		const items = sessionEntryItemsOf(entries);
+		await this.readAskUserAnswerHeaders(items);
+		if (this.sessionManager !== sessionManager) return undefined;
+		for (const item of items) {
+			if (isCustomSessionEntry(item) || isCompactionCostNotice(item) || isModelChangeNotice(item)) continue;
+			const entryId = item.role === "assistant" ? getSessionContextEntryId(item) : undefined;
+			const miss = entryId === undefined ? undefined : this.replayedCacheMissesByEntry.get(entryId);
+			if (miss !== undefined) this.replayedCacheMisses.set(item, miss);
+		}
+		return this.replayInSandbox(source, items);
+	}
+
+	/** A live run from `agent_start` on: where its children start, the replay state there, and the entries it appended. */
+	private liveRun:
+		| {
+				readonly start: number;
+				readonly chatHadChildren: boolean;
+				readonly copilotNoticeSessionId: string | undefined;
+				readonly entries: { readonly id: string; readonly userPrompt: boolean }[];
+		  }
+		| undefined;
+
+	private openLiveRun(): void {
+		const children = this.chatContainer.children;
+		this.liveRun = {
+			start: children.length,
+			chatHadChildren: children.length > 0,
+			copilotNoticeSessionId: this.copilotToolLimitNoticeSessionId,
+			entries: [],
+		};
+	}
+
+	/**
+	 * At `agent_end` the live run's children may become a replay segment, so they can go dormant like resumed history.
+	 * They do only when replaying the run's entries paints exactly their lines (`verifyLiveRun`); a run with live-only
+	 * rows (a status line, a thinking-drop or retry notice) stays mounted. The prompt the run answers is part of it only
+	 * when its row sits inside the run (no optimistic echo above it).
+	 */
+	private settleLiveRun(): void {
+		const run = this.liveRun;
+		this.liveRun = undefined;
+		const children = run === undefined ? [] : this.chatContainer.children.slice(run.start);
+		if (run === undefined || children.length === 0) return;
+		const first = children.find((child) => !(child instanceof Spacer));
+		const promptInside = first instanceof UserMessageComponent || first instanceof SkillInvocationMessageComponent;
+		let leading = 0;
+		while (!promptInside && run.entries[leading]?.userPrompt === true) leading++;
+		const entryIds = run.entries.slice(leading).map((entry) => entry.id);
+		if (entryIds.length === 0) return;
+		const segment = new ReplaySegment(entryIds, run.chatHadChildren, run.copilotNoticeSessionId, children);
+		void this.verifyLiveRun(segment, children).catch(() => {});
+	}
+
+	private async verifyLiveRun(segment: ReplaySegment, children: readonly Component[]): Promise<void> {
+		const replayed = await this.replayFromSession(segment);
+		const width = this.ui.terminal.columns;
+		if (replayed === undefined) return;
+		const render = (components: readonly Component[]): string =>
+			components.map((component) => component.render(width).join("\n")).join("\n");
+		const same =
+			width > 0 &&
+			children.every((child) => child.getRenderRevision?.() !== undefined) &&
+			render(children) === render(replayed);
+		for (const component of replayed) component.dispose?.();
+		const chat = this.chatContainer.children;
+		const [first] = children;
+		const at = first === undefined ? -1 : chat.indexOf(first);
+		if (!same || at < 0 || children.some((child, offset) => chat[at + offset] !== child)) return;
+		for (const child of children) this.replaySegments.set(child, segment);
+	}
+
+	/**
+	 * Replays a segment's items through `renderSessionItems` into a detached container, starting from the state the
+	 * segment recorded and leaving the live transcript's state (provider errors, continuity, notices, status rows) as is.
+	 */
+	private replayInSandbox(segment: ReplaySegment, items: readonly RenderSessionItem[]): Component[] {
+		const chat = this.chatContainer;
+		const providerErrors = this.providerErrors;
+		const continuityNotices = this.continuityNotices;
+		const copilotNoticeSessionId = this.copilotToolLimitNoticeSessionId;
+		const streamingComponent = this.streamingComponent;
+		const lastStatusText = this.lastStatusText;
+		const lastStatusSpacer = this.lastStatusSpacer;
+		const sandbox = new Container();
+		// A user message after earlier transcript children gets a spacer: the sandbox then starts non-empty as well.
+		const lead = segment.chatHadChildren ? new Spacer(1) : undefined;
+		if (lead !== undefined) sandbox.addChild(lead);
+		this.chatContainer = sandbox;
+		this.continuityNotices = new ContinuityNoticeTracker();
+		this.streamingComponent = undefined;
+		this.lastStatusText = undefined;
+		this.lastStatusSpacer = undefined;
+		try {
+			this.renderSessionItems(items, {}, segment);
+		} finally {
+			this.chatContainer = chat;
+			this.providerErrors = providerErrors;
+			this.continuityNotices = continuityNotices;
+			this.copilotToolLimitNoticeSessionId = copilotNoticeSessionId;
+			this.streamingComponent = streamingComponent;
+			this.lastStatusText = lastStatusText;
+			this.lastStatusSpacer = lastStatusSpacer;
+		}
+		return sandbox.children.filter((child) => child !== lead);
+	}
+
+	/** Notes a just-appended entry for the live run (`settleLiveRun`). */
+	private noteAppendedEntry(entry: SessionEntry): void {
+		this.liveRun?.entries.push({
+			id: entry.id,
+			userPrompt: entry.type === "message" && entry.message.role === "user",
+		});
+	}
+
+	/**
+	 * Runs `switchMode` (a switch to `mode`) once `mode` can paint the transcript as it is. Fullscreen shows all of it, so
+	 * the history that went dormant on the main screen is rebuilt from the session first while the main screen keeps
+	 * painting what it shows: fullscreen never holds a dormant run, so every frame it paints and the transcript it leaves
+	 * on the main screen come from real components. At once for the main screen, or when nothing is dormant.
+	 */
+	private switchWhenTranscriptReady(mode: TuiMode, switchMode: () => void): void {
+		if (mode !== "fullscreen") {
+			switchMode();
+			return;
+		}
+		this.transcript
+			.materializeAll(switchMode)
+			.catch((error: unknown) => this.showError(error instanceof Error ? error.message : String(error)));
+	}
+
+	/**
+	 * The fullscreen viewport over the transcript's document, for its retention window: what the scroll view shows and
+	 * the rows the screen reads beyond it. `undefined` on the main screen.
+	 */
+	private transcriptViewport(): TranscriptViewport | undefined {
+		const renderer = this.renderer;
+		const view = this.transcriptScrollView;
+		if (!(renderer instanceof TuiAltScreen) || view === undefined || view.viewportHeight <= 0) return undefined;
+		const keep = renderer.contentRowsInUse(view);
+		return {
+			scrollTop: view.scrollTop,
+			height: view.viewportHeight,
+			followingEnd: view.isFollowingEnd,
+			...(keep === undefined ? {} : { keep }),
+		};
+	}
+
+	/** The chat items of session entries; see `sessionEntryItemsOf`. */
+	private sessionEntryItems(entries: readonly SessionEntry[]): RenderSessionItem[] {
+		return sessionEntryItemsOf(entries);
+	}
+
+	/**
+	 * Render session entries to chat. Used for initial load and rebuild after compaction; what rendering reads from the
+	 * session is read first, by `prepareTranscript`.
 	 * @param entries Compaction-aware session entries to render
 	 * @param options.updateFooter Update footer state
 	 * @param options.populateHistory Add user messages to editor history
 	 */
 	private renderSessionEntries(
-		entries: SessionEntry[],
+		entries: readonly SessionEntry[],
 		options: { updateFooter?: boolean; populateHistory?: boolean } = {},
 	): void {
-		const items = entries.flatMap((entry): RenderSessionItem[] => {
-			if (entry.type === "custom") {
-				return [entry];
-			}
-			if (entry.type === "model_change") {
-				const notice = replayedModelChangeNotice(entry);
-				return notice === undefined ? [] : [notice];
-			}
-			const messages = sessionEntryToContextMessages(entry);
-			if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage && messages.length > 0) {
-				return [...messages, { type: "compaction_cost", kind: entry.type, usage: entry.usage }];
-			}
-			return messages;
-		});
-		this.renderSessionItems(items, options);
+		this.renderSessionItems(sessionEntryItemsOf(entries), options);
 	}
 
 	/**
@@ -6632,7 +7359,7 @@ export class InteractiveMode {
 		);
 	}
 
-	private maybeShowAssistantDiagnostics(message: AssistantMessage, options?: { replay?: boolean }): void {
+	private maybeShowAssistantDiagnostics(message: AssistantMessage): void {
 		for (const diagnostic of message.diagnostics ?? []) {
 			if (diagnostic.type !== "github_copilot_tool_limit") continue;
 			const notice = diagnostic.details?.message;
@@ -6642,10 +7369,6 @@ export class InteractiveMode {
 			this.chatContainer.addChild(new Spacer(1));
 			this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", notice), 1, 0));
 		}
-
-		// Thinking-drop notices are live-only: on replay the branch's last assistant message is not the
-		// previous response the dedupe compares against. `?.` keeps this callable on a borrowed receiver.
-		if (!options?.replay) this.maybeShowThinkingDropNotice?.(message);
 	}
 
 	private static countDroppedThinkingBlocks(message: AssistantMessage): number {
@@ -6664,16 +7387,16 @@ export class InteractiveMode {
 		return count;
 	}
 
-	private maybeShowThinkingDropNotice(message: AssistantMessage): void {
+	private async maybeShowThinkingDropNotice(message: AssistantMessage): Promise<void> {
 		if (!this.settingsManager.getShowCacheMissNotices()) return;
 
 		const droppedCount = InteractiveMode.countDroppedThinkingBlocks(message);
 		if (droppedCount === 0) return;
 
 		let previousDroppedCount = 0;
-		// message_end reaches the UI before the current message is persisted,
-		// so the branch's last assistant message is the previous response.
-		const branch = this.sessionManager.getBranch();
+		// The previous response is the branch's last assistant message before this one. Read only for a message that
+		// dropped thinking blocks.
+		const branch = entriesBefore(await this.sessionManager.getBranch(), message);
 		for (let i = branch.length - 1; i >= 0; i--) {
 			const entry = branch[i];
 			if (entry.type === "message" && entry.message.role === "assistant") {
@@ -6699,19 +7422,23 @@ export class InteractiveMode {
 	 * significant cache miss. Only states observable facts: the miss itself,
 	 * a model switch, or an idle gap past the cache TTL.
 	 */
-	/** Muted single-line notice for degraded session continuity; healthy turns stay silent. */
-	private addContinuityNotice(message: AssistantMessage): void {
+	/** Muted single-line notice for degraded session continuity; healthy turns stay silent. Returns the notice shown. */
+	private addContinuityNotice(message: AssistantMessage): string | undefined {
 		const notice = this.continuityNotices.noticeFor(message);
-		if (!notice) return;
+		if (!notice) return notice;
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(new Text(notice, 1, 0));
+		return notice;
 	}
 
-	private maybeShowCacheMissNotice(message: AssistantMessage): void {
+	private async maybeShowCacheMissNotice(message: AssistantMessage): Promise<void> {
 		if (!this.settingsManager.getShowCacheMissNotices()) return;
 
-		// Entries don't contain `message` yet: message_end fires before persistence.
-		const miss = detectCacheMiss(this.sessionManager.getEntries(), message, this.session.modelRuntime);
+		const miss = detectCacheMiss(
+			entriesBefore(await this.sessionManager.getEntries(), message),
+			message,
+			this.session.modelRuntime,
+		);
 		if (miss) this.addCacheMissNotice(miss);
 	}
 
@@ -6730,13 +7457,20 @@ export class InteractiveMode {
 		this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", `${label}: ${reBilled}`), 1, 0));
 	}
 
-	renderInitialMessages(): void {
+	/**
+	 * Renders the session's transcript. Everything it reads from the session is read first, so the chat is touched in
+	 * one synchronous step: `clearChat` clears it in that step, after the reads.
+	 */
+	async renderInitialMessages(options: { clearChat?: boolean } = {}): Promise<void> {
+		const entries = await this.sessionManager.buildContextEntries();
+		// Optional-chained: focused consumers borrow this renderer without the session reads.
+		await this.prepareTranscript?.(sessionEntryItemsOf(entries));
+		if (options.clearChat) this.chatContainer.clear();
 		// Any full transcript rerender ends the external-owner delegation episode:
 		// the rendered notice is gone, so the guard must re-arm and the footer
 		// marker must not persist as stale state.
 		this.externalOwnerCompactionNoticeShown = false;
 		this.footer?.setCompactionDelegated?.(false);
-		const entries = this.sessionManager.buildContextEntries();
 		this.renderSessionEntries(entries, {
 			updateFooter: true,
 			populateHistory: true,
@@ -6752,7 +7486,10 @@ export class InteractiveMode {
 	}
 
 	private renderProjectTrustWarningIfNeeded(): void {
-		if (this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(this.sessionManager.getCwd())) {
+		if (
+			this.settingsManager.isProjectTrusted() ||
+			!hasTrustRequiringProjectResources(this.sessionManager.getCwd(), this.runtimeHost.services.agentDir)
+		) {
 			return;
 		}
 
@@ -6764,7 +7501,7 @@ export class InteractiveMode {
 				() =>
 					theme.fg(
 						"warning",
-						`This project is not trusted. Project ${CONFIG_DIR_NAME} resources and packages are ignored. Use /trust to save a trust decision, then restart pi.`,
+						`This project is not trusted. Project ${CONFIG_DIR_NAME} resources and packages are ignored, except skills that are only text. Use /trust to save a trust decision, then restart pi.`,
 					),
 				1,
 				0,
@@ -6775,7 +7512,9 @@ export class InteractiveMode {
 	async getUserInput(): Promise<InteractiveUserInput> {
 		const queuedInput = this.pendingUserInputs.shift();
 		if (queuedInput !== undefined) {
-			return queuedInput;
+			this.updatePendingMessagesDisplay();
+			// Buffered input is painted as sent only now, as the loop hands it to the session (senpi#6425).
+			return { ...queuedInput, pendingEchoId: this.beginUserEcho(queuedInput.text, queuedInput.images) };
 		}
 
 		return new Promise((resolve) => {
@@ -6818,14 +7557,28 @@ export class InteractiveMode {
 		};
 	}
 
-	private rebuildChatFromMessages(): void {
+	private async rebuildChatFromMessages(): Promise<void> {
 		try {
 			this.sessionManager?.reloadFromDisk?.();
 		} catch {
 			// Keep in-memory entries if file reload is unavailable
 		}
+		const entries = await this.sessionManager.buildContextEntries();
+		// Optional-chained: focused consumers borrow this rebuild without the session reads.
+		await this.prepareTranscript?.(sessionEntryItemsOf(entries));
 		this.chatContainer.clear();
-		this.renderSessionEntries(this.sessionManager.buildContextEntries());
+		this.renderSessionEntries(entries);
+	}
+
+	/**
+	 * Rebuilds the chat after the UI updates queued before it, then runs `after` (re-attaching what is still streaming).
+	 * Started by settings changes, which do not wait for it.
+	 */
+	private queueChatRebuild(after?: () => void): void {
+		void applyInOrder(this, async () => {
+			await this.rebuildChatFromMessages();
+			after?.();
+		}).catch((error: unknown) => this.showError(error instanceof Error ? error.message : String(error)));
 	}
 
 	// =========================================================================
@@ -6871,7 +7624,7 @@ export class InteractiveMode {
 			// which the stdout/stderr error handler turns into emergencyTerminalExit;
 			// the render loop is already idle, so this cannot hot-spin (see #4144).
 			await this.sessionControlHost?.disposeActive();
-			await this.runtimeHost.dispose({ processExit: true });
+			await this.runtimeHost.dispose({ processExit: true, endActiveRun: true });
 			this.themeController.disableAutoSync();
 			await this.ui.terminal.drainInput(1000);
 			this.stop();
@@ -6886,10 +7639,14 @@ export class InteractiveMode {
 		this.themeController.disableAutoSync();
 		await this.ui.terminal.drainInput(1000);
 
+		// The user ended the session: drop the resume record. Signal shutdowns above keep it for the terminal's restart.
+		this.programResume?.clear();
 		this.stop({ restoreStderr: false });
 		try {
 			await this.sessionControlHost?.disposeActive();
-			await this.runtimeHost.dispose({ processExit: true });
+			await this.runtimeHost.dispose({ processExit: true, endActiveRun: true });
+			// A contended settings write can outlive both terminal drain and session teardown.
+			await this.settingsManager.flush();
 		} finally {
 			restoreInteractiveStderr();
 		}
@@ -7109,6 +7866,8 @@ export class InteractiveMode {
 			process.removeListener("SIGINT", ignoreSigint);
 			takeOverInteractiveStderr();
 			this.ui.start();
+			// Another program may have replaced the terminal's record while this one was stopped.
+			this.programResume?.sync(programResumeTarget(this.sessionManager), { refresh: true });
 			this.resumeQuestionMouseCapture();
 			this.ui.requestRender(true);
 		});
@@ -7308,17 +8067,16 @@ export class InteractiveMode {
 
 		// Rebuild chat from session messages when the full mode is available. Test
 		// and embedding fakes may omit the rebuild seam; preserve their live chat.
-		if (this.rebuildChatFromMessages) {
-			this.chatContainer.clear();
-			this.rebuildChatFromMessages();
-		}
-
-		// If streaming, re-add the streaming component with updated visibility and re-render
-		if (this.streamingComponent && this.streamingMessage) {
-			this.streamingComponent.setHideThinkingBlock(this.hideThinkingBlock);
-			this.streamingReveal.resyncVisibility();
-			this.chatContainer.addChild(this.streamingComponent);
-		}
+		// If streaming, re-add the streaming component with updated visibility, after the rebuilt transcript.
+		const reattachStreaming = () => {
+			if (this.streamingComponent && this.streamingMessage) {
+				this.streamingComponent.setHideThinkingBlock(this.hideThinkingBlock);
+				this.streamingReveal.resyncVisibility();
+				this.chatContainer.addChild(this.streamingComponent);
+			}
+		};
+		if (typeof this.rebuildChatFromMessages === "function") this.queueChatRebuild(reattachStreaming);
+		else reattachStreaming();
 
 		this.showStatus(`Thinking blocks: ${this.hideThinkingBlock ? "hidden" : "visible"}`);
 	}
@@ -7559,18 +8317,19 @@ export class InteractiveMode {
 			const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit all queued messages`);
 			this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
 		}
+		// Input buffered behind the main loop starts the next turn; the dequeue hint above does not cover it.
+		if (this.pendingUserInputs.length > 0 && steeringMessages.length + followUpMessages.length === 0)
+			this.pendingMessagesContainer.addChild(new Spacer(1));
+		for (const input of this.pendingUserInputs) {
+			this.pendingMessagesContainer.addChild(new TruncatedText(theme.fg("dim", `Follow-up: ${input.text}`), 1, 0));
+		}
 	}
 
-	private restoreQueuedMessagesToEditor(options?: { abort?: boolean; currentText?: string }): number {
-		const { steering, followUp, ordered } = this.clearAllQueues({
-			abortWillFollow: options?.abort === true,
-		});
+	private restoreQueuedMessagesToEditor(options?: { currentText?: string }): number {
+		const { steering, followUp, ordered } = this.clearAllQueues();
 		const allQueued = ordered?.map((message) => message.text) ?? [...steering, ...followUp];
 		if (allQueued.length === 0) {
 			this.updatePendingMessagesDisplay();
-			if (options?.abort) {
-				void this.session.abort();
-			}
 			return 0;
 		}
 		const queuedText = allQueued.join("\n\n");
@@ -7578,9 +8337,6 @@ export class InteractiveMode {
 		const combinedText = [queuedText, currentText].filter((t) => t.trim()).join("\n\n");
 		this.editor.setText(combinedText);
 		this.updatePendingMessagesDisplay();
-		if (options?.abort) {
-			void this.session.abort();
-		}
 		return allQueued.length;
 	}
 
@@ -7877,6 +8633,12 @@ export class InteractiveMode {
 		const created = create(done);
 		dispose = created.dispose;
 		this.disposeActiveSelector();
+		// A selector is usually taller than the editor and can push the last status row above the screen. The
+		// status its choice reports ("Model: ...") must then append a row: rewriting that row in place changes a
+		// row above the screen, which the renderer can only show by replaying the whole transcript
+		// (sisyphuslabs/doriterm#2745).
+		this.lastStatusSpacer = undefined;
+		this.lastStatusText = undefined;
 		this.activeSelectorToken = token;
 		this.activeSelectorDispose = dispose;
 		this.editorContainer.clear();
@@ -8002,14 +8764,14 @@ export class InteractiveMode {
 								child.setHideThinkingBlock(hidden);
 							}
 						}
-						this.chatContainer.clear();
-						this.rebuildChatFromMessages();
-						if (this.streamingComponent && this.streamingMessage) {
-							this.streamingComponent.setHideThinkingBlock(hidden);
-							this.streamingReveal.resyncVisibility();
-							this.chatContainer.addChild(this.streamingComponent);
-						}
-						this.ui.requestRender();
+						this.queueChatRebuild(() => {
+							if (this.streamingComponent && this.streamingMessage) {
+								this.streamingComponent.setHideThinkingBlock(hidden);
+								this.streamingReveal.resyncVisibility();
+								this.chatContainer.addChild(this.streamingComponent);
+							}
+							this.ui.requestRender();
+						});
 					},
 					onSmoothStreamingChange: (enabled) => {
 						this.settingsManager.setSmoothStreaming(enabled);
@@ -8039,7 +8801,7 @@ export class InteractiveMode {
 					},
 					onShowCacheMissNoticesChange: (shown) => {
 						this.settingsManager.setShowCacheMissNotices(shown);
-						this.rebuildChatFromMessages();
+						this.queueChatRebuild();
 					},
 					onCollapseChangelogChange: (collapsed) => {
 						this.settingsManager.setCollapseChangelog(collapsed);
@@ -8089,7 +8851,7 @@ export class InteractiveMode {
 							this.ui.requestRender();
 							return;
 						}
-						this.rebuildChatFromMessages();
+						this.queueChatRebuild();
 					},
 					onAutocompleteMaxVisibleChange: (maxVisible) => {
 						this.settingsManager.setAutocompleteMaxVisible(maxVisible);
@@ -8119,14 +8881,16 @@ export class InteractiveMode {
 						this.refreshAsyncWidget();
 					},
 					onTuiModeChange: (mode) => {
-						if (!this.switchTuiMode(mode)) {
-							selector?.getSettingsList().updateValue("tui-mode", this.ui.mode);
-							this.showStatus("Close active overlays before changing TUI mode");
-							return;
-						}
-						this.settingsManager.setTuiMode(mode);
-						if (!this.activeStatusIndicator) this.statusContainer.clear();
-						this.showStatus(`TUI mode: ${mode}`);
+						this.switchWhenTranscriptReady(mode, () => {
+							if (!this.switchTuiMode(mode)) {
+								selector?.getSettingsList().updateValue("tui-mode", this.ui.mode);
+								this.showStatus("Close active overlays before changing TUI mode");
+								return;
+							}
+							this.settingsManager.setTuiMode(mode);
+							if (!this.activeStatusIndicator) this.statusContainer.clear();
+							this.showStatus(`TUI mode: ${mode}`);
+						});
 					},
 					onFullscreenExitOutputChange: (output) => {
 						this.settingsManager.setFullscreenExitOutput(output);
@@ -8225,6 +8989,17 @@ export class InteractiveMode {
 	}
 
 	private async handleModelCommand(argument?: string): Promise<void> {
+		const custom = customModelCommand(argument?.trim() ?? "", this.session);
+		if (custom) {
+			if ("error" in custom) return this.showWarning(custom.error);
+			await this.selectModelFromUi(custom.model, undefined, {
+				origin: { source: "command" },
+				persistDefault: false,
+				thinkingLevel: custom.thinkingLevel,
+				warning: custom.warning,
+			});
+			return;
+		}
 		const { searchTerm, asDefault } = parseModelCommandArgument(argument);
 		// --default needs the model it names; in the picker, the save chord does the same (senpi#2870).
 		if (asDefault && !searchTerm) {
@@ -8266,11 +9041,12 @@ export class InteractiveMode {
 			controller.abort();
 		}, 15_000);
 		try {
-			const result = await refreshModelCatalogs(this.session.modelRuntime, controller.signal);
+			const result = await refreshModelCatalogsOnRequest(this.session.modelRuntime, controller.signal);
+			const refreshErrors = describeModelRefreshErrors(result.errors);
 			if (result.aborted && timedOut) {
 				this.showWarning("Model refresh timed out; searching cached models.");
-			} else if (result.errors.size > 0) {
-				this.showWarning(`Could not refresh ${[...result.errors.keys()].join(", ")}; searching cached models.`);
+			} else if (refreshErrors) {
+				this.showWarning(refreshErrors);
 			}
 		} catch (error) {
 			this.showWarning(
@@ -8287,7 +9063,12 @@ export class InteractiveMode {
 	private async selectModelFromUi(
 		model: Model<any>,
 		done: (() => void) | undefined,
-		selection: { readonly origin: ModelChangeOrigin; readonly persistDefault: boolean },
+		selection: {
+			readonly origin: ModelChangeOrigin;
+			readonly persistDefault: boolean;
+			readonly thinkingLevel?: ThinkingLevel;
+			readonly warning?: string;
+		},
 	): Promise<void> {
 		// The selector overlay is already disposed on Enter, so releasing it only
 		// after setModel resolves leaves a stale frozen frame for the whole provider
@@ -8295,7 +9076,14 @@ export class InteractiveMode {
 		done?.();
 		this.ui?.requestRender();
 		try {
-			await InteractiveMode.applyModelSelection(this, model, selection.origin, selection.persistDefault);
+			await InteractiveMode.applyModelSelection(
+				this,
+				model,
+				selection.origin,
+				selection.persistDefault,
+				selection.thinkingLevel,
+			);
+			if (selection.warning) this.showWarning(selection.warning);
 		} catch (error) {
 			this.showError(error instanceof Error ? error.message : String(error));
 		}
@@ -8310,11 +9098,14 @@ export class InteractiveMode {
 		model: Model<any>,
 		origin: ModelChangeOrigin,
 		persistDefault = false,
+		thinkingLevel?: ThinkingLevel,
 	): Promise<SystemPromptChangeEvent | undefined> {
 		// A selection applies to this session; only an explicit request changes the default for new sessions (senpi#2870).
 		const systemPromptChange = persistDefault
 			? await mode.session.setModel(model, origin)
-			: await mode.session.setSessionModel(model, origin);
+			: thinkingLevel === undefined
+				? await mode.session.setSessionModel(model, origin)
+				: await mode.session.setSessionModel(model, origin, thinkingLevel);
 		mode.footer.invalidate();
 		// A model switch ends any external-owner delegation episode.
 		mode.externalOwnerCompactionNoticeShown = false;
@@ -8323,11 +9114,16 @@ export class InteractiveMode {
 		const systemPromptStr = systemPromptChange?.systemPromptName
 			? ` (optimized system prompt applied: ${systemPromptChange.systemPromptName})`
 			: "";
-		mode.showStatus(
-			persistDefault
-				? `Model: ${model.id}${systemPromptStr} · now the default model for new sessions`
-				: `Model: ${model.id}${systemPromptStr}`,
-		);
+		const held = mode.session.pendingModelSwitch?.model;
+		const isHeld = held !== undefined && held.provider === model.provider && held.id === model.id;
+		const tail = isHeld
+			? persistDefault
+				? " · after the next compaction, then the default model for new sessions"
+				: " · after the next compaction"
+			: persistDefault
+				? " · now the default model for new sessions"
+				: "";
+		mode.showStatus(`Model: ${model.id}${systemPromptStr}${tail}`);
 		mode.showRiskyMainModelWarning(model);
 		void mode.maybeWarnAboutAnthropicSubscriptionAuth(model);
 		mode.checkDaxnutsEasterEgg(model);
@@ -8437,30 +9233,15 @@ export class InteractiveMode {
 		}
 	}
 
-	private maybeSaveImplicitProjectTrustAfterReload(): boolean {
-		const cwd = this.sessionManager.getCwd();
-		if (this.autoTrustOnReloadCwd !== cwd) {
-			return false;
-		}
-		if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
-			return false;
-		}
-
+	/**
+	 * A reload that found trust-requiring project content in a folder this session trusted only implicitly left it
+	 * untrusted: ask for the decision with the /trust selector, unless one is already saved for the folder.
+	 */
+	private askForProjectTrustAfterReload(trustNeededDecision: boolean): void {
+		if (!trustNeededDecision || this.settingsManager.isProjectTrusted()) return;
 		const trustStore = new ProjectTrustStore(this.runtimeHost.services.agentDir);
-		try {
-			if (trustStore.get(cwd) !== null) {
-				this.autoTrustOnReloadCwd = undefined;
-				return false;
-			}
-			trustStore.set(cwd, true);
-			this.autoTrustOnReloadCwd = undefined;
-			return true;
-		} catch (error) {
-			this.showWarning(
-				`Could not save project trust after reload: ${error instanceof Error ? error.message : String(error)}`,
-			);
-			return false;
-		}
+		if (trustStore.get(this.sessionManager.getCwd()) !== null) return;
+		this.showTrustSelector();
 	}
 
 	private showTrustSelector(): void {
@@ -8473,10 +9254,16 @@ export class InteractiveMode {
 				savedDecision,
 				projectTrusted: this.settingsManager.isProjectTrusted(),
 				onSelect: (selection) => {
-					trustStore.setMany(selection.updates);
 					done();
-					this.showStatus(
-						`Saved trust decision: ${selection.trusted ? "trusted" : "untrusted"}. Restart ${APP_NAME} for this to take effect.`,
+					trustStore.setMany(selection.updates).then(
+						() =>
+							this.showStatus(
+								`Saved trust decision: ${selection.trusted ? "trusted" : "untrusted"}. Restart ${APP_NAME} for this to take effect.`,
+							),
+						(error: unknown) =>
+							this.showWarning(
+								`Could not save trust decision: ${error instanceof Error ? error.message : String(error)}`,
+							),
 					);
 				},
 				onCancel: () => {
@@ -8514,6 +9301,10 @@ export class InteractiveMode {
 					onFavoriteChange: async (favoriteIds, allModels) => {
 						await this.applyFavoriteSelection(favoriteIds, allModels, true, await favoritePatternSnapshot);
 					},
+				},
+				{
+					rowsBelow: (width) =>
+						this.widgetContainerBelow.render(width).length + this.footerContainer.render(width).length,
 				},
 			);
 			return {
@@ -8641,7 +9432,7 @@ export class InteractiveMode {
 					},
 				},
 			);
-			void refreshModelCatalogs(this.session.modelRuntime, controller.signal)
+			void refreshModelCatalogsOnRequest(this.session.modelRuntime, controller.signal)
 				.then((result) => {
 					if (disposed) return;
 					availableModels = [...this.session.modelRuntime.getAvailableSnapshot()];
@@ -8653,13 +9444,11 @@ export class InteractiveMode {
 						selector.updateModels(availableModels);
 					}
 					if (currentEnabledIds !== null) updateSessionModels(currentEnabledIds);
+					const refreshErrors = describeModelRefreshErrors(result.errors, "/scoped-models");
 					if (result.aborted && timedOut) {
 						selector.setRefreshStatus("Model refresh timed out; showing cached models.", "warning");
-					} else if (result.errors.size > 0) {
-						selector.setRefreshStatus(
-							`Could not refresh ${[...result.errors.keys()].join(", ")}; showing cached models.`,
-							"warning",
-						);
+					} else if (refreshErrors) {
+						selector.setRefreshStatus(refreshErrors, "warning");
 					} else {
 						selector.setRefreshStatus("Model catalogs refreshed.", "success");
 					}
@@ -8689,7 +9478,7 @@ export class InteractiveMode {
 	}
 
 	private async showUserMessageSelector(): Promise<void> {
-		const userMessages = this.session.getUserMessagesForForking();
+		const userMessages = await this.session.getUserMessagesForForking();
 
 		if (userMessages.length === 0) {
 			this.showStatus("No messages to fork from");
@@ -8747,8 +9536,13 @@ export class InteractiveMode {
 		}
 	}
 
-	private showTreeSelector(initialSelectedId?: string): void {
-		const tree = this.sessionManager.getTree();
+	/** Reads the tree, then shows the selector. A failed read is reported here: key and command handlers do not wait. */
+	private async showTreeSelector(initialSelectedId?: string): Promise<void> {
+		const tree = await this.sessionManager.getTree().catch((error: unknown) => {
+			this.showError(error instanceof Error ? error.message : String(error));
+			return undefined;
+		});
+		if (tree === undefined) return;
 		const realLeafId = this.sessionManager.getLeafId();
 		const initialFilterMode = this.settingsManager.getTreeFilterMode();
 
@@ -8809,7 +9603,7 @@ export class InteractiveMode {
 	}
 
 	private async editAssistantMessageFromTree(entryId: string): Promise<void> {
-		const entry = this.sessionManager.getEntry(entryId);
+		const entry = await this.sessionManager.getEntry(entryId);
 		if (entry?.type !== "message" || entry.message.role !== "assistant") {
 			this.showError("Only assistant responses can be edited here");
 			return;
@@ -8823,12 +9617,12 @@ export class InteractiveMode {
 			: "Edit assistant response";
 		const edited = await this.showExtensionEditor(title, contentText(message.content, ""));
 		if (edited === undefined) {
-			this.showTreeSelector(entryId);
+			await this.showTreeSelector(entryId);
 			return;
 		}
 		if (!edited.trim()) {
 			this.showError("Assistant response cannot be empty");
-			this.showTreeSelector(entryId);
+			await this.showTreeSelector(entryId);
 			return;
 		}
 		if (assistantTextEquals(message, edited)) {
@@ -8836,7 +9630,7 @@ export class InteractiveMode {
 			return;
 		}
 		await this.runTreeNavigation(entryId, {
-			promptForSummary: this.treeNavigationAbandonsConversation(entryId),
+			promptForSummary: await this.treeNavigationAbandonsConversation(entryId),
 			navigate: async (options) => {
 				try {
 					return await this.session.editAssistantMessage(entryId, edited, { ...options, expectedLeafId });
@@ -8852,8 +9646,8 @@ export class InteractiveMode {
 	}
 
 	/** Bookkeeping entries after the target (thinking level, labels, custom state) leave nothing to summarize. */
-	private treeNavigationAbandonsConversation(targetId: string): boolean {
-		const { entries } = collectEntriesForBranchSummary(
+	private async treeNavigationAbandonsConversation(targetId: string): Promise<boolean> {
+		const { entries } = await collectEntriesForBranchSummary(
 			this.sessionManager,
 			this.sessionManager.getLeafId(),
 			targetId,
@@ -8901,7 +9695,7 @@ export class InteractiveMode {
 			const choice = await this.promptBranchSummaryChoice();
 			if (choice === undefined) {
 				// User pressed escape - re-show tree selector with same selection
-				this.showTreeSelector(entryId);
+				await this.showTreeSelector(entryId);
 				return;
 			}
 			wantsSummary = choice.summarize;
@@ -8942,7 +9736,7 @@ export class InteractiveMode {
 			if (result.aborted) {
 				// Summarization aborted - re-show tree selector with same selection
 				this.showStatus("Branch summarization cancelled");
-				this.showTreeSelector(entryId);
+				await this.showTreeSelector(entryId);
 				return;
 			}
 			if (result.cancelled) {
@@ -8951,8 +9745,7 @@ export class InteractiveMode {
 			}
 
 			// Update UI
-			this.chatContainer.clear();
-			this.renderInitialMessages();
+			await applyInOrder(this, () => this.renderInitialMessages({ clearChat: true }));
 			if (result.editorText && !this.editor.getText().trim()) {
 				this.editor.setText(result.editorText);
 			}
@@ -9011,6 +9804,55 @@ export class InteractiveMode {
 		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
 	): Promise<{ cancelled: boolean }> {
 		this.clearStatusIndicator();
+		// A session another live process holds must not get a second writer here (senpi#5744): the restored
+		// lifecycle would read that process's live run as interrupted and the next input would run it again. The check
+		// claims the session first (senpi#5988), so a start racing this resume finds one of the two as the holder.
+		const admission = await admitSessionHolders(sessionPath);
+		try {
+			return await this.resumeAdmittedSession(sessionPath, admission, options);
+		} finally {
+			await admission.release();
+		}
+	}
+
+	private async resumeAdmittedSession(
+		sessionPath: string,
+		admission: SessionAdmission,
+		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
+	): Promise<{ cancelled: boolean }> {
+		const holderCheck = admission.check;
+		const stillOpen = "Not resumed: the session is still open in another process; quit it there, then /resume again.";
+		const knownHeld =
+			"holders" in holderCheck ? holderCheck.holders.length === 0 && !admission.claimed : admission.heldElsewhere;
+		if (knownHeld && !(await admission.retake())) {
+			this.showWarning(stillOpen);
+			return { cancelled: true };
+		}
+		if ("holders" in holderCheck && holderCheck.holders.length > 0) {
+			const takeOver = "Take over (stop it there)";
+			const refusal = takeOverRefusal(holderCheck.holders);
+			const choice = await this.showExtensionSelector(
+				`This session is open in another process (${describeSessionHolders(holderCheck.holders)}).\nResuming it here while it runs would start a second run of the same session.${refusal === undefined ? "" : `\n${refusal}`}`,
+				refusal === undefined ? ["Cancel", takeOver] : ["Cancel"],
+			);
+			if (choice !== takeOver) {
+				this.showStatus("Not resumed: the session is open in another process");
+				return { cancelled: true };
+			}
+			let stopped: boolean;
+			try {
+				stopped = await stopSessionHolders(sessionPath, holderCheck.holders);
+			} catch (error: unknown) {
+				this.showWarning(
+					`Not resumed: could not stop the other process (${error instanceof Error ? error.message : String(error)}).`,
+				);
+				return { cancelled: true };
+			}
+			if (!stopped || !(await admission.retake())) {
+				this.showWarning(stillOpen);
+				return { cancelled: true };
+			}
+		}
 		try {
 			const result = await this.runtimeHost.switchSession(sessionPath, {
 				withSession: options?.withSession,
@@ -9019,10 +9861,10 @@ export class InteractiveMode {
 			if (result.cancelled) {
 				return result;
 			}
-			const warning = await sessionHolderWarning(
-				this.sessionManager.getSessionFile(),
-				this.sessionManager.getSessionId(),
-			);
+			const warning =
+				"lookupFailed" in holderCheck
+					? SESSION_HOLDER_LOOKUP_FAILED
+					: await sessionHolderWarning(this.sessionManager.getSessionFile(), this.sessionManager.getSessionId());
 			if (warning !== undefined) this.showWarning(warning);
 			const switchTimings = formatTimings("switch");
 			this.showStatus(
@@ -9044,10 +9886,13 @@ export class InteractiveMode {
 				if (result.cancelled) {
 					return result;
 				}
-				const warning = await sessionHolderWarning(
-					this.sessionManager.getSessionFile(),
-					this.sessionManager.getSessionId(),
-				);
+				const warning =
+					"lookupFailed" in holderCheck
+						? SESSION_HOLDER_LOOKUP_FAILED
+						: await sessionHolderWarning(
+								this.sessionManager.getSessionFile(),
+								this.sessionManager.getSessionId(),
+							);
 				if (warning !== undefined) this.showWarning(warning);
 				this.showStatus("Resumed session in current cwd");
 				return result;
@@ -9290,7 +10135,7 @@ export class InteractiveMode {
 					}
 
 					try {
-						const { notices } = await this.session.modelRuntime.logoutProvider(providerOption.id, {
+						const { notices, revocation } = await this.session.modelRuntime.logoutProvider(providerOption.id, {
 							signal: AbortSignal.timeout(15_000),
 						});
 						this.updateAvailableProviderCount();
@@ -9298,7 +10143,11 @@ export class InteractiveMode {
 							providerOption.authType === "oauth"
 								? `Logged out of ${providerOption.name}`
 								: `Removed stored API key for ${providerOption.name}. Environment variables and models.json config are unchanged.`;
-						this.showStatus([message, ...notices].join(" "));
+						const revocationNotice =
+							revocation?.status === "remote_revocation_unconfirmed"
+								? ["Remote revocation was not confirmed; disconnect the app in ChatGPT Settings."]
+								: [];
+						this.showStatus([message, ...notices, ...revocationNotice].join(" "));
 					} catch (error: unknown) {
 						const message = error instanceof Error ? error.message : String(error);
 						this.showError(
@@ -9485,6 +10334,7 @@ export class InteractiveMode {
 			await this.loginProvider(dialog, providerId, "api_key");
 			restoreEditor();
 			await this.completeProviderAuthentication(providerId, providerName, "api_key", previousModel);
+			void this.reportApiKeyVerification(providerId, providerName);
 		} catch (error: unknown) {
 			restoreEditor();
 			this.showLoginFailure(describeLoginFailure(error, providerName, "api_key"));
@@ -9574,6 +10424,24 @@ export class InteractiveMode {
 		} else {
 			dialog.showProgress(event.message);
 		}
+	}
+
+	/**
+	 * Asks the provider whether the key `/login` just saved is accepted (senpi#2725) and says so. Only a literal key is
+	 * checked: a `!command` or `$ENV` reference names where the secret lives, and is resolved per request instead.
+	 */
+	private async reportApiKeyVerification(providerId: string, providerName: string): Promise<void> {
+		const credential = this.session.modelRegistry.authStorage.get(providerId);
+		if (credential?.type !== "api_key" || credential.key === undefined) return;
+		const key = credential.key;
+		if (isCommandConfigValue(key) || getConfigValueEnvVarNames(key).length > 0) return;
+		const verification = await verifyApiKey({
+			models: this.session.modelRegistry.getAll(),
+			provider: providerId,
+			key,
+			signal: AbortSignal.timeout(15_000),
+		});
+		this.showLoginFailure(describeApiKeyVerification(verification, providerName));
 	}
 
 	private async loginProvider(
@@ -9681,10 +10549,11 @@ export class InteractiveMode {
 
 		let chatRestoredBeforeSessionStart = false;
 		let reloadBoxDismissed = false;
-		const restoreChatBeforeSessionStart = () => {
+		const restoreChatBeforeSessionStart = async () => {
 			if (chatRestoredBeforeSessionStart) {
 				return;
 			}
+			chatRestoredBeforeSessionStart = true;
 			// Reset extension UI only once the reload is actually proceeding (this
 			// callback runs after reload()'s internal veto re-check, right before the
 			// new runner's session_start re-registers extension UI). Resetting before
@@ -9700,12 +10569,13 @@ export class InteractiveMode {
 			// emits no repeat rejection event to restore cleared state).
 			this.externalOwnerCompactionNoticeShown = false;
 			this.footer?.setCompactionDelegated?.(false);
-			this.rebuildChatFromMessages();
+			// Awaited by the reload, so the new runner's session_start renders below the rebuilt transcript.
+			await this.rebuildChatFromMessages();
 			time("chatRebuild", "reload");
-			chatRestoredBeforeSessionStart = true;
 		};
 
 		try {
+			const trustNeededDecision = await this.settingsManager.needsProjectTrustDecision();
 			const reloadResult = await this.session.reload({
 				beforeSessionStart: restoreChatBeforeSessionStart,
 			});
@@ -9715,7 +10585,7 @@ export class InteractiveMode {
 				this.showWarning(reloadResult.reason ?? "Reload blocked by an extension.");
 				return;
 			}
-			restoreChatBeforeSessionStart();
+			await restoreChatBeforeSessionStart();
 			this.keybindings.reload();
 			const activeHeader = this.customHeader ?? this.builtInHeader;
 			if (isExpandable(activeHeader)) {
@@ -9731,20 +10601,18 @@ export class InteractiveMode {
 				force: false,
 				showDiagnosticsWhenQuiet: true,
 			});
-			const savedImplicitProjectTrust = this.maybeSaveImplicitProjectTrustAfterReload();
 			const modelsJsonError = this.session.modelRuntime.getError();
 			if (modelsJsonError) {
 				this.showError(`models.json error: ${modelsJsonError}`);
 			}
-			const reloadedMessage = savedImplicitProjectTrust
-				? "Reloaded keybindings, extensions, skills, prompts, themes, and context files; saved project trust"
-				: "Reloaded keybindings, extensions, skills, prompts, themes, and context files";
+			const reloadedMessage = "Reloaded keybindings, extensions, skills, prompts, themes, and context files";
 			const reloadTimings = formatTimings("reload");
 			this.showStatus(
 				reloadTimings === undefined ? reloadedMessage : `${reloadedMessage} | reload timings: ${reloadTimings}`,
 			);
 			dismissReloadBox(this.editor as Component);
 			reloadBoxDismissed = true;
+			this.askForProjectTrustAfterReload(trustNeededDecision);
 		} catch (error) {
 			if (!reloadBoxDismissed) {
 				dismissReloadBox(previousEditor as Component);
@@ -9999,9 +10867,9 @@ export class InteractiveMode {
 	}
 
 	private async handleSessionCommand(): Promise<void> {
-		const stats = this.session.getSessionStats();
+		const stats = await this.session.getSessionStats();
 		const sessionName = this.session.sessionName;
-		const entries = this.sessionManager.getEntries();
+		const entries = await this.sessionManager.getEntries();
 		const cacheWaste = computeCacheWaste(entries, this.session.modelRuntime);
 
 		// Cost/token totals per provider/model actually used (e.g. OpenRouter `auto`
@@ -10042,7 +10910,7 @@ export class InteractiveMode {
 			info += `${theme.fg("dim", "Output:")} ${stats.tokens.output.toLocaleString()}\n`;
 			info += `${theme.fg("dim", "Total:")} ${stats.tokens.total.toLocaleString()}\n`;
 
-			if (stats.cost > 0 || cacheWaste.missedTokens > 0) {
+			if (stats.cost > 0 || stats.costUnknown || cacheWaste.missedTokens > 0) {
 				info += `\n${theme.bold("Cost")}\n`;
 				info += `${theme.fg("dim", "Total:")} $${stats.cost.toFixed(3)}${stats.costUnknown ? theme.fg("dim", " + unpriced turns") : ""}`;
 				// A single entry repeats the total, unless it names a model other than the selected one.
@@ -10388,8 +11256,8 @@ export class InteractiveMode {
 	}
 
 	private async handleCompactCommand(customInstructions?: string): Promise<void> {
-		const entries = this.sessionManager.getEntries();
-		const messageCount = entries.filter((e) => e.type === "message").length;
+		let messageCount = 0;
+		for await (const entry of this.sessionManager.entries()) if (entry.type === "message") messageCount++;
 
 		if (messageCount < 2) {
 			this.showWarning("Nothing to compact (no messages yet)");
@@ -10409,17 +11277,23 @@ export class InteractiveMode {
 		const fullscreenExitOutput = typeof options === "string" ? options : undefined;
 		const restoreStderr = typeof options === "string" || options?.restoreStderr !== false;
 		InteractiveMode.restoreCompactionEscapeOverride(this);
+		this.providerWait.dispose();
 		this.streamingReveal.stop();
 		this.toolResultReveal.stop();
 		this.disposeActiveSelector();
 		if (this.settingsManager.getShowTerminalProgress()) {
 			this.ui.terminal.setProgress(false);
 		}
+		// The terminal drops working/blocked records only when the process exits; clear before handing it back.
+		this.setProgramStatus(undefined);
+		this.programStatusClosed = true;
 		this.clearStatusIndicator();
 		this.clearPendingTools();
 		this.stopChatToolAnimations();
 		this.clearActiveToolExecutionStatus();
 		this.clearToolHookStatuses();
+		this.unregisterTranscriptFigures?.();
+		this.unregisterTranscriptFigures = undefined;
 		this.themeController.disableAutoSync();
 		this.clearExtensionTerminalInputListeners();
 		this.footer.dispose();

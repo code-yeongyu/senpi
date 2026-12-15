@@ -15,7 +15,8 @@ import type { SessionEntry } from "./session-manager.ts";
 export interface LifecyclePersistence {
 	readonly sessionId: string;
 	readonly spawnedBy?: SpawnedBy;
-	readonly entries: readonly SessionEntry[];
+	/** The run whose end the transcript holds (`lastRunEnd`), even if no idle record cleared its `runActive`. */
+	readonly endedRunId?: string;
 	append(record: LifecycleRecord): void;
 	emit(event: SessionLifecycleEvent): void;
 }
@@ -38,10 +39,11 @@ export class LifecycleLedger {
 	interrupted = false;
 	lastTurnEnd: DurableTurnEnd | undefined;
 
-	constructor(persistence: LifecyclePersistence) {
+	/** `entries` is read here only: the restoration history is not kept for the session's life (senpi#7603). */
+	constructor(persistence: LifecyclePersistence, entries: readonly SessionEntry[]) {
 		this.persistence = persistence;
 		let restored: LifecycleRecord | undefined;
-		for (const entry of persistence.entries) {
+		for (const entry of entries) {
 			if (entry.type !== "custom" || entry.customType !== "session-lifecycle") continue;
 			const parsed = readLifecycleRecord(entry.data);
 			if (parsed?.sessionId === persistence.sessionId && (!restored || parsed.seq > restored.seq)) restored = parsed;
@@ -68,7 +70,10 @@ export class LifecycleLedger {
 		this.attention = new LifecycleAttention(persistence.sessionId, restored);
 		this.sealed = restored?.epochSealed ?? false;
 		this.runId = restored?.runId;
-		this.interrupted = restored?.interrupted === true || (restored?.runActive === true && !this.sealed);
+		// A run recorded active is interrupted only when the transcript holds no end of it (senpi#7016).
+		this.interrupted =
+			restored?.interrupted === true ||
+			(restored?.runActive === true && !this.sealed && restored.runId !== persistence.endedRunId);
 		this.goalCompleted = restored?.completedGoalId;
 		this.runCompleted = restored?.completedRunId;
 		this.lastTurnEnd = restored?.lastTurnEnd;
@@ -89,6 +94,11 @@ export class LifecycleLedger {
 		this.current = { ...this.current, restoring: false };
 	}
 
+	/** Whether a human input is written at once (an open epoch) rather than carried by the next epoch's opening record. */
+	get writesHumanInputAtOnce(): boolean {
+		return this.runActive || !(this.sealed || this.current.epoch === 0);
+	}
+
 	humanInput(at: string): void {
 		this.request = undefined;
 		const { settleDecision: _decision, ...current } = this.current;
@@ -102,7 +112,7 @@ export class LifecycleLedger {
 		};
 		// Input that opens a new epoch is recorded by that epoch's opening record (senpi#3980). Input into an
 		// open epoch is written at once: it must supersede a standing settle request durably.
-		if (!this.runActive && (this.sealed || current.epoch === 0)) {
+		if (!this.writesHumanInputAtOnce) {
 			this.current = next;
 			this.unwritten = true;
 		} else if (!this.write(next, true)) this.admissionWriteFailed = true;

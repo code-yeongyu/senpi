@@ -1,3 +1,4 @@
+import type { RpcMethodClassesDescription } from "./method-classes.ts";
 import type { PathIdentityResolverStatus } from "./path-identity-status.ts";
 import type { SessionRuntimeKind } from "../../cli/args.ts";
 
@@ -16,6 +17,8 @@ export interface RpcLaunchProfileCore {
 	readonly extensions: readonly string[];
 	readonly multi_session: boolean;
 	readonly session_runtime: SessionRuntimeKind;
+	/** Present only when the host runs `--no-extensions`: sessions load `extensions` and no discovered or built-in one. */
+	readonly no_extensions?: true;
 }
 
 /** `profile_id` = sha256 of the canonical JSON of `core` (keys sorted); any client can recompute it. */
@@ -41,6 +44,12 @@ export interface RpcProtocolIdentity {
 	readonly launch_profile: RpcLaunchProfile;
 	/** Absolute agent directory this host reads and writes; a handoff from another agent dir is refused. */
 	readonly agentDir: string;
+	/**
+	 * The inbound method-class table this engine runs (`method-classes.ts`): its `version`, `digest`, and the whole
+	 * table as data (`classes`: each type's class or `dynamic`; `dynamic_versions`: each rule's version), never the
+	 * rule functions (senpi#5632).
+	 */
+	readonly method_classes: RpcMethodClassesDescription;
 }
 
 export interface RpcProtocolInfo extends RpcProtocolIdentity {
@@ -52,11 +61,15 @@ export interface RpcProtocolInfo extends RpcProtocolIdentity {
 	};
 	/** Supervised socket hosts expose admission state independently of child responsiveness. */
 	readonly lifecycle?: "ready" | "stopping";
+	/** The asking connection's own id on a multi-session host (the value `raisedBy` names it by); absent otherwise. */
+	readonly connectionId?: string;
 	readonly protocolVersion: 1;
 	/** Informational engine version. Never compare it for compatibility - use the fields above. */
 	readonly serverVersion: string;
 	readonly capabilities: string[];
 	readonly mode: "classic" | "multi";
+	/** A successor still taking over inherited sessions. Independent of admission. */
+	readonly restoring?: true;
 	/**
 	 * Multi-session hosts only: whether this host's memory sampler currently reads its memory footprint above
 	 * `SENPI_RPC_HOST_RSS_WARN_MB` (the state `host_memory_pressure` records announce). Observability only.

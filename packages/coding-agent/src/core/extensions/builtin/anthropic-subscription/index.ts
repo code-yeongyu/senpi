@@ -12,6 +12,7 @@ import { CLAUDE_SDK_OAUTH_API_ID } from "./api-id.ts";
 import { plannedContextWindow } from "./context-window.ts";
 import { claudeCliDefaultModel } from "./claude-cli-account-test.ts";
 import { longContextAvailable, onLongContextAvailabilityChange } from "./long-context.ts";
+import { registerLimitRecheck } from "./limit-recheck.ts";
 import { createOAuthConfig } from "./oauth-login.ts";
 import { registerSessionRegistry } from "./session-registry-wiring.ts";
 import { requireAnthropicSubscriptionCwd } from "./session-cwd.ts";
@@ -20,6 +21,7 @@ import {
 	loadAnthropicSubscriptionProviderSettingsFromDisk,
 } from "./settings.ts";
 import { streamAnthropicSubscription } from "./stream.ts";
+import { projectTrustFor } from "../../../session-project-trust.ts";
 
 export { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "./account-management.ts";
 export type AnthropicSubscriptionExtensionDeps = {
@@ -69,8 +71,16 @@ export function registerAnthropicSubscriptionExtension(
 	deps: AnthropicSubscriptionExtensionDeps = {},
 ): void {
 	const cwd = requireAnthropicSubscriptionCwd(pi.cwd);
+	// The bound session's decided trust, looked up by its id (never through a context a disposed session leaves behind);
+	// before a session binds, or after it is gone, the launch flag or the saved decision.
+	let sessionId: string | undefined;
+	pi.on("session_start", (_event, ctx) => {
+		sessionId = ctx.sessionManager.getSessionId();
+	});
+	const projectTrusted = (): boolean => projectTrustFor({ sessionId, cwd });
 	registerClaudeAccountCommand(pi);
 	registerSessionRegistry(pi);
+	const limitRecheck = registerLimitRecheck(pi);
 	// The lane re-registers whenever the 1M window is refused or offered again, so the session's current
 	// model, and compaction with it, plans against the window the requests get. Each registration is the
 	// whole config: the runtime validates a registration on its own, not merged with the previous one.
@@ -79,7 +89,12 @@ export function registerAnthropicSubscriptionExtension(
 		api: CLAUDE_SDK_OAUTH_API_ID,
 		models: anthropicSubscriptionModels(longContext),
 		streamSimple: (model, context, options) =>
-			streamAnthropicSubscription(model, toBuiltinProviderContext(context), options),
+			streamAnthropicSubscription(
+				model,
+				toBuiltinProviderContext(context),
+				options,
+				options?.streamKind === "main" ? limitRecheck.accounts() : undefined,
+			),
 		// A verbatim `enabled: false` is the kill switch: the lane cannot serve, so
 		// it must not consume an implicit fallback-expansion slot. An absent flag
 		// stays eligible - an explicit senpi-side login keeps the lane usable.
@@ -87,7 +102,7 @@ export function registerAnthropicSubscriptionExtension(
 			try {
 				const settings = deps.readSettings
 					? deps.readSettings()
-					: loadAnthropicSubscriptionProviderSettingsFromDisk(cwd);
+					: loadAnthropicSubscriptionProviderSettingsFromDisk(cwd, projectTrusted());
 				return settings.enabled !== false;
 			} catch {
 				return true;
@@ -96,6 +111,8 @@ export function registerAnthropicSubscriptionExtension(
 		// The lane selects among its accounts itself (pin, resident account, order, per-account and
 		// per-model limits), so the generic credential pool must not choose a second time (senpi#2081).
 		ownsAccountSelection: true,
+		// Requests run Claude Code through @anthropic-ai/claude-agent-sdk as a subprocess, under Claude logins on this machine.
+		localOnly: true,
 		oauth: createOAuthConfig({
 			readCurrent: async () => readStoredCredential(ANTHROPIC_SUBSCRIPTION_PROVIDER_ID),
 			readAmbientAuthStatus: deps.readAmbientAuthStatus,
@@ -103,7 +120,7 @@ export function registerAnthropicSubscriptionExtension(
 				try {
 					const settings = deps.readSettings
 						? deps.readSettings()
-						: loadAnthropicSubscriptionProviderSettingsFromDisk(cwd);
+						: loadAnthropicSubscriptionProviderSettingsFromDisk(cwd, projectTrusted());
 					return { tokenInjection: settings.tokenInjection, enabled: settings.enabled };
 				} catch {
 					return undefined;
@@ -112,8 +129,10 @@ export function registerAnthropicSubscriptionExtension(
 			claudeCli: {
 				cwd: () => cwd,
 				providerSettings: () =>
-					deps.readSettings ? deps.readSettings() : loadAnthropicSubscriptionProviderSettingsFromDisk(cwd),
-				defaultModel: () => claudeCliDefaultModel(cwd),
+					deps.readSettings
+						? deps.readSettings()
+						: loadAnthropicSubscriptionProviderSettingsFromDisk(cwd, projectTrusted()),
+				defaultModel: () => claudeCliDefaultModel(cwd, projectTrusted()),
 			},
 		}),
 	});
@@ -121,7 +140,10 @@ export function registerAnthropicSubscriptionExtension(
 	const stopFollowingLongContext = onLongContextAvailabilityChange((available) => {
 		pi.registerProvider(ANTHROPIC_SUBSCRIPTION_PROVIDER_ID, providerConfig(available));
 	});
-	pi.on("session_shutdown", () => stopFollowingLongContext());
+	pi.on("session_shutdown", () => {
+		stopFollowingLongContext();
+		limitRecheck.reset();
+	});
 }
 
 export default function anthropicSubscriptionExtension(pi: ExtensionAPI): void {

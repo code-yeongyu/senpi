@@ -1,4 +1,5 @@
 import { eastAsianWidth } from "get-east-asian-width";
+import { CACHE_ENTRY_OVERHEAD_BYTES, CacheBudget } from "./bounded-cache.ts";
 
 // segmenters (shared instance)
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -47,9 +48,18 @@ const terminalSpacingMarkRegex =
 	/^(?:[\p{Spacing_Mark}--[\u1734\u302E\u302F]]|[\u065F\u0F7F\u102B\u102C\u1031\u1033-\u1035\u1038\u103A-\u103E])+$/v;
 const rgiEmojiRegex = /^\p{RGI_Emoji}$/v;
 
+// Two generations: a hit in the current one costs one lookup, a hit in the previous one is promoted, and a
+// current generation full by entries or bytes becomes the previous one, dropping the older.
 const WIDTH_CACHE_GENERATION_SIZE = 2048;
+// UTF-16 bytes: 2 per code unit of each key, plus the per-entry overhead.
+const WIDTH_CACHE_GENERATION_BYTES = 1024 * 1024;
+// Longer strings are measured on every call instead of being kept as keys.
+const WIDTH_CACHE_MAX_KEY_LENGTH = 4096;
+const widthCacheBudget = new CacheBudget("utils.visible-width", 2 * WIDTH_CACHE_GENERATION_BYTES);
 let widthCacheCurrent = new Map<string, number>();
 let widthCachePrevious = new Map<string, number>();
+let widthCacheCurrentBytes = 0;
+let widthCachePreviousBytes = 0;
 let widthCacheHits = 0;
 let widthCacheMisses = 0;
 
@@ -61,16 +71,31 @@ interface WidthCacheStats {
 	readonly totalRetained: number;
 }
 
-function rotateWidthCacheIfNeeded(): void {
-	if (widthCacheCurrent.size >= WIDTH_CACHE_GENERATION_SIZE) {
-		widthCachePrevious = widthCacheCurrent;
-		widthCacheCurrent = new Map<string, number>();
-	}
+function rotateWidthCache(): void {
+	widthCacheBudget.release(widthCachePreviousBytes, widthCachePrevious.size);
+	widthCachePrevious = widthCacheCurrent;
+	widthCachePreviousBytes = widthCacheCurrentBytes;
+	widthCacheCurrent = new Map<string, number>();
+	widthCacheCurrentBytes = 0;
 }
 
 function setWidthCache(str: string, width: number): void {
+	const bytes = str.length * 2 + CACHE_ENTRY_OVERHEAD_BYTES;
+	// Over the shared budget this cache drops its own generations, oldest first, and caches nothing when even
+	// dropping both would not make room.
+	if (widthCacheBudget.overBudget(bytes) > widthCacheBudget.bytes) return;
+	while (widthCacheBudget.overBudget(bytes) > 0 && (widthCachePrevious.size > 0 || widthCacheCurrent.size > 0)) {
+		rotateWidthCache();
+	}
 	widthCacheCurrent.set(str, width);
-	rotateWidthCacheIfNeeded();
+	widthCacheCurrentBytes += bytes;
+	widthCacheBudget.charge(bytes, 1);
+	if (
+		widthCacheCurrent.size >= WIDTH_CACHE_GENERATION_SIZE ||
+		widthCacheCurrentBytes >= WIDTH_CACHE_GENERATION_BYTES
+	) {
+		rotateWidthCache();
+	}
 }
 
 export function __widthCacheStats(): WidthCacheStats | undefined {
@@ -296,18 +321,21 @@ export function visibleWidth(str: string): number {
 	}
 
 	// Check cache
-	const cachedCurrent = widthCacheCurrent.get(str);
-	if (cachedCurrent !== undefined) {
-		widthCacheHits++;
-		return cachedCurrent;
+	const cacheable = str.length <= WIDTH_CACHE_MAX_KEY_LENGTH;
+	if (cacheable) {
+		const cachedCurrent = widthCacheCurrent.get(str);
+		if (cachedCurrent !== undefined) {
+			widthCacheHits++;
+			return cachedCurrent;
+		}
+		const cachedPrevious = widthCachePrevious.get(str);
+		if (cachedPrevious !== undefined) {
+			widthCacheHits++;
+			setWidthCache(str, cachedPrevious);
+			return cachedPrevious;
+		}
+		widthCacheMisses++;
 	}
-	const cachedPrevious = widthCachePrevious.get(str);
-	if (cachedPrevious !== undefined) {
-		widthCacheHits++;
-		setWidthCache(str, cachedPrevious);
-		return cachedPrevious;
-	}
-	widthCacheMisses++;
 
 	// Normalize: tabs to 3 spaces, strip ANSI escape codes
 	let clean = str;
@@ -342,7 +370,7 @@ export function visibleWidth(str: string): number {
 	}
 
 	// Cache result
-	setWidthCache(str, width);
+	if (cacheable) setWidthCache(str, width);
 
 	return width;
 }
@@ -970,8 +998,10 @@ export function flattenLines(lines: readonly string[]): void {
 	for (const line of lines) Number(line);
 }
 
-export function wrapTextWithAnsi(text: string, width: number): string[] {
+/** onLine receives each output line's consumed UTF-16 interval in the ANSI-stripped input. */
+export function wrapTextWithAnsi(text: string, width: number, onLine?: (start: number, end: number) => void): string[] {
 	if (!text) {
+		onLine?.(0, 0);
 		return [""];
 	}
 
@@ -980,28 +1010,38 @@ export function wrapTextWithAnsi(text: string, width: number): string[] {
 	const inputLines = text.split(/\r\n|\r|\n/);
 	const result: string[] = [];
 	const tracker = new AnsiCodeTracker();
+	let sourceOffset = 0;
+	const separators = onLine ? (text.match(/\r\n|\r|\n/g) ?? []) : [];
 
-	for (const inputLine of inputLines) {
+	for (let index = 0; index < inputLines.length; index++) {
+		const inputLine = inputLines[index];
 		// Prepend active ANSI codes from previous lines (except for first line)
 		const prefix = result.length > 0 ? tracker.getActiveCodes() : "";
-		const wrappedLines = wrapSingleLine(prefix + inputLine, width);
+		const wrappedLines = wrapSingleLine(
+			prefix + inputLine,
+			width,
+			onLine && ((start, end) => onLine(sourceOffset + start, sourceOffset + end)),
+		);
 		for (const wrappedLine of wrappedLines) {
 			result.push(wrappedLine);
 		}
 		// Update tracker with codes from this line for next iteration
 		updateTrackerFromText(inputLine, tracker);
+		if (onLine) sourceOffset += stripTerminalSequences(inputLine).length + (separators[index]?.length ?? 0);
 	}
 
 	return result.length > 0 ? result : [""];
 }
 
-function wrapSingleLine(line: string, width: number): string[] {
+function wrapSingleLine(line: string, width: number, onLine?: (start: number, end: number) => void): string[] {
 	if (!line) {
+		onLine?.(0, 0);
 		return [""];
 	}
 
 	const visibleLength = visibleWidth(line);
 	if (visibleLength <= width) {
+		onLine?.(0, stripTerminalSequences(line).length);
 		return [line];
 	}
 
@@ -1011,8 +1051,15 @@ function wrapSingleLine(line: string, width: number): string[] {
 
 	let currentLine = "";
 	let currentVisibleLength = 0;
+	let sourceOffset = 0;
+	let lineStart = 0;
+	const emit = (text: string): void => {
+		onLine?.(lineStart, lineStart + stripTerminalSequences(text.trimEnd()).length);
+	};
 
 	for (const token of tokens) {
+		const tokenStart = sourceOffset;
+		if (onLine) sourceOffset += stripTerminalSequences(token).length;
 		const tokenVisibleLength = visibleWidth(token);
 		const isWhitespace = token.trim() === "";
 
@@ -1025,12 +1072,23 @@ function wrapSingleLine(line: string, width: number): string[] {
 					currentLine += lineEndReset;
 				}
 				wrapped.push(currentLine);
+				emit(currentLine);
 				currentLine = "";
 				currentVisibleLength = 0;
 			}
 
 			// Break long token - breakLongWord handles its own resets
-			const broken = breakLongWord(token, width, tracker);
+			const broken = breakLongWord(
+				token,
+				width,
+				tracker,
+				onLine &&
+					((start, end) => {
+						onLine(tokenStart + start, tokenStart + end);
+					}),
+			);
+			// The final fragment remains in currentLine and is emitted with the next token.
+			if (onLine) lineStart = sourceOffset - stripTerminalSequences(broken[broken.length - 1]).length;
 			for (let i = 0; i < broken.length - 1; i++) {
 				wrapped.push(broken[i]!);
 			}
@@ -1050,13 +1108,16 @@ function wrapSingleLine(line: string, width: number): string[] {
 				lineToWrap += lineEndReset;
 			}
 			wrapped.push(lineToWrap);
+			emit(lineToWrap);
 			if (isWhitespace) {
 				// Don't start new line with whitespace
 				currentLine = tracker.getActiveCodes();
 				currentVisibleLength = 0;
+				lineStart = sourceOffset;
 			} else {
 				currentLine = tracker.getActiveCodes() + token;
 				currentVisibleLength = tokenVisibleLength;
+				lineStart = tokenStart;
 			}
 		} else {
 			// Add to current line
@@ -1070,6 +1131,7 @@ function wrapSingleLine(line: string, width: number): string[] {
 	if (currentLine) {
 		// No reset at end of final line - let caller handle it
 		wrapped.push(currentLine);
+		emit(currentLine);
 	}
 
 	// Trailing whitespace can cause lines to exceed the requested width
@@ -1085,10 +1147,17 @@ export function isWhitespaceChar(char: string): boolean {
 	return /\s/.test(char);
 }
 
-function breakLongWord(word: string, width: number, tracker: AnsiCodeTracker): string[] {
+function breakLongWord(
+	word: string,
+	width: number,
+	tracker: AnsiCodeTracker,
+	onLine?: (start: number, end: number) => void,
+): string[] {
 	const lines: string[] = [];
 	let currentLine = tracker.getActiveCodes();
 	let currentWidth = 0;
+	let sourceOffset = 0;
+	let lineStart = 0;
 
 	// First, separate ANSI codes from visible content
 	// We need to handle ANSI codes specially since they're not graphemes
@@ -1138,12 +1207,15 @@ function breakLongWord(word: string, width: number, tracker: AnsiCodeTracker): s
 				currentLine += lineEndReset;
 			}
 			lines.push(currentLine);
+			onLine?.(lineStart, sourceOffset);
+			lineStart = sourceOffset;
 			currentLine = tracker.getActiveCodes();
 			currentWidth = 0;
 		}
 
 		currentLine += grapheme;
 		currentWidth += graphemeWidth;
+		sourceOffset += grapheme.length;
 	}
 
 	if (currentLine) {

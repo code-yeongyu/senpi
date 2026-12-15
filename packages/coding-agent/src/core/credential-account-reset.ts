@@ -7,6 +7,15 @@ import { emitProviderAccountsChanged } from "./extensions/builtin/anthropic-subs
 /** Block fields a provider lane may keep on a stored account in auth.json. */
 type StoredBlockFields = { blockReason?: unknown; blockedUntil?: unknown; modelBlocks?: unknown };
 
+export class CredentialAccountNotFoundError extends Error {
+	readonly name = "CredentialAccountNotFoundError";
+	readonly code = "account_not_found";
+
+	constructor(accountName: string) {
+		super(`Provider account not found: ${accountName}`);
+	}
+}
+
 function withoutBlock({
 	blockReason: _reason,
 	blockedUntil: _until,
@@ -45,12 +54,15 @@ export async function resetCredentialAccount(
 	const repo = repository ?? credentialPoolRepository(storage);
 	const accounts = await getCredentialAccounts(storage, provider, env, repo);
 	const account = accounts.find((candidate) => candidate.name === name);
-	if (!account) throw new Error(`Provider account not found: ${name}`);
-	await repo.mutateSlotState(provider, account.source === "env" ? "env" : "stored", name, () => undefined);
+	if (!account) throw new CredentialAccountNotFoundError(name);
+	// auth.json first: when that write fails nothing has changed, so the reset fails without a change notice
+	// (docs/rpc.md `account_reset`) and without a rollback another reset could race (senpi#4884). The sidecar clear
+	// follows; while it is pending the account still lists as blocked, as before the reset.
 	if (storage.get(provider) !== undefined) {
 		await storage.modify(provider, async (current) =>
 			current === undefined ? current : clearStoredBlock(current, name),
 		);
 	}
+	await repo.mutateSlotState(provider, account.source === "env" ? "env" : "stored", name, () => undefined);
 	emitProviderAccountsChanged(provider, "reset");
 }

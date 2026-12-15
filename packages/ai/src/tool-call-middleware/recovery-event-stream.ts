@@ -18,9 +18,16 @@ export class RecoveryAssistantMessageEventStream extends AssistantMessageEventSt
 	private relaySource: AssistantMessageEvent | undefined;
 	private relayed = false;
 
-	constructor() {
+	private readonly source?: AssistantMessageEventStream;
+
+	constructor(source?: AssistantMessageEventStream) {
 		super({ captureBlocks: true });
+		this.source = source;
 		setAssistantReader(this, (project) => this.withCancellation(this.mapIterator(project)));
+	}
+
+	override hasPendingLocalWork(): boolean {
+		return super.hasPendingLocalWork() || this.source?.hasPendingLocalWork() === true;
 	}
 
 	setCancellationHandler(handler: CancellationHandler): void {

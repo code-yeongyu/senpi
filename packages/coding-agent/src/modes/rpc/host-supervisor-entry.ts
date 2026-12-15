@@ -18,6 +18,8 @@
  * for it: it respawns its host child through the snapshot's `cli.js`, so a prune by a later upgrade
  * must not remove the snapshot while the host child is down between two generations.
  */
+// First: report a coordinated supervisor start before its graph loads (senpi#4602).
+import "./host-startup-beacon.ts";
 import "../../valid-cwd.ts";
 // Second: capture the private descriptor table before anything can spawn (senpi#4749).
 import "../../private-fds.ts";
@@ -28,7 +30,12 @@ import { APP_NAME } from "../../config.ts";
 import { brandProfile, scrubBrandFromEnvironment } from "../../core/brand.ts";
 import { readRuntimeSnapshotMarker } from "../../runtime-snapshot/marker.ts";
 import { claimRuntimeSnapshot, withRuntimeLock } from "../../runtime-snapshot/registry.ts";
-import { findInternalSupervisorArgs, parseSupervisorArgs, runHostSupervisor } from "./host-lifecycle.ts";
+import {
+	findInternalSupervisorArgs,
+	parseSupervisorArgs,
+	reportEngineAndExit,
+	runHostSupervisor,
+} from "./host-lifecycle.ts";
 import { writeStderrLine } from "./host-supervisor-log.ts";
 
 function isEntryScript(): boolean {
@@ -63,10 +70,13 @@ if (isEntryScript()) {
 	scrubBrandFromEnvironment();
 
 	const supervisorArgs = findInternalSupervisorArgs(process.argv.slice(2));
-	const launch = supervisorArgs ? parseSupervisorArgs(supervisorArgs) : undefined;
-	if (!launch) {
-		writeStderrLine("invalid internal RPC host supervisor arguments");
-		process.exit(2);
+	// A handoff asking which engine this program runs (senpi#7044) gets its answer and nothing starts.
+	if (supervisorArgs === undefined || !reportEngineAndExit(supervisorArgs)) {
+		const launch = supervisorArgs ? parseSupervisorArgs(supervisorArgs) : undefined;
+		if (!launch) {
+			writeStderrLine("invalid internal RPC host supervisor arguments");
+			process.exit(2);
+		}
+		await runHostSupervisor(launch);
 	}
-	await runHostSupervisor(launch);
 }

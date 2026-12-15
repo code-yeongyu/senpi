@@ -1,6 +1,5 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { FABLE55_LAUNCH } from "@earendil-works/pi-ai/utils/fable55-launch";
 import { SettingsManager } from "../../../settings-manager.ts";
 import type { ExtensionAPI, ExtensionContext, SessionStartEvent } from "../../types.ts";
 
@@ -26,17 +25,18 @@ const CLAUDE_PROVIDERS = [
 ] as const;
 const KIMI_PROVIDERS = ["kimi-coding", "kimi-for-coding", "moonshotai", "opencode-go"] as const;
 const GPT_PROVIDERS = ["chatgpt-subscription", "openai", "github-copilot", "opencode"] as const;
+// GitHub Copilot serves neither GPT-6.2 nor GPT-6.3; the GPT-6 Astra and 6.1 Sol rows behind them keep it.
+const GPT_6_2_PLUS_PROVIDERS = ["chatgpt-subscription", "openai", "opencode"] as const;
 const GLM_PROVIDERS = ["zai-coding-plan", "opencode-go"] as const;
 
 export const RECOMMENDED_DEFAULT_MODELS = [
 	["claude-opus-5-5", "medium", CLAUDE_PROVIDERS],
-	[
-		FABLE55_LAUNCH.released && FABLE55_LAUNCH.promoteDefaults ? FABLE55_LAUNCH.modelId : "claude-fable-5-1",
-		"xhigh",
-		CLAUDE_PROVIDERS,
-	],
+	["claude-fable-5-2", "xhigh", CLAUDE_PROVIDERS],
 	["kimi-k3.1-pro", "max", KIMI_PROVIDERS],
+	["gpt-6.3-astra", "medium", GPT_6_2_PLUS_PROVIDERS],
+	["gpt-6.2-astra", "xhigh", GPT_6_2_PLUS_PROVIDERS],
 	["gpt-6-astra", "xhigh", GPT_PROVIDERS],
+	["gpt-6.2-sol", "medium", GPT_6_2_PLUS_PROVIDERS],
 	["gpt-6.1-sol", "medium", GPT_PROVIDERS],
 	["glm-5.3", "max", GLM_PROVIDERS],
 ] as const satisfies ReadonlyArray<readonly [string, ThinkingLevel, readonly string[]]>;
@@ -140,7 +140,7 @@ export default function recommendedModelsExtension(pi: ExtensionAPI): void {
 		}
 		initialized = true;
 
-		const settingsManager = SettingsManager.create(ctx.cwd);
+		const settingsManager = SettingsManager.create(ctx.cwd, undefined, { projectTrusted: ctx.isProjectTrusted() });
 		disabled = pi.getFlag(FLAG_NAME) === true || settingsManager.getWarnings().offRecommendedModel === true;
 		recommendations = recommendationsFor(settingsManager.getRecommendedModels());
 		canAutoSwitch =

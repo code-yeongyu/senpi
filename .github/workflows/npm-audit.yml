@@ -8,9 +8,13 @@ on:
 permissions:
   contents: read
 
+# Runners (senpi#7894): InstaBox for this repository's own runs, GitHub-hosted Ubuntu for a fork pull request; Windows
+# and macOS rows keep their own label (scripts/workflow-runner-policy.test.mjs).
 jobs:
   audit:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-medium' || 'ubuntu-latest' }}
+    # 30-39 s over its last 8 runs; npm audit queries the registry, so the cap leaves room for a slow one.
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -24,8 +28,10 @@ jobs:
       - name: Install dependencies without lifecycle scripts
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      - name: Audit production vulnerabilities
-        run: npm audit --omit=dev --audit-level=moderate
+      - name: Audit production vulnerabilities (reviewed exceptions only)
+        # Fails on any moderate-or-above finding unless every advisory behind it is in
+        # .github/npm-audit-exceptions.json; an expired, over-long or unmatched exception fails too.
+        run: node scripts/npm-audit-gate.mjs .github/npm-audit-exceptions.json
 
       - name: Verify registry signatures
         run: npm audit signatures --omit=dev

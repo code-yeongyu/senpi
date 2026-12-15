@@ -60,7 +60,7 @@ afterEach(async () => {
 	await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
-function assistantQuestion(id: string, waitForAnswer: boolean): AssistantMessage {
+function assistantQuestion(id: string, waitForAnswer: boolean, required = false): AssistantMessage {
 	return {
 		role: "assistant",
 		content: [
@@ -68,7 +68,7 @@ function assistantQuestion(id: string, waitForAnswer: boolean): AssistantMessage
 				type: "toolCall",
 				id,
 				name: "ask_user_question",
-				arguments: { ...ARGS, waitForAnswer },
+				arguments: { ...ARGS, waitForAnswer, ...(required && { required }) },
 			},
 		],
 		api: "anthropic-messages",
@@ -80,7 +80,7 @@ function assistantQuestion(id: string, waitForAnswer: boolean): AssistantMessage
 	};
 }
 
-async function danglingSession(waitForAnswer = true): Promise<SessionManager> {
+async function danglingSession(waitForAnswer = true, required = false): Promise<SessionManager> {
 	const root = await mkdtemp(join(tmpdir(), "ask-user-resume-"));
 	roots.push(root);
 	const writer = SessionManager.create(root, join(root, "sessions"));
@@ -89,15 +89,15 @@ async function danglingSession(waitForAnswer = true): Promise<SessionManager> {
 		content: "pick a library",
 		timestamp: 1,
 	});
-	writer.appendMessage(assistantQuestion(CALL_ID, waitForAnswer));
+	writer.appendMessage(assistantQuestion(CALL_ID, waitForAnswer, required));
 	const file = writer.getSessionFile();
 	if (!file) throw new Error("expected session JSONL fixture");
 	return SessionManager.open(file);
 }
 
-function resumedIds(sessionManager: SessionManager): string[] {
+async function resumedIds(sessionManager: SessionManager): Promise<string[]> {
 	const ids: string[] = [];
-	for (const entry of sessionManager.getBranch()) {
+	for (const entry of await sessionManager.getBranch()) {
 		if (entry.type !== "custom" || entry.customType !== "ask-user:resumed") continue;
 		const data = entry.data;
 		if (typeof data === "object" && data !== null && "toolCallId" in data && typeof data.toolCallId === "string") {
@@ -155,6 +155,7 @@ function ctx(sessionManager: SessionManager, question?: ExtensionContext["ui"]["
 		getAskUserSettings: () => ({ enabled: true, timeoutMinutes: 30 }),
 		mode: "tui",
 		hasUI: question !== undefined,
+		isProjectTrusted: () => true,
 	} as unknown as ExtensionContext;
 }
 
@@ -162,13 +163,31 @@ async function emitStart(
 	handlers: Map<string, StartHandler[]>,
 	reason: SessionStartEvent["reason"],
 	context: ExtensionContext,
+	sizesOnly?: boolean,
 ) {
 	for (const handler of handlers.get("session_start") ?? []) {
-		await handler({ type: "session_start", reason }, context);
+		await handler({ type: "session_start", reason, ...(sizesOnly ? { sizesOnly } : {}) }, context);
 	}
 }
 
 describe("ask-user resume", () => {
+	// #8697: after restart the timeout arrives as a user message, not a tool result.
+	it("delivers a resumed blocking timeout as one English user message that still gates the action", async () => {
+		const manager = await danglingSession(true, true);
+		const { handlers, userMessages } = install(manager);
+		vi.useFakeTimers();
+		try {
+			const question = () => new Promise<QuestionResponse>(() => {});
+			await emitStart(handlers, "resume", ctx(manager, question));
+			await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
+			expect(userMessages).toEqual([
+				`[Answer to question ${CALL_ID}]\nThe user did not answer within 30 minutes.\nNo answer: do not take the action it gates. Keep that action pending and end the turn.`,
+			]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it.each(["frame", "resumed"] as const)(
 		"does not replay legacy async questions settled by %s metadata",
 		async (kind) => {
@@ -259,9 +278,9 @@ describe("ask-user resume", () => {
 			});
 			await pending.completion;
 			expect(
-				manager
-					.getBranch()
-					.filter((entry) => entry.type === "custom" && entry.customType === "ask-user:settlement"),
+				(await manager.getBranch()).filter(
+					(entry) => entry.type === "custom" && entry.customType === "ask-user:settlement",
+				),
 			).toHaveLength(1);
 			const file = manager.getSessionFile();
 			if (!file) throw new Error("missing session file");
@@ -283,7 +302,7 @@ describe("ask-user resume", () => {
 			await emitStart(installed.handlers, "resume", ctx(manager));
 			await emitStart(installed.handlers, "reload", ctx(manager));
 			expect(blocked).toEqual([
-				{ active: true, id: CALL_ID, label: "Library - Which library?" },
+				{ active: true, id: CALL_ID, label: "Library - Which library?", kind: "question" },
 				{ active: false, id: CALL_ID },
 			]);
 			expect(installed.userMessages).toEqual([formatUserMessage(ORPHANED, CALL_ID, CANONICAL_QUESTIONS)]);
@@ -303,11 +322,67 @@ describe("ask-user resume", () => {
 			expect.objectContaining({ requestId: CALL_ID, timeoutMs: TIMEOUT_MS }),
 			expect.objectContaining({ timeout: TIMEOUT_MS }),
 		);
-		expect(resumedIds(sessionManager)).toEqual([CALL_ID]);
+		expect(await resumedIds(sessionManager)).toEqual([CALL_ID]);
 		expect(await received.promise).toBe(formatUserMessage(ANSWER, CALL_ID, CANONICAL_QUESTIONS));
 		await emitStart(handlers, "resume", ctx(sessionManager, question));
 		expect(question).toHaveBeenCalledOnce();
 		expect(userMessages).toHaveLength(1);
+	});
+
+	// senpi#4764: a restarted CLI opens an existing session file with
+	// session_start reason "startup" (the initial runtime passes no explicit
+	// event), so the dangling question must be re-presented there too, not
+	// only on the switch_session "resume" path.
+	it("re-presents a dangling ask_user_question once on startup", async () => {
+		const sessionManager = await danglingSession();
+		const { userMessages, received, handlers } = install(sessionManager);
+		const question = vi.fn(async (request: QuestionRequest) => {
+			expect(request.requestId).toBe(CALL_ID);
+			expect(request.questions).toEqual(CANONICAL_QUESTIONS);
+			return ANSWER;
+		});
+		await emitStart(handlers, "startup", ctx(sessionManager, question));
+		expect(question).toHaveBeenCalledOnce();
+		expect(await resumedIds(sessionManager)).toEqual([CALL_ID]);
+		expect(await received.promise).toBe(formatUserMessage(ANSWER, CALL_ID, CANONICAL_QUESTIONS));
+		await emitStart(handlers, "startup", ctx(sessionManager, question));
+		expect(question).toHaveBeenCalledOnce();
+		expect(userMessages).toHaveLength(1);
+	});
+
+	// Diagnostic sizes-only startup starts no turn, so it must not restore.
+	it("does not restore a dangling question on sizes-only startup", async () => {
+		const sessionManager = await danglingSession();
+		const { userMessages, handlers } = install(sessionManager);
+		const question = vi.fn(async () => ANSWER);
+		await emitStart(handlers, "startup", ctx(sessionManager, question), true);
+		expect(question).not.toHaveBeenCalled();
+		expect(await resumedIds(sessionManager)).toEqual([]);
+		expect(userMessages).toEqual([]);
+	});
+
+	// The sizes-only early return must also hold on a reason that restores
+	// on main (unlike startup, which main never restored at all).
+	it("does not restore a dangling question on sizes-only resume", async () => {
+		const sessionManager = await danglingSession();
+		const { userMessages, handlers } = install(sessionManager);
+		const question = vi.fn(async () => ANSWER);
+		await emitStart(handlers, "resume", ctx(sessionManager, question), true);
+		expect(question).not.toHaveBeenCalled();
+		expect(await resumedIds(sessionManager)).toEqual([]);
+		expect(userMessages).toEqual([]);
+	});
+
+	// Review follow-up on senpi#5700: a headless startup (print mode) has no
+	// question UI, so restoring would settle the question as orphaned, start
+	// an unasked model turn, and mark it resumed so a later interactive open
+	// could never re-ask it. Headless startup must restore nothing at all.
+	it("does not restore a dangling question on headless startup", async () => {
+		const sessionManager = await danglingSession();
+		const { userMessages, handlers } = install(sessionManager);
+		await emitStart(handlers, "startup", ctx(sessionManager));
+		expect(await resumedIds(sessionManager)).toEqual([]);
+		expect(userMessages).toEqual([]);
 	});
 
 	it("delivers one orphaned-after-restart message when resume has no UI", async () => {
@@ -315,7 +390,7 @@ describe("ask-user resume", () => {
 		const { userMessages, handlers } = install(sessionManager);
 		await emitStart(handlers, "resume", ctx(sessionManager));
 		expect(userMessages).toEqual([formatUserMessage(ORPHANED, CALL_ID, CANONICAL_QUESTIONS)]);
-		expect(resumedIds(sessionManager)).toEqual([CALL_ID]);
+		expect(await resumedIds(sessionManager)).toEqual([CALL_ID]);
 		await emitStart(handlers, "resume", ctx(sessionManager));
 		expect(userMessages).toHaveLength(1);
 	});

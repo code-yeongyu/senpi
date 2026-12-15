@@ -29,6 +29,7 @@ import {
 	resolveCursorCliExecutionPolicy,
 } from "./guardrails.ts";
 import { runInCursorAccountHome } from "./home-store.ts";
+import { cursorCliDiagnostic } from "./provider-diagnostic.ts";
 import {
 	CURSOR_CLI_OAUTH_PROVIDER_ID,
 	type CursorCliOauthConfig,
@@ -47,6 +48,7 @@ import { type CursorCliOauthProviderSettings, loadCursorCliOauthProviderSettings
 import { resolveCursorCliSpawnModel } from "./spawn-model.ts";
 import type { CursorCliStreamEvent } from "./stream-parser.ts";
 import { CursorCliAbortError, type CursorCliTransportHandle, spawnCursorCli } from "./transport.ts";
+import { projectTrustFor } from "../../../session-project-trust.ts";
 
 export { CURSOR_CLI_OAUTH_PROVIDER_ID } from "./oauth-login.ts";
 
@@ -436,7 +438,12 @@ export function streamCursorCliOauth(
 		try {
 			// Fresh per turn: settings, credentials, and executable resolution are
 			// never cached across turns, so back-to-back turns observe changes.
-			const settings = deps.settings ?? loadCursorCliOauthProviderSettingsFromDisk(cwdDirectory);
+			const settings =
+				deps.settings ??
+				loadCursorCliOauthProviderSettingsFromDisk(
+					cwdDirectory,
+					projectTrustFor({ sessionId: options?.sessionId, cwd: cwdDirectory }),
+				);
 			// An explicit `enabled: false` is the kill switch; the flagless ambient
 			// case is refused below, once the stored slots are known, so the turn path
 			// and `assessConfiguration` share one opt-in rule.
@@ -677,6 +684,8 @@ export function streamCursorCliOauth(
 			const aborted = wasAborted || signal?.aborted === true;
 			mapper.output.stopReason = aborted ? "aborted" : "error";
 			mapper.output.errorMessage = turnErrorMessage(error);
+			const diagnostic = mapper.output.stopReason === "error" ? cursorCliDiagnostic(error) : undefined;
+			if (diagnostic !== undefined) mapper.output.providerDiagnostic = diagnostic;
 			stream.push({ type: "error", reason: mapper.output.stopReason, error: mapper.output });
 		} finally {
 			signal?.removeEventListener("abort", onAbort);
