@@ -718,6 +718,7 @@
         // QA drivers and benchmarks run by path.
         "scripts/**/*.mjs",
         "scripts/bench-open-session.ts",
+        "scripts/heap-snapshot-analyze.ts",
         "bench/*.ts",
         // Example extensions are loaded by path (`senpi -e <file>`), never imported. The examples with
         // their own package.json are separate workspaces.

@@ -2612,8 +2612,9 @@ export class SessionManager {
 	 * that is plain JSON with no resident token, the mirror keeps a shallow copy instead: its own object
 	 * (context projections tag it, never the agent's object), sharing the agent's content arrays. The file
 	 * holds what `_persist` wrote, and a reload reads the same JSON. Anything else keeps the JSON copy: a
-	 * resident token means the idle release may tokenize the agent's strings in place later, and a
-	 * non-JSON value (a Date, NaN, a class instance) would make the mirror differ from a reload.
+	 * resident token means the entry differs from the agent's message, and a non-JSON value (a Date, NaN, a
+	 * class instance) would make the mirror differ from a reload. The idle release later swaps a shared value
+	 * for a tokenized copy through `adoptReleasedValue`.
 	 */
 	private _shareMessage(residentEntry: SessionEntry, shareable: object | undefined): SessionEntry {
 		if (shareable === undefined || residentEntry.type !== "message") return residentEntry;
@@ -2753,6 +2754,37 @@ export class SessionManager {
 	/** Runtime append position for this exact persisted message object, if known. */
 	getMessageEntryPosition(message: AgentMessage): Readonly<{ entryId: string; order: number }> | undefined {
 		return this.messageEntryPositions.get(message);
+	}
+
+	/**
+	 * The idle release replaces `message[key]` (now `current`) with `released`, the copy `release` made of it with
+	 * resident tokens. The mirror entry bound to the message drops the same strings: it takes that copy when it shares
+	 * `current` (senpi#2537) or holds the message itself, and applies `release` to its own copy otherwise. It then stops
+	 * counting as token-free, so its readers hydrate the tokens instead of getting them as is.
+	 */
+	adoptReleasedValue(
+		message: AgentMessage,
+		key: string,
+		current: unknown,
+		released: unknown,
+		release: (value: unknown) => unknown,
+	): void {
+		const position = this.messageEntryPositions.get(message);
+		const entry = position === undefined ? undefined : this.byId.get(position.entryId);
+		if (entry?.type !== "message") return;
+		const stored: object = entry.message;
+		if (stored !== message) {
+			const own: unknown = Reflect.get(stored, key);
+			const next = own === current ? released : release(own);
+			if (next === own) return;
+			Reflect.set(stored, key, next);
+		}
+		this.residentStore.forgetTokenFree(entry);
+	}
+
+	/** The mirror's size for the memory report: entries it holds and ids its index maps to them. */
+	getIndexFigures(): { fileEntries: number; indexedEntries: number } {
+		return { fileEntries: this.fileEntries.length, indexedEntries: this.entryOrdersById.size };
 	}
 
 	/** Runtime/file append position for an entry, used with getMessageEntryPosition(). */

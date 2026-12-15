@@ -498,6 +498,7 @@ import {
 } from "./session-manager.ts";
 import { findSessionBrief } from "./session-brief.ts";
 import { PAGE_ID_MARK } from "./session-resident-store.ts";
+import { measureStrings } from "./session-resident-store-size.ts";
 import { SessionThinkingMemory, type ThinkingLevelSource } from "./session-thinking-memory.ts";
 import { restoreMovedState } from "./session-move/extension-state.ts";
 import type { SessionRelocationHost } from "./session-relocation.ts";
@@ -2449,6 +2450,11 @@ export class AgentSession {
 			sessionId: () => this.sessionId,
 			sessionFile: () => this.sessionManager.getSessionFile(),
 			residentStore: () => this.sessionManager.getResidentStore().size(),
+			runtimeMessages: () => ({
+				count: this.agent.state.messages.length,
+				...measureStrings(this.agent.state.messages),
+			}),
+			sessionIndex: () => this.sessionManager.getIndexFigures(),
 			reporters: () => this._extensionRunner.getMemoryReporters(),
 		});
 	}
@@ -3929,24 +3935,52 @@ export class AgentSession {
 		// A trimmed mirror bounds memory to the kept tail; a full-history view held across idle
 		// would pin every entry of the file again, so it goes at idle like the views below.
 		if (this.sessionManager.holdsMaterializedHistory()) this.sessionManager.dropMaterializedCaches();
-		// Releasing frees memory only for strings the store already spilled to its blob
-		// backing: a resident string is shared with the store, so tokenizing it hands
-		// back nothing while costing every settled-time reader a re-materialization.
 		const stats = this.sessionManager.getResidentStoreStats();
 		// A reopened file's long strings stay on disk (senpi#3968): views that read them
 		// back hold the only resident copies, so they go at idle like spilled ones.
 		if ((stats.pagedCount ?? 0) > 0) this.sessionManager.dropMaterializedCaches();
-		if ((stats.evictedCount ?? 0) > 0) {
-			// Settling idle: release the memoized materialized session views. Materialized
-			// entries pin the full persisted strings, so keeping the views between turns
-			// holds the whole session text in resident memory while nothing runs.
-			this.sessionManager.dropMaterializedCaches();
-			// agent.state.messages holds the runtime copies of the same large strings the
-			// views pinned. Tokenize them in place while idle; the next read re-materializes
-			// them through _runtimeMessages(), and the next turn through the hooks above.
-			this.sessionManager.getResidentStore().externalizeInPlace(this.agent.state.messages);
-			this._runtimeMessagesTokenized = true;
+		const store = this.sessionManager.getResidentStore();
+		// With a blob backing the strings a release tokenizes can leave memory: the store spills exactly those, off the
+		// session path, while every other resident string stays under its budget. Without one a tokenized string would
+		// only move into the store, so the runtime messages are tokenized only once it evicted, as before.
+		const blobBacked = store.resolvedBlobsDir() !== undefined;
+		if (!blobBacked && (stats.evictedCount ?? 0) === 0) return;
+		const tokenIds = new Set<string>();
+		const tokenized = this._releaseRuntimeMessageValues(
+			(value, minLength) => store.externalizeCopy(value, minLength, tokenIds),
+			blobBacked,
+		);
+		if (blobBacked) void store.spillResidentAsync(tokenIds);
+		if (!tokenized && (stats.evictedCount ?? 0) === 0) return;
+		this.sessionManager.dropMaterializedCaches();
+		// The next read re-materializes through _runtimeMessages(), and the next turn through the hooks above.
+		if (tokenized) this._runtimeMessagesTokenized = true;
+	}
+
+	/**
+	 * Swaps the runtime messages' long strings for resident tokens, copy-on-write: a value a message holds is replaced
+	 * by a tokenized copy and never written into, because others hold it too (a tool card renders the result array its
+	 * message shares; the mirror shares a persisted message's content, see `adoptReleasedValue`). With
+	 * `releaseOldToolResults`, tool-result text of at least `IDLE_TOOL_RESULT_MIN_LENGTH` goes too once it is older than
+	 * the newest `IDLE_RESIDENT_USER_TURNS` user turns. Returns whether any value was swapped.
+	 */
+	private _releaseRuntimeMessageValues(copy: ReleaseCopy, releaseOldToolResults: boolean): boolean {
+		const messages = this.agent.state.messages;
+		const residentFrom = releaseOldToolResults ? residentTurnsStart(messages) : messages.length;
+		let released = false;
+		for (const [index, message] of messages.entries()) {
+			// Its entry is still to be written from these strings.
+			if (this._messageEndsAwaitingPersistence.has(message)) continue;
+			for (const [key, release] of messageReleases(copy, message, index < residentFrom)) {
+				const current: unknown = Reflect.get(message, key);
+				const next = release(current);
+				if (next === current) continue;
+				this.sessionManager.adoptReleasedValue(message, key, current, next, release);
+				Reflect.set(message, key, next);
+				released = true;
+			}
 		}
+		return released;
 	}
 
 	private async _emitAgentIdleAfterDeferredTurns(
@@ -16295,27 +16329,30 @@ export class AgentSession {
 	 */
 	getContextUsage(): ContextUsage | undefined {
 		const model = this._limitsModel();
-		const runtimeMessages = this.messages;
-		const key = {
-			messages: runtimeMessages,
-			length: runtimeMessages.length,
-			last: runtimeMessages.at(-1),
-			lastFingerprint: messageFingerprint(runtimeMessages.at(-1)),
+		const keyOf = (messages: AgentMessage[]) => ({
+			messages,
+			length: messages.length,
+			last: messages.at(-1),
+			lastFingerprint: messageFingerprint(messages.at(-1)),
 			leafId: this.sessionManager.getLeafId(),
 			contextWindow: model?.contextWindow,
-		};
+		});
+		// Checked on the agent's array as it stands: the key reads identities and the last message's text sizes, which
+		// the idle release leaves alone on an assistant message, so a settled footer does not hydrate what it released.
+		const current = keyOf(this.agent.state.messages);
 		const cached = this._contextUsageCache;
 		if (
 			cached !== undefined &&
-			cached.key.messages === key.messages &&
-			cached.key.length === key.length &&
-			cached.key.last === key.last &&
-			cached.key.lastFingerprint === key.lastFingerprint &&
-			cached.key.leafId === key.leafId &&
-			cached.key.contextWindow === key.contextWindow
+			cached.key.messages === current.messages &&
+			cached.key.length === current.length &&
+			cached.key.last === current.last &&
+			cached.key.lastFingerprint === current.lastFingerprint &&
+			cached.key.leafId === current.leafId &&
+			cached.key.contextWindow === current.contextWindow
 		) {
 			return cached.usage;
 		}
+		const key = keyOf(this.messages);
 		const usage = this._computeContextUsage(model);
 		this._contextUsageCache = { key, usage };
 		return usage;
@@ -16598,6 +16635,95 @@ function messageFingerprint(message: AgentMessage | undefined): string {
 	const usage = (message as { usage?: Usage }).usage;
 	const requestContext = usage?.contextUsage;
 	return `${size}:${usage?.input ?? ""}:${usage?.output ?? ""}:${usage?.totalTokens ?? ""}:${requestContext?.input}:${requestContext?.output}:${requestContext === null}`;
+}
+
+/** Tool-result text this long leaves memory at idle once it is older than the newest `IDLE_RESIDENT_USER_TURNS` turns. */
+const IDLE_TOOL_RESULT_MIN_LENGTH = 4 * 1024;
+const IDLE_RESIDENT_USER_TURNS = 3;
+
+/** `ResidentStringStore.externalizeCopy` bound to one idle release, which spills exactly what it tokenized. */
+type ReleaseCopy = <T>(value: T, minLength?: number) => T;
+
+/** Index of the oldest message of the newest `IDLE_RESIDENT_USER_TURNS` user turns; 0 while there are fewer. */
+function residentTurnsStart(messages: readonly AgentMessage[]): number {
+	let turns = 0;
+	for (let index = messages.length - 1; index >= 0; index--) {
+		if (messages[index]?.role === "user" && ++turns === IDLE_RESIDENT_USER_TURNS) return index;
+	}
+	return 0;
+}
+
+/** Tokenizes one message property: returns the value itself, or a copy holding resident tokens. */
+type ValueRelease = (value: unknown) => unknown;
+
+/** `value` with every item mapped, as a new array, or `value` itself when it is no array or no item changed. */
+function mapParts(value: unknown, map: (part: unknown) => unknown): unknown {
+	if (!Array.isArray(value)) return value;
+	let copy: unknown[] | undefined;
+	for (const [index, part] of value.entries()) {
+		const next = map(part);
+		if (next === part) continue;
+		copy ??= [...value];
+		copy[index] = next;
+	}
+	return copy ?? value;
+}
+
+function partType(part: unknown): unknown {
+	return typeof part === "object" && part !== null ? Reflect.get(part, "type") : undefined;
+}
+
+/**
+ * How the idle release tokenizes each property of `message`; the mirror applies the same to its own copy. A view that
+ * re-renders from the message it holds keeps everything it renders: the assistant view renders text and thinking, the
+ * custom and summary views their whole message. A tool card holds the result its message shares, and the user and bash
+ * views copy their text when they are built, so those values can go.
+ */
+function messageReleases(copy: ReleaseCopy, message: AgentMessage, olderTurn: boolean): [string, ValueRelease][] {
+	switch (message.role) {
+		case "toolResult":
+			return [
+				[
+					"content",
+					olderTurn
+						? (value) =>
+								mapParts(value, (part) =>
+									copy(part, partType(part) === "text" ? IDLE_TOOL_RESULT_MIN_LENGTH : undefined),
+								)
+						: copy,
+				],
+				["details", copy],
+			];
+		case "user":
+			return [["content", copy]];
+		case "bashExecution":
+			return [["output", copy]];
+		case "assistant":
+			return [["content", (value) => mapParts(value, (part) => releasedAssistantPart(copy, part))]];
+		default:
+			return [];
+	}
+}
+
+/** Tool calls go whole; text and thinking keep what the assistant view renders and release only their signature. */
+function releasedAssistantPart(copy: ReleaseCopy, part: unknown): unknown {
+	if (typeof part !== "object" || part === null) return part;
+	switch (partType(part)) {
+		case "toolCall":
+			return copy(part);
+		case "text":
+			return releasedField(copy, part, "textSignature");
+		case "thinking":
+			return releasedField(copy, part, "thinkingSignature");
+		default:
+			return part;
+	}
+}
+
+function releasedField(copy: ReleaseCopy, part: object, key: string): object {
+	const value: unknown = Reflect.get(part, key);
+	const next = copy(value);
+	return next === value ? part : { ...part, [key]: next };
 }
 
 type FallbackExhaustedEvent = Extract<AgentSessionEvent, { type: "retry_fallback_exhausted" }>;

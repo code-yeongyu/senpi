@@ -19,6 +19,33 @@ describe("ResidentStringStore", () => {
 		expect(store.materialize(token)).toBe(text);
 	});
 
+	it("budgets strings by their representation, two bytes per unit once one unit is above U+00FF", () => {
+		const dir = tempDir("resident-store-representation-");
+		const blobs = join(dir, "blobs");
+		try {
+			// Mostly ASCII with one arrow: a 16-bit string, twice its length in bytes, about its length as UTF-8.
+			const wide = `${"a".repeat(40 * KB)}\u2192`;
+			// Every unit at most U+00FF: an 8-bit string, one byte per unit, twice that as UTF-8.
+			const latin1 = "\u00e9".repeat(40 * KB);
+			const measured = new ResidentStringStore({ maxBytes: Number.MAX_SAFE_INTEGER });
+			measured.externalize(wide);
+			measured.externalize(latin1);
+			expect(measured.size()).toEqual({
+				entries: 2,
+				approxBytes: (40 * KB + 1) * 2 + 40 * KB,
+				utf8Bytes: 40 * KB + 3 + 40 * KB * 2,
+			});
+
+			// Its UTF-8 length fits a 64 KiB budget; its representation does not, so it goes to its blob.
+			const bounded = new ResidentStringStore({ maxBytes: 64 * KB, blobsDir: () => blobs });
+			const token = bounded.externalize(wide);
+			expect(bounded.stats().evictedCount).toBe(1);
+			expect(bounded.materialize(token)).toBe(wide);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("never evicts without a recoverable backing directory", () => {
 		const store = new ResidentStringStore({ maxBytes: 64 * KB });
 		const first = store.externalize("x".repeat(40 * KB));
@@ -218,18 +245,43 @@ describe("ResidentStringStore", () => {
 		expect(store.materialize(token)).toBe(text);
 	});
 
-	it("externalizeInPlace/materializeInPlace round-trips runtime state", () => {
+	it("externalizeCopy/materializeInPlace round-trips runtime state and never writes into the original", () => {
 		const dir = tempDir("resident-store-inplace-");
 		try {
 			const store = new ResidentStringStore({ maxBytes: 64 * KB, blobsDir: () => join(dir, "blobs") });
 			const large = "m".repeat(40 * KB);
 			const state = { messages: [{ role: "user", content: [{ type: "text", text: large }] }] };
 
-			store.externalizeInPlace(state);
-			expect(JSON.stringify(state)).toContain(RESIDENT_STRING_PREFIX.slice(1, 20));
-
-			store.materializeInPlace(state);
+			const tokenized = store.externalizeCopy(state);
+			expect(JSON.stringify(tokenized)).toContain(RESIDENT_STRING_PREFIX.slice(1, 20));
 			expect(state.messages[0].content[0].text).toBe(large);
+
+			store.materializeInPlace(tokenized);
+			expect(tokenized.messages[0]?.content[0]?.text).toBe(large);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("spills only the strings an idle release tokenized, each once its blob is written", async () => {
+		const dir = tempDir("resident-store-release-spill-");
+		const blobs = join(dir, "blobs");
+		try {
+			const store = new ResidentStringStore({ maxBytes: Number.MAX_SAFE_INTEGER, blobsDir: () => blobs });
+			const kept = "k".repeat(40 * KB);
+			store.externalize(kept);
+			const released = "r".repeat(8 * KB);
+			const tokenIds = new Set<string>();
+			const tokenized = store.externalizeCopy({ text: released }, 4 * KB, tokenIds);
+			expect(tokenIds.size).toBe(1);
+
+			await store.spillResidentAsync(tokenIds);
+
+			// The released string went to its blob; the string it never tokenized stays resident.
+			expect(store.size().entries).toBe(1);
+			expect(readdirSync(blobs).filter((file) => file.endsWith(".blob"))).toHaveLength(1);
+			store.materializeInPlace(tokenized);
+			expect(tokenized.text).toBe(released);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
