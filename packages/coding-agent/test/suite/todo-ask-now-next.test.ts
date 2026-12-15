@@ -393,6 +393,7 @@ describe("todo surfaces outside the tool text", () => {
 	});
 });
 
+// #8723: the provider sees progress, but replay still starts from the full saved results.
 it("sends mutation receipts to the provider while keeping full todo history and view", async () => {
 	const harness = await createHarness({ extensionFactories: [todotoolsExtension], persistSession: true });
 	harnesses.push(harness);
@@ -431,6 +432,8 @@ it("sends mutation receipts to the provider while keeping full todo history and 
 	expect(convertToLlm([edited]).map(getMessageText)).toEqual(["replacement"]);
 	expect(convertToLlm([{ ...last, isError: true }]).map(getMessageText)).toEqual([history[13].text]);
 	expect(request.slice(0, 14).some((text) => text.includes(items[63]))).toBe(false);
+	expect(request[13]).toContain("Ask: check fixtures");
 	expect(request[13]).toContain("Now: " + items[13]);
+	expect(request[13]).toContain("Next: " + items[14]);
 	expect(request[13]).toContain("Overall: 13/64 done");
-}, 20_000);
+});
