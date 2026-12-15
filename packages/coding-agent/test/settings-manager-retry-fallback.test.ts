@@ -105,6 +105,8 @@ describe("SettingsManager retry fallback settings", () => {
 			"claude-fable-5-1": ["claude-opus-5-5", "claude-opus-5"],
 			"claude-fable-5-2": ["claude-opus-5-5", "claude-opus-5"],
 			"claude-opus-5-5": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
+			"gpt-6.2-astra": ["claude-opus-5-5"],
+			"gpt-6.3-astra": ["gpt-6.2-astra", "claude-opus-5-5"],
 		};
 		expect(SettingsManager.create(projectDir, agentDir).getRetryFallbackSettings()).toEqual({
 			modelFallback: true,
@@ -151,6 +153,8 @@ describe("SettingsManager retry fallback settings", () => {
 				"claude-fable-5-1": ["claude-opus-5-5", "claude-opus-5"],
 				"claude-fable-5-2": ["claude-opus-5-5", "claude-opus-5"],
 				"claude-opus-5-5": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
+				"gpt-6.2-astra": ["claude-opus-5-5"],
+				"gpt-6.3-astra": ["gpt-6.2-astra", "claude-opus-5-5"],
 			},
 			revertPolicy: "never",
 		});
@@ -169,6 +173,8 @@ describe("SettingsManager retry fallback settings", () => {
 			"claude-fable-5-1": ["claude-opus-5-5", "claude-opus-5"],
 			"claude-fable-5-2": ["claude-opus-5-5", "claude-opus-5"],
 			"claude-opus-5-5": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
+			"gpt-6.2-astra": ["claude-opus-5-5"],
+			"gpt-6.3-astra": ["gpt-6.2-astra", "claude-opus-5-5"],
 		});
 	});
 
@@ -207,6 +213,8 @@ describe("SettingsManager retry fallback settings", () => {
 			"claude-fable-5-1": ["claude-opus-5-5", "claude-opus-5"],
 			"claude-fable-5-2": ["claude-opus-5-5", "claude-opus-5"],
 			"claude-opus-5-5": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
+			"gpt-6.2-astra": ["claude-opus-5-5"],
+			"gpt-6.3-astra": ["gpt-6.2-astra", "claude-opus-5-5"],
 		});
 	});
 
@@ -235,6 +243,8 @@ describe("SettingsManager retry fallback settings", () => {
 			"claude-fable-5-2",
 			"claude-opus-5-5",
 			"example-gateway/unrelated-model",
+			"gpt-6.2-astra",
+			"gpt-6.3-astra",
 		]);
 	});
 
