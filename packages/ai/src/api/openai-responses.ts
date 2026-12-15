@@ -50,6 +50,7 @@ import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { isSiwcMissingResponsesScope, SIWC_MISSING_RESPONSES_SCOPE_GUIDANCE } from "../utils/siwc-errors.ts";
 import { UnissuedReasoningReplay } from "./openai-responses-unissued-reasoning.ts";
+import { primeResponsesStream } from "./openai-responses-forced-choice-prime.ts";
 import { sendWithForcedToolChoiceFallback } from "../utils/tool-choice-fallback.ts";
 import { getDeclaredTools, normalizeContext, resolveTranscript } from "../utils/transcript.ts";
 import { withTransportActivity } from "../utils/transport-activity-fetch.ts";
@@ -497,7 +498,13 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 					params: body,
 					acceptsForcedToolChoice: compat.supportsForcedToolChoice,
 					isForced: isForcedOpenAIResponsesToolChoice,
-					send: (request: MutableResponsesPayload) =>
+					prime: async (result) => ({
+						...result,
+						data: await primeResponsesStream(result.data, compat.siwc === true),
+					}),
+					send: (
+						request: MutableResponsesPayload,
+					): Promise<{ readonly data: AsyncIterable<ResponseStreamEvent>; readonly response: Response }> =>
 						model.provider === "github-copilot" || compat.siwc
 							? awaitProviderTransport(
 									() => client.responses.create(request, requestOptions).withResponse(),

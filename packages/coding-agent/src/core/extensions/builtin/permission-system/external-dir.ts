@@ -1,6 +1,7 @@
 import type { BigIntStats } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { networkRoot } from "../../../../utils/network-root.ts";
 import { realpathWithoutOpenWith } from "../../../../utils/realpath-without-open.ts";
 import { currentPathFacts } from "./path-facts.ts";
 
@@ -42,6 +43,13 @@ export function expandHome(inputPath: string): string {
 /** The resolved target if it is external, shared by classification and the permission request. */
 export function resolveExternalPath(inputPath: string, cwd: string): string | undefined {
 	const expandedPath = expandHome(inputPath);
+	// A network root names another host: external by its text alone, never probed (senpi#6509).
+	if (networkRoot(expandedPath)) {
+		const target = path.win32.resolve(expandedPath);
+		const base = path.win32.resolve(cwd).toLowerCase();
+		const folded = target.toLowerCase();
+		return folded === base || folded.startsWith(base.endsWith("\\") ? base : `${base}\\`) ? undefined : target;
+	}
 	// Resolution must never open(2) a component (autofs triggers block, execute-only dirs EACCES):
 	// realpathWithoutOpen walks lstat/readlink only, exactly what the classifier needs.
 	const facts = currentPathFacts();

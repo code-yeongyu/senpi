@@ -1,5 +1,6 @@
 import type { BigIntStats } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, sep } from "node:path";
+import { networkRoot } from "../../../../utils/network-root.ts";
 import { realpathWithoutOpenWith } from "../../../../utils/realpath-without-open.ts";
 import { currentPathFacts } from "./path-facts.ts";
 import { Wildcard } from "./wildcard.ts";
@@ -136,6 +137,8 @@ function matchesExternalPath(
 	preserveAncestry: boolean,
 ): boolean {
 	if (!isAbsolute(value) || !isAbsolute(pattern)) return false;
+	// A network root is judged by the textual match alone; probing it would contact the host (senpi#6509).
+	if (networkRoot(value) || networkRoot(pattern)) return false;
 	const wildcard = pattern.search(/[*?]/);
 	const boundary =
 		wildcard < 0 ? pattern.length : Math.max(pattern.lastIndexOf("/", wildcard), pattern.lastIndexOf(sep, wildcard));
