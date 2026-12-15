@@ -1,3 +1,44 @@
+## 2026-12-14 - Short tool hooks no longer flash a status row (senpi#8259)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `refreshToolHookStatuses()` adds a row only for a hook that has run at least `TOOL_HOOK_STATUS_VISIBILITY_DELAY_MS` (400 ms); hooks are still tracked from their start, and the row's elapsed time counts from the original `startedAt`. A one-shot `hookStatusRevealTimeoutId` reveals the next pending row when it reaches the threshold, the elapsed-label interval starts only once a row is visible, and `stopToolHookStatusTimer()` clears both timers.
+
+### Why
+
+- Every tool call runs the builtin moved-path-guard hook, which ends in a few ms. Its row was added on `phase: "start"` and removed on `phase: "end"`, so each call rendered one frame with an extra line and the transcript above jumped up and back; parallel hooks shifted it by one line each.
+
+### Why an extension could not handle it
+
+- The hook status rows are rendered by interactive mode itself from the core tool-hook status events.
+
+### Expected merge conflict zones
+
+- LOW: the tool hook status fields and `refreshToolHookStatuses` / `startToolHookStatusTimer` / `stopToolHookStatusTimer` / `handleToolHookStatusEvent` in `interactive-mode.ts`.
+
+## 2026-12-14 - Keep only the painted transcript window materialized (senpi#8633)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/transcript-run.ts` adds `DormantTranscriptRun`, which keeps only the session entry ids and message count of a released segment.
+- `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts` makes whole rebuildable segments above the main-screen kept window dormant, rebuilds them before hydration publishes them, and in fullscreen drops only rendered lines and caches of far children that re-render synchronously.
+- `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts` releases and restores whole segments and rebuilds every dormant run before a switch to fullscreen.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` records replay segments, re-reads entries by id to rebuild a run, switches to fullscreen only once the transcript is materialized, and reports transcript figures to the memory report.
+- `packages/coding-agent/src/modes/interactive/components/assistant-message.ts` exposes whether a message has local toggles, which keeps it out of a releasable segment.
+- `packages/coding-agent/src/modes/interactive/components/tool-execution-cache.ts` and `packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts` keep rendered card lines and converted images in shared `BoundedCache`s; a card that does not fit renders again next frame.
+
+### Why
+
+Every message and tool card of a resumed session stayed mounted with its rendered lines for the whole session, and fullscreen kept every child's output. Painted output is byte-identical: captures of resume in both modes match the previous build line for line.
+
+### Why an extension could not handle it
+
+The transcript containers, resume replay and the tool card caches are interactive-mode internals.
+
+### Expected merge conflict zones
+
+`renderSessionItems` and the TUI mode switch in `interactive-mode.ts`, `ProgressiveTranscriptContainer.render` and its history window walk, the exploration container's child bookkeeping.
+
 ## 2026-12-14 - Time reconciliation after delivery emission (#8704)
 
 ### What changed

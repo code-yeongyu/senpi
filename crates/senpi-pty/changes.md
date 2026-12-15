@@ -1,3 +1,21 @@
+## 2026-12-14 - Refresh the PTY libc pin (senpi#7161)
+
+### What changed
+
+- `crates/senpi-pty/Cargo.toml`: pin libc to 0.2.191.
+
+### Why
+
+- Keep the PTY dependency consistent with the workspace lockfile.
+
+### Why an extension could not handle it
+
+- The PTY crate links libc at build time.
+
+### Expected merge conflict zones
+
+- The PTY dependency table.
+
 ## 2026-11-30 - An `undefined` env entry unsets the name in the native PTY child (senpi#7901)
 
 ### What changed

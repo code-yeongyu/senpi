@@ -1,3 +1,39 @@
+## 2026-12-15 - Keep the Bun 1.4.4 Windows descriptor proof beside 1.4.5
+
+### What changed
+
+- `packages/coding-agent/src/private-fds.ts`: the Windows pair proof is a list of proven Bun versions, 1.4.4 (run 41147881849) and 1.4.5 (run 49411095155), instead of only the newest one.
+
+### Why
+
+- Replacing the 1.4.4 proof refused the private channel pair on every host still running Bun 1.4.4, such as an embedder that pins its own runtime; a proof stays valid for the Bun it ran on.
+
+### Why an extension could not handle it
+
+- The process captures descriptors before extensions start.
+
+### Expected merge conflict zones
+
+- The recorded versions and the matching release proof tests.
+
+## 2026-12-14 - Match the Windows descriptor proof to Bun 1.4.5 (senpi#7161)
+
+### What changed
+
+- `packages/coding-agent/src/private-fds.ts`: record Bun 1.4.5 from the compiled Windows pair and old-parser control in run 49411095155 job 152086537941.
+
+### Why
+
+- Windows accepts paired descriptors only on the exact runtime version covered by the proof.
+
+### Why an extension could not handle it
+
+- The process captures descriptors before extensions start.
+
+### Expected merge conflict zones
+
+- The recorded version and the matching release proof tests.
+
 ## 2026-12-14 - Keep provider imports out of metadata commands (senpi#8669)
 
 ### What changed

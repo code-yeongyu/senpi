@@ -1,3 +1,63 @@
+## 2026-12-15 - Identify automation-triggered release stamps (senpi#8733)
+
+### What changed
+
+- `.github/workflows/publish-npm.yml` selects the bot identity in the stamp job only when the dispatch actor is the release bot.
+
+### Why
+
+- An automated stamp otherwise credits a human as its sole author.
+
+### Why an extension could not handle it
+
+- The workflow configures its own Git checkout.
+
+### Expected merge conflict zones
+
+- Stamp job identity configuration.
+
+## 2026-12-08 - CI runs the equivalence harness's inherited-env guard test (senpi#8315)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the senpi-qa harness unit-test step in `fused-equivalence` also runs `.agents/skills/senpi-qa/scripts/lib/equivalence-env-guard.test.mjs`.
+
+### Why
+
+- The fused-equivalence harness now removes every inherited `OMO_*`, `SENPI_*` and `PI_*` variable from its own environment before any CLI child starts; an agent shell's variables had produced ~640 false O6 event-order diffs on an unchanged tree. The guard's test must run on every PR so the scrub cannot silently stop working.
+
+### Why an extension could not handle it
+
+- CI workflow files are repository tooling, outside the extension surface.
+
+### Expected merge conflict zones
+
+- LOW: the senpi-qa harness unit-test file list in the `fused-equivalence` job of `.github/workflows/ci.yml`.
+
+## 2026-12-14 - Use Bun 1.4.5 for builds and checks (senpi#7161)
+
+### What changed
+
+- `.github/workflows/ci.yml`: pin Bun 1.4.5 in the shared coding-agent setting and the individual jobs.
+- `.github/workflows/build-binaries.yml`: compile the binaries with the tested runtime.
+- `.github/workflows/publish-npm.yml`: use the same runtime for release build and validation steps.
+- `.github/workflows/read-summary-binary-parity.yml`: compare the CLI and binary with the same Bun version.
+- `.github/workflows/releasability.yml`: check the runtime used for releases.
+- `.github/workflows/session-worker-compile.yml`: compile the relocated session worker with that runtime.
+- `.github/workflows/verify-package-managers.yml`: exercise the same Bun installer in nightly package-manager checks.
+
+### Why
+
+- Keep compilation, verification and distribution on one patch version. No job selection, permission or workflow trigger changes.
+
+### Why an extension could not handle it
+
+- The workflows install Bun before the engine can load extensions.
+
+### Expected merge conflict zones
+
+- Bun setup steps and the shared coding-agent version.
+
 ## 2026-12-15 - A stalled coding-agent shard report upload is cut and retried (senpi#8699)
 
 ### What changed

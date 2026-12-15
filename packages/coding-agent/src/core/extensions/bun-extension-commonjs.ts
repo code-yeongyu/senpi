@@ -1,6 +1,9 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, extname, join, parse as parsePath } from "node:path";
-import { parse } from "es-module-lexer/js";
+import type { parse as lexerParse } from "es-module-lexer/js";
+
+/** es-module-lexer's `parse`, run on the lexer an extension importer prepares its generation with. */
+export type LexerParse = typeof lexerParse;
 
 /**
  * A CommonJS module reached through the extension graph exposes only
@@ -13,10 +16,10 @@ import { parse } from "es-module-lexer/js";
 
 const commonJsByPath = new Map<string, boolean>();
 
-export function isCommonJsFile(path: string): boolean {
+export function isCommonJsFile(path: string, parse: LexerParse): boolean {
 	const cached = commonJsByPath.get(path);
 	if (cached !== undefined) return cached;
-	const result = detect(path);
+	const result = detect(path, parse);
 	commonJsByPath.set(path, result);
 	return result;
 }
@@ -52,7 +55,7 @@ export function isEsmByPackageType(path: string): boolean {
 	}
 }
 
-function detect(path: string): boolean {
+function detect(path: string, parse: LexerParse): boolean {
 	const extension = extname(path);
 	if (extension === ".cjs") return true;
 	if (extension === ".mjs" || extension === ".ts" || extension === ".tsx" || extension === ".mts") return false;

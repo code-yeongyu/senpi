@@ -1,5 +1,23 @@
 # changes — senpi-monorepo root
 
+## 2026-12-14 - Refresh native crate pins (senpi#7161)
+
+### What changed
+
+- `Cargo.toml`: update the N-API build stack, ignore, globset and regex-syntax. `Cargo.lock` records their resolved versions.
+
+### Why
+
+- Build the native workspace with the updated, exact crate versions without moving JavaScript dependencies.
+
+### Why an extension could not handle it
+
+- Cargo resolves these dependencies before compilation.
+
+### Expected merge conflict zones
+
+- The workspace dependency table and its lockfile.
+
 ## 2026-12-10 - The protobufjs override moves to 7.6.6 (senpi#8492)
 
 ### What changed

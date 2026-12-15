@@ -54,6 +54,7 @@ export const rpcEffectRecordSchema = z.object({
 	effectId: z.string().min(1).max(256),
 	kind: z.enum(["abort", "unload", "set_model", "set_thinking_level", "dequeue", "edit_queued"]),
 	state: z.enum(["accepted", "applied", "done", "failed"]),
+	modelRequest: z.object({ provider: z.string(), modelId: z.string(), settingsRevision: z.string() }).optional(),
 	disposition: z.string().optional(),
 	outcome: effectOutcomeSchema.optional(),
 	// What a queued-input change answered beyond its status, so a replay answers exactly as the live call did.
@@ -83,6 +84,7 @@ export interface EffectStatus {
 	readonly effectId: string;
 	readonly kind: EffectKind;
 	readonly state: EffectState;
+	readonly modelRequest?: RpcEffectRecord["modelRequest"];
 	readonly disposition?: string;
 	readonly outcome?: EffectOutcome;
 	/** A queued-input change's answer fields (`text`/`revision` for edited, `currentRevision` for conflict). */
@@ -127,7 +129,7 @@ export type EffectCommandKind = "abort" | "set_model" | "set_thinking_level" | "
  */
 const SEMANTIC_FIELDS: Readonly<Record<EffectCommandKind, readonly string[]>> = {
 	abort: ["awaitIdle", "clearQueue", "graceMs"],
-	set_model: ["provider", "modelId", "thinkingLevel", "scope"],
+	set_model: ["provider", "modelId", "thinkingLevel", "scope", "settingsRevision"],
 	set_thinking_level: ["level", "scope"],
 	unload: ["interrupt", "clearQueue", "children", "force", "deliveries"],
 	dequeue: ["queuedId", "expectedRevision"],

@@ -1,5 +1,23 @@
 # config-reload Extension Changes
 
+## 2026-11-27 - config-reload log redacts resolved reference values (senpi#6337, senpi#7551)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/log.ts`: `safeText` calls `redactLogText` before truncating; the local `SENSITIVE_TEXT` copy is gone. `reason`, `message`, ids and paths in `config-reload.log` are covered.
+
+### Why
+
+- The writer matched only header and query-string shapes, so a resolved reference value echoed into a reload reason or a watcher error message was written as is.
+
+### Why an extension could not handle it
+
+- The log is the config-reload builtin's own sink, written synchronously from inside its watcher.
+
+### Expected merge conflict zones
+
+- LOW: the import block and `safeText`.
+
 ## 2026-12-14 - Flush watched edits after settlement (#8681)
 
 ### What changed

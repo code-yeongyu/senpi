@@ -48,6 +48,33 @@ describe("viewport layout", () => {
 		assert.strictEqual(renderCount, 1);
 	});
 
+	it("reuses the frame's child renders when a stack renders itself as scroll content", () => {
+		let label = "first";
+		let renderCount = 0;
+		const counted = {
+			render: () => {
+				renderCount += 1;
+				return [label];
+			},
+			invalidate: () => {},
+		};
+		const dock = new VStack([counted, new Text("tail", 0, 0)]);
+		const root = new VStack([
+			{ component: new Text("body", 0, 0), basis: 0, grow: 1 },
+			{ component: new ScrollView(dock), basis: "auto" },
+		]);
+
+		const first = renderLayoutFrame(root, 10, 4, () => {});
+		assert.deepStrictEqual(visibleLines(first.lines), ["body", "", "first", "tail"]);
+		assert.strictEqual(renderCount, 2);
+
+		label = "second";
+		const second = renderLayoutFrame(root, 10, 4, () => {});
+		assert.deepStrictEqual(visibleLines(second.lines), ["body", "", "second", "tail"]);
+		label = "third";
+		assert.deepStrictEqual(visibleLines(dock.render(10)), ["third", "tail"]);
+	});
+
 	it("paints only clipped rows from very large scroll content", () => {
 		const lineCount = 1_000_000_000;
 		const lines: string[] = [];

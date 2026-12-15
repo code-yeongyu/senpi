@@ -3,6 +3,8 @@
 // Copyright (c) 2025-2026 Can Bölük
 // https://github.com/can1357/oh-my-pi
 
+import { todoReceipt } from "../../../../todo-model-result.ts";
+import { formatTodoSummaries } from "../todo-format.ts";
 import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { partialStrikethrough, strikeRevealCount } from "../../../../../modes/interactive/components/todo-strike.ts";
@@ -365,14 +367,18 @@ export function registerTodoTool(pi: ExtensionAPI, accessors: TodoAccessors): vo
 			// A chat surface posts replies to a conversation, which has no handoff block to cue (senpi#2398).
 			const surface = ctx.getSystemPromptOptions?.().surface ?? resolvePromptSurface(process.env);
 			// The cue must name the handoff block the session's prompt defines: the GPT block presets
-			// cue their outcome-first block, the rewritten gpt-6.2 core defines no block to cue, and every
+			// cue their outcome-first block, the compact GPT-6 core defines no block to cue, and every
 			// other core keeps the default Ask / For you cue (senpi#6977).
 			const cue = formatHandoffCue(
 				readOnly || surface === "chat" ? undefined : handoffMomentOf(previousPhases, applied.phases, createsList),
-				presetHandoffCueKind(resolveActivePresetName(ctx)),
+				presetHandoffCueKind(resolveActivePresetName(ctx), ctx.model),
 			);
-			const summary = `${formatSummary(applied.phases, [], readOnly, ask)}${cue}`;
-			const text = corrections.length > 0 ? `${corrections.join("\n")}\n\n${summary}` : summary;
+			const summary = formatTodoSummaries(applied.phases, [], readOnly, ask);
+			const prefix = corrections.length > 0 ? `${corrections.join("\n")}\n\n` : "";
+			const text = prefix + summary.full + cue;
+			if (!readOnly && summary.full !== summary.receipt) {
+				details.todoReceipt = todoReceipt(text, prefix + summary.receipt + cue);
+			}
 
 			return { content: [{ type: "text", text }], details };
 		},

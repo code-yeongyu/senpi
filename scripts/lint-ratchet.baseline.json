@@ -319,12 +319,10 @@
     "disable-directive": 1
   },
   "packages/ai/src/api/google-generative-ai.ts": {
-    "typescript/no-explicit-any": 1,
-    "typescript/no-non-null-assertion": 1
+    "typescript/no-explicit-any": 1
   },
   "packages/ai/src/api/google-vertex.ts": {
-    "typescript/no-explicit-any": 1,
-    "typescript/no-non-null-assertion": 1
+    "typescript/no-explicit-any": 1
   },
   "packages/ai/src/api/mistral-conversations.ts": {
     "typescript/no-non-null-assertion": 1
@@ -677,7 +675,7 @@
     "senpi-testing/no-literal-catalog-lookup": 4
   },
   "packages/ai/test/issue-891-thinking-capabilities.test.ts": {
-    "senpi-testing/no-literal-catalog-lookup": 3
+    "senpi-testing/no-literal-catalog-lookup": 2
   },
   "packages/ai/test/live-api-gates.test.ts": {
     "senpi-testing/no-module-mock": 1
@@ -1389,7 +1387,7 @@
     "typescript/no-explicit-any": 10
   },
   "packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts": {
-    "typescript/no-non-null-assertion": 4
+    "typescript/no-non-null-assertion": 2
   },
   "packages/coding-agent/src/modes/interactive/components/scoped-models-selector.ts": {
     "typescript/no-explicit-any": 4,
@@ -2300,7 +2298,7 @@
     "typescript/no-non-null-assertion": 2
   },
   "packages/coding-agent/test/rpc-session-occupancy.test.ts": {
-    "typescript/no-non-null-assertion": 5
+    "typescript/no-non-null-assertion": 4
   },
   "packages/coding-agent/test/rpc-session-registry.test.ts": {
     "typescript/no-non-null-assertion": 1

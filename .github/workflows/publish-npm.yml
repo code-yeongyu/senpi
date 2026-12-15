@@ -487,8 +487,13 @@ jobs:
 
       - name: Configure git identity
         run: |
-          git config --global user.name "YeonGyu-Kim"
-          git config --global user.email "code.yeon.gyu@gmail.com"
+          if [ "$GITHUB_ACTOR" = doribot-ai ]; then
+            git config --global user.name "Dori"
+            git config --global user.email "369282262+doribot-ai@users.noreply.github.com"
+          else
+            git config --global user.name "YeonGyu-Kim"
+            git config --global user.email "code.yeon.gyu@gmail.com"
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -702,10 +707,11 @@ jobs:
 
   # senpi#7894: the one job that holds the push token. It runs on GitHub-hosted Ubuntu, installs and builds nothing,
   # refuses a bundle whose sha256 or commits are not what the stamp job reported, then pushes the release branch and
-  # tag without force. The tag push starts Build Binaries.
+  # tag without force. The tag push starts Build Binaries. always(): without it the implicit success() also sees the
+  # forced-suite jobs stamp waits on, which a run without force_tests skips, and the push was skipped with them.
   push-release:
     needs: [preflight, stamp, push-credential]
-    if: ${{ inputs.publish-only != true && inputs.dry_run != true && github.ref == 'refs/heads/main' && needs.stamp.result == 'success' && needs.push-credential.result == 'success' }}
+    if: ${{ always() && inputs.publish-only != true && inputs.dry_run != true && github.ref == 'refs/heads/main' && needs.preflight.result == 'success' && needs.stamp.result == 'success' && needs.push-credential.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

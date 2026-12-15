@@ -477,6 +477,8 @@ export type SessionEntry =
 /** Raw file entry (includes header) */
 export type FileEntry = SessionHeader | SessionEntry;
 
+type EntrySnapshot = (reader: SessionBodyReader) => Promise<readonly SessionEntry[]>;
+
 /**
  * The whole history of a trimmed mirror in its token-bearing form (senpi#3968): `entries` as `pages` indexed them, then
  * the mirror's entries from `length` on. Valid while the mirror is still `source`.
@@ -496,6 +498,8 @@ export interface ReadOptions {
 
 /** Options of `SessionManager.entries()`. */
 export interface EntriesOptions extends ReadOptions {
+	/** Stream only the last N entries of the selected history, still in append order. */
+	readonly tail?: number;
 	/** A leaf id: the entries from the root to that leaf. Omitted: the whole history in append order. */
 	readonly branch?: string;
 }
@@ -2608,8 +2612,9 @@ export class SessionManager {
 	 * that is plain JSON with no resident token, the mirror keeps a shallow copy instead: its own object
 	 * (context projections tag it, never the agent's object), sharing the agent's content arrays. The file
 	 * holds what `_persist` wrote, and a reload reads the same JSON. Anything else keeps the JSON copy: a
-	 * resident token means the idle release may tokenize the agent's strings in place later, and a
-	 * non-JSON value (a Date, NaN, a class instance) would make the mirror differ from a reload.
+	 * resident token means the entry differs from the agent's message, and a non-JSON value (a Date, NaN, a
+	 * class instance) would make the mirror differ from a reload. The idle release later swaps a shared value
+	 * for a tokenized copy through `adoptReleasedValue`.
 	 */
 	private _shareMessage(residentEntry: SessionEntry, shareable: object | undefined): SessionEntry {
 		if (shareable === undefined || residentEntry.type !== "message") return residentEntry;
@@ -2749,6 +2754,37 @@ export class SessionManager {
 	/** Runtime append position for this exact persisted message object, if known. */
 	getMessageEntryPosition(message: AgentMessage): Readonly<{ entryId: string; order: number }> | undefined {
 		return this.messageEntryPositions.get(message);
+	}
+
+	/**
+	 * The idle release replaces `message[key]` (now `current`) with `released`, the copy `release` made of it with
+	 * resident tokens. The mirror entry bound to the message drops the same strings: it takes that copy when it shares
+	 * `current` (senpi#2537) or holds the message itself, and applies `release` to its own copy otherwise. It then stops
+	 * counting as token-free, so its readers hydrate the tokens instead of getting them as is.
+	 */
+	adoptReleasedValue(
+		message: AgentMessage,
+		key: string,
+		current: unknown,
+		released: unknown,
+		release: (value: unknown) => unknown,
+	): void {
+		const position = this.messageEntryPositions.get(message);
+		const entry = position === undefined ? undefined : this.byId.get(position.entryId);
+		if (entry?.type !== "message") return;
+		const stored: object = entry.message;
+		if (stored !== message) {
+			const own: unknown = Reflect.get(stored, key);
+			const next = own === current ? released : release(own);
+			if (next === own) return;
+			Reflect.set(stored, key, next);
+		}
+		this.residentStore.forgetTokenFree(entry);
+	}
+
+	/** The mirror's size for the memory report: entries it holds and ids its index maps to them. */
+	getIndexFigures(): { fileEntries: number; indexedEntries: number } {
+		return { fileEntries: this.fileEntries.length, indexedEntries: this.entryOrdersById.size };
 	}
 
 	/** Runtime/file append position for an entry, used with getMessageEntryPosition(). */
@@ -3437,7 +3473,25 @@ export class SessionManager {
 	 * `SessionDisposedError`.
 	 */
 	entries(options: EntriesOptions = {}): AsyncIterableIterator<SessionEntry> {
-		return this._streamEntries(this._historySnapshot(options.branch, this.fullEntryCount), options.signal);
+		const { branch, signal, tail } = options;
+		if (tail !== undefined && (!Number.isInteger(tail) || tail < 1)) throw new RangeError("Invalid entry tail");
+		let snapshot: EntrySnapshot | undefined;
+		// Only the verbatim suffix is guaranteed to match file order after compaction.
+		if (tail !== undefined && branch === undefined) {
+			const count = Math.min(tail, this.fullEntryCount);
+			if (this.fullEntryCount - count >= this.verbatimFromCount) {
+				const suffix = this.fileEntries
+					.slice(this.fileEntries.length - count)
+					.filter((entry): entry is SessionEntry => entry.type !== "session");
+				if (suffix.length === count) snapshot = async () => suffix;
+			}
+		}
+		if (snapshot === undefined) {
+			// A trimmed mirror may need to reload the index. Slice before materializing bodies.
+			const history = this._historySnapshot(branch, this.fullEntryCount);
+			snapshot = tail === undefined ? history : async (reader) => (await history(reader)).slice(-tail);
+		}
+		return this._streamEntries(snapshot, signal);
 	}
 
 	/**
@@ -3524,7 +3578,7 @@ export class SessionManager {
 		branch: string | undefined,
 		count: number,
 		keep = true,
-	): (reader: SessionBodyReader) => Promise<readonly SessionEntry[]> {
+	): EntrySnapshot {
 		const held = this._heldHistory();
 		const sessionFile = this.sessionFile;
 		const source = this.fileEntries;
@@ -3570,7 +3624,7 @@ export class SessionManager {
 
 	/** The snapshot's entries with their bodies, one at a time, through one reader (senpi#3968). */
 	private async *_streamEntries(
-		snapshot: (reader: SessionBodyReader) => Promise<readonly SessionEntry[]>,
+		snapshot: EntrySnapshot,
 		signal: AbortSignal | undefined,
 	): AsyncGenerator<SessionEntry, void, undefined> {
 		const reader = this._openReader(signal);

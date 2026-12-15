@@ -1,3 +1,21 @@
+## 2026-12-15 - Accept a tracked host model command (senpi#8714)
+
+### What changed
+
+- `packages/coding-agent/src/cli/host-session-command.ts`: parse the request and revision together and require both for receipt-only reads.
+
+### Why
+
+- An incomplete identity must never silently select a global default.
+
+### Why an extension could not handle it
+
+- Arguments are parsed before the host connection is opened.
+
+### Expected merge conflict zones
+
+- Host session options.
+
 ## 2026-11-22 - The prompt-size report and help say SessionStart command hooks are not named (senpi#4104)
 
 ### What changed

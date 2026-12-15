@@ -1,4 +1,5 @@
 import { eastAsianWidth } from "get-east-asian-width";
+import { CACHE_ENTRY_OVERHEAD_BYTES, CacheBudget } from "./bounded-cache.ts";
 
 // segmenters (shared instance)
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -16,6 +17,30 @@ export function getGraphemeSegmenter(): Intl.Segmenter {
  */
 export function getWordSegmenter(): Intl.Segmenter {
 	return wordSegmenter;
+}
+
+// Code points that can share a grapheme cluster with a neighbour (UAX #29 GB3-GB13). JavaScript exposes no
+// Grapheme_Cluster_Break property, so each joining class is matched through one it does expose: CR (GB3); Grapheme_Extend,
+// Emoji_Modifier and Cf for Extend, ZWJ and the Prepend format marks (GB9, GB9b, GB11); Mc for SpacingMark (GB9a);
+// Regional_Indicator (GB12, GB13); and every Lo letter outside Han, kana and the precomposed Hangul syllables
+// U+AC00..U+D7A3, which covers the conjoining jamo (GB6-GB8), the Prepend letters and the Lo spacing marks such as Thai
+// and Lao AM. Private use joins on some ICU builds, and Cn and Cs send code points this engine does not know, and lone
+// surrogates, to the segmenter.
+const GRAPHEME_JOINING_REGEX =
+	/[\r\p{Grapheme_Extend}\p{Emoji_Modifier}\p{Cf}\p{Mc}\p{Regional_Indicator}\p{Co}\p{Cn}\p{Cs}[\p{Lo}--[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\uAC00-\uD7A3]]]/v;
+
+/**
+ * Iterate the grapheme clusters of `text`, the same clusters the shared grapheme segmenter yields. Text without a code
+ * point that can join a neighbour is one cluster per code point, so it is iterated as a string: Intl.Segmenter clones an
+ * ICU break iterator (about 1.5 KB of system malloc whose pages stay dirty after a collection frees it) for every
+ * segment() call and again for every iteration of the result.
+ */
+export function graphemeSegments(text: string): Iterable<string> {
+	return isPrintableAscii(text) || !GRAPHEME_JOINING_REGEX.test(text) ? text : segmentGraphemes(text);
+}
+
+function* segmentGraphemes(text: string): Generator<string> {
+	for (const { segment } of graphemeSegmenter.segment(text)) yield segment;
 }
 
 /**
@@ -47,9 +72,18 @@ const terminalSpacingMarkRegex =
 	/^(?:[\p{Spacing_Mark}--[\u1734\u302E\u302F]]|[\u065F\u0F7F\u102B\u102C\u1031\u1033-\u1035\u1038\u103A-\u103E])+$/v;
 const rgiEmojiRegex = /^\p{RGI_Emoji}$/v;
 
+// Two generations: a hit in the current one costs one lookup, a hit in the previous one is promoted, and a
+// current generation full by entries or bytes becomes the previous one, dropping the older.
 const WIDTH_CACHE_GENERATION_SIZE = 2048;
+// UTF-16 bytes: 2 per code unit of each key, plus the per-entry overhead.
+const WIDTH_CACHE_GENERATION_BYTES = 1024 * 1024;
+// Longer strings are measured on every call instead of being kept as keys.
+const WIDTH_CACHE_MAX_KEY_LENGTH = 4096;
+const widthCacheBudget = new CacheBudget("utils.visible-width", 2 * WIDTH_CACHE_GENERATION_BYTES);
 let widthCacheCurrent = new Map<string, number>();
 let widthCachePrevious = new Map<string, number>();
+let widthCacheCurrentBytes = 0;
+let widthCachePreviousBytes = 0;
 let widthCacheHits = 0;
 let widthCacheMisses = 0;
 
@@ -61,16 +95,31 @@ interface WidthCacheStats {
 	readonly totalRetained: number;
 }
 
-function rotateWidthCacheIfNeeded(): void {
-	if (widthCacheCurrent.size >= WIDTH_CACHE_GENERATION_SIZE) {
-		widthCachePrevious = widthCacheCurrent;
-		widthCacheCurrent = new Map<string, number>();
-	}
+function rotateWidthCache(): void {
+	widthCacheBudget.release(widthCachePreviousBytes, widthCachePrevious.size);
+	widthCachePrevious = widthCacheCurrent;
+	widthCachePreviousBytes = widthCacheCurrentBytes;
+	widthCacheCurrent = new Map<string, number>();
+	widthCacheCurrentBytes = 0;
 }
 
 function setWidthCache(str: string, width: number): void {
+	const bytes = str.length * 2 + CACHE_ENTRY_OVERHEAD_BYTES;
+	// Over the shared budget this cache drops its own generations, oldest first, and caches nothing when even
+	// dropping both would not make room.
+	if (widthCacheBudget.overBudget(bytes) > widthCacheBudget.bytes) return;
+	while (widthCacheBudget.overBudget(bytes) > 0 && (widthCachePrevious.size > 0 || widthCacheCurrent.size > 0)) {
+		rotateWidthCache();
+	}
 	widthCacheCurrent.set(str, width);
-	rotateWidthCacheIfNeeded();
+	widthCacheCurrentBytes += bytes;
+	widthCacheBudget.charge(bytes, 1);
+	if (
+		widthCacheCurrent.size >= WIDTH_CACHE_GENERATION_SIZE ||
+		widthCacheCurrentBytes >= WIDTH_CACHE_GENERATION_BYTES
+	) {
+		rotateWidthCache();
+	}
 }
 
 export function __widthCacheStats(): WidthCacheStats | undefined {
@@ -123,7 +172,7 @@ function truncateFragmentToWidth(text: string, maxWidth: number): { text: string
 	if (!hasAnsi && !hasTabs) {
 		let result = "";
 		let width = 0;
-		for (const { segment } of graphemeSegmenter.segment(text)) {
+		for (const segment of graphemeSegments(text)) {
 			const w = graphemeWidth(segment);
 			if (width + w > maxWidth) {
 				break;
@@ -170,7 +219,7 @@ function truncateFragmentToWidth(text: string, maxWidth: number): { text: string
 			end++;
 		}
 
-		for (const { segment } of graphemeSegmenter.segment(text.slice(i, end))) {
+		for (const segment of graphemeSegments(text.slice(i, end))) {
 			const w = graphemeWidth(segment);
 			if (width + w > maxWidth) {
 				return { text: result, width };
@@ -296,18 +345,21 @@ export function visibleWidth(str: string): number {
 	}
 
 	// Check cache
-	const cachedCurrent = widthCacheCurrent.get(str);
-	if (cachedCurrent !== undefined) {
-		widthCacheHits++;
-		return cachedCurrent;
+	const cacheable = str.length <= WIDTH_CACHE_MAX_KEY_LENGTH;
+	if (cacheable) {
+		const cachedCurrent = widthCacheCurrent.get(str);
+		if (cachedCurrent !== undefined) {
+			widthCacheHits++;
+			return cachedCurrent;
+		}
+		const cachedPrevious = widthCachePrevious.get(str);
+		if (cachedPrevious !== undefined) {
+			widthCacheHits++;
+			setWidthCache(str, cachedPrevious);
+			return cachedPrevious;
+		}
+		widthCacheMisses++;
 	}
-	const cachedPrevious = widthCachePrevious.get(str);
-	if (cachedPrevious !== undefined) {
-		widthCacheHits++;
-		setWidthCache(str, cachedPrevious);
-		return cachedPrevious;
-	}
-	widthCacheMisses++;
 
 	// Normalize: tabs to 3 spaces, strip ANSI escape codes
 	let clean = str;
@@ -337,12 +389,12 @@ export function visibleWidth(str: string): number {
 
 	// Calculate width
 	let width = 0;
-	for (const { segment } of graphemeSegmenter.segment(clean)) {
+	for (const segment of graphemeSegments(clean)) {
 		width += graphemeWidth(segment);
 	}
 
 	// Cache result
-	setWidthCache(str, width);
+	if (cacheable) setWidthCache(str, width);
 
 	return width;
 }
@@ -381,7 +433,7 @@ export function getGraphemeCellRange(line: string, column: number): GraphemeCell
 		}
 		let textEnd = i;
 		while (textEnd < line.length && !extractAnsiCode(line, textEnd)) textEnd++;
-		for (const { segment } of graphemeSegmenter.segment(line.slice(i, textEnd))) {
+		for (const segment of graphemeSegments(line.slice(i, textEnd))) {
 			const width = graphemeWidth(segment);
 			if (width > 0 && column >= currentCol && column < currentCol + width) {
 				return { start: currentCol, end: currentCol + width };
@@ -408,7 +460,7 @@ export function getOsc8LinkAtColumn(line: string, column: number): string | unde
 		}
 		let textEnd = i;
 		while (textEnd < line.length && !extractAnsiCode(line, textEnd)) textEnd++;
-		for (const { segment } of graphemeSegmenter.segment(line.slice(i, textEnd))) {
+		for (const segment of graphemeSegments(line.slice(i, textEnd))) {
 			const width = segment === "\t" ? 3 : graphemeWidth(segment);
 			if (column >= currentCol && column < currentCol + width) return activeUrl;
 			currentCol += width;
@@ -862,10 +914,6 @@ export function getActiveBackgroundAnsi(text: string): string {
 	return tracker.getActiveBackgroundCode();
 }
 
-function* graphemeSegments(text: string): Generator<string> {
-	for (const { segment } of graphemeSegmenter.segment(text)) yield segment;
-}
-
 /**
  * Split text into words while keeping ANSI codes attached.
  */
@@ -968,6 +1016,23 @@ function splitIntoTokensWithAnsi(text: string): string[] {
  */
 export function flattenLines(lines: readonly string[]): void {
 	for (const line of lines) Number(line);
+}
+
+/**
+ * The lines of `text` as {@link wrapTextWithAnsi} wraps them, one at a time: each after the first starts with the ANSI
+ * codes still active at the end of the lines before it. `wrapTextWithAnsi(line, width)` of each is that line's part of
+ * `wrapTextWithAnsi(text, width)`.
+ */
+export function splitLinesWithAnsi(text: string): string[] {
+	const lines = text.split(/\r\n|\r|\n/);
+	if (lines.length === 1) return lines;
+	const tracker = new AnsiCodeTracker();
+	for (let index = 0; index < lines.length; index++) {
+		const line = lines[index];
+		if (index > 0) lines[index] = tracker.getActiveCodes() + line;
+		updateTrackerFromText(line, tracker);
+	}
+	return lines;
 }
 
 /** onLine receives each output line's consumed UTF-16 interval in the ANSI-stripped input. */
@@ -1151,8 +1216,8 @@ function breakLongWord(
 			}
 			// Segment this non-ANSI portion into graphemes
 			const textPortion = word.slice(i, end);
-			for (const seg of graphemeSegmenter.segment(textPortion)) {
-				segments.push({ type: "grapheme", value: seg.segment });
+			for (const segment of graphemeSegments(textPortion)) {
+				segments.push({ type: "grapheme", value: segment });
 			}
 			i = end;
 		}
@@ -1339,7 +1404,7 @@ export function truncateToWidth(
 	const hasTabs = text.includes("\t");
 
 	if (!hasAnsi && !hasTabs) {
-		for (const { segment } of graphemeSegmenter.segment(text)) {
+		for (const segment of graphemeSegments(text)) {
 			const width = graphemeWidth(segment);
 			if (keepContiguousPrefix && keptWidth + width <= targetWidth) {
 				result += segment;
@@ -1394,7 +1459,7 @@ export function truncateToWidth(
 				end++;
 			}
 
-			for (const { segment } of graphemeSegmenter.segment(text.slice(i, end))) {
+			for (const segment of graphemeSegments(text.slice(i, end))) {
 				const width = graphemeWidth(segment);
 				if (keepContiguousPrefix && keptWidth + width <= targetWidth) {
 					if (pendingAnsi) {
@@ -1467,7 +1532,7 @@ export function sliceWithWidth(
 		let textEnd = i;
 		while (textEnd < line.length && !extractAnsiCode(line, textEnd)) textEnd++;
 
-		for (const { segment } of graphemeSegmenter.segment(line.slice(i, textEnd))) {
+		for (const segment of graphemeSegments(line.slice(i, textEnd))) {
 			const w = graphemeWidth(segment);
 			const inRange = currentCol >= startCol && currentCol < endCol;
 			const fits = !strict || currentCol + w <= endCol;
@@ -1535,7 +1600,7 @@ export function extractSegments(
 		let textEnd = i;
 		while (textEnd < line.length && !extractAnsiCode(line, textEnd)) textEnd++;
 
-		for (const { segment } of graphemeSegmenter.segment(line.slice(i, textEnd))) {
+		for (const segment of graphemeSegments(line.slice(i, textEnd))) {
 			const w = graphemeWidth(segment);
 
 			if (currentCol < beforeEnd && currentCol + w <= beforeEnd) {

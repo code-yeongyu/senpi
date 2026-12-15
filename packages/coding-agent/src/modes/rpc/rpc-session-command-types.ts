@@ -209,7 +209,17 @@ export type RpcSessionCommand =
 
 	// Model
 	/** `scope: "session"` switches only this session's model; without it the device's default model follows. */
-	| { id?: string; type: "set_model"; provider: string; modelId: string; scope?: "session"; effectId?: string }
+	| {
+			id?: string;
+			type: "set_model";
+			provider: string;
+			modelId: string;
+			scope?: "session";
+			effectId?: string;
+			/** Opt in to a tracked session-only selection, guarded by the durable identity. */
+			settingsRevision?: string;
+			expectedDurableSessionId?: string;
+	  }
 	| { id?: string; type: "set_favorite_models"; models: RpcSessionModelEntry[] }
 	| { id?: string; type: "set_scoped_models"; models: RpcSessionModelEntry[] }
 	| { id?: string; type: "cycle_model"; direction?: "forward" | "backward" }
@@ -454,3 +464,4 @@ export const USER_ACTIVITY_CAPABILITY = "user_activity";
 
 /** Capability: `set_model` honours `scope: "session"` and leaves the default model alone (senpi#5933). */
 export const SESSION_MODEL_SCOPE_CAPABILITY = "session_model_scope";
+export const SESSION_MODEL_APPLY_CAPABILITY = "session_model_apply_v1";

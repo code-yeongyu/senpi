@@ -639,7 +639,7 @@ jobs:
         run: |
           # tui-smoke.test.mjs drives the real tmux driver (senpi#4986 regression); make sure tmux exists.
           command -v tmux >/dev/null || { sudo apt-get update && sudo apt-get install -y tmux; }
-          node --test .agents/skills/senpi-qa/scripts/lib/equivalence-normalize.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-tui-compare.test.mjs .agents/skills/senpi-qa/scripts/lib/tui-smoke.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-mutations.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-codemode-settings.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-record-guard.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-deferred.test.mjs
+          node --test .agents/skills/senpi-qa/scripts/lib/equivalence-normalize.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-tui-compare.test.mjs .agents/skills/senpi-qa/scripts/lib/tui-smoke.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-mutations.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-codemode-settings.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-record-guard.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-deferred.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-env-guard.test.mjs
 
       # E29 (example extension gondolin) starts a real micro-VM, so the runner needs QEMU and a gondolin image store with
       # alpine-base:latest pulled ahead of time (the senpi#4751 M0 readiness recipe). Provisioned here so E29 runs on CI
@@ -1035,8 +1035,9 @@ jobs:
     if: needs.platform-scope.outputs.full == 'true'
     runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || 'windows-latest' }}
     # Caps as in windows-combined: 2x the slowest step time over the last 10 main runs, floor 2 minutes (RPC host
-    # ensure 79 s -> 3, lifecycle 107 s -> 4, host CLI 69 s -> 3; every other suite 2). Job cap = suite step caps + 10.
-    timeout-minutes: 40
+    # ensure 79 s -> 3, lifecycle 107 s -> 4, host CLI 69 s -> 3; every other suite 2). The pipe host identity
+    # regression (senpi#7571), new and unmeasured, starts two pipe hosts: 4. Job cap = suite step caps + 10.
+    timeout-minutes: 44
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1238,6 +1239,16 @@ jobs:
         run: node ../../scripts/run-tests.mjs vitest run test/suite/host-cli-win32.test.ts --reporter=verbose
         working-directory: packages/coding-agent
 
+      # senpi#7571: a pipe endpoint proves its launch before a client writes the pipe secret or any command. The public
+      # clients refuse a pipe host that does not, and a real supervised and a real bare pipe host prove it.
+      - name: Run pipe host identity regression (senpi#7571)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.rpc_test_temp_snapshot.outcome == 'success' }}
+        id: rpc_pipe_host_identity
+        timeout-minutes: 4
+        shell: bash
+        run: node ../../scripts/run-tests.mjs vitest run test/suite/regressions/7571-win32-pipe-host-identity.test.ts --reporter=verbose --reporter=json --outputFile=vitest-pipe-host-identity.json
+        working-directory: packages/coding-agent
+
       - name: Run shared process identity tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.rpc_test_temp_snapshot.outcome == 'success' }}
         id: rpc_process_identity
@@ -1264,13 +1275,13 @@ jobs:
         run: node ../../scripts/run-tests.mjs vitest run test/suite/interactive-session-control-win32.test.ts src/modes/rpc/tui-socket.observer.test.ts src/modes/interactive/attach.test.ts --reporter=verbose --reporter=json --outputFile=vitest-tui-control-win32.json
         working-directory: packages/coding-agent
 
-      # A skipped suite exits 0: fail unless the win32-only cases (the named-pipe wrong-secret test and
-      # the TUI pipe-endpoint suite) executed and every test in those files passed.
+      # A skipped suite exits 0: fail unless the win32-only cases (the named-pipe wrong-secret test, the
+      # pipe host identity regression and the TUI pipe-endpoint suite) executed and every test in those files passed.
       - name: Require the win32 gateway parity tests to have executed
-        if: ${{ !cancelled() && steps.rpc_socket_transport.outcome == 'success' && steps.rpc_tui_control.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.rpc_socket_transport.outcome == 'success' && steps.rpc_pipe_host_identity.outcome == 'success' && steps.rpc_tui_control.outcome == 'success' }}
         shell: bash
         run: |
-          for pair in vitest-socket-transport.json:rpc-socket-transport.test.ts vitest-tui-control-win32.json:interactive-session-control-win32.test.ts vitest-tui-control-win32.json:attach.test.ts; do
+          for pair in vitest-socket-transport.json:rpc-socket-transport.test.ts vitest-pipe-host-identity.json:7571-win32-pipe-host-identity.test.ts vitest-tui-control-win32.json:interactive-session-control-win32.test.ts vitest-tui-control-win32.json:attach.test.ts; do
             node -e '
               const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
               const file = r.testResults.find((t) => t.name.replace(/\\/g, "/").endsWith(process.argv[2]));
@@ -1595,6 +1606,21 @@ jobs:
             const passed = results.filter((a) => a.status === "passed").length;
             console.log("permission core + kill guard: passed=" + passed + " total=" + results.length);
             if (results.length < 4 || passed !== results.length) process.exit(1);
+          '
+      # senpi#8370: Popen's program lookup is pinned on Windows (CreateProcess search order, PATHEXT); the file skips
+      # everywhere else, so only this job proves it.
+      - name: Python Popen program lookup under the permission core (Windows)
+        working-directory: packages/senpi-codemode
+        shell: bash
+        run: |
+          bun ../../scripts/run-tests.mjs vitest run test/py-kernel-permission-windows-path.test.ts --reporter=default --reporter=json --outputFile.json=vitest-permission-windows-path.json
+          # A skipped test is not a pass: every case must have run on this Windows interpreter.
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync("vitest-permission-windows-path.json", "utf8"));
+            const results = r.testResults.flatMap((file) => file.assertionResults);
+            const passed = results.filter((a) => a.status === "passed").length;
+            console.log("windows program lookup: passed=" + passed + " total=" + results.length);
+            if (results.length < 5 || passed !== results.length) process.exit(1);
           '
       - name: Upload Python kernel stall diagnostics
         if: always()

@@ -7,7 +7,7 @@ import {
 	setCapabilities,
 	setKeybindings,
 } from "@earendil-works/pi-tui";
-import { beforeAll, describe, expect, test, vi } from "vitest";
+import { beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import { type Component, Container, type Focusable, type TUI } from "../../tui/src/tui.ts";
 import { TuiMainScreen } from "../../tui/src/tui-main-screen.ts";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
@@ -95,7 +95,10 @@ type ToolExecutionEndEvent = Extract<AgentSessionEvent, { type: "tool_execution_
 
 type TerminalTitlePrototype = {
 	handleToolHookStatusEvent(this: TerminalTitleThis, event: TerminalTitleToolHookStatusEvent): void;
+	clearToolHookStatusRevealTimer(this: TerminalTitleThis): void;
+	stopToolHookStatusTimer(this: TerminalTitleThis): void;
 	refreshToolHookStatuses(this: TerminalTitleThis): void;
+	terminalTitle(this: TerminalTitleThis): string;
 	applyTerminalTitle(this: TerminalTitleThis): void;
 	updateTerminalTitle(this: TerminalTitleThis): void;
 	getNormalTerminalTitle(this: TerminalTitleThis): string;
@@ -112,15 +115,16 @@ type TerminalTitleThis = {
 	};
 	startToolHookStatusTimer(): void;
 	stopToolHookStatusTimer(): void;
+	clearToolHookStatusRevealTimer(): void;
 	refreshToolHookStatuses(): void;
+	terminalTitle(): string;
 	applyTerminalTitle(): void;
 	updateTerminalTitle(): void;
 	getNormalTerminalTitle(): string;
 	ui: {
 		requestRender(): void;
-		terminal: {
-			setTitle(title: string): void;
-		};
+		setTitle(title: string): void;
+		terminal: object;
 	};
 };
 
@@ -259,8 +263,7 @@ describe("InteractiveMode terminal title state", () => {
 		initTheme("dark");
 	});
 
-	test("restores terminal title after active tool status", () => {
-		// Given
+	function createTerminalTitleFixture() {
 		const prototype = InteractiveMode.prototype as unknown as TerminalTitlePrototype;
 		const setTitle = vi.fn();
 		const fakeThis: TerminalTitleThis = {
@@ -273,16 +276,28 @@ describe("InteractiveMode terminal title state", () => {
 				getSessionName: () => "Visible Session",
 			},
 			startToolHookStatusTimer: vi.fn(),
-			stopToolHookStatusTimer: vi.fn(),
+			stopToolHookStatusTimer: prototype.stopToolHookStatusTimer,
+			clearToolHookStatusRevealTimer: prototype.clearToolHookStatusRevealTimer,
 			refreshToolHookStatuses: prototype.refreshToolHookStatuses,
+			terminalTitle: prototype.terminalTitle,
 			applyTerminalTitle: prototype.applyTerminalTitle,
 			updateTerminalTitle: prototype.updateTerminalTitle,
 			getNormalTerminalTitle: prototype.getNormalTerminalTitle,
 			ui: {
 				requestRender: vi.fn(),
-				terminal: { setTitle },
+				setTitle,
+				terminal: {},
 			},
 		};
+
+		// A title-only case can finish before the delayed status row appears (senpi#8734).
+		onTestFinished(() => fakeThis.stopToolHookStatusTimer());
+		return { prototype, fakeThis, setTitle };
+	}
+
+	test("restores terminal title after active tool status", () => {
+		// Given
+		const { prototype, fakeThis, setTitle } = createTerminalTitleFixture();
 
 		// When
 		prototype.handleToolHookStatusEvent.call(fakeThis, {
@@ -321,28 +336,7 @@ describe("InteractiveMode terminal title state", () => {
 
 	test("sanitizes active tool hook terminal title", () => {
 		// Given
-		const prototype = InteractiveMode.prototype as unknown as TerminalTitlePrototype;
-		const setTitle = vi.fn();
-		const fakeThis: TerminalTitleThis = {
-			activeToolHooks: new Map(),
-			activeToolTerminalTitle: undefined,
-			extensionTerminalTitle: undefined,
-			hookStatusContainer: new Container(),
-			sessionManager: {
-				getCwd: () => "/tmp/senpi-project",
-				getSessionName: () => "Visible Session",
-			},
-			startToolHookStatusTimer: vi.fn(),
-			stopToolHookStatusTimer: vi.fn(),
-			refreshToolHookStatuses: prototype.refreshToolHookStatuses,
-			applyTerminalTitle: prototype.applyTerminalTitle,
-			updateTerminalTitle: prototype.updateTerminalTitle,
-			getNormalTerminalTitle: prototype.getNormalTerminalTitle,
-			ui: {
-				requestRender: vi.fn(),
-				terminal: { setTitle },
-			},
-		};
+		const { prototype, fakeThis, setTitle } = createTerminalTitleFixture();
 
 		// When
 		prototype.handleToolHookStatusEvent.call(fakeThis, {
@@ -406,7 +400,8 @@ describe("InteractiveMode terminal title state", () => {
 				getShowImages: () => false,
 			},
 			startToolHookStatusTimer: vi.fn(),
-			stopToolHookStatusTimer: vi.fn(),
+			stopToolHookStatusTimer: prototype.stopToolHookStatusTimer,
+			clearToolHookStatusRevealTimer: prototype.clearToolHookStatusRevealTimer,
 			toolArgsReveal: {
 				flush: vi.fn(() => false),
 				finish: vi.fn(),
@@ -421,11 +416,13 @@ describe("InteractiveMode terminal title state", () => {
 			toolOutputExpanded: false,
 			workingMessage: "Thinking",
 			workingMessageBeforeActiveTool: undefined,
+			terminalTitle: prototype.terminalTitle,
 			applyTerminalTitle: prototype.applyTerminalTitle,
 			updateTerminalTitle: prototype.updateTerminalTitle,
 			ui: {
 				requestRender: vi.fn(),
-				terminal: { setTitle },
+				setTitle,
+				terminal: {},
 			},
 		};
 

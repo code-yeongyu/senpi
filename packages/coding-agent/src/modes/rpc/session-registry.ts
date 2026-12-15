@@ -213,6 +213,20 @@ export class RpcSessionRegistry {
 		return closeMarkedSession(this.teardownHost, handle);
 	}
 
+	/**
+	 * Occupancy needs only open handles and their transcript paths. Open, claim and the runtime swap hook
+	 * maintain these entries. Building public rows here would resolve every file and read every session's
+	 * display metadata on every timer tick. Take a fresh snapshot after asynchronous directory probes.
+	 */
+	sweepRows(): Pick<RpcSessionRow, "sessionId" | "status" | "sessionPath">[] {
+		const rows: Pick<RpcSessionRow, "sessionId" | "status" | "sessionPath">[] = [];
+		for (const [sessionId, entry] of this.entries) {
+			if (entry.speculative || entry.state !== "open") continue;
+			rows.push({ sessionId, status: entry.state, sessionPath: entry.sessionPath });
+		}
+		return rows;
+	}
+
 	list(): RpcSessionRow[] {
 		this.syncRuntimeMetadata();
 		const now = this.now();
