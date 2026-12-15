@@ -77,6 +77,8 @@ class HandlerWatch {
 	private stopped = false;
 	private warnTimer: ReturnType<typeof setTimeout> | undefined;
 	private capTimer: ReturnType<typeof setTimeout> | undefined;
+	/** How far into its budget the handler was when its timers started. */
+	private armedAtMs = 0;
 
 	constructor(options: WatchOptions, stop: (verdict: HandlerStopVerdict) => void, held?: HeldHandlerSlot) {
 		this.options = options;
@@ -88,11 +90,25 @@ class HandlerWatch {
 	/** Starts the warn and hard-cap timers `elapsedMs` into the handler's budget; a stopped watch starts none. */
 	arm(elapsedMs: number): void {
 		if (this.stopped) return;
+		this.armedAtMs = elapsedMs;
 		const { budget } = this.options;
-		if (budget.warnMs > 0)
-			this.warnTimer = setTimeout(() => this.stall("warn"), Math.max(0, budget.warnMs - elapsedMs));
+		if (budget.warnMs > 0) this.warnTimer = setTimeout(() => this.warn(), Math.max(0, budget.warnMs - elapsedMs));
 		if (budget.timeoutMs > 0)
 			this.capTimer = setTimeout(() => this.end("timed_out"), Math.max(0, budget.timeoutMs - elapsedMs));
+	}
+
+	/**
+	 * Runs the stages that came due while the handler's result was pending, before that result is applied. Their timers
+	 * start once the handler returns, after any timer it scheduled while it ran, so such a timer firing at the same moment
+	 * would come first; armed before the handler (senpi#3650), the stage came first, and a result at the cap stays skipped.
+	 */
+	expireDue(): void {
+		if (this.stopped) return;
+		const { budget, now } = this.options;
+		const elapsedMs = now() - this.startedAt;
+		if (this.warnTimer !== undefined && this.armedAtMs < budget.warnMs && budget.warnMs <= elapsedMs) this.warn();
+		if (this.capTimer !== undefined && this.armedAtMs < budget.timeoutMs && budget.timeoutMs <= elapsedMs)
+			this.end("timed_out");
 	}
 
 	disarm(): void {
@@ -106,6 +122,12 @@ class HandlerWatch {
 		this.clear();
 		this.stall(verdict === "timed_out" ? "timeout" : "released");
 		this.stop(verdict);
+	}
+
+	private warn(): void {
+		clearTimeout(this.warnTimer);
+		this.warnTimer = undefined;
+		this.stall("warn");
 	}
 
 	private clear(): void {
@@ -235,6 +257,8 @@ export function runBudgetedSequence<R>(sequence: BudgetedSequence<R>, options: S
 				} catch (error) {
 					outcome = { ok: false, error };
 				}
+				// A warning or cap that came due while the result was pending still comes first, so the deadline is unchanged.
+				watch.expireDue();
 				watch.disarm();
 				if (owner !== generation) {
 					if (!outcome.ok) {

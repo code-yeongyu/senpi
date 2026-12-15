@@ -471,4 +471,35 @@ describe("senpi#3650 runBudgetedSequence budget timers", () => {
 		expect(waits.release(7)).toBe(0);
 		expect(vi.getTimerCount()).toBe(0);
 	});
+
+	it("stops waiting on an async handler whose own timer settles it exactly at its hard cap", async () => {
+		// given a handler that resolves a cancellation from a timer it scheduled for the moment its 200 ms cap runs out
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const { done, stages } = walk([
+			() => new Promise((resolve) => setTimeout(() => resolve({ cancel: true }), 200)),
+			() => "next",
+		]);
+
+		// when the clock reaches the cap
+		await vi.advanceTimersByTimeAsync(200);
+
+		// then the cap ran first, as it did when it was armed before the handler, and the cancellation was not applied
+		await expect(done).resolves.toEqual(["skipped 0: timed_out", "settled 1"]);
+		expect(stages()).toEqual(["ext-0 warn 100", "ext-0 timeout 200"]);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("warns about an async handler whose own timer settles it exactly at its warning", async () => {
+		// given a handler that resolves from a timer it scheduled for the moment its 100 ms warning comes due
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const { done, stages } = walk([() => new Promise((resolve) => setTimeout(resolve, 100)), () => "next"]);
+
+		// when the clock reaches the warning
+		await vi.advanceTimersByTimeAsync(100);
+
+		// then the host heard the warning, as it did when the warning was armed before the handler, and applied the result
+		await expect(done).resolves.toEqual(["settled 0", "settled 1"]);
+		expect(stages()).toEqual(["ext-0 warn 100"]);
+		expect(vi.getTimerCount()).toBe(0);
+	});
 });
