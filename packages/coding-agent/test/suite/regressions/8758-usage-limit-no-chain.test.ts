@@ -13,7 +13,7 @@ import { DEFAULT_FALLBACK_CHAINS } from "../../../src/core/retry-fallback/settin
 import { createHarness, type Harness } from "../harness.ts";
 
 const USAGE_LIMIT =
-	'429 {"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"pro","resets_in_seconds":558416}';
+	'429 {"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"pro"} resets in 5 hours';
 
 const astra63 = getModel("openai", "gpt-6.3-astra" as never) as Model<Api>;
 const models: Model<Api>[] = [
