@@ -607,6 +607,9 @@ const DEFAULT_WORKING_STATUS_REFRESH_INTERVAL_MS = 600;
 const DEFAULT_WORKING_STATUS_MESSAGE_ANIMATION_INTERVAL_MS = 32;
 const LARGE_SESSION_WORKING_STATUS_REFRESH_INTERVAL_MS = 60_000;
 const LARGE_SESSION_WORKING_STATUS_MESSAGE_INTERVAL_MS = 1_000;
+// A hook gets a status row only once it has run this long, so the many hooks that finish in a few ms never add a
+// line for one frame and shift the transcript (senpi#8259).
+const TOOL_HOOK_STATUS_VISIBILITY_DELAY_MS = 400;
 const FALLBACK_STATUS_KEY = "fallback";
 const RGB_FOREGROUND_PATTERN = /\x1b\[38;2;(\d+);(\d+);(\d+)m/;
 
@@ -1162,6 +1165,7 @@ export class InteractiveMode {
 	private workingMessageBeforeActiveTool: string | undefined = undefined;
 	private activeToolHooks = new Map<string, ToolHookStatusStartEvent>();
 	private hookStatusIntervalId: NodeJS.Timeout | undefined = undefined;
+	private hookStatusRevealTimeoutId: NodeJS.Timeout | undefined = undefined;
 	private activeToolTerminalTitle: string | undefined = undefined;
 	private extensionTerminalTitle: string | undefined = undefined;
 	/** The OSC 7501 report last written while a status is active; undefined once cleared. */
@@ -3363,6 +3367,14 @@ export class InteractiveMode {
 			clearInterval(this.hookStatusIntervalId);
 			this.hookStatusIntervalId = undefined;
 		}
+		this.clearToolHookStatusRevealTimer();
+	}
+
+	private clearToolHookStatusRevealTimer(): void {
+		if (this.hookStatusRevealTimeoutId) {
+			clearTimeout(this.hookStatusRevealTimeoutId);
+			this.hookStatusRevealTimeoutId = undefined;
+		}
 	}
 
 	private refreshToolHookStatuses(): void {
@@ -3373,9 +3385,16 @@ export class InteractiveMode {
 			return;
 		}
 
+		this.clearToolHookStatusRevealTimer();
 		const now = Date.now();
+		let nextRevealInMs: number | undefined;
 		for (const hook of this.activeToolHooks.values()) {
 			const elapsedMs = Math.max(0, now - hook.startedAt);
+			if (elapsedMs < TOOL_HOOK_STATUS_VISIBILITY_DELAY_MS) {
+				const revealInMs = TOOL_HOOK_STATUS_VISIBILITY_DELAY_MS - elapsedMs;
+				nextRevealInMs = nextRevealInMs === undefined ? revealInMs : Math.min(nextRevealInMs, revealInMs);
+				continue;
+			}
 			const elapsedSeconds = Math.floor(elapsedMs / 1000);
 			this.hookStatusContainer.addChild(
 				new Text(
@@ -3391,6 +3410,18 @@ export class InteractiveMode {
 				),
 			);
 		}
+		// A one-shot wake at the earliest threshold shows the row on time; the elapsed-label interval can be as coarse as
+		// LARGE_SESSION_WORKING_STATUS_MESSAGE_INTERVAL_MS and only runs once a row is visible.
+		if (nextRevealInMs !== undefined) {
+			this.hookStatusRevealTimeoutId = setTimeout(() => {
+				this.hookStatusRevealTimeoutId = undefined;
+				this.refreshToolHookStatuses();
+			}, nextRevealInMs);
+			this.hookStatusRevealTimeoutId.unref();
+		}
+		if (this.hookStatusContainer.children.length > 0) {
+			this.startToolHookStatusTimer();
+		}
 		this.ui.requestRender();
 	}
 
@@ -3401,7 +3432,6 @@ export class InteractiveMode {
 			if (this.ui.terminal) {
 				this.applyTerminalTitle();
 			}
-			this.startToolHookStatusTimer();
 			this.refreshToolHookStatuses();
 			return;
 		}
