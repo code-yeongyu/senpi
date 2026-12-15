@@ -15,8 +15,11 @@ interface AnthropicMockState {
 	createParams: AnthropicToolChoicePayload | undefined;
 	createCalls: AnthropicToolChoicePayload[];
 	createErrors: Error[];
-	/** SSE frames for the next responses, in call order; the default answer when empty (senpi#8636). */
-	sseScripts: string[][];
+	/**
+	 * SSE frames for the next responses, in call order; the default answer when empty (senpi#8636). A gate
+	 * step holds the stream until it settles, as a gateway waits upstream before the first content.
+	 */
+	sseScripts: Array<Array<string | { readonly gate: Promise<void> }>>;
 }
 
 const mockState = vi.hoisted<AnthropicMockState>(() => ({
@@ -32,12 +35,23 @@ vi.mock("@anthropic-ai/sdk", () => {
 		if (script) {
 			// One network chunk per frame, as a keepalive gateway flushes them.
 			const encoder = new TextEncoder();
-			const chunks = new ReadableStream<Uint8Array>({
-				start(controller) {
-					for (const frame of script) controller.enqueue(encoder.encode(`${frame}\n`));
-					controller.close();
+			const steps = script[Symbol.iterator]();
+			const chunks = new ReadableStream<Uint8Array>(
+				{
+					async pull(controller) {
+						for (let step = steps.next(); !step.done; step = steps.next()) {
+							if (typeof step.value !== "string") {
+								await step.value.gate;
+								continue;
+							}
+							controller.enqueue(encoder.encode(`${step.value}\n`));
+							return;
+						}
+						controller.close();
+					},
 				},
-			});
+				{ highWaterMark: 0 },
+			);
 			return new Response(chunks, { status: 200, headers: { "content-type": "text/event-stream" } });
 		}
 		const body = [
@@ -384,33 +398,49 @@ describe("Anthropic forced tool_choice refused inside a 200 stream (senpi#8636)"
 		expect(mockState.createCalls.map((call) => call.tool_choice)).toEqual([{ type: "tool", name: "get_weather" }]);
 	});
 
-	it("#given keepalive frames before the first content #when a forced and an auto request stream #then each network chunk reports transport activity exactly once", async () => {
-		const answer = [
-			messageStart,
-			ping,
-			": keepalive\n",
+	it("#given keepalive frames while the gateway waits before content #when a forced and an auto request stream #then the frames report transport activity during the wait, each chunk exactly once", async () => {
+		const tail = [
 			textStart,
 			frame("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hi" } }),
 			frame("content_block_stop", { type: "content_block_stop", index: 0 }),
 			frame("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } }),
 			frame("message_stop", { type: "message_stop" }),
 		];
+		const keepalive = [messageStart, ping, ": keepalive\n"];
 		const activityFor = async (toolChoice: "auto" | { type: "tool"; name: string }) => {
-			mockState.sseScripts.push(answer);
 			let activity = 0;
-			const result = await streamAnthropic(gatewayModel, normalizeContext(context), {
+			let release!: () => void;
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			// The gateway holds the content until the agent has seen the keepalive frames as activity.
+			mockState.sseScripts.push([...keepalive, { gate }, ...tail]);
+			const turn = streamAnthropic(gatewayModel, normalizeContext(context), {
 				apiKey: "fake-key",
 				toolChoice,
 				onTransportActivity: () => {
 					activity += 1;
+					if (activity === keepalive.length) release();
 				},
 			}).result();
-			expect(result.stopReason).toBe("stop");
+			let breaker: ReturnType<typeof setTimeout> | undefined;
+			const stalled = new Promise<never>((_, reject) => {
+				breaker = setTimeout(
+					() => reject(new Error(`no transport activity before content: ${activity} of ${keepalive.length}`)),
+					5_000,
+				);
+			});
+			try {
+				const result = await Promise.race([turn, stalled]);
+				expect(result.stopReason).toBe("stop");
+			} finally {
+				clearTimeout(breaker);
+			}
 			return activity;
 		};
 
-		expect(await activityFor({ type: "tool", name: "get_weather" })).toBe(answer.length);
-		expect(await activityFor("auto")).toBe(answer.length);
+		expect(await activityFor({ type: "tool", name: "get_weather" })).toBe(keepalive.length + tail.length);
+		expect(await activityFor("auto")).toBe(keepalive.length + tail.length);
 	});
 
 	it("#given a request that forced no tool #when the stream refuses in-band #then it fails as before with no retry", async () => {
