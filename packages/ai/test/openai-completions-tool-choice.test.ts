@@ -21,12 +21,14 @@ const groqReasoningModel = catalogModel(
 	(m) => m.reasoning && m.compat?.supportsStrictMode === true && m.thinkingLevelMap?.medium === "medium",
 	"strict-mode reasoning model that maps medium",
 );
-const zaiGlm52Model = catalogModel(
-	"zai",
-	"openai-completions",
-	(m) => m.thinkingLevelMap?.off === "none" && m.thinkingLevelMap.max === "max",
-	"GLM-5.2 ladder (off as none, high, max)",
-);
+// The catalog retired GLM-5.2, but its id and ladder (off as none, high, max) are still served: a current zai row
+// (same compat) carries both. The id matters because GLM-5.3 ids always enable thinking.
+const zaiGlm52Model: Model<"openai-completions"> = {
+	...catalogModel("zai", "openai-completions", () => true, "current model"),
+	id: "glm-5.2",
+	name: "GLM-5.2",
+	thinkingLevelMap: { off: "none", minimal: null, low: null, medium: null, high: "high", xhigh: null, max: "max" },
+};
 const zaiGlm53Model = catalogModel(
 	"zai",
 	"openai-completions",
