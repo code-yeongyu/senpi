@@ -637,7 +637,9 @@ export function frameMode(): TuiMode | undefined {
 
 const DEFAULT_HISTORY_LINES = 2000;
 /** Writing this many lines into a terminal takes ~0.2 s, the most a resume or repaint may spend on history. */
-const MAX_HISTORY_LINES = 5000;
+export const MAX_HISTORY_LINES = 5000;
+/** Largest history an explicit `PI_TUI_HISTORY_LINES` may ask for. */
+const MAX_EXPLICIT_HISTORY_LINES = 1_000_000;
 let terminalScrollbackLines: number | null | undefined;
 /** Bumped by {@link resetMainScreenHistoryLines}, so a tmux answer for an older environment is dropped. */
 let scrollbackLookupGeneration = 0;
@@ -648,7 +650,9 @@ let scrollbackLookupGeneration = 0;
  */
 function readTerminalScrollbackLines(): number | null {
 	const override = Number(process.env.PI_TUI_HISTORY_LINES);
-	if (Number.isFinite(override) && override > 0) return Math.floor(override);
+	if (Number.isFinite(override) && override > 0) {
+		return Math.min(MAX_EXPLICIT_HISTORY_LINES, Math.floor(override));
+	}
 	if (!process.env.TMUX) return null;
 	const generation = scrollbackLookupGeneration;
 	try {
@@ -659,7 +663,8 @@ function readTerminalScrollbackLines(): number | null {
 			(error, stdout) => {
 				if (generation !== scrollbackLookupGeneration) return;
 				const limit = Number(stdout.trim());
-				if (!error && Number.isFinite(limit) && limit > 0) terminalScrollbackLines = limit;
+				if (!error && Number.isFinite(limit) && limit > 0)
+					terminalScrollbackLines = Math.min(MAX_HISTORY_LINES, limit);
 			},
 		);
 	} catch {
@@ -671,12 +676,13 @@ function readTerminalScrollbackLines(): number | null {
 /**
  * Lines of transcript history a main-screen frame keeps above the live area: the terminal's own
  * scrollback size where it can be read (tmux `history-limit`, or `PI_TUI_HISTORY_LINES`), else
- * 2,000; never less than two screens, never more than 5,000 so a resume or repaint stays instant.
+ * 2,000; never less than two screens. The automatic size never exceeds 5,000 so a resume or repaint
+ * stays instant; an explicit `PI_TUI_HISTORY_LINES` may go up to 1,000,000.
  */
 export function mainScreenHistoryLines(rows = renderFrame.rows): number {
 	if (terminalScrollbackLines === undefined) terminalScrollbackLines = readTerminalScrollbackLines();
-	const preferred = Math.min(MAX_HISTORY_LINES, terminalScrollbackLines ?? DEFAULT_HISTORY_LINES);
-	return Math.min(MAX_HISTORY_LINES, Math.max(2 * Math.max(1, rows), preferred));
+	const preferred = terminalScrollbackLines ?? DEFAULT_HISTORY_LINES;
+	return Math.max(preferred, Math.min(MAX_HISTORY_LINES, 2 * Math.max(1, rows)));
 }
 
 /** Forget the measured terminal scrollback size, e.g. after the environment changed in a test. */
@@ -2381,11 +2387,24 @@ export abstract class TuiBase extends Container {
 
 	private frameLineBytes = 0;
 
-	private setPreviousLines(lines: string[], rawLines: string[]): void {
+	/**
+	 * Replaces the held frame. When `unchangedPrefix` is given, lines before it equal the held frame, so the
+	 * byte total only re-sums the tails, and only when that is cheaper than rescanning every line.
+	 */
+	private setPreviousLines(lines: string[], rawLines: string[], unchangedPrefix = 0): void {
 		const state = frameLineBytesState();
 		state.bytes -= this.frameLineBytes;
-		let bytes = lines.length * 8;
-		for (const line of lines) bytes += line.length * 2;
+		let bytes: number;
+		if (unchangedPrefix > 0 && this.previousLines.length + lines.length - 2 * unchangedPrefix < lines.length) {
+			bytes = this.frameLineBytes;
+			for (let i = unchangedPrefix; i < this.previousLines.length; i++) {
+				bytes -= 8 + this.previousLines[i].length * 2;
+			}
+			for (let i = unchangedPrefix; i < lines.length; i++) bytes += 8 + lines[i].length * 2;
+		} else {
+			bytes = lines.length * 8;
+			for (const line of lines) bytes += line.length * 2;
+		}
 		this.frameLineBytes = bytes;
 		state.bytes += bytes;
 		this.previousLines = lines;
@@ -3192,6 +3211,11 @@ export abstract class TuiBase extends Container {
 			firstChanged = expandedRange.firstChanged;
 			lastChanged = expandedRange.lastChanged;
 		}
+		// Lines before this index match the held frame; the viewport branch below may move firstChanged.
+		const unchangedPrefix =
+			normalizedLines.bounded && normalizedLines.firstRawChanged !== -1
+				? Math.min(firstChanged, normalizedLines.firstRawChanged)
+				: firstChanged;
 		const appendStart = appendedLines && firstChanged === this.previousLines.length && firstChanged > 0;
 		const insertScrollPlan =
 			this.overlayStack.length > 0
@@ -3589,7 +3613,7 @@ export abstract class TuiBase extends Container {
 		this.maxLinesRendered = Math.max(this.maxLinesRendered, newLines.length);
 		this.previousViewportTop = Math.max(prevViewportTop, finalCursorRow - height + 1);
 
-		this.setPreviousLines(newLines, rawLines);
+		this.setPreviousLines(newLines, rawLines, Math.min(unchangedPrefix, newLines.length, this.previousLines.length));
 		if (needsKittyImageExpansion) {
 			this.previousKittyImageIds = this.collectKittyImageIds(newLines);
 		}

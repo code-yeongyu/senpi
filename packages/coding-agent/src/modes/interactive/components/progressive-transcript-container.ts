@@ -9,6 +9,7 @@ import {
 	frameScrollbackRows,
 	getCapabilities,
 	joinLineArrays,
+	MAX_HISTORY_LINES,
 	mainScreenHistoryLines,
 	renderAtFrameRow,
 	Spacer,
@@ -76,7 +77,8 @@ const HISTORY_SLACK = 1.5;
 
 /** Lines a main-screen frame of `rows` rows measures from the end of the transcript before its kept window settles. */
 function keptHistoryLineTarget(rows: number): number {
-	return Math.ceil(mainScreenHistoryLines(rows) * HISTORY_SLACK) + 1;
+	// Fullscreen keeps the automatic cache size even when an explicit history size is larger.
+	return Math.ceil(Math.min(MAX_HISTORY_LINES, mainScreenHistoryLines(rows)) * HISTORY_SLACK) + 1;
 }
 
 /** Fullscreen keeps the children within this many viewport heights of the viewport materialized. */

@@ -247,6 +247,7 @@ export {
 	isFocusable,
 	isViewportTUI,
 	joinLineArrays,
+	MAX_HISTORY_LINES,
 	mainScreenHistoryLines,
 	nextRenderRevision,
 	type OverlayAnchor,
