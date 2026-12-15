@@ -1,60 +1,39 @@
 // senpi#6736: a macOS privacy-protected folder (a screenshot's TemporaryItems staging folder) held a `read` for ~30
-// minutes before EPERM, and the session made no progress meanwhile. The OS holding a lookup instead of answering it is,
-// at the filesystem boundary, a call whose promise never settles; every path outside the held folder stays real.
-import { vi } from "vitest";
-
-const fsState = vi.hoisted(() => ({ heldPrefix: "", onHeld: undefined as (() => void) | undefined }));
-
-vi.mock("node:fs/promises", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("node:fs/promises")>();
-	const hold =
-		<A extends unknown[], R>(real: (...args: A) => Promise<R>) =>
-		(...args: A): Promise<R> =>
-			fsState.heldPrefix !== "" && String(args[0]).startsWith(fsState.heldPrefix)
-				? (fsState.onHeld?.(), new Promise<R>(() => {}))
-				: real(...args);
-	return {
-		...actual,
-		access: hold(actual.access),
-		lstat: hold(actual.lstat),
-		mkdir: hold(actual.mkdir),
-		open: hold(actual.open),
-		readdir: hold(actual.readdir),
-		readFile: hold(actual.readFile),
-		realpath: hold(actual.realpath),
-		stat: hold(actual.stat),
-		writeFile: hold(actual.writeFile),
-	};
-});
-
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+// minutes before EPERM, and the session made no progress meanwhile. A FIFO with no writer holds a real open(2) on a
+// filesystem-pool thread the same way, so the tools run against the real filesystem with no module mocks.
+import { execFileSync } from "node:child_process";
+import { constants, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { open, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createEditTool } from "../../../src/core/tools/edit.ts";
-import { createLsTool } from "../../../src/core/tools/ls.ts";
 import { createReadTool } from "../../../src/core/tools/read.ts";
 import { createWriteTool } from "../../../src/core/tools/write.ts";
 
 /** The issue's bound: a lookup the OS does not answer fails the call in seconds, not minutes. */
 const ANSWER_BOUND_MS = 10_000;
+/** A held lookup's answer deadline; shorter deadlines (path canonicalization, 2 s) are answered by a FIFO at once. */
+const HELD_LOOKUP_DEADLINE_MS = 5_000;
 
 let root: string;
 let held: string;
 
 beforeEach(() => {
 	root = realpathSync(mkdtempSync(join(tmpdir(), "senpi-6736-")));
-	held = join(root, "TemporaryItems");
-	mkdirSync(held);
-	writeFileSync(join(held, "Screenshot.png"), "not reached");
+	held = join(root, "Screenshot.png");
+	execFileSync("mkfifo", [held]);
 	writeFileSync(join(root, "elsewhere.txt"), "still readable");
 });
 
-afterEach(() => {
+afterEach(async () => {
+	vi.restoreAllMocks();
 	vi.useRealTimers();
-	fsState.heldPrefix = "";
-	fsState.onHeld = undefined;
+	// Answer the held open so its pool thread returns: a writer end opens at once while a reader waits.
+	await open(held, constants.O_WRONLY | constants.O_NONBLOCK).then(
+		(writer) => writer.close(),
+		() => undefined,
+	);
 	rmSync(root, { recursive: true, force: true });
 });
 
@@ -72,32 +51,39 @@ function track(call: Promise<unknown>): { state: "pending" | "resolved" | "rejec
 	return outcome;
 }
 
-describe("senpi#6736: a file tool whose filesystem lookup is never answered", () => {
+/** Resolves when code arms a timer of at least `minMs`: the deadline a held lookup waits under. */
+function deadlineArmed(minMs: number): Promise<void> {
+	const fakeSetTimeout = globalThis.setTimeout;
+	return new Promise((resolve) => {
+		vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+			handler: () => void,
+			delay?: number,
+			...args: unknown[]
+		) => {
+			if (delay !== undefined && delay >= minMs) resolve();
+			return fakeSetTimeout(handler, delay, ...args);
+		}) as typeof setTimeout);
+	});
+}
+
+describe.skipIf(process.platform === "win32")("senpi#6736: a file tool whose open the OS never answers", () => {
 	it.each([
-		["read", () => createReadTool(root).execute("call-read", { path: join(held, "Screenshot.png") })],
-		["ls", () => createLsTool(root).execute("call-ls", { path: held })],
-		["write", () => createWriteTool(root).execute("call-write", { path: join(held, "notes.txt"), content: "x" })],
+		["read", () => createReadTool(root).execute("call-read", { path: held })],
+		["write", () => createWriteTool(root).execute("call-write", { path: held, content: "x" })],
 		[
 			"edit",
-			() =>
-				createEditTool(root).execute("call-edit", {
-					path: join(held, "Screenshot.png"),
-					edits: [{ oldText: "not", newText: "now" }],
-				}),
+			() => createEditTool(root).execute("call-edit", { path: held, edits: [{ oldText: "a", newText: "b" }] }),
 		],
 	] as const)("%s fails within the bound while the session loop keeps running", async (_tool, run) => {
-		// given: every lookup under the held folder waits on the OS; only the deadline timers are faked
+		// given: only the deadline timers are faked; the held open is a real one
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-		fsState.heldPrefix = held;
-		const lookupHeld = new Promise<void>((resolve) => {
-			fsState.onHeld = resolve;
-		});
+		const armed = deadlineArmed(HELD_LOOKUP_DEADLINE_MS);
 
-		// when: the tool reaches a lookup the OS holds
+		// when: the tool reaches the open the OS holds
 		const outcome = track(run());
-		await lookupHeld;
+		await armed;
 
-		// then: the loop serves other work while the lookup is held (an unrelated file read completes)
+		// then: the loop serves other work while a pool thread is held (an unrelated file read completes)
 		expect(await readFile(join(root, "elsewhere.txt"), "utf8")).toBe("still readable");
 		expect(outcome.state).toBe("pending");
 
