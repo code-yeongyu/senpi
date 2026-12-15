@@ -28,15 +28,22 @@ export function messageOf(error: unknown): string {
 
 const ABORTED = Symbol("aborted");
 
-// Today's body semantics (agent-loop `executePreparedToolCall`): an abort releases the wait even when the tool never
-// settles, and updates stop at settlement.
+/** What running a body needs; `runToolCall` in agent-loop passes its own preparation, the executor a {@link PreparedBody}. */
+export type ToolBody = Pick<PreparedBody, "tool" | "toolCall" | "args">;
+
+/**
+ * The one implementation of running a tool body (senpi#8535). An abort releases the wait even when the tool never
+ * settles and never observes its signal, so the run reaches `agent_end`; updates stop at settlement; the abort
+ * listener leaves the run's signal once the call settles, so the signal keeps no result alive (senpi#8522).
+ */
 export async function runBody(
-	body: PreparedBody,
+	body: ToolBody,
 	signal: AbortSignal | undefined,
 	onUpdate: AgentToolUpdateCallback<unknown>,
 ): Promise<BodyOutcome> {
 	const updates: Promise<void>[] = [];
 	let accepting = true;
+	let detachAbort: (() => void) | undefined;
 	try {
 		const execution = body.tool.execute(body.toolCall.id, body.args, signal, (partial) => {
 			if (accepting) updates.push(Promise.resolve(onUpdate(partial)));
@@ -45,10 +52,19 @@ export async function runBody(
 			signal === undefined
 				? undefined
 				: new Promise<typeof ABORTED>((resolve) => {
-						if (signal.aborted) resolve(ABORTED);
-						else signal.addEventListener("abort", () => resolve(ABORTED), { once: true });
+						if (signal.aborted) {
+							resolve(ABORTED);
+							return;
+						}
+						const onAbort = () => resolve(ABORTED);
+						signal.addEventListener("abort", onAbort, { once: true });
+						detachAbort = () => signal.removeEventListener("abort", onAbort);
 					});
-		const settled = aborted ? await Promise.race([execution, aborted]) : await execution;
+		// The listener leaves before accepted updates drain; the `.finally` step is also the delivery boundary the
+		// gate below keeps (senpi#8535 review).
+		const settled = aborted
+			? await Promise.race([execution, aborted]).finally(() => detachAbort?.())
+			: await execution;
 		accepting = false;
 		await Promise.all(updates);
 		if (settled === ABORTED) {
@@ -63,7 +79,7 @@ export async function runBody(
 	}
 }
 
-// Today's after-hook merge (agent-loop `finalizeExecutedToolCall`), field by field.
+// The after-hook merge, field by field, as agent-loop `finalizeExecutedToolCall` does it.
 export async function finalizeBody(
 	body: PreparedBody,
 	executed: BodyOutcome,

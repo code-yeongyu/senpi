@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import process from "node:process";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativePtyLoadResult } from "../src/native-loader.ts";
 import {
 	TerminalSession,
@@ -9,6 +9,10 @@ import {
 	type TerminalSessionHandle,
 	type TerminalSessionOperationResult,
 } from "../src/session.ts";
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
 
 const nativeUnavailable: NativePtyLoadResult = {
 	native: null,
@@ -148,5 +152,53 @@ describe("TerminalSession", () => {
 		expect(Buffer.concat(chunks).toString("utf8")).toBe("native-data");
 		expect(exit).toEqual({ ...nativeExit, cancelled: true });
 		expect(session.rawTail.toString("utf8")).toBe("native-data");
+	});
+
+	// Addon contract (senpi#5519): the addon gets the caller's whole environment, never the OS environ, overlaid by the
+	// session's overrides. napi drops an `undefined` property, so an env name to unset reaches the addon as `null` and
+	// the child starts without it (engine-only names rely on it).
+	it("hands the native addon the caller's whole environment with an unset env name as null", async () => {
+		vi.stubEnv("SENPI_PTY_TEST_INHERITED", "from-caller");
+		vi.stubEnv("GONE", "inherited-but-unset");
+		const passed: unknown[] = [];
+		const handle: TerminalSessionHandle = {
+			write: () => ok("write"),
+			resize: () => ok("resize"),
+			kill: () => ok("kill"),
+			waitExit: async () => ({ exitCode: 0, signal: null, cancelled: false, timedOut: false }),
+		};
+		const session = new TerminalSession(
+			{ command: "native-command", env: { KEEP: "1", GONE: undefined } },
+			{
+				env: {},
+				nativeLoadResult: {
+					native: {
+						PtySession: class NativePtySessionPlaceholder {},
+						startPtySession: (options: { readonly env?: unknown }) => {
+							passed.push(options.env);
+							return handle;
+						},
+						version: () => "0.0.0",
+					},
+					diagnostic: null,
+				},
+			},
+		);
+
+		session.start();
+		await session.waitExit();
+
+		expect(session.backend).toBe("native");
+		expect(passed).toHaveLength(1);
+		const env = passed[0] as Record<string, string | null>;
+		// Only the names under test are compared, so a failure never prints the caller's environment.
+		expect({ KEEP: env.KEEP, GONE: env.GONE, SENPI_PTY_TEST_INHERITED: env.SENPI_PTY_TEST_INHERITED }).toEqual({
+			KEEP: "1",
+			GONE: null,
+			SENPI_PTY_TEST_INHERITED: "from-caller",
+		});
+		expect(Object.keys(env).length).toBe(
+			Object.keys(process.env).filter((name) => process.env[name] !== undefined).length + 1,
+		);
 	});
 });

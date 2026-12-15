@@ -3,6 +3,7 @@ import { legacyMcpFormEligible } from "./elicitation.ts";
 import { observe } from "./env-grants-store.ts";
 import { effectiveGrantNames, type ProjectMcpAuthority } from "./project-skill-policy.ts";
 import { SharedMcpConnection, type SharedMcpOptions } from "./shared-connection.ts";
+import type { McpShutdownMode } from "./transport.ts";
 import { sharedMcpKey } from "./sharing-policy.ts";
 
 export { shareable } from "./sharing-policy.ts";
@@ -29,8 +30,10 @@ export class HostMcpRegistry {
 	readonly #entries = new Map<string, Set<RegistryEntry>>();
 	readonly #shared = new Map<string, SharedMcpConnection>();
 	readonly #grantObservers = new Map<string, Promise<() => void>>();
+	#shutdown?: Promise<void>;
 
 	attachShared(key: string, owner: object, options: SharedMcpOptions): ServerConnection {
+		this.#assertOpen();
 		const eligible = legacyMcpFormEligible(options.elicitationUiProvider, options.elicitationEnabled !== false);
 		// Enforced pools observe live readiness; it must not remain frozen in a creation-time key.
 		const formPolicy =
@@ -40,7 +43,16 @@ export class HostMcpRegistry {
 		const identity = `${sharedMcpKey(options, options.agentDir)}\0legacy-form:${formPolicy}`;
 		let shared = this.#shared.get(identity);
 		if (shared === undefined) {
-			shared = new SharedMcpConnection(options, () => this.#shared.delete(identity));
+			// The pool outlives the first lease. Keep session callbacks on the leases only.
+			shared = new SharedMcpConnection(
+				{
+					...options,
+					elicitationUiProvider: undefined,
+					credentialsCurrent: undefined,
+					onGenerationChanged: undefined,
+				},
+				() => this.#shared.delete(identity),
+			);
 			this.#shared.set(identity, shared);
 		}
 		const lease = shared.attach(options, owner, key);
@@ -49,6 +61,7 @@ export class HostMcpRegistry {
 	}
 
 	attach(key: string, owner: object, factory: () => ServerConnection, canShare = false): ServerConnection {
+		this.#assertOpen();
 		const entries = this.#entries.get(key);
 		const owned = entries && [...entries].find((entry) => entry.owners.has(owner));
 		if (owned) {
@@ -113,7 +126,8 @@ export class HostMcpRegistry {
 		await Promise.all(pending);
 	}
 
-	async detach(key: string, owner: object): Promise<void> {
+	async detach(key: string, owner: object, mode: McpShutdownMode = "graceful"): Promise<void> {
+		if (this.#shutdown) return this.#shutdown;
 		for (const shared of this.#shared.values()) {
 			const lease = [...shared.leases].find((item) => item.key === key && item.owner === owner);
 			if (lease === undefined) continue;
@@ -133,7 +147,7 @@ export class HostMcpRegistry {
 			if (entry.owners.size > 0) return;
 			entries.delete(entry);
 			if (entries.size === 0) this.#entries.delete(key);
-			await entry.connection.dispose();
+			await entry.connection.dispose(mode);
 			return;
 		}
 		throw new HostMcpRegistryError(key);
@@ -146,17 +160,26 @@ export class HostMcpRegistry {
 		}
 	}
 
-	async dispose(): Promise<void> {
+	#assertOpen(): void {
+		if (this.#shutdown) throw new Error("The MCP host has shut down");
+	}
+
+	dispose(mode: McpShutdownMode = "graceful"): Promise<void> {
+		this.#shutdown ??= this.#drain(mode);
+		return this.#shutdown;
+	}
+
+	async #drain(mode: McpShutdownMode): Promise<void> {
 		const observers = [...this.#grantObservers.values()];
 		this.#grantObservers.clear();
-		await Promise.all(observers.map(async (stop) => (await stop)()));
 		const connections = [...this.#entries.values()].flatMap((entries) =>
 			[...entries].map((entry) => entry.connection),
 		);
 		this.#entries.clear();
 		await Promise.all([
-			...connections.map((connection) => connection.dispose()),
-			...[...this.#shared.values()].map((shared) => shared.dispose()),
+			...observers.map(async (stop) => (await stop)()),
+			...connections.map((connection) => connection.dispose(mode)),
+			...[...this.#shared.values()].map((shared) => shared.dispose(mode)),
 		]);
 	}
 

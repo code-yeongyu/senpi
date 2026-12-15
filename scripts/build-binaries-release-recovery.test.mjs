@@ -61,7 +61,7 @@ describe("build-binaries.yml release recovery wiring (senpi#4173, senpi#6851)", 
 		assert.equal(step.env.PUBLISH_RUN_ID, "${{ github.run_id }}");
 		assert.equal(step.env.RELEASE_TAG, "v${{ inputs.version }}");
 		assert.equal(step.env.DISPATCH_RESULT, undefined);
-		// Job-level permissions replace the workflow's id-token: write; no publish token reaches this job.
+		// Only the hosted publisher gets id-token: write. No publish token reaches this job.
 		assert.deepEqual(job.permissions, { actions: "read", contents: "write", issues: "write" });
 		assert.ok(!JSON.stringify(job).includes("UPSTREAM_AUTOMATION_TOKEN"));
 	});

@@ -5,6 +5,7 @@ import {
 	getAltScreenSearchMatchKey,
 } from "./alt-screen-search.ts";
 import { AltScreenFlashContainer } from "./components/alt-screen-flash.ts";
+import { writeClipboardOsc52 } from "./clipboard.ts";
 import { ScrollView } from "./components/scroll-view.ts";
 import { getKeybindings } from "./keybindings.ts";
 import { isKeyRelease } from "./keys.ts";
@@ -310,6 +311,21 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	/** Copy the active fullscreen text selection, if any, using the configured selection clipboard path. */
 	async copyActiveSelectionToClipboard(): Promise<boolean> {
 		return this.copySelectionToClipboard();
+	}
+
+	/**
+	 * Rows of `scrollView`'s content this screen reads beyond what its viewport shows: every row while the search is open
+	 * (it scans the whole document), the selected rows while a selection spans them, else none. A component that keeps
+	 * only the rows near the viewport real (the coding agent's transcript) keeps these real as well, so search and copy
+	 * see the same text as before. Rows are content rows: a container inside the content learns its own first row from
+	 * `claimFrameRow`, since the layout renders a scroll view's content at frame row 0.
+	 */
+	contentRowsInUse(scrollView: ScrollView): "all" | { readonly top: number; readonly bottom: number } | undefined {
+		if (this.activeSearch) return "all";
+		const anchor = this.selectionAnchor;
+		const focus = this.selectionFocus;
+		if (anchor?.scrollView !== scrollView || focus?.scrollView !== scrollView) return undefined;
+		return { top: Math.min(anchor.row, focus.row), bottom: Math.max(anchor.row, focus.row) + 1 };
 	}
 
 	/** The lines of the last rendered frame, one per terminal row, as written to the terminal. */
@@ -1457,7 +1473,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			);
 			return ok;
 		}
-		this.terminal.write(`\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`);
+		writeClipboardOsc52(text, { write: (data) => this.terminal.write(data) });
 		this.flash("Copied!");
 		return true;
 	}
