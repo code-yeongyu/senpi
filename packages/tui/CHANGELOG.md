@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.15-2] - 2026-12-15
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- Render, parse, highlight, width and image caches are bounded by bytes under one shared 64 MiB budget (`SENPI_TUI_CACHE_BUDGET_MB`) ([#8633](https://github.com/code-yeongyu/senpi/pull/8633))
 
 ### Fixed
 

@@ -1,3 +1,21 @@
+## 2026-11-27 - moved-path-guard log redacts resolved reference values (senpi#6337, senpi#7551)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/guard-log.ts`: `logGuardEvent` runs every detail value through `redactLogText` before the JSON line is queued; the once-per-reason key is still computed from the details as given.
+
+### Why
+
+- The guard log wrote its JSON details (`file`, `reason`, ...) with no redaction at all, so a resolved reference value inside a path or reason reached `moved-path-guard.log`.
+
+### Why an extension could not handle it
+
+- The guard log is the builtin's own diagnostic sink; nothing else sees its lines before they are written.
+
+### Expected merge conflict zones
+
+- LOW: the import block and the line building `line` in `logGuardEvent`.
+
 ## 2026-12-14 - Keep generated question timeout notices in English (senpi#8697)
 
 ### What changed

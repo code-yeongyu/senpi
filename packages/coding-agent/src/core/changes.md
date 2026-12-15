@@ -1,3 +1,153 @@
+## 2026-12-15 - Walk deep resident message values without recursion (senpi#8747)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-resident-store.ts` uses explicit traversal frames to copy and hydrate nested values in key order, sharing unchanged branches and reusing completed copies.
+
+### Why
+
+- An idle session could exhaust the runtime stack while copying deeply nested tool details, even when there was no large string to release. The inverse walk had the same limit.
+
+### Why an extension could not handle it
+
+- The session store owns tokenization at idle and hydration before the next turn.
+
+### Expected merge conflict zones
+
+- `ResidentStringStore.externalizeCopy` and `materializeInPlace`.
+
+## 2026-12-15 - Stream the selected entry snapshot once (senpi#8743)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts` selects the resident suffix or history snapshot before starting the entry stream.
+
+### Why
+
+- Separate return paths had introduced a second call site into the guarded reader. Both snapshots use the same reader lifetime and cancellation signal.
+
+### Why an extension could not handle it
+
+- The session manager owns the history index, reader and compaction boundary.
+
+### Expected merge conflict zones
+
+- `SessionManager.entries`, `_historySnapshot` and `_streamEntries`.
+
+## 2026-12-15 - Snapshot a suffix in file order (senpi#8731)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts` takes the last requested entries from the verbatim end of the mirror. When the range crosses a trim boundary it slices the history snapshot before reading bodies.
+
+### Why
+
+- Reading every paged body to discard the prefix costs one positioned read per entry.
+
+### Why an extension could not handle it
+
+- The manager owns the page index and tracks the trim boundary.
+
+### Expected merge conflict zones
+
+- History snapshots and compaction retention.
+
+## 2026-12-15 - Reuse the admission estimate after a model change (senpi#8736)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` passes the content estimate from the shrink check to `shouldCompact` when the effective model budget grows.
+
+### Why
+
+- `packages/coding-agent/src/core/agent-session.ts` measured the same transcript twice during admission, adding a synchronous call on the session path.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/agent-session.ts` decides whether to release the block before an extension's prompt can proceed.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_releaseBlockedPostCompactionAdmissionIfReduced` and its model budget checks.
+
+## 2026-12-15 - Send compact todo updates to the model (senpi#8723)
+
+### What changed
+
+- Model conversion uses a compact summary for successful todo mutations when the saved result still matches its original text. Replay uses the same check. Errors, explicit views and edited results keep their full text.
+
+### Why
+
+- Each completion added the whole checklist to every subsequent request. Completing a list one item at a time repeated a quadratic number of task labels.
+
+### Why an extension could not handle it
+
+- The core message converter builds provider input for both active sessions and persisted history.
+
+### Expected merge conflict zones
+
+- Low risk in the tool result branch of `messages.ts`.
+
+## 2026-12-14 - Release settled session memory and report where it goes (senpi#8633)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` tokenizes runtime message values at every idle settle when the store has blob backing, by swapping in tokenized copies, and externalizes tool-result text parts of 4 KiB or more older than the newest three user turns. Reads and the next provider request re-materialize byte-identical content.
+- `packages/coding-agent/src/core/session-resident-store.ts` adds `externalizeCopy`, `residentToken` and `spillResidentAsync` (drops a string only after its blob is on disk) and removes `externalizeInPlace`.
+- `packages/coding-agent/src/core/session-resident-store-size.ts` counts representation bytes (1 per UTF-16 unit when every unit is at most U+00FF, else 2) for the budget and the report, keeping the UTF-8 figure as `utf8Bytes`.
+- `packages/coding-agent/src/core/session-manager.ts` drops a mirror entry's strings together with the released runtime value and adds `getIndexFigures`.
+- `packages/coding-agent/src/core/memory-report/memory-report-registry.ts` adds `registerTranscriptFigures`; `memory-report-build.ts` adds `runtimeMessages`, `sessionIndex`, `tuiCaches`, `tuiTranscript` and `main.nativeEstimate`; `memory-report-regions.ts` adds a darwin `vmmap -summary` region breakdown behind `SENPI_MEMORY_REPORT_REGIONS=1`; `memory-report-write.ts` selects a V8 or `bun:jsc` heap snapshot with `SENPI_MEMORY_REPORT_SNAPSHOT=v8|jsc|off`.
+
+### Why
+
+Runtime messages stayed fully resident unless the store had already evicted something, and the report could not say whether growth was JS heap, native memory, transcript components or caches.
+
+### Why an extension could not handle it
+
+Resident string storage, idle release and the core memory report sections are session-core internals.
+
+### Expected merge conflict zones
+
+`releaseSettledSessionMemory` in `agent-session.ts`, the resident store's tokenize and spill paths, the memory report's core sections and reserved keys.
+
+## 2026-11-27 - Diagnostic log writers redact resolved reference values (senpi#6337, senpi#7551)
+
+### What changed
+
+- `packages/coding-agent/src/core/sensitive-output.ts`: new `redactLogText(text)`, which the session, moved-path-guard, config-reload, compaction and retry-fallback log writers run on each string they write: `redactSensitiveTokenValues` (resolved reference values, raw and encoded, then credential shapes) followed by the authorization-header / credential query-parameter rule the session and config-reload logs each kept a copy of. Everything is replaced with `[redacted]`.
+- `packages/coding-agent/src/core/session-log.ts`: `safeText` calls `redactLogText` before truncating to 200 characters; the local `SENSITIVE_TEXT` pattern is gone. This covers the free-text `error`, `reason`, `cause` and `rejectionCause` fields in the file, the `sink` and the `SESSION_DEBUG` stderr mirror.
+- `packages/coding-agent/src/core/retry-fallback/log.ts`: `safeText` runs `redactLogText` and then `redactSecrets`, instead of a third local copy of the header / query-parameter pattern. `fallback.log` output is unchanged: it already ran the resolved-value pass through `redactSecrets`.
+
+### Why
+
+- A value a config reference (`$env`, `$file`, `$concat`) resolved to reached `session.log` as is whenever it sat in a free-text field, because the writer only matched header and query-string shapes. Redacting before truncating matters: a cut through a value would leave a prefix the registry no longer matches.
+
+### Why an extension could not handle it
+
+- The writers are core diagnostics that run before and outside any extension hook; their output reaches disk directly.
+
+### Expected merge conflict zones
+
+- LOW: the import block and `safeText` in `session-log.ts` and `retry-fallback/log.ts`; one function after `redactSensitiveTokenValues` in `sensitive-output.ts`.
+
+## 2026-11-22 - Admit automated prompts after a wider model restores capacity (#2073)
+
+### What changed
+
+`packages/coding-agent/src/core/agent-session.ts` records the effective admission budget when failed compaction blocks future prompts. At admission it can release that block after a verified budget increase if the content fits.
+
+### Why
+
+`packages/coding-agent/src/core/agent-session.ts` compared only the content size. Reverting to a wider model did not shrink the transcript, so unattended turns could stay blocked indefinitely.
+
+### Why an extension could not handle it
+
+`packages/coding-agent/src/core/agent-session.ts` owns the gate before it dispatches the request. An extension cannot release that internal state or establish the budget used when it armed.
+
+### Expected merge conflict zones
+
+`packages/coding-agent/src/core/agent-session.ts`: blocked-admission state, the two failure paths that arm it, and the admission-time release predicate.
+
 ## 2026-12-15 - Guard the existing session model switch at idle (senpi#8718)
 
 ### What changed

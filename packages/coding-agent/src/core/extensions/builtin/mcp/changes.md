@@ -1,3 +1,21 @@
+## 2026-12-10 - Reland legacy discovery errors carried in SSE (senpi#6883)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/modern/era.ts`: return a generic JSON-RPC error from the SSE discovery response when its ID matches the request, allowing the existing legacy fallback to handle it.
+
+### Why
+
+- Legacy servers such as Microsoft Learn can reject `server/discover` with an SSE `-32601` reply. Discarding that reply caused `invalid-discovery` rather than proceeding to `initialize`.
+
+### Why an extension could not handle it
+
+- The built-in MCP HTTP probe selects the connection handshake before exposing the server to extensions.
+
+### Expected merge conflict zones
+
+- LOW: SSE response selection in `packages/coding-agent/src/core/extensions/builtin/mcp/modern/era.ts`.
+
 ## 2026-12-14 - Release the native search gate on extension retirement (senpi#8655)
 
 ### What changed

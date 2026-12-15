@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.15-2] - 2026-12-15
 
 ### Breaking Changes
 
@@ -8,7 +8,27 @@
 
 ### Changed
 
+- Long sessions hold less memory: transcript segments above the kept history window are released and rebuilt from the session file, fullscreen drops far render caches, and idle settle releases runtime message strings to disk. Painted output is unchanged ([#8633](https://github.com/code-yeongyu/senpi/pull/8633))
+- The memory report adds runtime message, session index, TUI cache and transcript figures, a native-memory estimate, an optional region breakdown and a choice of heap snapshot format; `scripts/heap-snapshot-analyze.ts` reads the snapshots ([#8633](https://github.com/code-yeongyu/senpi/pull/8633))
+- GPT-6 Astra now uses the compact read-first core shared with GPT-6.2, without changing its preset name or model routing.
+
 ### Fixed
+
+- Resume automated prompts after a model change restores enough context capacity, without dropping the compaction block on unchanged budgets.
+- Native tool search is on by default for first-party Claude Mythos models and off by default for gateways configured under the `anthropic` provider id ([#7324](https://github.com/code-yeongyu/senpi/pull/7324))
+- `session.log`, `config-reload.log`, `moved-path-guard.log` and `compaction.log` no longer write a value a config reference (`$env`, `$file`, `$concat`) resolved to; every string field is redacted before it is truncated ([#7551](https://github.com/code-yeongyu/senpi/pull/7551))
+- Connect to legacy MCP servers that reject discovery through SSE, including Microsoft Learn ([#8498](https://github.com/code-yeongyu/senpi/pull/8498); relands [#7826](https://github.com/code-yeongyu/senpi/pull/7826)).
+- Fast tool hooks no longer flash a "Running PreToolUse hook" row for one frame and shift the TUI transcript; a hook's status row appears only after it has run for 400 ms ([#8638](https://github.com/code-yeongyu/senpi/pull/8638))
+- Todo updates now send progress summaries to the model while keeping the full checklist in session history and explicit views ([#8723](https://github.com/code-yeongyu/senpi/issues/8723)).
+- RPC status subscribers now see a non-retained session close when its last attachment leaves. Saved history remains available to reopen ([#8721](https://github.com/code-yeongyu/senpi/issues/8721)).
+- The RPC host uses less CPU when checking idle sessions and waiting for active turns to finish during handoff ([#8726](https://github.com/code-yeongyu/senpi/issues/8726)).
+- Clarified that Anthropic first-turn todo planning allows other tools in the same turn and recorded the offered tool count for text-only replies (oh-my-openagent#14017).
+- Closing the last attachment no longer sends an unsolicited close event to unrelated RPC clients ([#8732](https://github.com/code-yeongyu/senpi/issues/8732)).
+- Resuming a blocked prompt after switching to a wider model no longer measures the transcript twice ([#8739](https://github.com/code-yeongyu/senpi/pull/8739)).
+- Polling the RPC session list uses less CPU when many sessions are parked and their transcripts are unchanged ([#8730](https://github.com/code-yeongyu/senpi/issues/8730)).
+- Polling recent entries with `get_entries` uses less CPU on large sessions ([#8731](https://github.com/code-yeongyu/senpi/issues/8731)).
+- Recent-entry reads and full session history now share one stream path while retaining bounded tail reads ([#8743](https://github.com/code-yeongyu/senpi/issues/8743)).
+- Deeply nested tool results no longer overflow the call stack when a session goes idle or restores its messages ([#8747](https://github.com/code-yeongyu/senpi/issues/8747)).
 
 ### Removed
 

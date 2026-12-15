@@ -1,3 +1,21 @@
+## 2026-12-14 - Heap snapshot analyzer script (senpi#8633)
+
+### What changed
+
+- `packages/coding-agent/scripts/heap-snapshot-analyze.ts` prints per-constructor counts, self and retained sizes (Cooper-Harvey-Kennedy dominators), the largest retainers with their path from the GC root, and per-constructor deltas between two V8 snapshots.
+
+### Why
+
+Memory reports can write heap snapshots, but nothing in the repository could read them.
+
+### Why an extension could not handle it
+
+It is a developer script, not runtime behavior.
+
+### Expected merge conflict zones
+
+None; the script is new.
+
 ## 2026-12-10 - The install lock's protobufjs override matches the root pin (senpi#8492)
 
 ### What changed

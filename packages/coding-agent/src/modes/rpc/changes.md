@@ -1,3 +1,98 @@
+## 2026-12-15 - Bound tail reads on the control endpoint (senpi#8731)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/get-entries-command.ts` requests one extra entry for a tail without cursors so the existing window can detect earlier entries.
+
+### Why
+
+- A small reply could require a full history walk on every poll.
+
+### Why an extension could not handle it
+
+- The shared RPC handler selects the iterator before paging.
+
+### Expected merge conflict zones
+
+- Range validation and page cursors.
+
+## 2026-12-15 - Reuse unchanged dormant transcript headers in RPC listings (senpi#8730)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-dormant.ts` keeps the last listing's header ID and timestamp for each unchanged readable transcript. Wake and retirement commands still read the file directly.
+- `packages/coding-agent/src/modes/rpc/predecessor-routes.ts` and `packages/coding-agent/src/modes/rpc/session-dormant-handles.ts` use the same canonical path as the loaded-row check.
+
+### Why
+
+- Repeated listings reopened every parked transcript and resolved the same path three times per dormant row.
+
+### Why an extension could not handle it
+
+- The host lists parked sessions before any session runtime or extension is loaded.
+
+### Expected merge conflict zones
+
+- Park filtering, retirement checks and handle reservation. Keep writer checks fresh and resolve aliases against the current listing.
+
+## 2026-12-15 - Scope final detach to status observers (senpi#8732)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-event-writer-lifecycle.ts` sends an interactive handle's last-detach record once per matching observer connection before its terminal status.
+
+### Why
+
+- Broadcasting a peer's last detach changed an unrelated session's event stream.
+
+### Why an extension could not handle it
+
+- The host writer owns subscription matching and terminal delivery.
+
+### Expected merge conflict zones
+
+- Lifecycle delivery in the session writer.
+
+## 2026-12-15 - Avoid repeated transcript path checks during RPC maintenance (senpi#8726)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-registry.ts` and `packages/coding-agent/src/modes/rpc/session-router-context.ts` expose the open handles and transcript paths the in-process host already tracks.
+- `packages/coding-agent/src/modes/rpc/session-sweep.ts` and `packages/coding-agent/src/modes/rpc/session-router-occupancy.ts` use those rows for idle checks. After the directory probe, the host checks current entries if any directory disappeared.
+- `packages/coding-agent/src/modes/rpc/session-drain.ts` and `packages/coding-agent/src/modes/rpc/session-drain-hold.ts` use the same rows to decide which sessions to park and which turns to hold.
+
+### Why
+
+- Every idle or handoff pass built three public session lists. Each list resolved all transcript paths synchronously and formatted status fields the timer never used.
+
+### Why an extension could not handle it
+
+- The RPC host owns the registry and schedules these checks even when no client requests a listing.
+
+### Expected merge conflict zones
+
+- Changes to registry ownership, idle eviction or handoff admission can affect which entries these checks see. Keep the public listing and worker snapshot behavior intact.
+
+## 2026-12-15 - End the status stream row on final detach (senpi#8721)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-attachments.ts` seals the handle once the last non-retained attachment is released, before the writer forgets the session.
+- `packages/coding-agent/src/modes/rpc/rpc-session-event-types.ts` distinguishes `last_detach` from an explicit close or handoff to another writer.
+- `packages/coding-agent/src/modes/rpc/session-status.ts` reports zero attachments despite the cached view predating the final detach.
+
+### Why
+
+- An observer kept a stale row after a drop or `release_attachment` because the finalizer discarded the last view without publishing a terminal record.
+
+### Why an extension could not handle it
+
+- Only the host owns attachment counts, the final close claim and subscriber queues.
+
+### Expected merge conflict zones
+
+- Attachment release, terminal status projection and the documented close reasons.
+
 ## 2026-12-15 - Share model admission and selection across RPC clients (senpi#8718)
 
 ### What changed

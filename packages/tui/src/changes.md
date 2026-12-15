@@ -1,3 +1,25 @@
+## 2026-12-14 - Bound render caches by bytes under one shared budget (senpi#8633)
+
+### What changed
+
+- `packages/tui/src/bounded-cache.ts` adds `BoundedCache`, an LRU bounded by entry count and bytes, and `CacheBudget`, an account against one process-wide ledger published at `Symbol.for("senpi.tui.cache-totals")`. The default budget is 64 MiB (`SENPI_TUI_CACHE_BUDGET_MB`); bytes are 2 per UTF-16 code unit plus 64 per entry.
+- `packages/tui/src/components/markdown.ts` moves its render, parse, source, content-key and highlight caches onto `BoundedCache` with explicit entry and byte caps. Keys and hit checks are unchanged.
+- `packages/tui/src/utils.ts` rotates the width cache generations at 2048 entries or 1 MiB, charges the shared ledger, and measures strings longer than 4096 code units without storing them.
+- `packages/tui/src/index.ts` exports `BoundedCache`, `CacheBudget` and `boundedCacheTotals`.
+- `packages/tui/src/layout.ts` renders a scroll view's content at frame row 0 so a container inside it learns its own row; `packages/tui/src/tui-alt-screen.ts` adds `contentRowsInUse()` (search and selection rows) for retention decisions.
+
+### Why
+
+Count-bounded caches kept whole sources and rendered output per entry with no byte limit, so long transcripts held tens of MiB of strings no frame would read again.
+
+### Why an extension could not handle it
+
+The caches are module state of the renderer and its width measurement.
+
+### Expected merge conflict zones
+
+Markdown cache declarations, the width cache in `utils.ts`, the `index.ts` export list, scroll view rendering in `layout.ts`.
+
 ## 2026-12-08 - Enter after a key-by-key typed message submits it (senpi#5249)
 
 ### What changed

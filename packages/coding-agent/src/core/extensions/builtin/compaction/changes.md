@@ -1,3 +1,21 @@
+## 2026-11-27 - compaction log redacts resolved reference values (senpi#6337, senpi#7551)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/log.ts`: `safeValueOf` runs every string leaf through `redactLogText`, so `origin`, `reason`, `route` and `variant` are redacted in `compaction.log`, the `sink` and the `COMPACTION_DEBUG` stderr mirror.
+
+### Why
+
+- The compaction log wrote its string fields with no redaction, so a resolved reference value quoted in a failure reason reached the file and the mirror.
+
+### Why an extension could not handle it
+
+- The log is the compaction builtin's own sink.
+
+### Expected merge conflict zones
+
+- LOW: the import block and the first lines of `safeValueOf`.
+
 ## 2026-12-14 - Measure summary waits on the extension route (#8704)
 
 ### What changed
