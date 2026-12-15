@@ -52,7 +52,15 @@ export async function prepareHttpDispatcher(timeoutMs?: number): Promise<void> {
 
 /** undici's exports, from the namespace or, in the release bundle, from its `default`. */
 export function undiciExports(loaded: LoadedUndici): UndiciModule {
-	return "EnvHttpProxyAgent" in loaded ? loaded : loaded.default;
+	return holdsUndiciExports(loaded) ? loaded : loaded.default;
+}
+
+/**
+ * Whether the loaded module holds undici's exports itself. Only `in` tests: reading a missing `default` throws on a
+ * partial test mock of undici, which holds neither `EnvHttpProxyAgent` nor `default`.
+ */
+function holdsUndiciExports(loaded: LoadedUndici): loaded is UndiciModule {
+	return "EnvHttpProxyAgent" in loaded || !("default" in loaded);
 }
 
 /**
