@@ -966,6 +966,42 @@ export function joinLineArrays(chunks: readonly (readonly string[])[]): string[]
  */
 const SEGMENT_RESET = "\x1b[0m\x1b]8;;\x07";
 
+/** Whether `text` holds only printable characters and complete SGR sequences: no other escape, no C1 control. */
+function isSgrOnly(text: string): boolean {
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		if (code >= 0x80 && code <= 0x9f) return false;
+		if (code !== 0x1b) continue;
+		if (text.charCodeAt(i + 1) !== 0x5b) return false;
+		let end = i + 2;
+		while (end < text.length && text.charCodeAt(end) >= 0x30 && text.charCodeAt(end) <= 0x3b) end++;
+		if (text.charCodeAt(end) !== 0x6d) return false;
+		i = end;
+	}
+	return true;
+}
+
+/**
+ * A row as written from the default terminal state (SGR reset, no open hyperlink, parser at ground). The segment reset
+ * that ends a normalized row is dropped where it cannot change that state: printable text and SGR sequences open no
+ * hyperlink, and a row with no SGR, or one that already ends with SGR 0, leaves the pen at its default as well.
+ */
+export function rowFromDefaultState(line: string): string {
+	if (!line.endsWith(SEGMENT_RESET)) return line;
+	const body = line.slice(0, -SEGMENT_RESET.length);
+	if (!isSgrOnly(body)) return line;
+	if (!body.includes("\x1b") || body.endsWith("\x1b[0m") || body.endsWith("\x1b[m")) return body;
+	return `${body}\x1b[0m`;
+}
+
+/**
+ * Whether the terminal is in the default state after `line` is written: through its own segment reset, or, when it
+ * started there and was written as `rowFromDefaultState` returns it, because plain text cannot leave it.
+ */
+export function leavesDefaultState(line: string, startedInDefaultState = true): boolean {
+	return line.endsWith(SEGMENT_RESET) || (startedInDefaultState && !line.includes("\x1b") && isSgrOnly(line));
+}
+
 /** Composite overlay content into a terminal line at a fixed column. */
 export function compositeTuiLine(
 	baseLine: string,
@@ -1031,6 +1067,8 @@ export abstract class TuiBase extends Container {
 	abstract readonly mode: TuiMode;
 	public terminal: Terminal;
 	protected previousLines: string[] = [];
+	/** The frame this TUI last painted; a frame restored from another renderer is a different array. */
+	#paintedLines: string[] | undefined;
 	private previousRawLines: string[] = [];
 	private previousImageScan: ImageLineScan | undefined;
 	/** Image presence the normalization pass already measured for the array it produced. */
@@ -1071,6 +1109,8 @@ export abstract class TuiBase extends Container {
 	private terminalColorSchemeListeners = new Set<(scheme: TerminalColorScheme) => void>();
 	private terminalColorSchemeNotificationsEnabled = false;
 	#lastCursorVisibility: boolean | undefined;
+	/** Column the cursor sequence last moved the terminal cursor to; undefined once anything else may have moved it. */
+	#hardwareCursorCol: number | undefined;
 	#holdScrollbackReplay = false;
 	#releaseHoldOnInput = false;
 	#scrollbackStale = false;
@@ -1691,6 +1731,7 @@ export abstract class TuiBase extends Container {
 		this.renderRequested = false;
 		this.inputRenderPending = false;
 		this.#lastCursorVisibility = undefined;
+		this.#hardwareCursorCol = undefined;
 		this.beforeTerminalStart();
 		this.terminal.start(
 			(data) => this.handleTerminalInput(data),
@@ -1826,6 +1867,7 @@ export abstract class TuiBase extends Container {
 		this.previousHeight = 0;
 		this.cursorRow = 0;
 		this.hardwareCursorRow = 0;
+		this.#hardwareCursorCol = undefined;
 		this.maxLinesRendered = 0;
 		this.previousViewportTop = 0;
 	}
@@ -1919,6 +1961,7 @@ export abstract class TuiBase extends Container {
 		this.previousHeight = -1; // -1 triggers heightChanged, forcing a full clear
 		this.cursorRow = 0;
 		this.hardwareCursorRow = 0;
+		this.#hardwareCursorCol = undefined;
 		this.maxLinesRendered = 0;
 		this.previousViewportTop = 0;
 	}
@@ -2408,6 +2451,7 @@ export abstract class TuiBase extends Container {
 		this.frameLineBytes = bytes;
 		state.bytes += bytes;
 		this.previousLines = lines;
+		this.#paintedLines = lines;
 		this.previousRawLines = rawLines;
 	}
 
@@ -2710,14 +2754,17 @@ export abstract class TuiBase extends Container {
 
 		const firstInsertedScreenRow = regionBottom - plan.insertedRows.length + 1;
 		let finalPaintedScreenRow = firstInsertedScreenRow + plan.insertedRows.length - 1;
+		// The segment reset after a row clear is only needed while the terminal state is not known to be the default.
+		let defaultState = false;
 		for (let index = 0; index < plan.insertedRows.length; index++) {
 			const screenRow = firstInsertedScreenRow + index;
-			buffer += `\x1b[${screenRow + 1};1H\x1b[2K${TUI.SEGMENT_RESET}`;
-			buffer += plan.insertedRows[index] ?? "";
+			const row = plan.insertedRows[index] ?? "";
+			buffer += `\x1b[${screenRow + 1};1H\x1b[2K${defaultState ? "" : TUI.SEGMENT_RESET}${rowFromDefaultState(row)}`;
+			defaultState = leavesDefaultState(row);
 		}
 		for (const row of plan.mutatedRows) {
-			buffer += `\x1b[${row.screenRow + 1};1H\x1b[2K${TUI.SEGMENT_RESET}`;
-			buffer += row.content;
+			buffer += `\x1b[${row.screenRow + 1};1H\x1b[2K${defaultState ? "" : TUI.SEGMENT_RESET}${rowFromDefaultState(row.content)}`;
+			defaultState = leavesDefaultState(row.content);
 			finalPaintedScreenRow = row.screenRow;
 		}
 
@@ -2987,7 +3034,11 @@ export abstract class TuiBase extends Container {
 		const height = this.terminal.rows;
 		const widthChanged = this.previousWidth !== 0 && this.previousWidth !== width;
 		const heightChanged = this.previousHeight !== 0 && this.previousHeight !== height;
-		if (widthChanged || heightChanged) this.placementEpoch++;
+		if (widthChanged || heightChanged) {
+			this.placementEpoch++;
+			// A resize can move the terminal cursor (reflow, clamping), so the next cursor sequence states the column again.
+			this.#hardwareCursorCol = undefined;
+		}
 		const previousBufferLength = this.previousHeight > 0 ? this.previousViewportTop + this.previousHeight : height;
 		let prevViewportTop = heightChanged ? Math.max(0, previousBufferLength - height) : this.previousViewportTop;
 		let viewportTop = prevViewportTop;
@@ -3485,9 +3536,37 @@ export abstract class TuiBase extends Container {
 		// Only render changed lines (firstChanged to lastChanged), not all lines to end
 		// This reduces flicker when only a single line changes (e.g., spinner animation)
 		const renderEnd = Math.min(lastChanged, newLines.length - 1);
+		// A row inside the range that equals the frame this TUI painted is already on screen: pass over it with a cursor
+		// move instead of rewriting it. Only rows on screen qualify (a move down stops at the bottom where a line feed
+		// scrolls), never the last row (the frame ends with the cursor where a full rewrite leaves it), and never while an
+		// image or a restored frame is involved.
+		const passUnchangedRows =
+			this.previousLines === this.#paintedLines &&
+			!heightChanged &&
+			!needsKittyImageExpansion &&
+			!this.previousLinesHaveImage();
+		const screenBottom = viewportTop + height - 1;
+		let passedRows = 0;
+		// The terminal state is unknown at frame start; a row clear needs the segment reset only until a row leaves the
+		// default state behind it.
+		let defaultState = false;
 		for (let i = firstChanged; i <= renderEnd; i++) {
-			if (i > firstChanged) buffer += "\r\n";
 			const line = newLines[i];
+			if (
+				passUnchangedRows &&
+				i > firstChanged &&
+				i < renderEnd &&
+				i <= screenBottom &&
+				line === this.previousLines[i]
+			) {
+				passedRows++;
+				continue;
+			}
+			if (i > firstChanged) {
+				if (passedRows > 0) buffer += `\x1b[${passedRows}B`;
+				passedRows = 0;
+				buffer += "\r\n";
+			}
 			const isImage = isImageLine(line);
 			const imageReservedRows = isImage ? this.getKittyImageReservedRows(newLines, i, renderEnd) : 1;
 			if (imageReservedRows > 1) {
@@ -3511,10 +3590,11 @@ export abstract class TuiBase extends Container {
 				buffer += line;
 				buffer += `\x1b[${imageReservedRows - 1}B`;
 				i += imageReservedRows - 1;
+				defaultState = false;
 				continue;
 			}
 
-			buffer += `\x1b[2K${TUI.SEGMENT_RESET}`; // Clear current line
+			buffer += defaultState ? "\x1b[2K" : `\x1b[2K${TUI.SEGMENT_RESET}`; // Clear current line
 			const lineWidth = visibleWidth(line);
 			if (!isImage && lineWidth > width) {
 				const crashLogPath = path.join(os.homedir(), ".senpi", "agent", "senpi-crash.log");
@@ -3545,10 +3625,12 @@ export abstract class TuiBase extends Container {
 				}
 				const truncatedLine = sliceByColumn(line, 0, width, true) + TUI.SEGMENT_RESET;
 				newLines[i] = truncatedLine;
-				buffer += truncatedLine;
+				buffer += rowFromDefaultState(truncatedLine);
+				defaultState = true;
 				continue;
 			}
-			buffer += line;
+			buffer += rowFromDefaultState(line);
+			defaultState = leavesDefaultState(line);
 		}
 
 		// Track where cursor ended up after rendering
@@ -3564,7 +3646,8 @@ export abstract class TuiBase extends Container {
 			}
 			const extraLines = this.previousLines.length - newLines.length;
 			for (let i = newLines.length; i < this.previousLines.length; i++) {
-				buffer += `\r\n\x1b[2K${TUI.SEGMENT_RESET}`;
+				buffer += defaultState ? "\r\n\x1b[2K" : `\r\n\x1b[2K${TUI.SEGMENT_RESET}`;
+				defaultState = true;
 			}
 			// Move cursor back to end of new content
 			buffer += `\x1b[${extraLines}A`;
@@ -3645,8 +3728,12 @@ export abstract class TuiBase extends Container {
 			} else if (rowDelta < 0) {
 				buffer += `\x1b[${-rowDelta}A`; // Move up
 			}
-			// Move to absolute column (1-indexed)
-			buffer += `\x1b[${targetCol + 1}G`;
+			// Move to absolute column (1-indexed). Vertical moves keep the column, so a cursor already parked in this
+			// column needs no move: a frame that changed nothing then writes nothing (one fewer terminal present).
+			if (this.#hardwareCursorCol !== targetCol) {
+				buffer += `\x1b[${targetCol + 1}G`;
+				this.#hardwareCursorCol = targetCol;
+			}
 
 			this.hardwareCursorRow = targetRow;
 			if (this.#lastCursorVisibility !== this.showHardwareCursor) {
@@ -3665,6 +3752,8 @@ export abstract class TuiBase extends Container {
 		hardwareCursorRow: number,
 	): string {
 		this.hardwareCursorRow = hardwareCursorRow;
+		// The rows this frame wrote left the cursor after the last of them.
+		this.#hardwareCursorCol = undefined;
 		return buffer + this.buildHardwareCursorSequence(cursorPos, totalLines) + TUI.FRAME_END;
 	}
 
