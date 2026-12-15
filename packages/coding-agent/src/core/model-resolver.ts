@@ -53,8 +53,9 @@ export const defaultModelPerProvider: Record<string, string> = {
 	// Cursor ships no models until its chat protocol is ported; "auto" matches
 	// the Cursor agent's native model auto-selection once models exist.
 	cursor: "auto",
-	// Radius resolves its catalog after discovery; "balanced" is the selectable default.
-	radius: "balanced",
+	// Radius resolves its catalog after discovery. Its router aliases (balanced, cheap, precise) left the catalog on
+	// 2026-12-15 (senpi#8508), so the default is a concrete model it serves, the same one Anthropic defaults to.
+	radius: "claude-opus-5-5",
 	nvidia: "nvidia/nemotron-3-ultra-550b-a55b",
 	deepseek: "deepseek-v4-pro",
 	google: "gemini-3.1-pro-preview",
