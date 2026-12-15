@@ -526,6 +526,18 @@ type RenderSessionItem =
 	| CompactionCostNotice
 	| ModelChangeNotice;
 
+/** Status rows held while a finished turn settles; see `InteractiveMode.turnSettleNotices`. */
+type TurnSettleNotices = { held: boolean; spacers: Spacer[]; texts: ThemedText[] };
+
+/** Gives held status rows their height; returns whether any row was held. */
+function releaseTurnSettleNotices(notices: TurnSettleNotices | undefined): boolean {
+	if (notices === undefined) return false;
+	notices.held = false;
+	for (const spacer of notices.spacers) spacer.setLines(1);
+	for (const text of notices.texts) text.invalidate();
+	return notices.texts.length > 0;
+}
+
 /**
  * UI updates of one interactive mode, each applied after the one queued before it (senpi#3968). The session hands its
  * events to listeners without awaiting them, and applying one can await a session read: without this queue a later
@@ -1227,6 +1239,13 @@ export class InteractiveMode {
 	// Status line tracking (for mutating immediately-sequential status updates)
 	private lastStatusSpacer: Spacer | undefined = undefined;
 	private lastStatusText: ThemedText | undefined = undefined;
+	/**
+	 * Open from a turn's end until the next turn starts or the Working dock is cleared. A status row appended in that
+	 * window while the dock shows (the usage line an extension posts from agent_end) takes no height until the dock is
+	 * cleared at agent_idle, so the notice and the removal reach the screen in one frame. Drawn apart, the taller frame
+	 * in between scrolls rows into the main screen's scrollback that the removal then leaves blank at the bottom.
+	 */
+	private turnSettleNotices: TurnSettleNotices | undefined = undefined;
 	private lastStatusMessage = "";
 	private managedToolStatusStarted = false;
 
@@ -2061,15 +2080,21 @@ export class InteractiveMode {
 		return `${APP_TITLE} - ${cwdBasename}`;
 	}
 
-	private applyTerminalTitle(): void {
+	/** The window title for the current state: a running hook or tool, a waiting question, an extension's, or the session. */
+	private terminalTitle(): string {
 		const questionHeader = this.shownQuestion?.request.questions[0]?.header ?? this.blockingQuestionHeader;
-		this.ui.terminal.setTitle(
+		return (
 			this.activeToolTerminalTitle ??
-				this.activeToolExecutionTerminalTitle ??
-				(questionHeader === undefined ? undefined : `? ${questionHeader}`) ??
-				this.extensionTerminalTitle ??
-				this.getNormalTerminalTitle(),
+			this.activeToolExecutionTerminalTitle ??
+			(questionHeader === undefined ? undefined : `? ${questionHeader}`) ??
+			this.extensionTerminalTitle ??
+			this.getNormalTerminalTitle()
 		);
+	}
+
+	/** The TUI writes the title with its next frame, and not at all when the terminal already shows it. */
+	private applyTerminalTitle(): void {
+		this.ui.setTitle(this.terminalTitle());
 	}
 
 	private updateTerminalTitle(): void {
@@ -2120,9 +2145,10 @@ export class InteractiveMode {
 			})
 			.finally(() => {
 				// On Windows, npm can overwrite the shared console title while checking
-				// extension package versions. Restore Pi's title after the startup check.
+				// extension package versions. Restore Pi's title after the startup check,
+				// at once and even when unchanged: the TUI cannot see that npm replaced it.
 				if (process.platform === "win32" && this.isInitialized) {
-					this.updateTerminalTitle();
+					this.ui.terminal.setTitle(this.terminalTitle());
 				}
 			});
 
@@ -3689,6 +3715,9 @@ export class InteractiveMode {
 		if (kind && this.activeStatusIndicator?.kind !== kind) {
 			return;
 		}
+		// Rows held for the dock (see `turnSettleNotices`) take their height in the frame that removes it.
+		releaseTurnSettleNotices(this.turnSettleNotices);
+		this.turnSettleNotices = undefined;
 		const hadActiveStatusIndicator = this.activeStatusIndicator !== undefined;
 		const isClearingWorking = this.activeStatusIndicator?.kind === "working";
 		const clearedIndicatorWasEmbedded = this.activeWorkingIndicatorEmbedded;
@@ -5615,6 +5644,13 @@ export class InteractiveMode {
 					this.setExtensionStatus(LIFECYCLE_STATUS_KEY, text);
 				return;
 			}
+			// Tracked in emit order rather than in the queue below: an extension's agent_end handler posts its notice
+			// before the queue applies that turn's turn_end (see `turnSettleNotices`).
+			if (event.type === "turn_end") this.turnSettleNotices ??= { held: true, spacers: [], texts: [] };
+			else if (event.type === "turn_start" || event.type === "agent_start") {
+				if (releaseTurnSettleNotices(this.turnSettleNotices)) this.ui.requestRender();
+				this.turnSettleNotices = undefined;
+			}
 			return applyInOrder(this, async () => {
 				if (generation !== this.agentSubscriptionGeneration || session !== this.session) return;
 				await this.handleEvent(event);
@@ -6541,17 +6577,28 @@ export class InteractiveMode {
 		const last = end > 0 ? children[end - 1] : undefined;
 		const secondLast = end > 1 ? children[end - 2] : undefined;
 		this.lastStatusMessage = message;
-		// Each row owns its content, even if its first render or a theme invalidation happens after another notice.
-		const text = new ThemedText(() => theme.fg("dim", message), 1, 0);
+		const notices = this.turnSettleNotices;
+		// Each row owns its content, even if its first render or a theme invalidation happens after another notice. A held
+		// row renders nothing until its notices are released (see `turnSettleNotices`).
+		const statusText = (held: TurnSettleNotices | undefined) => {
+			const text = new ThemedText(() => (held?.held ? "" : theme.fg("dim", message)), 1, 0);
+			held?.texts.push(text);
+			return text;
+		};
 
 		if (last && secondLast && last === this.lastStatusText && secondLast === this.lastStatusSpacer) {
+			// Rewritten in place the row keeps its height, so it stays held or shown like the row it replaces.
+			const text = statusText(notices?.texts.some((held) => held === last) ? notices : undefined);
 			children[end - 1] = text;
 			this.lastStatusText = text;
 			this.ui.requestRender();
 			return;
 		}
 
-		const spacer = new Spacer(1);
+		const held = this.activeStatusIndicator?.kind === "working" ? notices : undefined;
+		const text = statusText(held);
+		const spacer = new Spacer(held ? 0 : 1);
+		held?.spacers.push(spacer);
 		if (streamingIndex >= 0) {
 			children.splice(streamingIndex, 0, spacer, text);
 		} else {

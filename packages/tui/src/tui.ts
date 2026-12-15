@@ -15,7 +15,7 @@ import {
 } from "./kitty-graphics-probe.ts";
 import { isMultiplexerSession, useLegacyMuxRender, viewportRenderEnabled } from "./mux.ts";
 import { copyLineSources } from "./selection-source.ts";
-import type { Terminal } from "./terminal.ts";
+import { type Terminal, terminalTitleSequence } from "./terminal.ts";
 import {
 	parseOscColorResponse,
 	parseTerminalColorSchemeReport,
@@ -1111,6 +1111,10 @@ export abstract class TuiBase extends Container {
 	#lastCursorVisibility: boolean | undefined;
 	/** Column the cursor sequence last moved the terminal cursor to; undefined once anything else may have moved it. */
 	#hardwareCursorCol: number | undefined;
+	/** Title this TUI last wrote while started; undefined before that and after a stop, when another program may set one. */
+	#title: string | undefined;
+	/** Title the next render writes (see `setTitle`). */
+	#pendingTitle: string | undefined;
 	#holdScrollbackReplay = false;
 	#releaseHoldOnInput = false;
 	#scrollbackStale = false;
@@ -1818,6 +1822,10 @@ export abstract class TuiBase extends Container {
 	}
 
 	stop(options: TuiStopOptions = {}): void {
+		// No frame follows to carry a pending title, so it goes out first, where an immediate write would have been. Once
+		// stopped, another program may set the title, so the next one is written even if it repeats the last.
+		this.#writePendingTitle();
+		this.#title = undefined;
 		this.stopped = true;
 		// The hold itself belongs to the turn (interactive mode sets and releases it); a stop()/start() handover
 		// for an external editor or a suspend in the middle of a turn must not drop it.
@@ -1898,7 +1906,45 @@ export abstract class TuiBase extends Container {
 		this.inputRenderPending = false;
 		this.cancelRenderTimer();
 		this.lastRenderAt = performance.now();
+		this.#render();
+	}
+
+	/**
+	 * Sets the terminal window title. A started TUI writes it with the render this requests: inside that frame's
+	 * synchronized update, or alone when the render writes no frame. A title replaced before that render is never
+	 * written, and one equal to the title the terminal already shows is not written again. A stopped TUI writes at once.
+	 */
+	setTitle(title: string): void {
+		if (this.stopped) {
+			this.terminal.setTitle(title);
+			return;
+		}
+		this.#pendingTitle = title === this.#title ? undefined : title;
+		if (this.#pendingTitle !== undefined) this.requestRender();
+	}
+
+	/** The pending title as OSC 0 for the frame being written, counted as written from here on; "" when none is pending. */
+	protected takePendingTitle(): string {
+		const title = this.#pendingTitle;
+		if (title === undefined) return "";
+		this.#pendingTitle = undefined;
+		this.#title = title;
+		return terminalTitleSequence(title);
+	}
+
+	/** Writes a pending title on its own: after a render that wrote no frame to carry it, and at `stop`. */
+	#writePendingTitle(): void {
+		const title = this.#pendingTitle;
+		if (title === undefined) return;
+		this.#pendingTitle = undefined;
+		this.#title = title;
+		this.terminal.setTitle(title);
+	}
+
+	/** One render: the frame, then a pending title the frame did not carry. */
+	#render(): void {
 		this.doRender();
+		this.#writePendingTitle();
 	}
 
 	/** After stop(), the shell owns the cursor and it must stay visible, so only a running TUI hides it. */
@@ -1925,7 +1971,7 @@ export abstract class TuiBase extends Container {
 				}
 				this.renderRequested = false;
 				this.lastRenderAt = performance.now();
-				this.doRender();
+				this.#render();
 			});
 			return;
 		}
@@ -1985,7 +2031,7 @@ export abstract class TuiBase extends Container {
 			}
 			this.renderRequested = false;
 			this.lastRenderAt = performance.now();
-			this.doRender();
+			this.#render();
 			if (this.renderRequested) {
 				this.scheduleRender();
 			}
@@ -2004,7 +2050,7 @@ export abstract class TuiBase extends Container {
 		}
 		this.renderRequested = false;
 		this.lastRenderAt = performance.now();
-		this.doRender();
+		this.#render();
 	}
 
 	private handleTerminalInput(data: string): void {
@@ -3754,12 +3800,12 @@ export abstract class TuiBase extends Container {
 		this.hardwareCursorRow = hardwareCursorRow;
 		// The rows this frame wrote left the cursor after the last of them.
 		this.#hardwareCursorCol = undefined;
-		return buffer + this.buildHardwareCursorSequence(cursorPos, totalLines) + TUI.FRAME_END;
+		return buffer + this.buildHardwareCursorSequence(cursorPos, totalLines) + this.takePendingTitle() + TUI.FRAME_END;
 	}
 
 	private positionHardwareCursor(cursorPos: { row: number; col: number } | null, totalLines: number): void {
 		const buffer = this.buildHardwareCursorSequence(cursorPos, totalLines);
-		if (buffer) this.terminal.write(TUI.FRAME_BEGIN + buffer + TUI.FRAME_END);
+		if (buffer) this.terminal.write(TUI.FRAME_BEGIN + buffer + this.takePendingTitle() + TUI.FRAME_END);
 	}
 
 	/**
