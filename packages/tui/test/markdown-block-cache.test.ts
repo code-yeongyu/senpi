@@ -117,6 +117,20 @@ const CODE_BLOCKS = [
 	"echo unterminated",
 ].join("\n");
 
+// One paragraph of soft-broken lines that a stream grows: bold, emphasis, strikethrough and a link run across line
+// breaks, so each line wraps after the codes still active before it; a long word breaks and a hard break ends it.
+const LONG_PARAGRAPH = [
+	"stream line 0 lorem ipsum lorem ipsum 한글 漢字 日本語 **bold that",
+	"runs on** and *emphasis across",
+	"two lines* with `code` and ~~struck",
+	"text~~ then a [link that",
+	"wraps](https://example.com/a/very/long/path/that/breaks) and 👨‍👩‍👧 ＡＢＣ.",
+	`${"unbroken".repeat(16)} and more.`,
+	...Array.from({ length: 6 }, (_, n) => `stream line ${n + 1} ${"lorem ipsum ".repeat(4)}한글 漢字 日本語`),
+	"hard break here  ",
+	"after the break.",
+].join("\n");
+
 const BLOCK_KINDS = [
 	"Same paragraph text.",
 	"# Heading",
@@ -148,6 +162,12 @@ const highlighted: MarkdownSetup = {
 		highlightCode: (code, lang) => code.split("\n").map((line) => chalk.magenta(`${lang ?? "-"}: ${line}`)),
 	},
 };
+// Every line gets the background when it is finished, highlighted code included.
+const onBackground: MarkdownSetup = {
+	paddingX: 2,
+	theme: highlighted.theme,
+	style: { color: (text) => chalk.white(text), bgColor: (text) => chalk.bgBlue(text) },
+};
 
 function create(text: string, setup: MarkdownSetup): Markdown {
 	return new Markdown(text, setup.paddingX, 0, setup.theme, setup.style, setup.options);
@@ -170,8 +190,8 @@ function codePointEnds(text: string): number[] {
 
 /**
  * Sets every code-point prefix of `corpus` on one warm component, as stream states when `streaming` holds, then
- * renders the whole corpus in a new component as the settled message. Each render must equal a fresh one with every
- * cache cleared.
+ * renders the whole corpus as the settled message in that component and in a new one. Each render must equal a fresh
+ * one with every cache cleared.
  */
 function assertStreamRendersFresh(corpus: string, width: number, setup = plain, streaming = false): void {
 	const ends = codePointEnds(corpus);
@@ -185,6 +205,12 @@ function assertStreamRendersFresh(corpus: string, width: number, setup = plain, 
 			assert.deepStrictEqual(actual, expected[index], `width ${width}: ${JSON.stringify(corpus.slice(0, end))}`);
 		}
 	}
+	streamed.setText(corpus);
+	assert.deepStrictEqual(
+		streamed.render(width),
+		expected.at(-1),
+		`settled in the streamed component at width ${width}`,
+	);
 	assert.deepStrictEqual(create(corpus, setup).render(width), expected.at(-1), `settled at width ${width}`);
 }
 
@@ -220,7 +246,51 @@ describe("Markdown block cache", () => {
 				assertStreamRendersFresh(corpus, width, highlighted, true);
 			}
 		});
+
+		it(`streams a growing paragraph, list and fence, on a background and with hyperlinks, at width ${width} exactly as fresh renders`, () => {
+			assertStreamRendersFresh(LONG_PARAGRAPH, width, plain, true);
+			for (const corpus of [LONG_PARAGRAPH, MIXED_BLOCKS, CODE_BLOCKS]) {
+				assertStreamRendersFresh(corpus, width, onBackground, true);
+			}
+			setCapabilities({ images: null, trueColor: true, hyperlinks: true });
+			assertStreamRendersFresh(LONG_PARAGRAPH, width, plain, true);
+		});
 	}
+
+	it("reuses the growing block's finished lines only under the width, background and theme they were finished with", () => {
+		// A theme switch keeps the background function and changes its color; the app then invalidates every component.
+		let themeBackground = (text: string) => chalk.bgBlue(text);
+		const themed = (text: string) => themeBackground(text);
+		const backgrounds = [themed, (text: string) => chalk.bgRed(text), (text: string) => chalk.bgGreen(text)];
+		// Each corpus stays one block, so the block cache (which keys the style object by its identity) takes no part.
+		const fence = [
+			"```ts",
+			...Array.from({ length: 12 }, (_, n) => `const v${n} = "漢字 ${n}"; // ${"note ".repeat(n)}`),
+		];
+		for (const corpus of [LONG_PARAGRAPH, fence.join("\n")]) {
+			const style: DefaultTextStyle = { bgColor: themed };
+			const setup: MarkdownSetup = { paddingX: 1, theme: highlighted.theme, style };
+			const streamed = create("", setup);
+			for (const [index, end] of codePointEnds(corpus).entries()) {
+				// Five stream states per width, so most renders follow one at the same width.
+				const width = [20, 80, 120][Math.floor(index / 5) % 3] ?? 80;
+				if (index % 7 === 3) style.bgColor = backgrounds[Math.floor(index / 7) % backgrounds.length];
+				if (index % 11 === 5) {
+					themeBackground = index % 2 === 1 ? (text) => chalk.bgYellow(text) : (text) => chalk.bgBlue(text);
+					streamed.invalidate();
+				}
+				const text = corpus.slice(0, end);
+				streamed.setText(text, true);
+				const actual = streamed.render(width);
+				const expected = freshLines(text, width, setup);
+				if (!isDeepStrictEqual(actual, expected)) {
+					assert.deepStrictEqual(actual, expected, `width ${width}: ${JSON.stringify(text)}`);
+				}
+			}
+			streamed.setText(corpus);
+			assert.deepStrictEqual(streamed.render(80), freshLines(corpus, 80, setup), "settled");
+		}
+	});
 
 	it("keeps stream states out of the whole-message and growing-fence caches and stores the settled message", () => {
 		const entries = (): number[] => {

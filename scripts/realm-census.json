@@ -11972,6 +11972,26 @@
 			"class": "per-copy-safe",
 			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
 		},
+		"packages/tui/src/keys.ts#lastKittyData": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
+		"packages/tui/src/keys.ts#lastKittySequence": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
+		"packages/tui/src/keys.ts#lastModifyOtherKeysData": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
+		"packages/tui/src/keys.ts#lastModifyOtherKeysSequence": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
+		"packages/tui/src/keys.ts#parsedKeyIds": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
 		"packages/tui/src/layout.ts#activeFrame": {
 			"class": "per-copy-safe",
 			"reason": "frame-scoped pointer to the layout pass this copy is running; set and restored around renderLayoutFrame; a VStack of another copy never sees it and renders its children directly"

@@ -16,6 +16,7 @@ import { type Component, nextRenderRevision } from "../tui.ts";
 import {
 	applyBackgroundToLine,
 	flattenLines,
+	splitLinesWithAnsi,
 	stripTerminalSequences,
 	visibleWidth,
 	wrapTextWithAnsi,
@@ -377,6 +378,8 @@ const MIB = 1024 * 1024;
 
 type RenderCacheEntry = { source: string; transformed: string; lines: string[] };
 type ParseCacheEntry = { source: string; tokens: Token[] };
+/** The last block's lines as one render finished them, under the key of every other input a finished line depends on. */
+type FinishedRows = { key: string; lines: Map<string, readonly string[]> };
 
 const TOKEN_STRING_FIELDS = ["raw", "text"] as const;
 // `header` and `rows` hold table cells, `items` list items; each carries its own `text` and `tokens`.
@@ -639,6 +642,12 @@ export class Markdown implements Component {
 	private streaming = false;
 	/** While a stream state renders: the code block it is still growing, whose highlight is not cached. */
 	private growingCodeBlock?: Token;
+	/**
+	 * The last render's last block, the one a stream grows and the block cache never holds: each line the wrap took on
+	 * its own (after the ANSI codes still active before it) mapped to its finished lines. A new text keeps them, since
+	 * each is keyed by its own text; `invalidate` drops them.
+	 */
+	private finishedRows?: FinishedRows;
 
 	// Cache for rendered output
 	private cachedText?: string;
@@ -668,9 +677,12 @@ export class Markdown implements Component {
 	 * block it is still growing. Its finished blocks still go through the block cache.
 	 */
 	setText(text: string, streaming = false): void {
+		const finishedRows = this.finishedRows;
 		this.text = text;
 		this.streaming = streaming;
 		this.invalidate();
+		// A finished row depends on its own text, never on the rest of the message.
+		this.finishedRows = finishedRows;
 	}
 
 	invalidate(): void {
@@ -678,6 +690,8 @@ export class Markdown implements Component {
 		this.cachedWidth = undefined;
 		this.cachedLines = undefined;
 		this.activeSourceDocument = undefined;
+		// A theme switch can change what the same background function draws.
+		this.finishedRows = undefined;
 		this.markRevision();
 	}
 
@@ -763,6 +777,11 @@ export class Markdown implements Component {
 		const blockKey =
 			this.collectSources || tokens.length < 2 ? undefined : blockKeyPrefix(text, tokens, blockParameters);
 		this.growingCodeBlock = this.streaming ? trailingCodeBlock(tokens) : undefined;
+		// Every input of the last block's finished lines besides each line itself. Source-mapped lines are never reused.
+		const background = this.defaultTextStyle?.bgColor;
+		const rowsKey = this.collectSources
+			? undefined
+			: `${width}\x00${contentWidth}\x00${this.paddingX}\x00${objectId(this.theme)}\x00${background ? objectId(background) : -1}`;
 		const contentLines: string[] = [];
 		for (let i = 0; i < tokens.length; i++) {
 			const token = tokens[i];
@@ -780,7 +799,14 @@ export class Markdown implements Component {
 				continue;
 			}
 			const offset = contentLines.length;
-			this.renderBlock(token, nextTokenType, width, contentWidth, contentLines);
+			this.renderBlock(
+				token,
+				nextTokenType,
+				width,
+				contentWidth,
+				contentLines,
+				nextTokenType === undefined ? rowsKey : undefined,
+			);
 			if (key !== undefined) blockRenderCache.set(key, contentLines.slice(offset));
 		}
 
@@ -850,15 +876,49 @@ export class Markdown implements Component {
 		return this.cachedLines.length > 0 ? this.cachedLines : [""];
 	}
 
-	/** Appends one block's finished lines: rendered at the content width, wrapped, given margins and padded to `width`. */
+	/**
+	 * Appends one block's finished lines: rendered at the content width, wrapped, given margins and padded to `width`.
+	 * With `rowsKey`, the key of every other input a finished line depends on, each line the wrap takes on its own is
+	 * finished once: a line the previous call finished under the same key is reused, and this call's lines are kept
+	 * for the next one.
+	 */
 	private renderBlock(
 		token: Token,
 		nextTokenType: string | undefined,
 		width: number,
 		contentWidth: number,
 		contentLines: string[],
+		rowsKey?: string,
 	): void {
 		const renderedLines = this.renderToken(token, contentWidth, nextTokenType);
+		const margin = " ".repeat(this.paddingX);
+		const bgFn = this.defaultTextStyle?.bgColor;
+		// Add margins and background to a wrapped line
+		const finish = (line: string): string => {
+			if (isImageLine(line)) return line;
+			const lineWithMargins = margin + line + margin;
+			if (bgFn) return applyBackgroundToLine(lineWithMargins, width, bgFn);
+			// No background - just pad to width
+			return lineWithMargins + " ".repeat(Math.max(0, width - visibleWidth(lineWithMargins)));
+		};
+
+		if (rowsKey !== undefined) {
+			const previous = this.finishedRows?.key === rowsKey ? this.finishedRows.lines : undefined;
+			const finishedRows: FinishedRows = { key: rowsKey, lines: new Map() };
+			this.finishedRows = finishedRows;
+			for (const row of renderedLines) {
+				if (isImageLine(row)) {
+					contentLines.push(row);
+					continue;
+				}
+				for (const line of splitLinesWithAnsi(row)) {
+					const finished = previous?.get(line) ?? wrapTextWithAnsi(line, contentWidth).map(finish);
+					finishedRows.lines.set(line, finished);
+					for (const finishedLine of finished) contentLines.push(finishedLine);
+				}
+			}
+			return;
+		}
 
 		// Wrap lines (NO padding, NO background yet)
 		const wrappedLines: string[] = [];
@@ -876,28 +936,9 @@ export class Markdown implements Component {
 				copyLineSources(fragments, wrappedLines, offset);
 			}
 		}
-		// Add margins and background to each wrapped line
-		const leftMargin = " ".repeat(this.paddingX);
-		const rightMargin = " ".repeat(this.paddingX);
-		const bgFn = this.defaultTextStyle?.bgColor;
 		const firstRow = contentLines.length;
-
 		for (const line of wrappedLines) {
-			if (isImageLine(line)) {
-				contentLines.push(line);
-				continue;
-			}
-
-			const lineWithMargins = leftMargin + line + rightMargin;
-
-			if (bgFn) {
-				contentLines.push(applyBackgroundToLine(lineWithMargins, width, bgFn));
-			} else {
-				// No background - just pad to width
-				const visibleLen = visibleWidth(lineWithMargins);
-				const paddingNeeded = Math.max(0, width - visibleLen);
-				contentLines.push(lineWithMargins + " ".repeat(paddingNeeded));
-			}
+			contentLines.push(finish(line));
 		}
 
 		copyLineSources(wrappedLines, contentLines, firstRow, this.paddingX);

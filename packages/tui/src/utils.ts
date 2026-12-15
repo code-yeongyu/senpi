@@ -1018,6 +1018,23 @@ export function flattenLines(lines: readonly string[]): void {
 	for (const line of lines) Number(line);
 }
 
+/**
+ * The lines of `text` as {@link wrapTextWithAnsi} wraps them, one at a time: each after the first starts with the ANSI
+ * codes still active at the end of the lines before it. `wrapTextWithAnsi(line, width)` of each is that line's part of
+ * `wrapTextWithAnsi(text, width)`.
+ */
+export function splitLinesWithAnsi(text: string): string[] {
+	const lines = text.split(/\r\n|\r|\n/);
+	if (lines.length === 1) return lines;
+	const tracker = new AnsiCodeTracker();
+	for (let index = 0; index < lines.length; index++) {
+		const line = lines[index];
+		if (index > 0) lines[index] = tracker.getActiveCodes() + line;
+		updateTrackerFromText(line, tracker);
+	}
+	return lines;
+}
+
 /** onLine receives each output line's consumed UTF-16 interval in the ANSI-stripped input. */
 export function wrapTextWithAnsi(text: string, width: number, onLine?: (start: number, end: number) => void): string[] {
 	if (!text) {
