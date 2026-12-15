@@ -159,6 +159,76 @@ const renderParityCases: readonly RenderParityCase[] = [
 	},
 ];
 
+type ChangedDeltaCase = {
+	readonly configuration?: RenderConfiguration;
+	readonly initialMessage: () => AssistantMessage;
+	readonly name: string;
+	/** Builds the next message object, first editing shared blocks in place where a streaming provider does. */
+	readonly nextMessage: (rendered: AssistantMessage) => AssistantMessage;
+};
+
+const changedDeltaCases: readonly ChangedDeltaCase[] = [
+	{
+		name: "a longer text slice",
+		initialMessage: () => createAssistantMessage([{ type: "text", text: "partial" }], { stopReason: "pending" }),
+		nextMessage: () => createAssistantMessage([{ type: "text", text: "partial answer" }], { stopReason: "pending" }),
+	},
+	{
+		name: "a shared text block grown in place",
+		initialMessage: () => createAssistantMessage([{ type: "text", text: "partial" }], { stopReason: "pending" }),
+		nextMessage: (rendered) => {
+			const block = rendered.content[0];
+			if (block?.type !== "text") throw new TypeError("Expected a text block");
+			block.text += " answer";
+			return { ...rendered };
+		},
+	},
+	{
+		name: "a shared hidden thinking block stamped done in place",
+		configuration: { hideThinkingBlock: true },
+		initialMessage: () =>
+			createAssistantMessage([{ type: "thinking", thinking: "plan", startedAt: 1_000 }], { stopReason: "pending" }),
+		nextMessage: (rendered) => {
+			const block = rendered.content[0];
+			if (block?.type !== "thinking") throw new TypeError("Expected a thinking block");
+			block.endedAt = 4_000;
+			return { ...rendered };
+		},
+	},
+	{
+		name: "a stop at the output token limit",
+		initialMessage: () => createAssistantMessage([{ type: "text", text: "partial" }], { stopReason: "pending" }),
+		nextMessage: (rendered) => ({ ...rendered, stopReason: "length" }),
+	},
+	{
+		name: "a new error message",
+		initialMessage: () =>
+			createAssistantMessage([{ type: "text", text: "partial" }], {
+				stopReason: "error",
+				errorMessage: "custom failure alpha",
+			}),
+		nextMessage: (rendered) => ({ ...rendered, errorMessage: "custom failure beta" }),
+	},
+	{
+		name: "an abort handed to compaction",
+		initialMessage: () =>
+			createAssistantMessage([{ type: "text", text: "partial" }], {
+				stopReason: "aborted",
+				errorMessage: "Request was aborted",
+			}),
+		nextMessage: (rendered) => ({ ...rendered, abortSource: "compaction" }),
+	},
+	{
+		name: "fallback diagnostics on a new message object",
+		initialMessage: () =>
+			createAssistantMessage([], {
+				stopReason: "error",
+				errorMessage: "Server-side fallback (claude-fable-5 -> claude-opus-5) aborted by client policy",
+			}),
+		nextMessage: (rendered) => ({ ...rendered, diagnostics: [{ type: "server_fallback_aborted", timestamp: 0 }] }),
+	},
+];
+
 describe("AssistantMessageComponent incremental rendering", () => {
 	beforeEach(() => {
 		initTheme("dark");
@@ -350,4 +420,34 @@ describe("AssistantMessageComponent incremental rendering", () => {
 
 		expect(component.render(100).join("\n")).not.toContain("Error: Server-side fallback");
 	});
+
+	test("#given a new message object repeating every rendered value #when updated #then keeps the built render", () => {
+		const component = createComponent(
+			createAssistantMessage([{ type: "text", text: "partial" }], { stopReason: "pending" }),
+		);
+		const before = component.render(80);
+		const revision = component.getRenderRevision();
+		const repeated = createAssistantMessage([{ type: "text", text: "partial" }], { stopReason: "pending" });
+		repeated.usage = { ...repeated.usage, output: 12, totalTokens: 12 };
+
+		component.updateContent(repeated);
+
+		expect(component.getRenderRevision()).toBe(revision);
+		expect(component.render(80)).toEqual(before);
+	});
+
+	for (const deltaCase of changedDeltaCases) {
+		test(`#given ${deltaCase.name} #when updated #then rebuilds to the fresh render`, () => {
+			const rendered = deltaCase.initialMessage();
+			const component = createComponent(rendered, deltaCase.configuration);
+			const before = component.render(80);
+
+			const next = deltaCase.nextMessage(rendered);
+			component.updateContent(next);
+			const after = component.render(80);
+
+			expect(after).not.toEqual(before);
+			expect(after).toEqual(createComponent(next, deltaCase.configuration).render(80));
+		});
+	}
 });

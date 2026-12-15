@@ -8329,6 +8329,14 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/modes/interactive/components/assistant-message.ts#BLOCK_START": {
+			"class": "constant",
+			"reason": "private separator symbol in this copy's own render-input records; never compared across copies"
+		},
+		"packages/coding-agent/src/modes/interactive/components/assistant-message.ts#UNRENDERED_MESSAGE_FIELDS": {
+			"class": "constant",
+			"reason": "lookup collection filled at load; never written after load"
+		},
 		"packages/coding-agent/src/modes/interactive/components/compaction-summary-message.ts#TERMINAL_ESCAPE_SEQUENCE": {
 			"class": "per-copy-safe",
 			"reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
