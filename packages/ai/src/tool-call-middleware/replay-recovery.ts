@@ -1,5 +1,5 @@
-import type { JsonObject, JsonValue, Tool } from "../types.ts";
-import { replayHeader, replayMarker } from "../utils/replay-header.ts";
+import type { JsonObject, JsonValue, Message, Tool } from "../types.ts";
+import { replayCallKey, replayCallKeys, replayHeader, replayMarker } from "../utils/replay-header.ts";
 import { validateToolArguments } from "../utils/validation.ts";
 import type { RecoveryStreamParser } from "./protocols/anthropic-xml/recovery-stream.ts";
 import type { StreamParserEvent } from "./types.ts";
@@ -10,8 +10,29 @@ function isArgumentObject(value: JsonValue): value is JsonObject {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/**
+ * Headers the request itself showed the model as text: a document, a tool result or a user message.
+ * Repeating one is a quotation of that source, not a request to act (#8682).
+ */
+export function quotedReplayCalls(history: readonly Message[]): ReadonlySet<string> {
+	const keys = new Set<string>();
+	for (const message of history) {
+		const blocks = typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content;
+		for (const block of blocks) {
+			if (block?.type === "text" && typeof block.text === "string") {
+				for (const key of replayCallKeys(block.text)) keys.add(key);
+			}
+		}
+	}
+	return keys;
+}
+
 /** A raw line break cannot occur inside a JSON string. Validate the entire batch before emitting any call. */
-function parseBatch(text: string, tools: readonly Tool[]): StreamParserEvent[] | undefined {
+function parseBatch(
+	text: string,
+	tools: readonly Tool[],
+	quoted: ReadonlySet<string>,
+): StreamParserEvent[] | undefined {
 	const events: StreamParserEvent[] = [];
 	const ids = new Set<string>();
 	for (const part of text.split(/\n(?=\[Tool Call: )/)) {
@@ -19,7 +40,7 @@ function parseBatch(text: string, tools: readonly Tool[]): StreamParserEvent[] |
 		if (!match || match.index !== 0) return undefined;
 		const [prefix, name, sourceId] = match;
 		const matches = tools.filter((tool) => tool.name === name);
-		if (matches.length !== 1 || ids.has(sourceId)) return undefined;
+		if (matches.length !== 1 || ids.has(sourceId) || quoted.has(replayCallKey(name, sourceId))) return undefined;
 		const index = ids.size;
 		ids.add(sourceId);
 		const json = part.slice(prefix.length).trim();
@@ -43,6 +64,7 @@ function parseBatch(text: string, tools: readonly Tool[]): StreamParserEvent[] |
 /** Hold only a possible line-start suffix. Never feed its JSON through a second tool grammar. */
 export function createReplayRecoveryParser(
 	tools: readonly Tool[],
+	quoted: ReadonlySet<string>,
 	primary?: RecoveryStreamParser,
 ): RecoveryStreamParser {
 	let lineStart = true;
@@ -100,7 +122,9 @@ export function createReplayRecoveryParser(
 			const events = primary?.finish() ?? [];
 			if (!pending) return events;
 			const recovered =
-				!primaryCall && !events.some((event) => event.type !== "text") ? parseBatch(pending, tools) : undefined;
+				!primaryCall && !events.some((event) => event.type !== "text")
+					? parseBatch(pending, tools, quoted)
+					: undefined;
 			return [...events, ...(recovered ?? literal())];
 		},
 	};
