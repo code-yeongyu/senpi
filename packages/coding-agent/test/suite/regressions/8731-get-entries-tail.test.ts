@@ -29,9 +29,13 @@ it("reads only tail plus one and matches the full walk across navigation and app
 	}
 	await compare({});
 	await compare({ maxBytes: 512 });
-	await compare({ since: ids[995]! });
-	await compare({ before: ids[500]! });
-	manager.branch(ids[10]!);
+	const since = ids[995];
+	const before = ids[500];
+	const branch = ids[10];
+	if (!since || !before || !branch) throw new Error("Missing fixture entry");
+	await compare({ since });
+	await compare({ before });
+	manager.branch(branch);
 	await compare({});
 	manager.appendCustomEntry("after branch");
 	await compare({});
