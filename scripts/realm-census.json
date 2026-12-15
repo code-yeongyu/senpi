@@ -12931,6 +12931,14 @@
 		"packages/tui/src/components/markdown.ts#blockRenderCache": {
 			"class": "per-copy-safe",
 			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
+		},
+		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#DEFAULT_WORKING_STATUS_MESSAGE_ANIMATION_INTERVAL_MS": {
+			"class": "constant",
+			"reason": "value derived from constants at load; never written after load"
+		},
+		"packages/tui/src/ticker-clock.ts#tickerClock": {
+			"class": "per-copy-safe",
+			"reason": "animation clock of the copy whose components register tickers with it; a split gives each copy its own grid, which only loses the batching of their frames"
 		}
 	}
 }

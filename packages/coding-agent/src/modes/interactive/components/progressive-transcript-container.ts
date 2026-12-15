@@ -11,6 +11,7 @@ import {
 	joinLineArrays,
 	MAX_HISTORY_LINES,
 	mainScreenHistoryLines,
+	publishStableRows,
 	renderAtFrameRow,
 	Spacer,
 	type TerminalCapabilities,
@@ -326,15 +327,15 @@ export class ProgressiveTranscriptContainer extends Container {
 			return this.renderRange(from, total, width, true, frameRow, retained);
 		}
 		const marker = this.historyMarker(this.hiddenMessageCount(from));
-		const lines = this.renderRange(from, total, width, true, frameRow === undefined ? undefined : frameRow + 1);
-		if (this.paintedLayout) {
-			this.paintedLayout = {
-				width,
-				children: [HISTORY_MARKER_SLOT, ...this.paintedLayout.children],
-				heights: [1, ...this.paintedLayout.heights],
-			};
-		}
-		return copyLineSources(lines, [marker, ...lines], 1);
+		return this.renderRange(
+			from,
+			total,
+			width,
+			true,
+			frameRow === undefined ? undefined : frameRow + 1,
+			undefined,
+			marker,
+		);
 	}
 
 	/**
@@ -648,7 +649,8 @@ export class ProgressiveTranscriptContainer extends Container {
 	 * (width, capabilities, theme generation, revision) and its lines are reused afterwards; the
 	 * leading run of such children is reused as one joined block while it is unchanged. Children
 	 * without a revision (streaming, animating, unknown) render every frame exactly as before.
-	 * Outside `retained` (fullscreen, far from the viewport) a revisioned child paints reserved rows instead.
+	 * Outside `retained` (fullscreen, far from the viewport) a revisioned child paints reserved rows instead. A painted
+	 * range starts with `marker` as its own line when one is given.
 	 */
 	private renderRange(
 		from: number,
@@ -657,6 +659,7 @@ export class ProgressiveTranscriptContainer extends Container {
 		painted = false,
 		frameRow: number | undefined = undefined,
 		retained: RetainedRanges | undefined = undefined,
+		marker: string | undefined = undefined,
 	): string[] {
 		const key: RenderKey = { width, capabilities: getCapabilities(), generation: this.generation };
 		// Only the main screen has rows in native scrollback; elsewhere a frame row only locates the transcript.
@@ -694,7 +697,9 @@ export class ProgressiveTranscriptContainer extends Container {
 		}
 		if (!painted) return joinLineArrays([...prefixChunks, ...tailChunks]);
 
-		const prefixLines = prefixChunks.length === 1 ? prefixChunks[0]! : joinLineArrays(prefixChunks);
+		// Always an array this container made, which it never changes, so it can be published as unchanged rows.
+		const prefixLines =
+			reused !== undefined && prefixChunks.length === 1 ? reused.lines : joinLineArrays(prefixChunks);
 		this.stablePrefix = {
 			...key,
 			clock: currentRenderRevision(),
@@ -705,12 +710,24 @@ export class ProgressiveTranscriptContainer extends Container {
 			heights: prefixHeights,
 			lines: prefixLines,
 		};
+		if (marker === undefined) {
+			this.paintedLayout = {
+				width,
+				children: [...prefixChildren, ...tailChildren],
+				heights: [...prefixHeights, ...tailHeights],
+			};
+			const output = joinLineArrays([prefixLines, ...tailChunks]);
+			publishStableRows(output, prefixLines, 0);
+			return output;
+		}
 		this.paintedLayout = {
 			width,
-			children: [...prefixChildren, ...tailChildren],
-			heights: [...prefixHeights, ...tailHeights],
+			children: [HISTORY_MARKER_SLOT, ...prefixChildren, ...tailChildren],
+			heights: [1, ...prefixHeights, ...tailHeights],
 		};
-		return joinLineArrays([prefixLines, ...tailChunks]);
+		const output = joinLineArrays([[marker], prefixLines, ...tailChunks]);
+		publishStableRows(output, prefixLines, 1);
+		return output;
 	}
 
 	/**

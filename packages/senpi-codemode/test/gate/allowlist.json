@@ -8614,6 +8614,13 @@
 			],
 			"reason": "senpi#8764 (fixes #8370): Windows Popen under the Python permission core resolves a bare program once in CreateProcess search order with PATHEXT, pins that path and refuses batch files. The five new contracts run only on Windows (skipped elsewhere) and the python-kernel-windows CI job requires all of them to pass. No prompt, schema or import changes.",
 			"changes": []
+		},
+		"senpi#8713": {
+			"additions": [
+				"legacyContracts/test/eval-render-ticker.test.ts/eval result live ticker paints every spinner glyph of a running cell once, on a shared clock grid that its frames do not line up with"
+			],
+			"reason": "senpi#8713: the eval result card's live ticker steps on the shared ticker clock (tickerClock.every) instead of its own setInterval, phased from the running cell's start. The new contract pins that a running cell whose 100 ms spinner frames do not line up with the clock grid still paints each spinner glyph once and in order; the other ticker and elapsed contracts keep their names and outcomes. No prompt, schema or import changes.",
+			"changes": []
 		}
 	}
 }

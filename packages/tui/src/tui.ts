@@ -271,6 +271,12 @@ interface ImageLineScan {
 	readonly hasImage: boolean;
 }
 
+/** Frame rows `[start, start + lines.length)` hold the elements of `lines`, an array its publisher never changes. */
+interface StableRows {
+	readonly lines: readonly string[];
+	readonly start: number;
+}
+
 const TERMINAL_PALETTE_SIZE = 16;
 /** OSC 10 and 11 plus OSC 4 for every palette color. */
 const TERMINAL_COLOR_REPLY_COUNT = 2 + TERMINAL_PALETTE_SIZE;
@@ -622,12 +628,19 @@ const renderFrame: {
 	next: Component | undefined;
 	mode: TuiMode | undefined;
 	rows: number;
+	/** What {@link publishStableRows} published during the main-screen frame being rendered. */
+	stableOutput: readonly string[] | undefined;
+	stableLines: readonly string[] | undefined;
+	stableStart: number;
 } = {
 	scrollbackRows: 0,
 	offset: 0,
 	next: undefined,
 	mode: undefined,
 	rows: 0,
+	stableOutput: undefined,
+	stableLines: undefined,
+	stableStart: 0,
 };
 
 /** Mode of the renderer drawing the current frame, or `undefined` outside a frame. */
@@ -708,6 +721,31 @@ export function claimFrameRow(component: Component): number | undefined {
 	if (renderFrame.next !== component) return undefined;
 	renderFrame.next = undefined;
 	return renderFrame.offset;
+}
+
+/**
+ * During a main-screen frame, a container whose `render` returns `output` states that `output[start + i]` is `lines[i]`
+ * for every `i`, where `lines` is an array it never changes and `output` reaches the frame unchanged. When the next
+ * frame publishes the same `lines` at the same frame row, the renderer knows those rows are unchanged without comparing
+ * them.
+ */
+export function publishStableRows(output: readonly string[], lines: readonly string[], start: number): void {
+	if (renderFrame.mode !== "regular") return;
+	renderFrame.stableOutput = output;
+	renderFrame.stableLines = lines;
+	renderFrame.stableStart = start;
+}
+
+/** Where the rows published for this frame sit once `chunks` are joined, when the published output is one of them. */
+function publishedStableRows(chunks: readonly (readonly string[])[]): StableRows | undefined {
+	const { stableOutput, stableLines, stableStart } = renderFrame;
+	if (stableOutput === undefined || stableLines === undefined || stableLines.length === 0) return undefined;
+	let offset = 0;
+	for (const chunk of chunks) {
+		if (chunk === stableOutput) return { lines: stableLines, start: offset + stableStart };
+		offset += chunk.length;
+	}
+	return undefined;
 }
 
 /** Render `child` as starting at absolute frame row `row`, so it can {@link claimFrameRow} it. */
@@ -916,25 +954,59 @@ export class Container implements Component {
 	}
 
 	render(width: number): string[] {
-		const chunks: string[][] = [];
-		const mouseChildren: Array<{ component: Component; height: number }> = [];
-		let row = claimFrameRow(this);
+		const chunks: (readonly string[])[] = [];
+		this.renderLineChunks(width, claimFrameRow(this), chunks, false);
+		return joinLineArrays(chunks);
+	}
+
+	/**
+	 * Appends the line arrays `render` joins to `chunks`, the first at frame row `row`, and returns how many lines they hold.
+	 * When the caller joins them without line sources (`withoutSources`), a child that renders as a plain `Container` adds
+	 * its own chunks instead of a joined copy, so the frame copies the lines of nested containers once, not once per level.
+	 */
+	protected renderLineChunks(
+		width: number,
+		row: number | undefined,
+		chunks: (readonly string[])[],
+		withoutSources: boolean,
+	): number {
+		// `handleMouse` reads the rows each child spans; the layout is rebuilt only from the first child whose rows moved.
+		const painted = this.mouseLayout?.width === width ? this.mouseLayout.children : undefined;
+		let layout: Array<{ component: Component; height: number }> | undefined;
+		let count = 0;
+		let lines = 0;
 		for (const child of this.children) {
-			let childLines: string[];
+			const first = chunks.length;
+			let height: number;
 			try {
-				childLines = renderAtFrameRow(child, width, row);
+				if (withoutSources && child instanceof Container && child.render === Container.prototype.render) {
+					height = child.renderLineChunks(width, row, chunks, true);
+				} else {
+					const childLines = renderAtFrameRow(child, width, row);
+					chunks.push(childLines);
+					height = childLines.length;
+				}
 			} catch (error) {
+				chunks.length = first;
 				logRenderErrorOnce(child, error);
 				const componentName = componentRenderErrorName(child);
 				// Focus ownership stays unchanged; render containment must not steal or clear focus implicitly.
-				childLines = [`[render error: ${componentName}]`];
+				chunks.push([`[render error: ${componentName}]`]);
+				height = 1;
 			}
-			mouseChildren.push({ component: child, height: childLines.length });
-			chunks.push(childLines);
-			if (row !== undefined) row += childLines.length;
+			const entry = painted?.[count];
+			if (layout === undefined && (entry === undefined || entry.component !== child || entry.height !== height)) {
+				layout = painted?.slice(0, count) ?? [];
+			}
+			layout?.push({ component: child, height });
+			count++;
+			lines += height;
+			if (row !== undefined) row += height;
 		}
-		this.mouseLayout = { width, children: mouseChildren };
-		return joinLineArrays(chunks);
+		if (layout !== undefined || painted?.length !== count) {
+			this.mouseLayout = { width, children: layout ?? painted?.slice(0, count) ?? [] };
+		}
+		return lines;
 	}
 }
 
@@ -959,6 +1031,16 @@ export function joinLineArrays(chunks: readonly (readonly string[])[]): string[]
 		batches.push(joinLineArrays(chunks.slice(start, start + JOIN_BATCH)));
 	}
 	return joinLineArrays(batches);
+}
+
+/** {@link joinLineArrays} without line sources, for a frame nothing reads them from. */
+function concatLines(chunks: readonly (readonly string[])[]): string[] {
+	if (chunks.length <= JOIN_BATCH) return ([] as string[]).concat(...chunks);
+	const batches: string[][] = [];
+	for (let start = 0; start < chunks.length; start += JOIN_BATCH) {
+		batches.push(concatLines(chunks.slice(start, start + JOIN_BATCH)));
+	}
+	return concatLines(batches);
 }
 
 /**
@@ -1070,6 +1152,10 @@ export abstract class TuiBase extends Container {
 	/** The frame this TUI last painted; a frame restored from another renderer is a different array. */
 	#paintedLines: string[] | undefined;
 	private previousRawLines: string[] = [];
+	/** Published unchanged rows of the frame being rendered, while no overlay or cursor marker removal changed them. */
+	#frameStableRows: StableRows | undefined;
+	/** The same rows of the held raw frame (`previousRawLines`). */
+	#heldStableRows: StableRows | undefined;
 	private previousImageScan: ImageLineScan | undefined;
 	/** Image presence the normalization pass already measured for the array it produced. */
 	private normalizedImageHint: ImageLineScan | undefined;
@@ -1094,6 +1180,9 @@ export abstract class TuiBase extends Container {
 	protected hardwareCursorRow = 0; // Actual terminal cursor row (may differ due to IME positioning)
 	private showHardwareCursor = process.env.PI_HARDWARE_CURSOR === "1";
 	private clearOnShrink = process.env.PI_CLEAR_ON_SHRINK === "1"; // Clear empty rows when content shrinks (default: off)
+	/** Read once: log every full redraw (`PI_DEBUG_REDRAW=1`) and dump every differential frame (`PI_TUI_DEBUG=1`). */
+	private readonly debugRedraw = process.env.PI_DEBUG_REDRAW === "1";
+	private readonly debugFrames = process.env.PI_TUI_DEBUG === "1";
 	protected maxLinesRendered = 0; // Track terminal's working area (max lines ever rendered)
 	protected previousViewportTop = 0; // Track previous viewport top for resize-aware cursor moves
 	protected fullRedrawCount = 0;
@@ -2499,10 +2588,13 @@ export abstract class TuiBase extends Container {
 		this.previousLines = lines;
 		this.#paintedLines = lines;
 		this.previousRawLines = rawLines;
+		this.#heldStableRows = this.#frameStableRows;
 	}
 
 	/** Releases this TUI's frame from the process total (stop/dispose resets the frame). */
 	private dropPreviousLines(): void {
+		this.#frameStableRows = undefined;
+		this.#heldStableRows = undefined;
 		if (this.previousLines.length === 0 && this.previousRawLines.length === 0 && this.frameLineBytes === 0) return;
 		this.setPreviousLines([], []);
 	}
@@ -2600,8 +2692,13 @@ export abstract class TuiBase extends Container {
 
 		const windowStart = Math.max(0, viewportTop - VIEWPORT_RENDER_OVERSCAN);
 		const windowEnd = Math.min(rawLines.length, viewportTop + height + VIEWPORT_RENDER_OVERSCAN);
+		const repeated = this.repeatedRawRows();
 		let firstRawChanged = -1;
 		for (let i = 0; i < rawLines.length; i++) {
+			if (repeated !== undefined && i === repeated.start) {
+				i = repeated.start + repeated.lines.length - 1;
+				continue;
+			}
 			if (rawLines[i] === this.previousRawLines[i]) {
 				continue;
 			}
@@ -2652,9 +2749,16 @@ export abstract class TuiBase extends Container {
 	private applyResizedLineResets(rawLines: string[]): NormalizedLinesResult {
 		const previousRaw = this.previousRawLines;
 		const sharedLength = Math.min(rawLines.length, previousRaw.length);
+		const repeated = this.repeatedRawRows();
 		let firstRawChanged = 0;
-		while (firstRawChanged < sharedLength && rawLines[firstRawChanged] === previousRaw[firstRawChanged]) {
-			firstRawChanged++;
+		while (firstRawChanged < sharedLength) {
+			if (repeated !== undefined && firstRawChanged === repeated.start) {
+				firstRawChanged += repeated.lines.length;
+			} else if (rawLines[firstRawChanged] === previousRaw[firstRawChanged]) {
+				firstRawChanged++;
+			} else {
+				break;
+			}
 		}
 		const previousHadImage = this.previousLinesHaveImage();
 		const lines = this.previousLines.slice(0, firstRawChanged);
@@ -2684,7 +2788,30 @@ export abstract class TuiBase extends Container {
 		};
 	}
 
-	private collectKittyImageIds(lines: string[]): Set<number> {
+	/**
+	 * Rows of this frame that equal the held raw frame without a comparison: both placed the same published array at the
+	 * same frame row.
+	 */
+	private repeatedRawRows(): StableRows | undefined {
+		const current = this.#frameStableRows;
+		const held = this.#heldStableRows;
+		if (current === undefined || held === undefined || current.lines !== held.lines || current.start !== held.start) {
+			return undefined;
+		}
+		return current;
+	}
+
+	/**
+	 * Kitty image ids in the committed frame. Only an image line can carry one: the id parser needs the `\x1b_G` prefix
+	 * `isImageLine` matches. Whether the frame has an image line is known from its normalization, so a frame without one
+	 * is not scanned.
+	 */
+	private collectKittyImageIds(): Set<number> {
+		const lines = this.previousLines;
+		if (!this.previousLinesHaveImage()) {
+			recordKittyImageScanStats(0);
+			return new Set();
+		}
 		recordKittyImageScanStats(lines.length);
 		const ids = new Set<number>();
 		for (const line of lines) {
@@ -2751,7 +2878,7 @@ export abstract class TuiBase extends Container {
 		for (let i = start; i <= end; i++) {
 			scannedLines += 1;
 			const line = lines[i] ?? "";
-			if (isImageLine(line) || extractKittyImageIds(line).length > 0) {
+			if (isImageLine(line)) {
 				recordKittyImageScanStats(scannedLines);
 				return true;
 			}
@@ -2789,6 +2916,7 @@ export abstract class TuiBase extends Container {
 		cursorPos: { row: number; col: number } | null,
 		width: number,
 		height: number,
+		unchangedPrefix: number,
 	): void {
 		let buffer = TUI.FRAME_BEGIN;
 		const regionTop = 0;
@@ -2821,8 +2949,8 @@ export abstract class TuiBase extends Container {
 		this.cursorRow = Math.max(0, newLines.length - 1);
 		this.maxLinesRendered = Math.max(this.maxLinesRendered, newLines.length);
 		this.previousViewportTop = plan.viewportTop;
-		this.setPreviousLines(newLines, rawLines);
-		this.previousKittyImageIds = this.collectKittyImageIds(newLines);
+		this.setPreviousLines(newLines, rawLines, unchangedPrefix);
+		this.previousKittyImageIds = this.collectKittyImageIds();
 		this.previousWidth = width;
 		this.previousHeight = height;
 		this.placementEpoch++;
@@ -2864,7 +2992,7 @@ export abstract class TuiBase extends Container {
 		this.maxLinesRendered = newLines.length;
 		this.previousViewportTop = Math.max(0, bufferLength - height);
 		this.setPreviousLines(newLines, rawLines);
-		this.previousKittyImageIds = this.collectKittyImageIds(newLines);
+		this.previousKittyImageIds = this.collectKittyImageIds();
 		this.previousWidth = width;
 		this.previousHeight = height;
 		this.placementEpoch++;
@@ -2924,7 +3052,7 @@ export abstract class TuiBase extends Container {
 		this.maxLinesRendered = newLines.length;
 		this.previousViewportTop = Math.max(0, lastRow + 1 - height);
 		this.setPreviousLines(newLines, rawLines);
-		this.previousKittyImageIds = this.collectKittyImageIds(newLines);
+		this.previousKittyImageIds = this.collectKittyImageIds();
 		this.previousWidth = width;
 		this.previousHeight = height;
 		this.placementEpoch++;
@@ -2971,7 +3099,7 @@ export abstract class TuiBase extends Container {
 		this.maxLinesRendered = newLines.length;
 		this.previousViewportTop = viewportTop;
 		this.setPreviousLines(newLines, rawLines);
-		this.previousKittyImageIds = this.collectKittyImageIds(newLines);
+		this.previousKittyImageIds = this.collectKittyImageIds();
 		this.previousWidth = width;
 		this.previousHeight = height;
 		this.placementEpoch++;
@@ -3104,11 +3232,22 @@ export abstract class TuiBase extends Container {
 		renderFrame.mode = this.mode;
 		renderFrame.rows = height;
 		let newLines: string[];
+		let stableRows: StableRows | undefined;
 		try {
-			newLines = renderAtFrameRow(this, width, 0);
+			if (this.render === Container.prototype.render) {
+				// The frame's lines reach only this renderer, which reads no line sources, so they are joined without them.
+				const chunks: (readonly string[])[] = [];
+				this.renderLineChunks(width, 0, chunks, true);
+				newLines = concatLines(chunks);
+				stableRows = publishedStableRows(chunks);
+			} else {
+				newLines = renderAtFrameRow(this, width, 0);
+			}
 		} finally {
 			renderFrame.scrollbackRows = 0;
 			renderFrame.mode = undefined;
+			renderFrame.stableOutput = undefined;
+			renderFrame.stableLines = undefined;
 		}
 
 		// Composite overlays into the rendered lines (before differential compare)
@@ -3118,6 +3257,15 @@ export abstract class TuiBase extends Container {
 
 		// Extract cursor position before applying line resets (marker must be found first)
 		const cursorPos = this.extractCursorPosition(newLines, height);
+		// Published rows still hold their array's lines unless an overlay or the cursor marker's removal changed them.
+		this.#frameStableRows =
+			stableRows !== undefined &&
+			this.overlayStack.length === 0 &&
+			(cursorPos === null ||
+				cursorPos.row < stableRows.start ||
+				cursorPos.row >= stableRows.start + stableRows.lines.length)
+				? stableRows
+				: undefined;
 
 		const rawLines = newLines;
 		const normalizedLines = this.applyViewportLineResets(
@@ -3192,15 +3340,14 @@ export abstract class TuiBase extends Container {
 			const bufferLength = Math.max(height, newLines.length);
 			this.previousViewportTop = Math.max(0, bufferLength - height);
 			this.setPreviousLines(newLines, rawLines);
-			this.previousKittyImageIds = this.collectKittyImageIds(newLines);
+			this.previousKittyImageIds = this.collectKittyImageIds();
 			this.previousWidth = width;
 			this.previousHeight = height;
 			this.noteFullRender(clear);
 		};
 
-		const debugRedraw = process.env.PI_DEBUG_REDRAW === "1";
 		const logRedraw = (reason: string): void => {
-			if (!debugRedraw) return;
+			if (!this.debugRedraw) return;
 			const logPath = path.join(this.logDirectory, "pi-debug.log");
 			const msg = `[${new Date().toISOString()}] fullRender: ${reason} (prev=${this.previousLines.length}, new=${newLines.length}, height=${height})\n`;
 			fs.mkdirSync(path.dirname(logPath), { recursive: true });
@@ -3335,7 +3482,15 @@ export abstract class TuiBase extends Container {
 		}
 
 		if (insertScrollPlan) {
-			this.renderViewportInsertScroll(insertScrollPlan, newLines, rawLines, cursorPos, width, height);
+			this.renderViewportInsertScroll(
+				insertScrollPlan,
+				newLines,
+				rawLines,
+				cursorPos,
+				width,
+				height,
+				Math.min(unchangedPrefix, newLines.length, this.previousLines.length),
+			);
 			return;
 		}
 
@@ -3380,8 +3535,12 @@ export abstract class TuiBase extends Container {
 			} else {
 				this.positionHardwareCursor(cursorPos, newLines.length);
 			}
-			this.setPreviousLines(newLines, rawLines);
-			this.previousKittyImageIds = this.collectKittyImageIds(newLines);
+			this.setPreviousLines(
+				newLines,
+				rawLines,
+				Math.min(unchangedPrefix, newLines.length, this.previousLines.length),
+			);
+			this.previousKittyImageIds = this.collectKittyImageIds();
 			this.previousWidth = width;
 			this.previousHeight = height;
 			this.previousViewportTop = prevViewportTop;
@@ -3518,7 +3677,7 @@ export abstract class TuiBase extends Container {
 				this.maxLinesRendered = Math.max(this.maxLinesRendered, newLines.length);
 				this.previousViewportTop = viewportTop;
 				this.setPreviousLines(newLines, rawLines);
-				this.previousKittyImageIds = this.collectKittyImageIds(newLines);
+				this.previousKittyImageIds = this.collectKittyImageIds();
 				this.previousWidth = width;
 				this.previousHeight = height;
 				return;
@@ -3701,7 +3860,7 @@ export abstract class TuiBase extends Container {
 
 		buffer = this.finishFrame(buffer, cursorPos, newLines.length, finalCursorRow);
 
-		if (process.env.PI_TUI_DEBUG === "1") {
+		if (this.debugFrames) {
 			const debugDir = path.join(os.tmpdir(), "tui");
 			fs.mkdirSync(debugDir, { recursive: true });
 			const debugPath = path.join(debugDir, `render-${Date.now()}-${Math.random().toString(36).slice(2)}.log`);
@@ -3744,7 +3903,7 @@ export abstract class TuiBase extends Container {
 
 		this.setPreviousLines(newLines, rawLines, Math.min(unchangedPrefix, newLines.length, this.previousLines.length));
 		if (needsKittyImageExpansion) {
-			this.previousKittyImageIds = this.collectKittyImageIds(newLines);
+			this.previousKittyImageIds = this.collectKittyImageIds();
 		}
 		this.previousWidth = width;
 		this.previousHeight = height;
