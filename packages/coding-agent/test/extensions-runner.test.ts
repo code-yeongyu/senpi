@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { DEFAULT_COMPACTION_SETTINGS } from "../src/core/compaction/index.ts";
 import { createEventBus } from "../src/core/event-bus.ts";
+import type { ExtensionHandlerStall } from "../src/core/extensions/handler-budget.ts";
 import {
 	createExtensionRuntime,
 	discoverAndLoadExtensions,
@@ -2137,6 +2138,106 @@ describe("ExtensionRunner", () => {
 			await runner.emit({ type: "agent_end", messages: [] });
 
 			expect(calls).toEqual(["A", "B", "A", "C"]);
+		});
+	});
+
+	describe("lifecycle dispatch", () => {
+		async function loadLifecycleRunner(factory: ExtensionFactory) {
+			const runtime = createExtensionRuntime();
+			const extension = await loadExtensionFromFactory(
+				factory,
+				tempDir,
+				createEventBus(),
+				runtime,
+				"<lifecycle-ext>",
+			);
+			return new ExtensionRunner([extension], runtime, tempDir, sessionManager, modelRegistry);
+		}
+
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it("settles a lifecycle emit no handler takes before a promise chain started after it, with no result", async () => {
+			// given an extension that handles turn_start only
+			const runner = await loadLifecycleRunner((pi) => {
+				pi.on("turn_start", () => {});
+			});
+			const order: string[] = [];
+
+			// when agent_end is emitted and a promise chain starts right after it
+			const emitted = runner.emit({ type: "agent_end", messages: [] }).then((result) => {
+				order.push(`emit ${String(result)}`);
+			});
+			const chain = Promise.resolve()
+				.then(() => order.push("chain 1"))
+				.then(() => order.push("chain 2"));
+			await Promise.all([emitted, chain]);
+
+			// then the emit had settled when it returned: its continuation ran first, with no result
+			expect(order).toEqual(["emit undefined", "chain 1", "chain 2"]);
+		});
+
+		it("settles a forwarded session_before_* event no accepted extension takes with no result, before a later chain", async () => {
+			// given a handler that would cancel the switch, outside the forwarded extensions
+			const runner = await loadLifecycleRunner((pi) => {
+				pi.on("session_before_switch", () => ({ cancel: true }));
+			});
+			const order: string[] = [];
+
+			// when a hosted loop forwards session_before_switch to no extension of this hand
+			const forwarded = runner
+				.emitForwardedLoopEvent({ type: "session_before_switch", reason: "new" }, () => false)
+				.then((result) => {
+					order.push(`forwarded ${String(result)}`);
+				});
+			const chain = Promise.resolve().then(() => order.push("chain 1"));
+			await Promise.all([forwarded, chain]);
+
+			// then nothing cancelled it and it settled before the chain
+			expect(order).toEqual(["forwarded undefined", "chain 1"]);
+		});
+
+		it("skips a handler that releases its own turn's wait, runs the next one, and leaves no budget timer", async () => {
+			// given a 100 ms warn and 200 ms cap, and an agent_end handler that stops its turn's waits and never settles
+			const calls: string[] = [];
+			const stop: { turn?: () => void } = {};
+			const runner = await loadLifecycleRunner((pi) => {
+				pi.on("agent_end", () => {
+					calls.push("A");
+					stop.turn?.();
+					return new Promise<void>(() => {});
+				});
+				pi.on("agent_end", () => {
+					calls.push("B");
+				});
+			});
+			stop.turn = () => runner.releaseHeldHandlers(7);
+			const stalls: ExtensionHandlerStall[] = [];
+			runner.setEventHandlerBudget(
+				() => ({ warnMs: 100, timeoutMs: 200 }),
+				(stall) => stalls.push(stall),
+				() => 7,
+			);
+			const errors: ExtensionError[] = [];
+			runner.onError((error) => errors.push(error));
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+
+			// when agent_end is emitted and the budget would have run out
+			await runner.emit({ type: "agent_end", messages: [] });
+			await vi.advanceTimersByTimeAsync(250);
+
+			// then the release skipped A at once, B ran, and no budget timer waits on A
+			expect(calls).toEqual(["A", "B"]);
+			expect(errors).toEqual([
+				expect.objectContaining({
+					extensionPath: "<lifecycle-ext>",
+					event: "agent_end",
+					error: "handler released when the turn was stopped",
+				}),
+			]);
+			expect(stalls.map(({ stage, elapsedMs }) => `${stage} ${elapsedMs}`)).toEqual(["released 0"]);
+			expect(vi.getTimerCount()).toBe(0);
 		});
 	});
 

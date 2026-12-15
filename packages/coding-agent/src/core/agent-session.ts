@@ -1651,7 +1651,8 @@ export class AgentSession {
 	private readonly _unfollowProviderAccountChanges: () => void;
 	private _unsubscribeSettingsSource?: () => void;
 	private _unregisterMemoryReport: () => void = () => {};
-	private _eventListeners: AgentSessionEventListener[] = [];
+	/** Replaced by every subscribe and unsubscribe, never changed in place, so `_emit` iterates it without a copy. */
+	private _eventListeners: readonly AgentSessionEventListener[] = [];
 	private readonly _structuredLane: StructuredSessionLane;
 	private _agentEventQueue: Promise<void> = Promise.resolve();
 	/** What `_agentEventQueue` still holds, so a tool call stalled behind it can say what it waits on (senpi#6189). */
@@ -3531,18 +3532,15 @@ export class AgentSession {
 					? {
 							...event,
 							message,
-							assistantMessageEvent: {
-								...event.assistantMessageEvent,
-								...("error" in event.assistantMessageEvent ? { error: message } : {}),
-								...("partial" in event.assistantMessageEvent ? { partial: message } : {}),
-							},
+							assistantMessageEvent: withDescribedMessage(event.assistantMessageEvent, message),
 						}
 					: { ...event, message };
 		}
 		carryRecovery(produced, event);
 		// The canonical projection goes first: its acceptance unit waits for this event's legacy record (senpi#4272).
 		if (this._structuredLane.active) this._structuredLane.emitEvent(event, captureSource);
-		for (const l of [...this._eventListeners]) {
+		// The listeners registered when this emit started: subscribing or unsubscribing during it replaces the list.
+		for (const l of this._eventListeners) {
 			l(event);
 		}
 	}
@@ -5501,7 +5499,7 @@ export class AgentSession {
 	 * Multiple listeners can be added. Returns unsubscribe function for this listener.
 	 */
 	subscribe(listener: AgentSessionEventListener): () => void {
-		this._eventListeners.push(listener);
+		this._eventListeners = [...this._eventListeners, listener];
 		if (this._resumeCompactionRequirement !== undefined) {
 			listener({
 				type: "resume_compaction_required",
@@ -5521,7 +5519,7 @@ export class AgentSession {
 		return () => {
 			const index = this._eventListeners.indexOf(listener);
 			if (index !== -1) {
-				this._eventListeners.splice(index, 1);
+				this._eventListeners = this._eventListeners.toSpliced(index, 1);
 			}
 		};
 	}
@@ -16830,4 +16828,11 @@ function describeExhaustedFailures(event: FallbackExhaustedEvent, currentProvide
 		lastError: describe(event.lastError, currentProvider),
 		...(failures === undefined || primaryError === undefined ? {} : { failures, primaryError }),
 	};
+}
+
+// The update's own `error` or `partial` follows the described message. A streamed delta, which has `partial` and no
+// `error`, gets its copy from one literal with no temporary object.
+function withDescribedMessage(update: AssistantMessageEvent, message: AssistantMessage): AssistantMessageEvent {
+	if ("error" in update) return { ...update, error: message, ...("partial" in update ? { partial: message } : {}) };
+	return "partial" in update ? { ...update, partial: message } : { ...update };
 }

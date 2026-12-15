@@ -1714,6 +1714,12 @@ export class ExtensionRunner {
 	): Promise<SessionBeforeEventResult | undefined> {
 		const all = this.handlerEntries(event.type);
 		const entries = only === undefined ? all : all.filter((entry) => only(entry.path));
+		if (entries.length === 0) {
+			// An empty walk settles before it returns, so a settled promise keeps the emission's microtask timing. The
+			// budget is still resolved, so an invalid setting is reported at the same emission.
+			this.resolveEventHandlerBudget();
+			return Promise.resolve(undefined);
+		}
 		let result: SessionBeforeEventResult | undefined;
 		return this.walkHandlers<SessionBeforeEventResult | undefined>({
 			event: event.type,
