@@ -487,8 +487,13 @@ jobs:
 
       - name: Configure git identity
         run: |
-          git config --global user.name "YeonGyu-Kim"
-          git config --global user.email "code.yeon.gyu@gmail.com"
+          if [ "$GITHUB_ACTOR" = doribot-ai ]; then
+            git config --global user.name "Dori"
+            git config --global user.email "369282262+doribot-ai@users.noreply.github.com"
+          else
+            git config --global user.name "YeonGyu-Kim"
+            git config --global user.email "code.yeon.gyu@gmail.com"
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
