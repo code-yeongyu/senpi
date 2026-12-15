@@ -5111,8 +5111,9 @@ for settlement. The turn survives even when its original owner disconnected befo
 attacher released. The released hold immediately loses mutation and close authorization.
 A retained session remains live at zero attachments. `close_session` remains the destructive release.
 When the last attachment of a non-retained session leaves by disconnect or `release_attachment`,
-the host emits `session_closed` with reason `last_detach` once the handle ends. Matching subscribers
-receive `session_status` with `status: "closed"`, the same reason and zero attachments. This does
+the host sends `session_closed` with reason `last_detach` to matching interactive-session subscribers,
+not to unrelated connections. Matching subscribers receive `session_status` with `status: "closed"`,
+the same reason and zero attachments. This does
 not retire the transcript: `open_session { sessionPath }` can reopen saved history under a new handle.
 An unattached caller cannot release another connection's hold: a connection with no hold on that
 session receives `session_not_attached` with `errorData: { reason: "not_attached" }`. These

@@ -10,6 +10,8 @@ it.each(["disconnect", "release_attachment"])(
 		await using host = await statusHost();
 		const owner = host.client("owner");
 		const observer = host.client("observer");
+		const unrelated = host.client("unrelated");
+		const filtered = host.client("filtered");
 		const history = SessionManager.create(host.cwd, host.agentDir);
 		const durableSessionId = history.getSessionId();
 		const sessionPath = history.getSessionFile();
@@ -22,6 +24,7 @@ it.each(["disconnect", "release_attachment"])(
 		const open = { type: "open_session", cwd: host.cwd, sessionPath };
 		const { sessionId } = opened(await owner.request(open), 0);
 		const sub = dataOf(await observer.request({ type: "subscribe_sessions", sessions: "all" }));
+		dataOf(await filtered.request({ type: "subscribe_sessions", sessions: { ids: ["rpc-other"] } }));
 		expect(sub.snapshot).toMatchObject([{ sessionId, durableSessionId, status: "idle", attachments: 1 }]);
 
 		if (how === "disconnect") await host.drop(owner.name);
@@ -46,6 +49,10 @@ it.each(["disconnect", "release_attachment"])(
 		const closed = observer.inbox.filter((r) => r.type === "session_closed" && r.sessionId === sessionId);
 		expect(closed).toMatchObject([{ reason: "last_detach" }]);
 		expect(observer.inbox.indexOf(closed[0])).toBeLessThan(observer.inbox.indexOf(changes[0]));
+		// #8732: another connection's final detach must not change an independent session's event stream.
+		for (const peer of [unrelated, filtered]) {
+			expect(peer.inbox.filter((r) => r.type === "session_closed" || r.type === "session_status")).toEqual([]);
+		}
 		expect([...owner.inbox, ...observer.inbox].some((r) => r.command === "close_session")).toBe(false);
 
 		const reopened = opened(await observer.request(open), 1);
