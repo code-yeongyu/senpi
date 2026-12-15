@@ -1,5 +1,24 @@
 # changes
 
+## 2026-12-15 - The streaming apply_patch preview reads only the visible tail (senpi#8785, oh-my-openagent#16922)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/streaming-render.ts` computes each file's diff row count and its last 12 rows without re-splitting or re-mapping the file's whole body: an added file's non-empty line count resumes from where the previous delta stopped, its tail is read backwards from the end, and an update hunk's tail is read from its last chunks. The rendered box is unchanged.
+- `packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/types.ts` adds `streamingAddedLineCounts` to the render state, which holds that per-file scan position.
+
+### Why
+
+- Every streamed delta re-renders the preview, so a whole-body pass per delta made a long patch cost O(n^2) over the stream.
+
+### Why an extension could not handle it
+
+- The builtin extension owns this renderer.
+
+### Expected merge conflict zones
+
+- LOW: `formatStreamingHunks` and its helpers in `streaming-render.ts`.
+
 ## 2026-12-05 - Declare the target for apply_patch error propagation (#8087)
 
 ### What changed

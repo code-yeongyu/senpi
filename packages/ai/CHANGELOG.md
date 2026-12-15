@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.15-7] - 2026-12-15
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`amazon-bedrock`, `azure-openai-responses`, `baseten`, `fireworks`, `github-copilot`, `huggingface`, `nvidia`, `openai`, `opencode`, `opencode-go`, `opengateway`, `openrouter`, `radius`, `together`, `venice`, `vercel-ai-gateway`, `zai`).
 
 ### Fixed
 

@@ -1,3 +1,40 @@
+## 2026-12-15 - Default Radius to a model its catalog serves (senpi#8786)
+
+### What changed
+
+- `packages/coding-agent/src/core/model-resolver.ts` sets `defaultModelPerProvider.radius` to `claude-opus-5-5` instead of `balanced`.
+
+### Why
+
+- The model catalog refresh (senpi#8508) drops Radius's router aliases `balanced`, `cheap` and `precise`, so the old default no longer existed in the catalog.
+
+### Why an extension could not handle it
+
+- The per-provider default model table is core resolver data.
+
+### Expected merge conflict zones
+
+- The Radius entry of `defaultModelPerProvider`.
+
+## 2026-12-15 - The synchronous boundary check reads roles only (senpi#8783)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_sessionCanContinue()` reads the roles of the branch structure's projection through `llmContextRoles()` instead of running it through `convertToLlm()`; `_boundaryCanContinue()` takes those roles, and `_buildBoundaryContext()` passes the roles of the messages it converted.
+- `packages/coding-agent/src/core/llm-context-roles.ts` (new): `llmContextRoles()` returns the roles of the messages `convertToLlm` keeps (the same exclusions, role mapping and failed-turn drop), reading roles, stop reasons and tool call ids only.
+
+### Why
+
+- `packages/coding-agent/src/core/agent-session.ts`: senpi#8783: the structure of a reopened session holds skeletons (page tokens, bodiless assistant parts), and `convertToLlm` ran every body converter over them; before senpi#8725 that threw on the first message after resuming a large session (senpi#8722).
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/agent-session.ts` owns the boundary continuation check of every session.
+
+### Expected merge conflict zones
+
+- LOW: `_buildBoundaryContext`, `_sessionCanContinue` and `_boundaryCanContinue` in `packages/coding-agent/src/core/agent-session.ts`.
+
 ## 2026-12-15 - Sign-out aborts coding-agent requests on the signed-out account (senpi#8391)
 
 ### What changed

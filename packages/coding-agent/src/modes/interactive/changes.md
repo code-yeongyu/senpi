@@ -1,3 +1,22 @@
+## 2026-12-15 - Tool cards build the generic fallback only when it is shown (senpi#8785, oh-my-openagent#16922)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/tool-execution-renderer.ts` passes the call and result fallbacks as factories and builds them only when there is no renderer or the renderer fails.
+- `packages/coding-agent/src/modes/interactive/components/tool-renderer-boundary.ts` takes a fallback factory and builds the fallback on the first render after the wrapped component fails.
+
+### Why
+
+- The call fallback serializes and re-parses the whole tool arguments, and it was built on every call render, which runs on every streamed argument delta. For a long streamed tool call that was a whole-input pass per delta.
+
+### Why an extension could not handle it
+
+- The tool card render path is core interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: `renderCall`, `renderResult` and `addRendererComponent` in `tool-execution-renderer.ts`; the `ToolRendererBoundary` constructor.
+
 ## 2026-12-15 - The transcript reuses its painted prefix, window and projection instead of walking its whole history each frame (senpi#8770)
 
 ### What changed

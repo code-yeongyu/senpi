@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.15-7] - 2026-12-15
 
 ### Breaking Changes
 
@@ -9,6 +9,9 @@
 ### Changed
 
 ### Fixed
+
+- The boundary continuation check no longer runs a reopened session's content-free structure through the model-message converter ([#8784](https://github.com/code-yeongyu/senpi/pull/8784))
+- Streaming a long tool call, such as a large `apply_patch`, no longer re-serializes the whole arguments and re-splits the whole patch on every delta; the TUI's CPU and memory now grow linearly with the patch ([#8785](https://github.com/code-yeongyu/senpi/pull/8785))
 
 ### Removed
 
