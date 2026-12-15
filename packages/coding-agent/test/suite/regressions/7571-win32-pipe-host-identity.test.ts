@@ -128,17 +128,26 @@ async function pipeExchange(logical: string, frame: Wire, sendSecret: boolean): 
 	return result;
 }
 
-/** The DACL of `dir` and this process's user SID, read through the OS rather than through the code under test. */
-async function directoryAcl(dir: string): Promise<{ readonly user: string; readonly sddl: string }> {
-	const script = `$u=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $a=(Get-Acl -LiteralPath '${dir.replaceAll("'", "''")}').Sddl; "$u|$a"`;
+/**
+ * The access rules of `dir` as resolved SIDs, whether they are protected from inheritance, and this process's user SID,
+ * read through the OS rather than through the code under test. SDDL would print a well-known account by its alias.
+ */
+async function directoryAcl(
+	dir: string,
+): Promise<{ readonly user: string; readonly protectedRules: boolean; readonly rules: string[] }> {
+	const script = [
+		`$acl = Get-Acl -LiteralPath '${dir.replaceAll("'", "''")}'`,
+		'$rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { "$($_.AccessControlType):$($_.IdentityReference.Value):$($_.IsInherited)" }',
+		"\"$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)|$($acl.AreAccessRulesProtected)|$($rules -join ',')\"",
+	].join("; ");
 	const { stdout } = await promisify(execFile)("powershell.exe", [
 		"-NoProfile",
 		"-NonInteractive",
 		"-Command",
 		script,
 	]);
-	const [user = "", sddl = ""] = stdout.trim().split("|");
-	return { user, sddl };
+	const [user = "", protectedRules = "", rules = ""] = stdout.trim().split("|");
+	return { user, protectedRules: protectedRules === "True", rules: rules.split(",").filter(Boolean) };
 }
 
 /** The host's proof, its key record in an owner-only directory, and both transition paths of the pipe. */
@@ -150,20 +159,6 @@ async function expectProvingPipeHost(agentDir: string, logical: string): Promise
 	expect(launchId).toMatch(RPC_LAUNCH_ID);
 	const keys = join(agentDir, "rpc", "keys");
 	expect(existsSync(join(keys, String(launchId)))).toBe(true);
-	const { user, sddl } = await directoryAcl(keys);
-	const dacl = sddl.slice(sddl.indexOf("D:"));
-	// Protected (no inherited entry) and granting only this user and SYSTEM: the 0700 of a Windows directory.
-	expect(dacl).toMatch(/^D:P/);
-	const trustees = [...dacl.matchAll(/\((\w+);[^;]*;[^;]*;[^;]*;[^;]*;([^)]+)\)/g)].map(([, type, sid]) => [
-		type,
-		sid,
-	]);
-	expect(trustees.sort()).toEqual(
-		[
-			["A", "SY"],
-			["A", user],
-		].sort(),
-	);
 
 	// Transition: a client of an earlier release still sends the secret first, and is still served.
 	expect(await pipeExchange(logical, { id: "legacy", type: "get_protocol_info", observe: true }, true)).toMatchObject({
@@ -176,6 +171,11 @@ async function expectProvingPipeHost(agentDir: string, logical: string): Promise
 		success: false,
 		errorCode: "auth_required",
 	});
+
+	// Protected (no inherited rule) and allowing only this user and SYSTEM: the 0700 of a Windows directory.
+	const acl = await directoryAcl(keys);
+	expect(acl.protectedRules).toBe(true);
+	expect(acl.rules.sort()).toEqual([`Allow:${acl.user}:False`, "Allow:S-1-5-18:False"].sort());
 }
 
 describe.runIf(process.platform === "win32")("Windows pipe endpoints prove the host's launch (#7571)", () => {
