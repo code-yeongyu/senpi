@@ -674,6 +674,8 @@ type AgentSessionAgentEndEvent = Extract<AgentEvent, { type: "agent_end" }> & {
 	abortCause?: AgentAbortCause;
 };
 
+type AgentMessageEndEvent = Extract<AgentEvent, { type: "message_end" }>;
+
 function withProviderFailure(
 	event: AgentSessionAgentEndEvent,
 	selected: SelectedModel | undefined,
@@ -905,6 +907,18 @@ export type AgentSessionEvent =
 			failures?: FallbackRungFailure[];
 			/** Rungs this turn's walk could not switch to (senpi#3447), each with the guard's reason and numbers. */
 			refusals?: readonly FallbackRungRefusal[];
+	  }
+	| {
+			/**
+			 * A usage limit or spent account ended the turn and no fallback chain governs the model (none configured,
+			 * an empty chain, or `modelFallback` off), so every later turn fails the same way until the limit resets or
+			 * the model is changed (senpi#8758).
+			 */
+			type: "retry_fallback_unavailable";
+			model: string;
+			error: string;
+			/** Epoch ms the provider named for the reset, when it named one. */
+			resetAt?: number;
 	  }
 	| ModelConfigErrorEvent
 	| {
@@ -1644,12 +1658,17 @@ export class AgentSession {
 	private readonly _agentEventQueueLedger = new PendingQueueLedger();
 	private readonly _lifecycleEvents = new LifecycleEventSequencer<AgentSessionEvent>();
 	/**
-	 * Exact message objects whose message_end persistence is still queued.
+	 * Exact message objects whose message_end persistence is still queued, each with that event, in emission order.
 	 * Agent core appends messages to agent.state.messages before emitting
 	 * message_end; until that event settles on _agentEventQueue, compaction must
 	 * treat these identities as pending persistence, never as stale or droppable.
 	 */
-	private readonly _messageEndsAwaitingPersistence = new Set<AgentMessage>();
+	private readonly _messageEndsAwaitingPersistence = new Map<AgentMessage, AgentMessageEndEvent>();
+	/**
+	 * Message ends `persistPendingMessageEnds()` persisted before a quit exits: their queued processing still delivers
+	 * them, without persisting them again.
+	 */
+	private readonly _messageEndsPersistedAtExit = new WeakSet<AgentMessage>();
 	/** Settles once the queued message_end processing (persistence included) of that exact message has run. */
 	private readonly _messageEndPersistence = new WeakMap<AgentMessage, Promise<void>>();
 	private _isAgentRunActive = false;
@@ -1709,6 +1728,12 @@ export class AgentSession {
 	private readonly _carrierJoiners = new Map<string, number>();
 	/** Call keys minted with a bridge-started call's execution start (RULING-127 (b), senpi#5374). */
 	private readonly _bridgedCallKeys = new BridgedCallKeys();
+	/**
+	 * Queued agent events `_bridgedCallKeys` has not observed yet, in emission order. Processing observes each one before
+	 * emitting it; `persistPendingMessageEnds()` observes them ahead of processing, through each message end it persists,
+	 * so every event is observed once and a persisted call key is the key its live event carries.
+	 */
+	private readonly _bridgeObservationBacklog: AgentEvent[] = [];
 	private _resumeSettlement: Promise<void> = Promise.resolve();
 	private readonly _engineTurnRelease = new EngineTurnRelease();
 	private readonly _engineTurnInput: EngineTurnInput;
@@ -3434,6 +3459,19 @@ export class AgentSession {
 		this._emitEntryAppended(entry.id);
 	}
 
+	/**
+	 * A usage limit or spent account ended the turn and no fallback chain governs the model, so every later turn fails
+	 * the same way: report it as a session event and a warn line instead of only a debug `no_chain` (senpi#8758).
+	 */
+	private _emitFallbackUnavailable(message: AssistantMessage): void {
+		const error = message.errorMessage ?? "";
+		if (!this.model || (usageLimitScope(error) === undefined && !isBillingErrorMessage(error))) return;
+		const model = `${this.model.provider}/${this.model.id}`;
+		const resetAt = limitResetAt(message, this._fallbackWallNow());
+		this._retryFallback.noteUnavailable(model);
+		this._emit({ type: "retry_fallback_unavailable", model, error, ...(resetAt === undefined ? {} : { resetAt }) });
+	}
+
 	private _emitFallbackExhausted(chainKey: string, lastError: string): void {
 		const failures = [...this._fallbackTurnFailures];
 		const primaryError = failures[0];
@@ -3458,6 +3496,11 @@ export class AgentSession {
 			this.refreshLifecycle();
 		this._logSessionEvent(event);
 		if (event.type === "retry_fallback_exhausted") this._runFallbackExhausted = true;
+		// Nothing can take the turn, so the run settles as exhausted on a limit: a goal waits for the reset (senpi#8758).
+		if (event.type === "retry_fallback_unavailable") {
+			this._runFallbackExhausted = true;
+			this._runLimitFailure = true;
+		}
 		if (event.type === "entry_appended") {
 			event = { ...event, entry: describeUsageLimitEntry(event.entry) };
 		}
@@ -4231,12 +4274,13 @@ export class AgentSession {
 				this._emitServerFallbackAborted(event.message);
 			}
 
-			pendingMessage = event.type === "message_end" ? event.message : undefined;
-			if (pendingMessage !== undefined) {
-				this._messageEndsAwaitingPersistence.add(pendingMessage);
+			if (event.type === "message_end") {
+				pendingMessage = event.message;
+				this._messageEndsAwaitingPersistence.set(pendingMessage, event);
 			}
 		}, (held) => this._emit(held));
 		const pendingEnd = pendingMessage;
+		this._bridgeObservationBacklog.push(queuedEvent);
 
 		const deliverThenProcess = (): Promise<void> => {
 			this._lifecycleEvents.release(heldLifecycle, (held) => this._emit(held));
@@ -4667,16 +4711,9 @@ export class AgentSession {
 				: event.type === "message_update"
 					? withResolvedToolName(event, (name) => this.resolveToolCallName(name))
 					: event;
-		let consumedEntry: string | undefined;
-		if (event.type === "message_end") {
-			try {
-				consumedEntry = this._lifecycleBinding.consumedEntry(event.message);
-			} catch (error) {
-				this._transcriptWriteFailures.record(event.message, error);
-			}
-		}
+		const consumedEntry = event.type === "message_end" ? this._lifecycleEntryOf(event.message) : undefined;
 		this._recoveryIdentity?.hint(event, consumedEntry);
-		this._bridgedCallKeys.observe(event);
+		this._observeBridgedCallsThrough(event);
 		this._emit(carryRecovery(event, sessionEvent), event);
 		if (event.type === "agent_end") {
 			if (this._abortProvenance.takeLateUserJoin()) await this._emitSessionAbort();
@@ -4689,54 +4726,8 @@ export class AgentSession {
 		// Handle session persistence
 		if (event.type === "message_end") {
 			this._observeEngineTurnMessage(event.message);
-			let entryId: string | undefined;
-			try {
-				const refusal = this._transcriptWriteFailures.refusal(event.message);
-				if (refusal) throw refusal.error;
-				// Check if this is a custom message from extensions
-				if (event.message.role === "custom") {
-					// Persist as CustomMessageEntry
-					entryId =
-						consumedEntry ??
-						this.sessionManager.appendCustomMessageEntry(
-							event.message.customType,
-							event.message.content,
-							event.message.display,
-							event.message.details,
-							{ recoveryOwner: recoveryCarrier(event) },
-						);
-					this._incrementMessageRevision();
-					this.externalAdmission.observePersisted(event.message);
-					this._recordWrittenTicket(event.message, entryId);
-					this._takePersistWatcher(event.message)?.persisted(entryId);
-				} else if (
-					event.message.role === "user" ||
-					event.message.role === "assistant" ||
-					event.message.role === "toolResult"
-				) {
-					// Regular LLM message - persist as SessionMessageEntry
-					entryId = this.sessionManager.appendOwnedMessage(event.message, {
-						inputSource: this._userInputSources.get(event.message),
-						recoveryOwner: recoveryCarrier(event),
-						...(event.message.role === "assistant" ? { bridgedCalls: this._bridgedCallKeys.take() } : {}),
-					});
-					this._emitEntryAppended(entryId);
-					this._incrementMessageRevision();
-					this.externalAdmission.observePersisted(event.message);
-				}
-			} catch (error) {
-				// The session manager kept nothing, so the turn goes on; the run's owner reports it.
-				const errorMessage = error instanceof Error ? error.message : String(error);
-				// A refused delivery is settled, not left held: a held start would queue every later delivery.
-				this.externalAdmission.observeRefused(event.message, errorMessage);
-				this._takePersistWatcher(event.message)?.failed(error);
-				this._sessionLogger.warn("transcript_write_failed", { role: event.message.role, error: errorMessage });
-				this._transcriptWriteFailures.record(event.message, error);
-				this._emit(carryRecovery(event, { type: "transcript_write_failed", role: event.message.role, errorMessage }));
-				if (!this._promptOwnsRun) this._reportContinuationTranscriptFailure();
-			}
-			if (entryId) this._entryIdsByMessage.set(event.message, entryId);
-			// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
+			// A quit that outlived its budget already persisted it (persistPendingMessageEnds).
+			if (!this._messageEndsPersistedAtExit.has(event.message)) this._persistMessageEnd(event, consumedEntry);
 
 			// Track assistant message for auto-compaction (checked on agent_end)
 			if (event.message.role === "assistant") {
@@ -4903,6 +4894,13 @@ export class AgentSession {
 			if (msg.errorCause?.type === "model_config") {
 				this._modelConfigErrors.report(msg, this.sessionManager.getSessionId());
 			}
+			if (
+				retryOutcome === "not-handled" &&
+				endedInProviderError &&
+				!this._runFallbackExhausted &&
+				!this._retryFallback.hasConfiguredChain()
+			)
+				this._emitFallbackUnavailable(msg);
 			if (retryOutcome === "continued") {
 				this._abortProvenance.closeAgentEndBoundary();
 				return;
@@ -5086,6 +5084,68 @@ export class AgentSession {
 				this._abortProvenance.closeAgentEndBoundary();
 			}
 		}
+	}
+
+	/** The entry a lifecycle delivery already wrote for this ended message; a failed lookup refuses its persistence. */
+	private _lifecycleEntryOf(message: AgentMessage): string | undefined {
+		try {
+			return this._lifecycleBinding.consumedEntry(message);
+		} catch (error) {
+			this._transcriptWriteFailures.record(message, error);
+			return undefined;
+		}
+	}
+
+	/** Persists one ended message: from its queued processing, or before a quit exits (`persistPendingMessageEnds`). */
+	private _persistMessageEnd(event: AgentMessageEndEvent, consumedEntry: string | undefined): void {
+		let entryId: string | undefined;
+		try {
+			const refusal = this._transcriptWriteFailures.refusal(event.message);
+			if (refusal) throw refusal.error;
+			// Check if this is a custom message from extensions
+			if (event.message.role === "custom") {
+				// Persist as CustomMessageEntry
+				entryId =
+					consumedEntry ??
+					this.sessionManager.appendCustomMessageEntry(
+						event.message.customType,
+						event.message.content,
+						event.message.display,
+						event.message.details,
+						{ recoveryOwner: recoveryCarrier(event) },
+					);
+				this._incrementMessageRevision();
+				this.externalAdmission.observePersisted(event.message);
+				this._recordWrittenTicket(event.message, entryId);
+				this._takePersistWatcher(event.message)?.persisted(entryId);
+			} else if (
+				event.message.role === "user" ||
+				event.message.role === "assistant" ||
+				event.message.role === "toolResult"
+			) {
+				// Regular LLM message - persist as SessionMessageEntry
+				entryId = this.sessionManager.appendOwnedMessage(event.message, {
+					inputSource: this._userInputSources.get(event.message),
+					recoveryOwner: recoveryCarrier(event),
+					...(event.message.role === "assistant" ? { bridgedCalls: this._bridgedCallKeys.take() } : {}),
+				});
+				this._emitEntryAppended(entryId);
+				this._incrementMessageRevision();
+				this.externalAdmission.observePersisted(event.message);
+			}
+		} catch (error) {
+			// The session manager kept nothing, so the turn goes on; the run's owner reports it.
+			const errorMessage = error instanceof Error ? error.message : String(error);
+			// A refused delivery is settled, not left held: a held start would queue every later delivery.
+			this.externalAdmission.observeRefused(event.message, errorMessage);
+			this._takePersistWatcher(event.message)?.failed(error);
+			this._sessionLogger.warn("transcript_write_failed", { role: event.message.role, error: errorMessage });
+			this._transcriptWriteFailures.record(event.message, error);
+			this._emit(carryRecovery(event, { type: "transcript_write_failed", role: event.message.role, errorMessage }));
+			if (!this._promptOwnsRun) this._reportContinuationTranscriptFailure();
+		}
+		if (entryId) this._entryIdsByMessage.set(event.message, entryId);
+		// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
 	}
 
 	/** Resolve the pending retry promise */
@@ -5491,6 +5551,34 @@ export class AgentSession {
 		}
 		this._unsubscribeTransportSilence?.();
 		this._unsubscribeTransportSilence = undefined;
+	}
+
+	/**
+	 * @internal For a quit that exits the process after its abort outlived the quit budget (senpi#3711): an extension
+	 * still holds an event queued ahead of these message ends, so their queued processing would persist them only after
+	 * the session manager closed, if ever. Persists them now, in emission order, through that same persistence, each after
+	 * the bridge-call observation its processing runs first (the held event and those queued up to it); the queued
+	 * processing still delivers each one without observing or persisting it again.
+	 */
+	persistPendingMessageEnds(): void {
+		for (const [message, event] of this._messageEndsAwaitingPersistence) {
+			this._messageEndsAwaitingPersistence.delete(message);
+			this._messageEndsPersistedAtExit.add(message);
+			this._observeBridgedCallsThrough(event);
+			this._persistMessageEnd(event, this._lifecycleEntryOf(message));
+		}
+	}
+
+	/**
+	 * Observes the queued events up to and including `event` for bridge-call keys, in emission order. An event observed
+	 * ahead of its processing (`persistPendingMessageEnds`) has left the backlog, so nothing observes it twice.
+	 */
+	private _observeBridgedCallsThrough(event: AgentEvent): void {
+		const backlog = this._bridgeObservationBacklog;
+		for (let count = backlog.indexOf(event) + 1; count > 0; count -= 1) {
+			const queued = backlog.shift();
+			if (queued !== undefined) this._bridgedCallKeys.observe(queued);
+		}
 	}
 
 	/**

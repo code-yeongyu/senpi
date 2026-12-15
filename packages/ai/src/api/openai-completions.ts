@@ -508,9 +508,10 @@ function toReplayableReasoningDetails(details: readonly OpenAIReasoningDetail[])
 
 type OpenAICompletionsReasoningField = "reasoning" | "reasoning_content" | "reasoning_text";
 
+/** In stream precedence order: a delta's thinking comes from the first non-empty field. */
 const OPENAI_COMPLETIONS_REASONING_FIELDS: readonly OpenAICompletionsReasoningField[] = [
-	"reasoning",
 	"reasoning_content",
+	"reasoning",
 	"reasoning_text",
 ];
 
@@ -624,7 +625,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				body: OpenAICompletionsRequestParams,
 				requestConfig: typeof requestOptions,
 			) => { withResponse(): Promise<{ data: AsyncIterable<ChatCompletionChunk>; response: Response }> };
-			const createStream = async (body: OpenAICompletionsRequestParams) => {
+			const createStream = async (
+				body: OpenAICompletionsRequestParams,
+			): Promise<{ data: AsyncIterable<ChatCompletionChunk>; response: Response }> => {
 				const { data, response } = await awaitProviderTransport(
 					() => createChatCompletion(body, requestOptions).withResponse(),
 					openAICompatibleProviderDiagnosticFromError,
@@ -637,13 +640,11 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					params,
 					acceptsForcedToolChoice: compat.supportsForcedToolChoice !== false,
 					isForced: isForcedOpenAICompletionsToolChoice,
-					// A keepalive gateway answers 200 and refuses a forced choice in-band (senpi#2801): a forced
-					// request is read up to its first content so that refusal can still be retried.
-					send: async (sentParams) => {
-						const created = await createStream(sentParams);
-						if (!isForcedOpenAICompletionsToolChoice(sentParams.tool_choice)) return created;
-						return { ...created, data: await primeStreamUntilContent(created.data, chatChunkHasContent) };
-					},
+					send: createStream,
+					prime: async (created) => ({
+						...created,
+						data: await primeStreamUntilContent(created.data, chatChunkHasContent),
+					}),
 				});
 				params = sent.params;
 				return sent.result;
@@ -939,10 +940,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						typeof choice.delta.content === "string" && choice.delta.content.length > 0
 							? choice.delta.content
 							: null;
-					const reasoningFields = ["reasoning_content", "reasoning", "reasoning_text"];
 					const deltaFields = choice.delta as Record<string, unknown>;
 					let foundReasoningField: string | null = null;
-					for (const field of reasoningFields) {
+					for (const field of OPENAI_COMPLETIONS_REASONING_FIELDS) {
 						const value = deltaFields[field];
 						if (typeof value === "string" && value.length > 0) {
 							foundReasoningField = field;
