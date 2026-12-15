@@ -8,7 +8,7 @@ import type { RouterContext } from "./session-router-context.ts";
 import { parkRecordCompletable } from "./host-handover-parked-complete.ts";
 import { recordRetainedSession } from "./session-router-residency.ts";
 import { removedSessionDirectories, sessionDirectoryRemovedIn } from "./session-path-on-this-machine.ts";
-import { selectSweepEvictions } from "./session-sweep.ts";
+import { selectSweepEvictions, sweepRows } from "./session-sweep.ts";
 
 const DRAIN_SWEEP_MS = 50;
 
@@ -163,6 +163,7 @@ export function sweepIdleSessions(host: RouterContext): Promise<void> {
 		// Whether a transcript directory is gone is checked off the host thread (senpi#4565); a session found
 		// orphaned is evicted as soon as that answer lands.
 		const removed = await removedSessionDirectories(openSessionFiles(host));
+		if (removed.size === 0) return;
 		const orphaned = selectSweepEvictions(
 			host.registry,
 			host.idleNow(),
@@ -188,7 +189,7 @@ function requestInFlight(host: RouterContext, sessionId: string): boolean {
 
 /** The transcript files of the sessions the registry lists. */
 function openSessionFiles(host: RouterContext): string[] {
-	return host.registry.list().flatMap(({ sessionPath }) => (sessionPath === undefined ? [] : [sessionPath]));
+	return sweepRows(host.registry).flatMap(({ sessionPath }) => (sessionPath === undefined ? [] : [sessionPath]));
 }
 
 function sweepIdleSessionsWith(host: RouterContext, directoryRemoved: (sessionFile: string) => boolean): void {

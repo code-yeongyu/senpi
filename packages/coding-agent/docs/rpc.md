@@ -1669,6 +1669,10 @@ run - the wire protocol, attachment semantics and lifecycle windows are identica
 session is not isolated from the host: a session that blocks the event loop blocks every other session, and there is
 no per-session opening deadline like the worker runtime's 30-second budget.
 
+The in-process host checks idle sessions and drains a generation using the open handles and transcript paths
+in its registry. These checks do not build `list_sessions` responses or resolve every transcript path on each
+tick. The host still checks for removed transcript directories asynchronously before it closes an orphaned session.
+
 On an in-process host, sessions opened with `kind: "worker"` can share a global or extension
 stdio MCP server that depends on the working directory. The worker directories and resolved
 launch settings must match. Session-specific inputs stay private. Closing a worker releases
