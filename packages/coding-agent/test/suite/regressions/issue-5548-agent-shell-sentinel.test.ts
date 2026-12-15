@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +19,7 @@ describe.skipIf(!bunAvailable)("issue #5548 agent shells never carry the host's 
 		const keyFile = join(dir, "key");
 		writeFileSync(keyFile, Buffer.alloc(32, 7));
 		const keyFd = openSync(keyFile, "r");
-		let run: ReturnType<typeof spawnSync<string>>;
+		let run: SpawnSyncReturns<string>;
 		try {
 			run = spawnSync("bun", [join(import.meta.dirname, "fixtures/issue-5548-agent-shell-sentinel.ts")], {
 				env: { ...process.env, [INTERNAL_KEY_FD_ENV]: "3" },

@@ -229,6 +229,25 @@ describe("first-turn tool_choice through the faux pi shape", () => {
 		expect(start.message?.customType).toBe(FIRST_TURN_CUSTOM_TYPE);
 		expect(payload?.tool_choice).toBeUndefined();
 	});
+
+	// oh-my-openagent#14017: a GLM session on the OpenAI wire got the older wording that reads planning as a gate.
+	it("sends the same reminder on every wire (oh-my-openagent#14017)", async () => {
+		// given
+		const wires = [
+			model("claude-opus-5-5", "anthropic-messages"),
+			model("glm-5.3", "openai-completions", { supportsForcedToolChoice: false }),
+			model("kimi-k3", "openai-responses"),
+		];
+
+		// when
+		const reminders = await Promise.all(
+			wires.map(async (wire) => (await fauxTodotoolsPi(tempDirs, { model: wire }).startTurn()).message?.content),
+		);
+
+		// then
+		expect(reminders[0]).toBeDefined();
+		expect(new Set(reminders).size).toBe(1);
+	});
 });
 
 // senpi#7101, senpi#7100: a GPT preset and deepseek-v4-1-flash plan after they have read, so the opener is off
