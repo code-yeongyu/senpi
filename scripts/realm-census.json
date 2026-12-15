@@ -2862,6 +2862,10 @@
 			"class": "constant",
 			"reason": "process argv or environment snapshot taken once at load"
 		},
+		"packages/coding-agent/src/cli.ts#compileCacheEnabled": {
+			"class": "constant",
+			"reason": "startup compile-cache decision taken once at load from argv; never written after load"
+		},
 		"packages/coding-agent/src/cli/held-session-attach.ts#UNAPPLIED_FLAGS": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
@@ -10335,6 +10339,10 @@
 			"reason": "private-fds table kept on globalThis, already one per realm; holds no A1-A3 asset (design 2.2)"
 		},
 		"packages/coding-agent/src/runtime-snapshot/file-copier.ts#FILE_OPERATIONS": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/runtime-snapshot/prepare-child.ts#ENDING_SIGNALS": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
