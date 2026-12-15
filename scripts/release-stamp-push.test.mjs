@@ -36,6 +36,10 @@ test("only a live stamp on main receives the push token, and only after the chec
 	}
 	assert.equal(stamp.outputs.bundle_sha256, `\${{ steps.${bundle.id}.outputs.sha256 }}`);
 	assert.deepEqual(pusher.needs, ["preflight", "stamp", "push-credential"]);
+	// stamp waits on the forced-suite jobs, which a run without force_tests skips; without always() the implicit
+	// success() skipped the push with them and the release ended green with no tag (2026.12.15-2).
+	assert.match(pusher.if, /^\$\{\{ always\(\) && /);
+	assert.match(stamp.if, /^\$\{\{ always\(\) && /);
 	// The stamp never waits in the GitHub-hosted queue: every job it needs runs on InstaBox.
 	const { jobs } = parse(source);
 	for (const need of stamp.needs) assert.match(jobs[need]["runs-on"], /^instabox-/, `stamp waits on ${need}`);
@@ -66,10 +70,19 @@ test("only a live stamp on main receives the push token, and only after the chec
 					const runs = (candidate) => isTruthy(evaluateExpression(candidate.if, context));
 					const credential = parse(source).jobs["push-credential"];
 					const checksToken = isTruthy(evaluateExpression(credential.if.slice(3, -2), context));
-					const needs = { stamp: { result: "success" }, "push-credential": { result: checksToken ? "success" : "skipped" } };
+					const needs = {
+						preflight: { result: "success" },
+						stamp: { result: "success" },
+						"push-credential": { result: checksToken ? "success" : "skipped" },
+					};
 					const pushes = isTruthy(evaluateExpression(pusher.if.slice(3, -2), { ...context, needs }));
 					assert.equal(checksToken, !publishOnly && !dryRun && ref === main);
-					assert.equal(isTruthy(evaluateExpression(pusher.if.slice(3, -2), { ...context, needs: { ...needs, "push-credential": { result: "failure" } } })), false);
+					for (const need of ["preflight", "stamp", "push-credential"]) {
+						for (const result of ["failure", "cancelled", "skipped"]) {
+							const failed = { ...context, needs: { ...needs, [need]: { result } } };
+							assert.equal(isTruthy(evaluateExpression(pusher.if.slice(3, -2), failed)), false, `${need} ${result}`);
+						}
+					}
 					const job = publishOnly ? release : stamp;
 					const refused = ref !== main && (!dryRun || publishOnly);
 					assert.equal(runs(step(job, "Refuse a live release from any ref but main")), refused);

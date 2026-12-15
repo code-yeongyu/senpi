@@ -304,6 +304,9 @@ export async function dispose(host: RouterContext): Promise<void> {
 			} else await host.finalizations.get(sessionId)?.promise;
 		}),
 	);
+	// Retirement can catch a handoff after finalizeClose removed its binding but before closeMarked
+	// finished. Join those finalizers too, so shutdown cannot flush and detach before their terminal records (#8634).
+	await Promise.all([...host.finalizations.values()].map(({ promise }) => promise));
 	host.bindings.clear();
 	host.uninstallEffectSink?.();
 	host.uninstallEffectSink = undefined;

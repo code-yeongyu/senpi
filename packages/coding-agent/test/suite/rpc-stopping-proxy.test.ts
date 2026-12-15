@@ -80,6 +80,7 @@ async function proxy(holdOpen = false, publicSecret?: Buffer, census?: HostSessi
 		client,
 		internalLines,
 		admission,
+		replies,
 		take,
 		publicPeers,
 		peers,
@@ -119,6 +120,30 @@ describe.skipIf(process.platform === "win32")("supervisor admission framing", ()
 		expect(records).toMatchObject([{ type: "session_closed", reason: "handoff_parked" }]);
 		expect(close).toEqual([false]);
 		expect(p.server.listening).toBe(true);
+	});
+
+	// senpi#8634: child exit can be observed before the proxy reads the child's final bytes.
+	it("forwards the park record before supervisor teardown even when the child finishes first", async () => {
+		const p = await proxy();
+		const opened = p.take(1);
+		p.client.write('{"id":"open","type":"open_session"}\n');
+		await opened;
+		p.admission.stop();
+		const settled = p.take(1);
+		p.peers[0].write('{"type":"agent_settled","sessionId":"s"}\n');
+		expect(await settled).toMatchObject([{ type: "agent_settled" }]);
+
+		const signal = AbortSignal.timeout(5_000);
+		const closed = once(p.client, "close", { signal });
+		const finished = once(p.peers[0], "finish", { signal });
+		p.peers[0].end('{"type":"session_closed","sessionId":"s","reason":"handoff_parked"}\n');
+		await finished;
+		p.peers[0].destroy();
+		// performShutdown runs these two steps after reaping the child.
+		await p.admission.flush();
+		p.clients.destroyAll();
+		await closed;
+		expect(p.replies).toEqual([{ type: "session_closed", sessionId: "s", reason: "handoff_parked" }]);
 	});
 
 	it("does not let a late accept pin server close after client teardown", async () => {

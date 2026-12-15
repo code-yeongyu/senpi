@@ -2,7 +2,15 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AssistantMessage, Context, Message } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
-import { keepBindingThenClose } from "../../../src/core/extensions/builtin/anthropic-subscription/session-reattach.ts";
+import {
+	COLD_SEED_OVERFLOW_DIAGNOSTIC,
+	forgetColdSeedCalibration,
+	restoreColdSeedCalibration,
+} from "../../../src/core/extensions/builtin/anthropic-subscription/cold-seed-budget.ts";
+import {
+	getBinding,
+	keepBindingThenClose,
+} from "../../../src/core/extensions/builtin/anthropic-subscription/session-reattach.ts";
 import {
 	assistant,
 	blocks,
@@ -64,7 +72,13 @@ function carriesOldMarker(request: WireRequest): boolean {
 	);
 }
 
-afterEach(cleanupLanes);
+const RESEED_THROWS_SESSION = "stale-seed-marker-reseed-throws";
+
+afterEach(async () => {
+	await cleanupLanes();
+	// The learned calibration is module state.
+	forgetColdSeedCalibration(RESEED_THROWS_SESSION);
+});
 
 describe.runIf(claudeCodeExecutable !== undefined)(
 	"senpi#8628: a stored transcript that kept senpi's breakpoint",
@@ -118,6 +132,45 @@ describe.runIf(claudeCodeExecutable !== undefined)(
 			expect(reseeds).toBeGreaterThan(0);
 			expect(resumed.slice(reseeds)).not.toContain(true);
 			expect(resumed.slice(reseeds)).toHaveLength(resumed.slice(0, reseeds).length);
+		});
+
+		it("resident lane: a re-seed that fails before dispatch leaves no stale lineage bound", async () => {
+			const { requests, refused, send, claudeConfigDir } = await lane(
+				{},
+				{ ttl: "1h", gatedMarker: "next-to-last" },
+			);
+			const sessionId = RESEED_THROWS_SESSION;
+			const first = await send(history(), sessionId);
+			expect(first.errorMessage).toBeUndefined();
+			markStoredSeedAnswer(claudeConfigDir);
+			keepBindingThenClose(sessionId, "test_restart");
+			// A learned 8x calibration: the resumed delta fits Claude Code, but the whole-history re-seed is over budget
+			// and throws before it writes a binding. Only the fallback's forgetBinding drops the refused lineage's checkpoint.
+			restoreColdSeedCalibration(sessionId, [
+				{
+					type: "message",
+					message: {
+						role: "assistant",
+						diagnostics: [
+							{
+								type: COLD_SEED_OVERFLOW_DIAGNOSTIC,
+								timestamp: 1,
+								details: { estimatedTokens: 1000, reportedTokens: 8000 },
+							},
+						],
+					},
+				},
+			]);
+			const long = followUp(history(), first, "word ".repeat(24_000), 5);
+
+			const second = await send(long, sessionId);
+
+			expect(second.errorMessage).toMatch(/too long to resend/);
+			expect(refused.length).toBeGreaterThan(0);
+			expect(getBinding(sessionId)).toBeUndefined();
+			const sent = requests.length;
+			await send(long, sessionId);
+			expect(requests).toHaveLength(sent);
 		});
 
 		it("one-shot lane: a request refused for its breakpoints is sent once more without senpi's", async () => {

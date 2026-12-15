@@ -702,20 +702,23 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 				process.stderr.write(`senpi rpc connection ${id} release failed: ${errorMessage(cause)}\n`);
 			});
 		};
-		// An announced close half-closes so `socket_closing` is flushed first (SOCKET_CUT_GRACE_MS bounds it).
-		// A successor's route is closed the ordered way whatever ends it (handoff or the shutdown after the drain), and
-		// once: a shutdown that meets a handoff close still settling waits for it instead of cutting it (senpi#8043).
-		let routeClose: Promise<void> | undefined;
-		const close = (code: SocketClosingCode) =>
-			routed
-				? (routeClose ??= closeRouteForHandoff({
+		// An empty actor can still have a small park record buffered in the hop. Half-close even legacy handoffs,
+		// and never let the shutdown following a handoff cut it or a successor route short (#8634, #8043).
+		let closing: Promise<void> | undefined;
+		const close = (code: SocketClosingCode) => {
+			closing ??= routed
+				? closeRouteForHandoff({
 						stopReading: detachReader,
 						answered: () => replies.settled(),
 						flush: () => writer.flushConnection(id),
 						writeRaw: (chunk) => sink.writeRaw(chunk),
 						halfClose: () => sink.close?.(),
-					}))
-				: writer.closeConnection(id, code, (announced) => (announced ? sink.close?.() : socket.destroy()));
+					})
+				: writer.closeConnection(id, code, (announced) =>
+						announced || code === "host_handoff" ? sink.close?.() : socket.destroy(),
+					);
+			return closing;
+		};
 		connections.set(id, { id, sink, socket, detach, close });
 		socket.once("close", detach);
 		socket.once("error", () => detach());
