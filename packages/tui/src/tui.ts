@@ -14,7 +14,7 @@ import {
 	parseKittyGraphicsProbeResponse,
 } from "./kitty-graphics-probe.ts";
 import { isMultiplexerSession, useLegacyMuxRender, viewportRenderEnabled } from "./mux.ts";
-import { copyLineSources } from "./selection-source.ts";
+import { deferLineSources } from "./selection-source.ts";
 import { type Terminal, terminalTitleSequence } from "./terminal.ts";
 import {
 	parseOscColorResponse,
@@ -830,7 +830,11 @@ export class CompositeRevision {
 			if (children[index] !== this.children[index]) replaced = true;
 		}
 		if (!replaced && this.checkedAt === renderRevisionClock) return this.revision;
-		const revisions: number[] = [];
+		// Revisions are compared in place: a clock that moved elsewhere re-reads every child of every container, and a new
+		// array is made only from the first one that differs. A replaced list starts one at once, so an empty replacement
+		// still moves the revision and drops the removed children.
+		let revisions: number[] | undefined = replaced ? [] : undefined;
+		let index = 0;
 		for (const child of children) {
 			const revision = child.getRenderRevision?.();
 			if (revision === undefined) {
@@ -840,14 +844,17 @@ export class CompositeRevision {
 				this.checkedAt = -1;
 				return undefined;
 			}
-			revisions.push(revision);
+			if (revisions === undefined && revision !== this.childRevisions[index]) {
+				revisions = this.childRevisions.slice(0, index);
+			}
+			revisions?.push(revision);
+			index++;
 		}
-		const changed = replaced || revisions.some((revision, index) => revision !== this.childRevisions[index]);
-		if (changed) {
+		if (revisions !== undefined) {
 			this.revision = nextRenderRevision();
 			this.children = [...children];
+			this.childRevisions = revisions;
 		}
-		this.childRevisions = revisions;
 		this.checkedAt = renderRevisionClock;
 		return this.revision;
 	}
@@ -1017,15 +1024,7 @@ const JOIN_BATCH = 1024;
  * which keeps a frame over a long transcript from paying a per-line iterator and push.
  */
 export function joinLineArrays(chunks: readonly (readonly string[])[]): string[] {
-	if (chunks.length <= JOIN_BATCH) {
-		const result = ([] as string[]).concat(...chunks);
-		let offset = 0;
-		for (const chunk of chunks) {
-			copyLineSources(chunk, result, offset);
-			offset += chunk.length;
-		}
-		return result;
-	}
+	if (chunks.length <= JOIN_BATCH) return deferLineSources(chunks, ([] as string[]).concat(...chunks));
 	const batches: string[][] = [];
 	for (let start = 0; start < chunks.length; start += JOIN_BATCH) {
 		batches.push(joinLineArrays(chunks.slice(start, start + JOIN_BATCH)));
@@ -1206,7 +1205,11 @@ export abstract class TuiBase extends Container {
 	#pendingTitle: string | undefined;
 	#holdScrollbackReplay = false;
 	#releaseHoldOnInput = false;
-	#scrollbackStale = false;
+	/**
+	 * Rows above the viewport a held frame left stale: "live" when held frames changed only rows below the ones the last
+	 * frame published as settled (`publishStableRows`), which keep changing while their content streams.
+	 */
+	#scrollbackStale: false | "live" | "settled" = false;
 	#scrollbackCatchUpPending = false;
 	/** Directory for debug/crash logs. The fork keeps a concrete default (`~/.senpi/agent`) so PI_DEBUG_REDRAW and crash dumps stay in the agent directory. */
 	protected readonly logDirectory: string;
@@ -1974,7 +1977,8 @@ export abstract class TuiBase extends Container {
 	 * (ESC[3J and a full rewrite), which throws a user who scrolled up back to the top (#2836). With the hold
 	 * on, such a frame repaints only the viewport and leaves the off-screen rows stale. The terminal cannot
 	 * report its scroll position in main-screen mode, so the catch-up replay waits for a moment the user is
-	 * surely at the bottom: their next keypress, or `catchUpScrollback()` (the next turn start).
+	 * surely at the bottom: their next keypress, or `catchUpScrollback()` (the next turn start). While the hold is
+	 * on, a keypress catches up only rows that were settled when they changed (see `#scrollbackStale`).
 	 */
 	setScrollbackReplayHold(hold: boolean | "until-input"): void {
 		this.#holdScrollbackReplay = hold !== false;
@@ -2184,7 +2188,9 @@ export abstract class TuiBase extends Container {
 				this.#releaseHoldOnInput = false;
 				this.#holdScrollbackReplay = false;
 			}
-			this.catchUpScrollback();
+			// Rows still streaming change again with the next frame: replaying the whole scrollback for them on every key
+			// typed during a turn was doriterm#3866's replay storm. The first key after the turn catches up everything.
+			if (!this.#holdScrollbackReplay || this.#scrollbackStale === "settled") this.catchUpScrollback();
 		}
 
 		if (this.inputListeners.size > 0) {
@@ -2710,22 +2716,29 @@ export abstract class TuiBase extends Container {
 			}
 		}
 
+		if (firstRawChanged === -1) {
+			// Every row equals the held frame, whose normalized rows are already held: a frame without changes writes
+			// nothing and commits nothing, so it reads them in place instead of copying the whole frame. The rows this
+			// frame published are then rows of the held frame too, so the next frame skips them even if this one is the
+			// first to publish that array.
+			this.#heldStableRows = this.#frameStableRows;
+			recordViewportRenderStats(0, "bounded");
+			return { lines: this.previousLines, firstRawChanged, compareEndExclusive: windowEnd, bounded: true };
+		}
 		const previousHadImage = this.previousLinesHaveImage();
 		const lines = this.previousLines.slice();
 		let normalizedCount = 0;
 		let changedImage = false;
-		if (firstRawChanged !== -1) {
-			for (let i = windowStart; i < windowEnd; i++) {
-				if (rawLines[i] === this.previousRawLines[i]) {
-					continue;
-				}
-				const raw = rawLines[i] ?? "";
-				if (isImageLine(raw)) changedImage = true;
-				const normalized = this.normalizeLine(raw);
-				lines[i] = normalized.line;
-				if (normalized.normalized) {
-					normalizedCount += 1;
-				}
+		for (let i = windowStart; i < windowEnd; i++) {
+			if (rawLines[i] === this.previousRawLines[i]) {
+				continue;
+			}
+			const raw = rawLines[i] ?? "";
+			if (isImageLine(raw)) changedImage = true;
+			const normalized = this.normalizeLine(raw);
+			lines[i] = normalized.line;
+			if (normalized.normalized) {
+				normalizedCount += 1;
 			}
 		}
 
@@ -3047,7 +3060,12 @@ export abstract class TuiBase extends Container {
 		buffer = this.finishFrame(buffer, cursorPos, newLines.length, lastRow);
 		writeBounded(this.terminal, buffer);
 
-		this.#scrollbackStale = true;
+		// Without published settled rows every change counts as settled, as before they were published.
+		const settled = this.#heldStableRows;
+		if (this.#scrollbackStale !== "settled") {
+			this.#scrollbackStale =
+				settled === undefined || firstChanged < settled.start + settled.lines.length ? "settled" : "live";
+		}
 		this.cursorRow = Math.max(0, newLines.length - 1);
 		this.maxLinesRendered = newLines.length;
 		this.previousViewportTop = Math.max(0, lastRow + 1 - height);
@@ -3293,7 +3311,7 @@ export abstract class TuiBase extends Container {
 			}
 			// A resize frame takes its own path below; if that path does not rewrite the scrollback, the
 			// rows are still stale and the next key press catches up.
-			if (!preserveMuxScrollback) this.#scrollbackStale = true;
+			if (!preserveMuxScrollback) this.#scrollbackStale = "settled";
 		}
 
 		// Helper to clear scrollback and viewport and render all new lines

@@ -223,7 +223,7 @@ export {
 } from "./terminal-image.ts";
 export { sanitizeTerminalLabel, shortenImagePath } from "./terminal-text.ts";
 export { TICKER_GRID_MS, type Ticker, tickerClock } from "./ticker-clock.ts";
-export { copyLineSources } from "./selection-source.ts";
+export { copyLineSources, deferLineSources } from "./selection-source.ts";
 export {
 	encodeProgramStatus,
 	type ProgramStatus,
