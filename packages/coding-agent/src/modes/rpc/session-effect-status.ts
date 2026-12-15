@@ -26,8 +26,6 @@ export interface SessionEffectStatusRecord {
 	readonly effectId: string;
 	readonly kind: EffectStatus["kind"];
 	readonly state: EffectStatus["state"];
-	readonly modelRequest?: EffectStatus["modelRequest"];
-	readonly durableSessionId?: string;
 	readonly disposition?: string;
 	readonly outcome?: EffectStatus["outcome"];
 	readonly by?: EffectStatus["by"];
@@ -48,9 +46,6 @@ export function effectStatusRecord(
 		effectId: status.effectId,
 		kind: status.kind,
 		state: status.state,
-		...(status.modelRequest === undefined
-			? {}
-			: { modelRequest: status.modelRequest, durableSessionId: status.durableSessionId }),
 		...(status.disposition === undefined ? {} : { disposition: status.disposition }),
 		...(status.outcome === undefined ? {} : { outcome: status.outcome }),
 		...(status.by === undefined ? {} : { by: status.by }),

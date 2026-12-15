@@ -161,19 +161,7 @@ export const REVIEWED_FIELDS = {
 	set_thinking_level: { version: 1, fields: ["admissionId", "effectId", "id", "level", "scope", "sessionId", "type"] },
 	set_model: {
 		version: 1,
-		// The expected id can only refuse a mismatched route. The revision correlates a receipt, not a grant.
-		fields: [
-			"admissionId",
-			"effectId",
-			"expectedDurableSessionId",
-			"id",
-			"modelId",
-			"provider",
-			"scope",
-			"sessionId",
-			"settingsRevision",
-			"type",
-		],
+		fields: ["admissionId", "effectId", "id", "modelId", "provider", "scope", "sessionId", "type"],
 	},
 	set_auto_compaction: { fields: ["admissionId", "enabled", "id", "sessionId", "type"] },
 	set_retry_fallback: { fields: ["admissionId", "id", "retryFallback", "sessionId", "type"] },

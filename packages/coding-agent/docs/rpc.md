@@ -6193,33 +6193,7 @@ An optional `effectId` records the switch as an effect: the response adds `effec
 `replayed: true` without switching again, and a refusal also records the receipt as
 `failed`. See [Effects and receipts](#effects-and-receipts).
 
-#### Tracked session selection (`session_model_apply_v1`)
-
-Check the capability before sending this variant. A client requiring it must request an engine update if it is missing, not retry a legacy switch. Use a service-issued, non-secret `effectId` and `settingsRevision` (1–128 ASCII letters, digits, `.`, `_`, `:` or `-`, starting with a letter or digit). Do not send credentials, account data or serialized settings. Neither ID is a sequence number.
-
-```json
-{"type":"set_model","sessionId":"rpc-1","scope":"session","provider":"example","modelId":"small","expectedDurableSessionId":"session-uuid","effectId":"request-42","settingsRevision":"revision-x"}
-```
-
-This variant leaves the global default alone. Its RPC response is the effect answer, not a model configuration. `effect.modelRequest` carries the provider, model ID and revision. Subscribe to `effect_status` with effects enabled or read `get_effect_status` with the same ID after reconnecting. A session path lets the host read a parked transcript without reopening it. A missing receipt is **unknown**, not permission to issue a different request. Repeating the exact request replays its receipt; changing the revision or target under that ID returns `effect_id_conflict`.
-
-| Effect | Meaning |
-| --- | --- |
-| `accepted` | Deferred (`turn_active` or `compaction`), or still applying before a disposition is available. |
-| `done` with `applied` | The engine recorded the selection. This does not prove provider sign-in, credential use or a completed turn. |
-| `failed` | The outcome names the refusal, interruption, supersession or failure. A retry with the same ID does not run the selection again. |
-
-The host serializes tracked selections in arrival order per session. A newer request replaces one still waiting for the turn. An interruption does not resume the turn. The service must order submissions and accept a notification as current only if its account, durable session, request ID and opaque revision still match. A replay can describe a previously applied model that is no longer active.
-
-The short-lived CLI uses the same contract:
-
-```text
-senpi host session model <durable-session-id> example/small --effect-id request-42 --settings-revision revision-x --json
-```
-
-The response keeps `requested`, `model`, and `pendingModelSwitch` and includes `durableSessionId` and `receipt` (`effectId`, `settingsRevision`, `status`, and a reason where applicable). Check `receipt.status`, not the process exit code: it can be `applied`, `deferred`, `failed` or `unknown`. Add `--receipt-only` to read the recorded outcome without attaching, opening or resuming a session. That lookup returns null for the two live model fields; it is not a fresh state snapshot. A tracked write requires a loaded session.
-
-The ordinary `set_model` response contains the full [Model](#model) object:
+Response contains the full [Model](#model) object:
 ```json
 {
   "type": "response",

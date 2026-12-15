@@ -4,7 +4,6 @@ import { APP_NAME, getAgentDir } from "../config.ts";
 import { DEFAULT_HOST_LAUNCH_SPEC, HostLaunchSpecError, loadHostLaunchSpec } from "../modes/rpc/host-launch-spec.ts";
 import { HOST_EXIT_ERROR, HOST_EXIT_USAGE } from "../modes/rpc/host-outcome.ts";
 import { type HostSessionRequest, runHostSessionRequest } from "../modes/rpc/host-session-runner.ts";
-import { validModelApplyId } from "../modes/rpc/model-apply-identity.ts";
 import { withRpcKeyRoot } from "../modes/rpc/rpc-auth-client.ts";
 import { resolveHostSocket } from "../engine/host.ts";
 import { emit } from "./host-emit.ts";
@@ -13,7 +12,7 @@ const USAGE = `usage: ${APP_NAME} host session <command> [--socket <path>] [--rp
 
   open --cwd <dir> [--model <provider/id>] [--name <text>] [--prompt <text|@file>] [--launch-spec <file>]
   close <ref>
-  model <ref> <provider/id> [--effect-id <id> --settings-revision <revision> [--receipt-only]]
+  model <ref> <provider/id>
   prompt <ref> <text|@file>
   steer <ref> <text|@file>
   abort <ref>
@@ -64,16 +63,10 @@ export function parseHostSessionArgs(args: readonly string[]): ParsedHostSession
 	const values: Record<string, string> = {};
 	const positional: string[] = [];
 	let messages = false;
-	let receiptOnly = false;
 	const unloadFlags = { interrupt: false, force: false, clearQueue: false };
 	for (let index = 0; index < rest.length; index++) {
 		const flag = rest[index];
 		if (flag === "--json") continue;
-		if (flag === "--receipt-only" && action === "model") {
-			if (receiptOnly) return "Duplicate --receipt-only.";
-			receiptOnly = true;
-			continue;
-		}
 		if (action === "unload" && (flag === "--interrupt" || flag === "--force" || flag === "--clear-queue")) {
 			unloadFlags[flag === "--clear-queue" ? "clearQueue" : (flag.slice(2) as "interrupt" | "force")] = true;
 			continue;
@@ -89,7 +82,6 @@ export function parseHostSessionArgs(args: readonly string[]): ParsedHostSession
 		const allowed =
 			flag === "--socket" ||
 			flag === "--rpc-key-root" ||
-			(action === "model" && (flag === "--effect-id" || flag === "--settings-revision")) ||
 			(action === "open" && ["--cwd", "--model", "--name", "--prompt", "--launch-spec"].includes(flag)) ||
 			(action === "read" && ["--tail", "--since"].includes(flag)) ||
 			(action === "wait" && ["--until", "--timeout"].includes(flag)) ||
@@ -97,8 +89,6 @@ export function parseHostSessionArgs(args: readonly string[]): ParsedHostSession
 			(action === "logout" && ["--slot", "--expected-login"].includes(flag));
 		const value = rest[++index];
 		if (!allowed || value === undefined || value.startsWith("--")) return `Invalid option or missing value: ${flag}.`;
-		if ((flag === "--effect-id" || flag === "--settings-revision") && values[flag] !== undefined)
-			return `Duplicate ${flag}.`;
 		values[flag] = value;
 	}
 	const count =
@@ -130,14 +120,7 @@ export function parseHostSessionArgs(args: readonly string[]): ParsedHostSession
 		}
 		case "model": {
 			const model = parseModel(positional[1]);
-			if (typeof model === "string") return model;
-			const effectId = values["--effect-id"];
-			const settingsRevision = values["--settings-revision"];
-			if (!receiptOnly && effectId === undefined && settingsRevision === undefined)
-				return { ...common, command: { action, ref, model } };
-			if (!validModelApplyId(effectId) || !validModelApplyId(settingsRevision))
-				return "A tracked model selection requires both --effect-id and --settings-revision (non-secret IDs).";
-			return { ...common, command: { action, ref, model, effectId, settingsRevision, receiptOnly } };
+			return typeof model === "string" ? model : { ...common, command: { action, ref, model } };
 		}
 		case "prompt":
 		case "steer":
