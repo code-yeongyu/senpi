@@ -17,6 +17,7 @@ import { describeReplayHistory, describeReplayText } from "@earendil-works/pi-ai
 import { ENVIRONMENT_CONTEXT_MESSAGE_TYPE, foldEnvironmentContextIntoNextUserMessage } from "./environment-context.ts";
 import { replaceElidedImages } from "./image-elision-placeholder.ts";
 import { omitProviderRejectedImages } from "./provider-rejected-images.ts";
+import { projectTodoResult } from "./todo-model-result.ts";
 import { appendToolResultUserWords } from "./tool-result-user-words.ts";
 import { insertReplyLanguageNotes, replyLanguageNote } from "./user-language.ts";
 
@@ -262,8 +263,9 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 					return describeReplayHistory(m);
 				case "system":
 				case "user":
-				case "toolResult":
 					return m;
+				case "toolResult":
+					return projectTodoResult(m);
 				default: {
 					const _exhaustiveCheck: never = m;
 					return undefined;
