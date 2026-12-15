@@ -3681,16 +3681,18 @@ export class AgentSession {
 	private _releaseBlockedPostCompactionAdmissionIfReduced(): void {
 		const blocked = this._blockedPostCompactionAssistant;
 		if (blocked === undefined) return;
-		if (this._blockedAdmissionContentTokens() < blocked.contentTokens) {
+		const contentTokens = this._blockedAdmissionContentTokens();
+		if (contentTokens < blocked.contentTokens) {
 			this._blockedPostCompactionAssistant = undefined;
 			return;
 		}
+		const model = this.model;
+		if (!model || blocked.admissionBudgetTokens === undefined) return;
 		const budgetTokens = this._blockedAdmissionBudgetTokens();
 		if (
-			blocked.admissionBudgetTokens !== undefined &&
 			budgetTokens !== undefined &&
 			budgetTokens > blocked.admissionBudgetTokens &&
-			!this._exceedsPolicyByContentEstimate()
+			!shouldCompact(contentTokens, model.contextWindow, this._getCompactionSettings(model))
 		) {
 			this._blockedPostCompactionAssistant = undefined;
 		}
