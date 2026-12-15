@@ -111,20 +111,32 @@ export type AutomountTriggerLookup = (path: string) => Promise<string | undefine
  * sharing a read that began after the call did.
  */
 export function createAutomountTriggerLookup(readView: () => Promise<MountView>): AutomountTriggerLookup {
+	return triggerLookup(readView).lookup;
+}
+
+/** {@link createAutomountTriggerLookup}'s lookup, and whether its view is stale: the next lookup would re-read it. */
+function triggerLookup(readView: () => Promise<MountView>): {
+	readonly lookup: AutomountTriggerLookup;
+	readonly stale: () => boolean;
+} {
 	// `read` numbers the reads, so a call can tell a read that began after it did.
 	let latest: { readonly read: number; readonly readAt: number; readonly view: Promise<MountView> } | undefined;
 	const startRead = (): NonNullable<typeof latest> => {
 		latest = { read: (latest?.read ?? 0) + 1, readAt: Date.now(), view: readView() };
 		return latest;
 	};
-	return async (path) => {
-		const before = latest?.read ?? 0;
-		const current =
-			latest !== undefined && Date.now() - latest.readAt <= MOUNT_VIEW_MAX_AGE_MS ? latest : startRead();
-		const triggerPath = unmountedAutomountPath(path, await current.view);
-		if (triggerPath === undefined || current.read > before) return triggerPath;
-		const fresh = latest !== undefined && latest.read > before ? latest : startRead();
-		return unmountedAutomountPath(path, await fresh.view);
+	const recent = (): typeof latest =>
+		latest !== undefined && Date.now() - latest.readAt <= MOUNT_VIEW_MAX_AGE_MS ? latest : undefined;
+	return {
+		lookup: async (path) => {
+			const before = latest?.read ?? 0;
+			const current = recent() ?? startRead();
+			const triggerPath = unmountedAutomountPath(path, await current.view);
+			if (triggerPath === undefined || current.read > before) return triggerPath;
+			const fresh = latest !== undefined && latest.read > before ? latest : startRead();
+			return unmountedAutomountPath(path, await fresh.view);
+		},
+		stale: () => recent() === undefined,
 	};
 }
 
@@ -147,6 +159,8 @@ const DARWIN_DEFAULT_VIEW: MountView = {
 
 interface ActiveTriggers {
 	readonly lookup: AutomountTriggerLookup;
+	/** Whether the view is stale: the next lookup re-reads it. */
+	readonly stale: () => boolean;
 	readonly resolve: AutomountRealpathOptions;
 	readonly helpers: ReturnType<typeof createAutomountHelperPool>;
 	/** The view the latest finished read returned: what the synchronous check answers from. */
@@ -175,7 +189,7 @@ function activeFrom(
 ): ActiveTriggers {
 	const platform = bounds.platform ?? process.platform;
 	const state: ActiveTriggers = {
-		lookup: createAutomountTriggerLookup(async () => {
+		...triggerLookup(async () => {
 			const view = await readView();
 			state.settled = view;
 			return view;
@@ -238,6 +252,9 @@ export function automountTriggerPath(path: string): Promise<string | undefined> 
 	return active.lookup(path);
 }
 
+/** Answers of {@link automountTriggerPathSync} one caller keeps: by the view each was given under, then by path. */
+export type AutomountTriggerAnswers = WeakMap<object, Map<string, string | undefined>>;
+
 /**
  * {@link automountTriggerPath} for a caller that cannot wait: the host thread's synchronous path probes (senpi#4565).
  * A synchronous `lstat`/`stat`/`readdir`/`realpath` of a path under a trigger whose automounter does not answer never
@@ -251,14 +268,29 @@ export function automountTriggerPath(path: string): Promise<string | undefined> 
  * first read has finished it answers from the automounter's default map. A view older than the lookup's maximum age
  * starts a background re-read (macOS reads the table with `mount` in a child process), so a trigger that mounted since
  * stops being refused once that read lands.
+ *
+ * A caller that checks the same paths over and over within one decision (a permission decision re-runs every round)
+ * passes its own `answers`: an answer depends only on the view and the path, so each is computed once per view.
  */
-export function automountTriggerPathSync(path: string): string | undefined {
+export function automountTriggerPathSync(path: string, answers?: AutomountTriggerAnswers): string | undefined {
 	const state = active;
 	if (!state.lookupsBlockInKernel) return undefined;
-	// The lookup re-reads the view only when its last read is stale, and the root is never under a trigger.
-	state.lookup(sep).catch(() => undefined);
+	// Only a stale view starts a re-read; the root is never under a trigger, so the lookup's own answer is unused.
+	if (state.stale()) state.lookup(sep).catch(() => undefined);
 	const view = state.settled ?? state.fallback;
-	return view === undefined ? undefined : unmountedAutomountPath(path, view);
+	if (view === undefined) return undefined;
+	// A relative path is classified against the working directory, which the answers are not kept per.
+	if (answers === undefined || !isAbsolute(path)) return unmountedAutomountPath(path, view);
+	let byPath = answers.get(view);
+	if (byPath === undefined) {
+		byPath = new Map();
+		answers.set(view, byPath);
+	}
+	const known = byPath.get(path);
+	if (known !== undefined || byPath.has(path)) return known;
+	const triggerPath = unmountedAutomountPath(path, view);
+	byPath.set(path, triggerPath);
+	return triggerPath;
 }
 
 /** The error code a synchronous probe refused by {@link refuseUnmountedAutomountPath} fails with. */
