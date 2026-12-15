@@ -21,6 +21,13 @@ export {
 	CombinedAutocompleteProvider,
 	type SlashCommand,
 } from "./autocomplete.ts";
+// Byte-bounded caches under one shared process budget
+export {
+	BoundedCache,
+	type BoundedCacheOptions,
+	type BoundedCacheTotals,
+	boundedCacheTotals,
+} from "./bounded-cache.ts";
 // Colors and styling
 export {
 	backgroundAnsi,

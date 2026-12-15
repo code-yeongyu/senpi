@@ -12,6 +12,7 @@ import { buildClaudeOpus55Prompt } from "./claude-opus-5-5.ts";
 import { buildClaudeSonnet55Prompt } from "./claude-sonnet-5-5.ts";
 import {
 	type ResolvedPresetName as ContractResolvedPresetName,
+	presetCoreName,
 	presetSharedSections,
 	resolvePresetName as resolveContractPresetName,
 } from "./contract.ts";
@@ -70,11 +71,16 @@ export function resolvePresetName(
 	return resolveContractPresetName({ providerID: model.provider, modelID: model.id, name: model.name });
 }
 
-export function buildPreset(name: ResolvedPresetName, options: BuildDynamicSystemPromptOptions): ResolvedPromptPreset {
+export function buildPreset(
+	name: ResolvedPresetName,
+	options: BuildDynamicSystemPromptOptions,
+	model?: ModelWithPromptPresetMetadata,
+): ResolvedPromptPreset {
 	let parts: readonly DynamicSystemPromptPart[] = [];
-	const preset = renderPreset(name, {
+	const core = presetCoreName(name, model);
+	const preset = renderPreset(core, {
 		...options,
-		sharedSections: presetSharedSections(name),
+		sharedSections: presetSharedSections(core),
 		onParts: (composed) => {
 			parts = composed.map((part) => ({
 				...part,
@@ -86,7 +92,7 @@ export function buildPreset(name: ResolvedPresetName, options: BuildDynamicSyste
 			options.onParts?.(composed);
 		},
 	});
-	return { ...preset, parts };
+	return { ...preset, name, parts };
 }
 
 function renderPreset(
@@ -191,5 +197,5 @@ export function resolvePreset(
 	if (!name) {
 		return undefined;
 	}
-	return buildPreset(name, withDefaults(options));
+	return buildPreset(name, withDefaults(options), model);
 }

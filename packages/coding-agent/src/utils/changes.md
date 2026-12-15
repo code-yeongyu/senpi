@@ -1,5 +1,41 @@
 # changes
 
+## 2026-12-13 - Read the macOS daemon owner from the kernel (#8593)
+
+### What changed
+
+- `packages/coding-agent/src/utils/process-identity.ts` uses proc_pidinfo for the current process and sysctl for other PIDs under Bun. Both return the PID, parent, state and UTC start time from one kernel record.
+
+### Why
+
+- Seatbelt refuses to run the setuid ps binary. A failed probe of a live process leaves its identity unknown.
+
+### Why an extension could not handle it
+
+- The daemon checks its identity before it loads extensions.
+
+### Expected merge conflict zones
+
+- LOW in the Darwin process reader and the pidfile identity probe.
+
+## 2026-12-11 - Changelog URL template takes the version literally (senpi#8542)
+
+### What changed
+
+- `packages/coding-agent/src/utils/version-check.ts`: `getReleaseChangelogUrl` fills `{version}` through a replacer function.
+
+### Why
+
+- `String.prototype.replace` / `replaceAll` with a string value expands `$&`, `$'`, `` $` `` and `$$` (ECMAScript `GetSubstitution`), so text this code does not author was rewritten on insertion (senpi#8542).
+
+### Why an extension could not handle it
+
+- The substitution happens inside this module before any hook sees the result.
+
+### Expected merge conflict zones
+
+- LOW: the one changed call per file.
+
 ## 2026-12-11 - `foldAgentDirGuardCase` sits beside the guard's hook key (senpi#8526)
 
 ### What changed

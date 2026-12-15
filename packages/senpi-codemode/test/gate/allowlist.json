@@ -8567,6 +8567,42 @@
 			],
 			"reason": "senpi#8461 (Fixes #8460): with the permission core and the kill guard both on, the kill guard installs before the trusted region records its bindings, so authorized spawns and bytecode writes no longer read the guard's own wrappers as a rebinding. Adds four regression contracts in test/py-kernel-permission-kill-guard.test.ts (authorized spawn, bytecode-writing import, bytecode placement, a cell-rebound helper still refused). No prompt, schema or import changes.",
 			"changes": []
+		},
+		"senpi#8617": {
+			"additions": [
+				"legacyContracts/test/extension-session-env.test.ts/codemode extension session environment keeps js bindings but refreshes the model environment on each call",
+				"legacyContracts/test/extension-session-env.test.ts/codemode extension session environment keeps py bindings but refreshes the model environment on each call",
+				"legacyContracts/test/extension-session-env.test.ts/codemode extension session environment starts Python with the selected provider even when the model id stays the same",
+				"legacyContracts/test/js-kernel-session-env.test.ts/JavaScriptKernel session environment updates Bun.$ children and drops an unset reasoning level on a warm kernel",
+				"legacyContracts/test/kernel-queue-cell-control.test.ts/js live runtime queue and routing keeps the active model stable and applies each queued model in order",
+				"legacyContracts/test/kernel-queue-cell-control.test.ts/py live runtime queue and routing keeps the active model stable and applies each queued model in order"
+			],
+			"reason": "senpi#8614 covers model and provider changes before first eval, at interpreter startup, in warm kernels and their children, and across queued JS and Python cells. The Bun shell check also covers removal of the old reasoning level.",
+			"changes": []
+		},
+		"senpi#8616": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/interpreters/version-probe.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/interpreters/version-probe.ts",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/Given a cold machine where the python version probe can time out When the first probe exceeds its budget and the re-probe answers, Then the interpreter is found",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/Given a cold machine where the python version probe can time out When every probe times out twice, Then the timeout is reported, not a missing interpreter",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/Given a cold machine where the python version probe can time out When a probe fails fast with ENOENT, Then it is not re-probed",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/Given a cold machine where the python version probe can time out When the configured interpreter times out twice, Then its reason names the timeout",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/isExecFileTimeout recognizes the error execFile raises after killing a child at its timeout"
+			],
+			"reason": "senpi#8616 (omo#16652): the python version probe reports a timeout distinctly from a missing interpreter and re-probes once after a cold-start timeout, never after a fast ENOENT. The five new contracts drive the detector with an injected probe and check execFile timeout recognition. The probe and its timeout classification moved out of detect.ts into the new src/interpreters/version-probe.ts, which the extension and first-kernel import graphs now load through detect.ts. No prompt or schema changes.",
+			"changes": []
+		},
+		"senpi#8621": {
+			"additions": [
+				"legacyContracts/test/completion-handler.test.ts/completion() handler smol and slow tiers smol picks middle-model when the scope leaves out the cheapest model",
+				"legacyContracts/test/completion-handler.test.ts/completion() handler smol and slow tiers slow picks middle-model when the scope leaves out the costliest model",
+				"legacyContracts/test/completion-handler.test.ts/completion() handler smol and slow tiers smol picks expensive-model when a scoped model has no credentials",
+				"legacyContracts/test/completion-handler.test.ts/completion() handler smol and slow tiers rejects a tier without sending a request when no scoped model has credentials",
+				"legacyContracts/test/completion-handler.test.ts/completion() handler smol and slow tiers refuses a tier where the runtime has no session, whose model scope it cannot read"
+			],
+			"reason": "senpi#8621 (fixes #8620): completion()'s smol and slow tiers pick only among the session's scoped models (--models / enabledModels) that have credentials, reject a tier when none has, and refuse it where the runtime has no session to read the scope from. The five new contracts cover those cases; the two unscoped tier contracts keep their names and outcomes. No prompt, schema or import changes.",
+			"changes": []
 		}
 	}
 }

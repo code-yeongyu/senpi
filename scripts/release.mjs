@@ -281,7 +281,7 @@ async function main() {
 		log(
 			args.dryRun
 				? `dry-run complete; would have pushed ${hotfix.branch} and v${version}`
-				: `pushed ${hotfix.branch} and v${version}; the tag's Build Binaries run builds, smokes and publishes it, and CI runs the full matrix on ${hotfix.branch}`,
+				: `prepared ${hotfix.branch} and v${version}; the tag's Build Binaries run builds, smokes and publishes it, and CI runs the full matrix on ${hotfix.branch}`,
 		);
 		return;
 	}

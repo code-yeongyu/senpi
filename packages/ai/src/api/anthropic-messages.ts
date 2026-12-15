@@ -71,6 +71,7 @@ import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { appendRetryAfterMsMarker, extract429RetryAfterMs } from "../utils/retry-hint.ts";
 import { normalizeAnthropicRetryFailure } from "../utils/retry-profile/failure.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
+import { capCacheBreakpoints } from "./anthropic-cache-breakpoints.ts";
 import { anthropicSystemTextBlocks } from "./anthropic-system-blocks.ts";
 import {
 	applyServerFallbackAbort,
@@ -81,7 +82,7 @@ import {
 } from "../utils/server-fallback-receipt.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import { normalizeToolCallId } from "../utils/tool-call-id.ts";
-import { sendWithForcedToolChoiceFallback } from "../utils/tool-choice-fallback.ts";
+import { primeStreamUntilContent, sendWithForcedToolChoiceFallback } from "../utils/tool-choice-fallback.ts";
 import { resolveRootObjectSchema } from "../utils/tool-schema-compat.ts";
 import {
 	getCurrentTools,
@@ -1270,6 +1271,58 @@ async function* iterateAnthropicEvents(
 	}
 }
 
+/**
+ * Reads a forced request's stream up to its first content block, so an `event: error` refusal a keepalive
+ * gateway sends after answering 200 is raised while the request can still be retried without
+ * `tool_choice` (senpi#8636). The bytes read are parsed by the reader the turn itself uses, and the returned
+ * response replays them before the rest of the body.
+ */
+async function primeAnthropicResponse(
+	response: Response,
+	signal?: AbortSignal,
+	onTransportActivity?: () => void,
+): Promise<Response> {
+	if (!response.body) return response;
+	const reader = response.body.getReader();
+	const read: Uint8Array[] = [];
+	// Activity is reported here, at the network read, both while priming and after it, so keepalive
+	// frames before the first content refresh the silence bounds and replayed bytes are never counted.
+	const pullInto = async (controller: ReadableStreamDefaultController<Uint8Array>, record: boolean) => {
+		const next = await reader.read();
+		if (next.done) return controller.close();
+		if (next.value.byteLength > 0) onTransportActivity?.();
+		if (record) read.push(next.value);
+		controller.enqueue(next.value);
+	};
+	// No high-water mark, so nothing is read past what the probe asked for.
+	const recording = new ReadableStream<Uint8Array>({ pull: (c) => pullInto(c, true) }, { highWaterMark: 0 });
+	const probe = iterateAnthropicEvents(new Response(recording), signal);
+	try {
+		await primeStreamUntilContent(probe, (event) => event.type !== "message_start");
+	} catch (error) {
+		await reader.cancel(error);
+		throw error;
+	} finally {
+		await probe.return(undefined);
+	}
+	const body = new ReadableStream<Uint8Array>(
+		{
+			start: (controller) => {
+				for (const chunk of read) controller.enqueue(chunk);
+			},
+			pull: (controller) => pullInto(controller, false),
+			cancel: (reason) => reader.cancel(reason),
+		},
+		{ highWaterMark: 0 },
+	);
+	const primed = new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+	responsesReportingOwnActivity.add(primed);
+	return primed;
+}
+
+/** Primed responses whose transport activity is already reported at the network read. */
+const responsesReportingOwnActivity = new WeakSet<Response>();
+
 export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 	model: Model<"anthropic-messages">,
 	context: TranscriptContext,
@@ -1415,6 +1468,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					acceptsForcedToolChoice: getAnthropicCompat(model).supportsForcedToolChoice,
 					isForced: isForcedAnthropicToolChoice,
 					send,
+					prime: (response) => primeAnthropicResponse(response, requestSignal, options?.onTransportActivity),
 				});
 				return { params: sent.params, response: sent.result };
 			};
@@ -1531,7 +1585,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				| (ProviderNativeContent & { partialJson?: string; index?: number });
 			const blocks = output.content as Block[];
 
-			for await (const event of iterateAnthropicEvents(response, requestSignal, options?.onTransportActivity)) {
+			const onBytes = responsesReportingOwnActivity.has(response) ? undefined : options?.onTransportActivity;
+			for await (const event of iterateAnthropicEvents(response, requestSignal, onBytes)) {
 				await options?.onProviderStreamEvent?.(event, model);
 				if (event.type === "message_start") {
 					output.responseId = event.message.id;
@@ -2546,6 +2601,7 @@ function buildParams(
 		params.fallbacks = options.refusalFallbacks === "default" ? "default" : [...options.refusalFallbacks];
 	}
 
+	capCacheBreakpoints(params);
 	return params;
 }
 

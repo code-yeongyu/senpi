@@ -10,6 +10,7 @@ import {
 	createReliableTransport,
 	createRemoteToolHost,
 	type HandPlacement,
+	type RemoteScopedModel,
 	type ToolHost,
 	type Transport,
 } from "@earendil-works/pi-agent-core";
@@ -55,6 +56,8 @@ export interface HandSession {
 	readonly promptSurface: PromptSurface;
 	/** Sent with each call too, so show_html_page on the hand says whether this session's client showed the page. */
 	readonly rendersHtmlInline: boolean;
+	/** Sent with each call too, so `ctx.scopedModels` on the hand is this session's model scope (senpi#8624). */
+	readonly scopedModels: readonly RemoteScopedModel[];
 	/** Its UI presents what the hand's calls present and asks the dialogs they raise (S30, S26b). */
 	readonly extensionRunner: Pick<ExtensionRunner, "getUIContext">;
 }
@@ -199,6 +202,7 @@ export function createHandSelection(directory: HandDirectory, options: HandSelec
 					...linked,
 					promptSurface: () => session.promptSurface,
 					inlineHtml: () => session.rendersHtmlInline,
+					scopedModels: () => session.scopedModels,
 					planes: sessionUiPlanes(session.extensionRunner),
 				}),
 				linked: true,

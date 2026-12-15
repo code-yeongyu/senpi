@@ -200,6 +200,7 @@ describe("first-turn tool_choice through the faux pi shape", () => {
 				if (params.tool_choice !== undefined) throw refusal;
 				return "ok";
 			},
+			prime: async (result) => result,
 		});
 		const faux = fauxTodotoolsPi(tempDirs);
 		await faux.startTurn();
@@ -267,7 +268,8 @@ describe("first turn under the active prompt preset", () => {
 
 	it.each<[string, Api, string]>([
 		["gpt-6.2-astra", "openai-responses", "base"],
-		["gpt-6-astra", "openai-responses", `base\n${TASK_MANAGEMENT_SECTION}`],
+		["gpt-6-astra", "openai-responses", "base"],
+		["gpt-6-sol", "openai-responses", `base\n${TASK_MANAGEMENT_SECTION}`],
 		["claude-opus-5", "anthropic-messages", `base\n${FULL_TASK_MANAGEMENT_SECTION}`],
 		["deepseek-flash", "openai-completions", "base"],
 		["deepseek-v4-flash-0731", "openai-completions", `base\n${TASK_MANAGEMENT_SECTION}`],

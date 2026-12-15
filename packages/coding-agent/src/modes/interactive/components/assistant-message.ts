@@ -128,6 +128,11 @@ export class AssistantMessageComponent extends Container {
 		this.refreshContent();
 	}
 
+	/** A thinking run or handoff block was toggled by a click: a rebuild from the message would not show that. */
+	get hasLocalToggles(): boolean {
+		return this.thinkingVisibilityOverrides.size > 0 || this.handoffOpenOverrides.size > 0;
+	}
+
 	/** Transcript-only reasoning/empty streaming heads may sit inside a compact exploration group. */
 	get isExplorationDetail(): boolean {
 		return this.renderDescriptors.every((part) => part.kind === "spacer" || part.kind === "thinking-label");

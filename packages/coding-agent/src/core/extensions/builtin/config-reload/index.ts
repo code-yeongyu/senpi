@@ -563,9 +563,15 @@ function configReloadExtension(pi: ExtensionAPI, options: ConfigReloadExtensionO
 		currentContext = ctx;
 		await flushPending();
 	});
-	pi.on("agent_settled", async (_event, ctx) => {
+	pi.on("agent_settled", async (event, ctx) => {
 		if (!started) return;
 		currentContext = ctx;
+		// Reloading here would retire the runner under the remaining observers (#8681).
+		if (pending.size === 0) return;
+		if (event.deliveryDone) {
+			void event.deliveryDone.then(flushPending);
+			return;
+		}
 		await flushPending();
 	});
 	pi.on("project_trust", () => {

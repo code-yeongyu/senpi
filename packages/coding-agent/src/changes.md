@@ -1,3 +1,111 @@
+## 2026-12-14 - Match the Windows descriptor proof to Bun 1.4.5 (senpi#7161)
+
+### What changed
+
+- `packages/coding-agent/src/private-fds.ts`: record Bun 1.4.5 from the compiled Windows pair and old-parser control in run 49411095155 job 152086537941.
+
+### Why
+
+- Windows accepts paired descriptors only on the exact runtime version covered by the proof.
+
+### Why an extension could not handle it
+
+- The process captures descriptors before extensions start.
+
+### Expected merge conflict zones
+
+- The recorded version and the matching release proof tests.
+
+## 2026-12-14 - Keep provider imports out of metadata commands (senpi#8669)
+
+### What changed
+
+- `packages/coding-agent/src/cli-main.ts` loads extension error handling and HTTP setup after metadata dispatch, before starting the agent.
+
+### Why
+
+- A directory query used to load the provider graph through the extension crash logger even to report invalid arguments. That work was unnecessary and made the direct entry miss its Windows startup deadline.
+
+### Why an extension could not handle it
+
+- The query exits before extension loading.
+
+### Expected merge conflict zones
+
+- LOW near startup imports.
+
+## 2026-12-14 - Export SessionHeaderError (senpi#8483)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts` exports `SessionHeaderError`.
+
+### Why
+
+- `packages/coding-agent/src/index.ts` lets callers identify a rejected transcript without parsing the error text.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/index.ts` defines the public API.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/index.ts`: session exports.
+
+## 2026-12-07 - The CLI relaunch forwards the host's internal key descriptor (senpi#4839)
+
+### What changed
+
+- `packages/coding-agent/src/cli.ts`: `reexecStdio` also carries the descriptor `SENPI_RPC_INTERNAL_KEY_FD` names (an integer, 3 or above, still a socket or FIFO) to the relaunched process, at its own number, unread.
+
+### Why
+
+- A supervised host started through a launcher that relaunches the CLI (a runtime option, the Bun handoff) reads its internal key in the relaunched engine; without the descriptor there it died with `internal_key_unavailable`.
+
+### Why an extension could not handle it
+
+- The relaunch happens before any extension loads, and the key descriptor is private launcher state.
+
+### Expected merge conflict zones
+
+- LOW: the `carried` list and the helpers beside `isChannelDescriptor` in `reexecStdio`, and the `host-identity-env.ts` import.
+
+## 2026-12-11 - Source-resolver wildcards are inserted literally (senpi#8542)
+
+### What changed
+
+- `packages/coding-agent/src/experimental/source-resolver.ts`: the matched wildcard replaces `*` through a replacer function.
+
+### Why
+
+- `String.prototype.replace` / `replaceAll` with a string value expands `$&`, `$'`, `` $` `` and `$$` (ECMAScript `GetSubstitution`), so text this code does not author was rewritten on insertion (senpi#8542).
+
+### Why an extension could not handle it
+
+- The substitution happens inside this module before any hook sees the result.
+
+### Expected merge conflict zones
+
+- LOW: the one changed call per file.
+
+## 2026-12-11 - The test-run guard also protects the home the harness recorded (senpi#8527)
+
+### What changed
+
+- `packages/coding-agent/src/config.ts`: `guardedHomes` returns the guard's own account lookup plus `SENPI_TEST_AGENT_DIR_GUARD_HOME` when the test harness set it, and `isInRealConfigDirInTests` refuses a path inside a config directory of either home.
+
+### Why
+
+- Bun answers `$HOME` for `os.userInfo().homedir`, so in a Bun process a redirected `HOME` made the guard protect the temp home and miss the real account's config directory. The module may not spawn a child to ask, so the harness records the home and the guard reads it.
+
+### Why an extension could not handle it
+
+- The guard runs inside `getAgentDir()` and the settings writer, before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the test-run guard block of `config.ts` is fork-only.
+
 ## 2026-12-11 - The test-run config-dir guard folds case in every guarded process (senpi#8526)
 
 ### What changed

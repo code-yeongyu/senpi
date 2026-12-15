@@ -160,6 +160,7 @@ export type RpcSessionReleasedEvent = {
  * Never required in decoders.
  *
  * - `client_close`: an attached client sent `close_session`.
+ * - `last_detach`: the last attachment left a non-retained session. A saved transcript can reopen here.
  * - `idle_evicted`: the idle sweep ended a session that was not retained.
  * - `host_shutdown`: the host process is exiting (SIGTERM / idle-exit / empty-host).
  * - `replaced`: the live session behind this handle was swapped (`session_replaced` is the
@@ -175,6 +176,7 @@ export type RpcSessionReleasedEvent = {
  */
 export type RpcSessionClosedReason =
 	| "client_close"
+	| "last_detach"
 	| "idle_evicted"
 	| "host_shutdown"
 	| "replaced"

@@ -174,7 +174,11 @@ export async function releaseOwnedSession(host: RouterContext, sessionId: string
 	// Cancel them only here, where the refcount has already decided the session
 	// is being torn down, never on any owner drop.
 	binding?.cancelPendingExtensionUiRequests?.();
-	await finalizeClose(host, sessionId, binding);
+	// The last hold ended the handle, not the transcript. Seal before the writer forgets
+	// the subscriber's last view; neither a disconnect nor a release owes a close reply.
+	await finalizeClose(host, sessionId, binding, () =>
+		host.writer.sealLifecycle(sessionId, { type: "session_closed", sessionId, reason: "last_detach" }),
+	);
 }
 
 /** Detaches the closing connection from the session's record fanout. */

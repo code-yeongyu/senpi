@@ -78,8 +78,8 @@
       "packages/ai/src/api/cursor-agent.ts": ["CURSOR_API_URL", "CURSOR_CLIENT_VERSION", "CURSOR_STREAM_HEALTH_FAIL_THRESHOLD_MS", "CURSOR_STREAM_HEALTH_HEARTBEAT_ONLY_THRESHOLD_MS", "CURSOR_TURN_END_DRAIN_TIMEOUT_MS", "buildCursorHistoryWireBytesForTest", "flushOpenToolCalls", "handleServerMessage", "mapH2TransportError", "measureCursorHistorySerializedBytes", "measureCursorModelInputSerializedBytes", "processInteractionUpdate", "sanitizeCursorToolSchema", "synthesizeCursorExecToolCall"],
       // pre-existing at origin main aceb1cc1d9: unused exports piOutputText, piTruncation
       "packages/ai/src/api/cursor-agent/exec-modern.ts": ["piOutputText", "piTruncation"],
-      // pre-existing at origin main aceb1cc1d9: unused exports buildCursorSystemPromptJsons, buildCursorHistoryForTest, buildCursorHistoryWireBytesForTest
-      "packages/ai/src/api/cursor-agent/measure.ts": ["buildCursorHistoryForTest", "buildCursorHistoryWireBytesForTest", "buildCursorSystemPromptJsons"],
+      // pre-existing at origin main aceb1cc1d9: unused exports buildCursorHistoryForTest, buildCursorHistoryWireBytesForTest
+      "packages/ai/src/api/cursor-agent/measure.ts": ["buildCursorHistoryForTest", "buildCursorHistoryWireBytesForTest"],
       // pre-existing at origin main aceb1cc1d9: unused exports buildRequestedModelFields
       "packages/ai/src/api/cursor-agent/reasoning-params.ts": ["buildRequestedModelFields"],
       // pre-existing at origin main aceb1cc1d9: unused exports MAX_CURSOR_CONVERSATION_ROTATION_RECORDS
@@ -505,10 +505,10 @@
       "packages/coding-agent/src/modes/interactive/theme/system-theme.ts": ["relativeLuminance"],
       // pre-existing at origin main aceb1cc1d9: unused exports validateThemeJson
       "packages/coding-agent/src/modes/interactive/theme/theme.ts": ["validateThemeJson"],
-      // pre-existing at origin main aceb1cc1d9: unused exports RPC_ERROR_SESSION_IDENTITY_MISMATCH, RPC_ERROR_SESSION_BUSY_LIFECYCLE, RPC_ERROR_ATTACHED_ELSEWHERE, RPC_ERROR_SESSION_PATH_IN_USE, RPC_ERROR_SESSION_RESERVATION_LIMIT, RPC_ERROR_SESSION_NOT_HELD (+6 more)
-      "packages/coding-agent/src/modes/rpc/rpc-error-types.ts": ["RPC_ERROR_ATTACHED_ELSEWHERE", "RPC_ERROR_EMPTY_TEXT", "RPC_ERROR_HOST_MEMORY_PRESSURE", "RPC_ERROR_HOST_STOPPING", "RPC_ERROR_SESSION_BUSY_LIFECYCLE", "RPC_ERROR_SESSION_IDENTITY_MISMATCH", "RPC_ERROR_SESSION_ID_IN_USE", "RPC_ERROR_SESSION_NOT_HELD", "RPC_ERROR_SESSION_PATH_IN_USE", "RPC_ERROR_SESSION_RESERVATION_LIMIT", "RPC_ERROR_STREAMING"],
+      // pre-existing at origin main aceb1cc1d9: unused exports RPC_ERROR_SESSION_BUSY_LIFECYCLE, RPC_ERROR_ATTACHED_ELSEWHERE, RPC_ERROR_SESSION_PATH_IN_USE, RPC_ERROR_SESSION_RESERVATION_LIMIT, RPC_ERROR_SESSION_NOT_HELD (+5 more)
+      "packages/coding-agent/src/modes/rpc/rpc-error-types.ts": ["RPC_ERROR_ATTACHED_ELSEWHERE", "RPC_ERROR_EMPTY_TEXT", "RPC_ERROR_HOST_MEMORY_PRESSURE", "RPC_ERROR_HOST_STOPPING", "RPC_ERROR_SESSION_BUSY_LIFECYCLE", "RPC_ERROR_SESSION_ID_IN_USE", "RPC_ERROR_SESSION_NOT_HELD", "RPC_ERROR_SESSION_PATH_IN_USE", "RPC_ERROR_SESSION_RESERVATION_LIMIT", "RPC_ERROR_STREAMING"],
       // pre-existing at origin main aceb1cc1d9: unused exports RPC_ERROR_ATTACHED_ELSEWHERE, RPC_ERROR_EMPTY_TEXT, RPC_ERROR_HOST_MEMORY_PRESSURE, RPC_ERROR_HOST_STOPPING, RPC_ERROR_INVALID_SESSION_ID, RPC_ERROR_SESSION_BUSY_LIFECYCLE (+6 more)
-      "packages/coding-agent/src/modes/rpc/rpc-types.ts": ["RPC_ERROR_ATTACHED_ELSEWHERE", "RPC_ERROR_EMPTY_TEXT", "RPC_ERROR_HOST_MEMORY_PRESSURE", "RPC_ERROR_HOST_STOPPING", "RPC_ERROR_SESSION_BUSY_LIFECYCLE", "RPC_ERROR_SESSION_IDENTITY_MISMATCH", "RPC_ERROR_SESSION_ID_IN_USE", "RPC_ERROR_SESSION_NOT_HELD", "RPC_ERROR_SESSION_PATH_IN_USE", "RPC_ERROR_SESSION_RESERVATION_LIMIT", "RPC_ERROR_STREAMING"],
+      "packages/coding-agent/src/modes/rpc/rpc-types.ts": ["RPC_ERROR_ATTACHED_ELSEWHERE", "RPC_ERROR_EMPTY_TEXT", "RPC_ERROR_HOST_MEMORY_PRESSURE", "RPC_ERROR_HOST_STOPPING", "RPC_ERROR_SESSION_BUSY_LIFECYCLE", "RPC_ERROR_SESSION_ID_IN_USE", "RPC_ERROR_SESSION_NOT_HELD", "RPC_ERROR_SESSION_PATH_IN_USE", "RPC_ERROR_SESSION_RESERVATION_LIMIT", "RPC_ERROR_STREAMING"],
       // pre-existing at origin main aceb1cc1d9: unused exports compareVersions, getChangelogPath
       "packages/coding-agent/src/utils/changelog.ts": ["compareVersions", "getChangelogPath"],
       // pre-existing at origin main aceb1cc1d9: unused exports isWaylandSession, extensionForImageMimeType
@@ -718,6 +718,7 @@
         // QA drivers and benchmarks run by path.
         "scripts/**/*.mjs",
         "scripts/bench-open-session.ts",
+        "scripts/heap-snapshot-analyze.ts",
         "bench/*.ts",
         // Example extensions are loaded by path (`senpi -e <file>`), never imported. The examples with
         // their own package.json are separate workspaces.

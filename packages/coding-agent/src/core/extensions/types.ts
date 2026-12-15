@@ -58,6 +58,7 @@ import type {
 	ToolResultMessage,
 	TranscriptContext,
 	Usage,
+	UserMessage,
 } from "@earendil-works/pi-ai";
 import type {
 	AutocompleteItem,
@@ -1089,7 +1090,12 @@ export interface ReplacedSessionContext extends ExtensionCommandContext {
 
 	sendUserMessage(
 		content: string | (TextContent | ImageContent)[],
-		options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean; ahead?: boolean },
+		options?: {
+			deliverAs?: "steer" | "followUp";
+			expandPromptTemplates?: boolean;
+			details?: UserMessage["details"];
+			ahead?: boolean;
+		},
 	): Promise<void>;
 }
 
@@ -2175,6 +2181,8 @@ export interface AgentBeforeSettleEvent extends BoundaryState {
 /** Fired after an agent run has fully settled and no automatic retry, compaction, or queued continuation will run. */
 export interface AgentSettledEvent {
 	type: "agent_settled";
+	/** Local notification window closing. Chain work onto this promise; never await it inside the handler. */
+	readonly deliveryDone?: Promise<void>;
 	/**
 	 * Present when every fallback rung failed and at least one failure was limit-shaped. `resumeAt`
 	 * (epoch ms) is the soonest future reset the run named, or the latest past reset if all passed.
@@ -3278,6 +3286,11 @@ export interface ExtensionAPI {
 		tool: ToolDefinition<TParams, TDetails, TState>,
 	): void;
 
+	/** Validate a catalog before publishing its definitions with one synchronous registry refresh. */
+	registerTools?<TParams extends TSchema, TDetails, TState>(
+		tools: readonly ToolDefinition<TParams, TDetails, TState>[],
+	): void;
+
 	/** Register migration guidance returned when an intentionally removed tool is called. */
 	registerRemovedToolHint(name: string, hint: string): void;
 
@@ -3467,7 +3480,12 @@ export interface ExtensionAPI {
 	 */
 	sendUserMessage(
 		content: string | (TextContent | ImageContent)[],
-		options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean; ahead?: boolean },
+		options?: {
+			deliverAs?: "steer" | "followUp";
+			expandPromptTemplates?: boolean;
+			details?: UserMessage["details"];
+			ahead?: boolean;
+		},
 	): void;
 
 	/**
@@ -3986,7 +4004,12 @@ export type SendItemizedMessageHandler = <T = unknown>(
 
 export type SendUserMessageHandler = (
 	content: string | (TextContent | ImageContent)[],
-	options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean; ahead?: boolean },
+	options?: {
+		deliverAs?: "steer" | "followUp";
+		expandPromptTemplates?: boolean;
+		details?: UserMessage["details"];
+		ahead?: boolean;
+	},
 ) => void;
 
 export interface AppendEntryOptions {

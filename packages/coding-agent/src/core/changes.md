@@ -1,3 +1,591 @@
+## 2026-12-15 - Walk deep resident message values without recursion (senpi#8747)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-resident-store.ts` uses explicit traversal frames to copy and hydrate nested values in key order, sharing unchanged branches and reusing completed copies.
+
+### Why
+
+- An idle session could exhaust the runtime stack while copying deeply nested tool details, even when there was no large string to release. The inverse walk had the same limit.
+
+### Why an extension could not handle it
+
+- The session store owns tokenization at idle and hydration before the next turn.
+
+### Expected merge conflict zones
+
+- `ResidentStringStore.externalizeCopy` and `materializeInPlace`.
+
+## 2026-12-15 - Stream the selected entry snapshot once (senpi#8743)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts` selects the resident suffix or history snapshot before starting the entry stream.
+
+### Why
+
+- Separate return paths had introduced a second call site into the guarded reader. Both snapshots use the same reader lifetime and cancellation signal.
+
+### Why an extension could not handle it
+
+- The session manager owns the history index, reader and compaction boundary.
+
+### Expected merge conflict zones
+
+- `SessionManager.entries`, `_historySnapshot` and `_streamEntries`.
+
+## 2026-12-15 - Snapshot a suffix in file order (senpi#8731)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts` takes the last requested entries from the verbatim end of the mirror. When the range crosses a trim boundary it slices the history snapshot before reading bodies.
+
+### Why
+
+- Reading every paged body to discard the prefix costs one positioned read per entry.
+
+### Why an extension could not handle it
+
+- The manager owns the page index and tracks the trim boundary.
+
+### Expected merge conflict zones
+
+- History snapshots and compaction retention.
+
+## 2026-12-15 - Reuse the admission estimate after a model change (senpi#8736)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` passes the content estimate from the shrink check to `shouldCompact` when the effective model budget grows.
+
+### Why
+
+- `packages/coding-agent/src/core/agent-session.ts` measured the same transcript twice during admission, adding a synchronous call on the session path.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/agent-session.ts` decides whether to release the block before an extension's prompt can proceed.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_releaseBlockedPostCompactionAdmissionIfReduced` and its model budget checks.
+
+## 2026-12-15 - Send compact todo updates to the model (senpi#8723)
+
+### What changed
+
+- Model conversion uses a compact summary for successful todo mutations when the saved result still matches its original text. Replay uses the same check. Errors, explicit views and edited results keep their full text.
+
+### Why
+
+- Each completion added the whole checklist to every subsequent request. Completing a list one item at a time repeated a quadratic number of task labels.
+
+### Why an extension could not handle it
+
+- The core message converter builds provider input for both active sessions and persisted history.
+
+### Expected merge conflict zones
+
+- Low risk in the tool result branch of `messages.ts`.
+
+## 2026-12-14 - Release settled session memory and report where it goes (senpi#8633)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` tokenizes runtime message values at every idle settle when the store has blob backing, by swapping in tokenized copies, and externalizes tool-result text parts of 4 KiB or more older than the newest three user turns. Reads and the next provider request re-materialize byte-identical content.
+- `packages/coding-agent/src/core/session-resident-store.ts` adds `externalizeCopy`, `residentToken` and `spillResidentAsync` (drops a string only after its blob is on disk) and removes `externalizeInPlace`.
+- `packages/coding-agent/src/core/session-resident-store-size.ts` counts representation bytes (1 per UTF-16 unit when every unit is at most U+00FF, else 2) for the budget and the report, keeping the UTF-8 figure as `utf8Bytes`.
+- `packages/coding-agent/src/core/session-manager.ts` drops a mirror entry's strings together with the released runtime value and adds `getIndexFigures`.
+- `packages/coding-agent/src/core/memory-report/memory-report-registry.ts` adds `registerTranscriptFigures`; `memory-report-build.ts` adds `runtimeMessages`, `sessionIndex`, `tuiCaches`, `tuiTranscript` and `main.nativeEstimate`; `memory-report-regions.ts` adds a darwin `vmmap -summary` region breakdown behind `SENPI_MEMORY_REPORT_REGIONS=1`; `memory-report-write.ts` selects a V8 or `bun:jsc` heap snapshot with `SENPI_MEMORY_REPORT_SNAPSHOT=v8|jsc|off`.
+
+### Why
+
+Runtime messages stayed fully resident unless the store had already evicted something, and the report could not say whether growth was JS heap, native memory, transcript components or caches.
+
+### Why an extension could not handle it
+
+Resident string storage, idle release and the core memory report sections are session-core internals.
+
+### Expected merge conflict zones
+
+`releaseSettledSessionMemory` in `agent-session.ts`, the resident store's tokenize and spill paths, the memory report's core sections and reserved keys.
+
+## 2026-11-27 - Diagnostic log writers redact resolved reference values (senpi#6337, senpi#7551)
+
+### What changed
+
+- `packages/coding-agent/src/core/sensitive-output.ts`: new `redactLogText(text)`, which the session, moved-path-guard, config-reload, compaction and retry-fallback log writers run on each string they write: `redactSensitiveTokenValues` (resolved reference values, raw and encoded, then credential shapes) followed by the authorization-header / credential query-parameter rule the session and config-reload logs each kept a copy of. Everything is replaced with `[redacted]`.
+- `packages/coding-agent/src/core/session-log.ts`: `safeText` calls `redactLogText` before truncating to 200 characters; the local `SENSITIVE_TEXT` pattern is gone. This covers the free-text `error`, `reason`, `cause` and `rejectionCause` fields in the file, the `sink` and the `SESSION_DEBUG` stderr mirror.
+- `packages/coding-agent/src/core/retry-fallback/log.ts`: `safeText` runs `redactLogText` and then `redactSecrets`, instead of a third local copy of the header / query-parameter pattern. `fallback.log` output is unchanged: it already ran the resolved-value pass through `redactSecrets`.
+
+### Why
+
+- A value a config reference (`$env`, `$file`, `$concat`) resolved to reached `session.log` as is whenever it sat in a free-text field, because the writer only matched header and query-string shapes. Redacting before truncating matters: a cut through a value would leave a prefix the registry no longer matches.
+
+### Why an extension could not handle it
+
+- The writers are core diagnostics that run before and outside any extension hook; their output reaches disk directly.
+
+### Expected merge conflict zones
+
+- LOW: the import block and `safeText` in `session-log.ts` and `retry-fallback/log.ts`; one function after `redactSensitiveTokenValues` in `sensitive-output.ts`.
+
+## 2026-11-22 - Admit automated prompts after a wider model restores capacity (#2073)
+
+### What changed
+
+`packages/coding-agent/src/core/agent-session.ts` records the effective admission budget when failed compaction blocks future prompts. At admission it can release that block after a verified budget increase if the content fits.
+
+### Why
+
+`packages/coding-agent/src/core/agent-session.ts` compared only the content size. Reverting to a wider model did not shrink the transcript, so unattended turns could stay blocked indefinitely.
+
+### Why an extension could not handle it
+
+`packages/coding-agent/src/core/agent-session.ts` owns the gate before it dispatches the request. An extension cannot release that internal state or establish the budget used when it armed.
+
+### Expected merge conflict zones
+
+`packages/coding-agent/src/core/agent-session.ts`: blocked-admission state, the two failure paths that arm it, and the admission-time release predicate.
+
+## 2026-12-15 - Guard the existing session model switch at idle (senpi#8718)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` runs the shared session switch under the idle work barrier and forwards the admission check through provider validation.
+
+### Why
+
+- A second switch path duplicated work and a Stop can arrive during validation.
+
+### Why an extension could not handle it
+
+- The session owns the work barrier and interrupted-run holds.
+
+### Expected merge conflict zones
+
+- Session-only model changes.
+
+## 2026-12-15 - Protect turn boundaries during tracked selection (senpi#8714)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: acquire the session work barrier and recheck admission before applying a tracked model.
+
+### Why
+
+- A Stop can arrive while the engine checks a provider.
+
+### Why an extension could not handle it
+
+- Only the session owns the admission barrier and interrupted-run holds.
+
+### Expected merge conflict zones
+
+- Model selection admission.
+
+## 2026-12-14 - Time external delivery admission and persistence (#8704)
+
+### What changed
+- `packages/coding-agent/src/core/delivery-timing.ts` scopes anonymous monotonic diagnostics to delivery gates.
+- `packages/coding-agent/src/core/agent-session.ts` separates existing work, pre-prompt, hook and final admission.
+- `packages/coding-agent/src/core/session-manager.ts` measures the actual transcript append, including ticket consumption at message start.
+
+### Why
+Two different awaits can both report pre-prompt compaction.
+
+### Why an extension could not handle it
+The session checks the budget on both sides of the extension hook. The hook cannot see those boundaries.
+
+### Expected merge conflict zones
+Trigger-turn admission and custom message append.
+
+## 2026-12-14 - Share unlisted model selection between the CLI and TUI (senpi#8700)
+
+### What changed
+
+- `packages/coding-agent/src/core/model-resolver.ts` delegates CLI fallback to `packages/coding-agent/src/core/custom-model.ts`. It preserves nested IDs, clears the template's upstream alias and marks the provider-local window estimate.
+- `packages/coding-agent/src/core/agent-session.ts` applies an explicit effort at model switch time, including after compaction.
+
+### Why
+
+The CLI could start with an unlisted ID but silently displayed a different model's window as exact. A separate effort change could affect the old model during a deferred switch.
+
+### Why an extension could not handle it
+
+The CLI resolves the initial model before a session exists. The session owns admission and thinking-level selection.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/model-resolver.ts` CLI fallback and `packages/coding-agent/src/core/agent-session.ts` switch admission.
+
+## 2026-12-14 - Stop settling input releases after session disposal (senpi#4670)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_settleInputRelease()` returns when the session has been disposed. A live session still restores a hold when a command starts no turn.
+
+### Why
+
+- A command can replace a paused session before its prompt returns. Restoring the hold then writes to the old session file and sends a pause event to extensions whose context has expired.
+
+### Why an extension could not handle it
+
+- The session owns the pending input release. By the time an extension receives the event, the engine has already attempted the write.
+
+### Expected merge conflict zones
+
+- LOW: the initial pending-release check in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-14 - Keep historical proposals separate from active tools (senpi#8669)
+
+### What changed
+
+- `packages/coding-agent/src/core/messages.ts` neutralizes old action headers in assistant turns and summaries before compaction or transport.
+- `packages/coding-agent/src/core/model-runtime.ts` supplies the request history and restricts recovery to the current request's active tool names.
+
+### Why
+
+- A saved leak can survive compaction, and a declared tool need not be callable in the current turn.
+
+### Why an extension could not handle it
+
+- Core owns summary conversion and resolves tool availability immediately before projecting provider events.
+
+### Expected merge conflict zones
+
+- LOW in `convertToLlm` and `attemptWithTokenRecovery`.
+
+## 2026-12-14 - Keep the runner live during settlement (#8681)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` publishes a local delivery completion promise and vetoes reload while observers share a runner. `packages/coding-agent/src/core/reload-veto.ts` checks the same busy reason before and after extension vetoes.
+
+### Why
+
+- A reload during settlement retired the context of later observers before they could close the turn.
+
+### Why an extension could not handle it
+
+- Only the session owns the delivery window and the final decision to replace a runner.
+
+### Expected merge conflict zones
+
+- `_emitAgentSettled`, `reload` and `checkReloadVeto` in `packages/coding-agent/src/core/agent-session.ts` and the admission checks in `packages/coding-agent/src/core/reload-veto.ts`.
+
+## 2026-12-14 - Keep the full transcript when another writer closes or binds (senpi#8483)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts`, `packages/coding-agent/src/core/session-file-lock.ts` and `packages/coding-agent/src/core/session-discard.ts`: compare disposable startup rows under the writer lock. Append without creating a missing file. Reject invalid headers and session IDs before changing the active writer or resolving its cache directory.
+- `packages/coding-agent/src/core/session-manager.ts` and `packages/coding-agent/src/core/session-store/durable-binding.ts`: keep buffered rows until the first flush, reject incomplete rewrite sources and reconcile peer appends under the same lock before restoring a stale projection.
+- `packages/coding-agent/src/core/session-entry-file.ts` and `packages/coding-agent/src/core/session-file-replace.ts`: check the bytes read before replacing a legacy transcript. Defer migration until a writable reopen and distinguish a directory sync failure after commit.
+- `packages/coding-agent/src/core/session-write-recovery.ts` and `packages/coding-agent/src/core/session-entry-file.ts`: never cut or terminate a tail through a multiply linked file. Recheck an incomplete line under the writer lock and preserve a row another writer finished before the next append.
+- `packages/coding-agent/src/core/file-lock.ts` and `packages/coding-agent/src/core/session-file-lock.ts` protect the same transcript through its real name or a symlink. `packages/coding-agent/src/core/session-manager.ts` validates in-memory headers before enabling persistence and rechecks the original rows before migration.
+- `packages/coding-agent/src/core/session-owned-append.ts` stages the first adoption batch privately. Its live writes share one lock with regular appends through the last short write.
+- `packages/coding-agent/src/core/session-file-lock.ts` does not reclaim a transcript lock by age. A suspended owner can safely resume. A lock left by a crash must be checked for a live owner before removal.
+- `packages/coding-agent/src/core/session-manager.ts` keeps the writer lock until closing the adoption handle leaves no buffered entries. An append during close is committed before `transcriptCommitted()` resolves.
+
+### Why
+
+- `packages/coding-agent/src/core/session-manager.ts` could discard another writer's conversation and recreate the path without a header. Its compacted mirror also lacks the older rows a full rewrite needs.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/session-manager.ts` owns the file and commits entries before extensions can read them.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/session-manager.ts`: the first flush, append, cleanup and durable binding paths.
+
+## 2026-12-14 - Share the session header with the dormant listing (senpi#8653)
+
+### What changed
+
+- `packages/coding-agent/src/core/foreign-session-holders.ts` makes the header available to the listing while preserving the ID lookup for existing callers.
+
+### Why
+
+- A rehost must retain the original creation time without a second transcript read.
+
+### Why an extension could not handle it
+
+- Dormant sessions have no running extensions.
+
+### Expected merge conflict zones
+
+- The asynchronous session header reader.
+
+## 2026-12-13 - Read the existing auth store asynchronously during cleanup (senpi#8610)
+
+### What changed
+
+- `packages/coding-agent/src/core/auth-storage.ts` reads the file asynchronously under the lock and checks cancellation and lock ownership again after the read. Duplicate cleanup reuses the initial snapshot and rechecks candidates without creating a store.
+
+### Why
+
+- Repeating the general load for each check synchronously hashed the file and could return cached data on failure.
+
+### Why an extension could not handle it
+
+- The storage backend owns the lock and reads the file before extensions start.
+
+### Expected merge conflict zones
+
+- FileAuthStorageBackend.withLockAsync and AuthStorage.settleLoad.
+
+## 2026-12-13 - Read the last append time from the resident session index (senpi#8609)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts` exposes the timestamp of the last entry in file order, or undefined for a header-only session.
+
+### Why
+
+- Each paged entry keeps its timestamp in memory. A caller that needs only this value can skip reading the entry bodies.
+
+### Why an extension could not handle it
+
+- The session manager owns the in-memory index and replaces it on reload and branch rewrites.
+
+### Expected merge conflict zones
+
+- Low risk near the entry count and history accessors in SessionManager.
+
+## 2026-12-13 - Check the session directory asynchronously before running local work (#8598)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-cwd.ts` uses an asynchronous automount lookup and a single stat for `assertSessionCwdExists`. It still distinguishes missing directories from paths that point to files.
+
+### Why
+
+- A worktree can disappear after a session starts. Local shell commands need the same directory check as runtime creation without blocking the RPC host.
+
+### Why an extension could not handle it
+
+- The runtime validates the directory before loading extensions.
+
+### Expected merge conflict zones
+
+- LOW in the directory probe and the error constructors in `packages/coding-agent/src/core/session-cwd.ts`.
+
+## 2026-12-11 - A draining host holds a person's input that lands after the last turn; the successor runs it once (senpi#8536)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `holdAutomaticTurns` marks the session as draining in this process (`drainHeld`). On a draining session whose last turn settled, `prompt()` journals a person's input as queued input under its client message id instead of starting a turn, and refuses input without a client message id or an extension command, naming the hand-over. A person's input or an answer no longer releases the drain hold there. On the successor, `bindExtensions` notes a session reopened under the drain hold once every `session_start` handler, default-tools enforcement and the restart continuation finished; `queuedInputRestored` notes the ledger's restore. The held input starts once both are true, in either order, and only once.
+- `packages/coding-agent/src/core/peer-delivery-hold.ts`: `holdsKeepingPeerDelivery` keeps a peer's delivery as a notice on a draining generation.
+
+### Why
+
+- A prompt that reached a session after its last turn on a superseded generation settled, but before the drain parked it, released every hold and started another turn on the old generation. Starting the handed-over input from the ledger restore alone could also run it before `session_start` handlers finished, or never run it when the restore came after the reopen's continuation.
+
+### Why an extension could not handle it
+
+- The input hold, the drain hold and the extension-binding order are session-core internals with no extension surface.
+
+### Expected merge conflict zones
+
+- LOW: `agent-session.ts` `prompt()` person-input branch, `_beginPersonInput`, `holdAutomaticTurns`, the end of `bindExtensions`, and `questionInput`.
+
+## 2026-12-08 - The preset a record's own decision uses (senpi#8325, fixes #6479)
+
+### What changed
+
+- `packages/coding-agent/src/core/permission-decision.ts`: `recordDecisionPreset` gives the preset the record being handled must be decided on, by the delegated-default rule for that record's own origin (`recordIsDelegated`) instead of the session's current turn; `undefined` when the live preset applies. `boundRecords` now keeps the bound session with its record, so this copy answers only while its record is the live one under the session id in the realm registry.
+
+### Why
+
+- An RPC record that starts no turn (`set_project_setting`) must be decided for its own origin, not for whichever turn ran last.
+
+### Why an extension could not handle it
+
+- The origin rule and the decision sessions it binds live in the core.
+
+### Expected merge conflict zones
+
+- LOW: `permission-decision.ts` exports and `boundRecords`.
+
+## 2026-12-05 - One predicate for whether a session writes a file (senpi#5922)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts`: new private `persistedFile()` (`this.persist ? this.sessionFile : undefined`). `_rewriteFile`, `getOwnership`, `persistHeaderNow`, `discardHeaderOnlyFile` and `_persist` each bind it once and use that local (including the first-flush header adoption on `EEXIST`), and `transcriptCommitted` and `bindDurableStore` ask it too, instead of repeating `!this.persist || !this.sessionFile`. No behavior change.
+
+### Why
+
+- Admission (`getOwnership`) and the write path must agree about a session that persists nothing (senpi#6084). Seven hand-written copies of the condition could drift apart again.
+
+### Why an extension could not handle it
+
+- The condition is private `SessionManager` persistence state; no extension hook reads or decides it.
+
+### Expected merge conflict zones
+
+- LOW: the first lines of those seven methods, and the `persistedFile` method beside `getOwnership`.
+
+## 2026-12-05 - Settling the auth load retires duplicate Claude account dirs (senpi#5600)
+
+### What changed
+
+- `packages/coding-agent/src/core/auth-storage.ts`: `settleLoad()` runs `retireDuplicateAccountDirs` after its async read, outside the auth.json lock: each Claude CLI account dir that no slot references and whose record names an account signed in through another dir is signed out (`removeAccountDir`) and removed, re-checked against a fresh read before each removal; a sign-out that cannot run, or a removal that fails, is reported through the store's errors. A dir that a live re-login may still roll back to is skipped: the re-login marks its previous dir (`claude-cli-relogin-pending.ts`, naming the login's process) before it publishes the slot that stops referencing that dir, and clears the mark only after a rollback restored the slot; a mark whose process is gone protects nothing.
+
+### Why
+
+- A re-link after a stale write keeps the newest of several dirs recording one account; the others stayed forever, unreferenced, possibly still holding a working Claude login, and a dir a failed re-login cleanup left behind could resurrect a removed account.
+
+### Why an extension could not handle it
+
+- The account records are settled by the auth store's own load seam (senpi#5594), which runs before any extension hook.
+
+### Expected merge conflict zones
+
+- LOW: the end of `settleLoad()` and the `claude-cli-account-*` imports in `auth-storage.ts`.
+
+## 2026-12-05 - Retain extension user-message details (senpi#3888)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `PromptOptions`, `QueuedInputOptions` and `sendUserMessage` options accept `details`; the immediate, queued, sizes-only and retained-after-failed-admission user messages keep it. A Stop-held `sendUserMessage` stores `details` on its `extension-user-message`, and `_holdForRun` / `_holdPreparedInput` store them on the held input; `_takeHeldInputs` copies them onto the `held-input` message a human prompt delivers when it releases the Stop.
+- `packages/coding-agent/src/core/held-inputs.ts`: a held input may carry `details` (an object), persisted on its entry.
+- `packages/coding-agent/src/core/run-resume-turn.ts`: the resume message carries `held_input_details` (`{ inputId, details }` per held input with details) and `held_user_message_details` (each held `extension-user-message` wake's details).
+
+### Why
+
+- `packages/coding-agent/src/core/agent-session.ts`: an extension-supplied origin marker must survive both the idle follow-up and the running steer delivery paths into the session file.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/agent-session.ts`: the session builds, queues and persists the user message from extension input.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/agent-session.ts`: the option interfaces, user-message construction in `prompt()` and `_enqueuePreparedInput`, `sendUserMessage`, `_holdForRun`, `_holdPreparedInput` and `_takeHeldInputs`; `held-inputs.ts` `HeldInputData`; the resume message details in `run-resume-turn.ts`.
+
+## 2026-12-13 - Share the macOS kernel process reader with the supervisor (#8593)
+
+### What changed
+
+- `packages/coding-agent/src/core/kernel-process-identity.ts` now uses the shared sysctl reader in utils. It checks the record size, returned PID and start time before accepting a record.
+
+### Why
+
+- Seatbelt can deny proc_pidinfo for a child after exec. The supervisor needs the same per-PID kernel lookup as the session owner check.
+
+### Why an extension could not handle it
+
+- The supervisor must establish ownership before the session and its extensions start.
+
+### Expected merge conflict zones
+
+- LOW in the Darwin reader initialization.
+
+## 2026-12-12 - Release RPC store locks synchronously and reuse the resolved holder path (senpi#8591)
+
+### What changed
+
+- `packages/coding-agent/src/core/file-lock.ts` keys each routed lock by its directory and captures its identity during acquisition. Heartbeats refresh the expected timestamp. Release checks ownership and removes the directory before returning.
+- `packages/coding-agent/src/core/auth-storage.ts`, `packages/coding-agent/src/core/settings-manager.ts` and `packages/coding-agent/src/core/trust-manager.ts` use the command's lock policy when present. Standalone callers retain synchronous owner tokens.
+- `packages/coding-agent/src/core/session-holders.ts` passes the file resolved for the holder directory to the record repair watcher.
+
+### Why
+
+The shared host repeated a moved-path lookup and did extra synchronous work to publish lock tokens. Deferring release could leave project trust locked after a hook update. A heartbeat could also make the owner mistake its own directory for a replacement.
+
+### Why an extension could not handle it
+
+Core storage and holder publication run before extensions can intervene.
+
+### Expected merge conflict zones
+
+Lock acquisition in the three stores, owner checks in `file-lock.ts` and the return type of `holdersDir`.
+
+## 2026-12-12 - The remaining sync lock callers release only while their owner token is their own (senpi#6431)
+
+### What changed
+
+- `packages/coding-agent/src/core/file-lock.ts`: `lockSyncOwnerChecked(path, options)` is the synchronous counterpart of `lockWithLossHandling`. It writes a random owner token beside the lock directory right after acquiring, and through the existing `ownerCheckedFs` the library's `rmdirSync` release removes the lock only while that token is still this holder's.
+- `packages/coding-agent/src/core/auth-storage.ts`: `FileAuthStorageBackend.acquireLockSyncWithRetry` locks through `lockSyncOwnerChecked` instead of `lockfile.lockSync`; options unchanged.
+- `packages/coding-agent/src/core/settings-manager.ts`: `FileSettingsStorage.tryAcquireLockSync` and `acquireLockSyncWithRetry` lock through `lockSyncOwnerChecked`; options unchanged.
+- `packages/coding-agent/src/core/trust-manager.ts`: `lockTrustDirSync` locks through `lockSyncOwnerChecked`; options unchanged.
+
+### Why
+
+- proper-lockfile removes a lock by path on release. A sync holder whose process stalled past the stale bound inside its critical section and was taken over deleted the next holder's lock on release, so a third caller could take it mid-write (the #6428 race, left open for the sync callers by #6430).
+
+### Why an extension could not handle it
+
+- Credential, settings and trust storage locking is core persistence that runs before and outside any extension.
+
+### Expected merge conflict zones
+
+- LOW: the `lockfile.lockSync` call sites in the files above and their `proper-lockfile` import lines.
+
+## 2026-12-12 - Opt-in hop past a model configuration error to another designated model (senpi#8557)
+
+### What changed
+
+- `packages/coding-agent/src/core/retry-fallback/settings.ts`: new `retry.modelConfigFallback` (default `false`), resolved by `resolveRetryFallbackSettings`.
+- `packages/coding-agent/src/core/retry-fallback/controller-types.ts`: `FallbackSettings.modelConfigFallback` (optional; absent means off).
+- `packages/coding-agent/src/core/retry-fallback/controller.ts`: `canHopModelConfigFailure()` is true only with the setting on and a usable rung on another provider or another model id. `tryFallback` takes `failure.modelConfig`; for that walk, every rescan included, no rung of the failing model is a candidate, so a context-admission refusal of the other model never falls through to the failing model at another thinking level. The eligibility check scans with the same exclusion.
+- `packages/coding-agent/src/core/retry-fallback/candidates.ts`: the `isModelSkipped` filter becomes `skippedModel`, which returns the skip reason (`network-blip` or `model-config`).
+- `packages/coding-agent/src/core/agent-session.ts`: `_isHardErrorFallbackEligible` admits a model configuration error only when `canHopModelConfigFailure()` allows it, and the hard-error walk passes `modelConfig: true` for one; the `model_config_error` report now runs before the `continued` return, so a hop that handles the turn still reports it.
+- `packages/coding-agent/src/core/agent-session-runtime.ts`: `SessionRetryFallbackProfile.modelConfigFallback` (optional) is applied with the session's chain, and `setRetryFallback` keeps it in the profile copy it applies.
+- `packages/coding-agent/src/core/settings-misplaced-keys.ts`: the new `retry` key is listed for the misplaced-key warning.
+
+### Why
+
+- A gateway that still routes a model but has no account with capacity answers `unknown provider for model`, which senpi#4282 classifies as a model configuration error and never falls back. A caller that designates every rung itself (an omo task child) loses the turn even when the next rung is another model; after a tool ran it cannot restart the prompt without re-running the tool (omo#10832). Off by default keeps senpi#4282 for everyone else.
+
+### Why an extension could not handle it
+
+- Fallback eligibility and the turn's retry ownership live in `AgentSession`; an extension sees the failed turn only after the session ended it.
+
+### Expected merge conflict zones
+
+- LOW: the model-config clause in `_isHardErrorFallbackEligible` and the report placement after the retry dispatch in `agent-session.ts`.
+
+## 2026-12-11 - Export template and redaction markers insert values literally (senpi#8542)
+
+### What changed
+
+- `packages/coding-agent/src/core/export-html/index.ts`: `generateHtml` fills `{{NAME}}` placeholders through `fillTemplate`, one pass, each placeholder once, values verbatim.
+- `packages/coding-agent/src/core/sensitive-output.ts`: `redactSecrets` inserts a caller-supplied replacement through a replacer function.
+
+### Why
+
+- `String.prototype.replace` / `replaceAll` with a string value expands `$&`, `$'`, `` $` `` and `$$` (ECMAScript `GetSubstitution`), so text this code does not author was rewritten on insertion (senpi#8542).
+
+### Why an extension could not handle it
+
+- The substitution happens inside this module before any hook sees the result.
+
+### Expected merge conflict zones
+
+- LOW: the one changed call per file.
+
+## 2026-12-12 - A put-back never resurrects a holder record a takeover revoked through the write fence (senpi#8520)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-holder-republish.ts`: each held record remembers the session's write-fence token from when it was published; `repairOne` stops guarding a missing record, and does not put it back, once the token on disk differs. Both sides read the token through one `fenceToken()`, which reads a session that was never taken over as the empty token. `putBack` checks the fence again after its rename and withdraws the record (unlinks it and stops guarding it) when the fence moved while the write was in flight.
+- `packages/coding-agent/src/core/session-holders.ts`: `holdSessionFile()` passes the (moved-path resolved) session file to `keepHolderRecordPublished`.
+
+### Why
+
+- `liveHolders()` advances the write fence and removes the record of a live holder whose identity it cannot prove once its host generation ended (senpi#3658/#3659). The put-back from senpi#8510 treated that removal as accidental and wrote the revoked record back, so later holder reads named the old host again and the successor's session commands were refused `session_held` (review of senpi#8499, oh-my-openagent#16533).
+- A check before the write alone is not enough: a takeover could advance the fence and finish reclaiming while the put-back awaited directory creation, the temporary write and the rename, and the rename then restored the revoked record (review of senpi#8520 at dd9c9c96b2). A takeover advances the fence before it removes a record, so an unchanged fence after the rename orders any removal after it.
+
+### Why an extension could not handle it
+
+- Holder records and their put-back live inside core `holdSessionFile()`; an extension can see neither the record nor the fence it was published under.
+
+### Expected merge conflict zones
+
+- LOW: `repairOne` and `keepHolderRecordPublished` in `session-holder-republish.ts`; the `keepHolderRecordPublished` call in `holdSessionFile()`.
+
 ## 2026-12-11 - A session announces its own disposal (senpi#8531)
 
 ### What changed

@@ -110,17 +110,18 @@ test("loads the embedded JavaScript grammar from an isolated Node bundle", () =>
 	try {
 		const bundle = join(state, "bundle");
 		cpSync(join(repo, "packages/coding-agent/dist/bundle"), bundle, { recursive: true });
-		const engineChunk = readdirSync(join(bundle, "chunks")).find(
-			(path) => path.startsWith("engine-") && path.endsWith(".js"),
-		);
-		expect(engineChunk).toBeDefined();
+		// esbuild emits both engine-[hash].js (Tree-sitter) and engine-build-identity-[hash].js (RPC).
+		const chunks = join(bundle, "chunks");
+		const engineChunk = readdirSync(chunks).find((name) => /^engine-[A-Z0-9]+\.js$/.test(name));
+		if (!engineChunk) throw new Error("The bundle has no Tree-sitter engine chunk");
 		const probe = [
-			`const engine = await import(${JSON.stringify(pathToFileURL(join(bundle, "chunks", engineChunk!)).href)});`,
+			`const engine = await import(${JSON.stringify(pathToFileURL(join(chunks, engineChunk)).href)});`,
 			'const folder = await engine.loadTreeSitterFolder("js", { cache: false, fallback: { id: "heuristic", version: "1", fold: () => ({ status: "raw" }) } });',
 			'console.log(folder?.id ?? "undefined");',
 		].join(" ");
 		for (const runtime of runtimes) {
-			const result = spawnSync(runtime, ["--input-type=module", "-e", probe], {
+			const installFlags = runtime === "bun" ? ["--no-install"] : [];
+			const result = spawnSync(runtime, [...installFlags, "--input-type=module", "-e", probe], {
 				cwd: state,
 				encoding: "utf8",
 				env: hermeticEnv(state),

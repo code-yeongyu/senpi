@@ -2300,7 +2300,7 @@
     "typescript/no-non-null-assertion": 2
   },
   "packages/coding-agent/test/rpc-session-occupancy.test.ts": {
-    "typescript/no-non-null-assertion": 5
+    "typescript/no-non-null-assertion": 4
   },
   "packages/coding-agent/test/rpc-session-registry.test.ts": {
     "typescript/no-non-null-assertion": 1
@@ -4825,8 +4825,7 @@
     "senpi-testing/no-flake-masking": 1
   },
   "scripts/node-bundle-smoke.test.ts": {
-    "senpi-testing/no-flake-masking": 6,
-    "typescript/no-non-null-assertion": 1
+    "senpi-testing/no-flake-masking": 6
   },
   "scripts/path-identity-worker-compile.test.ts": {
     "senpi-testing/no-flake-masking": 1

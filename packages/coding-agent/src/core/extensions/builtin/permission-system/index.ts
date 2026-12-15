@@ -243,7 +243,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		}
 		if (presetNotice !== undefined) ctx.ui.notify(presetNotice, "warning");
 		retireAuthorizers.get(contextKey(ctx))?.();
-		retireAuthorizers.set(contextKey(ctx), registerDispatchAuthorizer(contextKey(ctx), dispatchAuthorizer));
+		retireAuthorizers.set(contextKey(ctx), registerDispatchAuthorizer(contextKey(ctx), dispatchAuthorizer, ctx));
 	};
 
 	// `sessionApproved` carries this session's "Always" answers, not yet written to disk, across a reload.

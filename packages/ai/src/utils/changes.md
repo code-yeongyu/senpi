@@ -1,3 +1,59 @@
+## 2026-12-15 - Keep incomplete assistant text from interrupting replay (senpi#8722)
+
+### What changed
+
+- `packages/ai/src/utils/replay-header.ts` checks for string text before scanning or rewriting an assistant block. It leaves incomplete entries in place and still rewrites valid saved headers.
+
+### Why
+
+- An incomplete block could throw during request conversion and prevent the next input from being submitted.
+
+### Why an extension could not handle it
+
+- The coding agent and provider adapters call the shared replay helper while preparing history.
+
+### Expected merge conflict zones
+
+- Low: the marker scan and block mapping in `describeReplayHistory`.
+
+## 2026-11-23 - Tool-search default: first-party Anthropic endpoint only, Mythos included (senpi#7257)
+
+### What changed
+
+- `packages/ai/src/utils/prompt-cache-ttl.ts`: the default `supportsToolReferences` gate also accepts versioned `claude-mythos-*` ids and the exact `claude-mythos-preview` alias, and now requires the first-party endpoint (`isAnthropicApiBaseUrl(model.baseUrl)`) as well as the `anthropic` provider id. Explicit compat overrides still win. Kept in lockstep with the coding-agent native tool-search gate.
+
+### Why
+
+- Anthropic lists tool search for the Mythos line, but the default matched only `opus|sonnet|fable`, so Mythos sessions ran without native tool search unless a compat override was set.
+- The provider id alone does not identify Anthropic's API: a gateway configured under the `anthropic` id kept the id and inherited the default, so it received tool-reference blocks it may reject. The base URL now decides, as it already does for web search and gzip bodies.
+
+### Why an extension could not handle it
+
+- This is the shared default that every caller reads; an extension can set a per-model override but cannot correct the default for all sessions.
+
+### Expected merge conflict zones
+
+- LOW: the first line and model-id match of `defaultSupportsToolReferences`.
+
+## 2026-12-14 - Share the legacy header grammar (senpi#8669)
+
+### What changed
+
+- `packages/ai/src/utils/replay-header.ts` defines the legacy action header and rewrites it on a copy of the request history, leaving code examples intact.
+- `packages/ai/src/utils/event-stream.ts` distinguishes a provider returning a result via `end(message)` from a stream that vanished without returning anything.
+
+### Why
+
+- Output recovery and history conversion need to recognize the same syntax without executing stored text.
+
+### Why an extension could not handle it
+
+- The provider adapters and the output parser both run below the extension layer.
+
+### Expected merge conflict zones
+
+- LOW in the new helper.
+
 ## 2026-12-10 - Google per-user quota terminal errors (senpi#8487)
 
 ### What changed

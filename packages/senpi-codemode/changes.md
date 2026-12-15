@@ -1,3 +1,81 @@
+# senpi-codemode fork changes
+
+## 2026-12-13 - completion() tiers stay inside the session's model scope (senpi#8621)
+
+### What changed
+
+- `packages/senpi-codemode/src/completion/handler.ts`: the `smol` and `slow` tiers of `completion()` pick from the session's usable models: the models with credentials, narrowed to `ctx.scopedModels` (matched with `modelsAreEqual`) when the session has a scope. A scoped model without credentials is never picked, and a scope with no available model fails the tier with an error that names the scope instead of falling back outside it. On a runtime without a session (a hand), whose scope is loop-side, the tiers now fail with the runtime's loop-side error, as the `default` tier already does for `ctx.model`, instead of picking from every model.
+
+### Why
+
+The tiers read `ctx.modelRegistry.getAvailable()` directly, so in a session narrowed with `--models` or `enabledModels` an eval cell's `completion()` could run on a model outside that scope (senpi#8620).
+
+### Why an extension could not handle it
+
+The tier is resolved inside codemode's completion handler; no extension event sits between the tier name and the chosen model.
+
+### Expected merge conflict zones
+
+- LOW: `resolveRequestedModel` and the tier tests in `test/completion-handler.test.ts`.
+
+## 2026-12-13 - Report Python probe timeouts and re-probe once on a cold start (senpi#8616)
+
+### What changed
+
+- `packages/senpi-codemode/src/interpreters/version-probe.ts` holds the interpreter version probe, moved out of `detect.ts`. A probe that hits its budget is killed by `execFile` and raises `ProbeTimeoutError`; `runVersionProbe` re-probes exactly once on that error only.
+- `packages/senpi-codemode/src/interpreters/detect.ts` returns a second timeout as the reason "python version probe timed out after 3000 ms" instead of a bare unavailable result; the explicit `pyInterpreter` path reports the same.
+- `packages/senpi-codemode/src/interpreters/probe-cache.ts` follows the move.
+
+### Why
+
+On a cold Windows machine the first `--version` probe can exceed 3,000 ms. The first eval then said "No py interpreter is available" although Python was installed (oh-my-openagent#16652).
+
+### Why an extension could not handle it
+
+Interpreter detection runs inside the codemode runtime before any extension sees the eval.
+
+### Expected merge conflict zones
+
+- LOW: `detect.ts` around the probe call and the interpreter tests.
+
+## 2026-12-13 - Match the eval environment to the selected model (senpi#8617)
+
+### What changed
+
+- The codemode extension updates the context for kernel startup on `model_select`. Each queued cell carries its model, provider and reasoning level to the interpreter, including the environment used by Bun shell commands.
+
+### Why
+
+- The session-start snapshot gave eval and its child processes stale values after switching providers, even when the first kernel started after the switch.
+
+### Why an extension could not handle it
+
+- Codemode owns the kernel launch environment and the queue. The fix lives in that extension and requires no change to the host.
+
+### Expected merge conflict zones
+
+- Codemode runtime creation, the run message schema, and cell dispatch in the JavaScript, Python, Ruby and Julia kernels.
+
+## 2026-12-05 - Correction to the "Product copy punctuation (senpi#4040)" entry (senpi#4123, PR #8162)
+
+### What changed
+
+- `packages/senpi-codemode/src/kernels/js/worker-indirect-eval.js`: the 2026-10-23 entry says its em dashes were replaced; #4043 changed no copy here. `.js` sources became linted, so the global-scope indirect eval got a reasoned `eslint/no-eval` suppression and the ZWNJ/ZWJ identifier class a reasoned `eslint/no-misleading-character-class` suppression.
+- `packages/senpi-codemode/src/kernels/js/worker-shell-capture.js`: no copy change; the `then` wrapper that records when a cell awaits a shell promise got a reasoned `unicorn/no-thenable` suppression.
+- `packages/senpi-codemode/src/kernels/js/worker-webview.js`: no copy change; the constructor that returns the native view for worker-safe calls got a reasoned `eslint/no-constructor-return` suppression.
+
+### Why
+
+- Trackers are append-only, so the wrong bullets of the 2026-10-23 entry are corrected by this entry rather than edited (senpi#4123).
+
+### Why an extension could not handle it
+
+- These are lint directives in kernel worker sources, read before any runtime extension loads.
+
+### Expected merge conflict zones
+
+- None: no source line changes in this entry.
+
 ## 2026-12-08 - The Python permission core checks the whole module registry (senpi#4507)
 
 ### What changed
@@ -1181,9 +1259,6 @@ When a nested tool that streamed lines settled, the cell emitted one live update
 ### Expected merge conflict zones
 
 - The listed copy strings and adjacent lint comments only.
-
-
-# senpi-codemode fork changes
 
 ## 2026-10-20 - Remove the built-in llama.cpp image exception (senpi#3202)
 

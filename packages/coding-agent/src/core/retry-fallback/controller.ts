@@ -76,6 +76,11 @@ export class RetryFallbackController {
 		return this.lastExhaustedChainKey;
 	}
 
+	/** A usage limit ended a turn on a model no chain governs: an operator must hear it, not only a debug line (senpi#8758). */
+	noteUnavailable(selector: string): void {
+		this.deps.logger.warn("no_fallback_for_limit", { selector });
+	}
+
 	/** The weekly-limit family hold on `model`, while it lasts (senpi#5596). */
 	heldFamily(model: Model<Api>): { readonly family: string; readonly errorMessage: string } | undefined {
 		return this.unusable.heldFamily(model);

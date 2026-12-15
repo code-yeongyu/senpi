@@ -1,5 +1,6 @@
 import { requiresThoughtSignatureReplay } from "../google-thinking-generation.ts";
-import type { Api, AssistantMessageEventStream, Model, OpenAICompletionsCompat, Tool } from "../types.ts";
+import type { Api, AssistantMessageEventStream, Message, Model, OpenAICompletionsCompat, Tool } from "../types.ts";
+import { createAntmlInvokeRecoveryStreamParser } from "./protocols/antml/recovery-stream.ts";
 import { createXtmlRecoveryStreamParser } from "./protocols/kimi-xtml/recovery-stream.ts";
 import { wrapStreamWithKimiThinkingRecovery } from "./protocols/kimi-xtml/thinking-recovery-stream.ts";
 import { wrapStreamWithInvokeRecovery } from "./recovery-stream-wrapper.ts";
@@ -75,26 +76,44 @@ export function hasKimiTextToolCallRecovery<TApi extends Api>(model: Model<TApi>
 	return KIMI_MODEL_ID_PATTERN.test(model.id);
 }
 
+function hasForeignToolHistory(model: Model<Api>, messages: readonly Message[]): boolean {
+	return messages.some(
+		(message) =>
+			message.role === "assistant" &&
+			(message.provider !== model.provider || message.api !== model.api || message.model !== model.id) &&
+			message.content.some((block) => block.type === "toolCall"),
+	);
+}
+
 export function wrapStreamWithModelRecovery<TApi extends Api>(
 	innerStream: AssistantMessageEventStream,
 	model: Model<TApi>,
 	tools: readonly Tool[],
+	history?: readonly Message[],
 ): AssistantMessageEventStream {
 	const recoveredStream = hasKimiTextToolCallRecovery(model)
 		? wrapStreamWithKimiThinkingRecovery(innerStream)
 		: innerStream;
-	if (!shouldRecoverTextToolCalls(model) || tools.length === 0) return recoveredStream;
-	if (usesUnsignedReplay(model)) {
+	if (tools.length === 0 || getToolCallFormat(model) !== undefined) return recoveredStream;
+	const enabled = shouldRecoverTextToolCalls(model);
+	// A copied transcript can follow the session to a different model. Do not enable
+	// general XML recovery or the empty-turn retry policy on that account.
+	if (!enabled && (model.recoverTextToolCalls !== undefined || model.api === "cursor-agent")) return recoveredStream;
+	if (!enabled && (model.api === "google-generative-ai" || model.api === "google-vertex")) return recoveredStream;
+	// A projection snapshots mutable partials and changes their timing. Native providers
+	// need no projection just because tools were declared. The low-level, history-less
+	// API remains an explicit request for recovery.
+	if (!enabled && history && !hasForeignToolHistory(model, history)) return recoveredStream;
+	if (!enabled || usesUnsignedReplay(model)) {
 		return wrapStreamWithInvokeRecovery(recoveredStream, tools, {
 			createParser: createReplayRecoveryParser,
-			protocol: "google-replay",
+			protocol: "replay",
 		});
 	}
-	return wrapStreamWithInvokeRecovery(
-		recoveredStream,
-		tools,
-		hasKimiTextToolCallRecovery(model)
-			? { createParser: createXtmlRecoveryStreamParser, protocol: "kimi-xtml" }
-			: undefined,
-	);
+	const kimi = hasKimiTextToolCallRecovery(model);
+	const primary = kimi ? createXtmlRecoveryStreamParser : createAntmlInvokeRecoveryStreamParser;
+	return wrapStreamWithInvokeRecovery(recoveredStream, tools, {
+		createParser: (active) => createReplayRecoveryParser(active, primary(active)),
+		protocol: kimi ? "kimi-xtml" : "antml",
+	});
 }

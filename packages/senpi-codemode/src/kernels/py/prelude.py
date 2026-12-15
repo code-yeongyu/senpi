@@ -2504,6 +2504,13 @@ def _handle_message(message: dict[str, Any]) -> bool:
         emit({"type": "ready"})
         return True
     if message_type == "run":
+        if "modelEnv" in message:
+            for key in ("PI_MODEL", "PI_PROVIDER", "PI_REASONING_LEVEL"):
+                value = message["modelEnv"].get(key)
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
         env_root = message.get("envRoot")
         source_file = message.get("sourceFile")
         token = message.get("bridgeCellToken")

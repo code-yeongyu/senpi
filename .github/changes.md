@@ -1,3 +1,247 @@
+## 2026-12-15 - Identify automation-triggered release stamps (senpi#8733)
+
+### What changed
+
+- `.github/workflows/publish-npm.yml` selects the bot identity in the stamp job only when the dispatch actor is the release bot.
+
+### Why
+
+- An automated stamp otherwise credits a human as its sole author.
+
+### Why an extension could not handle it
+
+- The workflow configures its own Git checkout.
+
+### Expected merge conflict zones
+
+- Stamp job identity configuration.
+
+## 2026-12-08 - CI runs the equivalence harness's inherited-env guard test (senpi#8315)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the senpi-qa harness unit-test step in `fused-equivalence` also runs `.agents/skills/senpi-qa/scripts/lib/equivalence-env-guard.test.mjs`.
+
+### Why
+
+- The fused-equivalence harness now removes every inherited `OMO_*`, `SENPI_*` and `PI_*` variable from its own environment before any CLI child starts; an agent shell's variables had produced ~640 false O6 event-order diffs on an unchanged tree. The guard's test must run on every PR so the scrub cannot silently stop working.
+
+### Why an extension could not handle it
+
+- CI workflow files are repository tooling, outside the extension surface.
+
+### Expected merge conflict zones
+
+- LOW: the senpi-qa harness unit-test file list in the `fused-equivalence` job of `.github/workflows/ci.yml`.
+
+## 2026-12-14 - Use Bun 1.4.5 for builds and checks (senpi#7161)
+
+### What changed
+
+- `.github/workflows/ci.yml`: pin Bun 1.4.5 in the shared coding-agent setting and the individual jobs.
+- `.github/workflows/build-binaries.yml`: compile the binaries with the tested runtime.
+- `.github/workflows/publish-npm.yml`: use the same runtime for release build and validation steps.
+- `.github/workflows/read-summary-binary-parity.yml`: compare the CLI and binary with the same Bun version.
+- `.github/workflows/releasability.yml`: check the runtime used for releases.
+- `.github/workflows/session-worker-compile.yml`: compile the relocated session worker with that runtime.
+- `.github/workflows/verify-package-managers.yml`: exercise the same Bun installer in nightly package-manager checks.
+
+### Why
+
+- Keep compilation, verification and distribution on one patch version. No job selection, permission or workflow trigger changes.
+
+### Why an extension could not handle it
+
+- The workflows install Bun before the engine can load extensions.
+
+### Expected merge conflict zones
+
+- Bun setup steps and the shared coding-agent version.
+
+## 2026-12-15 - A stalled coding-agent shard report upload is cut and retried (senpi#8699)
+
+### What changed
+- `.github/workflows/ci.yml`: the `test-coding-agent` "Upload coding-agent shard report" step has a 2-minute cap and continues on error; a retry step with `overwrite` uploads the report once more when it failed.
+
+### Why
+- One report upload from an InstaBox runner stalled for over 15 minutes after its shard passed in 5.4 minutes and held the run until the 30-minute job cap (senpi#3457).
+
+### Why an extension could not handle it
+- CI step limits are repository configuration.
+
+### Expected merge conflict zones
+- LOW: the upload steps of `test-coding-agent` in `.github/workflows/ci.yml`.
+
+## 2026-12-15 - Every workflow job has a timeout (senpi#8692)
+
+### What changed
+- `.github/workflows/issue-analysis.yml`, `.github/workflows/issue-triage-labels.yml`, `.github/workflows/remove-inprogress-on-close.yml`, `.github/workflows/npm-audit.yml`, `.github/workflows/publish-npm.yml` (`require-version`) and `.github/workflows/publish-model-catalog.yml`: `timeout-minutes` from each job's measured run times.
+- `scripts/workflow-timeouts.test.mjs`: fails on a job that runs steps without `timeout-minutes`.
+
+### Why
+- Without a cap a hung step holds its runner for GitHub's 360-minute default (senpi#3457).
+
+### Why an extension could not handle it
+- Job timeouts are repository CI configuration.
+
+### Expected merge conflict zones
+- LOW: the job headers of the listed workflows.
+
+## 2026-12-15 - The release draft is staged beside the binary smoke (senpi#8691)
+
+### What changed
+- `.github/workflows/build-binaries.yml`: `stage-github-release` needs only `build`, so the private draft uploads while the smoke rows run; `build`, `smoke-test-binaries` and `stage-github-release` get `timeout-minutes`.
+
+### Why
+- Staging waited for the hosted macOS smoke and then uploaded for 4.6 minutes, on the critical path of every release (senpi#3457).
+
+### Why an extension could not handle it
+- Release job ordering is repository CI configuration.
+
+### Expected merge conflict zones
+- LOW: the `stage-github-release` job header and the `build`/`smoke-test-binaries` job headers in `.github/workflows/build-binaries.yml`.
+
+## 2026-12-15 - macOS and Windows jobs follow a repository-variable runner switch (senpi#8690)
+
+### What changed
+- `.github/workflows/ci.yml`, `.github/workflows/read-summary-binary-parity.yml`, `.github/workflows/session-worker-compile.yml`, `.github/workflows/build-binaries.yml`, `.github/workflows/native-prebuilds.yml`, `.github/workflows/pty-prebuild-refresh.yml`: every macOS job reads `SENPI_MACOS_RUNNER` and every Windows job reads `SENPI_WINDOWS_RUNNER` (a dispatch can override them for its run with `macos_runner` / `windows_runner`). Unset, nothing changes; set, trusted runs use the named pool and a fork pull request stays GitHub-hosted.
+- `.github/workflows/ci.yml` `macos-combined` installs Google's signed stable Chrome when the runner has none (the WebView suites need it), and `.github/workflows/native-prebuilds.yml` / `.github/workflows/pty-prebuild-refresh.yml` install rustup when it is missing; GitHub's images have both, so hosted runs skip these.
+- `scripts/workflow-runner-policy.test.mjs`: resolves every job under every variable state and fails on a macOS/Windows job that ignores the switch.
+
+### Why
+- Hosted macOS and Windows queues are the critical path of main CI and Build Binaries (senpi#3457); moving those jobs to InstaBox macOS or another pool becomes a variable change instead of a code change.
+
+### Why an extension could not handle it
+- Job runners are repository CI configuration.
+
+### Expected merge conflict zones
+- LOW: the `runs-on` lines of the macOS/Windows jobs and the `workflow_dispatch` inputs of the six workflows.
+
+## 2026-12-14 - A release dry run packs after the release step again (senpi#8677)
+
+### What changed
+- `.github/workflows/publish-npm.yml`: the dry-run "Pack and verify the npm tarballs" step runs after `Run release`, so `release.mjs` checks the working tree before packing rewrites build output.
+
+### Why
+- With the pack first, a dry run on main reported uncommitted changes where the tree a live release sees is clean (senpi#8668).
+
+### Why an extension could not handle it
+- Release workflow step order is repository CI configuration.
+
+### Expected merge conflict zones
+- LOW: the stamp job's steps around `Run release` in `.github/workflows/publish-npm.yml`.
+
+## 2026-12-14 - Release credentials stay on minimal GitHub-hosted jobs (senpi#8668)
+
+### What changed
+- `.github/workflows/publish-npm.yml`: the publish-only build moves to an InstaBox `pack` job that uploads every npm tarball and a sha256 manifest; the `release` job keeps the npm OIDC grant, installs and builds nothing, verifies the manifest and tarballs and publishes them. The `stamp` job bundles the release branch and tag; a GitHub-hosted `push-release` job verifies the bundle and pushes it with the automation token, and `push-credential` checks that token instead of the InstaBox preflight. A release dry run also packs and verifies the tarballs.
+
+### Why
+- The npm OIDC grant and the push token sat in jobs that also installed, built and ran the release on the machine that held them (senpi#7894).
+
+### Why an extension could not handle it
+- Release jobs, their runners and their credentials are defined by the repository's workflows.
+
+### Expected merge conflict zones
+- MEDIUM: `.github/workflows/publish-npm.yml` release, stamp and preflight jobs.
+
+## 2026-12-14 - Catalog refresh generates on InstaBox and opens its PR from a minimal hosted job (senpi#8667)
+
+### What changed
+- `.github/workflows/model-catalog-refresh.yml`, `.github/workflows/opengateway-catalog-refresh.yml`: a `generate` job on InstaBox (GitHub-hosted Ubuntu for a fork pull request; the dry run on a pull request) regenerates the catalog and uploads it as one binary patch with `SHA256SUMS`; a `publish` job on `ubuntu-latest` installs nothing, refuses a sha256 mismatch or a path outside the catalog, applies the patch to the commit `generate` read and opens or updates the refresh PR with the automation token.
+- `.github/workflows/publish-model-catalog.yml`: `generate` runs on InstaBox; the bucket-key `publish` job is unchanged.
+
+### Why
+- The repository push token was present in the same job that installed and ran the whole dependency tree (senpi#7894).
+
+### Why an extension could not handle it
+- GitHub Actions picks runners and secret scope before any extension runs.
+
+### Expected merge conflict zones
+- LOW: the `jobs:` sections of the two refresh workflows and the guard lists in `scripts/workflow-runner-policy.test.mjs`.
+
+## 2026-12-14 - Release Linux jobs run on InstaBox for every trusted run (senpi#8665)
+
+### What changed
+- `.github/workflows/build-binaries.yml`: `stage-github-release`, the `publish-npm` dispatcher and `finalize-release` run on `instabox-small` again (reland of senpi#8635); the Ubuntu smoke row runs on `instabox-small` under its unchanged `ubuntu-latest` row value.
+- `.github/workflows/native-prebuilds.yml`: `plan`, `save`, `ready` and the Linux build rows run on InstaBox for every run of this repository, not only a Release dispatch; a fork pull request stays on GitHub-hosted Ubuntu without reading matrix data.
+
+### Why
+- The Build Binaries run of v2026.12.13-7 waited 61.7 minutes for hosted runners in native-prebuilds before its 1.6-minute build (senpi#6850, senpi#7894).
+
+### Why an extension could not handle it
+- GitHub Actions picks runners before any extension runs.
+
+### Expected merge conflict zones
+- LOW: job-level `runs-on` lines of the two workflows and `scripts/release-runner-event-guard.test.mjs`.
+
+## 2026-12-14 - Linux CI jobs run on InstaBox; fork pull requests stay hosted (senpi#8664)
+
+### What changed
+- `.github/workflows/ci.yml`, `.github/workflows/read-summary-binary-parity.yml`, `.github/workflows/session-worker-compile.yml`, `.github/workflows/registry-packages-published.yml`, `.github/workflows/perf-trend.yml`, `.github/workflows/releasability.yml`, `.github/workflows/verify-package-managers.yml`, `.github/workflows/npm-audit.yml`, `.github/workflows/changelog-gate.yml`, `.github/workflows/ci-checkpoint.yml`: every Linux job runs on an InstaBox size for this repository's push, dispatch, schedule and same-repository pull request runs, and on GitHub-hosted Ubuntu for a fork pull request. Windows and macOS rows keep their labels.
+- `.github/actionlint.yaml`: `instabox-medium` is a known self-hosted label.
+- `scripts/workflow-runner-policy.test.mjs`: a guard over every workflow that fails on an unlisted GitHub-hosted job, a non-hosted runner for a fork pull request or an issue event, and a key job off GitHub-hosted or with build steps.
+
+### Why
+- Main-push CI waited up to 136 minutes before its jobs were created and macOS 45 minutes per job in the account's shared hosted pool (senpi#7894).
+
+### Why an extension could not handle it
+- GitHub Actions picks runners before any extension runs.
+
+### Expected merge conflict zones
+- LOW: job-level `runs-on` lines of the listed workflows and `scripts/ci-platform-scope.test.mjs`.
+
+## 2026-12-09 - Windows CI runs a Python cell under the permission core with the kill guard on (senpi#8463)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the `python-kernel-windows` job gains a `Python cells under the permission core with the kill guard on` step that runs `test/py-kernel-permission-kill-guard.test.ts` and fails unless every case in its JSON report ran and passed.
+
+### Why
+
+- senpi#8460 refused every authorized spawn and bytecode write in a Python kernel with both layers on, and no Windows job ran a cell in that configuration, so a release shipped it and a downstream Windows publish leg caught it first. The full CI run a release reuses now covers it on Windows.
+
+### Why an extension could not handle it
+
+- CI workflow steps are repository infrastructure, not runtime behavior an extension can reach.
+
+### Expected merge conflict zones
+
+- LOW: the steps after `Slow and hung bootstrap regressions` in the `python-kernel-windows` job of `ci.yml`.
+
+## 2026-12-05 - Windows CI runs the tool-image media store and session delete tests (senpi#2628)
+
+### What changed
+
+- `.github/workflows/ci.yml`: `windows-combined` gains a `tool_media` step (own temp snapshot/check pair, 2-minute cap) that runs `test/rpc-tool-media-store.test.ts` and `test/session-selector-delete-media.test.ts` and fails when either file had no passed test; the job cap rises by the step's 2 minutes (30 to 32 after main added its own suite), the suite caps plus 10.
+
+### Why
+
+- A stored tool image is read-only and deleting a session removes its images; on Windows that read-only state is a file attribute removal has to clear, and only the POSIX-mode path was exercised in CI.
+
+### Why an extension could not handle it
+
+- CI workflow.
+
+### Expected merge conflict zones
+
+- LOW: the end of the `windows-combined` steps and its `timeout-minutes` in `ci.yml`.
+
+## 2026-12-13 - Separate release stamping from npm publishing (senpi#8596)
+
+### What changed
+- `.github/workflows/publish-npm.yml` grants OIDC only to the hosted `release` job. The dedicated `stamp` job uses read-only GitHub permissions and receives the automation token only in the push step.
+- `.github/workflows/native-prebuilds.yml` uses dedicated Linux runners for Release dispatches and keeps pull requests on hosted Linux.
+
+### Why
+Other repositories can fill the hosted runner pool for hours. npm trusted publishing still requires a GitHub-hosted runner.
+
+### Why an extension could not handle it
+GitHub Actions selects runners and grants permissions before any extension runs.
+
+### Expected merge conflict zones
+The job dependencies and permissions in `.github/workflows/publish-npm.yml` and runner selection in `.github/workflows/native-prebuilds.yml`.
+
 ## 2026-12-11 - The config-dir guard tests run on the Windows and macOS runners (senpi#8526)
 
 ### What changed

@@ -6,7 +6,8 @@ import type { MovedBreadcrumb } from "./breadcrumb.ts";
 import { type MovedPath, readJsonFileAsync } from "./breadcrumb-trust.ts";
 import { knownPrefixKeys, prefixKey } from "./known-moves.ts";
 import { currentPathPlatform, type PathPlatform } from "./path-match.ts";
-import { networkRoot, offThisMachine } from "./resolve.ts";
+import { networkRoot } from "../../../../utils/network-root.ts";
+import { offThisMachine } from "./resolve.ts";
 import { failedReply, movedPathWalk, type ResolverStep } from "./walk.ts";
 
 /** Each filesystem step of a probe; strictly below the guard's whole-call deadline, so one slow step cannot use it all. */
