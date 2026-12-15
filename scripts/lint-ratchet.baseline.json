@@ -319,12 +319,10 @@
     "disable-directive": 1
   },
   "packages/ai/src/api/google-generative-ai.ts": {
-    "typescript/no-explicit-any": 1,
-    "typescript/no-non-null-assertion": 1
+    "typescript/no-explicit-any": 1
   },
   "packages/ai/src/api/google-vertex.ts": {
-    "typescript/no-explicit-any": 1,
-    "typescript/no-non-null-assertion": 1
+    "typescript/no-explicit-any": 1
   },
   "packages/ai/src/api/mistral-conversations.ts": {
     "typescript/no-non-null-assertion": 1
