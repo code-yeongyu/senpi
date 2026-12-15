@@ -831,8 +831,9 @@ export class CompositeRevision {
 		}
 		if (!replaced && this.checkedAt === renderRevisionClock) return this.revision;
 		// Revisions are compared in place: a clock that moved elsewhere re-reads every child of every container, and a new
-		// array is made only from the first one that differs.
-		let revisions: number[] | undefined;
+		// array is made only from the first one that differs. A replaced list starts one at once, so an empty replacement
+		// still moves the revision and drops the removed children.
+		let revisions: number[] | undefined = replaced ? [] : undefined;
 		let index = 0;
 		for (const child of children) {
 			const revision = child.getRenderRevision?.();
@@ -843,7 +844,7 @@ export class CompositeRevision {
 				this.checkedAt = -1;
 				return undefined;
 			}
-			if (revisions === undefined && (replaced || revision !== this.childRevisions[index])) {
+			if (revisions === undefined && revision !== this.childRevisions[index]) {
 				revisions = this.childRevisions.slice(0, index);
 			}
 			revisions?.push(revision);
