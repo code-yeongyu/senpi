@@ -8,7 +8,12 @@
 
 import { Container, Text } from "@earendil-works/pi-tui";
 import { keyHint } from "../../../modes/interactive/components/keybinding-hints.ts";
-import { getLanguageFromPath, highlightCode, type Theme } from "../../../modes/interactive/theme/theme.ts";
+import {
+	getActiveTheme,
+	getLanguageFromPath,
+	highlightCode,
+	type Theme,
+} from "../../../modes/interactive/theme/theme.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
 import { renderToolDiff } from "../diff-render.ts";
 import { normalizeDisplayText, renderToolPath, replaceTabs, str } from "../render-utils.ts";
@@ -17,6 +22,8 @@ import { formatWriteResult } from "../write-result.ts";
 type WriteHighlightCache = {
 	rawPath: string | null;
 	lang: string;
+	/** The theme every highlighted line was styled with; another active theme rebuilds the cache. */
+	theme: Theme | undefined;
 	rawContent: string;
 	normalizedLines: string[];
 	highlightedLines: string[];
@@ -54,6 +61,7 @@ function rebuildWriteHighlightCacheFull(rawPath: string | null, fileContent: str
 	return {
 		rawPath,
 		lang,
+		theme: getActiveTheme(),
 		rawContent: fileContent,
 		normalizedLines: normalized.split("\n"),
 		highlightedLines: highlightCode(normalized, lang),
@@ -67,7 +75,9 @@ function updateWriteHighlightCacheIncremental(
 	const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
 	if (!lang) return undefined;
 	if (!cache) return rebuildWriteHighlightCacheFull(rawPath, fileContent);
-	if (cache.lang !== lang || cache.rawPath !== rawPath) return rebuildWriteHighlightCacheFull(rawPath, fileContent);
+	if (cache.lang !== lang || cache.rawPath !== rawPath || cache.theme !== getActiveTheme()) {
+		return rebuildWriteHighlightCacheFull(rawPath, fileContent);
+	}
 	if (!fileContent.startsWith(cache.rawContent)) return rebuildWriteHighlightCacheFull(rawPath, fileContent);
 	if (fileContent.length === cache.rawContent.length) return cache;
 
