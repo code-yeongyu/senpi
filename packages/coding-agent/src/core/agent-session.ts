@@ -673,6 +673,8 @@ type AgentSessionAgentEndEvent = Extract<AgentEvent, { type: "agent_end" }> & {
 	abortCause?: AgentAbortCause;
 };
 
+type AgentMessageEndEvent = Extract<AgentEvent, { type: "message_end" }>;
+
 function withProviderFailure(
 	event: AgentSessionAgentEndEvent,
 	selected: SelectedModel | undefined,
@@ -1643,12 +1645,17 @@ export class AgentSession {
 	private readonly _agentEventQueueLedger = new PendingQueueLedger();
 	private readonly _lifecycleEvents = new LifecycleEventSequencer<AgentSessionEvent>();
 	/**
-	 * Exact message objects whose message_end persistence is still queued.
+	 * Exact message objects whose message_end persistence is still queued, each with that event, in emission order.
 	 * Agent core appends messages to agent.state.messages before emitting
 	 * message_end; until that event settles on _agentEventQueue, compaction must
 	 * treat these identities as pending persistence, never as stale or droppable.
 	 */
-	private readonly _messageEndsAwaitingPersistence = new Set<AgentMessage>();
+	private readonly _messageEndsAwaitingPersistence = new Map<AgentMessage, AgentMessageEndEvent>();
+	/**
+	 * Message ends `persistPendingMessageEnds()` persisted before a quit exits: their queued processing still delivers
+	 * them, without persisting them again.
+	 */
+	private readonly _messageEndsPersistedAtExit = new WeakSet<AgentMessage>();
 	/** Settles once the queued message_end processing (persistence included) of that exact message has run. */
 	private readonly _messageEndPersistence = new WeakMap<AgentMessage, Promise<void>>();
 	private _isAgentRunActive = false;
@@ -4190,9 +4197,9 @@ export class AgentSession {
 				this._emitServerFallbackAborted(event.message);
 			}
 
-			pendingMessage = event.type === "message_end" ? event.message : undefined;
-			if (pendingMessage !== undefined) {
-				this._messageEndsAwaitingPersistence.add(pendingMessage);
+			if (event.type === "message_end") {
+				pendingMessage = event.message;
+				this._messageEndsAwaitingPersistence.set(pendingMessage, event);
 			}
 		}, (held) => this._emit(held));
 		const pendingEnd = pendingMessage;
@@ -4626,14 +4633,7 @@ export class AgentSession {
 				: event.type === "message_update"
 					? withResolvedToolName(event, (name) => this.resolveToolCallName(name))
 					: event;
-		let consumedEntry: string | undefined;
-		if (event.type === "message_end") {
-			try {
-				consumedEntry = this._lifecycleBinding.consumedEntry(event.message);
-			} catch (error) {
-				this._transcriptWriteFailures.record(event.message, error);
-			}
-		}
+		const consumedEntry = event.type === "message_end" ? this._lifecycleEntryOf(event.message) : undefined;
 		this._recoveryIdentity?.hint(event, consumedEntry);
 		this._bridgedCallKeys.observe(event);
 		this._emit(carryRecovery(event, sessionEvent), event);
@@ -4648,54 +4648,8 @@ export class AgentSession {
 		// Handle session persistence
 		if (event.type === "message_end") {
 			this._observeEngineTurnMessage(event.message);
-			let entryId: string | undefined;
-			try {
-				const refusal = this._transcriptWriteFailures.refusal(event.message);
-				if (refusal) throw refusal.error;
-				// Check if this is a custom message from extensions
-				if (event.message.role === "custom") {
-					// Persist as CustomMessageEntry
-					entryId =
-						consumedEntry ??
-						this.sessionManager.appendCustomMessageEntry(
-							event.message.customType,
-							event.message.content,
-							event.message.display,
-							event.message.details,
-							{ recoveryOwner: recoveryCarrier(event) },
-						);
-					this._incrementMessageRevision();
-					this.externalAdmission.observePersisted(event.message);
-					this._recordWrittenTicket(event.message, entryId);
-					this._takePersistWatcher(event.message)?.persisted(entryId);
-				} else if (
-					event.message.role === "user" ||
-					event.message.role === "assistant" ||
-					event.message.role === "toolResult"
-				) {
-					// Regular LLM message - persist as SessionMessageEntry
-					entryId = this.sessionManager.appendOwnedMessage(event.message, {
-						inputSource: this._userInputSources.get(event.message),
-						recoveryOwner: recoveryCarrier(event),
-						...(event.message.role === "assistant" ? { bridgedCalls: this._bridgedCallKeys.take() } : {}),
-					});
-					this._emitEntryAppended(entryId);
-					this._incrementMessageRevision();
-					this.externalAdmission.observePersisted(event.message);
-				}
-			} catch (error) {
-				// The session manager kept nothing, so the turn goes on; the run's owner reports it.
-				const errorMessage = error instanceof Error ? error.message : String(error);
-				// A refused delivery is settled, not left held: a held start would queue every later delivery.
-				this.externalAdmission.observeRefused(event.message, errorMessage);
-				this._takePersistWatcher(event.message)?.failed(error);
-				this._sessionLogger.warn("transcript_write_failed", { role: event.message.role, error: errorMessage });
-				this._transcriptWriteFailures.record(event.message, error);
-				this._emit(carryRecovery(event, { type: "transcript_write_failed", role: event.message.role, errorMessage }));
-				if (!this._promptOwnsRun) this._reportContinuationTranscriptFailure();
-			}
-			if (entryId) this._entryIdsByMessage.set(event.message, entryId);
-			// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
+			// A quit that outlived its budget already persisted it (persistPendingMessageEnds).
+			if (!this._messageEndsPersistedAtExit.has(event.message)) this._persistMessageEnd(event, consumedEntry);
 
 			// Track assistant message for auto-compaction (checked on agent_end)
 			if (event.message.role === "assistant") {
@@ -5045,6 +4999,68 @@ export class AgentSession {
 				this._abortProvenance.closeAgentEndBoundary();
 			}
 		}
+	}
+
+	/** The entry a lifecycle delivery already wrote for this ended message; a failed lookup refuses its persistence. */
+	private _lifecycleEntryOf(message: AgentMessage): string | undefined {
+		try {
+			return this._lifecycleBinding.consumedEntry(message);
+		} catch (error) {
+			this._transcriptWriteFailures.record(message, error);
+			return undefined;
+		}
+	}
+
+	/** Persists one ended message: from its queued processing, or before a quit exits (`persistPendingMessageEnds`). */
+	private _persistMessageEnd(event: AgentMessageEndEvent, consumedEntry: string | undefined): void {
+		let entryId: string | undefined;
+		try {
+			const refusal = this._transcriptWriteFailures.refusal(event.message);
+			if (refusal) throw refusal.error;
+			// Check if this is a custom message from extensions
+			if (event.message.role === "custom") {
+				// Persist as CustomMessageEntry
+				entryId =
+					consumedEntry ??
+					this.sessionManager.appendCustomMessageEntry(
+						event.message.customType,
+						event.message.content,
+						event.message.display,
+						event.message.details,
+						{ recoveryOwner: recoveryCarrier(event) },
+					);
+				this._incrementMessageRevision();
+				this.externalAdmission.observePersisted(event.message);
+				this._recordWrittenTicket(event.message, entryId);
+				this._takePersistWatcher(event.message)?.persisted(entryId);
+			} else if (
+				event.message.role === "user" ||
+				event.message.role === "assistant" ||
+				event.message.role === "toolResult"
+			) {
+				// Regular LLM message - persist as SessionMessageEntry
+				entryId = this.sessionManager.appendOwnedMessage(event.message, {
+					inputSource: this._userInputSources.get(event.message),
+					recoveryOwner: recoveryCarrier(event),
+					...(event.message.role === "assistant" ? { bridgedCalls: this._bridgedCallKeys.take() } : {}),
+				});
+				this._emitEntryAppended(entryId);
+				this._incrementMessageRevision();
+				this.externalAdmission.observePersisted(event.message);
+			}
+		} catch (error) {
+			// The session manager kept nothing, so the turn goes on; the run's owner reports it.
+			const errorMessage = error instanceof Error ? error.message : String(error);
+			// A refused delivery is settled, not left held: a held start would queue every later delivery.
+			this.externalAdmission.observeRefused(event.message, errorMessage);
+			this._takePersistWatcher(event.message)?.failed(error);
+			this._sessionLogger.warn("transcript_write_failed", { role: event.message.role, error: errorMessage });
+			this._transcriptWriteFailures.record(event.message, error);
+			this._emit(carryRecovery(event, { type: "transcript_write_failed", role: event.message.role, errorMessage }));
+			if (!this._promptOwnsRun) this._reportContinuationTranscriptFailure();
+		}
+		if (entryId) this._entryIdsByMessage.set(event.message, entryId);
+		// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
 	}
 
 	/** Resolve the pending retry promise */
@@ -5450,6 +5466,20 @@ export class AgentSession {
 		}
 		this._unsubscribeTransportSilence?.();
 		this._unsubscribeTransportSilence = undefined;
+	}
+
+	/**
+	 * @internal For a quit that exits the process after its abort outlived the quit budget (senpi#3711): an extension
+	 * still holds an event queued ahead of these message ends, so their queued processing would persist them only after
+	 * the session manager closed, if ever. Persists them now, in emission order, through that same persistence; the
+	 * queued processing still delivers each one without persisting it again.
+	 */
+	persistPendingMessageEnds(): void {
+		for (const [message, event] of this._messageEndsAwaitingPersistence) {
+			this._messageEndsAwaitingPersistence.delete(message);
+			this._messageEndsPersistedAtExit.add(message);
+			this._persistMessageEnd(event, this._lifecycleEntryOf(message));
+		}
 	}
 
 	/**

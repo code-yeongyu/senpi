@@ -188,4 +188,21 @@ it("a turn an extension holds cannot delay quit past the quit budget (#3711)", a
 	await reservationStep("held-turn-quit-within-budget", runtime.dispose({ processExit: true, endActiveRun: true }));
 	// Without the budget, the abort waits for the held handler until the 10 s turn-deadline grace releases it.
 	expect(performance.now() - quitStarted).toBeLessThan(3_000);
+	const persistedSlowResults = async () => {
+		let count = 0;
+		for await (const entry of h.sessionManager.entries()) {
+			if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "slow")
+				count++;
+		}
+		return count;
+	};
+	expect(await persistedSlowResults()).toBe(1);
+	const resultMessageEnded = Promise.withResolvers<void>();
+	const unsubscribe = h.session.subscribe((event) => {
+		if (event.type === "message_end" && event.message.role === "toolResult") resultMessageEnded.resolve();
+	});
+	held.resolve();
+	await reservationStep("held-result-message-end", resultMessageEnded.promise);
+	unsubscribe();
+	expect(await persistedSlowResults()).toBe(1);
 });
