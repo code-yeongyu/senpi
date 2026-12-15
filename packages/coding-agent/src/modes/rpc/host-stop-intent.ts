@@ -25,7 +25,7 @@
 import { randomUUID } from "node:crypto";
 import { type FSWatcher, watch } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { HostStopSender } from "./host-crash-record.ts";
 import { HOST_DAEMON_DIR_ENV, type HostGenerationPaths, hostDaemonDirectoryPaths } from "./host-daemon-paths.ts";
 import { generationPaths } from "./host-generation-paths.ts";
@@ -33,11 +33,20 @@ import { HOST_INSTANCE_ID_ENV } from "./host-identity-env.ts";
 import { ageOf, readJsonObject, writeJsonAtomic } from "./host-state-json.ts";
 
 /** An intent older than this describes some earlier stop, not the death being recorded now. */
-export const STOP_INTENT_MAX_AGE_MS = 120_000;
+const STOP_INTENT_MAX_AGE_MS = 120_000;
 
 /** Shared with callers so they never kill a supervisor while it is reaping its child. */
 export const CHILD_STOP_TIMEOUT_MS = 5_000;
 export const CHILD_KILL_EXIT_TIMEOUT_MS = 30_000;
+/** How often a Linux supervisor re-checks that its host child is still its own live process (`/proc`, spawns nothing). */
+export const CHILD_LIVENESS_RECHECK_MS = 15_000;
+/** The same re-check off Linux, where each one spawns a `ps`: once a minute. */
+export const CHILD_LIVENESS_RECHECK_PS_MS = 60_000;
+
+/** The re-check cadence on `platform`; the supervisor and its tests both read it here. */
+export function childLivenessRecheckMs(platform: NodeJS.Platform = process.platform): number {
+	return platform === "linux" ? CHILD_LIVENESS_RECHECK_MS : CHILD_LIVENESS_RECHECK_PS_MS;
+}
 
 const SENDER_KINDS: ReadonlySet<string> = new Set(["ensure", "supervisor", "stop", "successor", "handoff"]);
 
@@ -49,6 +58,8 @@ export interface HostStopIntent {
 	readonly reason: string;
 	readonly signal: string;
 	readonly at: string;
+	/** An owner's stop: the supervisor skips the stall wait (SIGTERM, then SIGKILL after the ordinary window; senpi#7811). */
+	readonly immediate?: true;
 }
 
 export async function writeStopIntent(
@@ -87,7 +98,7 @@ export async function consumeStopIntent(
 	return intent;
 }
 
-export async function clearStopIntent(generation: HostGenerationPaths): Promise<void> {
+async function clearStopIntent(generation: HostGenerationPaths): Promise<void> {
 	await rm(generation.stopIntentFile, { force: true }).catch(() => undefined);
 }
 
@@ -109,6 +120,7 @@ export function layeredSupervisorIntent(
 		reason: `${outer.reason} -> ${stop.reason}`,
 		signal: "SIGTERM",
 		at: stop.at,
+		...(outer.immediate === true ? { immediate: true } : {}),
 	};
 }
 
@@ -124,6 +136,7 @@ function parseStopIntent(raw: Record<string, unknown>): HostStopIntent | undefin
 		reason: raw.reason,
 		signal: typeof raw.signal === "string" ? raw.signal : "SIGTERM",
 		at: raw.at,
+		...(raw.immediate === true ? { immediate: true } : {}),
 	};
 }
 
@@ -146,7 +159,7 @@ export const DRAIN_REQUEST_POLL_MS = 1_000;
  * The backup poll while the directory watch is armed (senpi#3747): the watch delivers a request as it lands,
  * so an idle generation no longer reads the file every second; the poll only covers an event the watch missed.
  */
-export const DRAIN_REQUEST_WATCHED_POLL_MS = 5_000;
+const DRAIN_REQUEST_WATCHED_POLL_MS = 5_000;
 
 export interface HostDrainRequest {
 	readonly sender: HostStopSender;
@@ -237,6 +250,14 @@ export async function readDrainRequest(file: string): Promise<HostDrainRequest |
 	};
 }
 
+/**
+ * Where the supervisor's relay goes when its generation directory cannot take it (senpi#7044): `supervisorDir` is the
+ * private directory only that supervisor writes, which its host child is told at spawn.
+ */
+export function supervisorDrainRelayFile(supervisorDir: string): string {
+	return join(supervisorDir, "host-drain-request.json");
+}
+
 /** What a supervisor publishes once its watch is armed: the pid an asker must prove before asking. */
 export interface HostDrainWatch {
 	readonly pid: number;
@@ -264,10 +285,15 @@ export async function readDrainWatch(file: string): Promise<HostDrainWatch | und
  * (daemon directory + instance id). A host started bare has no supervisor to relay anything.
  */
 export function hostChildDrainRequestFile(env: NodeJS.ProcessEnv = process.env): string | undefined {
+	return hostChildGeneration(env)?.childDrainRequestFile;
+}
+
+/** The generation a supervised host child belongs to: its relay file, and the drain request its supervisor reads. */
+export function hostChildGeneration(env: NodeJS.ProcessEnv = process.env): HostGenerationPaths | undefined {
 	const daemonDir = env[HOST_DAEMON_DIR_ENV];
 	const instanceId = env[HOST_INSTANCE_ID_ENV];
 	if (!daemonDir || !instanceId) return undefined;
-	return generationPaths(hostDaemonDirectoryPaths(daemonDir), instanceId).childDrainRequestFile;
+	return generationPaths(hostDaemonDirectoryPaths(daemonDir), instanceId);
 }
 
 async function readFileOrUndefined(file: string): Promise<string | undefined> {

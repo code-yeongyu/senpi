@@ -1,6 +1,6 @@
 import type { AssistantMessage, AssistantMessageEventStream, ToolCall } from "../types.ts";
 import { type AssistantProgress, pushAssistantProgress } from "../utils/assistant-capture.ts";
-import type { StreamParserEvent, ToolCallFormat } from "./types.ts";
+import type { StreamParserEvent, RecoveryProtocol } from "./types.ts";
 
 type ContentBlock = AssistantMessage["content"][number];
 type ContentRange = { start: number; end: number };
@@ -30,7 +30,7 @@ export class RecoveryNativeProjection {
 	private highestProjectedInnerIndex = -1;
 	private nextRecoveredId = 0;
 
-	constructor(stream: AssistantMessageEventStream, message: AssistantMessage, protocol: ToolCallFormat = "antml") {
+	constructor(stream: AssistantMessageEventStream, message: AssistantMessage, protocol: RecoveryProtocol = "antml") {
 		this.stream = stream;
 		this.message = message;
 		this.recoveredIdPrefix = `recovered-${protocol}-`;
@@ -117,6 +117,23 @@ export class RecoveryNativeProjection {
 		return true;
 	}
 
+	/** A server switch demotes the abandoned calls to providerNative blocks in place. */
+	hasCompletedReplacement(source: AssistantMessage, boundary: number): boolean {
+		if (boundary < 0) return false;
+		// An adapter can omit an unfinished block from its error snapshot. Cross-check
+		// both directions so a partial batch can never look like a completed one.
+		for (const [index, lifecycle] of this.nativeLifecycleByInnerIndex) {
+			if (index > boundary && (lifecycle !== "ended" || source.content[index]?.type !== "toolCall")) return false;
+		}
+		let completed = false;
+		for (const [index, block] of source.content.entries()) {
+			if (block.type !== "toolCall") continue;
+			if (index <= boundary || this.nativeLifecycleByInnerIndex.get(index) !== "ended") return false;
+			completed = true;
+		}
+		return completed;
+	}
+
 	projectNativeEnd(innerIndex: number, toolCall: ToolCall): boolean {
 		if (this.nativeLifecycleByInnerIndex.get(innerIndex) !== "started") return false;
 		const outerIndex = this.rangesByInnerIndex.get(innerIndex)?.start;
@@ -133,10 +150,10 @@ export class RecoveryNativeProjection {
 		return true;
 	}
 
-	assignRecoveredIds(events: readonly StreamParserEvent[]): StreamParserEvent[] {
+	assignRecoveredIds(events: readonly StreamParserEvent[], protocol: RecoveryProtocol): StreamParserEvent[] {
 		return events.map((event) => {
 			if (event.type === "toolcall_start") {
-				const id = this.allocateRecoveredId();
+				const id = this.allocateRecoveredId(protocol);
 				this.recoveredIdByParserIndex.set(event.index, id);
 				return { ...event, id };
 			}
@@ -170,9 +187,12 @@ export class RecoveryNativeProjection {
 		return true;
 	}
 
-	private allocateRecoveredId(): string {
+	private allocateRecoveredId(protocol: RecoveryProtocol): string {
 		for (;;) {
-			const id = `${this.recoveredIdPrefix}${this.nextRecoveredId}`;
+			const id =
+				protocol === "replay"
+					? `recovered-${globalThis.crypto.randomUUID()}`
+					: `${this.recoveredIdPrefix}${this.nextRecoveredId}`;
 			this.nextRecoveredId += 1;
 			if (this.reservedIds.has(id)) continue;
 			this.reservedIds.add(id);

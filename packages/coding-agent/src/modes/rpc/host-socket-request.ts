@@ -6,7 +6,7 @@
  */
 import { createConnection, type Socket } from "node:net";
 import { connectAuthenticatedRpcSocket, type RpcKeyOptions } from "./rpc-auth-client.ts";
-import { RpcEndpointAuthError } from "./rpc-auth-proof.ts";
+import { RPC_HOST_OVERLOADED, RpcEndpointAuthError } from "./rpc-auth-proof.ts";
 import {
 	readSocketSecret,
 	resolveSocketTransportAddress,
@@ -61,7 +61,8 @@ export async function connectAndAsk(
 				timeoutMs,
 			);
 		} catch (cause) {
-			if (cause instanceof RpcEndpointAuthError) throw cause;
+			// An overloaded host is a live host that did not answer in time: the probe outcome it always was (senpi#7055).
+			if (cause instanceof RpcEndpointAuthError && cause.code !== RPC_HOST_OVERLOADED) throw cause;
 			return {
 				connected: cause instanceof Error && "rpcSocketConnected" in cause && cause.rpcSocketConnected === true,
 				answer: undefined,
@@ -141,6 +142,40 @@ export async function connectAndAsk(
 		if (secret) sendSocketHandshake(socket, secret);
 		if (authenticated) send();
 		else socket.once("connect", send);
+	});
+}
+
+/**
+ * One more request over a connection `connectAndAsk` kept open: its `data`, or `undefined` when the answer does not
+ * arrive in time or the connection is gone. The answer comes from the process first asked, whoever serves the path now.
+ */
+export function askOnSocket(
+	socket: Socket,
+	request: Readonly<Record<string, unknown>> & { readonly id: string },
+	timeoutMs: number,
+): Promise<unknown> {
+	return new Promise((resolveAnswer) => {
+		let buffer = "";
+		const finish = (answer: unknown): void => {
+			clearTimeout(timeout);
+			socket.off("data", onData);
+			socket.off("close", onClose);
+			resolveAnswer(answer);
+		};
+		const onClose = (): void => finish(undefined);
+		const onData = (chunk: Buffer): void => {
+			buffer += chunk.toString("utf8");
+			for (let newline = buffer.indexOf("\n"); newline !== -1; newline = buffer.indexOf("\n")) {
+				const answer = readAnswer(buffer.slice(0, newline), request.id);
+				buffer = buffer.slice(newline + 1);
+				if (answer !== undefined) return finish(answer);
+			}
+		};
+		const timeout = setTimeout(() => finish(undefined), timeoutMs);
+		if (socket.destroyed) return finish(undefined);
+		socket.on("data", onData);
+		socket.once("close", onClose);
+		socket.write(`${JSON.stringify(request)}\n`);
 	});
 }
 

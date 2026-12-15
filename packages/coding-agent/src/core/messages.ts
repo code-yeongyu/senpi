@@ -13,10 +13,13 @@ import {
 	type Message,
 	type TextContent,
 } from "@earendil-works/pi-ai";
+import { describeReplayHistory, describeReplayText } from "@earendil-works/pi-ai/utils/replay-header";
 import { ENVIRONMENT_CONTEXT_MESSAGE_TYPE, foldEnvironmentContextIntoNextUserMessage } from "./environment-context.ts";
 import { replaceElidedImages } from "./image-elision-placeholder.ts";
 import { omitProviderRejectedImages } from "./provider-rejected-images.ts";
+import { projectTodoResult } from "./todo-model-result.ts";
 import { appendToolResultUserWords } from "./tool-result-user-words.ts";
+import { insertReplyLanguageNotes, replyLanguageNote } from "./user-language.ts";
 
 export const COMPACTION_SUMMARY_PREFIX = `The conversation history before this point was compacted into the following summary:
 
@@ -98,6 +101,10 @@ export interface CompactionSummaryMessage {
 	tokensBefore: number;
 	details?: unknown;
 	timestamp: number;
+	/** The reply language the user's messages before the compaction established (omo#11527). */
+	userLanguage?: string;
+	/** Whether the user explicitly asked for userLanguage, rather than writing in it. */
+	userLanguageRequested?: boolean;
 }
 
 export interface ConfigurationUpdateMessage {
@@ -194,7 +201,8 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 	// Continuations are append-only here too: the transport array must extend the
 	// previous request verbatim to keep the provider's cache prefix valid.
 	const environmentMessages = new Set<Message>();
-	const converted = messages
+	// omo#11527: a reply-language note follows long stretches of tool output.
+	const converted = insertReplyLanguageNotes(messages)
 		.map((m): Message | undefined => {
 			switch (m.role) {
 				case "bashExecution":
@@ -224,24 +232,40 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 				case "branchSummary":
 					return withContextProvenance(m, {
 						role: "user",
-						content: [{ type: "text" as const, text: BRANCH_SUMMARY_PREFIX + m.summary + BRANCH_SUMMARY_SUFFIX }],
+						content: [
+							{
+								type: "text" as const,
+								text: BRANCH_SUMMARY_PREFIX + describeReplayText(m.summary) + BRANCH_SUMMARY_SUFFIX,
+							},
+						],
 						timestamp: m.timestamp,
 					});
 				case "compactionSummary":
 					return withContextProvenance(m, {
 						role: "user",
 						content: [
-							{ type: "text" as const, text: COMPACTION_SUMMARY_PREFIX + m.summary + COMPACTION_SUMMARY_SUFFIX },
+							{
+								type: "text" as const,
+								text:
+									COMPACTION_SUMMARY_PREFIX +
+									describeReplayText(m.summary) +
+									COMPACTION_SUMMARY_SUFFIX +
+									(m.userLanguage === undefined
+										? ""
+										: `\n\n${replyLanguageNote({ language: m.userLanguage, requested: m.userLanguageRequested === true })}`),
+							},
 						],
 						timestamp: m.timestamp,
 					});
 				case "configurationUpdate":
 					return m;
+				case "assistant":
+					return describeReplayHistory(m);
 				case "system":
 				case "user":
-				case "assistant":
-				case "toolResult":
 					return m;
+				case "toolResult":
+					return projectTodoResult(m);
 				default: {
 					const _exhaustiveCheck: never = m;
 					return undefined;

@@ -12,11 +12,14 @@ import "./internal-role.ts";
 import { enableStartupCompileCache } from "./compile-cache.ts";
 import { APP_NAME } from "./config.ts";
 import { scrubBrandFromEnvironment } from "./core/brand.ts";
-import { configureHttpDispatcher } from "./core/http-dispatcher.ts";
-import { installStaleExtensionContainment } from "./core/stale-extension-containment.ts";
 import { installEarlyInspectorVmImportRecovery } from "./inspector-policy.ts";
 import { dispatchAgentDirectoryCommand } from "./cli/agent-dir-command.ts";
 import { dispatchSessionOfPidCommand } from "./cli/session-of-pid-command.ts";
+import { classifyInvocation } from "./cli/invocation-class.ts";
+import { refuseUnusableLaunchKey } from "./cli/launch-key.ts";
+
+// The same classifier as cli.ts, before any dispatch, for the routes that start here directly (B10).
+if (classifyInvocation(process.argv.slice(2)) === "reads_table") refuseUnusableLaunchKey();
 
 await dispatchAgentDirectoryCommand(process.argv.slice(2));
 await dispatchSessionOfPidCommand(process.argv.slice(2));
@@ -28,8 +31,9 @@ await enableStartupCompileCache();
 // Must precede the asynchronous bootstrap: with --inspect-brk, the recoverable Inspector
 // import rejection can fire before interactive mode registers its own crash handler.
 installEarlyInspectorVmImportRecovery();
-// A retired extension ctx must never end a print, RPC or host process either (oh-my-openagent#7114).
-installStaleExtensionContainment();
+// The crash logger pulls in provider redaction. Metadata commands never run
+// extensions and must not load the provider graph just to validate argv.
+(await import("./core/stale-extension-containment.ts")).installStaleExtensionContainment();
 
 process.title = APP_NAME;
 // The brand has been resolved for this process; nested engine runs must not inherit it.
@@ -37,7 +41,7 @@ scrubBrandFromEnvironment();
 process.env.PI_CODING_AGENT = "true";
 process.emitWarning = (() => {}) as typeof process.emitWarning;
 
-configureHttpDispatcher();
+(await import("./core/http-dispatcher.ts")).configureHttpDispatcher();
 
 // Metadata commands exit above without importing the agent graph or opening any state.
 const { main } = await import("./main.ts");

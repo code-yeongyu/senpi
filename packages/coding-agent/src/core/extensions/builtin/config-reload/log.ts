@@ -1,12 +1,11 @@
 import { closeSync, fchmodSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { LOG_SINK_RETRY_MS, rotateLogIfNeeded } from "../../../log-file-rotation.ts";
+import { redactLogText } from "../../../sensitive-output.ts";
 
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
 const MAX_TEXT_LENGTH = 200;
 const SENSITIVE_PATH = /(^|[/\\])(?:auth\.json|credentials?(?:\.[^/\\]+)?)$/i;
-const SENSITIVE_TEXT =
-	/((?:authorization\s*[:=]\s*(?:bearer|basic)\s+)|(?:bearer\s+)|(?:[?&](?:api[_-]?key|token|secret|password|auth(?:orization)?)=))[^\s&,"'}\]]+/gi;
 
 export type ConfigReloadLogLevel = "debug" | "info" | "warn" | "error";
 
@@ -19,11 +18,13 @@ export type ConfigReloadLogEvent =
 	| "reload_requested"
 	| "reload_deferred"
 	| "reload_completed"
+	| "reload_slot_released"
 	| "reload_loop_stopped"
 	| "validation_rejected"
 	| "registration_rejected"
 	| "registration_rejection_suppressed"
 	| "watcher_error"
+	| "config_link_refused"
 	| "registration_added"
 	| "registration_removed";
 
@@ -36,11 +37,13 @@ export interface ConfigReloadLogDetails {
 	reload_requested: { reason: string; paths: readonly string[] };
 	reload_deferred: { reason: string };
 	reload_completed: { durationMs: number };
+	reload_slot_released: { afterMs: number };
 	reload_loop_stopped: { paths: readonly string[]; reloads: number };
 	validation_rejected: { registrationId: string; errorCount: number };
 	registration_rejected: { registrationId: string; errorCount: number };
 	registration_rejection_suppressed: { registrationId: string };
 	watcher_error: { path: string; message: string };
+	config_link_refused: { path: string; target: string; reason: string };
 	registration_added: { id: string };
 	registration_removed: { id: string };
 }
@@ -194,7 +197,7 @@ function safePaths(paths: readonly string[]): string[] {
 }
 
 function safeText(value: string): string {
-	const redacted = value.replace(SENSITIVE_TEXT, "$1[redacted]");
+	const redacted = redactLogText(value);
 	return redacted.length <= MAX_TEXT_LENGTH ? redacted : `${redacted.slice(0, MAX_TEXT_LENGTH - 3)}...`;
 }
 

@@ -1,3 +1,40 @@
+## 2026-12-13 - Honor keyless engine cooldowns while queued (senpi#4178)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/websearch/websearch/search.ts` records each keyless result before releasing the slot and checks for a new cooldown after admission. A waiting search skips a blocked engine and follows the configured fallback policy. Keyed Parallel, Keenable and Firecrawl calls use their own endpoints outside shared admission.
+- `packages/coding-agent/src/core/extensions/builtin/websearch/websearch/types.ts` marks anonymous blocks on search attempts. `packages/coding-agent/src/core/extensions/builtin/websearch/websearch/tool.ts` limits free-route guidance to those blocks and cooldown skips, respecting the caller's project trust.
+
+### Why
+
+- A queued search could send another request after the engine returned HTTP 429. Keyed failures could also trigger misleading advice to configure a key.
+
+### Why an extension could not handle it
+
+- Only the builtin routing loop can recheck the engine after a wait and record its response before another search gets the slot.
+
+### Expected merge conflict zones
+
+- The provider loop in `search.ts`, the attempt fields in `types.ts` and the guidance filter in `tool.ts`.
+
+## 2026-12-08 - Native web search authenticates as the session's account (senpi#2210)
+
+### What changed
+
+- `websearch/native.ts` (`buildNativeEntries` / `buildNativeEntry` / `NativeEntryOptions.sessionId`), `websearch/session-login-entries.ts` (Google and ChatGPT-subscription login entries) and `websearch/tool.ts` (the tool's session) pass `sessionId: <this session>` to `getApiKeyAndHeaders`, so the key sent belongs to the account the session's own turns use instead of the flat credential.
+
+### Why
+
+- See "The credential-resolver port carries the session id" in `src/core/changes.md`.
+
+### Why an extension could not handle it
+
+- This is the builtin's own auth call.
+
+### Expected merge conflict zones
+
+- LOW: the `getApiKeyAndHeaders` calls in the native and session-login entry builders.
+
 ## 2026-11-05 - web_search runs loop-side on a split session (senpi#5882)
 
 ### What changed

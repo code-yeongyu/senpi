@@ -1,4 +1,5 @@
 import { eastAsianWidth } from "get-east-asian-width";
+import { CACHE_ENTRY_OVERHEAD_BYTES, CacheBudget } from "./bounded-cache.ts";
 
 // segmenters (shared instance)
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -47,9 +48,18 @@ const terminalSpacingMarkRegex =
 	/^(?:[\p{Spacing_Mark}--[\u1734\u302E\u302F]]|[\u065F\u0F7F\u102B\u102C\u1031\u1033-\u1035\u1038\u103A-\u103E])+$/v;
 const rgiEmojiRegex = /^\p{RGI_Emoji}$/v;
 
+// Two generations: a hit in the current one costs one lookup, a hit in the previous one is promoted, and a
+// current generation full by entries or bytes becomes the previous one, dropping the older.
 const WIDTH_CACHE_GENERATION_SIZE = 2048;
+// UTF-16 bytes: 2 per code unit of each key, plus the per-entry overhead.
+const WIDTH_CACHE_GENERATION_BYTES = 1024 * 1024;
+// Longer strings are measured on every call instead of being kept as keys.
+const WIDTH_CACHE_MAX_KEY_LENGTH = 4096;
+const widthCacheBudget = new CacheBudget("utils.visible-width", 2 * WIDTH_CACHE_GENERATION_BYTES);
 let widthCacheCurrent = new Map<string, number>();
 let widthCachePrevious = new Map<string, number>();
+let widthCacheCurrentBytes = 0;
+let widthCachePreviousBytes = 0;
 let widthCacheHits = 0;
 let widthCacheMisses = 0;
 
@@ -61,16 +71,31 @@ interface WidthCacheStats {
 	readonly totalRetained: number;
 }
 
-function rotateWidthCacheIfNeeded(): void {
-	if (widthCacheCurrent.size >= WIDTH_CACHE_GENERATION_SIZE) {
-		widthCachePrevious = widthCacheCurrent;
-		widthCacheCurrent = new Map<string, number>();
-	}
+function rotateWidthCache(): void {
+	widthCacheBudget.release(widthCachePreviousBytes, widthCachePrevious.size);
+	widthCachePrevious = widthCacheCurrent;
+	widthCachePreviousBytes = widthCacheCurrentBytes;
+	widthCacheCurrent = new Map<string, number>();
+	widthCacheCurrentBytes = 0;
 }
 
 function setWidthCache(str: string, width: number): void {
+	const bytes = str.length * 2 + CACHE_ENTRY_OVERHEAD_BYTES;
+	// Over the shared budget this cache drops its own generations, oldest first, and caches nothing when even
+	// dropping both would not make room.
+	if (widthCacheBudget.overBudget(bytes) > widthCacheBudget.bytes) return;
+	while (widthCacheBudget.overBudget(bytes) > 0 && (widthCachePrevious.size > 0 || widthCacheCurrent.size > 0)) {
+		rotateWidthCache();
+	}
 	widthCacheCurrent.set(str, width);
-	rotateWidthCacheIfNeeded();
+	widthCacheCurrentBytes += bytes;
+	widthCacheBudget.charge(bytes, 1);
+	if (
+		widthCacheCurrent.size >= WIDTH_CACHE_GENERATION_SIZE ||
+		widthCacheCurrentBytes >= WIDTH_CACHE_GENERATION_BYTES
+	) {
+		rotateWidthCache();
+	}
 }
 
 export function __widthCacheStats(): WidthCacheStats | undefined {
@@ -296,18 +321,21 @@ export function visibleWidth(str: string): number {
 	}
 
 	// Check cache
-	const cachedCurrent = widthCacheCurrent.get(str);
-	if (cachedCurrent !== undefined) {
-		widthCacheHits++;
-		return cachedCurrent;
+	const cacheable = str.length <= WIDTH_CACHE_MAX_KEY_LENGTH;
+	if (cacheable) {
+		const cachedCurrent = widthCacheCurrent.get(str);
+		if (cachedCurrent !== undefined) {
+			widthCacheHits++;
+			return cachedCurrent;
+		}
+		const cachedPrevious = widthCachePrevious.get(str);
+		if (cachedPrevious !== undefined) {
+			widthCacheHits++;
+			setWidthCache(str, cachedPrevious);
+			return cachedPrevious;
+		}
+		widthCacheMisses++;
 	}
-	const cachedPrevious = widthCachePrevious.get(str);
-	if (cachedPrevious !== undefined) {
-		widthCacheHits++;
-		setWidthCache(str, cachedPrevious);
-		return cachedPrevious;
-	}
-	widthCacheMisses++;
 
 	// Normalize: tabs to 3 spaces, strip ANSI escape codes
 	let clean = str;
@@ -342,7 +370,7 @@ export function visibleWidth(str: string): number {
 	}
 
 	// Cache result
-	setWidthCache(str, width);
+	if (cacheable) setWidthCache(str, width);
 
 	return width;
 }

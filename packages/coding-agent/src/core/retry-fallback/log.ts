@@ -1,8 +1,9 @@
-import { closeSync, fchmodSync, mkdirSync, openSync, writeSync } from "node:fs";
+import { closeSync, fchmodSync, mkdirSync, openSync, realpathSync, writeSync } from "node:fs";
 import { access, mkdir, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { hasFunctions, realmRegistry } from "@earendil-works/pi-realm-registry";
 import { rotateLogIfNeeded } from "../log-file-rotation.ts";
-import { redactSecrets, redactSensitiveTokenValues } from "../sensitive-output.ts";
+import { redactLogText, redactSecrets, redactSensitiveTokenValues } from "../sensitive-output.ts";
 
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
 const MAX_STRING_LENGTH = 200;
@@ -11,8 +12,6 @@ const BLOCKED_KEY =
 	/^(?:__proto__|constructor|prototype|headers?|env(?:ironment)?|authorization|credential(?:s)?|password|secret|token|api_?key|client_?secret)$/i;
 const ALLOWED_DATA_KEY =
 	/^(?:selector|candidate|currentSelector|originalSelector|from|to|model|provider|chainKey|reason|skipReason|classification|thinkingLevel|durationMs|retryAfterMs|error|errorMessage|warning|trigger)$/;
-const SENSITIVE_TEXT =
-	/((?:authorization\s*[:=]\s*(?:bearer|basic)\s+)|(?:bearer\s+)|(?:[?&](?:api[_-]?key|token|secret|password|auth(?:orization)?)=))[^\s&,"'}\]]+/gi;
 
 export interface FallbackLogger {
 	debug(event: string, data?: Record<string, unknown>): void;
@@ -31,6 +30,34 @@ export interface SettledFallbackLogger extends FallbackLogger {
 
 const unsettledLoggers = new Set<Promise<void>>();
 
+/**
+ * The first-start removal in flight per canonical log path, shared by every engine copy in the realm (omo#12965): two copies
+ * starting on one agent dir must run one removal, or the later one deletes lines the earlier one already wrote
+ * (senpi#6351). A settled removal leaves the table, so a removal that failed runs again on the next start.
+ */
+interface FallbackLogRetirements {
+	once(filePath: string, start: () => Promise<void>): Promise<void>;
+}
+
+const retirements = realmRegistry(
+	"@code-yeongyu/senpi/fallback-log-retirements/v1",
+	(): FallbackLogRetirements => {
+		const pending = new Map<string, Promise<void>>();
+		return {
+			once: (filePath, start) => {
+				const inFlight = pending.get(filePath);
+				if (inFlight) return inFlight;
+				const retirement = start().finally(() => {
+					if (pending.get(filePath) === retirement) pending.delete(filePath);
+				});
+				pending.set(filePath, retirement);
+				return retirement;
+			},
+		};
+	},
+	(value): value is FallbackLogRetirements => hasFunctions(value, ["once"]),
+);
+
 /** Resolves once every fallback logger created so far has finished its first-start removal and flushed its queue. */
 export async function settledFallbackLoggers(): Promise<void> {
 	await Promise.all([...unsettledLoggers]);
@@ -44,7 +71,7 @@ function errorCode(failure: unknown): string {
 }
 
 export function createFallbackLogger(agentDir: string, options: FallbackLoggerOptions = {}): SettledFallbackLogger {
-	const filePath = join(agentDir, "logs", "fallback.log");
+	const filePath = resolve(agentDir, "logs", "fallback.log");
 	const maxBytes = validMaxBytes(options.maxBytes);
 	let reportedWriteFailure = false;
 	// Lines logged while the earlier generations are still being removed wait here, so the removal can never delete them.
@@ -63,7 +90,7 @@ export function createFallbackLogger(agentDir: string, options: FallbackLoggerOp
 		}
 	}
 
-	const settled = retireUnsharedRegistryGenerations(filePath)
+	const settled = retireOnce(filePath)
 		.then(() => undefined)
 		.catch((error: unknown) => {
 			reportedWriteFailure = true;
@@ -141,6 +168,31 @@ async function retireUnsharedRegistryGenerations(filePath: string): Promise<void
 	await writeFile(marker, "", { mode: 0o600 });
 }
 
+async function retireOnce(filePath: string): Promise<void> {
+	let directory = dirname(filePath);
+	let suffix = basename(filePath);
+	let key = filePath;
+	let canonicalizationFailure: unknown;
+	// The logs directory may not exist yet. Resolve the nearest existing directory before claiming retirement.
+	for (;;) {
+		try {
+			key = join(realpathSync.native(directory), suffix);
+			break;
+		} catch (error) {
+			const parent = dirname(directory);
+			if (errorCode(error) !== "ENOENT" || directory === parent) {
+				canonicalizationFailure = error;
+				break;
+			}
+			suffix = join(basename(directory), suffix);
+			directory = parent;
+		}
+	}
+	// If lookup failed, still attempt retirement with the original path before reporting through the existing warning.
+	await retirements.once(key, () => retireUnsharedRegistryGenerations(filePath));
+	if (canonicalizationFailure !== undefined) throw canonicalizationFailure;
+}
+
 function validMaxBytes(value: number | undefined): number {
 	return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : DEFAULT_MAX_BYTES;
 }
@@ -216,6 +268,6 @@ function safeEntries(value: object): Array<[string, unknown]> {
 }
 
 function safeText(value: string): string {
-	const redacted = redactSecrets(value.replace(SENSITIVE_TEXT, "$1[redacted]"), "[redacted]");
+	const redacted = redactSecrets(redactLogText(value), "[redacted]");
 	return redacted.length <= MAX_STRING_LENGTH ? redacted : `${redacted.slice(0, MAX_STRING_LENGTH - 3)}...`;
 }

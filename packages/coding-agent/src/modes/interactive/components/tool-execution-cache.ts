@@ -1,4 +1,4 @@
-import { nextRenderRevision } from "@earendil-works/pi-tui";
+import { BoundedCache, nextRenderRevision } from "@earendil-works/pi-tui";
 import {
 	registerTuiRenderCacheSource,
 	type TuiRenderCacheTotals,
@@ -22,11 +22,31 @@ function readTotals(): TuiRenderCacheTotals {
 	return { ...totals };
 }
 
+interface CachedLines {
+	readonly width: number;
+	readonly signature: string;
+	readonly lines: readonly string[];
+	readonly linesBytes: number;
+}
+
+// Every card's rendered lines share one cache charged to the TUI's process budget: the least recently
+// rendered cards give up their lines first and render them again when next painted.
+const renderedLines = new BoundedCache<number, CachedLines>({
+	name: "tool-execution.rendered-lines",
+	maxEntries: 1024,
+	maxBytes: 16 * 1024 * 1024, // UTF-16 bytes: 2 per code unit of the signature and every line, plus 8 per line slot
+	maxEntryBytes: 8 * 1024 * 1024,
+	sizeOf: (_card, cached) => cached.signature.length * 2 + cached.linesBytes,
+	onEvict: (_card, cached) => {
+		totals.cachedLines -= cached.lines.length;
+		totals.cachedLinesBytes -= cached.linesBytes;
+	},
+});
+let nextCardKey = 0;
+
 /** One tool card's rendered-lines cache and render revision, counted in the process-wide totals. */
 export class ToolExecutionRenderCache {
-	#lines: string[] | undefined;
-	#signature: string | undefined;
-	#width: number | undefined;
+	readonly #key = nextCardKey++;
 	#images = 0;
 	#resultBytes = 0;
 	#finished = false;
@@ -46,21 +66,21 @@ export class ToolExecutionRenderCache {
 	}
 
 	read(width: number, signature: string): string[] | undefined {
-		if (!this.#lines || this.#width !== width || this.#signature !== signature) return undefined;
-		return [...this.#lines];
+		const cached = renderedLines.get(this.#key);
+		if (!cached || cached.width !== width || cached.signature !== signature) return undefined;
+		return [...cached.lines];
 	}
 
+	/** Replaces the card's lines; lines the budget cannot hold are not cached and render again next frame. */
 	store(width: number, signature: string, lines: readonly string[]): void {
-		this.#dropLines();
-		this.#width = width;
-		this.#signature = signature;
-		this.#lines = [...lines];
-		totals.cachedLines += lines.length;
-		totals.cachedLinesBytes += lineArrayBytes(lines);
+		const cached: CachedLines = { width, signature, lines: [...lines], linesBytes: lineArrayBytes(lines) };
+		if (!renderedLines.set(this.#key, cached)) return;
+		totals.cachedLines += cached.lines.length;
+		totals.cachedLinesBytes += cached.linesBytes;
 	}
 
 	invalidate(): void {
-		this.#dropLines();
+		renderedLines.delete(this.#key);
 		this.#revision = nextRenderRevision();
 	}
 
@@ -88,21 +108,13 @@ export class ToolExecutionRenderCache {
 	dispose(): void {
 		if (this.#disposed) return;
 		this.#disposed = true;
-		this.#dropLines();
+		renderedLines.delete(this.#key);
 		this.setImages(0);
 		if (this.#finished) {
 			totals.finishedCards--;
 			totals.resultBytes -= this.#resultBytes;
 		}
 		totals.components--;
-	}
-
-	#dropLines(): void {
-		totals.cachedLines -= this.#lines?.length ?? 0;
-		if (this.#lines !== undefined) totals.cachedLinesBytes -= lineArrayBytes(this.#lines);
-		this.#lines = undefined;
-		this.#signature = undefined;
-		this.#width = undefined;
 	}
 }
 
