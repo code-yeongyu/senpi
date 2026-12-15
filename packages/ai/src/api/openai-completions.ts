@@ -625,9 +625,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				body: OpenAICompletionsRequestParams,
 				requestConfig: typeof requestOptions,
 			) => { withResponse(): Promise<{ data: AsyncIterable<ChatCompletionChunk>; response: Response }> };
-			const createStream = async (
-				body: OpenAICompletionsRequestParams,
-			): Promise<{ data: AsyncIterable<ChatCompletionChunk>; response: Response }> => {
+			const createStream = async (body: OpenAICompletionsRequestParams) => {
 				const { data, response } = await awaitProviderTransport(
 					() => createChatCompletion(body, requestOptions).withResponse(),
 					openAICompatibleProviderDiagnosticFromError,
@@ -640,11 +638,13 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					params,
 					acceptsForcedToolChoice: compat.supportsForcedToolChoice !== false,
 					isForced: isForcedOpenAICompletionsToolChoice,
-					send: createStream,
-					prime: async (created) => ({
-						...created,
-						data: await primeStreamUntilContent(created.data, chatChunkHasContent),
-					}),
+					// A keepalive gateway answers 200 and refuses a forced choice in-band (senpi#2801): a forced
+					// request is read up to its first content so that refusal can still be retried.
+					send: async (sentParams) => {
+						const created = await createStream(sentParams);
+						if (!isForcedOpenAICompletionsToolChoice(sentParams.tool_choice)) return created;
+						return { ...created, data: await primeStreamUntilContent(created.data, chatChunkHasContent) };
+					},
 				});
 				params = sent.params;
 				return sent.result;
