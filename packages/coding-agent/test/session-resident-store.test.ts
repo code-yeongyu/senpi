@@ -11,6 +11,78 @@ function tempDir(prefix: string): string {
 }
 
 describe("ResidentStringStore", () => {
+	it("releases and hydrates deep tool history three times without mutating the caller (#8747)", async () => {
+		const dir = tempDir("resident-store-depth-");
+		try {
+			const store = new ResidentStringStore({ blobsDir: () => join(dir, "blobs") });
+			const first = "a".repeat(40 * KB);
+			const last = "b".repeat(40 * KB);
+			const shared = Object.freeze({ label: "unchanged" });
+			const leaf = Object.freeze({ first, shared, last });
+			let details: unknown = leaf;
+			const depth = 65_536;
+			for (let i = 0; i < depth; i++) details = Object.freeze([i, details]);
+			const original = Object.freeze({ role: "toolResult", details, alias: details });
+			function inspect(value: unknown) {
+				for (let i = depth - 1; i >= 0; i--) {
+					if (!Array.isArray(value) || value.length !== 2 || value[0] !== i) throw new Error(`Bad level ${i}`);
+					value = value[1];
+				}
+				return value as typeof leaf;
+			}
+			let history = original;
+			for (let cycle = 0; cycle < 3; cycle++) {
+				const ids = new Set<string>();
+				const copy = store.externalizeCopy(history, 32 * KB, ids);
+				expect(copy.details !== history.details).toBe(true);
+				expect(copy.alias === copy.details).toBe(true);
+				const stored = inspect(copy.details);
+				expect(stored.shared).toBe(shared);
+				expect(ids.size).toBe(2);
+				expect([stored.first, stored.last]).toEqual([...ids].map((id) => RESIDENT_STRING_PREFIX + id));
+				expect(inspect(history.details)).toEqual(leaf);
+				await store.spillResidentAsync(ids);
+				expect(store.size().entries).toBe(0);
+				store.materializeInPlace(copy);
+				expect(inspect(copy.details)).toEqual(leaf);
+				expect(inspect(original.details)).toBe(leaf);
+				history = copy;
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("hydrates a deep token independently of the copy walk and preserves cycles (#8747)", () => {
+		const store = new ResidentStringStore();
+		const text = "z".repeat(40 * KB);
+		const leaf = { text: store.externalize(text) };
+		expect(leaf.text).not.toBe(text);
+		let root: unknown = leaf;
+		for (let i = 0; i < 65_536; i++) root = { child: root };
+		const cycle: unknown[] = [];
+		cycle.push(cycle, root);
+		store.materializeInPlace(cycle);
+		expect(cycle[0] === cycle).toBe(true);
+		expect(leaf.text).toBe(text);
+	});
+
+	it("shares untouched branches and keeps back edges on the original during copy (#8747)", () => {
+		const store = new ResidentStringStore();
+		const text = "x".repeat(40 * KB);
+		const untouched = Object.freeze({ label: "unchanged" });
+		const cycle: unknown[] = [untouched, text];
+		cycle.push(cycle);
+		Object.freeze(cycle);
+		const copy = store.externalizeCopy(cycle);
+		expect(copy !== cycle).toBe(true);
+		expect(copy[0]).toBe(untouched);
+		expect(copy[1]).not.toBe(text);
+		expect(copy[2] === cycle).toBe(true);
+		expect(cycle[1]).toBe(text);
+		expect(store.externalizeCopy(untouched)).toBe(untouched);
+	});
+
 	it("round-trips large strings without a backing directory", () => {
 		const store = new ResidentStringStore({ maxBytes: Number.MAX_SAFE_INTEGER });
 		const text = "a".repeat(40 * KB);

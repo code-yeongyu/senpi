@@ -29,6 +29,67 @@ export interface ResidentStringStoreOptions {
 	blobsDir?: () => string | undefined;
 }
 
+type Container = Record<string, unknown>;
+
+interface StringFrame {
+	source: Container;
+	result: Container;
+	keys: string[];
+	index: number;
+	parentKey: string;
+}
+
+function stringFrame(source: Container, parentKey: string): StringFrame {
+	return { source, result: source, keys: Object.keys(source), index: 0, parentKey };
+}
+
+/** Walk in key order without using the call stack, even for deeply nested tool results. */
+function walkStrings(value: unknown, mode: "copy" | "hydrate", transform: (text: string) => string): unknown {
+	// The wrapper gives a root string or a replaced root container the same write path as a child.
+	const root = stringFrame({ value }, "");
+	const stack = [root];
+	const seen = new Map<object, Container>();
+	function replace(frame: StringFrame, key: string, next: unknown): void {
+		if (mode === "copy" && frame.result === frame.source) {
+			frame.result = Array.isArray(frame.source) ? ([...frame.source] as unknown as Container) : { ...frame.source };
+		}
+		frame.result[key] = next;
+	}
+	for (let frame = stack.at(-1); frame; frame = stack.at(-1)) {
+		const key = frame.keys[frame.index++];
+		if (key === undefined) {
+			stack.pop();
+			const parent = stack.at(-1);
+			if (parent && frame.result !== frame.source) {
+				seen.set(frame.source, frame.result);
+				replace(parent, frame.parentKey, frame.result);
+			}
+			continue;
+		}
+		const current = frame.source[key];
+		if (typeof current === "string") {
+			const next = transform(current);
+			if (next !== current) replace(frame, key, next);
+			continue;
+		}
+		if (typeof current !== "object" || current === null) continue;
+		const known = seen.get(current);
+		if (known !== undefined) {
+			if (known !== current) replace(frame, key, known);
+			continue;
+		}
+		if (mode === "copy" && !Array.isArray(current)) {
+			const prototype: unknown = Object.getPrototypeOf(current);
+			if (prototype !== Object.prototype && prototype !== null) continue;
+		}
+		// Back edges keep the original. Later aliases share the completed copy.
+		const child = current as Container;
+		seen.set(child, child);
+		stack.push(stringFrame(child, key));
+	}
+	return root.result.value;
+}
+
 export class ResidentStringStore {
 	private readonly tokenFree = new WeakSet<object>();
 	// Keyed by content hash: the id IS the reverse index, so the same text always
@@ -190,59 +251,13 @@ export class ResidentStringStore {
 	 * of every string tokenized, for `spillResident`.
 	 */
 	externalizeCopy<T>(value: T, minLength: number = RESIDENT_STRING_MIN_BYTES, tokenIds?: Set<string>): T {
-		return this._externalizeCopy(value, minLength, new Map(), tokenIds) as T;
-	}
-
-	private _externalizeCopy(
-		value: unknown,
-		minLength: number,
-		copies: Map<object, unknown>,
-		tokenIds: Set<string> | undefined,
-	): unknown {
-		if (typeof value === "string") return this.residentToken(value, minLength, tokenIds);
-		if (typeof value !== "object" || value === null) return value;
-		const known = copies.get(value);
-		if (known !== undefined) return known;
-		const prototype: unknown = Object.getPrototypeOf(value);
-		if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) return value;
-		// A cycle back to this container keeps the original; JSON-shaped messages have none.
-		copies.set(value, value);
-		const record = value as Record<string, unknown>;
-		let copy: Record<string, unknown> | undefined;
-		for (const key of Object.keys(record)) {
-			const current = record[key];
-			const next = this._externalizeCopy(current, minLength, copies, tokenIds);
-			if (next === current) continue;
-			copy ??= Array.isArray(value) ? ([...value] as unknown as Record<string, unknown>) : { ...record };
-			copy[key] = next;
-		}
-		const result = copy ?? value;
-		copies.set(value, result);
-		return result;
+		return walkStrings(value, "copy", (text) => this.residentToken(text, minLength, tokenIds)) as T;
 	}
 
 	/** Hydrate resident tokens reachable from `value` in place, such as the copies `externalizeCopy` made. */
 	materializeInPlace(value: unknown): void {
-		this._mutateStringsInPlace(value, new Set(), (text) => this.materializeString(text));
-	}
-
-	private _mutateStringsInPlace(value: unknown, seen: Set<object>, mutate: (text: string) => string): void {
-		if (typeof value !== "object" || value === null || seen.has(value)) {
-			return;
-		}
-		seen.add(value);
-		const record = value as Record<string, unknown>;
-		for (const key of Object.keys(record)) {
-			const current = record[key];
-			if (typeof current === "string") {
-				const next = mutate(current);
-				// Skip the write when nothing changes: a read-only walk must stay safe on
-				// frozen or shared message objects (senpi#2525).
-				if (next !== current) record[key] = next;
-			} else if (typeof current === "object" && current !== null) {
-				this._mutateStringsInPlace(current, seen, mutate);
-			}
-		}
+		if (typeof value === "object" && value !== null)
+			walkStrings(value, "hydrate", (text) => this.materializeString(text));
 	}
 
 	private externalizeString(text: string): string {
