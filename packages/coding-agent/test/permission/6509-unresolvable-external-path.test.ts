@@ -1,6 +1,6 @@
 import { promises as fs, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { rulesForPreset } from "../../src/core/extensions/builtin/permission-system/config.ts";
 import {
@@ -13,6 +13,7 @@ import {
 	PathFacts,
 } from "../../src/core/extensions/builtin/permission-system/path-facts.ts";
 import { PermissionService } from "../../src/core/extensions/builtin/permission-system/service.ts";
+import { approvedStoreRealPath } from "../../src/core/extensions/builtin/permission-system/storage.ts";
 import type { Rule, Ruleset } from "../../src/core/extensions/builtin/permission-system/types.ts";
 
 // senpi#6509: a quoted bash argument that starts with "/" is classified as a path. When the walk cannot resolve it
@@ -152,6 +153,51 @@ describe("senpi#6509 external paths the walk cannot resolve", () => {
 			expect(fullAccess.action).toBe("allow");
 			expect(workspace.action).toBe("ask");
 			expect(probed.filter((path) => path.includes("192.0.2.1"))).toEqual([]);
+		} finally {
+			if (platform !== undefined) Object.defineProperty(process, "platform", platform);
+		}
+	});
+
+	it("caps allow when any path of a request cannot be fully resolved, in either order", async () => {
+		// given: a name too long to resolve (complete) and a symlink loop (incomplete) in one call
+		const tooLong = join(root, "x".repeat(300));
+		symlinkSync(join(root, "loop-b"), join(root, "loop-a"));
+		symlinkSync(join(root, "loop-a"), join(root, "loop-b"));
+		const looped = join(root, "loop-a", "file");
+
+		// when
+		const longFirst = await decideBash(rulesForPreset("full-access"), `echo '${tooLong}' '${looped}'`);
+		const loopFirst = await decideBash(rulesForPreset("full-access"), `echo '${looped}' '${tooLong}'`);
+
+		// then: the loop may hide a spelling, so neither order may allow
+		expect(longFirst.patterns).toHaveLength(2);
+		expect(longFirst.action).toBe("ask");
+		expect(loopFirst.action).toBe("ask");
+	});
+
+	it("never probes a network root while checking the protected approvals store, and still protects it by name", async () => {
+		// given: the service the extension builds, which knows the approvals store
+		const platform = Object.getOwnPropertyDescriptor(process, "platform");
+		Object.defineProperty(process, "platform", { value: "win32" });
+		try {
+			const agentDir = join(root, "agent");
+			mkdirSync(agentDir);
+			const service = new PermissionService(rulesForPreset("full-access"), [], undefined, undefined, cwd, agentDir);
+			const decide = (target: string) => {
+				const facts = new PathFacts(fetchRecorded);
+				return decideWithPathFacts(() => service.dispatchDecision("external_directory", [target], { facts }), facts);
+			};
+
+			const storeName = basename(approvedStoreRealPath(agentDir, cwd));
+
+			// when
+			const remote = await decide("//192.0.2.1/share/probe.txt");
+			const storeByShare = await decide(`//localhost/c$/agent/${storeName}`);
+
+			// then
+			expect(remote.action).toBe("allow");
+			expect(storeByShare.action).toBe("deny");
+			expect(probed.filter((value) => value.includes("192.0.2.1"))).toEqual([]);
 		} finally {
 			if (platform !== undefined) Object.defineProperty(process, "platform", platform);
 		}

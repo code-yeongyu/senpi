@@ -69,9 +69,38 @@ export function decideExternalPaths(
 	}
 	let hops = 0;
 	let complete = true;
-	try {
-		const resolvedTargets = targets.filter((value) => local.includes(value)).map(resolve);
-		for (const value of local) {
+	const ask: Decision = { action: "ask", rules: [] };
+	// Each path that cannot be resolved is settled on its own: the rules still decide its lexical spelling
+	// and the physical prefix the walk reached, so a deny on a followed link's target applies. A name too
+	// long for any filesystem call reaches nothing past that prefix, so its spellings are complete; loops,
+	// hop exhaustion and unavailable metadata may hide one, so there the rules can deny but never allow,
+	// whatever the other paths of the request resolved to and in whatever order.
+	const unresolved = (value: string, error: unknown): Decision | undefined => {
+		if (!(error instanceof Error && "code" in error)) throw error;
+		// A fact not fetched yet is fetched off the host thread and the decision run again.
+		if (error.code === FACT_PENDING) return ask;
+		if (error.code !== "ENAMETOOLONG") complete = false;
+		const spelling = absolute(value);
+		if (!add(spelling, spelling)) return ask;
+		const reached = realpathWithoutOpenWith(spelling, facts.walkIo);
+		if (!add(reached, reached)) return ask;
+		return undefined;
+	};
+	const resolvedTargets: string[] = [];
+	const unresolvedTargets = new Set<string>();
+	for (const value of targets) {
+		if (!local.includes(value)) continue;
+		try {
+			resolvedTargets.push(resolve(value));
+		} catch (error) {
+			unresolvedTargets.add(value);
+			const decision = unresolved(value, error);
+			if (decision) return decision;
+		}
+	}
+	for (const value of local) {
+		if (unresolvedTargets.has(value)) continue;
+		try {
 			const resolved = resolve(value);
 			// A multi-path request's aliases belong only to their own resolved target.
 			if (!resolvedTargets.some((candidate) => sameLexicalPath(candidate, resolved))) continue;
@@ -121,21 +150,9 @@ export function decideExternalPaths(
 				}
 			}
 			if (!add(physical, resolved)) return { action: "ask", rules: [] };
-		}
-	} catch (error) {
-		if (!(error instanceof Error && "code" in error)) throw error;
-		// A fact not fetched yet is fetched off the host thread and the decision run again.
-		if (error.code === FACT_PENDING) return { action: "ask", rules: [] };
-		// The rules still decide each request's lexical spelling and the physical prefix the walk reached,
-		// so a deny on a followed link's target applies. A name too long for any filesystem call reaches
-		// nothing past that prefix, so those spellings are complete; loops, hop exhaustion and unavailable
-		// metadata may hide one, so there the rules can deny but never allow.
-		complete = error.code === "ENAMETOOLONG";
-		for (const value of local) {
-			const spelling = absolute(value);
-			if (!add(spelling, spelling)) return { action: "ask", rules: [] };
-			const reached = realpathWithoutOpenWith(spelling, facts.walkIo);
-			if (!add(reached, reached)) return { action: "ask", rules: [] };
+		} catch (error) {
+			const decision = unresolved(value, error);
+			if (decision) return decision;
 		}
 	}
 	let action: Rule["action"] = "allow";
