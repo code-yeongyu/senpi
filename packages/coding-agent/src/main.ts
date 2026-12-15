@@ -81,7 +81,7 @@ import { envValue } from "./core/brand.ts";
 import { ModelUsabilityBudgetError } from "./core/extensions/builtin/compaction/model-usability-budget.ts";
 import { resolveMovedPath } from "./core/extensions/builtin/moved-path-guard/resolve.ts";
 import type { InlineExtension } from "./core/extensions/types.ts";
-import { applyHttpProxySettings, configureHttpDispatcher } from "./core/http-dispatcher.ts";
+import { applyHttpProxySettings } from "./core/http-dispatcher.ts";
 import { installMemoryReportSignal } from "./core/memory-report/memory-report-write.ts";
 import {
 	getModelNarrowingPatterns,
@@ -127,6 +127,7 @@ import {
 	hasTrustRequiringProjectResources,
 	ProjectTrustStore,
 } from "./core/trust-manager.ts";
+import { prepareHttpDispatcher } from "./core/undici.lazy.ts";
 import { builtInExtensions } from "./extensions/index.ts";
 import { getFromSourceRealConfigWarning } from "./from-source-config-guard.ts";
 import { legacyPiEditStartupNotice } from "./legacy-pi-edits.ts";
@@ -1338,7 +1339,9 @@ export async function main(args: string[], options?: MainOptions) {
 	}
 	const bootstrapSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
 	applyHttpProxySettings(bootstrapSettingsManager.getGlobalSettings().httpProxy);
-	configureHttpDispatcher();
+	// The step, not a bare configure: a proxy the settings just applied must fail here under Bun as well, and an SDK
+	// caller of main() under Node may not have run an entry point's step.
+	await prepareHttpDispatcher();
 
 	if (await dispatchPackageCommand(args, { extensionFactories })) {
 		const exitCode = process.exitCode ?? 0;
@@ -1696,7 +1699,7 @@ export async function main(args: string[], options?: MainOptions) {
 	const { settingsManager, modelRuntime, resourceLoader } = services;
 	setCapabilityOverrides(settingsManager.getTerminalCapabilityOverrides());
 	applyHttpProxySettings(settingsManager.getGlobalSettings().httpProxy);
-	configureHttpDispatcher(settingsManager.getHttpIdleTimeoutMs());
+	await prepareHttpDispatcher(settingsManager.getHttpIdleTimeoutMs());
 
 	const loadedExtensions = resourceLoader.getExtensions().extensions;
 	const extensionFlags = loadedExtensions.flatMap((extension) => Array.from(extension.flags.values()));

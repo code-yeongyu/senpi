@@ -6684,9 +6684,17 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/core/http-dispatcher.ts#configuredTimeoutMs": {
+			"class": "per-copy-safe",
+			"reason": "dispatcher timeout this copy installs once it loads undici; a split only means another copy installs its own configuration, or keeps undici's default until it is configured"
+		},
 		"packages/coding-agent/src/core/http-dispatcher.ts#installedGlobalFetch": {
 			"class": "per-copy-safe",
 			"reason": "install-once guard or handle for a hook this copy installs; holds no A1-A3 asset"
+		},
+		"packages/coding-agent/src/core/http-dispatcher.ts#loadedUndici": {
+			"class": "per-copy-safe",
+			"reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
 		},
 		"packages/coding-agent/src/core/http-dispatcher.ts#multiSessionDispatcherTimeoutMs": {
 			"class": "per-copy-safe",
@@ -7928,6 +7936,10 @@
 		"packages/coding-agent/src/core/ultrafast-lanes.ts#ULTRAFAST_PROVIDERS": {
 			"class": "constant",
 			"reason": "lookup collection filled at load; never written after load"
+		},
+		"packages/coding-agent/src/core/undici.lazy.ts#loading": {
+			"class": "per-copy-safe",
+			"reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
 		},
 		"packages/coding-agent/src/core/verify-api-key.ts#AUTH_HEADERS": {
 			"class": "constant",
