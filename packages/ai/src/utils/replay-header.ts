@@ -1,5 +1,5 @@
 import { createRecoveryCodeMask } from "../tool-call-middleware/recovery-code-mask.ts";
-import type { AssistantMessage } from "../types.ts";
+import type { AssistantMessage, TextContent } from "../types.ts";
 
 // Old unsigned-history rendering (#8575). Only the output parser may promote a call.
 export const replayMarker = "[Tool Call: ";
@@ -15,12 +15,17 @@ export function describeReplayText(text: string): string {
 		.join("");
 }
 
+// Transient history can contain incomplete blocks even when the saved transcript is valid.
+function isTextBlock(block: AssistantMessage["content"][number] | null | undefined): block is TextContent {
+	return block?.type === "text" && typeof block.text === "string";
+}
+
 export function describeReplayHistory(message: AssistantMessage): AssistantMessage {
-	if (!message.content.some((block) => block.type === "text" && block.text.includes(replayMarker))) return message;
+	if (!message.content.some((block) => isTextBlock(block) && block.text.includes(replayMarker))) return message;
 	return {
 		...message,
 		content: message.content.map((block) => {
-			if (block.type !== "text") return block;
+			if (!isTextBlock(block)) return block;
 			const text = describeReplayText(block.text);
 			// A signature describes the original bytes, not the rewritten note.
 			return text === block.text ? block : { type: "text", text };

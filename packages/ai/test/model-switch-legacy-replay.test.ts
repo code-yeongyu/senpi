@@ -2,7 +2,8 @@ import { expect, it } from "vitest";
 import { toAnthropicMessageParams } from "../src/api/anthropic-messages.ts";
 import { convertMessages } from "../src/api/google-shared.ts";
 import { convertResponsesMessages } from "../src/api/openai-responses-shared.ts";
-import type { Message, Model } from "../src/types.ts";
+import type { AssistantMessage, Message, Model } from "../src/types.ts";
+import { describeReplayHistory } from "../src/utils/replay-header.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 import { claudeModel } from "./tool-call-middleware/capture-terminal-fixtures.ts";
 import { createAssistantMessage } from "./tool-call-middleware/invoke-recovery-stream-fixtures.ts";
@@ -25,6 +26,41 @@ const result: Message = {
 };
 const leaked = createAssistantMessage([{ type: "text", text: "Checking.\n" + leak }]);
 const user: Message = { role: "user", content: "Continue", timestamp: 0 };
+
+// Transient messages can reach request conversion before their text blocks are complete (#8722).
+function transientMessage(content: unknown[]): AssistantMessage {
+	return createAssistantMessage(content as AssistantMessage["content"]);
+}
+
+it.each([{ type: "text" }, { type: "text", text: 42 }, null])(
+	"leaves history without a replay marker untouched when a block is %j",
+	(block) => {
+		const saved = transientMessage([block]);
+		expect(describeReplayHistory(saved)).toBe(saved);
+	},
+);
+
+it("rewrites only the saved action among incomplete blocks without changing the original history", () => {
+	const missing = { type: "text" };
+	const invalid = { type: "text", text: 42 };
+	const signed = { type: "text", text: leak, textSignature: "old" };
+	const plain = { type: "text", text: "Checking.", textSignature: "keep" };
+	const saved = transientMessage([signed, missing, invalid, null, plain, call]);
+
+	const replay = describeReplayHistory(saved);
+
+	expect(replay.content[0]).toEqual({
+		type: "text",
+		text: 'The read call did not run. Proposed input: {"path":"old.txt"}',
+	});
+	expect(replay.content[1]).toBe(missing);
+	expect(replay.content[2]).toBe(invalid);
+	expect(replay.content[3]).toBeNull();
+	expect(replay.content[4]).toBe(plain);
+	expect(replay.content[5]).toBe(call);
+	expect(saved.content[0]).toBe(signed);
+	expect(signed.text).toBe(leak);
+});
 
 it.each(["```", "~~~"])("preserves a %s example but neutralizes a subsequent saved action", (fence) => {
 	const example = fence + "text\n" + leak + "\n" + fence;
