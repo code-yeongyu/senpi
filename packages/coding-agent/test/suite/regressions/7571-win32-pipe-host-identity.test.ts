@@ -17,7 +17,7 @@ import { createConnection, createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { openRpcObserver } from "../../../src/core/extensions/builtin/terminal/rpc-monitor-observer.ts";
 import { requestOnSocket } from "../../../src/modes/rpc/host-socket-request.ts";
 import { RPC_LAUNCH_ID } from "../../../src/modes/rpc/rpc-auth-proof.ts";
@@ -29,7 +29,13 @@ import {
 	socketSecretPath,
 } from "../../../src/modes/rpc/socket-transport.ts";
 import { windowsSystemEnvironment } from "../../support/windows-system-env.ts";
-import { hostCliSandbox, onlyJsonLine, runHostCli, sweepHostCliSandboxes } from "../host-cli-support.ts";
+import {
+	type HostCliSandbox,
+	hostCliSandbox,
+	onlyJsonLine,
+	runHostCli,
+	sweepHostCliSandboxes,
+} from "../host-cli-support.ts";
 
 type Wire = Record<string, unknown>;
 const cliEntry = join(import.meta.dirname, "..", "..", "..", "src", "cli.ts");
@@ -37,8 +43,7 @@ const cleanups: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-	await sweepHostCliSandboxes();
-}, 120_000);
+});
 
 /** A pipe served by something that is not a proving host: a raw-secret host of an earlier release, or an impostor. */
 async function fakePipeHost(kind: "earlier-release" | "impostor") {
@@ -186,7 +191,7 @@ describe.runIf(process.platform === "win32")("Windows pipe endpoints prove the h
 				type: "get_protocol_info",
 				auth: { client_nonce: expect.stringMatching(/^[0-9a-f]{64}$/) },
 			});
-		}, 30_000);
+		});
 
 		it(`${name} never sends the pipe secret to a host of an earlier release`, async () => {
 			const host = await fakePipeHost("earlier-release");
@@ -196,50 +201,56 @@ describe.runIf(process.platform === "win32")("Windows pipe endpoints prove the h
 			expect(host.received.length).toBeGreaterThan(0);
 			expect(host.received.indexOf(host.secret)).toBe(-1);
 			expect(host.frames).toEqual([]);
-		}, 30_000);
+		});
 	}
 
-	it("a supervised pipe host started by host ensure proves its launch", async () => {
-		const qa = await hostCliSandbox("7571");
-		const started = await runHostCli(qa, ["ensure", "--json"]);
-		expect(started.exitCode, `${started.stdout}${started.stderr}`).toBe(0);
-		expect(onlyJsonLine(started)).toMatchObject({ action: "start" });
+	describe("a supervised pipe host started by host ensure", () => {
+		let qa: HostCliSandbox;
+		beforeAll(async () => {
+			qa = await hostCliSandbox("7571");
+			const started = await runHostCli(qa, ["ensure", "--json"]);
+			if (started.exitCode !== 0 || onlyJsonLine(started).action !== "start")
+				throw new Error(`host ensure did not start a host:\n${started.stdout}${started.stderr}`);
+		}, 180_000);
+		afterAll(() => sweepHostCliSandboxes(), 120_000);
 
-		await expectProvingPipeHost(qa.agentDir, qa.socket);
-	}, 180_000);
+		it("proves its launch", () => expectProvingPipeHost(qa.agentDir, qa.socket));
+	});
 
-	it("a bare --listen pipe host proves its launch", async () => {
-		const root = await mkdtemp(join(tmpdir(), "senpi-7571-bare-"));
-		const agentDir = join(root, "a");
-		const logical = join(root, "r.sock");
-		await mkdir(agentDir, { recursive: true });
-		const child: ChildProcess = spawn(process.execPath, [cliEntry, "--mode", "rpc", "--listen", logical], {
-			cwd: root,
-			env: {
-				PATH: process.env.PATH ?? "",
-				...windowsSystemEnvironment(),
-				SENPI_CODING_AGENT_DIR: agentDir,
-				SENPI_RUNTIME: "node",
-				PI_OFFLINE: "1",
-				PI_TELEMETRY: "0",
-			},
-			stdio: ["ignore", "ignore", "pipe"],
-		});
-		const closed = once(child, "close");
-		cleanups.push(async () => {
+	describe("a bare --listen pipe host", () => {
+		let root: string;
+		let child: ChildProcess;
+		beforeAll(async () => {
+			root = await mkdtemp(join(tmpdir(), "senpi-7571-bare-"));
+			await mkdir(join(root, "a"), { recursive: true });
+			child = spawn(process.execPath, [cliEntry, "--mode", "rpc", "--listen", join(root, "r.sock")], {
+				cwd: root,
+				env: {
+					PATH: process.env.PATH ?? "",
+					...windowsSystemEnvironment(),
+					SENPI_CODING_AGENT_DIR: join(root, "a"),
+					SENPI_RUNTIME: "node",
+					PI_OFFLINE: "1",
+					PI_TELEMETRY: "0",
+				},
+				stdio: ["ignore", "ignore", "pipe"],
+			});
+			let stderr = "";
+			await new Promise<void>((resolve, reject) => {
+				child.stderr?.on("data", (chunk: Buffer) => {
+					stderr += chunk.toString("utf8");
+					if (stderr.includes("senpi rpc listening on")) resolve();
+				});
+				child.once("exit", () => reject(new Error(`bare host exited before listening:\n${stderr}`)));
+			});
+		}, 120_000);
+		afterAll(async () => {
+			const closed = child.exitCode === null && child.signalCode === null ? once(child, "close") : undefined;
 			child.kill();
 			await closed;
 			await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-		});
-		let stderr = "";
-		await new Promise<void>((resolve, reject) => {
-			child.stderr?.on("data", (chunk: Buffer) => {
-				stderr += chunk.toString("utf8");
-				if (stderr.includes("senpi rpc listening on")) resolve();
-			});
-			child.once("exit", () => reject(new Error(`bare host exited before listening:\n${stderr}`)));
-		});
+		}, 60_000);
 
-		await expectProvingPipeHost(agentDir, logical);
-	}, 120_000);
+		it("proves its launch", () => expectProvingPipeHost(join(root, "a"), join(root, "r.sock")));
+	});
 });
