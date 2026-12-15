@@ -182,9 +182,9 @@ export class SubprocessKernel {
 		const timeoutMs = run.input.timeoutMs;
 		if (timeoutMs !== undefined) run.timer = setTimeout(() => this.handleTimeout(run, timeoutMs), timeoutMs);
 		try {
-			const { cellId, code, bridgeCellToken } = run.input;
+			const { cellId, code, bridgeCellToken, modelEnv } = run.input;
 			const token = bridgeCellToken === undefined ? {} : { bridgeCellToken };
-			process.send(encodeBridgeFrame({ type: "run", cellId, code, timeoutMs, ...token }));
+			process.send(encodeBridgeFrame({ type: "run", cellId, code, timeoutMs, modelEnv, ...token }));
 		} catch (error) {
 			this.failClosed(new KernelProcessError(error instanceof Error ? error.message : String(error)));
 		}

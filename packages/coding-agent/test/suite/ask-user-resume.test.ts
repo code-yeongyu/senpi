@@ -60,7 +60,7 @@ afterEach(async () => {
 	await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
-function assistantQuestion(id: string, waitForAnswer: boolean): AssistantMessage {
+function assistantQuestion(id: string, waitForAnswer: boolean, required = false): AssistantMessage {
 	return {
 		role: "assistant",
 		content: [
@@ -68,7 +68,7 @@ function assistantQuestion(id: string, waitForAnswer: boolean): AssistantMessage
 				type: "toolCall",
 				id,
 				name: "ask_user_question",
-				arguments: { ...ARGS, waitForAnswer },
+				arguments: { ...ARGS, waitForAnswer, ...(required && { required }) },
 			},
 		],
 		api: "anthropic-messages",
@@ -80,7 +80,7 @@ function assistantQuestion(id: string, waitForAnswer: boolean): AssistantMessage
 	};
 }
 
-async function danglingSession(waitForAnswer = true): Promise<SessionManager> {
+async function danglingSession(waitForAnswer = true, required = false): Promise<SessionManager> {
 	const root = await mkdtemp(join(tmpdir(), "ask-user-resume-"));
 	roots.push(root);
 	const writer = SessionManager.create(root, join(root, "sessions"));
@@ -89,15 +89,15 @@ async function danglingSession(waitForAnswer = true): Promise<SessionManager> {
 		content: "pick a library",
 		timestamp: 1,
 	});
-	writer.appendMessage(assistantQuestion(CALL_ID, waitForAnswer));
+	writer.appendMessage(assistantQuestion(CALL_ID, waitForAnswer, required));
 	const file = writer.getSessionFile();
 	if (!file) throw new Error("expected session JSONL fixture");
 	return SessionManager.open(file);
 }
 
-function resumedIds(sessionManager: SessionManager): string[] {
+async function resumedIds(sessionManager: SessionManager): Promise<string[]> {
 	const ids: string[] = [];
-	for (const entry of sessionManager.getBranch()) {
+	for (const entry of await sessionManager.getBranch()) {
 		if (entry.type !== "custom" || entry.customType !== "ask-user:resumed") continue;
 		const data = entry.data;
 		if (typeof data === "object" && data !== null && "toolCallId" in data && typeof data.toolCallId === "string") {
@@ -155,6 +155,7 @@ function ctx(sessionManager: SessionManager, question?: ExtensionContext["ui"]["
 		getAskUserSettings: () => ({ enabled: true, timeoutMinutes: 30 }),
 		mode: "tui",
 		hasUI: question !== undefined,
+		isProjectTrusted: () => true,
 	} as unknown as ExtensionContext;
 }
 
@@ -170,6 +171,23 @@ async function emitStart(
 }
 
 describe("ask-user resume", () => {
+	// #8697: after restart the timeout arrives as a user message, not a tool result.
+	it("delivers a resumed blocking timeout as one English user message that still gates the action", async () => {
+		const manager = await danglingSession(true, true);
+		const { handlers, userMessages } = install(manager);
+		vi.useFakeTimers();
+		try {
+			const question = () => new Promise<QuestionResponse>(() => {});
+			await emitStart(handlers, "resume", ctx(manager, question));
+			await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
+			expect(userMessages).toEqual([
+				`[Answer to question ${CALL_ID}]\nThe user did not answer within 30 minutes.\nNo answer: do not take the action it gates. Keep that action pending and end the turn.`,
+			]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it.each(["frame", "resumed"] as const)(
 		"does not replay legacy async questions settled by %s metadata",
 		async (kind) => {
@@ -260,9 +278,9 @@ describe("ask-user resume", () => {
 			});
 			await pending.completion;
 			expect(
-				manager
-					.getBranch()
-					.filter((entry) => entry.type === "custom" && entry.customType === "ask-user:settlement"),
+				(await manager.getBranch()).filter(
+					(entry) => entry.type === "custom" && entry.customType === "ask-user:settlement",
+				),
 			).toHaveLength(1);
 			const file = manager.getSessionFile();
 			if (!file) throw new Error("missing session file");
@@ -304,7 +322,7 @@ describe("ask-user resume", () => {
 			expect.objectContaining({ requestId: CALL_ID, timeoutMs: TIMEOUT_MS }),
 			expect.objectContaining({ timeout: TIMEOUT_MS }),
 		);
-		expect(resumedIds(sessionManager)).toEqual([CALL_ID]);
+		expect(await resumedIds(sessionManager)).toEqual([CALL_ID]);
 		expect(await received.promise).toBe(formatUserMessage(ANSWER, CALL_ID, CANONICAL_QUESTIONS));
 		await emitStart(handlers, "resume", ctx(sessionManager, question));
 		expect(question).toHaveBeenCalledOnce();
@@ -325,7 +343,7 @@ describe("ask-user resume", () => {
 		});
 		await emitStart(handlers, "startup", ctx(sessionManager, question));
 		expect(question).toHaveBeenCalledOnce();
-		expect(resumedIds(sessionManager)).toEqual([CALL_ID]);
+		expect(await resumedIds(sessionManager)).toEqual([CALL_ID]);
 		expect(await received.promise).toBe(formatUserMessage(ANSWER, CALL_ID, CANONICAL_QUESTIONS));
 		await emitStart(handlers, "startup", ctx(sessionManager, question));
 		expect(question).toHaveBeenCalledOnce();
@@ -339,7 +357,7 @@ describe("ask-user resume", () => {
 		const question = vi.fn(async () => ANSWER);
 		await emitStart(handlers, "startup", ctx(sessionManager, question), true);
 		expect(question).not.toHaveBeenCalled();
-		expect(resumedIds(sessionManager)).toEqual([]);
+		expect(await resumedIds(sessionManager)).toEqual([]);
 		expect(userMessages).toEqual([]);
 	});
 
@@ -351,7 +369,7 @@ describe("ask-user resume", () => {
 		const question = vi.fn(async () => ANSWER);
 		await emitStart(handlers, "resume", ctx(sessionManager, question), true);
 		expect(question).not.toHaveBeenCalled();
-		expect(resumedIds(sessionManager)).toEqual([]);
+		expect(await resumedIds(sessionManager)).toEqual([]);
 		expect(userMessages).toEqual([]);
 	});
 
@@ -363,7 +381,7 @@ describe("ask-user resume", () => {
 		const sessionManager = await danglingSession();
 		const { userMessages, handlers } = install(sessionManager);
 		await emitStart(handlers, "startup", ctx(sessionManager));
-		expect(resumedIds(sessionManager)).toEqual([]);
+		expect(await resumedIds(sessionManager)).toEqual([]);
 		expect(userMessages).toEqual([]);
 	});
 
@@ -372,7 +390,7 @@ describe("ask-user resume", () => {
 		const { userMessages, handlers } = install(sessionManager);
 		await emitStart(handlers, "resume", ctx(sessionManager));
 		expect(userMessages).toEqual([formatUserMessage(ORPHANED, CALL_ID, CANONICAL_QUESTIONS)]);
-		expect(resumedIds(sessionManager)).toEqual([CALL_ID]);
+		expect(await resumedIds(sessionManager)).toEqual([CALL_ID]);
 		await emitStart(handlers, "resume", ctx(sessionManager));
 		expect(userMessages).toHaveLength(1);
 	});

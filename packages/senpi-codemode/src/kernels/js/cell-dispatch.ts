@@ -35,6 +35,7 @@ export function dispatchCell(
 			},
 			{
 				type: "run",
+				modelEnv: input.modelEnv,
 				cellId: input.cellId,
 				code: loader.prepareCell(input.code, input.kernelPreludes, input.sourceFile, input.packageRoot?.()),
 				timeoutMs: input.timeoutMs,

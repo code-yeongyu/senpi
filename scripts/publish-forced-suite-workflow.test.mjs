@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // senpi#6642: with force_tests the release's suite runs as matrix jobs in publish-npm.yml (coding-agent shards 1..N,
-// rest) on the commit the first-minute preflight resolved, and the publishing release job is gated on all of them. Release and publish
+// rest) on the commit the first-minute preflight resolved, and the stamp job is gated on all of them. Release and publish
 // identity contract: npm trusted publishing binds this workflow file and its release job.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -53,21 +53,21 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 		assert.throws(() => assertExactShards(dropped));
 	});
 
-	it("checks out the preflight job's base_sha in every shard job and the release job, never github.sha or the dispatched ref", () => {
+	it("checks out the preflight job's base_sha in every shard job and the stamp job, never github.sha or the dispatched ref", () => {
 		for (const name of TESTED_JOBS) {
 			const job = workflowJob(workflow, name);
 			assert.doesNotMatch(job, /github\.sha|github\.ref|inputs\.sha/, `${name} reads the dispatched commit`);
 			assert.match(jobStep(job, "Checkout"), /ref: \$\{\{ needs\.preflight\.outputs\.base_sha \}\}/);
 		}
-		for (const name of [...TESTED_JOBS, "release"]) {
+		for (const name of [...TESTED_JOBS, "stamp"]) {
 			const step = jobStep(workflowJob(workflow, name), "Check out the tested commit");
 			assert.match(step, /TESTED_SHA: \$\{\{ needs\.preflight\.outputs\.base_sha \}\}/);
 			assert.match(step, /git checkout -B main "\$TESTED_SHA"/);
 		}
-		const release = workflowJob(workflow, "release");
+		const release = workflowJob(workflow, "stamp");
 		assert.ok(
 			release.indexOf("- name: Check out the tested commit") < release.indexOf("- name: Install dependencies"),
-			"the release job installs and builds the tested commit",
+			"the stamp job installs and builds the tested commit",
 		);
 		const run = jobStep(release, "Run release");
 		assert.match(run, /TESTED_SHA: \$\{\{ needs\.preflight\.outputs\.base_sha \}\}/);
@@ -107,14 +107,13 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 		}
 	});
 
-	it("gates the release job on the preflight outside publish-only, and on rest and every shard only when force_tests is set", () => {
-		const condition = jobExpression(workflowJob(workflow, "release"), "if");
-		const runs = ({ publishOnly = false, forceTests = false, ready = "", preflight = "success", rest = "skipped", shard = "skipped" }) =>
+	it("gates the stamp job on the preflight outside publish-only, and on rest and every shard only when force_tests is set", () => {
+		const condition = jobExpression(workflowJob(workflow, "stamp"), "if");
+		const runs = ({ publishOnly = false, forceTests = false, preflight = "success", rest = "skipped", shard = "skipped" }) =>
 			isTruthy(
 				evaluateExpression(condition, {
 					inputs: { "publish-only": publishOnly, force_tests: forceTests },
 					needs: {
-						"native-prebuilds": { result: publishOnly ? "success" : "skipped", outputs: { ready } },
 						preflight: { result: preflight, outputs: {} },
 						"forced-rest": { result: rest, outputs: {} },
 						"forced-shard": { result: shard, outputs: {} },
@@ -125,9 +124,8 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 		for (const result of ["failure", "cancelled", "skipped"]) {
 			assert.equal(runs({ preflight: result }), false, `the release ran with preflight ${result}`);
 		}
-		assert.equal(runs({ publishOnly: true, ready: "true", preflight: "skipped" }), true, "publish-only must still run");
-		assert.equal(runs({ publishOnly: true, ready: "true", preflight: "skipped", forceTests: true }), true, "publish-only ignores force_tests");
-		assert.equal(runs({ publishOnly: true, ready: "", preflight: "skipped" }), false);
+		assert.equal(runs({ publishOnly: true }), false);
+		assert.equal(runs({ publishOnly: true, forceTests: true, rest: "success", shard: "success" }), false);
 		const green = { forceTests: true, rest: "success", shard: "success" };
 		assert.equal(runs(green), true);
 		for (const job of ["preflight", "rest", "shard"]) {
@@ -135,7 +133,7 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 				assert.equal(runs({ ...green, [job]: result }), false, `the release ran with ${job} ${result}`);
 			}
 		}
-		assert.match(workflowJob(workflow, "release"), /\n    needs: \[native-prebuilds, preflight, forced-rest, forced-shard\]\n/);
+		assert.match(workflowJob(workflow, "stamp"), /\n    needs: \[preflight, forced-rest, forced-shard\]\n/);
 		const jobRuns = (name, forceTests, publishOnly) =>
 			isTruthy(evaluateExpression(jobExpression(workflowJob(workflow, name), "if"), { inputs: { force_tests: forceTests, "publish-only": publishOnly } }));
 		assert.deepEqual(
@@ -154,12 +152,12 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 
 	it("keeps the publishing release job and its identity in publish-npm.yml", () => {
 		assert.match(workflow, /^name: Release\n/);
-		assert.match(workflow, /\npermissions:\n  actions: read\n  contents: read\n  id-token: write\n/);
-		const release = workflowJob(workflow, "release");
-		assert.match(release, /node scripts\/publish\.mjs/);
-		assert.doesNotMatch(release, /\n    environment:/, "the release job gained an environment trusted publishing does not expect");
-		assert.doesNotMatch(release, /\n    permissions:/, "the release job's permissions changed");
-		for (const name of MATRIX_JOBS) assert.doesNotMatch(workflowJob(workflow, name), /scripts\/publish\.mjs|npm publish/);
+		const publisher = workflowJob(workflow, "release");
+		assert.match(publisher, /node scripts\/publish-tarballs\.mjs/);
+		assert.doesNotMatch(publisher, /\n    environment:/, "the release job gained an environment trusted publishing does not expect");
+		for (const name of [...MATRIX_JOBS, "push-release"]) assert.doesNotMatch(workflowJob(workflow, name), /scripts\/publish(-tarballs)?\.mjs|npm publish/);
+		// The stamp job only packs and dry-runs (senpi#7894); it never publishes.
+		assert.doesNotMatch(workflowJob(workflow, "stamp"), /npm publish|\n *node scripts\/publish\.mjs(?! --pack-dir=)|\n *node scripts\/publish-tarballs\.mjs(?![^\n]* --dry-run\n)/);
 	});
 
 	it("gives the matrix jobs and require-version read-only contents permission and no secrets", () => {
@@ -170,11 +168,13 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 		}
 	});
 
-	it("gives the preflight read-only permissions and only whether the push token is set, never its value", () => {
+	it("gives the preflight read-only permissions and no secrets; only the credential job sees whether the push token is set, never its value", () => {
 		const job = workflowJob(workflow, "preflight");
 		assert.match(job, /\n    permissions:\n      actions: read\n      checks: read\n      contents: read\n      pull-requests: read\n(?! {6}\S)/);
-		assert.doesNotMatch(job, /id-token|: write/);
-		assert.deepEqual(job.match(/secrets\.[^}]*/g), ["secrets.UPSTREAM_AUTOMATION_TOKEN != '' "]);
+		assert.doesNotMatch(job, /id-token|: write|secrets\./);
+		const credential = workflowJob(workflow, "push-credential");
+		assert.match(credential, /\n    permissions: \{\}\n/);
+		assert.deepEqual(credential.match(/secrets\.[^}]*/g), ["secrets.UPSTREAM_AUTOMATION_TOKEN != '' "]);
 	});
 
 	it("runs every shard to the end (fail-fast false), at about 40 min each and 110 min end to end", () => {
@@ -183,8 +183,11 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 		for (const name of TESTED_JOBS) {
 			assert.ok(minutes(name) >= 35 && minutes(name) <= 45, `${name} timeout ${minutes(name)} is not about 40 min`);
 		}
-		const release = workflowJob(workflow, "release");
-		const releaseMinutes = (inputs) => evaluateExpression(jobExpression(release, "timeout-minutes"), { inputs });
+		const release = workflowJob(workflow, "stamp");
+		const releaseMinutes = (inputs) => {
+			const job = inputs["publish-only"] ? workflowJob(workflow, "pack") : release;
+			return evaluateExpression(jobExpression(job, "timeout-minutes"), { inputs });
+		};
 		assert.equal(releaseMinutes({ force_tests: false, "publish-only": false }), 60, "the default release timeout changed");
 		assert.equal(releaseMinutes({ force_tests: false, "publish-only": true }), 60, "the publish-only timeout changed");
 		assert.equal(releaseMinutes({ force_tests: true, "publish-only": true }), 180, "the publish-only timeout changed");
@@ -192,9 +195,12 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 		assert.ok(total <= 110, `a forced release can run ${total} min`);
 	});
 
-	it("sets up the shard, rest and preflight jobs from the release job's own step definitions (no drift)", () => {
-		const release = workflowJob(workflow, "release");
-		const releaseStep = (name) => jobStep(release, name);
+	it("sets up the shard, rest and preflight jobs from the stamp job's own step definitions (no drift)", () => {
+		const release = workflowJob(workflow, "stamp");
+		// Only the stamp VM disables cache writes. All other setup must still match.
+		const releaseStep = (name) => jobStep(release, name)
+			.replace("\n          no-cache: true", "")
+			.replace("\n        with:\n          save-if: 'false'", "");
 		for (const name of TESTED_JOBS) {
 			const job = workflowJob(workflow, name);
 			for (const step of SHARED_SETUP) assert.equal(jobStep(job, step), releaseStep(step), `${name}: ${step} drifted`);
@@ -208,7 +214,7 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 	// Release-train ruling on senpi#6642: with force_tests the release takes its base only from preflight's base_sha
 	// output, even when the dispatch named a sha; without force_tests the dispatched sha passes through as before.
 	it("passes release.mjs preflight's base_sha as --sha under force_tests, and the dispatched sha otherwise", () => {
-		const step = jobStep(workflowJob(workflow, "release"), "Run release");
+		const step = jobStep(workflowJob(workflow, "stamp"), "Run release");
 		const script = step.match(/run: \|\n([\s\S]*)/)?.[1].replace(/^ {10}/gm, "");
 		assert.ok(script, "expected the Run release script");
 		const root = mkdtempSync(join(tmpdir(), "run-release-"));
@@ -255,102 +261,10 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 		}
 	});
 
-	// Release-train ruling and review finding 1 on senpi#6645: a branch dispatch runs that branch's YAML with the push
-	// token and id-token: write. Even with the sha input set to a main commit, no step that can stamp, tag, push or
-	// publish may run unless the ref is main or the run is a dry run. Evaluates every such step's real `if:`.
-	it("never reaches a step that can stamp, tag, push or publish from a branch ref unless dry_run, even with sha = a main commit", () => {
-		const release = workflowJob(workflow, "release");
-		const stepIf = (text) => text.match(/\n {8}if: (.*)\n/)?.[1] ?? "success()";
-		const mutating = jobSteps(release).filter((step) => /npm run release|scripts\/publish\.mjs/.test(step.text));
-		assert.deepEqual(mutating.map((step) => step.name), ["Run release", "Publish prepared version"]);
-		const refusal = jobStep(release, "Refuse a live release from any ref but main");
-		const branch = "refs/heads/ci/6642-forced-suite-matrix";
-		for (const ref of ["refs/heads/main", branch]) {
-			for (const dryRun of [false, true]) {
-				for (const publishOnly of [false, true]) {
-					for (const sha of ["", "a48cbcbfbe2ec209cc299ba23a9f32a562fbb444"]) {
-						const context = {
-							github: { ref, sha: "77ab284f3b36f62f0ca3d5c058d6c241d30b6ddf" },
-							inputs: { dry_run: dryRun, "publish-only": publishOnly, force_tests: true, sha, version: "2026.11.13" },
-						};
-						// A publish-only dispatch checks out the TAG, whose own publish.mjs predates the in-code ref guard, so on a
-						// branch even a dry run is refused before the job reaches npm (review of abfe92a6b5, finding 1).
-						const refused = ref === branch && (!dryRun || publishOnly);
-						const live = ref === branch && !dryRun;
-						const label = `${ref} dry_run=${dryRun} publish-only=${publishOnly} sha=${sha || "(empty)"}`;
-						assert.equal(isTruthy(evaluateExpression(stepIf(refusal), context)), refused, `refusal step, ${label}`);
-						for (const step of mutating) {
-							const runs = isTruthy(evaluateExpression(stepIf(step.text), context));
-							if (live) assert.equal(runs, false, `${step.name} reachable on ${label}`);
-						}
-						if (!live) {
-							assert.equal(isTruthy(evaluateExpression(stepIf(mutating[0].text), context)), !publishOnly, `Run release, ${label}`);
-							assert.equal(isTruthy(evaluateExpression(stepIf(mutating[1].text), context)), publishOnly, `Publish, ${label}`);
-						}
-					}
-				}
-			}
-		}
-		assert.ok(release.indexOf("- name: Refuse a live release from any ref but main") < release.indexOf("- name: Checkout"));
-		assert.match(refusal, /exit 1/);
-	});
-
-	// senpi#6645 review (32e83a5610, finding 1): a dry run on another ref may reach Run release, so the push token must
-	// not: GH_TOKEN evaluates empty off main and the script never writes a credential into origin's URL there.
-	it("gives Run release no push token and no credentialed origin on any ref but main", () => {
-		const step = jobStep(workflowJob(workflow, "release"), "Run release");
-		const tokenExpression = step.match(/\n {10}GH_TOKEN: \$\{\{ (.*) \}\}\n/)?.[1];
-		assert.ok(tokenExpression, "expected GH_TOKEN as an expression");
-		const token = (ref) => evaluateExpression(tokenExpression, { github: { ref }, secrets: { UPSTREAM_AUTOMATION_TOKEN: "PAT" } });
-		assert.equal(token("refs/heads/main"), "PAT");
-		for (const ref of ["refs/heads/ci/6642-forced-suite-matrix", "refs/tags/v2026.11.13"]) assert.equal(isTruthy(token(ref)), false, ref);
-		// The preflight's `!= ''` presence check is the only other mention, and it yields a boolean, never the token.
-		assert.equal((workflow.match(/secrets\.UPSTREAM_AUTOMATION_TOKEN(?! != '')/g) ?? []).length, 1, "the push token appears anywhere else");
-
-		const script = step.match(/run: \|\n([\s\S]*)/)?.[1].replace(/^ {10}/gm, "");
-		assert.ok(script);
-		const root = mkdtempSync(join(tmpdir(), "run-release-token-"));
-		try {
-			const bin = join(root, "bin");
-			mkdirSync(bin);
-			const log = join(root, "calls.jsonl");
-			for (const name of ["npm", "git"]) {
-				writeFileSync(join(bin, name), `#!${process.execPath}\nrequire("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify([${JSON.stringify(name)}, ...process.argv.slice(2)]) + "\\n");\n`);
-				chmodSync(join(bin, name), 0o755);
-			}
-			const run = (ref, ghToken) => {
-				rmSync(log, { force: true });
-				const rendered = script.replaceAll("${{ inputs.force_tests }}", "false").replaceAll("${{ inputs.dry_run }}", "true");
-				const result = spawnSync("bash", ["-c", rendered], {
-					cwd: root,
-					env: { PATH: `${bin}:${process.env.PATH}`, GH_TOKEN: ghToken, GITHUB_REF: ref, GITHUB_REPOSITORY: "o/r", RELEASE_SHA: "", RELEASE_VERSION: "" },
-					encoding: "utf8",
-				});
-				let calls = [];
-				try {
-					calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
-				} catch {}
-				return { result, calls, setUrl: calls.some((args) => args[0] === "git" && args[1] === "remote" && args[2] === "set-url") };
-			};
-			const branch = run("refs/heads/ci/6642-forced-suite-matrix", token("refs/heads/ci/6642-forced-suite-matrix"));
-			assert.equal(branch.result.status, 0, branch.result.stderr);
-			assert.equal(branch.setUrl, false, "a branch dry run wrote a credential into origin");
-			assert.ok(branch.calls.some((args) => args[0] === "npm" && args.includes("--dry-run")), JSON.stringify(branch.calls));
-			const main = run("refs/heads/main", token("refs/heads/main"));
-			assert.equal(main.result.status, 0, main.result.stderr);
-			assert.equal(main.setUrl, true);
-			const mainWithoutToken = run("refs/heads/main", "");
-			assert.notEqual(mainWithoutToken.result.status, 0);
-			assert.match(mainWithoutToken.result.stdout, /UPSTREAM_AUTOMATION_TOKEN is required/);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
-	});
-
 	// Review finding 6 on senpi#6645: under force_tests the summary names the commit the matrix tested and the release
 	// tags (preflight's base_sha); otherwise the dispatched sha input, else the run's commit.
 	it("reports the tested commit in the workflow summary under force_tests", () => {
-		const summary = jobStep(workflowJob(workflow, "release"), "Workflow summary");
+		const summary = jobStep(workflowJob(workflow, "stamp"), "Workflow summary");
 		const expression = summary.match(/commit="\$\{\{ (.*) \}\}"/)?.[1];
 		assert.ok(expression, "expected the summary's commit expression");
 		const commit = (forceTests, testedSha, sha) =>

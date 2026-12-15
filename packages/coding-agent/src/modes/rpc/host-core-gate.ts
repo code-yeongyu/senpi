@@ -1,28 +1,42 @@
 /**
  * What stands between a parsed command and the session router on a multi-session host: the
- * conditional idle handover's own request (`begin_handover`), the admission gate it closes on new
- * work, the per-session in-flight count the idle judgement reads, and the runtime identity
- * `get_protocol_info` reports. A host without hooks routes every command exactly as before.
+ * conditional idle handover's own request (`begin_handover`), the in-flight count `drain_if_idle`
+ * reads, and the runtime identity `get_protocol_info` reports. A host without hooks routes every command exactly as before.
  */
 
 import { agentDirMismatch } from "./host-handoff-agent-dir.ts";
 import {
+	ADMIT_HANDOFF_COMMAND,
+	DRAIN_FOR_HANDOFF_COMMAND,
+	type HandoffAdmissionHooks,
+	handoffUnsupportedAnswer,
+	HostHandoffAdmissions,
+} from "./host-handoff-admission.ts";
+import {
 	BEGIN_HANDOVER_COMMAND,
 	beginHandoverResponse,
-	handoverRefusal,
-	isHostIdle,
 	parseBeginHandover,
 	withHostIdentity,
 } from "./host-handover-wire.ts";
-import { HostIdleHandover, type HostIdleHandoverOptions } from "./host-idle-handover.ts";
+import { HostIdleHandover, type HostIdleHandoverOptions, type IdleHandoverRequest } from "./host-idle-handover.ts";
+import { type HostInstall, readHostInstall } from "./host-install.ts";
 import type { RpcCommand, RpcResponse } from "./rpc-types.ts";
-import type { RpcSessionRegistry } from "./session-registry.ts";
+import type { ConditionalDrainDecision } from "./host-conditional-drain.ts";
+import { hostInstanceId } from "./protocol-identity.ts";
 
 export interface HostCoreHooks {
+	/** Synchronous child transaction; installed by createHostCore, never a client-side census. */
+	readonly conditionalDrain?: (instanceId: string) => ConditionalDrainDecision;
+	/** Socket host closes its accept guard and starts its ordinary announcement in this same step. */
+	readonly onConditionalDrain?: () => void;
 	/** The runtime this host loaded at startup, reported by `get_protocol_info`. */
 	readonly runtimeBuildId?: string;
-	/** Present on a host that can hand over at its next idle point (a POSIX socket host). */
-	readonly handover?: Omit<HostIdleHandoverOptions, "isIdle">;
+	/** The runtime root this host runs: `get_protocol_info` reports it and whether it is still on disk (senpi#7086). */
+	readonly installPath?: string;
+	/** Present on a host that can hand over to another runtime (a POSIX socket host). */
+	readonly handover?: HostIdleHandoverOptions;
+	/** Present on a host that grants its own handoffs (`admit_handoff`, `drain_for_handoff`, senpi#7044). */
+	readonly admission?: HandoffAdmissionHooks;
 	/** This host's agent dir and public socket: a `begin_handover` naming another agent dir is refused (#3560). */
 	readonly endpoint?: { readonly agentDir: string; readonly socket: string };
 	/** Called with the in-process registry's session count after every open and close. */
@@ -35,7 +49,7 @@ export interface HostCoreHooks {
 	readonly shouldReopenParked?: () => boolean;
 	/**
 	 * Work outside the session registry (`machine_op` ops and terminals, senpi#6752): it keeps the host from being idle,
-	 * and is held from the idle check that starts a handover's switch until that handover is blocked.
+	 * and is held from the start of a handover's switch until that handover is blocked.
 	 */
 	readonly machineWork?: MachineWorkGate;
 }
@@ -49,32 +63,71 @@ export interface MachineWorkGate {
 export class HostCoreGate {
 	readonly handover: HostIdleHandover | undefined;
 	private readonly runtimeBuildId: string | undefined;
+	private readonly installPath: string | undefined;
+	/** Read again before every `begin_handover` is judged, so the idle handover sees the install as it is now. */
+	private installPresent: boolean | undefined;
 	private readonly endpoint: HostCoreHooks["endpoint"];
-	private readonly inFlight = new Map<string | undefined, number>();
+	private readonly admissions: HostHandoffAdmissions | undefined;
+	private inFlight = 0;
 	private readonly answering = new Set<Promise<void>>();
 	private readonly route: (command: RpcCommand) => Promise<RpcResponse | undefined>;
+	private readonly hooks: HostCoreHooks;
 
-	constructor(
-		registry: Pick<RpcSessionRegistry, "list" | "peek">,
-		route: (command: RpcCommand) => Promise<RpcResponse | undefined>,
-		hooks: HostCoreHooks,
-	) {
+	constructor(route: (command: RpcCommand) => Promise<RpcResponse | undefined>, hooks: HostCoreHooks) {
 		this.route = route;
+		this.hooks = hooks;
 		this.runtimeBuildId = hooks.runtimeBuildId;
+		this.installPath = hooks.installPath;
 		this.endpoint = hooks.endpoint;
+		this.admissions = hooks.admission === undefined ? undefined : new HostHandoffAdmissions(hooks.admission);
+		const handover = hooks.handover;
 		this.handover =
-			hooks.handover === undefined
+			handover === undefined
 				? undefined
 				: new HostIdleHandover({
-						...hooks.handover,
-						isIdle: () => !(hooks.machineWork?.busy() ?? false) && isHostIdle(registry, this.inFlight),
+						...handover,
+						identity: () => ({ ...handover.identity(), installPresent: this.installPresent }),
 						holdNewWork: () => hooks.machineWork?.hold(),
 						releaseNewWork: () => hooks.machineWork?.release(),
 					});
 	}
 
-	/** Answers a `begin_handover` record through `deliver` and returns true, or returns false for anything else. */
-	async intercept(parsed: unknown, deliver: (answer: object) => Promise<void>): Promise<boolean> {
+	/**
+	 * Answers a host-level record (`drain_if_idle`, `admit_handoff`, `drain_for_handoff`, `begin_handover`) through
+	 * `deliver` and returns true, or returns false for anything else. `connection` is what a handoff grant is bound to.
+	 */
+	async intercept(parsed: unknown, deliver: (answer: object) => Promise<void>, connection?: string): Promise<boolean> {
+		if (isRecord(parsed) && parsed.type === "drain_if_idle") {
+			// Register the answer before the transaction can start an empty-host shutdown.
+			const answering = Promise.resolve().then(() => {
+				const id = typeof parsed.id === "string" ? parsed.id : undefined;
+				let data: ConditionalDrainDecision;
+				if (typeof parsed.instanceId !== "string" || parsed.instanceId !== hostInstanceId())
+					data = { action: "refuse", reason: "unknown_owner" };
+				else if (this.inFlight > 0 || this.hooks.machineWork?.busy() || this.handover?.view() !== undefined)
+					data = { action: "refuse", reason: "host_busy" };
+				else
+					data = this.hooks.conditionalDrain?.(parsed.instanceId) ?? {
+						action: "refuse",
+						reason: "drain_unsupported",
+					};
+				return deliver({ id, type: "response", command: "drain_if_idle", success: true, data });
+			});
+			this.answering.add(answering);
+			try {
+				await answering;
+			} finally {
+				this.answering.delete(answering);
+			}
+			return true;
+		}
+		if (isRecord(parsed) && (parsed.type === ADMIT_HANDOFF_COMMAND || parsed.type === DRAIN_FOR_HANDOFF_COMMAND)) {
+			const admissions = this.admissions;
+			if (admissions === undefined || connection === undefined) await deliver(handoffUnsupportedAnswer(parsed));
+			else if (parsed.type === ADMIT_HANDOFF_COMMAND) await deliver(await admissions.admit(parsed, connection));
+			else await admissions.drain(parsed, connection, deliver);
+			return true;
+		}
 		if (!isRecord(parsed) || parsed.type !== BEGIN_HANDOVER_COMMAND) return false;
 		const answering = this.answerBegin(parsed).then(deliver);
 		this.answering.add(answering);
@@ -90,8 +143,10 @@ export class HostCoreGate {
 		if (this.handover === undefined) {
 			return beginHandoverResponse(parsed.id, { kind: "refused", reason: "handover_unsupported" });
 		}
-		const request = parseBeginHandover(parsed);
-		if (typeof request === "string") return beginHandoverResponse(parsed.id, request);
+		const parsedRequest = parseBeginHandover(parsed);
+		if (typeof parsedRequest === "string") return beginHandoverResponse(parsed.id, parsedRequest);
+		const request = await this.withAuthorizedDowngrade(parsedRequest, parsed.downgrade_consent);
+		this.installPresent = (await this.currentInstall())?.present;
 		// Settled before `begin` so its claim on the operation stays free of awaits.
 		const detail =
 			request.agentDir === undefined || this.endpoint === undefined
@@ -106,8 +161,28 @@ export class HostCoreGate {
 	}
 
 	/**
-	 * Settles once every `begin_handover` being answered has its answer. A host idle at once drains
-	 * the moment its successor takes the socket, and its shutdown waits here so the caller that asked
+	 * An idle handover's `allow_downgrade` stands only with the operator's consent in this generation's directory
+	 * (senpi#7044); without it the flag is dropped and logged, and the requested engine is judged as stated.
+	 */
+	private async withAuthorizedDowngrade(request: IdleHandoverRequest, nonce: unknown): Promise<IdleHandoverRequest> {
+		if (request.allowDowngrade !== true) return request;
+		const admission = this.hooks.admission;
+		if (admission !== undefined && (await admission.consent(nonce))) return request;
+		admission?.log(
+			`handover ${request.operationId}: allow_downgrade ignored: no operator consent in this generation's directory backs it`,
+		);
+		const { allowDowngrade: _ignored, ...judged } = request;
+		return judged;
+	}
+
+	/** A connection that ended takes the handoff grant it held with it. */
+	connectionClosed(connection: string): void {
+		this.admissions?.release(connection);
+	}
+
+	/**
+	 * Settles once every `begin_handover` being answered has its answer. A host drains the moment
+	 * its successor takes the socket, and its shutdown waits here so the caller that asked
 	 * is told the outcome instead of reading a closed connection.
 	 */
 	async answered(): Promise<void> {
@@ -115,24 +190,20 @@ export class HostCoreGate {
 	}
 
 	async dispatch(command: RpcCommand): Promise<object | undefined> {
-		const pending = this.handover?.view();
-		if (pending !== undefined && this.handover?.admits(command.type) === false) {
-			return handoverRefusal(command, pending);
-		}
-		const key = "sessionId" in command ? command.sessionId : undefined;
-		this.inFlight.set(key, (this.inFlight.get(key) ?? 0) + 1);
+		this.inFlight++;
 		let response: RpcResponse | undefined;
 		try {
 			response = await this.route(command);
 		} finally {
-			const remaining = (this.inFlight.get(key) ?? 1) - 1;
-			if (remaining > 0) this.inFlight.set(key, remaining);
-			else this.inFlight.delete(key);
-			this.handover?.observe();
+			this.inFlight--;
 		}
-		return response === undefined
-			? undefined
-			: withHostIdentity(response, this.runtimeBuildId, this.handover?.view());
+		if (response === undefined) return undefined;
+		const install = response.command === "get_protocol_info" ? await this.currentInstall() : undefined;
+		return withHostIdentity(response, this.runtimeBuildId, this.handover?.view(), install);
+	}
+
+	private currentInstall(): Promise<HostInstall | undefined> {
+		return this.installPath === undefined ? Promise.resolve(undefined) : readHostInstall(this.installPath);
 	}
 }
 

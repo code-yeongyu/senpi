@@ -1,5 +1,23 @@
 # Tool Search Builtin Changes
 
+## 2026-12-14 - Retire each native search setting independently (senpi#8655)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/tool-search/native-search.ts` returns a disposer that clears just the registering load's callback.
+
+### Why
+
+- Async contexts and the module fallback can outlive their MCP service.
+
+### Why an extension could not handle it
+
+- The search builtin owns both references to the setting.
+
+### Expected merge conflict zones
+
+- Native search setting registration and resolution.
+
 ## 2026-11-17 - tool_search lists matching eval-only tools (senpi#6886)
 
 ### What changed
