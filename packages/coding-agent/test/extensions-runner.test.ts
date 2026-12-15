@@ -2088,6 +2088,56 @@ describe("ExtensionRunner", () => {
 			await runner.emit({ type: "agent_end", messages: [] });
 			expect(calls).toEqual(["A", "C", "B"]);
 		});
+
+		it("calls a handler registered after a dispatch, with a fresh context per call", async () => {
+			const calls: string[] = [];
+			const contexts: ExtensionContext[] = [];
+			const registerLater: Array<() => void> = [];
+			const { runner } = await loadSubscriptionExtension((pi) => {
+				pi.on("agent_end", (_event, ctx) => {
+					calls.push("A");
+					contexts.push(ctx);
+				});
+				registerLater.push(() =>
+					pi.on("agent_end", (_event, ctx) => {
+						calls.push("B");
+						contexts.push(ctx);
+					}),
+				);
+			});
+			await runner.emit({ type: "agent_end", messages: [] });
+
+			for (const register of registerLater) register();
+			await runner.emit({ type: "agent_end", messages: [] });
+
+			expect(calls).toEqual(["A", "A", "B"]);
+			expect(new Set(contexts).size).toBe(3);
+		});
+
+		it("calls only the replacement when a handler is swapped between dispatches", async () => {
+			const calls: string[] = [];
+			const swaps: Array<() => void> = [];
+			const { runner } = await loadSubscriptionExtension((pi) => {
+				pi.on("agent_end", () => {
+					calls.push("A");
+				});
+				const stopB = pi.on("agent_end", () => {
+					calls.push("B");
+				});
+				swaps.push(() => {
+					stopB();
+					pi.on("agent_end", () => {
+						calls.push("C");
+					});
+				});
+			});
+			await runner.emit({ type: "agent_end", messages: [] });
+
+			for (const swap of swaps) swap();
+			await runner.emit({ type: "agent_end", messages: [] });
+
+			expect(calls).toEqual(["A", "B", "A", "C"]);
+		});
 	});
 
 	describe("hasHandlers", () => {

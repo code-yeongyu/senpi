@@ -577,6 +577,25 @@ function flattenHandlers(extensions: Extension[], event: ExtensionEvent["type"])
 	);
 }
 
+/** True while `entries` is still what `flattenHandlers(extensions, event)` would build, checked without allocating. */
+function handlerEntriesCurrent(
+	extensions: readonly Extension[],
+	event: ExtensionEvent["type"],
+	entries: readonly HandlerEntry[],
+): boolean {
+	let index = 0;
+	for (const ext of extensions) {
+		const handlers = ext.handlers.get(event);
+		if (handlers === undefined) continue;
+		for (const handler of handlers) {
+			const entry = entries[index];
+			if (entry === undefined || entry.handler !== handler || entry.path !== ext.path) return false;
+			index += 1;
+		}
+	}
+	return index === entries.length;
+}
+
 function entryAt(entries: readonly HandlerEntry[], index: number): HandlerEntry {
 	const entry = entries[index];
 	if (entry === undefined) throw new RangeError(`no extension handler at index ${index}`);
@@ -685,6 +704,11 @@ export class ExtensionRunner {
 	/** Tool hook and tool event handlers started by the current run's tool calls (senpi#5470). */
 	private toolCallWork = new ToolCallWork();
 	private extensions: Extension[];
+	/**
+	 * The flattened handler list of the last dispatch, per event type. `on()` and its unsubscribe edit the handler
+	 * arrays in place, so `handlerEntries` checks a list against them before reusing it.
+	 */
+	private readonly handlerEntryCache = new Map<ExtensionEvent["type"], readonly HandlerEntry[]>();
 	private runtime: ExtensionRuntime;
 	private uiContext: ExtensionUIContext;
 	private uiBroker: RuntimeUiBroker | undefined;
@@ -1525,7 +1549,7 @@ export class ExtensionRunner {
 
 	private startShutdownOnRetirement(event: SessionShutdownEvent): void {
 		this.shutdownStarted = true;
-		const handlers = flattenHandlers(this.extensions, "session_shutdown");
+		const handlers = this.handlerEntries("session_shutdown");
 		if (handlers.length === 0) {
 			reclaimRunnerHandles(this);
 			return;
@@ -1669,6 +1693,18 @@ export class ExtensionRunner {
 	}
 
 	/**
+	 * `flattenHandlers` over this runner's extensions, reusing the previous list for `event` while every extension still
+	 * holds the same handlers in the same order: a registration, a removal or an extension list change rebuilds it.
+	 */
+	private handlerEntries(event: ExtensionEvent["type"]): readonly HandlerEntry[] {
+		const cached = this.handlerEntryCache.get(event);
+		if (cached !== undefined && handlerEntriesCurrent(this.extensions, event, cached)) return cached;
+		const entries = flattenHandlers(this.extensions, event);
+		this.handlerEntryCache.set(event, entries);
+		return entries;
+	}
+
+	/**
 	 * Agent lifecycle events: every handler runs, serially, under the host budget (senpi#3650). Only a forwarded
 	 * `session_before_*` event has a result (see `emitForwardedLoopEvent`).
 	 */
@@ -1676,7 +1712,7 @@ export class ExtensionRunner {
 		event: RunnerEmitEvent,
 		only?: (extensionPath: string) => boolean,
 	): Promise<SessionBeforeEventResult | undefined> {
-		const all = flattenHandlers(this.extensions, event.type);
+		const all = this.handlerEntries(event.type);
 		const entries = only === undefined ? all : all.filter((entry) => only(entry.path));
 		let result: SessionBeforeEventResult | undefined;
 		return this.walkHandlers<SessionBeforeEventResult | undefined>({
@@ -2407,7 +2443,7 @@ export class ExtensionRunner {
 			throw err;
 		}
 		let valid = true;
-		const handlers = this.dropsLoopEvent(baseEvent.type) ? [] : flattenHandlers(this.extensions, baseEvent.type);
+		const handlers = this.dropsLoopEvent(baseEvent.type) ? [] : this.handlerEntries(baseEvent.type);
 
 		// Boundary handlers hold the agent loop's turn end and the run's settle, so they run under the same host budget
 		// as the lifecycle events and the turn deadline can release them (senpi#3650).
@@ -2575,7 +2611,7 @@ export class ExtensionRunner {
 	 * the import hand-over keeps the moved state for the next open on an import failure.
 	 */
 	async emitSessionMove(event: SessionMoveEmission): Promise<readonly SessionMoveFailure[]> {
-		const calls = (this.dropsLoopEvent(event.type) ? [] : flattenHandlers(this.extensions, event.type)).map(
+		const calls = (this.dropsLoopEvent(event.type) ? [] : this.handlerEntries(event.type)).map(
 			({ path, handler }) => ({
 				extensionPath: path,
 				call: (signal: AbortSignal) => handler({ ...event, signal }, this.createContext(path)),
@@ -2591,7 +2627,7 @@ export class ExtensionRunner {
 	 * handler budget, and one that fails or runs past it is reported under `failed` instead of holding the stop.
 	 */
 	async emitSessionStop(requestedBy: SessionStopEvent["requestedBy"]): Promise<SessionStopReport> {
-		const calls = flattenHandlers(this.extensions, "session_stop").map(({ path, handler }) => ({
+		const calls = this.handlerEntries("session_stop").map(({ path, handler }) => ({
 			extensionPath: path,
 			call: (signal: AbortSignal) =>
 				handler({ type: "session_stop", requestedBy, signal } satisfies SessionStopEvent, this.createContext(path)),
@@ -2727,7 +2763,7 @@ export class ExtensionRunner {
 	emitMessageEnd(event: MessageEndEvent): Promise<AgentMessage | undefined> {
 		let currentMessage = event.message;
 		let modified = false;
-		const entries = flattenHandlers(this.extensions, "message_end");
+		const entries = this.handlerEntries("message_end");
 		return this.walkHandlers<AgentMessage | undefined>({
 			event: "message_end",
 			length: entries.length,
@@ -3293,7 +3329,7 @@ export class ExtensionRunner {
 
 	/** Awaits every `provider_login_start` handler in order; a failing handler is reported and the login goes on. */
 	async emitProviderLoginStart(event: ProviderLoginStartEvent): Promise<void> {
-		for (const { path, handler } of flattenHandlers(this.extensions, event.type)) {
+		for (const { path, handler } of this.handlerEntries(event.type)) {
 			try {
 				await handler(event, this.createContext(path));
 			} catch (err) {

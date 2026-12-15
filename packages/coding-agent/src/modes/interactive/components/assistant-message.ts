@@ -24,6 +24,63 @@ function assertNever(value: never): never {
 	throw new TypeError(`Unexpected assistant render variant: ${String(value)}`);
 }
 
+/** `content` is matched block by block; no render path reads `usage`, which a provider may replace on every delta. */
+const UNRENDERED_MESSAGE_FIELDS: ReadonlySet<string> = new Set(["content", "usage"]);
+const BLOCK_START = Symbol("assistant render block");
+
+/**
+ * Appends the own fields of `source` as key/value pairs, or returns false at the first nested value: an object can
+ * change in place while the field still holds the same reference, so only primitive values can prove a later
+ * message renders the same.
+ */
+function appendRenderedFields(values: unknown[], source: object, skipped?: ReadonlySet<string>): boolean {
+	const fields = source as Record<string, unknown>;
+	for (const key of Object.keys(fields)) {
+		if (skipped?.has(key)) continue;
+		const value = fields[key];
+		if ((typeof value === "object" && value !== null) || typeof value === "function") return false;
+		values.push(key, value);
+	}
+	return true;
+}
+
+/** The index after `source`'s fields when they equal the ones recorded from `start`, else -1. */
+function matchRenderedFields(
+	values: readonly unknown[],
+	start: number,
+	source: object,
+	skipped?: ReadonlySet<string>,
+): number {
+	const fields = source as Record<string, unknown>;
+	let index = start;
+	for (const key of Object.keys(fields)) {
+		if (skipped?.has(key)) continue;
+		if (values[index] !== key || !Object.is(values[index + 1], fields[key])) return -1;
+		index += 2;
+	}
+	return index;
+}
+
+/** Every message value a rebuild can read, flattened into `values`; undefined when the message holds a nested value. */
+function recordRenderInputs(message: AssistantMessage, values: unknown[] = []): unknown[] | undefined {
+	values.length = 0;
+	if (!appendRenderedFields(values, message, UNRENDERED_MESSAGE_FIELDS)) return undefined;
+	for (const block of message.content) {
+		values.push(BLOCK_START);
+		if (!appendRenderedFields(values, block)) return undefined;
+	}
+	return values;
+}
+
+function matchesRenderInputs(values: readonly unknown[], message: AssistantMessage): boolean {
+	let index = matchRenderedFields(values, 0, message, UNRENDERED_MESSAGE_FIELDS);
+	for (const block of message.content) {
+		if (index < 0 || values[index] !== BLOCK_START) return false;
+		index = matchRenderedFields(values, index + 1, block);
+	}
+	return index === values.length;
+}
+
 /** The folded handoff line: always one row, cut to the width instead of wrapping (senpi#3323). */
 class SingleLine implements Component {
 	private readonly revision = nextRenderRevision();
@@ -53,6 +110,8 @@ export class AssistantMessageComponent extends Container {
 	private markdownTransformers: readonly MarkdownTransformer[];
 	private lastMessage?: AssistantMessage;
 	private lastMessageSignature?: string;
+	/** What the last rebuild read from its message (`recordRenderInputs`); undefined when it held a nested value. */
+	private renderInputs?: unknown[];
 	private renderDescriptors: readonly AssistantRenderDescriptor[] = [];
 	private hasToolCalls = false;
 	private expanded = false;
@@ -171,11 +230,22 @@ export class AssistantMessageComponent extends Container {
 		const streamingChanged = this.isStreaming !== isStreaming;
 		this.isStreaming = isStreaming;
 		this.lastMessage = message;
+		// A new object repeating every value the last rebuild read (a streaming delta behind the reveal) would rebuild
+		// the same descriptors, children and lines. Component state changes rebuild through refreshContent instead.
+		if (
+			!streamingChanged &&
+			previousMessage !== message &&
+			this.renderInputs !== undefined &&
+			matchesRenderInputs(this.renderInputs, message)
+		) {
+			return;
+		}
 		const messageSignature = this.createMessageSignature(message);
 		if (!streamingChanged && previousMessage === message && this.lastMessageSignature === messageSignature) {
 			return;
 		}
 		this.lastMessageSignature = messageSignature;
+		this.renderInputs = recordRenderInputs(message, this.renderInputs);
 		this.renderCache = undefined;
 		this.revision = nextRenderRevision();
 		if (streamingChanged) this.renderDescriptors = [];
