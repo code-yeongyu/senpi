@@ -1,4 +1,5 @@
 import {
+	ApiError,
 	type GenerateContentConfig,
 	type GenerateContentParameters,
 	GoogleGenAI,
@@ -24,6 +25,7 @@ import { formatProviderError, normalizeProviderError } from "../utils/error-body
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
+import { googleKeyRejectionDiagnostic } from "../utils/provider-diagnostic-sources.ts";
 import { reportedCount } from "../utils/reported-count.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { getSystemMessageText } from "../utils/text.ts";
@@ -100,7 +102,16 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 			if (nextParams !== undefined) {
 				params = nextParams as GenerateContentParameters;
 			}
-			const googleStream = await retryGoogleRequest(() => client.models.generateContentStream(params), options);
+			const googleStream = await retryGoogleRequest(
+				() => client.models.generateContentStream(params),
+				options,
+			).catch((error: unknown) => {
+				if (error instanceof ApiError && error.status === 400 && !options?.signal?.aborted) {
+					const diagnostic = googleKeyRejectionDiagnostic(error.message);
+					if (diagnostic) output.providerDiagnostic = diagnostic;
+				}
+				throw error;
+			});
 
 			stream.push({ type: "start", partial: output });
 			let currentBlock: TextContent | ThinkingContent | null = null;
