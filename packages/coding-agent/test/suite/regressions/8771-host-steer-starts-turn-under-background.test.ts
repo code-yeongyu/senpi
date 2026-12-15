@@ -91,4 +91,4 @@ it("answers a steer exactly once while background work is still live, and not ag
 	});
 	await done;
 	expect(await assistantTexts(target, ref)).toEqual(["ok", "unique-8771"]);
-}, 120_000);
+});

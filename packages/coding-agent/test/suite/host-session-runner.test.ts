@@ -156,9 +156,9 @@ describe("host session runner", () => {
 		});
 		await idleSteerAnswered;
 		expect(await client.getSteeringMessages()).toEqual([]);
-		expect(await runHostSessionRequest({ action: "wait", target, ref, until: "idle", timeoutMs: 20_000 })).toMatchObject(
-			{ exitCode: 0 },
-		);
+		expect(
+			await runHostSessionRequest({ action: "wait", target, ref, until: "idle", timeoutMs: 20_000 }),
+		).toMatchObject({ exitCode: 0 });
 	}, 120_000);
 
 	it("acknowledges aborts and changes models both mid-turn and idle", async () => {
