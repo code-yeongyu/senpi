@@ -16,6 +16,7 @@ import {
 	respond,
 } from "./effect-answers.ts";
 import { EffectLedger } from "./effect-ledger.ts";
+import { applyModelRequest } from "./model-apply.ts";
 import {
 	contextBudgetOutcome,
 	modelSwitchErrorOutcome,
@@ -74,6 +75,8 @@ function switchModel(
 }
 
 export async function runSetModel(ctx: EffectCommandContext, command: Command<"set_model">): Promise<RpcResponse> {
+	if (command.settingsRevision !== undefined || command.expectedDurableSessionId !== undefined)
+		return applyModelRequest(ctx, command);
 	const { effectId } = command;
 	const begun = effectId === undefined ? undefined : await beginEffect(ctx, "set_model", { ...command, effectId });
 	if (begun !== undefined && !isEffectBegin(begun)) return begun;

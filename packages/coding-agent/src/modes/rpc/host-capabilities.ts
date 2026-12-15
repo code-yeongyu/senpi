@@ -68,7 +68,7 @@ import {
 } from "./custom-capability.ts";
 import { EFFECT_LEDGER_CAPABILITY } from "./effect-record.ts";
 import { MACHINE_OP_CAPABILITY } from "./machine-op/wire.ts";
-import { SESSION_MODEL_SCOPE_CAPABILITY } from "./rpc-session-command-types.ts";
+import { SESSION_MODEL_APPLY_CAPABILITY, SESSION_MODEL_SCOPE_CAPABILITY } from "./rpc-session-command-types.ts";
 import { STEER_WHEN_IDLE_CAPABILITY, USER_ACTIVITY_CAPABILITY } from "./rpc-types.ts";
 import {
 	MOVE_SESSION_CAPABILITY,
@@ -163,6 +163,7 @@ export function multiSessionHostCapabilities(options: {
 			TOOL_BARRIER_CAPABILITY,
 			USER_ACTIVITY_CAPABILITY,
 			SESSION_MODEL_SCOPE_CAPABILITY,
+			SESSION_MODEL_APPLY_CAPABILITY,
 			// Both shared runtimes dispatch through the active session-writing holder guard.
 			SESSION_HELD_CAPABILITY,
 			"session_row_hold",

@@ -10889,6 +10889,27 @@ export class AgentSession {
 		return this._setModel(model, false, origin, requestedThinkingLevel);
 	}
 
+	/** Unlike an interactive pick, an external settings change must not take over a turn or release a hold. */
+	async applyIdleSessionModel(model: Model<Api>, effectId: string, current: () => boolean): Promise<"interrupted" | "busy" | "selected"> {
+		const allowed = () => current() && !this._disposed && !this._stopHoldLive() && !this.runPaused &&
+			!this._lifecycleBinding.controller.requiresHumanContinuation;
+		if (!allowed()) return "interrupted";
+		if (this.isStreaming || this.isCompacting || this.activitySnapshot.hasSessionWork)
+			return "busy";
+		// Claim the gap before awaiting provider checks. A concurrent prompt waits on this same barrier.
+		const finish = this._sessionWorkBarrier.begin();
+		try {
+			let admitted = false;
+			await this._setModel(model, false, { source: "rpc", effectId }, undefined, () => {
+				admitted = allowed() && !this.isStreaming && !this.isCompacting;
+				return admitted;
+			});
+			return admitted ? "selected" : "interrupted";
+		} finally {
+			finish();
+		}
+	}
+
 	/**
 	 * #1526: every switch guard rejects before `_switchActiveModel` appends its
 	 * `model_change`, so a refused switch used to leave no entry, no event, and
@@ -10961,6 +10982,7 @@ export class AgentSession {
 		updateGlobalDefaults: boolean,
 		origin: ModelChangeOrigin,
 		requestedThinkingLevel?: ThinkingLevel,
+		stillAdmitted?: () => boolean,
 	): Promise<SystemPromptChangeEvent | undefined> {
 		const charge = this._getSwitchFitCharge(model);
 		const deferral = this._projectSwitchDeferral(model, charge);
@@ -10972,6 +10994,7 @@ export class AgentSession {
 			this._recordRejectedModelChange(model, error);
 			throw error;
 		}
+		if (stillAdmitted && !stillAdmitted()) return undefined;
 		// Auth is the last check that can refuse outright, so the switch is only held
 		// once it is otherwise good: a pending switch to a model with no key would
 		// surface its failure a whole message later.
