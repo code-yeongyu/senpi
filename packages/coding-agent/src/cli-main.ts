@@ -10,7 +10,7 @@ import "./modes/rpc/internal-bootstrap.ts";
 import "./windows-power-throttling-startup.ts";
 import "./internal-role.ts";
 import { enableStartupCompileCache } from "./compile-cache.ts";
-import { APP_NAME } from "./config.ts";
+import { APP_COMMAND } from "./config.ts";
 import { scrubBrandFromEnvironment } from "./core/brand.ts";
 import { installEarlyInspectorVmImportRecovery } from "./inspector-policy.ts";
 import { dispatchAgentDirectoryCommand } from "./cli/agent-dir-command.ts";
@@ -35,7 +35,7 @@ installEarlyInspectorVmImportRecovery();
 // extensions and must not load the provider graph just to validate argv.
 (await import("./core/stale-extension-containment.ts")).installStaleExtensionContainment();
 
-process.title = APP_NAME;
+process.title = APP_COMMAND;
 // The brand has been resolved for this process; nested engine runs must not inherit it.
 scrubBrandFromEnvironment();
 process.env.PI_CODING_AGENT = "true";
