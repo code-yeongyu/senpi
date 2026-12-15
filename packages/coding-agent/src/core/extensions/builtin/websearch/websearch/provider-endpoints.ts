@@ -30,6 +30,7 @@ const DEFAULT_PROVIDER_URLS: Record<Exclude<SearchProvider, "searxng" | "public"
 	openrouter: "https://openrouter.ai/api/v1",
 	jina: "https://s.jina.ai",
 	tinyfish: "https://api.search.tinyfish.ai",
+	searchapi: "https://www.searchapi.io/api/v1/search",
 	synthetic: "https://api.synthetic.new/v2/search",
 	ollama: "https://ollama.com/api/web_search",
 };

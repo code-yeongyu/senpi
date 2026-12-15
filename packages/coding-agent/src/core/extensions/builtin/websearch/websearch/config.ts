@@ -51,6 +51,7 @@ const PROVIDERS: readonly SearchProvider[] = [
 	"public",
 	"jina",
 	"tinyfish",
+	"searchapi",
 	"synthetic",
 	"ollama",
 ];

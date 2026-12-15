@@ -6385,6 +6385,10 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/core/extensions/builtin/websearch/websearch/providers/searchapi.ts#searchApiProvider": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
+		},
 		"packages/coding-agent/src/core/extensions/builtin/websearch/websearch/providers/searxng.ts#searxngProvider": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
