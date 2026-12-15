@@ -401,9 +401,17 @@ describe("Anthropic forced tool_choice refused inside a 200 stream (senpi#8636)"
 	it("#given keepalive frames while the gateway waits before content #when a forced and an auto request stream #then the frames report transport activity during the wait, each chunk exactly once", async () => {
 		const tail = [
 			textStart,
-			frame("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hi" } }),
+			frame("content_block_delta", {
+				type: "content_block_delta",
+				index: 0,
+				delta: { type: "text_delta", text: "hi" },
+			}),
 			frame("content_block_stop", { type: "content_block_stop", index: 0 }),
-			frame("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } }),
+			frame("message_delta", {
+				type: "message_delta",
+				delta: { stop_reason: "end_turn" },
+				usage: { output_tokens: 1 },
+			}),
 			frame("message_stop", { type: "message_stop" }),
 		];
 		const keepalive = [messageStart, ping, ": keepalive\n"];

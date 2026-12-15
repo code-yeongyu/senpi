@@ -342,7 +342,13 @@ describe("forced-choice priming closes the request it read from when priming fai
 	it("#given an in-band error frame before any content #when the Responses stream is primed #then priming rejects and the stream is finalized", async () => {
 		const { state, stream } = trackedStream([
 			{ type: "response.created" },
-			{ type: "error", code: "invalid_request_error", message: "tool_choice is not supported", param: null, sequence_number: 1 },
+			{
+				type: "error",
+				code: "invalid_request_error",
+				message: "tool_choice is not supported",
+				param: null,
+				sequence_number: 1,
+			},
 		] as never[]);
 
 		await expect(primeResponsesStream(stream, false)).rejects.toThrow("tool_choice is not supported");
