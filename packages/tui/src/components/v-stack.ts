@@ -1,3 +1,4 @@
+import { layoutFrameLines } from "../layout.ts";
 import { copyLineSources, setLineSource } from "../selection-source.ts";
 import { allocateStackSizes, Stack, type StackChild, type StackOptions, visibleStackEntries } from "./stack.ts";
 
@@ -11,7 +12,9 @@ export class VStack extends Stack {
 	override render(width: number): string[] {
 		const viewport = { width: Math.max(1, width), height: Number.MAX_SAFE_INTEGER };
 		const entries = visibleStackEntries(this.entries, viewport);
-		const rendered = entries.map((entry) => entry.component.render(viewport.width));
+		const rendered = entries.map(
+			(entry) => layoutFrameLines(entry.component, viewport.width) ?? entry.component.render(viewport.width),
+		);
 		const sizes = allocateStackSizes(
 			entries,
 			rendered.map((lines) => lines.length),

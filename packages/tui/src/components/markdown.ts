@@ -1,5 +1,5 @@
 // allow: SIZE_OK - existing markdown renderer is oversized; this merge only preserves behavior and cache-key correctness.
-import { Marked, type Token, Tokenizer, type TokenizerExtension, type Tokens } from "marked";
+import { Marked, type MarkedOptions, type Token, Tokenizer, type TokenizerExtension, type Tokens } from "marked";
 import { BoundedCache } from "../bounded-cache.ts";
 import {
 	copyLineSources,
@@ -25,7 +25,25 @@ import { lexWithSources, sourceExtensions, tokenSource } from "./markdown-source
 
 const STRICT_STRIKETHROUGH_REGEX = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))\1(?=[^~]|$)/;
 
-class StrictStrikethroughTokenizer extends Tokenizer {
+/**
+ * Some line ends in `=` or `-` before trailing whitespace. Every setext underline (`===` or `---` under
+ * a paragraph) is such a line at any nesting depth: container prefixes are stripped only from line
+ * starts, and the tab and `\r` normalization before lexing never moves a line's last visible
+ * character. Without a match the source holds no setext heading.
+ */
+const SETEXT_UNDERLINE_CANDIDATE = /[=-][^\S\r\n]*(?:[\r\n]|$)/;
+
+/** Options of one lex; {@link lexMarkdownTokens} sets the flag from SETEXT_UNDERLINE_CANDIDATE. */
+interface MarkdownLexOptions extends MarkedOptions {
+	readonly setextUnderlinePossible?: boolean;
+}
+
+class MarkdownTokenizer extends Tokenizer {
+	// Each lexer hands the shared tokenizer its own options, so the flag belongs to the lex in progress.
+	override lheading(src: string): Tokens.Heading | undefined {
+		return (this.options as MarkdownLexOptions).setextUnderlinePossible === false ? undefined : super.lheading(src);
+	}
+
 	override del(src: string): Tokens.Del | undefined {
 		const match = STRICT_STRIKETHROUGH_REGEX.exec(src);
 		if (!match) {
@@ -332,8 +350,26 @@ const markdownParser = new Marked();
 markdownParser.use({ extensions: [blockMathTokenizer, inlineMathTokenizer] });
 markdownParser.use({ extensions: sourceExtensions });
 markdownParser.setOptions({
-	tokenizer: new StrictStrikethroughTokenizer(),
+	tokenizer: new MarkdownTokenizer(),
 });
+
+/**
+ * Lex `text` as {@link Markdown} renders it, skipping the setext-heading rule when no line can be an
+ * underline. `setextPrefilter: false` keeps the rule for every source; the prefilter's differential
+ * test compares against that.
+ */
+export function lexMarkdownTokens(
+	text: string,
+	options: { collectSources?: boolean; setextPrefilter?: boolean } = {},
+): Token[] {
+	const lexOptions: MarkdownLexOptions = {
+		...markdownParser.defaults,
+		setextUnderlinePossible: options.setextPrefilter === false || SETEXT_UNDERLINE_CANDIDATE.test(text),
+	};
+	return options.collectSources
+		? lexWithSources(text, lexOptions)
+		: markdownParser.lexer(text.replace(/\t/g, "   "), lexOptions);
+}
 
 const MAX_HIGHLIGHT_BYTES = 200_000;
 const MAX_HIGHLIGHT_LINES = 2000;
@@ -644,9 +680,7 @@ export class Markdown implements Component {
 		if (cachedParse?.source === text) {
 			tokens = cachedParse.tokens;
 		} else {
-			tokens = this.collectSources
-				? lexWithSources(text, markdownParser.defaults)
-				: markdownParser.lexer(text.replace(/\t/g, "   "));
+			tokens = lexMarkdownTokens(text, { collectSources: this.collectSources });
 			trimPartialClosingFences(tokens);
 			selectedParseCache.set(parseKey, { source: text, tokens });
 		}
