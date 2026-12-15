@@ -3,10 +3,17 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createPatchDiff } from "../../src/core/extensions/builtin/gpt-apply-patch/patch-diff.ts";
 import { truncatePreview } from "../../src/core/extensions/builtin/gpt-apply-patch/preview-format.ts";
 import { createApplyPatchTool } from "../../src/core/extensions/builtin/gpt-apply-patch/tool.ts";
+import { renderToolDiff } from "../../src/core/tools/diff-render.ts";
 import { generateDiffString } from "../../src/core/tools/edit-diff.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
 import type { ToolExecutionResult } from "../../src/modes/interactive/components/tool-execution-types.ts";
-import { initTheme, setTheme } from "../../src/modes/interactive/theme/theme.ts";
+import {
+	getLanguageFromPath,
+	highlightCode,
+	initTheme,
+	setTheme,
+	theme,
+} from "../../src/modes/interactive/theme/theme.ts";
 
 // Tool cards reuse highlighted lines, rendered diff bodies, wrapped text and the streaming patch box across
 // rebuilds; every reuse must render exactly what a card built fresh in the same state renders.
@@ -265,4 +272,21 @@ describe("tool card diff rendering", () => {
 			});
 		}
 	}
+
+	test("highlighted diff content follows the active theme and the file's language", () => {
+		const content = 'def run(): return "x"  # note';
+		try {
+			for (const themeName of ["dark", "light", "dark"]) {
+				setTheme(themeName);
+				for (const filePath of ["run.ts", "run.py"]) {
+					const highlighted = highlightCode(content, getLanguageFromPath(filePath))[0];
+					expect(renderToolDiff(` 1 ${content}`, { filePath, theme }), `${themeName} ${filePath}`).toContain(
+						highlighted,
+					);
+				}
+			}
+		} finally {
+			setTheme("dark");
+		}
+	});
 });

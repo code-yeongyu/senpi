@@ -27,6 +27,8 @@ type WriteHighlightCache = {
 	rawContent: string;
 	normalizedLines: string[];
 	highlightedLines: string[];
+	/** Whether a delta highlighted the first lines as one block since the cache was built. */
+	prefixHighlighted: boolean;
 };
 class WriteCallRenderComponent extends Text {
 	cache?: WriteHighlightCache;
@@ -52,6 +54,7 @@ function refreshWriteHighlightPrefix(cache: WriteHighlightCache): void {
 		cache.highlightedLines[i] =
 			prefixHighlighted[i] ?? highlightSingleLine(cache.normalizedLines[i] ?? "", cache.lang);
 	}
+	cache.prefixHighlighted = true;
 }
 function rebuildWriteHighlightCacheFull(rawPath: string | null, fileContent: string): WriteHighlightCache | undefined {
 	const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
@@ -65,6 +68,7 @@ function rebuildWriteHighlightCacheFull(rawPath: string | null, fileContent: str
 		rawContent: fileContent,
 		normalizedLines: normalized.split("\n"),
 		highlightedLines: highlightCode(normalized, lang),
+		prefixHighlighted: false,
 	};
 }
 function updateWriteHighlightCacheIncremental(
@@ -98,7 +102,8 @@ function updateWriteHighlightCacheIncremental(
 		cache.normalizedLines.push(segments[i]);
 		cache.highlightedLines.push(highlightSingleLine(segments[i], cache.lang));
 	}
-	refreshWriteHighlightPrefix(cache);
+	// Only lines from `lastIndex` on changed, so a prefix that ends before them stays as the last delta highlighted it.
+	if (lastIndex < WRITE_PARTIAL_FULL_HIGHLIGHT_LINES || !cache.prefixHighlighted) refreshWriteHighlightPrefix(cache);
 	return cache;
 }
 function trimTrailingEmptyLines(lines: string[]): string[] {
@@ -167,13 +172,11 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 		const fileContent = str(renderArgs?.content);
 		const component =
 			(context.lastComponent as WriteCallRenderComponent | undefined) ?? new WriteCallRenderComponent();
-		if (fileContent !== null) {
-			component.cache = context.argsComplete
-				? rebuildWriteHighlightCacheFull(rawPath, fileContent)
-				: updateWriteHighlightCacheIncremental(component.cache, rawPath, fileContent);
-		} else {
-			component.cache = undefined;
-		}
+		// Complete arguments render through the diff view, which reads no streaming highlight cache.
+		component.cache =
+			fileContent !== null && !context.argsComplete
+				? updateWriteHighlightCacheIncremental(component.cache, rawPath, fileContent)
+				: undefined;
 		component.setText(
 			formatWriteCall(
 				renderArgs,
