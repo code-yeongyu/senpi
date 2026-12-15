@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import type { RetryCallbacks } from "@earendil-works/pi-ai";
 import { envValue } from "./brand.ts";
+import { RATE_LIMITED } from "./retry-wait.ts";
 
 type Gate = "pre_prompt" | "before_agent_start" | "final";
 type Operation =
@@ -11,8 +12,17 @@ type Operation =
 	| "summary_extension"
 	| "summary_remote"
 	| "warm_wait"
-	| "retry_wait";
-type Phase = Gate | `${Gate}.${Operation}` | "existing_work" | "persist" | "reconcile_wait" | "reconcile_pass";
+	| "retry_wait"
+	| "rate_limit_wait";
+type Phase =
+	| Gate
+	| `${Gate}.${Operation}`
+	| "provider.retry_wait"
+	| "provider.rate_limit_wait"
+	| "existing_work"
+	| "persist"
+	| "reconcile_wait"
+	| "reconcile_pass";
 
 // The two compactions have the same public reason. Carry only the gate, never a
 // session, delivery, request or provider object. Detached work can outlive a gate.
@@ -83,7 +93,7 @@ export function observeSummaryRetries(callbacks?: RetryCallbacks): RetryCallback
 	};
 	return {
 		onRetryScheduled(...args) {
-			finish = beginDeliveryOperation("retry_wait");
+			finish = beginDeliveryOperation(RATE_LIMITED.test(String(args[3] ?? "")) ? "rate_limit_wait" : "retry_wait");
 			return callbacks?.onRetryScheduled?.(...args);
 		},
 		onRetryAttemptStart() {
@@ -94,5 +104,25 @@ export function observeSummaryRetries(callbacks?: RetryCallbacks): RetryCallback
 			settled();
 			return callbacks?.onRetryFinished?.(...args);
 		},
+	};
+}
+
+/**
+ * A session's auto-retry backoff between a failed provider request and its retry (senpi#8704): a rate-limit wait is
+ * named apart from any other retry. Fed every session event; only the wait's kind and duration are written.
+ */
+export function providerWait(): (event: { readonly type: string; readonly errorMessage?: string }) => void {
+	let finish: (() => void) | undefined;
+	return (event) => {
+		if (event.type === "auto_retry_start") {
+			finish?.();
+			finish =
+				envValue("DELIVERY_TIMING") === "1"
+					? start(RATE_LIMITED.test(event.errorMessage ?? "") ? "provider.rate_limit_wait" : "provider.retry_wait")
+					: undefined;
+		} else if (event.type === "agent_start" || event.type === "auto_retry_end") {
+			finish?.();
+			finish = undefined;
+		}
 	};
 }

@@ -320,7 +320,7 @@ import { normalizeToolExposure, RUNTIME_EXTENSION_PATH, SESSION_CONTROL_DELIVERY
 import { createUserActivitySource, emitUserActivity, type UserActivityKind } from "./extensions/user-activity.ts";
 import { extensionFailureFields } from "./extensions/user-facing-error.ts";
 import { deliveryIdOf, isNoticeDelivery, writtenDeliveryIds } from "./delivery-ids.ts";
-import { beginDeliveryOperation, beginDeliveryPhase, deliveryGate } from "./delivery-timing.ts";
+import { providerWait, beginDeliveryOperation, beginDeliveryPhase, deliveryGate } from "./delivery-timing.ts";
 import { ExternalAdmission, type InputHold, type SessionControlDeliveryMessage } from "./external-admission.ts";
 import { holdsKeepingPeerDelivery } from "./peer-delivery-hold.ts";
 import { HELD_INPUT_ENTRY, type HeldInput, HeldInputs, type HoldInputResult, heldInputHistory } from "./held-inputs.ts";
@@ -3492,9 +3492,13 @@ export class AgentSession {
 		});
 	}
 
+	/** senpi#8704: a provider retry or rate-limit backoff, timed under SENPI_DELIVERY_TIMING=1. */
+	private readonly _providerWaitTiming = providerWait();
+
 	private _emit(event: AgentSessionEvent, captureSource: object = event): void {
 		this._recoveryIdentity?.observe(event);
 		this._retryWait = nextRetryWait(this._retryWait, event, Date.now());
+		this._providerWaitTiming(event);
 		const produced = event;
 		if (
 			event.type === "session_paused" ||
