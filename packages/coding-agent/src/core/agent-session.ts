@@ -354,6 +354,7 @@ import { lastRunEnd, lifecycleHistory } from "./lifecycle-history.ts";
 import { lifecycleEditLeaf } from "./lifecycle-edit-leaf.ts";
 import { LifecycleEventSequencer } from "./lifecycle-event-sequencer.ts";
 import { LifecycleSessionBinding } from "./lifecycle-session-binding.ts";
+import { llmContextRoles } from "./llm-context-roles.ts";
 import { HumanInputOutcome, type PendingHumanInput } from "./pending-human-input.ts";
 import {
 	isManualContinueSubmission,
@@ -3368,22 +3369,29 @@ export class AgentSession {
 			contextMessages: projection.messages,
 			llmMessages,
 			pendingMessages: this._getPendingBoundaryMessages(),
-			canContinue: this._boundaryCanContinue(llmMessages, boundary),
+			canContinue: this._boundaryCanContinue(
+				llmMessages.map((message) => message.role),
+				boundary,
+			),
 		};
 	}
 
 	/**
 	 * Whether the session's own context can continue at a boundary. It reads only the roles of the context's messages, so
-	 * the check after a boundary's commit projects the branch's structure without a read (senpi#3968).
+	 * the check after a boundary's commit projects the branch's structure without a read (senpi#3968), and never hands
+	 * that content-free structure to a body converter (senpi#8783).
 	 */
 	private _sessionCanContinue(boundary: "turn_end" | "agent_before_settle"): boolean {
 		const projection = buildSessionProjection(this.sessionManager.getBranchStructure(), this.sessionManager.getLeafId());
-		return this._boundaryCanContinue(convertToLlm(projection.messages), boundary);
+		return this._boundaryCanContinue(llmContextRoles(projection.messages), boundary);
 	}
 
-	private _boundaryCanContinue(llmMessages: readonly Message[], boundary: "turn_end" | "agent_before_settle"): boolean {
-		const finalRole = llmMessages[llmMessages.length - 1]?.role;
-		const hasNonSystemContext = llmMessages.some((message) => message.role !== "system");
+	private _boundaryCanContinue(
+		llmRoles: readonly Message["role"][],
+		boundary: "turn_end" | "agent_before_settle",
+	): boolean {
+		const finalRole = llmRoles.at(-1);
+		const hasNonSystemContext = llmRoles.some((role) => role !== "system");
 		const contextCanContinue = hasNonSystemContext && finalRole !== "assistant";
 		const pendingCustomContext = this._pendingCustomMessages.length > 0;
 		return (
