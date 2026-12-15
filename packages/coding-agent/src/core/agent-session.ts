@@ -907,6 +907,18 @@ export type AgentSessionEvent =
 			/** Rungs this turn's walk could not switch to (senpi#3447), each with the guard's reason and numbers. */
 			refusals?: readonly FallbackRungRefusal[];
 	  }
+	| {
+			/**
+			 * A usage limit or spent account ended the turn and no fallback chain governs the model (none configured,
+			 * an empty chain, or `modelFallback` off), so every later turn fails the same way until the limit resets or
+			 * the model is changed (senpi#8758).
+			 */
+			type: "retry_fallback_unavailable";
+			model: string;
+			error: string;
+			/** Epoch ms the provider named for the reset, when it named one. */
+			resetAt?: number;
+	  }
 	| ModelConfigErrorEvent
 	| {
 			type: "server_fallback_aborted";
@@ -3436,6 +3448,29 @@ export class AgentSession {
 		this._emitEntryAppended(entry.id);
 	}
 
+	/**
+	 * The end of a fallback walk that did not switch: an exhausted chain reports itself, and a usage limit on a
+	 * model no chain governs reports that nothing can take the turn (senpi#8758). A plain transient failure
+	 * with no chain stays quiet: it degrades to same-model retries.
+	 */
+	private _emitFallbackEnd(errorMessage: string): void {
+		const chainKey = this._retryFallback.exhaustedChainKey;
+		if (chainKey) {
+			this._emitFallbackExhausted(chainKey, errorMessage);
+			return;
+		}
+		if (!this.model || (usageLimitScope(errorMessage) === undefined && !isBillingErrorMessage(errorMessage))) return;
+		const model = `${this.model.provider}/${this.model.id}`;
+		const resetAt = limitResetAt({ errorMessage }, this._fallbackWallNow());
+		this._retryFallback.noteUnavailable(model);
+		this._emit({
+			type: "retry_fallback_unavailable",
+			model,
+			error: errorMessage,
+			...(resetAt === undefined ? {} : { resetAt }),
+		});
+	}
+
 	private _emitFallbackExhausted(chainKey: string, lastError: string): void {
 		const failures = [...this._fallbackTurnFailures];
 		const primaryError = failures[0];
@@ -3460,6 +3495,11 @@ export class AgentSession {
 			this.refreshLifecycle();
 		this._logSessionEvent(event);
 		if (event.type === "retry_fallback_exhausted") this._runFallbackExhausted = true;
+		// Nothing can take the turn, so the run settles as exhausted on a limit: a goal waits for the reset (senpi#8758).
+		if (event.type === "retry_fallback_unavailable") {
+			this._runFallbackExhausted = true;
+			this._runLimitFailure = true;
+		}
 		if (event.type === "entry_appended") {
 			event = { ...event, entry: describeUsageLimitEntry(event.entry) };
 		}
@@ -15034,10 +15074,7 @@ export class AgentSession {
 		const turnMaxRetries = this._resolveRetryProfile().turn.maxRetries;
 		const hintSettings = this.settingsManager.getHintPolicySettings();
 		const finishRetryAttempt = (attempt: number, finalError: string | undefined) => {
-			const exhaustedChainKey = this._retryFallback.exhaustedChainKey;
-			if (exhaustedChainKey) {
-				this._emitFallbackExhausted(exhaustedChainKey, errorMessage);
-			}
+			this._emitFallbackEnd(errorMessage);
 			this._emit({
 				type: "auto_retry_end",
 				success: false,
@@ -15145,8 +15182,7 @@ export class AgentSession {
 				retryAfterMs: this._getProviderRetryDelayMs(errorMessage),
 			});
 			if (!switchedFallback) {
-				const chainKey = this._retryFallback.exhaustedChainKey;
-				if (chainKey) this._emitFallbackExhausted(chainKey, errorMessage);
+				this._emitFallbackEnd(errorMessage);
 				if (this._retryAttempt > 0) {
 					this._emit({
 						type: "auto_retry_end",
@@ -15199,10 +15235,7 @@ export class AgentSession {
 					...(isModelConfigFailure(message) ? { modelConfig: true } : {}),
 				});
 				if (!switchedFallback) {
-					const exhaustedChainKey = this._retryFallback.exhaustedChainKey;
-					if (exhaustedChainKey) {
-						this._emitFallbackExhausted(exhaustedChainKey, errorMessage);
-					}
+					this._emitFallbackEnd(errorMessage);
 					this._resolveRetry();
 					return "not-handled";
 				}
@@ -15253,10 +15286,7 @@ export class AgentSession {
 					if (switchedFallback) {
 						this._retryAttempt = 1;
 					} else {
-						const exhaustedChainKey = this._retryFallback.exhaustedChainKey;
-						if (exhaustedChainKey) {
-							this._emitFallbackExhausted(exhaustedChainKey, errorMessage);
-						}
+						this._emitFallbackEnd(errorMessage);
 						this._emit({
 							type: "auto_retry_end",
 							success: false,
@@ -15296,10 +15326,7 @@ export class AgentSession {
 						if (switchedFallback) {
 							this._retryAttempt = 1;
 						} else {
-							const exhaustedChainKey = this._retryFallback.exhaustedChainKey;
-							if (exhaustedChainKey) {
-								this._emitFallbackExhausted(exhaustedChainKey, errorMessage);
-							}
+							this._emitFallbackEnd(errorMessage);
 							this._emit({
 								type: "auto_retry_end",
 								success: false,
@@ -15337,10 +15364,7 @@ export class AgentSession {
 							if (switchedFallback) {
 								this._retryAttempt = 1;
 							} else {
-								const exhaustedChainKey = this._retryFallback.exhaustedChainKey;
-								if (exhaustedChainKey) {
-									this._emitFallbackExhausted(exhaustedChainKey, errorMessage);
-								}
+								this._emitFallbackEnd(errorMessage);
 								this._emit({
 									type: "auto_retry_end",
 									success: false,
@@ -15388,10 +15412,7 @@ export class AgentSession {
 					// The new model receives a fresh retry budget; the failed model does not.
 					this._retryAttempt = 1;
 				} else {
-					const exhaustedChainKey = this._retryFallback.exhaustedChainKey;
-					if (exhaustedChainKey) {
-						this._emitFallbackExhausted(exhaustedChainKey, errorMessage);
-					}
+					this._emitFallbackEnd(errorMessage);
 					this._emit({
 						type: "auto_retry_end",
 						success: false,

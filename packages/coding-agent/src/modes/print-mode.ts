@@ -149,6 +149,8 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 				for (const refusal of event.refusals ?? []) {
 					console.error(`Model fallback refused ${refusal.model}: ${refusal.detail}`);
 				}
+			} else if (event.type === "retry_fallback_unavailable") {
+				console.error(`Model fallback unavailable: ${event.model} hit a usage limit and no fallback chain governs it`);
 			} else if (event.type === "retry_fallback_reverted") {
 				const cause = event.cause === "fallback-unusable" ? ` (${event.from} cannot serve right now)` : "";
 				console.error(`Model fallback reverted: ${event.from} -> ${event.to}${cause}`);

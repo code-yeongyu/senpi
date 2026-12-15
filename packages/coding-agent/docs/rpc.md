@@ -7904,6 +7904,7 @@ Events are streamed to stdout as JSON lines during agent operation. Events do no
 | `provider_wait` | The active provider request received no bytes for 15 s (`silentSince`, epoch ms of the last byte), or bytes resumed or the request ended (no `silentSince`) |
 | `retry_fallback_applied` | The turn moved to a fallback model after an outage (`from`, `to`, `chainKey`, `reason`: `transient` \| `hard-error` \| `billing`, `scope`, optional `limit`). `scope: "turn"` means the next turn starts on the chosen model again (the default `retry.fallbackRevertPolicy: "turn"`); `"session"` means an opted-in revert policy keeps it. A policy refusal never produces this event |
 | `retry_fallback_exhausted` | Every model in the fallback chain failed this turn (`chainKey`, `lastError`, optional `primaryError`, `failures`) |
+| `retry_fallback_unavailable` | A usage limit or spent account ended the turn and no fallback chain governs the model (`model`, `error`, optional `resetAt`) |
 | `summarization_retry_scheduled` | Retry scheduled for a transient compaction or branch-summary summarization error |
 | `summarization_retry_attempt_start` | Retried summarization request starts |
 | `summarization_retry_finished` | Summarization retry loop completes |
@@ -8567,6 +8568,25 @@ Emitted when the turn's model fallback chain runs out: the primary and every fal
 - `failures` (optional): every rung that failed this turn, in the order it ran, the primary first. An exact repeat of the previous entry is dropped.
 
 `primaryError` and `failures` are present together when the session recorded at least one rung failure, and absent otherwise. Account usage-limit text in `lastError` and in each `error` is replaced by its account-limit description. Clients that ignore unknown fields keep working with `chainKey` and `lastError`.
+
+### retry_fallback_unavailable
+
+Emitted when a usage limit or a spent account ends the turn and no fallback chain governs the model: none is configured, the chain is an empty opt-out, or `retry.modelFallback` is off. Every later turn on that model fails the same way until the limit resets or the model changes, so a client that supervises unattended sessions should alert on it.
+
+```json
+{
+  "type": "retry_fallback_unavailable",
+  "model": "openai/gpt-6.3-astra",
+  "error": "429 {\"type\":\"usage_limit_reached\",\"message\":\"The usage limit has been reached\"}",
+  "resetAt": 1797892076000
+}
+```
+
+- `model`: the `provider/model` that hit the limit.
+- `error`: the provider failure.
+- `resetAt` (optional): epoch ms of the reset the provider named.
+
+The run settles as fallback-exhausted, so the extension `agent_settled` event carries `fallbackExhausted` and a goal waits for the reset instead of retrying into the limit.
 
 ### summarization_retry_scheduled / summarization_retry_attempt_start / summarization_retry_finished
 
