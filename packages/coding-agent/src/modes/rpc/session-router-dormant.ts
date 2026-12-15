@@ -4,7 +4,8 @@
  * client that finds sessions through the listing still reaches it, and a command that brings work loads it under the
  * listed handle first. A read does not load it: it answers as for any handle nothing is loaded under.
  */
-import { stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, stat } from "node:fs/promises";
 import { sessionHeaderFromFile } from "../../core/foreign-session-holders.ts";
 import { parseThreadSettledBy } from "../../core/session-settled.ts";
 import { describeRetirementFailure, readSessionRetirement, RetirementFault } from "../../core/session-retirement.ts";
@@ -37,24 +38,52 @@ interface CheckedPark {
 	readonly createdAt?: string;
 }
 
+interface ListedHeader {
+	readonly version: string;
+	readonly id: string;
+	readonly timestamp?: string;
+}
+
+// Cache just the two header fields used by listings, never a park, writer verdict or retirement.
+// Replace the map after each poll so removed sessions do not accumulate on a long-lived host.
+const listedHeaders = new WeakMap<RouterContext, Map<string, ListedHeader>>();
+
+async function listingHeader(path: string, previous: ListedHeader | undefined, next: Map<string, ListedHeader>) {
+	const file = await stat(path, { bigint: true }).catch((cause: unknown) => {
+		if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return undefined;
+		throw cause;
+	});
+	if (!file?.isFile()) return undefined;
+	const version = `${file.dev}:${file.ino}:${file.size}:${file.mtimeNs}:${file.ctimeNs}`;
+	if (previous?.version === version) {
+		await access(path, constants.R_OK);
+		next.set(path, previous);
+		return previous;
+	}
+	const header = await sessionHeaderFromFile(path);
+	if (header) next.set(path, { version, id: header.id, timestamp: header.timestamp });
+	return header;
+}
+
 /**
  * Parks not held by a process that still runs them (a draining predecessor's resident stamp), and not retired: a retired
  * session's park is stale, so it is cleared here, where the listing and both wake paths read parks (senpi#8094). A park
- * whose retirement marker cannot be read throws the `RetirementFault` for `faults: "throw"` (the listing answers it
+ * whose retirement marker cannot be read throws the `RetirementFault` for a listing (the listing answers it
  * typed); any other failure to read one park (its session file unreadable) only leaves that park out, logged and never
  * woken unproven, as the restart restore keeps it closed (senpi#7622), so the other parks are still listed and woken.
  */
-async function parksNotHeld(host: RouterContext, faults: "throw" | "skip" = "skip"): Promise<CheckedPark[]> {
+async function parksNotHeld(host: RouterContext, listing?: Map<string, ListedHeader>): Promise<CheckedPark[]> {
 	const dir = host.handoverParkedDir;
 	if (dir === undefined || host.draining) return [];
 	const agentDir = host.registry.agentDir ?? host.defaults.agentDir;
+	const previous = listing && listedHeaders.get(host);
 	const kept: CheckedPark[] = [];
 	for (const park of await unheldParks(host, dir)) {
 		let checked: Awaited<ReturnType<typeof inspectPark>>;
 		try {
-			checked = await inspectPark(agentDir, park);
+			checked = await inspectPark(agentDir, park, listing, previous?.get(park.sessionPath));
 		} catch (cause) {
-			if (cause instanceof RetirementFault && faults === "throw") throw cause;
+			if (cause instanceof RetirementFault && listing) throw cause;
 			const why = cause instanceof RetirementFault ? describeRetirementFailure(cause).hostLog : String(cause);
 			process.stderr.write(`senpi rpc kept parked session ${park.sessionPath} closed: ${why}\n`);
 			continue;
@@ -69,8 +98,12 @@ async function parksNotHeld(host: RouterContext, faults: "throw" | "skip" = "ski
 async function inspectPark(
 	agentDir: string | undefined,
 	park: HandoverParkedEntry,
+	listing?: Map<string, ListedHeader>,
+	previous?: ListedHeader,
 ): Promise<CheckedPark & { readonly retiredId?: string }> {
-	const header = await sessionHeaderFromFile(park.sessionPath);
+	const header = listing
+		? await listingHeader(park.sessionPath, previous, listing)
+		: await sessionHeaderFromFile(park.sessionPath);
 	const id = header?.id ?? park.durableSessionId;
 	if (agentDir !== undefined && id !== undefined && (await readSessionRetirement(agentDir, id)) !== undefined)
 		return { park, retiredId: id };
@@ -106,10 +139,13 @@ async function unheldParks(host: RouterContext, dir: string): Promise<HandoverPa
 	return parks.filter((_, index) => !held[index]);
 }
 
-/** Resolve each loaded path once per snapshot, not once per park on the shared host loop. */
-function parkIsUnloaded(host: RouterContext, rows: readonly RpcSessionRow[]): (park: HandoverParkedEntry) => boolean {
+/** Return the canonical path for an unloaded park so handle reservation need not resolve it again. */
+function parkIsUnloaded(host: RouterContext, rows: readonly RpcSessionRow[]) {
 	const loaded = new Set(rows.flatMap((row) => (row.sessionPath === undefined ? [] : [key(row.sessionPath)])));
-	return (park) => host.routes.handleFor(park.sessionPath) === undefined && !loaded.has(key(park.sessionPath));
+	return (park: HandoverParkedEntry) => {
+		const path = key(park.sessionPath);
+		return host.routes.hasCanonicalPath(path) || loaded.has(path) ? undefined : path;
+	};
 }
 
 /**
@@ -135,10 +171,12 @@ export interface ListablePark extends CheckedPark {
  */
 export async function listableParks(host: RouterContext): Promise<ListablePark[]> {
 	const listable: ListablePark[] = [];
-	for (const checked of await parksNotHeld(host, "throw")) {
+	const next = new Map<string, ListedHeader>();
+	for (const checked of await parksNotHeld(host, next)) {
 		const file = await stat(checked.park.sessionPath).catch(() => undefined);
 		if (file !== undefined) listable.push({ ...checked, mtimeMs: file.mtimeMs });
 	}
+	listedHeaders.set(host, next);
 	return listable;
 }
 
@@ -152,7 +190,8 @@ export function dormantRows(
 	const isUnloaded = parkIsUnloaded(host, rows);
 	const now = Date.now();
 	return parks.flatMap(({ park, createdAt, mtimeMs }) => {
-		const sessionId = isUnloaded(park) ? dormantHandle(host, park.sessionPath) : undefined;
+		const path = isUnloaded(park);
+		const sessionId = path === undefined ? undefined : dormantHandle(host, path);
 		if (sessionId === undefined) return [];
 		return [
 			{
