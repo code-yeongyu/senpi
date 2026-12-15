@@ -10,8 +10,6 @@
 
 ### Fixed
 
-- Clarified that first-turn todo planning allows other tools in the same turn and recorded the offered tool count for text-only replies (oh-my-openagent#14017).
-
 ### Removed
 
 ## [2026.12.15] - 2026-12-15

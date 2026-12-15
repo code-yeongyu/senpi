@@ -1,24 +1,5 @@
 # todotools Fork Tracker
 
-## 2026-12-15 - First-turn tool availability (oh-my-openagent#14017)
-
-### What changed
-
-- `packages/coding-agent/src/core/extensions/builtin/todotools/first-turn.ts` invites real work alongside planning.
-- `packages/coding-agent/src/core/extensions/builtin/todotools/index.ts` logs the schema count when the opening response ends in text alone.
-
-### Why
-
-- A mandatory planning preamble can be mistaken for a restriction even with automatic choice and multiple tools.
-
-### Why an extension could not handle it
-
-- The built-in extension owns the reminder and first response lifecycle.
-
-### Expected merge conflict zones
-
-- First-turn reminder and message end hooks.
-
 ## 2026-11-22 - Todo labels are written in the user's language (senpi#4107)
 
 ### What changed
