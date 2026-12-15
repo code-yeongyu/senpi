@@ -67,9 +67,14 @@ describe("todo 9 generalized catalog injection", () => {
 			],
 		});
 		try {
-			const output = await harness.getExtensionRunner().emitBeforeProviderRequest({
-				tools: [{ name: "tool_search", description: "Search", input_schema: {} }],
-			});
+			// The faux endpoint is not api.anthropic.com; the request names the first-party endpoint (senpi#7257).
+			const output = await harness
+				.getExtensionRunner()
+				.emitBeforeProviderRequest(
+					{ tools: [{ name: "tool_search", description: "Search", input_schema: {} }] },
+					undefined,
+					{ model: { ...harness.getModel(), baseUrl: "https://api.anthropic.com" }, headers: {} },
+				);
 
 			expect(named(toolsOf(output), "weather_forecast")).toMatchObject({
 				name: "weather_forecast",
@@ -254,7 +259,7 @@ describe("todo 9 generalized catalog injection", () => {
 			await harness.session.prompt("call the deferred weather tool");
 
 			expect(harness.session.getActiveToolNames()).toContain("weather_forecast");
-			expect(JSON.stringify(harness.sessionManager.getEntries())).toContain("forecast:Seoul");
+			expect(JSON.stringify(await harness.sessionManager.getEntries())).toContain("forecast:Seoul");
 			if (process.env.TOOL_SEARCH_NATIVE_QA === "1") {
 				const payload = addAnthropicNativeToolSearch(
 					"anthropic-messages",
@@ -285,9 +290,9 @@ describe("todo 9 generalized catalog injection", () => {
 					JSON.stringify({
 						payloadTools: (payload as { tools: unknown[] }).tools,
 						resolvedActiveTools: harness.session.getActiveToolNames(),
-						toolResult: harness.sessionManager
-							.getEntries()
-							.find((entry) => entry.type === "message" && entry.message.role === "toolResult"),
+						toolResult: (await harness.sessionManager.getEntries()).find(
+							(entry) => entry.type === "message" && entry.message.role === "toolResult",
+						),
 					}),
 				);
 			}

@@ -1,5 +1,6 @@
 import { constants } from "node:fs";
-import { access, readFile } from "node:fs/promises";
+import { access } from "node:fs/promises";
+import { filesystemAnswer, openAnswered } from "@code-yeongyu/senpi-machine-ops";
 import { splitBom } from "../../utils/text.ts";
 import {
 	applyEditsToNormalizedContent,
@@ -25,14 +26,20 @@ export async function computeEditsDiff(
 	try {
 		// Check if file exists and is readable
 		try {
-			await access(absolutePath, constants.R_OK);
+			await filesystemAnswer(access(absolutePath, constants.R_OK), absolutePath);
 		} catch (error: unknown) {
 			const errorMessage = error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
 			return { error: `Could not edit file: ${path}. ${errorMessage}.` };
 		}
 
 		// Read the file
-		const rawContent = await readFile(absolutePath, "utf-8");
+		const handle = await openAnswered(absolutePath, "r");
+		let rawContent: string;
+		try {
+			rawContent = await handle.readFile("utf-8");
+		} finally {
+			await handle.close();
+		}
 
 		// Strip BOM before matching (LLM won't include invisible BOM in oldText)
 		const { text: content } = splitBom(rawContent);

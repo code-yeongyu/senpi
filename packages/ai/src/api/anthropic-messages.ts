@@ -71,6 +71,7 @@ import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { appendRetryAfterMsMarker, extract429RetryAfterMs } from "../utils/retry-hint.ts";
 import { normalizeAnthropicRetryFailure } from "../utils/retry-profile/failure.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
+import { capCacheBreakpoints } from "./anthropic-cache-breakpoints.ts";
 import { anthropicSystemTextBlocks } from "./anthropic-system-blocks.ts";
 import {
 	applyServerFallbackAbort,
@@ -81,7 +82,7 @@ import {
 } from "../utils/server-fallback-receipt.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import { normalizeToolCallId } from "../utils/tool-call-id.ts";
-import { sendWithForcedToolChoiceFallback } from "../utils/tool-choice-fallback.ts";
+import { primeStreamUntilContent, sendWithForcedToolChoiceFallback } from "../utils/tool-choice-fallback.ts";
 import { resolveRootObjectSchema } from "../utils/tool-schema-compat.ts";
 import {
 	getCurrentTools,
@@ -508,36 +509,6 @@ function assertRequestAuth(
 	headers: Record<string, string | null> | undefined,
 ): void {
 	if (!hasRequestAuth(apiKey, headers)) throw new Error(`No API key for provider: ${provider}`);
-}
-
-const CLAUDE_OAUTH_TOKEN_MARKER = "sk-ant-oat";
-
-/**
- * A Claude OAuth token (`sk-ant-oat...`) offered as an API key. senpi no longer sends such a token
- * to the Messages API while presenting itself as Claude Code (senpi#5131); the subscription path is
- * the `anthropic-subscription` provider, which runs the official Claude Code CLI.
- */
-export class ClaudeOAuthTokenRefusedError extends Error {
-	readonly code = "claude_oauth_token_refused";
-	readonly provider: string;
-	readonly modelId: string;
-
-	constructor(provider: string, modelId: string) {
-		super(
-			`${provider}/${modelId}: a Claude OAuth token (${CLAUDE_OAUTH_TOKEN_MARKER}...) is not accepted as an API key; senpi does not send Claude subscription tokens to the Anthropic API directly. For a Claude Pro/Max subscription sign in with /login anthropic-subscription (or set CLAUDE_CODE_OAUTH_TOKEN) and use anthropic-subscription/${modelId}; otherwise use an Anthropic API key.`,
-		);
-		this.name = "ClaudeOAuthTokenRefusedError";
-		this.provider = provider;
-		this.modelId = modelId;
-	}
-}
-
-export function isClaudeOAuthTokenRefusedError(error: unknown): error is ClaudeOAuthTokenRefusedError {
-	return error instanceof ClaudeOAuthTokenRefusedError;
-}
-
-function assertNotClaudeOAuthToken(model: Model<"anthropic-messages">, apiKey: string | undefined): void {
-	if (apiKey?.includes(CLAUDE_OAUTH_TOKEN_MARKER)) throw new ClaudeOAuthTokenRefusedError(model.provider, model.id);
 }
 
 /**
@@ -1300,6 +1271,62 @@ async function* iterateAnthropicEvents(
 	}
 }
 
+/**
+ * Reads a forced request's stream up to its first content block, so an `event: error` refusal a keepalive
+ * gateway sends after answering 200 is raised while the request can still be retried without
+ * `tool_choice` (senpi#8636). The bytes read are parsed by the reader the turn itself uses, and the returned
+ * response replays them before the rest of the body.
+ */
+async function primeAnthropicResponse(
+	response: Response,
+	signal?: AbortSignal,
+	onTransportActivity?: () => void,
+): Promise<Response> {
+	if (!response.body) return response;
+	const reader = response.body.getReader();
+	const read: Uint8Array[] = [];
+	// Activity is reported here, at the network read, both while priming and after it, so keepalive
+	// frames before the first content refresh the silence bounds and replayed bytes are never counted.
+	const pullInto = async (controller: ReadableStreamDefaultController<Uint8Array>, record: boolean) => {
+		const next = await reader.read();
+		if (next.done) return controller.close();
+		if (next.value.byteLength > 0) onTransportActivity?.();
+		if (record) read.push(next.value);
+		controller.enqueue(next.value);
+	};
+	// No high-water mark, so nothing is read past what the probe asked for.
+	const recording = new ReadableStream<Uint8Array>({ pull: (c) => pullInto(c, true) }, { highWaterMark: 0 });
+	const probe = iterateAnthropicEvents(new Response(recording), signal);
+	try {
+		await primeStreamUntilContent(probe, (event) => event.type !== "message_start");
+	} catch (error) {
+		await reader.cancel(error);
+		throw error;
+	} finally {
+		await probe.return(undefined);
+	}
+	const body = new ReadableStream<Uint8Array>(
+		{
+			start: (controller) => {
+				for (const chunk of read) controller.enqueue(chunk);
+			},
+			pull: (controller) => pullInto(controller, false),
+			cancel: (reason) => reader.cancel(reason),
+		},
+		{ highWaterMark: 0 },
+	);
+	const primed = new Response(body, {
+		status: response.status,
+		statusText: response.statusText,
+		headers: response.headers,
+	});
+	responsesReportingOwnActivity.add(primed);
+	return primed;
+}
+
+/** Primed responses whose transport activity is already reported at the network read. */
+const responsesReportingOwnActivity = new WeakSet<Response>();
+
 export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 	model: Model<"anthropic-messages">,
 	context: TranscriptContext,
@@ -1346,7 +1373,6 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				const optionsHeaders = providerHeadersToRecord(options?.headers);
 				const federation = getAnthropicFederation(model, apiKey, optionsHeaders, options?.env);
 				if (!federation) assertRequestAuth(model.provider, apiKey, optionsHeaders);
-				assertNotClaudeOAuthToken(model, apiKey);
 
 				let copilotDynamicHeaders: Record<string, string> | undefined;
 				if (model.provider === "github-copilot") {
@@ -1446,6 +1472,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					acceptsForcedToolChoice: getAnthropicCompat(model).supportsForcedToolChoice,
 					isForced: isForcedAnthropicToolChoice,
 					send,
+					prime: (response) => primeAnthropicResponse(response, requestSignal, options?.onTransportActivity),
 				});
 				return { params: sent.params, response: sent.result };
 			};
@@ -1546,6 +1573,12 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				throw error;
 			}
 			const { params: sentParams, response } = requestOutcome;
+			// senpi#3399: with `thinking.display: "summarized"` a streamed thinking block is the
+			// summary, not the billed reasoning itself, which ran before the first summary chunk.
+			// The sent params are the contract: only a request that asked for summaries earns the marker.
+			const thinkingConfig = sentParams.thinking;
+			const summarizedThinkingRequested =
+				thinkingConfig !== undefined && "display" in thinkingConfig && thinkingConfig.display === "summarized";
 			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
 			stream.push({ type: "start", partial: output });
 
@@ -1556,7 +1589,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				| (ProviderNativeContent & { partialJson?: string; index?: number });
 			const blocks = output.content as Block[];
 
-			for await (const event of iterateAnthropicEvents(response, requestSignal, options?.onTransportActivity)) {
+			const onBytes = responsesReportingOwnActivity.has(response) ? undefined : options?.onTransportActivity;
+			for await (const event of iterateAnthropicEvents(response, requestSignal, onBytes)) {
 				await options?.onProviderStreamEvent?.(event, model);
 				if (event.type === "message_start") {
 					output.responseId = event.message.id;
@@ -1842,6 +1876,16 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				});
 			}
 
+			// senpi#3399: mark usage so the timing window starts at the response start instead of the
+			// first summary chunk. A reasoning count (output_tokens_details.thinking_tokens) already
+			// implies the same window on its own, and redacted thinking never streams a summary.
+			if (
+				summarizedThinkingRequested &&
+				output.content.some((block) => block.type === "thinking" && !block.redacted)
+			) {
+				output.usage.reasoningSummarized = true;
+			}
+
 			combinedAbort.cleanup();
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
@@ -1932,8 +1976,12 @@ function cannotDisableThinking(
 	model: Model<"anthropic-messages">,
 	compat: { supportsDisabledThinking: boolean },
 ): boolean {
-	if (!compat.supportsDisabledThinking) return true;
+	if (!compat.supportsDisabledThinking || isKimiK31Pro(model)) return true;
 	return matchesModelMarker(model, DISABLED_THINKING_REJECTING_MODEL_MARKERS);
+}
+
+function isKimiK31Pro(model: Model<"anthropic-messages">): boolean {
+	return /(?:^|\/)(?:kimi-)?k3\.1-pro(?:-highspeed)?$/i.test(model.id);
 }
 
 /**
@@ -2028,7 +2076,6 @@ export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOpti
 	if (!getAnthropicFederation(model, apiKey, optionsHeaders, options?.env)) {
 		assertRequestAuth(model.provider, apiKey, optionsHeaders);
 	}
-	assertNotClaudeOAuthToken(model, apiKey);
 
 	const base = {
 		...buildBaseOptions(model, context, options, options?.apiKey),
@@ -2306,10 +2353,7 @@ function buildParams(
 	const { cacheControl } = getCacheControl(model, options?.cacheRetention ?? model.cacheRetention, options?.env);
 	const initialSystemMessage = getInitialSystemMessage(context.messages);
 	const initialSystemText = initialSystemMessage ? getSystemMessageText(initialSystemMessage) : "";
-	const transformedMessages = transformMessages(context.messages, model, normalizeToolCallId, {
-		preserveThinking: options?.thinkingEnabled === true,
-		preserveUnsignedThinking: true,
-	});
+	const transformedMessages = transformAnthropicMessages(context.messages, model, options?.thinkingEnabled === true);
 	// The prompt travels in `params.system`; the leading system message is not a turn.
 	const conversationMessages = initialSystemMessage ? transformedMessages.slice(1) : transformedMessages;
 	// Context reduction marks the last message its frontier leaves unchanged: on a frontier step both the
@@ -2489,7 +2533,10 @@ function buildParams(
 			// Default to "summarized" so Opus 4.7 and Mythos Preview behave like
 			// older Claude 4 models (whose API default is also "summarized").
 			const display: AnthropicThinkingDisplay = options.thinkingDisplay ?? "summarized";
-			if (supportsAdaptiveThinking(model)) {
+			if (options.effort === "low" && isKimiK31Pro(model)) {
+				// The Pro floor is effort-only, including when the agent raised a carried-over off level.
+				params.output_config = { effort: "low" };
+			} else if (supportsAdaptiveThinking(model)) {
 				// Adaptive thinking: Claude decides when and how much to think.
 				params.thinking = { type: "adaptive", display } as MessageCreateParamsStreaming["thinking"];
 				if (options.effort) {
@@ -2558,6 +2605,7 @@ function buildParams(
 		params.fallbacks = options.refusalFallbacks === "default" ? "default" : [...options.refusalFallbacks];
 	}
 
+	capCacheBreakpoints(params);
 	return params;
 }
 
@@ -2635,6 +2683,53 @@ function convertToolResult(
 interface ConvertedAnthropicMessages {
 	messages: MessageParam[];
 	assistantLevels: Map<number, AnthropicEffort>;
+	/** The transformed assistant message each assistant param was converted from, keyed by param index. */
+	assistantSources: Map<number, AssistantMessage>;
+}
+
+function transformAnthropicMessages(
+	messages: Message[],
+	model: Model<"anthropic-messages">,
+	preserveThinking: boolean,
+): Message[] {
+	return transformMessages(messages, model, normalizeToolCallId, {
+		preserveThinking,
+		preserveUnsignedThinking: true,
+	});
+}
+
+export interface AnthropicMessageParamsOptions {
+	/** Replay same-model signed thinking as `thinking` blocks; the request path sets this when thinking is enabled. */
+	preserveThinking?: boolean;
+	/** How same-model thinking without a signature is replayed; `text` unless the endpoint accepts empty signatures. */
+	unsignedThinkingReplay?: UnsignedThinkingReplay;
+}
+
+export interface AnthropicMessageParams {
+	messages: MessageParam[];
+	/** The assistant message each assistant param was converted from, keyed by param index. */
+	assistantSources: ReadonlyMap<number, AssistantMessage>;
+}
+
+/**
+ * Convert a senpi history to Anthropic message params with the same rules a Messages API request applies: tool-call
+ * id normalization and result pairing, thinking replay (signed same-model thinking kept, anything else as text), and
+ * tool results with their images. No cache breakpoints are set. The model only needs to be Anthropic-shaped: its
+ * provider, api and id decide which assistant messages count as same-model.
+ */
+export function toAnthropicMessageParams(
+	messages: Message[],
+	model: Model<Api>,
+	options: AnthropicMessageParamsOptions = {},
+): AnthropicMessageParams {
+	const anthropicModel = model as Model<"anthropic-messages">;
+	const converted = convertMessages(
+		transformAnthropicMessages(messages, anthropicModel, options.preserveThinking ?? true),
+		anthropicModel,
+		undefined,
+		options.unsignedThinkingReplay ?? "text",
+	);
+	return { messages: converted.messages, assistantSources: converted.assistantSources };
 }
 
 function convertMessages(
@@ -2649,6 +2744,7 @@ function convertMessages(
 ): ConvertedAnthropicMessages {
 	const params: MessageParam[] = [];
 	const assistantLevels = new Map<number, AnthropicEffort>();
+	const assistantSources = new Map<number, AssistantMessage>();
 	const loadedToolNames = new Set<string>();
 	let stablePrefixCheckpoints = 0;
 	// Later system messages are held back and emitted directly before the next assistant
@@ -2834,6 +2930,7 @@ function convertMessages(
 				role: "assistant",
 				content: blocks,
 			});
+			assistantSources.set(messageIndex, msg);
 			if (
 				cacheControl &&
 				msg.promptCacheBreakpoint === true &&
@@ -2883,7 +2980,7 @@ function convertMessages(
 	const lastParam = params[params.length - 1];
 	if (cacheControl && lastParam?.role === "system") {
 		markSystemMessageCacheCheckpoint(lastParam, cacheControl);
-		return { messages: params, assistantLevels };
+		return { messages: params, assistantLevels, assistantSources };
 	}
 	// Four breakpoints at most: system, tools or a second stable-prefix checkpoint, a stable-prefix
 	// checkpoint and the final user turn. A stable-prefix checkpoint takes the preceding tool-loop
@@ -2898,7 +2995,7 @@ function convertMessages(
 		}
 	}
 
-	return { messages: params, assistantLevels };
+	return { messages: params, assistantLevels, assistantSources };
 }
 
 function isAnthropicEffort(value: unknown): value is AnthropicEffort {

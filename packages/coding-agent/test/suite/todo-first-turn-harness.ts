@@ -59,7 +59,7 @@ export function fauxTodotoolsPi(tempDirs: string[], options: { setting?: string;
 	};
 	const startTurn = (prompt = "add retries to fetchUser") =>
 		emit("before_agent_start", { prompt, trigger: "prompt", systemPrompt: "base" }) as Promise<{
-			message?: { customType: string };
+			message?: { customType: string; content: string };
 			systemPrompt?: string;
 		}>;
 	const providerRequest = (payload: Record<string, unknown>, requestModel: Model<Api> = model("claude-opus-5")) =>

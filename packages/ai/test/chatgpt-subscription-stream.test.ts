@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { arch, platform, release, tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
@@ -25,8 +26,9 @@ afterEach(() => {
 	}
 	closeChatGptSubscriptionWebSocketSessions();
 	resetChatGptSubscriptionWebSocketDebugStats();
-	vi.useRealTimers();
+	// Restore spies first: a spy taken on a fake setTimeout would otherwise put the fake back after useRealTimers().
 	vi.restoreAllMocks();
+	vi.useRealTimers();
 });
 
 function mockToken(accountId = "acc_test"): string {
@@ -2654,7 +2656,10 @@ describe("openai-codex streaming", () => {
 		const secondBody = sentBodies[1] as { input: unknown[]; previous_response_id?: string; store?: boolean };
 		expect(firstBody.store).toBe(false);
 		expect(firstBody.previous_response_id).toBeUndefined();
-		expect(firstBody.input).toEqual([{ role: "user", content: [{ type: "input_text", text: "Use the tool" }] }]);
+		expect(firstBody.input).toEqual([
+			{ role: "developer", content: "You are a helpful assistant." },
+			{ role: "user", content: [{ type: "input_text", text: "Use the tool" }] },
+		]);
 		expect(secondBody.store).toBe(false);
 		expect(secondBody.previous_response_id).toBe("resp_1");
 		expect(secondBody.input).toEqual([
@@ -3041,7 +3046,8 @@ describe("openai-codex streaming", () => {
 			expect(sentBodies[1].previous_response_id).toBe("resp_1");
 			expect(sentBodies[1].input).toEqual([{ role: "user", content: [{ type: "input_text", text: "Now finish" }] }]);
 			expect(sentBodies[2].previous_response_id).toBeUndefined();
-			expect(sentBodies[2].input).toHaveLength(3);
+			expect(sentBodies[2].input).toHaveLength(4);
+			expect(sentBodies[2].input[0]).toMatchObject({ role: "developer" });
 			expect(sentBodies[2].input.at(-1)).toEqual({
 				role: "user",
 				content: [{ type: "input_text", text: "Now finish" }],
@@ -3131,6 +3137,40 @@ describe("openai-codex streaming", () => {
 		const result = await resultPromise;
 		expect(result.content.find((content) => content.type === "text")?.text).toBe("Hello");
 		expect(codexRequests).toBe(2);
+	});
+
+	// senpi#8522: each retry sleep left its abort listener on the caller's signal after the delay elapsed.
+	it("leaves no abort listener on the caller signal after its retry sleeps", async () => {
+		const token = mockToken();
+		const fetchMock = vi.fn(
+			async () => new Response("unavailable", { status: 503, headers: { "retry-after-ms": "1" } }),
+		);
+		vi.stubGlobal("fetch", fetchMock);
+		const model: Model<"openai-codex-responses"> = {
+			id: "gpt-5.1-codex",
+			name: "GPT-5.1 Codex",
+			api: "openai-codex-responses",
+			provider: "chatgpt-subscription",
+			baseUrl: "https://chatgpt.com/backend-api",
+			reasoning: true,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 400000,
+			maxTokens: 128000,
+		};
+		const context = normalizeContext({ messages: [{ role: "user", content: "Say hello", timestamp: Date.now() }] });
+		const caller = new AbortController();
+
+		const result = await streamOpenAICodexResponses(model, context, {
+			apiKey: token,
+			transport: "sse",
+			maxRetries: 5,
+			signal: caller.signal,
+		}).result();
+
+		expect(result.stopReason).toBe("error");
+		expect(fetchMock).toHaveBeenCalledTimes(6);
+		expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
 	});
 
 	it.each([429, 503])("fails immediately when a %i retry delay exceeds the limit", async (status) => {
@@ -3231,7 +3271,7 @@ describe("openai-codex streaming", () => {
 		const decoded = JSON.parse(Buffer.from(zstdDecompressSync(decodedBody)).toString("utf8")) as {
 			input: Array<{ content: Array<{ text: string }> }>;
 		};
-		expect(decoded.input[0].content[0].text).toBe(largeText);
+		expect(decoded.input[1].content[0].text).toBe(largeText);
 
 		capturedEncoding = null;
 		capturedBody = undefined;

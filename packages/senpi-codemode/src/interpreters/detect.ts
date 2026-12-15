@@ -1,52 +1,46 @@
-import { execFile } from "node:child_process";
 import { platform as currentPlatform } from "node:os";
-import { promisify } from "node:util";
 import type { CodemodeSettings } from "../config/settings.ts";
+import {
+	createInterpreterProbeCache,
+	defaultInterpreterProbeCache,
+	type InterpreterProbeCache,
+	type ProbeRunOutcome,
+} from "./probe-cache.ts";
 import { resolveCommandPath as defaultResolveCommandPath, type ResolveCommandPath } from "./resolve-command.ts";
+import { defaultExecFileProbe, type ExecFileProbe, runVersionProbe } from "./version-probe.ts";
 
-const execFileAsync = promisify(execFile);
-const probeTimeoutMs = 3_000;
+export { type CachedInterpreterProbe, createInterpreterProbeCache, type InterpreterProbeCache } from "./probe-cache.ts";
+export type { ExecFileProbe, ExecFileProbeOptions } from "./version-probe.ts";
 
 export type CodemodeLanguage = "py" | "js" | "rb" | "jl";
 
 export interface InterpreterDetected {
 	readonly ok: true;
-	/** The probe command line that answered, e.g. "python3" or "py -3". */
 	readonly path: string;
 	readonly version: string;
-	/** Absolute executable path resolved from PATH, when resolution succeeded. */
 	readonly resolvedPath?: string;
 }
 
 export interface InterpreterUnavailable {
 	readonly ok: false;
-	/** Why a configured interpreter could not be used; unset when detection simply found none. */
 	readonly reason?: string;
 }
 
 export type InterpreterDetection = InterpreterDetected | InterpreterUnavailable;
-
-export interface ExecFileProbeOptions {
-	readonly timeoutMs: number;
-}
-
-export type ExecFileProbe = (
-	command: string,
-	args: readonly string[],
-	options: ExecFileProbeOptions,
-) => Promise<{ readonly stdout: string; readonly stderr: string }>;
 
 export interface CreateInterpreterDetectorOptions {
 	readonly platform?: NodeJS.Platform;
 	readonly execFile?: ExecFileProbe;
 	readonly nodeVersion?: string;
 	readonly resolveCommandPath?: ResolveCommandPath;
+	readonly sharedCache?: InterpreterProbeCache;
 }
 
 export interface InterpreterDetector {
 	detect(language: CodemodeLanguage): Promise<InterpreterDetection>;
-	/** Probes exactly this executable (no PATH candidates, no splitting on spaces). */
 	detectExplicit(path: string): Promise<InterpreterDetection>;
+	peek?(language: CodemodeLanguage): InterpreterDetection;
+	peekExplicit?(path: string): InterpreterDetection;
 }
 
 export interface LanguageAvailability {
@@ -61,26 +55,78 @@ export type InterpreterAvailability = {
 const unavailable: InterpreterUnavailable = { ok: false };
 
 export function createInterpreterDetector(options: CreateInterpreterDetectorOptions = {}): InterpreterDetector {
+	const customExec = options.execFile !== undefined;
 	const probe = options.execFile ?? defaultExecFileProbe;
 	const hostPlatform = options.platform ?? currentPlatform();
 	const nodeVersion = options.nodeVersion ?? process.versions.node;
 	const resolveCommand = options.resolveCommandPath ?? defaultResolveCommandPath;
+	const sharedCache =
+		options.sharedCache ?? (customExec ? createInterpreterProbeCache() : defaultInterpreterProbeCache);
 	const cache = new Map<CodemodeLanguage, Promise<InterpreterDetection>>();
 
 	return {
 		detect(language) {
 			const cached = cache.get(language);
-			if (cached !== undefined) {
-				return cached;
-			}
-
-			const pending = detectUncached(language, hostPlatform, probe, nodeVersion, resolveCommand);
+			if (cached !== undefined) return cached;
+			const evict = () => {
+				if (cache.get(language) === pending) cache.delete(language);
+			};
+			const pending = detectUncached(
+				language,
+				hostPlatform,
+				probe,
+				nodeVersion,
+				resolveCommand,
+				sharedCache,
+				customExec,
+			).then(
+				(result) => {
+					if (!result.ok) evict();
+					return result;
+				},
+				(error) => {
+					evict();
+					throw error;
+				},
+			);
 			cache.set(language, pending);
 			return pending;
 		},
-		detectExplicit(path) {
-			return probeExplicit(path, probe);
-		},
+		detectExplicit: (path) => probeExplicit(path, probe, resolveCommand, sharedCache),
+		peek: (language) => peekLanguage(language, hostPlatform, nodeVersion, resolveCommand, sharedCache),
+		peekExplicit: (path) => peekExplicitPath(path, resolveCommand, sharedCache),
+	};
+}
+
+export function peekInterpreterAvailability(
+	settings: CodemodeSettings,
+	detector: InterpreterDetector,
+): InterpreterAvailability {
+	const peekLang = (language: CodemodeLanguage, enabled: boolean): LanguageAvailability => {
+		if (!enabled) return { enabled: false, detected: unavailable };
+		if (language === "py" && settings.languages.pyInterpreter !== undefined) {
+			const path = settings.languages.pyInterpreter;
+			return {
+				enabled: true,
+				detected: detector.peekExplicit
+					? detector.peekExplicit(path)
+					: { ok: true, path, version: "", resolvedPath: path },
+			};
+		}
+		return {
+			enabled: true,
+			detected: detector.peek
+				? detector.peek(language)
+				: language === "js"
+					? { ok: true, path: "node", version: process.versions.node }
+					: unavailable,
+		};
+	};
+	return {
+		py: peekLang("py", settings.languages.py),
+		js: peekLang("js", settings.languages.js),
+		rb: peekLang("rb", settings.languages.rb),
+		jl: peekLang("jl", settings.languages.jl),
 	};
 }
 
@@ -88,49 +134,67 @@ export async function getInterpreterAvailability(
 	settings: CodemodeSettings,
 	detector: InterpreterDetector,
 ): Promise<InterpreterAvailability> {
-	return {
-		py: await pythonAvailability(settings, detector),
-		js: await availabilityFor("js", settings.languages.js, detector),
-		rb: await availabilityFor("rb", settings.languages.rb, detector),
-		jl: await availabilityFor("jl", settings.languages.jl, detector),
-	};
-}
-
-async function availabilityFor(
-	language: CodemodeLanguage,
-	enabled: boolean,
-	detector: InterpreterDetector,
-): Promise<LanguageAvailability> {
-	return {
+	const availabilityFor = async (language: CodemodeLanguage, enabled: boolean): Promise<LanguageAvailability> => ({
 		enabled,
 		detected: enabled ? await detector.detect(language) : unavailable,
+	});
+	const configured = settings.languages.pyInterpreter;
+	const py =
+		configured !== undefined && settings.languages.py
+			? { enabled: true, detected: await detector.detectExplicit(configured) }
+			: await availabilityFor("py", settings.languages.py);
+	return {
+		py,
+		js: await availabilityFor("js", settings.languages.js),
+		rb: await availabilityFor("rb", settings.languages.rb),
+		jl: await availabilityFor("jl", settings.languages.jl),
 	};
 }
 
-/** `languages.pyInterpreter`, when set, is the only interpreter Python uses; a path that does not answer makes Python unavailable. */
-async function pythonAvailability(
-	settings: CodemodeSettings,
-	detector: InterpreterDetector,
-): Promise<LanguageAvailability> {
-	const configured = settings.languages.pyInterpreter;
-	if (configured === undefined || !settings.languages.py)
-		return await availabilityFor("py", settings.languages.py, detector);
-	return { enabled: true, detected: await detector.detectExplicit(configured) };
+function peekLanguage(
+	language: CodemodeLanguage,
+	hostPlatform: NodeJS.Platform,
+	nodeVersion: string,
+	resolveCommand: ResolveCommandPath,
+	sharedCache: InterpreterProbeCache,
+): InterpreterDetection {
+	if (language === "js") return { ok: true, path: "node", version: nodeVersion };
+	for (const candidate of candidatesFor(language, hostPlatform)) {
+		const { command, args } = candidateInvocation(candidate);
+		const resolvedPath = resolveCommand(command);
+		if (resolvedPath === undefined) continue;
+		const cached = sharedCache.peek(resolvedPath, args);
+		return { ok: true, path: candidate, version: cached?.version ?? "", resolvedPath };
+	}
+	return unavailable;
 }
 
-async function probeExplicit(path: string, probe: ExecFileProbe): Promise<InterpreterDetection> {
-	const reason = (detail: string): InterpreterUnavailable => ({
-		ok: false,
-		reason: `languages.pyInterpreter "${path}" ${detail}; Python is unavailable in this session`,
-	});
-	try {
-		const result = await probe(path, ["--version"], { timeoutMs: probeTimeoutMs });
-		const version = parseVersion(`${result.stdout}\n${result.stderr}`);
-		if (version === null) return reason("did not report a Python version");
-		return { ok: true, path, version, resolvedPath: path };
-	} catch (error) {
-		return reason(`could not run (${error instanceof Error ? error.message.split("\n")[0] : String(error)})`);
-	}
+function peekExplicitPath(
+	path: string,
+	resolveCommand: ResolveCommandPath,
+	sharedCache: InterpreterProbeCache,
+): InterpreterDetection {
+	const resolvedPath = resolveCommand(path);
+	if (resolvedPath === undefined) return explicitUnavailable(path, "could not run (executable not found)");
+	return { ok: true, path, version: sharedCache.peek(resolvedPath, [])?.version ?? "", resolvedPath };
+}
+
+function explicitUnavailable(path: string, detail: string): InterpreterUnavailable {
+	return { ok: false, reason: `languages.pyInterpreter "${path}" ${detail}; Python is unavailable in this session` };
+}
+
+async function probeExplicit(
+	path: string,
+	probe: ExecFileProbe,
+	resolveCommand: ResolveCommandPath,
+	sharedCache: InterpreterProbeCache,
+): Promise<InterpreterDetection> {
+	const resolvedPath = resolveCommand(path);
+	const run = (): Promise<ProbeRunOutcome> => runVersionProbe("python", path, [], probe);
+	const outcome = resolvedPath === undefined ? await run() : await sharedCache.getOrProbe(resolvedPath, [], run);
+	return outcome.ok
+		? { ok: true, path, version: outcome.version, resolvedPath: path }
+		: explicitUnavailable(path, outcome.detail);
 }
 
 async function detectUncached(
@@ -139,69 +203,40 @@ async function detectUncached(
 	probe: ExecFileProbe,
 	nodeVersion: string,
 	resolveCommand: ResolveCommandPath,
+	sharedCache: InterpreterProbeCache,
+	customExec: boolean,
 ): Promise<InterpreterDetection> {
-	if (language === "js") {
-		return { ok: true, path: "node", version: nodeVersion };
-	}
-
+	if (language === "js") return { ok: true, path: "node", version: nodeVersion };
+	let timeout: string | undefined;
 	for (const candidate of candidatesFor(language, hostPlatform)) {
-		const result = await probeCandidate(candidate, probe, resolveCommand);
-		if (result.ok) {
-			return result;
+		const { command, args } = candidateInvocation(candidate);
+		const resolvedPath = resolveCommand(command);
+		if (resolvedPath === undefined && !customExec) continue;
+		const run = (): Promise<ProbeRunOutcome> => runVersionProbe(probeLabels[language], command, args, probe);
+		const outcome = resolvedPath === undefined ? await run() : await sharedCache.getOrProbe(resolvedPath, args, run);
+		if (outcome.ok) {
+			return {
+				ok: true,
+				path: candidate,
+				version: outcome.version,
+				...(resolvedPath === undefined ? {} : { resolvedPath }),
+			};
 		}
+		if (outcome.timedOut === true) timeout ??= outcome.detail;
 	}
-
-	return unavailable;
+	// An interpreter that exists but timed out twice is not "no interpreter" (#16652).
+	return timeout === undefined ? unavailable : { ok: false, reason: timeout };
 }
 
-async function probeCandidate(
-	candidate: string,
-	probe: ExecFileProbe,
-	resolveCommand: ResolveCommandPath,
-): Promise<InterpreterDetection> {
-	const invocation = candidateInvocation(candidate);
-	try {
-		const result = await probe(invocation.command, [...invocation.args, "--version"], { timeoutMs: probeTimeoutMs });
-		const version = parseVersion(`${result.stdout}\n${result.stderr}`);
-		if (version === null) return unavailable;
-		const resolvedPath = resolveCommand(invocation.command);
-		return { ok: true, path: candidate, version, ...(resolvedPath === undefined ? {} : { resolvedPath }) };
-	} catch {
-		return unavailable;
-	}
-}
+const probeLabels = { py: "python", rb: "ruby", jl: "julia" } as const;
 
 function candidatesFor(language: CodemodeLanguage, hostPlatform: NodeJS.Platform): readonly string[] {
-	if (language === "py") {
-		return hostPlatform === "win32" ? ["python", "py -3", "python3"] : ["python3", "python"];
-	}
-	if (language === "rb") {
-		return ["ruby"];
-	}
-	if (language === "jl") {
-		return ["julia"];
-	}
-	return [];
+	if (language === "py") return hostPlatform === "win32" ? ["python", "py -3", "python3"] : ["python3", "python"];
+	if (language === "rb") return ["ruby"];
+	return language === "jl" ? ["julia"] : [];
 }
 
 function candidateInvocation(candidate: string): { readonly command: string; readonly args: readonly string[] } {
 	const [command, ...args] = candidate.split(" ");
 	return { command: command ?? candidate, args };
-}
-
-function parseVersion(output: string): string | null {
-	const match = /(?:Python|ruby|julia)\s+(?:version\s+)?v?(\d+(?:\.\d+){1,3})/i.exec(output.trim());
-	return match?.[1] ?? null;
-}
-
-async function defaultExecFileProbe(
-	command: string,
-	args: readonly string[],
-	options: ExecFileProbeOptions,
-): Promise<{ readonly stdout: string; readonly stderr: string }> {
-	const result = await execFileAsync(command, [...args], { timeout: options.timeoutMs });
-	return {
-		stdout: String(result.stdout),
-		stderr: String(result.stderr),
-	};
 }

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { constants } from "node:fs";
+import { mkdir, open, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { opErrorCode } from "../../src/errors.ts";
 import type { OpName } from "../../src/types.ts";
@@ -59,6 +61,34 @@ export function defineFileCases(runner: ConformanceRunner, target: ConformanceTa
 				await rejectsWith(ops.files.read({ path: "big.bin" }, ctx()), "limit_exceeded");
 			}),
 		);
+		if (process.platform !== "win32") {
+			// senpi#6736: the OS can hold an open instead of answering it (a privacy prompt, a stalled mount). A FIFO with no
+			// writer holds a real open(2) the same way; the call must end when it is aborted, not when the open returns.
+			it(
+				"a read whose open the filesystem has not answered rejects as aborted when its call aborts",
+				withFixture(target, async ({ ops, ctx, root }) => {
+					const fifo = join(root, "held.fifo");
+					execFileSync("mkfifo", [fifo]);
+					const controller = new AbortController();
+					// The effect starts as soon as beforeOp allows, so this abort lands while the open is in flight.
+					const beforeOp = async () => {
+						setImmediate(() => controller.abort());
+						return { allow: true as const };
+					};
+					const read = ops.files.read(
+						{ path: "held.fifo" },
+						ctx({ signal: controller.signal, policy: { beforeOp } }),
+					);
+					try {
+						await within(rejectsWith(read, "aborted"), 10_000, "the aborted read to settle");
+					} finally {
+						// Answer the held open so its pool thread returns: a writer end opens at once while a reader waits.
+						await (await open(fifo, constants.O_WRONLY | constants.O_NONBLOCK)).close();
+						await read.catch(() => undefined);
+					}
+				}),
+			);
+		}
 	});
 
 	describe("files.write", () => {
@@ -296,6 +326,36 @@ export function defineFileCases(runner: ConformanceRunner, target: ConformanceTa
 			}),
 		);
 	});
+
+	// The case points HOME at the fixture root, which only an implementation running in this process can see.
+	if (process.platform === "darwin" && target.inProcess === true) {
+		describe("files.grep and files.glob on macOS", () => {
+			it(
+				"a search from the home directory never enters a privacy-protected folder (omo#15240)",
+				withFixture(target, async ({ ops, ctx, root }) => {
+					const savedHome = process.env.HOME;
+					process.env.HOME = root;
+					try {
+						await mkdir(join(root, "Music"));
+						await writeFile(join(root, "Music", "song.txt"), INSIDE_TEXT);
+						const grep = await ops.files.grep({ path: ".", pattern: "second" }, ctx());
+						assert.deepEqual(
+							grep.matches.map((match) => match.path),
+							[join(root, "inside.txt")],
+						);
+						const glob = await ops.files.glob({ pattern: "*.txt" }, ctx());
+						assert.deepEqual(
+							glob.entries.map((entry) => entry.path),
+							[join(root, "inside.txt")],
+						);
+					} finally {
+						if (savedHome === undefined) delete process.env.HOME;
+						else process.env.HOME = savedHome;
+					}
+				}),
+			);
+		});
+	}
 
 	describe("files.stat", () => {
 		it(

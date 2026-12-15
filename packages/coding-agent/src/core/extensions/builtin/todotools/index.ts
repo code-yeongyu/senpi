@@ -5,6 +5,7 @@ import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import { registerTodoCommand } from "./commands.ts";
 import { FIRST_TURN_CUSTOM_TYPE, FIRST_TURN_REMINDER, shouldArmFirstTurn, withForcedTodoChoice } from "./first-turn.ts";
 import { phasesFromCursorTodos } from "./native-todo-mirror.ts";
+import { watchSessionWorking } from "./session-working.ts";
 import { resolveActivePresetName } from "../prompt-preset/active-preset.ts";
 import { presetFirstTurnPlanDefault, presetOwnsTodoRules, presetSharedSections } from "../prompt-preset/contract.ts";
 import { FULL_TASK_MANAGEMENT_SECTION, TASK_MANAGEMENT_SECTION } from "./prompt.ts";
@@ -12,6 +13,7 @@ import {
 	clonePhases,
 	getLatestTodoStateFromBranchEntries,
 	getTodoStateFromToolResult,
+	nextActionableTask,
 	type TodoAsk,
 	type TodoCompletionTransition,
 	type TodoPhase,
@@ -38,7 +40,7 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 	let currentState: TodoState = { phases: [], ask: undefined };
 	const executedHere = new Set<string>();
 	// Armed by the first-turn opener; cleared once that run's first assistant message lands.
-	let pendingForce: { forceNamed: boolean; logged: boolean } | undefined;
+	let pendingForce: { forceNamed: boolean; logged: boolean; offeredTools?: number } | undefined;
 	let logger: SessionLogger | undefined;
 	const clearPendingForce = (): void => {
 		pendingForce = undefined;
@@ -57,15 +59,20 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 	};
 
 	const syncWidget = (ctx: ExtensionContext, completedTasks: readonly TodoCompletionTransition[] = []): void => {
-		const model = getTodoWidgetModel(currentState.phases);
+		const model = getTodoWidgetModel(currentState.phases, { working: isSessionWorking() });
 		ctx.ui.setWidget(
 			"todo-sidebar",
 			model ? (tui, theme) => new TodoWidgetComponent(tui, theme, model, completedTasks) : undefined,
 		);
 	};
 
-	const syncFromSession = (ctx: ExtensionContext): void => {
-		currentState = getLatestTodoStateFromBranchEntries(ctx.sessionManager.getBranch());
+	// Registered before the session_start resync below, so that resync already reads the new session's liveness.
+	const isSessionWorking = watchSessionWorking(pi, (ctx) => {
+		if (nextActionableTask(currentState.phases)) syncWidget(ctx);
+	});
+
+	const syncFromSession = async (ctx: ExtensionContext): Promise<void> => {
+		currentState = getLatestTodoStateFromBranchEntries(await ctx.sessionManager.getBranch());
 		syncWidget(ctx);
 	};
 
@@ -73,7 +80,7 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 		"session_start",
 		async (_event, ctx) => {
 			clearPendingForce();
-			syncFromSession(ctx);
+			await syncFromSession(ctx);
 		},
 		LOOP,
 	);
@@ -82,7 +89,7 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 		"session_tree",
 		async (_event, ctx) => {
 			clearPendingForce();
-			syncFromSession(ctx);
+			await syncFromSession(ctx);
 		},
 		LOOP,
 	);
@@ -95,7 +102,17 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 		"message_end",
 		async (event, ctx) => {
 			const message = event.message;
-			if (message?.role === "assistant") clearPendingForce();
+			if (message?.role === "assistant") {
+				if (
+					pendingForce?.logged &&
+					message.stopReason === "stop" &&
+					message.content.some((block) => block.type === "text") &&
+					!message.content.some((block) => block.type === "toolCall")
+				) {
+					logger?.info("todo_first_turn_text_only", { kind: "offered_tools", count: pendingForce.offeredTools });
+				}
+				clearPendingForce();
+			}
 			// A todo call that ran outside this process (on a hand) returns its list in the result's details: adopt it so
 			// the widget, /todo and the next call see it. A call this instance ran already set its list, and its result
 			// arrives only after the whole batch, so adopting it would bring back an older list.
@@ -135,9 +152,11 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 			const section =
 				presetSharedSections(preset) === "full" ? FULL_TASK_MANAGEMENT_SECTION : TASK_MANAGEMENT_SECTION;
 			// A preset whose core states the todo rules gets no second copy of them (senpi#7101).
-			const systemPrompt = presetOwnsTodoRules(preset) ? event.systemPrompt : `${event.systemPrompt}\n${section}`;
+			const systemPrompt = presetOwnsTodoRules(preset, ctx.model)
+				? event.systemPrompt
+				: `${event.systemPrompt}\n${section}`;
 			if (event.preview) return { systemPrompt };
-			const branchEntries = ctx.sessionManager.getBranch();
+			const branchEntries = await ctx.sessionManager.getBranch();
 			const setting = readFirstTurnPlan(ctx, presetFirstTurnPlanDefault(preset));
 			const armed = shouldArmFirstTurn({
 				preview: event.preview,
@@ -152,10 +171,14 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 			pendingForce = { forceNamed: setting === "force", logged: false };
 			return {
 				systemPrompt,
-				message: { customType: FIRST_TURN_CUSTOM_TYPE, content: FIRST_TURN_REMINDER, display: false },
+				message: {
+					customType: FIRST_TURN_CUSTOM_TYPE,
+					content: FIRST_TURN_REMINDER,
+					display: false,
+				},
 			};
 		},
-		{ previewSafe: true, ...LOOP },
+		{ previewSafe: true, policySafe: true, ...LOOP },
 	);
 
 	pi.on(
@@ -167,6 +190,10 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 				: undefined;
 			if (!pendingForce.logged) {
 				pendingForce.logged = true;
+				const payload = event.payload;
+				if (payload && typeof payload === "object" && "tools" in payload && Array.isArray(payload.tools)) {
+					pendingForce.offeredTools = payload.tools.length;
+				}
 				logger ??= createSessionLogger(ctx.agentDir);
 				logger.info("todo_first_turn", { mode: forced === undefined ? "reminder-only" : "forced" });
 			}
