@@ -1,5 +1,80 @@
 # todotools Fork Tracker
 
+## 2026-12-15 - One first-turn reminder for every wire (oh-my-openagent#14017)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/todotools/first-turn.ts`: one `FIRST_TURN_REMINDER` carries the clarified text; `ANTHROPIC_FIRST_TURN_REMINDER` is removed.
+- `packages/coding-agent/src/core/extensions/builtin/todotools/index.ts`: the reminder no longer depends on `ctx.model.api`.
+
+### Why
+
+- Non-Anthropic wires (GLM, Kimi, DeepSeek, OpenAI-compatible providers) still received the older "Before continuing, call the todo tool" text, which a model can read as a gate on every other tool.
+
+### Why an extension could not handle it
+
+- The built-in extension owns the reminder.
+
+### Expected merge conflict zones
+
+- LOW: `FIRST_TURN_REMINDER` in `first-turn.ts` and its use in `before_agent_start`.
+
+## 2026-12-15 - First-turn tool availability (oh-my-openagent#14017)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/todotools/first-turn.ts` invites real work alongside planning.
+- `packages/coding-agent/src/core/extensions/builtin/todotools/index.ts` logs the schema count when the opening response ends in text alone.
+
+### Why
+
+- A mandatory planning preamble can be mistaken for a restriction even with automatic choice and multiple tools.
+
+### Why an extension could not handle it
+
+- The built-in extension owns the reminder and first response lifecycle.
+
+### Expected merge conflict zones
+
+- First-turn reminder and message end hooks.
+
+## 2026-12-15 - Preserve full todo results alongside progress summaries (senpi#8723)
+
+### What changed
+
+- The todo tool builds a summary from Ask, Now, Next, progress and active phase information. It carries corrections and handoff cues into the summary and retains the full result for display and storage.
+
+### Why
+
+- Each mutation printed the remaining tasks and then the entire checklist, even when only one status changed.
+
+### Why an extension could not handle it
+
+- The built-in formatter knows which lines describe progress and which enumerate tasks. Reconstructing that distinction from rendered text would depend on task labels and formatting.
+
+### Expected merge conflict zones
+
+- Low risk in `todo-format.ts`, `todo-types.ts` and `tools/todo.ts`.
+
+## 2026-11-22 - Todo labels are written in the user's language (senpi#4107)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/todotools/tools/todo.ts`: the `phase` and task-content parameter descriptions say the label is in the language the user writes in.
+- `packages/coding-agent/src/core/extensions/builtin/todotools/prompt.ts`: the Anatomy lines for task content and phase names say the same.
+
+### Why
+
+- After long English tool or skill output, Claude wrote todo labels in English while replying in the user's language; nothing in the todo tool named the label language, unlike the eval `summary` description.
+
+### Why an extension could not handle it
+
+- The todo tool's schema descriptions and prompt are defined by this builtin extension; another extension cannot rewrite them.
+
+### Expected merge conflict zones
+
+- LOW: the todo parameter schema descriptions and the prompt Anatomy section (fork-only extension).
+
 ## 2026-11-20 - The first-turn plan default follows the prompt preset (#7110, senpi#7101)
 
 ### What changed

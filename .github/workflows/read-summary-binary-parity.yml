@@ -19,23 +19,22 @@ on:
       - scripts/qa/read-summary-*.mjs
       - scripts/qa/fixtures/read-summary-provider.mjs
       - .github/workflows/read-summary-binary-parity.yml
-  # ci-full-label.yml calls this workflow for the run-full-ci label (senpi#3957).
-  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  # A fixed per-file prefix, then the workflow name (the caller's in a run-full-ci call), so the label run, the PR's own
-  # run and the label run's other called workflows never cancel each other; main pushes get one group per commit and are
-  # never cancelled, so every merge keeps its own macOS/Windows parity result (senpi#3957).
+  # A fixed per-file prefix, then the workflow name; a newer PR head cancels its superseded run, while main pushes get one
+  # group per commit and are never cancelled, so every merge keeps its own macOS/Windows parity result (senpi#3957).
   group: read-summary-parity-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Runners (senpi#7894): InstaBox for this repository's own runs, GitHub-hosted Ubuntu for a fork pull request; Windows
+# and macOS rows keep their own label (scripts/workflow-runner-policy.test.mjs).
 jobs:
   platform-scope:
     name: Platform scope
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -53,15 +52,14 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
-          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-        run: node scripts/ci-platform-scope.mjs classify --event "$EVENT_NAME" --labels "$PR_LABELS"
+        run: node scripts/ci-platform-scope.mjs classify --event "$EVENT_NAME"
 
-  # Linux on every matching PR; macOS and Windows only when ci-platform-scope.mjs decides the run is full: a push to
-  # main or the run-full-ci label (ci-full-label.yml), never the diff alone (senpi#3957, senpi#6834).
+  # Linux on every matching PR; macOS and Windows only when ci-platform-scope.mjs decides the run is full: every event
+  # but a pull request (senpi#3957, senpi#6834, senpi#7969).
   parity:
     needs: platform-scope
     name: Read binary parity (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || matrix.os == 'macos-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) || matrix.os == 'windows-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -76,7 +74,7 @@ jobs:
           node-version: "24"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.4.5"
       - name: Install without hooks or lifecycle scripts
         run: bun install --ignore-scripts --frozen-lockfile
         env:

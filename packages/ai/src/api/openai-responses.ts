@@ -49,8 +49,11 @@ import {
 import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { isSiwcMissingResponsesScope, SIWC_MISSING_RESPONSES_SCOPE_GUIDANCE } from "../utils/siwc-errors.ts";
+import { UnissuedReasoningReplay } from "./openai-responses-unissued-reasoning.ts";
+import { primeResponsesStream } from "./openai-responses-forced-choice-prime.ts";
 import { sendWithForcedToolChoiceFallback } from "../utils/tool-choice-fallback.ts";
 import { getDeclaredTools, normalizeContext, resolveTranscript } from "../utils/transcript.ts";
+import { withTransportActivity } from "../utils/transport-activity-fetch.ts";
 import { isCloudflareProvider, resolveCloudflareBaseUrl } from "./cloudflare.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
 import { withGitHubCopilotFailureNote } from "./github-copilot-errors.ts";
@@ -409,7 +412,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				normalizedContext,
 				clientAuth.apiKey,
 				clientAuth.headers,
-				options?.fetch,
+				withTransportActivity(options?.fetch, options?.onTransportActivity),
 				cacheSessionId,
 				options?.env,
 			);
@@ -432,6 +435,8 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				params = { ...params, tools: limitedTools.tools };
 				recordGitHubCopilotToolLimit(output, limitedTools.omittedCount);
 			}
+			const reasoningReplay = new UnissuedReasoningReplay(model, options?.sessionId);
+			params = reasoningReplay.strip(params);
 			if (compat.siwc) params = shapeSiwcRequest(params);
 			const transport = compat.siwc ? "sse" : (options?.transport ?? "sse");
 			let refusedAllowedToolsOverWebSocket = false;
@@ -493,7 +498,13 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 					params: body,
 					acceptsForcedToolChoice: compat.supportsForcedToolChoice,
 					isForced: isForcedOpenAIResponsesToolChoice,
-					send: (request: MutableResponsesPayload) =>
+					prime: async (result) => ({
+						...result,
+						data: await primeResponsesStream(result.data, compat.siwc === true),
+					}),
+					send: (
+						request: MutableResponsesPayload,
+					): Promise<{ readonly data: AsyncIterable<ResponseStreamEvent>; readonly response: Response }> =>
 						model.provider === "github-copilot" || compat.siwc
 							? awaitProviderTransport(
 									() => client.responses.create(request, requestOptions).withResponse(),
@@ -506,7 +517,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			};
 			// senpi#3080: an endpoint that refuses `allowed_tools` gets the request restricted to the active
 			// tools; the model is remembered once that restricted request is accepted.
-			const createRequest = async () => {
+			const sendAllowingToolsFallback = async () => {
 				try {
 					const result = await sendOnce(params);
 					if (refusedAllowedToolsOverWebSocket) rememberAllowedToolsChoiceRefusal(model);
@@ -517,6 +528,16 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 					const result = await sendOnce(params);
 					rememberAllowedToolsChoiceRefusal(model);
 					return result;
+				}
+			};
+			// senpi#1836: reasoning issued to another caller is dropped from the request and the request sent again.
+			const createRequest = async (): ReturnType<typeof sendAllowingToolsFallback> => {
+				try {
+					return await sendAllowingToolsFallback();
+				} catch (error) {
+					if (!reasoningReplay.learnFrom(error, params)) throw error;
+					params = reasoningReplay.strip(params);
+					return await createRequest();
 				}
 			};
 			const { data: openaiStream, response } = await retryProviderRequest(() => createRequest(), {

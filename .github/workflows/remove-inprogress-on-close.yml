@@ -7,6 +7,8 @@ on:
 jobs:
   remove-label:
     runs-on: ubuntu-latest
+    # 4-8 s over its last 8 runs.
+    timeout-minutes: 5
     permissions:
       issues: write
     steps:
