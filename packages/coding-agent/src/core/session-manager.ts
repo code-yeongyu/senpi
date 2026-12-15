@@ -496,6 +496,8 @@ export interface ReadOptions {
 
 /** Options of `SessionManager.entries()`. */
 export interface EntriesOptions extends ReadOptions {
+	/** Stream only the last N entries of the selected history, still in append order. */
+	readonly tail?: number;
 	/** A leaf id: the entries from the root to that leaf. Omitted: the whole history in append order. */
 	readonly branch?: string;
 }
@@ -3437,7 +3439,21 @@ export class SessionManager {
 	 * `SessionDisposedError`.
 	 */
 	entries(options: EntriesOptions = {}): AsyncIterableIterator<SessionEntry> {
-		return this._streamEntries(this._historySnapshot(options.branch, this.fullEntryCount), options.signal);
+		const { branch, signal, tail } = options;
+		if (tail !== undefined && (!Number.isInteger(tail) || tail < 1)) throw new RangeError("Invalid entry tail");
+		// Only the verbatim suffix is guaranteed to match file order after compaction.
+		if (tail !== undefined && branch === undefined) {
+			const count = Math.min(tail, this.fullEntryCount);
+			if (this.fullEntryCount - count >= this.verbatimFromCount) {
+				const suffix = this.fileEntries
+					.slice(this.fileEntries.length - count)
+					.filter((entry): entry is SessionEntry => entry.type !== "session");
+				if (suffix.length === count) return this._streamEntries(async () => suffix, signal);
+			}
+		}
+		const snapshot = this._historySnapshot(branch, this.fullEntryCount);
+		// A trimmed mirror may need to reload the index. Slice before materializing bodies.
+		return this._streamEntries(tail === undefined ? snapshot : async (reader) => (await snapshot(reader)).slice(-tail), signal);
 	}
 
 	/**
