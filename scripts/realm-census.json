@@ -9861,6 +9861,14 @@
 			"reason": "entered and read on one call chain (host-ensure, host-runner, host-status, host-session-command) (design 3.3)",
 			"ground": "i"
 		},
+		"packages/coding-agent/src/modes/rpc/rpc-key-dir-acl.ts#currentUserSid": {
+			"class": "per-copy-safe",
+			"reason": "memoized read of this process's user SID; each copy reads the same SID, a split only repeats one whoami"
+		},
+		"packages/coding-agent/src/modes/rpc/rpc-key-dir-acl.ts#run": {
+			"class": "constant",
+			"reason": "builtin module function, bound process method or require handle; holds no mutable state"
+		},
 		"packages/coding-agent/src/modes/rpc/rpc-client-admissions.ts#answerSchema": {
 			"class": "constant",
 			"reason": "schema or descriptor built once at load; never written after load"

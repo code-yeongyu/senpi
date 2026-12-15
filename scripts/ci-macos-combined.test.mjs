@@ -201,6 +201,8 @@ const WINDOWS_PARTS = {
 			{ id: "rpc_lifecycle", cap: 4, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/rpc-host-lifecycle.test.ts --reporter=verbose" },
 			{ id: "rpc_socket_transport", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/rpc-socket-transport.test.ts --reporter=verbose --reporter=json --outputFile=vitest-socket-transport.json" },
 			{ id: "rpc_host_cli", cap: 3, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/suite/host-cli-win32.test.ts --reporter=verbose" },
+			// senpi#7571: pipe endpoints prove the host's launch before a client writes the pipe secret.
+			{ id: "rpc_pipe_host_identity", cap: 4, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/regressions/7571-win32-pipe-host-identity.test.ts --reporter=verbose --reporter=json --outputFile=vitest-pipe-host-identity.json" },
 			{ id: "rpc_process_identity", cap: 2, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/suite/process-identity.test.ts --reporter=verbose" },
 			{ id: "rpc_endpoint_registry", cap: 2, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/suite/rpc-endpoint-registry.test.ts --reporter=verbose" },
 			{ id: "rpc_tui_control", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/interactive-session-control-win32.test.ts src/modes/rpc/tui-socket.observer.test.ts src/modes/interactive/attach.test.ts --reporter=verbose --reporter=json --outputFile=vitest-tui-control-win32.json" },
@@ -281,7 +283,7 @@ test("the Windows executed checks and summaries keep their base conditions", () 
 			"Summary": "always() && steps.tool_child_test_temp_snapshot.outcome == 'success'",
 			"Summarize Inspector handoff": "always() && steps.inspector_test_temp_snapshot.outcome == 'success'",
 			"Require the win32 gateway parity tests to have executed":
-				"${{ !cancelled() && steps.rpc_socket_transport.outcome == 'success' && steps.rpc_tui_control.outcome == 'success' }}",
+				"${{ !cancelled() && steps.rpc_socket_transport.outcome == 'success' && steps.rpc_pipe_host_identity.outcome == 'success' && steps.rpc_tui_control.outcome == 'success' }}",
 		},
 	};
 	for (const [name, expected] of Object.entries(guards)) {

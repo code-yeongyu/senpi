@@ -607,8 +607,8 @@ senpi --attach unix:///path/to/endpoint.sock --session <ref>
 ```
 
 On Windows, pass the endpoint's logical filesystem path, not the derived pipe name.
-The existing socket transport derives the named pipe and reads its secret file.
-POSIX host endpoints use the existing challenge-response authentication; terminal
+The socket transport derives the named pipe from the secret file beside that path.
+Host endpoints use the challenge-response authentication on every platform; terminal
 control endpoints use their adjacent secret file. `SENPI_RPC_KEY_ROOT` selects a
 host credential root without changing the attached session's configuration.
 
@@ -1531,9 +1531,9 @@ process-global session registry.
 
 ### Authentication
 
-Public POSIX endpoints advertise `socket_auth` and prove possession of a fresh per-launch key.
-This applies to ensured hosts, direct supervisors, and bare `--listen` hosts. Windows pipes keep
-their existing raw `.secret` handshake. Terminal control sockets and tool-child channels are unchanged.
+Public endpoints advertise `socket_auth` and prove possession of a fresh per-launch key, over a POSIX
+socket and over a Windows named pipe alike (see "Windows named pipes" below). This applies to ensured
+hosts, direct supervisors, and bare `--listen` hosts. Terminal control sockets and tool-child channels are unchanged.
 
 The host publishes `<agentDir>/rpc/keys/<launch_id>` before answering any connection. The agent
 directory and `rpc` must be user-owned, non-symlink directories without group/other write
@@ -1544,6 +1544,11 @@ The record is exclusively created with `O_NOFOLLOW`, fsynced, and checked to be 
 regular file with mode 0600. Publication failure closes the endpoint with `key_publication_failed`.
 A group- or other-writable agent directory or `rpc` (for example one created under umask 002) is such a
 failure: the host exits, and its message names the directory and the fix, `chmod go-w <dir>`.
+A Windows stat carries no owner or mode bits. There the agent directory, `rpc` and `rpc\keys` must be real
+directories (not links), and before each publication the host gives `rpc\keys` a protected DACL granting full
+control to the current user and SYSTEM only: entries another tool added are reset and no inherited entry stays
+(`icacls /reset`, then `/inheritance:r /grant:r`). The record must be a regular file; its `process_start` is
+`null`. Clients cannot read a DACL and do not re-check it; they apply every other record check.
 A supervised generation also publishes one record for its generation-private route endpoint (its
 `endpoint` names that `route` socket), which a successor authenticates against (senpi#7098).
 Each launch generates a new UUID and a new 32-byte key in memory. Hosts delete only their own
@@ -1643,10 +1648,27 @@ A host is supervised only when it holds the internal key its supervisor hands it
 supervisor-watch environment (`SENPI_RPC_HOST_WATCH_*` and its companions) never switches public
 authentication off, and a host removes those variables once read, so nothing it starts
 inherits them.
-Clients accept pre-change hosts whose protocol answer has no `data.auth`. A missing record
-is the one grace exception: the client logs the key-root remedy and continues without sending
-`authenticate`; an enforcing host then refuses subsequent commands. Enforcement defaults and
-refusal of legacy hosts are separate follow-ups.
+Clients accept pre-change POSIX hosts whose protocol answer has no `data.auth`; a Windows pipe host
+is never accepted without it (below). A host that challenges under a launch with no record in the
+client's key root is refused with `host_identity_unproven`, and the message names the record path and
+`SENPI_RPC_KEY_ROOT`. Enforcement defaults for POSIX sockets are a separate follow-up.
+
+#### Windows named pipes
+
+A Windows endpoint's pipe name is derived from its logical path and the 32-byte `<socket>.secret` beside
+it, `\\.\pipe\senpi-rpc-<sha256[:32]>`. A client reads that secret only to find the pipe and never writes it to
+a host endpoint: it runs the exchange above over the pipe and verifies the server proof before it sends
+`authenticate` or any command (senpi#7571). A pipe name proves nothing about who serves it, so a pipe host
+whose `get_protocol_info` answer has no `data.auth` is refused with `host_identity_unproven`, like one whose
+proof does not verify.
+
+A pipe host always enforces the exchange, whatever `SENPI_RPC_REQUIRE_TOKEN` says: a first frame that is
+not the challenge receives `auth_required`, a wrong proof `auth_failed`, and either closes the connection
+before any later frame executes. During the transition it also admits a client of an earlier release that
+writes the pipe secret first, unchanged. The reverse does not hold: a pipe host of an earlier release closes
+any connection whose first bytes are not its secret, so a client of this release cannot use it. The client
+never sends it the secret, and a probe treats it like a host that accepted the connection and did not
+answer. Stop such a host, or let it reach its idle exit, before its endpoint is used with this release.
 
 Keep endpoints under the protected agent directory for the sandbox boundary. Choosing a `/tmp`
 path or Linux abstract name permits a process that can later bind that name to pose as a legacy
@@ -2301,7 +2323,7 @@ For an update that must leave occupied generations untouched, use
 The caller sends `drain_if_idle { instanceId }` over the authenticated host socket. This host-level command is
 `connection_local` and takes no session attachment or observer hold; a declared delegated connection needs
 the `device_admin` grant. It is available on
-Windows through the existing socket secret handshake and uses no signals or drain request files.
+Windows through the same launch-key authentication and uses no signals or drain request files.
 
 The host child checks the named instance, in-flight requests and opens, the engine's handoff busy predicate
 (turns, standalone bash, compaction and session work), pending prompts and questions, and session attachments.
@@ -3367,7 +3389,8 @@ table. Hosts that do this advertise `delegated_connection_v1`.
 { "id": "d1", "type": "response", "command": "declare_delegation", "success": true, "data": { "granted": ["observe", "drive"], "digest": "71d68465…" } }
 ```
 
-- Only a connection that proved the endpoint key (see "Authentication"; on Windows, the socket secret) may declare;
+- Only a connection that proved the endpoint key (see "Authentication"; on Windows also a client of an earlier
+  release that sent the pipe secret) may declare;
   any other gets `delegation_unauthenticated`.
 - The first declaration must come before any record other than `get_protocol_info` and `authenticate`, else
   `delegation_late`.
