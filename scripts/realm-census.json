@@ -9998,6 +9998,10 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/modes/rpc/session-router-dormant.ts#listedHeaders": {
+			"class": "per-copy-safe",
+			"reason": "weakly keyed by the router; a cache miss in another copy only rereads the transcript header"
+		},
 		"packages/coding-agent/src/modes/rpc/session-router-dormant.ts#writerProbes": {
 			"class": "per-copy-safe",
 			"reason": "WeakMap of the resident-writer liveness cache each of this copy's own router contexts keeps; a split only re-probes a writer once per copy"
