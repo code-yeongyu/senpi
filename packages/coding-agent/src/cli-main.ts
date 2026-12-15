@@ -41,7 +41,7 @@ scrubBrandFromEnvironment();
 process.env.PI_CODING_AGENT = "true";
 process.emitWarning = (() => {}) as typeof process.emitWarning;
 
-(await import("./core/http-dispatcher.ts")).configureHttpDispatcher();
+await (await import("./core/undici.lazy.ts")).prepareHttpDispatcher();
 
 // Metadata commands exit above without importing the agent graph or opening any state.
 const { main } = await import("./main.ts");

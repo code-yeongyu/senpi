@@ -2862,6 +2862,10 @@
 			"class": "constant",
 			"reason": "process argv or environment snapshot taken once at load"
 		},
+		"packages/coding-agent/src/cli.ts#compileCacheEnabled": {
+			"class": "constant",
+			"reason": "startup compile-cache decision taken once at load from argv; never written after load"
+		},
 		"packages/coding-agent/src/cli/held-session-attach.ts#UNAPPLIED_FLAGS": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
@@ -6684,9 +6688,17 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/core/http-dispatcher.ts#configuredTimeoutMs": {
+			"class": "per-copy-safe",
+			"reason": "dispatcher timeout this copy installs once it loads undici; a split only means another copy installs its own configuration, or keeps undici's default until it is configured"
+		},
 		"packages/coding-agent/src/core/http-dispatcher.ts#installedGlobalFetch": {
 			"class": "per-copy-safe",
 			"reason": "install-once guard or handle for a hook this copy installs; holds no A1-A3 asset"
+		},
+		"packages/coding-agent/src/core/http-dispatcher.ts#loadedUndici": {
+			"class": "per-copy-safe",
+			"reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
 		},
 		"packages/coding-agent/src/core/http-dispatcher.ts#multiSessionDispatcherTimeoutMs": {
 			"class": "per-copy-safe",
@@ -7928,6 +7940,10 @@
 		"packages/coding-agent/src/core/ultrafast-lanes.ts#ULTRAFAST_PROVIDERS": {
 			"class": "constant",
 			"reason": "lookup collection filled at load; never written after load"
+		},
+		"packages/coding-agent/src/core/undici.lazy.ts#loading": {
+			"class": "per-copy-safe",
+			"reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
 		},
 		"packages/coding-agent/src/core/verify-api-key.ts#AUTH_HEADERS": {
 			"class": "constant",
@@ -10323,6 +10339,10 @@
 			"reason": "private-fds table kept on globalThis, already one per realm; holds no A1-A3 asset (design 2.2)"
 		},
 		"packages/coding-agent/src/runtime-snapshot/file-copier.ts#FILE_OPERATIONS": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/runtime-snapshot/prepare-child.ts#ENDING_SIGNALS": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
