@@ -675,7 +675,7 @@
     "senpi-testing/no-literal-catalog-lookup": 4
   },
   "packages/ai/test/issue-891-thinking-capabilities.test.ts": {
-    "senpi-testing/no-literal-catalog-lookup": 3
+    "senpi-testing/no-literal-catalog-lookup": 2
   },
   "packages/ai/test/live-api-gates.test.ts": {
     "senpi-testing/no-module-mock": 1
