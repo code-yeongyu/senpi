@@ -1,14 +1,20 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.15] - 2026-12-15
 
 ### Breaking Changes
 
 ### Added
 
+- Track a session-only model switch and read its outcome after reconnecting without opening a parked session ([#8714](https://github.com/code-yeongyu/senpi/issues/8714)).
+
 ### Changed
 
+- Build and test with Bun 1.4.5 and update the pinned Rust dependencies used by the native modules ([#7163](https://github.com/code-yeongyu/senpi/pull/7163)).
+
 ### Fixed
+
+- A tracked session model change now waits for a cold catalog asynchronously and reuses the session switch on idle delivery ([#8718](https://github.com/code-yeongyu/senpi/issues/8718)).
 
 ### Removed
 

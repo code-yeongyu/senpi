@@ -1,3 +1,39 @@
+## 2026-12-15 - Guard the existing session model switch at idle (senpi#8718)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` runs the shared session switch under the idle work barrier and forwards the admission check through provider validation.
+
+### Why
+
+- A second switch path duplicated work and a Stop can arrive during validation.
+
+### Why an extension could not handle it
+
+- The session owns the work barrier and interrupted-run holds.
+
+### Expected merge conflict zones
+
+- Session-only model changes.
+
+## 2026-12-15 - Protect turn boundaries during tracked selection (senpi#8714)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: acquire the session work barrier and recheck admission before applying a tracked model.
+
+### Why
+
+- A Stop can arrive while the engine checks a provider.
+
+### Why an extension could not handle it
+
+- Only the session owns the admission barrier and interrupted-run holds.
+
+### Expected merge conflict zones
+
+- Model selection admission.
+
 ## 2026-12-14 - Time external delivery admission and persistence (#8704)
 
 ### What changed

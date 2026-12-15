@@ -1,3 +1,27 @@
+## 2026-12-14 - Use Bun 1.4.5 for builds and checks (senpi#7161)
+
+### What changed
+
+- `.github/workflows/ci.yml`: pin Bun 1.4.5 in the shared coding-agent setting and the individual jobs.
+- `.github/workflows/build-binaries.yml`: compile the binaries with the tested runtime.
+- `.github/workflows/publish-npm.yml`: use the same runtime for release build and validation steps.
+- `.github/workflows/read-summary-binary-parity.yml`: compare the CLI and binary with the same Bun version.
+- `.github/workflows/releasability.yml`: check the runtime used for releases.
+- `.github/workflows/session-worker-compile.yml`: compile the relocated session worker with that runtime.
+- `.github/workflows/verify-package-managers.yml`: exercise the same Bun installer in nightly package-manager checks.
+
+### Why
+
+- Keep compilation, verification and distribution on one patch version. No job selection, permission or workflow trigger changes.
+
+### Why an extension could not handle it
+
+- The workflows install Bun before the engine can load extensions.
+
+### Expected merge conflict zones
+
+- Bun setup steps and the shared coding-agent version.
+
 ## 2026-12-15 - A stalled coding-agent shard report upload is cut and retried (senpi#8699)
 
 ### What changed

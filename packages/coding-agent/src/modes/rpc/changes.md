@@ -1,3 +1,44 @@
+## 2026-12-15 - Share model admission and selection across RPC clients (senpi#8718)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/handlers-model.ts` uses one admission, catalog lookup and session switch path. A cold tracked request awaits the availability snapshot instead of retrying a busy store synchronously.
+- `packages/coding-agent/src/modes/rpc/model-apply.ts` schedules admission and idle delivery without starting a second effect.
+
+### Why
+
+- Separate tracked dispatch introduced new synchronous callers of session persistence and model selection.
+
+### Why an extension could not handle it
+
+- The RPC handler owns durable admission, replay and the idle subscription.
+
+### Expected merge conflict zones
+
+- Model command dispatch and deferred receipts.
+
+## 2026-12-15 - Track session model selections by request and revision (senpi#8714)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/rpc-session-command-types.ts` and `packages/coding-agent/src/modes/rpc/method-classes-schema-session.ts`: declare the opt-in session selection fields.
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts` and `packages/coding-agent/src/modes/rpc/host-capabilities.ts`: advertise `session_model_apply_v1`.
+- `packages/coding-agent/src/modes/rpc/effect-record.ts`, `packages/coding-agent/src/modes/rpc/effect-answers.ts`, `packages/coding-agent/src/modes/rpc/effect-ledger.ts` and `packages/coding-agent/src/modes/rpc/session-effect-status.ts`: bind the revision to the existing durable receipt and report its outcome.
+- `packages/coding-agent/src/modes/rpc/handlers-model.ts`, `packages/coding-agent/src/modes/rpc/model-apply.ts` and `packages/coding-agent/src/modes/rpc/model-apply-identity.ts`: admit tracked selections in session order and defer active turns.
+- `packages/coding-agent/src/modes/rpc/host-session-model.ts`, `packages/coding-agent/src/modes/rpc/host-session-runner.ts` and `packages/coding-agent/src/modes/rpc/rpc-client.ts`: apply or read a receipt without selecting a device default.
+
+### Why
+
+- A short-lived connection cannot tell from a state snapshot whether its own switch applied.
+
+### Why an extension could not handle it
+
+- The host owns routing, admission and transcript replay across clients.
+
+### Expected merge conflict zones
+
+- Model command schema and effect projection.
+
 ## 2026-12-14 - Sample host memory once per session listing (senpi#8657)
 
 ### What changed
