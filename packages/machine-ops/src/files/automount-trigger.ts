@@ -54,6 +54,11 @@ function unmountedAutomount(
 	view: MountView,
 ): { readonly mountPoint: string; readonly below: readonly string[] } | undefined {
 	const mapped = throughAlias(segmentsOf(resolve(path)), view);
+	// No autofs entry contains the path, so no deepest owner can be an autofs trigger.
+	const underAutofs = view.mounts.some(
+		(entry) => entry.type === "autofs" && depthWithin(entry.mountPoint, mapped, view.caseInsensitive) !== undefined,
+	);
+	if (!underAutofs) return undefined;
 	let owners: MountEntry[] = [];
 	let ownerDepth = -1;
 	for (const entry of view.mounts) {
