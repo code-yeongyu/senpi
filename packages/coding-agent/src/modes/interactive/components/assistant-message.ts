@@ -324,7 +324,10 @@ export class AssistantMessageComponent extends Container {
 			if (!previous || !next || !child || previous.kind !== next.kind) break;
 			if (previous.text !== next.text) {
 				if ((next.kind === "text-md" || next.kind === "thinking-md") && child instanceof Markdown) {
-					child.setText(next.text);
+					// A text changed in place is a step of a growing message that the next step replaces, so it stays out
+					// of the shared Markdown caches. `isStreaming` cannot tell: the paced reveal leaves it false, and the
+					// message end that turns it on rebuilds the children, which then store the settled text.
+					child.setText(next.text, true);
 				} else break;
 			}
 			divergentIndex++;

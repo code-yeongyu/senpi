@@ -1,5 +1,13 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { type Component, Container, Markdown, ScrollView, TuiAltScreen } from "@earendil-works/pi-tui";
+import {
+	boundedCacheTotals,
+	clearRenderCache,
+	type Component,
+	Container,
+	Markdown,
+	ScrollView,
+	TuiAltScreen,
+} from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, test } from "vitest";
 import { FrameTerminal } from "../../tui/test/frame-terminal.ts";
 import { AssistantMessageComponent } from "../src/modes/interactive/components/assistant-message.ts";
@@ -413,6 +421,31 @@ describe("AssistantMessageComponent incremental rendering", () => {
 		expect(after).not.toEqual(before);
 		expect(after.join("\n")).toContain("complete answer");
 		expect(after.join("\n")).not.toContain("draft");
+	});
+
+	test("#given a Markdown block growing in place #when the message settles #then only settled text enters the shared caches", () => {
+		const wholeMessageEntries = (): number[] => {
+			const rows = boundedCacheTotals();
+			return ["markdown.render", "markdown.parse", "markdown.content-key"].map(
+				(name) => rows.find((row) => row.name === name)?.entries ?? -1,
+			);
+		};
+		clearRenderCache();
+		const component = createComponent(createAssistantMessage([{ type: "text", text: "draft" }]));
+		component.render(80);
+		const drafted = wholeMessageEntries();
+		// Reveal steps keep `isStreaming` as it was and set a longer text on the same child.
+		for (const text of ["draft answer", "draft answer with **more**", "draft answer with **more** words 한글"]) {
+			component.updateContent(createAssistantMessage([{ type: "text", text }]));
+			component.render(80);
+		}
+		expect(wholeMessageEntries()).toEqual(drafted);
+
+		// Message end passes `isStreaming`, which rebuilds the children: they render and store the settled text.
+		const settled = createAssistantMessage([{ type: "text", text: "draft answer with **more** words 한글" }]);
+		component.updateContent(settled, true);
+		expect(component.render(80)).toEqual(createComponent(settled).render(80));
+		expect(wholeMessageEntries()).toEqual(drafted.map((entries) => entries + 1));
 	});
 
 	test("#given a stable prefix #when kind and list shape diverge #then rebuilds only the suffix", () => {

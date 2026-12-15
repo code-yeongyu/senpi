@@ -321,17 +321,17 @@ const inlineMathTokenizer: TokenizerExtension = {
 	},
 };
 
-function trimPartialClosingFences(tokens: readonly Token[]): void {
+/** The code block that ends the text, reached through the last list item and blockquotes: the one a stream grows. */
+function trailingCodeBlock(tokens: readonly Token[]): Tokens.Code | Tokens.Generic | undefined {
 	const token = tokens[tokens.length - 1];
-	if (token?.type === "list") {
-		trimPartialClosingFences(token.items[token.items.length - 1]?.tokens ?? []);
-		return;
-	}
-	if (token?.type === "blockquote") {
-		trimPartialClosingFences(token.tokens ?? []);
-		return;
-	}
-	if (token?.type !== "code") {
+	if (token?.type === "list") return trailingCodeBlock(token.items[token.items.length - 1]?.tokens ?? []);
+	if (token?.type === "blockquote") return trailingCodeBlock(token.tokens ?? []);
+	return token?.type === "code" ? token : undefined;
+}
+
+function trimPartialClosingFences(tokens: readonly Token[]): void {
+	const token = trailingCodeBlock(tokens);
+	if (token === undefined) {
 		return;
 	}
 
@@ -635,6 +635,10 @@ export class Markdown implements Component {
 	private defaultStylePrefix?: string;
 	private activeSourceDocument?: SourceDocument;
 	private collectSources = false;
+	/** The text is a stream state that a longer text replaces next; see `setText`. */
+	private streaming = false;
+	/** While a stream state renders: the code block it is still growing, whose highlight is not cached. */
+	private growingCodeBlock?: Token;
 
 	// Cache for rendered output
 	private cachedText?: string;
@@ -658,8 +662,14 @@ export class Markdown implements Component {
 		this.options = options ? { ...options } : {};
 	}
 
-	setText(text: string): void {
+	/**
+	 * `streaming` marks `text` as a stream state that a longer text replaces next. No later render can hit such a state,
+	 * so its render, token tree and content hash stay out of the shared caches, and so does the highlight of the code
+	 * block it is still growing. Its finished blocks still go through the block cache.
+	 */
+	setText(text: string, streaming = false): void {
 		this.text = text;
+		this.streaming = streaming;
 		this.invalidate();
 	}
 
@@ -715,9 +725,12 @@ export class Markdown implements Component {
 			getCapabilities().images ?? "",
 			getCapabilities().hyperlinks ? 1 : 0,
 		];
-		const renderKey = `${contentKey(this.text)}\x00${contentKey(text)}\x00${this.paddingY}\x00${blockParameters.join("\x00")}`;
+		// A stream state is never looked up again, so it neither hashes nor stores the whole-message keys.
+		const renderKey = this.streaming
+			? undefined
+			: `${contentKey(this.text)}\x00${contentKey(text)}\x00${this.paddingY}\x00${blockParameters.join("\x00")}`;
 		const selectedRenderCache = this.collectSources ? sourceRenderCache : renderCache;
-		const cachedRender = selectedRenderCache.get(renderKey);
+		const cachedRender = renderKey === undefined ? undefined : selectedRenderCache.get(renderKey);
 		if (cachedRender?.source === this.text && cachedRender.transformed === text) {
 			this.cachedText = this.text;
 			this.cachedWidth = width;
@@ -726,16 +739,16 @@ export class Markdown implements Component {
 		}
 
 		// Parse markdown to HTML-like tokens
-		const parseKey = contentKey(text);
+		const parseKey = this.streaming ? undefined : contentKey(text);
 		const selectedParseCache = this.collectSources ? sourceParseCache : parseCache;
-		const cachedParse = selectedParseCache.get(parseKey);
+		const cachedParse = parseKey === undefined ? undefined : selectedParseCache.get(parseKey);
 		let tokens: Token[];
 		if (cachedParse?.source === text) {
 			tokens = cachedParse.tokens;
 		} else {
 			tokens = lexMarkdownTokens(text, { collectSources: this.collectSources });
 			trimPartialClosingFences(tokens);
-			selectedParseCache.set(parseKey, { source: text, tokens });
+			if (parseKey !== undefined) selectedParseCache.set(parseKey, { source: text, tokens });
 		}
 
 		// Convert tokens to styled terminal output
@@ -749,6 +762,7 @@ export class Markdown implements Component {
 		// last are cached, so a single block needs no key.
 		const blockKey =
 			this.collectSources || tokens.length < 2 ? undefined : blockKeyPrefix(text, tokens, blockParameters);
+		this.growingCodeBlock = this.streaming ? trailingCodeBlock(tokens) : undefined;
 		const contentLines: string[] = [];
 		for (let i = 0; i < tokens.length; i++) {
 			const token = tokens[i];
@@ -829,7 +843,9 @@ export class Markdown implements Component {
 		this.cachedText = this.text;
 		this.cachedWidth = width;
 		this.cachedLines = this.ownSources(result);
-		selectedRenderCache.set(renderKey, { source: this.text, transformed: text, lines: result });
+		if (renderKey !== undefined) {
+			selectedRenderCache.set(renderKey, { source: this.text, transformed: text, lines: result });
+		}
 
 		return this.cachedLines.length > 0 ? this.cachedLines : [""];
 	}
@@ -1057,21 +1073,28 @@ export class Markdown implements Component {
 		return new TextEncoder().encode(code).byteLength > MAX_HIGHLIGHT_BYTES;
 	}
 
-	private highlightCodeBlock(code: string, lang: string | undefined): string[] | null {
+	/** A `growing` block's code changes with almost every stream state, so its highlight skips the cache. */
+	private highlightCodeBlock(code: string, lang: string | undefined, growing: boolean): string[] | null {
 		if (!this.theme.highlightCode) return null;
 		if (this.exceedsHighlightCap(code)) return null;
-		const key = `${objectId(this.theme)}\x00${lang ?? ""}\x00${code}`;
-		const cached = highlightCache.get(key);
+		const key = growing ? undefined : `${objectId(this.theme)}\x00${lang ?? ""}\x00${code}`;
+		const cached = key === undefined ? undefined : highlightCache.get(key);
 		if (cached) return cached;
 		markdownHighlightCallCount += 1;
 		const highlighted = this.theme.highlightCode(code, lang);
-		highlightCache.set(key, highlighted);
+		if (key !== undefined) highlightCache.set(key, highlighted);
 		return highlighted;
 	}
 
-	private renderCodeBlock(lines: string[], code: string, lang: string | undefined, indent: string): void {
+	private renderCodeBlock(
+		lines: string[],
+		code: string,
+		lang: string | undefined,
+		indent: string,
+		growing: boolean,
+	): void {
 		lines.push(this.theme.codeBlockBorder(`\`\`\`${lang || ""}`));
-		const highlightedLines = this.highlightCodeBlock(code, lang);
+		const highlightedLines = this.highlightCodeBlock(code, lang, growing);
 		if (highlightedLines) {
 			for (const hlLine of highlightedLines) {
 				lines.push(`${indent}${hlLine}`);
@@ -1175,7 +1198,7 @@ export class Markdown implements Component {
 
 			case "code": {
 				const indent = this.theme.codeBlockIndent ?? "  ";
-				this.renderCodeBlock(lines, token.text, token.lang, indent);
+				this.renderCodeBlock(lines, token.text, token.lang, indent, token === this.growingCodeBlock);
 				if (source?.text) {
 					const ranges: SourceLine[] = [];
 					let offset = 0;

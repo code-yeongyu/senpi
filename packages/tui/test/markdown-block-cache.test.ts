@@ -2,6 +2,7 @@ import assert from "node:assert";
 import { afterEach, describe, it } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import { Chalk } from "chalk";
+import { boundedCacheTotals } from "../src/bounded-cache.ts";
 import {
 	clearRenderCache,
 	type DefaultTextStyle,
@@ -83,6 +84,39 @@ const INLINE_TAG_BLOCKS = [
 	"Raw <code>tag</code> then https://after.example.",
 ].join("\n");
 
+// Fences a stream grows at the top level, in list items and blockquotes (a list in one too), after fences it closed.
+const CODE_BLOCKS = [
+	"Intro with 한국어 and a [link](https://example.com).",
+	"",
+	"```ts",
+	"const done = 1; // 漢字",
+	"```",
+	"",
+	"- step one",
+	"- step two:",
+	"",
+	"  ```js",
+	"  const nested = 2;",
+	"  ```",
+	"",
+	"> ```py",
+	"> quoted = 3",
+	"> ```",
+	"",
+	"> - quoted step",
+	">",
+	">   ```sh",
+	">   ls -la",
+	">   ```",
+	"",
+	"| col | 中文 |",
+	"|-----|------|",
+	"| a   | b    |",
+	"",
+	"```bash",
+	"echo unterminated",
+].join("\n");
+
 const BLOCK_KINDS = [
 	"Same paragraph text.",
 	"# Heading",
@@ -106,6 +140,14 @@ interface MarkdownSetup {
 }
 
 const plain: MarkdownSetup = { paddingX: 1, theme: defaultMarkdownTheme };
+// Highlighted lines differ from the plain code style and name their language, so a wrong or stale highlight shows.
+const highlighted: MarkdownSetup = {
+	paddingX: 1,
+	theme: {
+		...defaultMarkdownTheme,
+		highlightCode: (code, lang) => code.split("\n").map((line) => chalk.magenta(`${lang ?? "-"}: ${line}`)),
+	},
+};
 
 function create(text: string, setup: MarkdownSetup): Markdown {
 	return new Markdown(text, setup.paddingX, 0, setup.theme, setup.style, setup.options);
@@ -126,18 +168,24 @@ function codePointEnds(text: string): number[] {
 	return ends;
 }
 
-function assertStreamRendersFresh(corpus: string, width: number): void {
+/**
+ * Sets every code-point prefix of `corpus` on one warm component, as stream states when `streaming` holds, then
+ * renders the whole corpus in a new component as the settled message. Each render must equal a fresh one with every
+ * cache cleared.
+ */
+function assertStreamRendersFresh(corpus: string, width: number, setup = plain, streaming = false): void {
 	const ends = codePointEnds(corpus);
-	const expected = ends.map((end) => freshLines(corpus.slice(0, end), width, plain));
+	const expected = ends.map((end) => freshLines(corpus.slice(0, end), width, setup));
 	clearRenderCache();
-	const streamed = create("", plain);
+	const streamed = create("", setup);
 	for (const [index, end] of ends.entries()) {
-		streamed.setText(corpus.slice(0, end));
+		streamed.setText(corpus.slice(0, end), streaming);
 		const actual = streamed.render(width);
 		if (!isDeepStrictEqual(actual, expected[index])) {
 			assert.deepStrictEqual(actual, expected[index], `width ${width}: ${JSON.stringify(corpus.slice(0, end))}`);
 		}
 	}
+	assert.deepStrictEqual(create(corpus, setup).render(width), expected.at(-1), `settled at width ${width}`);
 }
 
 /** Documents rendered in order through one warm cache, so later ones meet blocks cached for earlier ones. */
@@ -164,7 +212,38 @@ describe("Markdown block cache", () => {
 			assertStreamRendersFresh(REFERENCE_BLOCKS, width);
 			assertStreamRendersFresh(INLINE_TAG_BLOCKS, width);
 		});
+
+		it(`renders highlighted stream states and their settled message at width ${width} exactly as fresh renders`, () => {
+			// The definition turns the block cache off, so closed fences are reused through the highlight cache alone.
+			const uncachedBlocks = `[docs]: https://docs.example\n\nSee [docs].\n\n${CODE_BLOCKS}`;
+			for (const corpus of [MIXED_BLOCKS, REFERENCE_BLOCKS, INLINE_TAG_BLOCKS, CODE_BLOCKS, uncachedBlocks]) {
+				assertStreamRendersFresh(corpus, width, highlighted, true);
+			}
+		});
 	}
+
+	it("keeps stream states out of the whole-message and growing-fence caches and stores the settled message", () => {
+		const entries = (): number[] => {
+			const rows = boundedCacheTotals();
+			return ["markdown.render", "markdown.parse", "markdown.content-key", "markdown.highlight"].map(
+				(name) => rows.find((row) => row.name === name)?.entries ?? -1,
+			);
+		};
+		clearRenderCache();
+		const streamed = create("", highlighted);
+		for (const end of codePointEnds(CODE_BLOCKS)) {
+			// Trimmed as the assistant message trims its text, so a stream state never ends in blank space.
+			streamed.setText(CODE_BLOCKS.slice(0, end).trim(), true);
+			streamed.render(80);
+		}
+		// Each fence the stream closed is highlighted once; the unterminated one it still grows is never stored.
+		assert.deepStrictEqual(entries(), [0, 0, 0, 4]);
+		const blockRow = boundedCacheTotals().find((row) => row.name === "markdown.block");
+		assert.ok((blockRow?.entries ?? 0) > 0, "finished blocks of stream states still use the block cache");
+
+		create(CODE_BLOCKS, highlighted).render(80);
+		assert.deepStrictEqual(entries(), [1, 1, 1, 5]);
+	});
 
 	it("renders a block cached before another block type, definition or inline tag exactly as fresh renders", () => {
 		const neighbors = BLOCK_KINDS.flatMap((first) =>
