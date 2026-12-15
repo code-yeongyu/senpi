@@ -41,7 +41,7 @@ class FifoQueue<T> {
 
 // Generic event stream class for async iteration
 export class EventStream<T, R = T> implements AsyncIterable<T> {
-	#queue: OrderedEntry<T>[] = [];
+	#queue: (OrderedEntry<T> | undefined)[] = [];
 	#queueHead = 0;
 	private waiting = new FifoQueue<{
 		resolve: (value: IteratorResult<OrderedEntry<T>>) => void;
@@ -69,7 +69,9 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 	}
 
 	get queue(): T[] {
-		return this.#queue.slice(this.#queueHead).flatMap((entry) => ("event" in entry ? [entry.event] : []));
+		return this.#queue
+			.slice(this.#queueHead)
+			.flatMap((entry) => (entry !== undefined && "event" in entry ? [entry.event] : []));
 	}
 
 	#enqueue(event: OrderedEntry<T>): void {
@@ -81,6 +83,7 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 		if (event === undefined) {
 			throw new Error("EventStream queue underflow");
 		}
+		this.#queue[this.#queueHead] = undefined;
 		this.#queueHead++;
 		if (this.#queueHead > 1024 && this.#queueHead * 2 >= this.#queue.length) {
 			this.#queue = this.#queue.slice(this.#queueHead);
