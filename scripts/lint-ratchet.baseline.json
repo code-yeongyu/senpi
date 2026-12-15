@@ -1389,7 +1389,7 @@
     "typescript/no-explicit-any": 10
   },
   "packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts": {
-    "typescript/no-non-null-assertion": 3
+    "typescript/no-non-null-assertion": 2
   },
   "packages/coding-agent/src/modes/interactive/components/scoped-models-selector.ts": {
     "typescript/no-explicit-any": 4,

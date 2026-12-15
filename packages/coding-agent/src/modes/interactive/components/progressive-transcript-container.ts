@@ -2,8 +2,8 @@ import {
 	type Component,
 	Container,
 	claimFrameRow,
-	copyLineSources,
 	currentRenderRevision,
+	deferLineSources,
 	dispatchMouseEvent,
 	frameMode,
 	frameScrollbackRows,
@@ -101,7 +101,19 @@ type RenderKey = {
 	readonly generation: number;
 };
 
-type CachedChildRender = RenderKey & { readonly revision: number; readonly lines: readonly string[] };
+/** `frame` is the paint (`paintCount`) the lines were rendered in: a later paint reuses them, the same paint made them. */
+type CachedChildRender = RenderKey & {
+	readonly revision: number;
+	readonly lines: readonly string[];
+	readonly frame: number;
+};
+
+/** A child's lines for this frame; `reusedLines` when they are the lines an earlier frame or warm pass produced. */
+type ChildRender = {
+	readonly lines: readonly string[];
+	readonly revision: number | undefined;
+	readonly reusedLines: boolean;
+};
 
 /** Display child index ranges `[first, last)` a fullscreen frame keeps real; every other revisioned child is reserved. */
 type RetainedRanges = readonly (readonly [first: number, last: number])[];
@@ -119,10 +131,16 @@ type StablePrefix = RenderKey & {
 	readonly children: readonly Component[];
 	readonly revisions: readonly number[];
 	readonly heights: readonly number[];
+	/** The arrays `lines` was joined from, one per child, in order. */
+	readonly chunks: readonly (readonly string[])[];
 	readonly lines: readonly string[];
 };
 
-type PaintedLayout = { readonly width: number; readonly children: readonly Component[]; readonly heights: number[] };
+/** The children a frame painted, in the runs it painted them in (marker slot, stable prefix, tail), with their rows. */
+type PaintedLayout = {
+	readonly width: number;
+	readonly runs: readonly { readonly children: readonly Component[]; readonly heights: readonly number[] }[];
+};
 
 function sameKey(left: RenderKey, right: RenderKey): boolean {
 	return (
@@ -136,12 +154,34 @@ function isRetained(ranges: RetainedRanges | undefined, index: number): boolean 
 	return false;
 }
 
-function sameRanges(left: RetainedRanges | undefined, right: RetainedRanges | undefined): boolean {
-	if (left === undefined || right === undefined) return left === right;
-	return (
-		left.length === right.length &&
-		left.every(([first, last], index) => first === right[index]?.[0] && last === right[index]?.[1])
-	);
+/** The first index in `[from, to)` that one of the two retained sets keeps real and the other does not; `to` when none. */
+function firstRetentionChange(
+	left: RetainedRanges | undefined,
+	right: RetainedRanges | undefined,
+	from: number,
+	to: number,
+): number {
+	if (left === right) return to;
+	// Retention only changes at a range boundary, so the boundaries inside `[from, to)` are the only indices to test.
+	const boundaries = [from];
+	for (const ranges of [left, right]) for (const [first, last] of ranges ?? []) boundaries.push(first, last);
+	boundaries.sort((a, b) => a - b);
+	for (const index of boundaries) {
+		if (index >= from && index < to && isRetained(left, index) !== isRetained(right, index)) return index;
+	}
+	return to;
+}
+
+/** Row where each child of `heights` starts, then the rows they hold together (`heights.length + 1` entries). */
+function cumulativeTops(heights: readonly number[]): number[] {
+	const tops = new Array<number>(heights.length + 1);
+	let rows = 0;
+	for (let index = 0; index < heights.length; index++) {
+		tops[index] = rows;
+		rows += heights[index] ?? 0;
+	}
+	tops[heights.length] = rows;
+	return tops;
 }
 
 /**
@@ -191,6 +231,8 @@ export class ProgressiveTranscriptContainer extends Container {
 
 	/** Width of the last painted frame, reused to warm the head at the real render width. */
 	private lastRenderWidth: number | undefined;
+	/** Counts paints; a cached child render from an earlier paint is one the frame reuses (see `renderRange`). */
+	private paintCount = 0;
 
 	private readonly childRenders = new WeakMap<Component, CachedChildRender>();
 	/** Last painted output and frame row of each live child, for rows already in native scrollback. */
@@ -201,6 +243,20 @@ export class ProgressiveTranscriptContainer extends Container {
 	/** Bumped by `invalidate()` (theme change): every cached render from before is stale. */
 	private generation = 0;
 	private stablePrefix: StablePrefix | undefined;
+	/**
+	 * Leading children of each stable prefix the current paint finds unchanged (see `keptPrefixChildren`), kept with the
+	 * prefix so a count never keeps a replaced prefix, and every render it joined, alive.
+	 */
+	private readonly keptCounts = new WeakMap<
+		StablePrefix,
+		{ readonly paint: number; readonly from: number; readonly to: number; readonly kept: number }
+	>();
+	/** Row of each child of a stable prefix, measured once per prefix (see `cumulativeTops`). */
+	private readonly prefixTops = new WeakMap<StablePrefix, number[]>();
+	/** The last painted output and the arrays it joined: a paint of the same arrays returns it again. */
+	private paintedOutput: { readonly parts: readonly (readonly string[])[]; readonly output: string[] } | undefined;
+	/** The marker row as its own array, kept while its text is unchanged so a paint can return the same output. */
+	private markerLines: readonly string[] = [];
 	private paintedLayout: PaintedLayout | undefined;
 	private readonly historyMarker: (hidden: number) => string;
 	/**
@@ -251,6 +307,7 @@ export class ProgressiveTranscriptContainer extends Container {
 	}
 
 	override render(width: number): string[] {
+		this.paintCount++;
 		this.lastRenderWidth = width;
 		const frameRow = claimFrameRow(this);
 		const total = this.children.length;
@@ -364,6 +421,12 @@ export class ProgressiveTranscriptContainer extends Container {
 		const total = this.children.length;
 		const budget = mainScreenHistoryLines();
 		let start = Math.min(this.historyStart, total);
+		const rows = this.rowsFromPrefix(start, total, key);
+		if (rows !== undefined && rows <= budget * HISTORY_SLACK) {
+			// Every row from the window's top fits the slack: the walk below would end at `start` with no move.
+			this.historyStart = start;
+			return start;
+		}
 		let lines = 0;
 		let index = total;
 		while (index > start && lines <= budget * HISTORY_SLACK) {
@@ -385,6 +448,60 @@ export class ProgressiveTranscriptContainer extends Container {
 		if (start > this.historyStart) this.releaseRenders(this.historyStart, start);
 		this.historyStart = start;
 		return start;
+	}
+
+	/**
+	 * Rows of children `[from, to)` while the stable prefix starts at `from` and keeps some of its children: their rows
+	 * as painted, plus the measured rows of the children after them, walked from the end like `keptHistoryStart`.
+	 * `undefined` without such a prefix, and at a dormant run, which is never measured.
+	 */
+	private rowsFromPrefix(from: number, to: number, key: RenderKey): number | undefined {
+		const prefix = this.stablePrefix;
+		if (prefix === undefined || prefix.from !== from) return undefined;
+		const kept = this.keptPrefixChildren(from, to, key);
+		if (kept === 0) return undefined;
+		let rows = this.topsOf(prefix)[kept] ?? 0;
+		for (let index = to - 1; index >= from + kept; index--) {
+			const child = this.children[index];
+			if (child === undefined) continue;
+			if (child instanceof DormantTranscriptRun) return undefined;
+			rows += this.heightOf(child, key);
+		}
+		return rows;
+	}
+
+	/** {@link cumulativeTops} of `prefix`, measured the first time a paint asks for it. */
+	private topsOf(prefix: StablePrefix): number[] {
+		let tops = this.prefixTops.get(prefix);
+		if (tops === undefined) {
+			tops = cumulativeTops(prefix.heights);
+			this.prefixTops.set(prefix, tops);
+		}
+		return tops;
+	}
+
+	/**
+	 * How many leading children of the stable prefix are still the same objects at the same revisions for a paint of
+	 * `[from, to)` under `key`; 0 when no prefix applies. While the render revision clock has not moved no revisioned
+	 * component changed, so only identities are compared. Counted once per paint: the window, the fullscreen ranges and
+	 * the render all read it, and a paint renders none of the prefix's children.
+	 */
+	private keptPrefixChildren(from: number, to: number, key: RenderKey): number {
+		const prefix = this.stablePrefix;
+		if (prefix === undefined || prefix.from !== from || !sameKey(prefix, key)) return 0;
+		const cached = this.keptCounts.get(prefix);
+		if (cached?.paint === this.paintCount && cached.from === from && cached.to === to) return cached.kept;
+		const clockUnchanged = prefix.clock === currentRenderRevision();
+		const limit = Math.min(prefix.children.length, to - from);
+		let kept = 0;
+		while (kept < limit) {
+			const child = this.children[from + kept];
+			if (child !== prefix.children[kept]) break;
+			if (!clockUnchanged && child.getRenderRevision?.() !== prefix.revisions[kept]) break;
+			kept++;
+		}
+		this.keptCounts.set(prefix, { paint: this.paintCount, from, to, kept });
+		return kept;
 	}
 
 	/**
@@ -476,14 +593,20 @@ export class ProgressiveTranscriptContainer extends Container {
 		view: TranscriptViewport,
 	): RetainedRanges | undefined {
 		if (view.keep === "all" || view.height <= 0) return undefined;
-		const tops = new Array<number>(total - from + 1);
-		let rows = 0;
-		for (let index = from; index < total; index++) {
-			tops[index - from] = rows;
+		// The kept prefix's rows are known from its paint; only the children after it are measured.
+		const prefix = this.stablePrefix;
+		const kept = this.keptPrefixChildren(from, total, key);
+		const keptTops = prefix !== undefined && kept > 0 ? this.topsOf(prefix) : [0];
+		let rows = keptTops[kept] ?? 0;
+		const tailTops: number[] = [];
+		for (let index = from + kept; index < total; index++) {
+			tailTops.push(rows);
 			const child = this.children[index];
 			if (child !== undefined) rows += this.heightOf(child, key);
 		}
-		tops[total - from] = rows;
+		tailTops.push(rows);
+		const topAt = (index: number): number =>
+			index <= kept ? (keptTops[index] ?? 0) : (tailTops[index - kept] ?? rows);
 		const maxTop = Math.max(0, frameRow + rows - view.height);
 		const top = view.followingEnd ? maxTop : Math.min(Math.max(0, view.scrollTop), maxTop);
 		const margin = RETENTION_SCREENS * view.height;
@@ -498,7 +621,7 @@ export class ProgressiveTranscriptContainer extends Container {
 			let high = total - from;
 			while (low < high) {
 				const middle = (low + high) >> 1;
-				if ((tops[middle + 1] ?? rows) <= row) low = middle + 1;
+				if (topAt(middle + 1) <= row) low = middle + 1;
 				else high = middle;
 			}
 			return from + low;
@@ -581,13 +704,14 @@ export class ProgressiveTranscriptContainer extends Container {
 		if (layout?.width !== event.width) return undefined;
 		if (event.y < 0 || event.y >= event.height) return undefined;
 		let childY = 0;
-		for (let index = 0; index < layout.children.length; index++) {
-			const child = layout.children[index]!;
-			const height = layout.heights[index] ?? 0;
-			if (event.y >= childY && event.y < childY + height) {
-				return dispatchMouseEvent(child, { ...event, y: event.y - childY, height });
+		for (const run of layout.runs) {
+			for (const [index, child] of run.children.entries()) {
+				const height = run.heights[index] ?? 0;
+				if (event.y >= childY && event.y < childY + height) {
+					return dispatchMouseEvent(child, { ...event, y: event.y - childY, height });
+				}
+				childY += height;
 			}
-			childY += height;
 		}
 		return undefined;
 	}
@@ -647,7 +771,9 @@ export class ProgressiveTranscriptContainer extends Container {
 	/**
 	 * Render children `[from, to)`. A child that reports a render revision is rendered once per
 	 * (width, capabilities, theme generation, revision) and its lines are reused afterwards; the
-	 * leading run of such children is reused as one joined block while it is unchanged. Children
+	 * leading run of such children is reused as one joined block while it is unchanged. A child joins
+	 * that block only once a frame reuses its lines: one that just changed (a streaming message) is
+	 * likely to change again, and joining it would copy the whole block on every change. Children
 	 * without a revision (streaming, animating, unknown) render every frame exactly as before.
 	 * Outside `retained` (fullscreen, far from the viewport) a revisioned child paints reserved rows instead. A painted
 	 * range starts with `marker` as its own line when one is given.
@@ -666,28 +792,37 @@ export class ProgressiveTranscriptContainer extends Container {
 		const trackScrollback = frameRow !== undefined && frameMode() === "regular";
 		const scrollbackRows = trackScrollback ? frameScrollbackRows() : 0;
 		const reused = painted ? this.reusablePrefix(from, to, key, retained) : undefined;
-		const prefixChildren: Component[] = reused ? [...reused.children] : [];
-		const prefixRevisions: number[] = reused ? [...reused.revisions] : [];
-		const prefixHeights: number[] = reused ? [...reused.heights] : [];
-		const prefixChunks: (readonly string[])[] = reused ? [reused.lines] : [];
+		// The reused prefix's arrays are never changed once published: they are shared until a child joins the prefix.
+		let prefixChildren: readonly Component[] = reused?.children ?? [];
+		let prefixRevisions: readonly number[] = reused?.revisions ?? [];
+		let prefixHeights: readonly number[] = reused?.heights ?? [];
+		const joined: { children: Component[]; revisions: number[]; heights: number[]; chunks: (readonly string[])[] } = {
+			children: [],
+			revisions: [],
+			heights: [],
+			chunks: [],
+		};
 		const tailChunks: (readonly string[])[] = [];
 		const tailChildren: Component[] = [];
 		const tailHeights: number[] = [];
 		let prefixOpen = true;
+		// Lines a revisioned child rendered in an earlier paint never change; any other child's array may (see `joinPainted`).
+		let cachedOnly = true;
 		let row = frameRow === undefined ? undefined : frameRow + (reused?.lines.length ?? 0);
 		for (let index = from + prefixChildren.length; index < to; index++) {
 			const child = this.children[index];
 			if (child === undefined) continue;
-			const { lines, revision } = isRetained(retained, index)
+			const { lines, revision, reusedLines } = isRetained(retained, index)
 				? this.renderChild(child, key, trackScrollback ? row : undefined, scrollbackRows, row)
 				: this.reservedChild(child, key, row, scrollbackRows, trackScrollback);
 			this.childHeights.set(child, { ...key, height: lines.length, revision });
 			if (row !== undefined) row += lines.length;
-			if (prefixOpen && revision !== undefined) {
-				prefixChildren.push(child);
-				prefixRevisions.push(revision);
-				prefixHeights.push(lines.length);
-				prefixChunks.push(lines);
+			cachedOnly &&= reusedLines && revision !== undefined;
+			if (prefixOpen && revision !== undefined && (reusedLines || !painted)) {
+				joined.children.push(child);
+				joined.revisions.push(revision);
+				joined.heights.push(lines.length);
+				joined.chunks.push(lines);
 				continue;
 			}
 			prefixOpen = false;
@@ -695,11 +830,20 @@ export class ProgressiveTranscriptContainer extends Container {
 			tailHeights.push(lines.length);
 			tailChunks.push(lines);
 		}
-		if (!painted) return joinLineArrays([...prefixChunks, ...tailChunks]);
+		if (!painted) return joinLineArrays([...joined.chunks, ...tailChunks]);
 
-		// Always an array this container made, which it never changes, so it can be published as unchanged rows.
+		let prefixChunks: readonly (readonly string[])[] = reused?.chunks ?? [];
+		if (joined.children.length > 0) {
+			prefixChildren = [...prefixChildren, ...joined.children];
+			prefixRevisions = [...prefixRevisions, ...joined.revisions];
+			prefixHeights = [...prefixHeights, ...joined.heights];
+			prefixChunks = [...prefixChunks, ...joined.chunks];
+		}
+		// Always an array this container made, which it never changes, so it can be published as unchanged rows. It is
+		// joined from the children's own arrays, never from an earlier prefix's lines: a join keeps what it was joined from
+		// until something reads its line sources, so joining an earlier prefix would keep every earlier one alive.
 		const prefixLines =
-			reused !== undefined && prefixChunks.length === 1 ? reused.lines : joinLineArrays(prefixChunks);
+			reused !== undefined && joined.children.length === 0 ? reused.lines : joinLineArrays(prefixChunks);
 		this.stablePrefix = {
 			...key,
 			clock: currentRenderRevision(),
@@ -708,25 +852,42 @@ export class ProgressiveTranscriptContainer extends Container {
 			children: prefixChildren,
 			revisions: prefixRevisions,
 			heights: prefixHeights,
+			chunks: prefixChunks,
 			lines: prefixLines,
 		};
+		const prefixRun = { children: prefixChildren, heights: prefixHeights };
+		const tailRun = { children: tailChildren, heights: tailHeights };
 		if (marker === undefined) {
-			this.paintedLayout = {
-				width,
-				children: [...prefixChildren, ...tailChildren],
-				heights: [...prefixHeights, ...tailHeights],
-			};
-			const output = joinLineArrays([prefixLines, ...tailChunks]);
+			this.paintedLayout = { width, runs: [prefixRun, tailRun] };
+			const output = this.joinPainted([prefixLines, ...tailChunks], cachedOnly);
 			publishStableRows(output, prefixLines, 0);
 			return output;
 		}
-		this.paintedLayout = {
-			width,
-			children: [HISTORY_MARKER_SLOT, ...prefixChildren, ...tailChildren],
-			heights: [1, ...prefixHeights, ...tailHeights],
-		};
-		const output = joinLineArrays([[marker], prefixLines, ...tailChunks]);
+		this.paintedLayout = { width, runs: [MARKER_RUN, prefixRun, tailRun] };
+		if (this.markerLines[0] !== marker) this.markerLines = [marker];
+		const output = this.joinPainted([this.markerLines, prefixLines, ...tailChunks], cachedOnly);
 		publishStableRows(output, prefixLines, 1);
+		return output;
+	}
+
+	/**
+	 * The painted output: the arrays joined in order. A frame that paints the same arrays, all of them cached (`cachedOnly`:
+	 * nothing in the range rendered), gets the same output, which nothing changes once published, instead of a fresh copy
+	 * of every row. A child without a revision may return the array it returned before with new rows in it, so a frame
+	 * that rendered one always joins again.
+	 */
+	private joinPainted(parts: (readonly string[])[], cachedOnly: boolean): string[] {
+		const last = this.paintedOutput;
+		if (
+			cachedOnly &&
+			last !== undefined &&
+			last.parts.length === parts.length &&
+			last.parts.every((part, index) => part === parts[index])
+		) {
+			return last.output;
+		}
+		const output = joinLineArrays(parts);
+		this.paintedOutput = { parts, output };
 		return output;
 	}
 
@@ -740,19 +901,19 @@ export class ProgressiveTranscriptContainer extends Container {
 		row: number | undefined,
 		scrollbackRows: number,
 		trackScrollback: boolean,
-	): { lines: readonly string[]; revision: number | undefined } {
+	): ChildRender {
 		const revision = child.getRenderRevision?.();
 		if (revision === undefined)
 			return this.renderChild(child, key, trackScrollback ? row : undefined, scrollbackRows, row);
 		const height = this.heightOf(child, key);
 		const zones = this.releasedOutput.get(child)?.zones ?? zonePrefixesOf(this.childRenders.get(child)?.lines ?? []);
-		return { lines: reservedRows(height, zones), revision: child.getRenderRevision?.() };
+		return { lines: reservedRows(height, zones), revision: child.getRenderRevision?.(), reusedLines: true };
 	}
 
 	/**
-	 * The longest leading part of last frame's stable prefix whose children are still the same objects
-	 * at the same revisions. While the render revision clock has not moved no revisioned component
-	 * changed, so only identities are compared.
+	 * The longest leading part of last frame's stable prefix whose children are still the same objects at the same
+	 * revisions (`keptPrefixChildren`) and keep their retention: a child real under both the painted and the current
+	 * fullscreen ranges, or reserved under both, paints the same rows, so ranges that moved elsewhere keep the prefix.
 	 */
 	private reusablePrefix(
 		from: number,
@@ -761,35 +922,20 @@ export class ProgressiveTranscriptContainer extends Container {
 		retained: RetainedRanges | undefined,
 	): StablePrefix | undefined {
 		const prefix = this.stablePrefix;
-		if (
-			prefix === undefined ||
-			prefix.from !== from ||
-			prefix.width !== key.width ||
-			prefix.capabilities !== key.capabilities ||
-			prefix.generation !== key.generation ||
-			!sameRanges(prefix.retained, retained)
-		) {
-			return undefined;
-		}
-		const clockUnchanged = prefix.clock === currentRenderRevision();
-		const limit = Math.min(prefix.children.length, to - from);
-		let kept = 0;
-		while (kept < limit) {
-			const child = this.children[from + kept];
-			if (child !== prefix.children[kept]) break;
-			if (!clockUnchanged && child.getRenderRevision?.() !== prefix.revisions[kept]) break;
-			kept++;
-		}
+		if (prefix === undefined) return undefined;
+		const unchanged = this.keptPrefixChildren(from, to, key);
+		const kept = firstRetentionChange(prefix.retained, retained, from, from + unchanged) - from;
 		if (kept === prefix.children.length) return prefix;
 		if (kept === 0) return undefined;
-		let keptLines = 0;
-		for (let index = 0; index < kept; index++) keptLines += prefix.heights[index] ?? 0;
+		const keptLines = this.topsOf(prefix)[kept] ?? 0;
+		const chunks = prefix.chunks.slice(0, kept);
 		return {
 			...prefix,
 			children: prefix.children.slice(0, kept),
 			revisions: prefix.revisions.slice(0, kept),
 			heights: prefix.heights.slice(0, kept),
-			lines: copyLineSources(prefix.lines, prefix.lines.slice(0, keptLines)),
+			chunks,
+			lines: deferLineSources(chunks, prefix.lines.slice(0, keptLines)),
 		};
 	}
 
@@ -803,7 +949,7 @@ export class ProgressiveTranscriptContainer extends Container {
 		row: number | undefined,
 		scrollbackRows: number,
 		frameRow: number | undefined = row,
-	): { lines: readonly string[]; revision: number | undefined } {
+	): ChildRender {
 		const revision = child.getRenderRevision?.();
 		const scrolled = revision === undefined && row !== undefined ? this.scrolledLiveRows.get(child) : undefined;
 		if (
@@ -816,7 +962,7 @@ export class ProgressiveTranscriptContainer extends Container {
 		) {
 			// Native scrollback cannot be repainted in place: changing a row there replays the whole
 			// transcript. A live child that scrolled out entirely keeps the rows the terminal shows.
-			return { lines: scrolled.lines, revision: undefined };
+			return { lines: scrolled.lines, revision: undefined, reusedLines: true };
 		}
 		if (revision !== undefined) {
 			const cached = this.childRenders.get(child);
@@ -827,7 +973,7 @@ export class ProgressiveTranscriptContainer extends Container {
 				cached.capabilities === key.capabilities &&
 				cached.generation === key.generation
 			) {
-				return { lines: cached.lines, revision };
+				return { lines: cached.lines, revision, reusedLines: cached.frame !== this.paintCount };
 			}
 		}
 		let lines: string[];
@@ -835,17 +981,17 @@ export class ProgressiveTranscriptContainer extends Container {
 			lines = renderAtFrameRow(child, key.width, frameRow);
 		} catch {
 			const componentName = child.constructor.name || "AnonymousComponent";
-			return { lines: [`[render error: ${componentName}]`], revision: undefined };
+			return { lines: [`[render error: ${componentName}]`], revision: undefined, reusedLines: false };
 		}
 		this.releasedOutput.delete(child);
 		// Read the revision again: a component may settle lazily inside render (ThemedText rebuilds there).
 		const settled = child.getRenderRevision?.();
 		if (settled === undefined) {
 			if (row !== undefined) this.scrolledLiveRows.set(child, { ...key, row, lines });
-			return { lines, revision: undefined };
+			return { lines, revision: undefined, reusedLines: false };
 		}
-		this.childRenders.set(child, { ...key, revision: settled, lines });
-		return { lines, revision: settled };
+		this.childRenders.set(child, { ...key, revision: settled, lines, frame: this.paintCount });
+		return { lines, revision: settled, reusedLines: false };
 	}
 
 	private scheduleHydration(): void {
@@ -935,3 +1081,4 @@ export class ProgressiveTranscriptContainer extends Container {
 
 /** Placeholder for the marker row in the painted mouse layout; it handles no events. */
 const HISTORY_MARKER_SLOT: Component = { render: () => [], invalidate: () => {} };
+const MARKER_RUN = { children: [HISTORY_MARKER_SLOT], heights: [1] } as const;

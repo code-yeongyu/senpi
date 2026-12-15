@@ -8409,6 +8409,10 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts#MARKER_RUN": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
+		},
 		"packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts#PENDING_FIRST_PAINT": {
 			"class": "constant",
 			"reason": "value computed or aliased at load; never written after load"
