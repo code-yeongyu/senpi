@@ -224,11 +224,17 @@ export async function lockWithLossHandling(path: string, options: FileLockOption
  * machine suspends); on release that holder then leaves the new holder's lock in place instead of removing it by path.
  * proper-lockfile's sync adapter runs every fs call through the `Sync` variant, so the owner check is `rmdirSync`.
  */
-export function lockSyncOwnerChecked(path: string, options: lockfile.LockOptions = {}): () => void {
+type StoreRelease = (() => void) & { readonly target?: string };
+
+export function lockSyncOwnerChecked(path: string, options: lockfile.LockOptions = {}): StoreRelease {
 	let ownerToken: string | undefined;
 	const baseFs = (options as { fs?: LockFs }).fs ?? nodeFs;
-	const release = lockfile.lockSync(path, {
+	// Resolve once, before acquisition. The owner token and dependent locks must
+	// use the same resource even when the caller opened through a symlink.
+	const target = options.realpath === false ? resolve(path) : baseFs.realpathSync(path);
+	const release = lockfile.lockSync(target, {
 		...options,
+		realpath: false,
 		fs: ownerCheckedFs(
 			baseFs,
 			() => ownerToken,
@@ -240,16 +246,14 @@ export function lockSyncOwnerChecked(path: string, options: lockfile.LockOptions
 		),
 	});
 	try {
-		// The same directory the library locked, canonicalised as lockWithLossHandling does.
-		const canonical = { realpath: true, ...options }.realpath;
-		const lockDir = options.lockfilePath ?? `${canonical ? nodeFs.realpathSync(path) : resolve(path)}.lock`;
+		const lockDir = options.lockfilePath ?? `${target}.lock`;
 		const token = randomBytes(16).toString("hex");
 		nodeFs.writeFileSync(`${lockDir}.owner`, token, { mode: 0o600 });
 		ownerToken = token;
 	} catch {
 		// No token: release falls back to the library's plain removal, never worse than before.
 	}
-	return release;
+	return Object.assign(release, { target });
 }
 
 function removeOwnerToken(dir: string, unlink: typeof nodeFs.unlinkSync): void {
@@ -260,8 +264,8 @@ function removeOwnerToken(dir: string, unlink: typeof nodeFs.unlinkSync): void {
 	}
 }
 
-type StoreOptions = lockfile.LockOptions & { realpath: false };
-type StoreLock = (path: string, options: StoreOptions) => () => void;
+type StoreOptions = lockfile.LockOptions & { realpath: boolean };
+type StoreLock = (path: string, options: StoreOptions) => StoreRelease;
 interface SessionStoreLocks {
 	run<T>(task: () => Promise<T>): Promise<T>;
 	current(): StoreLock | undefined;
@@ -287,23 +291,31 @@ export function withSessionStoreLocks<T>(task: () => Promise<T>): Promise<T> {
 	return realmRegistry(SESSION_STORE_LOCKS, createSessionStoreLocks, isSessionStoreLocks).run(task);
 }
 
-export function lockStoreSync(path: string, options: StoreOptions): () => void {
+export function lockStoreSync(path: string, options: StoreOptions): StoreRelease {
 	const acquire = realmRegistryLookup(SESSION_STORE_LOCKS, isSessionStoreLocks)?.current() ?? lockSyncOwnerChecked;
 	return acquire(path, options);
 }
 
-function lockSessionStore(path: string, options: StoreOptions): () => void {
+function lockSessionStore(path: string, options: StoreOptions): StoreRelease {
 	// The library keys its heartbeat and release by the resource, even with an
 	// explicit lockfilePath. Trust and hook state share a parent, but not a lock.
 	const dir = options.lockfilePath ? resolve(options.lockfilePath) : `${resolve(path)}.lock`;
 	const adapter = sessionLockFs(nodeFs);
-	const release = lockfile.lockSync(dir, { ...options, lockfilePath: dir, fs: adapter.fs });
-	adapter.acquired();
-	return release;
+	const release = options.realpath
+		? lockfile.lockSync(path, { ...options, fs: adapter.fs })
+		: lockfile.lockSync(dir, { ...options, lockfilePath: dir, fs: adapter.fs });
+	const lockedDir = adapter.acquired();
+	if (!options.realpath) return release;
+	if (!lockedDir?.endsWith(".lock")) {
+		release();
+		throw new Error("Cannot establish canonical session lock identity");
+	}
+	return Object.assign(release, { target: lockedDir.slice(0, -".lock".length) });
 }
 
 function sessionLockFs(base: LockFs) {
 	let held = false;
+	let ownerDir: string | undefined;
 	let owner: nodeFs.BigIntStats | undefined;
 	let mtimeNs: bigint | undefined;
 	return {
@@ -312,6 +324,7 @@ function sessionLockFs(base: LockFs) {
 			// probe, even when acquisition first inspected a stale lock.
 			held = true;
 			mtimeNs = owner?.mtimeNs;
+			return ownerDir;
 		},
 		fs: {
 			...base,
@@ -320,6 +333,7 @@ function sessionLockFs(base: LockFs) {
 				// stats truncate the timestamp and can falsely report a lost millisecond.
 				if (held) return base.statSync(dir);
 				owner = base.statSync(dir, { bigint: true });
+				ownerDir = dir;
 				return owner;
 			},
 			utimesSync(dir: string, atime: Date, mtime: Date) {

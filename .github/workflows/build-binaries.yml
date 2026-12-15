@@ -8,6 +8,16 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: 'macOS runner for this run only (empty: the SENPI_MACOS_RUNNER repository variable, else macos-latest)'
+        required: false
+        type: string
+        default: ''
+      windows_runner:
+        description: 'Windows runner for this run only (empty: the SENPI_WINDOWS_RUNNER repository variable, else windows-latest)'
+        required: false
+        type: string
+        default: ''
       tag:
         description: 'Tag to build (e.g., v0.12.0)'
         required: true
@@ -51,6 +61,8 @@ jobs:
     # only from a tag push or a dispatch, never from a pull request. The npm publish stays on GitHub's runners
     # (publish-npm.yml), where npm's trusted publishing works.
     runs-on: instabox-large
+    # 1.6-3.4 min on instabox-large (runs 49298027262, 49287071499, 49256404771): twice the slowest plus setup slack.
+    timeout-minutes: 20
     permissions:
       contents: read
     env:
@@ -68,7 +80,7 @@ jobs:
         with:
           # Cross-compilation downloads target executables matching the running Bun
           # release. Canary can advance before those target artifacts are published.
-          bun-version: '1.4.4'
+          bun-version: '1.4.5'
 
       - name: Report Bun compiler version
         run: bun --version
@@ -151,9 +163,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The Ubuntu row runs on InstaBox like build; the row value (and so the job name release-finalize.mjs reads) stays
+  # ubuntu-latest. Windows has no InstaBox runner (senpi#7894).
   smoke-test-binaries:
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'ubuntu-latest' && 'instabox-small' || matrix.runner == 'macos-latest' && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) || matrix.runner == 'windows-latest' && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || matrix.runner }}
     needs: build
+    # A smoke row works for 0.1-1.1 min (runs 49298027262, 49287071499); the cap covers the archive download.
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -222,12 +238,18 @@ jobs:
           "${{ steps.binary.outputs.binary }}" --help
           "${{ steps.binary.outputs.binary }}" --version
 
+  # stage-github-release, publish-npm and finalize-release run on InstaBox like build (same trigger rule): on the
+  # hosted pool each of them waited up to 20-39 minutes per release while build started in seconds. They hold only
+  # this run's GITHUB_TOKEN with the permissions below and no OIDC grant; npm itself publishes from publish-npm.yml.
+  # senpi#3457: staging uploads the private draft beside the smoke matrix instead of after it (the upload took 4.6 min
+  # after a macOS smoke that finished at 10.7 min, run 49298027262). The draft goes public only from
+  # scripts/release-finalize.mjs, which waits for every smoke row and publishes only when all of them passed.
   stage-github-release:
-    runs-on: ubuntu-latest
-    needs:
-      - build
-      - smoke-test-binaries
+    runs-on: instabox-small
+    needs: build
     if: ${{ inputs.dry_run != true }}
+    # The upload of nine assets took 4.6 min (run 49298027262); a stalled upload fails within the cap.
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: write
@@ -324,7 +346,7 @@ jobs:
   # whichever of finalize-release (below) and the publish run's
   # finalize-github-release job sees both halves done finishes the release.
   publish-npm:
-    runs-on: ubuntu-latest
+    runs-on: instabox-small
     needs: build
     if: ${{ inputs.dry_run != true }}
     timeout-minutes: 15
@@ -391,7 +413,7 @@ jobs:
   # it leaves all of that to the publish run's finalize-github-release job, which runs the same script once npm is
   # done. The shared concurrency group runs the two one at a time, and every action is idempotent.
   finalize-release:
-    runs-on: ubuntu-latest
+    runs-on: instabox-small
     needs:
       - build
       - smoke-test-binaries

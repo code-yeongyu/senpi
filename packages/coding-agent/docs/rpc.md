@@ -1669,6 +1669,16 @@ run - the wire protocol, attachment semantics and lifecycle windows are identica
 session is not isolated from the host: a session that blocks the event loop blocks every other session, and there is
 no per-session opening deadline like the worker runtime's 30-second budget.
 
+The in-process host checks idle sessions and drains a generation using the open handles and transcript paths
+in its registry. These checks do not build `list_sessions` responses or resolve every transcript path on each
+tick. The host still checks for removed transcript directories asynchronously before it closes an orphaned session.
+
+On an in-process host, sessions opened with `kind: "worker"` can share a global or extension
+stdio MCP server that depends on the working directory. The worker directories and resolved
+launch settings must match. Session-specific inputs stay private. Closing a worker releases
+its lease; the host handles reconnects and closes remaining transports on shutdown.
+This is separate from `--session-runtime worker`, which runs sessions in different isolates.
+
 What an in-process session costs is memory and host accounting, never an admission decision - but that cost is
 linear, not flat. Measured on one socket host with the default builtins: about **one OS thread, two file descriptors
 and 5-8 MB of RSS per open session**, with no plateau. At 1,000 concurrent sessions on one host the process went
@@ -1793,7 +1803,11 @@ The supervisor closes admission synchronously when shutdown or a drain begins,
 including owner-expiry shutdown. It keeps answering protocol probes while waiting
 for its child to exit, even if the child no longer responds. `senpi host status`
 and `status --all` expose the same `lifecycle` field (`null` for an older or
-unreachable host). A connection made after stopping began is answered two reads:
+unreachable host). They report `restoring` instead of `ready` while `list_sessions`
+reports pending inherited sessions or a draining predecessor. If the listing does
+not answer, status uses `restoring: true` from `get_protocol_info` instead. This
+field is absent outside takeover. The successor still accepts work for live sessions
+during restore. A connection made after stopping began is answered two reads:
 `get_protocol_info` (`lifecycle: "stopping"`) and `list_sessions`, which the
 supervisor reads from its child over the link it opened at startup, so a stop
 decision sees the sessions a draining host still holds (senpi#7132). Every other
@@ -3558,6 +3572,10 @@ confirmed the policy the change produces. Refusals: `invalid_telemetry_consent` 
 
 #### Session retirement (`session_retirement`)
 
+After the final attachment closes, the host queues the terminal status and close reply before
+discarding the handle's in-memory status. Closing one of several attachments keeps that status
+available to the others. Discarding a handle does not retire its transcript.
+
 Retirement is always explicit. `close_session` with `retire: true` retires a disk-backed session when
 that close is its final one; a plain `close_session` does not, and the closed session still reopens
 from its file with a plain `open_session`. A detach, idle park, host stop, or `release_session` never
@@ -3947,14 +3965,19 @@ predate the field ignore it.
 An attached connection whose sessions on the host have ALL closed stops keeping it open (oh-my-openagent#14272): a
 parent that keeps its task-shard connection after its last session there closed no longer keeps a 0-session host
 alive, and the window starts when that session closes. A connection that never held a session still counts as
-before (an ensure's attach hold, a client about to open), as does any connection with an open or a command in flight;
+before (an ensure's attach hold, a client about to open), as does any connection with an open or a non-observing command in flight;
 attaching (the first non-observing line) restarts the window. The supervisor proxies bytes and cannot see sessions, so its observer
 connection sends `{"type": "watch_host_occupancy", "observe": true}` (an observing read with no response) and the
 host answers on that connection with `{"type": "host_occupancy", "holders": <n>}`, the number of attached
 connections that still occupy it, at once and again on every change; the supervisor counts at most that many attached
 clients, plus held observers. Until the host has answered, and while the observer connection is unhealthy, every
 attached client counts, as before. While a supervisor watches, the host's own empty exit stays with the supervisor.
-The owner-death quiescence check still counts every attached client. The supervisor learns about turns through
+The owner-death check uses the same holders. After the last close, marked observing reads on that socket
+do not restart either window. An explicit `hold_host` lease still counts until released or disconnected.
+When the bound owner is gone and the supervisor sees no remaining lease or work, `host status --all`
+shows `reclaimable: true` and `reclaim_reason: "owner_gone"` during the exit grace period. The supervisor
+rechecks ownership and activity before exiting. The report does not authorize `gc` to stop a live process.
+The supervisor learns about turns through
 its observer connection to the host; while that connection is unhealthy it cannot see turns, so it treats activity as
 unknown and keeps the host open as if a turn were running — but only for one idle window, during which it keeps
 reconnecting. An observer that stays unhealthy for longer than the window stops counting as busy, and the connection
@@ -4295,7 +4318,9 @@ What the host does enforce are lifecycle windows, and they only ever return memo
   one, and no later generation reopens it by itself. Every such park stays listed: `list_sessions` gives it a
   `dormant: true` row with its `durableSessionId`, `sessionPath`, `retain_on_disconnect`, the name, archived and Done
   flags the host last recorded, `status: "open"`, `attachments: 0`, `activity: "idle"` and a `sessionId` handle of
-  this host, and no memory, presence or generation fields. A command that brings work naming that handle (an
+  this host, and no memory, presence or generation fields. The row carries `updatedAt` from the transcript's
+  modification time and `createdAt` from its header when available, both in ISO 8601 UTC.
+  A command that brings work naming that handle (an
   `attach_session`, a prompt, steer or follow-up) loads the session first, once however
   many race, and then runs as on a loaded session under the same `sessionId`; `open_session { sessionPath }` loads it
   under that handle too. A `close_session` or `unload_session` targeting the dormant handle removes the park
@@ -5085,6 +5110,11 @@ when the final hold of a non-retained session leaves during a streaming turn, ph
 for settlement. The turn survives even when its original owner disconnected before a temporary
 attacher released. The released hold immediately loses mutation and close authorization.
 A retained session remains live at zero attachments. `close_session` remains the destructive release.
+When the last attachment of a non-retained session leaves by disconnect or `release_attachment`,
+the host sends `session_closed` with reason `last_detach` to matching interactive-session subscribers,
+not to unrelated connections. Matching subscribers receive `session_status` with `status: "closed"`,
+the same reason and zero attachments. This does
+not retire the transcript: `open_session { sessionPath }` can reopen saved history under a new handle.
 An unattached caller cannot release another connection's hold: a connection with no hold on that
 session receives `session_not_attached` with `errorData: { reason: "not_attached" }`. These
 attachment-command refusals carry `reason` only; only the gate refusal below adds `action`.
@@ -6172,7 +6202,33 @@ An optional `effectId` records the switch as an effect: the response adds `effec
 `replayed: true` without switching again, and a refusal also records the receipt as
 `failed`. See [Effects and receipts](#effects-and-receipts).
 
-Response contains the full [Model](#model) object:
+#### Tracked session selection (`session_model_apply_v1`)
+
+Check the capability before sending this variant. A client requiring it must request an engine update if it is missing, not retry a legacy switch. Use a service-issued, non-secret `effectId` and `settingsRevision` (1–128 ASCII letters, digits, `.`, `_`, `:` or `-`, starting with a letter or digit). Do not send credentials, account data or serialized settings. Neither ID is a sequence number.
+
+```json
+{"type":"set_model","sessionId":"rpc-1","scope":"session","provider":"example","modelId":"small","expectedDurableSessionId":"session-uuid","effectId":"request-42","settingsRevision":"revision-x"}
+```
+
+This variant leaves the global default alone. Its RPC response is the effect answer, not a model configuration. `effect.modelRequest` carries the provider, model ID and revision. Subscribe to `effect_status` with effects enabled or read `get_effect_status` with the same ID after reconnecting. A session path lets the host read a parked transcript without reopening it. A missing receipt is **unknown**, not permission to issue a different request. Repeating the exact request replays its receipt; changing the revision or target under that ID returns `effect_id_conflict`.
+
+| Effect | Meaning |
+| --- | --- |
+| `accepted` | Deferred (`turn_active` or `compaction`), or still applying before a disposition is available. |
+| `done` with `applied` | The engine recorded the selection. This does not prove provider sign-in, credential use or a completed turn. |
+| `failed` | The outcome names the refusal, interruption, supersession or failure. A retry with the same ID does not run the selection again. |
+
+The host serializes tracked selections in arrival order per session. A newer request replaces one still waiting for the turn. An interruption does not resume the turn. The service must order submissions and accept a notification as current only if its account, durable session, request ID and opaque revision still match. A replay can describe a previously applied model that is no longer active.
+
+The short-lived CLI uses the same contract:
+
+```text
+senpi host session model <durable-session-id> example/small --effect-id request-42 --settings-revision revision-x --json
+```
+
+The response keeps `requested`, `model`, and `pendingModelSwitch` and includes `durableSessionId` and `receipt` (`effectId`, `settingsRevision`, `status`, and a reason where applicable). Check `receipt.status`, not the process exit code: it can be `applied`, `deferred`, `failed` or `unknown`. Add `--receipt-only` to read the recorded outcome without attaching, opening or resuming a session. That lookup returns null for the two live model fields; it is not a fresh state snapshot. A tracked write requires a loaded session.
+
+The ordinary `set_model` response contains the full [Model](#model) object:
 ```json
 {
   "type": "response",
@@ -7862,7 +7918,7 @@ Events are streamed to stdout as JSON lines during agent operation. Events do no
 | `model_changed` | Active model changed (any source), with the thinking level in force afterwards |
 | `model_change_cancelled` | A held model switch ended without applying: `origin` carries its source and optional `effectId`, `reason` is `superseded`, `context-budget` or `error`, and optional `detail` describes the failure |
 | `service_tier_changed` | Effective service tier or fast-mode state changed |
-| `session_closed` | Multi-session host: a routing handle ended. Optional `reason`: `client_close`, `idle_evicted`, `host_shutdown`, `replaced`, `handoff_parked`, `session_dir_removed`, `released`, `not_persisted`, `error` |
+| `session_closed` | Multi-session host: a routing handle ended. Optional `reason`: `client_close`, `last_detach`, `idle_evicted`, `host_shutdown`, `replaced`, `handoff_parked`, `session_dir_removed`, `released`, `not_persisted`, `error` |
 | `session_parked` | Multi-session host: a retained session was released to disk at the idle window (`sessionId`, `sessionPath`). Replaces `session_closed` for that handle |
 | `session_released` | Headless engine: a quiet takeover let this connection go (`sessionId`, `reason: "taken_over"`); the session runs on for its new holder. Sent to that connection only |
 | `host_stalled` | Multi-session host: the event loop was blocked past `SENPI_RPC_LOOP_LAG_ERROR_MS`, with the drift and the session/tool blamed for it |
@@ -7891,6 +7947,7 @@ When a multi-session host ends a routing handle it may name why:
 | `reason` | When |
 | --- | --- |
 | `client_close` | An attached client sent `close_session` |
+| `last_detach` | The last attachment left a non-retained session. Any saved history remains available to reopen. |
 | `idle_evicted` | The idle sweep ended a session that was not retained |
 | `session_dir_removed` | The session's transcript directory was deleted and nothing can reopen it: the idle sweep ended it because no client held it (whatever the idle window), or a generation handoff drain ended it instead of parking it. No `sessionPath` |
 | `host_shutdown` | The host process is exiting (SIGTERM, idle-exit, empty-host). A retained session on a socket host is parked instead (`session_parked { reason: "host_shutdown" }`) |

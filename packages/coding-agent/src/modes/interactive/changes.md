@@ -1,3 +1,56 @@
+## 2026-12-14 - Time reconciliation after delivery emission (#8704)
+
+### What changed
+- `packages/coding-agent/src/modes/interactive/session-control-wake.ts` separates the emitted edge's wait from its drain pass, even when wakes coalesce.
+
+### Why
+An earlier drain may still be busy when a delivery reaches the transcript.
+
+### Why an extension could not handle it
+Extensions see the pass, not the scheduler queue that precedes it.
+
+### Expected merge conflict zones
+Wake batch creation, disposal and completion.
+
+## 2026-12-14 - Select an unlisted ID explicitly (senpi#8700)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` routes `/model --custom` through `packages/coding-agent/src/modes/interactive/custom-model-command.ts` without fuzzy matching. `--context-window` sets a selection-specific limit.
+- Ordinary selections still pass only the model and origin to `setSessionModel`. Only an explicit effort adds a third argument.
+- `packages/coding-agent/src/modes/interactive/components/model-selector.ts` suggests the command on a miss. `packages/coding-agent/src/modes/interactive/components/footer.ts` marks an estimated window with `~`.
+
+### Why
+
+A user had to restart to switch to a model their provider served but did not list. The first fix passed an extra `undefined` to the session setter on ordinary picks, breaking the existing two-argument contract.
+
+### Why an extension could not handle it
+
+Interactive mode owns the built-in `/model` command, picker and token meter.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` model command, `packages/coding-agent/src/modes/interactive/components/model-selector.ts` empty results and `packages/coding-agent/src/modes/interactive/components/footer.ts` context meter.
+
+## 2026-12-14 - Keep brief thoughts from splitting assistant replies (oh-my-openagent#16798)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/assistant-thinking-run.ts` measures adjacent thinking blocks as one run, including empty timed blocks.
+- `packages/coding-agent/src/modes/interactive/components/assistant-render-descriptors.ts` omits the duration heading for visible runs shorter than a second. When one interrupts text, the renderer shows the thought above the combined Markdown without changing the saved message.
+
+### Why
+
+- Millisecond headings interrupted consecutive tool steps. A brief thought between text fragments also split words and Markdown formatting.
+
+### Why an extension could not handle it
+
+- The built-in assistant component creates these rows for both streaming updates and replay. A message-end handler runs after the live rows have appeared.
+
+### Expected merge conflict zones
+
+- The thinking and text cases in `createAssistantRenderDescriptors`, especially changes to timing and click-to-expand labels.
+
 ## 2026-12-13 - Keep idle TUI roster polls off disk (senpi#8609)
 
 ### What changed

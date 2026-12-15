@@ -17,6 +17,7 @@ export class RecoveryTextProjection {
 	private readonly mask = createRecoveryCodeMask();
 	private activeInvoke = false;
 	private textBuffer = "";
+	private received = "";
 	private sawToolCall = false;
 	private finished = false;
 
@@ -43,6 +44,7 @@ export class RecoveryTextProjection {
 	}
 
 	feed(text: string): boolean {
+		this.received += text;
 		for (let index = 0; index < text.length; index += 1) {
 			const character = text.charAt(index);
 			const options = this.activeInvoke || this.parser.inArguments ? { activeInvoke: true } : undefined;
@@ -52,11 +54,37 @@ export class RecoveryTextProjection {
 		return this.sawToolCall;
 	}
 
+	/** Responses may supply the entire answer, or just its missing tail, at output_item.done. */
+	complete(content: string, source: AssistantMessage): boolean {
+		if (content.startsWith(this.received)) {
+			this.feed(content.slice(this.received.length));
+		} else if (this.pendingReplay) {
+			// A terminal correction invalidates a held candidate.
+			this.projectParserEvents(this.parser.interrupt());
+		}
+		const original = source.content[this.innerIndex];
+		const projected = this.projection.message.content.at(-1);
+		if (
+			original?.type === "text" &&
+			original.textSignature &&
+			projected?.type === "text" &&
+			projected.text === content
+		) {
+			projected.textSignature = original.textSignature;
+		}
+		return this.sawToolCall;
+	}
+
+	get pendingReplay(): boolean {
+		return this.parser.inArguments === true;
+	}
+
 	finish(normalStop = false): boolean {
 		if (this.finished) return this.sawToolCall;
 		for (const segment of this.mask.finish()) this.processSegment(segment);
-		if (this.protocol === "google-replay" && !normalStop) this.projectParserEvents(this.parser.interrupt());
-		this.projectParserEvents(this.parser.finish());
+		const replay = this.pendingReplay;
+		if (replay && !normalStop) this.projectParserEvents(this.parser.interrupt());
+		this.projectParserEvents(this.parser.finish(), replay ? "replay" : this.protocol);
 		this.flushText();
 		this.projection.finishText();
 		this.nativeProjection.extendText(this.innerIndex);
@@ -70,8 +98,8 @@ export class RecoveryTextProjection {
 		else this.textBuffer += segment.text;
 	}
 
-	private projectParserEvents(events: readonly StreamParserEvent[]): void {
-		for (const event of this.nativeProjection.assignRecoveredIds(events)) {
+	private projectParserEvents(events: readonly StreamParserEvent[], protocol = this.protocol): void {
+		for (const event of this.nativeProjection.assignRecoveredIds(events, protocol)) {
 			if (event.type === "text") {
 				this.textBuffer += event.text;
 				continue;
@@ -83,7 +111,7 @@ export class RecoveryTextProjection {
 			if (event.type === "toolcall_end") {
 				this.activeInvoke = false;
 				for (const toolCall of result.completedToolCalls) {
-					appendRecoveryDiagnostic(this.projection, toolCall, this.protocol);
+					appendRecoveryDiagnostic(this.projection, toolCall, protocol);
 				}
 			}
 		}

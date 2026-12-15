@@ -1,3 +1,60 @@
+## 2026-12-14 - Signal the end of local settle delivery (#8681)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds the optional `deliveryDone` promise to the local `AgentSettledEvent`.
+
+### Why
+
+- A watcher must return from its own handler before requesting a reload that can replace the runner.
+
+### Why an extension could not handle it
+
+- No individual observer knows when the notification window closes or yields to new input.
+
+### Expected merge conflict zones
+
+- The `AgentSettledEvent` interface in `packages/coding-agent/src/core/extensions/types.ts`.
+
+## 2026-12-14 - Publish tool catalogs with one registry refresh (senpi#8651)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds optional `registerTools` to `ExtensionAPI`.
+- `packages/coding-agent/src/core/extensions/loader.ts` validates and wraps the entire batch before publishing it. Single registrations use the same path.
+
+### Why
+
+- Registering every MCP definition separately rebuilt the registry and system prompt for each tool, blocking new worker sessions.
+
+### Why an extension could not handle it
+
+- Only the loader owns the extension's definition map and can refresh the bound runtime after all writes.
+
+### Expected merge conflict zones
+
+- The tool registration methods in `ExtensionAPI` and `createExtensionAPI`. Keep validation, placement and ownership identical for both entry points.
+
+## 2026-12-13 - `ctx.scopedModels` on a hand is the brain session's scope (senpi#8625)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `bindSessionlessFacts` takes `scopedModels`, which backs `ctx.scopedModels` on a runtime without a session and binds the member, as `getLoadedHookSources` is bound. Until it returns a scope the member stays refused as loop-side.
+- `packages/coding-agent/src/modes/headless/hand-selection.ts`: the brain's ToolHost sends `session.scopedModels` with every call.
+- `packages/coding-agent/src/modes/rpc/remote-executor-scope.ts`, `loopless-brain-calls.ts`, `runtime-factory-loopless.ts`: the call's scope reaches the loopless runtime, which keeps the latest scope its brain sent and binds it.
+
+### Why
+
+On a hand, `ctx.scopedModels` was refused, so `completion()`'s `smol` and `slow` tiers (which read it since senpi#8621) failed there even for an unscoped session (senpi#8624). An unknown scope still refuses rather than answering an empty list, which would mean every model is usable.
+
+### Why an extension could not handle it
+
+Which context members a runtime without a session answers is decided inside `ExtensionRunner`; an extension cannot bind a context member.
+
+### Expected merge conflict zones
+
+- LOW: the `bindSessionlessFacts` parameter list and body in `runner.ts`.
+
 ## 2026-12-05 - Ask-user answers carry an origin marker (senpi#3888)
 
 ### What changed

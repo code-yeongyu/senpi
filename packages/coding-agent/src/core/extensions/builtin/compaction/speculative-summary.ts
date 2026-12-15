@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { beginDeliveryOperation } from "../../../delivery-timing.ts";
 import {
 	type Api,
 	type AssistantMessage,
@@ -263,6 +264,7 @@ export async function generateSummaryMessage(options: {
 		if (options.signal.aborted) onCallerAbort();
 		else options.signal.addEventListener("abort", onCallerAbort, { once: true });
 	}
+	const finish = beginDeliveryOperation("summary_extension");
 	try {
 		const requestMessages: AgentMessage[] = [
 			...options.messages,
@@ -323,6 +325,7 @@ export async function generateSummaryMessage(options: {
 			settle: async (): Promise<Message | undefined> => await responseStream.result(),
 		});
 	} finally {
+		finish?.();
 		if (options.signal) options.signal.removeEventListener("abort", onCallerAbort);
 	}
 }

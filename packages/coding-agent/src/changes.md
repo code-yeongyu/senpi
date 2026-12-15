@@ -1,3 +1,57 @@
+## 2026-12-14 - Match the Windows descriptor proof to Bun 1.4.5 (senpi#7161)
+
+### What changed
+
+- `packages/coding-agent/src/private-fds.ts`: record Bun 1.4.5 from the compiled Windows pair and old-parser control in run 49411095155 job 152086537941.
+
+### Why
+
+- Windows accepts paired descriptors only on the exact runtime version covered by the proof.
+
+### Why an extension could not handle it
+
+- The process captures descriptors before extensions start.
+
+### Expected merge conflict zones
+
+- The recorded version and the matching release proof tests.
+
+## 2026-12-14 - Keep provider imports out of metadata commands (senpi#8669)
+
+### What changed
+
+- `packages/coding-agent/src/cli-main.ts` loads extension error handling and HTTP setup after metadata dispatch, before starting the agent.
+
+### Why
+
+- A directory query used to load the provider graph through the extension crash logger even to report invalid arguments. That work was unnecessary and made the direct entry miss its Windows startup deadline.
+
+### Why an extension could not handle it
+
+- The query exits before extension loading.
+
+### Expected merge conflict zones
+
+- LOW near startup imports.
+
+## 2026-12-14 - Export SessionHeaderError (senpi#8483)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts` exports `SessionHeaderError`.
+
+### Why
+
+- `packages/coding-agent/src/index.ts` lets callers identify a rejected transcript without parsing the error text.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/index.ts` defines the public API.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/index.ts`: session exports.
+
 ## 2026-12-07 - The CLI relaunch forwards the host's internal key descriptor (senpi#4839)
 
 ### What changed

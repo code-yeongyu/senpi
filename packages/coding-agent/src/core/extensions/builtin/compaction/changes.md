@@ -1,3 +1,38 @@
+## 2026-12-14 - Measure summary waits on the extension route (#8704)
+
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts` measures waits for an existing warm job.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-timeout.ts` times remote attempts.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts` measures local attempts.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative.ts` observes retry waits.
+
+### Why
+Waiting for earlier work differs from starting a new summary.
+
+### Why an extension could not handle it
+Only the built-in owner sees these internal waits and fallback attempts.
+
+### Expected merge conflict zones
+Warm job consumption and summary request loops.
+
+## 2026-12-14 - Carry requested effort with a deferred switch (senpi#8700)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/switch-admission.ts` keeps the optional requested effort with the target model.
+
+### Why
+
+The current model stays active until compaction makes room for the target.
+
+### Why an extension could not handle it
+
+The pending switch is internal to the session.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/switch-admission.ts` pending switch fields.
+
 ## 2026-12-12 - Keep tool calls and thinking from displacing compaction summaries
 
 ### What changed

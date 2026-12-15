@@ -1,5 +1,6 @@
 import type { Tool } from "@earendil-works/pi-ai";
 import type { CompactionResult } from "../../../compaction/index.ts";
+import { beginDeliveryOperation } from "../../../delivery-timing.ts";
 import { createWarmAnchorSnapshot, isWarmSummaryAnchorValid } from "../../../compaction/warm-anchor.ts";
 import { formatCompactionFailure } from "../../../compaction-failure-text.ts";
 import { AccountUsageLimitError } from "../../../retry-fallback/usage-limit.ts";
@@ -880,10 +881,12 @@ export default function compactionExtension(
 				const unlinkAbort = linkAbortSignal(event.signal, claimedWarmJob.controller);
 				let warmCompaction: CompactionResult | undefined;
 				let warmFailure: Error | undefined;
+				const finishWait = beginDeliveryOperation("warm_wait");
 				try {
 					warmCompaction = await claimedWarmJob.promise;
 					warmFailure = await claimedWarmJob.failure;
 				} finally {
+					finishWait?.();
 					unlinkAbort();
 				}
 				if (warmFailure === undefined && warmCompaction && !event.signal.aborted) {

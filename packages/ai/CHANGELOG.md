@@ -12,6 +12,106 @@
 
 ### Removed
 
+## [2026.12.15] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-5] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-4] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- After a model switch, a complete copied tool call can run through normal tool handling instead of ending the turn as text ([#8686](https://github.com/code-yeongyu/senpi/pull/8686)).
+
+### Removed
+
+## [2026.12.14-3] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-2] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-7] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+- `capCacheBreakpoints`, `countCacheBreakpoints` and `MAX_ANTHROPIC_CACHE_BREAKPOINTS` (`@earendil-works/pi-ai/api/anthropic-cache-breakpoints`); the Anthropic request builder ends with the cap ([#8629](https://github.com/code-yeongyu/senpi/pull/8629))
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-6] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.13-5] - 2026-12-14
 
 ### Breaking Changes

@@ -2181,6 +2181,8 @@ export interface AgentBeforeSettleEvent extends BoundaryState {
 /** Fired after an agent run has fully settled and no automatic retry, compaction, or queued continuation will run. */
 export interface AgentSettledEvent {
 	type: "agent_settled";
+	/** Local notification window closing. Chain work onto this promise; never await it inside the handler. */
+	readonly deliveryDone?: Promise<void>;
 	/**
 	 * Present when every fallback rung failed and at least one failure was limit-shaped. `resumeAt`
 	 * (epoch ms) is the soonest future reset the run named, or the latest past reset if all passed.
@@ -3282,6 +3284,11 @@ export interface ExtensionAPI {
 	/** Register a tool that the LLM can call. */
 	registerTool<TParams extends TSchema = TSchema, TDetails = unknown, TState = any>(
 		tool: ToolDefinition<TParams, TDetails, TState>,
+	): void;
+
+	/** Validate a catalog before publishing its definitions with one synchronous registry refresh. */
+	registerTools?<TParams extends TSchema, TDetails, TState>(
+		tools: readonly ToolDefinition<TParams, TDetails, TState>[],
 	): void;
 
 	/** Register migration guidance returned when an intentionally removed tool is called. */

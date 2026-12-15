@@ -1,3 +1,40 @@
+## 2026-12-14 - Stop replaying copied action headers (senpi#8669)
+
+### What changed
+
+- `packages/ai/src/api/transform-messages.ts` describes saved text-only calls as proposals, including when converting foreign thinking to prose. Native calls and their results keep their original pairing rules.
+
+### Why
+
+- Old transcripts can still teach a model to print a tool call instead of making one.
+
+### Why an extension could not handle it
+
+- The shared adapter converts foreign reasoning after extension hooks run.
+
+### Expected merge conflict zones
+
+- LOW in the assistant branch of `transformMessages`.
+
+## 2026-12-14 - Anthropic requests stay within four cache breakpoints (senpi#8628)
+
+### What changed
+
+- `packages/ai/src/api/anthropic-cache-breakpoints.ts` (new): `MAX_ANTHROPIC_CACHE_BREAKPOINTS`, `countCacheBreakpoints` and `capCacheBreakpoints`. The cap keeps the system, tools and newest turn markers and drops the oldest turn markers past the limit.
+- `packages/ai/src/api/anthropic-messages.ts`: `buildParams` ends with `capCacheBreakpoints`.
+
+### Why
+
+- The Messages API refuses a request with more than four `cache_control` blocks. The builder stayed within four only by convention; one shared guard keeps every path within it.
+
+### Why an extension could not handle it
+
+- The markers are placed inside the request builder, after the payload hooks that an extension can reach.
+
+### Expected merge conflict zones
+
+- LOW: the import block and the final `return params` of `buildParams` in `anthropic-messages.ts`.
+
 ## 2026-12-12 - Support text-only compaction requests
 
 ### What changed

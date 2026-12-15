@@ -1,23 +1,22 @@
 import type { RouterContext } from "./session-router-context.ts";
 
-/** The row's heap split: zeros until the view is installed, and for a session holding no kernel. */
-export function sessionMemory(
-	host: RouterContext,
-	sessionId: string,
-): {
-	main_heap_bytes: number;
-	kernel_heap_bytes: number;
-	kernel_count: number;
-} {
-	const view = host.hostMemoryView;
-	if (view === undefined) return { main_heap_bytes: 0, kernel_heap_bytes: 0, kernel_count: 0 };
-	const kernels = view.kernels().filter((kernel) => kernel.sessionId === sessionId);
-	let kernelHeapBytes = 0;
-	for (const kernel of kernels) kernelHeapBytes += kernel.liveBytes;
-	return {
-		main_heap_bytes: view.mainHeapBytes(),
-		kernel_heap_bytes: kernelHeapBytes,
-		kernel_count: kernels.length,
+/** One host snapshot per listing. A heap walk for each row blocks every session on the host loop. */
+export function listingMemory(view: RouterContext["hostMemoryView"]) {
+	const mainHeap = view?.mainHeapBytes() ?? 0;
+	const bySession = new Map<string, { bytes: number; count: number }>();
+	for (const kernel of view?.kernels() ?? []) {
+		const total = bySession.get(kernel.sessionId) ?? { bytes: 0, count: 0 };
+		total.bytes += kernel.liveBytes;
+		total.count++;
+		bySession.set(kernel.sessionId, total);
+	}
+	return (sessionId: string) => {
+		const kernels = bySession.get(sessionId);
+		return {
+			main_heap_bytes: mainHeap,
+			kernel_heap_bytes: kernels?.bytes ?? 0,
+			kernel_count: kernels?.count ?? 0,
+		};
 	};
 }
 

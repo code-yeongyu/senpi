@@ -468,6 +468,7 @@ export {
 	type SessionEntry,
 	type SessionEntryBase,
 	type SessionHeader,
+	SessionHeaderError,
 	type SessionInfo,
 	type SessionInfoEntry,
 	SessionManager,

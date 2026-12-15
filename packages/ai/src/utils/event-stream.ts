@@ -52,6 +52,7 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 	#error: unknown;
 	#localWorkDepth = 0;
 	private finalResultPromise: Promise<R>;
+	private explicitEndResult?: R;
 	private resolveFinalResult!: (result: R) => void;
 	private rejectFinalResult!: (error: unknown) => void;
 	private isComplete: (event: T) => boolean;
@@ -112,7 +113,13 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 		}
 	}
 
+	/** A result supplied by end(result), distinct from exhaustion with no result. */
+	get endResult(): R | undefined {
+		return this.explicitEndResult;
+	}
+
 	end(result?: R): void {
+		if (!this.done) this.explicitEndResult = result;
 		this.done = true;
 		if (result !== undefined) {
 			this.resolveFinalResult(result);

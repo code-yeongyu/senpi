@@ -1,3 +1,24 @@
+## 2026-12-13 - A hand call carries the session's model scope (senpi#8625)
+
+### What changed
+
+- `packages/agent/src/index.ts`: exports `RemoteScopedModel`, the type of `RemoteInvoke.scopedModels`.
+- `packages/agent/src/execution/remote-protocol.ts`: `RemoteInvoke.scopedModels` carries the issuing session's model scope; the decoder refuses a scope that is not a list of entries whose model has a provider and an ID.
+- `packages/agent/src/execution/remote-tool-host.ts`: the `scopedModels` option is read for each batch and sent with every call of it, as `promptSurface` and `inlineHtml` are.
+- `packages/agent/src/execution/remote-executor.ts`: `HandCall.scopedModels` hands the received scope to the scope's `run`.
+
+### Why
+
+A hand never knew the brain session's model scope, so `ctx.scopedModels` there was refused as loop-side and codemode's `completion()` `smol`/`slow` tiers failed on every hand, scoped session or not (senpi#8624).
+
+### Why an extension could not handle it
+
+The remote invoke is the only message from the brain to the hand's runtime; an extension on either side cannot add fields to it.
+
+### Expected merge conflict zones
+
+- LOW: the `remote-protocol.ts` invoke decoder and the `RemoteInvoke` / `HandCall` field lists next to `inlineHtml`.
+
 ## 2026-12-12 - Tool bodies run through one implementation; the prepared path adopts the loop's update cutoff
 
 ### What changed

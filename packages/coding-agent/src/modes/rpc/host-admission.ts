@@ -16,10 +16,12 @@ export class HostAdmission {
 	private replies: Promise<void> = Promise.resolve();
 	private info: Readonly<Record<string, unknown>>;
 	private readonly census: HostSessionCensus | undefined;
+	private readonly reclaimable: (() => boolean) | undefined;
 
-	constructor(info: Readonly<Record<string, unknown>>, census?: HostSessionCensus) {
+	constructor(info: Readonly<Record<string, unknown>>, census?: HostSessionCensus, reclaimable?: () => boolean) {
 		this.info = info;
 		this.census = census;
+		this.reclaimable = reclaimable;
 	}
 
 	get stopping(): boolean {
@@ -39,7 +41,8 @@ export class HostAdmission {
 	protocol(): Readonly<Record<string, unknown>> {
 		if (this.stopped) return { ...this.info, lifecycle: "stopping" };
 		const child = this.unresponsiveChild;
-		if (child === undefined) return { ...this.info, lifecycle: "ready" };
+		if (child === undefined)
+			return { ...this.info, lifecycle: "ready", ...(this.reclaimable?.() && { reclaim_reason: "owner_gone" }) };
 		return { ...this.info, lifecycle: "unresponsive", unresponsive: unresponsiveData(child) };
 	}
 

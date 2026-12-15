@@ -1,3 +1,21 @@
+## 2026-12-14 - Release settled terminal restore decisions (senpi#8644)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/restore-session.ts` removes a decision on settlement, replacement, reload or shutdown. A retired generation cannot complete the next generation's wait.
+
+### Why
+
+- A long-lived host kept one session key, promise and resolver for each closed session.
+
+### Why an extension could not handle it
+
+- The terminal builtin owns the restore decision and its lease lifecycle.
+
+### Expected merge conflict zones
+
+- Low: terminal restore startup and teardown.
+
 ## 2026-11-20 - A bash command starts only after its session-spawn record exists (#7128, senpi#7061)
 
 ### What changed

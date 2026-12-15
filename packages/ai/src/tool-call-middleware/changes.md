@@ -1,5 +1,27 @@
 # Tool Call Middleware Changes
 
+## 2026-12-14 - Recover copied calls on the receiving provider (senpi#8669)
+
+### What changed
+
+- `packages/ai/src/tool-call-middleware/index.ts` composes replay recovery with existing parsers. Native-only runtime paths keep their original stream unless they have foreign tool history. `packages/ai/src/tool-call-middleware/replay-recovery.ts` validates the full suffix before emitting any call.
+- `packages/ai/src/tool-call-middleware/recovery-stream-wrapper.ts` and `packages/ai/src/tool-call-middleware/recovery-text-projection.ts` defer a pending candidate until a normal stop without other calls. A result-only SDK stream ends without an invented transport failure.
+- `packages/ai/src/tool-call-middleware/recovery-stream-terminal.ts` preserves native length and error stops. The text projection also fills in text that arrives only on the final block event.
+- `packages/ai/src/tool-call-middleware/recovery-code-mask.ts` keeps examples in both tilde and backtick fences literal, even across streamed delimiters.
+- `packages/ai/src/tool-call-middleware/types.ts` and `packages/ai/src/tool-call-middleware/recovery-native-projection.ts` distinguish replay calls and assign fresh IDs. `packages/ai/src/tool-call-middleware/recovery-event-stream.ts` forwards pending local work to the watchdog.
+
+### Why
+
+- The old syntax can follow a session to a model that never produced it. A valid batch should run once, but a duplicate ID, invalid argument or later native call must prevent promotion.
+
+### Why an extension could not handle it
+
+- The stream must hold the candidate before any text reaches the UI or executor.
+
+### Expected merge conflict zones
+
+- MEDIUM around parser selection and terminal event handling.
+
 ## 2026-12-12 - Recover terminal copies of legacy action headers (senpi#8575)
 
 ### What changed
