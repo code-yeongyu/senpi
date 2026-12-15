@@ -4,7 +4,7 @@ import { createAntmlInvokeRecoveryStreamParser } from "./protocols/antml/recover
 import { createXtmlRecoveryStreamParser } from "./protocols/kimi-xtml/recovery-stream.ts";
 import { wrapStreamWithKimiThinkingRecovery } from "./protocols/kimi-xtml/thinking-recovery-stream.ts";
 import { wrapStreamWithInvokeRecovery } from "./recovery-stream-wrapper.ts";
-import { createReplayRecoveryParser } from "./replay-recovery.ts";
+import { createReplayRecoveryParser, quotedReplayCalls } from "./replay-recovery.ts";
 import type { ToolCallFormat } from "./types.ts";
 
 export { getProtocol, transformContext } from "./context-transformer.ts";
@@ -100,20 +100,30 @@ export function wrapStreamWithModelRecovery<TApi extends Api>(
 	// general XML recovery or the empty-turn retry policy on that account.
 	if (!enabled && (model.recoverTextToolCalls !== undefined || model.api === "cursor-agent")) return recoveredStream;
 	if (!enabled && (model.api === "google-generative-ai" || model.api === "google-vertex")) return recoveredStream;
-	// A projection snapshots mutable partials and changes their timing. Native providers
-	// need no projection just because tools were declared. The low-level, history-less
-	// API remains an explicit request for recovery.
-	if (!enabled && history && !hasForeignToolHistory(model, history)) return recoveredStream;
+	// A valid header shows only that an action is well formed, not that the model meant to act (#8682).
+	// Promote one only where history from another model could have taught the syntax as an action,
+	// and never one the request itself showed as text. The low-level, history-less API remains an
+	// explicit request for recovery.
+	const quoted =
+		history === undefined
+			? new Set<string>()
+			: hasForeignToolHistory(model, history)
+				? quotedReplayCalls(history)
+				: undefined;
 	if (!enabled || usesUnsignedReplay(model)) {
+		// A projection snapshots mutable partials and changes their timing. Native providers
+		// need no projection just because tools were declared.
+		if (!quoted) return recoveredStream;
 		return wrapStreamWithInvokeRecovery(recoveredStream, tools, {
-			createParser: createReplayRecoveryParser,
+			createParser: (active) => createReplayRecoveryParser(active, quoted),
 			protocol: "replay",
 		});
 	}
 	const kimi = hasKimiTextToolCallRecovery(model);
 	const primary = kimi ? createXtmlRecoveryStreamParser : createAntmlInvokeRecoveryStreamParser;
 	return wrapStreamWithInvokeRecovery(recoveredStream, tools, {
-		createParser: (active) => createReplayRecoveryParser(active, primary(active)),
+		createParser: (active) =>
+			quoted ? createReplayRecoveryParser(active, quoted, primary(active)) : primary(active),
 		protocol: kimi ? "kimi-xtml" : "antml",
 	});
 }

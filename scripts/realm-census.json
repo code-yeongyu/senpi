@@ -2602,6 +2602,14 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/ai/src/utils/replay-header.ts#replayCall": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
+		},
+		"packages/ai/src/utils/replay-header.ts#replayHeader": {
+			"class": "constant",
+			"reason": "regex without g/y flags; carries no lastIndex state"
+		},
 		"packages/ai/src/utils/retry-hint.ts#MONTHS": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
