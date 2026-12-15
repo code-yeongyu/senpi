@@ -1,13 +1,14 @@
-// Run under Bun with SENPI_RPC_INTERNAL_KEY_STDIN=1 and a 32-byte key on stdin, the way a supervisor launches a host
+// Run under Bun with SENPI_RPC_INTERNAL_KEY_FD=3 and a 32-byte key on fd 3, the way a supervisor launches a host
 // child (senpi#5548). The real bootstrap consumes the key and deletes the sentinel; the agent shell this host then starts
 // runs a descendant that boots the same bootstrap with no key, which must start normally.
 import "../../../../src/modes/rpc/internal-bootstrap.ts";
 import { fileURLToPath } from "node:url";
 import { loadPty } from "../../../../src/core/extensions/builtin/terminal/pty.lazy.ts";
+import { INTERNAL_KEY_FD_ENV } from "../../../../src/modes/rpc/host-identity-env.ts";
 
 const bootstrap = fileURLToPath(new URL("../../../../src/modes/rpc/internal-bootstrap.ts", import.meta.url));
 const boot = `await import(${JSON.stringify(bootstrap)}); console.log("booted")`;
-const PROBE = `"$SENPI_5548_BUN" -e '${boot}' </dev/null 2>&1; echo "status=$? sentinel=${"$"}{SENPI_RPC_INTERNAL_KEY_STDIN-unset}"`;
+const PROBE = `"$SENPI_5548_BUN" -e '${boot}' </dev/null 2>&1; echo "status=$? sentinel=${"$"}{${INTERNAL_KEY_FD_ENV}-unset}"`;
 
 const pty = await loadPty();
 type Dependencies = ConstructorParameters<typeof pty.TerminalSession>[1];
@@ -27,4 +28,4 @@ for (const [backend, dependencies] of BACKENDS) {
 	await session.waitExit();
 	shells[backend] = Buffer.concat(chunks).toString("utf8").replace(/\r/g, "").trim().split("\n");
 }
-console.log(JSON.stringify({ hostSentinel: process.env.SENPI_RPC_INTERNAL_KEY_STDIN ?? null, shells }));
+console.log(JSON.stringify({ hostSentinel: process.env[INTERNAL_KEY_FD_ENV] ?? null, shells }));
