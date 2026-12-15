@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import { networkRoot } from "../../../../utils/network-root.ts";
 import { isPresetRule, lastMatchNarrowed, RESTRICTIVENESS } from "./config.ts";
 import { currentPathFacts, type PathFacts } from "./path-facts.ts";
 import { evaluate, evaluateExternalSpelling, evaluateWithIdentity, type IdentityMatcher } from "./evaluate.ts";
@@ -128,10 +129,19 @@ export function decideTarget(
 	return { action: "ask", rules };
 }
 
-/** True when any target path resolves (real path, case-folded on macOS) to the approvals store. */
+/**
+ * True when any target path resolves (real path, case-folded on macOS) to the approvals store. A network
+ * root is never probed (senpi#6509): it is compared by its text, and one whose last component names the
+ * store's file is treated as the store, since an administrative or loopback share can reach the local store.
+ */
 function targetIsProtectedStore(store: string, target: string | readonly string[]): boolean {
 	const targets = typeof target === "string" ? [target] : target;
 	for (const value of targets) {
+		if (networkRoot(value)) {
+			const name = (spelling: string) => spelling.split(/[\\/]/).filter(Boolean).pop()?.toLowerCase();
+			if (value.toLowerCase() === store.toLowerCase() || name(value) === name(store)) return true;
+			continue;
+		}
 		const resolved = canonicalForCompare(value);
 		if (resolved !== undefined && resolved === canonicalForCompare(store)) return true;
 	}

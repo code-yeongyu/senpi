@@ -850,7 +850,8 @@ export class AgentSessionRuntime {
 	/**
 	 * Abort the active run, waiting at most the #3711 quit budget. Arming the budget first makes this wait count
 	 * against the same total the `session_shutdown` handlers share, so a turn held by an extension cannot delay quit
-	 * past it.
+	 * past it. When the budget runs out first and the process exits, the message ends the held run already produced
+	 * are persisted here, before `session_shutdown`, where a settled abort would have persisted them.
 	 */
 	private async endActiveRunWithinQuitBudget(processExit: boolean): Promise<void> {
 		if (processExit) this.session.extensionRunner.armProcessExitBudget();
@@ -861,12 +862,13 @@ export class AgentSessionRuntime {
 		}
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
-			await Promise.race([
-				this.session.abort(),
-				new Promise<void>((resolve) => {
-					timer = setTimeout(resolve, budgetMs);
+			const ended = await Promise.race([
+				this.session.abort().then(() => true),
+				new Promise<false>((resolve) => {
+					timer = setTimeout(() => resolve(false), budgetMs);
 				}),
 			]);
+			if (!ended && processExit) this.session.persistPendingMessageEnds();
 		} finally {
 			if (timer !== undefined) clearTimeout(timer);
 		}
