@@ -2,7 +2,6 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
 	type Component,
 	Container,
-	copyLineSources,
 	Markdown,
 	type MarkdownTheme,
 	nextRenderRevision,
@@ -27,6 +26,8 @@ function assertNever(value: never): never {
 /** `content` is matched block by block; no render path reads `usage`, which a provider may replace on every delta. */
 const UNRENDERED_MESSAGE_FIELDS: ReadonlySet<string> = new Set(["content", "usage"]);
 const BLOCK_START = Symbol("assistant render block");
+/** The override lists of a component nobody clicked: signatures share it instead of spreading an empty Map. */
+const NO_OVERRIDES = Object.freeze([]);
 
 /**
  * Appends the own fields of `source` as key/value pairs, or returns false at the first nested value: an object can
@@ -81,6 +82,34 @@ function matchesRenderInputs(values: readonly unknown[], message: AssistantMessa
 	return index === values.length;
 }
 
+/**
+ * What `createMessageSignature` reads from a message, rebuilt from the values `recordRenderInputs` recorded: the own
+ * fields of the message (but `content` and `usage`) and of each block, under the same keys in the same order. Message
+ * data is plain records (the contract the first early return of `updateContent` relies on), so the rebuilt fields sign
+ * the same as the recorded message did. Null-prototype records keep every recorded key an own field.
+ */
+function recordedSignatureFields(values: readonly unknown[]): {
+	readonly fields: Readonly<Record<string, unknown>>;
+	readonly content: readonly object[];
+} {
+	const fields: Record<string, unknown> = Object.create(null);
+	const content: Record<string, unknown>[] = [];
+	let target = fields;
+	let index = 0;
+	while (index < values.length) {
+		const key = values[index];
+		if (key === BLOCK_START) {
+			target = Object.create(null);
+			content.push(target);
+			index += 1;
+		} else {
+			target[String(key)] = values[index + 1];
+			index += 2;
+		}
+	}
+	return { fields, content };
+}
+
 /** The folded handoff line: always one row, cut to the width instead of wrapping (senpi#3323). */
 class SingleLine implements Component {
 	private readonly revision = nextRenderRevision();
@@ -101,7 +130,8 @@ class SingleLine implements Component {
 }
 
 export class AssistantMessageComponent extends Container {
-	private renderCache?: { readonly lines: string[]; readonly signature: string; readonly width: number };
+	/** Dropped by every rebuild and invalidation, so it holds the lines of the current state at `width`. */
+	private renderCache?: { readonly lines: string[]; readonly width: number };
 	private contentContainer: Container;
 	private hideThinkingBlock: boolean;
 	private markdownTheme: MarkdownTheme;
@@ -109,7 +139,13 @@ export class AssistantMessageComponent extends Container {
 	private outputPad: number;
 	private markdownTransformers: readonly MarkdownTransformer[];
 	private lastMessage?: AssistantMessage;
+	/**
+	 * Signature (`createMessageSignature`) of the message the last rebuild drew, read only by an update that passes the
+	 * same object again. While `signatureDeferred` holds it is not computed yet: it is the signature of the values
+	 * `renderInputs` recorded. Undefined otherwise makes that update rebuild.
+	 */
 	private lastMessageSignature?: string;
+	private signatureDeferred = false;
 	/** What the last rebuild read from its message (`recordRenderInputs`); undefined when it held a nested value. */
 	private renderInputs?: unknown[];
 	private renderDescriptors: readonly AssistantRenderDescriptor[] = [];
@@ -207,21 +243,19 @@ export class AssistantMessageComponent extends Container {
 		return this.revision;
 	}
 
+	/**
+	 * Returns the cached array itself: every parent reads a child's lines, copies them into its own array, or hands
+	 * them on unchanged to one that does; none writes into them.
+	 */
 	override render(width: number): string[] {
-		const signature = this.lastMessageSignature ?? "";
-		if (this.renderCache?.width === width && this.renderCache.signature === signature) {
-			return copyLineSources(this.renderCache.lines, [...this.renderCache.lines]);
-		}
+		if (this.renderCache?.width === width) return this.renderCache.lines;
 
 		const lines = super.render(width);
-		if (this.hasToolCalls || lines.length === 0) {
-			this.cacheRender(width, signature, lines);
-			return lines;
+		if (!this.hasToolCalls && lines.length > 0) {
+			lines[0] = OSC133_ZONE_START + lines[0];
+			lines[lines.length - 1] = OSC133_ZONE_END + OSC133_ZONE_FINAL + lines[lines.length - 1];
 		}
-
-		lines[0] = OSC133_ZONE_START + lines[0];
-		lines[lines.length - 1] = OSC133_ZONE_END + OSC133_ZONE_FINAL + lines[lines.length - 1];
-		this.cacheRender(width, signature, lines);
+		this.renderCache = { lines, width };
 		return lines;
 	}
 
@@ -240,12 +274,29 @@ export class AssistantMessageComponent extends Container {
 		) {
 			return;
 		}
-		const messageSignature = this.createMessageSignature(message);
-		if (!streamingChanged && previousMessage === message && this.lastMessageSignature === messageSignature) {
-			return;
+		let messageSignature: string | undefined;
+		if (
+			!streamingChanged &&
+			previousMessage === message &&
+			(this.signatureDeferred || this.lastMessageSignature !== undefined)
+		) {
+			// The same object may have been edited in place since the last rebuild: it rebuilds when its signature moved.
+			// Recorded values it still matches sign the same, so only a mismatch computes signatures.
+			const recorded = this.renderInputs;
+			if (recorded !== undefined && matchesRenderInputs(recorded, message)) return;
+			if (this.signatureDeferred && recorded !== undefined) {
+				this.lastMessageSignature = this.createRecordedSignature(recorded);
+				this.signatureDeferred = false;
+			}
+			messageSignature = this.createMessageSignature(message);
+			if (messageSignature === this.lastMessageSignature) return;
 		}
-		this.lastMessageSignature = messageSignature;
 		this.renderInputs = recordRenderInputs(message, this.renderInputs);
+		// Only a same-object update reads the signature, so a rebuild that recorded its inputs defers computing it.
+		this.signatureDeferred = messageSignature === undefined && this.renderInputs !== undefined;
+		this.lastMessageSignature = this.signatureDeferred
+			? undefined
+			: (messageSignature ?? this.createMessageSignature(message));
 		this.renderCache = undefined;
 		this.revision = nextRenderRevision();
 		if (streamingChanged) this.renderDescriptors = [];
@@ -273,7 +324,10 @@ export class AssistantMessageComponent extends Container {
 			if (!previous || !next || !child || previous.kind !== next.kind) break;
 			if (previous.text !== next.text) {
 				if ((next.kind === "text-md" || next.kind === "thinking-md") && child instanceof Markdown) {
-					child.setText(next.text);
+					// A text changed in place is a step of a growing message that the next step replaces, so it stays out
+					// of the shared Markdown caches. `isStreaming` cannot tell: the paced reveal leaves it false, and the
+					// message end that turns it on rebuilds the children, which then store the settled text.
+					child.setText(next.text, true);
 				} else break;
 			}
 			divergentIndex++;
@@ -365,25 +419,36 @@ export class AssistantMessageComponent extends Container {
 	}
 
 	private createMessageSignature(message: AssistantMessage): string {
-		return createBoundedRenderSignature({
-			content: message.content,
-			hiddenThinkingLabel: this.hiddenThinkingLabel,
-			hideThinkingBlock: this.hideThinkingBlock,
-			thinkingVisibilityOverrides: [...this.thinkingVisibilityOverrides],
-			handoffOpenOverrides: [...this.handoffOpenOverrides],
-			expanded: this.expanded,
-			errorState: [message.diagnostics, message.errorMessage],
-			stopReason: message.stopReason,
-		});
+		return this.createSignature(message.content, message.diagnostics, message.errorMessage, message.stopReason);
 	}
 
-	private cacheRender(width: number, signature: string, lines: string[]): void {
-		this.renderCache = { lines: copyLineSources(lines, [...lines]), signature, width };
+	/**
+	 * The signature the message whose inputs `recordRenderInputs` recorded in `values` had. Every change of the state it
+	 * signs besides the message rebuilds through `refreshContent`, so the current state is the state of that rebuild.
+	 */
+	private createRecordedSignature(values: readonly unknown[]): string {
+		const { fields, content } = recordedSignatureFields(values);
+		return this.createSignature(content, fields.diagnostics, fields.errorMessage, fields.stopReason);
+	}
+
+	private createSignature(content: unknown, diagnostics: unknown, errorMessage: unknown, stopReason: unknown): string {
+		return createBoundedRenderSignature({
+			content,
+			hiddenThinkingLabel: this.hiddenThinkingLabel,
+			hideThinkingBlock: this.hideThinkingBlock,
+			thinkingVisibilityOverrides:
+				this.thinkingVisibilityOverrides.size === 0 ? NO_OVERRIDES : [...this.thinkingVisibilityOverrides],
+			handoffOpenOverrides: this.handoffOpenOverrides.size === 0 ? NO_OVERRIDES : [...this.handoffOpenOverrides],
+			expanded: this.expanded,
+			errorState: [diagnostics, errorMessage],
+			stopReason,
+		});
 	}
 
 	private refreshContent(): void {
 		if (!this.lastMessage) return;
 		this.lastMessageSignature = undefined;
+		this.signatureDeferred = false;
 		this.updateContent(this.lastMessage);
 	}
 }

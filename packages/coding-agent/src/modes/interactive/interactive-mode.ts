@@ -52,10 +52,13 @@ import {
 	setKeybindings,
 	type Terminal,
 	Text,
+	TICKER_GRID_MS,
+	type Ticker,
 	TruncatedText,
 	type TUI,
 	TuiAltScreen,
 	TuiMainScreen,
+	tickerClock,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
 import chalk from "chalk";
@@ -387,13 +390,12 @@ import { createInteractiveTui, createInteractiveTuiReference } from "./tui-rende
 import { reportUnknownCommand, submitsCommandAsText } from "./unknown-command-feedback.ts";
 import { formatDisplayVersion } from "./version-label.ts";
 import {
-	blendWorkingStatusShimmerRgbColor,
 	formatActiveToolWorkingLabel,
 	formatToolHookStatusMessageFrame,
 	formatWorkingStatusMessageFrame,
 	largeSessionWorkingStatusInterval,
 	sanitizeWorkingStatusPlainText,
-	type WorkingStatusRgbColor,
+	WorkingStatusShimmer,
 } from "./working-status.ts";
 
 /** Footer statuses the host owns: an extension UI reset (e.g. /reload) keeps them. */
@@ -526,6 +528,18 @@ type RenderSessionItem =
 	| Extract<SessionEntry, { type: "custom" }>
 	| CompactionCostNotice
 	| ModelChangeNotice;
+
+/** Status rows held while a finished turn settles; see `InteractiveMode.turnSettleNotices`. */
+type TurnSettleNotices = { held: boolean; spacers: Spacer[]; texts: ThemedText[] };
+
+/** Gives held status rows their height; returns whether any row was held. */
+function releaseTurnSettleNotices(notices: TurnSettleNotices | undefined): boolean {
+	if (notices === undefined) return false;
+	notices.held = false;
+	for (const spacer of notices.spacers) spacer.setLines(1);
+	for (const text of notices.texts) text.invalidate();
+	return notices.texts.length > 0;
+}
 
 /**
  * UI updates of one interactive mode, each applied after the one queued before it (senpi#3968). The session hands its
@@ -675,75 +689,24 @@ const EIO_ERRNO = 5;
 const DEFAULT_RETRY_STATUS_REFRESH_INTERVAL_MS = 80;
 const LARGE_SESSION_RETRY_STATUS_REFRESH_INTERVAL_MS = 60_000;
 const DEFAULT_WORKING_STATUS_REFRESH_INTERVAL_MS = 600;
-const DEFAULT_WORKING_STATUS_MESSAGE_ANIMATION_INTERVAL_MS = 32;
+const DEFAULT_WORKING_STATUS_MESSAGE_ANIMATION_INTERVAL_MS = TICKER_GRID_MS;
 const LARGE_SESSION_WORKING_STATUS_REFRESH_INTERVAL_MS = 60_000;
 const LARGE_SESSION_WORKING_STATUS_MESSAGE_INTERVAL_MS = 1_000;
 // A hook gets a status row only once it has run this long, so the many hooks that finish in a few ms never add a
 // line for one frame and shift the transcript (senpi#8259).
 const TOOL_HOOK_STATUS_VISIBILITY_DELAY_MS = 400;
 const FALLBACK_STATUS_KEY = "fallback";
-const RGB_FOREGROUND_PATTERN = /\x1b\[38;2;(\d+);(\d+);(\d+)m/;
+const workingStatusShimmer = new WorkingStatusShimmer(theme);
 
-const DARK_DEFAULT_WORKING_TEXT_RGB: WorkingStatusRgbColor = {
-	r: 229,
-	g: 229,
-	b: 231,
-};
-const LIGHT_DEFAULT_WORKING_TEXT_RGB: WorkingStatusRgbColor = {
-	r: 17,
-	g: 17,
-	b: 17,
-};
-const DARK_DEFAULT_WORKING_BASE_RGB: WorkingStatusRgbColor = {
-	r: 102,
-	g: 102,
-	b: 102,
-};
-const LIGHT_DEFAULT_WORKING_BASE_RGB: WorkingStatusRgbColor = {
-	r: 118,
-	g: 118,
-	b: 118,
-};
-
-function parseAnsiRgbForeground(ansi: string): WorkingStatusRgbColor | undefined {
-	const match = RGB_FOREGROUND_PATTERN.exec(ansi);
-	const red = match?.[1];
-	const green = match?.[2];
-	const blue = match?.[3];
-	if (red === undefined || green === undefined || blue === undefined) {
-		return undefined;
-	}
+/** Styles of one working or hook status frame. */
+function workingStatusFrameStyle() {
 	return {
-		r: Number.parseInt(red, 10),
-		g: Number.parseInt(green, 10),
-		b: Number.parseInt(blue, 10),
+		base: (text: string) => theme.fg("dim", text),
+		glow: (text: string) => theme.fg("text", text),
+		highlight: (text: string) => theme.bold(theme.fg("text", text)),
+		shimmer: workingStatusShimmer.frameShimmer(),
+		suffix: (text: string) => theme.fg("dim", text),
 	};
-}
-
-function isWorkingLightTheme(): boolean {
-	return theme.name?.toLowerCase().includes("light") ?? false;
-}
-
-function formatWorkingStatusShimmerText(text: string, intensity: number): string {
-	if (theme.getColorMode() !== "truecolor") {
-		if (intensity < 0.2) {
-			return theme.fg("dim", text);
-		}
-		if (intensity < 0.6) {
-			return theme.fg("text", text);
-		}
-		return theme.bold(theme.fg("text", text));
-	}
-
-	const lightTheme = isWorkingLightTheme();
-	const highlight =
-		parseAnsiRgbForeground(theme.getFgAnsi("dim")) ??
-		(lightTheme ? LIGHT_DEFAULT_WORKING_BASE_RGB : DARK_DEFAULT_WORKING_BASE_RGB);
-	const base =
-		parseAnsiRgbForeground(theme.getFgAnsi("text")) ??
-		(lightTheme ? LIGHT_DEFAULT_WORKING_TEXT_RGB : DARK_DEFAULT_WORKING_TEXT_RGB);
-	const color = blendWorkingStatusShimmerRgbColor(highlight, base, intensity * 0.9);
-	return `\x1b[1m\x1b[38;2;${color.r};${color.g};${color.b}m${text}\x1b[39m\x1b[22m`;
 }
 
 function isDeadTerminalError(error: unknown): boolean {
@@ -912,10 +875,29 @@ type OptimisticUserEchoRecord = {
  * Text painted between tool cards lives in persistent per-segment components
  * below the cards (regression 1064), so the head must never reabsorb it.
  */
-function assistantStreamingHeadMessage(message: AssistantMessage): AssistantMessage {
-	const firstToolIndex = message.content.findIndex((block) => block.type === "toolCall");
+function assistantStreamingHeadMessage(
+	message: AssistantMessage,
+	firstToolIndex = firstToolCallIndex(message.content),
+): AssistantMessage {
 	if (firstToolIndex === -1) return message;
 	return { ...message, content: message.content.slice(0, firstToolIndex + 1) };
+}
+
+/** Index of the first toolCall block, or -1. */
+function firstToolCallIndex(content: AssistantMessage["content"]): number {
+	for (let index = 0; index < content.length; index++) {
+		if (content[index]?.type === "toolCall") return index;
+	}
+	return -1;
+}
+
+/** True when a text block holds more than whitespace. */
+function hasVisibleText(content: AssistantMessage["content"]): boolean {
+	for (let index = 0; index < content.length; index++) {
+		const part = content[index];
+		if (part?.type === "text" && part.text.trim()) return true;
+	}
+	return false;
 }
 
 /** Coordinates render-only user echoes with AgentSession's canonical input lifecycle. */
@@ -1239,7 +1221,7 @@ export class InteractiveMode {
 	private activeToolExecutionTerminalTitle: string | undefined = undefined;
 	private workingMessageBeforeActiveTool: string | undefined = undefined;
 	private activeToolHooks = new Map<string, ToolHookStatusStartEvent>();
-	private hookStatusIntervalId: NodeJS.Timeout | undefined = undefined;
+	private hookStatusTicker: Ticker | undefined = undefined;
 	private hookStatusRevealTimeoutId: NodeJS.Timeout | undefined = undefined;
 	private activeToolTerminalTitle: string | undefined = undefined;
 	private extensionTerminalTitle: string | undefined = undefined;
@@ -1260,6 +1242,13 @@ export class InteractiveMode {
 	// Status line tracking (for mutating immediately-sequential status updates)
 	private lastStatusSpacer: Spacer | undefined = undefined;
 	private lastStatusText: ThemedText | undefined = undefined;
+	/**
+	 * Open from a turn's end until the next turn starts or the Working dock is cleared. A status row appended in that
+	 * window while the dock shows (the usage line an extension posts from agent_end) takes no height until the dock is
+	 * cleared at agent_idle, so the notice and the removal reach the screen in one frame. Drawn apart, the taller frame
+	 * in between scrolls rows into the main screen's scrollback that the removal then leaves blank at the bottom.
+	 */
+	private turnSettleNotices: TurnSettleNotices | undefined = undefined;
 	private lastStatusMessage = "";
 	private managedToolStatusStarted = false;
 
@@ -2094,15 +2083,21 @@ export class InteractiveMode {
 		return `${APP_TITLE} - ${cwdBasename}`;
 	}
 
-	private applyTerminalTitle(): void {
+	/** The window title for the current state: a running hook or tool, a waiting question, an extension's, or the session. */
+	private terminalTitle(): string {
 		const questionHeader = this.shownQuestion?.request.questions[0]?.header ?? this.blockingQuestionHeader;
-		this.ui.terminal.setTitle(
+		return (
 			this.activeToolTerminalTitle ??
-				this.activeToolExecutionTerminalTitle ??
-				(questionHeader === undefined ? undefined : `? ${questionHeader}`) ??
-				this.extensionTerminalTitle ??
-				this.getNormalTerminalTitle(),
+			this.activeToolExecutionTerminalTitle ??
+			(questionHeader === undefined ? undefined : `? ${questionHeader}`) ??
+			this.extensionTerminalTitle ??
+			this.getNormalTerminalTitle()
 		);
+	}
+
+	/** The TUI writes the title with its next frame, and not at all when the terminal already shows it. */
+	private applyTerminalTitle(): void {
+		this.ui.setTitle(this.terminalTitle());
 	}
 
 	private updateTerminalTitle(): void {
@@ -2153,9 +2148,10 @@ export class InteractiveMode {
 			})
 			.finally(() => {
 				// On Windows, npm can overwrite the shared console title while checking
-				// extension package versions. Restore Pi's title after the startup check.
+				// extension package versions. Restore Pi's title after the startup check,
+				// at once and even when unchanged: the TUI cannot see that npm replaced it.
 				if (process.platform === "win32" && this.isInitialized) {
-					this.updateTerminalTitle();
+					this.ui.terminal.setTitle(this.terminalTitle());
 				}
 			});
 
@@ -3436,7 +3432,7 @@ export class InteractiveMode {
 	}
 
 	private startToolHookStatusTimer(): void {
-		if (this.hookStatusIntervalId) {
+		if (this.hookStatusTicker) {
 			return;
 		}
 		const intervalMs = largeSessionWorkingStatusInterval(
@@ -3444,17 +3440,12 @@ export class InteractiveMode {
 			DEFAULT_WORKING_STATUS_MESSAGE_ANIMATION_INTERVAL_MS,
 			LARGE_SESSION_WORKING_STATUS_MESSAGE_INTERVAL_MS,
 		);
-		this.hookStatusIntervalId = setInterval(() => {
-			this.refreshToolHookStatuses();
-		}, intervalMs);
-		this.hookStatusIntervalId.unref();
+		this.hookStatusTicker = tickerClock.every(intervalMs, () => this.refreshToolHookStatuses());
 	}
 
 	private stopToolHookStatusTimer(): void {
-		if (this.hookStatusIntervalId) {
-			clearInterval(this.hookStatusIntervalId);
-			this.hookStatusIntervalId = undefined;
-		}
+		this.hookStatusTicker?.stop();
+		this.hookStatusTicker = undefined;
 		this.clearToolHookStatusRevealTimer();
 	}
 
@@ -3486,13 +3477,13 @@ export class InteractiveMode {
 			const elapsedSeconds = Math.floor(elapsedMs / 1000);
 			this.hookStatusContainer.addChild(
 				new Text(
-					formatToolHookStatusMessageFrame(hook.hookName, hook.statusMessage, elapsedSeconds, elapsedMs, {
-						base: (text) => theme.fg("dim", text),
-						glow: (text) => theme.fg("text", text),
-						highlight: (text) => theme.bold(theme.fg("text", text)),
-						shimmer: formatWorkingStatusShimmerText,
-						suffix: (text) => theme.fg("dim", text),
-					}),
+					formatToolHookStatusMessageFrame(
+						hook.hookName,
+						hook.statusMessage,
+						elapsedSeconds,
+						elapsedMs,
+						workingStatusFrameStyle(),
+					),
 					1,
 					0,
 				),
@@ -3650,7 +3641,7 @@ export class InteractiveMode {
 			),
 			indicatorFormatter:
 				theme.getColorMode() === "truecolor"
-					? (frame, elapsedMs) => formatWorkingStatusShimmerText(frame, elapsedMs)
+					? (frame, elapsedMs) => workingStatusShimmer.frameShimmer()(frame, elapsedMs)
 					: undefined,
 			messageFormatter: (message, animationElapsedMs) =>
 				formatWorkingStatusMessageFrame(
@@ -3658,13 +3649,7 @@ export class InteractiveMode {
 					this.getWorkingElapsedSeconds(),
 					keyText("app.interrupt"),
 					animationElapsedMs,
-					{
-						base: (text) => theme.fg("dim", text),
-						glow: (text) => theme.fg("text", text),
-						highlight: (text) => theme.bold(theme.fg("text", text)),
-						shimmer: formatWorkingStatusShimmerText,
-						suffix: (text) => theme.fg("dim", text),
-					},
+					workingStatusFrameStyle(),
 				),
 			messageIntervalMs: largeSessionWorkingStatusInterval(
 				sessionEntryCount,
@@ -3728,6 +3713,9 @@ export class InteractiveMode {
 		if (kind && this.activeStatusIndicator?.kind !== kind) {
 			return;
 		}
+		// Rows held for the dock (see `turnSettleNotices`) take their height in the frame that removes it.
+		releaseTurnSettleNotices(this.turnSettleNotices);
+		this.turnSettleNotices = undefined;
 		const hadActiveStatusIndicator = this.activeStatusIndicator !== undefined;
 		const isClearingWorking = this.activeStatusIndicator?.kind === "working";
 		const clearedIndicatorWasEmbedded = this.activeWorkingIndicatorEmbedded;
@@ -5654,6 +5642,13 @@ export class InteractiveMode {
 					this.setExtensionStatus(LIFECYCLE_STATUS_KEY, text);
 				return;
 			}
+			// Tracked in emit order rather than in the queue below: an extension's agent_end handler posts its notice
+			// before the queue applies that turn's turn_end (see `turnSettleNotices`).
+			if (event.type === "turn_end") this.turnSettleNotices ??= { held: true, spacers: [], texts: [] };
+			else if (event.type === "turn_start" || event.type === "agent_start") {
+				if (releaseTurnSettleNotices(this.turnSettleNotices)) this.ui.requestRender();
+				this.turnSettleNotices = undefined;
+			}
 			return applyInOrder(this, async () => {
 				if (generation !== this.agentSubscriptionGeneration || session !== this.session) return;
 				await this.handleEvent(event);
@@ -5856,12 +5851,15 @@ export class InteractiveMode {
 
 			case "message_update":
 				if (this.streamingComponent && event.message.role === "assistant") {
-					if (event.message.content.some((part) => part.type === "text" && part.text.trim())) {
+					if (hasVisibleText(event.message.content)) {
 						this.providerErrors?.clear();
 						this.clearStatusIndicator("retry");
 					}
 					this.streamingMessage = event.message;
-					this.streamingReveal.setTarget(assistantStreamingHeadMessage(event.message));
+					// One head per update: the reveal and the trailing-text sync below write the same object.
+					const firstToolIndex = firstToolCallIndex(event.message.content);
+					const head = assistantStreamingHeadMessage(event.message, firstToolIndex);
+					this.streamingReveal.setTarget(head);
 
 					for (const content of this.streamingMessage.content) {
 						if (content.type === "toolCall") {
@@ -5881,7 +5879,7 @@ export class InteractiveMode {
 							}
 						}
 					}
-					this.syncTrailingAssistantText(event.message);
+					this.syncTrailingAssistantText(event.message, firstToolIndex, head);
 					this.ui.requestRender();
 				}
 				break;
@@ -6577,17 +6575,28 @@ export class InteractiveMode {
 		const last = end > 0 ? children[end - 1] : undefined;
 		const secondLast = end > 1 ? children[end - 2] : undefined;
 		this.lastStatusMessage = message;
-		// Each row owns its content, even if its first render or a theme invalidation happens after another notice.
-		const text = new ThemedText(() => theme.fg("dim", message), 1, 0);
+		const notices = this.turnSettleNotices;
+		// Each row owns its content, even if its first render or a theme invalidation happens after another notice. A held
+		// row renders nothing until its notices are released (see `turnSettleNotices`).
+		const statusText = (held: TurnSettleNotices | undefined) => {
+			const text = new ThemedText(() => (held?.held ? "" : theme.fg("dim", message)), 1, 0);
+			held?.texts.push(text);
+			return text;
+		};
 
 		if (last && secondLast && last === this.lastStatusText && secondLast === this.lastStatusSpacer) {
+			// Rewritten in place the row keeps its height, so it stays held or shown like the row it replaces.
+			const text = statusText(notices?.texts.some((held) => held === last) ? notices : undefined);
 			children[end - 1] = text;
 			this.lastStatusText = text;
 			this.ui.requestRender();
 			return;
 		}
 
-		const spacer = new Spacer(1);
+		const held = this.activeStatusIndicator?.kind === "working" ? notices : undefined;
+		const text = statusText(held);
+		const spacer = new Spacer(held ? 0 : 1);
+		held?.spacers.push(spacer);
 		if (streamingIndex >= 0) {
 			children.splice(streamingIndex, 0, spacer, text);
 		} else {
@@ -6806,12 +6815,16 @@ export class InteractiveMode {
 		}
 	}
 
-	private syncTrailingAssistantText(message: AssistantMessage): void {
+	/** A message_update passes the tool index and head it built for the reveal, so both writers hold one head. */
+	private syncTrailingAssistantText(
+		message: AssistantMessage,
+		firstToolIndex = firstToolCallIndex(message.content),
+		head = assistantStreamingHeadMessage(message, firstToolIndex),
+	): void {
 		if (!this.streamingComponent) return;
 		this.streamingComponent.setProviderErrorOwned(
 			isRetryableProviderMessage(message, this.session) || headNoticeShownElsewhere(message),
 		);
-		const head = assistantStreamingHeadMessage(message);
 		// Single writer: while smooth streaming paces the head (no toolCall block),
 		// streamingReveal owns the streaming component. Overwriting the full head
 		// here makes the next reveal tick repaint a shorter prefix (dual-write
@@ -6821,7 +6834,6 @@ export class InteractiveMode {
 			this.streamingComponent.updateContent(head, true);
 		}
 		const content = message.content;
-		const firstToolIndex = content.findIndex((block) => block.type === "toolCall");
 		if (firstToolIndex === -1) {
 			this.detachAssistantTextSegments();
 			return;

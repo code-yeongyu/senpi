@@ -8485,11 +8485,11 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
-		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#DARK_DEFAULT_WORKING_BASE_RGB": {
+		"packages/coding-agent/src/modes/interactive/working-status.ts#DARK_DEFAULT_WORKING_BASE_RGB": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
-		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#DARK_DEFAULT_WORKING_TEXT_RGB": {
+		"packages/coding-agent/src/modes/interactive/working-status.ts#DARK_DEFAULT_WORKING_TEXT_RGB": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
@@ -8505,11 +8505,11 @@
 			"class": "per-copy-safe",
 			"reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
 		},
-		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#LIGHT_DEFAULT_WORKING_BASE_RGB": {
+		"packages/coding-agent/src/modes/interactive/working-status.ts#LIGHT_DEFAULT_WORKING_BASE_RGB": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
-		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#LIGHT_DEFAULT_WORKING_TEXT_RGB": {
+		"packages/coding-agent/src/modes/interactive/working-status.ts#LIGHT_DEFAULT_WORKING_TEXT_RGB": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
@@ -11972,6 +11972,30 @@
 			"class": "per-copy-safe",
 			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
 		},
+		"packages/tui/src/keys.ts#lastKittyData": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
+		"packages/tui/src/keys.ts#lastKittySequence": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
+		"packages/tui/src/keys.ts#lastModifyOtherKeysData": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
+		"packages/tui/src/keys.ts#lastModifyOtherKeysSequence": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
+		"packages/tui/src/keys.ts#parsedKeyIds": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
+		"packages/tui/src/layout.ts#activeFrame": {
+			"class": "per-copy-safe",
+			"reason": "frame-scoped pointer to the layout pass this copy is running; set and restored around renderLayoutFrame; a VStack of another copy never sees it and renders its children directly"
+		},
 		"packages/tui/src/mouse-input.ts#MOUSE_TRACKING": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
@@ -12899,6 +12923,22 @@
 		"packages/tui/src/utils.ts#widthCachePreviousBytes": {
 			"class": "per-copy-safe",
 			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
+		},
+		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#workingStatusShimmer": {
+			"class": "per-copy-safe",
+			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
+		},
+		"packages/tui/src/components/markdown.ts#blockRenderCache": {
+			"class": "per-copy-safe",
+			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
+		},
+		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#DEFAULT_WORKING_STATUS_MESSAGE_ANIMATION_INTERVAL_MS": {
+			"class": "constant",
+			"reason": "value derived from constants at load; never written after load"
+		},
+		"packages/tui/src/ticker-clock.ts#tickerClock": {
+			"class": "per-copy-safe",
+			"reason": "animation clock of the copy whose components register tickers with it; a split gives each copy its own grid, which only loses the batching of their frames"
 		}
 	}
 }
