@@ -42,7 +42,12 @@ const server = createServer((socket) => {
 			} else socket.end(`${JSON.stringify(answer)}\n`);
 		});
 	};
-	if (secret) authenticateSocket(socket, secret, reply, reply);
+	// A frame that is not the pipe secret is handed over paused, as it is to the host's own challenge filter.
+	if (secret)
+		authenticateSocket(socket, secret, reply, () => {
+			reply();
+			socket.resume();
+		});
 	else reply();
 });
 server.listen(resolveSocketTransportAddress(path, process.platform, secret));

@@ -1050,7 +1050,7 @@ async function ensureFixtureHost(qa: Qa, overrides: Overrides = {}) {
 
 /** A fixture host's environment: on win32 it publishes its launch key record under the sandbox agent dir (senpi#7571). */
 function fixtureEnv(qa: Qa): NodeJS.ProcessEnv {
-	return { ...process.env, SENPI_CODING_AGENT_DIR: qa.agentDir };
+	return { ...hostSpawnEnv(), SENPI_CODING_AGENT_DIR: qa.agentDir };
 }
 
 /** A fixture host nobody registers, answering on its sandbox socket. Returns its pid. */
