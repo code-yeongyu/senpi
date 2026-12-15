@@ -707,10 +707,11 @@ jobs:
 
   # senpi#7894: the one job that holds the push token. It runs on GitHub-hosted Ubuntu, installs and builds nothing,
   # refuses a bundle whose sha256 or commits are not what the stamp job reported, then pushes the release branch and
-  # tag without force. The tag push starts Build Binaries.
+  # tag without force. The tag push starts Build Binaries. always(): without it the implicit success() also sees the
+  # forced-suite jobs stamp waits on, which a run without force_tests skips, and the push was skipped with them.
   push-release:
     needs: [preflight, stamp, push-credential]
-    if: ${{ inputs.publish-only != true && inputs.dry_run != true && github.ref == 'refs/heads/main' && needs.stamp.result == 'success' && needs.push-credential.result == 'success' }}
+    if: ${{ always() && inputs.publish-only != true && inputs.dry_run != true && github.ref == 'refs/heads/main' && needs.preflight.result == 'success' && needs.stamp.result == 'success' && needs.push-credential.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
