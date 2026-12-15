@@ -3,7 +3,7 @@
 // it, and requires the old owner's frame to be fenced: the tool never runs and nothing is recorded as acknowledged.
 import { describe, expect, it } from "vitest";
 import { createAdmissionLine } from "../../src/durable/store-admission.ts";
-import { createMemoryStoreMedium, openMemoryStore } from "../../src/durable/store-memory.ts";
+import { createMemoryStoreMedium, type MemoryStoreMedium, openMemoryStore } from "../../src/durable/store-memory.ts";
 import { createExecutionLedger } from "../../src/execution/ledger.ts";
 import { createHandEpochFence, HAND_SELF_SENDER } from "../../src/execution/remote-epoch.ts";
 import { createRemoteExecutor } from "../../src/execution/remote-executor.ts";
@@ -11,9 +11,9 @@ import { createHandLedger } from "../../src/execution/remote-hand-ledger.ts";
 import type { RemoteHandMessage, RemoteInvoke } from "../../src/execution/remote-protocol.ts";
 import { fakeHandLink } from "./fake-hand-link.ts";
 
-const invoke = (id: string): RemoteInvoke => ({
+const invoke = (id: string, epoch = 1): RemoteInvoke => ({
 	kind: "invoke",
-	epoch: 1,
+	epoch,
 	executionId: id,
 	batchId: "b",
 	index: 0,
@@ -26,9 +26,15 @@ const settleMicrotasks = async (): Promise<void> => {
 	for (let turn = 0; turn < 64; turn++) await Promise.resolve();
 };
 
-async function openHand(options: { readonly ledger: boolean; readonly sequential?: boolean }) {
-	const store = openMemoryStore(createMemoryStoreMedium());
-	await store.claim(0, 1);
+async function openHand(options: {
+	readonly ledger: boolean;
+	readonly sequential?: boolean;
+	/** A medium a previous hand wrote: this hand is that hand restarted, on the floor it recorded. */
+	readonly restartOn?: { readonly medium: MemoryStoreMedium; readonly floor: number };
+}) {
+	const medium = options.restartOn?.medium ?? createMemoryStoreMedium();
+	const store = openMemoryStore(medium);
+	if (options.restartOn === undefined) await store.claim(0, 1);
 	const admission = createAdmissionLine();
 	const ledger = createExecutionLedger({ store, epoch: 1, admission });
 	const fence = createHandEpochFence({ ownerOf: () => HAND_SELF_SENDER, durable: { store, epoch: 1, admission } });
@@ -69,7 +75,7 @@ async function openHand(options: { readonly ledger: boolean; readonly sequential
 		},
 	});
 	await executor.ready;
-	await link.deliver({ kind: "floor", epoch: 1 }, "s");
+	await link.deliver({ kind: "floor", epoch: options.restartOn?.floor ?? 1 }, "s");
 	const holdAdmission = (): (() => void) => {
 		const held = Promise.withResolvers<void>();
 		void admission.admit(() => held.promise);
@@ -95,10 +101,37 @@ async function openHand(options: { readonly ledger: boolean; readonly sequential
 		bodies.set(id, gate);
 		return () => gate.resolve();
 	};
-	return { link, opening, ran, outcome, untilReply, states, raise, holdAdmission, bodyGate };
+	const cancel = (executionId: string) =>
+		ledger.apply({
+			key: { issuer: "session", commandId: executionId },
+			generation: 1,
+			actor: { id: "session" },
+			now: 1_000,
+			event: { kind: "cancel" },
+		});
+	/** Delivers a frame and resolves with the first reply about `executionId` sent after it. */
+	const replyTo = async (message: RemoteInvoke): Promise<string> => {
+		const before = link.sent.length;
+		await link.deliver(message);
+		while (!link.sent.slice(before).some((sent) => "executionId" in sent && sent.executionId === message.executionId))
+			await link.sentCount(link.sent.length + 1);
+		return outcome(message.executionId);
+	};
+	return { medium, link, opening, ran, outcome, untilReply, states, raise, holdAdmission, bodyGate, cancel, replyTo };
 }
 
 type Hand = Awaited<ReturnType<typeof openHand>>;
+
+/** The old owner's `e1` passes its check, then the floor rises to 2 between two steps of its ledger walk. */
+async function fenceMidWalk(hand: Hand): Promise<void> {
+	hand.opening.resolve();
+	const release = hand.holdAdmission();
+	const pending = hand.link.deliver(invoke("e1"));
+	await settleMicrotasks();
+	const raised = hand.raise();
+	release();
+	await Promise.all([pending, raised]);
+}
 
 interface Window {
 	readonly name: string;
@@ -159,18 +192,11 @@ const WINDOWS: readonly Window[] = [
 	{
 		name: "ledger: the floor rises between two steps of the call's walk",
 		ledger: true,
-		run: async (hand) => {
-			hand.opening.resolve();
-			const release = hand.holdAdmission();
-			const pending = hand.link.deliver(invoke("e1"));
-			await settleMicrotasks();
-			const raised = hand.raise();
-			release();
-			await Promise.all([pending, raised]);
-		},
+		run: (hand) => fenceMidWalk(hand),
 		outcome: { id: "e1", reply: "refused:epoch_fenced" },
 		ran: [],
-		states: [["e1", "cancelled"]],
+		// senpi#8431: the record stays at a resumable step, never dispatched, for the current owner's re-issue.
+		states: [["e1", "prepared"]],
 	},
 	{
 		name: "ledger: the old owner's invoke passes its check while the floor's raise is queued ahead of it",
@@ -217,5 +243,45 @@ describe("a floor raised in any await between a hand's epoch check and dispatch 
 			ran: hand.ran,
 			states: await hand.states(),
 		}).toEqual({ reply: window.outcome.reply, ran: window.ran, states: window.states });
+	});
+});
+
+// senpi#8431: the execution id is durable across owners (#6032), so the record a fenced walk leaves also belongs to
+// the current owner's same-id re-issue (#6034): that re-issue runs exactly once, live and after a hand restart, and the
+// old owner's frame still never dispatches.
+describe("after a mid-walk fence, the current owner's same-id re-issue at the new epoch runs once", () => {
+	it.each([
+		{ on: "the live hand", restart: false },
+		{ on: "a restarted hand", restart: true },
+	])("on $on", async ({ restart }) => {
+		const fencedHand = await openHand({ ledger: true });
+		await fenceMidWalk(fencedHand);
+		const hand = restart
+			? await openHand({ ledger: true, restartOn: { medium: fencedHand.medium, floor: 2 } })
+			: fencedHand;
+		hand.opening.resolve();
+		const reissued = await hand.replyTo(invoke("e1", 2));
+		const stale = await hand.replyTo(invoke("e1", 1));
+		expect({
+			reissued,
+			stale,
+			ran: [...new Set([fencedHand, hand])].flatMap(({ ran }) => ran),
+			states: await hand.states(),
+		}).toEqual({
+			reissued: "settled",
+			stale: "refused:epoch_fenced",
+			ran: ["e1"],
+			states: [["e1", "result"]],
+		});
+	});
+
+	it("stays terminal once the issuer genuinely cancelled the left-behind record", async () => {
+		const hand = await openHand({ ledger: true });
+		await fenceMidWalk(hand);
+		await hand.cancel("e1");
+		expect({ reissued: await hand.replyTo(invoke("e1", 2)), ran: hand.ran }).toEqual({
+			reissued: "terminal",
+			ran: [],
+		});
 	});
 });
