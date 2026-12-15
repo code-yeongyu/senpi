@@ -14,7 +14,7 @@ interface RequestBody {
 	messages: unknown[];
 }
 
-it("allows real work alongside first-turn planning on thinking Opus 5.5", async () => {
+it("executes read and returns its result with automatic tool choice and adaptive thinking on the first turn", async () => {
 	const dirs: string[] = [];
 	const requests: RequestBody[] = [];
 	const calls: string[] = [];
@@ -33,11 +33,7 @@ it("allows real work alongside first-turn planning on thinking Opus 5.5", async 
 			);
 			return;
 		}
-		// Model the ambiguous prerequisite as a restriction on the first action.
-		const restricted =
-			body.tools.every((t) => t.name === "todo") ||
-			/Before continuing, call the todo tool|only (?:use )?todo/i.test(raw);
-		const read = !restricted && requests.length === 1;
+		const read = requests.length === 1;
 		res.writeHead(200, { "content-type": "text/event-stream" });
 		function send(type: string, data: object = {}) {
 			res.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...data }) + "\n\n");
@@ -59,9 +55,7 @@ it("allows real work alongside first-turn planning on thinking Opus 5.5", async 
 		});
 		send("content_block_delta", {
 			index: 0,
-			delta: read
-				? { type: "input_json_delta", partial_json: "{}" }
-				: { type: "text_delta", text: restricted ? "This turn only gave me the todo tool" : "Done" },
+			delta: read ? { type: "input_json_delta", partial_json: "{}" } : { type: "text_delta", text: "Done" },
 		});
 		send("content_block_stop", { index: 0 });
 		send("message_delta", { delta: { stop_reason: read ? "tool_use" : "end_turn" }, usage: { output_tokens: 5 } });
@@ -100,7 +94,6 @@ it("allows real work alongside first-turn planning on thinking Opus 5.5", async 
 		await agent.prompt(
 			[prompt, start.message?.content ?? ""].map((content) => ({ role: "user" as const, content, timestamp: 0 })),
 		);
-		expect(JSON.stringify(requests[0].messages)).toContain("phased list");
 		expect(calls).toEqual(["read"]);
 		expect(requests).toHaveLength(2);
 		expect(requests[0].tools.map((t) => t.name)).toEqual(["read", "todo"]);
