@@ -54,7 +54,6 @@ export async function closePark(host: RouterContext, opened: OpenRpcSession): Pr
 	const claim = tryClaimClose(host, opened.sessionId, { drainAttachments: true });
 	if (claim?.finalizer) await finalizeClose(host, opened.sessionId, host.bindings.get(opened.sessionId));
 	else await host.finalizations.get(opened.sessionId)?.promise;
-	host.writer.forgetSession(opened.sessionId);
 }
 
 export async function parkSession(host: RouterContext, command: ParkCommand): Promise<RpcResponse> {
@@ -105,6 +104,10 @@ async function claimReady(
 		command.env !== undefined ||
 		command.auto_title !== undefined ||
 		command.retryFallback !== undefined ||
+		// A parked session was built without the caller's persona; it is never handed out as one (omo#13057).
+		command.persona !== undefined ||
+		// Claiming a park persists it; a memory-only session is always built fresh (senpi#7567).
+		command.persistence === "none" ||
 		(owner !== undefined && host.writer.compactSelection(owner)?.selected)
 	)
 		return miss();
@@ -160,13 +163,14 @@ async function claimReady(
 			(await declareTelemetry(host, claimed.sessionId, owner, command.telemetry?.consent, "answer")) !== "confirmed"
 		)
 			throw new RpcSessionRegistryError("telemetry_update_unconfirmed");
-		host.bindings
-			.get(claimed.sessionId)
-			?.setClientCapabilities?.(
-				(owner === undefined ? undefined : host.pendingCapabilities.get(owner)) ??
-					host.connectionOptions?.capabilities ??
-					[],
-			);
+		const binding = host.bindings.get(claimed.sessionId);
+		// The claim gave the parked session its file without a rebind (senpi#6505 review).
+		binding?.sessionPersisted?.();
+		binding?.setClientCapabilities?.(
+			(owner === undefined ? undefined : host.pendingCapabilities.get(owner)) ??
+				host.connectionOptions?.capabilities ??
+				[],
+		);
 		publishOpen(host, claimed, entry);
 		await syncRetainedRecord(host, claimed.sessionId, undefined);
 		replyOpen(host, claimed, entry, command);

@@ -37,6 +37,15 @@ describe("Mermaid rendering", () => {
 		expect(rendered).toContain("After");
 	});
 
+	// The transformer skips lexing text without a fence marker; a tilde fence is still one.
+	it("replaces tilde-fenced Mermaid code blocks", () => {
+		const rendered = transformMermaid("Before\n\n~~~mermaid\nflowchart LR\n  A[Start] --> B[Done]\n~~~\nAfter");
+
+		expect(rendered).toContain("│ Start ├───▶│ Done │");
+		expect(rendered).not.toContain("~~~mermaid");
+		expect(rendered).toContain("After");
+	});
+
 	// senpi#5695: a no-op builtin must retain authored bytes for source selection.
 	it.each(["\n", "\r\n", "\r"])("leaves ordinary Markdown unchanged with separator %j", (separator) => {
 		const markdown =

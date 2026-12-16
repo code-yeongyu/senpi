@@ -6,6 +6,12 @@ export {
 	RESOLUTION_TIMED_OUT,
 	withResolutionDeadline,
 } from "./files/bounded-realpath.ts";
+export {
+	FILESYSTEM_ANSWER_DEADLINE_MS,
+	FilesystemNotAnsweringError,
+	filesystemAnswer,
+	openAnswered,
+} from "./files/filesystem-answer.ts";
 export { type FdResolver, globToRegExp } from "./files/glob.ts";
 export {
 	acquireFileMutationLock,
@@ -14,7 +20,13 @@ export {
 	withFileMutationQueue,
 	withFileMutationQueues,
 } from "./files/mutation-queue.ts";
-export { automountTriggerPath, realpathUnderAutomount } from "./files/automount-trigger.ts";
+export {
+	automountTriggerPath,
+	automountTriggerPathSync,
+	realpathUnderAutomount,
+	refuseUnmountedAutomountPath,
+	UNMOUNTED_AUTOMOUNT,
+} from "./files/automount-trigger.ts";
 export { realpathWithoutOpen, realpathWithoutOpenStrict } from "./files/realpath-without-open.ts";
 export { DEFAULT_LIMITS } from "./limits.ts";
 export { createLocalMachineOps, type LocalMachineOpsOptions } from "./local.ts";

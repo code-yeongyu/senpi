@@ -1,4 +1,4 @@
-import { Text, type TUI } from "@earendil-works/pi-tui";
+import { TICKER_GRID_MS, Text, type TUI } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import type { ToolDefinition } from "../src/core/extensions/types.ts";
@@ -116,9 +116,11 @@ describe("tool progress", () => {
 			);
 
 			expect(stripAnsi(component.render(120).join("\n"))).toContain("⠋ waiting · 0s");
-			vi.advanceTimersByTime(80);
+			// The shared ticker clock runs each 80 ms step at the first grid tick at or after it is due, less than one
+			// TICKER_GRID_MS late, so each advance covers one period plus one grid tick.
+			vi.advanceTimersByTime(80 + TICKER_GRID_MS);
 			expect(requestRender).toHaveBeenCalledTimes(1);
-			vi.advanceTimersByTime(80);
+			vi.advanceTimersByTime(80 + TICKER_GRID_MS);
 			expect(stripAnsi(component.render(120).join("\n"))).toContain("⠙ waiting · 0s");
 
 			component.updateResult({ content: [], details: {}, isError: false });

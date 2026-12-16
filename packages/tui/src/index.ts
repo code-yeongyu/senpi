@@ -4,6 +4,7 @@ import type { CellDimensions, ImageDimensions } from "./terminal-image.ts";
 import { calculateImageCellSize } from "./terminal-image.ts";
 
 export { Marked, type Token, type Tokens } from "marked";
+export { writeClipboardOsc52 } from "./clipboard.ts";
 // Fullscreen transcript search
 export {
 	AltScreenSearchComponent,
@@ -20,6 +21,13 @@ export {
 	CombinedAutocompleteProvider,
 	type SlashCommand,
 } from "./autocomplete.ts";
+// Byte-bounded caches under one shared process budget
+export {
+	BoundedCache,
+	type BoundedCacheOptions,
+	type BoundedCacheTotals,
+	boundedCacheTotals,
+} from "./bounded-cache.ts";
 // Colors and styling
 export {
 	backgroundAnsi,
@@ -160,6 +168,7 @@ export {
 	type CursorPosition,
 	isAppleTerminalSession,
 	isWarpWslSession,
+	isWindowsTerminalWslSession,
 	ProcessTerminal,
 	type ProcessTerminalOptions,
 	type Terminal,
@@ -213,7 +222,8 @@ export {
 	wrapTmuxPassthrough,
 } from "./terminal-image.ts";
 export { sanitizeTerminalLabel, shortenImagePath } from "./terminal-text.ts";
-export { copyLineSources } from "./selection-source.ts";
+export { TICKER_GRID_MS, type Ticker, tickerClock } from "./ticker-clock.ts";
+export { copyLineSources, deferLineSources } from "./selection-source.ts";
 export {
 	encodeProgramStatus,
 	type ProgramStatus,
@@ -238,6 +248,7 @@ export {
 	isFocusable,
 	isViewportTUI,
 	joinLineArrays,
+	MAX_HISTORY_LINES,
 	mainScreenHistoryLines,
 	nextRenderRevision,
 	type OverlayAnchor,
@@ -246,6 +257,7 @@ export {
 	type OverlayMargin,
 	type OverlayOptions,
 	type OverlayUnfocusOptions,
+	publishStableRows,
 	renderAtFrameRow,
 	resetMainScreenHistoryLines,
 	type SizeValue,
@@ -268,6 +280,7 @@ export {
 	getGraphemeSegmenter,
 	getOsc8LinkAtColumn,
 	getWordSegmenter,
+	graphemeSegments,
 	sliceByColumn,
 	stripTerminalSequences,
 	truncateToWidth,

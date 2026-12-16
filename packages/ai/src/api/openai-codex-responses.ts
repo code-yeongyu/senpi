@@ -37,6 +37,7 @@ import type {
 	TranscriptContext,
 	Usage,
 } from "../types.ts";
+import { operationSignal } from "../utils/abort.ts";
 import { combineAbortSignals } from "../utils/abort-signals.ts";
 import { extractChatGptSubscriptionAccountId } from "../utils/chatgpt-subscription-auth.ts";
 import {
@@ -55,7 +56,7 @@ import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.ts";
 import { attachProviderDiagnostic } from "../utils/provider-diagnostic-carrier.ts";
 import { transportProviderDiagnosticFromError } from "../utils/provider-diagnostic-sources.ts";
 import { appendRetryAfterMsMarker, extract429RetryAfterMs } from "../utils/retry-hint.ts";
-import { getSystemMessageText } from "../utils/text.ts";
+import { sleep } from "../utils/sleep.ts";
 import { getDeclaredTools, getInitialSystemMessage, normalizeContext, resolveTranscript } from "../utils/transcript.ts";
 import { uuidv7 } from "../utils/uuid.ts";
 import { describeChatGptUsageLimitEvent, describeChatGptUsageLimitResponse } from "./chatgpt-usage-limit.ts";
@@ -197,20 +198,6 @@ function validateRetryDelayMs(delayMs: number, options?: StreamOptions): number 
 		);
 	}
 	return delayMs;
-}
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-	return new Promise((resolve, reject) => {
-		if (signal?.aborted) {
-			reject(new Error("Request was aborted"));
-			return;
-		}
-		const timeout = setTimeout(resolve, ms);
-		signal?.addEventListener("abort", () => {
-			clearTimeout(timeout);
-			reject(new Error("Request was aborted"));
-		});
-	});
 }
 
 function normalizeTimeoutMs(value: number | undefined): number | undefined {
@@ -476,7 +463,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 								? BASE_DELAY_MS * 2 ** attempt
 								: validateRetryDelayMs(retryAfterDelayMs, options);
 
-						await sleep(delayMs, options?.signal);
+						await sleep(delayMs, operationSignal(options?.signal));
 						continue;
 					}
 
@@ -506,7 +493,11 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					);
 				} catch (error) {
 					if (error instanceof Error) {
-						if (error.name === "AbortError" || error.message === "Request was aborted") {
+						if (
+							options?.signal?.aborted ||
+							error.name === "AbortError" ||
+							error.message === "Request was aborted"
+						) {
 							throw new Error("Request was aborted");
 						}
 					}
@@ -518,7 +509,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						!lastError.message.includes("usage limit")
 					) {
 						const delayMs = BASE_DELAY_MS * 2 ** attempt;
-						await sleep(delayMs, options?.signal);
+						await sleep(delayMs, operationSignal(options?.signal));
 						continue;
 					}
 					throw lastError;
@@ -628,7 +619,6 @@ function buildRequestBody(
 		resolveResponsesDeferredToolsMode(model.compat) !== undefined,
 	);
 	const messages = convertResponsesMessages(model, context, CODEX_TOOL_CALL_PROVIDERS, {
-		includeSystemPrompt: false,
 		preserveThinking: reasoningRequested,
 		preserveTextSignatures: true,
 		grammarToolInputProperties,
@@ -638,13 +628,14 @@ function buildRequestBody(
 		toolOptions: { strict: null, supportsStrictMode, supportsOpenAIGrammarTools },
 	});
 
-	const initialSystemMessage = getInitialSystemMessage(context.messages);
-	const instructions = initialSystemMessage ? getSystemMessageText(initialSystemMessage) : "";
+	// senpi#8569: the system prompt travels as the leading developer input item. GPT-6.2-generation
+	// models append top-level `instructions` after the input, so a prompt there never forms a cacheable
+	// prefix; the endpoint still expects the field, so it stays empty when the prompt has moved.
 	const body: RequestBody = {
 		model: model.id,
 		store: false,
 		stream: true,
-		instructions: instructions || "You are a helpful assistant.",
+		instructions: getInitialSystemMessage(context.messages) ? "" : "You are a helpful assistant.",
 		input: messages,
 		text: { verbosity: options?.textVerbosity || "low" },
 		include: ["reasoning.encrypted_content"],

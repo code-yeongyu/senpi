@@ -24,7 +24,13 @@ import type {
 	ExtensionContext,
 	ToolDefinition,
 } from "../../src/core/extensions/types.ts";
-import type { CustomEntry, CustomMessageEntry, SessionEntry } from "../../src/core/session-manager.ts";
+import { convertToLlm } from "../../src/core/messages.ts";
+import {
+	SessionManager,
+	type CustomEntry,
+	type CustomMessageEntry,
+	type SessionEntry,
+} from "../../src/core/session-manager.ts";
 import { createHarness, getMessageText, type Harness } from "./harness.ts";
 
 const harnesses: Harness[] = [];
@@ -70,14 +76,12 @@ function todoResults(
 	);
 }
 
-function stateAsks(harness: Harness): Array<string | undefined> {
-	return harness.sessionManager
-		.getBranch()
-		.flatMap((entry) =>
-			entry.type === "custom" && entry.customType === TODO_STATE_ENTRY_TYPE
-				? [(entry.data as { ask?: TodoAsk }).ask?.text]
-				: [],
-		);
+async function stateAsks(harness: Harness): Promise<Array<string | undefined>> {
+	return (await harness.sessionManager.getBranch()).flatMap((entry) =>
+		entry.type === "custom" && entry.customType === TODO_STATE_ENTRY_TYPE
+			? [(entry.data as { ask?: TodoAsk }).ask?.text]
+			: [],
+	);
 }
 
 const STAMP = "2026-09-24T00:00:00.000Z";
@@ -130,7 +134,7 @@ describe("todo Ask anchor through the real AgentSession", () => {
 		await promptWithTodo(harness, "switch to the signup flow", { op: "init", items: ["Audit signup"] });
 
 		// then
-		expect(stateAsks(harness)).toEqual(["fix the login bug", "switch to the signup flow"]);
+		expect(await stateAsks(harness)).toEqual(["fix the login bug", "switch to the signup flow"]);
 	}, 20_000);
 
 	it("keeps the anchor across start, done, and append", async () => {
@@ -147,7 +151,7 @@ describe("todo Ask anchor through the real AgentSession", () => {
 		);
 
 		// then
-		expect(stateAsks(harness)).toEqual(["fix the login bug", "fix the login bug", "fix the login bug"]);
+		expect(await stateAsks(harness)).toEqual(["fix the login bug", "fix the login bug", "fix the login bug"]);
 		expect(todoResults(harness).map((result) => result.details?.ask?.text)).toEqual([
 			"fix the login bug",
 			"fix the login bug",
@@ -164,7 +168,7 @@ describe("todo Ask anchor through the real AgentSession", () => {
 		await promptWithTodo(harness, "[Answer to question q-1]\nCSV", { op: "init", items: ["Write the CSV encoder"] });
 
 		// then
-		expect(stateAsks(harness)).toEqual(["build the export feature", "build the export feature"]);
+		expect(await stateAsks(harness)).toEqual(["build the export feature", "build the export feature"]);
 	}, 20_000);
 
 	it("names Now and Next after an out-of-order start", async () => {
@@ -295,12 +299,15 @@ describe("todo compaction snapshot", () => {
 	function contextFor(branch: SessionEntry[]): ExtensionContext {
 		return {
 			sessionManager: { getBranch: () => branch, getEntries: () => branch },
+			isProjectTrusted: () => true,
 		} as unknown as ExtensionContext;
 	}
 
-	it("carries the ask into the snapshot and re-emits it on restore", () => {
+	it("carries the ask into the snapshot and re-emits it on restore", async () => {
 		// given
-		const snapshot = createTodoSnapshot(contextFor([userEntry("u-1", ASK.text), stateEntry("s-1", PHASES, ASK)]));
+		const snapshot = await createTodoSnapshot(
+			contextFor([userEntry("u-1", ASK.text), stateEntry("s-1", PHASES, ASK)]),
+		);
 		const snapshotEntry: CustomEntry = {
 			type: "custom",
 			id: "snap-1",
@@ -315,7 +322,7 @@ describe("todo compaction snapshot", () => {
 		} as unknown as ExtensionAPI;
 
 		// when
-		restoreTodosIfMissing(pi, contextFor([snapshotEntry]));
+		await restoreTodosIfMissing(pi, contextFor([snapshotEntry]));
 
 		// then
 		expect(snapshot.ask).toEqual(ASK);
@@ -384,4 +391,49 @@ describe("todo surfaces outside the tool text", () => {
 		// then
 		expect(rendered?.render(200)[0]?.trimEnd()).toBe("<dim>Ask: migrate the billing service</dim>");
 	});
+});
+
+// #8723: the provider sees progress, but replay still starts from the full saved results.
+it("sends mutation receipts to the provider while keeping full todo history and view", async () => {
+	const harness = await createHarness({ extensionFactories: [todotoolsExtension], persistSession: true });
+	harnesses.push(harness);
+	const items = Array.from({ length: 64 }, (_, i) => `Check fixture ${i} with a distinct task label`);
+	await promptWithTodo(
+		harness,
+		"check fixtures",
+		{ op: "init", items },
+		...items.slice(0, 13).map((task) => ({ op: "done", task })),
+		{ op: "view" },
+	);
+	const history = todoResults(harness);
+	const request =
+		harness.faux
+			.getCallLog()
+			.at(-1)
+			?.context.messages.filter((m) => m.role === "toolResult" && m.toolName === "todo")
+			.map(getMessageText) ?? [];
+	expect(history).toHaveLength(15);
+	expect(request).toHaveLength(15);
+	expect(history.every((result) => !result.isError && result.text.includes(items[63]))).toBe(true);
+	expect(request[14]).toBe(history[14].text);
+	const file = harness.sessionManager.getSessionFile();
+	if (!file) throw new Error("Missing persisted session");
+	const replay = (await SessionManager.open(file).buildSessionContext()).messages;
+	const saved = replay.filter((m) => m.role === "toolResult" && m.toolName === "todo");
+	expect(saved.map(getMessageText)).toEqual(history.map((result) => result.text));
+	expect(
+		convertToLlm(replay)
+			.filter((m) => m.role === "toolResult" && m.toolName === "todo")
+			.map(getMessageText),
+	).toEqual(request);
+	const last = saved[13];
+	if (last.role !== "toolResult") throw new Error("Missing mutation");
+	const edited = { ...last, content: [{ type: "text" as const, text: "replacement" }] };
+	expect(convertToLlm([edited]).map(getMessageText)).toEqual(["replacement"]);
+	expect(convertToLlm([{ ...last, isError: true }]).map(getMessageText)).toEqual([history[13].text]);
+	expect(request.slice(0, 14).some((text) => text.includes(items[63]))).toBe(false);
+	expect(request[13]).toContain("Ask: check fixtures");
+	expect(request[13]).toContain("Now: " + items[13]);
+	expect(request[13]).toContain("Next: " + items[14]);
+	expect(request[13]).toContain("Overall: 13/64 done");
 });

@@ -62,7 +62,7 @@ it("a peer delivery behind the resume-window cap is answered held with the cap, 
 	const answer = await admitAndSettle(h, "cap-1", "[from lead] next step");
 	expect(h.faux.state.callCount).toBe(8);
 	expect(answer).toMatchObject({ kind: "held", engine_turn_cap: { reason: "cap-per-resume-window", count: 8 } });
-	expect(answer.holds).toBeUndefined();
+	expect(answer).not.toHaveProperty("holds");
 
 	const state = buildRpcSessionState(h.session);
 	expect(state.engineTurnCap).toEqual({ reason: "cap-per-resume-window", count: 8 });
@@ -93,7 +93,7 @@ it("a capped delivery starts no turn even when the cap no longer applies by the 
 	// into a turn (the stop was re-decided later before, after a session-work wait or a compaction).
 	vi.useFakeTimers({ toFake: ["Date"] });
 	try {
-		const h = await createHarness({ settings: { engineTurns: { maxToolFreePerMinute: 2 } } });
+		const h = await createHarness({ persistSession: true, settings: { engineTurns: { maxToolFreePerMinute: 2 } } });
 		harnesses.push(h);
 		h.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage([fauxText("done")])));
 		for (let i = 0; i < 2; i++) await h.session.sendCustomMessage(wake, { triggerTurn: true });

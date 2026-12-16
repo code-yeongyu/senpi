@@ -3,6 +3,7 @@ import {
 	SUMMARIZATION_TOTAL_BUDGET_MS,
 } from "../../../compaction/stream-watchdog.ts";
 import type { OpenAiRemoteCompactionModel } from "./openai-remote-model.ts";
+import { beginDeliveryOperation } from "../../../delivery-timing.ts";
 
 const OPENAI_REMOTE_COMPACTION_FLOOR_MS = 15_000;
 /**
@@ -94,8 +95,9 @@ export async function runWithRemoteTimeout<T>(options: {
 		timeout.unref?.();
 	});
 
-	const operation = options.run(controller.signal);
+	const finish = beginDeliveryOperation("summary_remote");
 	try {
+		const operation = options.run(controller.signal);
 		const result = await Promise.race([operation, timeoutPromise]);
 		if (result === "timeout") {
 			options.onTimeout(Date.now() - startedMs);
@@ -110,6 +112,7 @@ export async function runWithRemoteTimeout<T>(options: {
 		}
 		throw error;
 	} finally {
+		finish?.();
 		if (timeout) clearTimeout(timeout);
 		options.signal.removeEventListener("abort", abortFromSource);
 	}

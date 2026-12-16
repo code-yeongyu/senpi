@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import type { Credential, CredentialStore } from "@earendil-works/pi-ai";
+import { linkedSignInOwner } from "../../../linked-sign-in.ts";
 import { CredentialStoreBusyError } from "../../../lockfile-policy.ts";
 import { emitProviderAccountFailover, emitProviderAccountsChanged } from "./account-events.ts";
 import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "./account-management.ts";
@@ -17,9 +19,15 @@ import { isBlockedFor, type PinSource, selectAccount } from "./affinity.ts";
 import { type AuthenticatedAttemptInput, createAttemptMessages, type RetainableAttempt } from "./auth-attempt.ts";
 import { recoverAuthBlockedSlots } from "./auth-block-recovery.ts";
 import { activeBoundary } from "./auth-lane-boundary.ts";
-import { hasRequestOauthToken, mergeRequestAuthEnvironment, stripManagedAuthEnvironment } from "./auth-environment.ts";
+import {
+	hasRequestOauthToken,
+	mergeRequestAuthEnvironment,
+	stripAmbientAuthEnvironment,
+	stripManagedAuthEnvironment,
+} from "./auth-environment.ts";
 import { accountDirFor, claudeCliSharedRoot, ensureAccountDir } from "./claude-cli-account-dir.ts";
 import { buildClaudeCliEnvironment } from "./claude-cli-environment.ts";
+import { type LoginAfterRejection, type OwnerRun, prepareClaudeLogin } from "./claude-cli-linked-login.ts";
 import { profileChanged, verifyClaudeCliInitialization } from "./claude-cli-token-source.ts";
 import { writeConfigDirCredential } from "./config-dir-credentials.ts";
 import {
@@ -82,6 +90,8 @@ export type AuthenticatedQueryInput = {
 	recheckedAccounts?: Set<string>;
 	/** The account this session's SDK transcript lives under; preferred while it can serve (senpi#2891). */
 	preferredAccount?: string;
+	/** Identifies the turn across its retries: with `preferredAccount`, the turn may try one other account (oh-my-openagent#10304). */
+	turnKey?: string;
 	onQuery?: (query: ReturnType<SdkQuery>) => void;
 	/** Called once when a refused [1m] request is retried at the 200k window, so the turn can say so. */
 	onLongContextFallback?: () => void;
@@ -166,22 +176,44 @@ function laneFor(pool: ManagedPool, slot: AccountSlot): AnthropicSubscriptionAut
 	return slot.store === "claude-cli" ? "claude-cli" : pool.lane;
 }
 
+type PreparedSlot = {
+	env: Record<string, string | undefined>;
+	credentialDigest: string;
+	loginAfterRejection?: () => Promise<LoginAfterRejection>;
+	/** Checks the account the CLI initialized with; absent when this engine chose the token itself. */
+	verifyInitialization?: (initialization: unknown) => Promise<void>;
+};
+
 /**
  * A claude-cli account turn: no token, only the account's own config dir (its links repaired first, so the
  * transcript lands in the shared root). Every inherited auth variable is stripped, so the CLI can only use
  * the login in its own store.
  */
-function prepareClaudeCliSlot(
+async function prepareClaudeCliSlot(
 	pool: ManagedPool,
 	slot: ClaudeCliAccountSlot,
-): { env: Record<string, string | undefined>; credentialDigest: string } {
+	run: Omit<OwnerRun, "environment" | "cwd">,
+): Promise<PreparedSlot> {
+	const agentDir = activeBoundary.getAgentDir();
 	const accountDir = ensureAccountDir({
-		agentDir: activeBoundary.getAgentDir(),
+		agentDir,
 		dirId: slot.dirId,
 		sharedRoot: claudeCliSharedRoot(pool.environment),
 	});
 	const env = buildClaudeCliEnvironment(pool.environment, { configDir: accountDir });
-	return { env, credentialDigest: createHash("sha256").update(`claude-cli\0${accountDir}`).digest("hex") };
+	const owner = await linkedSignInOwner(join(agentDir, "auth.json"));
+	const { credentialDigest, accessToken, loginAfterRejection } = await prepareClaudeLogin(owner, slot.dirId, {
+		...run,
+		environment: pool.environment,
+		cwd: accountDir,
+	});
+	return {
+		credentialDigest,
+		loginAfterRejection,
+		...(accessToken === undefined
+			? { env, verifyInitialization: claudeCliInitializationCheck(pool, slot) }
+			: { env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: accessToken } }),
+	};
 }
 
 /**
@@ -280,11 +312,9 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 		input.onLongContextFallback?.();
 	};
 	if (!pool) {
-		const parentEnvironment = mergeRequestAuthEnvironment(activeBoundary.env(), input.env);
-		const ambientEnvironment: Record<string, string | undefined> = { ...parentEnvironment };
-		for (const name of Object.keys(ambientEnvironment)) {
-			if (name.startsWith("SENPI_")) delete ambientEnvironment[name];
-		}
+		const ambientEnvironment = stripAmbientAuthEnvironment(
+			mergeRequestAuthEnvironment(activeBoundary.env(), input.env),
+		);
 		// Lane-owned variables from buildOptions (the compaction-owner overlay) win over the host.
 		let askedLegacyLongContext = false;
 		const ambientAttempt = async () => {
@@ -325,7 +355,14 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 	pool.accounts = pool.accounts.filter(isServableAccountSlot);
 	if (pool.accounts.length === 0) throw new ClaudeSignInRequiredError(signedOut);
 	let askedLegacyLongContext = false;
+	// A linked store is the owner's and never written: its account blocks live for this turn only.
+	const ownStore = linkedSignInOwner(join(activeBoundary.getAgentDir(), "auth.json")).then(
+		(owner) => owner === undefined,
+	);
+	let loginAfterRejection: PreparedSlot["loginAfterRejection"];
 	yield* runFailover({
+		loginAfterRejection: () => loginAfterRejection?.() ?? "unchanged",
+		...(activeBoundary.sleep === undefined ? {} : { sleep: activeBoundary.sleep }),
 		accounts: pool.accounts,
 		recheckedAccounts: input.probe === true ? undefined : input.recheckedAccounts,
 		accountFallback: input.providerSettings.accountFallback,
@@ -346,13 +383,18 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 				...(input.model === undefined ? {} : { model: input.model }),
 			}),
 		runAttempt: async (slot) => {
+			loginAfterRejection = undefined;
 			if (retryAccountName !== slot.name) standardWindow = false;
 			retryAccountName = slot.name;
 			const authLane = laneFor(pool, slot);
 			const options = buildOptions(authLane);
 			askedLegacyLongContext = asksLegacyLongContext(options.model);
 			const accounts = pool.accounts.map((account) => ({ ...account }));
-			const prepared = slot.store === "claude-cli" ? prepareClaudeCliSlot(pool, slot) : prepareEnvSlot(pool, slot);
+			const prepared: PreparedSlot =
+				slot.store === "claude-cli"
+					? await prepareClaudeCliSlot(pool, slot, { query: input.query, options, signal: input.signal })
+					: prepareEnvSlot(pool, slot);
+			loginAfterRejection = prepared.loginAfterRejection;
 			options.env = { ...prepared.env, ...options.env };
 			return createAttemptMessages(input, {
 				accountName: slot.name,
@@ -361,11 +403,15 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 				pinSource: input.pinnedAccount !== undefined ? "cli" : pool.pinSource,
 				options,
 				credentialDigest: prepared.credentialDigest,
-				...(slot.store === "claude-cli" ? { verifyInitialization: claudeCliInitializationCheck(pool, slot) } : {}),
+				...(prepared.verifyInitialization === undefined
+					? {}
+					: { verifyInitialization: prepared.verifyInitialization }),
 			});
 		},
 		classify: (error) => classifyForRequest(error, askedLegacyLongContext),
 		...(input.sessionId === undefined ? {} : { sessionKey: input.sessionId }),
+		...(input.preferredAccount === undefined ? {} : { warmAccount: input.preferredAccount }),
+		...(input.turnKey === undefined ? {} : { turnKey: input.turnKey }),
 		onLongContextRefused,
 		store: pool.store,
 		providerId: ANTHROPIC_SUBSCRIPTION_PROVIDER_ID,
@@ -374,7 +420,7 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 		errorFromEvent: sdkFailure,
 		isVisibleDelta: visibleSdkMessage,
 		signal,
-		...(input.probe === true ? { persistBlocks: false } : {}),
+		persistBlocks: input.probe === true ? false : ownStore,
 		onFailover: ({ account, nextAccount, classification }) => {
 			if (input.probe === true) return;
 			emitProviderAccountsChanged(ANTHROPIC_SUBSCRIPTION_PROVIDER_ID);
