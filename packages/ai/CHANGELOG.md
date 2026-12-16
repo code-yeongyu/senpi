@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.16-5] - 2026-12-16
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`github-copilot`, `huggingface`, `opencode-go`, `opengateway`, `openrouter`, `venice`, `vercel-ai-gateway`).
 
 ### Fixed
 

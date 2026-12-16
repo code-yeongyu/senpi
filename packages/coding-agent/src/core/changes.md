@@ -1,3 +1,81 @@
+## 2026-12-16 - Re-land: deadline-stopped runs settle and release their queue; invalidated compaction reruns (senpi#8804)
+
+### What changed
+
+- `packages/coding-agent/src/core/turn-deadline.ts`: re-lands #8808. A deadline-stopped turn still running after both abort graces is force-settled through the owner method `abandonTurnForDeadline()` (`AgentDeadlineTracker.unsettled` records it); exports `DEADLINE_ABANDONED_RUN_MESSAGE`, `buildDeadlineStoppedStatus()` and the `TurnDeadlineStopEvent` type.
+- `packages/coding-agent/src/core/agent-session.ts`: `abandonTurnForDeadline()` force-settles the run through `Agent.abandonRun`, and its session `agent_end` carries `deadlineUnsettled: true`. The `agent_end` of any deadline-stopped run now releases the input queued behind it through the existing queued-continuation decision in `_processAgentEvent` (continuing with queued input), instead of the drain calls #8808 added to `abortTurnForDeadline` / `abandonTurnForDeadline`. `_runPrePromptCompaction` reruns an attempt that an internal state change cancelled (at most `MAX_INVALIDATED_COMPACTION_RERUNS`, 2) by calling itself, instead of #8808's split into a loop plus `_runPrePromptCompactionAttempt`; `setActiveToolsByName` and `_invalidateCompactionForModelSelection` mark the invalidation with the flag-only `_noteCompactionInvalidated()` and still cancel through `abortCompaction()`.
+- `packages/coding-agent/src/core/lifecycle-session-binding.ts`: `deadlineStopped(deadline, atMs)` takes the whole deadline and publishes `turn_deadline_stop { deadline }` through the binding's host `emit`, the seam lifecycle events already use, so `_recordDeadlineStop` gains no event call of its own.
+
+### Why
+
+- #8808 fixed the stuck session from #8804 but added new calls into synchronous work on the RPC session path (`_drainJoinedInput <- abortTurnForDeadline/abandonTurnForDeadline`, `_emit <- _recordDeadlineStop`, the compaction calls moved under `_runPrePromptCompactionAttempt`, `abortCompaction <- _invalidateRunningCompaction`). The shrink-only `no-sync-callers-in-session-path` ledger rejects these, so main CI went red and #8809 reverted the fix. This shape keeps the behavior and adds no ledger or baseline entry.
+
+### Why an extension could not handle it
+
+- Turn deadlines, run settlement, queued-input continuation and required-compaction admission are session core.
+
+### Expected merge conflict zones
+
+- MEDIUM: `AgentDeadlineTracker.expire` in `turn-deadline.ts`; `_runPrePromptCompaction`, `abortCompaction`'s neighbourhood, `setActiveToolsByName`, `_invalidateCompactionForModelSelection`, `_recordDeadlineStop`, the queued-continuation decision and `agent_end` composition in `_processAgentEvent`, and `AgentSessionAgentEndEvent` in `agent-session.ts`; `deadlineStopped` and `LifecycleBindingHost` in `lifecycle-session-binding.ts`.
+
+## 2026-12-16 - Revert deadline-stop force-settle and rotation-lock owner changes (senpi#8804, senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` returns to its pre-#8808/#6320 state.
+- `packages/coding-agent/src/core/log-file-rotation.ts` returns to its pre-#8808/#6320 state.
+- `packages/coding-agent/src/core/turn-deadline.ts` returns to its pre-#8808/#6320 state.
+- Reverted senpi#8808 (deadline-stop force-settle, compaction rerun, stopped TUI state); #8804 is reopened to reland with asynchronous deadline paths. Reverted senpi#6320 (rotation-lock owners, paused-sink wording); #2981 is reopened to reland without synchronous lock reads on the session path.
+
+### Why
+
+- Main CI run 49751874904 failed its RPC session-path sync guards (no-sync-in-session-path, no-sync-callers-in-session-path) and lint:ratchet; making the new paths asynchronous is a redesign, so the change was reverted to unblock the release.
+
+### Why an extension could not handle it
+
+- This reverts core code that has no extension hook.
+
+### Expected merge conflict zones
+
+- `src/core/agent-session.ts` deadline/compaction paths; `src/core/log-file-rotation.ts`.
+
+## 2026-12-16 - A deadline-stopped run that never settles is force-settled; invalidated required compaction reruns (senpi#8804)
+
+### What changed
+
+- `packages/coding-agent/src/core/turn-deadline.ts`: when a deadline-stopped turn is still running after both abort graces, the tracker logs `turn_deadline_unsettled` (now ending "force-settling it") and calls the new owner method `abandonTurnForDeadline()`; `AgentDeadlineTracker.unsettled` records it until the next turn or admitted input after the settle. New exports: `DEADLINE_ABANDONED_RUN_MESSAGE` and `buildDeadlineStoppedStatus()`, the one-line stopped state a client shows ("Stopped: no tool progress for 60 min - send a message to continue"); `buildDeadlineStopNotice` shares its limit formatting.
+- `packages/coding-agent/src/core/agent-session.ts`: `abandonTurnForDeadline()` force-settles the run through `Agent.abandonRun`; the session `agent_end` of such a run carries `deadlineUnsettled: true` beside `deadline`. `_recordDeadlineStop` emits a new `turn_deadline_stop { deadline }` session event when the stop begins. Compaction cancelled by an internal state change (an active tool set change, a model selection that changes context) goes through `_invalidateRunningCompaction()`, and `_runPrePromptCompaction` reruns an invalidated attempt (at most `MAX_INVALIDATED_COMPACTION_RERUNS`, 2) instead of failing the required compaction; a cancel someone asked for (`abortCompaction()`) still ends it.
+
+### Why
+
+- An inactivity deadline stopped a turn waiting on a background child; the abort never settled it, the session stayed streaming for about 14 hours, and every delivery from another session was queued as a steer/follow-up nothing would consume until the backlog was full. After a restart, the resumed session above the threshold refused input with "Auto-compaction cancelled" / "Context remains above the compaction threshold because compaction did not complete", because resume-time tool changes cancelled the required compaction, while a manual /compact of the same context succeeded.
+
+### Why an extension could not handle it
+
+- Turn deadlines, run settlement and required-compaction admission are session core.
+
+### Expected merge conflict zones
+
+- MEDIUM: `AgentDeadlineTracker.expire` in `turn-deadline.ts`; `_runPrePromptCompaction` (split into a rerun loop plus `_runPrePromptCompactionAttempt`), `abortCompaction`'s neighbourhood, `setActiveToolsByName`, `_invalidateCompactionForModelSelection`, `_recordDeadlineStop`, the session `agent_end` composition and `AgentSessionAgentEndEvent` in `agent-session.ts`.
+
+## 2026-11-10 - Rotation locks record their owner; only a dead owner's stale lock is cleared (senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/log-file-rotation.ts`: the rotation lock file now records its owner as `<pid>:<nonce>` when it is taken. `clearStaleLock` never clears a stale lock whose owner process is still alive (a paused holder, not a crashed one), re-reads the owner before removing a dead owner's lock, and locks written by older releases (no owner recorded) keep the previous staleness-only removal. Rotation cleanup only removes the lock this process took, so a fresh lock taken by another process is never removed.
+
+### Why
+
+- Two writers could clear the same stale lock at once, and one of them could then remove a fresh lock a third writer had just taken, so two rotations ran together and one rotated generation was lost (senpi#2981 item 1).
+
+### Why an extension could not handle it
+
+- Log rotation is core file handling shared by the engine host, CLI, and desktop host; no extension API owns the lock file or the rotation path.
+
+### Expected merge conflict zones
+
+- LOW: `clearStaleLock` and the `finally` cleanup in `rotateLogIfNeeded` only; the lock acquisition and rename paths are unchanged.
+
 ## 2026-11-26 - Identity protection for file effects and tool output (senpi#7528)
 
 ### What changed

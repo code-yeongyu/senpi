@@ -1,5 +1,42 @@
 # config-reload Extension Changes
 
+## 2026-12-16 - Revert config-reload paused status (senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/log.ts` returns to its pre-#8808/#6320 state.
+- Reverted senpi#6320 (rotation-lock owners, paused-sink wording); #2981 is reopened to reland without synchronous lock reads on the session path.
+
+### Why
+
+- Main CI run 49751874904 failed its RPC session-path sync guards (no-sync-in-session-path, no-sync-callers-in-session-path) and lint:ratchet; making the new paths asynchronous is a redesign, so the change was reverted to unblock the release.
+
+### Why an extension could not handle it
+
+- This reverts core code that has no extension hook.
+
+### Expected merge conflict zones
+
+- `config-reload/log.ts`.
+
+## 2026-11-10 - The config-reload log status says `paused`, not `disabled` (senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/log.ts`: `ConfigReloadLogStatus.disabled` is renamed to `paused`, documented as the retry-window pause after a write failure. No production code reads the field; only tests did, and all of them are updated.
+
+### Why
+
+- `disabled` misstated the state: the sink only pauses for `LOG_SINK_RETRY_MS` and then retries on its own (senpi#2981 item 4).
+
+### Why an extension could not handle it
+
+- The config-reload logger is this builtin's own sink; no extension API owns its status shape.
+
+### Expected merge conflict zones
+
+- LOW: the `ConfigReloadLogStatus` interface and its two return sites only.
+
 ## 2026-11-27 - config-reload log redacts resolved reference values (senpi#6337, senpi#7551)
 
 ### What changed

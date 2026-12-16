@@ -1,3 +1,58 @@
+## 2026-12-16 - Re-land: the TUI shows a deadline-stopped turn as stopped, not working (senpi#8804)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: re-lands #8808. On `turn_deadline_stop` the Working row is taken down and a warning shows the stopped state from `buildDeadlineStoppedStatus`; a `turn_start` of the stopped run while it settles does not bring the Working row back, and the next `agent_start` clears the state.
+
+### Why
+
+- The footer kept a running Working timer for a turn the deadline had stopped, so a stopped pane looked busy.
+
+### Why an extension could not handle it
+
+- The Working row and event-to-UI mapping are owned by interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the `agent_start`, `turn_start` and `turn_deadline_stop` cases of `handleEvent`, and an import from `core/turn-deadline.ts`.
+
+## 2026-12-16 - Revert stopped TUI state for deadline stops (senpi#8804)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` returns to its pre-#8808/#6320 state.
+- Reverted senpi#8808 (deadline-stop force-settle, compaction rerun, stopped TUI state); #8804 is reopened to reland with asynchronous deadline paths.
+
+### Why
+
+- Main CI run 49751874904 failed its RPC session-path sync guards (no-sync-in-session-path, no-sync-callers-in-session-path) and lint:ratchet; making the new paths asynchronous is a redesign, so the change was reverted to unblock the release.
+
+### Why an extension could not handle it
+
+- This reverts core code that has no extension hook.
+
+### Expected merge conflict zones
+
+- interactive status rendering.
+
+## 2026-12-16 - The TUI shows a deadline-stopped turn as stopped, not working (senpi#8804)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: on `turn_deadline_stop` the Working row is taken down and a warning shows the stopped state from `buildDeadlineStoppedStatus`; a `turn_start` of the stopped run while it settles does not bring the Working row back. The next `agent_start` clears the state.
+
+### Why
+
+- The footer kept a running `Working (15h 23m ...)` timer for a turn the deadline had stopped, so a stopped pane looked busy.
+
+### Why an extension could not handle it
+
+- The Working row and event-to-UI mapping are owned by interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the `agent_start`, `turn_start` and new `turn_deadline_stop` cases of `handleEvent`, and a new import from `core/turn-deadline.ts`.
+
 ## 2026-12-16 - Expose the active theme instance for render caches (senpi#8802)
 
 ### What changed

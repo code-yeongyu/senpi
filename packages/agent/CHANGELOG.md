@@ -1,12 +1,17 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.16-5] - 2026-12-16
 
 ### Breaking Changes
 
 ### Added
 
+- `Agent.abandonRun(reason)` force-settles a run whose abort could not end it; late events from the abandoned loop are dropped ([#8808](https://github.com/code-yeongyu/senpi/pull/8808))
+- `Agent.abandonRun(reason)` force-settles a run whose abort could not end it; late events from the abandoned loop are dropped (re-landed after #8809) ([#8811](https://github.com/code-yeongyu/senpi/pull/8811))
+
 ### Changed
+
+- Reverted the force-settle of runs whose abort cannot end ([#8809](https://github.com/code-yeongyu/senpi/pull/8809)).
 
 ### Fixed
 
