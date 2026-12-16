@@ -1,5 +1,23 @@
 # core/tools/renderers changes
 
+## 2026-12-16 - The streaming write card normalizes and styles only the lines a delta changed (senpi#8806)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/renderers/write.ts`: the streaming cache (`WriteStreamCache`) keeps the normalized and styled lines of every streamed file, plain text included, and the number of lines up to the last one with text. A delta normalizes, styles and counts only the lines it changed, and the call text joins the kept styled lines. Before, every delta normalized, split and trimmed the whole content, and a plain-text file styled every shown line again. A line that the 50-line block highlight restyles in the same delta is no longer highlighted on its own first. The cache is rebuilt when the renderer theme or the active theme changes. The card renders the same bytes as before.
+
+### Why
+
+- The write card's per-delta work grew with the file. On doriterm#3866 (33 interleaved rounds against #8802, medians), an expanded card's delta costs 372 -> 54 us at 80 columns (-85%) and 7,648 -> 213 us at 2,000 lines; collapsed 79 -> 36 us. Frames are byte-identical.
+
+### Why an extension could not handle it
+
+- The write card is the core write tool's renderer.
+
+### Expected merge conflict zones
+
+- MEDIUM: `WriteStreamCache`, `buildWriteStreamCache`, `updateWriteStreamCache`, `refreshWriteHighlightPrefix`, `formatWriteCall` and the start of `renderCall` in `renderers/write.ts`.
+
 ## 2026-12-16 - Edit and write cards keep unchanged rendered text across rebuilds (senpi#8802)
 
 ### What changed

@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.16-7] - 2026-12-16
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- A streaming apply_patch or write card restyles, wraps and pads only what each arguments delta changed, and a tool card keeps its content box across rebuilds, so the per-delta CPU no longer grows with the card (doriterm#3866) ([#8806](https://github.com/code-yeongyu/senpi/pull/8806))
 
 ### Fixed
 

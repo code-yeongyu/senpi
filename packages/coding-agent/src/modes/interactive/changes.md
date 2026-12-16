@@ -1,3 +1,23 @@
+## 2026-12-16 - Tool cards keep their content box across rebuilds and build fallbacks only on failure (senpi#8806)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/tool-execution-renderer.ts`: `update` builds the card's children first and re-attaches them only when they differ from the container's. A renderer that returns its `lastComponent` keeps the boundary and click region that show it, so the content `Box` keeps its render cache across rebuilds. The call and result fallbacks stay factories (senpi#8785) and are built only where they show.
+- `packages/coding-agent/src/modes/interactive/components/tool-renderer-boundary.ts`: `setFallback` hands a kept boundary the fallback factory for the newer state.
+
+### Why
+
+- Every rebuild attached new wrappers, which dropped the content box's render cache, so a streaming card padded every one of its rows again on each args delta. With the apply_patch and write changes, the whole doriterm#3866 card lifecycle costs 52-68% less CPU for apply_patch and 25-65% less for write (33 interleaved rounds against #8802, medians), with byte-identical frames.
+
+### Why an extension could not handle it
+
+- The card host renders every tool card.
+
+### Expected merge conflict zones
+
+- MEDIUM: `update`, `releaseContent`, `renderCall`, `renderResult`, `addRendererComponent` and the slot fields (`RenderedSlot`, `getSlot`, `setSlot`, `addFallback`) in `tool-execution-renderer.ts`.
+- LOW: `setFallback` in `ToolRendererBoundary`.
+
 ## 2026-12-16 - Re-land: the TUI shows a deadline-stopped turn as stopped, not working (senpi#8804)
 
 ### What changed
