@@ -68,8 +68,10 @@ function locations(agentDir: string, id: string) {
 	return { store, marker: join(store, `${id}.json`), markerName: `${STORE}/${id}.json` };
 }
 
-async function syncPath(path: string): Promise<void> {
-	const file = await open(path, "r");
+async function syncPath(path: string, kind: "directory" | "marker"): Promise<void> {
+	// Windows has no directory fsync, and FlushFileBuffers needs a writable file handle.
+	if (kind === "directory" && process.platform === "win32") return;
+	const file = await open(path, process.platform === "win32" ? "r+" : "r");
 	try {
 		await file.sync();
 	} finally {
@@ -160,7 +162,7 @@ async function readMarker({
 async function lockRetirement(agentDir: string, id: string) {
 	const { store, marker } = locations(agentDir, id);
 	try {
-		if (await mkdir(store, { mode: 0o700, recursive: true })) await syncPath(agentDir);
+		if (await mkdir(store, { mode: 0o700, recursive: true })) await syncPath(agentDir, "directory");
 		const held = await lockWithLossHandling(marker, {
 			realpath: false,
 			retries: { retries: 10, minTimeout: 10, maxTimeout: 250 },
@@ -170,8 +172,8 @@ async function lockRetirement(agentDir: string, id: string) {
 		const persist = async (retirement: SessionRetirement) => {
 			held.assertHeld();
 			await writeAtomic(marker, JSON.stringify({ version: 1, ...retirement }), "retirement");
-			await syncPath(marker);
-			await syncPath(store);
+			await syncPath(marker, "marker");
+			await syncPath(store, "directory");
 		};
 		return {
 			release: held.release,
@@ -181,7 +183,7 @@ async function lockRetirement(agentDir: string, id: string) {
 			clear: async () => {
 				held.assertHeld();
 				await unlink(marker);
-				await syncPath(store);
+				await syncPath(store, "directory");
 			},
 			record: async (reason: SessionRetirement["reason"]) => {
 				const previous = await readSessionRetirement(agentDir, id);
