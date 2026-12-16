@@ -2,6 +2,24 @@
 
 Vendored from [`code-yeongyu/pi-webfetch`](https://github.com/code-yeongyu/pi-webfetch) (see `external-versions.json`).
 
+## 2026-12-15 - webfetch loads undici on its first request (senpi#8711)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/webfetch/webfetch/fetcher.ts`: `requestUrl` takes `request` from `loadUndici()` in `packages/coding-agent/src/core/undici.lazy.ts` instead of a static `undici` import.
+
+### Why
+
+- Under Bun the webfetch tool is one of the two remaining undici users, so its first request loads undici instead of every start; the loader installs the configured dispatcher before handing the module over. See the `packages/coding-agent/src/core/changes.md` entry of the same date.
+
+### Why an extension could not handle it
+
+- This is the webfetch builtin's own request path.
+
+### Expected merge conflict zones
+
+- LOW: the import block and the first line of `requestUrl` in `fetcher.ts`.
+
 ## 2026-12-08 - Browser reads return at their deadline; one HTML parse per fetch (senpi#6048)
 
 ### What changed

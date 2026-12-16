@@ -1,3 +1,4 @@
+import { type Ticker, tickerClock } from "@earendil-works/pi-tui";
 import { readToolProgress } from "../tool-progress.ts";
 import { hasCompletedTodoTasks, TODO_STRIKE_FRAME_INTERVAL_MS, TODO_STRIKE_TOTAL_FRAMES } from "./todo-strike.ts";
 import type { ToolExecutionRenderState } from "./tool-execution-types.ts";
@@ -32,11 +33,11 @@ export interface ToolExecutionAnimationHost {
 	redraw(): void;
 }
 
-/** A tool card's spinner and todo-strike timers and the frame they advance. */
+/** A tool card's spinner and todo-strike tickers and the frame they advance. */
 export class ToolExecutionAnimation {
 	readonly #host: ToolExecutionAnimationHost;
-	#spinner: NodeJS.Timeout | undefined;
-	#strike: NodeJS.Timeout | undefined;
+	#spinner: Ticker | undefined;
+	#strike: Ticker | undefined;
 	#frame: number | undefined;
 
 	constructor(host: ToolExecutionAnimationHost) {
@@ -63,7 +64,7 @@ export class ToolExecutionAnimation {
 		}
 		if (this.#strike) return;
 		this.#frame = 0;
-		this.#strike = setInterval(() => {
+		this.#strike = tickerClock.every(TODO_STRIKE_FRAME_INTERVAL_MS, () => {
 			const next = (this.#frame ?? 0) + 1;
 			if (next > TODO_STRIKE_TOTAL_FRAMES) {
 				this.#stopStrike();
@@ -72,8 +73,7 @@ export class ToolExecutionAnimation {
 			this.#frame = next;
 			this.#host.invalidate();
 			this.#host.redraw();
-		}, TODO_STRIKE_FRAME_INTERVAL_MS);
-		this.#strike.unref?.();
+		});
 	}
 
 	stop(): void {
@@ -83,17 +83,16 @@ export class ToolExecutionAnimation {
 
 	#startSpinner(): void {
 		if (this.#spinner) return;
-		this.#spinner = setInterval(() => {
+		this.#spinner = tickerClock.every(PENDING_RENDER_FRAME_INTERVAL_MS, () => {
 			this.#frame = ((this.#frame ?? -1) + 1) % 10;
 			this.#host.invalidate();
 			this.#host.redraw();
-		}, PENDING_RENDER_FRAME_INTERVAL_MS);
-		this.#spinner.unref?.();
+		});
 	}
 
 	#stopSpinner(): void {
 		if (!this.#spinner) return;
-		clearInterval(this.#spinner);
+		this.#spinner.stop();
 		this.#spinner = undefined;
 		if (!this.#strike) this.#frame = undefined;
 		this.#host.invalidate();
@@ -101,7 +100,7 @@ export class ToolExecutionAnimation {
 
 	#stopStrike(): void {
 		if (this.#strike) {
-			clearInterval(this.#strike);
+			this.#strike.stop();
 			this.#strike = undefined;
 		}
 		if (!this.#spinner && this.#frame !== undefined) {

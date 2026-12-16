@@ -100,7 +100,7 @@ describe("OpenAI GPT-5.6+ prompt-cache lifetime (#2090)", () => {
 	it.each([
 		["openai", "gpt-5.5"],
 		["openai", "gpt-5.4-mini"],
-		["openai", "o3"],
+		["openai", "gpt-5.1"],
 		["azure-openai-responses", "gpt-5.5"],
 	] as const)("keeps the short lifetime for pre-5.6 model %s/%s", (provider, id) => {
 		expect(resolvePromptCacheTtlSeconds(catalogModel(provider, id))).toBe(300);

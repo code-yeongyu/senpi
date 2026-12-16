@@ -73,10 +73,14 @@ export function createPublicProxy(options: PublicProxyOptions): Server {
 	const server = createServer({ allowHalfOpen: true }, (client) => {
 		// The engine judges by it whether this client arrived before a drain its hop may land after (senpi#5188).
 		const connectedAt = Date.now();
-		const auth = options.publicEndpoint
-			? new PublicRpcConnection(client, options.publicEndpoint, undefined, { ms: CHALLENGE_BUDGET_MS, schedule })
-			: undefined;
-		const accept = async (): Promise<void> => {
+		const filter = (requireToken?: boolean) =>
+			options.publicEndpoint
+				? new PublicRpcConnection(client, options.publicEndpoint, requireToken, {
+						ms: CHALLENGE_BUDGET_MS,
+						schedule,
+					})
+				: undefined;
+		const accept = async (auth: PublicRpcConnection | undefined, launchProven: boolean): Promise<void> => {
 			// Teardown is terminal even for an accept that raced socket shielding/server.close.
 			if (!clients.admit(client)) return;
 			client.pause();
@@ -119,7 +123,7 @@ export function createPublicProxy(options: PublicProxyOptions): Server {
 				}
 				// Answered by the supervisor, not attached: like a refused hop it does not hold the idle exit (senpi#7425).
 				if (!hop && options.admission.unresponsive) clients.refuse(client);
-				proxyWithAdmission(client, hop, options.admission, auth, publicSecret !== undefined);
+				proxyWithAdmission(client, hop, options.admission, auth, launchProven);
 				// An authenticated endpoint resumes the client itself once its key record is published.
 				if (!auth) client.resume();
 			} catch (cause) {
@@ -142,8 +146,16 @@ export function createPublicProxy(options: PublicProxyOptions): Server {
 				if (!auth) client.resume();
 			}
 		};
-		if (publicSecret) authenticateSocket(client, publicSecret, () => void accept());
-		else void accept();
+		// A Windows pipe still admits a client of an earlier release by its pipe secret; any other first frame must prove
+		// the launch key before it reaches the host, since the secret is no longer what proves it (senpi#7571).
+		if (publicSecret)
+			authenticateSocket(
+				client,
+				publicSecret,
+				() => void accept(undefined, true),
+				() => void accept(filter(true), false),
+			);
+		else void accept(filter(), false);
 	});
 	server.once("close", () => spare?.dispose());
 	return server;

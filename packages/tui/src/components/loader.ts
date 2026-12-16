@@ -1,3 +1,4 @@
+import { type Ticker, tickerClock } from "../ticker-clock.ts";
 import type { TUI } from "../tui.ts";
 import { Text } from "./text.ts";
 
@@ -27,8 +28,8 @@ export class Loader extends Text {
 	private frames = [...DEFAULT_FRAMES];
 	private intervalMs = DEFAULT_INTERVAL_MS;
 	private currentFrame = 0;
-	private indicatorIntervalId: NodeJS.Timeout | null = null;
-	private messageIntervalId: NodeJS.Timeout | null = null;
+	private indicatorTicker: Ticker | undefined = undefined;
+	private messageTicker: Ticker | undefined = undefined;
 	private indicatorFormatter: LoaderIndicatorFormatter | undefined = undefined;
 	private messageFormatter: LoaderMessageFormatter | undefined = undefined;
 	private messageIntervalMs = DEFAULT_INTERVAL_MS;
@@ -68,14 +69,10 @@ export class Loader extends Text {
 	}
 
 	stop(): void {
-		if (this.indicatorIntervalId) {
-			clearInterval(this.indicatorIntervalId);
-			this.indicatorIntervalId = null;
-		}
-		if (this.messageIntervalId) {
-			clearInterval(this.messageIntervalId);
-			this.messageIntervalId = null;
-		}
+		this.indicatorTicker?.stop();
+		this.indicatorTicker = undefined;
+		this.messageTicker?.stop();
+		this.messageTicker = undefined;
 	}
 
 	dispose(): void {
@@ -109,19 +106,16 @@ export class Loader extends Text {
 
 	private restartAnimation(): void {
 		this.stop();
-		if (this.frames.length > 1) {
-			this.indicatorIntervalId = setInterval(() => {
-				this.currentFrame = (this.currentFrame + 1) % this.frames.length;
-				this.updateDisplay();
-			}, this.intervalMs);
-			this.indicatorIntervalId.unref?.();
-		}
+		// The message animation (the working-row shimmer) registers first: on an idle clock its frames set the grid.
 		if (this.indicatorFormatter || this.messageFormatter) {
 			this.messageAnimationStartedAt = Date.now();
-			this.messageIntervalId = setInterval(() => {
+			this.messageTicker = tickerClock.every(this.messageIntervalMs, () => this.updateDisplay());
+		}
+		if (this.frames.length > 1) {
+			this.indicatorTicker = tickerClock.every(this.intervalMs, () => {
+				this.currentFrame = (this.currentFrame + 1) % this.frames.length;
 				this.updateDisplay();
-			}, this.messageIntervalMs);
-			this.messageIntervalId.unref?.();
+			});
 		}
 	}
 

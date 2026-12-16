@@ -1,3 +1,57 @@
+## 2026-12-15 - The Windows build job runs the pipe host identity regression (senpi#7571)
+
+### What changed
+
+- `.github/workflows/ci.yml`: `Windows combined (build)` runs `test/suite/regressions/7571-win32-pipe-host-identity.test.ts` (cap 4 minutes, job cap 44) and its executed check fails the job when that Windows-only file was skipped.
+
+### Why
+
+- Named pipes exist only on Windows, so only this job can prove that a pipe host proves its launch and that clients never write the pipe secret (senpi#7571).
+
+### Why an extension could not handle it
+
+- CI job steps are not reachable from an extension.
+
+### Expected merge conflict zones
+
+- The RPC suite steps of `windows-combined-build` and its `Require the win32 gateway parity tests to have executed` step.
+
+## 2026-12-15 - Run the Windows Popen program lookup test on Windows (senpi#8370)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the `python-kernel-windows` job runs `test/py-kernel-permission-windows-path.test.ts` and fails unless all of its cases ran and passed.
+
+### Why
+
+- The test exercises CreateProcess's search and is skipped on every other platform, so only this job proves the Windows pin.
+
+### Why an extension could not handle it
+
+- CI job steps are not reachable from an extension.
+
+### Expected merge conflict zones
+
+- LOW: the `python-kernel-windows` steps after the kill guard step.
+
+## 2026-12-15 - Push the stamped release without force_tests (senpi#8756)
+
+### What changed
+
+- `.github/workflows/publish-npm.yml` runs `push-release` with `always()` and requires the preflight, stamp and push-credential jobs to have succeeded.
+
+### Why
+
+- Without a status function the implicit `success()` also covered the forced-suite jobs, which a run without `force_tests` skips, so the release ended green with no tag pushed.
+
+### Why an extension could not handle it
+
+- The release workflow's job graph is not reachable from an extension.
+
+### Expected merge conflict zones
+
+- The `push-release` job condition.
+
 ## 2026-12-15 - Identify automation-triggered release stamps (senpi#8733)
 
 ### What changed

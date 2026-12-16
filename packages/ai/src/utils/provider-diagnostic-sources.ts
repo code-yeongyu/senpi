@@ -6,8 +6,8 @@ import {
 	classifyProviderFailure,
 } from "./provider-diagnostic-vocabulary.ts";
 
-/** Largest SSE error envelope parsed for classification at all. */
-const SSE_ERROR_ENVELOPE_MAX_BYTES = 8_192;
+/** Largest serialized error envelope parsed for classification. */
+const ERROR_ENVELOPE_MAX_BYTES = 8_192;
 
 type ErrorClassifier = (error: unknown) => ProviderDiagnostic | undefined;
 
@@ -55,7 +55,7 @@ export function anthropicProviderDiagnosticFromError(error: unknown): ProviderDi
 /** Anthropic explicit `event: error` envelope, classified before it collapses into an Error message. */
 export function anthropicProviderDiagnosticFromSseData(data: string): ProviderDiagnostic | undefined {
 	try {
-		if (new TextEncoder().encode(data).length > SSE_ERROR_ENVELOPE_MAX_BYTES) return undefined;
+		if (new TextEncoder().encode(data).length > ERROR_ENVELOPE_MAX_BYTES) return undefined;
 		const parsed: unknown = JSON.parse(data);
 		if (!isRecord(parsed) || parsed.type !== "error" || !isRecord(parsed.error)) return undefined;
 		const code = parsed.error.type;
@@ -64,6 +64,31 @@ export function anthropicProviderDiagnosticFromSseData(data: string): ProviderDi
 	} catch {
 		return undefined;
 	}
+}
+
+/** @google/genai serializes the HTTP 400 JSON body into ApiError.message. Only ErrorInfo proves a bad key. */
+export function googleKeyRejectionDiagnostic(body: string): ProviderDiagnostic | undefined {
+	if (body.length > ERROR_ENVELOPE_MAX_BYTES || new TextEncoder().encode(body).length > ERROR_ENVELOPE_MAX_BYTES)
+		return undefined;
+	let envelope: unknown;
+	try {
+		envelope = JSON.parse(body);
+	} catch {
+		return undefined;
+	}
+	if (!isRecord(envelope) || !isRecord(envelope.error)) return undefined;
+	const { code, status, details } = envelope.error;
+	if (code !== 400 || status !== "INVALID_ARGUMENT" || !Array.isArray(details)) return undefined;
+	for (const detail of details) {
+		if (
+			isRecord(detail) &&
+			detail["@type"] === "type.googleapis.com/google.rpc.ErrorInfo" &&
+			detail.reason === "API_KEY_INVALID"
+		) {
+			return classifyProviderFailure({ status: code, code: detail.reason });
+		}
+	}
+	return undefined;
 }
 
 /**

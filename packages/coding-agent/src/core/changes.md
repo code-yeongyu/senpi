@@ -1,3 +1,152 @@
+## 2026-12-15 - Default Radius to a model its catalog serves (senpi#8786)
+
+### What changed
+
+- `packages/coding-agent/src/core/model-resolver.ts` sets `defaultModelPerProvider.radius` to `claude-opus-5-5` instead of `balanced`.
+
+### Why
+
+- The model catalog refresh (senpi#8508) drops Radius's router aliases `balanced`, `cheap` and `precise`, so the old default no longer existed in the catalog.
+
+### Why an extension could not handle it
+
+- The per-provider default model table is core resolver data.
+
+### Expected merge conflict zones
+
+- The Radius entry of `defaultModelPerProvider`.
+
+## 2026-12-15 - The synchronous boundary check reads roles only (senpi#8783)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_sessionCanContinue()` reads the roles of the branch structure's projection through `llmContextRoles()` instead of running it through `convertToLlm()`; `_boundaryCanContinue()` takes those roles, and `_buildBoundaryContext()` passes the roles of the messages it converted.
+- `packages/coding-agent/src/core/llm-context-roles.ts` (new): `llmContextRoles()` returns the roles of the messages `convertToLlm` keeps (the same exclusions, role mapping and failed-turn drop), reading roles, stop reasons and tool call ids only.
+
+### Why
+
+- `packages/coding-agent/src/core/agent-session.ts`: senpi#8783: the structure of a reopened session holds skeletons (page tokens, bodiless assistant parts), and `convertToLlm` ran every body converter over them; before senpi#8725 that threw on the first message after resuming a large session (senpi#8722).
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/agent-session.ts` owns the boundary continuation check of every session.
+
+### Expected merge conflict zones
+
+- LOW: `_buildBoundaryContext`, `_sessionCanContinue` and `_boundaryCanContinue` in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-15 - Sign-out aborts coding-agent requests on the signed-out account (senpi#8391)
+
+### What changed
+
+- `packages/coding-agent/src/core/model-runtime.ts`: `ModelRuntime` delegates `signOutSignal`. `prepareRequest` merges the sign-out signal for the request's account with the caller's signal and uses it for auth resolution and the dispatched provider options.
+
+### Why
+
+- `packages/coding-agent/src/core/model-runtime.ts`: senpi#8391: a coding-agent turn already running on an account kept streaming with the token its sign-out was revoking; requests on other accounts must keep running.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/model-runtime.ts` is the request preparation every session and the credential rotation lane use.
+
+### Expected merge conflict zones
+
+- LOW: the `getAuth` call and the returned `options` in `prepareRequest`, and the delegate next to `getAuth` in `packages/coding-agent/src/core/model-runtime.ts`.
+
+## 2026-12-15 - Fall back from GPT Astra on a spent account and report a usage limit no chain covers (senpi#8758)
+
+### What changed
+
+- `packages/coding-agent/src/core/retry-fallback/settings.ts` ships `gpt-6.3-astra` -> `gpt-6.2-astra` -> `claude-opus-5-5` and `gpt-6.2-astra` -> `claude-opus-5-5` in `DEFAULT_FALLBACK_CHAINS`.
+- `packages/coding-agent/src/core/retry-fallback/controller.ts` adds `noteUnavailable()`, a `warn` line `no_fallback_for_limit` in `fallback.log`.
+- `packages/coding-agent/src/core/agent-session.ts` adds the `retry_fallback_unavailable` session event: when a turn ends on a usage limit or billing failure that neither retry nor fallback handled and no chain governs the model, `_emitFallbackUnavailable()` reports it and the run settles as fallback-exhausted.
+
+### Why
+
+- A spent OpenAI account ended every turn of a GPT-6.3 Astra session for hours: no chain governed the model, the walk stopped at a debug-only `no_chain`, and no event reached a client or extension.
+
+### Why an extension could not handle it
+
+- Fallback chain defaults, the walk's end and the session event stream are owned by the session runtime.
+
+### Expected merge conflict zones
+
+- `DEFAULT_FALLBACK_CHAINS`, the `AgentSessionEvent` union, the provider-error branch of the `agent_end` handler after the retry dispatch.
+
+## 2026-12-15 - `_emit` reads a copy-on-write listener list (senpi#8712)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `subscribe` and its unsubscribe replace `_eventListeners` with a new array instead of mutating it, so `_emit` iterates the current array without copying it on every event. The assistant `message_update` copy that carries the described message is built by `withDescribedMessage` in one object literal; keys, order and values are unchanged.
+
+### Why
+
+`_emit` copied the listener array and rebuilt the event with conditional spreads on every streamed delta. Each emit still reaches exactly the listeners registered when it started, including listeners added or removed during dispatch and nested emits (`test/suite/agent-session-event-listeners.test.ts`).
+
+### Why an extension could not handle it
+
+Session event fan-out happens inside `AgentSession`.
+
+### Expected merge conflict zones
+
+- LOW: `subscribe` and `_emit` in `agent-session.ts`.
+
+## 2026-12-15 - Under Bun, undici loads on first use unless the environment names a proxy (senpi#8711)
+
+### What changed
+
+- `packages/coding-agent/src/core/undici.lazy.ts` (new): `loadUndici()` imports `undici` once, hands the module to `adoptUndici` before resolving, and does not cache a failed load. `prepareHttpDispatcher(timeoutMs?)` records the configuration, then loads undici at once under Node, and under Bun only when `http_proxy`/`HTTP_PROXY` or `https_proxy`/`HTTPS_PROXY` is set, because building the proxy agent is what rejects an invalid proxy URL.
+- `packages/coding-agent/src/core/http-dispatcher.ts`: imports undici as a type only. `configureHttpDispatcher` records the idle timeout and installs the dispatcher at once only when undici is already loaded; `adoptUndici(undici)` installs the recorded configuration before any caller receives the module, so no request runs on undici's default dispatcher. A process that never configured one, such as an SDK host, keeps undici's default as before. The dispatcher construction moves into `installHttpDispatcher`, and the client and pool factories take the module as a parameter.
+- `scripts/realm-census.json`: classifies `http-dispatcher.ts#configuredTimeoutMs`, `http-dispatcher.ts#loadedUndici` and `undici.lazy.ts#loading` as per-copy-safe.
+
+### Why
+
+- Bun's native fetch never uses the undici dispatcher (#1890), so under Bun undici serves only the webfetch tool's requests and the experimental Radius relay's WebSocket, yet it loaded on every start through the static import in `http-dispatcher.ts`. Node still loads it at startup, because undici's fetch globals must be in place before any request. `packages/coding-agent/test/startup-import-graph.test.ts` fails if a static edge to undici reappears.
+
+### Why an extension could not handle it
+
+- The entry points configure the dispatcher before any extension loads.
+
+### Expected merge conflict zones
+
+- MEDIUM: `configureHttpDispatcher` and the dispatcher construction, now `installHttpDispatcher`, in `http-dispatcher.ts`.
+- LOW: the type-only undici import, the factory signatures and the new module state in `http-dispatcher.ts`.
+
+## 2026-12-15 - A quit that outlives its budget persists the run's ended messages before shutdown (senpi#8708)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session-runtime.ts`: `endActiveRunWithinQuitBudget` records whether the abort settled before the senpi#3711 quit budget ran out. When the budget ran out first and the quit exits the process, it calls `session.persistPendingMessageEnds()` before `session_shutdown` runs.
+- `packages/coding-agent/src/core/agent-session.ts`: `_messageEndsAwaitingPersistence` maps each message whose `message_end` processing is still queued to that event, in emission order. The persistence body of `_processAgentEvent` moves unchanged into `_persistMessageEnd`, and the consumed-entry lookup into `_lifecycleEntryOf`. The new `persistPendingMessageEnds()` persists every queued message end through `_persistMessageEnd` and marks the message in `_messageEndsPersistedAtExit`; when the queued processing reaches that event later, it delivers it without appending a second entry. `_bridgeObservationBacklog` holds the queued events `_bridgedCallKeys` has not observed yet, in emission order. `_observeBridgedCallsThrough(event)` observes them up to that event, called from `_processAgentEvent` where `_bridgedCallKeys.observe(event)` ran and from `persistPendingMessageEnds()` before each message end it persists, so no event is observed twice.
+
+### Why
+
+- An extension that holds a turn past the quit budget still holds an event queued ahead of the message ends the run already produced, such as a finished tool result. A quit that exited then left them to queued processing that would persist them only after the session manager closed, if at all. `packages/coding-agent/test/suite/regressions/issue-5753-quit-aborts-run-before-shutdown.test.ts` finds the held run's tool result in the session once after the quit, and still once after the held handler resolves.
+- A bridge-started call's toolCall block joins the `exe:` key its execution start already carried live only when its `message_end` is observed (senpi#5374), and a held event is not observed until its processing resumes, so persisting a held end without that observation wrote a new `blk:` key. The same test file holds the assistant end of a bridge-started call in an extension: the session file keeps the live `exe:` key on it, in one entry, whether the end is processed before the quit or persisted by it.
+
+### Why an extension could not handle it
+
+- The quit budget, the agent event queue and session persistence are internals of `AgentSessionRuntime` and `AgentSession`, and an extension handler is what holds the queue.
+
+### Expected merge conflict zones
+
+- MEDIUM: the `message_end` persistence in `_processAgentEvent`, now `_persistMessageEnd`, and the `_messageEndsAwaitingPersistence` declaration and its `set` in the event queue callback.
+- LOW: the `Promise.race` in `endActiveRunWithinQuitBudget`; `persistPendingMessageEnds` and `_observeBridgedCallsThrough` before `dispose`; the `_bridgeObservationBacklog` field after `_bridgedCallKeys`, its `push` in `_handleAgentEvent`, and the `_observeBridgedCallsThrough(event)` call in `_processAgentEvent`.
+
+## 2026-11-12 - Title retry recognises a non-English thinking-off refusal (senpi#6548)
+
+### What changed
+- `packages/coding-agent/src/core/session-title-reasoning.ts`: `REASONING_MANDATORY_ERROR` also matches the always-thinking refusal a gateway model returns in Chinese ("始终思考" / "不支持关闭思考"), so `mandatoryReasoningRetryLevel` retries the title with `low` reasoning instead of failing.
+
+### Why
+- The title is asked for with thinking off when the catalog says the model can turn it off; an always-thinking model behind a gateway refused that request in Chinese, which the English-only pattern missed, so the title request failed in the session's first minute (#6548).
+
+### Why an extension could not handle it
+- Title generation is engine code.
+
+### Expected merge conflict zones
+- The `REASONING_MANDATORY_ERROR` constant in `session-title-reasoning.ts`.
+
 ## 2026-12-15 - Walk deep resident message values without recursion (senpi#8747)
 
 ### What changed

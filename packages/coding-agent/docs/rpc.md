@@ -607,8 +607,8 @@ senpi --attach unix:///path/to/endpoint.sock --session <ref>
 ```
 
 On Windows, pass the endpoint's logical filesystem path, not the derived pipe name.
-The existing socket transport derives the named pipe and reads its secret file.
-POSIX host endpoints use the existing challenge-response authentication; terminal
+The socket transport derives the named pipe from the secret file beside that path.
+Host endpoints use the challenge-response authentication on every platform; terminal
 control endpoints use their adjacent secret file. `SENPI_RPC_KEY_ROOT` selects a
 host credential root without changing the attached session's configuration.
 
@@ -1531,9 +1531,9 @@ process-global session registry.
 
 ### Authentication
 
-Public POSIX endpoints advertise `socket_auth` and prove possession of a fresh per-launch key.
-This applies to ensured hosts, direct supervisors, and bare `--listen` hosts. Windows pipes keep
-their existing raw `.secret` handshake. Terminal control sockets and tool-child channels are unchanged.
+Public endpoints advertise `socket_auth` and prove possession of a fresh per-launch key, over a POSIX
+socket and over a Windows named pipe alike (see "Windows named pipes" below). This applies to ensured
+hosts, direct supervisors, and bare `--listen` hosts. Terminal control sockets and tool-child channels are unchanged.
 
 The host publishes `<agentDir>/rpc/keys/<launch_id>` before answering any connection. The agent
 directory and `rpc` must be user-owned, non-symlink directories without group/other write
@@ -1544,6 +1544,11 @@ The record is exclusively created with `O_NOFOLLOW`, fsynced, and checked to be 
 regular file with mode 0600. Publication failure closes the endpoint with `key_publication_failed`.
 A group- or other-writable agent directory or `rpc` (for example one created under umask 002) is such a
 failure: the host exits, and its message names the directory and the fix, `chmod go-w <dir>`.
+A Windows stat carries no owner or mode bits. There the agent directory, `rpc` and `rpc\keys` must be real
+directories (not links), and before each publication the host gives `rpc\keys` a protected DACL granting full
+control to the current user and SYSTEM only: entries another tool added are reset and no inherited entry stays
+(`icacls /reset`, then `/inheritance:r /grant:r`). The record must be a regular file; its `process_start` is
+`null`. Clients cannot read a DACL and do not re-check it; they apply every other record check.
 A supervised generation also publishes one record for its generation-private route endpoint (its
 `endpoint` names that `route` socket), which a successor authenticates against (senpi#7098).
 Each launch generates a new UUID and a new 32-byte key in memory. Hosts delete only their own
@@ -1643,10 +1648,27 @@ A host is supervised only when it holds the internal key its supervisor hands it
 supervisor-watch environment (`SENPI_RPC_HOST_WATCH_*` and its companions) never switches public
 authentication off, and a host removes those variables once read, so nothing it starts
 inherits them.
-Clients accept pre-change hosts whose protocol answer has no `data.auth`. A missing record
-is the one grace exception: the client logs the key-root remedy and continues without sending
-`authenticate`; an enforcing host then refuses subsequent commands. Enforcement defaults and
-refusal of legacy hosts are separate follow-ups.
+Clients accept pre-change POSIX hosts whose protocol answer has no `data.auth`; a Windows pipe host
+is never accepted without it (below). A host that challenges under a launch with no record in the
+client's key root is refused with `host_identity_unproven`, and the message names the record path and
+`SENPI_RPC_KEY_ROOT`. Enforcement defaults for POSIX sockets are a separate follow-up.
+
+#### Windows named pipes
+
+A Windows endpoint's pipe name is derived from its logical path and the 32-byte `<socket>.secret` beside
+it, `\\.\pipe\senpi-rpc-<sha256[:32]>`. A client reads that secret only to find the pipe and never writes it to
+a host endpoint: it runs the exchange above over the pipe and verifies the server proof before it sends
+`authenticate` or any command (senpi#7571). A pipe name proves nothing about who serves it, so a pipe host
+whose `get_protocol_info` answer has no `data.auth` is refused with `host_identity_unproven`, like one whose
+proof does not verify.
+
+A pipe host always enforces the exchange, whatever `SENPI_RPC_REQUIRE_TOKEN` says: a first frame that is
+not the challenge receives `auth_required`, a wrong proof `auth_failed`, and either closes the connection
+before any later frame executes. During the transition it also admits a client of an earlier release that
+writes the pipe secret first, unchanged. The reverse does not hold: a pipe host of an earlier release closes
+any connection whose first bytes are not its secret, so a client of this release cannot use it. The client
+never sends it the secret, and a probe treats it like a host that accepted the connection and did not
+answer. Stop such a host, or let it reach its idle exit, before its endpoint is used with this release.
 
 Keep endpoints under the protected agent directory for the sandbox boundary. Choosing a `/tmp`
 path or Linux abstract name permits a process that can later bind that name to pose as a legacy
@@ -2301,7 +2323,7 @@ For an update that must leave occupied generations untouched, use
 The caller sends `drain_if_idle { instanceId }` over the authenticated host socket. This host-level command is
 `connection_local` and takes no session attachment or observer hold; a declared delegated connection needs
 the `device_admin` grant. It is available on
-Windows through the existing socket secret handshake and uses no signals or drain request files.
+Windows through the same launch-key authentication and uses no signals or drain request files.
 
 The host child checks the named instance, in-flight requests and opens, the engine's handoff busy predicate
 (turns, standalone bash, compaction and session work), pending prompts and questions, and session attachments.
@@ -2999,9 +3021,10 @@ the one exception: it calls `list_sessions { observe: true }`, so polling it nev
   (`"started"` or `"handled"` - a `"handled"` disposition means an input handler consumed it and no model run
   necessarily follows). A prompt sent while a turn is already running is refused `busy` (the host's `streaming`
   code); the check is the host's own admission, made when the prompt arrives.
-- `steer <ref> <text|@file>` prints `{ action: "steer", sessionId, disposition, streaming }`. `streaming: false`
-  means the session was idle when the steer arrived: the message is PARKED and delivered with the next `prompt`,
-  it does not start a turn by itself. `streaming: true` means it was queued into the running turn.
+- `steer <ref> <text|@file>` prints `{ action: "steer", sessionId, disposition, streaming }`. It is sent with
+  `whenIdle: "start"`: a session running or starting a turn takes it into that turn (`"queued"`), and a session
+  running none (idle, or only waiting on background work) starts a turn with it (`"started"`). `streaming` is
+  whether a turn was running when the steer arrived.
 - `abort <ref>` stops the running turn (if any) and prints `{ action: "abort", sessionId, acknowledged: true,
   aborted }`. `aborted` reflects whether a turn was actually running when the abort was admitted; an abort on an
   idle session is still exit 0 with `aborted: false` (a no-op, not a failure). Use `wait --until idle` to confirm
@@ -3367,7 +3390,8 @@ table. Hosts that do this advertise `delegated_connection_v1`.
 { "id": "d1", "type": "response", "command": "declare_delegation", "success": true, "data": { "granted": ["observe", "drive"], "digest": "71d68465…" } }
 ```
 
-- Only a connection that proved the endpoint key (see "Authentication"; on Windows, the socket secret) may declare;
+- Only a connection that proved the endpoint key (see "Authentication"; on Windows also a client of an earlier
+  release that sent the pipe secret) may declare;
   any other gets `delegation_unauthenticated`.
 - The first declaration must come before any record other than `get_protocol_info` and `authenticate`, else
   `delegation_late`.
@@ -7904,6 +7928,7 @@ Events are streamed to stdout as JSON lines during agent operation. Events do no
 | `provider_wait` | The active provider request received no bytes for 15 s (`silentSince`, epoch ms of the last byte), or bytes resumed or the request ended (no `silentSince`) |
 | `retry_fallback_applied` | The turn moved to a fallback model after an outage (`from`, `to`, `chainKey`, `reason`: `transient` \| `hard-error` \| `billing`, `scope`, optional `limit`). `scope: "turn"` means the next turn starts on the chosen model again (the default `retry.fallbackRevertPolicy: "turn"`); `"session"` means an opted-in revert policy keeps it. A policy refusal never produces this event |
 | `retry_fallback_exhausted` | Every model in the fallback chain failed this turn (`chainKey`, `lastError`, optional `primaryError`, `failures`) |
+| `retry_fallback_unavailable` | A usage limit or spent account ended the turn and no fallback chain governs the model (`model`, `error`, optional `resetAt`) |
 | `summarization_retry_scheduled` | Retry scheduled for a transient compaction or branch-summary summarization error |
 | `summarization_retry_attempt_start` | Retried summarization request starts |
 | `summarization_retry_finished` | Summarization retry loop completes |
@@ -8567,6 +8592,25 @@ Emitted when the turn's model fallback chain runs out: the primary and every fal
 - `failures` (optional): every rung that failed this turn, in the order it ran, the primary first. An exact repeat of the previous entry is dropped.
 
 `primaryError` and `failures` are present together when the session recorded at least one rung failure, and absent otherwise. Account usage-limit text in `lastError` and in each `error` is replaced by its account-limit description. Clients that ignore unknown fields keep working with `chainKey` and `lastError`.
+
+### retry_fallback_unavailable
+
+Emitted when a usage limit or a spent account ends the turn and no fallback chain governs the model: none is configured, the chain is an empty opt-out, or `retry.modelFallback` is off. Every later turn on that model fails the same way until the limit resets or the model changes, so a client that supervises unattended sessions should alert on it.
+
+```json
+{
+  "type": "retry_fallback_unavailable",
+  "model": "openai/gpt-6.3-astra",
+  "error": "429 {\"type\":\"usage_limit_reached\",\"message\":\"The usage limit has been reached\"}",
+  "resetAt": 1797892076000
+}
+```
+
+- `model`: the `provider/model` that hit the limit.
+- `error`: the provider failure.
+- `resetAt` (optional): epoch ms of the reset the provider named.
+
+The run settles as fallback-exhausted, so the extension `agent_settled` event carries `fallbackExhausted` and a goal waits for the reset instead of retrying into the limit.
 
 ### summarization_retry_scheduled / summarization_retry_attempt_start / summarization_retry_finished
 

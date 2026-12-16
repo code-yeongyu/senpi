@@ -50,7 +50,7 @@ export interface PreparedShare {
 	readonly omittedOutputs: number;
 }
 
-async function prepareShare(
+export async function prepareShare(
 	render: ShareDependencies["render"],
 	context: ShareRedactionContext,
 	includeOutputs = false,

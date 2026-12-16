@@ -12,6 +12,67 @@
 
 ### Removed
 
+## [2026.12.15-7] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`amazon-bedrock`, `azure-openai-responses`, `baseten`, `fireworks`, `github-copilot`, `huggingface`, `nvidia`, `openai`, `opencode`, `opencode-go`, `opengateway`, `openrouter`, `radius`, `together`, `venice`, `vercel-ai-gateway`, `zai`).
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-6] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it adds `xiaomi/mimo-v2.6-flash-ultrafast`; updates limits, prices, or capabilities for 1 models.
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-5] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-4] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it removes `google/gemini-2.5-flash`, `google/gemini-2.5-pro`, `z-ai/glm-5.3-flash-ultrafast`; updates limits, prices, or capabilities for 2 models.
+- Streaming tool-call arguments take less CPU: an incomplete prefix goes straight to the partial parser instead of failing a full parse and a repair first, and the event stream releases each event as soon as it is consumed ([#8709](https://github.com/code-yeongyu/senpi/pull/8709))
+
+### Fixed
+
+- A forced `tool_choice` that a gateway refuses inside a 200 stream (keepalive first, refusal in-band) is retried once without the choice on `openai-responses` and `anthropic-messages`, as on `openai-completions` ([#8640](https://github.com/code-yeongyu/senpi/pull/8640))
+- A rejected Google API key now prompts re-authentication instead of suggesting that you resend the message ([#8753](https://github.com/code-yeongyu/senpi/pull/8753)).
+- `Models.signOutSignal` exposes the per-account sign-out abort signal to callers that dispatch with `getAuth` ([#8763](https://github.com/code-yeongyu/senpi/pull/8763))
+- A model quoting a tool transcript, fenced or not, no longer runs the quoted call. The legacy `[Tool Call: …]` recovery applies only after another model contributed tool history, and never to a header the request itself showed as text ([#8766](https://github.com/code-yeongyu/senpi/pull/8766))
+- Google and Vertex models that advertise `xhigh` no longer fail with "Unsupported Google thinking level mapping". `xhigh` sends the native `XHIGH` level, or the `high` token budget on budget-based models.
+
+### Removed
+
 ## [2026.12.15-2] - 2026-12-15
 
 ### Breaking Changes

@@ -189,7 +189,7 @@ describe("ToolExecutionComponent invalid renderers", () => {
 				invalidate: () => {},
 				dispose,
 			},
-			new Text("fallback", 0, 0),
+			() => new Text("fallback", 0, 0),
 			() => {},
 		);
 

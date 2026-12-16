@@ -81,7 +81,7 @@ import { envValue } from "./core/brand.ts";
 import { ModelUsabilityBudgetError } from "./core/extensions/builtin/compaction/model-usability-budget.ts";
 import { resolveMovedPath } from "./core/extensions/builtin/moved-path-guard/resolve.ts";
 import type { InlineExtension } from "./core/extensions/types.ts";
-import { applyHttpProxySettings, configureHttpDispatcher } from "./core/http-dispatcher.ts";
+import { applyHttpProxySettings } from "./core/http-dispatcher.ts";
 import { installMemoryReportSignal } from "./core/memory-report/memory-report-write.ts";
 import {
 	getModelNarrowingPatterns,
@@ -127,6 +127,7 @@ import {
 	hasTrustRequiringProjectResources,
 	ProjectTrustStore,
 } from "./core/trust-manager.ts";
+import { prepareHttpDispatcher } from "./core/undici.lazy.ts";
 import { builtInExtensions } from "./extensions/index.ts";
 import { getFromSourceRealConfigWarning } from "./from-source-config-guard.ts";
 import { legacyPiEditStartupNotice } from "./legacy-pi-edits.ts";
@@ -135,6 +136,7 @@ import { takePresenterAccountAuthority } from "./presenter-authority-slot.ts";
 import { takeProgramResumeToken } from "./core/program-resume-token.ts";
 import { initTheme, stopThemeWatcher } from "./modes/interactive/theme/theme.ts";
 import { runPrintMode } from "./modes/print-mode.ts";
+import { isRuntimePrepareChild, PREPARE_CHILD_TIMEOUT_MS } from "./runtime-snapshot/prepare-child.ts";
 import { startHostChildReaper } from "./modes/rpc/child-reaper.ts";
 import { AUTO_TITLE_SESSIONS_CAPABILITY, parseClientCapabilities } from "./modes/rpc/custom-capability.ts";
 import type { PreparableRuntimeFactory } from "./modes/rpc/host-warm.ts";
@@ -1240,6 +1242,27 @@ export function createCliRuntimeFactory(
 	});
 }
 
+/**
+ * The first launch's prepare child (`runtime-snapshot/prepare-child.ts`): builds the services this launch's session
+ * would build, as a host `warm` does (senpi#2314), and loads the mode module the launch imports before its first paint,
+ * so its exit persists a compile cache that holds them. Nothing else in `main()` runs: no session or session file, no
+ * migration, no launch key, no stdout takeover. Its own deadline ends it if the launch waiting for it dies first.
+ */
+async function prepareRuntimeAndExit(args: string[], extensionFactories: InlineExtension[]): Promise<never> {
+	setTimeout(() => process.exit(1), PREPARE_CHILD_TIMEOUT_MS).unref();
+	const parsed = parseArgs(args);
+	if (parsed.diagnostics.some((diagnostic) => diagnostic.type === "error")) process.exit(1);
+	setLaunchProjectTrustOverride(parsed.projectTrustOverride);
+	const cwd = process.cwd();
+	const agentDir = getAgentDir();
+	ensureAgentDir(agentDir);
+	const createRuntime = createCliRuntimeFactory({ parsed, cwd, agentDir, appMode: "print" }, { extensionFactories });
+	await createRuntime.prepare?.({ cwd, agentDir, launchProfile: { cwd } });
+	if (parsed.mode === "rpc") await import("./modes/rpc/rpc-mode.ts");
+	else await import("./modes/interactive/interactive-mode.ts");
+	process.exit(0);
+}
+
 /** Prints the help screen from the flags alone and exits 0; never loads the model runtime or a session. */
 async function answerHelp(
 	parsed: Args,
@@ -1277,6 +1300,8 @@ export async function main(args: string[], options?: MainOptions) {
 	// The pre-main phase - runtime boot, cli.js, and this module's static import graph - is already
 	// over when the first statement runs, so it is read from the process clock rather than measured.
 	recordTiming("processStart->main", Math.round(process.uptime() * 1000));
+	const extensionFactories = [...builtInExtensions, ...(options?.extensionFactories ?? [])];
+	if (isRuntimePrepareChild()) return prepareRuntimeAndExit(args, extensionFactories);
 	// A stdio RPC client sees nothing until startup ends, so a stall names its last phase on stderr (senpi#7556).
 	const rpcStartupStall = isStdioRpcLaunch(args)
 		? armStartupStallNotice({
@@ -1286,7 +1311,6 @@ export async function main(args: string[], options?: MainOptions) {
 				write: (line) => void process.stderr.write(line),
 			})
 		: undefined;
-	const extensionFactories = [...builtInExtensions, ...(options?.extensionFactories ?? [])];
 	// Help or version as the first token is answered here, before any branch can start or run anything: the classifier
 	// calls these invocations exempt by the same predicate, so they never read the private table (B10).
 	const metaRequest = firstTokenMetaRequest(args);
@@ -1338,7 +1362,9 @@ export async function main(args: string[], options?: MainOptions) {
 	}
 	const bootstrapSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
 	applyHttpProxySettings(bootstrapSettingsManager.getGlobalSettings().httpProxy);
-	configureHttpDispatcher();
+	// The step, not a bare configure: a proxy the settings just applied must fail here under Bun as well, and an SDK
+	// caller of main() under Node may not have run an entry point's step.
+	await prepareHttpDispatcher();
 
 	if (await dispatchPackageCommand(args, { extensionFactories })) {
 		const exitCode = process.exitCode ?? 0;
@@ -1696,7 +1722,7 @@ export async function main(args: string[], options?: MainOptions) {
 	const { settingsManager, modelRuntime, resourceLoader } = services;
 	setCapabilityOverrides(settingsManager.getTerminalCapabilityOverrides());
 	applyHttpProxySettings(settingsManager.getGlobalSettings().httpProxy);
-	configureHttpDispatcher(settingsManager.getHttpIdleTimeoutMs());
+	await prepareHttpDispatcher(settingsManager.getHttpIdleTimeoutMs());
 
 	const loadedExtensions = resourceLoader.getExtensions().extensions;
 	const extensionFlags = loadedExtensions.flatMap((extension) => Array.from(extension.flags.values()));

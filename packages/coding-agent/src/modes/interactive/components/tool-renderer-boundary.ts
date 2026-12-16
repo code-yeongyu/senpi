@@ -12,13 +12,15 @@ export function isComponent(value: unknown): value is Component {
 export class ToolRendererBoundary implements Component {
 	private component: Component;
 	private componentDisposed = false;
+	private createFallback: () => Component | undefined;
 	private fallback?: Component;
 	private failed = false;
 	private onFailure: () => void;
 
-	constructor(component: Component, fallback: Component | undefined, onFailure: () => void) {
+	/** `createFallback` runs only once the renderer fails: building a fallback can cost a pass over the whole tool input. */
+	constructor(component: Component, createFallback: () => Component | undefined, onFailure: () => void) {
 		this.component = component;
-		this.fallback = fallback;
+		this.createFallback = createFallback;
 		this.onFailure = onFailure;
 	}
 
@@ -79,6 +81,7 @@ export class ToolRendererBoundary implements Component {
 	}
 
 	private renderFallback(width: number): string[] {
+		this.fallback ??= this.createFallback();
 		return this.fallback?.render(width) ?? [];
 	}
 }

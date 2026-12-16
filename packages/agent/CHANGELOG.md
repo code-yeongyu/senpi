@@ -12,6 +12,56 @@
 
 ### Removed
 
+## [2026.12.15-7] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-6] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-5] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-4] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A hand tool call fenced between two steps of its ledger walk is no longer cancelled: the scope's current owner re-issuing it at the new epoch runs it exactly once, also after a hand restart, and the old owner's call still never dispatches ([#8431](https://github.com/code-yeongyu/senpi/issues/8431))
+
+### Removed
+
 ## [2026.12.15-2] - 2026-12-15
 
 ### Breaking Changes

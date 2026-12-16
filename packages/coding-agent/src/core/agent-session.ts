@@ -320,7 +320,7 @@ import { normalizeToolExposure, RUNTIME_EXTENSION_PATH, SESSION_CONTROL_DELIVERY
 import { createUserActivitySource, emitUserActivity, type UserActivityKind } from "./extensions/user-activity.ts";
 import { extensionFailureFields } from "./extensions/user-facing-error.ts";
 import { deliveryIdOf, isNoticeDelivery, writtenDeliveryIds } from "./delivery-ids.ts";
-import { beginDeliveryOperation, beginDeliveryPhase, deliveryGate } from "./delivery-timing.ts";
+import { providerWait, beginDeliveryOperation, beginDeliveryPhase, deliveryGate } from "./delivery-timing.ts";
 import { ExternalAdmission, type InputHold, type SessionControlDeliveryMessage } from "./external-admission.ts";
 import { holdsKeepingPeerDelivery } from "./peer-delivery-hold.ts";
 import { HELD_INPUT_ENTRY, type HeldInput, HeldInputs, type HoldInputResult, heldInputHistory } from "./held-inputs.ts";
@@ -354,6 +354,7 @@ import { lastRunEnd, lifecycleHistory } from "./lifecycle-history.ts";
 import { lifecycleEditLeaf } from "./lifecycle-edit-leaf.ts";
 import { LifecycleEventSequencer } from "./lifecycle-event-sequencer.ts";
 import { LifecycleSessionBinding } from "./lifecycle-session-binding.ts";
+import { llmContextRoles } from "./llm-context-roles.ts";
 import { HumanInputOutcome, type PendingHumanInput } from "./pending-human-input.ts";
 import {
 	isManualContinueSubmission,
@@ -907,6 +908,18 @@ export type AgentSessionEvent =
 			failures?: FallbackRungFailure[];
 			/** Rungs this turn's walk could not switch to (senpi#3447), each with the guard's reason and numbers. */
 			refusals?: readonly FallbackRungRefusal[];
+	  }
+	| {
+			/**
+			 * A usage limit or spent account ended the turn and no fallback chain governs the model (none configured,
+			 * an empty chain, or `modelFallback` off), so every later turn fails the same way until the limit resets or
+			 * the model is changed (senpi#8758).
+			 */
+			type: "retry_fallback_unavailable";
+			model: string;
+			error: string;
+			/** Epoch ms the provider named for the reset, when it named one. */
+			resetAt?: number;
 	  }
 	| ModelConfigErrorEvent
 	| {
@@ -1639,7 +1652,8 @@ export class AgentSession {
 	private readonly _unfollowProviderAccountChanges: () => void;
 	private _unsubscribeSettingsSource?: () => void;
 	private _unregisterMemoryReport: () => void = () => {};
-	private _eventListeners: AgentSessionEventListener[] = [];
+	/** Replaced by every subscribe and unsubscribe, never changed in place, so `_emit` iterates it without a copy. */
+	private _eventListeners: readonly AgentSessionEventListener[] = [];
 	private readonly _structuredLane: StructuredSessionLane;
 	private _agentEventQueue: Promise<void> = Promise.resolve();
 	/** What `_agentEventQueue` still holds, so a tool call stalled behind it can say what it waits on (senpi#6189). */
@@ -3355,22 +3369,29 @@ export class AgentSession {
 			contextMessages: projection.messages,
 			llmMessages,
 			pendingMessages: this._getPendingBoundaryMessages(),
-			canContinue: this._boundaryCanContinue(llmMessages, boundary),
+			canContinue: this._boundaryCanContinue(
+				llmMessages.map((message) => message.role),
+				boundary,
+			),
 		};
 	}
 
 	/**
 	 * Whether the session's own context can continue at a boundary. It reads only the roles of the context's messages, so
-	 * the check after a boundary's commit projects the branch's structure without a read (senpi#3968).
+	 * the check after a boundary's commit projects the branch's structure without a read (senpi#3968), and never hands
+	 * that content-free structure to a body converter (senpi#8783).
 	 */
 	private _sessionCanContinue(boundary: "turn_end" | "agent_before_settle"): boolean {
 		const projection = buildSessionProjection(this.sessionManager.getBranchStructure(), this.sessionManager.getLeafId());
-		return this._boundaryCanContinue(convertToLlm(projection.messages), boundary);
+		return this._boundaryCanContinue(llmContextRoles(projection.messages), boundary);
 	}
 
-	private _boundaryCanContinue(llmMessages: readonly Message[], boundary: "turn_end" | "agent_before_settle"): boolean {
-		const finalRole = llmMessages[llmMessages.length - 1]?.role;
-		const hasNonSystemContext = llmMessages.some((message) => message.role !== "system");
+	private _boundaryCanContinue(
+		llmRoles: readonly Message["role"][],
+		boundary: "turn_end" | "agent_before_settle",
+	): boolean {
+		const finalRole = llmRoles.at(-1);
+		const hasNonSystemContext = llmRoles.some((role) => role !== "system");
 		const contextCanContinue = hasNonSystemContext && finalRole !== "assistant";
 		const pendingCustomContext = this._pendingCustomMessages.length > 0;
 		return (
@@ -3447,6 +3468,19 @@ export class AgentSession {
 		this._emitEntryAppended(entry.id);
 	}
 
+	/**
+	 * A usage limit or spent account ended the turn and no fallback chain governs the model, so every later turn fails
+	 * the same way: report it as a session event and a warn line instead of only a debug `no_chain` (senpi#8758).
+	 */
+	private _emitFallbackUnavailable(message: AssistantMessage): void {
+		const error = message.errorMessage ?? "";
+		if (!this.model || (usageLimitScope(error) === undefined && !isBillingErrorMessage(error))) return;
+		const model = `${this.model.provider}/${this.model.id}`;
+		const resetAt = limitResetAt(message, this._fallbackWallNow());
+		this._retryFallback.noteUnavailable(model);
+		this._emit({ type: "retry_fallback_unavailable", model, error, ...(resetAt === undefined ? {} : { resetAt }) });
+	}
+
 	private _emitFallbackExhausted(chainKey: string, lastError: string): void {
 		const failures = [...this._fallbackTurnFailures];
 		const primaryError = failures[0];
@@ -3458,9 +3492,13 @@ export class AgentSession {
 		});
 	}
 
+	/** senpi#8704: a provider retry or rate-limit backoff, timed under SENPI_DELIVERY_TIMING=1. */
+	private readonly _providerWaitTiming = providerWait();
+
 	private _emit(event: AgentSessionEvent, captureSource: object = event): void {
 		this._recoveryIdentity?.observe(event);
 		this._retryWait = nextRetryWait(this._retryWait, event, Date.now());
+		this._providerWaitTiming(event);
 		const produced = event;
 		if (
 			event.type === "session_paused" ||
@@ -3471,6 +3509,11 @@ export class AgentSession {
 			this.refreshLifecycle();
 		this._logSessionEvent(event);
 		if (event.type === "retry_fallback_exhausted") this._runFallbackExhausted = true;
+		// Nothing can take the turn, so the run settles as exhausted on a limit: a goal waits for the reset (senpi#8758).
+		if (event.type === "retry_fallback_unavailable") {
+			this._runFallbackExhausted = true;
+			this._runLimitFailure = true;
+		}
 		if (event.type === "entry_appended") {
 			event = { ...event, entry: describeUsageLimitEntry(event.entry) };
 		}
@@ -3501,18 +3544,15 @@ export class AgentSession {
 					? {
 							...event,
 							message,
-							assistantMessageEvent: {
-								...event.assistantMessageEvent,
-								...("error" in event.assistantMessageEvent ? { error: message } : {}),
-								...("partial" in event.assistantMessageEvent ? { partial: message } : {}),
-							},
+							assistantMessageEvent: withDescribedMessage(event.assistantMessageEvent, message),
 						}
 					: { ...event, message };
 		}
 		carryRecovery(produced, event);
 		// The canonical projection goes first: its acceptance unit waits for this event's legacy record (senpi#4272).
 		if (this._structuredLane.active) this._structuredLane.emitEvent(event, captureSource);
-		for (const l of [...this._eventListeners]) {
+		// The listeners registered when this emit started: subscribing or unsubscribing during it replaces the list.
+		for (const l of this._eventListeners) {
 			l(event);
 		}
 	}
@@ -4864,6 +4904,13 @@ export class AgentSession {
 			if (msg.errorCause?.type === "model_config") {
 				this._modelConfigErrors.report(msg, this.sessionManager.getSessionId());
 			}
+			if (
+				retryOutcome === "not-handled" &&
+				endedInProviderError &&
+				!this._runFallbackExhausted &&
+				!this._retryFallback.hasConfiguredChain()
+			)
+				this._emitFallbackUnavailable(msg);
 			if (retryOutcome === "continued") {
 				this._abortProvenance.closeAgentEndBoundary();
 				return;
@@ -5464,7 +5511,7 @@ export class AgentSession {
 	 * Multiple listeners can be added. Returns unsubscribe function for this listener.
 	 */
 	subscribe(listener: AgentSessionEventListener): () => void {
-		this._eventListeners.push(listener);
+		this._eventListeners = [...this._eventListeners, listener];
 		if (this._resumeCompactionRequirement !== undefined) {
 			listener({
 				type: "resume_compaction_required",
@@ -5484,7 +5531,7 @@ export class AgentSession {
 		return () => {
 			const index = this._eventListeners.indexOf(listener);
 			if (index !== -1) {
-				this._eventListeners.splice(index, 1);
+				this._eventListeners = this._eventListeners.toSpliced(index, 1);
 			}
 		};
 	}
@@ -16793,4 +16840,11 @@ function describeExhaustedFailures(event: FallbackExhaustedEvent, currentProvide
 		lastError: describe(event.lastError, currentProvider),
 		...(failures === undefined || primaryError === undefined ? {} : { failures, primaryError }),
 	};
+}
+
+// The update's own `error` or `partial` follows the described message. A streamed delta, which has `partial` and no
+// `error`, gets its copy from one literal with no temporary object.
+function withDescribedMessage(update: AssistantMessageEvent, message: AssistantMessage): AssistantMessageEvent {
+	if ("error" in update) return { ...update, error: message, ...("partial" in update ? { partial: message } : {}) };
+	return "partial" in update ? { ...update, partial: message } : { ...update };
 }

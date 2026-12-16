@@ -1,3 +1,61 @@
+## 2026-12-15 - host session steer starts a turn when none runs (#8778)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-session-runner.ts`: `host session steer` sends its steer with `whenIdle: "start"`, so a session running no turn starts one with it instead of parking it.
+- `packages/coding-agent/src/modes/rpc/rpc-client.ts`: `RpcClient.steer` accepts `whenIdle`.
+
+### Why
+
+- A steer parked on a session waiting only on background work waited for a turn nothing would start, so the session reported running and `wait --until idle` timed out until the background item ended (senpi#8771).
+
+### Why an extension could not handle it
+
+- The host session command builds its RPC request in `packages/coding-agent/src/modes/rpc/host-session-runner.ts` through `packages/coding-agent/src/modes/rpc/rpc-client.ts`; no extension hook sees it.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/rpc/rpc-client.ts` `steer`, and the `steer` case of `packages/coding-agent/src/modes/rpc/host-session-runner.ts`.
+
+## 2026-12-15 - Windows pipe endpoints prove the host's launch (senpi#7571)
+
+### What changed
+- `packages/coding-agent/src/modes/rpc/rpc-auth-client.ts`: on win32 the client derives the pipe name from the endpoint's secret file and runs the launch-key challenge over the pipe; a pipe host whose `get_protocol_info` answer carries no `data.auth` is refused with `host_identity_unproven`.
+- `packages/coding-agent/src/modes/rpc/tui-socket.ts`, `rpc-client-socket.ts`, `host-socket-request.ts`: `socketNeedsHandshake` is gone; only a terminal control socket (`isTuiControlSocket`) is still sent its secret first.
+- `packages/coding-agent/src/modes/rpc/host-lifecycle.ts`, `host-lifecycle-proxy.ts`: the supervisor creates its `RpcPublicEndpoint` on win32 too; a pipe client whose first bytes are the pipe secret is admitted as before, any other first frame goes through an enforcing `PublicRpcConnection`.
+- `packages/coding-agent/src/modes/rpc/host-internal-transport.ts`: an unsupervised win32 host publishes its key record and filters its pipe clients the same way; a supervised engine's hop keeps the internal secret.
+- `packages/coding-agent/src/modes/rpc/socket-transport.ts`: `authenticateSocket` takes an optional `onUnmatched` that receives a connection whose first bytes are not the secret, bytes intact, instead of destroying it.
+- `packages/coding-agent/src/modes/rpc/rpc-public-key.ts`, new `rpc-key-dir-acl.ts`: on win32 the uid/mode checks give way to a protected owner-only DACL (this user and SYSTEM) set on `rpc\keys` with `icacls` before each publication; the record's `process_start` is `null` there.
+
+### Why
+- A pipe name proves nothing about who serves it: a process holding the name after the host is gone received the secret the next client wrote first (senpi#7571).
+
+### Why an extension could not handle it
+- Endpoint authentication is the rpc host and client transport itself.
+
+### Expected merge conflict zones
+- LOW: the win32 branches of `authenticate()` and `connectAuthenticatedRpcSocket` in `rpc-auth-client.ts`, the admission switch at the end of `createPublicProxy`, and `internalHostTransport`'s `admit`.
+
+## 2026-12-14 - Handoff park records survive retirement and transport close (senpi#8634)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-close.ts`: `dispose()` also joins outstanding finalizations, so a park whose binding is already gone queues its terminal record before shutdown flushes and detaches the connection.
+- `packages/coding-agent/src/modes/rpc/multi-session-host.ts`: a legacy `host_handoff` close half-closes instead of destroying the socket, and a shutdown that meets a close in progress joins it.
+- `packages/coding-agent/src/modes/rpc/host-admission-proxy.ts`: the supervisor's bounded admission flush on stop also waits for response forwarding.
+
+### Why
+
+- Hard retirement (three grace periods) could run shutdown after `finalizeClose` removed a parked session's binding but before it queued `session_closed { reason: "handoff_parked" }`; disposal walked only bindings, so the client saw the connection close without the record. Buffered writes and the supervisor hop could drop the same record on teardown.
+
+### Why an extension could not handle it
+
+- Session finalization, socket close and supervisor forwarding belong to the RPC host.
+
+### Expected merge conflict zones
+
+- LOW: `dispose()` in `session-router-close.ts`, the per-connection `close` in `multi-session-host.ts`, and the `onStop` handler in `host-admission-proxy.ts`.
+
 ## 2026-12-15 - Bound tail reads on the control endpoint (senpi#8731)
 
 ### What changed

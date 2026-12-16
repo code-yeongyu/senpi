@@ -1,5 +1,23 @@
 # changes — senpi-monorepo root
 
+## 2026-12-15 - Automount trigger checks skip paths outside autofs mounts and re-read only a stale view (senpi#8710)
+
+### What changed
+
+- `packages/machine-ops/src/files/automount-trigger.ts`: `unmountedAutomount` returns early when no autofs entry of the mount view contains the path, before it looks for the path's deepest owner among all mounts. The lookup also reports whether its view is `stale()`, and `automountTriggerPathSync` starts a background re-read only then, where it started an asynchronous lookup of the root on every call. `automountTriggerPathSync` takes an optional `answers` map (`AutomountTriggerAnswers`) in which a caller keeps answers per view and absolute path.
+
+### Why
+
+- The host thread's synchronous probes check every path component against the mount table, and a permission decision checks the same paths in every round. Outside an autofs mount no owner can be an autofs trigger, so the answer is unchanged, and a fresh view needs no re-read.
+
+### Why an extension could not handle it
+
+- The check is part of the shared machine-ops file layer that the agent's synchronous path probes call.
+
+### Expected merge conflict zones
+
+- LOW: the top of `unmountedAutomount`; `createAutomountTriggerLookup` and the new `triggerLookup`; the `ActiveTriggers` fields and `automountTriggerPathSync`.
+
 ## 2026-12-14 - Refresh native crate pins (senpi#7161)
 
 ### What changed

@@ -43,7 +43,9 @@
 		"src/core/session-manager.ts appendOwnedMessage <- src/core/agent-session.ts _persistMessageEnd": "Moved, not new (5e5c304e2e): the message_end persistence _processAgentEvent ran inline became _persistMessageEnd so the quit budget can persist a queued message end once; the same append, revision bump, entry event and continuation-failure report, ledgered under _processAgentEvent before.",
 		"src/core/agent-session.ts _persistMessageEnd <- src/core/agent-session.ts _processAgentEvent": "5e5c304e2e: _processAgentEvent persists a message end through _persistMessageEnd, the code it ran inline before (its edges moved there).",
 		"src/core/agent-session.ts _persistMessageEnd <- src/core/agent-session.ts persistPendingMessageEnds": "5e5c304e2e: when the quit budget expires, a message end the agent loop delivered but the session had not yet persisted is written once through the same _persistMessageEnd, so no assistant turn is lost or duplicated across quit and resume.",
-		"src/core/agent-session.ts persistPendingMessageEnds <- src/core/agent-session-runtime.ts endActiveRunWithinQuitBudget": "5e5c304e2e: the runtime's quit path calls it once, after the active run is aborted within the quit budget and before shutdown."
+		"src/core/agent-session.ts persistPendingMessageEnds <- src/core/agent-session-runtime.ts endActiveRunWithinQuitBudget": "5e5c304e2e: the runtime's quit path calls it once, after the active run is aborted within the quit budget and before shutdown.",
+		"src/core/agent-session.ts _emit <- src/core/agent-session.ts _emitFallbackUnavailable": "Added by senpi#8758/#8772: one retry_fallback_unavailable event when a turn has already ended on a usage limit that no fallback chain covers. It is the chainless twin of _emitFallbackExhausted and runs once per failed turn, after the provider error, never per token.",
+		"src/core/agent-session.ts _emitFallbackUnavailable <- src/core/agent-session.ts _processAgentEvent": "Added by senpi#8758/#8772: one retry_fallback_unavailable event when a turn has already ended on a usage limit that no fallback chain covers. It is the chainless twin of _emitFallbackExhausted and runs once per failed turn, after the provider error, never per token."
 	},
 	"edges": {
 		"src/config.ts assetDirIn <- src/config.ts resolveShippedAssetDir": 2,
@@ -233,6 +235,7 @@
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts _emitAgentSettled": 1,
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts _emitEntryAppended": 1,
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts _emitFallbackExhausted": 1,
+		"src/core/agent-session.ts _emit <- src/core/agent-session.ts _emitFallbackUnavailable": 1,
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts _emitHighReasoningWarningIfNeeded": 1,
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts _emitModelSelect": 1,
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts _emitQueueUpdate": 1,
@@ -313,6 +316,7 @@
 		"src/core/agent-session.ts _emitExtensionEvent <- src/core/agent-session.ts _processAgentEvent": 1,
 		"src/core/agent-session.ts _emitFallbackExhausted <- src/core/agent-session.ts _handleRetryableError": 6,
 		"src/core/agent-session.ts _emitFallbackExhausted <- src/core/agent-session.ts finishRetryAttempt": 1,
+		"src/core/agent-session.ts _emitFallbackUnavailable <- src/core/agent-session.ts _processAgentEvent": 1,
 		"src/core/agent-session.ts _emitHighReasoningWarningIfNeeded <- src/core/agent-session.ts _setThinkingLevel": 1,
 		"src/core/agent-session.ts _emitHighReasoningWarningIfNeeded <- src/core/agent-session.ts _switchActiveModel": 1,
 		"src/core/agent-session.ts _emitHoldChanged <- src/core/agent-session.ts constructor": 1,

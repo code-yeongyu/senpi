@@ -1,3 +1,21 @@
+## 2026-12-15 - The tracked launcher build carries the prepare-child step (senpi#8711)
+
+### What changed
+
+- `packages/coding-agent/dist/cli.js`: carries the `packages/coding-agent/src/cli.ts` change. It imports `privateTablePresent` and `prepareInChild`, keeps the result of `enableStartupCompileCache()`, adds `mayPrepareInChild()`, and passes `prepareInChild(args)` to `prepareRuntimeSnapshot` when that allows it.
+
+### Why
+
+- A launch from the tracked build would otherwise skip the prepare child; see the `packages/coding-agent/src/changes.md` entry of the same date.
+
+### Why an extension could not handle it
+
+- The launcher runs before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the import list, `mayPrepareInChild` after `requiresIsolatedProcess`, and the `prepareRuntimeSnapshot` call in `dist/cli.js`.
+
 ## 2026-12-14 - Heap snapshot analyzer script (senpi#8633)
 
 ### What changed

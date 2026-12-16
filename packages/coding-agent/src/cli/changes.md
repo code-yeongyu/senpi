@@ -1,3 +1,21 @@
+## 2026-12-15 - setupCli awaits the dispatcher step (senpi#8711)
+
+### What changed
+
+- `packages/coding-agent/src/cli/setup.ts`: `setupCli()` is async and awaits `prepareHttpDispatcher()` from `packages/coding-agent/src/core/undici.lazy.ts` instead of calling `configureHttpDispatcher()`. Its one caller, the experimental CLI, awaits it.
+
+### Why
+
+- Under Bun undici now loads on first use unless the environment names a proxy, and under Node the step loads it before any request; see the `packages/coding-agent/src/core/changes.md` entry of the same date.
+
+### Why an extension could not handle it
+
+- `setupCli` runs before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the import and the `setupCli` signature and body in `setup.ts`.
+
 ## 2026-12-15 - Accept a tracked host model command (senpi#8714)
 
 ### What changed
