@@ -66,24 +66,20 @@ describe.skipIf(process.platform === "win32")("senpi#6736: a file tool whose ope
 			"edit",
 			() => createEditTool(root).execute("call-edit", { path: held, edits: [{ oldText: "a", newText: "b" }] }),
 		],
-	] as const)(
-		"%s fails within the bound while the session loop keeps running",
-		async (_tool, run) => {
-			// when: the tool reaches the open the OS holds
-			const started = performance.now();
-			const outcome = track(run());
+	] as const)("%s fails within the bound while the session loop keeps running", async (_tool, run) => {
+		// when: the tool reaches the open the OS holds
+		const started = performance.now();
+		const outcome = track(run());
 
-			// then: the loop serves other work while the call waits (an unrelated file read completes)
-			expect(await readFile(join(root, "elsewhere.txt"), "utf8")).toBe("still readable");
-			expect(outcome.state).toBe("pending");
+		// then: the loop serves other work while the call waits (an unrelated file read completes)
+		expect(await readFile(join(root, "elsewhere.txt"), "utf8")).toBe("still readable");
+		expect(outcome.state).toBe("pending");
 
-			// and the call fails within the bound, naming the path that did not answer
-			await outcome.settled;
-			expect(performance.now() - started).toBeLessThan(ANSWER_BOUND_MS);
-			expect(outcome.state).toBe("rejected");
-			expect(String(outcome.error)).toContain(held);
-			expect(String(outcome.error)).toMatch(/did not answer/);
-		},
-		ANSWER_BOUND_MS * 2,
-	);
+		// and the call fails within the bound, naming the path that did not answer
+		await outcome.settled;
+		expect(performance.now() - started).toBeLessThan(ANSWER_BOUND_MS);
+		expect(outcome.state).toBe("rejected");
+		expect(String(outcome.error)).toContain(held);
+		expect(String(outcome.error)).toMatch(/did not answer/);
+	});
 });
