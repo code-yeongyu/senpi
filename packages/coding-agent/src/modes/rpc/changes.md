@@ -1,3 +1,45 @@
+## 2026-12-16 - Cheaper list_sessions, and two macOS handoff fixes (senpi#8801)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-registry.ts`, `session-registry-claims.ts`, `session-registry-types.ts`: a listing reuses the canonical key it last resolved for each session file spelling (`SessionFileKeyResolution` `"known"`); every sync that decides a reservation (open, switch, claim, runtime replacement) still resolves it fresh.
+- `packages/coding-agent/src/modes/rpc/session-router-host-reads.ts` with `packages/coding-agent/src/core/session-retirement.ts` `readSessionRetirements`: `list_sessions` checks the retirement store once per listing instead of once per row.
+- `packages/coding-agent/src/modes/rpc/rpc-auth-client.ts`, `predecessor-peer.ts`: a handshake whose stream ends with no error code rejects with `RpcAuthenticationClosedError`, which `routeEndpointGone` classifies as gone (senpi#7202).
+- `packages/coding-agent/src/modes/rpc/predecessor-discovery.ts`: discovery forgets the idle routes of a predecessor whose supervisor and host-child pid records name no live process, when its endpoint is gone, its route record is missing, or its claim was pruned while its park stands (senpi#8551).
+
+### Why
+
+- With 100 open sessions, resolving every session file path on each listing was 82% of `list_sessions`.
+- On darwin a predecessor exiting inside the handshake left `open_session` failing instead of opening locally.
+- After a handoff, sessions of an exited predecessor stayed listed as `open` on a dead instance, their dormant rows stayed hidden, and every listing reran discovery.
+
+### Why an extension could not handle it
+
+- Session reservations, retirement reads, predecessor routes and the authenticated handshake are RPC host internals with no extension surface.
+
+### Expected merge conflict zones
+
+- LOW: fork-only RPC host files; `followRunningSession` in `session-registry-claims.ts` and `discoverRoutes` / `listPredecessor` in `predecessor-discovery.ts`.
+
+## 2026-12-15 - host session steer starts a turn when none runs (#8778)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-session-runner.ts`: `host session steer` sends its steer with `whenIdle: "start"`, so a session running no turn starts one with it instead of parking it.
+- `packages/coding-agent/src/modes/rpc/rpc-client.ts`: `RpcClient.steer` accepts `whenIdle`.
+
+### Why
+
+- A steer parked on a session waiting only on background work waited for a turn nothing would start, so the session reported running and `wait --until idle` timed out until the background item ended (senpi#8771).
+
+### Why an extension could not handle it
+
+- The host session command builds its RPC request in `packages/coding-agent/src/modes/rpc/host-session-runner.ts` through `packages/coding-agent/src/modes/rpc/rpc-client.ts`; no extension hook sees it.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/rpc/rpc-client.ts` `steer`, and the `steer` case of `packages/coding-agent/src/modes/rpc/host-session-runner.ts`.
+
 ## 2026-12-15 - Windows pipe endpoints prove the host's launch (senpi#7571)
 
 ### What changed

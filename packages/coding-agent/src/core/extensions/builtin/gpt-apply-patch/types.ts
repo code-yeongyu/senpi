@@ -143,6 +143,8 @@ export type ApplyPatchRenderState = {
 	streamingError?: string;
 	/** Last rendered body fingerprint, so a delta that changes nothing skips the rebuild. */
 	streamingLastRenderKey?: string;
+	/** Per added-file hunk: how far its body was scanned and its non-empty line count so far. */
+	streamingAddedLineCounts?: WeakMap<ParsedPatch, { scanned: number; count: number }>;
 };
 
 export type ApplyPatchToolDefinition = ToolDefinition<

@@ -1,3 +1,39 @@
+## 2026-12-16 - Text keeps its wrap for unchanged text and re-wraps only a grown last line (senpi#8802)
+
+### What changed
+
+- `packages/tui/src/components/text.ts`: `setText` with the current text returns without dropping the wrapped lines or moving the render revision. `render` records the last wrap (`WrapState`). When the new text keeps every line of the last wrapped text before its last line, at the same width, `render` keeps those rows and wraps only from that line on, prefixed with the ANSI codes active at its start (`splitLinesWithAnsi`), and expands tabs only in that part. `lastLineStartOf` looks for a carriage return only after the last line feed. The result is exactly what a fresh wrap renders. `invalidate()`, `setCustomBgFn()` and an empty text drop the recorded wrap.
+
+### Why
+
+- A streaming write card shown expanded set its whole, growing text on every delta, and `Text` wrapped all of it again, which is O(n²) over the stream. For the doriterm#3866 write shown expanded (33 interleaved rounds against main, medians), the characters passed to `wrapTextWithAnsi` fell from 21.7 M to 0.27 M. Callers that set unchanged text on every rebuild, such as the edit and write cards, wrapped it again too. Rendered lines are byte-identical to a fresh `Text`.
+
+### Why an extension could not handle it
+
+- `Text` is the TUI's base text component, and the re-wrap happens inside its `render`.
+
+### Expected merge conflict zones
+
+- MEDIUM: `setText`, the wrapping and padding part of `render`, and the new `WrapState`, `lastLineStartOf`, `expandTabs` and `wrapGrownText` in `components/text.ts`.
+
+## 2026-12-16 - Box pads again only the rows whose child line changed (senpi#8802)
+
+### What changed
+
+- `packages/tui/src/components/box.ts`: when the width and the sampled background match the last render, a child line that is unchanged at its index keeps the padded row it had. Only changed lines are padded and given the background again. The rows are byte-identical to a fresh box's.
+
+### Why
+
+- Any changed row made the box pad and color every row again. A streaming tool card changes one or two rows per delta, so its box repainted the whole card each time: the largest per-delta cost of a streaming write or apply_patch card. A resize does the same main-thread work as before (nothing can be reused at a new width).
+
+### Why an extension could not handle it
+
+- `Box` is the TUI's base padded container, and the repaint happens inside its `render`.
+
+### Expected merge conflict zones
+
+- LOW: the padding loop in `render` in `components/box.ts`.
+
 ## 2026-12-15 - A frame no longer copies line sources or the held frame, and composite revisions compare in place (senpi#8770)
 
 ### What changed

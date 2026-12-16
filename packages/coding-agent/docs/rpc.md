@@ -2079,6 +2079,10 @@ are what this decision encodes; the other two are what a client must not undo el
   that window, while its process is alive, the ensure fails with `HostEnsureRefusedError { reason: "host_stalled" }`
   and sends no signal, starts no generation beside it and leaves its registration untouched - a stalled host is still
   serving its sessions.
+  A live child with unknown start identity is preserved unless its generation heartbeat has stopped past
+  `SENPI_RPC_STALL_REFUSAL_MS`. The preserving-generation warning is emitted once per generation-record path
+  and PID, using a process-local Set retained without eviction for that module copy's lifetime. A separate
+  process or loaded module copy can emit its own warning; every read still rechecks liveness and heartbeat.
   When no registration names the endpoint at all, yet something still accepts connections at the public path and did
   not answer `get_protocol_info`, the ensure fails with `HostEnsureRefusedError { reason: "endpoint_occupied" }` (exit 3)
   and leaves that process and its entry alone: a start there could only lose the bind and exit without a reason. An
@@ -3021,9 +3025,10 @@ the one exception: it calls `list_sessions { observe: true }`, so polling it nev
   (`"started"` or `"handled"` - a `"handled"` disposition means an input handler consumed it and no model run
   necessarily follows). A prompt sent while a turn is already running is refused `busy` (the host's `streaming`
   code); the check is the host's own admission, made when the prompt arrives.
-- `steer <ref> <text|@file>` prints `{ action: "steer", sessionId, disposition, streaming }`. `streaming: false`
-  means the session was idle when the steer arrived: the message is PARKED and delivered with the next `prompt`,
-  it does not start a turn by itself. `streaming: true` means it was queued into the running turn.
+- `steer <ref> <text|@file>` prints `{ action: "steer", sessionId, disposition, streaming }`. It is sent with
+  `whenIdle: "start"`: a session running or starting a turn takes it into that turn (`"queued"`), and a session
+  running none (idle, or only waiting on background work) starts a turn with it (`"started"`). `streaming` is
+  whether a turn was running when the steer arrived.
 - `abort <ref>` stops the running turn (if any) and prints `{ action: "abort", sessionId, acknowledged: true,
   aborted }`. `aborted` reflects whether a turn was actually running when the abort was admitted; an abort on an
   idle session is still exit 0 with `aborted: false` (a no-op, not a failure). Use `wait --until idle` to confirm

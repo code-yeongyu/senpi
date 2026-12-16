@@ -1,5 +1,5 @@
 import { VERSION } from "../../config.ts";
-import { readSessionRetirement, RetirementFault } from "../../core/session-retirement.ts";
+import { readSessionRetirements, RetirementFault } from "../../core/session-retirement.ts";
 import { sharedPathIdentityResolver } from "../../core/extensions/builtin/permission-system/path-identity-host.ts";
 import { subscriptionLimits } from "../../core/subscription-limits/limit-store.ts";
 import { HAND_SELECTION_CAPABILITY } from "./custom-capability.ts";
@@ -105,15 +105,17 @@ export async function answerListSessions(
 	const agentDir = host.registry.agentDir ?? host.defaults.agentDir;
 	let listed: typeof sessions;
 	try {
-		listed = await Promise.all(
-			sessions.map(async (row) => {
-				const retirement =
-					agentDir && row.sessionPath && row.durableSessionId
-						? await readSessionRetirement(agentDir, row.durableSessionId)
-						: undefined;
-				return retirement ? { ...row, retirement } : row;
-			}),
-		);
+		const retirements = agentDir
+			? await readSessionRetirements(
+					agentDir,
+					sessions.flatMap((row) => (row.sessionPath && row.durableSessionId ? [row.durableSessionId] : [])),
+				)
+			: undefined;
+		listed = sessions.map((row) => {
+			const retirement =
+				row.sessionPath && row.durableSessionId ? retirements?.get(row.durableSessionId) : undefined;
+			return retirement ? { ...row, retirement } : row;
+		});
 	} catch (cause) {
 		if (!(cause instanceof RetirementFault)) throw cause;
 		return retirementFaultAnswer(command, cause);

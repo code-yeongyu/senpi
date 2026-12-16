@@ -553,6 +553,8 @@
       "packages/senpi-codemode/src/kernels/js/worker-package-resolve.js": ["resolvePackage"],
       // vendored from earendil-works/pi v1.0.1 with senpi changes; pre-existing exports at origin main aceb1cc1d9: unused exports MAX_STORE_VALUE_CHARS, MAX_STORE_TOTAL_CHARS
       "packages/senpi-codemode/src/kernels/sandbox/vendor/pi-codemode/runtime/prelude-source.ts": ["MAX_STORE_TOTAL_CHARS", "MAX_STORE_VALUE_CHARS"],
+      // default export is the globalSetup vitest.config.ts loads by path, not an import (entry, export-checked; #7147)
+      "packages/senpi-codemode/test/eval/webview-warm-up-global-setup.ts": ["default"],
       // pre-existing at origin main aceb1cc1d9: unused exports TestHarness
       "packages/server/src/testing/index.ts": ["TestHarness"],
       // pre-existing at origin main aceb1cc1d9: unused exports createUnixListener
@@ -827,6 +829,8 @@
         // Kernel worker and child-process entries started by path (inline-worker.ts, process-worker.ts).
         "src/kernels/js/inline-worker-entry.js",
         "src/kernels/js/process-entry.js",
+        // The vitest globalSetup file vitest.config.ts loads by path (WebView warm-up slot, #7147).
+        "test/eval/webview-warm-up-global-setup.ts",
       ],
       "includeEntryExports": true,
       "ignoreIssues": {
