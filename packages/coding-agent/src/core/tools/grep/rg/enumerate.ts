@@ -1,8 +1,7 @@
 import { realpath, stat } from "node:fs/promises";
-import { identityWalk } from "@code-yeongyu/senpi-machine-ops";
 import { basename, dirname, relative, resolve } from "node:path";
 import { GrepEngineError, type GrepEngineRequest, type GrepEngineResult } from "../engine.ts";
-import { containsNul } from "./pinned-files.ts";
+import { argvBudget, argvCost, packArgv, roomAfter } from "./argv.ts";
 import { pathOrder, slashPath } from "./paths.ts";
 import type { RgRun } from "./process.ts";
 
@@ -54,6 +53,7 @@ export async function enumerateCandidates({
 	check,
 	result,
 	excludes,
+	budget = argvBudget(),
 }: {
 	roots: Root[];
 	cwd: string;
@@ -63,18 +63,13 @@ export async function enumerateCandidates({
 	result: GrepEngineResult;
 	/** A file it excludes is dropped here, before ordinals, binary counts and the search see it (omo#12466). */
 	excludes?: ((canonicalPath: string) => boolean) | undefined;
+	budget?: number | undefined;
 }): Promise<Candidate[]> {
 	const candidates = new Map<string, Omit<Candidate, "ordinal" | "binary">>();
 	for (const root of roots) {
-		const policy = await identityWalk(root.path);
-		const prune = policy.globs.flatMap((glob) => ["-g", "!" + glob]);
-		// rg --sort uses the serial ignore walker. Even a skipped directory gets
-		// add_child() there, which opens its rule files. The parallel walker filters
-		// the child before scheduling it. Candidate order is established below.
-		const order = prune.length ? ["--threads", "2"] : ["--sort", "path"];
 		const listed = root.file
 			? [root.path]
-			: (await run(["--files", "--null", ...order, ...walk, ...prune, "--", root.path], root.cwd))
+			: (await run(["--files", "--null", "--sort", "path", ...walk, "--", root.path], root.cwd))
 					.toString("utf8")
 					.split("\0")
 					.filter(Boolean);
@@ -96,10 +91,35 @@ export async function enumerateCandidates({
 		}
 	}
 	const binaryPaths = new Set<string>();
-	// Every candidate is classified over its whole content, read only through a descriptor the identity guard authorized.
-	for (const candidate of candidates.values()) {
-		check();
-		if (await containsNul(candidate.absolute)) binaryPaths.add(candidate.canonical);
+	const files = roots.filter((root) => root.file);
+	// Explicit files share one scan per batch; a directory root keeps its own anchored walk.
+	const nulScan = [
+		"-a",
+		"-l",
+		"--null",
+		"--sort",
+		"path",
+		"--encoding",
+		"none",
+		"--no-mmap",
+		...walk,
+		"-e",
+		"\\x00",
+		"--",
+	];
+	const room = roomAfter(nulScan, budget);
+	const scans = [
+		...packArgv(files, (root) => argvCost(root.path), room).map((batch) => ({
+			cwd: batch[0].cwd,
+			paths: batch.map((root) => root.path),
+		})),
+		...roots.filter((root) => !root.file).map((root) => ({ cwd: root.cwd, paths: [root.path] })),
+	];
+	// Scan the entire normal-size file, including NULs after rg's first search buffer.
+	for (const scan of scans) {
+		const output = await run([...nulScan, ...scan.paths], scan.cwd);
+		for (const path of output.toString("utf8").split("\0").filter(Boolean))
+			binaryPaths.add(await realpath(resolve(scan.cwd, path)));
 	}
 	result.skippedBinary = [...binaryPaths].filter((path) => candidates.has(path)).length;
 	return [...candidates.values()]

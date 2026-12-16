@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
-import { filesystemAnswer, readToolText } from "@code-yeongyu/senpi-machine-ops";
+import { filesystemAnswer, openAnswered } from "@code-yeongyu/senpi-machine-ops";
 import { splitBom } from "../../utils/text.ts";
 import {
 	applyEditsToNormalizedContent,
@@ -33,7 +33,13 @@ export async function computeEditsDiff(
 		}
 
 		// Read the file
-		const rawContent = await readToolText(absolutePath);
+		const handle = await openAnswered(absolutePath, "r");
+		let rawContent: string;
+		try {
+			rawContent = await handle.readFile("utf-8");
+		} finally {
+			await handle.close();
+		}
 
 		// Strip BOM before matching (LLM won't include invisible BOM in oldText)
 		const { text: content } = splitBom(rawContent);

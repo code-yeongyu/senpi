@@ -1,4 +1,3 @@
-import { IdentityOutputStream } from "@code-yeongyu/senpi-machine-ops";
 import type {
 	TerminalScreen,
 	TerminalScreenSnapshot,
@@ -54,7 +53,6 @@ export class TerminalRuntimeSession {
 	private finalScreen: TerminalScreenSnapshot | null = null;
 	private readonly screenRelease: Promise<void>;
 	private readonly decoder = new TextDecoder("utf-8", { fatal: false });
-	private readonly identityOutput = new IdentityOutputStream();
 	private readonly redactor: SecretOutputRedactor | undefined;
 	private readonly goLineEcho: GoLineEchoFilter | undefined;
 	private redactionIdleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -85,15 +83,14 @@ export class TerminalRuntimeSession {
 		);
 		this.unsubscribeData = this.session.onData((chunk) => {
 			const decoded = this.decoder.decode(chunk, { stream: true });
-			const text = this.identityOutput.push(this.goLineEcho ? this.goLineEcho.push(decoded) : decoded);
+			const text = this.goLineEcho ? this.goLineEcho.push(decoded) : decoded;
 			this.ingest(this.redactor ? this.redactor.push(text) : text);
 			const redactor = this.redactor;
-			if (redactor || this.identityOutput.holding) {
+			if (redactor) {
 				clearTimeout(this.redactionIdleTimer);
 				this.redactionIdleTimer = setTimeout(() => {
 					this.redactionIdleTimer = undefined;
-					const idle = this.identityOutput.flushIdle();
-					this.ingest(redactor ? redactor.push(idle) + redactor.flushIdle() : idle);
+					this.ingest(redactor.flushIdle());
 				}, 50);
 				this.redactionIdleTimer.unref?.();
 			}
@@ -103,7 +100,7 @@ export class TerminalRuntimeSession {
 				clearTimeout(this.redactionIdleTimer);
 				this.redactionIdleTimer = undefined;
 				const held = this.goLineEcho?.flush() ?? "";
-				const tail = this.identityOutput.push(held + this.decoder.decode()) + this.identityOutput.finish();
+				const tail = held + this.decoder.decode();
 				this.ingest(this.redactor ? this.redactor.push(tail) + this.redactor.finish() : tail);
 				// Best-effort like every screen write (#837): a failed release leaves an empty final screen, never an unhandled rejection.
 				void this.releaseScreen()

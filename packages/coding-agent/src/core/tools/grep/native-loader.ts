@@ -12,12 +12,6 @@ export const NATIVE_GREP_ABI_VERSION = "2";
 export interface NativeGrepBinding {
 	__senpiGrepAbi2(): string;
 	grep(options: GrepEngineRequest, signal?: AbortSignal): Promise<GrepEngineResult>;
-	grepGuarded?(
-		options: GrepEngineRequest,
-		identities: string[],
-		excludedDirectories: string[],
-		signal?: AbortSignal,
-	): Promise<GrepEngineResult>;
 }
 
 export interface NativeGrepCandidatePathOptions {
