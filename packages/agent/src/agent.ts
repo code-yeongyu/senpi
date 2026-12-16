@@ -744,7 +744,7 @@ export class Agent {
 				// A run started from new input takes follow-ups an error-ended run parked; a retry or other continuation
 				// leaves them for that run (omo#14428).
 				this.createLoopConfig({ ...options, takeParkedFollowUps: true }),
-				(event) => this.emitRunEvent(event, signal),
+				(event) => this.processEvents(event),
 				signal,
 				this.streamFunction,
 			);
@@ -774,7 +774,7 @@ export class Agent {
 				messages,
 				this.createContextSnapshot(),
 				this.createLoopConfig(options),
-				(event) => this.emitRunEvent(event, signal),
+				(event) => this.processEvents(event),
 				signal,
 				this.streamFunction,
 			);
@@ -827,7 +827,7 @@ export class Agent {
 					initialRequestTimeoutMs: options.timeoutMs,
 					initialRequestStreamStartTimeoutMs: options.streamStartTimeoutMs,
 				}),
-				(event) => this.emitRunEvent(event, signal),
+				(event) => this.processEvents(event),
 				signal,
 				this.streamFunction,
 			);
@@ -980,8 +980,6 @@ export class Agent {
 
 		try {
 			await executor(abortController.signal);
-			// An abandoned run already emitted its terminal events and freed the agent (senpi#8804).
-			if (this.activeRun !== run) return;
 			// A provider-returned terminal error/abort has no safe implicit owner for
 			// queued work. Park it until an external retry/compaction owner continues,
 			// or until a later admitted prompt drains it through the normal queue poll.
@@ -1002,45 +1000,10 @@ export class Agent {
 				this.followUpQueue.hasItems() &&
 				this.lastAssistantStopReason() === "error";
 		} catch (error) {
-			if (this.activeRun === run)
-				await this.handleRunFailure(error, abortController.signal.aborted && error !== run.listenerFailure);
+			await this.handleRunFailure(error, abortController.signal.aborted && error !== run.listenerFailure);
 		} finally {
-			if (this.activeRun === run) this.finishRun();
+			this.finishRun();
 		}
-	}
-
-	/**
-	 * Terminalize a run its abort could not end (senpi#8804): something the loop awaits ignores the abort signal, so
-	 * the run would otherwise hold the agent forever. The aborted terminal events go out under a fresh run context
-	 * (the aborted one would release every listener at its first call), then the agent is free; any later event the
-	 * abandoned loop emits is dropped. Resolves false when no run is active.
-	 */
-	async abandonRun(reason: Error): Promise<boolean> {
-		const abandoned = this.activeRun;
-		if (!abandoned) return false;
-		if (!abandoned.abortController.signal.aborted) abandoned.abortController.abort(reason);
-		for (const release of [...abandoned.listenerWaits]) release();
-		const terminal: ActiveRun = {
-			promise: abandoned.promise,
-			resolve: abandoned.resolve,
-			abortController: new AbortController(),
-			suppressQueuedMessageDrain: true,
-			listenerWaits: new Set(),
-			retiredListeners: new Set(),
-		};
-		this.activeRun = terminal;
-		try {
-			await this.handleRunFailure(reason, true);
-		} finally {
-			if (this.activeRun === terminal) this.finishRun();
-		}
-		return true;
-	}
-
-	/** A loop event reaches listeners only while its own run is the active one; an abandoned loop's events are dropped. */
-	private emitRunEvent(event: AgentEvent, runSignal: AbortSignal): Promise<void> {
-		if (this.activeRun?.abortController.signal !== runSignal) return Promise.resolve();
-		return this.processEvents(event);
 	}
 
 	private lastAssistantStopReason(): string | undefined {
@@ -1063,7 +1026,7 @@ export class Agent {
 				queuedSteering,
 				this.createContextSnapshot(),
 				this.createLoopConfig({ skipInitialSteeringPoll: true }),
-				(event) => this.emitRunEvent(event, signal),
+				(event) => this.processEvents(event),
 				signal,
 				this.streamFunction,
 			);
@@ -1079,7 +1042,7 @@ export class Agent {
 			queuedFollowUps,
 			this.createContextSnapshot(),
 			this.createLoopConfig(),
-			(event) => this.emitRunEvent(event, signal),
+			(event) => this.processEvents(event),
 			signal,
 			this.streamFunction,
 		);
