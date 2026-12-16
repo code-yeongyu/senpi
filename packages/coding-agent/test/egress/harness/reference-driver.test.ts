@@ -79,12 +79,13 @@ describe("CK22 reference hosted session driver (custody 15.1, 15.2)", () => {
 	});
 
 	it("keeps queued input in the always-on inbox across a latch and delivers it once after the rebuild", async () => {
-		driver = await createReferenceDriver();
+		const current = await createReferenceDriver();
+		driver = current;
 		let queued: Promise<void> | undefined;
 		// Queued while the first turn streams, so the instance the latch discards still holds it.
 		driver.setResponses([
 			() => {
-				queued = driver.followUp("later");
+				queued = current.followUp("later");
 				return fauxAssistantMessage([fauxText("lost")]);
 			},
 			fauxAssistantMessage([fauxText("answered")]),
