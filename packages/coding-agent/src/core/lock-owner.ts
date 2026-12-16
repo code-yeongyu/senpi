@@ -220,7 +220,7 @@ async function performAsync(step: Step): Promise<unknown> {
 }
 
 /** Reclaims `lock` if its owner is provably gone; true when the caller should try to take it again. */
-export function reclaimAbandonedLockSync(lock: string): boolean {
+function reclaimAbandonedLockSync(lock: string): boolean {
 	const steps = reclaim(lock);
 	let next = steps.next();
 	while (!next.done) next = steps.next(performSync(next.value));
