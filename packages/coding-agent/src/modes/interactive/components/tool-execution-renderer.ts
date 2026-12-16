@@ -58,6 +58,8 @@ export class ToolExecutionRenderer extends Container {
 	private readonly onInvalidate: () => void;
 	private readonly onToggleExpanded: (() => void) | undefined;
 	private state: ToolExecutionRenderState;
+	/** Whether the last `update` read the spinner frame: a progress line, or a renderer that read `spinnerFrame`. */
+	#readSpinnerFrame = true;
 	private callRendererComponent?: Component;
 	private resultRendererComponent?: Component;
 
@@ -103,6 +105,10 @@ export class ToolExecutionRenderer extends Container {
 		return this.getResultRenderer() !== undefined;
 	}
 
+	get readSpinnerFrame(): boolean {
+		return this.#readSpinnerFrame;
+	}
+
 	get renderShell(): "default" | "self" {
 		const customShell = this.identity.toolDefinition?.renderShell;
 		return customShell ?? this.builtInDefinition?.renderShell ?? "default";
@@ -117,6 +123,7 @@ export class ToolExecutionRenderer extends Container {
 				: (text: string) => theme.bg("toolSuccessBg", text);
 
 		const progress = state.isPartial ? readToolProgress(state.result?.details) : undefined;
+		this.#readSpinnerFrame = progress !== undefined;
 		if (!this.hasRendererDefinition) {
 			this.contentText.setCustomBgFn(background);
 			let text = formatToolExecutionFallback(this.identity.toolName, state.args, state.result, state.showImages);
@@ -155,6 +162,11 @@ export class ToolExecutionRenderer extends Container {
 	}
 
 	private getRenderContext(lastComponent: Component | undefined): ToolRenderContext<Record<string, unknown>, unknown> {
+		const state = this.state;
+		const readSpinnerFrame = () => {
+			this.#readSpinnerFrame = true;
+			return state.spinnerFrame;
+		};
 		return {
 			args: this.state.args,
 			toolCallId: this.identity.toolCallId,
@@ -170,7 +182,9 @@ export class ToolExecutionRenderer extends Container {
 			imageProtocol: getCapabilities().images,
 			isError: this.state.result?.isError ?? false,
 			hasResult: this.state.result !== undefined,
-			spinnerFrame: this.state.spinnerFrame,
+			get spinnerFrame() {
+				return readSpinnerFrame();
+			},
 		};
 	}
 

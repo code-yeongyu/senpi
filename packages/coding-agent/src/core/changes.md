@@ -1,3 +1,40 @@
+## 2026-11-26 - Identity protection for file effects and tool output (senpi#7528)
+
+### What changed
+
+- File operations authorize the filesystem object before consuming bytes. Shell and terminal capture, tool updates, results and errors mask private material while retaining public identifiers. Engine capability negotiation distinguishes guarded engines from older releases.
+
+### Why
+
+- A file operand can reach private material through an alias. A shell can produce sensitive output without naming an identity in its command. Neither case is decided by checking command text.
+
+### Why an extension could not handle it
+
+- The check must apply to both tool placements even in a session with extensions disabled.
+
+### Expected merge conflict zones
+
+- Tool dispatch, machine file effects, shell and terminal capture, and the native/fallback search adapters.
+
+## 2026-11-27 - Settings syntax errors carry their line and column (senpi#6556)
+
+### What changed
+
+- `packages/coding-agent/src/core/settings-json-syntax-error.ts` (new): `SettingsJsonSyntaxError` (a `SyntaxError` with 1-based `line` and `column`) and `jsonSyntaxErrorOffset`, a strict-JSON scanner that finds where parsing stops.
+- `packages/coding-agent/src/core/settings-json.ts`: `parseSettingsJson` rethrows a `JSON.parse` failure, and an unterminated block comment, as `SettingsJsonSyntaxError`. The message is unchanged; comment stripping keeps line breaks, so the position matches the file.
+
+### Why
+
+- The permission system must name `file:line` when it refuses to start (#6556). Bun's `JSON.parse` error carries no position, and V8's offset would refer to the comment-stripped text, so the position is computed here.
+
+### Why an extension could not handle it
+
+- `parseSettingsJson` is the core settings loader; the parse position is gone by the time any extension sees the recorded error.
+
+### Expected merge conflict zones
+
+- LOW: `settings-json.ts` block-comment branch and the final `JSON.parse` call.
+
 ## 2026-12-16 - Time provider retry and rate-limit waits apart (#8704)
 
 ### What changed

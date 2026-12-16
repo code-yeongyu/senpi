@@ -12,6 +12,52 @@
 
 ### Removed
 
+## [2026.12.16-4] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- `list_sessions` on a host with many open sessions costs about 82% fewer CPU instructions ([#8801](https://github.com/code-yeongyu/senpi/pull/8801))
+- Edit, write and apply_patch cards reuse highlighted diff lines and unchanged edit and write text across rebuilds, so an expand toggle or an invalidation over finished diff cards costs far less CPU, and spinner ticks no longer rebuild streaming edit, write and apply_patch cards that do not draw the spinner ([#8802](https://github.com/code-yeongyu/senpi/pull/8802))
+
+### Fixed
+
+- On macOS, a multi-session RPC host opens a session locally when its predecessor exits during the handshake, and after a handoff it no longer lists an exited predecessor's sessions as open ([#8801](https://github.com/code-yeongyu/senpi/pull/8801))
+- A write card whose theme switches while its arguments stream shows the lines streamed so far in the new theme instead of the old theme's colors ([#8802](https://github.com/code-yeongyu/senpi/pull/8802))
+
+### Removed
+
+## [2026.12.16-3] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- File tools refuse protected identities, including aliases. Recursive tools skip protected directories before loading their local ignore rules. Shell and terminal output is filtered before delivery, holding back only text that can still become a masked value; OS isolation for shell and terminal is separate ([#7528](https://github.com/code-yeongyu/senpi/pull/7528)).
+
+### Removed
+
+## [2026.12.16-2] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A global or project `settings.json` that fails to parse no longer silently drops its permission rules (deny rules included): the permission system refuses every tool call and names the file, line and column and how to fix it ([#6556](https://github.com/code-yeongyu/senpi/issues/6556), [#2624](https://github.com/code-yeongyu/senpi/issues/2624))
+
+### Removed
+
 ## [2026.12.16] - 2026-12-16
 
 ### Breaking Changes
