@@ -322,8 +322,6 @@ export class Agent {
 	private nextListenerId = 0;
 	private readonly steeringQueue: PendingMessageQueue;
 	private readonly followUpQueue: PendingMessageQueue;
-	/** The last run ended in a provider error with follow-ups queued: the next run takes them at its first turn. */
-	private followUpsParked = false;
 
 	public convertToLlm: (messages: AgentMessage[]) => Message[] | Promise<Message[]>;
 	public transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
@@ -633,7 +631,7 @@ export class Agent {
 			);
 		}
 		const messages = this.normalizePromptInput(input, images);
-		await this.runPromptMessages(messages);
+		await this.runPromptMessages(messages, { takeQueuedInput: true });
 	}
 
 	/**
@@ -735,15 +733,16 @@ export class Agent {
 			skipInitialSteeringPoll?: boolean;
 			initialRequestTimeoutMs?: number;
 			initialRequestStreamStartTimeoutMs?: number;
+			/** Input queued before this prompt (a stopped or error-ended run left it) goes first, in submit order. */
+			takeQueuedInput?: boolean;
 		} = {},
 	): Promise<void> {
 		await this.runWithLifecycle(async (signal) => {
+			const queued = options.takeQueuedInput ? await this.takeEveryQueuedMessage() : [];
 			await runAgentLoop(
-				messages,
+				[...queued, ...messages],
 				this.createContextSnapshot(),
-				// A run started from new input takes follow-ups an error-ended run parked; a retry or other continuation
-				// leaves them for that run (omo#14428).
-				this.createLoopConfig({ ...options, takeParkedFollowUps: true }),
+				this.createLoopConfig(options),
 				(event) => this.emitRunEvent(event, signal),
 				signal,
 				this.streamFunction,
@@ -761,8 +760,6 @@ export class Agent {
 	): Promise<void> {
 		const pendingQueue = queue === "steering" ? this.steeringQueue : this.followUpQueue;
 		const port = this.queuedInputPort;
-		// This run starts from the queue itself, so it takes the parked input in the queue's own drain order.
-		this.followUpsParked = false;
 		if (!port) {
 			await this.runPromptMessages(pendingQueue.drain(), options);
 			return;
@@ -802,6 +799,23 @@ export class Agent {
 			throw error;
 		}
 		return messages;
+	}
+
+	/**
+	 * Every message still queued when new input starts a run, steering first: it was submitted before that input, so
+	 * the model reads it first (senpi#6308). Each queue drains whole, whatever its mode, so none of it lands behind.
+	 */
+	private async takeEveryQueuedMessage(): Promise<AgentMessage[]> {
+		const taken: AgentMessage[] = [];
+		for (const queue of ["steering", "followUp"] as const) {
+			const pendingQueue = queue === "steering" ? this.steeringQueue : this.followUpQueue;
+			while (pendingQueue.hasItems()) {
+				const messages = await this.takeQueuedMessages(queue);
+				if (messages.length === 0) break;
+				taken.push(...messages);
+			}
+		}
+		return taken;
 	}
 
 	/** The one give-back every queue exit uses: a clear since `generation` (read at the claim) wins. */
@@ -851,12 +865,9 @@ export class Agent {
 			skipInitialSteeringPoll?: boolean;
 			initialRequestTimeoutMs?: number;
 			initialRequestStreamStartTimeoutMs?: number;
-			takeParkedFollowUps?: boolean;
 		} = {},
 	): InternalLoopConfig {
 		let skipInitialSteeringPoll = options.skipInitialSteeringPoll === true;
-		const takeFollowUpsAtStart = options.takeParkedFollowUps === true && this.followUpsParked;
-		if (takeFollowUpsAtStart) this.followUpsParked = false;
 		let steeringQueueGeneration = this.steeringQueue.getClearGeneration();
 		let followUpQueueGeneration = this.followUpQueue.getClearGeneration();
 		const finishTurn = this.finishTurn;
@@ -935,7 +946,6 @@ export class Agent {
 				};
 				return queuedInputPort ? queuedInputPort.claim("steering", drain) : drain();
 			},
-			takeFollowUpsAtStart,
 			getFollowUpMessages: async () => {
 				const drain = () => {
 					followUpQueueGeneration = this.followUpQueue.getClearGeneration();
@@ -984,7 +994,7 @@ export class Agent {
 			if (this.activeRun !== run) return;
 			// A provider-returned terminal error/abort has no safe implicit owner for
 			// queued work. Park it until an external retry/compaction owner continues,
-			// or until a later admitted prompt drains it through the normal queue poll.
+			// or until a later admitted prompt takes it ahead of its own input.
 			while (
 				!abortController.signal.aborted &&
 				!this.activeRun?.suppressQueuedMessageDrain &&
@@ -993,14 +1003,6 @@ export class Agent {
 			) {
 				await this.runQueuedMessagesAfterAgentEnd(abortController.signal);
 			}
-			// Follow-ups an error-ended run parked join the next run's first turn boundary, so their entries are
-			// written even when that run's provider request fails too (omo#14428). A suppressed drain only hands this
-			// run's post-run decision to its owner (a retry, a compaction, agent_before_settle); the mark affects only
-			// the next run, so it holds either way.
-			this.followUpsParked =
-				!abortController.signal.aborted &&
-				this.followUpQueue.hasItems() &&
-				this.lastAssistantStopReason() === "error";
 		} catch (error) {
 			if (this.activeRun === run)
 				await this.handleRunFailure(error, abortController.signal.aborted && error !== run.listenerFailure);
@@ -1041,11 +1043,6 @@ export class Agent {
 	private emitRunEvent(event: AgentEvent, runSignal: AbortSignal): Promise<void> {
 		if (this.activeRun?.abortController.signal !== runSignal) return Promise.resolve();
 		return this.processEvents(event);
-	}
-
-	private lastAssistantStopReason(): string | undefined {
-		const lastMessage = this._state.messages.at(-1);
-		return lastMessage?.role === "assistant" ? lastMessage.stopReason : undefined;
 	}
 
 	private canDrainQueuedMessagesAfterRun(): boolean {

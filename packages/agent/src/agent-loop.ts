@@ -263,8 +263,6 @@ async function runLoop(
 	};
 	// Check for steering messages at start (user may have typed while waiting)
 	let pendingMessages: AgentMessage[] = await drainSteering();
-	// Follow-ups an error-ended run parked are taken here, so this run writes them even if its request fails.
-	if (pendingMessages.length === 0 && config.takeFollowUpsAtStart) pendingMessages = await drainFollowUp();
 
 	// Outer loop: continues when queued follow-up messages arrive after agent would stop
 	while (true) {

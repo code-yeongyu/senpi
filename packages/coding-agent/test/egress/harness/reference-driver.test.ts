@@ -80,16 +80,20 @@ describe("CK22 reference hosted session driver (custody 15.1, 15.2)", () => {
 
 	it("keeps queued input in the always-on inbox across a latch and delivers it once after the rebuild", async () => {
 		driver = await createReferenceDriver();
-		driver.setResponses([fauxAssistantMessage([fauxText("lost")]), fauxAssistantMessage([fauxText("answered")])]);
-		driver.inject.nextCommit("reject");
-
-		await driver.followUp("later");
-		expect(driver.inbox.map((entry) => ({ text: entry.text, consumedBy: entry.consumedBy }))).toEqual([
-			{ text: "later", consumedBy: undefined },
+		let queued: Promise<void> | undefined;
+		// Queued while the first turn streams, so the instance the latch discards still holds it.
+		driver.setResponses([
+			() => {
+				queued = driver.followUp("later");
+				return fauxAssistantMessage([fauxText("lost")]);
+			},
+			fauxAssistantMessage([fauxText("answered")]),
 		]);
+		driver.inject.nextCommit("reject");
 		const oldSession = driver.session;
 
 		await driver.prompt("go");
+		await queued;
 		await driver.settle();
 		const refusals = driver.counters.refusals;
 		await oldSession.agent.continue().catch(() => undefined);
@@ -365,11 +369,11 @@ describe("CK22 reference hosted session driver (custody 15.1, 15.2)", () => {
 		await driver.settle();
 
 		expect(driver.rebuilds).toBe(1);
-		// Steering joins the first turn before its commit fails (its consume and row are durable then); the follow-up
-		// waits for the turn's end, which only the rebuilt generation reaches.
+		// Both were queued before the prompt, so both join its first turn, ahead of it, before that turn's commit fails
+		// (their consumes and rows are durable then; senpi#6308).
 		expect(driver.consumeJournal.map(({ messageId, generation }) => ({ messageId, generation }))).toEqual([
 			{ messageId: "m-steer", generation: 1 },
-			{ messageId: "m-follow", generation: 2 },
+			{ messageId: "m-follow", generation: 1 },
 		]);
 		for (const text of ["steer me", "follow me"]) {
 			const rowsWithText = driver.rows.filter(
@@ -477,7 +481,8 @@ describe("CK22 reference hosted session driver (custody 15.1, 15.2)", () => {
 		const rowOrder = projectHistoryRows(driver.rows)
 			.filter((message) => message.role === "user")
 			.map(text);
-		expect(modelOrder).toEqual(["go", "steer me"]);
+		// Steering queued before the prompt reaches the model first, in submit order (senpi#6308).
+		expect(modelOrder).toEqual(["steer me", "go"]);
 		expect(rowOrder).toEqual(modelOrder);
 	});
 
@@ -1116,6 +1121,54 @@ describe("CK22 reference hosted session driver (custody 15.1, 15.2)", () => {
 						: [],
 			);
 		expect(seen, "the next request carries the parked steering").toContain("turn left");
+	});
+
+	it("input queued before a stopped recovery reaches the model before the next prompt, in submit order (#6308)", async () => {
+		const record: AgentTool = {
+			name: "record",
+			label: "Record",
+			description: "Records an effect unless aborted.",
+			parameters: Type.Object({}),
+			execute: async (_id, _params, signal) => {
+				if (signal?.aborted) throw new Error("aborted before effect");
+				return { content: [{ type: "text", text: "recorded" }], details: {} };
+			},
+		};
+		driver = await createReferenceDriver({ tools: [record] });
+		driver.setResponses([
+			fauxAssistantMessage([fauxToolCall("record", {}, { id: "replay-1" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxText("answered")]),
+		]);
+		const first = driver.inject.pauseNextTool();
+		const run = driver.prompt("go");
+		await first.reached;
+		await driver.enqueue({ id: "steer-1", kind: "steering", text: "now" });
+		await driver.enqueue({ id: "followUp-1", kind: "followUp", text: "later" });
+		await driver.evict();
+		await run;
+
+		const replay = driver.inject.pauseNextTool();
+		const resumed = driver.resume();
+		await replay.reached;
+		expect(driver.stop()).toBe("cancelled-active-step");
+		await resumed;
+		await driver.settle();
+		await driver.prompt("after");
+		await driver.settle();
+
+		const requests = driver
+			.callLog()
+			.map((call) =>
+				call.context.messages.flatMap((message) =>
+					message.role === "user" && typeof message.content !== "string"
+						? message.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+						: message.role === "user"
+							? [message.content]
+							: [],
+				),
+			);
+		expect(requests).toEqual([["go"], ["go", "now", "later", "after"]]);
+		expect(driver.inbox.map((entry) => entry.consumedBy)).toEqual([driver.generation, driver.generation]);
 	});
 
 	it("never forwards an event the discarded instance emits after the latch", async () => {
