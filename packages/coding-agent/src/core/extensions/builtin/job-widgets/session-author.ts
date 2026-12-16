@@ -32,26 +32,10 @@ export function createSessionJobWidgetAuthor(
 			host: withContext((ctx) => jobWidgetHostResolver()?.(ctx)),
 			session: withContext((ctx) => ctx.model),
 		}),
-		complete: async (model, request, options) => {
+		complete: (model, request, options) => {
 			const ctx = context();
 			if (ctx === undefined) throw new Error("job widget author has no session context");
-			// The author's own payload edit runs first, then `before_provider_request`, so a policy can refuse it (senpi#8465).
-			const providerRequest = await ctx.prepareProviderRequest?.(request.messages);
-			const authorPayload = options?.onPayload;
-			const onPayload =
-				providerRequest === undefined
-					? authorPayload
-					: async (payload: unknown, payloadModel: Model<Api>) => {
-							const edited = authorPayload ? ((await authorPayload(payload, payloadModel)) ?? payload) : payload;
-							return await providerRequest.transformPayload(edited, payloadModel);
-						};
-			return await ctx.modelRegistry.modelRuntime
-				.streamSimple(model, request, {
-					...options,
-					cwd: ctx.cwd,
-					...(onPayload === undefined ? {} : { onPayload }),
-				})
-				.result();
+			return ctx.modelRegistry.modelRuntime.streamSimple(model, request, { ...options, cwd: ctx.cwd }).result();
 		},
 	});
 }

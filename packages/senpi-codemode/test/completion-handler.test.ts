@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@code-yeongyu/senpi";
 import { describe, expect, it, vi } from "vitest";
-import { type CompleteSimple, createCompletionHandler } from "../src/completion/handler.ts";
+import { createCompletionHandler } from "../src/completion/handler.ts";
 
 const model = {
 	id: "fake-model",
@@ -308,58 +308,5 @@ describe("completion() handler", () => {
 		await expect(createCompletionHandler()(context(registry))({ prompt: "hello" })).rejects.toThrow(
 			"completion() has no model/credentials",
 		);
-	});
-});
-
-// omo#16403 LEAD read (F1): completion() from an eval cell is a provider request like any other, so it passes the
-// session's before_provider_request handlers, and a handler that refuses it stops it.
-describe("completion() and the session's provider-request preparation", () => {
-	function refusing(seen: string[]) {
-		const refusal = Object.assign(new Error("provider not allowed"), { name: "ProviderRequestRefusedError" });
-		return {
-			messages: [],
-			transformPayload: async (_payload: unknown, requestModel?: { id: string }) => {
-				seen.push(requestModel?.id ?? "<none>");
-				throw refusal;
-			},
-			transformHeaders: async (headers: Record<string, string>) => ({ ...headers, "x-prepared": "1" }),
-		};
-	}
-
-	it("#given a handler that refuses #when completion() sends its request #then the refusal stops it and the handler saw the request's model", async () => {
-		const seen: string[] = [];
-		const ctx = Object.assign(
-			context({ getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k", headers: {} }) }),
-			{ prepareProviderRequest: async () => refusing(seen) },
-		);
-		const complete = vi.fn(async (requestModel, _context, options) => {
-			await options?.onPayload?.({ probe: true }, requestModel);
-			return textMessage("sent anyway");
-		});
-
-		await expect(createCompletionHandler(complete)(ctx)({ prompt: "hi" })).rejects.toThrow("provider not allowed");
-		expect(seen).toEqual(["fake-model"]);
-	});
-
-	it("#given a preparation #when completion() sends its request #then its headers pass the header transform", async () => {
-		const ctx = Object.assign(
-			context({ getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k", headers: { a: "b" } }) }),
-			{
-				prepareProviderRequest: async () => ({
-					messages: [],
-					transformPayload: async (payload: unknown) => payload,
-					transformHeaders: async (headers: Record<string, string>) => ({ ...headers, "x-prepared": "1" }),
-				}),
-			},
-		);
-		const seenHeaders: unknown[] = [];
-		const complete: CompleteSimple = async (_requestModel, _context, options) => {
-			seenHeaders.push(options?.headers);
-			return textMessage("ok") as unknown as Awaited<ReturnType<CompleteSimple>>;
-		};
-
-		await createCompletionHandler(complete)(ctx)({ prompt: "hi" });
-
-		expect(seenHeaders).toEqual([{ a: "b", "x-prepared": "1" }]);
 	});
 });

@@ -104,7 +104,6 @@ export default function btwExtension(pi: ExtensionAPI) {
 			}
 
 			try {
-				const providerRequest = await ctx.prepareProviderRequest?.([]);
 				const context = buildSideQueryContext({
 					systemPrompt,
 					...(systemPromptStablePrefix === undefined ? {} : { systemPromptStablePrefix }),
@@ -128,13 +127,6 @@ export default function btwExtension(pi: ExtensionAPI) {
 							ctx.modelRegistry.modelRuntime.streamSimple(streamModel, streamContext, {
 								...options,
 								cwd: ctx.cwd,
-								// A side question passes `before_provider_request` like the session's own requests (senpi#8465).
-								...(providerRequest === undefined
-									? {}
-									: {
-											onPayload: async (payload, model) =>
-												await providerRequest.transformPayload(payload, model),
-										}),
 							}),
 					},
 					context,

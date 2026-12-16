@@ -102,12 +102,6 @@ export function streamAnthropicSubscription(
 		let nativeCompactionStopped = false;
 
 		try {
-			// The lane sends through the Claude Code subprocess, not an HTTP payload, so the request hook sees the turn's
-			// context (read-only) before anything starts and can refuse it (senpi#8465).
-			await options?.onPayload?.(
-				{ model: model.id, systemPrompt: context.systemPrompt, messages: context.messages },
-				model,
-			);
 			const cwd = requireAnthropicSubscriptionCwd(options?.cwd);
 			// Resident before the synchronous SDK member below (getSdkBoundary().query)
 			// reads it - see sdk-boundary.lazy.ts.
