@@ -9,6 +9,7 @@ import type {
 	ToolResultMessage,
 } from "../types.ts";
 import { isVideoMimeType } from "../types.ts";
+import { describeReplayHistory, describeReplayText } from "../utils/replay-header.ts";
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
@@ -168,6 +169,8 @@ export function transformMessages<TApi extends Api>(
 	const preserveTextSignatures = options.preserveTextSignatures ?? false;
 	const preserveUnsignedThinking = options.preserveUnsignedThinking ?? false;
 	const normalizeSameModelToolCallIds = options.normalizeSameModelToolCallIds ?? false;
+	const googleReplay =
+		model.api === "google-generative-ai" || model.api === "google-vertex" || model.api === "google-interactions";
 
 	// First pass: transform messages (unsupported image downgrade, thinking blocks, tool call ID normalization)
 	const transformed = imageAwareMessages.map((msg) => {
@@ -187,7 +190,7 @@ export function transformMessages<TApi extends Api>(
 
 		// Assistant messages need transformation check
 		if (msg.role === "assistant") {
-			const assistantMsg = msg as AssistantMessage;
+			const assistantMsg = describeReplayHistory(msg);
 			const isSameModel =
 				assistantMsg.provider === model.provider &&
 				assistantMsg.api === model.api &&
@@ -197,6 +200,8 @@ export function transformMessages<TApi extends Api>(
 
 			const transformedContent = assistantMsg.content.flatMap((block) => {
 				if (block.type === "thinking") {
+					// Google would interpret downgraded reasoning as a visible model reply.
+					if (googleReplay && !isSameModel) return [];
 					// Redacted thinking is opaque encrypted content, only valid for the same model.
 					// Drop it for cross-model to avoid API errors.
 					if (block.redacted) {
@@ -216,7 +221,7 @@ export function transformMessages<TApi extends Api>(
 					}
 					return {
 						type: "text" as const,
-						text: block.thinking,
+						text: describeReplayText(block.thinking),
 					};
 				}
 

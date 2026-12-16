@@ -17,6 +17,8 @@ export interface RpcLaunchProfileCore {
 	readonly extensions: readonly string[];
 	readonly multi_session: boolean;
 	readonly session_runtime: SessionRuntimeKind;
+	/** Present only when the host runs `--no-extensions`: sessions load `extensions` and no discovered or built-in one. */
+	readonly no_extensions?: true;
 }
 
 /** `profile_id` = sha256 of the canonical JSON of `core` (keys sorted); any client can recompute it. */
@@ -66,6 +68,8 @@ export interface RpcProtocolInfo extends RpcProtocolIdentity {
 	readonly serverVersion: string;
 	readonly capabilities: string[];
 	readonly mode: "classic" | "multi";
+	/** A successor still taking over inherited sessions. Independent of admission. */
+	readonly restoring?: true;
 	/**
 	 * Multi-session hosts only: whether this host's memory sampler currently reads its memory footprint above
 	 * `SENPI_RPC_HOST_RSS_WARN_MB` (the state `host_memory_pressure` records announce). Observability only.

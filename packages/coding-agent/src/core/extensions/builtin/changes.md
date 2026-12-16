@@ -1,3 +1,94 @@
+## 2026-12-14 - moved-path-guard imports the shared networkRoot (senpi#6509)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve.ts`, `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: import `networkRoot()` from `src/utils/network-root.ts` instead of defining it locally; behavior unchanged.
+
+### Why
+
+- The permission system now judges network roots by text too (senpi#6509), so both guards share one classifier.
+
+### Why an extension could not handle it
+
+- Both are builtins sharing an internal helper.
+
+### Expected merge conflict zones
+
+- LOW: the import blocks of both files.
+
+## 2026-11-27 - moved-path-guard log redacts resolved reference values (senpi#6337, senpi#7551)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/guard-log.ts`: `logGuardEvent` runs every detail value through `redactLogText` before the JSON line is queued; the once-per-reason key is still computed from the details as given.
+
+### Why
+
+- The guard log wrote its JSON details (`file`, `reason`, ...) with no redaction at all, so a resolved reference value inside a path or reason reached `moved-path-guard.log`.
+
+### Why an extension could not handle it
+
+- The guard log is the builtin's own diagnostic sink; nothing else sees its lines before they are written.
+
+### Expected merge conflict zones
+
+- LOW: the import block and the line building `line` in `logGuardEvent`.
+
+## 2026-12-14 - Keep generated question timeout notices in English (senpi#8697)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts` uses one English timeout sentence for optional and required questions. The two actions on no answer remain distinct.
+
+### Why
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts` appended a Korean translation that could look like a language switch when a resumed question delivered the timeout as a user message.
+
+### Why an extension could not handle it
+
+- The ask-user builtin owns both delivery paths in `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts`. Filtering the resulting message elsewhere could also strip a real answer.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts`, the timeout branches of `formatGatedNoAnswer` and `formatBody`.
+
+## 2026-12-12 - The hooks trust store releases its lock only while its owner token is its own (senpi#6431)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/hooks/trust-storage.ts`: the trust-state lock goes through `lockSyncOwnerChecked` (`core/file-lock.ts`) instead of `lockfile.lockSync`; options unchanged.
+
+### Why
+
+- A holder that was taken over after a stall past the stale bound deleted the next holder's lock on release (#6428 race).
+
+### Why an extension could not handle it
+
+- This is the hooks builtin's own persistence lock; the change is the lock call it makes.
+
+### Expected merge conflict zones
+
+- LOW: the lock call in `acquireHookStateLockSync` and the import block.
+
+## 2026-12-11 - Plugin-root and import-repro paths are inserted literally (senpi#8542)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/hooks/safety.ts`: the plugin root replaces its token through a replacer function.
+- `packages/coding-agent/src/core/extensions/builtin/import-repro.ts`: the rewrite target path is inserted through a replacer function.
+
+### Why
+
+- `String.prototype.replace` / `replaceAll` with a string value expands `$&`, `$'`, `` $` `` and `$$` (ECMAScript `GetSubstitution`), so text this code does not author was rewritten on insertion (senpi#8542).
+
+### Why an extension could not handle it
+
+- The substitution happens inside this module before any hook sees the result.
+
+### Expected merge conflict zones
+
+- LOW: the one changed call per file.
+
 ## 2026-12-08 - Skipped project hooks in an untrusted project say why (senpi#8422)
 
 ### What changed

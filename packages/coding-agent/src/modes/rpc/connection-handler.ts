@@ -7,6 +7,7 @@ import {
 } from "../../cli/tool-runtime.ts";
 import { messagePathProjectRoot, resolveMessagePath } from "../../core/message-path-resolution.ts";
 import { startOpenTimer } from "../../core/open-timing.ts";
+import { assertSessionCwdExists, SessionCwdNotDirectoryError } from "../../core/session-cwd.ts";
 import { SessionDisposedError } from "../../core/session-read-errors.ts";
 import { admitExternalMessage } from "./admit-external-message-command.ts";
 import { commandErrorFields } from "./command-error-fields.ts";
@@ -104,7 +105,7 @@ import { admitInputChain } from "./chain-admission.ts";
 import { handleClientInput } from "./client-input-handler.ts";
 import { ConnectionQuestionBridge, degradeQuestion, sessionQuestionBridges } from "./connection-question-bridge.ts";
 import { refusePromptAtMovedLeaf } from "./prompt-expected-leaf.ts";
-import { PromptPreflights } from "./prompt-preflights.ts";
+import { type PromptPreflight, PromptPreflights } from "./prompt-preflights.ts";
 import { remoteOriginDeclaration, remoteOriginField } from "./remote-origin.ts";
 import { advertisedCompactCapabilities, sessionDeclaration } from "./compact-negotiation.ts";
 import type { ConnectionOrigin } from "../../core/turn-origin.ts";
@@ -134,6 +135,7 @@ import {
 	QUESTION_CAPABILITY,
 	QUEUED_MESSAGE_REVISION_CAPABILITY,
 	RESUME_SESSION_CAPABILITY,
+	GUARDED_RESUME_CAPABILITY,
 	RETRY_FALLBACK_COMMAND_CAPABILITY,
 	SESSION_HELD_CAPABILITY,
 	STREAM_START_TIMEOUT_STATE_CAPABILITY,
@@ -204,7 +206,7 @@ import {
 	STEER_WHEN_IDLE_CAPABILITY,
 	USER_ACTIVITY_CAPABILITY,
 } from "./rpc-types.ts";
-import { SESSION_MODEL_SCOPE_CAPABILITY } from "./rpc-session-command-types.ts";
+import { SESSION_MODEL_APPLY_CAPABILITY, SESSION_MODEL_SCOPE_CAPABILITY } from "./rpc-session-command-types.ts";
 import { runPauseForRun, runResumeForRun } from "./run-hold-commands.ts";
 import { interruptRunningTurn } from "./session-control-actions-data.ts";
 import { backgroundSetEvent, subscribeBackgroundSet } from "./background-set-events.ts";
@@ -324,8 +326,8 @@ export interface RpcConnectionHandler {
 	 * prompt's preflight ends, so this is the only record of a prompt that has not started its run yet.
 	 */
 	pendingPrompts(): readonly Promise<unknown>[];
-	/** Cancels every input preflight not yet answered and fails it to its client (senpi#8061, `PromptPreflights`). */
-	abandonPreflights(): void;
+	/** The input preflights not yet answered; a draining host abandons each once it is overdue (senpi#8061, senpi#8514). */
+	openPreflights(): readonly PromptPreflight[];
 	/**
 	 * True once an extension requested shutdown via the shutdown handler. The
 	 * host polls this after each command and decides how to tear down.
@@ -1476,7 +1478,9 @@ export function createRpcConnectionHandler(
 								TOOL_BARRIER_CAPABILITY,
 								USER_ACTIVITY_CAPABILITY,
 								SESSION_MODEL_SCOPE_CAPABILITY,
+								SESSION_MODEL_APPLY_CAPABILITY,
 								RESUME_SESSION_CAPABILITY,
+								GUARDED_RESUME_CAPABILITY,
 								STREAM_START_TIMEOUT_STATE_CAPABILITY,
 								PERSON_INPUTS_CAPABILITY,
 								ENTRIES_TAIL_CAPABILITY,
@@ -2119,6 +2123,18 @@ export function createRpcConnectionHandler(
 						});
 						return success(id, "bash", eventResult.result);
 					}
+					// A retained session can outlive its worktree. Extension-supplied operations may run remotely.
+					if (!eventResult?.operations) {
+						try {
+							await assertSessionCwdExists(session.sessionManager, session.cwd);
+						} catch (cause) {
+							if (cause instanceof SessionCwdNotDirectoryError)
+								return error(id, "bash", "session_cwd_not_directory", "session_cwd_not_directory", {
+									cwd: cause.issue.sessionCwd,
+								});
+							throw cause;
+						}
+					}
 					const result = await session.executeBash(command.command, undefined, {
 						excludeFromContext: command.excludeFromContext,
 						id: command.executionId,
@@ -2712,6 +2728,7 @@ export function createRpcConnectionHandler(
 						provider: command.provider,
 						name: command.name,
 						cwd: session.cwd,
+						projectTrusted: await session.settingsManager.refreshProjectTrust(),
 						store: session.modelRegistry.authStorage,
 					});
 					return success(id, "test_provider_account", { check });
@@ -2919,8 +2936,8 @@ export function createRpcConnectionHandler(
 		pendingPrompts() {
 			return [...promptCalls];
 		},
-		abandonPreflights() {
-			preflights.abandonAll();
+		openPreflights() {
+			return preflights.list();
 		},
 		setClientCapabilities(capabilities) {
 			replaceClientCapabilities([...capabilities]);

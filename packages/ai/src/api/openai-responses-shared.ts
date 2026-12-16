@@ -842,6 +842,27 @@ function reconcileNativeImageGenerationCall(item: NativeImageGenerationCall): Na
 	};
 }
 
+/** The error a Responses stream's `error` event raises, also when it arrives before any content. */
+export function responsesErrorEventFailure(
+	event: Extract<ResponseStreamEvent, { type: "error" }>,
+	siwc: boolean,
+): Error {
+	const errorEvent = event as typeof event & {
+		error?: { code?: string | null; message?: string; param?: string };
+		status?: number;
+	};
+	const code = errorEvent.error?.code ?? errorEvent.code ?? errorEvent.status;
+	const message = errorEvent.error?.message || errorEvent.message || "Unknown error";
+	const failure = new Error(code == null ? message : `Error Code ${code}: ${message}`);
+	return siwc
+		? Object.assign(failure, {
+				code: typeof code === "string" ? code : undefined,
+				status: errorEvent.status,
+				param: errorEvent.error?.param ?? errorEvent.param,
+			})
+		: failure;
+}
+
 export async function processResponsesStream<TApi extends Api>(
 	openaiStream: AsyncIterable<ResponseStreamEvent>,
 	output: AssistantMessage,
@@ -1293,20 +1314,7 @@ export async function processResponsesStream<TApi extends Api>(
 				throw new Error(`Response incomplete: ${reason}${recovery}`);
 			}
 		} else if (event.type === "error") {
-			const errorEvent = event as typeof event & {
-				error?: { code?: string | null; message?: string; param?: string };
-				status?: number;
-			};
-			const code = errorEvent.error?.code ?? errorEvent.code ?? errorEvent.status;
-			const message = errorEvent.error?.message || errorEvent.message || "Unknown error";
-			const failure = new Error(code == null ? message : `Error Code ${code}: ${message}`);
-			throw options?.siwc
-				? Object.assign(failure, {
-						code: typeof code === "string" ? code : undefined,
-						status: errorEvent.status,
-						param: errorEvent.error?.param ?? errorEvent.param,
-					})
-				: failure;
+			throw responsesErrorEventFailure(event, options?.siwc === true);
 		} else if (event.type === "response.failed") {
 			sawTerminalResponseEvent = true;
 			output.rawStopReason = event.response?.status;

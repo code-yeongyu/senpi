@@ -5,7 +5,7 @@
 import { replacementLaunchProfile } from "../../core/opener-approvals.ts";
 import { SESSION_PATH_RETRY_AFTER_MS, type SessionPathReservations } from "./host-reservations.ts";
 import { canonicalSessionPath } from "./session-path-key.ts";
-import { outsideThisMachine } from "./session-path-on-this-machine.ts";
+import { canonicalSessionPathAsync, outsideThisMachine } from "./session-path-on-this-machine.ts";
 import { type RpcSessionEntry, RpcSessionRegistryError } from "./session-registry-types.ts";
 
 /** Opens between their in-process reservation and their entry, by path: their cross-generation claim is in flight. */
@@ -85,27 +85,37 @@ export async function settlePendingClaim(
 	}
 }
 
+/**
+ * How a sync resolves the key of a session file. `fresh` walks the path again: every sync that decides a reservation
+ * (an open, a switch, a claim, a replacement) uses it, so a re-pointed path component is reconciled before any other
+ * open is judged against it. `known` reuses the key last resolved for the same spelling: a listing, which only reads,
+ * resolves each spelling once instead of walking every open session's path on every `list_sessions`.
+ */
+export type SessionFileKeyResolution = "fresh" | "known";
+
 /** Reconcile path and durable identity after runtime replacement. */
 export function syncRuntimeMetadata(
 	entries: Iterable<RpcSessionEntry>,
 	reservations: Set<string>,
 	pathReservations: SessionPathReservations | undefined,
+	resolution: SessionFileKeyResolution = "fresh",
 ): void {
-	for (const entry of entries) followRunningSession(entry, reservations, pathReservations);
+	for (const entry of entries) followRunningSession(entry, reservations, pathReservations, resolution);
 }
 
 /**
  * Reserves the file a `switch_session` of `entry` names before the runtime replaces anything (senpi#6495): a file
  * another handle of this host holds (open, opening or closing) is refused, so two handles never run one transcript.
  * The returned give-back drops the reservation unless the switch left `entry` on that file; once it did,
- * `followRunningSession` owns it.
+ * `followRunningSession` owns it. The caller names the file, so its key is resolved off the host thread (senpi#4565);
+ * the check and the add that follow run in one synchronous step.
  */
-export function reserveSwitchTarget(
+export async function reserveSwitchTarget(
 	entry: RpcSessionEntry,
 	reservations: Set<string>,
 	sessionPath: string,
-): () => void {
-	const key = canonicalSessionPath(sessionPath, outsideThisMachine);
+): Promise<() => void> {
+	const key = await canonicalSessionPathAsync(sessionPath);
 	if (key === entry.reservationKey) return () => {};
 	if (reservations.has(key))
 		throw new RpcSessionRegistryError("session_path_in_use", "another handle of this host holds the session file", {
@@ -126,12 +136,19 @@ export function followRunningSession(
 	entry: RpcSessionEntry,
 	reservations: Set<string>,
 	pathReservations: SessionPathReservations | undefined,
+	resolution: SessionFileKeyResolution = "fresh",
 ): void {
 	if (entry.speculative) return;
 	const manager = entry.runtime?.session.sessionManager;
 	if (!manager) return;
 	const currentPath = manager.getSessionFile();
-	const currentKey = currentPath ? canonicalSessionPath(currentPath, outsideThisMachine) : undefined;
+	const known = resolution === "known" ? entry.sessionFileKey : undefined;
+	const currentKey = currentPath
+		? known?.path === currentPath
+			? known.key
+			: canonicalSessionPath(currentPath, outsideThisMachine)
+		: undefined;
+	if (currentPath && currentKey !== undefined) entry.sessionFileKey = { path: currentPath, key: currentKey };
 	// Preserve the originally canonicalized key while the runtime still points at
 	// the same path. SessionManager may expose a symlink-resolved spelling after
 	// opening a file that did not exist yet; treating that as replacement would

@@ -20,14 +20,14 @@ import { primedHistory } from "./session-history-reduce.ts";
 import { SessionDisposedError } from "./session-read-errors.ts";
 import { SessionLifecycleController } from "./session-lifecycle.ts";
 import type { SessionLifecycleEvent } from "./session-lifecycle-types.ts";
-import type { TurnDeadlineKind } from "./turn-deadline.ts";
+import type { TurnDeadline, TurnDeadlineStopEvent } from "./turn-deadline.ts";
 import { isRecord } from "./work-custody-record.ts";
 import { markInputTurnOrigin } from "./turn-origin.ts";
 
 interface LifecycleBindingHost {
 	heldDelivery(ticket: string): { readonly noticeIds: readonly string[]; readonly message: AgentMessage } | undefined;
 	append(type: string, data: unknown): string;
-	emit(event: SessionLifecycleEvent): void;
+	emit(event: SessionLifecycleEvent | TurnDeadlineStopEvent): void;
 	holdInterruptedRun(): void;
 	factsFailed(error: unknown): void;
 	replayFailed(ticket: string, error: unknown): void;
@@ -138,7 +138,9 @@ export class LifecycleSessionBinding {
 						),
 				);
 		}
-		this.unsubscribeHuman = bindLifecycleHumanInput(session, (event) => this.controller.humanInput(event.at));
+		this.unsubscribeHuman = bindLifecycleHumanInput(session, (event) =>
+			this.controller.humanInput(event.at, event.pending),
+		);
 		this.unsubscribeAdmission = session.externalAdmission.onInputsSettled(() => this.controller.admissionSettled());
 		this.unsubscribeGoal = onGoalLifecycleChange(session.sessionManager, (goal) => {
 			void this.refreshFacts(goal).catch((error: unknown) => host.factsFailed(error));
@@ -187,8 +189,10 @@ export class LifecycleSessionBinding {
 		this.controller.startRun(origin);
 	}
 
-	deadlineStopped(kind: TurnDeadlineKind, atMs: number): void {
-		this.controller.deadlineStopped(kind, atMs);
+	/** The turn deadline fired: the lifecycle captures the stop, and clients hear it before the run settles (senpi#8804). */
+	deadlineStopped(deadline: TurnDeadline, atMs: number): void {
+		this.controller.deadlineStopped(deadline.kind, atMs);
+		this.write(() => this.host.emit({ type: "turn_deadline_stop", deadline }));
 	}
 
 	deadlineStopWriteFailed(): void {

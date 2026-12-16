@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parse } from "yaml";
+import { RUNNER_CONTEXTS, runnerFor } from "./workflow-text.test-support.mjs";
 
 const { jobs } = parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
 const combined = jobs["macos-combined"];
@@ -13,7 +14,7 @@ const combined = jobs["macos-combined"];
 // (senpi#7700), so this job owns those commands.
 const windowsPart = (job, ids) => jobs[job].steps.filter((step) => ids.includes(step.id));
 const originals = {
-	"windows-combined terminal": windowsPart("windows-combined", ["terminal_pty", "terminal_extension"]),
+	"windows-combined terminal": windowsPart("windows-combined", ["terminal_pty", "terminal_extension", "agent_dir_guard"]),
 	"windows-combined-build inspector": windowsPart("windows-combined-build", ["inspector"]),
 	"webview-kernel": jobs["webview-kernel"].steps,
 };
@@ -44,11 +45,12 @@ function assertSuiteConditions(steps) {
 // Runner allocation and required-status wiring are CI configuration contracts (#3130).
 test("CI allocates one macOS runner while retaining the other matrix legs", () => {
 	assert.ok(combined);
-	assert.equal(combined["runs-on"], "macos-latest");
+	// macos-latest unless SENPI_MACOS_RUNNER names another pool (senpi#3457, workflow-runner-policy.test.mjs).
+	assert.equal(runnerFor(combined, { github: RUNNER_CONTEXTS.push }), "macos-latest");
 	// Pull requests never run it; every push to main does (senpi#6834, senpi#7969, ci-platform-scope.test.mjs).
 	assert.equal(combined.if, "needs.platform-scope.outputs.full == 'true'");
 	assert.deepEqual(Object.keys(jobs).filter((name) =>
-		JSON.stringify(jobs[name]["runs-on"]).includes("macos") ||
+		runnerFor(jobs[name], { github: RUNNER_CONTEXTS.push, matrix: {} }) === "macos-latest" ||
 		jobs[name].strategy?.matrix.os?.includes("macos-latest")), ["macos-combined"]);
 	// Linux always, Windows only for a full run (senpi#3957); never macOS.
 	assert.match(jobs["webview-kernel"].strategy.matrix.os,
@@ -77,10 +79,10 @@ test("shared setup preserves the toolchain pins and installs and builds once", (
 
 test("all original commands and execution guards remain with WebView last", () => {
 	assert.deepEqual(suites.map((step) => step.id),
-		["process", "rpc", "terminal_pty", "terminal_extension", "inspector", "webview", "webview_launch"]);
+		["process", "rpc", "terminal_pty", "terminal_extension", "agent_dir_guard", "inspector", "webview", "webview_launch"]);
 	// Keep the macOS suite budgets from #3939 until #7192; the Linux/Windows caps can change independently.
 	// webview_launch: the senpi#4174 launch file alone, after the other WebView files (senpi#7984).
-	const macosSuiteCaps = { process: 12, rpc: 15, terminal_pty: 15, terminal_extension: 15, inspector: 20, webview: 12, webview_launch: 5 };
+	const macosSuiteCaps = { process: 12, rpc: 15, terminal_pty: 15, terminal_extension: 15, agent_dir_guard: 5, inspector: 20, webview: 12, webview_launch: 5 };
 	for (const steps of Object.values(originals)) {
 		for (const step of steps.filter((candidate) =>
 			/run-tests\.mjs|npm run test/.test(candidate.run ?? ""))) {
@@ -168,9 +170,15 @@ const WINDOWS_PARTS = {
 		"bash-grandchild-console-windows": { suites: [
 			{ id: "bash_console", cap: 2, dir: "packages/coding-agent", shell: "bash", env: {SENPI_CONSOLE_PROBE_RESULTS: "console-probe-results.jsonl"}, run: "node ../../scripts/run-tests.mjs vitest run test/bash-grandchild-console-windows.test.ts --reporter=verbose --reporter=json --outputFile=vitest-console.json" },
 		] },
+		// senpi#2628: the read-only attribute path of tool-image storage and session delete.
+		"tool-media-windows": { suites: [
+			{ id: "tool_media", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/rpc-tool-media-store.test.ts test/session-selector-delete-media.test.ts --reporter=default --reporter=json --outputFile=vitest-tool-media.json\nnode -e '\n  const r = JSON.parse(require(\"fs\").readFileSync(\"vitest-tool-media.json\", \"utf8\"));\n  for (const name of [\"rpc-tool-media-store.test.ts\", \"session-selector-delete-media.test.ts\"]) {\n    const file = r.testResults.find((t) => t.name.replace(/\\\\/g, \"/\").endsWith(\"/\" + name));\n    const passed = file ? file.assertionResults.filter((a) => a.status === \"passed\").length : 0;\n    console.log(name + \" passed=\" + passed);\n    if (passed === 0) process.exit(1);\n  }\n'\n" },
+		] },
 		"terminal-cross-os": { suites: [
 			{ id: "terminal_pty", cap: 2, run: "npm run test --workspace @earendil-works/pi-pty" },
 			{ id: "terminal_extension", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts" },
+			// senpi#8526: the guard's case-variant and directory-link cases need a case-insensitive file system.
+			{ id: "agent_dir_guard", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/regressions/6246-project-settings-real-home.test.ts test/suite/regressions/4753-agent-directory-command.test.ts" },
 		] },
 	},
 	"windows-combined-build": {
@@ -193,6 +201,8 @@ const WINDOWS_PARTS = {
 			{ id: "rpc_lifecycle", cap: 4, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/rpc-host-lifecycle.test.ts --reporter=verbose" },
 			{ id: "rpc_socket_transport", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/rpc-socket-transport.test.ts --reporter=verbose --reporter=json --outputFile=vitest-socket-transport.json" },
 			{ id: "rpc_host_cli", cap: 3, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/suite/host-cli-win32.test.ts --reporter=verbose" },
+			// senpi#7571: pipe endpoints prove the host's launch before a client writes the pipe secret.
+			{ id: "rpc_pipe_host_identity", cap: 4, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/regressions/7571-win32-pipe-host-identity.test.ts --reporter=verbose --reporter=json --outputFile=vitest-pipe-host-identity.json" },
 			{ id: "rpc_process_identity", cap: 2, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/suite/process-identity.test.ts --reporter=verbose" },
 			{ id: "rpc_endpoint_registry", cap: 2, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/suite/rpc-endpoint-registry.test.ts --reporter=verbose" },
 			{ id: "rpc_tui_control", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/interactive-session-control-win32.test.ts src/modes/rpc/tui-socket.observer.test.ts src/modes/interactive/attach.test.ts --reporter=verbose --reporter=json --outputFile=vitest-tui-control-win32.json" },
@@ -204,7 +214,7 @@ const FULL_IF = "needs.platform-scope.outputs.full == 'true'";
 
 test("CI runs the Windows-only suites on two shared-setup runners and gates on both", () => {
 	for (const name of Object.keys(WINDOWS_PARTS)) {
-		assert.equal(jobs[name]["runs-on"], "windows-latest", name);
+		assert.equal(runnerFor(jobs[name], { github: RUNNER_CONTEXTS.push }), "windows-latest", name);
 		assert.equal(jobs[name].if, FULL_IF, name);
 		assert.equal(jobs[name].needs, "platform-scope", name);
 		assert.ok(jobs["check-and-test"].needs.includes(name), name);
@@ -214,7 +224,7 @@ test("CI runs the Windows-only suites on two shared-setup runners and gates on b
 	assert.equal(jobs["windows-combined-build"].name, "Windows combined (build)");
 	for (const former of Object.values(WINDOWS_PARTS).flatMap(Object.keys)) assert.equal(jobs[former], undefined, former);
 	// Their setup differs (Rust only; setup-python with a frozen bun install), so they keep their own runners.
-	for (const name of ["socket-secret-native-windows", "python-kernel-windows"]) assert.equal(jobs[name]["runs-on"], "windows-latest", name);
+	for (const name of ["socket-secret-native-windows", "python-kernel-windows"]) assert.equal(runnerFor(jobs[name], { github: RUNNER_CONTEXTS.push }), "windows-latest", name);
 });
 
 test("each Windows runner installs once, builds only in the build job, and caps the job at its suites plus setup", () => {
@@ -273,7 +283,7 @@ test("the Windows executed checks and summaries keep their base conditions", () 
 			"Summary": "always() && steps.tool_child_test_temp_snapshot.outcome == 'success'",
 			"Summarize Inspector handoff": "always() && steps.inspector_test_temp_snapshot.outcome == 'success'",
 			"Require the win32 gateway parity tests to have executed":
-				"${{ !cancelled() && steps.rpc_socket_transport.outcome == 'success' && steps.rpc_tui_control.outcome == 'success' }}",
+				"${{ !cancelled() && steps.rpc_socket_transport.outcome == 'success' && steps.rpc_pipe_host_identity.outcome == 'success' && steps.rpc_tui_control.outcome == 'success' }}",
 		},
 	};
 	for (const [name, expected] of Object.entries(guards)) {

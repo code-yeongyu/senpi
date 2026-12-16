@@ -83,6 +83,10 @@ const INTERNAL_HOP_LEAVES = new Set(
 		// internal-channel, jsonl and socket-transport, all already in the graph; the proxy shrank from 12,996 to 10,152).
 		"host-spare-hop",
 		"host-lifecycle-readiness",
+		// senpi#8573: the loop-aware pre-auth deadline internal-channel arms on the hop (e221d251f2, #8553 for senpi#7168),
+		// so a stalled host is charged only for time its loop could run. Measured: 86 modules with it (11 hop leaves),
+		// 1,808 source / 1,857 built bytes, 37 code lines; it imports nothing (only timer and performance globals).
+		"served-deadline",
 	]
 		.map((name) => `packages/coding-agent/dist/modes/rpc/${name}.js`)
 		// One clock domain per platform for the recorded supervisor start (senpi#3816 delta review): /proc start ticks
@@ -96,8 +100,11 @@ const INTERNAL_HOP_LEAVES = new Set(
 // at 66 modules (8 hop leaves): rpc-auth-proof 1,406 source / 1,079 built bytes, 35 code lines (the one HMAC and
 // constant-time comparison, shared with the hop); rpc-public-auth 8,054 / 9,064, 214 (the pre-admission filter);
 // rpc-public-key 7,349 / 8,190, 185 (the per-launch key record). Nothing else entered the graph.
+// senpi#7571: a Windows pipe supervisor publishes that record too, in a key directory made owner-only by a DACL.
+// That adds exactly rpc-key-dir-acl, importing only node:child_process, node:path and node:util. Measured: 87
+// modules, 1,586 source / 1,596 built bytes, 27 code lines.
 const PUBLIC_AUTH_LEAVES = new Set(
-	["rpc-auth-proof", "rpc-public-auth", "rpc-public-key"].map(
+	["rpc-auth-proof", "rpc-public-auth", "rpc-public-key", "rpc-key-dir-acl"].map(
 		(name) => `packages/coding-agent/dist/modes/rpc/${name}.js`,
 	),
 );

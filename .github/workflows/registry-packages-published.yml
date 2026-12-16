@@ -25,10 +25,12 @@ concurrency:
   group: registry-packages-published-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Runners (senpi#7894): InstaBox for this repository's own runs, GitHub-hosted Ubuntu for a fork pull request; Windows
+# and macOS rows keep their own label (scripts/workflow-runner-policy.test.mjs).
 jobs:
   check:
     name: Publish-set packages exist on npm
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Checkout

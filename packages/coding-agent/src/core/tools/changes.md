@@ -1,5 +1,85 @@
 # core/tools changes
 
+## 2026-10-13 - edit, write and read refuse a non-regular target instead of blocking on it (senpi#2888)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/file-tool-host.ts`: `refuseSpecialFile` stats the target on the tool machine and throws `Could not <verb> file: <path>. It is a special file, not a regular file.` when `files.stat` reports it as `other`: neither a regular file, a directory nor a symlink, such as a FIFO, a device or a socket. A target the machine cannot stat passes, so the tool's own access check or open still reports it as before.
+- `packages/coding-agent/src/core/tools/edit-core.ts`: with the machine's operations, the edit core refuses a special-file target after its access check and before it reads the file.
+- `packages/coding-agent/src/core/tools/write-core.ts`: with the machine's operations, the write core refuses a special-file target before it reads the diff baseline and before it writes.
+- `packages/coding-agent/src/core/tools/read-core.ts`: with the machine's operations, the read core refuses a special-file target after its access check and before the image probe and the read.
+- The check runs on the tool's machine, so a configured remote machine classifies its own targets without consulting this host's filesystem. Explicit custom operations are unchanged: they own their filesystem.
+
+### Why
+
+- Opening a FIFO with no peer blocks until one appears, and a device can be read forever. The edit and write tools waited on that open and, because they deliberately keep the mutation queue locked until the in-flight call settles, never settled on abort either, so a model that named a pipe or a terminal device froze the turn (senpi#2888). This matches the upstream counterpart in oh-my-pi (`b84cfa9`).
+
+### Why an extension could not handle it
+
+- The blocking open happens inside the core tools' machine operations. A `tool_call` hook could stat the path first, but every other caller of the tools (SDK, RPC, hosts of the tools-core entry, other extensions) would still hang, so the refusal belongs where the file is opened.
+
+### Expected merge conflict zones
+
+- `edit-core.ts`: the lines between the access check and `ops.readFile`.
+- `write-core.ts`: the lines between the filesystem policy check and the baseline read.
+- `read-core.ts`: the lines between `ops.access` and the image probe.
+- `file-tool-host.ts`: `refuseSpecialFile` after `lexicalCanonicalPath`, and its type imports.
+
+## 2026-12-16 - Diff cards reuse highlighted line contents across rebuilds (senpi#8802)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/diff-render.ts`: `renderToolDiff` highlights line contents through one LRU cache (`tool-diff.highlight`, 8 MiB, 16,384 entries, charged to the shared TUI cache budget) keyed by the file's language (only when highlight.js supports it) and the tab-expanded content. The cache empties when another theme instance becomes active (`getActiveTheme()`), and nothing is cached before a theme is active. The language is resolved once per diff instead of once per line. The rendered text is unchanged.
+- `scripts/realm-census.json`: classifies the new module-level `highlightedContents` and `highlightedContentsTheme` of `diff-render.ts` as per-copy-safe derived-value caches.
+
+### Why
+
+- Every rebuild of an edit, write or apply_patch card (expand toggle, invalidation such as a tmux focus-in, execution start, result) highlighted every diff line again with highlight.js: 63.5% of the CPU of a tool-card profile. With 18 finished diff cards, one collapse toggle cost a median 134 ms CPU and one invalidation 135 ms, while writing 40 rows and 1 row. After this PR: 5.8 ms and 23.8 ms (33 interleaved rounds against main), with byte-identical frames.
+
+### Why an extension could not handle it
+
+- `renderToolDiff` is the core diff renderer shared by the edit, write and apply_patch cards, and the cost is inside it.
+
+### Expected merge conflict zones
+
+- LOW: the imports, `highlightDiffContent` (replaced by `highlightPlainContent` and `contentHighlighter`), the `renderToolDiffLine` parameter that took `filePath` and now takes the highlighter, and the first line of `renderToolDiff`.
+
+## 2026-11-26 - Guard reads used for edit baselines and output spill previews (senpi#7528)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/write.ts` and `packages/coding-agent/src/core/tools/output-accumulator.ts` read through the protected file handle rather than reopening a pathname.
+
+### Why
+
+- `packages/coding-agent/src/core/tools/write.ts` reads a baseline before writing; `packages/coding-agent/src/core/tools/output-accumulator.ts` reads preview bytes from a spill path. Both are file effects.
+
+### Why an extension could not handle it
+
+- Neither the open in `packages/coding-agent/src/core/tools/write.ts` nor the one in `packages/coding-agent/src/core/tools/output-accumulator.ts` is a separate tool invocation.
+
+### Expected merge conflict zones
+
+- Local baseline loading in `packages/coding-agent/src/core/tools/write.ts` and the tempfile reader in `packages/coding-agent/src/core/tools/output-accumulator.ts`.
+
+## 2026-12-15 - File-tool lookups fail at an answer deadline instead of waiting on the OS (senpi#6736)
+
+### What changed
+- `packages/coding-agent/src/core/tools/path-utils.ts`: `pathExists` bounds its `access` with the machine-ops `filesystemAnswer` (5 s answer deadline). A `FilesystemNotAnsweringError` propagates instead of reading as "absent", so the read variant probe stops instead of waiting again on four more spellings.
+- `packages/coding-agent/src/core/tools/ls.ts`: the default `exists` probe rethrows `FilesystemNotAnsweringError` instead of turning it into "Path not found".
+- `packages/coding-agent/src/core/tools/write.ts`: the local write baseline opens through `openAnswered` and reads on the handle. An unanswered open fails the write at once instead of reading as an unavailable baseline and then waiting again on the write.
+- `packages/coding-agent/src/core/tools/edit-preview.ts`: the preview's `access` and read are bounded the same way.
+- `packages/coding-agent/src/core/tools/read-core.ts`, `edit-core.ts`: an error named `FilesystemNotAnsweringError` propagates from the read variant probe and keeps its message in the edit access error. These worker-safe cores match by name because they cannot import the machine-ops runtime.
+
+### Why
+- A lookup the OS holds instead of answering (a macOS privacy prompt nobody answers, a stalled mount) never settled, so `read` stayed pending until the OS answered, about 30 minutes in the report, and the turn made no progress (#6736).
+
+### Why an extension could not handle it
+- The built-in tools' own filesystem calls are what waited; an extension cannot put a deadline around them.
+
+### Expected merge conflict zones
+- LOW: `pathExists` in `path-utils.ts`, `readLocalWriteBaseline` in `write.ts`, `machineLsOperations` in `ls.ts`, `computeEditsDiff` in `edit-preview.ts`.
+
 ## 2026-12-08 - Reland the core Bash timeout description (senpi#5345)
 
 ### What changed

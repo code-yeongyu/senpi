@@ -1,5 +1,59 @@
 # changes — senpi-monorepo root
 
+## 2026-12-15 - Automount trigger checks skip paths outside autofs mounts and re-read only a stale view (senpi#8710)
+
+### What changed
+
+- `packages/machine-ops/src/files/automount-trigger.ts`: `unmountedAutomount` returns early when no autofs entry of the mount view contains the path, before it looks for the path's deepest owner among all mounts. The lookup also reports whether its view is `stale()`, and `automountTriggerPathSync` starts a background re-read only then, where it started an asynchronous lookup of the root on every call. `automountTriggerPathSync` takes an optional `answers` map (`AutomountTriggerAnswers`) in which a caller keeps answers per view and absolute path.
+
+### Why
+
+- The host thread's synchronous probes check every path component against the mount table, and a permission decision checks the same paths in every round. Outside an autofs mount no owner can be an autofs trigger, so the answer is unchanged, and a fresh view needs no re-read.
+
+### Why an extension could not handle it
+
+- The check is part of the shared machine-ops file layer that the agent's synchronous path probes call.
+
+### Expected merge conflict zones
+
+- LOW: the top of `unmountedAutomount`; `createAutomountTriggerLookup` and the new `triggerLookup`; the `ActiveTriggers` fields and `automountTriggerPathSync`.
+
+## 2026-12-14 - Refresh native crate pins (senpi#7161)
+
+### What changed
+
+- `Cargo.toml`: update the N-API build stack, ignore, globset and regex-syntax. `Cargo.lock` records their resolved versions.
+
+### Why
+
+- Build the native workspace with the updated, exact crate versions without moving JavaScript dependencies.
+
+### Why an extension could not handle it
+
+- Cargo resolves these dependencies before compilation.
+
+### Expected merge conflict zones
+
+- The workspace dependency table and its lockfile.
+
+## 2026-12-10 - The protobufjs override moves to 7.6.6 (senpi#8492)
+
+### What changed
+
+- `package.json`: the `protobufjs` override moves from 7.6.5 to 7.6.6. `package-lock.json` and `bun.lock` change only the protobufjs entry.
+
+### Why
+
+- protobufjs 7.6.5 is affected by GHSA-vr58-973w-rrxh and GHSA-85hq-9rm8-3w8q, published 2026-12-09, which turned the scheduled npm audit on `main` red (senpi#8491). 7.6.6 is the patched release, so no audit exception is needed.
+
+### Why an extension could not handle it
+
+- Dependency overrides and lockfiles are not extension surfaces.
+
+### Expected merge conflict zones
+
+- LOW: the `protobufjs` line in the root `overrides` block and its lockfile entries.
+
 ## 2026-12-07 - EQ record guard counts a failed golden once and takes --leave-unrecorded rest (senpi#8235)
 
 ### What changed

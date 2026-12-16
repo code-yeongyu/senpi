@@ -108,17 +108,21 @@ it("set_permission_preset moves a classic --mode rpc session and refuses an unkn
 it("keeps the operator's --permission-preset over a mode recorded in the session file", async () => {
 	const agentDir = mkdtempSync(join(tmpdir(), "senpi-6189-classic-"));
 	writeRpcModelsJson(agentDir, "http://127.0.0.1:9");
-	const sessionFile = join(agentDir, "recorded.jsonl");
-	const recording = startClassic(agentDir, ["--session", sessionFile]);
+	// A --session path must name an existing file (#2889), so the first run records a new session and reports its file.
+	const recording = startClassic(agentDir);
 	let sessionId: unknown;
+	let sessionFile: unknown;
 	try {
 		const request = classicRpc(recording);
 		expect((await request({ type: "set_permission_preset", permissionPreset: "full-access" })).success).toBe(true);
 		expect((await request({ type: "append_user_message", content: "recorded turn" })).success).toBe(true);
-		sessionId = (await request({ type: "get_state" })).data?.sessionId;
+		const recorded = (await request({ type: "get_state" })).data;
+		sessionId = recorded?.sessionId;
+		sessionFile = recorded?.sessionFile;
 	} finally {
 		await stop(recording);
 	}
+	if (typeof sessionFile !== "string") throw new Error("the recording run reported no session file");
 	const resumed = startClassic(agentDir, ["--session", sessionFile, "--permission-preset", "ask"]);
 	try {
 		const state = await classicRpc(resumed)({ type: "get_state" });

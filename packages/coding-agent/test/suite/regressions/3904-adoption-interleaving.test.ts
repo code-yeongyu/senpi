@@ -1,6 +1,6 @@
 // senpi#3904 adoption against a second writer of the same file: the first write the adopting manager attempts is
 // intercepted, so another manager's append (or an injected failure) lands at exactly that point, with no timing.
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { constants, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import fsPromises, { type FileHandle, open } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -81,6 +81,7 @@ beforeAll(async () => {
 		const opened = await openFile(...args);
 		const close = opened.close;
 		opened.close = function (this: FileHandle) {
+			if (args[0] === closingPath && typeof args[1] === "number" && args[1] & constants.O_APPEND) duringClose?.();
 			atCut();
 			return close.call(this);
 		};
@@ -117,6 +118,9 @@ afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
+let closingPath: string | undefined;
+let duringClose: (() => void) | undefined;
+
 function adoptingAndOtherManager() {
 	const dir = mkdtempSync(join(tmpdir(), "adoption-interleaving-"));
 	dirs.push(dir);
@@ -126,6 +130,27 @@ function adoptingAndOtherManager() {
 	const other = SessionManager.open(path, dir, dir);
 	return { adopting, other, path, header: readFileSync(path, "utf8") };
 }
+
+it("commits messages buffered during each adoption close before acknowledging persistence", async () => {
+	const { adopting, path } = adoptingAndOtherManager();
+	closingPath = path;
+	let count = 0;
+	duringClose = () => {
+		if (count === 2) return;
+		count++;
+		adopting.appendMessage({ role: "user", content: `during close ${count}`, timestamp: count });
+	};
+	try {
+		adopting.appendMessage({ role: "user", content: "first", timestamp: 0 });
+		await adopting.transcriptCommitted();
+		expect(contentsOf(path)).toEqual(["", "first", "during close 1", "during close 2"]);
+		expect(count).toBe(2);
+		expect(SessionManager.open(path).getLeafId()).toBe(adopting.getLeafId());
+	} finally {
+		closingPath = undefined;
+		duringClose = undefined;
+	}
+});
 
 // The other manager appends at exactly the point where the adoption used to cut its own bytes (its truncate), or, when
 // it no longer cuts, just before it closes its handle. Every byte that manager committed must still be in the file.

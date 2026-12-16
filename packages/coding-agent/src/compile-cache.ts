@@ -20,10 +20,13 @@ import {
 // The API is read off the namespace rather than imported by name on purpose: a named import of an
 // export the runtime does not provide is a link-time SyntaxError, which no runtime guard can catch.
 // The bun-compiled binary (dist/pi) runs this file, so the lookup has to stay late-bound.
-export async function enableStartupCompileCache(): Promise<void> {
+//
+// Resolves true when this process caches compiled code from here on: only such a launch prepares its first run of a
+// build in a child (runtime-snapshot/prepare-child.ts), so every exemption below never waits for one.
+export async function enableStartupCompileCache(): Promise<boolean> {
 	const enable = (nodeModule as Partial<typeof nodeModule>).enableCompileCache;
 	if (typeof enable !== "function") {
-		return;
+		return false;
 	}
 	const args = process.argv.slice(2);
 	// Match cli.ts's engine-free root version fast path, even for flag-like option values.
@@ -32,7 +35,7 @@ export async function enableStartupCompileCache(): Promise<void> {
 		args[0] !== CONFIG_COMMAND_ARGV &&
 		(args.includes("--version") || args.includes("-v"))
 	) {
-		return;
+		return false;
 	}
 	let scheduleWatch = false;
 	if (args[0] === SCHEDULE_COMMAND_ARGV && args[1] === "run") {
@@ -47,7 +50,7 @@ export async function enableStartupCompileCache(): Promise<void> {
 		args[0] === HOST_COMMAND_ARGV ||
 		(args[0] === SCHEDULE_COMMAND_ARGV && !scheduleWatch)
 	) {
-		return;
+		return false;
 	}
 	if (
 		!scheduleWatch &&
@@ -66,7 +69,7 @@ export async function enableStartupCompileCache(): Promise<void> {
 				parsed.listTips ||
 				(parsed.help && !(parsed.mode === "rpc" && parsed.multiSession))
 			) {
-				return;
+				return false;
 			}
 		} catch {
 			// The decision is only an optimization. On parse/import failure enable as before;
@@ -80,7 +83,9 @@ export async function enableStartupCompileCache(): Promise<void> {
 		if (result.directory !== undefined && process.env.NODE_COMPILE_CACHE === undefined) {
 			process.env.NODE_COMPILE_CACHE = result.directory;
 		}
+		return result.directory !== undefined;
 	} catch {
 		// Startup must never fail because the code cache is unavailable.
+		return false;
 	}
 }

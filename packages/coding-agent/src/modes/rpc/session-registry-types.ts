@@ -56,6 +56,8 @@ export interface RpcSessionEntry {
 	sessionPath?: string;
 	/** Canonical reservation key for path-opened sessions; matches the reservations set. */
 	reservationKey?: string;
+	/** The canonical key last resolved for the runtime's session file spelling (`followRunningSession`). */
+	sessionFileKey?: { readonly path: string; readonly key: string };
 	/** Key granted for the spelling this session was opened with; cleared once superseded. */
 	requestedPathKey?: string;
 	/** Current runtime cwd, which can change when a session is replaced. */
@@ -204,6 +206,9 @@ export interface RpcSessionRow {
 	 * generation; a command that brings work (an attach, a prompt) loads it under this handle first, a read does not.
 	 */
 	dormant?: true;
+	/** Dormant transcript times in ISO 8601: header timestamp when known, and file modification time. */
+	readonly createdAt?: string;
+	readonly updatedAt?: string;
 }
 
 export interface OpenRpcSession {
@@ -235,6 +240,9 @@ export function frozenProfile(profile: RpcSessionLaunchProfile): Readonly<RpcSes
 								]),
 							),
 						),
+						...(profile.retryFallback.modelConfigFallback === undefined
+							? {}
+							: { modelConfigFallback: profile.retryFallback.modelConfigFallback }),
 					}),
 				}
 			: {}),

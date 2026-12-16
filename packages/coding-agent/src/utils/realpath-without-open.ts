@@ -12,7 +12,7 @@ function splitParts(pathSegment: string): string[] {
 	return pathSegment.split(sep).filter((part) => part.length > 0);
 }
 
-interface OpenFreeResolution {
+export interface OpenFreeResolution {
 	/** The resolved path; components from an unresolvable one onward are kept verbatim. */
 	readonly path: string;
 	/** Set when resolution stopped early: the fs error code, or ELOOP for hop exhaustion. */
@@ -29,14 +29,26 @@ interface OpenFreeResolution {
  * containment decision would approve one directory while the I/O reached another, so neither the
  * input nor a link target is normalized before traversal.
  */
-/** The two calls the open-free walk makes per component; the synchronous filesystem by default. */
+/** The calls the open-free walk makes per component; the synchronous filesystem by default. */
 export interface OpenFreeWalkIo {
+	/** Throw, as a probe would, for a component under an unmounted automount trigger: asked before any probe of it. */
+	refuseUnmountedAutomountPath(path: string): void;
 	lstatIsLink(path: string): boolean;
 	readlink(path: string): string;
+	/**
+	 * Answer the walk of `absolutePath`, given the function that walks it; without this every call walks. A permission
+	 * decision answers a repeated walk from an earlier one over the same facts (senpi#4565).
+	 */
+	remember?(absolutePath: string, walk: () => OpenFreeResolution): OpenFreeResolution;
 }
 
 function resolveWithoutOpen(inputPath: string, io: OpenFreeWalkIo): OpenFreeResolution {
 	const absolutePath = isAbsolute(inputPath) ? inputPath : nodeResolvePath(inputPath);
+	const walk = (): OpenFreeResolution => walkWithoutOpen(absolutePath, io);
+	return io.remember === undefined ? walk() : io.remember(absolutePath, walk);
+}
+
+function walkWithoutOpen(absolutePath: string, io: OpenFreeWalkIo): OpenFreeResolution {
 	const { root } = parse(absolutePath);
 	const pending = splitParts(absolutePath.slice(root.length));
 	const resolved: string[] = [];
@@ -54,7 +66,7 @@ function resolveWithoutOpen(inputPath: string, io: OpenFreeWalkIo): OpenFreeReso
 		let link: string;
 		try {
 			// An unmounted automount trigger would park this thread in lstat (senpi#4565): it ends the walk like any error.
-			refuseUnmountedAutomountPath(candidate);
+			io.refuseUnmountedAutomountPath(candidate);
 			if (!io.lstatIsLink(candidate)) {
 				resolved.push(part);
 				continue;
@@ -92,6 +104,7 @@ function resolveWithoutOpen(inputPath: string, io: OpenFreeWalkIo): OpenFreeReso
 export function realpathWithoutOpen(inputPath: string): string {
 	// The synchronous calls stay in this body so the no-sync audits see every caller that still makes them.
 	return realpathWithoutOpenWith(inputPath, {
+		refuseUnmountedAutomountPath,
 		lstatIsLink: (path) => lstatSync(path).isSymbolicLink(),
 		readlink: (path) => readlinkSync(path),
 	});
@@ -111,6 +124,7 @@ export function realpathWithoutOpenWith(inputPath: string, io: OpenFreeWalkIo): 
  */
 export function realpathWithoutOpenStrict(inputPath: string): string {
 	return realpathWithoutOpenStrictWith(inputPath, {
+		refuseUnmountedAutomountPath,
 		lstatIsLink: (path) => lstatSync(path).isSymbolicLink(),
 		readlink: (path) => readlinkSync(path),
 	});

@@ -28,6 +28,13 @@ export interface RetrySettings {
 	modelFallback?: boolean;
 	fallbackChains?: Record<string, string[]>;
 	fallbackRevertPolicy?: FallbackRevertPolicy;
+	/**
+	 * Let a model configuration error (a route that does not serve the model, e.g. a gateway answering `unknown provider
+	 * for model`) hop to the next chain rung on another provider or model id, skipping the failing model's other thinking
+	 * levels; default: false, the turn
+	 * ends (senpi#4282). A caller that designates every rung itself, such as a task child, turns it on (omo#10832).
+	 */
+	modelConfigFallback?: boolean;
 	abortServerSideFallback?: boolean;
 	hintedWaitCapMs?: number;
 	probeBackMaxMs?: number;
@@ -37,6 +44,7 @@ export interface ResolvedRetryFallbackSettings {
 	modelFallback: boolean;
 	chains: FallbackChains;
 	revertPolicy: FallbackRevertPolicy;
+	modelConfigFallback: boolean;
 }
 
 /**
@@ -64,6 +72,10 @@ export const DEFAULT_FALLBACK_CHAINS: FallbackChains = {
 	"claude-fable-5-1": ["claude-opus-5-5", "claude-opus-5"],
 	"claude-fable-5": ["claude-opus-5-5", "claude-opus-5"],
 	"claude-opus-5-5": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
+	// A spent OpenAI account ended every GPT Astra turn with no fallback at all (senpi#8758). The older Astra on the
+	// same account is skipped once that account is known spent, so the chain still reaches another vendor.
+	"gpt-6.3-astra": ["gpt-6.2-astra", "claude-opus-5-5"],
+	"gpt-6.2-astra": ["claude-opus-5-5"],
 };
 
 function cloneDefaultFallbackChains(): Record<string, readonly string[]> {
@@ -124,6 +136,7 @@ export function resolveRetryFallbackSettings(
 			settings?.fallbackRevertPolicy === "never" || settings?.fallbackRevertPolicy === "cooldown-expiry"
 				? settings.fallbackRevertPolicy
 				: "turn",
+		modelConfigFallback: settings?.modelConfigFallback === true,
 	};
 }
 

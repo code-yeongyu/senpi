@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import type { JavaScriptKernel, JavaScriptKernelMode } from "../src/kernels/js/context-manager.ts";
+import { JavaScriptKernel, type JavaScriptKernelMode } from "../src/kernels/js/context-manager.ts";
+import { resolveJavaScriptProcessCommand, runtimeNameOf } from "../src/kernels/js/process-worker.ts";
 import { parseJavaScriptResult, runJavaScriptCell, withJavaScriptKernel } from "./eval/js-kernel-harness.ts";
 
 const childCell = [
@@ -27,6 +28,32 @@ async function cellValue(kernel: JavaScriptKernel, code: string): Promise<unknow
 }
 
 describe("JavaScriptKernel session environment", () => {
+	// #8614: Bun.$ pins the environment separately from the worker's process.env.
+	it("updates Bun.$ children and drops an unset reasoning level on a warm kernel", async (t) => {
+		const command = resolveJavaScriptProcessCommand(undefined, process.platform, "bun", "");
+		if (runtimeNameOf(command) !== "bun") t.skip("Bun is unavailable");
+		const kernel = new JavaScriptKernel({
+			sessionId: "switch-bun",
+			cwd: process.cwd(),
+			isolation: "process",
+			processExecPath: command,
+			parallelPoolWidth: 1,
+			sessionEnv: { PI_MODEL: "first", PI_PROVIDER: "alpha", PI_REASONING_LEVEL: "high" },
+		});
+		try {
+			const code = 'return (await Bun.$`echo "$PI_MODEL/$PI_PROVIDER/$PI_REASONING_LEVEL"`.quiet().text()).trim()';
+			expect(await cellValue(kernel, code)).toBe("first/alpha/high");
+			const result = await kernel.run({
+				cellId: "after-switch",
+				modelEnv: { PI_MODEL: "second", PI_PROVIDER: "beta" },
+				code,
+			});
+			expect(parseJavaScriptResult(result)).toBe("second/beta/");
+		} finally {
+			await kernel.close();
+		}
+	});
+
 	it.each([
 		{
 			name: "worker",

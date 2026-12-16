@@ -1,3 +1,233 @@
+## 2026-12-15 - Handler budget timers start only for asynchronous handlers (senpi#8712)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/handler-budget.ts`: a budgeted handler's warn and hard-cap timers start only when the handler returns an object or function, with their delay reduced by the time the handler already ran synchronously; the deadline is still measured from the handler's start. The held wait a turn-deadline release acts on is still registered before the handler starts. Before the walk applies an asynchronous handler's result, `HandlerWatch.expireDue` runs the warning or the hard cap if it came due while that result was pending, so a timer the handler scheduled for the same moment still comes after it, as when both timers started before the handler. `runBudgetedHandler` (shutdown, stop, move) is unchanged.
+- `packages/coding-agent/src/core/extensions/runner.ts`: `dispatchLifecycle` with no handlers returns an already-settled promise after resolving the budget setting, as the empty walk resolved before.
+
+### Why
+
+Every streamed `message_update` armed and cleared two timers per handler, although no timer can fire while a handler runs synchronously. An emit to five synchronous handlers costs about 20% less. The timeout contract is unchanged: the warning and the hard cap are measured from the handler's start, and a handler whose result arrives at its hard cap is skipped, also when its own timer delivers that result at the same moment (`packages/coding-agent/test/suite/regressions/3650-extension-handler-budget.test.ts`).
+
+### Why an extension could not handle it
+
+Handler budgets are enforced by the runner that calls the extension.
+
+### Expected merge conflict zones
+
+- LOW: the per-handler watch in `handler-budget.ts` and its `expireDue` call in `runBudgetedSequence`; the empty-handler branch of `dispatchLifecycle` in `runner.ts`.
+
+## 2026-12-15 - The runner reuses each event's flattened handler list (senpi#8712)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `ExtensionRunner.handlerEntries(event)` keeps the list `flattenHandlers` built for each event type and returns it again while `handlerEntriesCurrent` finds every extension still holding the same handlers, from the same path, in the same order; the check allocates nothing. A registration, a removal or an extension list change rebuilds the list. Every dispatch that called `flattenHandlers` (lifecycle and loop events, `message_end`, session move, stop and shutdown, provider login start) takes its list from `handlerEntries`.
+
+### Why
+
+- Every emitted event, including each streamed `message_update`, built a new array of handler entries from every extension's handler arrays. `on()` and its unsubscribe edit those arrays in place, so a kept list is checked against them before each reuse.
+
+### Why an extension could not handle it
+
+- Handler dispatch is the runner itself.
+
+### Expected merge conflict zones
+
+- LOW: `handlerEntriesCurrent` after `flattenHandlers`, the `handlerEntryCache` field and `handlerEntries`, and the `flattenHandlers` call sites it replaced.
+
+## 2026-12-15 - The Bun extension importer releases the es-module-lexer heap after each import (senpi#8711)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/bun-extension-importer.ts`: the importer no longer imports `es-module-lexer` as code. On the first import it loads the lexer source as text and builds a lexer for each import in flight, dropping it when the import settles. The prepared-source cache is created on the first import, and its lexer key part is the lexer factory's source.
+- `packages/coding-agent/src/core/extensions/bun-extension-commonjs.ts`: `isCommonJsFile` and `detect` take the importer's lexer as a parameter.
+
+### Why
+
+The asm.js lexer keeps a module-scope `ArrayBuffer` that grows to fit the largest source it has lexed (4 MiB for `@babel/parser`) and is never released, because Bun never unloads a module. A cold extension prepare (first launch after install or update) left that heap for the process lifetime; phys_footprint after a cold codemode prepare drops by about 5.7 MiB. Prepared outputs are unchanged apart from the cache key value, so existing cache entries are rebuilt once.
+
+### Why an extension could not handle it
+
+The importer is the loader that prepares extensions; an extension cannot change how it is loaded.
+
+### Expected merge conflict zones
+
+- LOW: the lexer import and the prepared-cache construction in `bun-extension-importer.ts`; `isCommonJsFile` and `detect` signatures in `bun-extension-commonjs.ts`.
+
+## 2026-12-14 - Signal the end of local settle delivery (#8681)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds the optional `deliveryDone` promise to the local `AgentSettledEvent`.
+
+### Why
+
+- A watcher must return from its own handler before requesting a reload that can replace the runner.
+
+### Why an extension could not handle it
+
+- No individual observer knows when the notification window closes or yields to new input.
+
+### Expected merge conflict zones
+
+- The `AgentSettledEvent` interface in `packages/coding-agent/src/core/extensions/types.ts`.
+
+## 2026-12-14 - Publish tool catalogs with one registry refresh (senpi#8651)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds optional `registerTools` to `ExtensionAPI`.
+- `packages/coding-agent/src/core/extensions/loader.ts` validates and wraps the entire batch before publishing it. Single registrations use the same path.
+
+### Why
+
+- Registering every MCP definition separately rebuilt the registry and system prompt for each tool, blocking new worker sessions.
+
+### Why an extension could not handle it
+
+- Only the loader owns the extension's definition map and can refresh the bound runtime after all writes.
+
+### Expected merge conflict zones
+
+- The tool registration methods in `ExtensionAPI` and `createExtensionAPI`. Keep validation, placement and ownership identical for both entry points.
+
+## 2026-12-13 - `ctx.scopedModels` on a hand is the brain session's scope (senpi#8625)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `bindSessionlessFacts` takes `scopedModels`, which backs `ctx.scopedModels` on a runtime without a session and binds the member, as `getLoadedHookSources` is bound. Until it returns a scope the member stays refused as loop-side.
+- `packages/coding-agent/src/modes/headless/hand-selection.ts`: the brain's ToolHost sends `session.scopedModels` with every call.
+- `packages/coding-agent/src/modes/rpc/remote-executor-scope.ts`, `loopless-brain-calls.ts`, `runtime-factory-loopless.ts`: the call's scope reaches the loopless runtime, which keeps the latest scope its brain sent and binds it.
+
+### Why
+
+On a hand, `ctx.scopedModels` was refused, so `completion()`'s `smol` and `slow` tiers (which read it since senpi#8621) failed there even for an unscoped session (senpi#8624). An unknown scope still refuses rather than answering an empty list, which would mean every model is usable.
+
+### Why an extension could not handle it
+
+Which context members a runtime without a session answers is decided inside `ExtensionRunner`; an extension cannot bind a context member.
+
+### Expected merge conflict zones
+
+- LOW: the `bindSessionlessFacts` parameter list and body in `runner.ts`.
+
+## 2026-12-05 - Ask-user answers carry an origin marker (senpi#3888)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: both `sendUserMessage` signatures and `SendUserMessageHandler` accept optional `details`; `deliverAnswer` in `builtin/ask-user/tool.ts` passes `{ origin: "ask-user-answer", requestId }`, built by `askUserAnswerDetails` in `builtin/ask-user/format.ts`, which the `/answer skip` dismissal in `modes/interactive/interactive-mode.ts` sends too.
+
+### Why
+
+- `packages/coding-agent/src/core/extensions/types.ts`: clients must distinguish engine answer frames from identical text a user typed; answer text and delivery mode are unchanged.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/extensions/types.ts`: the public extension contract must expose the option before the builtin can pass it.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/types.ts`: the `sendUserMessage` option types and the options built in `deliverAnswer`.
+
+## 2026-12-08 - Gated actions read project trust fresh
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `ExtensionContext.refreshProjectTrust?(): Promise<boolean>` reads the session's trust decision fresh (optional for contexts built outside a session runner); `ExtensionContextActions.refreshProjectTrust` backs it, and it is one of the `ExtensionRuntimeContext` members.
+- `packages/coding-agent/src/core/extensions/runner.ts`: the runner binds `refreshProjectTrust` from the session's context actions or a sessionless runtime's facts; without one, `ctx.refreshProjectTrust()` answers `isProjectTrusted()`.
+
+### Why
+
+- A project hook dispatch, an MCP connect or a project config load awaits a fresh read before acting, so a trust withdrawn during a turn is refused at the very next gated action, without synchronous file I/O on the session path.
+
+### Why an extension could not handle it
+
+- The trust decision lives in the session's settings manager; only the context can expose a fresh read of it.
+
+### Expected merge conflict zones
+
+- LOW: the `isProjectTrusted` members of `ExtensionContext`, `ExtensionRuntimeContext` and `ExtensionContextActions` in `types.ts`; `RUNTIME_CONTEXT_MEMBERS`, `bindSessionlessFacts`, the `isProjectTrustedFn` assignment in `bindCore` and the context's `isProjectTrusted` in `runner.ts`.
+
+## 2026-12-08 - Remove the never-populated inline settings hook sources (senpi#8439)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `LoadedHookSources.globalSettingsHooks` and `LoadedHookSources.projectSettingsHooks` are removed. No host ever set them: `DefaultResourceLoader.buildLoadedHookSources()`, the `AgentSession` fallback, the runner default and `fallbackHookSources()` all omit them, and hooks reach the loader only as file paths (`hooks.json` plus the `hooks` path lists in settings).
+- `packages/coding-agent/src/core/extensions/builtin/hooks/config-loader.ts`: `HookConfigLoaderOptions` loses the same two options, and with them the inline source kind (`<global-settings-hooks>` / `<project-settings-hooks>`); every source is now a file. `hook-state-cache.ts` stops forwarding them and fingerprinting them.
+
+### Why
+
+- Settings `hooks` is a list of paths (validated as such by senpi#8439); the inline-object plumbing suggested a settings shape that nothing reads, and its fields were always `undefined` in production.
+
+### Why an extension could not handle it
+
+- Dead fields on the core-owned hook source contract; only removing them from the contract retires them.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/types.ts`: the `LoadedHookSources` interface.
+- `packages/coding-agent/src/core/extensions/builtin/hooks/config-loader.ts`: `HookConfigLoaderOptions`, the source candidate type and `createSourceCandidates()`.
+
+## 2026-11-22 - Revalidate compiled extension sources on NFS and FUSE (senpi#7298)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/extension-source-identity.ts`: a stat-identity proof is reused only for sources on a known local Linux filesystem (ext2/3/4, xfs, btrfs, tmpfs, ramfs, overlayfs, zfs, f2fs, bcachefs; `attributesReflectWrites`). On NFS, FUSE, an unknown or zeroed mount type, a failed probe, and on every other platform (whose `statfs` type names no stable filesystem kind), a warm lookup re-hashes the source bytes.
+
+### Why
+
+- NFS and FUSE clients can serve cached attributes while an open returns newer bytes, so an edit made on another machine kept the old compiled extension generation until the attribute cache expired (senpi#6261).
+
+### Why an extension could not handle it
+
+- The compiled-module cache is core extension-loading machinery; an extension cannot change how its own source is validated before it loads.
+
+### Expected merge conflict zones
+
+- LOW: `sourceIdentityOf` and `forgetVerifiedSources` in `extension-source-identity.ts`.
+
+## 2026-11-15 - A forwarded loop event on a hand returns its result and keeps a session's budgets (senpi#5898)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`:
+  - `emitForwardedLoopEvent` is generic over the event and returns its result. A forwarded `session_before_*` event (on a hand, `session_before_compact`) returns what a session's `emit` returns: the last handler result, and the first `cancel` ends the walk. `dispatchLifecycle` collects that result and halts on `cancel`. Every other event still returns `undefined`.
+  - A forwarded `session_shutdown` takes a session's own shutdown path (`dispatchEmit`, now with the provenance filter): each handler gets `event.signal` and the `sessionShutdownHandlerTimeoutMs` cap, and a handler past it is aborted, reported and skipped.
+  - `bindSessionlessFacts` takes `getAgentDir`, so a runner without a session reads its handler budgets from its own agent directory.
+
+### Why
+
+- A hosted loop's PreCompact hooks and its users' compaction extensions run on the hand. Their `cancel` or custom `compaction` must go back to the loop that compacts.
+- A hung `session_shutdown` handler on the hand would otherwise hold the call forever, where a local session stops waiting at its cap.
+
+### Why an extension could not handle it
+
+- The runner owns how handler results combine and how long it waits for a handler. An extension cannot read another extension's result or bound another extension's handler.
+
+### Expected merge conflict zones
+
+- LOW: `emitForwardedLoopEvent`, `dispatchLifecycle`, the handler loop of `dispatchEmit` and `bindSessionlessFacts` in `runner.ts`.
+
+## 2026-11-03 - session_compact_requested extension event (senpi#3354)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: new `SessionCompactRequestedEvent` (`reason: "manual" | "extension"`, `requestId`, `nativeOutcome: "already-compacted" | "too-small"`, `branchEntries`, `customInstructions`, `signal`), `SessionCompactRequestedResult` (`compaction?`), the event in `ExtensionEvent`, and a `pi.on("session_compact_requested")` overload.
+- `packages/coding-agent/src/core/extensions/runner.ts`: the event is placed `loop`; `emit` returns the first handler result that carries a `compaction`.
+- `packages/coding-agent/src/core/extensions/index.ts`: exports the two new types.
+
+### Why
+
+- `packages/coding-agent/src/core/extensions/types.ts`: compaction owners need a hook for manual compaction when native preparation is empty. The event is additive, so `session_before_compact` and every existing handler are unchanged.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/extensions/types.ts`: the public event contract and its dispatch live in the extension runtime itself.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/types.ts` next to `SessionBeforeCompactEvent`, the `ExtensionEvent` union, `SessionBeforeCompactResult`, and the `session_compact` `on` overload; `packages/coding-agent/src/core/extensions/runner.ts` `EXTENSION_EVENT_PLACEMENT`, `RunnerEmitResult`, and the result capture in `dispatchEmit`; `packages/coding-agent/src/core/extensions/index.ts` type export list.
+
 ## 2026-12-08 - A runner without a session is bound to its runtime's trust decision (senpi#8422)
 
 ### What changed

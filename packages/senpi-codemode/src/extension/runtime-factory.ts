@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { access } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	activeKillGuardEnvironment,
@@ -65,6 +66,7 @@ export type SessionRuntime = {
 	readonly cwd: string;
 	readonly parallelPoolWidth: number;
 	readonly manager: CodemodeSessionManager;
+	selectModelContext(ctx: ExtensionContext): void;
 	readonly enabledLanguages: EnabledEvalLanguages;
 	readonly runtimes: EvalRuntimes;
 	readonly settings: ResolvedCodemodeSettings;
@@ -84,7 +86,8 @@ export async function createRuntime(
 	options: RuntimeFactoryOptions,
 	handles?: HandleRegistry,
 ): Promise<SessionRuntime> {
-	const loaded = await loadCodemodeSettings({ cwd: ctx.cwd });
+	const projectTrusted = typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() : false;
+	const loaded = await loadCodemodeSettings({ cwd: ctx.cwd, projectTrusted });
 	const trusted = withoutUntrustedInterpreter(
 		loaded.settings,
 		loaded.source,
@@ -107,9 +110,14 @@ export async function createRuntime(
 				}
 			: peeked;
 	const pyReason = availability.py.detected.ok ? undefined : availability.py.detected.reason;
+	// An untrusted project's codemode file is never read; when one exists the user is told it was ignored.
+	const ignoredProjectFile = projectTrusted ? undefined : await untrustedProjectCodemodeFile(ctx.cwd);
 	reportSettingsProblems(ctx, [
 		...loaded.warnings,
 		...(trusted.warning === undefined ? [] : [trusted.warning]),
+		...(ignoredProjectFile === undefined
+			? []
+			: [`${ignoredProjectFile} is ignored because this project is not trusted; it was not run`]),
 		...(pyReason === undefined ? [] : [pyReason]),
 	]);
 	const enabledLanguages = enabledLanguagesFrom(settings, availability);
@@ -146,7 +154,11 @@ export async function createRuntime(
 	// The kill guard's runtime layer (senpi#5349): kernels and their children get the shims first on PATH and
 	// bash's BASH_ENV wrapper, as the bash tool does.
 	const killGuardEnv = killGuard ? activeKillGuardEnvironment({ ...process.env, ...shellEnv }, ctx.agentDir) : {};
-	const sessionEnv = { ...sessionEnvironmentFrom(ctx), ...shellEnv, ...killGuardEnv, ...withheldCredentialEntries() };
+	// The host can roll a model selection back after emitting model_select. Keep its live
+	// context and read the accepted model when a lazy interpreter actually starts.
+	let modelContext = ctx;
+	const overrides = { ...shellEnv, ...killGuardEnv, ...withheldCredentialEntries() };
+	const sessionEnv = () => ({ ...sessionEnvironmentFrom(ctx, modelContext), ...overrides });
 	const configuredPoolWidth = settings.parallelPoolWidth;
 	const parallelPoolWidth = Number.isFinite(configuredPoolWidth) ? Math.max(1, Math.trunc(configuredPoolWidth)) : 1;
 	const pythonEnvironments =
@@ -176,7 +188,9 @@ export async function createRuntime(
 		sessionId,
 		ownerSessionId: ctx.sessionManager.getSessionId(),
 		cwd: ctx.cwd,
-		sessionEnv,
+		get sessionEnv() {
+			return sessionEnv();
+		},
 		inheritedEnv,
 		killGuard,
 		settings,
@@ -197,6 +211,9 @@ export async function createRuntime(
 		cwd: ctx.cwd,
 		parallelPoolWidth,
 		manager,
+		selectModelContext(next) {
+			modelContext = next;
+		},
 		enabledLanguages,
 		runtimes,
 		settings,
@@ -207,12 +224,22 @@ export async function createRuntime(
 			artifactsDir: artifacts.dir,
 			cwd: ctx.cwd,
 			runtime: jsRuntimeInfo().name,
-			env: { ...inheritedEnv(), ...sessionEnv },
+			get env() {
+				return { ...inheritedEnv(), ...sessionEnv() };
+			},
 			settings,
 		}),
 		writtenFiles,
 		...(pythonEnvironments === undefined ? {} : { pythonEnvironments }),
 	};
+}
+
+async function untrustedProjectCodemodeFile(cwd: string): Promise<string | undefined> {
+	const projectFile = join(cwd, ".senpi", "codemode.json");
+	return access(projectFile).then(
+		() => projectFile,
+		() => undefined,
+	);
 }
 
 /** Settings problems reach the user: a notice with a UI, otherwise stderr (print and RPC runs). */

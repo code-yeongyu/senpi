@@ -83,7 +83,7 @@ const PROMPTING_SCHEMAS = {
 	continue_from_leaf: session("continue_from_leaf", {}),
 	resume_session: session("resume_session", {
 		expectedSeq: OptNum,
-		mode: Opt(literals("continue", "release")),
+		mode: Opt(literals("continue", "release", "interrupted")),
 		message: OptStr,
 		effectId: OptId,
 		unlessStopped: OptBool,
@@ -154,6 +154,8 @@ const STATE_AND_MODEL_SCHEMAS = {
 		modelId: Id,
 		scope: Opt(Type.Literal("session")),
 		effectId: OptId,
+		settingsRevision: OptId,
+		expectedDurableSessionId: OptId,
 	}),
 	set_favorite_models: session("set_favorite_models", { models: ModelEntries }),
 	set_scoped_models: session("set_scoped_models", { models: ModelEntries }),

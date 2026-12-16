@@ -11,7 +11,7 @@ function normalizeModelId(modelId: string): string {
 
 // The GPT-6 family (Astra, 6.1 Sol, Sol, Luna) shares one prompting guide
 // (developers.openai.com/api/docs/guides/latest-model, 2026-09-23; GPT-6.1 Sol added
-// 2026-09-29), so every tier renders the gpt-6-astra preset; the preset keeps that name
+// 2026-09-29), so every tier resolves to the gpt-6-astra preset name. The preset keeps that name
 // because settings.json already pins it. Id shapes verified against the OpenAI model
 // pages, codex's models.json, models.dev, OpenRouter, Vercel and Bedrock's catalog:
 // gpt-6-sol, gpt-6.1-sol, gpt-6.1-sol-fast, gpt-6-luna-fast, dated snapshots,
@@ -24,11 +24,28 @@ function hasGpt6FamilySignal(value: string): boolean {
 	return /(?:^|[/@:._-])gpt[._-]?6(?:[._-]\d+|\d)?[._-](?:astra|sol|luna)(?:$|[/@:._-])/.test(normalizeModelId(value));
 }
 
+/** GPT-6.0 Astra, including its catalog aliases, but not Sol, Luna or later point releases. */
+export function isGpt6BaseAstraModel(model: ModelWithPromptPresetMetadata): boolean {
+	const value = hasGpt6FamilySignal(model.id) ? model.id : (model.name ?? model.id);
+	return /(?:^|[/@:._-])gpt[._-]?6[._-]astra(?:$|[/@:._-])/.test(normalizeModelId(value));
+}
+
 // GPT-6.2 Astra and Sol (2026-11-17) have their own guide and codex template, so they resolve to the
 // gpt-6.2 preset ahead of the family signal: gpt-6.2-sol, gpt-6.2-astra-fast, openai/gpt-6.2-sol,
 // Venice's dotless openai-gpt-62-astra, and the display names "GPT-6.2 Astra" / "GPT-6.2 Sol".
 export function hasGpt62Signal(value: string): boolean {
 	return /(?:^|[/@:._-])gpt[._-]?6(?:[._-]2|2)[._-](?:astra|sol)(?:$|[/@:._-])/.test(normalizeModelId(value));
+}
+
+// GPT-6.3 Astra (senpi#8563) has its own preset, resolved ahead of the 6.2 and family signals: gpt-6.3-astra,
+// gpt-6.3-astra-fast, openai/gpt-6.3-astra, the dotless openai-gpt-63-astra, and the display name
+// "GPT-6.3 Astra". Other 6.3 tiers keep the family preset until they earn their own decision.
+function hasGpt63Signal(value: string): boolean {
+	return /(?:^|[/@:._-])gpt[._-]?6(?:[._-]3|3)[._-]astra(?:$|[/@:._-])/.test(normalizeModelId(value));
+}
+
+export function isGpt63Model(model: ModelWithPromptPresetMetadata): boolean {
+	return hasGpt63Signal(model.id) || (model.name !== undefined && hasGpt63Signal(model.name));
 }
 
 export function isGpt62Model(model: ModelWithPromptPresetMetadata): boolean {

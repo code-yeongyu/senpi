@@ -2,20 +2,12 @@ import { accessSync, existsSync, lstatSync, realpathSync, statSync } from "node:
 import { automountTriggerPathSync } from "@code-yeongyu/senpi-machine-ops";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { networkRoot } from "../../../../utils/network-root.ts";
 import { type MovedPath, readJsonFileSync } from "./breadcrumb-trust.ts";
 import { currentPathPlatform, type PathPlatform } from "./path-match.ts";
 import { failedReply, movedPathWalk, type ResolverStep } from "./walk.ts";
 
 export { type MovedPath } from "./breadcrumb-trust.ts";
-
-/**
- * A Windows network root (`\\host\share`, `//host/share`, `\\?\UNC\host`): any probe of it opens SMB to that host
- * and can block for minutes (senpi#3404), so such a path is judged by its text alone. Device paths (`\\?\C:\`,
- * `\\.\pipe`) are local.
- */
-export function networkRoot(path: string, platform: PathPlatform): boolean {
-	return platform === "win32" && /^(?:\\\\\?\\UNC\\|[\\/]{2}(?![?.][\\/]))/i.test(path);
-}
 
 /** The path a step would probe names no file here: a network root, or a path under an unmounted automount trigger. */
 export function offThisMachine(step: ResolverStep, platform: PathPlatform = currentPathPlatform()): boolean {

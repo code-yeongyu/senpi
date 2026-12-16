@@ -1,3 +1,25 @@
+## 2026-12-13 - Pause a goal waiting on an unanswered question (senpi#5160)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/monitor-continuation.ts` counts automatic wakes caused solely by pending questions. Input, progress, a resume or the last question settling resets the count.
+- `packages/coding-agent/src/core/extensions/builtin/goal/continuation.ts` denies a third such wake with the reason `awaiting-input`. Manual checks and other active wake sources can still wake the goal.
+- `packages/coding-agent/src/core/extensions/builtin/goal/reload-reengagement.ts` keeps stopped goals parked when questions reattach on reload. Automatic continuations honor the saved `awaiting-input` reason and `packages/coding-agent/src/core/extensions/builtin/goal/store.ts` rechecks the stop under the write lock if a timer held an older snapshot.
+- `packages/coding-agent/src/core/extensions/builtin/goal/lifecycle-helpers.ts` notifies the person, records the pause and restores missing pause entries on restart.
+- `packages/coding-agent/src/core/extensions/builtin/goal/types.ts` and `packages/coding-agent/src/core/extensions/builtin/goal/persistence.ts` allow the saved stop detail to carry that reason.
+
+### Why
+
+An unanswered question kept waking the model every idle window, even when the person alone could move the goal forward. Replies to monitor wakes are exempt from the idle reply guard.
+
+### Why an extension could not handle it
+
+The goal builtin owns the timer, the wake sources and the decision to queue a continuation.
+
+### Expected merge conflict zones
+
+- The monitor deadline handler, continuation verdict and persisted stop reasons.
+
 ## 2026-12-06 - Goal direct-input tracking ignores a delivered message (senpi#8229)
 
 ### What changed

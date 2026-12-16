@@ -8,6 +8,7 @@ import type { ExtensionContext, FilesystemPolicyChecker, ToolDefinition } from "
 import { decodeUtf8, encodeBase64 } from "./encoding.ts";
 import {
 	lexicalCanonicalPath,
+	refuseSpecialFile,
 	resolvePosixToolPath,
 	resolveReadPathVariants,
 	type ToolPathCanonicalizer,
@@ -90,10 +91,15 @@ export interface CoreReadToolOptions {
 }
 
 function machineReadPath(machine: ToolMachine): (path: string, cwd: string) => Promise<string> {
+	// A filesystem that does not answer is not an absence: probing more spellings would only wait again (senpi#6736).
 	const exists = (path: string) =>
 		machine.ops.files.stat({ path }, machine.context(undefined)).then(
 			() => true,
-			() => false,
+			(error: unknown) => {
+				// By name: this worker-safe core cannot import the machine-ops runtime that defines the class.
+				if (error instanceof Error && error.name === "FilesystemNotAnsweringError") throw error;
+				return false;
+			},
 		);
 	return (path, cwd) => resolveReadPathVariants(path, cwd, resolvePosixToolPath, exists);
 }
@@ -192,6 +198,11 @@ export function createCoreReadToolDefinition(
 							// Check if file exists and is readable.
 							await ops.access(absolutePath);
 							if (aborted) return;
+							// Custom operations own their filesystem; the machine's would block opening a FIFO or a device.
+							if (!customOps) {
+								await refuseSpecialFile(machine, machine.context(signal), absolutePath, path, "read");
+								if (aborted) return;
+							}
 							const mimeType = ops.detectImageMimeType ? await ops.detectImageMimeType(absolutePath) : undefined;
 							let content: (TextContent | ImageContent)[];
 							let details: ReadToolDetails | undefined;

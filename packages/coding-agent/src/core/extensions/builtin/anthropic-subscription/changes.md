@@ -1,3 +1,91 @@
+## 2026-12-14 - Seeded Claude Code requests stay within four cache breakpoints (senpi#8628)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/history-transcript.ts`: a seed's tail breakpoint is written only on the closing text of a final assistant turn. A history ending on a user turn or tool results gets none.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-stream.ts`: a resident seed carries no senpi breakpoint.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/stream.ts`: only a one-shot attempt pins the prompt-cache lifetime, as before senpi#1977.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/prompt-cache-ttl.ts`: `pinnedPromptCacheTtl` is removed; the resident seed was its only reader.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/cold-seed-frames.ts`: `withFlatFallbackOnce` becomes `withRejectionFallbackOnce`. Besides a refused frames seed, it now takes the API's refusal of a request's cache breakpoints (`A maximum of 4 blocks with cache_control`, `a ttl='1h' cache_control block must not come after a ttl='5m'`) on any attempt, before anything visible streamed, and hands the fallback a `SeedRejection` (`kind: "frames" | "cache_breakpoint"`). Still once per turn.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-stream.ts`: on a refused breakpoint the resident lane closes the session, forgets the binding and re-seeds the history once, as native frames (flat when the refused request was itself a seed). New continuity reason `cache_breakpoint_rejected`. `onFramesSeedRejected` / `flatReplayReason` become `onSeedRejected` / `reseed`.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/stream.ts`: the one-shot lane sends a request refused for its breakpoints once more without senpi's breakpoint, and records a `claude_sdk_oauth_cache_breakpoint_rejected` diagnostic.
+
+### Why
+
+- Claude Code fills the limit of four itself: two system markers, the last message and, behind a per-account flag, the last markable message before it. It sends a `cache_control` from a resumed transcript uncounted. A seed ending on a user turn put a fifth marker on first turns, and a resident seed's marker stayed in the transcript for every later turn (400 `A maximum of 4 blocks with cache_control may be provided. Found 5`).
+- A resident session seeded by v2026.12.8-v2026.12.12 keeps that marker in its stored transcript after the upgrade, and its binding survives restarts, so every resumed turn was refused: five markers with the account flag on, or, with the resident lifetime pin gone, the stored 1-hour marker after Claude Code's 5-minute ones. Re-seeding on the refusal heals any such lineage, wherever the marker came from, without rewriting a transcript Claude Code owns. The same fallback covers a later Claude Code that places its markers differently from the one-shot breakpoint's assumption.
+
+### Why an extension could not handle it
+
+- The seed transcript is built inside this builtin, and Claude Code assembles the final request in its own process.
+
+### Expected merge conflict zones
+
+- LOW: `withTailBreakpoint` in `history-transcript.ts`, the frames seed options in `session-stream.ts`, and the lifetime pin in `stream.ts` `buildOptions`.
+- MEDIUM: the fallback in `residentSessionMessages` (`session-stream.ts`) and the one-shot `withRejectionFallbackOnce` call in `stream.ts`.
+
+## 2026-12-13 - Stop duplicate cleanup when the store cannot be rechecked (senpi#8610)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/claude-cli-account-retire.ts` discovers candidates from the settled account list. It reports a failed recheck and leaves remaining directories alone.
+
+### Why
+
+- Another process can move or change the store between removals.
+
+### Why an extension could not handle it
+
+- The account cleanup module controls the last check before each sign-out.
+
+### Expected merge conflict zones
+
+- RetireDuplicateAccountDirsOptions and the candidate loop.
+
+## 2026-12-13 - Claude turns follow a renewed login in the same account directory (senpi#6511)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/auth-lane.ts` uses the current login digest for resident reuse and checks for a replacement after an authentication failure.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/claude-cli-linked-login.ts` asks Claude Code to renew a login with at most two minutes left. Regular accounts still receive only their config directory. Linked accounts receive only the owner's current access token.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/claude-cli-keychain.ts` keeps the non-secret item modification date when the secret is unreadable. A changed date retires the resident CLI.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/claude-cli-owner-refresh.ts` uses the login read under the account lock and checks lock ownership through the final read.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/failover.ts` retries once before visible output when the rejected login has changed or only the CLI can read it. The fresh process uses the current account directory.
+
+### Why
+
+A login can rotate without changing the account directory. A resident process could keep using the previous login or start a request too close to expiry.
+
+### Why an extension could not handle it
+
+The builtin chooses whether to reuse a process and whether to block an account. Only Claude Code owns the refresh grant.
+
+### Expected merge conflict zones
+
+The CLI slot preparation in auth-lane.ts, the Keychain metadata in claude-cli-keychain.ts, the owner read in claude-cli-linked-login.ts, the lock callback in claude-cli-owner-refresh.ts and the pre-block retry in failover.ts.
+
+## 2026-12-05 - The Claude Code child never inherits bare mode (senpi#5132)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/auth-environment.ts`: `withoutBareMode` drops `CLAUDE_CODE_SIMPLE` (case-insensitively) from an environment, and the same name joins the ambient strip set, so `stripAmbientAuthEnvironment` and `stripManagedAuthEnvironment` (every `claude auth *` spawn built by `buildClaudeCliEnvironment`, the ambient lane and every managed lane) lose it.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/auth-attempt.ts`: `createAttemptMessages` applies it to the final `options.env` of every turn, the one point the ambient, oauth-slots, config-dir and claude-cli lanes all pass through.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/availability.ts`: the ambient `claude auth status` probe's `stripAmbientAuthEnvironment(process.env)` now drops it too.
+
+### Why
+
+- With `CLAUDE_CODE_SIMPLE` set (Claude Code's `--bare` mode), Claude Code authenticates only with `ANTHROPIC_API_KEY` or an `apiKeyHelper` and never reads the OAuth login. A host or parent session in bare mode therefore made every subscription turn fail with `Not logged in` (reported as a rejected OAuth token), and made the ambient probe report the provider as unconfigured.
+
+### Why an extension could not handle it
+
+- The subprocess environment is built inside this builtin's auth lane and probe; no extension hook sees it.
+
+### Expected merge conflict zones
+
+- `auth-environment.ts`: the new helper above `AMBIENT_STRIPPED` and that set's first entry.
+- `auth-attempt.ts`: the `CLAUDE_CODE_DISABLE_AUTO_MEMORY` line in `createAttemptMessages`.
+- `availability.ts`: the default `spawnProbe` in `probeAmbientClaudeAuthStatus`.
+
 ## 2026-12-08 - Refuse adding an already-connected Claude account (senpi#3928)
 
 ### What changed

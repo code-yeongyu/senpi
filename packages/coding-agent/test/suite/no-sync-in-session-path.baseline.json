@@ -88,12 +88,6 @@
 		{
 			"file": "src/core/auth-storage.ts",
 			"callee": "existsSync",
-			"symbol": "withLockAsync",
-			"count": 1
-		},
-		{
-			"file": "src/core/auth-storage.ts",
-			"callee": "existsSync",
 			"symbol": "writeAuthFile",
 			"count": 1
 		},
@@ -404,12 +398,6 @@
 			"count": 1
 		},
 		{
-			"file": "src/core/session-cwd.ts",
-			"callee": "existsSync",
-			"symbol": "getMissingSessionCwdIssue",
-			"count": 1
-		},
-		{
 			"file": "src/core/session-discovery.ts",
 			"callee": "existsSync",
 			"symbol": "listSessionsFromDir",
@@ -502,12 +490,6 @@
 		{
 			"file": "src/core/session-file-replace.ts",
 			"callee": "closeSync",
-			"symbol": "rewriteInPlace",
-			"count": 1
-		},
-		{
-			"file": "src/core/session-file-replace.ts",
-			"callee": "closeSync",
 			"symbol": "syncDirectory",
 			"count": 1
 		},
@@ -539,12 +521,6 @@
 			"file": "src/core/session-file-replace.ts",
 			"callee": "openSync",
 			"symbol": "openTemp",
-			"count": 1
-		},
-		{
-			"file": "src/core/session-file-replace.ts",
-			"callee": "openSync",
-			"symbol": "rewriteInPlace",
 			"count": 1
 		},
 		{
@@ -844,12 +820,6 @@
 		{
 			"file": "src/core/settings-manager.ts",
 			"callee": "existsSync",
-			"symbol": "resolveSettingsSource",
-			"count": 2
-		},
-		{
-			"file": "src/core/settings-manager.ts",
-			"callee": "existsSync",
 			"symbol": "withPathLock",
 			"count": 3
 		},
@@ -899,6 +869,18 @@
 			"file": "src/core/trust-manager.ts",
 			"callee": "mkdirSync",
 			"symbol": "writeTrustFile",
+			"count": 1
+		},
+		{
+			"file": "src/core/trust-walk.ts",
+			"callee": "existsSync",
+			"symbol": "answerSync",
+			"count": 1
+		},
+		{
+			"file": "src/core/trust-walk.ts",
+			"callee": "lstatSync",
+			"symbol": "answerSync",
 			"count": 1
 		},
 		{

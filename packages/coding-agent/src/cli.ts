@@ -6,7 +6,7 @@ import "./program-resume-startup.ts";
 // Release a coordinated start's filler pipes while the private table is still in the environment (senpi#4602).
 import "./private-fd-startup-release.ts";
 // Then: capture the private descriptor table before anything can spawn (senpi#4749).
-import "./private-fds.ts";
+import { privateTablePresent } from "./private-fds.ts";
 import "./windows-power-throttling-startup.ts";
 import "./internal-role.ts";
 import { spawn, spawnSync, type StdioOptions } from "node:child_process";
@@ -32,18 +32,20 @@ import { hasInheritedInspectorOption, releaseInheritedInspectorForChild } from "
 import { ensureAgentDir } from "./utils/ensure-agent-dir.ts";
 import { runtimeExecArgv } from "./utils/runtime-exec-argv.ts";
 import { prepareRuntimeSnapshot } from "./runtime-snapshot/enter.ts";
+import { prepareInChild } from "./runtime-snapshot/prepare-child.ts";
 import { handleBootstrapSelfUpdate } from "./self-update-bootstrap.ts";
 import { preparePrivateFdSpawn, spawnWithPrivateFds } from "./private-fd-spawn.ts";
 import { classifyInvocation } from "./cli/invocation-class.ts";
 import { refuseUnusableLaunchKey } from "./cli/launch-key.ts";
-import { HOST_STARTUP_EVENTS_ENV } from "./modes/rpc/host-identity-env.ts";
+import { HOST_STARTUP_EVENTS_ENV, INTERNAL_KEY_FD_ENV } from "./modes/rpc/host-identity-env.ts";
 import { STARTUP_EVENT_FD } from "./modes/rpc/host-startup-wire.ts";
 
 /**
  * The descriptors a supervised launch hands the engine survive CLI re-execution, so the process that ends up serving
  * holds them itself rather than leaving them with this launcher: the lifetime slot (the supervisor reads its EOF as
- * the host's end, senpi#7525), the presenter channel of a presenter-enabled launch, and the startup pipe of a
- * coordinated start (senpi#4602), whose hand-off variable is still unread here.
+ * the host's end, senpi#7525), the presenter channel of a presenter-enabled launch, the startup pipe of a
+ * coordinated start (senpi#4602), whose hand-off variable is still unread here, and the internal key descriptor the
+ * supervisor named: only the engine reads the key, so the launcher forwards it unread (senpi#4839).
  */
 function reexecStdio(): StdioOptions {
 	const argv = process.argv.slice(2);
@@ -53,6 +55,7 @@ function reexecStdio(): StdioOptions {
 		((ownerAt >= 0 && argv[ownerAt + 1] === "3") || process.env.SENPI_RPC_HOST_WATCH_FD === "3") && 3,
 		presenterAt >= 0 && argv[presenterAt + 1] === "4" && 4,
 		Boolean(process.env[HOST_STARTUP_EVENTS_ENV]) && STARTUP_EVENT_FD,
+		namedKeyDescriptor(process.env[INTERNAL_KEY_FD_ENV]),
 	].filter((fd): fd is number => fd !== false && isChannelDescriptor(fd));
 	if (carried.length === 0) return "inherit";
 	const slots: StdioOptions = ["inherit", "inherit", "inherit"];
@@ -61,6 +64,11 @@ function reexecStdio(): StdioOptions {
 		slots[fd] = fd;
 	}
 	return slots;
+}
+
+function namedKeyDescriptor(named: string | undefined): number | false {
+	const fd = Number(named);
+	return named !== undefined && Number.isInteger(fd) && fd >= 3 && fd;
 }
 
 function isChannelDescriptor(fd: number): boolean {
@@ -139,7 +147,7 @@ await dispatchSessionOfPidCommand(args);
 // Must run before cli-main is loaded, by either path: it caches the engine graph this process
 // imports on the fast path below, and it publishes NODE_COMPILE_CACHE so a spawned cli-main child
 // inherits this process's cache directory instead of resolving and re-filling its own.
-await enableStartupCompileCache();
+const compileCacheEnabled = await enableStartupCompileCache();
 
 process.title = APP_NAME;
 process.env.PI_CODING_AGENT = "true";
@@ -188,6 +196,18 @@ function requiresIsolatedProcess(): boolean {
 	// Decide on the sanitized argv (senpi#2952): the caller's entry mode (-e/-p/-i and friends) is
 	// not a runtime option, so an eval caller alone must not force an isolated re-launch.
 	return runtimeExecArgv().length > 0 || hasInheritedInspectorOption();
+}
+
+/**
+ * Whether the launch that builds its runtime snapshot prepares it in a child first, and so starts warm
+ * (`runtime-snapshot/prepare-child.ts`). Only a launch that caches compiled code: the metadata launches
+ * `enableStartupCompileCache` exempts never wait for one. A launch a supervisor or coordinated start handed descriptors
+ * to answers that launcher on its own deadlines, and an Inspector option owns a debugger socket, so neither runs one.
+ */
+function mayPrepareInChild(): boolean {
+	return (
+		compileCacheEnabled && !privateTablePresent() && reexecStdio() === "inherit" && !hasInheritedInspectorOption()
+	);
 }
 
 async function spawnFullCli(): Promise<number> {
@@ -260,7 +280,12 @@ if (requiresIsolatedProcess()) {
 	// an upgrade that rewrites the install cannot remove chunks this session imports later (#2358).
 	const entryPath = fileURLToPath(import.meta.url);
 	const snapshot = isBundledNode
-		? await prepareRuntimeSnapshot(entryPath, findNodePackageDir(dirname(entryPath)), getAgentDir())
+		? await prepareRuntimeSnapshot(
+				entryPath,
+				findNodePackageDir(dirname(entryPath)),
+				getAgentDir(),
+				mayPrepareInChild() ? prepareInChild(args) : undefined,
+			)
 		: undefined;
 	if (snapshot?.kind === "hand-off") {
 		await import(snapshot.entryUrl);

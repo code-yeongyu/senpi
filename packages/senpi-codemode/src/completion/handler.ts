@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@code-yeongyu/senpi";
 import type { Api, AssistantMessage, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai/compat";
-import { completeSimple } from "@earendil-works/pi-ai/compat";
+import { completeSimple, modelsAreEqual } from "@earendil-works/pi-ai/compat";
 import { injectSchemaInstruction } from "../bridges/schema-injection.ts";
 
 export interface CompletionRequest {
@@ -39,8 +39,11 @@ class CompletionUnknownTierError extends Error {
 class CompletionTierUnavailableError extends Error {
 	readonly name = "CompletionTierUnavailableError";
 
-	constructor(tier: Exclude<CompletionTier, "default">) {
-		super(`completion() could not resolve the "${tier}" model tier: no configured models are available.`);
+	constructor(tier: Exclude<CompletionTier, "default">, scoped: boolean) {
+		const reason = scoped
+			? "no available model is in this session's model scope"
+			: "no configured models are available";
+		super(`completion() could not resolve the "${tier}" model tier: ${reason}.`);
 	}
 }
 
@@ -57,7 +60,7 @@ async function runCompletion(
 ): Promise<CompletionResult> {
 	const tier = resolveCompletionTier(request.model);
 	const model = resolveRequestedModel(ctx, tier);
-	if (!model) throw unavailableModelError(tier);
+	if (!model) throw unavailableModelError(ctx, tier);
 	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
 	if (!auth.ok) throw noModelCredentialsError(auth.error);
 	if (!auth.apiKey) throw noModelCredentialsError();
@@ -120,21 +123,32 @@ function resolveRequestedModel(ctx: ExtensionContext, tier: CompletionTier): Mod
 		case "default":
 			return ctx.model;
 		case "smol":
-			return lowestCostModel(ctx.modelRegistry.getAvailable());
+			return lowestCostModel(sessionModels(ctx));
 		case "slow":
-			return highestCostModel(ctx.modelRegistry.getAvailable());
+			return highestCostModel(sessionModels(ctx));
 		default:
 			return assertNever(tier);
 	}
 }
 
-function unavailableModelError(tier: CompletionTier): Error {
+/**
+ * The models this session may use: those with credentials, narrowed to the session's model scope (`--models`,
+ * `enabledModels`) when it has one. A scoped model without credentials is not usable.
+ */
+function sessionModels(ctx: ExtensionContext): readonly Model<Api>[] {
+	const available = ctx.modelRegistry.getAvailable();
+	const scope = ctx.scopedModels;
+	if (scope.length === 0) return available;
+	return available.filter((model) => scope.some((scoped) => modelsAreEqual(scoped.model, model)));
+}
+
+function unavailableModelError(ctx: ExtensionContext, tier: CompletionTier): Error {
 	switch (tier) {
 		case "default":
 			return noModelCredentialsError();
 		case "smol":
 		case "slow":
-			return new CompletionTierUnavailableError(tier);
+			return new CompletionTierUnavailableError(tier, ctx.scopedModels.length > 0);
 		default:
 			return assertNever(tier);
 	}

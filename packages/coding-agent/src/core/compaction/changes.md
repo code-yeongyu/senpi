@@ -1,3 +1,18 @@
+## 2026-12-14 - Separate history and prefix summaries (#8704)
+
+### What changed
+- `packages/coding-agent/src/core/compaction/compaction.ts` measures each summary attempt and retry wait.
+- `packages/coding-agent/src/core/compaction/compaction-execution.ts` marks the turn-prefix request separately.
+
+### Why
+One compaction can wait for more than one summary.
+
+### Why an extension could not handle it
+The built-in request loop owns the individual calls and backoff.
+
+### Expected merge conflict zones
+Summary request and retry callback wiring.
+
 ## 2026-12-08 - Keeping nothing cuts at the newest cut point (senpi#8308)
 
 ### What changed

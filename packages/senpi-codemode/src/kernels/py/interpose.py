@@ -57,7 +57,9 @@ def _load_private(name):
 _exact = _load_private("exact_arguments.py")
 _region = _load_private("trusted_region.py")
 create_trusted_region, trusted_codes = _region["create_trusted_region"], _region["trusted_codes"]
-create_program_lookup = _load_private("program_path.py")["create_program_lookup"]
+_program_path = _load_private("program_path.py")
+create_program_lookup, create_windows_program_lookup, create_windows_popen_program = (_program_path[name] for name in (
+    "create_program_lookup", "create_windows_program_lookup", "create_windows_popen_program"))
 create_registry_ledger = _load_private("registry_ledger.py")["create_registry_ledger"]
 # senpi#4507: what the layer's own guarded paths import on first use, made before the registry ledger is taken.
 # Measured under enforcement with an import audit hook on every guarded path: only importlib.resources.files imports
@@ -70,7 +72,7 @@ FIRST_USE_IMPORTS = (
 )
 
 
-def install(check, enforcing, refuse, tamper, runtime):
+def install(check, enforcing, refuse, tamper, runtime, outer_layer=None):
     identity = create_identity(runtime)
     exact_path, exact_text, exact_int, exact_flag = (_exact[name] for name in (
         "exact_path", "exact_text", "exact_int", "exact_flag"))
@@ -128,9 +130,15 @@ def install(check, enforcing, refuse, tamper, runtime):
     isabs = capture(isabs, os=path_os)
     quote = capture(quote)
     resolve_name = capture(resolve_name)
+    isfile = capture(os.path.isfile, os=types.SimpleNamespace(stat=os.stat))
     lookup_program = create_program_lookup(
-        os.get_exec_path, fsdecode, join_path, isabs, capture(os.path.isfile, os=types.SimpleNamespace(stat=os.stat)),
+        os.get_exec_path, fsdecode, join_path, isabs, isfile,
         tuple(separator for separator in (os.sep, os.altsep) if separator), getcwd)
+    if platform_name == "nt":
+        # senpi#8370: CreateProcess's own search, from the interpreter's directory and SystemRoot as they are now.
+        lookup_windows_program = create_windows_program_lookup(
+            os.get_exec_path, environment_get, fsdecode, join_path, isabs, isfile, capture(os.path.splitext, os=path_os),
+            getcwd, dirname(importlib.import_module("_winapi").GetModuleFileName(0)), environment_get("SystemRoot"))
     grants = {}
     modules = sys.modules
     # The interpreter's own registries, never replaced: CPython's C-level import
@@ -505,6 +513,8 @@ def install(check, enforcing, refuse, tamper, runtime):
             refuse("unsupported shell")
         bound["executable"] = found
         return executable if checked is program else checked
+    if platform_name == "nt":
+        popen_program = create_windows_popen_program(lookup_windows_program, fsdecode, refuse)
 
     original_popen_init = subprocess.Popen.__init__
     bind_popen = _exact["popen_binder"](original_popen_init)
@@ -527,7 +537,7 @@ def install(check, enforcing, refuse, tamper, runtime):
             bound["pass_fds"] = exact_descriptors(bound["pass_fds"])
             if bound["preexec_fn"] is not None:
                 bound["preexec_fn"] = user_callback(bound["preexec_fn"])
-            shown = popen_program(bound) if platform_name != "nt" else bound["executable"]
+            shown = popen_program(bound)
             check("bash", {"command": shell_command(bound["args"], bound["shell"], shown)},
                   fsdecode(bound["cwd"]) if bound["cwd"] is not None else None)
             return perform(original_popen_init, (instance,), bound)
@@ -954,5 +964,10 @@ def install(check, enforcing, refuse, tamper, runtime):
     module_view, meta_view, path_view = ModuleView(), hook_view(meta_path), hook_view(path_hooks)
     setattr(sys, "__class__", Sys)
 
-    region["honors"], region["verify"] = create_trusted_region(region_roots, region_codes, install.__code__,
+    # senpi#8460: another senpi layer (the kill guard) wraps the same helpers; it installs here, before the bindings
+    # are recorded, so its wrappers are recorded as in force and its frames count as layer code, never as a rebinding.
+    layer_codes = [install.__code__]
+    if outer_layer is not None:
+        layer_codes.append(outer_layer())
+    region["honors"], region["verify"] = create_trusted_region(region_roots, region_codes, layer_codes,
                                                                 perform.__code__, getframe, refuse)

@@ -10,7 +10,7 @@ export type {
 	PresenterAttestationResult,
 } from "./modes/rpc/mcp-presenter-account.ts";
 
-export { sanitizeTerminalLabel, visibleWidth } from "@earendil-works/pi-tui";
+export { sanitizeTerminalLabel, TICKER_GRID_MS, type Ticker, tickerClock, visibleWidth } from "@earendil-works/pi-tui";
 export { type Args, parseArgs } from "./cli/args.ts";
 // The shared-daemon command surface: one JSON line, one exit code, for launchers without a shell
 export { runHostCommand } from "./cli/host-command.ts";
@@ -470,6 +470,7 @@ export {
 	type SessionEntry,
 	type SessionEntryBase,
 	type SessionHeader,
+	SessionHeaderError,
 	type SessionInfo,
 	type SessionInfoEntry,
 	SessionManager,
@@ -584,6 +585,14 @@ export {
 	type RpcRemoteSubscription,
 	type RpcRemoteTarget,
 } from "./core/extensions/builtin/terminal/rpc-remote-source.ts";
+export {
+	classifyProjectPath,
+	isTrustGatedPath,
+	listTrustGatedProjectContent,
+	listTrustGatedProjectContentAsync,
+	type ProjectPathClass,
+	TRUST_GATED_PROJECT_CONTENT,
+} from "./core/trust-gated-content.ts";
 export {
 	hasTrustRequiringProjectResources,
 	type ProjectTrustDecision,

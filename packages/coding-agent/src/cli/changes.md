@@ -1,3 +1,39 @@
+## 2026-12-15 - setupCli awaits the dispatcher step (senpi#8711)
+
+### What changed
+
+- `packages/coding-agent/src/cli/setup.ts`: `setupCli()` is async and awaits `prepareHttpDispatcher()` from `packages/coding-agent/src/core/undici.lazy.ts` instead of calling `configureHttpDispatcher()`. Its one caller, the experimental CLI, awaits it.
+
+### Why
+
+- Under Bun undici now loads on first use unless the environment names a proxy, and under Node the step loads it before any request; see the `packages/coding-agent/src/core/changes.md` entry of the same date.
+
+### Why an extension could not handle it
+
+- `setupCli` runs before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the import and the `setupCli` signature and body in `setup.ts`.
+
+## 2026-12-15 - Accept a tracked host model command (senpi#8714)
+
+### What changed
+
+- `packages/coding-agent/src/cli/host-session-command.ts`: parse the request and revision together and require both for receipt-only reads.
+
+### Why
+
+- An incomplete identity must never silently select a global default.
+
+### Why an extension could not handle it
+
+- Arguments are parsed before the host connection is opened.
+
+### Expected merge conflict zones
+
+- Host session options.
+
 ## 2026-11-22 - The prompt-size report and help say SessionStart command hooks are not named (senpi#4104)
 
 ### What changed

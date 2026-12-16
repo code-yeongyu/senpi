@@ -114,6 +114,12 @@ function selectedBlock(prefix: string, selected: readonly string[]): string[] {
 
 const GATED_NO_ANSWER = "No answer: do not take the action it gates. Keep that action pending and end the turn.";
 
+// A deferred notice also reaches the model as a user message, not a language choice.
+function timeoutNotice(response: QuestionResponse): string {
+	const minutes = Math.round((response.autoResolvedAfterMs ?? DEFAULT_ASK_USER_TIMEOUT_MS) / 60_000);
+	return `The user did not answer within ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`;
+}
+
 /** A required question gates an action, so every settlement without an answer refuses that action (senpi#2949). */
 function formatGatedNoAnswer(
 	response: QuestionResponse,
@@ -124,7 +130,7 @@ function formatGatedNoAnswer(
 	const reason =
 		cancellationReason ??
 		(response.status === "timed_out"
-			? `The user did not answer within ${Math.round((response.autoResolvedAfterMs ?? DEFAULT_ASK_USER_TIMEOUT_MS) / 60_000)} minutes. (사용자가 답변을 안하고 timeout 으로 종료됨)`
+			? timeoutNotice(response)
 			: response.status === "cancelled"
 				? "The user dismissed the question."
 				: response.status === "orphaned-after-restart"
@@ -170,10 +176,7 @@ function formatBody(response: QuestionResponse, questions: Questions, words: Wor
 			return lines.join("\n");
 		}
 		case "timed_out": {
-			const minutes = Math.round((response.autoResolvedAfterMs ?? DEFAULT_ASK_USER_TIMEOUT_MS) / 60_000);
-			const lines = [
-				`The user did not answer within ${minutes} minutes. (사용자가 답변을 안하고 timeout 으로 종료됨)`,
-			];
+			const lines = [timeoutNotice(response)];
 			const selected = answeredLines(response, questions, words);
 			if (selected.length > 0) {
 				lines.push(
@@ -231,6 +234,14 @@ export function formatModelAnswer(
  * structure, then each of the user's words after its own label block. An answer with no typed
  * words stays the single framed string it always was.
  */
+/**
+ * The marker on every engine-sent ask-user answer frame (senpi#3888): it tells the stored message and the RPC entry
+ * apart from identical text a person typed. One definition for every sender, the builtin and `/answer skip`.
+ */
+export function askUserAnswerDetails(requestId: string): { origin: "ask-user-answer"; requestId: string } {
+	return { origin: "ask-user-answer", requestId };
+}
+
 export function formatUserMessage(
 	response: QuestionResponse,
 	requestId: string,

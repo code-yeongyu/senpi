@@ -7,6 +7,7 @@ import {
 	type HostToKernelMessage,
 	isKernelToHostMessage,
 	type KernelToHostMessage,
+	type ModelEnvironment,
 	parseBridgeJsonLine,
 	validateBridgeMessage,
 } from "../../bridge/protocol.ts";
@@ -34,6 +35,7 @@ import type { PythonPermissionHost } from "./permission-host.ts";
 export type PythonTransportResult = Extract<KernelToHostMessage, { type: "result" }>;
 
 export interface PythonTransportRunInput {
+	readonly modelEnv?: ModelEnvironment;
 	readonly cellId: string;
 	readonly code: string;
 	readonly timeoutMs?: number;
@@ -196,6 +198,7 @@ export class PythonKernelTransport {
 		};
 		this.#write({
 			type: "run",
+			modelEnv: input.modelEnv,
 			cellId: input.cellId,
 			code: input.code,
 			timeoutMs: input.timeoutMs,
