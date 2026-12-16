@@ -1,5 +1,6 @@
 // allow: SIZE_OK - existing markdown renderer is oversized; this merge only preserves behavior and cache-key correctness.
-import { Marked, type Token, Tokenizer, type TokenizerExtension, type Tokens } from "marked";
+import { Marked, type MarkedOptions, type Token, Tokenizer, type TokenizerExtension, type Tokens } from "marked";
+import { BoundedCache } from "../bounded-cache.ts";
 import {
 	copyLineSources,
 	getLineSources,
@@ -15,6 +16,7 @@ import { type Component, nextRenderRevision } from "../tui.ts";
 import {
 	applyBackgroundToLine,
 	flattenLines,
+	splitLinesWithAnsi,
 	stripTerminalSequences,
 	visibleWidth,
 	wrapTextWithAnsi,
@@ -24,7 +26,25 @@ import { lexWithSources, sourceExtensions, tokenSource } from "./markdown-source
 
 const STRICT_STRIKETHROUGH_REGEX = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))\1(?=[^~]|$)/;
 
-class StrictStrikethroughTokenizer extends Tokenizer {
+/**
+ * Some line ends in `=` or `-` before trailing whitespace. Every setext underline (`===` or `---` under
+ * a paragraph) is such a line at any nesting depth: container prefixes are stripped only from line
+ * starts, and the tab and `\r` normalization before lexing never moves a line's last visible
+ * character. Without a match the source holds no setext heading.
+ */
+const SETEXT_UNDERLINE_CANDIDATE = /[=-][^\S\r\n]*(?:[\r\n]|$)/;
+
+/** Options of one lex; {@link lexMarkdownTokens} sets the flag from SETEXT_UNDERLINE_CANDIDATE. */
+interface MarkdownLexOptions extends MarkedOptions {
+	readonly setextUnderlinePossible?: boolean;
+}
+
+class MarkdownTokenizer extends Tokenizer {
+	// Each lexer hands the shared tokenizer its own options, so the flag belongs to the lex in progress.
+	override lheading(src: string): Tokens.Heading | undefined {
+		return (this.options as MarkdownLexOptions).setextUnderlinePossible === false ? undefined : super.lheading(src);
+	}
+
 	override del(src: string): Tokens.Del | undefined {
 		const match = STRICT_STRIKETHROUGH_REGEX.exec(src);
 		if (!match) {
@@ -302,17 +322,17 @@ const inlineMathTokenizer: TokenizerExtension = {
 	},
 };
 
-function trimPartialClosingFences(tokens: readonly Token[]): void {
+/** The code block that ends the text, reached through the last list item and blockquotes: the one a stream grows. */
+function trailingCodeBlock(tokens: readonly Token[]): Tokens.Code | Tokens.Generic | undefined {
 	const token = tokens[tokens.length - 1];
-	if (token?.type === "list") {
-		trimPartialClosingFences(token.items[token.items.length - 1]?.tokens ?? []);
-		return;
-	}
-	if (token?.type === "blockquote") {
-		trimPartialClosingFences(token.tokens ?? []);
-		return;
-	}
-	if (token?.type !== "code") {
+	if (token?.type === "list") return trailingCodeBlock(token.items[token.items.length - 1]?.tokens ?? []);
+	if (token?.type === "blockquote") return trailingCodeBlock(token.tokens ?? []);
+	return token?.type === "code" ? token : undefined;
+}
+
+function trimPartialClosingFences(tokens: readonly Token[]): void {
+	const token = trailingCodeBlock(tokens);
+	if (token === undefined) {
 		return;
 	}
 
@@ -331,23 +351,127 @@ const markdownParser = new Marked();
 markdownParser.use({ extensions: [blockMathTokenizer, inlineMathTokenizer] });
 markdownParser.use({ extensions: sourceExtensions });
 markdownParser.setOptions({
-	tokenizer: new StrictStrikethroughTokenizer(),
+	tokenizer: new MarkdownTokenizer(),
 });
 
-const RENDER_CACHE_MAX = 256;
-const PARSE_CACHE_MAX = 128;
-// Original-source work is paid only on copy, with a small cache separate from normal rendering.
-const SOURCE_CACHE_MAX = 8;
-const CONTENT_KEY_CACHE_MAX = 128;
-const HIGHLIGHT_CACHE_MAX = 512;
+/**
+ * Lex `text` as {@link Markdown} renders it, skipping the setext-heading rule when no line can be an
+ * underline. `setextPrefilter: false` keeps the rule for every source; the prefilter's differential
+ * test compares against that.
+ */
+export function lexMarkdownTokens(
+	text: string,
+	options: { collectSources?: boolean; setextPrefilter?: boolean } = {},
+): Token[] {
+	const lexOptions: MarkdownLexOptions = {
+		...markdownParser.defaults,
+		setextUnderlinePossible: options.setextPrefilter === false || SETEXT_UNDERLINE_CANDIDATE.test(text),
+	};
+	return options.collectSources
+		? lexWithSources(text, lexOptions)
+		: markdownParser.lexer(text.replace(/\t/g, "   "), lexOptions);
+}
+
 const MAX_HIGHLIGHT_BYTES = 200_000;
 const MAX_HIGHLIGHT_LINES = 2000;
-const renderCache = new Map<string, { source: string; transformed: string; lines: string[] }>();
-const parseCache = new Map<string, { source: string; tokens: Token[] }>();
-const sourceRenderCache = new Map<string, { source: string; transformed: string; lines: string[] }>();
-const sourceParseCache = new Map<string, { source: string; tokens: Token[] }>();
-const contentKeyCache = new Map<string, string>();
-const highlightCache = new Map<string, string[]>();
+const MIB = 1024 * 1024;
+
+type RenderCacheEntry = { source: string; transformed: string; lines: string[] };
+type ParseCacheEntry = { source: string; tokens: Token[] };
+/** The last block's lines as one render finished them, under the key of every other input a finished line depends on. */
+type FinishedRows = { key: string; lines: Map<string, readonly string[]> };
+
+const TOKEN_STRING_FIELDS = ["raw", "text"] as const;
+// `header` and `rows` hold table cells, `items` list items; each carries its own `text` and `tokens`.
+const TOKEN_CHILD_FIELDS = ["tokens", "items", "header", "rows"] as const;
+
+function linesBytes(lines: readonly string[]): number {
+	let bytes = 0;
+	for (const line of lines) bytes += line.length * 2;
+	return bytes;
+}
+
+function tokenTreeBytes(nodes: readonly unknown[]): number {
+	let bytes = 0;
+	for (const node of nodes) {
+		if (Array.isArray(node)) {
+			bytes += tokenTreeBytes(node);
+			continue;
+		}
+		if (typeof node !== "object" || node === null) continue;
+		for (const field of TOKEN_STRING_FIELDS) {
+			const value: unknown = Reflect.get(node, field);
+			if (typeof value === "string") bytes += value.length * 2;
+		}
+		for (const field of TOKEN_CHILD_FIELDS) {
+			const children: unknown = Reflect.get(node, field);
+			if (Array.isArray(children)) bytes += tokenTreeBytes(children);
+		}
+	}
+	return bytes;
+}
+
+// A transformed text identical to its source is the same string, counted once.
+function renderEntryBytes(key: string, entry: RenderCacheEntry): number {
+	const transformed = entry.transformed === entry.source ? 0 : entry.transformed.length;
+	return (key.length + entry.source.length + transformed) * 2 + linesBytes(entry.lines);
+}
+
+function parseEntryBytes(key: string, entry: ParseCacheEntry): number {
+	return (key.length + entry.source.length) * 2 + tokenTreeBytes(entry.tokens);
+}
+
+// Budgets are bytes in the bounded-cache unit: 2 per UTF-16 code unit of every cached string (keys and
+// values, arrays summed) plus a fixed overhead per entry.
+const renderCache = new BoundedCache<string, RenderCacheEntry>({
+	name: "markdown.render",
+	maxEntries: 256,
+	maxBytes: 12 * MIB, // UTF-16 bytes of the key, the source and transformed text, and the rendered lines
+	sizeOf: renderEntryBytes,
+});
+const parseCache = new BoundedCache<string, ParseCacheEntry>({
+	name: "markdown.parse",
+	maxEntries: 128,
+	maxBytes: 12 * MIB, // UTF-16 bytes of the key, the source text, and every token's raw and text
+	sizeOf: parseEntryBytes,
+});
+// Original-source work is paid only on copy, with small caches separate from normal rendering.
+const sourceRenderCache = new BoundedCache<string, RenderCacheEntry>({
+	name: "markdown.source-render",
+	maxEntries: 8,
+	maxBytes: 2 * MIB, // UTF-16 bytes, measured as in the render cache
+	sizeOf: renderEntryBytes,
+});
+const sourceParseCache = new BoundedCache<string, ParseCacheEntry>({
+	name: "markdown.source-parse",
+	maxEntries: 8,
+	maxBytes: 2 * MIB, // UTF-16 bytes, measured as in the parse cache
+	sizeOf: parseEntryBytes,
+});
+// Keyed by the whole text: a text too large for one entry is hashed again on each render.
+const contentKeyCache = new BoundedCache<string, string>({
+	name: "markdown.content-key",
+	maxEntries: 128,
+	maxBytes: 1 * MIB, // UTF-16 bytes of the text key and its short hash
+	sizeOf: (text, key) => (text.length + key.length) * 2,
+});
+const highlightCache = new BoundedCache<string, string[]>({
+	name: "markdown.highlight",
+	maxEntries: 512,
+	maxBytes: 8 * MIB, // UTF-16 bytes of the key (theme, language, code) and the highlighted lines
+	// One entry may use the whole budget, so a block under the highlight caps is never re-highlighted per
+	// streamed delta for being large.
+	maxEntryBytes: 8 * MIB,
+	sizeOf: (key, lines) => key.length * 2 + linesBytes(lines),
+});
+// One block's finished lines (rendered, wrapped and padded), so a streamed message renders only the blocks that changed.
+// Keyed by blockKeyPrefix() plus the block's type, the next block's type and the block's raw source.
+const blockRenderCache = new BoundedCache<string, string[]>({
+	name: "markdown.block",
+	maxEntries: 2048,
+	maxBytes: 8 * MIB, // UTF-16 bytes of the key, mostly the block's raw source, and of the block's lines
+	sizeOf: (key, lines) => key.length * 2 + linesBytes(lines),
+});
 const objectIds = new WeakMap<object, number>();
 const enclosedTokens = new WeakSet<Token>();
 let nextObjectId = 0;
@@ -361,21 +485,9 @@ function objectId(value: object): number {
 	return id;
 }
 
-function cacheSet<T>(cache: Map<string, T>, key: string, value: T, maxSize: number): void {
-	if (cache.has(key)) cache.delete(key);
-	cache.set(key, value);
-	if (cache.size > maxSize) {
-		const oldest = cache.keys().next().value;
-		if (oldest !== undefined) cache.delete(oldest);
-	}
-}
-
 function contentKey(text: string): string {
 	const cached = contentKeyCache.get(text);
-	if (cached !== undefined) {
-		cacheSet(contentKeyCache, text, cached, CONTENT_KEY_CACHE_MAX);
-		return cached;
-	}
+	if (cached !== undefined) return cached;
 
 	let hash = 2166136261;
 	for (let i = 0; i < text.length; i++) {
@@ -383,8 +495,54 @@ function contentKey(text: string): string {
 		hash = Math.imul(hash, 16777619);
 	}
 	const key = `${text.length}:${(hash >>> 0).toString(36)}`;
-	cacheSet(contentKeyCache, text, key, CONTENT_KEY_CACHE_MAX);
+	contentKeyCache.set(text, key);
 	return key;
+}
+
+/**
+ * Inline tags that switch Marked's `inLink` (`<a `) or `inRawBlock` (`<pre`, `<code`, `<kbd`, `<script`) state on. The
+ * lexer keeps that state from one block's inline content into the next block's, where `inLink` stops bare URLs from
+ * becoming links. A tab counts as the space because the text is lexed with tabs expanded.
+ */
+const LEXER_STATE_TAG = /<(?:a[ \t]|(?:pre|code|kbd|script)[\s>])/i;
+
+/**
+ * Whether an inline tag left Marked's link or raw-block state on. A tag that switches it on records the new state in
+ * the `html` token it adds; a link whose text it sat in is either kept with that token or dropped with the state
+ * restored.
+ */
+function holdsLexerStateTag(nodes: readonly unknown[]): boolean {
+	for (const node of nodes) {
+		if (Array.isArray(node)) {
+			if (holdsLexerStateTag(node)) return true;
+			continue;
+		}
+		if (typeof node !== "object" || node === null) continue;
+		if (
+			Reflect.get(node, "type") === "html" &&
+			(Reflect.get(node, "inLink") === true || Reflect.get(node, "inRawBlock") === true)
+		) {
+			return true;
+		}
+		for (const field of TOKEN_CHILD_FIELDS) {
+			const children: unknown = Reflect.get(node, field);
+			if (Array.isArray(children) && holdsLexerStateTag(children)) return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * The prefix of this render's block cache keys, or `undefined` when a block's lines may depend on more than its raw
+ * source, its type, the next block's type and `parameters`: when the text defines a link reference (definitions resolve
+ * in every block, and a block holds a definition only when no earlier block defined its label) or an inline tag left
+ * Marked's lexer state on.
+ */
+function blockKeyPrefix(text: string, tokens: Token[], parameters: readonly (number | string)[]): string | undefined {
+	const links: unknown = Reflect.get(tokens, "links");
+	if (typeof links !== "object" || links === null || Object.keys(links).length > 0) return undefined;
+	if (LEXER_STATE_TAG.test(text) && holdsLexerStateTag(tokens)) return undefined;
+	return `${JSON.stringify(parameters)}\x00`;
 }
 
 export function clearRenderCache(): void {
@@ -394,6 +552,7 @@ export function clearRenderCache(): void {
 	sourceParseCache.clear();
 	contentKeyCache.clear();
 	highlightCache.clear();
+	blockRenderCache.clear();
 }
 
 export function getMarkdownHighlightCallCount(): number {
@@ -479,6 +638,16 @@ export class Markdown implements Component {
 	private defaultStylePrefix?: string;
 	private activeSourceDocument?: SourceDocument;
 	private collectSources = false;
+	/** The text is a stream state that a longer text replaces next; see `setText`. */
+	private streaming = false;
+	/** While a stream state renders: the code block it is still growing, whose highlight is not cached. */
+	private growingCodeBlock?: Token;
+	/**
+	 * The last render's last block, the one a stream grows and the block cache never holds: each line the wrap took on
+	 * its own (after the ANSI codes still active before it) mapped to its finished lines. A new text keeps them, since
+	 * each is keyed by its own text; `invalidate` drops them.
+	 */
+	private finishedRows?: FinishedRows;
 
 	// Cache for rendered output
 	private cachedText?: string;
@@ -502,9 +671,18 @@ export class Markdown implements Component {
 		this.options = options ? { ...options } : {};
 	}
 
-	setText(text: string): void {
+	/**
+	 * `streaming` marks `text` as a stream state that a longer text replaces next. No later render can hit such a state,
+	 * so its render, token tree and content hash stay out of the shared caches, and so does the highlight of the code
+	 * block it is still growing. Its finished blocks still go through the block cache.
+	 */
+	setText(text: string, streaming = false): void {
+		const finishedRows = this.finishedRows;
 		this.text = text;
+		this.streaming = streaming;
 		this.invalidate();
+		// A finished row depends on its own text, never on the rest of the message.
+		this.finishedRows = finishedRows;
 	}
 
 	invalidate(): void {
@@ -512,6 +690,8 @@ export class Markdown implements Component {
 		this.cachedWidth = undefined;
 		this.cachedLines = undefined;
 		this.activeSourceDocument = undefined;
+		// A theme switch can change what the same background function draws.
+		this.finishedRows = undefined;
 		this.markRevision();
 	}
 
@@ -545,25 +725,26 @@ export class Markdown implements Component {
 			return result;
 		}
 
-		const styleKey = this.defaultTextStyle ? objectId(this.defaultTextStyle) : -1;
-		const renderKey = [
-			contentKey(this.text),
-			contentKey(text),
+		// Everything besides the source that one block's finished lines depend on.
+		const blockParameters = [
 			width,
 			contentWidth,
 			this.paddingX,
-			this.paddingY,
 			this.theme.codeBlockIndent ?? "  ",
 			(this.options.preserveOrderedListMarkers ? 1 : 0) |
 				(this.options.preserveBackslashEscapes ? 2 : 0) |
 				(this.options.renderLatex === false ? 4 : 0),
 			objectId(this.theme),
-			styleKey,
+			this.defaultTextStyle ? objectId(this.defaultTextStyle) : -1,
 			getCapabilities().images ?? "",
 			getCapabilities().hyperlinks ? 1 : 0,
-		].join("\x00");
+		];
+		// A stream state is never looked up again, so it neither hashes nor stores the whole-message keys.
+		const renderKey = this.streaming
+			? undefined
+			: `${contentKey(this.text)}\x00${contentKey(text)}\x00${this.paddingY}\x00${blockParameters.join("\x00")}`;
 		const selectedRenderCache = this.collectSources ? sourceRenderCache : renderCache;
-		const cachedRender = selectedRenderCache.get(renderKey);
+		const cachedRender = renderKey === undefined ? undefined : selectedRenderCache.get(renderKey);
 		if (cachedRender?.source === this.text && cachedRender.transformed === text) {
 			this.cachedText = this.text;
 			this.cachedWidth = width;
@@ -572,23 +753,16 @@ export class Markdown implements Component {
 		}
 
 		// Parse markdown to HTML-like tokens
-		const parseKey = contentKey(text);
+		const parseKey = this.streaming ? undefined : contentKey(text);
 		const selectedParseCache = this.collectSources ? sourceParseCache : parseCache;
-		const cachedParse = selectedParseCache.get(parseKey);
+		const cachedParse = parseKey === undefined ? undefined : selectedParseCache.get(parseKey);
 		let tokens: Token[];
 		if (cachedParse?.source === text) {
 			tokens = cachedParse.tokens;
 		} else {
-			tokens = this.collectSources
-				? lexWithSources(text, markdownParser.defaults)
-				: markdownParser.lexer(text.replace(/\t/g, "   "));
+			tokens = lexMarkdownTokens(text, { collectSources: this.collectSources });
 			trimPartialClosingFences(tokens);
-			cacheSet(
-				selectedParseCache,
-				parseKey,
-				{ source: text, tokens },
-				this.collectSources ? SOURCE_CACHE_MAX : PARSE_CACHE_MAX,
-			);
+			if (parseKey !== undefined) selectedParseCache.set(parseKey, { source: text, tokens });
 		}
 
 		// Convert tokens to styled terminal output
@@ -598,62 +772,46 @@ export class Markdown implements Component {
 					enclosures: [],
 				})
 			: undefined;
-		const renderedLines: string[] = [];
-
+		// Source-mapped lines are never cached: their ranges point into this message's document. Only blocks before the
+		// last are cached, so a single block needs no key.
+		const blockKey =
+			this.collectSources || tokens.length < 2 ? undefined : blockKeyPrefix(text, tokens, blockParameters);
+		this.growingCodeBlock = this.streaming ? trailingCodeBlock(tokens) : undefined;
+		// Every input of the last block's finished lines besides each line itself. Source-mapped lines are never reused.
+		const background = this.defaultTextStyle?.bgColor;
+		const rowsKey = this.collectSources
+			? undefined
+			: `${width}\x00${contentWidth}\x00${this.paddingX}\x00${objectId(this.theme)}\x00${background ? objectId(background) : -1}`;
+		const contentLines: string[] = [];
 		for (let i = 0; i < tokens.length; i++) {
 			const token = tokens[i];
-			const nextToken = tokens[i + 1];
-			const tokenLines = this.renderToken(token, contentWidth, nextToken?.type);
-			const offset = renderedLines.length;
-			for (const tokenLine of tokenLines) {
-				renderedLines.push(tokenLine);
-			}
-			copyLineSources(tokenLines, renderedLines, offset);
-		}
-
-		// Wrap lines (NO padding, NO background yet)
-		const wrappedLines: string[] = [];
-		for (let row = 0; row < renderedLines.length; row++) {
-			const line = renderedLines[row];
-			const mapping = getLineSources(renderedLines)?.[row];
-			const offset = wrappedLines.length;
-			if (isImageLine(line)) {
-				wrappedLines.push(line);
-			} else {
-				const fragments = this.wrapSource(line, contentWidth, mapping);
-				for (const wrappedLine of fragments) {
-					wrappedLines.push(wrappedLine);
+			const nextTokenType = tokens[i + 1]?.type;
+			// The last block is the one a stream still grows, and the only one whose partial closing fence is trimmed.
+			const key =
+				blockKey !== undefined && nextTokenType !== undefined
+					? `${blockKey}${token.type}\x00${nextTokenType}\x00${token.raw}`
+					: undefined;
+			const cachedLines = key === undefined ? undefined : blockRenderCache.get(key);
+			if (cachedLines !== undefined) {
+				for (const line of cachedLines) {
+					contentLines.push(line);
 				}
-				copyLineSources(fragments, wrappedLines, offset);
-			}
-		}
-		// Add margins and background to each wrapped line
-		const leftMargin = " ".repeat(this.paddingX);
-		const rightMargin = " ".repeat(this.paddingX);
-		const bgFn = this.defaultTextStyle?.bgColor;
-		const contentLines: string[] = [];
-
-		for (const line of wrappedLines) {
-			if (isImageLine(line)) {
-				contentLines.push(line);
 				continue;
 			}
-
-			const lineWithMargins = leftMargin + line + rightMargin;
-
-			if (bgFn) {
-				contentLines.push(applyBackgroundToLine(lineWithMargins, width, bgFn));
-			} else {
-				// No background - just pad to width
-				const visibleLen = visibleWidth(lineWithMargins);
-				const paddingNeeded = Math.max(0, width - visibleLen);
-				contentLines.push(lineWithMargins + " ".repeat(paddingNeeded));
-			}
+			const offset = contentLines.length;
+			this.renderBlock(
+				token,
+				nextTokenType,
+				width,
+				contentWidth,
+				contentLines,
+				nextTokenType === undefined ? rowsKey : undefined,
+			);
+			if (key !== undefined) blockRenderCache.set(key, contentLines.slice(offset));
 		}
 
-		copyLineSources(wrappedLines, contentLines, 0, this.paddingX);
-
 		// Add top/bottom padding (empty lines)
+		const bgFn = this.defaultTextStyle?.bgColor;
 		const emptyLine = " ".repeat(width);
 		const emptyLines: string[] = [];
 		for (let i = 0; i < this.paddingY; i++) {
@@ -711,14 +869,79 @@ export class Markdown implements Component {
 		this.cachedText = this.text;
 		this.cachedWidth = width;
 		this.cachedLines = this.ownSources(result);
-		cacheSet(
-			selectedRenderCache,
-			renderKey,
-			{ source: this.text, transformed: text, lines: result },
-			this.collectSources ? SOURCE_CACHE_MAX : RENDER_CACHE_MAX,
-		);
+		if (renderKey !== undefined) {
+			selectedRenderCache.set(renderKey, { source: this.text, transformed: text, lines: result });
+		}
 
 		return this.cachedLines.length > 0 ? this.cachedLines : [""];
+	}
+
+	/**
+	 * Appends one block's finished lines: rendered at the content width, wrapped, given margins and padded to `width`.
+	 * With `rowsKey`, the key of every other input a finished line depends on, each line the wrap takes on its own is
+	 * finished once: a line the previous call finished under the same key is reused, and this call's lines are kept
+	 * for the next one.
+	 */
+	private renderBlock(
+		token: Token,
+		nextTokenType: string | undefined,
+		width: number,
+		contentWidth: number,
+		contentLines: string[],
+		rowsKey?: string,
+	): void {
+		const renderedLines = this.renderToken(token, contentWidth, nextTokenType);
+		const margin = " ".repeat(this.paddingX);
+		const bgFn = this.defaultTextStyle?.bgColor;
+		// Add margins and background to a wrapped line
+		const finish = (line: string): string => {
+			if (isImageLine(line)) return line;
+			const lineWithMargins = margin + line + margin;
+			if (bgFn) return applyBackgroundToLine(lineWithMargins, width, bgFn);
+			// No background - just pad to width
+			return lineWithMargins + " ".repeat(Math.max(0, width - visibleWidth(lineWithMargins)));
+		};
+
+		if (rowsKey !== undefined) {
+			const previous = this.finishedRows?.key === rowsKey ? this.finishedRows.lines : undefined;
+			const finishedRows: FinishedRows = { key: rowsKey, lines: new Map() };
+			this.finishedRows = finishedRows;
+			for (const row of renderedLines) {
+				if (isImageLine(row)) {
+					contentLines.push(row);
+					continue;
+				}
+				for (const line of splitLinesWithAnsi(row)) {
+					const finished = previous?.get(line) ?? wrapTextWithAnsi(line, contentWidth).map(finish);
+					finishedRows.lines.set(line, finished);
+					for (const finishedLine of finished) contentLines.push(finishedLine);
+				}
+			}
+			return;
+		}
+
+		// Wrap lines (NO padding, NO background yet)
+		const wrappedLines: string[] = [];
+		for (let row = 0; row < renderedLines.length; row++) {
+			const line = renderedLines[row];
+			const mapping = getLineSources(renderedLines)?.[row];
+			const offset = wrappedLines.length;
+			if (isImageLine(line)) {
+				wrappedLines.push(line);
+			} else {
+				const fragments = this.wrapSource(line, contentWidth, mapping);
+				for (const wrappedLine of fragments) {
+					wrappedLines.push(wrappedLine);
+				}
+				copyLineSources(fragments, wrappedLines, offset);
+			}
+		}
+		const firstRow = contentLines.length;
+		for (const line of wrappedLines) {
+			contentLines.push(finish(line));
+		}
+
+		copyLineSources(wrappedLines, contentLines, firstRow, this.paddingX);
 	}
 
 	/** Shared render caches must not make two separate messages one source interval. */
@@ -891,24 +1114,28 @@ export class Markdown implements Component {
 		return new TextEncoder().encode(code).byteLength > MAX_HIGHLIGHT_BYTES;
 	}
 
-	private highlightCodeBlock(code: string, lang: string | undefined): string[] | null {
+	/** A `growing` block's code changes with almost every stream state, so its highlight skips the cache. */
+	private highlightCodeBlock(code: string, lang: string | undefined, growing: boolean): string[] | null {
 		if (!this.theme.highlightCode) return null;
 		if (this.exceedsHighlightCap(code)) return null;
-		const key = `${objectId(this.theme)}\x00${lang ?? ""}\x00${code}`;
-		const cached = highlightCache.get(key);
-		if (cached) {
-			cacheSet(highlightCache, key, cached, HIGHLIGHT_CACHE_MAX);
-			return cached;
-		}
+		const key = growing ? undefined : `${objectId(this.theme)}\x00${lang ?? ""}\x00${code}`;
+		const cached = key === undefined ? undefined : highlightCache.get(key);
+		if (cached) return cached;
 		markdownHighlightCallCount += 1;
 		const highlighted = this.theme.highlightCode(code, lang);
-		cacheSet(highlightCache, key, highlighted, HIGHLIGHT_CACHE_MAX);
+		if (key !== undefined) highlightCache.set(key, highlighted);
 		return highlighted;
 	}
 
-	private renderCodeBlock(lines: string[], code: string, lang: string | undefined, indent: string): void {
+	private renderCodeBlock(
+		lines: string[],
+		code: string,
+		lang: string | undefined,
+		indent: string,
+		growing: boolean,
+	): void {
 		lines.push(this.theme.codeBlockBorder(`\`\`\`${lang || ""}`));
-		const highlightedLines = this.highlightCodeBlock(code, lang);
+		const highlightedLines = this.highlightCodeBlock(code, lang, growing);
 		if (highlightedLines) {
 			for (const hlLine of highlightedLines) {
 				lines.push(`${indent}${hlLine}`);
@@ -1012,7 +1239,7 @@ export class Markdown implements Component {
 
 			case "code": {
 				const indent = this.theme.codeBlockIndent ?? "  ";
-				this.renderCodeBlock(lines, token.text, token.lang, indent);
+				this.renderCodeBlock(lines, token.text, token.lang, indent, token === this.growingCodeBlock);
 				if (source?.text) {
 					const ranges: SourceLine[] = [];
 					let offset = 0;

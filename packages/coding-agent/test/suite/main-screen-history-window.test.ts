@@ -88,6 +88,28 @@ describe("the main screen keeps a bounded history of a huge session", () => {
 		tui.stop();
 	});
 
+	it("keeps the first and last messages in the main screen under an explicit 1,000,000-line history", async () => {
+		// Given: a 10,000-message session and an explicit history size far above the automatic cap
+		process.env.PI_TUI_HISTORY_LINES = "1000000";
+		resetMainScreenHistoryLines();
+		const terminal = new RecordingTerminal();
+		const tui = new TuiMainScreen(terminal);
+		tui.addChild(transcriptOf(MESSAGES));
+		tui.start();
+		tui.renderNow();
+
+		// When: background hydration finishes and the history is published
+		await hydrate();
+		tui.renderNow();
+
+		// Then: the first and the last message are written to the main screen and nothing is left out
+		const output = terminal.output;
+		expect(output).toMatch(/message 0(?!\d)/);
+		expect(output).toMatch(new RegExp(`message ${MESSAGES - 1}(?!\\d)`));
+		expect(output).not.toContain("earlier messages");
+		tui.stop();
+	});
+
 	it("never keeps less than two screens of history", async () => {
 		// Given: a tiny configured history and a tall terminal
 		process.env.PI_TUI_HISTORY_LINES = "5";

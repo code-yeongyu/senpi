@@ -10,7 +10,13 @@ import type { Duplex } from "node:stream";
 import { ClientOccupancy } from "./host-client-occupancy.ts";
 import { type HostLifetimeOwner, hostOwnerGone, readHostOwner, sameHostOwner } from "./host-daemon-state.ts";
 import { type HostActivity, IdleExitDecider, type IdleExitDecision } from "./host-lifecycle-policy.ts";
-import { hostOccupancyHolders, WATCH_HOST_OCCUPANCY } from "./host-observe-request.ts";
+import {
+	type HostReply,
+	hostOccupancyHolders,
+	ObserverCensus,
+	type SessionListingRequest,
+	WATCH_HOST_OCCUPANCY,
+} from "./host-observe-request.ts";
 import { holdIdleExitForSettling, SessionRunActivity } from "./host-run-activity.ts";
 import { startupHandOff } from "./host-startup-beacon.ts";
 import { supervisorLog } from "./host-supervisor-log.ts";
@@ -46,6 +52,7 @@ export class SupervisorActivity {
 	private observerSocket: Duplex | undefined;
 	/** The host's last `host_occupancy` on the current observer connection; undefined until it answers. */
 	private sessionHolders: number | undefined;
+	private readonly census = new ObserverCensus();
 	private readonly options: SupervisorActivityOptions;
 
 	constructor(options: SupervisorActivityOptions) {
@@ -115,7 +122,7 @@ export class SupervisorActivity {
 			this.observerLink.healthy() &&
 			this.runs.busySessions === 0 &&
 			this.runs.settlingSessions === 0 &&
-			this.clients.attachedCount === 0 &&
+			this.clients.occupancy(this.sessionHolders) === 0 &&
 			this.clients.unclassifiedCount === 0
 		);
 	}
@@ -127,6 +134,11 @@ export class SupervisorActivity {
 	stopObserver(): void {
 		this.observerLink.stop();
 		this.observerSocket?.destroy();
+	}
+
+	/** The host's `list_sessions` answer over the observer link, which a drain does not cut (senpi#7132). */
+	listSessions(request: SessionListingRequest): Promise<HostReply | undefined> {
+		return this.census.listSessions(request);
 	}
 
 	private async connectObserver() {
@@ -151,12 +163,14 @@ export class SupervisorActivity {
 		}
 		this.observerSocket = stream;
 		this.sessionHolders = undefined;
+		this.census.attach(stream);
 		attachJsonlLineReader(stream, (line) => this.observeHostEvent(line), { maxLineLength: MAX_RPC_LINE_CHARACTERS });
 		stream.write(`${JSON.stringify({ type: WATCH_HOST_OCCUPANCY, observe: true })}\n`);
 		return {
 			onLost: (handler: () => void) => {
 				const lost = () => {
 					this.sessionHolders = undefined;
+					this.census.detach();
 					handler();
 					this.options.onActivity?.();
 				};
@@ -167,6 +181,7 @@ export class SupervisorActivity {
 	}
 
 	private observeHostEvent(line: string): void {
+		if (this.census.observe(line)) return;
 		const holders = hostOccupancyHolders(line);
 		if (holders !== undefined) {
 			this.sessionHolders = holders;
@@ -266,6 +281,10 @@ export class SupervisorOwner {
 		this.idle.update({ connections: 1, activeTurns: 0 });
 	}
 
+	reclaimable(activity: SupervisorActivity): boolean {
+		return this.gone && this.owner != null && activity.quiescent();
+	}
+
 	async shouldExit(activity: SupervisorActivity): Promise<boolean> {
 		// Also discovers a first owner claimed on an initially unowned generation, without an fs watcher.
 		if (!this.watcher) await this.reload();
@@ -285,7 +304,7 @@ export class SupervisorOwner {
 			this.nextProbeAt = performance.now() + this.probeIntervalMs;
 			this.probeIntervalMs = Math.min(OWNER_PROBE_MAX_INTERVAL_MS, this.probeIntervalMs * 2);
 		}
-		const quiet = this.gone && owner != null && activity.quiescent();
+		const quiet = this.reclaimable(activity);
 		if (this.idle.update({ connections: quiet ? 0 : 1, activeTurns: 0 }) !== "exit") return false;
 		// fs.watch may lag a new owner's atomic write. Its ensure holds a connection until this
 		// publication, so re-read the record AND occupancy before authorizing synchronous shutdown.

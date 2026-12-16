@@ -10,11 +10,10 @@ import {
 	type Part,
 	type ThinkingConfig,
 } from "@google/genai";
-import { isGoogleGeneration4OrLaterModelId } from "../google-thinking-generation.ts";
+import { getGeminiMajorVersion, requiresThoughtSignatureReplay } from "../google-thinking-generation.ts";
 import { clampThinkingLevel } from "../models.ts";
 import type {
 	ImageContent,
-	Message,
 	Model,
 	ProviderNativeContent,
 	StopReason,
@@ -25,6 +24,7 @@ import type {
 	ToolCall,
 	TranscriptContext,
 } from "../types.ts";
+import { usesGoogleThinkingLevel } from "../utils/google-thinking-level.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { normalizeToolCallId } from "../utils/tool-call-id.ts";
@@ -32,14 +32,16 @@ import { collapseSystemMessages, withoutInitialSystemMessage } from "../utils/tr
 import { getJsonSchemaToolParameters, resolveJsonSchemaStrictSampling } from "./constrained-sampling.ts";
 import { transformMessages } from "./transform-messages.ts";
 
+export { usesGoogleThinkingLevel };
+
 type GoogleApiType = "google-generative-ai" | "google-vertex";
 
 /**
  * Thinking level for Gemini 3 models.
  * Mirrors Google's ThinkingLevel enum values.
  */
-export type GoogleApiThinkingLevel = "THINKING_LEVEL_UNSPECIFIED" | "MINIMAL" | "LOW" | "MEDIUM" | "HIGH";
-export type ResolvedGoogleThinkingLevel = Exclude<ThinkingLevel, "xhigh" | "max">;
+export type GoogleApiThinkingLevel = "THINKING_LEVEL_UNSPECIFIED" | "MINIMAL" | "LOW" | "MEDIUM" | "HIGH" | "XHIGH";
+export type ResolvedGoogleThinkingLevel = Exclude<ThinkingLevel, "max">;
 
 const GOOGLE_SDK_THINKING_LEVEL_MAP: Record<GoogleApiThinkingLevel, GoogleSdkThinkingLevel> = {
 	THINKING_LEVEL_UNSPECIFIED: GoogleSdkThinkingLevel.THINKING_LEVEL_UNSPECIFIED,
@@ -47,6 +49,8 @@ const GOOGLE_SDK_THINKING_LEVEL_MAP: Record<GoogleApiThinkingLevel, GoogleSdkThi
 	LOW: GoogleSdkThinkingLevel.LOW,
 	MEDIUM: GoogleSdkThinkingLevel.MEDIUM,
 	HIGH: GoogleSdkThinkingLevel.HIGH,
+	// The pinned @google/genai enum stops at HIGH; its members are the wire strings, so send XHIGH verbatim.
+	XHIGH: "XHIGH" as GoogleSdkThinkingLevel,
 };
 
 /** Resolve a supported pi level or model-specific Google mapping to a standard Google level. */
@@ -61,32 +65,13 @@ export function resolveGoogleThinkingLevel<T extends GoogleApiType>(
 		case "low":
 		case "medium":
 		case "high":
+		case "xhigh":
 			return resolvedLevel;
 		default:
 			throw new Error(
 				`Unsupported Google thinking level mapping for ${model.provider}/${model.id}: ${level} -> ${String(mapped)}`,
 			);
 	}
-}
-
-/**
- * Whether this model uses Gemini's discrete `thinkingLevel` control instead of
- * the token-based `thinkingBudget` control. Supported levels come from the
- * model's `thinkingLevelMap`; this only selects the Google wire format.
- */
-export function usesGoogleThinkingLevel<T extends GoogleApiType>(model: Model<T>): boolean {
-	const id = model.id.toLowerCase();
-	return (
-		// Match Gemini 3 Pro/Flash IDs with or without a minor version, such as
-		// gemini-3-flash-preview, gemini-3.1-pro-preview, and gemini-3.8-flash.
-		/gemini-3(?:\.\d+)?-(?:pro|flash)/.test(id) ||
-		// Generation 4 and later only accept discrete levels; a budget is rejected with HTTP 400 (senpi#3292).
-		isGoogleGeneration4OrLaterModelId(id) ||
-		id === "gemini-flash-latest" ||
-		id === "gemini-flash-lite-latest" ||
-		// Match both hosted Gemma 4 naming forms: gemma-4-* and gemma4-*.
-		/gemma-?4/.test(id)
-	);
 }
 
 export function toGoogleThinkingLevel(level: ResolvedGoogleThinkingLevel): GoogleApiThinkingLevel {
@@ -99,6 +84,8 @@ export function toGoogleThinkingLevel(level: ResolvedGoogleThinkingLevel): Googl
 			return "MEDIUM";
 		case "high":
 			return "HIGH";
+		case "xhigh":
+			return "XHIGH";
 	}
 }
 
@@ -179,21 +166,14 @@ export function requiresToolCallId(modelId: string): boolean {
 }
 
 /**
- * Gemini 3+ strictly validates replayed tool calls: the first functionCall part of every step
- * in the current turn must carry the thoughtSignature the model returned, or the API answers
- * 400 "Function call is missing a thought_signature in functionCall parts" (Vertex and AI
- * Studio both; enforced even at MINIMAL thinking). See:
- * https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures
+ * Vertex's Gemini 3+ parser rejects a user turn whose functionResponse parts are followed by any
+ * other part in the same turn, misreporting the request as "Requests ending with a model turn are
+ * not supported" even though it ends on a user turn (senpi#3633). Gemini 2 and earlier accept
+ * either order, so merged user turns are reordered only for the generations that reject this shape.
  */
-function requiresThoughtSignatureReplay(modelId: string): boolean {
+function requiresFunctionResponseTrailingOrder(modelId: string): boolean {
 	const geminiMajorVersion = getGeminiMajorVersion(modelId);
 	return geminiMajorVersion !== undefined && geminiMajorVersion >= 3;
-}
-
-function getGeminiMajorVersion(modelId: string): number | undefined {
-	const match = modelId.toLowerCase().match(/^gemini(?:-live)?-(\d+)/);
-	if (!match) return undefined;
-	return Number.parseInt(match[1], 10);
 }
 
 function supportsMultimodalFunctionResponse(modelId: string): boolean {
@@ -220,23 +200,6 @@ function appendContent(contents: Content[], content: Content): void {
 	contents.push(content);
 }
 
-// The current turn starts after the last user message that carries content. An image-only
-// user message (a pasted screenshot with no caption) starts a new turn exactly like a text
-// prompt does: assistant steps after it are current-turn steps. Empty user messages carry
-// no content and never act as the boundary.
-function findLastUserContentMessageIndex(messages: Message[]): number {
-	for (let i = messages.length - 1; i >= 0; i--) {
-		const msg = messages[i];
-		if (msg.role !== "user") continue;
-		if (typeof msg.content === "string") {
-			if (msg.content.trim().length > 0) return i;
-		} else if (msg.content.some((item) => (item.type === "text" ? item.text.trim().length > 0 : true))) {
-			return i;
-		}
-	}
-	return -1;
-}
-
 /**
  * Convert internal messages to Gemini Content[] format.
  */
@@ -259,8 +222,6 @@ export function convertMessages<T extends GoogleApiType>(
 	const transformedMessages = transformMessages(conversation, model, normalizeId, {
 		preserveThinking: options.preserveThinking,
 	});
-
-	const lastUserContentIndex = findLastUserContentMessageIndex(transformedMessages);
 
 	for (let msgIndex = 0; msgIndex < transformedMessages.length; msgIndex++) {
 		const msg = transformedMessages[msgIndex];
@@ -294,20 +255,17 @@ export function convertMessages<T extends GoogleApiType>(
 			// Check if message is from same provider and model - only then keep thinking blocks
 			const isSameProviderAndModel = msg.provider === model.provider && msg.model === model.id;
 
-			// Strict validation (requiring a thoughtSignature on the first functionCall part) applies
-			// to the current turn — assistant steps after the last user message carrying content.
-			// Earlier turns preserve structured function calls. In the current turn, if the first
-			// toolCall block lacks a valid signature, the whole step is replayed as text, because
-			// the documented skip_thought_signature_validator sentinel is rejected by Vertex (pi-mono #4032)
-			// and an unsigned functionCall part is a hard 400 on Gemini 3+.
-			const isCurrentTurn = msgIndex > lastUserContentIndex;
+			// Gemini 3+ strict-validates thought signatures on historical as well as current turns.
+			// If the first toolCall block lacks a valid signature from this exact provider and model,
+			// replay the whole step as text. The skip_thought_signature_validator sentinel is rejected
+			// by Vertex (pi-mono #4032), while text replay works on both Google provider paths and
+			// avoids emitting unsigned functionCall parts after a cross-model switch or session resume.
 			const firstToolCall = msg.content.find((b): b is ToolCall => b.type === "toolCall");
 			const hasValidFirstSignature =
 				firstToolCall !== undefined &&
 				resolveThoughtSignature(isSameProviderAndModel, firstToolCall.thoughtSignature) !== undefined;
 
-			const replayUnsignedToolCallsAsText =
-				requiresThoughtSignatureReplay(model.id) && isCurrentTurn && !hasValidFirstSignature;
+			const replayUnsignedToolCallsAsText = requiresThoughtSignatureReplay(model.id) && !hasValidFirstSignature;
 
 			for (const block of msg.content) {
 				if (block.type === "text") {
@@ -343,10 +301,11 @@ export function convertMessages<T extends GoogleApiType>(
 					}
 				} else if (block.type === "toolCall") {
 					if (replayUnsignedToolCallsAsText) {
+						// Describe a past action without modeling a tool invocation in assistant prose.
 						textToolCallIds.add(block.id);
 						parts.push({
 							text: sanitizeSurrogates(
-								`[Tool Call: ${block.name} (id: ${block.id})]\nArguments: ${JSON.stringify(block.arguments ?? {}, null, 2)}`,
+								`Previously used ${block.name} (id: ${block.id}) with input ${JSON.stringify(block.arguments ?? {})}.`,
 							),
 						});
 					} else {
@@ -446,6 +405,17 @@ export function convertMessages<T extends GoogleApiType>(
 					parts: [{ text: "Tool result image:" }, ...imageParts],
 				});
 			}
+		}
+	}
+
+	// Gemini 3+ requires functionResponse parts to be last in a user turn. Reordering a merged
+	// turn can cost a prefix-cache hit, but sending trailing text or inlineData returns a 400.
+	if (requiresFunctionResponseTrailingOrder(model.id)) {
+		for (const content of contents) {
+			if (content.role !== "user" || !content.parts) continue;
+			const functionResponses = content.parts.filter((part) => part.functionResponse !== undefined);
+			if (functionResponses.length === 0) continue;
+			content.parts = [...content.parts.filter((part) => part.functionResponse === undefined), ...functionResponses];
 		}
 	}
 

@@ -11,7 +11,8 @@ import { connect, isQuestionFrame, openSession, readFixtureLog, teardown } from 
 import { messageText } from "./lib/rpc-socket-client.mjs";
 
 const FRAMED = /^\[Answer to question /;
-const TIMEOUT_MARKER = "(사용자가 답변을 안하고 timeout 으로 종료됨)";
+const TIMEOUT_MARKER =
+	"The user did not answer within 1 minute.\nContinue the work to completion on your best judgment; do not ask this question again this turn.";
 
 export async function runAsyncTimeout(report) {
 	const sandbox = makeSandbox("async");
@@ -67,11 +68,18 @@ export async function runAsyncTimeout(report) {
 			(message) => message.type === "message_end" && message.message?.role === "user" && FRAMED.test(messageText(message.message)),
 			markAsk1,
 		);
+		// #2920: the answer frame references the user's own words in separate text blocks.
+		const commentLabel = `[The user's comment for question ${accepted.details.requestId}]`;
 		report.check("answer-framed-once-text", {
-			expected: {
-				text: `[Answer to question ${accepted.details.requestId}]\nThe user responded: embedded is fine\nDatabase: SQLite\nUnanswered: Deploy`,
-			},
-			actual: { text: messageText(answerMessage.message) },
+			expected: [
+				{
+					type: "text",
+					text: `[Answer to question ${accepted.details.requestId}]\nThe user responded: (see ${commentLabel} below)\nDatabase: SQLite\nUnanswered: Deploy`,
+				},
+				{ type: "text", text: commentLabel },
+				{ type: "text", text: "embedded is fine" },
+			],
+			actual: answerMessage.message.content,
 		});
 		await a.waitFor((message) => message.type === "agent_settled", markAsk1);
 
@@ -97,11 +105,8 @@ export async function runAsyncTimeout(report) {
 			20_000,
 		);
 		report.check("timeout-notice-delivered", {
-			expected: { containsMarker: true, mentionsMinutes: true },
-			actual: {
-				containsMarker: messageText(timeoutMessage.message).includes(TIMEOUT_MARKER),
-				mentionsMinutes: messageText(timeoutMessage.message).includes("did not answer within 1 minutes"),
-			},
+			expected: { text: `[Answer to question ${frame2.requestId}]\n${TIMEOUT_MARKER}` },
+			actual: { text: messageText(timeoutMessage.message) },
 		});
 
 		const messages = await a.request({ type: "get_messages", sessionId });

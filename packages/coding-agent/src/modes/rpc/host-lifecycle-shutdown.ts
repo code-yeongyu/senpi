@@ -22,12 +22,11 @@ import {
 	readStopIntent,
 	writeStopIntent,
 } from "./host-stop-intent.ts";
+import { describeSupervisorShutdown, publishHostShutdownReason } from "./host-shutdown-reason.ts";
 import { errorMessage, supervisorLog, writeStderrLine } from "./host-supervisor-log.ts";
 import type { RpcPublicEndpoint } from "./rpc-public-key.ts";
 import { closeShieldedEndpoint, unlinkOwnedEndpoint } from "./host-endpoint-owner.ts";
 import type { SocketFileIdentity } from "./socket-ownership.ts";
-
-export { CHILD_STOP_TIMEOUT_MS } from "./host-stop-intent.ts";
 
 /** Win32 named-pipe shutdown can leave supervisor handles live after close starts. */
 const WINDOWS_SUPERVISOR_SHUTDOWN_HARD_EXIT_MS = 2_000;
@@ -70,14 +69,20 @@ export function supervisorSender(instanceId: string): HostStopSender {
 	return { pid: process.pid, kind: "supervisor", generation: instanceId };
 }
 
-export function childExited(child: ChildProcess): boolean {
+function childExited(child: ChildProcess): boolean {
 	return child.exitCode !== null || child.signalCode !== null;
 }
 
 export async function performShutdown(context: SupervisorShutdown, reason: string, exitCode: number): Promise<never> {
 	const { state, child } = context;
+	const draining = context.drain.active;
 	state.shuttingDown = true;
 	state.shutdownReason = reason;
+	// senpi#7806: on record for the embedder before any teardown step can fail or exit. Only a signal reads the intent.
+	const intent = reason.startsWith("signal:")
+		? await readStopIntent(context.generation).catch(() => undefined)
+		: undefined;
+	publishHostShutdownReason(describeSupervisorShutdown(reason, exitCode, { draining, intent, pid: process.pid }));
 	context.admission.stop();
 	let childStopStarted = false;
 	let hardExit: ReturnType<typeof setTimeout> | undefined;
@@ -167,12 +172,16 @@ async function stopChild(context: SupervisorShutdown, reason: string): Promise<v
 		termAttempted = true;
 		if (provenGone(context, await signalProvenChild(child, identity, "SIGTERM"))) return;
 		if (await waitForChildExit(child, CHILD_STOP_TIMEOUT_MS)) return;
-		const stallWaitMs = await waitOutStalledChild({
-			child,
-			generation,
-			signalledAt,
-			waitForExit: waitForChildExit,
-		});
+		// An owner's stop wants the turn ended: it does not wait out a stalled child (senpi#7811).
+		const stallWaitMs =
+			intent.immediate === true
+				? 0
+				: await waitOutStalledChild({
+						child,
+						generation,
+						signalledAt,
+						waitForExit: waitForChildExit,
+					});
 		if (childExited(child)) return;
 		if (stallWaitMs > 0) {
 			const escalated = { ...intent, reason: `${intent.reason}; escalated_after_stall_wait=${stallWaitMs}` };
@@ -230,7 +239,7 @@ async function reapChildAfterFailure(context: SupervisorShutdown, termAttempted 
 		throw new Error(`host child pid ${pid} exit unobserved ${CHILD_KILL_EXIT_TIMEOUT_MS}ms after recovery SIGKILL`);
 }
 
-export function waitForChildExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
+function waitForChildExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
 	if (childExited(child)) return Promise.resolve(true);
 	return new Promise((resolve) => {
 		const timer = setTimeout(() => {
@@ -246,19 +255,22 @@ export function waitForChildExit(child: ChildProcess, timeoutMs: number): Promis
 }
 
 /**
- * External stop (ensureHost replacement, tests, QA) must clean up like idle exit; SIGUSR1 is the
- * gentler request - finish what you are doing and leave - that a generation handoff and
- * `stopHost({ drain: true })` both send to a host from before the drain request. It exists on POSIX
- * only: on win32 the drain arrives as a drain request (host-stop-intent.ts), never as a signal.
+ * External stop (ensureHost replacement, tests, QA) must clean up like idle exit. SIGUSR1 used to be the gentler
+ * request - finish what you are doing and leave - and any process of the same user could send it, so a requester the
+ * host had refused could drain it anyway (senpi#7044). It is no longer a drain request: a drain arrives as a drain
+ * request (host-stop-intent.ts), written by `host stop --drain` or by this generation's own host for a handoff it
+ * admitted. The signal keeps a handler only because its default disposition would terminate the supervisor.
  */
-export function registerSupervisorSignals(
-	shutdown: (reason: string, exitCode: number) => Promise<never>,
-	drain: () => void,
-): void {
+export function registerSupervisorSignals(shutdown: (reason: string, exitCode: number) => Promise<never>): void {
 	for (const signal of process.platform === "win32" ? (["SIGTERM"] as const) : (["SIGTERM", "SIGHUP"] as const)) {
 		process.on(signal, () => {
 			void shutdown(`signal:${signal}`, signal === "SIGHUP" ? 129 : 143);
 		});
 	}
-	if (process.platform !== "win32") process.on("SIGUSR1", drain);
+	if (process.platform === "win32") return;
+	process.on("SIGUSR1", () => {
+		supervisorLog(
+			"ignored SIGUSR1: a drain is requested, not signalled (a handoff is admitted by the host); still serving",
+		);
+	});
 }

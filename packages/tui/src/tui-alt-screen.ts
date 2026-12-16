@@ -5,6 +5,7 @@ import {
 	getAltScreenSearchMatchKey,
 } from "./alt-screen-search.ts";
 import { AltScreenFlashContainer } from "./components/alt-screen-flash.ts";
+import { writeClipboardOsc52 } from "./clipboard.ts";
 import { ScrollView } from "./components/scroll-view.ts";
 import { getKeybindings } from "./keybindings.ts";
 import { isKeyRelease } from "./keys.ts";
@@ -38,8 +39,10 @@ import {
 	CURSOR_MARKER,
 	compositeTuiLine,
 	dispatchMouseEvent,
+	leavesDefaultState,
 	type OverlayHandle,
 	retargetMouseEvent,
+	rowFromDefaultState,
 	TuiBase,
 	type TuiMouseButton,
 	type TuiMouseDispatchResult,
@@ -207,6 +210,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private lastDocument: string[] = [];
 	private previousScreenWidth = 0;
 	private previousScreenHeight = 0;
+	/** Cursor position sequence and visibility the last written frame left the terminal in; undefined when unknown. */
+	#cursorPosition: string | undefined;
+	#cursorVisible: boolean | undefined;
 	private layoutRoot: Component | undefined;
 	private currentLayout: LayoutFrame | undefined;
 	private readonly implicitDocument: Component;
@@ -310,6 +316,21 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	/** Copy the active fullscreen text selection, if any, using the configured selection clipboard path. */
 	async copyActiveSelectionToClipboard(): Promise<boolean> {
 		return this.copySelectionToClipboard();
+	}
+
+	/**
+	 * Rows of `scrollView`'s content this screen reads beyond what its viewport shows: every row while the search is open
+	 * (it scans the whole document), the selected rows while a selection spans them, else none. A component that keeps
+	 * only the rows near the viewport real (the coding agent's transcript) keeps these real as well, so search and copy
+	 * see the same text as before. Rows are content rows: a container inside the content learns its own first row from
+	 * `claimFrameRow`, since the layout renders a scroll view's content at frame row 0.
+	 */
+	contentRowsInUse(scrollView: ScrollView): "all" | { readonly top: number; readonly bottom: number } | undefined {
+		if (this.activeSearch) return "all";
+		const anchor = this.selectionAnchor;
+		const focus = this.selectionFocus;
+		if (anchor?.scrollView !== scrollView || focus?.scrollView !== scrollView) return undefined;
+		return { top: Math.min(anchor.row, focus.row), bottom: Math.max(anchor.row, focus.row) + 1 };
 	}
 
 	/** The lines of the last rendered frame, one per terminal row, as written to the terminal. */
@@ -477,6 +498,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.previousScreenWidth = 0;
 		this.previousScreenHeight = 0;
 		this.currentLayout = undefined;
+		this.#cursorPosition = undefined;
+		this.#cursorVisible = undefined;
 	}
 
 	scrollBy(lines: number): void {
@@ -1457,7 +1480,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			);
 			return ok;
 		}
-		this.terminal.write(`\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`);
+		writeClipboardOsc52(text, { write: (data) => this.terminal.write(data) });
 		this.flash("Copied!");
 		return true;
 	}
@@ -1689,7 +1712,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				? this.prepareKittyScreen(screen)
 				: { lines: screen, evictedImageDeletion: "" };
 
-		let buffer = BEGIN_SYNCHRONIZED_OUTPUT;
+		let buffer = "";
 		if (fullRedraw) {
 			this.fullRedrawCount += 1;
 			const clearImages =
@@ -1718,19 +1741,34 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			}
 		}
 
+		// The first written row starts from whatever state the terminal is in and keeps its whole segment reset; a later
+		// row starts from the default state its predecessor left, so it drops the part of the reset that changes nothing.
+		let defaultState = false;
 		for (let row = 0; row < height; row++) {
 			if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
-			buffer += `\x1b[${row + 1};1H${clearRowsBeforeKittyImages ? "" : "\x1b[2K"}${preparedKittyScreen.lines[row] ?? ""}`;
+			const line = preparedKittyScreen.lines[row] ?? "";
+			buffer += `\x1b[${row + 1};1H${clearRowsBeforeKittyImages ? "" : "\x1b[2K"}${defaultState ? rowFromDefaultState(line) : line}`;
+			defaultState = leavesDefaultState(line, defaultState);
 		}
 
+		// Anything written above moved the cursor; with nothing written it is still where the last frame put it.
+		const wroteCells = buffer.length > 0;
 		if (cursorPos) {
-			buffer += `\x1b[${cursorPos.row + 1};${Math.min(width, cursorPos.col) + 1}H`;
-			buffer += this.getShowHardwareCursor() ? "\x1b[?25h" : "\x1b[?25l";
-		} else {
-			buffer += "\x1b[?25l";
+			const position = `\x1b[${cursorPos.row + 1};${Math.min(width, cursorPos.col) + 1}H`;
+			if (wroteCells || this.#cursorPosition !== position) buffer += position;
+			this.#cursorPosition = position;
+		} else if (wroteCells) {
+			this.#cursorPosition = undefined;
 		}
-		buffer += END_SYNCHRONIZED_OUTPUT;
-		this.terminal.write(buffer);
+		const cursorVisible = cursorPos !== null && this.getShowHardwareCursor();
+		if (this.#cursorVisible !== cursorVisible) {
+			buffer += cursorVisible ? "\x1b[?25h" : "\x1b[?25l";
+			this.#cursorVisible = cursorVisible;
+		}
+		// A frame that changes no cell, cursor position or visibility writes nothing: terminals present every
+		// synchronized update, even an empty one. A written frame also carries a pending window title.
+		if (buffer.length > 0)
+			this.terminal.write(BEGIN_SYNCHRONIZED_OUTPUT + buffer + this.takePendingTitle() + END_SYNCHRONIZED_OUTPUT);
 
 		this.previousScreen = screen;
 		this.previousScreenWidth = width;

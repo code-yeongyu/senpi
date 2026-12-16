@@ -5,14 +5,17 @@ import { createConnection, createServer, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HostAdmission } from "../../src/modes/rpc/host-admission.ts";
+import { HostAdmission, type HostSessionCensus } from "../../src/modes/rpc/host-admission.ts";
 import { ClientOccupancy } from "../../src/modes/rpc/host-client-occupancy.ts";
 import { closeServer, createPublicProxy, listen } from "../../src/modes/rpc/host-lifecycle-proxy.ts";
+import { HOST_EXIT_REFUSED } from "../../src/modes/rpc/host-outcome.ts";
+import { mapError } from "../../src/modes/rpc/host-session-errors.ts";
+import { RpcCommandError } from "../../src/modes/rpc/rpc-command-error.ts";
 import { attachJsonlLineReader, MAX_RPC_LINE_CHARACTERS } from "../../src/modes/rpc/jsonl.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
 
-async function proxy(holdOpen = false, publicSecret?: Buffer) {
+async function proxy(holdOpen = false, publicSecret?: Buffer, census?: HostSessionCensus) {
 	const dir = await mkdtemp(join(tmpdir(), "admit-"));
 	const peers: Socket[] = [];
 	const internalLines: string[] = [];
@@ -31,12 +34,15 @@ async function proxy(holdOpen = false, publicSecret?: Buffer) {
 		});
 	});
 	await listen(internal, internalPath);
-	const admission = new HostAdmission({
-		protocolVersion: 1,
-		serverVersion: "fixture",
-		capabilities: [],
-		instanceId: "proxy",
-	});
+	const admission = new HostAdmission(
+		{
+			protocolVersion: 1,
+			serverVersion: "fixture",
+			capabilities: [],
+			instanceId: "proxy",
+		},
+		census,
+	);
 	const clients = new ClientOccupancy(() => {});
 	const server = createPublicProxy({
 		internalSocket: internalPath,
@@ -74,6 +80,7 @@ async function proxy(holdOpen = false, publicSecret?: Buffer) {
 		client,
 		internalLines,
 		admission,
+		replies,
 		take,
 		publicPeers,
 		peers,
@@ -113,6 +120,30 @@ describe.skipIf(process.platform === "win32")("supervisor admission framing", ()
 		expect(records).toMatchObject([{ type: "session_closed", reason: "handoff_parked" }]);
 		expect(close).toEqual([false]);
 		expect(p.server.listening).toBe(true);
+	});
+
+	// senpi#8634: child exit can be observed before the proxy reads the child's final bytes.
+	it("forwards the park record before supervisor teardown even when the child finishes first", async () => {
+		const p = await proxy();
+		const opened = p.take(1);
+		p.client.write('{"id":"open","type":"open_session"}\n');
+		await opened;
+		p.admission.stop();
+		const settled = p.take(1);
+		p.peers[0].write('{"type":"agent_settled","sessionId":"s"}\n');
+		expect(await settled).toMatchObject([{ type: "agent_settled" }]);
+
+		const signal = AbortSignal.timeout(5_000);
+		const closed = once(p.client, "close", { signal });
+		const finished = once(p.peers[0], "finish", { signal });
+		p.peers[0].end('{"type":"session_closed","sessionId":"s","reason":"handoff_parked"}\n');
+		await finished;
+		p.peers[0].destroy();
+		// performShutdown runs these two steps after reaping the child.
+		await p.admission.flush();
+		p.clients.destroyAll();
+		await closed;
+		expect(p.replies).toEqual([{ type: "session_closed", sessionId: "s", reason: "handoff_parked" }]);
 	});
 
 	it("does not let a late accept pin server close after client teardown", async () => {
@@ -213,6 +244,50 @@ describe.skipIf(process.platform === "win32")("supervisor admission framing", ()
 		]);
 	});
 
+	// senpi#7132: a client accepted after the stop has no hop; the census answers its listing, nothing else gets through.
+	it("answers a late client's list_sessions from the census and refuses everything else", async () => {
+		const asked: unknown[] = [];
+		let answer: Record<string, unknown> | undefined = {
+			type: "response",
+			id: "census-1",
+			command: "list_sessions",
+			success: true,
+			data: { sessions: [{ sessionId: "live" }] },
+		};
+		const p = await proxy(false, undefined, async (request) => {
+			asked.push(request);
+			return answer;
+		});
+		p.admission.stop();
+		const late = createConnection(p.publicPath);
+		const replies: Record<string, unknown>[] = [];
+		attachJsonlLineReader(late, (line) => {
+			replies.push(JSON.parse(line));
+			late.emit("reply");
+		});
+		cleanups.push(async () => {
+			late.destroy();
+		});
+		await once(late, "connect");
+		const take = async (count: number) => {
+			const signal = AbortSignal.timeout(5_000);
+			while (replies.length < count) await once(late, "reply", { signal });
+			return replies.splice(0, count);
+		};
+		late.write(
+			'{"id":"list","type":"list_sessions","include_workers":true,"hold_host":true}\n{"id":"prompt","type":"prompt"}\n',
+		);
+		expect(await take(2)).toMatchObject([
+			{ id: "list", command: "list_sessions", success: true, data: { sessions: [{ sessionId: "live" }] } },
+			{ id: "prompt", errorCode: "host_stopping" },
+		]);
+		expect(asked).toEqual([{ id: "list", type: "list_sessions", include_workers: true, hold_host: true }]);
+		answer = undefined;
+		late.write('{"id":"unanswered","type":"list_sessions"}\n');
+		expect(await take(1)).toMatchObject([{ id: "unanswered", errorCode: "host_stopping" }]);
+		expect(p.internalLines).toEqual([]);
+	});
+
 	it("keeps whole response records when stopping races outbound backpressure", async () => {
 		const p = await proxy();
 		let blocked!: () => void;
@@ -275,6 +350,33 @@ describe.skipIf(process.platform === "win32")("a failed connection to the host",
 		const lines = stderr.split("\n").filter((line) => line.startsWith("senpi rpc host supervisor:"));
 		expect(lines).toHaveLength(1);
 		expect(lines[0]).toContain("connection to the host failed");
+	});
+
+	// senpi#7168: a host that is alive but answered its hop host_busy must not read as gone to the public client.
+	it("refuses every client with a retryable host_busy when the host answers its hop busy", async () => {
+		const child = spawn(process.execPath, [fixture, "busy"], { stdio: ["ignore", "pipe", "pipe"] });
+		let stdout = "";
+		child.stdout.on("data", (chunk) => (stdout += chunk));
+		const [code] = await once(child, "close");
+
+		expect(code).toBe(0);
+		const replies = stdout
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line));
+		expect(replies).toMatchObject(
+			["open-1", "open-2"].map((id) => ({
+				id,
+				success: false,
+				errorCode: "host_busy",
+				errorData: { reason: "internal_connection_busy", retry_after_ms: 2000 },
+			})),
+		);
+		const reply = replies[0];
+		expect(mapError(new RpcCommandError(reply.error, reply.errorCode, reply.errorData), "s")).toMatchObject({
+			exitCode: HOST_EXIT_REFUSED,
+			payload: { action: "refuse", reason: "host_busy", data: { retry_after_ms: 2000 } },
+		});
 	});
 });
 

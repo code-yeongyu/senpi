@@ -1,5 +1,6 @@
+import { TICKER_GRID_MS } from "@code-yeongyu/senpi";
 import { describe, expect, it, vi } from "vitest";
-import { renderEvalResult } from "../src/tool/render.ts";
+import { type EvalRenderComponent, renderEvalResult } from "../src/tool/render.ts";
 import type { EvalCellResult, EvalToolDetails } from "../src/tool/types.ts";
 import { evalResult, renderLines, resultContext, stripAnsi } from "./eval-render-fixtures.ts";
 
@@ -24,15 +25,25 @@ function detailsWithCell(cell: Partial<EvalCellResult>): EvalToolDetails {
 	};
 }
 
-function headerFor(details: EvalToolDetails, now?: number): string {
-	const rendered = renderLines(
-		renderEvalResult(
-			evalResult(details, "running"),
-			{ expanded: false, isPartial: true },
-			undefined,
-			resultContext(now === undefined ? {} : { now }),
-		),
+/** Re-renders a row as settled, which stops the repaint ticker its live cell armed on the shared clock. */
+function settle(component: EvalRenderComponent): void {
+	renderEvalResult(
+		evalResult(detailsWithCell({ status: "complete", durationMs: 0 }), "done"),
+		{ expanded: false, isPartial: false },
+		undefined,
+		resultContext({ lastComponent: component }),
 	);
+}
+
+function headerFor(details: EvalToolDetails, now?: number): string {
+	const component = renderEvalResult(
+		evalResult(details, "running"),
+		{ expanded: false, isPartial: true },
+		undefined,
+		resultContext(now === undefined ? {} : { now }),
+	);
+	const rendered = renderLines(component);
+	settle(component);
 	return stripAnsi(rendered[0] ?? "");
 }
 
@@ -91,6 +102,7 @@ describe("eval renderer live elapsed time", () => {
 describe("eval renderer live elapsed repaint", () => {
 	it("schedules animation repaints while the cell is non-terminal", () => {
 		vi.useFakeTimers();
+		vi.setSystemTime(STARTED_AT);
 		try {
 			const invalidate = vi.fn();
 			const details = detailsWithCell({ status: "running", startedAt: STARTED_AT, durationMs: 0 });
@@ -103,11 +115,13 @@ describe("eval renderer live elapsed repaint", () => {
 			);
 			component.render(80);
 
+			// One repaint per 100 ms frame of the cell's elapsed time, each within one shared-clock grid tick of it.
 			expect(invalidate).not.toHaveBeenCalled();
-			vi.advanceTimersByTime(1_000);
+			vi.advanceTimersByTime(1_000 + TICKER_GRID_MS);
 			expect(invalidate).toHaveBeenCalledTimes(10);
 			vi.advanceTimersByTime(2_000);
 			expect(invalidate).toHaveBeenCalledTimes(30);
+			settle(component);
 		} finally {
 			vi.useRealTimers();
 		}
