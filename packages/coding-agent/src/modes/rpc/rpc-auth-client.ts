@@ -15,7 +15,12 @@ import {
 	rpcProofMatches,
 } from "./rpc-auth-proof.ts";
 import { readRpcKeyRecord } from "./rpc-public-key.ts";
-import { SOCKET_HANDSHAKE_TIMEOUT_MS } from "./socket-transport.ts";
+import {
+	readSocketSecret,
+	resolveSocketTransportAddress,
+	SOCKET_HANDSHAKE_TIMEOUT_MS,
+	socketSecretPath,
+} from "./socket-transport.ts";
 
 export interface RpcKeyOptions {
 	/** Credential lookup only; never selects the session's configuration profile. */
@@ -47,7 +52,7 @@ export async function connectAuthenticatedRpcSocket(
 ): Promise<{ readonly socket: Socket; readonly protocol: Readonly<Record<string, unknown>> }> {
 	const deadline = Date.now() + timeoutMs;
 	for (let attempt = 0; ; attempt++) {
-		const socket = createConnection(path);
+		const socket = createConnection(await transportAddress(path));
 		// A failed attempt is destroyed below; an error its queued write reports later (Bun does, for a missing
 		// socket) must not surface as an uncaught event. The listener goes once the socket is handed over.
 		let earlyError: Error | undefined;
@@ -86,6 +91,15 @@ export async function connectAuthenticatedRpcSocket(
 			throw failure;
 		}
 	}
+}
+
+/**
+ * A Windows endpoint's pipe name is derived from the secret beside it: the client reads the secret to find the pipe,
+ * and never writes it (senpi#7571).
+ */
+async function transportAddress(path: string): Promise<string> {
+	if (process.platform !== "win32") return path;
+	return resolveSocketTransportAddress(path, "win32", await readSocketSecret(socketSecretPath(path)));
 }
 
 async function authenticate(
@@ -161,7 +175,12 @@ async function authenticate(
 		const data = authRecord(response.data);
 		if (expectedLaunchId !== undefined && authRecord(data?.auth)?.launch_id !== expectedLaunchId)
 			throw new RpcEndpointAuthError("host_identity_unproven", path);
-		if (data?.auth === undefined) return response;
+		if (data?.auth === undefined) {
+			// A pipe name proves nothing about who serves it, so a Windows host must prove its launch (senpi#7571). A POSIX
+			// host without the challenge predates it, and its socket sits in the owner-only agent directory.
+			if (process.platform === "win32") throw new RpcEndpointAuthError("host_identity_unproven", path);
+			return response;
+		}
 		const auth = authRecord(data.auth);
 		if (
 			typeof auth?.launch_id !== "string" ||

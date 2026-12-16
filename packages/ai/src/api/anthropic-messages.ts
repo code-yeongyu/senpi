@@ -1315,7 +1315,11 @@ async function primeAnthropicResponse(
 		},
 		{ highWaterMark: 0 },
 	);
-	const primed = new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+	const primed = new Response(body, {
+		status: response.status,
+		statusText: response.statusText,
+		headers: response.headers,
+	});
 	responsesReportingOwnActivity.add(primed);
 	return primed;
 }

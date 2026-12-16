@@ -286,11 +286,18 @@ describe("the fullscreen transcript keeps only the rows near its viewport", () =
 		return { tui, transcript };
 	}
 
-	async function settle(tui: TuiAltScreen): Promise<void> {
-		tui.renderNow();
+	/** Three frames around a hydration pause; returns the screen of each. */
+	async function settle(tui: TuiAltScreen): Promise<string[][]> {
+		const screens: string[][] = [];
+		const frame = (): void => {
+			tui.renderNow();
+			screens.push(tui.getScreenLines());
+		};
+		frame();
 		await ticks(50);
-		tui.renderNow();
-		tui.renderNow();
+		frame();
+		frame();
+		return screens;
 	}
 
 	it("paints the same screen at the end and at the top while far rows keep no rendered lines", async () => {
@@ -301,11 +308,11 @@ describe("the fullscreen transcript keeps only the rows near its viewport", () =
 		reference.tui.start();
 		try {
 			// When: both show the end of the transcript
-			await settle(windowed.tui);
-			await settle(reference.tui);
+			const windowedEnd = await settle(windowed.tui);
+			const referenceEnd = await settle(reference.tui);
 
-			// Then: the screens are identical, and the rows far above the viewport hold no rendered lines
-			expect(windowed.tui.getScreenLines()).toStrictEqual(reference.tui.getScreenLines());
+			// Then: every frame's screen is identical, and the rows far above the viewport hold no rendered lines
+			expect(windowedEnd).toStrictEqual(referenceEnd);
 			const kept = windowed.transcript.transcriptFigures().retainedLines ?? 0;
 			const all = reference.transcript.transcriptFigures().retainedLines ?? 0;
 			expect(all).toBe(1200);
@@ -314,13 +321,13 @@ describe("the fullscreen transcript keeps only the rows near its viewport", () =
 			// When: both scroll to the top
 			windowed.tui.scrollToTop();
 			reference.tui.scrollToTop();
-			await settle(windowed.tui);
-			await settle(reference.tui);
+			const windowedTop = await settle(windowed.tui);
+			const referenceTop = await settle(reference.tui);
 
-			// Then: the first messages paint exactly as before, rendered again on demand
-			const top = windowed.tui.getScreenLines();
-			expect(top.join("\n")).toContain("message 0");
-			expect(top).toStrictEqual(reference.tui.getScreenLines());
+			// Then: the first messages paint exactly as before, rendered again on demand in the very frame that scrolls
+			// to them: rows that frame brings back from reserved blanks are never painted from the previous frame's rows
+			expect(windowedTop.at(-1)?.join("\n")).toContain("message 0");
+			expect(windowedTop).toStrictEqual(referenceTop);
 		} finally {
 			windowed.tui.stop();
 			reference.tui.stop();

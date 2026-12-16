@@ -1,3 +1,21 @@
+## 2026-12-14 - moved-path-guard imports the shared networkRoot (senpi#6509)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve.ts`, `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: import `networkRoot()` from `src/utils/network-root.ts` instead of defining it locally; behavior unchanged.
+
+### Why
+
+- The permission system now judges network roots by text too (senpi#6509), so both guards share one classifier.
+
+### Why an extension could not handle it
+
+- Both are builtins sharing an internal helper.
+
+### Expected merge conflict zones
+
+- LOW: the import blocks of both files.
+
 ## 2026-11-27 - moved-path-guard log redacts resolved reference values (senpi#6337, senpi#7551)
 
 ### What changed

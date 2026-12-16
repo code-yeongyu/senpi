@@ -127,6 +127,29 @@ describe("editor image markers", () => {
 		);
 	});
 
+	it("hands back the payloads captured by the undone edit even after the owner mutated them in place", () => {
+		const editor = createEditor();
+		const payloads = new Map<number, { data: string }>();
+		const restored: Map<number, { data: string }>[] = [];
+		editor.snapshotAttachmentState = () => new Map(payloads);
+		editor.restoreAttachmentState = (state) => {
+			restored.push(state as Map<number, { data: string }>);
+		};
+
+		editor.insertImageMarker();
+		const payload = { data: "A" };
+		payloads.set(1, payload);
+		type(editor, " ");
+		payload.data = "mutated";
+
+		editor.handleInput(UNDO);
+
+		// The snapshot is a deep copy of the owner's payload map: a shallow one
+		// would hand back the object the owner changed after the edit.
+		assert.strictEqual(editor.getText(), "[Image #1]");
+		assert.deepStrictEqual([...(restored.at(-1)?.entries() ?? [])], [[1, { data: "A" }]]);
+	});
+
 	it("deletes the whole marker with a single backspace", () => {
 		const editor = createEditor();
 		type(editor, "a ");

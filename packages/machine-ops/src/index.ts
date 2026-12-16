@@ -6,6 +6,12 @@ export {
 	RESOLUTION_TIMED_OUT,
 	withResolutionDeadline,
 } from "./files/bounded-realpath.ts";
+export {
+	FILESYSTEM_ANSWER_DEADLINE_MS,
+	FilesystemNotAnsweringError,
+	filesystemAnswer,
+	openAnswered,
+} from "./files/filesystem-answer.ts";
 export { type FdResolver, globToRegExp } from "./files/glob.ts";
 export {
 	acquireFileMutationLock,

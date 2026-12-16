@@ -24,6 +24,32 @@ import { DormantTranscriptRun, type TranscriptMaterializer } from "./transcript-
 /** Dormant runs rebuilt at once; the rest wait their turn, so rebuilding a huge history never floods the session reader. */
 const RESTORE_CONCURRENCY = 4;
 
+type Projection = {
+	readonly source: readonly Component[];
+	readonly clock: number;
+	readonly projected: Component[];
+	/** Per source child, what projecting read from it besides its identity (see `projectionMark`). */
+	readonly marks: readonly (number | undefined)[];
+	/** Per projected item, the index of the source child it starts at. */
+	readonly starts: readonly number[];
+};
+
+/**
+ * What projecting reads from `child` besides its identity: a card's exploration call, an answer's detail role and a
+ * custom entry's rules change only with their render revisions. NaN (equal to nothing) when there is no revision: a
+ * live card is read again every time.
+ */
+function projectionMark(child: Component): number | undefined {
+	if (
+		child instanceof ToolExecutionComponent ||
+		child instanceof AssistantMessageComponent ||
+		child instanceof CustomEntryComponent
+	) {
+		return child.getRenderRevision() ?? Number.NaN;
+	}
+	return undefined;
+}
+
 /**
  * Original children remain the lifecycle/ID/anchor model. A non-owning projection groups their
  * presentation before progressive hydration, so compact frames never render hidden tool results.
@@ -42,10 +68,8 @@ export class ExplorationTranscriptContainer extends Container implements Transcr
 		{ readonly revision: number; readonly call: ExplorationCall | undefined }
 	>();
 
-	/** Last projection, reused while the same children exist and no revisioned component has changed. */
-	private projection:
-		| { readonly source: readonly Component[]; readonly clock: number; readonly projected: Component[] }
-		| undefined;
+	/** Last projection; its items before the first changed child are reused (see `project`). */
+	private projection: Projection | undefined;
 
 	private materializer: TranscriptMaterializer | undefined;
 	private readonly restoring = new Set<DormantTranscriptRun>();
@@ -80,10 +104,37 @@ export class ExplorationTranscriptContainer extends Container implements Transcr
 	 */
 	private project(): Component[] {
 		const memo = this.projection;
-		if (memo && memo.clock === currentRenderRevision() && sameComponents(memo.source, this.children)) {
+		const clock = currentRenderRevision();
+		if (memo && memo.clock === clock && sameComponents(memo.source, this.children)) {
 			return memo.projected;
 		}
-		const projected: Component[] = [];
+		const children = this.children;
+		// Children before the first one whose identity or projected state changed project as they did. A projected item
+		// starts with no group open, so the projection restarts at the item holding the child before the first changed
+		// one (which the changed child may join) and keeps every item before it.
+		let unchanged = 0;
+		if (memo !== undefined) {
+			const limit = Math.min(memo.source.length, children.length);
+			while (unchanged < limit) {
+				const child = children[unchanged];
+				if (child === undefined || child !== memo.source[unchanged]) break;
+				if (projectionMark(child) !== memo.marks[unchanged]) break;
+				unchanged++;
+			}
+			if (unchanged === children.length && unchanged === memo.source.length) {
+				this.projection = { ...memo, clock };
+				return memo.projected;
+			}
+		}
+		let item = 0;
+		if (memo !== undefined && unchanged > 0) {
+			item = Math.max(0, memo.starts.length - 1);
+			while (item > 0 && (memo.starts[item] ?? 0) > unchanged - 1) item--;
+		}
+		const from = memo?.starts[item] ?? 0;
+		const projected: Component[] = memo === undefined ? [] : memo.projected.slice(0, item);
+		const starts: number[] = memo === undefined ? [] : memo.starts.slice(0, item);
+		const marks: (number | undefined)[] = memo === undefined ? [] : memo.marks.slice(0, from);
 		let group: ExplorationGroup | undefined;
 		let members: Component[] = [];
 		let calls: ExplorationGroup["calls"] = [];
@@ -93,13 +144,17 @@ export class ExplorationTranscriptContainer extends Container implements Transcr
 			group?.setMembers(members, calls, rules);
 			group = undefined;
 		};
-		for (const child of this.children) {
+		for (let index = from; index < children.length; index++) {
+			const child = children[index];
+			marks.push(child === undefined ? undefined : projectionMark(child));
+			if (child === undefined) continue;
 			const call = child instanceof ToolExecutionComponent ? this.explorationCallOf(child) : undefined;
 			if (child instanceof ToolExecutionComponent && call) {
 				if (!group) {
 					group = this.groups.get(child) ?? new ExplorationGroup();
 					this.groups.set(child, group);
 					projected.push(group);
+					starts.push(index);
 					members = [];
 					calls = [];
 					rules = [];
@@ -118,10 +173,11 @@ export class ExplorationTranscriptContainer extends Container implements Transcr
 			} else {
 				closeGroup();
 				projected.push(child);
+				starts.push(index);
 			}
 		}
 		closeGroup();
-		this.projection = { source: [...this.children], clock: currentRenderRevision(), projected };
+		this.projection = { source: [...children], clock: currentRenderRevision(), projected, marks, starts };
 		return projected;
 	}
 

@@ -222,7 +222,8 @@ export {
 	wrapTmuxPassthrough,
 } from "./terminal-image.ts";
 export { sanitizeTerminalLabel, shortenImagePath } from "./terminal-text.ts";
-export { copyLineSources } from "./selection-source.ts";
+export { TICKER_GRID_MS, type Ticker, tickerClock } from "./ticker-clock.ts";
+export { copyLineSources, deferLineSources } from "./selection-source.ts";
 export {
 	encodeProgramStatus,
 	type ProgramStatus,
@@ -247,6 +248,7 @@ export {
 	isFocusable,
 	isViewportTUI,
 	joinLineArrays,
+	MAX_HISTORY_LINES,
 	mainScreenHistoryLines,
 	nextRenderRevision,
 	type OverlayAnchor,
@@ -255,6 +257,7 @@ export {
 	type OverlayMargin,
 	type OverlayOptions,
 	type OverlayUnfocusOptions,
+	publishStableRows,
 	renderAtFrameRow,
 	resetMainScreenHistoryLines,
 	type SizeValue,
@@ -277,6 +280,7 @@ export {
 	getGraphemeSegmenter,
 	getOsc8LinkAtColumn,
 	getWordSegmenter,
+	graphemeSegments,
 	sliceByColumn,
 	stripTerminalSequences,
 	truncateToWidth,

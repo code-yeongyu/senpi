@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import * as undici from "undici";
+import type * as Undici from "undici";
 
 export const DEFAULT_HTTP_IDLE_TIMEOUT_MS = 300_000;
 // Node's 250ms default can terminate valid connection attempts on high-latency routes.
@@ -13,9 +13,19 @@ export const HTTP_IDLE_TIMEOUT_CHOICES = [
 	{ label: "disabled", timeoutMs: 0 },
 ] as const;
 
+/**
+ * undici's exports as `core/undici.lazy.ts` hands them out. `default` is left out: in the release bundle they are
+ * undici's CommonJS `module.exports`, which has none.
+ */
+export type UndiciModule = Omit<typeof Undici, "default">;
+
 const originalGlobalFetch = globalThis.fetch;
 let installedGlobalFetch: typeof globalThis.fetch | undefined;
 let multiSessionDispatcherTimeoutMs: number | undefined;
+// The latest configured idle timeout, installed when undici loads after it was set.
+let configuredTimeoutMs: number | undefined;
+// Set once `core/undici.lazy.ts` has loaded undici; from then on a configuration installs at once.
+let loadedUndici: UndiciModule | undefined;
 
 /** Facts the global-install decision reads; injected so the decision is testable per runtime. */
 export interface UndiciGlobalsInstallInput {
@@ -103,30 +113,35 @@ const ignoreUndiciDispatcherError = (_error: unknown): void => {};
 // Undici can emit an internal Client "error" while terminating a mid-stream
 // fetch body. The body stream still rejects through reader.read(); this listener
 // only prevents EventEmitter's unhandled "error" special case from crashing pi.
-function withUndiciErrorListener<T extends undici.Dispatcher>(dispatcher: T): T {
+function withUndiciErrorListener<T extends Undici.Dispatcher>(dispatcher: T): T {
 	if (dispatcher instanceof EventEmitter) {
 		EventEmitter.prototype.on.call(dispatcher, "error", ignoreUndiciDispatcherError);
 	}
 	return dispatcher;
 }
 
-function createUndiciClient(origin: string | URL, options: object): undici.Dispatcher {
-	return withUndiciErrorListener(new undici.Client(origin, options as undici.Client.Options));
+function createUndiciClient(undici: UndiciModule, origin: string | URL, options: object): Undici.Dispatcher {
+	return withUndiciErrorListener(new undici.Client(origin, options as Undici.Client.Options));
 }
 
-function createUndiciOriginDispatcher(origin: string | URL, options: object): undici.Dispatcher {
-	const dispatcherOptions = options as undici.Pool.Options;
+function createUndiciOriginDispatcher(undici: UndiciModule, origin: string | URL, options: object): Undici.Dispatcher {
+	const dispatcherOptions = options as Undici.Pool.Options;
 	if (dispatcherOptions.connections === 1) {
-		return createUndiciClient(origin, dispatcherOptions);
+		return createUndiciClient(undici, origin, dispatcherOptions);
 	}
 	return withUndiciErrorListener(
 		new undici.Pool(origin, {
 			...dispatcherOptions,
-			factory: createUndiciClient,
+			factory: (poolOrigin, poolOptions) => createUndiciClient(undici, poolOrigin, poolOptions),
 		}),
 	);
 }
 
+/**
+ * Sets the idle timeout of the process-wide undici dispatcher. Once undici is loaded (by the entry points under Node,
+ * on first use under Bun) the dispatcher is installed here; before that the timeout is recorded, and
+ * {@link adoptUndici} installs it before `core/undici.lazy.ts` hands undici to any caller.
+ */
 export function configureHttpDispatcher(timeoutMs: number = DEFAULT_HTTP_IDLE_TIMEOUT_MS): void {
 	const normalizedTimeoutMs = parseHttpIdleTimeoutMs(timeoutMs);
 	if (normalizedTimeoutMs === undefined) {
@@ -140,18 +155,33 @@ export function configureHttpDispatcher(timeoutMs: number = DEFAULT_HTTP_IDLE_TI
 		}
 		multiSessionDispatcherTimeoutMs = normalizedTimeoutMs;
 	}
+	configuredTimeoutMs = normalizedTimeoutMs;
+	if (loadedUndici !== undefined) installHttpDispatcher(loadedUndici, normalizedTimeoutMs);
+}
+
+/**
+ * `core/undici.lazy.ts` calls this with undici before any caller receives it, so a process that configured the
+ * dispatcher (every entry point does, first) never sends a request on undici's default dispatcher. A process that
+ * never configured one, such as an SDK host, keeps undici's own default as before.
+ */
+export function adoptUndici(undici: UndiciModule): void {
+	loadedUndici = undici;
+	if (configuredTimeoutMs !== undefined) installHttpDispatcher(undici, configuredTimeoutMs);
+}
+
+function installHttpDispatcher(undici: UndiciModule, timeoutMs: number): void {
 	const dispatcher = withUndiciErrorListener(
 		new undici.EnvHttpProxyAgent({
 			allowH2: false,
 			// Keep HTTP origins on CONNECT tunnels as they were before Undici 8.7.
 			proxyTunnel: true,
-			bodyTimeout: normalizedTimeoutMs,
+			bodyTimeout: timeoutMs,
 			connect: {
 				autoSelectFamilyAttemptTimeout: DEFAULT_AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS,
 			},
-			headersTimeout: normalizedTimeoutMs,
-			clientFactory: createUndiciClient,
-			factory: createUndiciOriginDispatcher,
+			headersTimeout: timeoutMs,
+			clientFactory: (origin, options) => createUndiciClient(undici, origin, options),
+			factory: (origin, options) => createUndiciOriginDispatcher(undici, origin, options),
 		}),
 	);
 	undici.setGlobalDispatcher(dispatcher);

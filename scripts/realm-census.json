@@ -922,6 +922,10 @@
 			"class": "per-copy-safe",
 			"reason": "credential-bearing client or read cache of the copy that makes the call; each copy re-reads and re-validates from the store"
 		},
+		"packages/ai/src/api/anthropic-messages.ts#responsesReportingOwnActivity": {
+			"class": "per-copy-safe",
+			"reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
+		},
 		"packages/ai/src/api/anthropic-messages.ts#toolReferenceReplayFallbacks": {
 			"class": "per-copy-safe",
 			"reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
@@ -2602,6 +2606,14 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/ai/src/utils/replay-header.ts#replayCall": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
+		},
+		"packages/ai/src/utils/replay-header.ts#replayHeader": {
+			"class": "constant",
+			"reason": "regex without g/y flags; carries no lastIndex state"
+		},
 		"packages/ai/src/utils/retry-hint.ts#MONTHS": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
@@ -2849,6 +2861,10 @@
 		"packages/coding-agent/src/cli.ts#args": {
 			"class": "constant",
 			"reason": "process argv or environment snapshot taken once at load"
+		},
+		"packages/coding-agent/src/cli.ts#compileCacheEnabled": {
+			"class": "constant",
+			"reason": "startup compile-cache decision taken once at load from argv; never written after load"
 		},
 		"packages/coding-agent/src/cli/held-session-attach.ts#UNAPPLIED_FLAGS": {
 			"class": "constant",
@@ -6672,9 +6688,17 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/core/http-dispatcher.ts#configuredTimeoutMs": {
+			"class": "per-copy-safe",
+			"reason": "dispatcher timeout this copy installs once it loads undici; a split only means another copy installs its own configuration, or keeps undici's default until it is configured"
+		},
 		"packages/coding-agent/src/core/http-dispatcher.ts#installedGlobalFetch": {
 			"class": "per-copy-safe",
 			"reason": "install-once guard or handle for a hook this copy installs; holds no A1-A3 asset"
+		},
+		"packages/coding-agent/src/core/http-dispatcher.ts#loadedUndici": {
+			"class": "per-copy-safe",
+			"reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
 		},
 		"packages/coding-agent/src/core/http-dispatcher.ts#multiSessionDispatcherTimeoutMs": {
 			"class": "per-copy-safe",
@@ -7917,6 +7941,10 @@
 			"class": "constant",
 			"reason": "lookup collection filled at load; never written after load"
 		},
+		"packages/coding-agent/src/core/undici.lazy.ts#loading": {
+			"class": "per-copy-safe",
+			"reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
+		},
 		"packages/coding-agent/src/core/verify-api-key.ts#AUTH_HEADERS": {
 			"class": "constant",
 			"reason": "lookup collection filled at load; never written after load"
@@ -8301,6 +8329,14 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/modes/interactive/components/assistant-message.ts#BLOCK_START": {
+			"class": "constant",
+			"reason": "private separator symbol in this copy's own render-input records; never compared across copies"
+		},
+		"packages/coding-agent/src/modes/interactive/components/assistant-message.ts#UNRENDERED_MESSAGE_FIELDS": {
+			"class": "constant",
+			"reason": "lookup collection filled at load; never written after load"
+		},
 		"packages/coding-agent/src/modes/interactive/components/compaction-summary-message.ts#TERMINAL_ESCAPE_SEQUENCE": {
 			"class": "per-copy-safe",
 			"reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
@@ -8370,6 +8406,10 @@
 			"reason": "value computed or aliased at load; never written after load"
 		},
 		"packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts#HISTORY_MARKER_SLOT": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts#MARKER_RUN": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
@@ -8449,11 +8489,11 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
-		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#DARK_DEFAULT_WORKING_BASE_RGB": {
+		"packages/coding-agent/src/modes/interactive/working-status.ts#DARK_DEFAULT_WORKING_BASE_RGB": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
-		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#DARK_DEFAULT_WORKING_TEXT_RGB": {
+		"packages/coding-agent/src/modes/interactive/working-status.ts#DARK_DEFAULT_WORKING_TEXT_RGB": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
@@ -8469,11 +8509,11 @@
 			"class": "per-copy-safe",
 			"reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
 		},
-		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#LIGHT_DEFAULT_WORKING_BASE_RGB": {
+		"packages/coding-agent/src/modes/interactive/working-status.ts#LIGHT_DEFAULT_WORKING_BASE_RGB": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
-		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#LIGHT_DEFAULT_WORKING_TEXT_RGB": {
+		"packages/coding-agent/src/modes/interactive/working-status.ts#LIGHT_DEFAULT_WORKING_TEXT_RGB": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
@@ -9849,6 +9889,14 @@
 			"reason": "entered and read on one call chain (host-ensure, host-runner, host-status, host-session-command) (design 3.3)",
 			"ground": "i"
 		},
+		"packages/coding-agent/src/modes/rpc/rpc-key-dir-acl.ts#currentUserSid": {
+			"class": "per-copy-safe",
+			"reason": "memoized read of this process's user SID; each copy reads the same SID, a split only repeats one whoami"
+		},
+		"packages/coding-agent/src/modes/rpc/rpc-key-dir-acl.ts#run": {
+			"class": "constant",
+			"reason": "builtin module function, bound process method or require handle; holds no mutable state"
+		},
 		"packages/coding-agent/src/modes/rpc/rpc-client-admissions.ts#answerSchema": {
 			"class": "constant",
 			"reason": "schema or descriptor built once at load; never written after load"
@@ -10303,6 +10351,10 @@
 			"reason": "private-fds table kept on globalThis, already one per realm; holds no A1-A3 asset (design 2.2)"
 		},
 		"packages/coding-agent/src/runtime-snapshot/file-copier.ts#FILE_OPERATIONS": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/runtime-snapshot/prepare-child.ts#ENDING_SIGNALS": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
@@ -11924,6 +11976,30 @@
 			"class": "per-copy-safe",
 			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
 		},
+		"packages/tui/src/keys.ts#lastKittyData": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
+		"packages/tui/src/keys.ts#lastKittySequence": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
+		"packages/tui/src/keys.ts#lastModifyOtherKeysData": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
+		"packages/tui/src/keys.ts#lastModifyOtherKeysSequence": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
+		"packages/tui/src/keys.ts#parsedKeyIds": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
+		"packages/tui/src/layout.ts#activeFrame": {
+			"class": "per-copy-safe",
+			"reason": "frame-scoped pointer to the layout pass this copy is running; set and restored around renderLayoutFrame; a VStack of another copy never sees it and renders its children directly"
+		},
 		"packages/tui/src/mouse-input.ts#MOUSE_TRACKING": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
@@ -11975,6 +12051,10 @@
 		"packages/tui/src/program-status.ts#INVISIBLE_FORMATTING_PATTERN": {
 			"class": "per-copy-safe",
 			"reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
+		},
+		"packages/tui/src/selection-source.ts#deferred": {
+			"class": "per-copy-safe",
+			"reason": "joins whose source-mapping copies have not run, keyed by rendered line arrays and copied into this copy's own sources map on first read; no A1-A3 decision; a split only makes a selection copy the rendered text instead of its source"
 		},
 		"packages/tui/src/selection-source.ts#sources": {
 			"class": "per-copy-safe",
@@ -12851,6 +12931,22 @@
 		"packages/tui/src/utils.ts#widthCachePreviousBytes": {
 			"class": "per-copy-safe",
 			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
+		},
+		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#workingStatusShimmer": {
+			"class": "per-copy-safe",
+			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
+		},
+		"packages/tui/src/components/markdown.ts#blockRenderCache": {
+			"class": "per-copy-safe",
+			"reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
+		},
+		"packages/coding-agent/src/modes/interactive/interactive-mode.ts#DEFAULT_WORKING_STATUS_MESSAGE_ANIMATION_INTERVAL_MS": {
+			"class": "constant",
+			"reason": "value derived from constants at load; never written after load"
+		},
+		"packages/tui/src/ticker-clock.ts#tickerClock": {
+			"class": "per-copy-safe",
+			"reason": "animation clock of the copy whose components register tickers with it; a split gives each copy its own grid, which only loses the batching of their frames"
 		}
 	}
 }

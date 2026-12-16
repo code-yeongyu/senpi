@@ -3,7 +3,18 @@ import type { AssistantMessage, TextContent } from "../types.ts";
 
 // Old unsigned-history rendering (#8575). Only the output parser may promote a call.
 export const replayMarker = "[Tool Call: ";
-export const replayHeader = /^\[Tool Call: ([\w.-]+) \(id: ([^\s()[\]]+)\)\]\r?\nArguments:[ \t]*/m;
+const replayCall = String.raw`\[Tool Call: ([\w.-]+) \(id: ([^\s()[\]]+)\)\]`;
+export const replayHeader = new RegExp(String.raw`^${replayCall}\r?\nArguments:[ \t]*`, "m");
+
+export function replayCallKey(name: string, sourceId: string): string {
+	return `${name}\0${sourceId}`;
+}
+
+/** Every header named anywhere in the text, at any position and inside or outside code. */
+export function replayCallKeys(text: string): string[] {
+	if (!text.includes(replayMarker)) return [];
+	return [...text.matchAll(new RegExp(replayCall, "g"))].map(([, name, sourceId]) => replayCallKey(name, sourceId));
+}
 
 /** Keep the input for context, but do not present a saved text-only turn as an executed action. */
 export function describeReplayText(text: string): string {

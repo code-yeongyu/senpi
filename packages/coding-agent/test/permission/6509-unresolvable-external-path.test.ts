@@ -185,7 +185,10 @@ describe("senpi#6509 external paths the walk cannot resolve", () => {
 			const service = new PermissionService(rulesForPreset("full-access"), [], undefined, undefined, cwd, agentDir);
 			const decide = (target: string) => {
 				const facts = new PathFacts(fetchRecorded);
-				return decideWithPathFacts(() => service.dispatchDecision("external_directory", [target], { facts }), facts);
+				return decideWithPathFacts(
+					() => service.dispatchDecision("external_directory", [target], { facts }),
+					facts,
+				);
 			};
 
 			const storeName = basename(approvedStoreRealPath(agentDir, cwd));

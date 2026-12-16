@@ -143,10 +143,12 @@ describe("Loader", () => {
 		assert.equal(renderRequests, initialRenderRequests);
 	});
 
-	it("unrefs loader animation timers", () => {
+	it("unrefs loader animation timers", (t) => {
 		// Given
 		const terminal = new VirtualTerminal(40, 4);
 		const tui = new TUI(terminal);
+		const setTimeoutCalls = t.mock.method(globalThis, "setTimeout");
+		const setIntervalCalls = t.mock.method(globalThis, "setInterval");
 		const loader = new Loader(
 			tui,
 			(text) => text,
@@ -159,15 +161,12 @@ describe("Loader", () => {
 			},
 		);
 
-		// When
-		const indicatorInterval = Reflect.get(loader, "indicatorIntervalId");
-		const messageInterval = Reflect.get(loader, "messageIntervalId");
+		// When: the 80 ms spinner rides the shared ticker clock's timer, the 5 ms message frames keep an interval.
+		const timers = [...setTimeoutCalls.mock.calls, ...setIntervalCalls.mock.calls].map((call) => call.result);
 		loader.stop();
 
 		// Then
-		assert.equal(typeof indicatorInterval?.hasRef, "function");
-		assert.equal(typeof messageInterval?.hasRef, "function");
-		assert.equal(indicatorInterval.hasRef(), false);
-		assert.equal(messageInterval.hasRef(), false);
+		assert.equal(timers.length, 2);
+		for (const timer of timers) assert.equal(timer?.hasRef(), false);
 	});
 });

@@ -1,5 +1,43 @@
 # Permission System Builtin Extension
 
+## 2026-12-15 - A permission decision reuses its path walks and automount answers across fact rounds (senpi#8710)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/path-facts.ts`: `PathFacts` keeps three things for the one decision it serves: the automount answers per mount view and path, which it passes to `automountTriggerPathSync` as `answers`; each open-free walk that read only fetched facts, with the automount checks that walk made; and the value of each `once(compute)` computation. `walkIo` is one object that also answers `refuseUnmountedAutomountPath` from those answers and `remember`s walks. A kept walk is answered again only while every component it checked gets the same automount answer. A walk that read a fact not fetched yet is not kept, and `fetchMissing` drops every kept walk when a fact is fetched a second time.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/read-permission.ts`: the bundled resource roots come from `facts.once(getBundledResourceRoots)`, built once per decision.
+
+### Why
+
+- Every fact round runs the whole decision again, so each round walked every path component again, classified each component against the mount table again and rebuilt the bundled resource roots. Answers are unchanged: a kept value depends only on the decision's own facts and mount view, and nothing is kept from one decision to the next.
+
+### Why an extension could not handle it
+
+- This is the permission-system builtin's own decision path, which runs synchronously on the host thread before a tool executes.
+
+### Expected merge conflict zones
+
+- LOW: the `PathFacts` fields, `walkIo`, `#read` and `fetchMissing` in `path-facts.ts`; the bundled-root check in `parseReadPermission`.
+
+## 2026-12-14 - Permission rules decide paths that cannot be resolved (senpi#6509)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/external-spellings.ts`: `decideExternalPaths()` no longer returns `ask` from its outer `catch` for a resolve error. The rules decide the lexical spelling and the physical prefix the walk reached, most restrictive wins. ENAMETOOLONG gets the full decision; loops, hop exhaustion and unavailable metadata keep an allow capped to `ask`. A pending fact still asks. Windows network roots are recorded by their text and never probed.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/external-dir.ts`: `resolveExternalPath()` resolves a network root by text (`path.win32.resolve`) with a case-insensitive inside-cwd check instead of an lstat.
+
+### Why
+
+- A quoted argument starting with `/` whose first segment exceeds 255 bytes (a bot command such as `/reply ...` in a comment body) failed its lstat with ENAMETOOLONG, and the catch asked before full-access or an explicit `external_directory=allow` rule was evaluated. In RPC mode the unseen dialog parked agents. A `//host/share` argument on Windows hit the same catch after the check had contacted the host.
+
+### Why an extension could not handle it
+
+- The external-path decision is the permission-system builtin's own resolution and rule pipeline.
+
+### Expected merge conflict zones
+
+- LOW: the catch in `decideExternalPaths()` and the network-root branch in `resolveExternalPath()`.
+
 ## 2026-12-13 - Use the authorizer’s context for policy decisions (senpi#8610)
 
 ### What changed

@@ -1127,6 +1127,12 @@ describe("TuiAltScreen", () => {
 				frame.data.indexOf("\x1b_Ga=T") > frame.data.lastIndexOf("sibling"),
 				"composed row text and padding must precede the image placement",
 			);
+			const eventCount = terminal.events.length;
+			tui.renderNow();
+			assert.ok(
+				!terminal.events.slice(eventCount).some((event) => event.type === "write"),
+				"an unchanged image frame writes nothing",
+			);
 		} finally {
 			tui.stop();
 			resetCapabilitiesCache();

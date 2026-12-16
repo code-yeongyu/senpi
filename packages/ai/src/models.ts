@@ -350,6 +350,13 @@ export interface Models {
 	getAuth(providerId: string, overrides?: AuthResolutionOverrides): Promise<AuthResult | undefined>;
 	getAuth(model: AnyModel, overrides?: AuthResolutionOverrides): Promise<AuthResult | undefined>;
 
+	/**
+	 * Abort signal for one request resolved to `slotName` (or to no account): it aborts when a sign-out that covers
+	 * that request starts, before any token is revoked. `undefined` when the provider cannot revoke a sign-in.
+	 * `stream`/`complete` attach it themselves; a caller that dispatches with `getAuth` attaches it (senpi#8391).
+	 */
+	signOutSignal(providerId: string, slotName: string | undefined): AbortSignal | undefined;
+
 	/** Run a provider-owned login flow and persist its returned credential. */
 	login(providerId: string, type: AuthType, interaction: AuthInteraction, options?: LoginOptions): Promise<Credential>;
 
@@ -799,6 +806,11 @@ class ModelsImpl implements MutableModels {
 		};
 	}
 
+	signOutSignal(providerId: string, slotName: string | undefined): AbortSignal | undefined {
+		if (!this.providers.get(providerId)?.auth.oauth?.revoke) return undefined;
+		return this.signOuts.requestSignal(providerId, slotName);
+	}
+
 	async login(
 		providerId: string,
 		type: AuthType,
@@ -940,8 +952,8 @@ class ModelsImpl implements MutableModels {
 	}> {
 		this.requireProvider(model);
 		const slotName = options?.slotName;
-		if (this.providers.get(model.provider)?.auth.oauth?.revoke) {
-			const signOut = this.signOuts.requestSignal(model.provider, slotName);
+		const signOut = this.signOutSignal(model.provider, slotName);
+		if (signOut) {
 			options = {
 				...options,
 				signal: AbortSignal.any([signOut, ...(options?.signal ? [options.signal] : [])]),

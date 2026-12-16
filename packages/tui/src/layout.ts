@@ -57,6 +57,18 @@ interface LayoutContext {
 	primaryScrollView: ScrollView | undefined;
 }
 
+/** The frame {@link renderLayoutFrame} is laying out, while it runs. */
+let activeFrame: LayoutContext | undefined;
+
+/**
+ * Lines the frame being laid out already rendered for `component` at `width`. A stack rendering itself
+ * during layout (scroll content, intrinsic measurement) reuses them instead of rendering that child
+ * again. It only reads: the frame still paints the renders layout made, in the order it made them.
+ */
+export function layoutFrameLines(component: Component, width: number): string[] | undefined {
+	return activeFrame?.renderCache.get(component)?.get(width);
+}
+
 function intersect(a: LayoutRect, b: LayoutRect): LayoutRect {
 	const x = Math.max(a.x, b.x);
 	const y = Math.max(a.y, b.y);
@@ -393,12 +405,19 @@ export function renderLayoutFrame(
 		requestRender,
 		primaryScrollView: undefined,
 	};
-	const rootBox = layoutComponent(context, root, 0, 0, safeWidth, safeHeight, {
-		x: 0,
-		y: 0,
-		width: safeWidth,
-		height: safeHeight,
-	});
+	const previousFrame = activeFrame;
+	activeFrame = context;
+	let rootBox: LayoutBox;
+	try {
+		rootBox = layoutComponent(context, root, 0, 0, safeWidth, safeHeight, {
+			x: 0,
+			y: 0,
+			width: safeWidth,
+			height: safeHeight,
+		});
+	} finally {
+		activeFrame = previousFrame;
+	}
 	const lines = Array.from({ length: safeHeight }, () => "");
 	paintBox(rootBox, lines, safeWidth);
 	return {
