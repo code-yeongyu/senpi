@@ -9,6 +9,10 @@ export interface TurnDeadlineSettings {
 	readonly maxRuntimeMs: number;
 }
 
+/** The terminal error of a deadline-stopped run that outlived both graces and was force-settled (senpi#8804). */
+export const DEADLINE_ABANDONED_RUN_MESSAGE =
+	"Turn stopped by its deadline; the run did not end after the abort and was force-settled";
+
 /** Milliseconds the abort is given to terminalize before the lease forces settlement. */
 export const TURN_DEADLINE_GRACE_MS = 10_000;
 
@@ -99,6 +103,8 @@ export interface DeadlineSessionOwner {
 	_recordDeadlineStop(deadline: TurnDeadline): void;
 	/** End the turn through the normal system abort (tools see the abort signal); resolves once the session is idle. */
 	abortTurnForDeadline(): Promise<void>;
+	/** Terminalize a stopped run that outlived both graces, so the session goes idle and later input starts a turn (senpi#8804). */
+	abandonTurnForDeadline(): Promise<void>;
 	/** Stop waiting on extension handlers that still hold the turn; returns how many were released (senpi#3650). */
 	releaseHeldExtensionHandlers(): number;
 	/** True while a provider retry is in flight; the engine is actively recovering the turn. */
@@ -137,6 +143,7 @@ export class AgentDeadlineTracker {
 	private inactivityTimer: ReturnType<typeof setTimeout> | undefined;
 	private maxRuntimeTimer: ReturnType<typeof setTimeout> | undefined;
 	private deadlineValue: TurnDeadline | undefined;
+	private unsettledValue = false;
 	private startedAtMs = 0;
 	private readonly session: DeadlineSessionOwner;
 	private readonly settings: () => TurnDeadlineSettings;
@@ -144,6 +151,11 @@ export class AgentDeadlineTracker {
 
 	get current(): TurnDeadline | undefined {
 		return this.deadlineValue;
+	}
+
+	/** The stopped run did not settle after both graces and was force-settled (senpi#8804). */
+	get unsettled(): boolean {
+		return this.unsettledValue;
 	}
 
 	constructor(session: DeadlineSessionOwner, settings: () => TurnDeadlineSettings, now: () => number = Date.now) {
@@ -155,6 +167,7 @@ export class AgentDeadlineTracker {
 	arm(): void {
 		this.clearTimers();
 		this.deadlineValue = undefined;
+		this.unsettledValue = false;
 		this.startedAtMs = this.now();
 		const { inactivityMs, maxRuntimeMs } = this.settings();
 		if (inactivityMs > 0) this.inactivityTimer = setTimeout(() => this.fire("inactivity"), inactivityMs);
@@ -185,7 +198,10 @@ export class AgentDeadlineTracker {
 			return;
 		}
 		// Once the stopped run has settled, its deadline is history: input clears it.
-		if (this.session.isIdle) this.deadlineValue = undefined;
+		if (this.session.isIdle) {
+			this.deadlineValue = undefined;
+			this.unsettledValue = false;
+		}
 	}
 
 	private clearTimers(): void {
@@ -242,19 +258,32 @@ export class AgentDeadlineTracker {
 		}
 		if (abortError !== undefined) this.session._warnDeadline("turn_deadline_abort_failed", abortError);
 		if (settled && abortError === undefined) return;
-		if (!this.session.isIdle)
-			this.session._warnDeadline(
-				"turn_deadline_unsettled",
-				`turn still running ${this.now() - abortStartedAt} ms after the ${kind} deadline abort`,
-			);
+		if (this.session.isIdle) return;
+		// Something the run awaits ignores the abort. Left alone, the session stays streaming forever and every later
+		// delivery queues behind a run that never ends (senpi#8804): force-settle it, marking its agent_end unsettled.
+		this.session._warnDeadline(
+			"turn_deadline_unsettled",
+			`turn still running ${this.now() - abortStartedAt} ms after the ${kind} deadline abort; force-settling it`,
+		);
+		this.unsettledValue = true;
+		await this.session.abandonTurnForDeadline();
 	}
 }
 
+function formatDeadlineLimit(limitMs: number): string {
+	return limitMs < 60_000 ? `${Math.max(1, Math.round(limitMs / 1000))} s` : `${Math.round(limitMs / 60_000)} min`;
+}
+
+/** The one-line state a client shows in place of a running indicator once a deadline stopped the turn (senpi#8804). */
+export function buildDeadlineStoppedStatus(deadline: TurnDeadline): string {
+	const limit = formatDeadlineLimit(deadline.limitMs);
+	const reason =
+		deadline.kind === "inactivity" ? `no tool progress for ${limit}` : `turn hit its maximum runtime of ${limit}`;
+	return `Stopped: ${reason} - send a message to continue`;
+}
+
 export function buildDeadlineStopNotice(deadline: TurnDeadline): string {
-	const limit =
-		deadline.limitMs < 60_000
-			? `${Math.max(1, Math.round(deadline.limitMs / 1000))} s`
-			: `${Math.round(deadline.limitMs / 60_000)} min`;
+	const limit = formatDeadlineLimit(deadline.limitMs);
 	const reason =
 		deadline.kind === "inactivity"
 			? `no tool progress for ${limit} (turn_inactivity_ms)`
