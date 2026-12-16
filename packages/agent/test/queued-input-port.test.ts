@@ -91,8 +91,7 @@ describe("Agent queuedInputPort (senpi#3549)", () => {
 
 		await agent.prompt("first");
 
-		// Queued before the prompt, it reaches the model ahead of it, in submit order (senpi#6308).
-		expect(log).toEqual(["claim:followUp:later", "commit:followUp:later", "request:later|first"]);
+		expect(log).toEqual(["request:first", "claim:followUp:later", "commit:followUp:later", "request:first|later"]);
 	});
 
 	it("reports a steering drain as the steering queue", async () => {
@@ -123,8 +122,8 @@ describe("Agent queuedInputPort (senpi#3549)", () => {
 
 		await agent.prompt("first").catch(() => undefined);
 
-		expect(log).toEqual(["claim:followUp:later", "commit:followUp:later", "release:followUp:later"]);
-		expect(texts(agent.state.messages)).toEqual([]);
+		expect(log).toEqual(["request:first", "claim:followUp:later", "commit:followUp:later", "release:followUp:later"]);
+		expect(texts(agent.state.messages)).toEqual(["first"]);
 		expect(texts(agent.peekQueuedMessages())).toEqual(["later"]);
 	});
 
@@ -318,7 +317,7 @@ describe("Agent queuedInputPort (senpi#3549)", () => {
 
 		await agent.prompt("first");
 
-		expect(log).toEqual(["request:later|first"]);
+		expect(log).toEqual(["request:first", "request:first|later"]);
 	});
 	// senpi#4068: naming a queue removes only from it, so a message can never be moved between queues.
 	it("removes a queued message only from the named queue", () => {

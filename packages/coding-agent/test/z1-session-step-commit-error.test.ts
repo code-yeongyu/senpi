@@ -263,11 +263,10 @@ describe("CK1s hosted step-commit containment", () => {
 		// unanswered input is legitimate, but must not redeliver an answered one.
 		await driver.prompt("initial input");
 		const answeredContext = driver.callLog()[0]?.context.messages.map(getMessageText);
-		// Steering queued before the prompt reaches the provider ahead of it, in submit order (senpi#6308).
-		expect(answeredContext).toEqual(["durable steering", "initial input"]);
+		expect(answeredContext).toEqual(["initial input", "durable steering"]);
 		// The durable prefix must preserve the order the provider answered.
 		expect(projectHistoryRows(driver.rows).slice(0, 2).map(getMessageText)).toEqual(answeredContext);
-		expect(driver.consumeJournal).toEqual([{ messageId: "steer-1", generation: 1, rowIndex: 0 }]);
+		expect(driver.consumeJournal).toEqual([{ messageId: "steer-1", generation: 1, rowIndex: 1 }]);
 		const old = driver.session;
 		driver.inject.nextCommit("reject");
 		const prompt = driver.prompt("fault input");
@@ -291,7 +290,7 @@ describe("CK1s hosted step-commit containment", () => {
 		expect(driver.counters.admissions).toBe(4);
 		expect(driver.counters.providerCalls).toBe(4);
 		expect(driver.consumeJournal).toEqual([
-			{ messageId: "steer-1", generation: 1, rowIndex: 0 },
+			{ messageId: "steer-1", generation: 1, rowIndex: 1 },
 			{ messageId: "follow-1", generation: 2, rowIndex: 5 },
 		]);
 		expect(driver.inbox).toEqual([
@@ -299,8 +298,8 @@ describe("CK1s hosted step-commit containment", () => {
 			{ id: "follow-1", kind: "followUp", text: "durable follow-up", consumedBy: 2 },
 		]);
 		expect(driver.rows.map((row) => [row.kind, getMessageText(row.message)])).toEqual([
-			["input", "durable steering"],
 			["input", "initial input"],
+			["input", "durable steering"],
 			["step", "steering answer"],
 			["input", "fault input"],
 			["step", "recovered"],
@@ -308,20 +307,20 @@ describe("CK1s hosted step-commit containment", () => {
 			["step", "follow-up answer"],
 		]);
 		expect(driver.callLog().map((call) => getMessageText(call.context.messages.at(-1)))).toEqual([
-			"initial input",
+			"durable steering",
 			"fault input",
 			"fault input",
 			"durable follow-up",
 		]);
 		expect(driver.callLog()[2]?.context.messages.map(getMessageText)).toEqual([
-			"durable steering",
 			"initial input",
+			"durable steering",
 			"steering answer",
 			"fault input",
 		]);
 		expect(driver.session.messages.map(getMessageText)).toEqual([
-			"durable steering",
 			"initial input",
+			"durable steering",
 			"steering answer",
 			"fault input",
 			"recovered",

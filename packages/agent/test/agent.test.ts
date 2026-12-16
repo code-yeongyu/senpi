@@ -1100,11 +1100,16 @@ describe("Agent", () => {
 
 		await agent.prompt("later admitted prompt");
 
-		// Input the ended run retained reaches the later prompt's first request ahead of it, in submit order (senpi#6308).
-		expect(providerUserTexts).toEqual([
-			["initial request"],
-			["initial request", "retained queued input", "later admitted prompt"],
-		]);
+		// Steering, and a follow-up an error run parked (omo#14428), join the later prompt's first request.
+		expect(providerUserTexts).toEqual(
+			queue === "steering" || stopReason === "error"
+				? [["initial request"], ["initial request", "later admitted prompt", "retained queued input"]]
+				: [
+						["initial request"],
+						["initial request", "later admitted prompt"],
+						["initial request", "later admitted prompt", "retained queued input"],
+					],
+		);
 		expect(agent.hasQueuedMessages()).toBe(false);
 	});
 
@@ -2063,9 +2068,9 @@ describe("Agent", () => {
 					return stream;
 				},
 			});
+			agent.followUp(followUp);
 			agent.subscribe((event) => {
 				if (event.type === "message_end" && event.message.role === "assistant") {
-					agent.followUp(followUp);
 					agent.steer(queuedDuringResponse);
 				}
 			});
@@ -2091,9 +2096,9 @@ describe("Agent", () => {
 				return stream;
 			},
 		});
+		agent.followUp(followUp);
 		agent.subscribe((event) => {
 			if (event.type === "message_end" && event.message.role === "assistant") {
-				agent.followUp(followUp);
 				agent.steer(queuedDuringResponse);
 			}
 		});

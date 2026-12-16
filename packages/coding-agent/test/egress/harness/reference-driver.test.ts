@@ -79,22 +79,17 @@ describe("CK22 reference hosted session driver (custody 15.1, 15.2)", () => {
 	});
 
 	it("keeps queued input in the always-on inbox across a latch and delivers it once after the rebuild", async () => {
-		const current = await createReferenceDriver();
-		driver = current;
-		let queued: Promise<void> | undefined;
-		// Queued while the first turn streams, so the instance the latch discards still holds it.
-		driver.setResponses([
-			() => {
-				queued = current.followUp("later");
-				return fauxAssistantMessage([fauxText("lost")]);
-			},
-			fauxAssistantMessage([fauxText("answered")]),
-		]);
+		driver = await createReferenceDriver();
+		driver.setResponses([fauxAssistantMessage([fauxText("lost")]), fauxAssistantMessage([fauxText("answered")])]);
 		driver.inject.nextCommit("reject");
+
+		await driver.followUp("later");
+		expect(driver.inbox.map((entry) => ({ text: entry.text, consumedBy: entry.consumedBy }))).toEqual([
+			{ text: "later", consumedBy: undefined },
+		]);
 		const oldSession = driver.session;
 
 		await driver.prompt("go");
-		await queued;
 		await driver.settle();
 		const refusals = driver.counters.refusals;
 		await oldSession.agent.continue().catch(() => undefined);
@@ -370,11 +365,11 @@ describe("CK22 reference hosted session driver (custody 15.1, 15.2)", () => {
 		await driver.settle();
 
 		expect(driver.rebuilds).toBe(1);
-		// Both were queued before the prompt, so both join its first turn, ahead of it, before that turn's commit fails
-		// (their consumes and rows are durable then; senpi#6308).
+		// Steering joins the first turn before its commit fails (its consume and row are durable then); the follow-up
+		// waits for the turn's end, which only the rebuilt generation reaches.
 		expect(driver.consumeJournal.map(({ messageId, generation }) => ({ messageId, generation }))).toEqual([
 			{ messageId: "m-steer", generation: 1 },
-			{ messageId: "m-follow", generation: 1 },
+			{ messageId: "m-follow", generation: 2 },
 		]);
 		for (const text of ["steer me", "follow me"]) {
 			const rowsWithText = driver.rows.filter(
@@ -482,8 +477,7 @@ describe("CK22 reference hosted session driver (custody 15.1, 15.2)", () => {
 		const rowOrder = projectHistoryRows(driver.rows)
 			.filter((message) => message.role === "user")
 			.map(text);
-		// Steering queued before the prompt reaches the model first, in submit order (senpi#6308).
-		expect(modelOrder).toEqual(["steer me", "go"]);
+		expect(modelOrder).toEqual(["go", "steer me"]);
 		expect(rowOrder).toEqual(modelOrder);
 	});
 
