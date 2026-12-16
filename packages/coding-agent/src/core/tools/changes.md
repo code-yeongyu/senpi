@@ -1,5 +1,24 @@
 # core/tools changes
 
+## 2026-12-16 - Diff cards reuse highlighted line contents across rebuilds (senpi#8802)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/diff-render.ts`: `renderToolDiff` highlights line contents through one LRU cache (`tool-diff.highlight`, 8 MiB, 16,384 entries, charged to the shared TUI cache budget) keyed by the file's language (only when highlight.js supports it) and the tab-expanded content. The cache empties when another theme instance becomes active (`getActiveTheme()`), and nothing is cached before a theme is active. The language is resolved once per diff instead of once per line. The rendered text is unchanged.
+- `scripts/realm-census.json`: classifies the new module-level `highlightedContents` and `highlightedContentsTheme` of `diff-render.ts` as per-copy-safe derived-value caches.
+
+### Why
+
+- Every rebuild of an edit, write or apply_patch card (expand toggle, invalidation such as a tmux focus-in, execution start, result) highlighted every diff line again with highlight.js: 63.5% of the CPU of a tool-card profile. With 18 finished diff cards, one collapse toggle cost a median 134 ms CPU and one invalidation 135 ms, while writing 40 rows and 1 row. After this PR: 5.8 ms and 23.8 ms (33 interleaved rounds against main), with byte-identical frames.
+
+### Why an extension could not handle it
+
+- `renderToolDiff` is the core diff renderer shared by the edit, write and apply_patch cards, and the cost is inside it.
+
+### Expected merge conflict zones
+
+- LOW: the imports, `highlightDiffContent` (replaced by `highlightPlainContent` and `contentHighlighter`), the `renderToolDiffLine` parameter that took `filePath` and now takes the highlighter, and the first line of `renderToolDiff`.
+
 ## 2026-11-26 - Guard reads used for edit baselines and output spill previews (senpi#7528)
 
 ### What changed

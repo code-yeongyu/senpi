@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.16-4] - 2026-12-16
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- `Text` keeps its wrapped lines for unchanged text and re-wraps only from the last line of a grown text, and `Box` pads again only the rows whose child line changed, so a streaming card no longer re-wraps and re-pads its whole body on every update ([#8802](https://github.com/code-yeongyu/senpi/pull/8802))
 
 ### Fixed
 
