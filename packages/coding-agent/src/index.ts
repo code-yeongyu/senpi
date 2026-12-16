@@ -314,6 +314,7 @@ export {
 	isReadToolResult,
 	isToolCallEventType,
 	isWriteToolResult,
+	PROVIDER_REQUEST_REFUSAL_CAPABILITY,
 	ProviderRequestRefusedError,
 	UserFacingError,
 	type UserFacingErrorInfo,

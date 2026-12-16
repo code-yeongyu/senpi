@@ -13,10 +13,20 @@ export class ProviderRequestRefusedError extends Error {
 	}
 }
 
+/**
+ * Capability an extension checks at registration before it relies on refusal: an engine that exports this value runs
+ * `before_provider_request` for every provider request it sends (main turns, fallback, compaction and branch summaries,
+ * probe-back, title, keepalive, `look_at`, `/btw`, widget authoring, the Claude subscription and Devin lanes) and stops
+ * a request whose handler throws a refusal. An engine without it may send a refused request, so a policy that must
+ * hold should refuse to start instead (senpi#8465).
+ */
+export const PROVIDER_REQUEST_REFUSAL_CAPABILITY = "before-provider-request-refusal/v1";
+
+/** Matches on `name` alone, so a refusal from another realm or a plain object with that name fails closed. */
 export function isProviderRequestRefusal(error: unknown): error is Error {
-	if (!(error instanceof Error)) return false;
+	if (typeof error !== "object" || error === null) return false;
 	try {
-		return error.name === PROVIDER_REQUEST_REFUSED;
+		return (error as { name?: unknown }).name === PROVIDER_REQUEST_REFUSED;
 	} catch {
 		return false;
 	}

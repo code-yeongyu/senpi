@@ -18,7 +18,11 @@ import { SessionManager } from "../../src/core/session-manager.ts";
 // real Chat Completions adapter, so the hook fires where it does in production; only the network is stubbed.
 
 const USAGE_LIMIT = "You've hit your session limit · resets 3pm";
-const SETTINGS = { retry: { enabled: true, baseDelayMs: 1, maxRetries: 0 }, defaultThinkingLevel: "off" };
+const SETTINGS = {
+	retry: { enabled: true, baseDelayMs: 1, maxRetries: 0 },
+	defaultThinkingLevel: "off",
+	compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 0 },
+};
 const HOSTS = { "primary.refusal.test": "faux-refusal", "spare.refusal.test": "faux-spare" } as const;
 
 const cleanups: Array<() => void> = [];
@@ -27,9 +31,15 @@ afterEach(() => {
 	while (cleanups.length > 0) cleanups.pop()?.();
 });
 
+/** A refusal class an extension bundles itself: same `name`, different identity. */
+class BundledRefusal extends Error {
+	override name = "ProviderRequestRefusedError";
+}
+
 interface Policy {
 	readonly refused: Set<string>;
 	throwPlainError: boolean;
+	bundledRefusal?: boolean;
 	readonly seenProviders: string[];
 }
 
@@ -107,6 +117,8 @@ async function sessionWithPolicy(options: { primaryFails: boolean }): Promise<{
 						const provider = event.model?.provider ?? "<none>";
 						policy.seenProviders.push(provider);
 						if (policy.throwPlainError) throw new Error("an ordinary handler failure");
+						if (policy.refused.has(provider) && policy.bundledRefusal)
+							throw new BundledRefusal(`provider ${provider} is not allowed`);
 						if (policy.refused.has(provider))
 							throw new ProviderRequestRefusedError(`provider ${provider} is not allowed`);
 					});
@@ -203,4 +215,54 @@ it("#given a handler that throws an ordinary error #when the session prompts #th
 	// then
 	expect(answered).toEqual(["faux-refusal/primary"]);
 	expect(lastAssistant(session).text).toBe("answered by primary");
+});
+
+// senpi#8465: a summary of the whole conversation goes to the provider the policy just removed unless it passes the hook.
+it("#given the provider refused after two turns #when the session compacts #then the summary request is refused before it is sent", async () => {
+	// given
+	const { session, policy, answered } = await sessionWithPolicy({ primaryFails: false });
+	await session.prompt("first");
+	await session.prompt("second");
+	policy.refused.add("faux-refusal");
+	policy.seenProviders.length = 0;
+
+	// when
+	await session.compact().catch(() => undefined);
+
+	// then: the hook judged the summary request and nothing reached the refused provider
+	expect(answered).toEqual(["faux-refusal/primary", "faux-refusal/primary"]);
+	expect(policy.seenProviders).toContain("faux-refusal");
+});
+
+it("#given the provider refused #when the session moves to an earlier entry with a branch summary #then the summary request is refused before it is sent", async () => {
+	// given
+	const { session, policy, answered } = await sessionWithPolicy({ primaryFails: false });
+	await session.prompt("first");
+	await session.prompt("second");
+	const firstUser = (await session.sessionManager.getEntries()).find((entry) => entry.type === "message");
+	if (firstUser === undefined) throw new Error("first entry missing");
+	policy.refused.add("faux-refusal");
+	policy.seenProviders.length = 0;
+
+	// when
+	await session.navigateTree(firstUser.id, { summarize: true }).catch(() => undefined);
+
+	// then
+	expect(answered).toEqual(["faux-refusal/primary", "faux-refusal/primary"]);
+	expect(policy.seenProviders).toContain("faux-refusal");
+});
+
+it("#given an extension that bundles its own refusal class #when it refuses every provider #then no request is sent", async () => {
+	// given
+	const { session, policy, answered } = await sessionWithPolicy({ primaryFails: false });
+	policy.bundledRefusal = true;
+	policy.refused.add("faux-refusal");
+	policy.refused.add("faux-spare");
+
+	// when
+	await session.prompt("go");
+
+	// then
+	expect(answered).toEqual([]);
+	expect(lastAssistant(session).errorMessage).toContain("provider faux-spare is not allowed");
 });
