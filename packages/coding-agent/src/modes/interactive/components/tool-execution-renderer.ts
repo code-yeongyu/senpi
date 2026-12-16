@@ -17,6 +17,8 @@ import type {
 } from "./tool-execution-types.ts";
 import { isComponent, ToolRendererBoundary } from "./tool-renderer-boundary.ts";
 
+type RenderContainer = Box | Container;
+
 /**
  * The built-in renderers, one set per working directory. Each card used to build all nine tool
  * definitions and keep its own copy of one, descriptions included, for the rest of the session (#2537).
@@ -33,13 +35,6 @@ function builtInDefinitionsFor(cwd: string): Record<ToolName, ToolRenderers> {
 	return definitions;
 }
 type RendererSlot = "call" | "result";
-
-/** The component a renderer returned for a slot, with the boundary and click region that show it. */
-type RenderedSlot = {
-	readonly component: Component;
-	readonly boundary: ToolRendererBoundary;
-	readonly child: Component;
-};
 
 /** What a released renderer keeps instead of its last render state; `update` sets the real one before any paint. */
 const RELEASED_STATE: ToolExecutionRenderState = {
@@ -65,8 +60,8 @@ export class ToolExecutionRenderer extends Container {
 	private state: ToolExecutionRenderState;
 	/** Whether the last `update` read the spinner frame: a progress line, or a renderer that read `spinnerFrame`. */
 	#readSpinnerFrame = true;
-	private callSlot?: RenderedSlot;
-	private resultSlot?: RenderedSlot;
+	private callRendererComponent?: Component;
+	private resultRendererComponent?: Component;
 
 	constructor(
 		identity: ToolExecutionIdentity,
@@ -139,15 +134,11 @@ export class ToolExecutionRenderer extends Container {
 
 		const container = this.renderShell === "self" ? this.selfRenderContainer : this.contentBox;
 		if (container instanceof Box) container.setBgFn(background);
-		const children: Component[] = [];
-		this.renderCall(children);
-		if (state.result) this.renderResult(children, state.result);
-		if (progress) children.push(new Text(formatToolProgressLine(progress, Date.now(), state.spinnerFrame), 0, 0));
-		// The same children keep the container's render cache, so the rebuild repaints only the rows that changed.
-		const current = container.children;
-		if (children.length === current.length && children.every((child, index) => child === current[index])) return;
 		container.detachAll();
-		for (const child of children) container.addChild(child);
+		this.renderCall(container);
+		if (state.result) this.renderResult(container, state.result);
+		if (progress)
+			container.addChild(new Text(formatToolProgressLine(progress, Date.now(), state.spinnerFrame), 0, 0));
 	}
 
 	/** Drops the built call and result content; the next `update` builds it again from state. */
@@ -155,8 +146,8 @@ export class ToolExecutionRenderer extends Container {
 		this.contentBox.detachAll();
 		this.selfRenderContainer.detachAll();
 		this.contentText.setText("");
-		this.callSlot = undefined;
-		this.resultSlot = undefined;
+		this.callRendererComponent = undefined;
+		this.resultRendererComponent = undefined;
 		// The last render state held its own filtered copy of the result (about 2 KB per card); the card keeps the
 		// original and passes a fresh state to `update` when it is painted again (#2537).
 		this.state = RELEASED_STATE;
@@ -197,30 +188,31 @@ export class ToolExecutionRenderer extends Container {
 		};
 	}
 
-	/** The fallbacks are built only where they show: they serialize the whole arguments or result. */
-	private renderCall(children: Component[]): void {
+	private renderCall(container: RenderContainer): void {
 		const { args, expanded } = this.state;
-		const createFallback = () => createToolCallFallback(this.identity.toolName, args, expanded);
+		// Built only when shown: it serializes the whole arguments, which a streaming call grows on every delta.
+		const fallback = () => createToolCallFallback(this.identity.toolName, args, expanded);
 		const renderer = this.getCallRenderer();
 		if (!renderer) {
-			children.push(this.clickToExpand(createFallback()));
+			container.addChild(this.clickToExpand(fallback()));
 			return;
 		}
 		try {
-			const component = renderer(args, theme, this.getRenderContext(this.callSlot?.component));
-			this.addRendererComponent(children, "call", component, createFallback);
+			const component = renderer(this.state.args, theme, this.getRenderContext(this.callRendererComponent));
+			this.addRendererComponent(container, "call", component, fallback);
 		} catch {
-			this.callSlot = undefined;
-			children.push(this.clickToExpand(createFallback()));
+			this.callRendererComponent = undefined;
+			container.addChild(this.clickToExpand(fallback()));
 		}
 	}
 
-	private renderResult(children: Component[], result: ToolExecutionResult): void {
-		const { showImages } = this.state;
-		const createFallback = () => createToolResultFallback(result, showImages);
+	private renderResult(container: RenderContainer, result: ToolExecutionResult): void {
+		const showImages = this.state.showImages;
+		const fallback = () => createToolResultFallback(result, showImages);
 		const renderer = this.getResultRenderer();
 		if (!renderer) {
-			this.addFallback(children, createFallback());
+			const shown = fallback();
+			if (shown) container.addChild(this.clickToExpand(shown));
 			return;
 		}
 		try {
@@ -229,51 +221,44 @@ export class ToolExecutionRenderer extends Container {
 				agentResult,
 				{ expanded: this.state.expanded, isPartial: this.state.isPartial },
 				theme,
-				this.getRenderContext(this.resultSlot?.component),
+				this.getRenderContext(this.resultRendererComponent),
 			);
-			this.addRendererComponent(children, "result", component, createFallback);
+			this.addRendererComponent(container, "result", component, fallback);
 		} catch {
-			this.resultSlot = undefined;
-			this.addFallback(children, createFallback());
+			this.resultRendererComponent = undefined;
+			const shown = fallback();
+			if (shown) container.addChild(this.clickToExpand(shown));
 		}
 	}
 
 	private addRendererComponent(
-		children: Component[],
+		container: RenderContainer,
 		slot: RendererSlot,
 		value: unknown,
-		createFallback: () => Component | undefined,
+		fallback: () => Component | undefined,
 	): void {
 		if (!isComponent(value)) {
-			this.setSlot(slot, undefined);
-			this.addFallback(children, createFallback());
+			this.setRendererComponent(slot, undefined);
+			const shown = fallback();
+			if (shown) container.addChild(this.clickToExpand(shown));
 			return;
 		}
-		// A renderer that returns its `lastComponent` keeps the boundary and click region that show it.
-		const current = this.getSlot(slot);
-		if (current?.component === value) {
-			current.boundary.setFallback(createFallback);
-			children.push(current.child);
-			return;
-		}
-		const boundary = new ToolRendererBoundary(value, createFallback, () => {
-			if (this.getSlot(slot)?.component === value) this.setSlot(slot, undefined);
-		});
-		const child = this.clickToExpand(boundary);
-		this.setSlot(slot, { component: value, boundary, child });
-		children.push(child);
+		this.setRendererComponent(slot, value);
+		container.addChild(
+			this.clickToExpand(
+				new ToolRendererBoundary(value, fallback, () => {
+					if (this.getRendererComponent(slot) === value) this.setRendererComponent(slot, undefined);
+				}),
+			),
+		);
 	}
 
-	private addFallback(children: Component[], fallback: Component | undefined): void {
-		if (fallback) children.push(this.clickToExpand(fallback));
+	private getRendererComponent(slot: RendererSlot): Component | undefined {
+		return slot === "call" ? this.callRendererComponent : this.resultRendererComponent;
 	}
 
-	private getSlot(slot: RendererSlot): RenderedSlot | undefined {
-		return slot === "call" ? this.callSlot : this.resultSlot;
-	}
-
-	private setSlot(slot: RendererSlot, rendered: RenderedSlot | undefined): void {
-		if (slot === "call") this.callSlot = rendered;
-		else this.resultSlot = rendered;
+	private setRendererComponent(slot: RendererSlot, component: Component | undefined): void {
+		if (slot === "call") this.callRendererComponent = component;
+		else this.resultRendererComponent = component;
 	}
 }
