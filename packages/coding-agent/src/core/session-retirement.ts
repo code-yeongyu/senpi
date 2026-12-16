@@ -78,18 +78,52 @@ async function syncPath(path: string): Promise<void> {
 }
 
 export async function readSessionRetirement(agentDir: string, id: string): Promise<SessionRetirement | undefined> {
-	const { store, marker, markerName } = locations(agentDir, id);
+	const location = locations(agentDir, id);
+	return (await storeReadable(location.store)) ? readMarker(location) : undefined;
+}
+
+/**
+ * `readSessionRetirement` for every id of one listing: each id is checked as it would be alone, the store once, and a
+ * marker only where the store exists. A listing of N sessions on a host with no retired session reads one directory,
+ * not N.
+ */
+export async function readSessionRetirements(
+	agentDir: string,
+	ids: readonly string[],
+): Promise<ReadonlyMap<string, SessionRetirement>> {
+	const found = new Map<string, SessionRetirement>();
+	const located = ids.map((id) => ({ id, location: locations(agentDir, id) }));
+	const first = located[0];
+	if (first === undefined || !(await storeReadable(first.location.store))) return found;
+	await Promise.all(
+		located.map(async ({ id, location }) => {
+			const retirement = await readMarker(location);
+			if (retirement) found.set(id, retirement);
+		}),
+	);
+	return found;
+}
+
+/** Whether the retirement store exists; a store that exists but cannot be read is a fault, not an absence. */
+async function storeReadable(store: string): Promise<boolean> {
 	try {
 		if (!(await lstat(store)).isDirectory()) throw new Error("not a directory");
 		await access(store, constants.R_OK | constants.X_OK);
+		return true;
 	} catch (cause) {
-		if (absent(cause)) return undefined;
+		if (absent(cause)) return false;
 		throw new RetirementFault(
 			"retirement_store_unavailable",
 			{ store: STORE, action: "repair_retirement_store" },
 			store,
 		);
 	}
+}
+
+async function readMarker({
+	marker,
+	markerName,
+}: ReturnType<typeof locations>): Promise<SessionRetirement | undefined> {
 	try {
 		let stat: Awaited<ReturnType<typeof lstat>>;
 		try {
