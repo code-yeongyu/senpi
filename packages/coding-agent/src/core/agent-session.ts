@@ -575,10 +575,12 @@ import type { BashOperations } from "./tools/bash.ts";
 import { TranscriptWriteFailures } from "./transcript-write-failures.ts";
 import {
 	AgentDeadlineTracker,
+	DEADLINE_ABANDONED_RUN_MESSAGE,
 	resolveTurnDeadlineSettings,
 	TURN_DEADLINE_ENTRY_TYPE,
 	TURN_DEADLINE_GRACE_MS,
 	type TurnDeadline,
+	type TurnDeadlineStopEvent,
 	type TurnDeadlineWarning,
 } from "./turn-deadline.ts";
 import { commandShapedName, findUnknownCommand } from "./unknown-command.ts";
@@ -613,6 +615,8 @@ function evalHelperCall(name: string): string {
  * rung spent in an earlier turn (oh-my-openagent#8411, senpi#2480).
  */
 const OVERFLOW_RECOVERY_RUNGS = 2;
+/** Bounds how often a required compaction reruns after state changes cancel it, so a flapping tool set cannot loop. */
+const MAX_INVALIDATED_COMPACTION_RERUNS = 2;
 const OVERFLOW_RECOVERY_EXHAUSTED_MESSAGE =
 	"Context overflow recovery failed after two compact-and-retry attempts. Try reducing context or switching to a larger-context model.";
 const DEFERRED_RETRY_QUEUE_OWNERS = new WeakSet<object>();
@@ -669,6 +673,8 @@ type AgentSessionAgentEndEvent = Extract<AgentEvent, { type: "agent_end" }> & {
 	abortSource?: AgentAbortSource;
 	/** Set when the turn's inactivity lease or hard max runtime ended it (see turn-deadline.ts). */
 	deadline?: TurnDeadline;
+	/** The deadline-stopped run did not end after its abort and both graces, so it was force-settled (senpi#8804). */
+	deadlineUnsettled?: true;
 	/** Present when the turn ended with a provider error; see provider-failure.ts. */
 	failure?: ProviderFailure;
 	/** Present when the run was aborted by an abort that named its cause (for example a session replacement). */
@@ -741,6 +747,7 @@ export type AgentSessionEvent =
 	 * every write waiting on them fails fast, and they are released when it finishes or the session is closed.
 	 */
 	| ({ type: "offload_module_stuck" } & StuckModuleNotice)
+	| TurnDeadlineStopEvent
 	| {
 			type: "skill_invocation";
 			skills: readonly {
@@ -1957,6 +1964,8 @@ export class AgentSession {
 	private readonly _assistantsPendingAtCompaction = new WeakSet<AssistantMessage>();
 	private readonly _postCompactionUsageExemptAssistants = new WeakSet<AssistantMessage>();
 	private _messageRevision = 0;
+	/** The running compaction was cancelled by a state change, not a request to stop (senpi#8804). */
+	private _compactionInvalidated = false;
 
 	// Branch summarization state
 	// Only the end of a tree navigation is a lifecycle edge. Its start is not: a lifecycle record written while the
@@ -3813,6 +3822,7 @@ export class AgentSession {
 	}
 
 	private _invalidateCompactionForModelSelection(): void {
+		this._noteCompactionInvalidated();
 		this.abortCompaction();
 		this.abortBranchSummary();
 		this._delegatedCompactionKey = undefined;
@@ -4714,6 +4724,7 @@ export class AgentSession {
 							...(this._deadlineTracker.current !== undefined
 								? { aborted: true, abortSource: "system" as const, deadline: this._deadlineTracker.current }
 								: {}),
+							...(this._deadlineTracker.unsettled ? { deadlineUnsettled: true as const } : {}),
 							...(abortCause === undefined ? {} : { abortCause }),
 						},
 						this._endSelectedModels.get(event),
@@ -4791,9 +4802,15 @@ export class AgentSession {
 		if (userAbortSuppressedQueuedContinuation) {
 			this._suppressQueuedContinuationAfterUserAbort = false;
 		}
+		// A deadline-stopped run, settled or force-settled, never runs the input queued behind it on its own: a delivery
+		// that arrived while it was stopping starts the next turn here instead of waiting forever (senpi#8804).
+		const deadlineStopReleasesQueue =
+			event.type === "agent_end" &&
+			!userAbortSuppressedQueuedContinuation &&
+			this._deadlineTracker.current !== undefined;
 		const allowsQueuedContinuation =
 			event.type === "agent_end" && !userAbortSuppressedQueuedContinuation
-				? this._agentEndAllowsQueuedContinuation(event.messages)
+				? deadlineStopReleasesQueue || this._agentEndAllowsQueuedContinuation(event.messages)
 				: false;
 		if (event.type === "agent_end" && this._lastAssistantMessage) {
 			const msg = this._lastAssistantMessage;
@@ -5072,6 +5089,8 @@ export class AgentSession {
 				// A scheduled continuation owns the queue now; the stored admission
 				// rejection from a superseded required compaction must not surface.
 				this._requiredCompactionAdmissionError = undefined;
+				// The stopped run's transcript ends on its aborted response: the queued input starts the turn itself.
+				if (deadlineStopReleasesQueue) this._continueWithQueuedInput = true;
 				this._scheduleContinuationAfterCurrentEvent();
 				launchedContinuation = true;
 			}
@@ -6032,6 +6051,14 @@ export class AgentSession {
 	}
 
 	/**
+	 * Adapter for the deadline owner interface: force-settle a stopped run no abort could end (senpi#8804). Its
+	 * agent_end runs the input queued behind it, as every deadline-stopped run's does (see _processAgentEvent).
+	 */
+	async abandonTurnForDeadline(): Promise<void> {
+		await this.agent.abandonRun(new Error(DEADLINE_ABANDONED_RUN_MESSAGE));
+	}
+
+	/**
 	 * Release both raw subscribers and extension handlers if an abort outlives its grace (senpi#3650, senpi#4054).
 	 */
 	private async _waitForIdleAfterAbort(): Promise<void> {
@@ -6072,7 +6099,8 @@ export class AgentSession {
 	_recordDeadlineStop(deadline: TurnDeadline): void {
 		const at = Date.now();
 		// The lifecycle stop is captured before the write, so a refused write keeps it for this run (senpi#3864).
-		this._lifecycleBinding.deadlineStopped(deadline.kind, at);
+		// It also publishes turn_deadline_stop, so a client stops showing the run as working (senpi#8804).
+		this._lifecycleBinding.deadlineStopped(deadline, at);
 		let entryId: string;
 		try {
 			entryId = this.sessionManager.appendCustomEntry(TURN_DEADLINE_ENTRY_TYPE, {
@@ -6403,6 +6431,7 @@ export class AgentSession {
 			// committed to the client, so cancelling or invalidating work it started
 			// against that session would be spurious.
 			if (this._extensionBindingPromptReadiness === undefined) {
+				this._noteCompactionInvalidated();
 				this.abortCompaction();
 				this._incrementMessageRevision();
 			}
@@ -12797,6 +12826,15 @@ export class AgentSession {
 	}
 
 	/**
+	 * The running compaction is about to be cancelled because the state it was computed against changed (the active
+	 * tools, the model), not because anyone asked to stop it: a required compaction runs again against the new state
+	 * (senpi#8804). Only marks it; the caller cancels it through abortCompaction().
+	 */
+	private _noteCompactionInvalidated(): void {
+		if (this.isCompacting) this._compactionInvalidated = true;
+	}
+
+	/**
 	 * Cancel in-progress compaction (manual or auto).
 	 */
 	abortCompaction(): void {
@@ -13372,7 +13410,9 @@ export class AgentSession {
 		willRetry = false,
 		allowSummaryOnly = false,
 		keepRecentTokensOverride?: number,
+		invalidatedReruns = 0,
 	): Promise<boolean> {
+		this._compactionInvalidated = false;
 		// The flag reports THIS attempt's "nothing to compact" outcome only; a value left by an earlier attempt
 		// must not make a caller treat a cancelled or rejected compaction as too small (senpi#2925 review).
 		this._compactionSkippedTooSmall = false;
@@ -13390,6 +13430,7 @@ export class AgentSession {
 		this._emit({ type: "compaction_start", reason, requestId });
 
 		const finishCompaction = beginDeliveryOperation("compact");
+		let compacted = false;
 		try {
 			const execution = await this._executeCompaction({
 				controller,
@@ -13409,33 +13450,47 @@ export class AgentSession {
 			) {
 				this._overflowRecoveryRungs = 0;
 			}
-			return execution.accepted;
+			compacted = execution.accepted;
 		} catch (error) {
-			if (!compactionExecutionOwnsTerminalTransition(error)) {
-				return false;
+			// An error the execution does not own was already terminalized by its owner; only an owned one is reported here.
+			if (compactionExecutionOwnsTerminalTransition(error)) {
+				if (lastAssistantMessage && isContextOverflow(lastAssistantMessage, this.model?.contextWindow ?? 0)) {
+					this._overflowRecoveryRungs = 0;
+				}
+				const errorMessage = error instanceof Error ? error.message : "compaction failed";
+				this._compactionSkippedTooSmall = shouldRetryOverflowWithoutCompact(false, errorMessage);
+				const aborted = isCompactionExecutionAborted(error);
+				this._emit({
+					type: "compaction_end",
+					reason,
+					result: undefined,
+					aborted,
+					willRetry: false,
+					requestId,
+					errorMessage: aborted ? undefined : `Pre-prompt compaction failed: ${errorMessage}`,
+				});
 			}
-			if (lastAssistantMessage && isContextOverflow(lastAssistantMessage, this.model?.contextWindow ?? 0)) {
-				this._overflowRecoveryRungs = 0;
-			}
-			const errorMessage = error instanceof Error ? error.message : "compaction failed";
-			this._compactionSkippedTooSmall = shouldRetryOverflowWithoutCompact(false, errorMessage);
-			const aborted = isCompactionExecutionAborted(error);
-			this._emit({
-				type: "compaction_end",
-				reason,
-				result: undefined,
-				aborted,
-				willRetry: false,
-				requestId,
-				errorMessage: aborted ? undefined : `Pre-prompt compaction failed: ${errorMessage}`,
-			});
-			return false;
 		} finally {
 			finishCompaction?.();
 			if (this._compactionAbortController === controller && this._compactionLifecycle.state.status !== "running") {
 				this._compactionAbortController = undefined;
 			}
 		}
+		const invalidated = this._compactionInvalidated;
+		this._compactionInvalidated = false;
+		if (compacted || !invalidated || invalidatedReruns >= MAX_INVALIDATED_COMPACTION_RERUNS) return compacted;
+		// An attempt an internal state change cancelled runs again against the new state, as a manual /compact would;
+		// only a cancel someone asked for (or a real failure) ends the required compaction (senpi#8804).
+		this._sessionLogger.info("compaction_rerun_after_invalidation", { reason, rerun: invalidatedReruns + 1 });
+		return this._runPrePromptCompaction(
+			lastAssistantMessage,
+			skipAbortedCheck,
+			reason,
+			willRetry,
+			allowSummaryOnly,
+			keepRecentTokensOverride,
+			invalidatedReruns + 1,
+		);
 	}
 
 	private async _revalidateScheduledContinuationAdmission(): Promise<void> {
