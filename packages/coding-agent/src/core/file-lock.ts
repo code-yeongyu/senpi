@@ -17,12 +17,14 @@
  *   fails with a typed `FileLockLostError` instead of overwriting the new owner's state.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import * as nodeFs from "node:fs";
 import { basename, resolve } from "node:path";
 import { hasFunctions, realmRegistry, realmRegistryLookup } from "@earendil-works/pi-realm-registry";
 import lockfile from "proper-lockfile";
 import { appendDebugLogEntry } from "./hidden-stdout-log.ts";
+import { acquireReclaiming, lockOwnerRecord, type ReclaimOption, removeOwnerToken } from "./lock-owner.ts";
+import { sessionLockFs } from "./session-lock-fs.ts";
 
 export type FileLockOptions = Omit<lockfile.LockOptions, "onCompromised"> & {
 	/** Called once, while the lock is still held, when the lock is reported compromised. Must not throw. */
@@ -197,7 +199,7 @@ export async function lockWithLossHandling(path: string, options: FileLockOption
 		const canonical = { realpath: true, ...lockOptions }.realpath;
 		const lockDir =
 			lockOptions.lockfilePath ?? `${canonical ? await nodeFs.promises.realpath(path) : resolve(path)}.lock`;
-		const token = randomBytes(16).toString("hex");
+		const token = lockOwnerRecord();
 		await nodeFs.promises.writeFile(`${lockDir}.owner`, token, { mode: 0o600 });
 		ownerToken = token;
 	} catch {
@@ -226,28 +228,34 @@ export async function lockWithLossHandling(path: string, options: FileLockOption
  */
 type StoreRelease = (() => void) & { readonly target?: string };
 
-export function lockSyncOwnerChecked(path: string, options: lockfile.LockOptions = {}): StoreRelease {
+export function lockSyncOwnerChecked(path: string, options: lockfile.LockOptions & ReclaimOption = {}): StoreRelease {
+	const { reclaimAbandoned, ...lockOptions } = options;
 	let ownerToken: string | undefined;
-	const baseFs = (options as { fs?: LockFs }).fs ?? nodeFs;
+	const baseFs = (lockOptions as { fs?: LockFs }).fs ?? nodeFs;
 	// Resolve once, before acquisition. The owner token and dependent locks must
 	// use the same resource even when the caller opened through a symlink.
-	const target = options.realpath === false ? resolve(path) : baseFs.realpathSync(path);
-	const release = lockfile.lockSync(target, {
-		...options,
-		realpath: false,
-		fs: ownerCheckedFs(
-			baseFs,
-			() => ownerToken,
-			(lockDir) =>
-				logLockEvent("file lock found taken over at release", {
-					event: "file_lock_lost_at_release",
-					...lockLogFields(lockDir),
-				}),
-		),
-	});
+	const target = lockOptions.realpath === false ? resolve(path) : baseFs.realpathSync(path);
+	const lockDir = lockOptions.lockfilePath ?? `${target}.lock`;
+	const release = acquireReclaiming(
+		() => lockDir,
+		reclaimAbandoned,
+		() =>
+			lockfile.lockSync(target, {
+				...lockOptions,
+				realpath: false,
+				fs: ownerCheckedFs(
+					baseFs,
+					() => ownerToken,
+					(dir) =>
+						logLockEvent("file lock found taken over at release", {
+							event: "file_lock_lost_at_release",
+							...lockLogFields(dir),
+						}),
+				),
+			}),
+	);
 	try {
-		const lockDir = options.lockfilePath ?? `${target}.lock`;
-		const token = randomBytes(16).toString("hex");
+		const token = lockOwnerRecord();
 		nodeFs.writeFileSync(`${lockDir}.owner`, token, { mode: 0o600 });
 		ownerToken = token;
 	} catch {
@@ -256,15 +264,7 @@ export function lockSyncOwnerChecked(path: string, options: lockfile.LockOptions
 	return Object.assign(release, { target });
 }
 
-function removeOwnerToken(dir: string, unlink: typeof nodeFs.unlinkSync): void {
-	try {
-		unlink(`${dir}.owner`);
-	} catch (error) {
-		if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
-	}
-}
-
-type StoreOptions = lockfile.LockOptions & { realpath: boolean };
+type StoreOptions = lockfile.LockOptions & ReclaimOption & { realpath: boolean };
 type StoreLock = (path: string, options: StoreOptions) => StoreRelease;
 interface SessionStoreLocks {
 	run<T>(task: () => Promise<T>): Promise<T>;
@@ -297,72 +297,32 @@ export function lockStoreSync(path: string, options: StoreOptions): StoreRelease
 }
 
 function lockSessionStore(path: string, options: StoreOptions): StoreRelease {
+	const { reclaimAbandoned, ...lockOptions } = options;
 	// The library keys its heartbeat and release by the resource, even with an
 	// explicit lockfilePath. Trust and hook state share a parent, but not a lock.
-	const dir = options.lockfilePath ? resolve(options.lockfilePath) : `${resolve(path)}.lock`;
+	const dir = lockOptions.lockfilePath ? resolve(lockOptions.lockfilePath) : `${resolve(path)}.lock`;
 	const adapter = sessionLockFs(nodeFs);
-	const release = options.realpath
-		? lockfile.lockSync(path, { ...options, fs: adapter.fs })
-		: lockfile.lockSync(dir, { ...options, lockfilePath: dir, fs: adapter.fs });
+	const release = acquireReclaiming(
+		() => (lockOptions.realpath ? `${nodeFs.realpathSync(path)}.lock` : dir),
+		reclaimAbandoned,
+		() =>
+			lockOptions.realpath
+				? lockfile.lockSync(path, { ...lockOptions, fs: adapter.fs })
+				: lockfile.lockSync(dir, { ...lockOptions, lockfilePath: dir, fs: adapter.fs }),
+	);
 	const lockedDir = adapter.acquired();
-	if (!options.realpath) return release;
-	if (!lockedDir?.endsWith(".lock")) {
+	if (lockOptions.realpath && !lockedDir?.endsWith(".lock")) {
 		release();
 		throw new Error("Cannot establish canonical session lock identity");
 	}
+	// Other store locks stay sidecar-free; a reclaimable lock records who holds it.
+	if (reclaimAbandoned) {
+		try {
+			nodeFs.writeFileSync(`${lockedDir ?? dir}.owner`, lockOwnerRecord(), { mode: 0o600 });
+		} catch {
+			// No record: the lock is still held, and a contender keeps it like any owner-less lock.
+		}
+	}
+	if (!lockOptions.realpath || !lockedDir) return release;
 	return Object.assign(release, { target: lockedDir.slice(0, -".lock".length) });
-}
-
-function sessionLockFs(base: LockFs) {
-	let held = false;
-	let ownerDir: string | undefined;
-	let owner: nodeFs.BigIntStats | undefined;
-	let mtimeNs: bigint | undefined;
-	return {
-		acquired() {
-			// The last stat before lockSync returns is the new directory's precision
-			// probe, even when acquisition first inspected a stale lock.
-			held = true;
-			mtimeNs = owner?.mtimeNs;
-			return ownerDir;
-		},
-		fs: {
-			...base,
-			statSync(dir: string) {
-				// Keep the library's normal Date rounding for heartbeats. Node's bigint
-				// stats truncate the timestamp and can falsely report a lost millisecond.
-				if (held) return base.statSync(dir);
-				owner = base.statSync(dir, { bigint: true });
-				ownerDir = dir;
-				return owner;
-			},
-			utimesSync(dir: string, atime: Date, mtime: Date) {
-				base.utimesSync(dir, atime, mtime);
-				// Only a successful heartbeat advances our timestamp. Read back the
-				// filesystem's precision without replacing the acquired identity.
-				if (held) mtimeNs = base.statSync(dir, { bigint: true }).mtimeNs;
-			},
-			rmdirSync(dir: string) {
-				if (!held) {
-					// Invalidate the stale holder's token before taking over its directory.
-					removeOwnerToken(dir, base.unlinkSync);
-				} else {
-					// Check at removal, including exit cleanup. A later caller must never
-					// have to finish this release or wait for a pending owner check.
-					const current = base.statSync(dir, { bigint: true, throwIfNoEntry: false });
-					if (
-						!owner ||
-						!current ||
-						current.dev !== owner.dev ||
-						current.ino !== owner.ino ||
-						current.birthtimeNs !== owner.birthtimeNs ||
-						current.mtimeNs !== mtimeNs
-					) {
-						return;
-					}
-				}
-				base.rmdirSync(dir);
-			},
-		},
-	};
 }
