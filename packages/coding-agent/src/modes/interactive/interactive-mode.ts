@@ -198,7 +198,6 @@ import { formatTimings, resetTimings, time } from "../../core/timings.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
-import { buildDeadlineStoppedStatus } from "../../core/turn-deadline.ts";
 import { UnknownCommandError } from "../../core/unknown-command.ts";
 import { getUsageCostBreakdown } from "../../core/usage-totals.ts";
 import {
@@ -1182,8 +1181,6 @@ export class InteractiveMode {
 	private onInputCallback?: (input: InteractiveUserInput) => void;
 	private pendingUserInputs: InteractiveUserInput[] = [];
 	private agentIdle = false;
-	/** A deadline stopped the current run: its Working row stays down until the next run starts (senpi#8804). */
-	private deadlineStoppedRun = false;
 	// One unsaved-turn notice per run, however many of its messages the session file refused.
 	private transcriptWriteNoticeShown = false;
 	private readonly optimisticUserEchoes: OptimisticUserEchoController;
@@ -5669,7 +5666,6 @@ export class InteractiveMode {
 		switch (event.type) {
 			case "agent_start":
 				this.agentIdle = false;
-				this.deadlineStoppedRun = false;
 				this.openLiveRun?.();
 				// Keep a scrolled-up reader in place for this turn: rows re-laid out above the viewport are not
 				// replayed until the next key press (#2836). No catch-up here: a turn nobody typed (auto-retry,
@@ -5695,7 +5691,6 @@ export class InteractiveMode {
 				break;
 
 			case "turn_start":
-				if (this.deadlineStoppedRun) break;
 				if (this.settingsManager.getShowTerminalProgress() && this.ui.terminal) {
 					this.ui.terminal.setProgress(true);
 				}
@@ -6064,14 +6059,6 @@ export class InteractiveMode {
 
 			case "offload_module_stuck":
 				this.showWarning(sanitizeTerminalLabel(event.notice));
-				break;
-
-			case "turn_deadline_stop":
-				// The stopped run can take up to two abort graces to settle; it must not read as still working.
-				this.deadlineStoppedRun = true;
-				this.clearStatusIndicator("working");
-				this.showWarning(buildDeadlineStoppedStatus(event.deadline));
-				this.ui.requestRender();
 				break;
 
 			case "transcript_write_failed": {
