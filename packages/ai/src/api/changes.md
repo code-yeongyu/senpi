@@ -1,3 +1,23 @@
+## 2026-12-16 - Keep foreign reasoning out of Google replies (senpi#8812)
+
+### What changed
+
+- `packages/ai/src/api/transform-messages.ts` drops other models' thinking for Google targets.
+- `packages/ai/src/api/google-shared.ts` preserves URL-safe signatures and shares level resolution with Interactions.
+- `packages/ai/src/api/google-interactions.ts` clamps absent effort before selecting a wire level.
+
+### Why
+
+Foreign reasoning became visible reply text, and models without an off setting could miss their minimum effort.
+
+### Why an extension could not handle it
+
+The adapters convert reasoning to text and choose the wire level after extensions supply the transcript.
+
+### Expected merge conflict zones
+
+The shared thinking branch, Google signature validation and Interactions request options overlap upstream changes.
+
 ## 2026-12-15 - Accept xhigh on the Google and Vertex thinking paths (#8773)
 
 ### What changed

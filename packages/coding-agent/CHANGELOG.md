@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.16-6] - 2026-12-16
 
 ### Breaking Changes
 
@@ -9,6 +9,10 @@
 ### Changed
 
 ### Fixed
+
+- Report missing session, fork, and rebind file paths consistently without starting a new session ([#2889](https://github.com/code-yeongyu/senpi/issues/2889)).
+- Refuse special-file targets before read, edit, or write operations can block ([#2888](https://github.com/code-yeongyu/senpi/issues/2888)).
+- Windows can open an existing session on the first attempt with a fresh profile ([#8819](https://github.com/code-yeongyu/senpi/pull/8819)).
 
 ### Removed
 

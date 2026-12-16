@@ -1,3 +1,21 @@
+## 2026-12-16 - First durable session on Windows (#8818)
+
+### What changed
+
+`session-retirement.ts` distinguishes directory sync from marker sync. Windows flushes the marker through a writable handle. POSIX still flushes both files and directories.
+
+### Why
+
+Opening the parent directory as a file made creation of a fresh retirement store fail on Windows.
+
+### Why an extension could not handle it
+
+The host checks retirement before admitting the session.
+
+### Expected merge conflict zones
+
+The retirement lock's marker publication and removal paths.
+
 ## 2026-12-16 - Re-land: deadline-stopped runs settle and release their queue; invalidated compaction reruns (senpi#8804)
 
 ### What changed
