@@ -96,7 +96,7 @@ describe("deadline stop of a run that never settles (senpi#8804)", () => {
 		expect(agentEnd.deadlineUnsettled).toBe(true);
 		expect(h.session.isIdle).toBe(true);
 		expect(h.session.isStreaming).toBe(false);
-	}, 30_000);
+	});
 
 	it("starts a turn for a delivery that arrives after the deadline stop", async () => {
 		const { h } = await stopHeldTurn();
@@ -117,7 +117,7 @@ describe("deadline stop of a run that never settles (senpi#8804)", () => {
 
 		expect(getAssistantTexts(h)).toContain("answered the peer");
 		expect(h.agent.hasQueuedMessages()).toBe(false);
-	}, 30_000);
+	});
 
 	it("does not leave a delivery that arrived while the stopped run was still settling parked forever", async () => {
 		let sending: Promise<void> | undefined;
@@ -139,5 +139,5 @@ describe("deadline stop of a run that never settles (senpi#8804)", () => {
 		);
 
 		expect(h.agent.hasQueuedMessages()).toBe(false);
-	}, 30_000);
+	});
 });

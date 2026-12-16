@@ -116,5 +116,5 @@ describe("resume compaction cancelled by an internal invalidation (senpi#8804)",
 		const branch = await session.sessionManager.getBranch();
 		expect(branch.some((entry) => entry.type === "compaction")).toBe(true);
 		session.dispose();
-	}, 30_000);
+	});
 });
