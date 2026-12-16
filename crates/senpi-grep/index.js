@@ -587,7 +587,7 @@ if (!nativeBinding) {
 }
 
 module.exports = nativeBinding
-module.exports.__senpiGrepAbi1 = nativeBinding.__senpiGrepAbi1
+module.exports.__senpiGrepAbi2 = nativeBinding.__senpiGrepAbi2
 module.exports.grep = nativeBinding.grep
 module.exports.grepGuarded = nativeBinding.grepGuarded
 module.exports.GrepMode = nativeBinding.GrepMode

@@ -4,25 +4,20 @@ import type { Candidate } from "./enumerate.ts";
 import type { RgEvent } from "./json-rows.ts";
 import type { RgRun } from "./process.ts";
 
-const MAX_READ = 4194304;
+const CHUNK_BYTES = 65536;
 const FD_BATCH = 200;
 
-async function bytes(file: FileHandle): Promise<Buffer> {
-	const size = Math.min((await file.stat()).size, MAX_READ);
-	const buffer = Buffer.alloc(size);
-	let length = 0;
-	while (length < size) {
-		const { bytesRead } = await file.read(buffer, length, size - length, length);
-		if (!bytesRead) break;
-		length += bytesRead;
-	}
-	return buffer.subarray(0, length);
-}
-
+/** Whether the file holds a NUL anywhere, including past rg's first search buffer; read in bounded chunks. */
 export async function containsNul(path: string): Promise<boolean> {
 	const file = await openToolFile(path);
 	try {
-		return (await bytes(file)).includes(0);
+		const buffer = Buffer.alloc(CHUNK_BYTES);
+		for (let position = 0; ;) {
+			const { bytesRead } = await file.read(buffer, 0, CHUNK_BYTES, position);
+			if (!bytesRead) return false;
+			if (buffer.subarray(0, bytesRead).includes(0)) return true;
+			position += bytesRead;
+		}
 	} finally {
 		await file.close();
 	}
@@ -48,7 +43,7 @@ export async function matchPinnedFiles(
 						args,
 						cwd,
 						(e) => onEvent({ ...e, data: { ...e.data, path: { text: batch[i].absolute } } }),
-						await bytes(file),
+						await file.readFile(),
 					);
 			} else {
 				const paths = batch.map((_, i) => `/dev/fd/${i + 3}`);

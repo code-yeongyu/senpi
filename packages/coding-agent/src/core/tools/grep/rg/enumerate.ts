@@ -4,7 +4,6 @@ import { basename, dirname, relative, resolve } from "node:path";
 import { GrepEngineError, type GrepEngineRequest, type GrepEngineResult } from "../engine.ts";
 import { containsNul } from "./pinned-files.ts";
 import { pathOrder, slashPath } from "./paths.ts";
-import { MAX_FILE_BYTES } from "./prefix-pass.ts";
 import type { RgRun } from "./process.ts";
 
 export interface Root {
@@ -54,6 +53,7 @@ export async function enumerateCandidates({
 	run,
 	check,
 	result,
+	excludes,
 }: {
 	roots: Root[];
 	cwd: string;
@@ -61,6 +61,8 @@ export async function enumerateCandidates({
 	run: RgRun;
 	check: () => void;
 	result: GrepEngineResult;
+	/** A file it excludes is dropped here, before ordinals, binary counts and the search see it (omo#12466). */
+	excludes?: ((canonicalPath: string) => boolean) | undefined;
 }): Promise<Candidate[]> {
 	const candidates = new Map<string, Omit<Candidate, "ordinal" | "binary">>();
 	for (const root of roots) {
@@ -85,6 +87,7 @@ export async function enumerateCandidates({
 					throw new GrepEngineError("ENGINE_UNAVAILABLE", `${root.path}: No such file or directory`);
 				throw error;
 			});
+			if (excludes?.(canonical)) continue;
 			const alias = resolve(root.alias, relative(root.path, absolute));
 			const display = slashPath(relative(cwd, alias)) || basename(alias);
 			const existing = candidates.get(canonical);
@@ -93,12 +96,10 @@ export async function enumerateCandidates({
 		}
 	}
 	const binaryPaths = new Set<string>();
-	// rg ignores --max-filesize for explicit file roots (the facade's second phase).
-	// Oversized roots must be classified solely by the bounded prefix pass.
+	// Every candidate is classified over its whole content, read only through a descriptor the identity guard authorized.
 	for (const candidate of candidates.values()) {
 		check();
-		if (candidate.size <= MAX_FILE_BYTES && (await containsNul(candidate.absolute)))
-			binaryPaths.add(candidate.canonical);
+		if (await containsNul(candidate.absolute)) binaryPaths.add(candidate.canonical);
 	}
 	result.skippedBinary = [...binaryPaths].filter((path) => candidates.has(path)).length;
 	return [...candidates.values()]

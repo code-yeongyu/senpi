@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
-import { readToolText } from "@code-yeongyu/senpi-machine-ops";
+import { filesystemAnswer, readToolText } from "@code-yeongyu/senpi-machine-ops";
 import { splitBom } from "../../utils/text.ts";
 import {
 	applyEditsToNormalizedContent,
@@ -26,7 +26,7 @@ export async function computeEditsDiff(
 	try {
 		// Check if file exists and is readable
 		try {
-			await access(absolutePath, constants.R_OK);
+			await filesystemAnswer(access(absolutePath, constants.R_OK), absolutePath);
 		} catch (error: unknown) {
 			const errorMessage = error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
 			return { error: `Could not edit file: ${path}. ${errorMessage}.` };

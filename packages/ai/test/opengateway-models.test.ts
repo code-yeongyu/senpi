@@ -26,7 +26,7 @@ describe("OpenGateway provider", () => {
 		for (const id of [
 			"openai/gpt-5",
 			"anthropic/claude-fable-5",
-			"google/gemini-2.5-pro",
+			"google/gemini-3.1-pro-preview",
 			"moonshotai/kimi-k3",
 			"z-ai/glm-5.2",
 			"deepseek/deepseek-v4-pro",
@@ -43,12 +43,12 @@ describe("OpenGateway provider", () => {
 		expect(modelIds).not.toContain("openai/gpt-image-2");
 		expect(modelIds).not.toContain("sionic-ai/comsat-embed-ko-8b-preview");
 		expect(modelIds).not.toContain("openai/o1-preview");
+		expect(modelIds).not.toContain("google/gemini-2.5-pro");
 	});
 
 	it("enriches catalog entries with reasoning and cost metadata", () => {
-		const o3 = getModel("opengateway", "openai/o3");
-		expect(o3.reasoning).toBe(true);
 		const gpt5 = getModel("opengateway", "openai/gpt-5");
+		expect(gpt5.reasoning).toBe(true);
 		expect(gpt5.cost.input).toBeGreaterThan(0);
 		expect(gpt5.contextWindow).toBeGreaterThan(0);
 	});

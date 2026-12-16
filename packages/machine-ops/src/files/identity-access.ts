@@ -1,12 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { constants, type BigIntStats } from "node:fs";
-import { open, readdir, stat, type FileHandle } from "node:fs/promises";
+import { readdir, stat, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { hasFunctions, realmRegistry } from "@earendil-works/pi-realm-registry";
 import { MachineOpError } from "../errors.ts";
 import { canonicalizeFilesystemPath } from "../policy/filesystem.ts";
 import { isMissingPathError } from "./bounded-realpath.ts";
+import { filesystemAnswer, openAnswered } from "./filesystem-answer.ts";
 
 interface IdentityDirectoryScope {
 	current(): string | undefined;
@@ -92,7 +93,7 @@ export async function identityFilesForNativeSearch(): Promise<string[]> {
 
 async function metadata(path: string): Promise<BigIntStats | undefined> {
 	try {
-		return await stat(path, { bigint: true });
+		return await filesystemAnswer(stat(path, { bigint: true }), path);
 	} catch (error) {
 		if (isMissingPathError(error)) return undefined;
 		throw error;
@@ -124,10 +125,17 @@ export async function readToolText(path: string): Promise<string> {
 	}
 }
 
-/** Never open with O_TRUNC: the descriptor must be authorized before even a destructive write. */
-export async function openToolFile(path: string, flags = constants.O_RDONLY): Promise<FileHandle> {
+/**
+ * Never open with O_TRUNC: the descriptor must be authorized before even a destructive write. The open is bounded by
+ * the filesystem answer deadline (senpi#6736).
+ */
+export async function openToolFile(
+	path: string,
+	flags: number = constants.O_RDONLY,
+	signal?: AbortSignal,
+): Promise<FileHandle> {
 	await checkIdentityAccess(path);
-	const handle = await open(path, flags);
+	const handle = await openAnswered(path, flags, 0o666, signal);
 	try {
 		await checkIdentityAccess(path, await handle.stat({ bigint: true }));
 		return handle;

@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { assertSessionPathsOnThisMachine } from "./session-path-on-this-machine.ts";
 import { assertValidSessionId } from "../../core/session-manager.ts";
 import { createRegistryWarm, type HostWarm, waitForWarms } from "./host-warm.ts";
 import { refreshesSessionActivity } from "./session-command-activity.ts";
@@ -212,6 +213,20 @@ export class RpcSessionRegistry {
 		return closeMarkedSession(this.teardownHost, handle);
 	}
 
+	/**
+	 * Occupancy needs only open handles and their transcript paths. Open, claim and the runtime swap hook
+	 * maintain these entries. Building public rows here would resolve every file and read every session's
+	 * display metadata on every timer tick. Take a fresh snapshot after asynchronous directory probes.
+	 */
+	sweepRows(): Pick<RpcSessionRow, "sessionId" | "status" | "sessionPath">[] {
+		const rows: Pick<RpcSessionRow, "sessionId" | "status" | "sessionPath">[] = [];
+		for (const [sessionId, entry] of this.entries) {
+			if (entry.speculative || entry.state !== "open") continue;
+			rows.push({ sessionId, status: entry.state, sessionPath: entry.sessionPath });
+		}
+		return rows;
+	}
+
 	list(): RpcSessionRow[] {
 		this.syncRuntimeMetadata();
 		const now = this.now();
@@ -243,6 +258,7 @@ export class RpcSessionRegistry {
 		if (!isAbsolute(profile.cwd) || (profile.sessionPath !== undefined && !isAbsolute(profile.sessionPath))) {
 			throw new RpcSessionRegistryError("invalid_path");
 		}
+		assertSessionPathsOnThisMachine(profile);
 		if (profile.durableSessionId !== undefined) {
 			try {
 				assertValidSessionId(profile.durableSessionId);

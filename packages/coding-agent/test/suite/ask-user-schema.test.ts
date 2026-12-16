@@ -53,7 +53,6 @@ const QUESTIONS: QuestionRequest["questions"] = [
 	},
 ];
 const VARIANTS: AskUserVariant[] = ["codex", "claude"];
-const TIMEOUT_KO = "(사용자가 답변을 안하고 timeout 으로 종료됨)";
 const CONTINUE = "Continue the work to completion on your best judgment; do not ask this question again this turn.";
 
 function expectSchemaError(run: () => unknown, expected: string | RegExp): void {
@@ -169,8 +168,8 @@ describe("ask-user formatters", () => {
 	const answeredText = "Auth method: OAuth (Recommended)\nLibrary: date-fns";
 	const answeredPartialText = "Auth method: OAuth (Recommended)\nUnanswered: Library";
 	const commentText = "The user responded: just ship it\nAuth method: OAuth (Recommended)\nUnanswered: Library";
-	const timedOutText = `The user did not answer within 30 minutes. ${TIMEOUT_KO}\n${CONTINUE}`;
-	const timedOutDraftText = `The user did not answer within 30 minutes. ${TIMEOUT_KO}\nBefore going idle the user had selected: Auth method: OAuth (Recommended)\nUnanswered: Library\n${CONTINUE}`;
+	const timedOutText = `The user did not answer within 30 minutes.\n${CONTINUE}`;
+	const timedOutDraftText = `The user did not answer within 30 minutes.\nBefore going idle the user had selected: Auth method: OAuth (Recommended)\nUnanswered: Library\n${CONTINUE}`;
 
 	it("(e) formatter snapshots for all six statuses in both variants", () => {
 		for (const variant of VARIANTS) {
@@ -187,8 +186,32 @@ describe("ask-user formatters", () => {
 				"This session has no user attached (subagent or headless); decide on best judgment.",
 			);
 		}
-		expect(formatResultText("claude", timedOut, QUESTIONS)).toContain(TIMEOUT_KO);
+		expect(formatUserMessage(timedOut, "req-1", QUESTIONS)).toBe(`[Answer to question req-1]\n${timedOutText}`);
 		expect(formatUserMessage(answered, "req-1", QUESTIONS)).toBe(`[Answer to question req-1]\n${answeredText}`);
+	});
+
+	// #8697: only generated notices are English, not the user's answer.
+	it("keeps a user's language choice and typed words in their original language", () => {
+		const choice = [
+			{
+				id: "q1",
+				header: "Language",
+				question: "Choose a language",
+				options: [{ label: "English" }, { label: "한국어" }],
+				multiSelect: false,
+			},
+		];
+		const selected: QuestionResponse = {
+			status: "answered",
+			answers: { q1: { selected: ["한국어"] } },
+			unanswered: [],
+		};
+		expect(formatUserMessage(selected, "lang", choice, true)).toBe("[Answer to question lang]\nLanguage: 한국어");
+		const typed = { ...selected, answers: { q1: { selected: [], text: "한국어로 답해 주세요" } } };
+		expect(formatUserMessage(typed, "lang", choice)).toContainEqual({
+			type: "text",
+			text: "한국어로 답해 주세요",
+		});
 	});
 
 	it("(f) multi-select Claude answer joined by ', ', codex answer array", () => {

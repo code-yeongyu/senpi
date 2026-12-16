@@ -128,7 +128,7 @@ type InProcessDispatchOptions = Pick<ToolDispatcherOptions, "cwd" | "hostCalls" 
  * session runs the child runtime dispatches there, and never when the definition
  * is server-pinned (injected `operations` / policy override captured at creation).
  */
-export function resolveToolPlacement(
+function resolveToolPlacement(
 	definition: Pick<ToolDefinition, "name" | "placement" | "serverPinned">,
 	runtime: ToolRuntimeKind,
 ): ToolPlacement {
@@ -397,7 +397,7 @@ function isToolResult<TDetails>(value: unknown): value is AgentToolResult<TDetai
 	return typeof value === "object" && value !== null && Array.isArray(Reflect.get(value, "content"));
 }
 
-export function unavailableToolResult(toolName: string): AgentToolResult<ToolUnavailableDetails> {
+function unavailableToolResult(toolName: string): AgentToolResult<ToolUnavailableDetails> {
 	return {
 		content: [
 			{
@@ -410,7 +410,7 @@ export function unavailableToolResult(toolName: string): AgentToolResult<ToolUna
 	};
 }
 
-export function unavailableBashOperations(): BashOperations {
+function unavailableBashOperations(): BashOperations {
 	return {
 		exec: async () => {
 			throw new Error(
