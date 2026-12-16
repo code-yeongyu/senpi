@@ -1,14 +1,18 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.16] - 2026-12-16
 
 ### Breaking Changes
 
 ### Added
 
+- `SENPI_DELIVERY_TIMING=1` records a prompt's provider retry and rate-limit waits apart (`provider.retry_wait`, `provider.rate_limit_wait`), and a compaction summary's rate-limited backoff as `<gate>.rate_limit_wait` ([#8788](https://github.com/code-yeongyu/senpi/pull/8788))
+
 ### Changed
 
 ### Fixed
+
+- `/share` redacts a secret passed as a command-line flag (`--password x`, `--token x`, `--api-key x`, also across line continuations), to a known client (`mysql -p`, `sshpass -p`, `redis-cli -a`, `docker login -p`, `curl -u user:pw`), in a `PGPASSWORD`-style assignment, after a sensitive flag in an argument list, or stated in prose when the value looks like a secret (`my password is hunter2x`; a plain word such as `swordfish` is kept, as it cannot be told from a sentence); ordinary flags such as `--verbose`, `--path x`, `mkdir -p` and `ssh -p 2222` stay ([#7552](https://github.com/code-yeongyu/senpi/pull/7552))
 
 ### Removed
 

@@ -1,3 +1,21 @@
+## 2026-12-15 - Radius post-login selection comment names the configured default (senpi#8786, senpi#8787)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the comment on post-login model selection says Radius prefers the configured default (now `claude-opus-5-5`) instead of naming `balanced`. Behavior is unchanged.
+
+### Why
+
+- senpi#8786 moved the Radius default off `balanced`, which the refreshed catalog no longer serves.
+
+### Why an extension could not handle it
+
+- The comment documents core login flow code.
+
+### Expected merge conflict zones
+
+- The post-login model selection block.
+
 ## 2026-12-15 - Tool cards build the generic fallback only when it is shown (senpi#8785, oh-my-openagent#16922)
 
 ### What changed
