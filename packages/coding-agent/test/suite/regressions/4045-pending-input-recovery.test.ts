@@ -259,7 +259,8 @@ describe("senpi#4045: recover uncertain pending input in place", () => {
 		await harness.session.prompt("next");
 
 		expect(changes).toBe(1);
-		expect(getUserTexts(harness)).toEqual(text === undefined ? ["next"] : ["next", text]);
+		// The recovered input was queued before the prompt, so it reaches the model first (senpi#6308).
+		expect(getUserTexts(harness)).toEqual(text === undefined ? ["next"] : [text, "next"]);
 	});
 
 	it("a clear fences an uncertain admission before recovery can enqueue it", async () => {

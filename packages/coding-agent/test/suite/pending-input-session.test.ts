@@ -232,7 +232,8 @@ describe("AgentSession pending inputs", () => {
 		await harness.session.prompt("go");
 
 		expect(answer).toBe("edited");
-		expect(getUserTexts(harness)).toEqual(["go", "held final"]);
+		// Queued before the prompt, the edit reaches the model ahead of it, in submit order (senpi#6308).
+		expect(getUserTexts(harness)).toEqual(["held final", "go"]);
 		expect(await phases(harness, "c-1")).toEqual(["queued", "queued", "sending", "delivered"]);
 	});
 
