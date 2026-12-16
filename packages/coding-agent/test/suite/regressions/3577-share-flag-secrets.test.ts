@@ -12,11 +12,11 @@ const HEX_40 = "0123456789abcdef".repeat(3).slice(0, 40);
 const context: ShareRedactionContext = { homeDirectory: "/home/someone", userName: "someone", hostName: "box.local" };
 
 /** The bytes /share would upload for one assistant turn that ran `command` (or passed `args`) as a tool call. */
-function sharedBytes(argumentsValue: Record<string, unknown>): string {
+async function sharedBytes(argumentsValue: Record<string, unknown>): Promise<string> {
 	const session = {
 		messages: [{ role: "assistant", content: [{ type: "toolCall", name: "bash", arguments: argumentsValue }] }],
 	};
-	return prepareShare((sanitize) => JSON.stringify(sanitize(session)), context).html;
+	return (await prepareShare(async (sanitize) => JSON.stringify(sanitize(session)), context)).html;
 }
 
 describe("share redacts secrets passed as flags and in prose (senpi#3577)", () => {
@@ -63,14 +63,14 @@ describe("share redacts secrets passed as flags and in prose (senpi#3577)", () =
 		["a host named mysql", `migrate --db-host mysql.internal --password ${PASSWORD}`, PASSWORD],
 		["a driver named psql", `deploy --driver psql --password ${PASSWORD}`, PASSWORD],
 		["a later command after psql", `psql -c x; deploy --password ${PASSWORD}`, PASSWORD],
-	])("%s", (_name, command, secret) => {
-		const bytes = sharedBytes({ command });
+	])("%s", async (_name, command, secret) => {
+		const bytes = await sharedBytes({ command });
 		expect(bytes).not.toContain(secret);
 		expect(bytes).toContain("<redacted>");
 	});
 
-	it("an argument list that passes a secret after its flag", () => {
-		const bytes = sharedBytes({ args: ["--api-key", HEX_40, "--verbose"] });
+	it("an argument list that passes a secret after its flag", async () => {
+		const bytes = await sharedBytes({ args: ["--api-key", HEX_40, "--verbose"] });
 		expect(bytes).not.toContain(HEX_40);
 		expect(bytes).toContain("--verbose");
 	});
@@ -111,34 +111,34 @@ describe("share redacts secrets passed as flags and in prose (senpi#3577)", () =
 		["a hyphenated word after 'token is'", "this token is per-request"],
 		["a hyphenated word after 'access token is'", "The access token is short-lived"],
 		["a past-tense sentence about a token", "the token was consumed"],
-	])("leaves %s alone", (_name, command) => {
-		expect(sharedBytes({ command })).toContain(command);
+	])("leaves %s alone", async (_name, command) => {
+		expect(await sharedBytes({ command })).toContain(command);
 	});
 });
 
 describe("share flag redaction is idempotent and counts each secret once (senpi#7552 review)", () => {
-	it("one quoted flag secret counts once, and a second pass changes and counts nothing", () => {
-		const first = prepareShare(
-			(sanitize) => JSON.stringify(sanitize({ command: 'tool --secret="abc def ghi"' })),
+	it("one quoted flag secret counts once, and a second pass changes and counts nothing", async () => {
+		const first = await prepareShare(
+			async (sanitize) => JSON.stringify(sanitize({ command: 'tool --secret="abc def ghi"' })),
 			context,
 		);
 		expect(first.tally.get("credential")).toBe(1);
-		const again = prepareShare((sanitize) => sanitize(first.html), context);
+		const again = await prepareShare(async (sanitize) => sanitize(first.html), context);
 		expect(again.html).toBe(first.html);
 		expect(again.tally.get("credential") ?? 0).toBe(0);
 	});
 });
 
 describe("a secret already redacted ahead of a later short flag (senpi#7552 review)", () => {
-	it("keeps ssh's port and counts the one secret once", () => {
+	it("keeps ssh's port and counts the one secret once", async () => {
 		const token = `${"ghp"}_${"a".repeat(36)}`;
-		const first = prepareShare(
-			(sanitize) => JSON.stringify(sanitize({ command: `sshpass -p ${token} ssh -p 2222 host` })),
+		const first = await prepareShare(
+			async (sanitize) => JSON.stringify(sanitize({ command: `sshpass -p ${token} ssh -p 2222 host` })),
 			context,
 		);
 		expect(first.html).toContain("ssh -p 2222 host");
 		expect(first.tally.get("credential")).toBe(1);
-		const again = prepareShare((sanitize) => sanitize(first.html), context);
+		const again = await prepareShare(async (sanitize) => sanitize(first.html), context);
 		expect(again.html).toBe(first.html);
 	});
 });
@@ -150,24 +150,26 @@ describe("argument lists that pass a client's password (senpi#7552 review)", () 
 		["redis-cli -a", ["redis-cli", "-a", PASSWORD, "ping"]],
 		["docker login -p", ["docker", "login", "-u", "bob", "-p", PASSWORD, "registry.example.com"]],
 		["curl -u user:password", ["curl", "-u", `alice:${PASSWORD}`, "https://x"]],
-	])("%s", (_name, args) => {
-		expect(sharedBytes({ args })).not.toContain(PASSWORD);
+	])("%s", async (_name, args) => {
+		expect(await sharedBytes({ args })).not.toContain(PASSWORD);
 	});
 
-	it("a client name that is not the program grants no exception in an argument list", () => {
-		expect(sharedBytes({ args: ["migrate", "--host", "mysql", "--password", PASSWORD] })).not.toContain(PASSWORD);
+	it("a client name that is not the program grants no exception in an argument list", async () => {
+		expect(await sharedBytes({ args: ["migrate", "--host", "mysql", "--password", PASSWORD] })).not.toContain(
+			PASSWORD,
+		);
 	});
 
-	it("a boolean sensitive-looking flag keeps the next argument in an argument list", () => {
-		expect(sharedBytes({ args: ["pg_dump", "--no-password", "mydb"] })).toContain('"mydb"');
-		expect(sharedBytes({ args: ["ansible-playbook", "--ask-vault-pass", "site.yml"] })).toContain('"site.yml"');
+	it("a boolean sensitive-looking flag keeps the next argument in an argument list", async () => {
+		expect(await sharedBytes({ args: ["pg_dump", "--no-password", "mydb"] })).toContain('"mydb"');
+		expect(await sharedBytes({ args: ["ansible-playbook", "--ask-vault-pass", "site.yml"] })).toContain('"site.yml"');
 	});
 
-	it("psql's prompting --password keeps the database in an argument list", () => {
-		expect(sharedBytes({ args: ["psql", "--password", "mydb"] })).toContain('"mydb"');
+	it("psql's prompting --password keeps the database in an argument list", async () => {
+		expect(await sharedBytes({ args: ["psql", "--password", "mydb"] })).toContain('"mydb"');
 	});
 
-	it("the command sshpass runs keeps its own -p", () => {
-		expect(sharedBytes({ args: ["sshpass", "-e", "ssh", "-p", "2222", "host"] })).toContain('"2222"');
+	it("the command sshpass runs keeps its own -p", async () => {
+		expect(await sharedBytes({ args: ["sshpass", "-e", "ssh", "-p", "2222", "host"] })).toContain('"2222"');
 	});
 });
