@@ -47,6 +47,8 @@ export type FailoverOptions<TEvent> = {
 	runAttempt: (slot: AccountSlot) => AsyncIterable<TEvent> | Promise<AsyncIterable<TEvent>>;
 	/** Whether the rejected login is still current, as far as this engine can tell. */
 	loginAfterRejection?: () => LoginAfterRejection | Promise<LoginAfterRejection>;
+	/** The Claude login revision captured for the current attempt, if the store was readable or confirmed empty. */
+	loginRevision?: () => string | undefined;
 	classify: (error: unknown) => SdkErrorClassification;
 	store: CredentialStore;
 	providerId: string;
@@ -606,7 +608,11 @@ export async function* runFailover<TEvent>(options: FailoverOptions<TEvent>): As
 				}
 			}
 
-			const blocked = blockedAccount(account, classification, now(), attempt, baseBlockMs, error, options.model);
+			let blocked = blockedAccount(account, classification, now(), attempt, baseBlockMs, error, options.model);
+			const loginRevision = classification.kind === "auth_error" ? options.loginRevision?.() : undefined;
+			if (blocked.store === "claude-cli" && blocked.authVerdict && loginRevision !== undefined) {
+				blocked = { ...blocked, authVerdict: { ...blocked.authVerdict, loginRevision } };
+			}
 			// With no session to hold it, a block is shared as before: dropping it would re-send every
 			// sessionless request to the spent account until its window resets.
 			const persists = (await options.persistBlocks) !== false;

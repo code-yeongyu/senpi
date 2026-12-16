@@ -6,7 +6,7 @@
  *
  * Guard test (already green on main): "a sibling serves".
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Api, InMemoryCredentialStore, type Model } from "@earendil-works/pi-ai";
@@ -22,6 +22,7 @@ import {
 	overrideAuthLaneBoundary,
 	resetAuthLaneBoundary,
 } from "../../../src/core/extensions/builtin/anthropic-subscription/auth-lane.ts";
+import { accountDirFor } from "../../../src/core/extensions/builtin/anthropic-subscription/claude-cli-account-dir.ts";
 import type { ClaudeCliAuthStatus } from "../../../src/core/extensions/builtin/anthropic-subscription/claude-cli-auth-status.ts";
 import {
 	overrideSdkBoundary,
@@ -65,7 +66,13 @@ afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-type Lane = { store: InMemoryCredentialStore; spawned: string[]; clock: { now: number }; probes: string[] };
+type Lane = {
+	agentDir: string;
+	store: InMemoryCredentialStore;
+	spawned: string[];
+	clock: { now: number };
+	probes: string[];
+};
 
 /** The result Claude Code returns when its own refresh is refused (reporter capture on senpi#5350, synthetic tokens). */
 const REFRESH_REFUSED = {
@@ -88,12 +95,13 @@ async function installLane(
 	process.env.SENPI_CODING_AGENT_DIR = agentDir;
 	const store = new InMemoryCredentialStore();
 	await store.modify(PROVIDER, async () => slots.reduce(addAccount, emptyCredential()));
-	const lane: Lane = { store, spawned: [], clock: { now: START }, probes: [] };
+	const lane: Lane = { agentDir, store, spawned: [], clock: { now: START }, probes: [] };
 	overrideAuthLaneBoundary({
 		createStore: () => store,
 		env: () => cliLaneEnv(),
 		getAgentDir: () => agentDir,
 		now: () => lane.clock.now,
+		readClaudeCliKeychain: async () => ({ kind: "missing" }),
 		claudeCliAuthStatus: async (configDir) => {
 			lane.probes.push(configDir);
 			return status();
@@ -128,6 +136,54 @@ async function stored(lane: Lane, name: string): Promise<AccountSlot | undefined
 }
 
 describe("senpi#5350 login_expired on the auth lane", () => {
+	it.each(["rejected", "missing"])("recovers the pinned account from a %s login", async (initial) => {
+		const pinned = cliSlot("default");
+		const sibling = cliSlot("work", { blockReason: "rate_limit", blockedUntil: START + AUTH_BLOCK_REPROBE_MS });
+		let status: ClaudeCliAuthStatus =
+			initial === "missing" ? { state: "signed_out" } : { state: "signed_in", profile: {} };
+		const lane = await installLane(
+			[pinned, sibling],
+			async () => status,
+			(_name, spawn) => spawn === 1,
+		);
+		await lane.store.modify(PROVIDER, async (current) => ({
+			...(current as AnthropicSubscriptionCredential),
+			pinned: pinned.name,
+		}));
+		const writeLogin = (slot: typeof pinned, accessToken: string) => {
+			const dir = accountDirFor(lane.agentDir, slot.dirId);
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(
+				join(dir, ".credentials.json"),
+				JSON.stringify({ claudeAiOauth: { accessToken, expiresAt: START * 2 } }),
+			);
+		};
+		if (initial === "rejected") writeLogin(pinned, "synthetic-rejected");
+		expect((await runTurn()).stopReason).toBe("error");
+		const block = await stored(lane, pinned.name);
+		expect(block?.blockedUntil).toBe(START + AUTH_BLOCK_REPROBE_MS);
+
+		if (initial === "rejected") writeLogin(pinned, "synthetic-rejected");
+		writeLogin(sibling, "synthetic-sibling");
+		expect((await runTurn()).stopReason).toBe("error");
+		expect(lane.spawned).toEqual([pinned.name]);
+		expect(lane.probes).toEqual([]);
+		expect(await stored(lane, pinned.name)).toEqual(block);
+
+		writeLogin(pinned, "synthetic-replacement");
+		status = { state: "unreadable" };
+		expect((await runTurn()).stopReason).toBe("error");
+		expect(lane.spawned).toEqual([pinned.name]);
+		expect(await stored(lane, pinned.name)).toEqual(block);
+
+		status = { state: "signed_in", profile: {} };
+		expect((await runTurn()).errorMessage).toBeUndefined();
+		expect(lane.spawned).toEqual([pinned.name, pinned.name]);
+		expect(lane.probes).toEqual(Array(2).fill(accountDirFor(lane.agentDir, pinned.dirId)));
+		expect((await stored(lane, pinned.name))?.blockReason).toBeUndefined();
+		expect(await stored(lane, sibling.name)).toEqual(sibling);
+	});
+
 	it("reports the retired sign-in accounts in the client failure", async () => {
 		await installLane(
 			["alpha", "bravo"].map((name) => cliSlot(name, { signInRequired: "legacy_sign_in_retired" })),
