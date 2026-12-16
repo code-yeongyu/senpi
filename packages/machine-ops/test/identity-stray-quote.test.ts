@@ -101,37 +101,89 @@ describe("a stray quote does not hide a later human record", () => {
 	});
 });
 
-describe("a key-dense line costs linear time", () => {
+/**
+ * Characters the string and RegExp primitives touch while `fn` runs: a slice costs what it copies, a search costs the
+ * distance it scans to its match (or to the end), a sticky RegExp step costs one. The count is exact and repeatable, so
+ * the linear-cost checks below compare work instead of wall-clock time, which machine load distorts.
+ */
+function characterWork(fn: () => void): number {
+	let units = 0;
+	const restore: Array<() => void> = [];
+	const patch = <T extends object>(
+		owner: T,
+		key: PropertyKey,
+		cost: (self: unknown, args: unknown[], result: unknown, from: number) => number,
+	) => {
+		const original = Reflect.get(owner, key) as (...args: unknown[]) => unknown;
+		Reflect.set(owner, key, function (this: unknown, ...args: unknown[]) {
+			const from = this instanceof RegExp && (this.global || this.sticky) ? this.lastIndex : 0;
+			const result = original.apply(this, args);
+			units += cost(this, args, result, from);
+			return result;
+		});
+		restore.push(() => Reflect.set(owner, key, original));
+	};
+	const copied = (_self: unknown, _args: unknown[], result: unknown) => String(result).length;
+	for (const key of ["slice", "substring", "repeat", "padStart", "padEnd", "concat"])
+		patch(String.prototype, key, copied);
+	for (const key of ["indexOf", "lastIndexOf", "includes", "startsWith", "endsWith"]) {
+		patch(String.prototype, key, (self, args, result) => {
+			const length = String(self).length;
+			const from = typeof args[1] === "number" ? args[1] : key === "lastIndexOf" ? length : 0;
+			const needle = String(args[0]).length;
+			return typeof result === "number" && result !== -1
+				? Math.abs(result - from) + needle
+				: Math.max(needle, Math.abs(length - from));
+		});
+	}
+	patch(RegExp.prototype, "exec", (self, args, result, from) => {
+		const sticky = self instanceof RegExp && self.sticky;
+		if (Array.isArray(result) && "index" in result && typeof result.index === "number")
+			return result.index + String(result[0]).length - from + 1;
+		return sticky ? 1 : String(args[0]).length - from;
+	});
+	patch(RegExp.prototype, "test", (self, args, result, from) =>
+		(self instanceof RegExp && self.sticky) || result === true ? 1 : String(args[0]).length - from,
+	);
+	for (const key of [Symbol.matchAll, Symbol.replace, Symbol.split])
+		patch(RegExp.prototype, key, (_self, args) => String(args[0]).length);
+	try {
+		fn();
+	} finally {
+		for (const undo of restore) undo();
+	}
+	return units;
+}
+
+// Linear work doubles when the input doubles; the quadratic shapes these guard (a per-key line scan, review M5;
+// rendering every held brace on each release, review L5) quadruple it. Measured at 913a42ec the key-dense ratio was 4.0.
+describe("a key-dense line costs linear work", () => {
 	// Review M5: the same-line facts are found once per line, not once per key.
-	it("doubles the work for twice the keys on one line at most 2.5 times the time", () => {
-		const run = (keys: number) => {
-			const text = `[${'{"kind":"robot","v":1,"secretKey":"x"},'.repeat(keys)}{}]\n`;
-			const started = performance.now();
-			expect(redactIdentityText(text)).toBe(text);
-			return performance.now() - started;
-		};
-		const best = (n: number) => Math.min(run(n), run(n), run(n));
-		expect(best(40000) / best(20000)).toBeLessThan(2.5);
+	it("twice the keys on one line cost less than three times the work", () => {
+		const work = (keys: number) =>
+			characterWork(() => {
+				const text = `[${'{"kind":"robot","v":1,"secretKey":"x"},'.repeat(keys)}{}]\n`;
+				expect(redactIdentityText(text)).toBe(text);
+			});
+		expect(work(40000) / work(20000)).toBeLessThan(3);
 	});
 });
 
-describe("unclosed braces cost linear time", () => {
-	it("doubles the work for twice the braces at most 2.5 times the time", () => {
-		const run = (braces: number) => {
-			const started = performance.now();
-			const s = new IdentityOutputStream();
-			let shown = 0,
-				sent = 0;
-			for (let i = 0; i < braces; i += 4096) shown += s.push("{".repeat(4096)).length;
-			for (let i = 0; i < 1000; i++) {
-				const line = `line ${i}\n`;
-				shown += s.push(line).length;
-				sent += line.length;
-			}
-			expect(shown).toBe(braces + sent);
-			return performance.now() - started;
-		};
-		const best = (n: number) => Math.min(run(n), run(n), run(n));
-		expect(best(262144) / best(131072)).toBeLessThan(2.5);
+describe("unclosed braces cost linear work", () => {
+	it("twice the braces cost less than three times the work", () => {
+		const work = (braces: number) =>
+			characterWork(() => {
+				const s = new IdentityOutputStream();
+				let shown = 0,
+					sent = 0;
+				for (let i = 0; i < braces; i += 4096) shown += s.push("{".repeat(4096)).length;
+				for (let i = 0; i < 1000; i++) {
+					const line = `line ${i}\n`;
+					shown += s.push(line).length;
+					sent += line.length;
+				}
+				expect(shown).toBe(braces + sent);
+			});
+		expect(work(262144) / work(131072)).toBeLessThan(3);
 	});
 });
