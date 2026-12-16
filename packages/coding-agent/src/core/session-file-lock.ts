@@ -1,14 +1,15 @@
-import { mkdir, realpath, rmdir, stat } from "node:fs/promises";
+import { mkdir, realpath, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { lockStoreSync } from "./file-lock.ts";
+import { lockOwnerRecord, reclaimAbandonedLock } from "./lock-owner.ts";
 import { FILE_STORAGE_LOCK_OPTIONS } from "./lockfile-policy.ts";
 
 // All published writes use the same canonical lock, including the entire short-write loop.
 export function lockTranscript(path: string): () => void {
 	// A paused process may resume between backing up a tail and truncating it.
-	// Age cannot establish owner death. Both contenders leave an orphan in place
-	// until ownership can be established independently; never time out the owner.
-	const options = { ...FILE_STORAGE_LOCK_OPTIONS, stale: Number.POSITIVE_INFINITY };
+	// Age cannot establish owner death, so the lock never times out; it is
+	// reclaimed only once its recorded owner is provably gone (senpi#8824).
+	const options = { ...FILE_STORAGE_LOCK_OPTIONS, stale: Number.POSITIVE_INFINITY, reclaimAbandoned: true };
 	let release: ReturnType<typeof lockStoreSync>;
 	try {
 		release = lockStoreSync(path, { ...options, realpath: true });
@@ -25,18 +26,29 @@ export function lockTranscript(path: string): () => void {
 	return release;
 }
 
-// Same mkdir exclusion as synchronous store locks, with no lease to refresh.
-async function acquire(path: string) {
-	const dir = `${path}.lock`;
+async function created(dir: string): Promise<boolean> {
 	try {
 		await mkdir(dir, { mode: 0o700 });
+		return true;
 	} catch (error) {
-		if (error instanceof Error && "code" in error && error.code === "EEXIST") {
-			throw Object.assign(new Error("Session file is busy", { cause: error }), { code: "ELOCKED" });
-		}
+		if (error instanceof Error && "code" in error && error.code === "EEXIST") return false;
 		throw error;
 	}
+}
+
+// Same mkdir exclusion and owner record as synchronous store locks, with no lease to refresh.
+async function acquire(path: string) {
+	const dir = `${path}.lock`;
+	if (!(await created(dir)) && !((await reclaimAbandonedLock(dir)) && (await created(dir)))) {
+		throw Object.assign(new Error("Session file is busy"), { code: "ELOCKED" });
+	}
 	const owner = await stat(dir, { bigint: true });
+	try {
+		await writeFile(`${dir}.owner`, lockOwnerRecord(), { mode: 0o600 });
+	} catch (error) {
+		await rmdir(dir);
+		throw error;
+	}
 	const held = async () => {
 		const current = await stat(dir, { bigint: true });
 		if (owner.dev !== current.dev || owner.ino !== current.ino || owner.birthtimeNs !== current.birthtimeNs) {
@@ -47,6 +59,7 @@ async function acquire(path: string) {
 		assertHeld: held,
 		release: async () => {
 			await held();
+			await rm(`${dir}.owner`, { force: true });
 			await rmdir(dir);
 		},
 	};
