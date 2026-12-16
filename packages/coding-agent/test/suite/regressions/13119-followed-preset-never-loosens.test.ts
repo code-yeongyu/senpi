@@ -1,9 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { getAgentDir } from "../../../src/config.ts";
 import { decideTarget } from "../../../src/core/extensions/builtin/permission-system/decide-target.ts";
+import permissionSystemExtension from "../../../src/core/extensions/builtin/permission-system/index.ts";
 import {
+	type DecisionPresetOverride,
 	readDecisionPresetOrigin,
 	readDecisionPresetOverride,
 	registerDecisionPresetOverride,
@@ -14,7 +17,9 @@ import type {
 	PermissionPresetName,
 	Ruleset,
 } from "../../../src/core/extensions/builtin/permission-system/types.ts";
+import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
 import { SettingsManager } from "../../../src/core/settings-manager.ts";
+import { SessionManager } from "../../../src/core/session-manager.ts";
 import { applyClientPermissionMode, clientPresetOriginOf } from "../../../src/core/permission-mode.ts";
 
 type Loaded = ReturnType<typeof loadPermissionSettings>;
@@ -217,5 +222,81 @@ describe("only a followed parent mode lowers under the child's settings (omo#131
 
 		const loaded = load({ globalPermission: { bash: { "git push *": "ask" } }, ...inputs });
 		expect(decide(loaded, "git push origin main")).toBe("allow");
+	});
+});
+
+/** A minimal ExtensionAPI: the handlers permission-system registers, and the flags they read. */
+function extensionPi(): Map<string, Array<(...args: unknown[]) => unknown>> {
+	const handlers = new Map<string, Array<(...args: unknown[]) => unknown>>();
+	const pi = {
+		on: (event: string, handler: (...args: unknown[]) => unknown) => {
+			handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+		},
+		registerFlag: () => {},
+		getFlag: () => undefined,
+		getAllTools: () => [],
+		getActiveTools: () => [],
+		setActiveTools: () => {},
+		registerFilesystemPolicy: () => {},
+		sessionContext: undefined,
+		events: { emit: () => {} },
+	};
+	permissionSystemExtension(pi as unknown as ExtensionAPI);
+	return handlers;
+}
+
+describe("a same-name origin transition reloads the rules (omo#13119 lifecycle)", () => {
+	it("reloads when a fallback ask becomes a parent-origin ask", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "senpi-13119-origin-cache-"));
+		dirs.push(dir);
+		// The extension reads its global settings from the session's agent dir, the quarantined one under test.
+		const settingsPath = join(getAgentDir(), "settings.json");
+		const previousSettings = (() => {
+			try {
+				return readFileSync(settingsPath, "utf8");
+			} catch {
+				return undefined;
+			}
+		})();
+		writeFileSync(settingsPath, JSON.stringify({ permissionPreset: "full-access" }));
+		try {
+			const handlers = extensionPi();
+			const sessionManager = SessionManager.inMemory(dir, {
+				spawnedBy: { parentSessionId: "parent", rootSessionId: "parent", taskId: "task" },
+			});
+			const ctx = {
+				cwd: dir,
+				agentDir: getAgentDir(),
+				sessionManager,
+				isProjectTrusted: () => true,
+				hasUI: false,
+				ui: { notify: () => {}, capabilities: { answerer: "absent" } },
+				signal: undefined,
+			};
+
+			let override: DecisionPresetOverride | undefined = { preset: "ask", origin: "fallback" };
+			registerDecisionPresetOverride(sessionManager, () => override);
+
+			await handlers.get("session_start")?.[0]?.({ type: "session_start", reason: "startup" }, ctx);
+
+			const call = (toolCallId: string) =>
+				handlers.get("tool_call")?.[0]?.(
+					{ type: "tool_call", toolName: "bash", input: { command: "git status" }, toolCallId },
+					ctx,
+				) as Promise<unknown>;
+
+			// A fallback ask is not followed: it outranks the session's own Full access, so the call asks (blocks headless).
+			expect(await call("call-1")).toMatchObject({ block: true });
+
+			// Same preset name, now the parent's own mode: the rules must reload at followed precedence.
+			override = { preset: "ask", origin: "parent" };
+			expect(await call("call-2")).toBeUndefined();
+		} finally {
+			if (previousSettings === undefined) {
+				rmSync(settingsPath, { force: true });
+			} else {
+				writeFileSync(settingsPath, previousSettings);
+			}
+		}
 	});
 });

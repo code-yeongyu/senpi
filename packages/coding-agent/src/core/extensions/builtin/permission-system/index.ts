@@ -23,6 +23,7 @@ import {
 import { decideWithPathFacts, PathFacts } from "./path-facts.ts";
 import { sharedPathIdentityResolver } from "./path-identity-host.ts";
 import {
+	type DecisionPresetOrigin,
 	readDecisionPresetOrigin,
 	readDecisionPresetOverride,
 	registerPermissionPresetReader,
@@ -151,8 +152,10 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 	// was decided, so a declined project can still narrow, but only this decides whether it may widen.
 	let sessionProjectTrusted: () => boolean = () => false;
 	let activeSettingsManager: SettingsManager | null = null;
-	// The `permission-preset` flag value the rules were last loaded from; absent until session_start.
-	let loadedPresetFlag: { readonly value: boolean | string | undefined } | undefined;
+	// The `permission-preset` flag value, and where it came from, the rules were last loaded from; absent until session_start.
+	let loadedPresetFlag:
+		| { readonly value: boolean | string | undefined; readonly origin: DecisionPresetOrigin | undefined }
+		| undefined;
 	let loadedPermissionFlag: boolean | string | undefined;
 	const retireAuthorizers = new WeakMap<object, () => void>();
 	const retirePresetReaders = new WeakMap<object, () => void>();
@@ -260,11 +263,12 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		const permissionFlag = pi.getFlag("permission");
 		loadedPermissionFlag = permissionFlag;
 		const permissionPresetFlag = decisionPresetFlag();
-		loadedPresetFlag = { value: permissionPresetFlag };
+		const presetOrigin = decisionPresetOrigin();
+		loadedPresetFlag = { value: permissionPresetFlag, origin: presetOrigin };
 		// A child follows its parent's mode; a preset the operator named for this session is not followed. Only the
 		// parent origin is a mode this session follows: the delegated default and the no-live-parent ask are not,
 		// and lowering either under the session's own settings would loosen an approval boundary (omo#13119).
-		const followedPreset = cellSession !== undefined && readDecisionPresetOrigin(cellSession) === "parent";
+		const followedPreset = presetOrigin === "parent";
 		cliRuleset = typeof permissionFlag === "string" ? parsePermissionFlag(permissionFlag) : [];
 		const cliPreset =
 			typeof permissionPresetFlag === "string" ? parsePermissionPresetFlag(permissionPresetFlag) : undefined;
@@ -314,6 +318,11 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		return (cellSession === undefined ? undefined : readDecisionPresetOverride(cellSession)) ?? configured;
 	};
 
+	// The same preset name can change origin (a fallback ask becomes the parent's own ask): the rules must reload
+	// then too, because only the parent origin lowers under the session's own settings (omo#13119).
+	const decisionPresetOrigin = (): DecisionPresetOrigin | undefined =>
+		cellSession === undefined ? undefined : readDecisionPresetOrigin(cellSession);
+
 	const applyToolDenials = (onlyWhenNarrowed = false): void => {
 		const allTools = pi.getAllTools().map((tool) => tool.name);
 		const disabledTools = disabled(allTools, staticRuleset);
@@ -330,7 +339,9 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 	const followPresetFlag = (cwd: string, agentDir?: string): void => {
 		if (
 			loadedPresetFlag === undefined ||
-			(loadedPresetFlag.value === decisionPresetFlag() && loadedPermissionFlag === pi.getFlag("permission"))
+			(loadedPresetFlag.value === decisionPresetFlag() &&
+				loadedPresetFlag.origin === decisionPresetOrigin() &&
+				loadedPermissionFlag === pi.getFlag("permission"))
 		) {
 			return;
 		}
