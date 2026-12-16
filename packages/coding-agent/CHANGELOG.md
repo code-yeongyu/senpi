@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.16-8] - 2026-12-16
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Claude subscription Session and Weekly windows are recorded on ordinary turns, read from the Claude CLI's `unifiedWindows` ([#8822](https://github.com/code-yeongyu/senpi/pull/8822))
 
 ### Removed
 
