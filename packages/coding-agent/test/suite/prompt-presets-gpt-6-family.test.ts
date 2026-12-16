@@ -41,8 +41,8 @@ function getGpt6SolAndLunaCatalogModels(): Model<Api>[] {
 }
 
 // The OpenAI GPT-6 guide ships one set of prompting practices for Astra, 6.1 Sol, Sol and Luna
-// (developers.openai.com/api/docs/guides/latest-model), so the whole family renders the
-// gpt-6-astra preset. The preset name stays "gpt-6-astra" because settings.json already pins it.
+// (developers.openai.com/api/docs/guides/latest-model). They retain the gpt-6-astra preset name
+// because settings.json already pins it. Only base Astra switches to the read-first core.
 describe("GPT-6 Sol / 6.1 Sol / Luna prompt preset", () => {
 	it.each([
 		{ id: "gpt-6-sol", provider: "openai", api: "openai-responses" as const },
@@ -90,7 +90,7 @@ describe("GPT-6 Sol / 6.1 Sol / Luna prompt preset", () => {
 		},
 	);
 
-	it("renders the same prompt for Sol, 6.1 Sol and Luna as for Astra", () => {
+	it("keeps Sol, 6.1 Sol and Luna on the original core while Astra uses the compact core", () => {
 		// given
 		const options = {
 			cwd: "/repo",
@@ -108,9 +108,10 @@ describe("GPT-6 Sol / 6.1 Sol / Luna prompt preset", () => {
 		const luna = resolvePreset(createModel("gpt-6-luna"), AUTO, options);
 
 		// then
-		expect(sol?.prompt).toBe(astra?.prompt);
-		expect(sixOneSol?.prompt).toBe(astra?.prompt);
-		expect(luna?.prompt).toBe(astra?.prompt);
+		expect(sol?.prompt).toBeDefined();
+		expect(sixOneSol?.prompt).toBe(sol?.prompt);
+		expect(luna?.prompt).toBe(sol?.prompt);
+		expect(astra?.prompt).not.toBe(sol?.prompt);
 		expect(sol?.prompt).not.toMatch(/\bAstra\b/);
 	});
 

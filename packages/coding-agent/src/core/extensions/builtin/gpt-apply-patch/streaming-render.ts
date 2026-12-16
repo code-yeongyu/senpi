@@ -19,22 +19,73 @@ function hunkPath(hunk: ParsedPatch): string {
 	return hunk.type === "update" && hunk.movePath ? `${hunk.filePath} → ${hunk.movePath}` : hunk.filePath;
 }
 
-function hunkDiffLines(hunk: ParsedPatch): string[] {
-	if (hunk.type === "delete") return [];
-	if (hunk.type === "add")
-		return hunk.content
-			.split("\n")
-			.filter(Boolean)
-			.map((line) => `  + ${line}`);
-	return hunk.chunks.flatMap((chunk) => [
-		...chunk.changeContexts.map((context) => `  @@ ${context}`),
-		...chunk.oldLines.map((line) => `  - ${line}`),
-		...chunk.newLines.map((line) => `  + ${line}`),
-	]);
+type AddHunk = Extract<ParsedPatch, { type: "add" }>;
+type UpdateHunk = Extract<ParsedPatch, { type: "update" }>;
+
+// Every streamed delta re-renders the preview, so nothing here may walk a file's whole body: a
+// pass per delta over a growing patch is O(n^2) over the stream (omo#16922). The live hunks only
+// ever grow by appending, so the non-empty line count of an added file is resumed from where the
+// last delta stopped, and the visible tail is read backwards from the end.
+type AddedLineCounts = NonNullable<ApplyPatchRenderState["streamingAddedLineCounts"]>;
+
+function addedLineCount(hunk: AddHunk, addedLineCounts: AddedLineCounts): number {
+	const content = hunk.content;
+	const cached = addedLineCounts.get(hunk);
+	let start = cached !== undefined && cached.scanned <= content.length ? cached.scanned : 0;
+	let count = cached !== undefined && cached.scanned <= content.length ? cached.count : 0;
+	for (let end = content.indexOf("\n", start); end !== -1; end = content.indexOf("\n", start)) {
+		if (end > start) count++;
+		start = end + 1;
+	}
+	addedLineCounts.set(hunk, { scanned: start, count });
+	return start < content.length ? count + 1 : count;
 }
 
-function hunkChangeCounts(hunk: ParsedPatch): { added: number; removed: number } {
-	if (hunk.type === "add") return { added: hunk.content.split("\n").filter(Boolean).length, removed: 0 };
+function addedTail(content: string, max: number): string[] {
+	const tail: string[] = [];
+	let stop = content.length;
+	while (stop > 0 && tail.length < max) {
+		const newline = content.lastIndexOf("\n", stop - 1);
+		const line = content.slice(newline + 1, stop);
+		if (line.length > 0) tail.push(`  + ${line}`);
+		stop = newline;
+	}
+	return tail.reverse();
+}
+
+function updateTail(hunk: UpdateHunk, max: number): string[] {
+	const tail: string[] = [];
+	for (let index = hunk.chunks.length - 1; index >= 0 && tail.length < max; index--) {
+		const chunk = hunk.chunks[index];
+		if (chunk === undefined) continue;
+		const groups = [
+			[chunk.newLines, "  + "],
+			[chunk.oldLines, "  - "],
+			[chunk.changeContexts, "  @@ "],
+		] as const;
+		for (const [lines, prefix] of groups) {
+			for (let line = lines.length - 1; line >= 0 && tail.length < max; line--) tail.push(`${prefix}${lines[line]}`);
+		}
+	}
+	return tail.reverse();
+}
+
+/** The number of diff rows a hunk shows, and its last `max` rows, without materializing the rest. */
+function hunkDiffTail(
+	hunk: ParsedPatch,
+	max: number,
+	addedLineCounts: AddedLineCounts,
+): { total: number; tail: string[] } {
+	if (hunk.type === "delete") return { total: 0, tail: [] };
+	if (hunk.type === "add") return { total: addedLineCount(hunk, addedLineCounts), tail: addedTail(hunk.content, max) };
+	let total = 0;
+	for (const chunk of hunk.chunks)
+		total += chunk.changeContexts.length + chunk.oldLines.length + chunk.newLines.length;
+	return { total, tail: updateTail(hunk, max) };
+}
+
+function hunkChangeCounts(hunk: ParsedPatch, addedLineCounts: AddedLineCounts): { added: number; removed: number } {
+	if (hunk.type === "add") return { added: addedLineCount(hunk, addedLineCounts), removed: 0 };
 	if (hunk.type === "delete") return { added: 0, removed: 0 };
 	// addedCount/removedCount are tracked by prefix at parse time, so context lines are excluded
 	// and a + line whose text equals a context line still counts as an addition (no set-membership
@@ -50,20 +101,22 @@ function hunkChangeCounts(hunk: ParsedPatch): { added: number; removed: number }
 
 // One bounded block per file: sticky header with net counts, then the last N diff lines
 // with a "+N lines above" marker when the file outgrew the window.
-function formatStreamingHunks(hunks: readonly ParsedPatch[], partialLine: string): string {
+function formatStreamingHunks(
+	hunks: readonly ParsedPatch[],
+	partialLine: string,
+	addedLineCounts: AddedLineCounts,
+): string {
 	const blocks: string[] = [];
 	for (const hunk of hunks) {
-		const { added, removed } = hunkChangeCounts(hunk);
+		const { added, removed } = hunkChangeCounts(hunk, addedLineCounts);
 		const counts = added + removed > 0 ? ` (+${added} -${removed})` : "";
 		const header = `• ${hunkOperation(hunk)} ${hunkPath(hunk)}${counts}`;
-		const lines = hunkDiffLines(hunk);
-		if (lines.length <= STREAMING_TAIL_LINES_PER_FILE) {
-			blocks.push([header, ...lines].join("\n"));
+		const { total, tail } = hunkDiffTail(hunk, STREAMING_TAIL_LINES_PER_FILE, addedLineCounts);
+		if (total <= STREAMING_TAIL_LINES_PER_FILE) {
+			blocks.push([header, ...tail].join("\n"));
 			continue;
 		}
-		const hidden = lines.length - STREAMING_TAIL_LINES_PER_FILE;
-		const tail = lines.slice(-STREAMING_TAIL_LINES_PER_FILE);
-		blocks.push([header, `  … (+${hidden} lines above)`, ...tail].join("\n"));
+		blocks.push([header, `  … (+${total - STREAMING_TAIL_LINES_PER_FILE} lines above)`, ...tail].join("\n"));
 	}
 	// The in-flight, not-yet-newline-terminated line renders dimmed as the last row.
 	const partial = partialLine.trim();
@@ -149,7 +202,7 @@ export function renderStreamingPatchCall(
 	if (state.streamingError) return renderBox("Invalid patch stream", state.streamingError, theme, false);
 	if (hunks.length > 0) {
 		const partialLine = state.streamingParser?.getPartialLine?.() ?? "";
-		const body = formatStreamingHunks(hunks, partialLine);
+		const body = formatStreamingHunks(hunks, partialLine, (state.streamingAddedLineCounts ??= new WeakMap()));
 		const hasPartial = partialLine.trim().length > 0;
 		// A no-change delta keeps the already-rendered box instead of rebuilding it; the box must
 		// still render (returning undefined here would blank the preview on any redraw).

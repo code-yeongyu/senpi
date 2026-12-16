@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { open, rename, rm, stat } from "node:fs/promises";
+import { open, readFile, rename, rm, stat } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import { basename, dirname, join, resolve } from "node:path";
 import {
 	createAdmissionLine,
@@ -12,6 +13,7 @@ import {
 } from "@earendil-works/pi-agent-core";
 import type { StoreValue } from "@earendil-works/pi-agent-core/conformance";
 import { captureFileIdentity } from "../session-file-identity.ts";
+import { withTranscriptLock } from "../session-file-lock.ts";
 import { createJsonlImporter, type JsonlFileStamp } from "../session-import/jsonl-import.ts";
 import type { FileIdentity } from "../session-transcript-journal.ts";
 
@@ -65,19 +67,24 @@ async function stampOf(path: string): Promise<JsonlFileStamp | undefined> {
 }
 
 /** Today's atomic replace, asynchronous: a temp file written and synced beside the target, then renamed over it. */
-async function replaceAtomically(path: string, contents: string): Promise<FileIdentity | undefined> {
+async function replaceAtomically(
+	path: string,
+	contents: string,
+	check: () => Promise<void>,
+): Promise<FileIdentity | undefined> {
 	const mode = (await modeOf(path)) ?? 0o600;
 	const temp = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
 	const handle = await open(temp, "wx", mode);
 	let identity: FileIdentity | undefined;
 	try {
-		await handle.writeFile(contents);
-		await handle.sync();
-		identity = await captureFileIdentity(handle.fd, path);
-	} finally {
-		await handle.close();
-	}
-	try {
+		try {
+			await handle.writeFile(contents);
+			await handle.sync();
+			identity = await captureFileIdentity(handle.fd, path);
+		} finally {
+			await handle.close();
+		}
+		await check();
 		await rename(temp, path);
 	} catch (error) {
 		await rm(temp, { force: true });
@@ -101,15 +108,59 @@ const isRecord = (value: StoreValue | undefined): value is { readonly [key: stri
 const staleSessionIdOf = (mark: StoreValue | undefined): string | undefined =>
 	isRecord(mark) && typeof mark.sessionId === "string" ? mark.sessionId : undefined;
 
-/** A provided ProjectionFiles is called as a method, so a class implementing it keeps its `this`; its identity is unknown. */
-async function replaceWith(
-	files: ProjectionFiles | undefined,
+/** A stale mark is not proof that this is still the last projection. Import peer appends
+ * under exclusion before rebuilding. Unknown rows, edits and a changed identity fail closed. */
+async function repairProjection(
+	binding: DurableStoreBinding,
+	hooks: ProjectionHooks,
 	path: string,
-	contents: string,
-): Promise<FileIdentity | undefined> {
-	if (files === undefined) return replaceAtomically(path, contents);
-	await files.replace(path, contents);
-	return undefined;
+	id: string,
+): Promise<string> {
+	return withTranscriptLock(path, async (assertHeld, target) => {
+		const check = async () => {
+			await assertHeld();
+			hooks.beforeWrite(path);
+		};
+		await check();
+		const { store, epoch, files } = binding;
+		const handle = await openSyncSessionStore(store, epoch).open(id, {});
+		const header = handle.header();
+		if (header.id !== id) throw new Error("Stale projection has no matching stored session");
+		const known = new Map(handle.entries().map(({ key, line }) => [key, line]));
+		const additions: StoredEntry[] = [];
+		if (await stampOf(target)) {
+			const text = await readFile(target, "utf8");
+			const [first, ...rows] = text.split("\n");
+			if (!first || !isDeepStrictEqual(JSON.parse(first), header))
+				throw new Error("Session header changed before repair");
+			if (rows.at(-1) === "") rows.pop();
+			const seen = new Set<string>();
+			for (const line of rows) {
+				const row: StoreValue = JSON.parse(line);
+				if (
+					!isRecord(row) ||
+					typeof row.id !== "string" ||
+					typeof row.type !== "string" ||
+					row.type === "session"
+				) {
+					throw new Error("Unknown session row before repair");
+				}
+				const key = storeKeyOf(row.id);
+				const prior = known.get(key);
+				if (seen.has(key) || (prior !== undefined && !isDeepStrictEqual(JSON.parse(prior), row))) {
+					throw new Error("Conflicting session entry before repair");
+				}
+				seen.add(key);
+				if (prior === undefined) additions.push({ key, line });
+			}
+		}
+		await check();
+		if (additions.length) handle.appendSync(additions);
+		const contents = projectionImage(header, handle.entries());
+		const identity = files ? await files.replace(target, contents) : await replaceAtomically(target, contents, check);
+		hooks.afterReplace(path, identity || undefined);
+		return contents;
+	});
 }
 
 type Importer = ReturnType<typeof createJsonlImporter>;
@@ -179,14 +230,7 @@ export class DurableSessionBinding {
 			if (markedId !== undefined) {
 				const stored = await openSessionStore(store, epoch).load(markedId);
 				if (stored === undefined) throw new Error(`the store marks ${path} stale but holds no session ${markedId}`);
-				await reprojectFile(
-					importer,
-					admission,
-					binding,
-					hooks,
-					path,
-					projectionImage(stored.header, stored.entries),
-				);
+				await reprojectFile(importer, admission, binding, hooks, path, markedId);
 				id = markedId;
 				reprojected = true;
 			} else {
@@ -205,6 +249,19 @@ export class DurableSessionBinding {
 	commitAppend(entries: readonly StoredEntry[]): void {
 		this.handle.appendSync(entries);
 		this.generation++;
+	}
+
+	/** Import may already have seen some or all of the appends made while opening the store. */
+	catchUp(entries: readonly StoredEntry[]): void {
+		const imported = new Map(this.handle.entries().map(({ key, line }) => [key, line]));
+		const missing = entries.filter(({ key, line }) => {
+			const stored = imported.get(key);
+			if (stored !== undefined && stored !== line) {
+				throw new Error(`Conflicting session entry ${key} while binding the durable store`);
+			}
+			return stored === undefined;
+		});
+		if (missing.length > 0) this.commitAppend(missing);
 	}
 
 	commitRewrite(headerLine: string, entries: readonly StoredEntry[]): void {
@@ -291,9 +348,7 @@ export class DurableSessionBinding {
 			.admit(async () => {
 				if (!this.stale) return;
 				const generation = this.generation;
-				const contents = projectionImage(this.handle.header(), this.handle.entries());
-				this.hooks.beforeWrite(path);
-				this.hooks.afterReplace(path, await replaceWith(this.binding.files, path, contents));
+				const contents = await repairProjection(this.binding, this.hooks, path, String(this.handle.header().id));
 				if (generation !== this.generation) return this.scheduleRepair(path);
 				this.binding.store.commitSync(this.binding.epoch, [{ op: "delete", key: staleKey(path) }], () => {});
 				this.stale = false;
@@ -329,10 +384,9 @@ async function reprojectFile(
 	binding: DurableStoreBinding,
 	hooks: ProjectionHooks,
 	path: string,
-	contents: string,
+	id: string,
 ): Promise<void> {
-	hooks.beforeWrite(path);
-	hooks.afterReplace(path, await replaceWith(binding.files, path, contents));
+	const contents = await repairProjection(binding, hooks, path, id);
 	const written = await stampOf(path);
 	if (written !== undefined) await admission.admit(() => importer.recordProjection(path, contents, written));
 	binding.store.commitSync(binding.epoch, [{ op: "delete", key: staleKey(path) }], () => {});

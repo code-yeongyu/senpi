@@ -1,5 +1,6 @@
 import type { AgentSession } from "../../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../../core/agent-session-runtime.ts";
+import { SessionDisposedError } from "../../core/session-read-errors.ts";
 import { CLIENT_ADMISSION_ENTRY, clientAdmissionRecordSchema } from "./client-admission-record.ts";
 import { ClientAdmissions } from "./client-admissions.ts";
 import { effectCrashPoint } from "./effect-crash-point.ts";
@@ -19,42 +20,51 @@ import {
 	rpcEffectRecordSchema,
 } from "./effect-record.ts";
 import { projectAdmission, projectEffect } from "./effect-status.ts";
-import { noteSessionEffect } from "./session-effect-status.ts";
+import { type EffectReceiptHistory, effectReceiptHistory } from "./receipt-history.ts";
+import { knownLatestEffect, noteSessionEffect, primeLatestEffect } from "./session-effect-status.ts";
 
 const ledgers = new WeakMap<AgentSession, EffectLedger>();
 
-const latestCache = new WeakMap<
-	AgentSession,
-	{ readonly entries: number; readonly latest: EffectStatus | undefined }
->();
+/** Transcripts whose newest receipt is being read. */
+const priming = new WeakSet<AgentSession["sessionManager"]>();
 
 /**
- * The session's most recent effect receipt, read from the transcript tail WITHOUT opening a ledger:
- * answering a status subscriber must never seal a stale receipt or restore queued input as a side effect.
+ * The session's most recent effect receipt, WITHOUT opening a ledger: answering a status subscriber must never seal a
+ * stale receipt or restore queued input as a side effect. A status subscriber is answered synchronously, so this answers
+ * from the receipts written since the transcript was opened (`noteSessionEffect`) and, before any, from one read of the
+ * transcript; until that read lands it answers `undefined`.
  */
 export function latestSessionEffect(session: AgentSession): EffectStatus | undefined {
-	const entries = session.sessionManager.getEntries();
-	const cached = latestCache.get(session);
-	if (cached?.entries === entries.length) return cached.latest;
+	const transcript = session.sessionManager;
+	const known = knownLatestEffect(session);
+	if (known !== undefined) return known.status;
+	if (!priming.has(transcript)) {
+		priming.add(transcript);
+		void readLatestEffect(transcript).then(
+			(status) => primeLatestEffect(session, transcript, status),
+			(cause: unknown) => {
+				// A later subscriber reads again; a closed session has no subscriber left to answer.
+				priming.delete(transcript);
+				if (!(cause instanceof SessionDisposedError)) throw cause;
+			},
+		);
+	}
+	return undefined;
+}
+
+async function readLatestEffect(transcript: AgentSession["sessionManager"]): Promise<EffectStatus | undefined> {
 	let latest: EffectStatus | undefined;
-	for (let index = entries.length - 1; index >= 0; index--) {
-		const entry = entries[index];
-		if (entry?.type !== "custom") continue;
+	// The newest receipt wins, so the fold keeps the last one it meets.
+	for await (const entry of transcript.entries()) {
+		if (entry.type !== "custom") continue;
 		if (entry.customType === RPC_EFFECT_ENTRY) {
 			const parsed = rpcEffectRecordSchema.safeParse(entry.data);
-			if (parsed.success) {
-				latest = projectEffect(parsed.data);
-				break;
-			}
+			if (parsed.success) latest = projectEffect(parsed.data);
 		} else if (entry.customType === CLIENT_ADMISSION_ENTRY) {
 			const parsed = clientAdmissionRecordSchema.safeParse(entry.data);
-			if (parsed.success) {
-				latest = projectAdmission(parsed.data);
-				break;
-			}
+			if (parsed.success) latest = projectAdmission(parsed.data);
 		}
 	}
-	latestCache.set(session, { entries: entries.length, latest });
 	return latest;
 }
 
@@ -67,26 +77,32 @@ export type EffectBegin = { readonly replay: EffectStatus } | { readonly record:
  */
 export class EffectLedger {
 	private readonly records = new Map<string, RpcEffectRecord>();
+	private modelTail?: Promise<unknown>;
+	/** Cancels only a queued selection, never the turn it waits for. */
+	waitingModel?: () => void;
+
+	/** Serialize model admission and idle delivery across connections, not across durable sessions. */
+	async orderModel<T>(work: () => Promise<T>): Promise<T> {
+		const next = (this.modelTail ?? Promise.resolve()).then(work, work);
+		this.modelTail = next;
+		try {
+			return await next;
+		} finally {
+			if (this.modelTail === next) this.modelTail = undefined;
+		}
+	}
 	private readonly session: AgentSession;
 	private readonly admissions: ClientAdmissions;
 	private readonly durableSessionId: string;
 	private readonly unsubscribe: () => void;
+	/** The transcript's receipts (and the input receipts `status` also answers from) are read and sealed. */
+	readonly ready: Promise<void>;
 
 	private constructor(session: AgentSession) {
 		this.session = session;
 		this.admissions = ClientAdmissions.forSession(session);
 		this.durableSessionId = session.sessionManager.getSessionId();
-		const switchedBy = new Set<string>();
-		const thinkingBy = new Set<string>();
-		for (const entry of session.sessionManager.getEntries()) {
-			if (entry.type === "model_change" && entry.effectId !== undefined) switchedBy.add(entry.effectId);
-			if (entry.type === "thinking_level_change" && entry.effectId !== undefined) thinkingBy.add(entry.effectId);
-			if (entry.type !== "custom" || entry.customType !== RPC_EFFECT_ENTRY) continue;
-			const parsed = rpcEffectRecordSchema.safeParse(entry.data);
-			if (parsed.success && parsed.data.durableSessionId === this.durableSessionId)
-				this.records.set(parsed.data.effectId, parsed.data);
-		}
-		this.sealOnReopen(switchedBy, thinkingBy);
+		this.ready = Promise.all([this.load(), this.admissions.loaded]).then(() => undefined);
 		this.unsubscribe = session.subscribe((event) => {
 			if (this.durableSessionId !== session.sessionManager.getSessionId()) return;
 			if (event.type === "model_changed" && event.origin.effectId !== undefined) {
@@ -98,11 +114,13 @@ export class EffectLedger {
 				if (record?.kind === "set_model" && !isTerminalEffectState(record.state))
 					this.transition(record.effectId, "failed", {
 						outcome:
-							event.reason === "context-budget"
-								? contextBudgetOutcome(event.detail ?? "the target model cannot hold the repaired context")
-								: event.reason === "error"
-									? modelSwitchErrorOutcome(event.detail ?? "the model switch failed")
-									: EFFECT_OUTCOMES.setModelSuperseded,
+							record.modelRequest && event.reason !== "superseded"
+								? { kind: event.reason === "context-budget" ? "context_budget" : "error" }
+								: event.reason === "context-budget"
+									? contextBudgetOutcome(event.detail ?? "the target model cannot hold the repaired context")
+									: event.reason === "error"
+										? modelSwitchErrorOutcome(event.detail ?? "the model switch failed")
+										: EFFECT_OUTCOMES.setModelSuperseded,
 					});
 			} else if (event.type === "agent_idle") {
 				for (const record of [...this.records.values()]) {
@@ -135,6 +153,22 @@ export class EffectLedger {
 			ledgers.set(session, ledger);
 		}
 		return ledger;
+	}
+
+	private async load(): Promise<void> {
+		let history: EffectReceiptHistory;
+		try {
+			history = await this.session.sessionManager.reduceHistory(effectReceiptHistory);
+		} catch (cause) {
+			// A session closed during the read has no receipt left to seal: the load ends quietly (senpi#3968).
+			if (cause instanceof SessionDisposedError) return;
+			throw cause;
+		}
+		// A receipt written while the transcript was read is newer than the one read for its id.
+		for (const [effectId, record] of history.effects.get(this.durableSessionId) ?? []) {
+			if (!this.records.has(effectId)) this.records.set(effectId, record);
+		}
+		this.sealOnReopen(history.switchedBy, history.thinkingBy);
 	}
 
 	/**
@@ -188,27 +222,50 @@ export class EffectLedger {
 	 * Same id + same semantic payload replays the stored status and the caller performs nothing; same id
 	 * + a different payload throws `EffectIdConflict`.
 	 */
-	async begin(command: EffectCommandKind, effectId: string, payload: object, by: EffectActor): Promise<EffectBegin> {
-		await this.session.sessionManager.persistHeaderNow();
-		const fingerprint = effectFingerprint(command, payload);
-		const existing = this.records.get(effectId);
-		if (existing) {
-			if (existing.fingerprint !== fingerprint) throw new EffectIdConflict(effectId);
-			return { replay: projectEffect(existing) };
+	async begin(
+		command: EffectCommandKind,
+		effectId: string,
+		payload: object,
+		by: EffectActor,
+		modelRequest?: EffectStatus["modelRequest"],
+	): Promise<EffectBegin> {
+		await this.ready;
+		if (modelRequest) {
+			if (this.session.sessionId !== this.durableSessionId)
+				throw new Error("Session changed before model admission");
+			const previous = this.recorded(command, effectId, payload);
+			if (previous !== undefined) return { replay: previous };
 		}
+		await this.session.sessionManager.persistHeaderNow();
+		if (modelRequest && this.session.sessionId !== this.durableSessionId)
+			throw new Error("Session changed during model admission");
+		const recorded = this.recorded(command, effectId, payload);
+		if (recorded !== undefined) return { replay: recorded };
 		const now = new Date().toISOString();
 		const record: RpcEffectRecord = {
 			effectId,
+			...(modelRequest === undefined ? {} : { modelRequest }),
 			kind: command,
 			state: "accepted",
 			by,
 			acceptedAt: now,
 			updatedAt: now,
 			durableSessionId: this.durableSessionId,
-			fingerprint,
+			fingerprint: effectFingerprint(command, payload),
 		};
 		this.append(record);
 		return { record };
+	}
+
+	/**
+	 * What `begin` answers for an id this ledger already holds, without recording anything: the stored status for the
+	 * same semantic payload, `EffectIdConflict` for a different one, nothing for an id it has not seen.
+	 */
+	recorded(command: EffectCommandKind, effectId: string, payload: object): EffectStatus | undefined {
+		const existing = this.records.get(effectId);
+		if (existing === undefined) return undefined;
+		if (existing.fingerprint !== effectFingerprint(command, payload)) throw new EffectIdConflict(effectId);
+		return projectEffect(existing);
 	}
 
 	transition(
@@ -220,6 +277,7 @@ export class EffectLedger {
 			readonly answer?: QueuedChangeAnswer;
 			readonly dropped?: RpcEffectRecord["dropped"];
 			readonly pending?: RpcEffectRecord["pending"];
+			readonly detached?: RpcEffectRecord["detached"];
 		} = {},
 	): EffectStatus {
 		const current = this.records.get(effectId);

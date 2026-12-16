@@ -338,6 +338,12 @@ function senpi_run_cell(message)
     cell_token = get(message, "bridgeCellToken", nothing)
     global senpi_cell_token = cell_token isa AbstractString ? String(cell_token) : nothing
     try
+        if haskey(message, "modelEnv")
+            model_env = message["modelEnv"]
+            for key in ("PI_MODEL", "PI_PROVIDER", "PI_REASONING_LEVEL")
+                haskey(model_env, key) ? (ENV[key] = model_env[key]) : delete!(ENV, key)
+            end
+        end
         parsed = Meta.parse("begin\n" * code * "\nend")
         if parsed isa Expr && parsed.head === :error
             error(string(parsed.args[1]))

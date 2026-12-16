@@ -94,6 +94,61 @@ export function parseJsonWithRepair<T>(json: string): T {
 	}
 }
 
+const QUOTE = 0x22;
+const BACKSLASH = 0x5c;
+const OPEN_BRACE = 0x7b;
+const CLOSE_BRACE = 0x7d;
+const OPEN_BRACKET = 0x5b;
+const CLOSE_BRACKET = 0x5d;
+
+/**
+ * True when `json` ends inside a string or leaves more `{`/`[` open than it closes outside strings. No complete JSON
+ * text does either, and `repairJson` rewrites only string contents while keeping the same string boundaries, so
+ * `JSON.parse` throws for the text and for its repair alike.
+ */
+function endsIncomplete(json: string): boolean {
+	let depth = 0;
+	for (let index = 0; index < json.length; index++) {
+		const code = json.charCodeAt(index);
+		if (code === QUOTE) {
+			const end = closingQuote(json, index);
+			if (end === -1) return true;
+			index = end;
+		} else if (code === OPEN_BRACE || code === OPEN_BRACKET) {
+			depth++;
+		} else if (code === CLOSE_BRACE || code === CLOSE_BRACKET) {
+			depth--;
+		}
+	}
+	return depth > 0;
+}
+
+/** The quote that closes the string opened at `open`, or -1. A quote after an odd run of backslashes is escaped. */
+function closingQuote(json: string, open: number): number {
+	let quote = json.indexOf('"', open + 1);
+	while (quote !== -1) {
+		let backslashes = 0;
+		while (json.charCodeAt(quote - 1 - backslashes) === BACKSLASH) backslashes++;
+		if (backslashes % 2 === 0) return quote;
+		quote = json.indexOf('"', quote + 1);
+	}
+	return -1;
+}
+
+function parsePartialJson<T>(partialJson: string): T {
+	try {
+		const result = partialParse(partialJson);
+		return (result ?? {}) as T;
+	} catch {
+		try {
+			const result = partialParse(repairJson(partialJson));
+			return (result ?? {}) as T;
+		} catch {
+			return {} as T;
+		}
+	}
+}
+
 /**
  * Attempts to parse potentially incomplete JSON during streaming.
  * Always returns a valid object, even if the JSON is incomplete.
@@ -105,20 +160,12 @@ export function parseStreamingJson<T = Record<string, unknown>>(partialJson: str
 	if (!partialJson || partialJson.trim() === "") {
 		return {} as T;
 	}
+	// Almost every streamed prefix is incomplete: skip the parse and repair attempts that could only throw.
+	if (endsIncomplete(partialJson)) return parsePartialJson<T>(partialJson);
 
 	try {
 		return parseJsonWithRepair<T>(partialJson);
 	} catch {
-		try {
-			const result = partialParse(partialJson);
-			return (result ?? {}) as T;
-		} catch {
-			try {
-				const result = partialParse(repairJson(partialJson));
-				return (result ?? {}) as T;
-			} catch {
-				return {} as T;
-			}
-		}
+		return parsePartialJson<T>(partialJson);
 	}
 }

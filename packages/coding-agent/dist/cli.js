@@ -14,7 +14,7 @@ import "./program-resume-startup.js";
 // Release a coordinated start's filler pipes while the private table is still in the environment (senpi#4602).
 import "./private-fd-startup-release.js";
 // Then: capture the private descriptor table before anything can spawn (senpi#4749).
-import "./private-fds.js";
+import { privateTablePresent } from "./private-fds.js";
 import "./windows-power-throttling-startup.js";
 import "./internal-role.js";
 import { spawn, spawnSync } from "node:child_process";
@@ -30,17 +30,22 @@ import { dispatchKillGuardCommand } from "./cli/kill-guard-command.js";
 import { enableStartupCompileCache } from "./compile-cache.js";
 import { APP_NAME, DISPLAY_VERSION, findNodePackageDir, getAgentDir, getInstallPackageDir, isBundledNode, } from "./config.js";
 import { hasInheritedInspectorOption, releaseInheritedInspectorForChild } from "./inspector-policy.js";
+import { ensureAgentDir } from "./utils/ensure-agent-dir.js";
 import { runtimeExecArgv } from "./utils/runtime-exec-argv.js";
 import { prepareRuntimeSnapshot } from "./runtime-snapshot/enter.js";
+import { prepareInChild } from "./runtime-snapshot/prepare-child.js";
 import { handleBootstrapSelfUpdate } from "./self-update-bootstrap.js";
 import { preparePrivateFdSpawn, spawnWithPrivateFds } from "./private-fd-spawn.js";
-import { HOST_STARTUP_EVENTS_ENV } from "./modes/rpc/host-identity-env.js";
+import { classifyInvocation } from "./cli/invocation-class.js";
+import { refuseUnusableLaunchKey } from "./cli/launch-key.js";
+import { HOST_STARTUP_EVENTS_ENV, INTERNAL_KEY_FD_ENV } from "./modes/rpc/host-identity-env.js";
 import { STARTUP_EVENT_FD } from "./modes/rpc/host-startup-wire.js";
 /**
  * The descriptors a supervised launch hands the engine survive CLI re-execution, so the process that ends up serving
  * holds them itself rather than leaving them with this launcher: the lifetime slot (the supervisor reads its EOF as
- * the host's end, senpi#7525), the presenter channel of a presenter-enabled launch, and the startup pipe of a
- * coordinated start (senpi#4602), whose hand-off variable is still unread here.
+ * the host's end, senpi#7525), the presenter channel of a presenter-enabled launch, the startup pipe of a
+ * coordinated start (senpi#4602), whose hand-off variable is still unread here, and the internal key descriptor the
+ * supervisor named: only the engine reads the key, so the launcher forwards it unread (senpi#4839).
  */
 function reexecStdio() {
     const argv = process.argv.slice(2);
@@ -50,6 +55,7 @@ function reexecStdio() {
         ((ownerAt >= 0 && argv[ownerAt + 1] === "3") || process.env.SENPI_RPC_HOST_WATCH_FD === "3") && 3,
         presenterAt >= 0 && argv[presenterAt + 1] === "4" && 4,
         Boolean(process.env[HOST_STARTUP_EVENTS_ENV]) && STARTUP_EVENT_FD,
+        namedKeyDescriptor(process.env[INTERNAL_KEY_FD_ENV]),
     ].filter((fd) => fd !== false && isChannelDescriptor(fd));
     if (carried.length === 0)
         return "inherit";
@@ -60,6 +66,10 @@ function reexecStdio() {
         slots[fd] = fd;
     }
     return slots;
+}
+function namedKeyDescriptor(named) {
+    const fd = Number(named);
+    return named !== undefined && Number.isInteger(fd) && fd >= 3 && fd;
 }
 function isChannelDescriptor(fd) {
     try {
@@ -123,6 +133,8 @@ function reexecUnderBunIfNeeded() {
 // The kill guard's runtime shims ask this executable to judge a signal (senpi#5349). Hidden and never in help; it
 // loads only the judge, so it answers before any runtime re-exec or engine import.
 await dispatchKillGuardCommand(process.argv.slice(2));
+if (classifyInvocation(process.argv.slice(2)) === "reads_table")
+    refuseUnusableLaunchKey();
 if (reexecUnderBunIfNeeded()) {
     process.exit();
 }
@@ -132,7 +144,7 @@ await dispatchSessionOfPidCommand(args);
 // Must run before cli-main is loaded, by either path: it caches the engine graph this process
 // imports on the fast path below, and it publishes NODE_COMPILE_CACHE so a spawned cli-main child
 // inherits this process's cache directory instead of resolving and re-filling its own.
-await enableStartupCompileCache();
+const compileCacheEnabled = await enableStartupCompileCache();
 process.title = APP_NAME;
 process.env.PI_CODING_AGENT = "true";
 process.env.AI_AGENT = APP_NAME;
@@ -176,6 +188,15 @@ function requiresIsolatedProcess() {
     // not a runtime option, so an eval caller alone must not force an isolated re-launch.
     return runtimeExecArgv().length > 0 || hasInheritedInspectorOption();
 }
+/**
+ * Whether the launch that builds its runtime snapshot prepares it in a child first, and so starts warm
+ * (`runtime-snapshot/prepare-child.ts`). Only a launch that caches compiled code: the metadata launches
+ * `enableStartupCompileCache` exempts never wait for one. A launch a supervisor or coordinated start handed descriptors
+ * to answers that launcher on its own deadlines, and an Inspector option owns a debugger socket, so neither runs one.
+ */
+function mayPrepareInChild() {
+    return (compileCacheEnabled && !privateTablePresent() && reexecStdio() === "inherit" && !hasInheritedInspectorOption());
+}
 async function spawnFullCli() {
     const extension = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
     // The bundle inlines `cli-main`, so no sibling module exists next to it: resolving one produced
@@ -211,6 +232,9 @@ async function spawnFullCli() {
 if (isRootCommand(args) && (args.includes("--version") || args.includes("-v"))) {
     await printThenExit(() => console.log(DISPLAY_VERSION));
 }
+// Before the help fast path's trust lookup and the runtime snapshot, either of which may be the first to write under
+// the agent dir: it must never get the umask's group bits, or the RPC host refuses it as a key root (senpi#6560).
+ensureAgentDir(getAgentDir());
 // Help is static text plus the flags extensions registered, so a launch that already knows those
 // flags must not import the engine graph to print them. The import stays dynamic for the same
 // reason `cli-main` is: a static one would evaluate that graph before this answer.
@@ -239,7 +263,7 @@ else {
     // an upgrade that rewrites the install cannot remove chunks this session imports later (#2358).
     const entryPath = fileURLToPath(import.meta.url);
     const snapshot = isBundledNode
-        ? await prepareRuntimeSnapshot(entryPath, findNodePackageDir(dirname(entryPath)), getAgentDir())
+        ? await prepareRuntimeSnapshot(entryPath, findNodePackageDir(dirname(entryPath)), getAgentDir(), mayPrepareInChild() ? prepareInChild(args) : undefined)
         : undefined;
     if (snapshot?.kind === "hand-off") {
         await import(__rewriteRelativeImportExtension(snapshot.entryUrl));

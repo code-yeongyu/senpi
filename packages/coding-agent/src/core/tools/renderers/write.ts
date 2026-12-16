@@ -8,7 +8,12 @@
 
 import { Container, Text } from "@earendil-works/pi-tui";
 import { keyHint } from "../../../modes/interactive/components/keybinding-hints.ts";
-import { getLanguageFromPath, highlightCode, type Theme } from "../../../modes/interactive/theme/theme.ts";
+import {
+	getActiveTheme,
+	getLanguageFromPath,
+	highlightCode,
+	type Theme,
+} from "../../../modes/interactive/theme/theme.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
 import { renderToolDiff } from "../diff-render.ts";
 import { normalizeDisplayText, renderToolPath, replaceTabs, str } from "../render-utils.ts";
@@ -17,9 +22,13 @@ import { formatWriteResult } from "../write-result.ts";
 type WriteHighlightCache = {
 	rawPath: string | null;
 	lang: string;
+	/** The theme every highlighted line was styled with; another active theme rebuilds the cache. */
+	theme: Theme | undefined;
 	rawContent: string;
 	normalizedLines: string[];
 	highlightedLines: string[];
+	/** Whether a delta highlighted the first lines as one block since the cache was built. */
+	prefixHighlighted: boolean;
 };
 class WriteCallRenderComponent extends Text {
 	cache?: WriteHighlightCache;
@@ -45,6 +54,7 @@ function refreshWriteHighlightPrefix(cache: WriteHighlightCache): void {
 		cache.highlightedLines[i] =
 			prefixHighlighted[i] ?? highlightSingleLine(cache.normalizedLines[i] ?? "", cache.lang);
 	}
+	cache.prefixHighlighted = true;
 }
 function rebuildWriteHighlightCacheFull(rawPath: string | null, fileContent: string): WriteHighlightCache | undefined {
 	const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
@@ -54,9 +64,11 @@ function rebuildWriteHighlightCacheFull(rawPath: string | null, fileContent: str
 	return {
 		rawPath,
 		lang,
+		theme: getActiveTheme(),
 		rawContent: fileContent,
 		normalizedLines: normalized.split("\n"),
 		highlightedLines: highlightCode(normalized, lang),
+		prefixHighlighted: false,
 	};
 }
 function updateWriteHighlightCacheIncremental(
@@ -67,7 +79,9 @@ function updateWriteHighlightCacheIncremental(
 	const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
 	if (!lang) return undefined;
 	if (!cache) return rebuildWriteHighlightCacheFull(rawPath, fileContent);
-	if (cache.lang !== lang || cache.rawPath !== rawPath) return rebuildWriteHighlightCacheFull(rawPath, fileContent);
+	if (cache.lang !== lang || cache.rawPath !== rawPath || cache.theme !== getActiveTheme()) {
+		return rebuildWriteHighlightCacheFull(rawPath, fileContent);
+	}
 	if (!fileContent.startsWith(cache.rawContent)) return rebuildWriteHighlightCacheFull(rawPath, fileContent);
 	if (fileContent.length === cache.rawContent.length) return cache;
 
@@ -88,7 +102,8 @@ function updateWriteHighlightCacheIncremental(
 		cache.normalizedLines.push(segments[i]);
 		cache.highlightedLines.push(highlightSingleLine(segments[i], cache.lang));
 	}
-	refreshWriteHighlightPrefix(cache);
+	// Only lines from `lastIndex` on changed, so a prefix that ends before them stays as the last delta highlighted it.
+	if (lastIndex < WRITE_PARTIAL_FULL_HIGHLIGHT_LINES || !cache.prefixHighlighted) refreshWriteHighlightPrefix(cache);
 	return cache;
 }
 function trimTrailingEmptyLines(lines: string[]): string[] {
@@ -157,13 +172,11 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 		const fileContent = str(renderArgs?.content);
 		const component =
 			(context.lastComponent as WriteCallRenderComponent | undefined) ?? new WriteCallRenderComponent();
-		if (fileContent !== null) {
-			component.cache = context.argsComplete
-				? rebuildWriteHighlightCacheFull(rawPath, fileContent)
-				: updateWriteHighlightCacheIncremental(component.cache, rawPath, fileContent);
-		} else {
-			component.cache = undefined;
-		}
+		// Complete arguments render through the diff view, which reads no streaming highlight cache.
+		component.cache =
+			fileContent !== null && !context.argsComplete
+				? updateWriteHighlightCacheIncremental(component.cache, rawPath, fileContent)
+				: undefined;
 		component.setText(
 			formatWriteCall(
 				renderArgs,

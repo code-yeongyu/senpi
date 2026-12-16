@@ -9,7 +9,6 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { handoffHost } from "../src/modes/rpc/host-handoff.ts";
-import { probeHost } from "../src/modes/rpc/host-probe.ts";
 import { JsonlPeer, openedSessionId, type WireRecord } from "./helpers/rpc-generation-support.ts";
 import { MOCK_MODEL } from "./helpers/rpc-hermetic.ts";
 import {
@@ -23,6 +22,7 @@ import {
 	tracked,
 	trackSupervisor,
 } from "./helpers/rpc-host-endpoint-scratch.ts";
+import { probeSandboxHost } from "./helpers/rpc-sandbox-host.ts";
 
 const FIXTURE_EXTENSION = join(import.meta.dirname, "helpers", "rpc-parked-preset-probe-extension.ts");
 
@@ -163,7 +163,7 @@ async function openSession(
 }
 
 async function handover(qa: EndpointScratch): Promise<void> {
-	const before = await probeHost({ socket: qa.legacy });
+	const before = await probeSandboxHost(qa, { socket: qa.legacy });
 	const result = await handoffHost({
 		socket: qa.legacy,
 		agentDir: qa.agentDir,
@@ -173,11 +173,10 @@ async function handover(qa: EndpointScratch): Promise<void> {
 	});
 	if (result.action !== "handoff") throw new Error(`handoff refused: ${JSON.stringify(result)}`);
 	trackSupervisor(result.pid);
-	const after = await probeHost({ socket: qa.legacy });
+	const after = await probeSandboxHost(qa, { socket: qa.legacy });
 	if (after?.instanceId === before?.instanceId) throw new Error("handoff kept the same host instance");
 }
 
-/** Waits until the successor itself has the parked session open again, before any client attaches. */
 function canonicalPath(path: string): string {
 	try {
 		return realpathSync(path);
@@ -186,7 +185,11 @@ function canonicalPath(path: string): string {
 	}
 }
 
-async function waitForSuccessorReopen(qa: EndpointScratch, sessionPath: string): Promise<void> {
+/**
+ * Waits until the successor's takeover settled and lists the session, before any client attaches. An idle parked
+ * session stays dormant there (senpi#8551): the attach is what loads it, with the park's recorded preset.
+ */
+async function waitForSuccessorTakeover(qa: EndpointScratch, sessionPath: string): Promise<void> {
 	// The host lists canonical paths (macOS resolves /var to /private/var), so compare canonically.
 	const canonical = canonicalPath(sessionPath);
 	const deadline = Date.now() + 120_000;
@@ -198,14 +201,11 @@ async function waitForSuccessorReopen(qa: EndpointScratch, sessionPath: string):
 				type: "list_sessions",
 				include_workers: true,
 			})) as WireRecord;
-			const rows = (listed.data as { sessions?: Array<{ sessionPath?: string; status?: string }> })?.sessions ?? [];
+			const data = listed.data as { sessions?: Array<{ sessionPath?: string }>; handover?: unknown } | undefined;
+			const rows = data?.sessions ?? [];
 			if (
-				rows.some(
-					(row) =>
-						row.sessionPath !== undefined &&
-						canonicalPath(row.sessionPath) === canonical &&
-						row.status === "open",
-				)
+				data?.handover === undefined &&
+				rows.some((row) => row.sessionPath !== undefined && canonicalPath(row.sessionPath) === canonical)
 			)
 				return;
 		} finally {
@@ -213,7 +213,7 @@ async function waitForSuccessorReopen(qa: EndpointScratch, sessionPath: string):
 		}
 		await new Promise((resolve) => setTimeout(resolve, 250));
 	}
-	throw new Error(`the successor never reopened ${sessionPath}`);
+	throw new Error(`the successor never took over ${sessionPath}`);
 }
 
 async function parkSessionAndHandOver(
@@ -231,38 +231,44 @@ async function parkSessionAndHandOver(
 	expect(before.prompts).toBe(permissionPreset === "ask" ? 1 : 0);
 	opener.destroy();
 	await handover(qa);
-	await waitForSuccessorReopen(qa, opened.sessionPath);
+	await waitForSuccessorTakeover(qa, opened.sessionPath);
 	return { qa, sessionPath: opened.sessionPath };
 }
 
 describe.skipIf(process.platform === "win32")("a parked session reopened by the successor keeps its preset", () => {
-	it("ask still asks when a client attaches without naming a preset", async () => {
-		const { qa, sessionPath } = await parkSessionAndHandOver("hpp-ask", "ask");
-		const attacher = await JsonlPeer.connect(qa.legacy);
-		tracked.peers.push(attacher);
-		const attached = await openSession(attacher, { cwd: qa.cwd, sessionPath });
-		const after = await probeTurn(attacher, attached.sessionId);
-		expect(after.toolCallsMade).toBe(1);
-		expect(after.prompts, "the reopened ask session ran a gated tool without asking").toBe(1);
-	}, 300_000);
-
-	it("full-access never asks when a client attaches without naming a preset", async () => {
-		const { qa, sessionPath } = await parkSessionAndHandOver("hpp-full", "full-access");
-		const attacher = await JsonlPeer.connect(qa.legacy);
-		tracked.peers.push(attacher);
-		const attached = await openSession(attacher, { cwd: qa.cwd, sessionPath });
-		const after = await probeTurn(attacher, attached.sessionId);
-		expect(after.toolCallsMade).toBe(1);
-		expect(after.prompts).toBe(0);
-	}, 300_000);
-
-	it("ask still asks when the client re-names ask on attach", async () => {
-		const { qa, sessionPath } = await parkSessionAndHandOver("hpp-named", "ask");
-		const attacher = await JsonlPeer.connect(qa.legacy);
-		tracked.peers.push(attacher);
-		const attached = await openSession(attacher, { cwd: qa.cwd, sessionPath, permissionPreset: "ask" });
-		const after = await probeTurn(attacher, attached.sessionId);
-		expect(after.toolCallsMade).toBe(1);
-		expect(after.prompts).toBe(1);
-	}, 300_000);
+	it.each([
+		{
+			label: "ask still asks when a client attaches without naming a preset",
+			scratch: "hpp-ask",
+			parked: "ask",
+			attach: {},
+			prompts: 1,
+		},
+		{
+			label: "full-access never asks when a client attaches without naming a preset",
+			scratch: "hpp-full",
+			parked: "full-access",
+			attach: {},
+			prompts: 0,
+		},
+		{
+			label: "ask still asks when the client re-names ask on attach",
+			scratch: "hpp-named",
+			parked: "ask",
+			attach: { permissionPreset: "ask" },
+			prompts: 1,
+		},
+	] as const)(
+		"$label",
+		async ({ scratch, parked, attach, prompts }) => {
+			const { qa, sessionPath } = await parkSessionAndHandOver(scratch, parked);
+			const attacher = await JsonlPeer.connect(qa.legacy);
+			tracked.peers.push(attacher);
+			const attached = await openSession(attacher, { cwd: qa.cwd, sessionPath, ...attach });
+			const after = await probeTurn(attacher, attached.sessionId);
+			expect(after.toolCallsMade).toBe(1);
+			expect(after.prompts, `the reopened ${parked} session asked the wrong number of times`).toBe(prompts);
+		},
+		300_000,
+	);
 });

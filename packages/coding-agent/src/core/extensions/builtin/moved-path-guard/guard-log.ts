@@ -1,11 +1,12 @@
 import { appendFile, mkdir, rename, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "../../../../config.ts";
+import { redactLogText } from "../../../sensitive-output.ts";
 
 export type GuardLogEvent = "breadcrumb_ignored" | "marker_newer" | "call_bound_reached";
 
 /** The log rotates once to `<file>.1` before it would pass this size, so it holds at most about twice this. */
-export const MAX_GUARD_LOG_BYTES = 1024 * 1024;
+const MAX_GUARD_LOG_BYTES = 1024 * 1024;
 
 const reported = new Set<string>();
 let pending: Promise<void> = Promise.resolve();
@@ -35,7 +36,8 @@ export function logGuardEvent(level: "debug" | "warn", event: GuardLogEvent, det
 	const key = `${event}\0${JSON.stringify(reason)}`;
 	if (reported.has(key)) return;
 	reported.add(key);
-	const line = `${JSON.stringify({ ts: new Date().toISOString(), level, event, ...details })}\n`;
+	const redacted = Object.fromEntries(Object.entries(details).map(([name, value]) => [name, redactLogText(value)]));
+	const line = `${JSON.stringify({ ts: new Date().toISOString(), level, event, ...redacted })}\n`;
 	pending = pending.then(() => append(line)).catch(() => undefined);
 }
 
