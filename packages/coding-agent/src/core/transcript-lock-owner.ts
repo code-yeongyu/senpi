@@ -73,7 +73,7 @@ function parseHolder(raw: string): TranscriptLockHolder | undefined {
  * Whether the recorded owner is provably gone: another boot, a dead pid, or a live pid that started at another
  * instant (a reused pid). A live owner whose start cannot be read keeps the lock, paused or not: age never decides.
  */
-export function holderIsDead(holder: TranscriptLockHolder): boolean {
+function holderIsDead(holder: TranscriptLockHolder): boolean {
 	if (Math.abs(holder.bootAtMs - bootAtMs()) > BOOT_TOLERANCE_MS) return true;
 	if (holder.pid === process.pid) return !sameProcessStart(holder.processStartedAtMs, ownProcessStartedAtMs());
 	if (!pidAlive(holder.pid)) return true;
