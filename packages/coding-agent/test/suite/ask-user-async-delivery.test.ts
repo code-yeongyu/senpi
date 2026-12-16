@@ -11,7 +11,6 @@ import type { ExtensionContext, ExtensionToolContext, QuestionResponse } from ".
 import { ConnectionQuestionBridge } from "../../src/modes/rpc/connection-question-bridge.ts";
 import { ASYNC_QUESTIONS, type AskUserDelivery, createAskUserDelivery } from "./helpers/ask-user-delivery.ts";
 
-const TIMEOUT_MARKER = "(사용자가 답변을 안하고 timeout 으로 종료됨)";
 const deliveries: AskUserDelivery[] = [];
 
 afterEach(() => {
@@ -115,8 +114,9 @@ describe("async ask-user delivery over the RPC bridge", () => {
 		await settled;
 
 		expect(delivery.deliveries).toHaveLength(1);
-		expect(String(delivery.deliveries[0]?.content)).toContain(TIMEOUT_MARKER);
-		expect(String(delivery.deliveries[0]?.content)).toContain("[Answer to question rpc-timeout]");
+		expect(delivery.deliveries[0]?.content).toBe(
+			"[Answer to question rpc-timeout]\nThe user did not answer within 1 minute.\nContinue the work to completion on your best judgment; do not ask this question again this turn.",
+		);
 		expect(delivery.deliveries[0]?.options).toEqual({
 			deliverAs: "followUp",
 			ahead: true,

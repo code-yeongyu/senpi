@@ -1,3 +1,23 @@
+## 2026-12-14 - Fixed-capacity rings and integer code-point compares in the collapse detector (senpi#8713)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ttsr/stream-utils.ts`: `FixedRing` keeps a buffer allocated once at its capacity with a head index and a size instead of `push` plus `shift()`. New `ScalarRing` adds a parallel `Int32Array` of code points read through `codeBack(offset)`.
+- `packages/coding-agent/src/core/extensions/builtin/ttsr/detectors/collapse-periods.ts`: `updateShortPeriods(state, ring)` compares code points as integers and reads the entry only when they match.
+- `packages/coding-agent/src/core/extensions/builtin/ttsr/detectors/collapse.ts`: the tail ring is a `ScalarRing` of the same capacity (512).
+
+### Why
+
+- The detector runs on every streamed code point. `shift()` on a 512-entry array and the string compares in the period loop cost about 2.4 ms per 7k-code-point answer and caused repeated JIT deoptimization. Detector results, latch state and match offsets are unchanged; `test/ttsr/collapse-ring-differential.test.ts` compares the new rings against the previous implementation.
+
+### Why an extension could not handle it
+
+- This is the TTSR builtin itself.
+
+### Expected merge conflict zones
+
+- LOW: `FixedRing` in `stream-utils.ts`, `updateShortPeriods` in `collapse-periods.ts`, the tail ring construction in `collapse.ts`.
+
 ## 2026-12-08 - A box-drawing divider streamed as JSON escapes is not a collapse loop (senpi#8260)
 
 ### What changed

@@ -175,10 +175,12 @@ export class ToolExecutionRenderer extends Container {
 	}
 
 	private renderCall(container: RenderContainer): void {
-		const fallback = createToolCallFallback(this.identity.toolName, this.state.args, this.state.expanded);
+		const { args, expanded } = this.state;
+		// Built only when shown: it serializes the whole arguments, which a streaming call grows on every delta.
+		const fallback = () => createToolCallFallback(this.identity.toolName, args, expanded);
 		const renderer = this.getCallRenderer();
 		if (!renderer) {
-			container.addChild(this.clickToExpand(fallback));
+			container.addChild(this.clickToExpand(fallback()));
 			return;
 		}
 		try {
@@ -186,15 +188,17 @@ export class ToolExecutionRenderer extends Container {
 			this.addRendererComponent(container, "call", component, fallback);
 		} catch {
 			this.callRendererComponent = undefined;
-			container.addChild(this.clickToExpand(fallback));
+			container.addChild(this.clickToExpand(fallback()));
 		}
 	}
 
 	private renderResult(container: RenderContainer, result: ToolExecutionResult): void {
-		const fallback = createToolResultFallback(result, this.state.showImages);
+		const showImages = this.state.showImages;
+		const fallback = () => createToolResultFallback(result, showImages);
 		const renderer = this.getResultRenderer();
 		if (!renderer) {
-			if (fallback) container.addChild(this.clickToExpand(fallback));
+			const shown = fallback();
+			if (shown) container.addChild(this.clickToExpand(shown));
 			return;
 		}
 		try {
@@ -208,7 +212,8 @@ export class ToolExecutionRenderer extends Container {
 			this.addRendererComponent(container, "result", component, fallback);
 		} catch {
 			this.resultRendererComponent = undefined;
-			if (fallback) container.addChild(this.clickToExpand(fallback));
+			const shown = fallback();
+			if (shown) container.addChild(this.clickToExpand(shown));
 		}
 	}
 
@@ -216,11 +221,12 @@ export class ToolExecutionRenderer extends Container {
 		container: RenderContainer,
 		slot: RendererSlot,
 		value: unknown,
-		fallback: Component | undefined,
+		fallback: () => Component | undefined,
 	): void {
 		if (!isComponent(value)) {
 			this.setRendererComponent(slot, undefined);
-			if (fallback) container.addChild(this.clickToExpand(fallback));
+			const shown = fallback();
+			if (shown) container.addChild(this.clickToExpand(shown));
 			return;
 		}
 		this.setRendererComponent(slot, value);

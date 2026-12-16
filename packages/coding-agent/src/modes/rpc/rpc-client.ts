@@ -22,6 +22,7 @@ import { signalSpawnedChild } from "../../utils/child-signal.ts";
 import { DETACH_CONNECTION_CAPABILITY } from "./custom-capability.ts";
 import { ORIGIN_HOST_INSTANCE_FIELD, originHostInstance } from "./host-observe-request.ts";
 import { RpcCommandError } from "./rpc-command-error.ts";
+import { type RpcWhenIdle, SESSION_MODEL_APPLY_CAPABILITY } from "./rpc-session-command-types.ts";
 import { handleRpcReply, UnawaitedReplies } from "./rpc-client-replies.ts";
 import {
 	RpcClientAdmissions,
@@ -56,6 +57,7 @@ import type {
 	EditAssistantMessageResult,
 	EditUserMessageResult,
 	RpcCommand,
+	RpcEffectAnswer,
 	RpcBackgroundSet,
 	RpcDetachDeferredReason,
 	RpcEvalCell,
@@ -719,18 +721,20 @@ export class RpcClient {
 	}
 
 	/**
-	 * Queue a steering message to interrupt the agent mid-run.
+	 * Queue a steering message to interrupt the agent mid-run. With `whenIdle: "start"` a session that runs no turn
+	 * starts one with it instead of parking it for the next turn.
 	 */
 	async steer(
 		message: string,
 		images?: ImageContent[],
-		recovery?: ClientMessageIdentity & { enqueueOrder?: number },
+		recovery?: ClientMessageIdentity & { enqueueOrder?: number; whenIdle?: RpcWhenIdle },
 	): Promise<QueuedInputDisposition> {
 		const response = await this.send({
 			type: "steer",
 			message,
 			images,
 			enqueueOrder: recovery?.enqueueOrder,
+			...(recovery?.whenIdle === undefined ? {} : { whenIdle: recovery.whenIdle }),
 			...clientMessageIdentity(recovery),
 		});
 		// Older hosts omit the disposition; degrade like prompt() so clients render only canonical events.
@@ -885,6 +889,23 @@ export class RpcClient {
 	): Promise<{ provider: string; id: string; systemPromptName?: string }> {
 		const response = await this.send({ type: "set_model", provider, modelId });
 		return this.getData(response);
+	}
+
+	async supportsSessionModelApply(): Promise<boolean> {
+		const info = this.getData<{ capabilities?: unknown }>(await this.send({ type: "get_protocol_info" }, false));
+		return Array.isArray(info.capabilities) && info.capabilities.includes(SESSION_MODEL_APPLY_CAPABILITY);
+	}
+
+	async applySessionModel(request: {
+		readonly provider: string;
+		readonly modelId: string;
+		readonly effectId: string;
+		readonly settingsRevision: string;
+		readonly expectedDurableSessionId: string;
+	}): Promise<RpcEffectAnswer> {
+		if (!(await this.supportsSessionModelApply()))
+			throw new RpcCommandError("Tracked model selection requires an engine update", "update_required", undefined);
+		return this.getData(await this.send({ ...request, type: "set_model", scope: "session" }));
 	}
 
 	/**

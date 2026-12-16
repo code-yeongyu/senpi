@@ -48,7 +48,7 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 		// Prompts that arrive in a later catalog generation (startup race, list_changed) register too (senpi#7249).
 		const promptCommands = createMcpPromptCommandSync(service, pi);
 
-		installMcpNativeToolSearchGate(() => {
+		const releaseNativeSearch = installMcpNativeToolSearchGate(() => {
 			const setting = service.getNativeToolSearchSetting();
 			return setting === true || setting === "auto";
 		});
@@ -208,6 +208,7 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 			wrapAsync(
 				"mcp.session_shutdown",
 				async (event) => {
+					if (event.reason === "quit" || event.reason === "reload") releaseNativeSearch();
 					promptCommands.dispose();
 					if (sessionOwned) {
 						disposeControlInventory();
@@ -231,6 +232,7 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 				"mcp.session_extensions_removed",
 				async (event) => {
 					if (event.removed.some((extension) => extension.path === MCP_BUILTIN_EXTENSION_PATH)) {
+						releaseNativeSearch();
 						promptCommands.dispose();
 						disposeControlInventory();
 						if (sessionOwned) await service.dispose("reload");

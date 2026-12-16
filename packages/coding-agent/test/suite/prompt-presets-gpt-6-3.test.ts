@@ -183,6 +183,11 @@ describe("rendered rule ids", () => {
 	});
 
 	it("reports no rule ids for a preset without a rule table", () => {
-		expect(resolvePreset(createModel("gpt-6-astra"), AUTO)?.renderedRuleIds).toBeUndefined();
+		const sol = resolvePreset(createModel("gpt-6-sol"), AUTO);
+		expect(sol?.name).toBe("gpt-6-astra");
+		expect(sol?.renderedRuleIds).toBeUndefined();
+		const astra = resolvePreset(createModel("gpt-6-astra"), AUTO);
+		expect(astra?.name).toBe(sol?.name);
+		expect(astra?.renderedRuleIds).toContain("refusal-is-final");
 	});
 });

@@ -1,3 +1,133 @@
+## 2026-12-15 - Share the replay header grammar with quotation checks (senpi#8682)
+
+### What changed
+
+- `packages/ai/src/utils/replay-header.ts` builds `replayHeader` from a single name-and-id pattern and adds `replayCallKey` and `replayCallKeys`. These list every header a text mentions, at any position.
+
+### Why
+
+- Recovery must recognize a header the request already showed as text, using the same grammar it uses to parse candidates, so the two checks cannot drift.
+
+### Why an extension could not handle it
+
+- The grammar lives in the shared replay helper used by provider adapters and recovery.
+
+### Expected merge conflict zones
+
+- LOW: the pattern constants at the top of `replay-header.ts`.
+
+## 2026-12-15 - Recognize Google's structured invalid-key reason (#8753)
+
+### What changed
+
+- `packages/ai/src/utils/provider-diagnostic-sources.ts` reads the bounded ErrorInfo envelope. `packages/ai/src/utils/provider-diagnostic-vocabulary.ts` accepts `API_KEY_INVALID` with HTTP 400 as auth.
+
+### Why
+
+- `packages/ai/src/utils/provider-diagnostic-sources.ts` needs a precise reason because other HTTP 400 responses describe invalid requests. `packages/ai/src/utils/provider-diagnostic-vocabulary.ts` must preserve that distinction across serialization.
+
+### Why an extension could not handle it
+
+- Extensions cannot supply trusted evidence to `packages/ai/src/utils/provider-diagnostic-sources.ts` or change the validation rules in `packages/ai/src/utils/provider-diagnostic-vocabulary.ts`.
+
+### Expected merge conflict zones
+
+- `packages/ai/src/utils/provider-diagnostic-sources.ts`: envelope size bound and readers. `packages/ai/src/utils/provider-diagnostic-vocabulary.ts`: code and status switches.
+
+## 2026-12-15 - Streaming tool arguments skip parse attempts that cannot succeed, and consumed stream events are released at once (senpi#8709)
+
+### What changed
+
+- `packages/ai/src/utils/json-parse.ts`: `parseStreamingJson` scans the accumulated text first (`endsIncomplete`). When it ends inside a string or leaves an object or array open, it goes straight to the partial parser (`parsePartialJson`) instead of first calling `JSON.parse` and the repair pass, which both throw on such input. Other text takes the previous path.
+- `packages/ai/src/utils/event-stream.ts`: `EventStream` clears a queue slot when `#dequeue` takes its entry, and the `queue` getter skips cleared slots, so a consumed event is no longer referenced by the queue until the next compaction.
+
+### Why
+
+- Every tool-call argument delta re-parsed the whole accumulated JSON, threw and caught at least once, and ran the repair pass over the full text. Parsed results are identical for every prefix; parsing a 4 KB argument stream in 120 deltas costs about 60% less.
+- The queue compacts only after more than 1,024 entries were consumed, and until then it kept every consumed event reachable, with the partial message each delta event carries.
+
+### Why an extension could not handle it
+
+- Provider stream parsing and the event stream run inside `packages/ai` before any extension sees an event.
+
+### Expected merge conflict zones
+
+- LOW: `parseStreamingJson` and the helpers above it in `json-parse.ts`; the `#queue` declaration, the `queue` getter and `#dequeue` in `event-stream.ts`.
+
+## 2026-12-14 - The forced tool_choice fallback primes every forced response (senpi#8636)
+
+### What changed
+
+- `packages/ai/src/utils/tool-choice-fallback.ts`: `ForcedToolChoiceRequest` gains a required `prime(result)` step. `sendWithForcedToolChoiceFallback` applies it to an attempt that still forces a choice, inside the same `try`, so a refusal a stream raises in-band before any content is classified and retried exactly like the 400.
+
+### Why
+
+- The in-band read-ahead (senpi#2801) was wired into one adapter only, and the same one-adapter drift had already happened for the 400 path (senpi#2224). A required step makes every adapter state how it reads a forced response.
+
+### Why an extension could not handle it
+
+- The fallback runs inside the provider adapters' request path, below any extension hook.
+
+### Expected merge conflict zones
+
+- LOW: `ForcedToolChoiceRequest` and the `try` in `sendWithForcedToolChoiceFallback`.
+
+## 2026-12-15 - Keep incomplete assistant text from interrupting replay (senpi#8722)
+
+### What changed
+
+- `packages/ai/src/utils/replay-header.ts` checks for string text before scanning or rewriting an assistant block. It leaves incomplete entries in place and still rewrites valid saved headers.
+
+### Why
+
+- An incomplete block could throw during request conversion and prevent the next input from being submitted.
+
+### Why an extension could not handle it
+
+- The coding agent and provider adapters call the shared replay helper while preparing history.
+
+### Expected merge conflict zones
+
+- Low: the marker scan and block mapping in `describeReplayHistory`.
+
+## 2026-11-23 - Tool-search default: first-party Anthropic endpoint only, Mythos included (senpi#7257)
+
+### What changed
+
+- `packages/ai/src/utils/prompt-cache-ttl.ts`: the default `supportsToolReferences` gate also accepts versioned `claude-mythos-*` ids and the exact `claude-mythos-preview` alias, and now requires the first-party endpoint (`isAnthropicApiBaseUrl(model.baseUrl)`) as well as the `anthropic` provider id. Explicit compat overrides still win. Kept in lockstep with the coding-agent native tool-search gate.
+
+### Why
+
+- Anthropic lists tool search for the Mythos line, but the default matched only `opus|sonnet|fable`, so Mythos sessions ran without native tool search unless a compat override was set.
+- The provider id alone does not identify Anthropic's API: a gateway configured under the `anthropic` id kept the id and inherited the default, so it received tool-reference blocks it may reject. The base URL now decides, as it already does for web search and gzip bodies.
+
+### Why an extension could not handle it
+
+- This is the shared default that every caller reads; an extension can set a per-model override but cannot correct the default for all sessions.
+
+### Expected merge conflict zones
+
+- LOW: the first line and model-id match of `defaultSupportsToolReferences`.
+
+## 2026-12-14 - Share the legacy header grammar (senpi#8669)
+
+### What changed
+
+- `packages/ai/src/utils/replay-header.ts` defines the legacy action header and rewrites it on a copy of the request history, leaving code examples intact.
+- `packages/ai/src/utils/event-stream.ts` distinguishes a provider returning a result via `end(message)` from a stream that vanished without returning anything.
+
+### Why
+
+- Output recovery and history conversion need to recognize the same syntax without executing stored text.
+
+### Why an extension could not handle it
+
+- The provider adapters and the output parser both run below the extension layer.
+
+### Expected merge conflict zones
+
+- LOW in the new helper.
+
 ## 2026-12-10 - Google per-user quota terminal errors (senpi#8487)
 
 ### What changed

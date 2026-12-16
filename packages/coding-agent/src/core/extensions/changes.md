@@ -1,3 +1,116 @@
+## 2026-12-15 - Handler budget timers start only for asynchronous handlers (senpi#8712)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/handler-budget.ts`: a budgeted handler's warn and hard-cap timers start only when the handler returns an object or function, with their delay reduced by the time the handler already ran synchronously; the deadline is still measured from the handler's start. The held wait a turn-deadline release acts on is still registered before the handler starts. Before the walk applies an asynchronous handler's result, `HandlerWatch.expireDue` runs the warning or the hard cap if it came due while that result was pending, so a timer the handler scheduled for the same moment still comes after it, as when both timers started before the handler. `runBudgetedHandler` (shutdown, stop, move) is unchanged.
+- `packages/coding-agent/src/core/extensions/runner.ts`: `dispatchLifecycle` with no handlers returns an already-settled promise after resolving the budget setting, as the empty walk resolved before.
+
+### Why
+
+Every streamed `message_update` armed and cleared two timers per handler, although no timer can fire while a handler runs synchronously. An emit to five synchronous handlers costs about 20% less. The timeout contract is unchanged: the warning and the hard cap are measured from the handler's start, and a handler whose result arrives at its hard cap is skipped, also when its own timer delivers that result at the same moment (`packages/coding-agent/test/suite/regressions/3650-extension-handler-budget.test.ts`).
+
+### Why an extension could not handle it
+
+Handler budgets are enforced by the runner that calls the extension.
+
+### Expected merge conflict zones
+
+- LOW: the per-handler watch in `handler-budget.ts` and its `expireDue` call in `runBudgetedSequence`; the empty-handler branch of `dispatchLifecycle` in `runner.ts`.
+
+## 2026-12-15 - The runner reuses each event's flattened handler list (senpi#8712)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `ExtensionRunner.handlerEntries(event)` keeps the list `flattenHandlers` built for each event type and returns it again while `handlerEntriesCurrent` finds every extension still holding the same handlers, from the same path, in the same order; the check allocates nothing. A registration, a removal or an extension list change rebuilds the list. Every dispatch that called `flattenHandlers` (lifecycle and loop events, `message_end`, session move, stop and shutdown, provider login start) takes its list from `handlerEntries`.
+
+### Why
+
+- Every emitted event, including each streamed `message_update`, built a new array of handler entries from every extension's handler arrays. `on()` and its unsubscribe edit those arrays in place, so a kept list is checked against them before each reuse.
+
+### Why an extension could not handle it
+
+- Handler dispatch is the runner itself.
+
+### Expected merge conflict zones
+
+- LOW: `handlerEntriesCurrent` after `flattenHandlers`, the `handlerEntryCache` field and `handlerEntries`, and the `flattenHandlers` call sites it replaced.
+
+## 2026-12-15 - The Bun extension importer releases the es-module-lexer heap after each import (senpi#8711)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/bun-extension-importer.ts`: the importer no longer imports `es-module-lexer` as code. On the first import it loads the lexer source as text and builds a lexer for each import in flight, dropping it when the import settles. The prepared-source cache is created on the first import, and its lexer key part is the lexer factory's source.
+- `packages/coding-agent/src/core/extensions/bun-extension-commonjs.ts`: `isCommonJsFile` and `detect` take the importer's lexer as a parameter.
+
+### Why
+
+The asm.js lexer keeps a module-scope `ArrayBuffer` that grows to fit the largest source it has lexed (4 MiB for `@babel/parser`) and is never released, because Bun never unloads a module. A cold extension prepare (first launch after install or update) left that heap for the process lifetime; phys_footprint after a cold codemode prepare drops by about 5.7 MiB. Prepared outputs are unchanged apart from the cache key value, so existing cache entries are rebuilt once.
+
+### Why an extension could not handle it
+
+The importer is the loader that prepares extensions; an extension cannot change how it is loaded.
+
+### Expected merge conflict zones
+
+- LOW: the lexer import and the prepared-cache construction in `bun-extension-importer.ts`; `isCommonJsFile` and `detect` signatures in `bun-extension-commonjs.ts`.
+
+## 2026-12-14 - Signal the end of local settle delivery (#8681)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds the optional `deliveryDone` promise to the local `AgentSettledEvent`.
+
+### Why
+
+- A watcher must return from its own handler before requesting a reload that can replace the runner.
+
+### Why an extension could not handle it
+
+- No individual observer knows when the notification window closes or yields to new input.
+
+### Expected merge conflict zones
+
+- The `AgentSettledEvent` interface in `packages/coding-agent/src/core/extensions/types.ts`.
+
+## 2026-12-14 - Publish tool catalogs with one registry refresh (senpi#8651)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds optional `registerTools` to `ExtensionAPI`.
+- `packages/coding-agent/src/core/extensions/loader.ts` validates and wraps the entire batch before publishing it. Single registrations use the same path.
+
+### Why
+
+- Registering every MCP definition separately rebuilt the registry and system prompt for each tool, blocking new worker sessions.
+
+### Why an extension could not handle it
+
+- Only the loader owns the extension's definition map and can refresh the bound runtime after all writes.
+
+### Expected merge conflict zones
+
+- The tool registration methods in `ExtensionAPI` and `createExtensionAPI`. Keep validation, placement and ownership identical for both entry points.
+
+## 2026-12-13 - `ctx.scopedModels` on a hand is the brain session's scope (senpi#8625)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `bindSessionlessFacts` takes `scopedModels`, which backs `ctx.scopedModels` on a runtime without a session and binds the member, as `getLoadedHookSources` is bound. Until it returns a scope the member stays refused as loop-side.
+- `packages/coding-agent/src/modes/headless/hand-selection.ts`: the brain's ToolHost sends `session.scopedModels` with every call.
+- `packages/coding-agent/src/modes/rpc/remote-executor-scope.ts`, `loopless-brain-calls.ts`, `runtime-factory-loopless.ts`: the call's scope reaches the loopless runtime, which keeps the latest scope its brain sent and binds it.
+
+### Why
+
+On a hand, `ctx.scopedModels` was refused, so `completion()`'s `smol` and `slow` tiers (which read it since senpi#8621) failed there even for an unscoped session (senpi#8624). An unknown scope still refuses rather than answering an empty list, which would mean every model is usable.
+
+### Why an extension could not handle it
+
+Which context members a runtime without a session answers is decided inside `ExtensionRunner`; an extension cannot bind a context member.
+
+### Expected merge conflict zones
+
+- LOW: the `bindSessionlessFacts` parameter list and body in `runner.ts`.
+
 ## 2026-12-05 - Ask-user answers carry an origin marker (senpi#3888)
 
 ### What changed

@@ -205,7 +205,8 @@ export function deriveSessionStatus(
 		...(reason !== undefined ? { reason } : {}),
 		kind: entry.kind,
 		cwd: entry.cwd,
-		attachments: Math.max(0, entry.attachments),
+		// The cached view predates the final detach: the registry has already dropped the handle.
+		attachments: terminal?.reason === "last_detach" ? 0 : Math.max(0, entry.attachments),
 		...(entry.durableSessionId !== undefined ? { durableSessionId: entry.durableSessionId } : {}),
 		...(entry.sessionPath !== undefined ? { sessionPath: entry.sessionPath } : {}),
 		...(entry.name !== undefined ? { name: entry.name } : {}),

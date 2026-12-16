@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { observeSummaryRetries } from "../../../delivery-timing.ts";
 import {
 	type AssistantMessage,
 	hasCredentialHeaders,
@@ -400,6 +401,7 @@ export async function runExtensionCompaction(
 					isRetryableSummaryAttempt(error),
 				DEFAULT_SUMMARIZATION_RETRY_POLICY,
 				signal,
+				observeSummaryRetries(),
 			);
 		} catch (error) {
 			if (signal?.aborted) return undefined;

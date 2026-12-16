@@ -47,6 +47,9 @@ export class PredecessorRoutes {
 	handleFor(path: string | undefined): string | undefined {
 		return path ? this.table.byPath.get(canonicalSessionPath(path, outsideThisMachine))?.id : undefined;
 	}
+	hasCanonicalPath(path: string): boolean {
+		return this.table.byPath.has(path);
+	}
 	rows(): RpcSessionRow[] {
 		return Array.from(this.table.byId.values()).flatMap((r) =>
 			r.row ? [{ ...r.row, sessionId: r.id, generation: r.generation, hostInstanceId: r.endpoint.instanceId }] : [],

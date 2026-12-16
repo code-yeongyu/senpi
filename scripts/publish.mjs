@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { prepareSenpiBundledWorkspaces } from "./prepare-senpi-bundled-workspaces.mjs";
 import { rewriteOwnedRegistryAliases } from "./prepare-senpi-publish-manifest.mjs";
 import { buildPublishArgs, publishPackage } from "./publish-command.mjs";
@@ -29,6 +30,12 @@ const sourceOnlyPackages = new Set(["@code-yeongyu/senpi-codemode"]);
 const temporaryPublishDirectories = [];
 
 const dryRun = process.argv.includes("--dry-run");
+// senpi#7894: --pack-dir=<dir> validates exactly like a publish, then writes each package's tarball and a manifest
+// (publish order, sha256 of every tarball) into <dir> instead of publishing. The publish-npm.yml pack job builds and
+// packs on InstaBox; its release job publishes those verified tarballs with scripts/publish-tarballs.mjs and npm OIDC.
+const packDirFlag = "--pack-dir=";
+const packDirArg = process.argv.slice(2).find((arg) => arg.startsWith(packDirFlag));
+const packDir = packDirArg ? resolve(packDirArg.slice(packDirFlag.length)) : null;
 const requiredNativePrebuildFlag = "--require-native-prebuilds=";
 const legacyRequiredNativePrebuildFlag = "--require-native-prebuild=";
 // The publish-only job of publish-npm.yml explicitly names every non-best-effort
@@ -55,13 +62,14 @@ const unknownArgs = process.argv
 	.filter(
 		(arg) =>
 			arg !== "--dry-run" &&
+			!(arg.startsWith(packDirFlag) && arg.length > packDirFlag.length) &&
 			!arg.startsWith(requiredNativePrebuildFlag) &&
 			!arg.startsWith(legacyRequiredNativePrebuildFlag) &&
 			!arg.startsWith(requiredSocketSecretFlag),
 	);
 
 if (unknownArgs.length > 0) {
-	console.error(`Usage: node scripts/publish.mjs [--dry-run] [--require-native-prebuilds=<platform>-<arch>[,...]] [--require-socket-secret-bridge=win32-<arch>[,...]]`);
+	console.error(`Usage: node scripts/publish.mjs [--dry-run | --pack-dir=<dir>] [--require-native-prebuilds=<platform>-<arch>[,...]] [--require-socket-secret-bridge=win32-<arch>[,...]]`);
 	process.exit(1);
 }
 
@@ -152,9 +160,15 @@ if (versions.length !== 1) {
 	throw new Error(`Publish packages are not lockstep versioned: ${versions.join(", ")}`);
 }
 
+if (dryRun && packDir) {
+	console.error("--dry-run and --pack-dir are exclusive: --pack-dir never publishes");
+	process.exit(1);
+}
+
 // senpi#6645: on a ref other than main the publish-only job still holds id-token: write; refuse a live publish there.
-assertLiveRunOnMain({ dryRun, env: process.env, what: "npm publish" });
-const publishArgs = dryRun ? undefined : buildPublishArgs({ githubActions: process.env.GITHUB_ACTIONS === "true" });
+// Packing publishes nothing, so it runs on any ref.
+assertLiveRunOnMain({ dryRun: dryRun || packDir !== null, env: process.env, what: "npm publish" });
+const publishArgs = dryRun || packDir ? undefined : buildPublishArgs({ githubActions: process.env.GITHUB_ACTIONS === "true" });
 
 // Before any package is staged or published: a name npm does not know would publish part of the set (senpi#6636). This
 // runs after the tag is pushed, so a registry hiccup is retried rather than failing the publish.
@@ -186,6 +200,24 @@ for (const pkg of packageStates) {
 
 if (dryRun) {
 	removeTemporaryPublishDirectories();
+	process.exit(0);
+}
+
+if (packDir) {
+	try {
+		mkdirSync(packDir, { recursive: true });
+		const manifest = { version: versions[0], packages: [] };
+		for (const pkg of packageStates) {
+			const result = run("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", packDir], { capture: true, cwd: pkg.publishDirectory });
+			const { filename } = parseNpmPackJson(result.stdout)[0];
+			const sha256 = createHash("sha256").update(readFileSync(join(packDir, filename))).digest("hex");
+			manifest.packages.push({ name: pkg.name, version: pkg.version, published: pkg.published, tarball: filename, sha256 });
+			console.log(`packed ${filename} sha256 ${sha256}${pkg.published ? " (already published)" : ""}`);
+		}
+		writeFileSync(join(packDir, "manifest.json"), `${JSON.stringify(manifest, null, "\t")}\n`);
+	} finally {
+		removeTemporaryPublishDirectories();
+	}
 	process.exit(0);
 }
 

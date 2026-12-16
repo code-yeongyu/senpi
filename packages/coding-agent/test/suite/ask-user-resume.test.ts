@@ -60,7 +60,7 @@ afterEach(async () => {
 	await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
-function assistantQuestion(id: string, waitForAnswer: boolean): AssistantMessage {
+function assistantQuestion(id: string, waitForAnswer: boolean, required = false): AssistantMessage {
 	return {
 		role: "assistant",
 		content: [
@@ -68,7 +68,7 @@ function assistantQuestion(id: string, waitForAnswer: boolean): AssistantMessage
 				type: "toolCall",
 				id,
 				name: "ask_user_question",
-				arguments: { ...ARGS, waitForAnswer },
+				arguments: { ...ARGS, waitForAnswer, ...(required && { required }) },
 			},
 		],
 		api: "anthropic-messages",
@@ -80,7 +80,7 @@ function assistantQuestion(id: string, waitForAnswer: boolean): AssistantMessage
 	};
 }
 
-async function danglingSession(waitForAnswer = true): Promise<SessionManager> {
+async function danglingSession(waitForAnswer = true, required = false): Promise<SessionManager> {
 	const root = await mkdtemp(join(tmpdir(), "ask-user-resume-"));
 	roots.push(root);
 	const writer = SessionManager.create(root, join(root, "sessions"));
@@ -89,7 +89,7 @@ async function danglingSession(waitForAnswer = true): Promise<SessionManager> {
 		content: "pick a library",
 		timestamp: 1,
 	});
-	writer.appendMessage(assistantQuestion(CALL_ID, waitForAnswer));
+	writer.appendMessage(assistantQuestion(CALL_ID, waitForAnswer, required));
 	const file = writer.getSessionFile();
 	if (!file) throw new Error("expected session JSONL fixture");
 	return SessionManager.open(file);
@@ -171,6 +171,23 @@ async function emitStart(
 }
 
 describe("ask-user resume", () => {
+	// #8697: after restart the timeout arrives as a user message, not a tool result.
+	it("delivers a resumed blocking timeout as one English user message that still gates the action", async () => {
+		const manager = await danglingSession(true, true);
+		const { handlers, userMessages } = install(manager);
+		vi.useFakeTimers();
+		try {
+			const question = () => new Promise<QuestionResponse>(() => {});
+			await emitStart(handlers, "resume", ctx(manager, question));
+			await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
+			expect(userMessages).toEqual([
+				`[Answer to question ${CALL_ID}]\nThe user did not answer within 30 minutes.\nNo answer: do not take the action it gates. Keep that action pending and end the turn.`,
+			]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it.each(["frame", "resumed"] as const)(
 		"does not replay legacy async questions settled by %s metadata",
 		async (kind) => {

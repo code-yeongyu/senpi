@@ -206,7 +206,7 @@ import {
 	STEER_WHEN_IDLE_CAPABILITY,
 	USER_ACTIVITY_CAPABILITY,
 } from "./rpc-types.ts";
-import { SESSION_MODEL_SCOPE_CAPABILITY } from "./rpc-session-command-types.ts";
+import { SESSION_MODEL_APPLY_CAPABILITY, SESSION_MODEL_SCOPE_CAPABILITY } from "./rpc-session-command-types.ts";
 import { runPauseForRun, runResumeForRun } from "./run-hold-commands.ts";
 import { interruptRunningTurn } from "./session-control-actions-data.ts";
 import { backgroundSetEvent, subscribeBackgroundSet } from "./background-set-events.ts";
@@ -1478,6 +1478,7 @@ export function createRpcConnectionHandler(
 								TOOL_BARRIER_CAPABILITY,
 								USER_ACTIVITY_CAPABILITY,
 								SESSION_MODEL_SCOPE_CAPABILITY,
+								SESSION_MODEL_APPLY_CAPABILITY,
 								RESUME_SESSION_CAPABILITY,
 								GUARDED_RESUME_CAPABILITY,
 								STREAM_START_TIMEOUT_STATE_CAPABILITY,

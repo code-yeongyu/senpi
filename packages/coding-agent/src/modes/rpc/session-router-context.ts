@@ -77,6 +77,7 @@ export class RouterContext {
 			Pick<
 				RpcSessionRegistry,
 				| "supportsCompact"
+				| "sweepRows"
 				| "supportsParkClaim"
 				| "claimPark"
 				| "holderPids"
@@ -195,6 +196,7 @@ export class RouterContext {
 				Pick<
 					RpcSessionRegistry,
 					| "supportsCompact"
+					| "sweepRows"
 					| "supportsParkClaim"
 					| "claimPark"
 					| "holderPids"

@@ -26,7 +26,7 @@
         },
         {
          "type": "text",
-         "text": "<system-reminder>\nThis is the first request of the session. Before continuing, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Then continue the request in this same turn - the init is not a turn by itself.\n</system-reminder>"
+         "text": "<system-reminder>\nThis is the first request of the session. Use the available tools to do the requested work. For planning, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Use other available tools alongside init or immediately afterward in this same turn. Planning does not restrict tool access. If blocked, describe the specific blocker based on the tools actually offered.\n</system-reminder>"
         }
        ]
       }
@@ -595,7 +595,7 @@
         },
         {
          "type": "text",
-         "text": "<system-reminder>\nThis is the first request of the session. Before continuing, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Then continue the request in this same turn - the init is not a turn by itself.\n</system-reminder>"
+         "text": "<system-reminder>\nThis is the first request of the session. Use the available tools to do the requested work. For planning, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Use other available tools alongside init or immediately afterward in this same turn. Planning does not restrict tool access. If blocked, describe the specific blocker based on the tools actually offered.\n</system-reminder>"
         }
        ]
       },
@@ -1171,7 +1171,7 @@
         },
         {
          "type": "text",
-         "text": "<system-reminder>\nThis is the first request of the session. Before continuing, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Then continue the request in this same turn - the init is not a turn by itself.\n</system-reminder>"
+         "text": "<system-reminder>\nThis is the first request of the session. Use the available tools to do the requested work. For planning, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Use other available tools alongside init or immediately afterward in this same turn. Planning does not restrict tool access. If blocked, describe the specific blocker based on the tools actually offered.\n</system-reminder>"
         }
        ]
       },
@@ -1760,7 +1760,7 @@
         },
         {
          "type": "text",
-         "text": "<system-reminder>\nThis is the first request of the session. Before continuing, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Then continue the request in this same turn - the init is not a turn by itself.\n</system-reminder>"
+         "text": "<system-reminder>\nThis is the first request of the session. Use the available tools to do the requested work. For planning, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Use other available tools alongside init or immediately afterward in this same turn. Planning does not restrict tool access. If blocked, describe the specific blocker based on the tools actually offered.\n</system-reminder>"
         }
        ]
       },
@@ -1826,7 +1826,7 @@
         },
         {
          "type": "text",
-         "text": "<system-reminder>\nThis is the first request of the session. Before continuing, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Then continue the request in this same turn - the init is not a turn by itself.\n</system-reminder>"
+         "text": "<system-reminder>\nThis is the first request of the session. Use the available tools to do the requested work. For planning, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Use other available tools alongside init or immediately afterward in this same turn. Planning does not restrict tool access. If blocked, describe the specific blocker based on the tools actually offered.\n</system-reminder>"
         }
        ]
       },
@@ -3855,7 +3855,7 @@
       "message": {
        "role": "custom",
        "customType": "senpi.todo-first-turn",
-       "content": "<system-reminder>\nThis is the first request of the session. Before continuing, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Then continue the request in this same turn - the init is not a turn by itself.\n</system-reminder>",
+       "content": "<system-reminder>\nThis is the first request of the session. Use the available tools to do the requested work. For planning, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Use other available tools alongside init or immediately afterward in this same turn. Planning does not restrict tool access. If blocked, describe the specific blocker based on the tools actually offered.\n</system-reminder>",
        "display": false,
        "timestamp": "<ts:message.timestamp:6>"
       }
@@ -3865,7 +3865,7 @@
       "message": {
        "role": "custom",
        "customType": "senpi.todo-first-turn",
-       "content": "<system-reminder>\nThis is the first request of the session. Before continuing, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Then continue the request in this same turn - the init is not a turn by itself.\n</system-reminder>",
+       "content": "<system-reminder>\nThis is the first request of the session. Use the available tools to do the requested work. For planning, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Use other available tools alongside init or immediately afterward in this same turn. Planning does not restrict tool access. If blocked, describe the specific blocker based on the tools actually offered.\n</system-reminder>",
        "display": false,
        "timestamp": "<ts:message.timestamp:7>"
       }
@@ -4205,7 +4205,7 @@
        {
         "role": "custom",
         "customType": "senpi.todo-first-turn",
-        "content": "<system-reminder>\nThis is the first request of the session. Before continuing, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Then continue the request in this same turn - the init is not a turn by itself.\n</system-reminder>",
+        "content": "<system-reminder>\nThis is the first request of the session. Use the available tools to do the requested work. For planning, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Use other available tools alongside init or immediately afterward in this same turn. Planning does not restrict tool access. If blocked, describe the specific blocker based on the tools actually offered.\n</system-reminder>",
         "display": false,
         "timestamp": "<ts:messages.timestamp:3>"
        },
@@ -5760,8 +5760,8 @@
         "promptVariant": "turn_prefix",
         "tokenEstimate": 12,
         "structuralYield": {
-         "savedTokens": 181,
-         "savingsRatio": 90.5,
+         "savedTokens": 223,
+         "savingsRatio": 111.5,
          "tokensBefore": 2
         },
         "origin": "core-route"
@@ -6350,7 +6350,7 @@
     {
      "type": "custom_message",
      "customType": "senpi.todo-first-turn",
-     "content": "<system-reminder>\nThis is the first request of the session. Before continuing, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Then continue the request in this same turn - the init is not a turn by itself.\n</system-reminder>",
+     "content": "<system-reminder>\nThis is the first request of the session. Use the available tools to do the requested work. For planning, call the todo tool with op \"init\" and a phased list covering the whole request end to end, with only the phases this request needs - a question is one task, and its reply is the answer itself, with no handoff block. Give every task a unique 5-10 word label; phase names are short noun phrases. Use other available tools alongside init or immediately afterward in this same turn. Planning does not restrict tool access. If blocked, describe the specific blocker based on the tools actually offered.\n</system-reminder>",
      "display": false,
      "id": "<id:7>",
      "parentId": "<id:6>",
@@ -6890,8 +6890,8 @@
       "promptVariant": "turn_prefix",
       "tokenEstimate": 12,
       "structuralYield": {
-       "savedTokens": 181,
-       "savingsRatio": 90.5,
+       "savedTokens": 223,
+       "savingsRatio": 111.5,
        "tokensBefore": 2
       },
       "origin": "core-route"

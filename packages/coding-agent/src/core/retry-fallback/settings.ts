@@ -72,6 +72,10 @@ export const DEFAULT_FALLBACK_CHAINS: FallbackChains = {
 	"claude-fable-5-1": ["claude-opus-5-5", "claude-opus-5"],
 	"claude-fable-5": ["claude-opus-5-5", "claude-opus-5"],
 	"claude-opus-5-5": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
+	// A spent OpenAI account ended every GPT Astra turn with no fallback at all (senpi#8758). The older Astra on the
+	// same account is skipped once that account is known spent, so the chain still reaches another vendor.
+	"gpt-6.3-astra": ["gpt-6.2-astra", "claude-opus-5-5"],
+	"gpt-6.2-astra": ["claude-opus-5-5"],
 };
 
 function cloneDefaultFallbackChains(): Record<string, readonly string[]> {

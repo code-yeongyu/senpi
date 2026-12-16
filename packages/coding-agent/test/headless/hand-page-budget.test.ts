@@ -126,6 +126,7 @@ function brainOnHand(dirs: HandDirs, handExtensions: ((pi: ExtensionAPI) => void
 		sessionManager: SessionManager.inMemory(dirs.cwd),
 		promptSurface: "app" as const,
 		rendersHtmlInline: true,
+		scopedModels: [],
 		extensionRunner: { getUIContext: () => noOpUIContext },
 	};
 	const endRun = () => {

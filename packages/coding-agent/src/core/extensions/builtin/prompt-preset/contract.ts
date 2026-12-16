@@ -16,6 +16,7 @@ import {
 	isGlm52Model,
 	isGlm53Model,
 	isGlm54Model,
+	isGpt6BaseAstraModel,
 	isGpt6FamilyModel,
 	isGpt62Model,
 	isGpt63Model,
@@ -157,6 +158,11 @@ export function presetSharedSections(name: ResolvedPresetName | undefined): Shar
 	return name !== undefined && FULL_SHARED_SECTION_PRESETS.has(name) ? "full" : "diet";
 }
 
+/** The saved preset name also covers Sol and Luna. Only a base Astra model uses the 6.2 core. */
+export function presetCoreName(name: ResolvedPresetName, model?: ModelWithPromptPresetMetadata): ResolvedPresetName {
+	return name === "gpt-6-astra" && model && isGpt6BaseAstraModel(model) ? "gpt-6.2" : name;
+}
+
 /**
  * The handoff block a preset's prompt defines, so the todo tool's cue can name that block in the
  * prompt's own words instead of the default core's (senpi#6977): the GPT block presets render the
@@ -173,10 +179,14 @@ const NO_HANDOFF_BLOCK_PRESETS: ReadonlySet<ResolvedPresetName> = new Set([
 	"deepseek-v4-1-flash",
 ]);
 
-export function presetHandoffCueKind(name: ResolvedPresetName | undefined): HandoffCueKind {
+export function presetHandoffCueKind(
+	name: ResolvedPresetName | undefined,
+	model?: ModelWithPromptPresetMetadata,
+): HandoffCueKind {
 	if (name === undefined) return "default";
-	if (GPT_BLOCK_HANDOFF_PRESETS.has(name)) return "gpt-block";
-	if (NO_HANDOFF_BLOCK_PRESETS.has(name)) return "none";
+	const core = presetCoreName(name, model);
+	if (GPT_BLOCK_HANDOFF_PRESETS.has(core)) return "gpt-block";
+	if (NO_HANDOFF_BLOCK_PRESETS.has(core)) return "none";
 	return "default";
 }
 
@@ -214,8 +224,11 @@ const TODO_RULE_OWNER_PRESETS: ReadonlySet<ResolvedPresetName> = new Set<Resolve
 	"deepseek-v4-1-flash",
 ]);
 
-export function presetOwnsTodoRules(name: ResolvedPresetName | undefined): boolean {
-	return name !== undefined && TODO_RULE_OWNER_PRESETS.has(name);
+export function presetOwnsTodoRules(
+	name: ResolvedPresetName | undefined,
+	model?: ModelWithPromptPresetMetadata,
+): boolean {
+	return name !== undefined && TODO_RULE_OWNER_PRESETS.has(presetCoreName(name, model));
 }
 
 export type PromptPresetModelCase = {

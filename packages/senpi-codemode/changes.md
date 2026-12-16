@@ -1,5 +1,84 @@
 # senpi-codemode fork changes
 
+## 2026-12-15 - Windows Popen runs the program the permission core checked (senpi#8370)
+
+### What changed
+
+- `packages/senpi-codemode/src/kernels/py/program_path.py`: `create_windows_program_lookup` searches for a bare program name once, in CreateProcess order (the interpreter's directory, the working directory unless `NoDefaultCurrentDirectoryInExePath` is set, the system directories, then the kernel's PATH), trying the PATHEXT extensions when the name has none. `create_windows_popen_program` pins Popen's `executable` to the path found, reads a string command line's first word as the program, and refuses a batch file or an ambiguous command line.
+- `packages/senpi-codemode/src/kernels/py/interpose.py`: on `os.name == "nt"`, Popen goes through that Windows program lookup instead of passing the name to CreateProcess unpinned.
+- `packages/senpi-codemode/src/kernels/py/permission-core.md`: documents the Windows pin.
+
+### Why
+
+- On Windows, a cell could rewrite the kernel's PATH or PATHEXT so that CreateProcess found a different program than the name the host checked (senpi#8370, follow-up to senpi#8317). A batch file runs through cmd.exe, which looks the name up again, so it cannot run exactly the checked path.
+
+### Why an extension could not handle it
+
+- The Python permission core is the codemode kernel's own interposition layer; no extension hook sits between a cell's Popen call and CreateProcess.
+
+### Expected merge conflict zones
+
+- LOW: `popen_init` and the lookup setup in `install` (`interpose.py`).
+
+## 2026-12-15 - The live eval row ticks on the host's shared clock, on its cell's spinner frames (senpi#8713)
+
+### What changed
+
+- `packages/senpi-codemode/src/tool/render-blocks.ts`: `PlainTextComponent`'s live ticker runs on `tickerClock` from `@code-yeongyu/senpi` instead of a `setInterval`. `syncLiveTicker` takes the running cell's `startedAt` (`liveSince`) and starts the ticker on that cell's `LIVE_RENDER_TICK_MS` frames; a new `liveSince` re-arms it.
+- `packages/senpi-codemode/src/tool/render-live.ts`: `liveCellStartedAt(details)` returns when the first running cell started; `hasLiveCell` is `liveCellStartedAt(details) !== undefined`.
+- `packages/senpi-codemode/src/tool/render-result.ts`: passes `liveCellStartedAt(details)` to `syncLiveTicker`.
+
+### Why
+
+- The row's repaints land in the frames the working row and the tool cards already write (see the `packages/tui/src/changes.md` entry of the same date).
+- A running cell's spinner glyph comes from its elapsed time in 100 ms frames. The shared grid delays a repaint by up to 31 ms, and a 100 ms period on a 32 ms grid moves that delay by 4 ms every step. On the ticker's old arbitrary phase the delay crosses a frame boundary for a cell whose repaints fall in the last 32 ms of its frames, about a third of cells, which would skip one glyph and repeat another every 800 ms. Ticking on the cell's own frames keeps every delay inside the frame it paints. `test/eval-render-ticker.test.ts` paints all 20 glyphs of 2 s in order for a cell 90 ms out of phase with its row and with the grid; with the row ticking from its own arm time it skips one glyph and paints 19.
+
+### Why an extension could not handle it
+
+- The ticker is the eval row's own repaint mechanism inside the renderer.
+
+### Expected merge conflict zones
+
+- LOW: the `@code-yeongyu/senpi` import, `syncLiveTicker`, `stopLiveTicker` and `#armTicker` in `render-blocks.ts`; `hasLiveCell` in `render-live.ts`; the `syncLiveTicker` call in `renderEvalResult`.
+
+## 2026-12-13 - completion() tiers stay inside the session's model scope (senpi#8621)
+
+### What changed
+
+- `packages/senpi-codemode/src/completion/handler.ts`: the `smol` and `slow` tiers of `completion()` pick from the session's usable models: the models with credentials, narrowed to `ctx.scopedModels` (matched with `modelsAreEqual`) when the session has a scope. A scoped model without credentials is never picked, and a scope with no available model fails the tier with an error that names the scope instead of falling back outside it. On a runtime without a session (a hand), whose scope is loop-side, the tiers now fail with the runtime's loop-side error, as the `default` tier already does for `ctx.model`, instead of picking from every model.
+
+### Why
+
+The tiers read `ctx.modelRegistry.getAvailable()` directly, so in a session narrowed with `--models` or `enabledModels` an eval cell's `completion()` could run on a model outside that scope (senpi#8620).
+
+### Why an extension could not handle it
+
+The tier is resolved inside codemode's completion handler; no extension event sits between the tier name and the chosen model.
+
+### Expected merge conflict zones
+
+- LOW: `resolveRequestedModel` and the tier tests in `test/completion-handler.test.ts`.
+
+## 2026-12-13 - Report Python probe timeouts and re-probe once on a cold start (senpi#8616)
+
+### What changed
+
+- `packages/senpi-codemode/src/interpreters/version-probe.ts` holds the interpreter version probe, moved out of `detect.ts`. A probe that hits its budget is killed by `execFile` and raises `ProbeTimeoutError`; `runVersionProbe` re-probes exactly once on that error only.
+- `packages/senpi-codemode/src/interpreters/detect.ts` returns a second timeout as the reason "python version probe timed out after 3000 ms" instead of a bare unavailable result; the explicit `pyInterpreter` path reports the same.
+- `packages/senpi-codemode/src/interpreters/probe-cache.ts` follows the move.
+
+### Why
+
+On a cold Windows machine the first `--version` probe can exceed 3,000 ms. The first eval then said "No py interpreter is available" although Python was installed (oh-my-openagent#16652).
+
+### Why an extension could not handle it
+
+Interpreter detection runs inside the codemode runtime before any extension sees the eval.
+
+### Expected merge conflict zones
+
+- LOW: `detect.ts` around the probe call and the interpreter tests.
+
 ## 2026-12-13 - Match the eval environment to the selected model (senpi#8617)
 
 ### What changed

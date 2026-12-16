@@ -73,6 +73,8 @@ jobs:
     # checkout of refs/tags/v in native-prebuilds (which would also skip the release job and any later guard).
     if: ${{ inputs.publish-only == true }}
     runs-on: instabox-small
+    # 3-5 s in its recent runs.
+    timeout-minutes: 5
     # It only checks an input, so it gets read-only contents and nothing else (least privilege, senpi#6642).
     permissions:
       contents: read
@@ -99,60 +101,21 @@ jobs:
       # The native addons ship in the same npm tarball, so they are built from the same tagged commit as the JS.
       ref: refs/tags/v${{ inputs.version }}
 
-  # release-finalize.mjs reads this job's result to decide whether npm published.
-  # A cache hit can skip native build jobs, so check the ready output even when the call was skipped.
-  release:
+  # senpi#7894: builds, validates and packs the tagged commit on InstaBox. It holds no OIDC grant and no token; the
+  # release job below publishes what it packed. A cache hit can skip native build jobs, so check the ready output even
+  # when the call was skipped.
+  pack:
     needs: native-prebuilds
     if: ${{ always() && inputs.publish-only == true && needs.native-prebuilds.outputs.ready == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: instabox-large
     permissions:
       actions: read
       contents: read
-      id-token: write
     timeout-minutes: ${{ inputs.force_tests && 180 || 60 }}
+    outputs:
+      commit: ${{ steps.tagged.outputs.commit }}
+      manifest_sha256: ${{ steps.pack.outputs.manifest_sha256 }}
     steps:
-      # A tag's publish.mjs can predate the ref guard. Refuse off-main dispatches even for a publish dry run.
-      # senpi#7469: a tag push runs Build Binaries, which dispatches this tag's publish-only run itself (with build_run_id).
-      # A second, manual publish-only run of the same tag races it, and the loser's finalize used to delete the draft
-      # GitHub Release on registry lag. A manual run is refused while a Build Binaries run for the tag (a tag push, or a
-      # dispatched recovery run titled with the tag) is in flight, and while another publish-only run of the version is in
-      # flight or has published it. When Build Binaries succeeded but its publish-only run failed, the recovery is to re-run
-      # that run (it keeps build_run_id, so finalize runs again), which the refusal names. It runs before anything is
-      # checked out or published.
-      - name: Refuse a second publisher for the tag
-        if: inputs.publish-only == true && inputs.build_run_id == '' && inputs.dry_run != true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: v${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          export RELEASE_VERSION="${RELEASE_TAG#v}"
-          # A Build Binaries run for the tag: a tag push (head_branch is the tag) or a dispatched recovery (titled with it).
-          build="$(gh run list --workflow build-binaries.yml --limit 50 --json databaseId,status,conclusion,headBranch,displayTitle \
-            --jq '[.[] | select(.headBranch == $ENV.RELEASE_TAG or (.displayTitle | split(" ") | any(. == $ENV.RELEASE_TAG)))]
-              | {running: ([.[] | select(.status != "completed") | .databaseId | tostring] | join(" ")),
-                 succeeded: ([.[] | select(.conclusion == "success") | .databaseId | tostring] | join(" "))} | "\(.running)|\(.succeeded)"')"
-          # Another publish-only run of the version that is not a dry run and not this run.
-          publish="$(gh run list --workflow publish-npm.yml --event workflow_dispatch --limit 50 --json databaseId,status,conclusion,displayTitle \
-            --jq '[.[] | select(.databaseId != ($ENV.GITHUB_RUN_ID | tonumber))
-                    | select(.displayTitle | split(" ") | (any(. == $ENV.RELEASE_VERSION) and any(. == "publish-only") and (any(. == "dry-run") | not)))]
-              | {live: ([.[] | select(.status != "completed" or .conclusion == "success") | .databaseId | tostring] | join(" ")),
-                 failed: (([.[] | select(.status == "completed" and .conclusion != "success") | .databaseId] | max // "") | tostring)} | "\(.live)|\(.failed)"')"
-          build_running="${build%%|*}"; build_succeeded="${build#*|}"; publish_live="${publish%%|*}"; publish_failed="${publish#*|}"
-          if [ -n "${build_running}" ]; then
-            echo "::error::Build Binaries run(s) ${build_running} for ${RELEASE_TAG} are still running; each dispatches this tag's publish-only run itself (senpi#7469)." >&2
-            exit 1
-          fi
-          if [ -n "${publish_live}" ]; then
-            echo "::error::publish-only run(s) ${publish_live} of ${RELEASE_VERSION} are running or already published it (senpi#7469)." >&2
-            exit 1
-          fi
-          if [ -n "${build_succeeded}" ] && [ -n "${publish_failed}" ]; then
-            echo "::error::Build Binaries run(s) ${build_succeeded} for ${RELEASE_TAG} succeeded and their publish-only run ${publish_failed} failed: recover with 'gh run rerun ${publish_failed} --failed' (it keeps build_run_id, so finalize runs again), not a second publish-only dispatch (senpi#7469)." >&2
-            exit 1
-          fi
-
       - name: Refuse a live release from any ref but main
         if: github.ref != 'refs/heads/main' && (inputs.dry_run != true || inputs.publish-only == true)
         env:
@@ -171,6 +134,7 @@ jobs:
           ref: ${{ inputs.publish-only && format('refs/tags/v{0}', inputs.version) || '' }}
 
       - name: Refuse to publish anything but the tagged commit
+        id: tagged
         if: inputs.publish-only == true
         env:
           EXPECTED_VERSION: ${{ inputs.version }}
@@ -181,6 +145,7 @@ jobs:
             echo "::error::publish-only must build tag v${EXPECTED_VERSION} (${tag_commit}) but HEAD is ${head_commit}" >&2
             exit 1
           }
+          echo "commit=${tag_commit}" >> "$GITHUB_OUTPUT"
           echo "Publishing v${EXPECTED_VERSION} from its tagged commit ${tag_commit}"
 
       - name: Configure git identity
@@ -198,7 +163,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: '1.4.4'
+          bun-version: '1.4.5'
 
       - name: Assert bun 1.4 toolchain
         run: bash scripts/assert-bun-toolchain.sh
@@ -295,12 +260,15 @@ jobs:
       - name: Reset auto-generated and npm-install drift files (not part of release diff)
         run: git checkout -- packages/ai/src/models.generated.ts package-lock.json
 
-      - name: Publish prepared version
+      # senpi#7894: this job builds and validates on InstaBox and writes the tarballs; the release job publishes them with
+      # npm OIDC and installs, builds and runs nothing. A tag cut before this split has no --pack-dir in its publish.mjs.
+      - name: Pack prepared version
+        id: pack
         if: inputs.publish-only == true && (inputs.dry_run == true || github.ref == 'refs/heads/main')
         env:
           EXPECTED_VERSION: ${{ inputs.version }}
-          DRY_RUN: ${{ inputs.dry_run }}
         run: |
+          set -euo pipefail
           test -n "$EXPECTED_VERSION" || {
             echo "publish-only requires an explicit version" >&2
             exit 1
@@ -310,13 +278,25 @@ jobs:
             echo "expected $EXPECTED_VERSION, found $ACTUAL_VERSION" >&2
             exit 1
           }
-          PUBLISH_ARGS=()
-          if [ "$DRY_RUN" = "true" ]; then
-            PUBLISH_ARGS+=(--dry-run)
-          fi
-          node scripts/publish.mjs "${PUBLISH_ARGS[@]}" \
+          grep -q -- '--pack-dir=' scripts/publish.mjs || {
+            echo "::error::v${EXPECTED_VERSION}'s scripts/publish.mjs cannot pack (cut before senpi#7894); rerun that release's own publish run instead (gh run rerun <id> --failed)" >&2
+            exit 1
+          }
+          node scripts/publish.mjs --pack-dir="$RUNNER_TEMP/npm-tarballs" \
             --require-native-prebuilds=darwin-arm64,darwin-x64,linux-x64,linux-arm64,win32-x64 \
             --require-socket-secret-bridge=win32-x64,win32-arm64
+          manifest_sha256="$(sha256sum "$RUNNER_TEMP/npm-tarballs/manifest.json" | cut -d' ' -f1)"
+          echo "manifest_sha256=${manifest_sha256}" >> "$GITHUB_OUTPUT"
+          echo "npm tarballs of ${EXPECTED_VERSION}: manifest sha256 ${manifest_sha256}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the npm tarballs
+        if: steps.pack.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: npm-tarballs-v${{ inputs.version }}
+          path: ${{ runner.temp }}/npm-tarballs/
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Workflow summary
         if: always()
@@ -336,7 +316,130 @@ jobs:
             echo "| Commit | $commit |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # A fresh InstaBox VM per stamp, destroyed after the job. Keep caches restore-only and upload no artifacts.
+  # release-finalize.mjs reads this job's result to decide whether npm published. The only job with npm's OIDC grant:
+  # it downloads the pack job's tarballs, refuses any sha256 that is not the pack job's, and publishes them
+  # (scripts/publish-tarballs.mjs). No install, build or test runs here (scripts/workflow-runner-policy.test.mjs).
+  release:
+    needs: [native-prebuilds, pack]
+    if: ${{ always() && inputs.publish-only == true && needs.native-prebuilds.outputs.ready == 'true' && needs.pack.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    timeout-minutes: 20
+    steps:
+      # A tag's publish.mjs can predate the ref guard. Refuse off-main dispatches even for a publish dry run.
+      # senpi#7469: a tag push runs Build Binaries, which dispatches this tag's publish-only run itself (with build_run_id).
+      # A second, manual publish-only run of the same tag races it, and the loser's finalize used to delete the draft
+      # GitHub Release on registry lag. A manual run is refused while a Build Binaries run for the tag (a tag push, or a
+      # dispatched recovery run titled with the tag) is in flight, and while another publish-only run of the version is in
+      # flight or has published it. When Build Binaries succeeded but its publish-only run failed, the recovery is to re-run
+      # that run (it keeps build_run_id, so finalize runs again), which the refusal names. It runs before anything is
+      # checked out or published.
+      - name: Refuse a second publisher for the tag
+        if: inputs.publish-only == true && inputs.build_run_id == '' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: v${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          export RELEASE_VERSION="${RELEASE_TAG#v}"
+          # A Build Binaries run for the tag: a tag push (head_branch is the tag) or a dispatched recovery (titled with it).
+          build="$(gh run list --workflow build-binaries.yml --limit 50 --json databaseId,status,conclusion,headBranch,displayTitle \
+            --jq '[.[] | select(.headBranch == $ENV.RELEASE_TAG or (.displayTitle | split(" ") | any(. == $ENV.RELEASE_TAG)))]
+              | {running: ([.[] | select(.status != "completed") | .databaseId | tostring] | join(" ")),
+                 succeeded: ([.[] | select(.conclusion == "success") | .databaseId | tostring] | join(" "))} | "\(.running)|\(.succeeded)"')"
+          # Another publish-only run of the version that is not a dry run and not this run.
+          publish="$(gh run list --workflow publish-npm.yml --event workflow_dispatch --limit 50 --json databaseId,status,conclusion,displayTitle \
+            --jq '[.[] | select(.databaseId != ($ENV.GITHUB_RUN_ID | tonumber))
+                    | select(.displayTitle | split(" ") | (any(. == $ENV.RELEASE_VERSION) and any(. == "publish-only") and (any(. == "dry-run") | not)))]
+              | {live: ([.[] | select(.status != "completed" or .conclusion == "success") | .databaseId | tostring] | join(" ")),
+                 failed: (([.[] | select(.status == "completed" and .conclusion != "success") | .databaseId] | max // "") | tostring)} | "\(.live)|\(.failed)"')"
+          build_running="${build%%|*}"; build_succeeded="${build#*|}"; publish_live="${publish%%|*}"; publish_failed="${publish#*|}"
+          if [ -n "${build_running}" ]; then
+            echo "::error::Build Binaries run(s) ${build_running} for ${RELEASE_TAG} are still running; each dispatches this tag's publish-only run itself (senpi#7469)." >&2
+            exit 1
+          fi
+          if [ -n "${publish_live}" ]; then
+            echo "::error::publish-only run(s) ${publish_live} of ${RELEASE_VERSION} are running or already published it (senpi#7469)." >&2
+            exit 1
+          fi
+          if [ -n "${build_succeeded}" ] && [ -n "${publish_failed}" ]; then
+            echo "::error::Build Binaries run(s) ${build_succeeded} for ${RELEASE_TAG} succeeded and their publish-only run ${publish_failed} failed: recover with 'gh run rerun ${publish_failed} --failed' (it keeps build_run_id, so finalize runs again), not a second publish-only dispatch (senpi#7469)." >&2
+            exit 1
+          fi
+
+      - name: Refuse a live release from any ref but main
+        if: github.ref != 'refs/heads/main' && (inputs.dry_run != true || inputs.publish-only == true)
+        env:
+          DISPATCHED_REF: ${{ github.ref }}
+        run: |
+          echo "::error::a release that is not a dry run must be dispatched on refs/heads/main, not ${DISPATCHED_REF}" >&2
+          exit 1
+
+      # The publisher scripts come from the dispatched commit (main), never from the tag; nothing is installed.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/publish-tarballs.mjs
+            scripts/publish-command.mjs
+            scripts/release-ref-guard.mjs
+            scripts/npm-registry.mjs
+            scripts/registry-packages.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org/'
+          package-manager-cache: false
+
+      - name: Download the npm tarballs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: npm-tarballs-v${{ inputs.version }}
+          path: ${{ runner.temp }}/npm-tarballs
+
+      - name: Publish prepared version
+        if: inputs.publish-only == true && (inputs.dry_run == true || github.ref == 'refs/heads/main')
+        env:
+          EXPECTED_VERSION: ${{ inputs.version }}
+          MANIFEST_SHA256: ${{ needs.pack.outputs.manifest_sha256 }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          ARGS=(--dir "$RUNNER_TEMP/npm-tarballs" --version "$EXPECTED_VERSION" --manifest-sha256 "$MANIFEST_SHA256")
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          node scripts/publish-tarballs.mjs "${ARGS[@]}"
+
+      - name: Workflow summary
+        if: always()
+        shell: bash
+        run: |
+          commit="${{ needs.pack.outputs.commit || 'unknown' }}"
+          {
+            echo "## Release"
+            echo
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Job status | ${{ job.status }} |"
+            echo "| Mode | ${{ inputs.publish-only && 'publish-only' || (inputs.hotfix_prs && 'hotfix' || 'release') }} |"
+            echo "| Dry run | ${{ inputs.dry_run }} |"
+            echo "| Force tests | ${{ inputs.force_tests }} |"
+            echo "| Version | ${{ inputs.version || 'auto' }} |"
+            echo "| Commit | $commit |"
+            echo "| Tarball manifest sha256 | ${{ needs.pack.outputs.manifest_sha256 }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # A fresh InstaBox VM per stamp, destroyed after the job. Keep caches restore-only and upload no artifact but the
+  # release refs bundle.
   stamp:
     needs: [preflight, forced-rest, forced-shard]
     if: ${{ always() && inputs.publish-only != true && needs.preflight.result == 'success' && (inputs.force_tests != true || (needs.forced-rest.result == 'success' && needs.forced-shard.result == 'success')) }}
@@ -345,6 +448,12 @@ jobs:
       actions: read
       checks: read
       contents: read
+    outputs:
+      branch: ${{ steps.bundle.outputs.branch }}
+      tag: ${{ steps.bundle.outputs.tag }}
+      commit: ${{ steps.bundle.outputs.commit }}
+      tag_commit: ${{ steps.bundle.outputs.tag_commit }}
+      bundle_sha256: ${{ steps.bundle.outputs.sha256 }}
     # Allow 40 minutes for CI evidence unless the forced suite has already run.
     timeout-minutes: ${{ inputs.force_tests && 45 || 60 }}
     steps:
@@ -378,8 +487,13 @@ jobs:
 
       - name: Configure git identity
         run: |
-          git config --global user.name "YeonGyu-Kim"
-          git config --global user.email "code.yeon.gyu@gmail.com"
+          if [ "$GITHUB_ACTOR" = doribot-ai ]; then
+            git config --global user.name "Dori"
+            git config --global user.email "369282262+doribot-ai@users.noreply.github.com"
+          else
+            git config --global user.name "YeonGyu-Kim"
+            git config --global user.email "code.yeon.gyu@gmail.com"
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -391,7 +505,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: '1.4.4'
+          bun-version: '1.4.5'
           no-cache: true
 
       - name: Assert bun 1.4 toolchain
@@ -510,12 +624,135 @@ jobs:
           fi
           npm run release -- "${ARGS[@]}"
 
-      - name: Push release refs
+      # senpi#7894: a dry run packs this tree the way the publish-only pack job packs a tag, and checks the tarballs the
+      # way the release job does before it publishes (a publish dry run of every version npm does not have yet), so
+      # a release dry run proves the npm hand-off without a tag. A live release never runs it. It runs after the release
+      # step: packing rewrites build output, and release.mjs must judge the working tree the build left (senpi#8668).
+      - name: Pack and verify the npm tarballs (dry run)
+        if: inputs.publish-only != true && inputs.dry_run == true
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/npm-tarballs"
+          node scripts/publish.mjs --pack-dir="$dir"
+          version="$(node -p 'require("./packages/coding-agent/package.json").version')"
+          manifest_sha256="$(sha256sum "$dir/manifest.json" | cut -d' ' -f1)"
+          node scripts/publish-tarballs.mjs --dir "$dir" --version "$version" --manifest-sha256 "$manifest_sha256" --dry-run
+          {
+            echo "### npm tarballs (dry run)"
+            echo
+            echo "manifest.json sha256 \`$manifest_sha256\`"
+            echo
+            echo "| Tarball | sha256 |"
+            echo "| --- | --- |"
+            jq -r '.packages[] | "| \(.tarball) | \(.sha256) |"' "$dir/manifest.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # senpi#7894: this InstaBox job never holds the push token. It bundles the release branch and tag it stamped; the
+      # push-release job (GitHub-hosted) checks the bundle's sha256 and pushes them with the token.
+      - name: Bundle release refs
+        id: bundle
         if: inputs.publish-only != true && inputs.dry_run != true && github.ref == 'refs/heads/main'
         env:
-          GH_TOKEN: ${{ github.ref == 'refs/heads/main' && inputs.dry_run != true && secrets.UPSTREAM_AUTOMATION_TOKEN || '' }}
           BRANCH: ${{ steps.stamp.outputs.branch }}
           TAG: ${{ steps.stamp.outputs.tag }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          HOTFIX: ${{ needs.preflight.outputs.hotfix_picks != '' }}
+        run: |
+          set -euo pipefail
+          test "$TAG" = "v$VERSION"
+          if [ "$HOTFIX" = true ]; then
+            test "$BRANCH" = "hotfix/$TAG"
+          else
+            test "$BRANCH" = main
+          fi
+          mkdir -p "$RUNNER_TEMP/release-refs"
+          bundle="$RUNNER_TEMP/release-refs/release.bundle"
+          # Only the new commits: everything the remote already has is a prerequisite the push job's clone holds.
+          git bundle create "$bundle" "refs/heads/$BRANCH" "refs/tags/$TAG" --not --remotes
+          git bundle verify "$bundle"
+          {
+            echo "branch=$BRANCH"
+            echo "tag=$TAG"
+            echo "commit=$(git rev-parse "refs/heads/$BRANCH^{commit}")"
+            echo "tag_commit=$(git rev-parse "refs/tags/$TAG^{commit}")"
+            echo "sha256=$(sha256sum "$bundle" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload release refs
+        if: steps.bundle.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-refs-${{ steps.bundle.outputs.tag }}
+          path: ${{ runner.temp }}/release-refs/release.bundle
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Workflow summary
+        if: always()
+        shell: bash
+        run: |
+          commit="${{ inputs.force_tests && needs.preflight.outputs.base_sha || inputs.sha || github.sha }}"
+          {
+            echo "## Release"
+            echo
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Job status | ${{ job.status }} |"
+            echo "| Mode | ${{ inputs.publish-only && 'publish-only' || (inputs.hotfix_prs && 'hotfix' || 'release') }} |"
+            echo "| Dry run | ${{ inputs.dry_run }} |"
+            echo "| Force tests | ${{ inputs.force_tests }} |"
+            echo "| Version | ${{ inputs.version || 'auto' }} |"
+            echo "| Commit | $commit |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # senpi#7894: the one job that holds the push token. It runs on GitHub-hosted Ubuntu, installs and builds nothing,
+  # refuses a bundle whose sha256 or commits are not what the stamp job reported, then pushes the release branch and
+  # tag without force. The tag push starts Build Binaries. always(): without it the implicit success() also sees the
+  # forced-suite jobs stamp waits on, which a run without force_tests skips, and the push was skipped with them.
+  push-release:
+    needs: [preflight, stamp, push-credential]
+    if: ${{ always() && inputs.publish-only != true && inputs.dry_run != true && github.ref == 'refs/heads/main' && needs.preflight.result == 'success' && needs.stamp.result == 'success' && needs.push-credential.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The bundle holds only the new commits; its prerequisites are on the remote's branches.
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Download release refs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: release-refs-${{ needs.stamp.outputs.tag }}
+          path: ${{ runner.temp }}/release-refs
+
+      - name: Fetch release refs from the bundle
+        env:
+          BRANCH: ${{ needs.stamp.outputs.branch }}
+          TAG: ${{ needs.stamp.outputs.tag }}
+          COMMIT: ${{ needs.stamp.outputs.commit }}
+          TAG_COMMIT: ${{ needs.stamp.outputs.tag_commit }}
+          BUNDLE_SHA256: ${{ needs.stamp.outputs.bundle_sha256 }}
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/release-refs/release.bundle"
+          echo "${BUNDLE_SHA256}  ${bundle}" | sha256sum -c -
+          git bundle verify "$bundle"
+          git fetch --no-tags --update-head-ok "$bundle" "+refs/heads/${BRANCH}:refs/heads/${BRANCH}" "refs/tags/${TAG}:refs/tags/${TAG}"
+          test "$(git rev-parse "refs/heads/${BRANCH}^{commit}")" = "$COMMIT"
+          test "$(git rev-parse "refs/tags/${TAG}^{commit}")" = "$TAG_COMMIT"
+          echo "Release refs from the stamp job: ${BRANCH} ${COMMIT}, ${TAG} -> ${TAG_COMMIT}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Push release refs
+        env:
+          GH_TOKEN: ${{ github.ref == 'refs/heads/main' && inputs.dry_run != true && secrets.UPSTREAM_AUTOMATION_TOKEN || '' }}
+          BRANCH: ${{ needs.stamp.outputs.branch }}
+          TAG: ${{ needs.stamp.outputs.tag }}
           VERSION: ${{ needs.preflight.outputs.version }}
           HOTFIX: ${{ needs.preflight.outputs.hotfix_picks != '' }}
         run: |
@@ -535,23 +772,26 @@ jobs:
           push_ref "refs/heads/$BRANCH"
           push_ref "refs/tags/$TAG"
 
-      - name: Workflow summary
-        if: always()
-        shell: bash
+
+  # senpi#7894: the early check that the push token is set, on GitHub-hosted Ubuntu so the token never reaches an
+  # InstaBox machine (preflight used to read it there; a runner receives every secret its job references). It runs only
+  # for a live release on main and beside the stamp, never in front of it: the stamp must not wait in the hosted queue.
+  # A missing token fails the run here while the stamp runs; push-release, which needs this job, then never pushes.
+  push-credential:
+    name: Release push credential
+    if: ${{ inputs.publish-only != true && inputs.dry_run != true && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Require the push token
+        env:
+          PUSH_TOKEN_SET: ${{ secrets.UPSTREAM_AUTOMATION_TOKEN != '' }}
         run: |
-          commit="${{ inputs.force_tests && needs.preflight.outputs.base_sha || inputs.sha || github.sha }}"
-          {
-            echo "## Release"
-            echo
-            echo "| Field | Value |"
-            echo "| --- | --- |"
-            echo "| Job status | ${{ job.status }} |"
-            echo "| Mode | ${{ inputs.publish-only && 'publish-only' || (inputs.hotfix_prs && 'hotfix' || 'release') }} |"
-            echo "| Dry run | ${{ inputs.dry_run }} |"
-            echo "| Force tests | ${{ inputs.force_tests }} |"
-            echo "| Version | ${{ inputs.version || 'auto' }} |"
-            echo "| Commit | $commit |"
-          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$PUSH_TOKEN_SET" != "true" ]; then
+            echo "::error::UPSTREAM_AUTOMATION_TOKEN is required to push release commits and tags through branch protection."
+            exit 1
+          fi
 
   # senpi#6851: the npm half of the Build Binaries join. After the publish-only release job, it runs
   # scripts/release-finalize.mjs on the Build Binaries run that dispatched this one: if staging and the binary smoke
@@ -592,8 +832,8 @@ jobs:
   # runs as matrix jobs of this run, each on its own runner, instead of inside the stamp job (a forced cut spent 74.6
   # of 89.6 min there in one job): forced-shard runs coding-agent shards 1..N (FORCED_SHARD_JOBS in
   # scripts/release-forced-test-suite.mjs) and forced-rest every other workspace, all on preflight's base_sha, the commit
-  # the release tags. None of these jobs can write or publish; preflight reads checks and runs, and only learns whether
-  # the push token is set, never its value.
+  # the release tags. None of these jobs can write or publish; preflight reads checks and runs. Whether the push token is
+  # set is checked by push-credential, on GitHub-hosted Ubuntu (senpi#7894).
   preflight:
     name: Release preflight
     if: ${{ inputs.publish-only != true }}
@@ -664,7 +904,6 @@ jobs:
         id: preflight
         env:
           GH_TOKEN: ${{ github.token }}
-          PUSH_TOKEN_SET: ${{ secrets.UPSTREAM_AUTOMATION_TOKEN != '' }}
           RELEASE_SHA: ${{ inputs.sha }}
           RELEASE_VERSION: ${{ inputs.version }}
           FORCE_TESTS: ${{ inputs.force_tests }}
@@ -672,10 +911,6 @@ jobs:
           HOTFIX_BASE: ${{ inputs.hotfix_base }}
           HOTFIX_PRS: ${{ inputs.hotfix_prs }}
         run: |
-          if [ "$GITHUB_REF" = "refs/heads/main" ] && [ "$DRY_RUN" != "true" ] && [ "$PUSH_TOKEN_SET" != "true" ]; then
-            echo "::error::UPSTREAM_AUTOMATION_TOKEN is required to push release commits and tags through branch protection."
-            exit 1
-          fi
           ARGS=(--github-output "$GITHUB_OUTPUT")
           if [ -n "$RELEASE_SHA" ]; then
             ARGS+=(--sha "$RELEASE_SHA")
@@ -734,7 +969,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: '1.4.4'
+          bun-version: '1.4.5'
 
       - name: Assert bun 1.4 toolchain
         run: bash scripts/assert-bun-toolchain.sh
@@ -833,7 +1068,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: '1.4.4'
+          bun-version: '1.4.5'
 
       - name: Assert bun 1.4 toolchain
         run: bash scripts/assert-bun-toolchain.sh

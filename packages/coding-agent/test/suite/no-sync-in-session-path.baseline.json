@@ -490,12 +490,6 @@
 		{
 			"file": "src/core/session-file-replace.ts",
 			"callee": "closeSync",
-			"symbol": "rewriteInPlace",
-			"count": 1
-		},
-		{
-			"file": "src/core/session-file-replace.ts",
-			"callee": "closeSync",
 			"symbol": "syncDirectory",
 			"count": 1
 		},
@@ -527,12 +521,6 @@
 			"file": "src/core/session-file-replace.ts",
 			"callee": "openSync",
 			"symbol": "openTemp",
-			"count": 1
-		},
-		{
-			"file": "src/core/session-file-replace.ts",
-			"callee": "openSync",
-			"symbol": "rewriteInPlace",
 			"count": 1
 		},
 		{

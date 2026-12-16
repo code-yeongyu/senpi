@@ -1,3 +1,76 @@
+## 2026-12-10 - Reland legacy discovery errors carried in SSE (senpi#6883)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/modern/era.ts`: return a generic JSON-RPC error from the SSE discovery response when its ID matches the request, allowing the existing legacy fallback to handle it.
+
+### Why
+
+- Legacy servers such as Microsoft Learn can reject `server/discover` with an SSE `-32601` reply. Discarding that reply caused `invalid-discovery` rather than proceeding to `initialize`.
+
+### Why an extension could not handle it
+
+- The built-in MCP HTTP probe selects the connection handshake before exposing the server to extensions.
+
+### Expected merge conflict zones
+
+- LOW: SSE response selection in `packages/coding-agent/src/core/extensions/builtin/mcp/modern/era.ts`.
+
+## 2026-12-14 - Release the native search gate on extension retirement (senpi#8655)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/index.ts` releases its gate on quit, reload and removal.
+
+### Why
+
+- The callback captured the worker's extension runtime and final messages.
+
+### Why an extension could not handle it
+
+- The MCP builtin owns the callback registration.
+
+### Expected merge conflict zones
+
+- MCP shutdown and extension removal handlers.
+
+## 2026-12-14 - Register sorted MCP definitions together (senpi#8651)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/active-set.ts` submits sorted definitions together when the host supports it and restores the intended active set synchronously.
+
+### Why
+
+- Each worker that attached a large catalog repeated a full registry scan for every tool.
+
+### Why an extension could not handle it
+
+- The builtin can choose the batch, but only the extension loader can publish it in one refresh.
+
+### Expected merge conflict zones
+
+- `registerToolsPreservingActiveSet` in `active-set.ts`. Preserve the single-tool fallback and final active set.
+
+## 2026-12-14 - Share directory-bound stdio servers across workers (senpi#8654)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts` and `packages/coding-agent/src/core/extensions/builtin/mcp/service-connection.ts` allow global and extension declarations from workers to share within one directory.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/sharing-policy.ts` distinguishes directory inputs from private session inputs. `packages/coding-agent/src/core/extensions/builtin/mcp/host-registry.ts` and `packages/coding-agent/src/core/extensions/builtin/mcp/shared-connection.ts` drain the pool on host exit.
+
+### Why
+
+- An environment key naming the project directory previously forced one process per worker even with identical inputs.
+
+### Why an extension could not handle it
+
+- Only the builtin owns the transport identity and the leases that route requests to each worker.
+
+### Expected merge conflict zones
+
+- Connection selection, sharing keys and shutdown.
+
 ## 2026-12-13 - Keep idle MCP catalogs quiet (senpi#8612)
 
 ### What changed

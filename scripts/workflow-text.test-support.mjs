@@ -127,3 +127,58 @@ export function runnerFor(job, context) {
 	const expression = runner.match(/^\$\{\{(.+)\}\}$/s);
 	return expression ? evaluateExpression(expression[1], context) : runner;
 }
+
+/**
+ * The runner contexts a job's `runs-on` is resolved in: this repository's push, dispatch and schedule runs, a pull
+ * request from a branch of this repository, and a pull request from a fork. Only the fork pull request is untrusted:
+ * the public repository runs its jobs on InstaBox for the first four and on GitHub-hosted runners for the last.
+ */
+export const REPOSITORY = "code-yeongyu/senpi";
+export const RUNNER_CONTEXTS = {
+	push: { event_name: "push", repository: REPOSITORY, event: {} },
+	workflow_dispatch: { event_name: "workflow_dispatch", repository: REPOSITORY, event: { inputs: {} } },
+	schedule: { event_name: "schedule", repository: REPOSITORY, event: {} },
+	"same-repository pull request": {
+		event_name: "pull_request",
+		repository: REPOSITORY,
+		event: { pull_request: { head: { repo: { full_name: REPOSITORY, fork: false } } } },
+	},
+	"fork pull request": {
+		event_name: "pull_request",
+		repository: REPOSITORY,
+		event: { pull_request: { head: { repo: { full_name: "someone/senpi", fork: true } } } },
+	},
+};
+
+/**
+ * The macOS and Windows runner switch (senpi#3457): a job that needs macOS or Windows runs on macos-latest /
+ * windows-latest unless the repository variable (or the run's dispatch input) names another pool, and only for a
+ * trusted run; a fork pull request always stays GitHub-hosted. Each list is the labels the variable may hold.
+ */
+export const PLATFORM_SWITCHES = {
+	"macos-latest": {
+		variable: "SENPI_MACOS_RUNNER",
+		input: "macos_runner",
+		labels: ["instabox-macos", "blacksmith-6vcpu-macos-15", "blacksmith-6vcpu-macos-26"],
+	},
+	"windows-latest": {
+		variable: "SENPI_WINDOWS_RUNNER",
+		input: "windows_runner",
+		labels: ["blacksmith-4vcpu-windows-2025", "blacksmith-8vcpu-windows-2025"],
+	},
+};
+
+/** The expression a job's runs-on uses to read the switch for `hosted` (`macos-latest` or `windows-latest`). */
+export const switchExpression = (hosted) =>
+	`(github.event.inputs.${PLATFORM_SWITCHES[hosted].input} || vars.${PLATFORM_SWITCHES[hosted].variable})`;
+
+/** The InstaBox CI labels (https://instabox.sh/docs/use-cases/ci): Linux sizes. */
+const INSTABOX_LINUX = /^instabox-(small|medium|large)$/;
+
+/** True when `runs-on` resolves to a Linux runner (GitHub-hosted Ubuntu or an InstaBox Linux size) in every context. */
+export function alwaysLinux(job, matrix = {}) {
+	return Object.values(RUNNER_CONTEXTS).every((github) => {
+		const label = runnerFor(job, { github, matrix });
+		return /^ubuntu-/.test(label) || INSTABOX_LINUX.test(label);
+	});
+}

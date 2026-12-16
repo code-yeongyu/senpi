@@ -1,3 +1,104 @@
+## 2026-12-15 - Preserve co-authorship on automated release commits (senpi#8733)
+
+### What changed
+
+- `scripts/release-commands.mjs` includes the maintainer trailer on the bot's release, next-cycle and main reconciliation commits.
+
+### Why
+
+- Both immediate merges and explicit commits can be created while stamping.
+
+### Why an extension could not handle it
+
+- The release driver runs outside a session.
+
+### Expected merge conflict zones
+
+- Release Git command execution.
+
+## 2026-12-14 - Classify the new memory module state (senpi#8633)
+
+### What changed
+
+- `scripts/realm-census.json` classifies the new module bindings of the shared cache budget, the tool card caches, the memory report regions and the transcript entry-id side table.
+
+### Why
+
+The census requires every module-scope binding in an engine-realm root to be classified.
+
+### Why an extension could not handle it
+
+The repository's static check reads the census before runtime.
+
+### Expected merge conflict zones
+
+Census entries next to `markdown.ts`, `utils.ts`, `tool-execution-cache.ts` and `interactive-mode.ts`.
+
+## 2026-12-14 - Classify the custom model estimate marker (senpi#8700)
+
+### What changed
+
+- `scripts/realm-census.json` records the immutable symbol used for estimated context windows.
+
+### Why
+
+The census tracks module-level symbols.
+
+### Why an extension could not handle it
+
+The check runs against the source tree before runtime.
+
+### Expected merge conflict zones
+
+- `scripts/realm-census.json` core model entries.
+
+## 2026-12-15 - Release finalize waits for every smoke row (senpi#8691)
+
+### What changed
+- `scripts/release-finalize.mjs`: reads the smoke matrix (`smokeState`), waits while a row runs, publishes the draft only when staging, every smoke row and npm succeeded, and keeps the draft private when a row was cancelled. `scripts/release-draft-cleanup.sh` takes `SMOKE_RESULT` and prints re-run advice instead of publish advice when the smoke did not pass.
+
+### Why
+- Staging no longer waits for the smoke, so the finalize step is now the only gate between an unproven draft and a public release (senpi#3457).
+
+### Why an extension could not handle it
+- The release scripts are repository tooling.
+
+### Expected merge conflict zones
+- LOW: `finalizeDecision` and `main` in `scripts/release-finalize.mjs`; `print_publish_or_restage` in `scripts/release-draft-cleanup.sh`.
+
+## 2026-12-14 - Pack the npm set once, publish the verified tarballs (senpi#8668)
+
+### What changed
+- `scripts/publish.mjs`: `--pack-dir=<dir>` validates exactly like a publish, then writes every tarball and `manifest.json` (publish order and each tarball's sha256) instead of publishing.
+- `scripts/publish-tarballs.mjs`: verifies the manifest and every tarball's sha256, then publishes the tarballs in order with provenance, skipping versions npm already has; `--dry-run` publishes nothing.
+
+### Why
+- The npm OIDC publish job had to build the release itself; with the tarballs packed elsewhere it only verifies and publishes them (senpi#7894).
+
+### Why an extension could not handle it
+- Release publication is repository tooling, not agent runtime.
+
+### Expected merge conflict zones
+- LOW: the argument parsing and the end of `scripts/publish.mjs`.
+
+## 2026-12-13 - Move the version probe's census entry (senpi#8616)
+
+### What changed
+
+- `scripts/realm-census.json` points the `execFileAsync` entry at `version-probe.ts`.
+
+### Why
+
+The census identifies module bindings by source path.
+
+### Why an extension could not handle it
+
+The repository's static check reads the census before runtime.
+
+### Expected merge conflict zones
+
+- LOW: the codemode entries of the realm census.
+
 ## 2026-12-13 - Track MCP list kinds with the cache hints (senpi#8612)
 
 ### What changed

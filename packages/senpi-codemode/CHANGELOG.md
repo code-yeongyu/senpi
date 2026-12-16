@@ -12,6 +12,194 @@
 
 ### Removed
 
+## [2026.12.15-7] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-6] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-5] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-4] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The live eval row repaints on the host's shared ticker clock, on its running cell's spinner frames, so its repaints land in the frames the TUI already writes ([#8713](https://github.com/code-yeongyu/senpi/pull/8713))
+
+### Fixed
+
+- Python kernel permission checks on Windows: a bare program started with `subprocess.Popen` is resolved once in CreateProcess search order with PATHEXT, and exactly the checked path runs. A program that resolves to a batch file is refused ([#8764](https://github.com/code-yeongyu/senpi/pull/8764))
+
+### Removed
+
+## [2026.12.15-2] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-5] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-4] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-3] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-2] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-7] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-6] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-5] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `completion()` in an eval cell keeps its `smol` and `slow` tiers inside the session's model scope (`--models`, `enabledModels`) instead of picking from every model with credentials ([#8621](https://github.com/code-yeongyu/senpi/pull/8621))
+
+### Removed
+
+## [2026.12.13-4] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- On a cold Windows machine the first eval no longer reports "No py interpreter is available" when the Python version probe is merely slow: a timeout gets one re-probe and is reported as a timeout ([#8616](https://github.com/code-yeongyu/senpi/pull/8616))
+
+### Removed
+
 ## [2026.12.13-3] - 2026-12-13
 
 ### Breaking Changes

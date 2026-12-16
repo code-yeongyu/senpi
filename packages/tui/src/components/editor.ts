@@ -254,6 +254,25 @@ interface EditorSnapshot {
 	attachmentState?: unknown;
 }
 
+/**
+ * Detached copy of an undo snapshot, equal to `structuredClone` for this shape: the lines, the registry maps and
+ * the id list hold only primitives, so copying their containers detaches them, and the owner's opaque attachment
+ * payload is still deep-cloned.
+ */
+function cloneEditorSnapshot(snapshot: EditorSnapshot): EditorSnapshot {
+	const { state, pasteState, imageState } = snapshot;
+	return {
+		state: { lines: state.lines.slice(), cursorLine: state.cursorLine, cursorCol: state.cursorCol },
+		pasteState: {
+			pastes: new Map(pasteState.pastes),
+			markers: pasteState.markers && new Map(pasteState.markers),
+			pasteCounter: pasteState.pasteCounter,
+		},
+		imageState: { ids: imageState.ids.slice(), imageCounter: imageState.imageCounter },
+		attachmentState: structuredClone(snapshot.attachmentState),
+	};
+}
+
 interface LayoutLine {
 	text: string;
 	hasCursor: boolean;
@@ -435,7 +454,7 @@ export class Editor implements Component, Focusable {
 	private snappedFromCursorCol: number | null = null;
 
 	// Undo support
-	private undoStack = new UndoStack<EditorSnapshot>();
+	private undoStack = new UndoStack<EditorSnapshot>(cloneEditorSnapshot);
 	private wrappedLineCache: CachedWrappedLine[] = [];
 
 	public onSubmit?: (text: string, details?: EditorSubmitDetails) => void;

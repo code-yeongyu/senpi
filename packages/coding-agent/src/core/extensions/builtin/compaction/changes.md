@@ -1,3 +1,56 @@
+## 2026-11-27 - compaction log redacts resolved reference values (senpi#6337, senpi#7551)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/log.ts`: `safeValueOf` runs every string leaf through `redactLogText`, so `origin`, `reason`, `route` and `variant` are redacted in `compaction.log`, the `sink` and the `COMPACTION_DEBUG` stderr mirror.
+
+### Why
+
+- The compaction log wrote its string fields with no redaction, so a resolved reference value quoted in a failure reason reached the file and the mirror.
+
+### Why an extension could not handle it
+
+- The log is the compaction builtin's own sink.
+
+### Expected merge conflict zones
+
+- LOW: the import block and the first lines of `safeValueOf`.
+
+## 2026-12-14 - Measure summary waits on the extension route (#8704)
+
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts` measures waits for an existing warm job.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-timeout.ts` times remote attempts.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts` measures local attempts.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative.ts` observes retry waits.
+
+### Why
+Waiting for earlier work differs from starting a new summary.
+
+### Why an extension could not handle it
+Only the built-in owner sees these internal waits and fallback attempts.
+
+### Expected merge conflict zones
+Warm job consumption and summary request loops.
+
+## 2026-12-14 - Carry requested effort with a deferred switch (senpi#8700)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/switch-admission.ts` keeps the optional requested effort with the target model.
+
+### Why
+
+The current model stays active until compaction makes room for the target.
+
+### Why an extension could not handle it
+
+The pending switch is internal to the session.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/switch-admission.ts` pending switch fields.
+
 ## 2026-12-12 - Keep tool calls and thinking from displacing compaction summaries
 
 ### What changed

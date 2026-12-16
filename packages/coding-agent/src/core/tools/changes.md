@@ -1,5 +1,23 @@
 # core/tools changes
 
+## 2026-12-15 - File-tool lookups fail at an answer deadline instead of waiting on the OS (senpi#6736)
+
+### What changed
+- `packages/coding-agent/src/core/tools/path-utils.ts`: `pathExists` bounds its `access` with the machine-ops `filesystemAnswer` (5 s answer deadline). A `FilesystemNotAnsweringError` propagates instead of reading as "absent", so the read variant probe stops instead of waiting again on four more spellings.
+- `packages/coding-agent/src/core/tools/ls.ts`: the default `exists` probe rethrows `FilesystemNotAnsweringError` instead of turning it into "Path not found".
+- `packages/coding-agent/src/core/tools/write.ts`: the local write baseline opens through `openAnswered` and reads on the handle. An unanswered open fails the write at once instead of reading as an unavailable baseline and then waiting again on the write.
+- `packages/coding-agent/src/core/tools/edit-preview.ts`: the preview's `access` and read are bounded the same way.
+- `packages/coding-agent/src/core/tools/read-core.ts`, `edit-core.ts`: an error named `FilesystemNotAnsweringError` propagates from the read variant probe and keeps its message in the edit access error. These worker-safe cores match by name because they cannot import the machine-ops runtime.
+
+### Why
+- A lookup the OS holds instead of answering (a macOS privacy prompt nobody answers, a stalled mount) never settled, so `read` stayed pending until the OS answered, about 30 minutes in the report, and the turn made no progress (#6736).
+
+### Why an extension could not handle it
+- The built-in tools' own filesystem calls are what waited; an extension cannot put a deadline around them.
+
+### Expected merge conflict zones
+- LOW: `pathExists` in `path-utils.ts`, `readLocalWriteBaseline` in `write.ts`, `machineLsOperations` in `ls.ts`, `computeEditsDiff` in `edit-preview.ts`.
+
 ## 2026-12-08 - Reland the core Bash timeout description (senpi#5345)
 
 ### What changed

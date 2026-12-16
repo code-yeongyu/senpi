@@ -77,7 +77,7 @@ type ListedResourceTemplate = Awaited<ReturnType<Client["listResourceTemplates"]
 type McpElicitationUi = Pick<ExtensionUIContext, "input" | "select" | "confirm"> &
 	Partial<Pick<ExtensionUIContext, "notify">>;
 type McpToolRegistrar = Pick<ExtensionAPI, "getActiveTools" | "setActiveTools" | "registerTool"> &
-	Partial<Pick<ExtensionAPI, "events" | "registerRemovedToolHint">>;
+	Partial<Pick<ExtensionAPI, "events" | "registerRemovedToolHint" | "sessionKind">>;
 
 interface McpLegacyToolNameReplay {
 	readonly aliases: ReadonlyMap<string, McpLegacyToolName>;
@@ -104,7 +104,7 @@ interface McpSessionBinding extends scopes.McpScopedBinding {
 }
 
 /** A session's resolved config with the context and options that declared it; a binding is one. */
-type McpConfigOwner = Pick<McpSessionBinding, "config" | "options" | "context">;
+type McpConfigOwner = Pick<McpSessionBinding, "config" | "options" | "context"> & { readonly pi?: McpToolRegistrar };
 
 export { registerToolsPreservingActiveSet } from "./active-set.ts";
 
@@ -1012,6 +1012,8 @@ export class McpService {
 			const entry = createMcpSessionConnection({
 				registry: this.#registry,
 				share: this.#shareConnections,
+				worker:
+					declarer.pi?.sessionKind === "worker" && (server.source === "global" || server.source === "extension"),
 				owner: this,
 				key,
 				name,

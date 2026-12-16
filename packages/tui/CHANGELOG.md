@@ -12,6 +12,194 @@
 
 ### Removed
 
+## [2026.12.15-7] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-6] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-5] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-4] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Rendering takes less CPU and writes fewer bytes: frames write only what changes the terminal, animation tickers share one clock, Markdown reuses finished blocks and the finished lines of a growing block and keeps stream states out of its shared caches, key ids are parsed once, text that cannot join a neighbour skips the ICU segmenter, and window titles ride the next frame ([#8713](https://github.com/code-yeongyu/senpi/pull/8713))
+- `PI_TUI_HISTORY_LINES` may ask for up to 1,000,000 lines of main-screen history instead of at most 5,000 ([#8713](https://github.com/code-yeongyu/senpi/pull/8713))
+- A frame no longer copies every row's selection source or the unchanged held frame, and composite revisions compare in place, so render time per frame grows far less with history ([#8770](https://github.com/code-yeongyu/senpi/pull/8770))
+
+### Fixed
+
+- A key typed during a turn no longer replays the whole scrollback while only rows below the settled transcript are stale, such as the header of a streaming patch card taller than the viewport (doriterm#3866) ([#8770](https://github.com/code-yeongyu/senpi/pull/8770))
+
+### Removed
+
+## [2026.12.15-2] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Render, parse, highlight, width and image caches are bounded by bytes under one shared 64 MiB budget (`SENPI_TUI_CACHE_BUDGET_MB`) ([#8633](https://github.com/code-yeongyu/senpi/pull/8633))
+
+### Fixed
+
+### Removed
+
+## [2026.12.15] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-5] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-4] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-3] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-2] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-7] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-6] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-5] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-4] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.13-3] - 2026-12-13
 
 ### Breaking Changes

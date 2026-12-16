@@ -1,5 +1,5 @@
 import { constants, type Stats } from "node:fs";
-import { access, mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { access, type FileHandle, mkdir, readdir, stat } from "node:fs/promises";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
 import { MachineOpError } from "../errors.ts";
 import { checkPath, gated, resolveOpPath } from "../policy/gate.ts";
@@ -22,6 +22,7 @@ import type {
 	WriteRequest,
 	WriteResult,
 } from "../types.ts";
+import { filesystemAnswer, openAnswered } from "./filesystem-answer.ts";
 import { type FdResolver, localGlob } from "./glob.ts";
 import { localGrep } from "./grep.ts";
 import { acquireFileMutationLock } from "./mutation-queue.ts";
@@ -61,17 +62,45 @@ async function withPathLock<T>(path: string, ctx: OpContext, fn: () => Promise<T
 	}
 }
 
-async function readWithinLimit(path: string, limit: number): Promise<Buffer> {
-	// An unbounded limit (the tool path) reads exactly as fs.readFile always has, with no extra stat.
-	if (Number.isFinite(limit)) {
-		const info = await stat(path);
-		if (info.size > limit) throw readLimitError(path, info.size, limit);
+/** Run `use` on `path` opened with `flags`; the open is bounded by the filesystem answer deadline, the use by nothing. */
+async function withOpenFile<T>(
+	path: string,
+	flags: string | number,
+	signal: AbortSignal,
+	use: (handle: FileHandle) => Promise<T>,
+): Promise<T> {
+	const handle = await openAnswered(path, flags, 0o666, signal);
+	try {
+		return await use(handle);
+	} finally {
+		await handle.close();
 	}
-	return readFile(path);
 }
 
-async function readRange(path: string, req: ReadRequest, limit: number): Promise<ReadResult> {
-	const handle = await open(path, "r");
+function readWithinLimit(path: string, limit: number, signal: AbortSignal): Promise<Buffer> {
+	return withOpenFile(path, "r", signal, async (handle) => {
+		// An unbounded limit (the tool path) reads the whole file, with no extra stat.
+		if (Number.isFinite(limit)) {
+			const info = await handle.stat();
+			if (info.size > limit) throw readLimitError(path, info.size, limit);
+		}
+		return handle.readFile();
+	});
+}
+
+/**
+ * Replace the file's contents with `bytes`, like `fs.writeFile`. The open does not truncate: a write whose open the
+ * filesystem answers only after the call gave up must not empty the file then, so truncation waits for the handle.
+ */
+function writeWhole(path: string, bytes: Uint8Array, signal: AbortSignal): Promise<void> {
+	return withOpenFile(path, constants.O_WRONLY | constants.O_CREAT, signal, async (handle) => {
+		await handle.truncate(0);
+		await handle.writeFile(bytes);
+	});
+}
+
+async function readRange(path: string, req: ReadRequest, limit: number, signal: AbortSignal): Promise<ReadResult> {
+	const handle = await openAnswered(path, "r", undefined, signal);
 	try {
 		const info: Stats = await handle.stat();
 		const offset = req.offset ?? 0;
@@ -86,12 +115,12 @@ async function readRange(path: string, req: ReadRequest, limit: number): Promise
 	}
 }
 
-async function writeRange(path: string, req: WriteRequest): Promise<void> {
+async function writeRange(path: string, req: WriteRequest, signal: AbortSignal): Promise<void> {
 	const offset = req.offset as number;
 	if (req.total !== undefined && req.total < offset + req.bytes.byteLength) {
 		throw new MachineOpError("invalid_argument", "total must cover offset + bytes");
 	}
-	const handle = await open(path, constants.O_RDWR | constants.O_CREAT, 0o666);
+	const handle = await openAnswered(path, constants.O_RDWR | constants.O_CREAT, 0o666, signal);
 	try {
 		await handle.write(req.bytes, 0, req.bytes.byteLength, offset);
 		if (req.total !== undefined) await handle.truncate(req.total);
@@ -115,8 +144,9 @@ export function createLocalFileOps(options: { resolveFd?: FdResolver }): FileOps
 			}
 			await checkPath(path, "read", "files.read", ctx);
 			return gated("files.read", req, ctx, async () => {
-				if (req.offset !== undefined || req.limitBytes !== undefined) return readRange(path, req, limit);
-				const bytes = await readWithinLimit(path, limit);
+				if (req.offset !== undefined || req.limitBytes !== undefined)
+					return readRange(path, req, limit, ctx.signal);
+				const bytes = await readWithinLimit(path, limit, ctx.signal);
 				return { path, bytes, size: bytes.byteLength, offset: 0 };
 			});
 		},
@@ -128,9 +158,12 @@ export function createLocalFileOps(options: { resolveFd?: FdResolver }): FileOps
 			await checkPath(path, "write", "files.write", ctx);
 			return withPathLock(path, ctx, () =>
 				gated("files.write", req, ctx, async () => {
-					if (req.createParentDirs) await mkdir(dirname(path), { recursive: true });
-					if (req.offset === undefined) await writeFile(path, req.bytes);
-					else await writeRange(path, req);
+					if (req.createParentDirs) {
+						const parent = dirname(path);
+						await filesystemAnswer(mkdir(parent, { recursive: true }), parent, ctx.signal);
+					}
+					if (req.offset === undefined) await writeWhole(path, req.bytes, ctx.signal);
+					else await writeRange(path, req, ctx.signal);
 					return { path, writtenBytes: req.bytes.byteLength };
 				}),
 			);
@@ -142,12 +175,12 @@ export function createLocalFileOps(options: { resolveFd?: FdResolver }): FileOps
 			await checkPath(path, "write", "files.edit", ctx);
 			return withPathLock(path, ctx, () =>
 				gated("files.edit", req, ctx, async () => {
-					const content = (await readWithinLimit(path, ctx.limits.readMaxBytes)).toString("utf8");
+					const content = (await readWithinLimit(path, ctx.limits.readMaxBytes, ctx.signal)).toString("utf8");
 					const pieces = content.split(req.exact);
 					if (pieces.length === 1) throw new MachineOpError("not_found", "exact substring was not found");
 					const next = pieces.join(req.replacement);
 					const bytes = Buffer.from(next, "utf8");
-					await writeFile(path, bytes);
+					await writeWhole(path, bytes, ctx.signal);
 					return {
 						path,
 						content: next,
@@ -189,8 +222,9 @@ export function createLocalFileOps(options: { resolveFd?: FdResolver }): FileOps
 			const path = resolveOpPath(req.path, ctx);
 			await checkPath(path, "read", "files.stat", ctx);
 			return gated("files.stat", req, ctx, async () => {
-				if (req.access !== undefined) await access(path, ACCESS_MODES[req.access]);
-				const info = await stat(path);
+				if (req.access !== undefined)
+					await filesystemAnswer(access(path, ACCESS_MODES[req.access]), path, ctx.signal);
+				const info = await filesystemAnswer(stat(path), path, ctx.signal);
 				return { path, type: entryType(info), size: info.size, mtimeMs: info.mtimeMs, mode: info.mode };
 			});
 		},
@@ -199,7 +233,7 @@ export function createLocalFileOps(options: { resolveFd?: FdResolver }): FileOps
 			const path = resolveOpPath(req.path, ctx);
 			await checkPath(path, "enumerate", "files.list", ctx);
 			return gated("files.list", req, ctx, async () => {
-				const dirents = await readdir(path, { withFileTypes: true });
+				const dirents = await filesystemAnswer(readdir(path, { withFileTypes: true }), path, ctx.signal);
 				return { path, entries: dirents.map((dirent) => ({ name: dirent.name, type: entryType(dirent) })) };
 			});
 		},
