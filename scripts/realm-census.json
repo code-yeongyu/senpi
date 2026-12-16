@@ -7789,6 +7789,14 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/core/tools/diff-render.ts#highlightedContents": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
+		"packages/coding-agent/src/core/tools/diff-render.ts#highlightedContentsTheme": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
 		"packages/coding-agent/src/core/tools/edit-core.ts#editSchema": {
 			"class": "constant",
 			"reason": "schema or descriptor built once at load; never written after load"

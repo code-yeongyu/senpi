@@ -195,23 +195,29 @@ export class Box implements Component {
 			return cache.lines;
 		}
 
-		// Apply background and padding
+		// Apply background and padding. A row depends only on its child line, the width and the background, so a line
+		// that is unchanged at its index keeps its row from the last render.
+		const previous = cache?.width === width && cache.bgSample === bgSample ? cache : undefined;
 		const result: string[] = [];
+		const blankRow = this.paddingY > 0 ? (previous?.lines[0] ?? this.applyBg("", width)) : "";
 
 		// Top padding
 		for (let i = 0; i < this.paddingY; i++) {
-			result.push(this.applyBg("", width));
+			result.push(blankRow);
 			setLineSource(result, result.length - 1, null);
 		}
 
 		// Content
+		let index = 0;
 		for (const line of childLines) {
-			result.push(this.applyBg(leftPad + line, width));
+			const kept = previous?.childLines[index] === line ? previous.lines[this.paddingY + index] : undefined;
+			result.push(kept ?? this.applyBg(leftPad + line, width));
+			index++;
 		}
 
 		// Bottom padding
 		for (let i = 0; i < this.paddingY; i++) {
-			result.push(this.applyBg("", width));
+			result.push(blankRow);
 			setLineSource(result, result.length - 1, null);
 		}
 
