@@ -7789,6 +7789,14 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/core/tools/diff-render.ts#highlightedContents": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
+		"packages/coding-agent/src/core/tools/diff-render.ts#highlightedContentsTheme": {
+			"class": "per-copy-safe",
+			"reason": "derived-value cache; a split only recomputes or misses"
+		},
 		"packages/coding-agent/src/core/tools/edit-core.ts#editSchema": {
 			"class": "constant",
 			"reason": "schema or descriptor built once at load; never written after load"
@@ -9527,6 +9535,10 @@
 		"packages/coding-agent/src/modes/rpc/host-status.ts#UNOBSERVED_METRICS": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/modes/rpc/host-stalled-evidence.ts#unknownChildren": {
+			"class": "per-copy-safe",
+			"reason": "process-local warn-once pairs retained for this module copy's lifetime without eviction; a separate copy can repeat a diagnostic, never change liveness"
 		},
 		"packages/coding-agent/src/modes/rpc/host-stop-intent.ts#SENDER_KINDS": {
 			"class": "constant",

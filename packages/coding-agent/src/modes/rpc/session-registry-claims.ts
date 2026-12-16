@@ -85,13 +85,22 @@ export async function settlePendingClaim(
 	}
 }
 
+/**
+ * How a sync resolves the key of a session file. `fresh` walks the path again: every sync that decides a reservation
+ * (an open, a switch, a claim, a replacement) uses it, so a re-pointed path component is reconciled before any other
+ * open is judged against it. `known` reuses the key last resolved for the same spelling: a listing, which only reads,
+ * resolves each spelling once instead of walking every open session's path on every `list_sessions`.
+ */
+export type SessionFileKeyResolution = "fresh" | "known";
+
 /** Reconcile path and durable identity after runtime replacement. */
 export function syncRuntimeMetadata(
 	entries: Iterable<RpcSessionEntry>,
 	reservations: Set<string>,
 	pathReservations: SessionPathReservations | undefined,
+	resolution: SessionFileKeyResolution = "fresh",
 ): void {
-	for (const entry of entries) followRunningSession(entry, reservations, pathReservations);
+	for (const entry of entries) followRunningSession(entry, reservations, pathReservations, resolution);
 }
 
 /**
@@ -127,12 +136,19 @@ export function followRunningSession(
 	entry: RpcSessionEntry,
 	reservations: Set<string>,
 	pathReservations: SessionPathReservations | undefined,
+	resolution: SessionFileKeyResolution = "fresh",
 ): void {
 	if (entry.speculative) return;
 	const manager = entry.runtime?.session.sessionManager;
 	if (!manager) return;
 	const currentPath = manager.getSessionFile();
-	const currentKey = currentPath ? canonicalSessionPath(currentPath, outsideThisMachine) : undefined;
+	const known = resolution === "known" ? entry.sessionFileKey : undefined;
+	const currentKey = currentPath
+		? known?.path === currentPath
+			? known.key
+			: canonicalSessionPath(currentPath, outsideThisMachine)
+		: undefined;
+	if (currentPath && currentKey !== undefined) entry.sessionFileKey = { path: currentPath, key: currentKey };
 	// Preserve the originally canonicalized key while the runtime still points at
 	// the same path. SessionManager may expose a symlink-resolved spelling after
 	// opening a file that did not exist yet; treating that as replacement would

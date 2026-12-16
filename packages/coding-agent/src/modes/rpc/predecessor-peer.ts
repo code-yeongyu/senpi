@@ -1,7 +1,7 @@
 import type { Socket } from "node:net";
 import { randomUUID } from "node:crypto";
 import { attachJsonlLineReader, MAX_RPC_LINE_CHARACTERS, serializeJsonLine } from "./jsonl.ts";
-import { connectAuthenticatedRpcSocket } from "./rpc-auth-client.ts";
+import { connectAuthenticatedRpcSocket, RpcAuthenticationClosedError } from "./rpc-auth-client.ts";
 import { DEFAULT_LOOP_LAG_ERROR_MS } from "./loop-lag-threshold.ts";
 import { authRecord } from "./rpc-auth-proof.ts";
 
@@ -30,10 +30,12 @@ export class RouteTimedOut extends Error {
 const ROUTE_GONE_CODES: readonly unknown[] = ["ENOENT", "ECONNREFUSED", "ECONNRESET", "EPIPE"];
 /**
  * The predecessor's route endpoint ended before it proved itself: its socket is gone or refused, or it closed the
- * connection inside the handshake as it exited (a reset with the successor's frame unread, or a write into a closed
- * peer). Only the handshake was sent, so nothing reached the predecessor (senpi#7202).
+ * connection inside the handshake as it exited (a reset with the successor's frame unread, a write into a closed
+ * peer, or an end of stream with no answer). Only the handshake was sent, so nothing reached the predecessor
+ * (senpi#7202).
  */
 export function routeEndpointGone(cause: unknown): boolean {
+	if (cause instanceof RpcAuthenticationClosedError) return true;
 	return cause instanceof Error && "code" in cause && ROUTE_GONE_CODES.includes(cause.code);
 }
 export interface RouteEndpoint {

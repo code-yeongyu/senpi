@@ -56,6 +56,8 @@ export interface RpcSessionEntry {
 	sessionPath?: string;
 	/** Canonical reservation key for path-opened sessions; matches the reservations set. */
 	reservationKey?: string;
+	/** The canonical key last resolved for the runtime's session file spelling (`followRunningSession`). */
+	sessionFileKey?: { readonly path: string; readonly key: string };
 	/** Key granted for the spelling this session was opened with; cleared once superseded. */
 	requestedPathKey?: string;
 	/** Current runtime cwd, which can change when a session is replaced. */
