@@ -20,6 +20,7 @@ import { parseArgs } from "../../../src/cli/args.ts";
 import { ENV_AGENT_DIR } from "../../../src/config.ts";
 import { SettingsManager } from "../../../src/core/settings-manager.ts";
 import { createSessionManager } from "../../../src/main.ts";
+import { hostSpawnEnv } from "../../helpers/rpc-host-spawn-env.ts";
 import { hermeticProviderEnv, MOCK_MODEL, MOCK_PROVIDER, writeRpcModelsJson } from "../../helpers/rpc-hermetic.ts";
 import { assertWorkspaceBuildPrerequisite } from "../../support/workspace-build-prerequisite.ts";
 
@@ -80,7 +81,7 @@ async function runCli(args: string[], cwd: string, agentDir: string): Promise<{ 
 			{
 				cwd,
 				detached: process.platform !== "win32",
-				env: { ...process.env, ...hermeticProviderEnv(), [ENV_AGENT_DIR]: agentDir, PI_OFFLINE: "1" },
+				env: { ...hostSpawnEnv(), ...hermeticProviderEnv(), [ENV_AGENT_DIR]: agentDir, PI_OFFLINE: "1" },
 				stdio: ["ignore", "ignore", "pipe"],
 			},
 		);
