@@ -1,9 +1,7 @@
 import type { Dirent } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { MachineOpError } from "../errors.ts";
-import { checkIdentityAccess, openToolFile } from "./identity-access.ts";
-import { identityWalk } from "./identity-walk.ts";
 import type { GrepMatch, GrepResult } from "../types.ts";
 import { type ProtectedDirs, walkGuard } from "./privacy-protected.ts";
 
@@ -33,8 +31,6 @@ export async function localGrep(
 	if (!Number.isInteger(effectiveLimit) || effectiveLimit <= 0) {
 		throw new MachineOpError("invalid_argument", "limit must be a positive integer");
 	}
-	await checkIdentityAccess(root);
-	const walk = await identityWalk(root);
 	const info = await stat(root);
 	const files: string[] = [];
 	if (info.isFile()) {
@@ -59,7 +55,6 @@ export async function localGrep(
 			for (const dirent of dirents) {
 				if (WALK_SKIP.has(dirent.name)) continue;
 				const full = path.join(dir, dirent.name);
-				if (walk.hidden(path.resolve(walk.start, path.relative(root, full)))) continue;
 				if (dirent.isDirectory()) {
 					if (!guard.skips(full)) pending.push(full);
 				} else if (dirent.isFile()) files.push(full);
@@ -69,14 +64,8 @@ export async function localGrep(
 	const matches: GrepMatch[] = [];
 	for (const file of files) {
 		if (signal.aborted) throw new MachineOpError("aborted", "Operation aborted");
-		const handle = await openToolFile(file);
-		let content: Buffer;
-		try {
-			if (file !== root && (await handle.stat()).size > readMaxBytes) continue;
-			content = await handle.readFile();
-		} finally {
-			await handle.close();
-		}
+		if (file !== root && (await stat(file)).size > readMaxBytes) continue;
+		const content = await readFile(file);
 		if (content.includes(0)) continue;
 		const lines = content.toString("utf8").split("\n");
 		for (let index = 0; index < lines.length; index += 1) {

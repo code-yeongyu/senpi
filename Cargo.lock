@@ -575,7 +575,6 @@ dependencies = [
  "napi-derive",
  "rayon",
  "regex-syntax",
- "same-file",
 ]
 
 [[package]]

@@ -56,7 +56,6 @@ describe("rg engine timeout cursor", () => {
 			now: () => clock,
 			spawn: (command, args, options) => {
 				const child = spawn(command, args, options);
-				if (!child.stdout) throw new Error("missing test output pipe");
 				if (args.includes("--json") && ++segments === 2)
 					child.stdout.once("data", () => {
 						clock = 101;
