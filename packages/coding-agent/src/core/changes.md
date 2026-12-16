@@ -1,3 +1,21 @@
+## 2026-11-26 - Identity protection for file effects and tool output (senpi#7528)
+
+### What changed
+
+- File operations authorize the filesystem object before consuming bytes. Shell and terminal capture, tool updates, results and errors mask private material while retaining public identifiers. Engine capability negotiation distinguishes guarded engines from older releases.
+
+### Why
+
+- A file operand can reach private material through an alias. A shell can produce sensitive output without naming an identity in its command. Neither case is decided by checking command text.
+
+### Why an extension could not handle it
+
+- The check must apply to both tool placements even in a session with extensions disabled.
+
+### Expected merge conflict zones
+
+- Tool dispatch, machine file effects, shell and terminal capture, and the native/fallback search adapters.
+
 ## 2026-11-27 - Settings syntax errors carry their line and column (senpi#6556)
 
 ### What changed

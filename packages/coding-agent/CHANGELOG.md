@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.16-3] - 2026-12-16
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- File tools refuse protected identities, including aliases. Recursive tools skip protected directories before loading their local ignore rules. Shell and terminal output is filtered before delivery, holding back only text that can still become a masked value; OS isolation for shell and terminal is separate ([#7528](https://github.com/code-yeongyu/senpi/pull/7528)).
 
 ### Removed
 

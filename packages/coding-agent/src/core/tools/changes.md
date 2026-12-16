@@ -1,5 +1,23 @@
 # core/tools changes
 
+## 2026-11-26 - Guard reads used for edit baselines and output spill previews (senpi#7528)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/write.ts` and `packages/coding-agent/src/core/tools/output-accumulator.ts` read through the protected file handle rather than reopening a pathname.
+
+### Why
+
+- `packages/coding-agent/src/core/tools/write.ts` reads a baseline before writing; `packages/coding-agent/src/core/tools/output-accumulator.ts` reads preview bytes from a spill path. Both are file effects.
+
+### Why an extension could not handle it
+
+- Neither the open in `packages/coding-agent/src/core/tools/write.ts` nor the one in `packages/coding-agent/src/core/tools/output-accumulator.ts` is a separate tool invocation.
+
+### Expected merge conflict zones
+
+- Local baseline loading in `packages/coding-agent/src/core/tools/write.ts` and the tempfile reader in `packages/coding-agent/src/core/tools/output-accumulator.ts`.
+
 ## 2026-12-15 - File-tool lookups fail at an answer deadline instead of waiting on the OS (senpi#6736)
 
 ### What changed
