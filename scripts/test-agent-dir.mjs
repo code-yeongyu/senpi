@@ -20,17 +20,6 @@ export function quarantineAgentDirEnv(env, root) {
 	if (env.SENPI_TEST_USE_REAL_AGENT_DIR === "1") return env;
 	const next = { ...env };
 	for (const key of Object.keys(next)) if (key.endsWith(AGENT_DIR_ENV_SUFFIX)) delete next[key];
-	// Children that resolve config without getAgentDir() must start in the same quarantine (#8602).
-	const home = join(root, "home");
-	next.HOME = home;
-	next.USERPROFILE = home;
-	next.XDG_CONFIG_HOME = join(home, ".config");
-	next.XDG_DATA_HOME = join(home, ".local", "share");
-	next.XDG_STATE_HOME = join(home, ".local", "state");
-	next.XDG_CACHE_HOME = join(home, ".cache");
-	next.XDG_RUNTIME_DIR = join(root, "run");
-	mkdirSync(home, { recursive: true, mode: 0o700 });
-	mkdirSync(next.XDG_RUNTIME_DIR, { recursive: true, mode: 0o700 });
 	const agentDir = join(root, "agent");
 	// A host started on this agent dir refuses it as a key root if group or others can write it (senpi#4541).
 	mkdirSync(agentDir, { recursive: true, mode: 0o700 });
