@@ -53,6 +53,19 @@ export function createCompletionHandler(
 	return (ctx) => async (request) => runCompletion(ctx, normalizeRequest(request), complete);
 }
 
+/**
+ * The session's request preparation, or undefined where this runtime has no session: on a hand the member is loop-side
+ * and reading it throws, and the brain's loop does not see a request the hand sends itself (senpi#8465 follow-up).
+ */
+function sessionPreparation(ctx: ExtensionContext): ExtensionContext["prepareProviderRequest"] {
+	try {
+		return ctx.prepareProviderRequest?.bind(ctx);
+	} catch (error) {
+		if (error instanceof Error && error.message.includes("is loop-side and not bound")) return undefined;
+		throw error;
+	}
+}
+
 async function runCompletion(
 	ctx: ExtensionContext,
 	request: CompletionRequest,
@@ -69,7 +82,7 @@ async function runCompletion(
 	const prompt = structured ? injectSchemaInstruction(request.prompt, request.schema) : request.prompt;
 	// A completion is a provider request of this session like any other: it passes the session's
 	// before_provider_request and header handlers, so a handler that refuses a provider stops it here too.
-	const preparation = await ctx.prepareProviderRequest?.([]);
+	const preparation = await sessionPreparation(ctx)?.([]);
 	const headers = preparation ? await preparation.transformHeaders(auth.headers ?? {}) : auth.headers;
 	const message = await complete(
 		requestModel,
