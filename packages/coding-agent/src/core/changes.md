@@ -1,3 +1,24 @@
+## 2026-12-16 - A transcript lock records its owner and is reclaimed once that owner is gone (senpi#8824)
+
+### What changed
+
+- `packages/coding-agent/src/core/lock-owner.ts` (new): the owner record every lock holder writes to `<lock>.owner` (`{ token, pid, processStartedAtMs }`, `lockOwnerRecord`) and the reclaim of an abandoned lock (`reclaimAbandonedLockSync` / `reclaimAbandonedLock`). A contended lock is reclaimed only when its recorded owner is provably gone: no running process wears the pid (an exited, unreaped process counts as gone), or the process wearing it started at another instant (pid reuse; our own pid is checked against this process's start). A live or paused owner, and an owner whose start instant cannot be read, keep the lock. A lock with no readable record is kept unless its directory predates this boot. The reclaim moves the record aside first, so one contender acts on it, then moves the directory aside and removes it only while it is the directory that was judged; a lock taken meanwhile is put back. The protocol is written once as a sequence of steps, run synchronously or asynchronously. It also holds `removeOwnerToken` and `acquireReclaiming` (moved from `file-lock.ts`).
+- `packages/coding-agent/src/core/file-lock.ts`: `lockWithLossHandling` and `lockSyncOwnerChecked` write the owner record instead of a bare random token (the release check still compares it whole). `lockSessionStore`, the policy a session command runs under, writes the record only for a lock taken with `reclaimAbandoned`, so other store locks stay sidecar-free (senpi#6431). Both synchronous policies take `reclaimAbandoned: true`: on `ELOCKED` they reclaim a lock whose owner is gone and acquire once more. `sessionLockFs` moved to `session-lock-fs.ts` unchanged except that its owned release removes the record before the directory.
+- `packages/coding-agent/src/core/session-lock-fs.ts` (new): `sessionLockFs`, moved from `file-lock.ts`.
+- `packages/coding-agent/src/core/session-file-lock.ts`: `lockTranscript` passes `reclaimAbandoned: true`. `withTranscriptLock`'s `acquire` writes the owner record after its `mkdir` (and gives the lock up if it cannot), reclaims an abandoned lock on `EEXIST` before acquiring once more, and removes the record on release.
+
+### Why
+
+- A transcript lock left by a process killed mid-write had no owner and was never reclaimed (`stale: Infinity`, a bare `mkdir`), so every later open of that session was refused until someone deleted the directory by hand. The age-based rule stays removed (a paused owner keeps its lock); ownership is now established from the record, as this tracker's earlier entry required.
+
+### Why an extension could not handle it
+
+- The lock is taken inside session persistence and the store-lock policy, before any extension hook runs.
+
+### Expected merge conflict zones
+
+- LOW: `lockSyncOwnerChecked`, `lockSessionStore` and the owner-token writes in `file-lock.ts`; `acquire` in `session-file-lock.ts`.
+
 ## 2026-12-09 - before_provider_request sees the request model on every provider call (senpi#8465)
 
 ### What changed

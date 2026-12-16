@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.16-10] - 2026-12-16
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- A session whose writer was killed while holding its transcript lock opens again: the lock records its owner and is reclaimed once that owner is provably gone ([#8827](https://github.com/code-yeongyu/senpi/pull/8827))
 
 ### Removed
 
