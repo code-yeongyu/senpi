@@ -154,7 +154,6 @@ import type {
 } from "./types.ts";
 import { type ExtensionRuntimeContext, RUNTIME_EXTENSION_PATH } from "./types.ts";
 import { extensionFailureFields } from "./user-facing-error.ts";
-import { isProviderRequestRefusal } from "./provider-request-refusal.ts";
 import {
 	servesForwardedHandler,
 	toolEventHandlers,
@@ -3059,11 +3058,10 @@ export class ExtensionRunner {
 		const transformedMessages = await this.emitContext(messages, excludeExtensionPath, "projection");
 		return {
 			messages: transformedMessages,
-			transformPayload: async (payload, model) =>
+			transformPayload: async (payload) =>
 				await this.emitBeforeProviderRequest(
 					options?.allowServerSearch ? payload : disableServerSearch(payload),
 					excludeExtensionPath,
-					model === undefined ? undefined : { model },
 				),
 			transformHeaders: async (headers) => await this.emitBeforeProviderHeaders(headers),
 		};
@@ -3072,7 +3070,7 @@ export class ExtensionRunner {
 	async emitBeforeProviderRequest(
 		payload: unknown,
 		excludeExtensionPath?: string,
-		request?: { model: Model<Api>; headers?: ProviderHeaders },
+		request?: { model: Model<Api>; headers: ProviderHeaders },
 		hand?: HandRequestHookDispatch,
 	): Promise<unknown> {
 		let currentPayload = payload;
@@ -3092,8 +3090,7 @@ export class ExtensionRunner {
 					const event: BeforeProviderRequestEvent = {
 						type: "before_provider_request",
 						payload: currentPayload,
-						...(request ? { model: request.model } : {}),
-						...(request?.headers === undefined ? {} : { headers: request.headers }),
+						...(request ? { model: request.model, headers: request.headers } : {}),
 						...(hand?.model === undefined ? {} : { model: hand.model }),
 					};
 					const handlerResult = await handler(event, this.createContext(ext.path));
@@ -3101,7 +3098,6 @@ export class ExtensionRunner {
 						currentPayload = handlerResult;
 					}
 				} catch (err) {
-					if (isProviderRequestRefusal(err)) throw err;
 					this.emitError({
 						extensionPath: ext.path,
 						event: "before_provider_request",

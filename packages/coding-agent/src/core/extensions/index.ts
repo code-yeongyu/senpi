@@ -268,10 +268,5 @@ export {
 	isWriteToolResult,
 	RUNTIME_EXTENSION_PATH,
 } from "./types.ts";
-export {
-	isProviderRequestRefusal,
-	PROVIDER_REQUEST_REFUSAL_CAPABILITY,
-	ProviderRequestRefusedError,
-} from "./provider-request-refusal.ts";
 export { UserFacingError, type UserFacingErrorInfo, userFacingErrorOf } from "./user-facing-error.ts";
 export { wrapRegisteredTool, wrapRegisteredTools } from "./wrapper.ts";

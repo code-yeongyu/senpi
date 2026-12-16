@@ -8621,14 +8621,6 @@
 			],
 			"reason": "senpi#8713: the eval result card's live ticker steps on the shared ticker clock (tickerClock.every) instead of its own setInterval, phased from the running cell's start. The new contract pins that a running cell whose 100 ms spinner frames do not line up with the clock grid still paints each spinner glyph once and in order; the other ticker and elapsed contracts keep their names and outcomes. No prompt, schema or import changes.",
 			"changes": []
-		},
-		"senpi#8465": {
-			"additions": [
-				"legacyContracts/test/completion-handler.test.ts/completion() and the session's provider-request preparation #given a handler that refuses #when completion() sends its request #then the refusal stops it and the handler saw the request's model",
-				"legacyContracts/test/completion-handler.test.ts/completion() and the session's provider-request preparation #given a preparation #when completion() sends its request #then its headers pass the header transform"
-			],
-			"reason": "senpi#8465 (omo#10378): completion() from an eval cell passes the session's provider-request preparation, so a before_provider_request handler sees, edits headers for, and can refuse the request. The two new contracts check the refusal and the header transform. No prompt, schema or import changes.",
-			"changes": []
 		}
 	}
 }

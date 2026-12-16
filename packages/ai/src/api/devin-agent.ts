@@ -109,8 +109,6 @@ async function run(
 			...(options?.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
 			...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
 		});
-		// The request hook sees the request before it is sent and can refuse it; the protobuf frame is not rewritten.
-		await options?.onPayload?.(request, model);
 		const response = await fetch(session.chatBaseUrl + DEVIN_CHAT_MESSAGE_PATH, {
 			method: "POST",
 			headers: DEVIN_CHAT_HEADERS,

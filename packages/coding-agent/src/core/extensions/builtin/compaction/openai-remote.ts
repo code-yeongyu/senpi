@@ -380,7 +380,7 @@ async function runOpenAiResponsesStreamCompaction(options: {
 					throw new Error("Unable to build OpenAI Responses stream compaction payload");
 				}
 				const transformedPayload = options.providerRequest
-					? await options.providerRequest.transformPayload(rewritten, options.model)
+					? await options.providerRequest.transformPayload(rewritten)
 					: rewritten;
 				if (!isOpenAiCompactBody(transformedPayload)) {
 					throw new Error(INVALID_COMPACT_REQUEST_PAYLOAD_REASON);
@@ -801,9 +801,7 @@ export async function runOpenAiRemoteCompaction(
 		}
 	}
 
-	const transformedPayload = providerRequest
-		? await providerRequest.transformPayload(request.body, requestModel)
-		: request.body;
+	const transformedPayload = providerRequest ? await providerRequest.transformPayload(request.body) : request.body;
 	if (!isOpenAiCompactBody(transformedPayload)) {
 		emit?.({
 			version: 1,
