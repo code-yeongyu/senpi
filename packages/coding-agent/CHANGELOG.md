@@ -1,10 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.16-9] - 2026-12-16
 
 ### Breaking Changes
 
 ### Added
+
+- A `before_provider_request` handler can refuse a provider request by throwing `ProviderRequestRefusedError`: the request is not sent and the call fails with that error, and the event now fires for compaction, branch summaries, probe-back, `look_at`, `/btw`, widget authoring and the Claude subscription and Devin lanes; extensions check `PROVIDER_REQUEST_REFUSAL_CAPABILITY` before relying on it ([#8465](https://github.com/code-yeongyu/senpi/pull/8465))
 
 ### Changed
 

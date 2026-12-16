@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.16-9] - 2026-12-16
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- `completion()` on a hand no longer fails reading the session's request preparation, which a hand does not have ([#8828](https://github.com/code-yeongyu/senpi/pull/8828))
 
 ### Removed
 

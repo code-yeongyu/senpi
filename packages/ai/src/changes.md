@@ -1,3 +1,21 @@
+## 2026-12-16 - The Devin adapter calls onPayload before it sends (senpi#8465)
+
+### What changed
+
+- `packages/ai/src/api/devin-agent.ts`: awaits `options.onPayload(request, model)` before the chat request is sent, so a request hook can refuse it; the protobuf frame is not rewritten.
+
+### Why
+
+- The adapter never called the hook, so a policy on `before_provider_request` could not hold this provider (security read F3).
+
+### Why an extension could not handle it
+
+- The hook call lives in the adapter.
+
+### Expected merge conflict zones
+
+- LOW: the lines before the chat `fetch`.
+
 ## 2026-12-15 - Sign-out abort signal for callers that dispatch with getAuth (senpi#8391)
 
 ### What changed

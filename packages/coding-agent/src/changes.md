@@ -1,3 +1,21 @@
+## 2026-12-09 - The package exports the provider request refusal (senpi#8465)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports `ProviderRequestRefusedError`, `isProviderRequestRefusal` and `PROVIDER_REQUEST_REFUSAL_CAPABILITY`.
+
+### Why
+
+- See "A before_provider_request handler can refuse the request" in `src/core/extensions/changes.md`.
+
+### Why an extension could not handle it
+
+- An extension imports the class from the package root.
+
+### Expected merge conflict zones
+
+- LOW: the extensions export list.
+
 ## 2026-10-11 - A session path that names no file is reported, not opened as a new session (senpi#2889)
 
 ### What changed

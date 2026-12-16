@@ -1,3 +1,22 @@
+## 2026-12-09 - before_provider_request sees the request model on every provider call (senpi#8465)
+
+### What changed
+
+- `packages/coding-agent/src/core/sdk.ts`: `onPayload` passes `request ?? { model }` to `emitBeforeProviderRequest`, so `event.model` is set even where a provider does not report request metadata.
+- `packages/coding-agent/src/core/agent-session.ts`: core compaction and branch summaries stream through `_streamWithProviderRequestHook`, which adds the session's `onPayload` unless the caller passes its own, and the probe-back request passes `onPayload`. A refused provider receives no summary of the conversation and no probe (senpi#8465 security read F1 and the probe-back finding).
+
+### Why
+
+- See "A before_provider_request handler can refuse the request" in `src/core/extensions/changes.md`: a policy that refuses by model needs the model on every request.
+
+### Why an extension could not handle it
+
+- The event is built by the session's `onPayload`; an extension only sees what it is handed.
+
+### Expected merge conflict zones
+
+- LOW: the `onPayload` callback in `createAgentSession`; the `compact(...)` and `generateBranchSummary` stream arguments and the probe-back `completeSimple` options in `agent-session.ts`.
+
 ## 2026-12-17 - Claude limit windows are read from `unifiedWindows` on ordinary turns (senpi#6361)
 
 ### What changed

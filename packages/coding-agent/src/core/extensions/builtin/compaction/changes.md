@@ -1,3 +1,21 @@
+## 2026-12-09 - Compaction requests name their model to before_provider_request (senpi#8465)
+
+### What changed
+
+- `openai-remote.ts`, `openai-remote-responses-v2.ts` and `speculative-summary.ts` pass the compaction request's model to `transformPayload`, so a `before_provider_request` policy judges compaction calls like any other request and can refuse them.
+
+### Why
+
+- See "A before_provider_request handler can refuse the request" in `src/core/extensions/changes.md`.
+
+### Why an extension could not handle it
+
+- These are the builtin's own requests.
+
+### Expected merge conflict zones
+
+- LOW: the `transformPayload` calls.
+
 ## 2026-11-27 - compaction log redacts resolved reference values (senpi#6337, senpi#7551)
 
 ### What changed
