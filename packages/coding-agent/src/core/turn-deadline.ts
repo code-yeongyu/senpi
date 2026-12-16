@@ -28,6 +28,12 @@ export interface TurnDeadline {
 	readonly elapsedMs: number;
 }
 
+/** The turn's inactivity lease or max runtime fired and its stop began; the run settles after it (senpi#8804). */
+export interface TurnDeadlineStopEvent {
+	readonly type: "turn_deadline_stop";
+	readonly deadline: TurnDeadline;
+}
+
 /**
  * The recorded form of a deadline stop, durable on the session branch so a config reload
  * or session reopen keeps suppressing goal continuations until admitted user input.
