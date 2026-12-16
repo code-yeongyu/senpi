@@ -1,7 +1,9 @@
-import { type BigIntStats, statSync } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { realpathWithoutOpen } from "../../../../utils/paths.ts";
+import { networkRoot } from "../../../../utils/network-root.ts";
+import { realpathWithoutOpenWith } from "../../../../utils/realpath-without-open.ts";
+import { currentPathFacts } from "./path-facts.ts";
 
 export type AlwaysScope = "file" | "directory";
 
@@ -41,11 +43,19 @@ export function expandHome(inputPath: string): string {
 /** The resolved target if it is external, shared by classification and the permission request. */
 export function resolveExternalPath(inputPath: string, cwd: string): string | undefined {
 	const expandedPath = expandHome(inputPath);
+	// A network root names another host: external by its text alone, never probed (senpi#6509).
+	if (networkRoot(expandedPath)) {
+		const target = path.win32.resolve(expandedPath);
+		const base = path.win32.resolve(cwd).toLowerCase();
+		const folded = target.toLowerCase();
+		return folded === base || folded.startsWith(base.endsWith("\\") ? base : `${base}\\`) ? undefined : target;
+	}
 	// Resolution must never open(2) a component (autofs triggers block, execute-only dirs EACCES):
 	// realpathWithoutOpen walks lstat/readlink only, exactly what the classifier needs.
-	const normalizedCwd = realpathWithoutOpen(cwd);
+	const facts = currentPathFacts();
+	const normalizedCwd = realpathWithoutOpenWith(cwd, facts.walkIo);
 	const absolutePath = path.isAbsolute(expandedPath) ? expandedPath : path.resolve(normalizedCwd, expandedPath);
-	const normalizedTarget = realpathWithoutOpen(absolutePath);
+	const normalizedTarget = realpathWithoutOpenWith(absolutePath, facts.walkIo);
 
 	if (normalizedTarget === normalizedCwd) {
 		return undefined;
@@ -61,14 +71,14 @@ export function resolveExternalPath(inputPath: string, cwd: string): string | un
 	// since two differently cased directories can be distinct on a case-sensitive volume.
 	let cwdIdentity: BigIntStats;
 	try {
-		cwdIdentity = statSync(normalizedCwd, { bigint: true });
+		cwdIdentity = facts.stat(normalizedCwd);
 	} catch {
 		return normalizedTarget;
 	}
 	let ancestor = normalizedTarget;
 	for (;;) {
 		try {
-			const identity = statSync(ancestor, { bigint: true });
+			const identity = facts.stat(ancestor);
 			if (identity.dev === cwdIdentity.dev && identity.ino === cwdIdentity.ino) return undefined;
 		} catch {
 			// A missing or inaccessible component does not establish containment.

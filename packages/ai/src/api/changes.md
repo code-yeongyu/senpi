@@ -1,3 +1,374 @@
+## 2026-12-15 - Accept xhigh on the Google and Vertex thinking paths (#8773)
+
+### What changed
+
+- `packages/ai/src/api/google-shared.ts` resolves `xhigh` and maps it to the native `XHIGH` thinking level, sent as the wire string because the pinned `@google/genai` enum stops at `HIGH`.
+- `packages/ai/src/api/google-generative-ai.ts` and `packages/ai/src/api/google-vertex.ts` use the `high` token budget for `xhigh` on the `thinkingBudget` path, custom `thinkingBudgets.high` overrides included.
+
+### Why
+
+- The bundled Google and Vertex catalogs advertise `xhigh` for generation-4 rows, but `packages/ai/src/api/google-shared.ts` threw on it, so `packages/ai/src/api/google-generative-ai.ts` and `packages/ai/src/api/google-vertex.ts` failed before building a request (senpi#8754). This follows pi upstream's handling.
+
+### Why an extension could not handle it
+
+- Thinking-level resolution in `packages/ai/src/api/google-shared.ts` and budget selection in `packages/ai/src/api/google-generative-ai.ts` and `packages/ai/src/api/google-vertex.ts` run inside the adapters, before any extension hook sees the request.
+
+### Expected merge conflict zones
+
+- `packages/ai/src/api/google-shared.ts`: `GoogleApiThinkingLevel`, the SDK level map, `resolveGoogleThinkingLevel` and `toGoogleThinkingLevel`.
+- `packages/ai/src/api/google-generative-ai.ts` and `packages/ai/src/api/google-vertex.ts`: the head of `getGoogleBudget`.
+
+## 2026-12-15 - Format the forced-choice priming code and classify its side table (senpi#8767)
+
+### What changed
+
+- `packages/ai/src/api/anthropic-messages.ts` is reformatted with the repository formatter. `scripts/realm-census.json` classifies its `responsesReportingOwnActivity` WeakSet as a per-copy side table. No behavior change.
+
+### Why
+
+- `main` failed the Static checks format step and the realm census test after the forced-choice priming change, so every open pull request was red on those steps.
+
+### Why an extension could not handle it
+
+- Formatting and the census table are repository gates on the adapter source itself.
+
+### Expected merge conflict zones
+
+- LOW: the reformatted lines around forced-choice priming in `anthropic-messages.ts`.
+
+## 2026-12-15 - Report rejected Google keys as authentication failures (#8753)
+
+### What changed
+
+- `packages/ai/src/api/google-generative-ai.ts` checks the SDK request rejection for a structured invalid-key reason and preserves the original error message.
+
+### Why
+
+- `packages/ai/src/api/google-generative-ai.ts` previously discarded the reason, so the client suggested resending a request with a rejected key.
+
+### Why an extension could not handle it
+
+- Only `packages/ai/src/api/google-generative-ai.ts` can distinguish an SDK rejection from a caller callback throwing the same error.
+
+### Expected merge conflict zones
+
+- `packages/ai/src/api/google-generative-ai.ts`: the initial stream request and SDK imports.
+
+## 2026-12-15 - The completions stream loop reads reasoning fields from one ordered constant (senpi#8709)
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts`: the stream loop reads the reasoning delta fields from `OPENAI_COMPLETIONS_REASONING_FIELDS`, now ordered by the loop's precedence (`reasoning_content`, `reasoning`, `reasoning_text`), instead of building an array per chunk. The constant's only other reader, `isOpenAICompletionsReasoningField`, does not depend on the order.
+
+### Why
+
+- The loop allocated the same three-element array for every streamed chunk; the field precedence is unchanged.
+
+### Why an extension could not handle it
+
+- Provider stream parsing runs inside `packages/ai` before any extension sees an event.
+
+### Expected merge conflict zones
+
+- LOW: the reasoning-field loop in `stream` and the field constant in `openai-completions.ts`.
+
+## 2026-12-14 - Responses and Messages retry a forced tool_choice refused inside a 200 stream (senpi#8636)
+
+### What changed
+
+- `packages/ai/src/api/openai-responses.ts`: the forced-choice send primes its stream through `primeResponsesStream`; `send` is typed to the async-iterable result the turn consumes.
+- `packages/ai/src/api/openai-responses-forced-choice-prime.ts` (new): `primeResponsesStream` reads up to the first event that is neither a lifecycle event (`response.created`, `response.queued`, `response.in_progress`) nor a gateway keepalive outside the `response.` namespace, and raises a pass-through `type: "error"` frame with `responsesErrorEventFailure`.
+- `packages/ai/src/api/openai-responses-shared.ts`: `responsesErrorEventFailure` is extracted unchanged from the `error` branch of `processResponsesStream`, which now calls it.
+- `packages/ai/src/api/anthropic-messages.ts`: `primeAnthropicResponse` parses the body with `iterateAnthropicEvents` up to the first event after `message_start`, recording the bytes it read, and returns a response that replays them before the rest of the body; the forced-choice send uses it as `prime`.
+- `packages/ai/src/api/openai-completions.ts`: the inline read-ahead moves into `prime`; `createStream` is typed to the async-iterable result. Behavior unchanged.
+
+### Why
+
+- Gateways that answer 200 before the upstream does (a keepalive wrapper) deliver a refusal of a forced `tool_choice` in-band. Only Chat Completions read ahead far enough to retry it; Responses and Messages ended the turn as an error (`only "auto" is supported for tool_choice`).
+
+### Why an extension could not handle it
+
+- The refusal has to be seen before the adapter returns the response to the turn, inside the adapter's request path.
+
+### Expected merge conflict zones
+
+- LOW: the `sendWithForcedToolChoiceFallback` calls in `openai-responses.ts`, `anthropic-messages.ts` and `openai-completions.ts`; `primeAnthropicResponse` next to `iterateAnthropicEvents`; the `error` branch of `processResponsesStream`.
+
+## 2026-12-14 - Stop replaying copied action headers (senpi#8669)
+
+### What changed
+
+- `packages/ai/src/api/transform-messages.ts` describes saved text-only calls as proposals, including when converting foreign thinking to prose. Native calls and their results keep their original pairing rules.
+
+### Why
+
+- Old transcripts can still teach a model to print a tool call instead of making one.
+
+### Why an extension could not handle it
+
+- The shared adapter converts foreign reasoning after extension hooks run.
+
+### Expected merge conflict zones
+
+- LOW in the assistant branch of `transformMessages`.
+
+## 2026-12-14 - Anthropic requests stay within four cache breakpoints (senpi#8628)
+
+### What changed
+
+- `packages/ai/src/api/anthropic-cache-breakpoints.ts` (new): `MAX_ANTHROPIC_CACHE_BREAKPOINTS`, `countCacheBreakpoints` and `capCacheBreakpoints`. The cap keeps the system, tools and newest turn markers and drops the oldest turn markers past the limit.
+- `packages/ai/src/api/anthropic-messages.ts`: `buildParams` ends with `capCacheBreakpoints`.
+
+### Why
+
+- The Messages API refuses a request with more than four `cache_control` blocks. The builder stayed within four only by convention; one shared guard keeps every path within it.
+
+### Why an extension could not handle it
+
+- The markers are placed inside the request builder, after the payload hooks that an extension can reach.
+
+### Expected merge conflict zones
+
+- LOW: the import block and the final `return params` of `buildParams` in `anthropic-messages.ts`.
+
+## 2026-12-12 - Support text-only compaction requests
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts` supports omitting the empty tools array for tool history and preferring disabled thinking. The existing GLM-5.3 default for normal agent turns stays unchanged.
+- `packages/ai/src/api/google-shared.ts` re-exports the Gemini level detector from `packages/ai/src/utils/google-thinking-level.ts` so compaction can select the correct budget format without loading the Google SDK.
+
+### Why
+
+- A replayed tool result could restore an empty tools array. Omitting effort still enables thinking by default on GLM-5.3. Newer Gemini models reject numeric budgets.
+
+### Why an extension could not handle it
+
+- The adapters resolve the wire format, reasoning replay and token budget before the payload hook runs.
+
+### Expected merge conflict zones
+
+- `OpenAICompletionsOptions`, the tool history and thinking branches of `buildParams`, and the `usesGoogleThinkingLevel` export.
+
+## 2026-12-12 - Describe unsigned history as past actions (senpi#8575)
+
+### What changed
+
+- `packages/ai/src/api/google-shared.ts` describes a previous invocation in past tense with a compact JSON input. It keeps the call ID, matching result, image handling and signed native path.
+
+### Why
+
+- The old model turn demonstrated an action header that the model could repeat verbatim after a provider switch.
+
+### Why an extension could not handle it
+
+- The adapter alone knows whether the first signature is usable when constructing the request.
+
+### Expected merge conflict zones
+
+- LOW in the unsigned branch of `convertMessages` and the signature helpers.
+
+## 2026-12-12 - The Codex system prompt is the leading developer item, so GPT-6.2 models cache it (senpi#8569)
+
+### What changed
+
+- `packages/ai/src/api/openai-codex-responses.ts`: `buildRequestBody` no longer passes `includeSystemPrompt: false`, so the shared `convertResponsesMessages` emits the system prompt as the leading `developer` input item, the same way the ordinary Responses path does. Top-level `instructions` is `""` when a system prompt exists and keeps the previous default text when there is none.
+
+### Why
+
+- GPT-6.2-generation models append top-level `instructions` after the input, so a system prompt sent there sits behind a growing input and is never part of a cacheable prefix. Measured through senpi's real builder on the ChatGPT-subscription Codex backend: gpt-6.2-astra cached only the tools block (2816 tokens) per turn before, and about 8.8k-9.0k (the whole stable prefix) after; gpt-6.1-sol cached the prefix with either placement.
+
+### Why an extension could not handle it
+
+- The request body is assembled inside the provider adapter; `onPayload` could rewrite it per request, but the placement is a property of the endpoint format every caller of this adapter needs.
+
+### Expected merge conflict zones
+
+- LOW: the `convertResponsesMessages` options and the `instructions` field in `buildRequestBody`.
+
+## 2026-12-11 - Codex retry sleeps remove their abort listener (senpi#8522)
+
+### What changed
+
+- `packages/ai/src/api/openai-codex-responses.ts`: the local `sleep` copy is deleted; the SSE retry loop waits with `utils/sleep.ts` (with `operationSignal` when the caller passed no signal), and an abort observed in the retry catch is reported as "Request was aborted" as before.
+
+### Why
+
+- The local copy added an abort listener per retry sleep and never removed it when the delay elapsed, so a caller signal that outlives the request collected one listener per retry (senpi#8522).
+
+### Why an extension could not handle it
+
+- The retry loop is internal to the provider's stream function; no extension point reaches its waits.
+
+### Expected merge conflict zones
+
+- LOW: the two `await sleep(...)` calls in the SSE retry loop and the import block of `openai-codex-responses.ts`.
+
+## 2026-12-08 - SIWC cut-off answers say how to recover (senpi#8386)
+
+### What changed
+
+- `packages/ai/src/api/openai-responses-shared.ts`: an SIWC `response.incomplete` for `max_output_tokens` names the recovery (ask the model to continue, or raise the output limit).
+
+### Why
+
+- `packages/ai/src/api/openai-responses-shared.ts`: the error gave no diagnostic for a cut-off answer (senpi#5107, from #5077).
+
+### Why an extension could not handle it
+
+- `packages/ai/src/api/openai-responses-shared.ts` is the shared Responses stream parser that handles terminal events.
+
+### Expected merge conflict zones
+
+- LOW: the `response.incomplete` branch in `packages/ai/src/api/openai-responses-shared.ts`.
+
+## 2026-11-19 - OpenAI Responses tools get an object root schema (senpi#7092)
+
+### What changed
+
+- `packages/ai/src/api/openai-responses-shared.ts`: `convertResponsesTools` sends function parameters through `normalizeToolParametersForObjectRoot` before strict conversion. Strict sampling is still decided on the original schema.
+- `packages/ai/src/api/bedrock-converse-stream.ts`: calls the renamed `normalizeToolParametersForObjectRoot` (formerly `normalizeToolParametersForBedrock`).
+- `packages/ai/src/api/devin-agent/request.ts`: calls the renamed `normalizeToolParametersForObjectRoot`.
+
+### Why
+
+- OpenAI rejects a function whose root schema has `oneOf`/`anyOf`/`allOf` with `invalid_function_parameters`, so every prompt on the `openai` provider failed on the `eval` tool's root union (senpi#7092).
+
+### Why an extension could not handle it
+
+- Tool parameters are serialized inside the provider wire builder; no extension hook rewrites the Responses tool list before it is sent.
+
+### Expected merge conflict zones
+
+- LOW: the `convertResponsesTools` function-tool branch in `openai-responses-shared.ts` and the tool-schema-compat import block.
+
+## 2026-11-02 - Responses sessions recover from reasoning issued to another caller (senpi#1836)
+
+### What changed
+
+- `packages/ai/src/api/openai-responses.ts`: the request is stripped of reasoning items this session already saw rejected on the route, and a 400 `reasoning encrypted_content was not issued to this caller` sends the request again without the reasoning items it replayed, around the existing `allowed_tools` fallback.
+- `packages/ai/src/api/openai-responses-unissued-reasoning.ts` (new): `UnissuedReasoningReplay` detects the rejection, drops whole reasoning items, and remembers their ids per session, base URL and model until session teardown.
+
+### Why
+
+- senpi#1836: same-model replay resent caller-bound `encrypted_content` every turn, so a session served as another caller failed every next turn with the same 400. Removing `encrypted_content` alone still fails while the item `id` remains.
+
+### Why an extension could not handle it
+
+- The rejection happens inside the provider request; no extension hook sees the outgoing payload again after the provider answers, so only the adapter can resend it.
+
+### Expected merge conflict zones
+
+- LOW: the `createRequest` / tool-limit block of `stream()` in `openai-responses.ts`.
+
+## 2026-10-30 - Anthropic message conversion exported as `toAnthropicMessageParams` (senpi#5091)
+
+### What changed
+
+- `packages/ai/src/api/anthropic-messages.ts`: new exported pure `toAnthropicMessageParams(messages, model, options)` = the request path's `transformMessages` + `normalizeToolCallId` step (extracted as `transformAnthropicMessages`, which `buildParams` now calls) followed by the same `convertMessages`, with no cache breakpoints. `convertMessages` also returns `assistantSources` (param index -> the transformed assistant message it came from); `buildParams` ignores it.
+
+### Why
+
+- `packages/ai/src/api/anthropic-messages.ts`: the anthropic-subscription cold seed replays history as a native Claude Code transcript (senpi#1977, #3231) and must apply exactly the Anthropic rules (tool-call id normalization and pairing, signed-thinking replay, tool-result images) instead of re-deriving them.
+
+### Why an extension could not handle it
+
+- `packages/ai/src/api/anthropic-messages.ts`: `convertMessages` and its helpers are module-private; re-implementing them in the extension would fork the mapping.
+
+### Expected merge conflict zones
+
+- LOW: `buildParams`'s `transformMessages` call, the `ConvertedAnthropicMessages` interface and the two `return { messages: params, ... }` lines of `convertMessages`.
+
+## 2026-12-05 - Google/Vertex publish the open block's index on text and thinking events (#8142)
+
+### What changed
+- `packages/ai/src/api/google-generative-ai.ts` and `packages/ai/src/api/google-vertex.ts`: `text_delta`, `text_end`, `thinking_delta` and `thinking_end` now carry `contentIndex: currentIndex` (the open block's own index) instead of `blocks.length - 1`; the `pushOpen` capture-hint wrapper is removed because the published index is now the right one.
+
+### Why
+- A provider-native part or grounding/URL-context metadata block appended while text or thinking was open made those events name the native block (senpi#4288). #4285 fixed only the internal capture through a hint; public consumers still saw the drifted index.
+
+### Why an extension could not handle it
+- The index is assigned inside the adapters' stream state machines before any event leaves the provider module.
+
+### Expected merge conflict zones
+- LOW: the open-block event sites in `packages/ai/src/api/google-generative-ai.ts` and `packages/ai/src/api/google-vertex.ts`.
+
+## 2026-11-30 - Gemini 3/4 replay unsigned tool calls as text in every turn (senpi#6369)
+
+### What changed
+
+- `packages/ai/src/api/google-shared.ts`: `convertMessages` replays any assistant tool-call step that has no `thoughtSignature` as text for Gemini 3+, not only the current turn. A foreign provider's historical `functionCall` no longer reaches the request unsigned.
+- The Gemini major-version match accepts vendor- and path-prefixed ids (`google-gemini-4-neon`, `models/gemini-3-pro-preview`) via `/(?:^|[^a-z0-9])gemini(?:-live)?-(\d+)/`.
+- For Gemini 3+, `functionResponse` parts stay last when a user text message is merged with tool results, so a folded prompt or reminder after tool output no longer ends the request with a model turn (#3633). Gemini 2 keeps the legacy order.
+
+### Why
+
+Gemini 3/4 validates thought signatures on every replayed step. A session resumed on Gemini after another provider's tool calls carried an unsigned historical `functionCall` and returned `400 INVALID_ARGUMENT: Function call is missing a thought_signature in functionCall parts`. Text replay is used instead of `skip_thought_signature_validator` because Vertex rejects that sentinel (pi-mono #4032). This supersedes #4337, whose guard covered only the current turn, and absorbs #7414's prefix matching.
+
+### Why an extension could not handle it
+
+The message conversion and turn merging happen inside the Google provider adapter before any extension sees the request.
+
+### Expected merge conflict zones
+
+- MEDIUM: `convertMessages` in `google-shared.ts`, where the assistant-step replay and the user-part merge meet.
+- LOW: `getGeminiMajorVersion` and its call sites.
+
+## 2026-11-22 - Responses cache affinity honors the marked prompt prefix (senpi#5127)
+
+### What changed
+
+- `packages/ai/src/api/openai-prompt-cache.ts` uses the marked stable system text when deriving the cache key. Unmarked prompts keep their existing key.
+
+### Why
+
+- Volatile instructions after a shared prefix should reach the model without splitting otherwise identical cache keys.
+
+### Why an extension could not handle it
+
+- The Responses adapters derive the key after transcript normalization; the outgoing instructions and tool schemas are unchanged.
+
+### Expected merge conflict zones
+
+- LOW: the system-text input to the existing v1 hash in `packages/ai/src/api/openai-prompt-cache.ts`.
+
+## 2026-11-22 - Serialize streamed reasoning details once per thinking block (senpi#3934)
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts` accumulates reasoning details per thinking block and writes their merged JSON to the existing signature slot when the block finishes, including on an interrupted stream.
+
+### Why
+
+- `packages/ai/src/api/openai-completions.ts` previously parsed and serialized the growing signature after every detail. The final signature needs only one serialization.
+
+### Why an extension could not handle it
+
+- `packages/ai/src/api/openai-completions.ts` owns the provider detail loop and the normal and error finalizers; extensions see the resulting content, not the accumulation step.
+
+### Expected merge conflict zones
+
+- `packages/ai/src/api/openai-completions.ts`: the streaming detail accumulator, detail loop, and thinking-block finalization.
+
+## 2026-11-22 - Summarized thinking is timed from the response start (senpi#3399, PR #7237)
+
+### What changed
+
+- `packages/ai/src/api/anthropic-messages.ts`: when the sent request's `thinking.display` was `"summarized"` and a non-redacted thinking block streamed, the final usage is stamped `reasoningSummarized: true`. The stamp is read from the params actually sent, so a sanitized or omitted display never earns the marker.
+- `packages/ai/src/api/bedrock-converse-stream.ts`: same stamp for Anthropic-Claude models whose request carried the `"summarized"` display (the resolution extracted into `bedrockThinkingDisplay`, replacing the inline GovCloud ternary). Non-Anthropic models (raw reasoning, not a summary) and GovCloud (no display field sent) stay unstamped.
+
+### Why
+
+- A summarized-thinking reply bills its reasoning tokens inside `usage.output` without a `usage.reasoning` count, so the TPS notice and the persisted generation window (`packages/agent/src/response-timing.ts`, senpi#3879) started at the first summary chunk and overstated the rate (senpi#3399).
+
+### Why an extension could not handle it
+
+- Only the provider adapter knows the request's reasoning-display mode; the timing layer must not guess summary semantics from stream content.
+
+### Expected merge conflict zones
+
+- LOW: usage finalization tails of both stream adapters; the Bedrock display extraction sits on the same lines as the GovCloud display omission.
+
 ## 2026-11-22 - OpenAI-family SSE reports transport activity (senpi#4608)
 
 ### What changed

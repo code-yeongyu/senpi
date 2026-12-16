@@ -49,7 +49,7 @@ senpi#2419), `todo` active, not `print`/`json`, not another extension-triggered 
 choice and the model has not refused one earlier in the process (senpi#2218), the payload declares `todo` with no `tool_choice` of its own, and Anthropic thinking
 is off. The decomposition mandate's single home is `TASK_MANAGEMENT_SECTION`; do not restate
 it in `TODO_TOOL_DESCRIPTION` or the tool guidelines. A preset whose core states the todo rules itself
-is listed in `presetOwnsTodoRules` (`../prompt-preset/contract.ts`, today `gpt-6.2` and `deepseek-v4-1-flash`), and `index.ts` appends
+is listed in `presetOwnsTodoRules` (`../prompt-preset/contract.ts`, today `gpt-6.3`, `gpt-6.2` and `deepseek-v4-1-flash`), and `index.ts` appends
 no `Task_Management` block after it: the rule keeps one home either way.
 
 ## CONVENTIONS
@@ -71,5 +71,4 @@ no `Task_Management` block after it: the rule keeps one home either way.
 covers the Ask/Now/Next contract and `todo-first-turn.test.ts` the first-turn gate and
 tool_choice injection (handlers driven through the faux `pi` in `todo-first-turn-harness.ts`, shared
 with `regressions/2419-first-turn-answer-frame.test.ts`). `test/compaction/todo-*.test.ts`
-covers the snapshot bridge, and `test/suite/fixtures/task-management-section.txt` is the
-golden copy of `TASK_MANAGEMENT_SECTION`. No real providers.
+covers the snapshot bridge. No real providers.

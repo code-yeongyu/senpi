@@ -1,3 +1,57 @@
+## 2026-11-22 - Guard harness skill walks against ancestor links (senpi#5102)
+
+### What changed
+
+- `packages/agent/src/harness/skills.ts`: `loadSkillsFromDirInternal` resolves each directory through `env.canonicalPath` and returns early when that canonical path is already an ancestor on the walk stack, mirroring the coding-agent walkers. A linked folder pointing back up the tree no longer recurses until the path limit and no longer loads its skills once per level.
+
+### Why
+
+- `packages/agent/src/harness/skills.ts`: the harness walker followed linked directories with no canonical-path ancestry guard, unlike `packages/coding-agent/src/core/skills.ts` and `skill-discovery.ts`; a self-parent link (`skills/loop -> skills`) re-entered the same tree until the walk hit its depth bound (41 duplicate loads of the same skill in the regression test).
+
+### Why an extension could not handle it
+
+- `packages/agent/src/harness/skills.ts`: the walker is core skill discovery in the agent harness; extensions only observe skills after loading.
+
+### Expected merge conflict zones
+
+- `packages/agent/src/harness/skills.ts`: `loadSkillsFromDirInternal` signature, the directory guard after the directory-kind check, and the recursion call site.
+
+## 2026-12-08 - A heavy-run worker budget lowers the Vitest worker bound, never raises it (senpi#8011)
+
+### What changed
+
+- `packages/agent/vitest.config.ts`, `packages/agent/vitest.harness.config.ts`: `maxWorkers` comes from `vitestMaxWorkers()` (`scripts/heavy-run-workers.mjs`): the config's own bound lowered to `HEAVY_RUN_WORKERS` when that is set, else unchanged.
+
+### Why
+
+- `scripts/run-tests.mjs` used to pass the budget as `--maxWorkers`, which replaces a config's own bound; an 8-worker budget turned the CI bound of 2 into 8 forks and starved the subprocess-heavy suites (coding-agent shard 2/13 RPC deadline timeouts on E2B whole runs). The budget now applies in the config, where the minimum of both is known.
+
+### Why an extension could not handle it
+
+- Test-runner configuration; no extension surface reaches it.
+
+### Expected merge conflict zones
+
+- LOW: the `maxWorkers` line of the test config; upstream sets no worker bound there.
+
+## 2026-10-23 - Document bounded raw subscriber waits (senpi#4054)
+
+### What changed
+
+- `packages/agent/README.md`: document the budget and the subscriber's obligation to stop its own asynchronous work on the supplied signal.
+
+### Why
+
+Subscribers need to know their finite per-callback budget and how to stop their own work when the owner releases its wait.
+
+### Why an extension could not handle it
+
+This documents the core subscription API, below extension lifecycle budgets.
+
+### Expected merge conflict zones
+
+The event subscription example in `packages/agent/README.md`.
+
 ## 2026-11-15 - A read-folders subpath without the agent loop (senpi#6740)
 
 ### What changed

@@ -20,7 +20,8 @@ export interface TerminalSessionNativeOptions {
 	readonly command: string;
 	readonly args: readonly string[];
 	readonly cwd?: string;
-	readonly env?: Readonly<Record<string, string | undefined>>;
+	/** The whole child environment (`undefined` = deleted); `toNativeOptions` builds it with `childEnvironment`. */
+	readonly env: Readonly<Record<string, string | undefined>>;
 	readonly cols: number;
 	readonly rows: number;
 	readonly timeoutMs?: number;
@@ -85,7 +86,15 @@ export type CreateNativeTerminalSession = (
 	onData: TerminalSessionDataHandler,
 ) => TerminalSessionHandle;
 
+/** A tree kill that could not read the process table in time and signalled the process group only (senpi#7863). */
+export interface TerminalSessionTreeKillFallback {
+	readonly pid: number;
+	readonly signal: TerminalSessionSignal;
+}
+
 export interface TerminalSessionDependencies {
+	/** Told when a tree kill fell back to the process group alone, so the embedder can log it. */
+	readonly onTreeKillFallback?: (fallback: TerminalSessionTreeKillFallback) => void;
 	readonly nativeLoadResult?: NativePtyLoadResult;
 	readonly createNativeSession?: CreateNativeTerminalSession;
 	readonly env?: Readonly<Record<string, string | undefined>>;

@@ -17,10 +17,8 @@ export type ReloadReengagementOutcome =
  * generation, so without this the goal would park until the next user message.
  *
  * The 2026-07-27 contract (a reload must not auto-start an agent the user
- * stopped) is preserved through goal status: every user stop marks the goal
- * blocked via `session_abort` / `agent_end` abortSource "user", and the
- * continuation evaluator denies non-active goals, so only genuinely active
- * goals are re-engaged here.
+ * stopped) includes goals still marked active with a persisted continuation
+ * stop. A replayed wake source must not re-arm their timer (#5160).
  *
  * A goal with live wake sources keeps waiting on them: the terminal builtin
  * replays its monitor snapshots before this handler runs (builtin order is
@@ -33,20 +31,20 @@ export async function reengageGoalAfterReload(options: {
 	readonly ctx: ExtensionContext;
 	readonly goal: Goal;
 	readonly monitor: MonitorAwareGoalContinuation;
-	readonly readTrailingContinuations: () => TrailingGoalContinuations;
+	readonly readTrailingContinuations: () => Promise<TrailingGoalContinuations>;
 	readonly queueContinuation: (limitWait: boolean) => Promise<void>;
 }): Promise<ReloadReengagementOutcome> {
 	const { ctx, goal, monitor } = options;
-	if (goal.status !== "active") return "skipped-inactive";
+	if (goal.status !== "active" || goal.continuationStoppedAt !== undefined) return "skipped-inactive";
 	// A deadline stop stays held across reload: re-engagement resumes only on admitted input.
-	if (deadlineStopPendingSinceLastTurn(ctx.sessionManager.getBranch()) !== undefined) {
+	if (deadlineStopPendingSinceLastTurn(await ctx.sessionManager.getBranch()) !== undefined) {
 		return "skipped-inactive";
 	}
 	if (monitor.hasActiveWakeSources()) {
-		monitor.rearmMonitorBackstop(goal);
+		await monitor.rearmMonitorBackstop(goal);
 		return "backstop-rearmed";
 	}
-	const trailing = options.readTrailingContinuations();
+	const trailing = await options.readTrailingContinuations();
 	if (trailing.counted >= GOAL_CONTINUATION_CAP) {
 		ctx.ui.notify(
 			`Goal auto-continuation suppressed for this resumed session (${trailing.counted} historical continuations). Send a message to resume.`,

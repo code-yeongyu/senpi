@@ -65,8 +65,8 @@ export async function refreshMcpToolsOnListChanged(
 	config: ResolvedMcpConfig,
 	connectOnly: boolean,
 ): Promise<void> {
-	const server = config.servers[entry.name];
-	if (server?.config === undefined || entry.connection.state !== "connected") return;
+	const serverConfig = config.servers[entry.name]?.config;
+	if (serverConfig === undefined || entry.connection.state !== "connected") return;
 	if (entry.isCurrent?.() === false) return;
 	if (entry.credentialsCurrent?.() === false) {
 		await entry.onCredentialsChanged?.();
@@ -82,12 +82,19 @@ export async function refreshMcpToolsOnListChanged(
 	if (connectOnly && entry.startupCatalogClaim?.ownsRegistration() === true) return;
 	try {
 		const registeredCatalog = entry.cachedCatalog;
-		if (entry.connection instanceof SharedMcpLease) {
-			const refreshed = await entry.connection.catalog();
-			if (!ownsCatalog()) return;
-			entry.cachedCatalog = refreshed;
-		}
-		const catalog = await collectToolCatalog(entry.name, entry.connection, server.config, {
+		const collect = () =>
+			collectServerCatalogForCache(
+				entry.connection,
+				serverConfig,
+				entry.generationHash ?? entry.configHash,
+				entry.credentialIdentity,
+			);
+		const lease = entry.connection instanceof SharedMcpLease ? entry.connection : undefined;
+		const refreshed = lease ? await lease.catalog() : connectOnly ? undefined : await collect();
+		if (!ownsCatalog()) return;
+		const catalog = await collectToolCatalog(entry.name, entry.connection, serverConfig, {
+			// Lease catalogs can be memoized. Only a private collection guarantees a live tools/list here.
+			listedTools: lease ? undefined : refreshed?.tools,
 			agentDir: entry.agentDir,
 			outputGuard: config.settings.outputGuard,
 		});
@@ -103,27 +110,21 @@ export async function refreshMcpToolsOnListChanged(
 							entry.name,
 							registeredCatalog,
 							entry.connection,
-							server.config.requestTimeoutMs,
+							serverConfig.requestTimeoutMs,
 							async () => {},
 						),
 					).map(({ name }) => name));
 		const diff = diffMcpToolNames(knownNames, newNames);
-		const identity = mcpRegistrationIdentity(catalog, entry.cachedCatalog);
+		const identity = mcpRegistrationIdentity(catalog, refreshed ?? registeredCatalog);
 		const initial = targets();
 		const stale = connectOnly ? initial.filter((target) => target.registeredIdentity() !== identity) : initial;
+		if (lease && refreshed) entry.cachedCatalog = refreshed;
 		if (stale.length > 0) {
-			// Registration reads entry.cachedCatalog. A shared lease refreshed it above; nothing else
-			// refreshes a non-shared connection's catalog after its startup connect (#2188).
-			if (!(entry.connection instanceof SharedMcpLease)) {
-				const refreshed = await collectServerCatalogForCache(
-					entry.connection,
-					server.config,
-					entry.generationHash ?? entry.configHash,
-					entry.credentialIdentity,
-				);
+			if (!lease) {
+				const next = refreshed ?? (await collect());
 				if (!ownsCatalog()) return;
-				entry.cachedCatalog = refreshed;
-				await writeMcpCachedServer(entry.agentDir, entry.name, refreshed, ownsCatalog);
+				entry.cachedCatalog = next;
+				await writeMcpCachedServer(entry.agentDir, entry.name, next, ownsCatalog);
 			}
 			if (!ownsCatalog()) return;
 			// Tombstone removed tools BEFORE re-registration so the subsequent

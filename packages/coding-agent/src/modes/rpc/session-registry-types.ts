@@ -6,6 +6,7 @@ import type { EventLoopSlicer } from "../../core/event-loop-slicer.ts";
 import type { HostMcpRegistry } from "../../core/extensions/builtin/mcp/host-registry.ts";
 import type { SessionContext, SessionKind } from "../../core/extensions/types.ts";
 import { EMPTY_SESSION_CONTEXT } from "../../core/extensions/types.ts";
+import { frozenPersona } from "../../core/session-persona.ts";
 import type { ThreadSettledBy } from "../../core/session-settled.ts";
 import type { SessionPathReservations } from "./host-reservations.ts";
 import type { PreparableRuntimeFactory } from "./host-warm.ts";
@@ -55,6 +56,8 @@ export interface RpcSessionEntry {
 	sessionPath?: string;
 	/** Canonical reservation key for path-opened sessions; matches the reservations set. */
 	reservationKey?: string;
+	/** The canonical key last resolved for the runtime's session file spelling (`followRunningSession`). */
+	sessionFileKey?: { readonly path: string; readonly key: string };
 	/** Key granted for the spelling this session was opened with; cleared once superseded. */
 	requestedPathKey?: string;
 	/** Current runtime cwd, which can change when a session is replaced. */
@@ -72,6 +75,8 @@ export interface RpcSessionEntry {
 	retainOnDisconnect?: boolean;
 	/** The session path this host's handover-parked record entry is keyed by; it follows a transcript switch. */
 	recordedPath?: string;
+	/** The listing fields that record entry was last written with; a change rewrites it (senpi#7609). */
+	recordedListing?: string;
 	/** Timestamp of the last routed command / observed activity; drives idle eviction. */
 	lastCommandAt: number;
 	/**
@@ -191,8 +196,19 @@ export interface RpcSessionRow {
 	activity: "running" | "idle";
 	/** senpi#7025: the auto-retry wait a running session sleeps through; absent when it is not waiting. */
 	waiting?: RetryWait;
+	hold?: import("./session-row-hold.ts").SessionRowHold;
 	/** The session's current model; absent while unknown (an opening session). */
 	model?: { provider: string; id: string };
+	/** `none`: a memory-only session (senpi#7567), never the user's conversation; a session list leaves it out. */
+	persistence?: "none";
+	/**
+	 * senpi#7609: a retained session parked on this endpoint and not loaded. Its row has no memory, presence or
+	 * generation; a command that brings work (an attach, a prompt) loads it under this handle first, a read does not.
+	 */
+	dormant?: true;
+	/** Dormant transcript times in ISO 8601: header timestamp when known, and file modification time. */
+	readonly createdAt?: string;
+	readonly updatedAt?: string;
 }
 
 export interface OpenRpcSession {
@@ -211,6 +227,7 @@ export function frozenProfile(profile: RpcSessionLaunchProfile): Readonly<RpcSes
 		...(profile.creationModel ? { creationModel: Object.freeze({ ...profile.creationModel }) } : {}),
 		...(profile.sessionContext ? { sessionContext: Object.freeze({ ...profile.sessionContext }) } : {}),
 		...(profile.sessionEnv ? { sessionEnv: Object.freeze({ ...profile.sessionEnv }) } : {}),
+		...(profile.persona ? { persona: frozenPersona(profile.persona) } : {}),
 		...(profile.retryFallback
 			? {
 					retryFallback: Object.freeze({
@@ -223,6 +240,9 @@ export function frozenProfile(profile: RpcSessionLaunchProfile): Readonly<RpcSes
 								]),
 							),
 						),
+						...(profile.retryFallback.modelConfigFallback === undefined
+							? {}
+							: { modelConfigFallback: profile.retryFallback.modelConfigFallback }),
 					}),
 				}
 			: {}),

@@ -2,7 +2,7 @@ import type { ScrollView } from "./components/scroll-view.ts";
 import { allocateStackSizes, visibleStackEntries } from "./components/stack.ts";
 import { getLayoutNode } from "./layout-node.ts";
 import { cropKittyImageLine, getKittyImageMetadata, isImageLine } from "./terminal-image.ts";
-import { type Component, CURSOR_MARKER, compositeTuiLine } from "./tui.ts";
+import { type Component, CURSOR_MARKER, compositeTuiLine, renderAtFrameRow } from "./tui.ts";
 import {
 	extractAnsiCode,
 	getActiveBackgroundAnsi,
@@ -57,6 +57,18 @@ interface LayoutContext {
 	primaryScrollView: ScrollView | undefined;
 }
 
+/** The frame {@link renderLayoutFrame} is laying out, while it runs. */
+let activeFrame: LayoutContext | undefined;
+
+/**
+ * Lines the frame being laid out already rendered for `component` at `width`. A stack rendering itself
+ * during layout (scroll content, intrinsic measurement) reuses them instead of rendering that child
+ * again. It only reads: the frame still paints the renders layout made, in the order it made them.
+ */
+export function layoutFrameLines(component: Component, width: number): string[] | undefined {
+	return activeFrame?.renderCache.get(component)?.get(width);
+}
+
 function intersect(a: LayoutRect, b: LayoutRect): LayoutRect {
 	const x = Math.max(a.x, b.x);
 	const y = Math.max(a.y, b.y);
@@ -65,7 +77,7 @@ function intersect(a: LayoutRect, b: LayoutRect): LayoutRect {
 	return { x, y, width: Math.max(0, right - x), height: Math.max(0, bottom - y) };
 }
 
-function renderCached(context: LayoutContext, component: Component, width: number): string[] {
+function renderCached(context: LayoutContext, component: Component, width: number, frameRow?: number): string[] {
 	const safeWidth = Math.max(1, Math.floor(width));
 	let widths = context.renderCache.get(component);
 	if (!widths) {
@@ -74,7 +86,7 @@ function renderCached(context: LayoutContext, component: Component, width: numbe
 	}
 	let lines = widths.get(safeWidth);
 	if (!lines) {
-		lines = component.render(safeWidth);
+		lines = renderAtFrameRow(component, safeWidth, frameRow);
 		widths.set(safeWidth, lines);
 	}
 	return lines;
@@ -136,6 +148,9 @@ function layoutComponent(
 	if (node.type === "scroll") {
 		const previousScrollTop = node.state.scrollTop;
 		const contentWidth = node.state.getContentWidth(safeWidth);
+		// A scroll view's content renders at frame row 0: a container inside it learns its own content row from
+		// `claimFrameRow`, and with the scroll view's `scrollTop` and `viewportHeight` it knows which of its rows show.
+		if (!getLayoutNode(node.component)) renderCached(context, node.component, contentWidth, 0);
 		const childBox = layoutComponent(
 			context,
 			node.component,
@@ -390,12 +405,19 @@ export function renderLayoutFrame(
 		requestRender,
 		primaryScrollView: undefined,
 	};
-	const rootBox = layoutComponent(context, root, 0, 0, safeWidth, safeHeight, {
-		x: 0,
-		y: 0,
-		width: safeWidth,
-		height: safeHeight,
-	});
+	const previousFrame = activeFrame;
+	activeFrame = context;
+	let rootBox: LayoutBox;
+	try {
+		rootBox = layoutComponent(context, root, 0, 0, safeWidth, safeHeight, {
+			x: 0,
+			y: 0,
+			width: safeWidth,
+			height: safeHeight,
+		});
+	} finally {
+		activeFrame = previousFrame;
+	}
 	const lines = Array.from({ length: safeHeight }, () => "");
 	paintBox(rootBox, lines, safeWidth);
 	return {

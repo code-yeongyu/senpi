@@ -2,42 +2,58 @@
  * HOW a supervisor leaves without ending work: the handoff drain (SIGUSR1 to its child, a soft grace
  * that never kills busy sessions), the watch that turns a lost public entry into a drain, and the win32
  * identity watchdog that notices a child gone without an exit event. Split out of `host-lifecycle.ts`,
- * which keeps the supervisor's orchestration (senpi#2566). Nothing here sends a terminating signal.
+ * which keeps the supervisor's orchestration (senpi#2566). Nothing here sends a terminating signal: a drain past
+ * its retirement deadline hands the generation to the supervisor's ordinary shutdown (senpi#8511).
  */
 import type { ChildProcess } from "node:child_process";
 import { readProcessStartTime } from "../../utils/process-identity.ts";
 import { type ChildPresenceProbe, HostChildIdentity, signalProvenChild } from "./host-child-identity.ts";
 import { type HostStopSender, recordHostCrash } from "./host-crash-record.ts";
 import type { HostGenerationPaths } from "./host-daemon-paths.ts";
-import { DEFAULT_HANDOFF_GRACE_MS, HANDOFF_GRACE_MS_ENV, parseIdleExitMs } from "./host-lifecycle-policy.ts";
-import { watchDrainRequest, writeDrainRequest, writeDrainWatch } from "./host-stop-intent.ts";
+import { handoffGraceMs, handoffRetireMs } from "./host-lifecycle-policy.ts";
+import { supervisorDrainRelayFile, watchDrainRequest, writeDrainRequest, writeDrainWatch } from "./host-stop-intent.ts";
 import { type SupersessionPointer, watchForSupersession } from "./host-supersession.ts";
 import { errorMessage, supervisorLog } from "./host-supervisor-log.ts";
 import type { SocketFileIdentity } from "./socket-ownership.ts";
 
+/**
+ * How a drain reaches the host child: `file` is its relay in the generation directory, `supervisorDir` the supervisor's
+ * own private directory, where the relay goes when the generation directory cannot take it.
+ */
+export interface SupervisorDrainRelay {
+	readonly file: string;
+	readonly sender: HostStopSender;
+	readonly supervisorDir?: string;
+}
+
 export class SupervisorDrain {
 	private draining = false;
 	private graceTimer: ReturnType<typeof setTimeout> | undefined;
+	private retireTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly child: ChildProcess;
 	private readonly shuttingDown: () => boolean;
 	private readonly beginStopping: () => void;
-	private readonly relay: { readonly file: string; readonly sender: HostStopSender } | undefined;
+	private readonly relay: SupervisorDrainRelay | undefined;
 	private readonly overdue: ((drainingForMs: number) => void) | undefined;
 	private readonly identity: ChildPresenceProbe;
+	private readonly retire: ((drainingForMs: number) => void) | undefined;
 
 	/**
 	 * `relay` is the child's drain-request file (host-stop-intent.ts): the one way to reach a child
 	 * on every platform. Without it the request is the POSIX signal alone. `overdue` hears every grace
-	 * period the child is still draining (senpi#7098). `identity` proves the pid before SIGUSR1 (senpi#7525).
+	 * period the child is still draining (senpi#7098). `identity` proves the pid before SIGUSR1 (senpi#7525). `retire`
+	 * hears the retirement deadline pass while the child still drains, once (senpi#8511).
 	 */
 	constructor(
 		child: ChildProcess,
 		shuttingDown: () => boolean,
 		beginStopping: () => void = () => {},
-		relay?: { readonly file: string; readonly sender: HostStopSender },
+		relay?: SupervisorDrainRelay,
 		overdue?: (drainingForMs: number) => void,
 		identity: ChildPresenceProbe = new HostChildIdentity(child.pid),
+		retire?: (drainingForMs: number) => void,
 	) {
+		this.retire = retire;
 		this.identity = identity;
 		this.child = child;
 		this.shuttingDown = shuttingDown;
@@ -60,8 +76,9 @@ export class SupervisorDrain {
 		this.draining = true;
 		this.beginStopping();
 		supervisorLog("draining into the next generation");
-		const graceMs = parseIdleExitMs(process.env[HANDOFF_GRACE_MS_ENV]) ?? DEFAULT_HANDOFF_GRACE_MS;
+		const graceMs = handoffGraceMs(process.env);
 		this.armGrace(graceMs, graceMs);
+		this.armRetirement(handoffRetireMs(process.env));
 		// The listening handle is deliberately NOT closed: libuv unlinks a pipe's bound NAME when it
 		// closes, and after a handoff that name is the successor's entry. Nothing can reach this
 		// listener by path any more (the rename moved the name), and the accept guard turns away
@@ -72,6 +89,23 @@ export class SupervisorDrain {
 
 	stop(): void {
 		if (this.graceTimer) clearTimeout(this.graceTimer);
+		if (this.retireTimer) clearTimeout(this.retireTimer);
+	}
+
+	/**
+	 * An overdue drain is not a resting state: a predecessor whose child cannot settle (stalled, wedged, or never told)
+	 * would otherwise hold every session beside its successor indefinitely (21 h measured, senpi#8511).
+	 */
+	private armRetirement(retireMs: number): void {
+		if (this.retire === undefined) return;
+		const retire = this.retire;
+		this.retireTimer = setTimeout(() => {
+			const { child } = this;
+			if (this.shuttingDown() || child.exitCode !== null || child.signalCode !== null) return;
+			supervisorLog(JSON.stringify({ event: "handoff_retire_deadline", drainingForMs: retireMs }));
+			retire(retireMs);
+		}, retireMs);
+		this.retireTimer.unref();
 	}
 
 	/** Every expiry while the child still runs is reported and re-asks for a drain; nothing is ever cut short. */
@@ -106,15 +140,34 @@ export class SupervisorDrain {
 	private requestChildDrain(): void {
 		const { child, relay } = this;
 		if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-		if (relay) {
-			void writeDrainRequest(relay.file, { sender: relay.sender, reason: "supervisor_drain" }).catch((cause) => {
-				supervisorLog(`could not relay the drain to the host: ${errorMessage(cause)}`);
-			});
-		}
-		// win32 has no SIGUSR1; on POSIX it stays the immediate wake ahead of the next poll of the relay.
+		const relayed = relay ? relayDrain(relay) : Promise.resolve();
+		// win32 has no SIGUSR1; on POSIX it stays the immediate wake ahead of the next poll of the relay. It follows the
+		// relay it announces: a host ignores a SIGUSR1 that no relayed request backs (senpi#7044).
 		if (process.platform === "win32") return;
-		void signalProvenChild(child, this.identity, "SIGUSR1");
+		void relayed.then(() => {
+			if (child.exitCode === null && child.signalCode === null)
+				void signalProvenChild(child, this.identity, "SIGUSR1");
+		});
 	}
+}
+
+/**
+ * Writes the relay where the child reads it. The signal that follows only wakes the child to read a relay, so a
+ * generation directory that cannot take it (removed, read-only, full) must not strand the drain: the same request then
+ * goes into the supervisor's own directory, which the child reads on that wake. Only POSIX has the wake.
+ */
+async function relayDrain(relay: SupervisorDrainRelay): Promise<void> {
+	const request = { sender: relay.sender, reason: "supervisor_drain" };
+	try {
+		await writeDrainRequest(relay.file, request);
+		return;
+	} catch (cause) {
+		supervisorLog(`could not relay the drain to the host: ${errorMessage(cause)}`);
+	}
+	if (relay.supervisorDir === undefined || process.platform === "win32") return;
+	await writeDrainRequest(supervisorDrainRelayFile(relay.supervisorDir), request).catch((cause: unknown) => {
+		supervisorLog(`could not relay the drain through the supervisor's own directory either: ${errorMessage(cause)}`);
+	});
 }
 
 /** The alarm a drain past its grace leaves beside the generation's crash records, which host alarms read. */
@@ -131,6 +184,11 @@ export function recordDrainOverdue(daemonDir: string, generation: string, draini
  * Losing the public entry IS a drain request: nothing can reach this supervisor by path any more, and
  * the handoff that replaced it may never have signalled (#1893). A name that was deleted rather than
  * taken over is the same loss with nobody serving the path (#1961).
+ *
+ * Except into an older engine (senpi#7044): a generation that took the name and ANSWERS with an engine older than
+ * this one, or one it cannot order, is not handed this generation's sessions by the loss alone. It keeps serving the
+ * connections it holds and drains only when asked: its admitted handoff (an operator's downgrade among them), or an
+ * operator's `host stop --drain`. A replacer that does not answer is still the #1893 shape and drains as before.
  */
 export function drainOnPublicSocketLoss(
 	path: string,
@@ -141,16 +199,39 @@ export function drainOnPublicSocketLoss(
 	pointer?: SupersessionPointer,
 ): () => void {
 	return watchForSupersession({ path, identity, settled, ...(pointer && { pointer }) }, (loss) => {
+		if (loss === "absent") {
+			supervisorLog("the public socket entry is gone; nothing can reach this generation; draining");
+			drain.drain();
+			return;
+		}
 		// A REPLACED entry names a live replacer: the registration and settings this generation
 		// would release on its way out belong to that replacer now (#2536).
-		if (loss === "replaced") onReplaced();
-		supervisorLog(
-			loss === "absent"
-				? "the public socket entry is gone; nothing can reach this generation; draining"
-				: "another generation owns the public socket; draining this one",
-		);
-		drain.drain();
+		onReplaced();
+		void replacerDowngrade(path).then((detail) => {
+			if (detail !== undefined) {
+				supervisorLog(
+					`another generation owns the public socket but ${detail}; still serving this generation's connections (it drains for an admitted handoff or host stop --drain)`,
+				);
+				return;
+			}
+			supervisorLog("another generation owns the public socket; draining this one");
+			drain.drain();
+		});
 	});
+}
+
+/**
+ * Why this generation must not drain into whoever now answers at `path`, or `undefined`. The socket client is loaded
+ * here, on a lost entry only (rpc `AGENTS.md`); a check that fails to run is no evidence and drains as before.
+ */
+async function replacerDowngrade(path: string): Promise<string | undefined> {
+	try {
+		const { readPublicSocketOwner, replacerDowngradeDetail } = await import("./host-public-owner.ts");
+		return replacerDowngradeDetail(await readPublicSocketOwner(path));
+	} catch (cause) {
+		supervisorLog(`could not read the engine of the generation that took the public socket: ${errorMessage(cause)}`);
+		return undefined;
+	}
 }
 
 const CHILD_IDENTITY_TICK_MS = 500;

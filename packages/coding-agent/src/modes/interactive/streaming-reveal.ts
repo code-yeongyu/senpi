@@ -15,6 +15,14 @@ export * from "./streaming-reveal-pacing.ts";
 
 type StreamingRevealComponent = Pick<AssistantMessageComponent, "updateContent">;
 
+/** A head with a toolCall block is written in full instead of paced. */
+function hasToolCall(message: AssistantMessage): boolean {
+	for (let index = 0; index < message.content.length; index++) {
+		if (message.content[index]?.type === "toolCall") return true;
+	}
+	return false;
+}
+
 export type StreamingRevealControllerOptions = {
 	readonly getSmoothStreaming: () => boolean;
 	readonly getSmoothStreamingFps: () => number;
@@ -55,20 +63,30 @@ export class StreamingRevealController {
 		this.#component = component;
 		this.#target = message;
 		this.#hideThinkingBlock = this.#getHideThinkingBlock();
-		if (this.#visibleUnits(message) > 0) {
+		const total = this.#visibleUnits(message);
+		if (total > 0) {
 			const now = performance.now();
 			this.#firstBufferedAt = now;
 			this.#lastTargetAt = now;
 		}
-		this.#applyTarget();
+		this.#applyTarget(total);
 	}
 
 	setTarget(message: AssistantMessage): void {
 		const now = performance.now();
-		const previousUnits = this.#target ? this.#visibleUnits(this.#target) : 0;
+		const previous = this.#target;
+		const previousHide = this.#hideThinkingBlock;
+		// Between deltas both heads usually hold the provider's live content array: the previous head then counts the
+		// blocks this one counts, so it takes this count instead of counting them first.
+		const sharesContent = previous !== undefined && previous.content === message.content;
+		let previousUnits = previous !== undefined && !sharesContent ? this.#visibleUnits(previous) : 0;
 		this.#target = message;
 		this.#hideThinkingBlock = this.#getHideThinkingBlock();
 		const total = this.#visibleUnits(message);
+		if (sharesContent) {
+			previousUnits =
+				previousHide === this.#hideThinkingBlock ? total : countVisibleUnits(message, previousHide, this.#countOf);
+		}
 		const appended = Math.max(0, total - previousUnits);
 		if (appended > 0) {
 			if (this.#firstBufferedAt === undefined) this.#firstBufferedAt = now;
@@ -77,14 +95,15 @@ export class StreamingRevealController {
 			}
 			this.#lastTargetAt = now;
 		}
-		if (this.#component) this.#applyTarget();
+		if (this.#component) this.#applyTarget(total);
 	}
 
 	resyncVisibility(): void {
 		if (!this.#target || !this.#component) return;
 		this.#hideThinkingBlock = this.#getHideThinkingBlock();
-		this.#revealed = Math.min(this.#revealed, this.#visibleUnits(this.#target));
-		this.#applyTarget();
+		const total = this.#visibleUnits(this.#target);
+		this.#revealed = Math.min(this.#revealed, total);
+		this.#applyTarget(total);
 	}
 
 	/**
@@ -96,7 +115,7 @@ export class StreamingRevealController {
 	 */
 	isPacingHead(message: AssistantMessage): boolean {
 		if (!this.#target || !this.#component) return false;
-		return this.#getSmoothStreaming() && !message.content.some((block) => block.type === "toolCall");
+		return this.#getSmoothStreaming() && !hasToolCall(message);
 	}
 
 	stop(): void {
@@ -112,12 +131,12 @@ export class StreamingRevealController {
 		this.#stepCarry = 0;
 	}
 
-	#applyTarget(): void {
+	/** `total` is the target's visible units, which every caller has just counted. */
+	#applyTarget(total: number): void {
 		const target = this.#target;
 		const component = this.#component;
 		if (!target || !component) return;
-		const total = this.#visibleUnits(target);
-		if (!this.#getSmoothStreaming() || target.content.some((block) => block.type === "toolCall")) {
+		if (!this.#getSmoothStreaming() || hasToolCall(target)) {
 			this.#revealed = total;
 			this.#stepCarry = 0;
 			this.#stopTimer();

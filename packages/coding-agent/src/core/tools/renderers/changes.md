@@ -1,5 +1,43 @@
 # core/tools/renderers changes
 
+## 2026-12-16 - Edit and write cards keep unchanged rendered text across rebuilds (senpi#8802)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/renderers/edit.ts`: the call component keeps its header, spacer and body components. A rebuild re-attaches children only when the layout changes, sets the body text only when it changed, and renders the diff again only when the diff, file path, renderer theme or active theme changed (`bodyInputs`).
+- `packages/coding-agent/src/core/tools/renderers/write.ts`: complete arguments no longer rebuild the streaming highlight cache, which the diff view never read, so each rebuild highlighted the whole file for nothing. The streaming cache records the active theme it was built with and is rebuilt when another theme is active. Before, a theme switch while the card streamed left the lines highlighted so far in the old colors. While arguments stream, the 50-line block prefix is highlighted again only when the delta reached into it or when the prefix has not been highlighted as a block since the cache was built (`prefixHighlighted`).
+
+### Why
+
+- An expand toggle rebuilt every card from scratch: the edit body was rendered again (word diffs on every paired line) and re-wrapped, and a write card re-highlighted its first 50 lines on every streamed delta. On doriterm#3866's 137-line fixture (33 interleaved rounds against main, medians), the whole card lifecycle cost 36-44% less CPU for edit and 60-66% less for write, and a write card's streamed delta 477 -> 79 us collapsed and 1,121 -> 372 us expanded at 80 columns. Frames are byte-identical, except a write card whose theme switches while it streams: it now renders like a freshly built card, where it kept stale colors before.
+
+### Why an extension could not handle it
+
+- The edit and write cards are the core tools' renderers.
+
+### Expected merge conflict zones
+
+- MEDIUM: `EditCallRenderComponent`, `createEditCallRenderComponent`, the new `showChildren` and `buildEditCallComponent` in `renderers/edit.ts`.
+- LOW: the theme import, `WriteStreamCache`, `refreshWriteHighlightPrefix`, `buildWriteStreamCache`, `updateWriteStreamCache` and the start of `renderCall` in `renderers/write.ts`.
+
+## 2026-12-03 - grep renderer leads an incomplete search with INCOMPLETE (senpi#7252, senpi#8031)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/renderers/grep.ts`: a result with status `partial` starts with the shared `incompleteHeadline` from `grep/format.ts` (why, files searched out of the candidate total, how to continue) instead of "No matches found in searched portion"; a complete search resumed with `resume` and no matches reads "No matches found after <cursor>".
+
+### Why
+
+- A timed-out grep looked like a no-match answer, so readers concluded the pattern was absent when most of the tree was never searched.
+
+### Why an extension could not handle it
+
+- The grep tool and its renderer are core tools; the renderer must show the same first line the model receives from the tool.
+
+### Expected merge conflict zones
+
+- LOW: `noMatchText` and the start of `formatGroupedResult` in `renderers/grep.ts`.
+
 ## 2026-11-15 - Renderers follow the moved bash throttle and edit preview (senpi#6740)
 
 ### What changed

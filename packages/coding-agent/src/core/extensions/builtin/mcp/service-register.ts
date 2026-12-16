@@ -7,13 +7,33 @@ import type { McpSessionRegistration } from "./expose/session.ts";
 import { registerDirectMcpTools } from "./expose/session.ts";
 import { ensureMcpToolCallConnection } from "./health.ts";
 import { createMcpInvocationResolver } from "./invocation.ts";
+import type { McpToolsRefreshTarget } from "./service-tools-changed.ts";
 import type { McpConnectionEntry } from "./service-types.ts";
 import type { McpRequestOrigin } from "./request-origin.ts";
 import { connectAndRefreshMcpCatalog, prepareMcpAuthentication } from "./startup-race.ts";
 
 type McpToolRegistrar = Pick<ExtensionAPI, "getActiveTools" | "setActiveTools" | "registerTool">;
 
+/** Reuse definitions only within this binding and only for a server change.
+ * Read the registration at publish time so concurrent changes see the newest definitions. */
+export function mcpRefreshTarget(
+	binding: {
+		readonly pi: McpToolRegistrar;
+		readonly registeredIdentities: ReadonlyMap<string, string>;
+		readonly registration: McpSessionRegistration | undefined;
+	},
+	entry: McpConnectionEntry,
+	publish: (previous: McpSessionRegistration | undefined) => Promise<void>,
+): McpToolsRefreshTarget {
+	return {
+		pi: binding.pi,
+		registeredIdentity: () => binding.registeredIdentities.get(entry.key),
+		register: () => publish(binding.registration),
+	};
+}
+
 export interface McpServiceDirectToolRegistrationOptions {
+	readonly previous?: McpSessionRegistration;
 	readonly requestOrigin?: (
 		entry: McpConnectionEntry,
 		caller?: { readonly sessionManager?: object },
@@ -123,6 +143,6 @@ export async function registerMcpServiceDirectTools(
 			};
 		}),
 		toolSearchService,
-		{ refreshActiveSetWhenEmpty: options.refreshActiveSetWhenEmpty },
+		{ refreshActiveSetWhenEmpty: options.refreshActiveSetWhenEmpty, previous: options.previous },
 	);
 }
