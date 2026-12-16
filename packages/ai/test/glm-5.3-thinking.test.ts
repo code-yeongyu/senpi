@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getModel, streamSimple } from "../src/compat.ts";
 import type { Model } from "../src/types.ts";
+import { catalogModel } from "./catalog-model.ts";
 
 type Glm53Variant = "glm-5.3-flash";
 
@@ -57,6 +58,10 @@ function glm53OnZai(id = "glm-5.3"): Model<"openai-completions"> {
 		maxTokens: 131_072,
 		compat: { thinkingFormat: "zai", supportsReasoningEffort: true, maxTokensField: "max_tokens" },
 	};
+}
+
+function glm54OnZai(): Model<"openai-completions"> {
+	return { ...glm53OnZai("glm-5.4"), name: "GLM-5.4" };
 }
 
 async function captureParams(
@@ -127,4 +132,27 @@ describe("GLM 5.3 openai-completions reasoning effort", () => {
 			expect(params.reasoning_effort).toBeUndefined();
 		},
 	);
+
+	it("keeps thinking enabled for glm-5.4 even when no reasoning effort is set", async () => {
+		const params = await captureParams(glm54OnZai());
+		expect(params.thinking?.type).toBe("enabled");
+	});
+
+	it("maps glm-5.4 low effort through the zai thinking-level map (not raw)", async () => {
+		const params = await captureParams(glm54OnZai(), "low");
+		expect(params.reasoning_effort).toBe("high");
+	});
+
+	it("maps catalog glm-5.4 effort through its shipped thinking-level map", async () => {
+		const model = catalogModel(
+			"zai",
+			"openai-completions",
+			(candidate) => candidate.id.startsWith("glm-5.4") && candidate.thinkingLevelMap !== undefined,
+			"a glm-5.4 row that ships a thinking-level map",
+		);
+		const low = await captureParams(model, "low");
+		const high = await captureParams(model, "high");
+		expect(low.reasoning_effort).toBe("low");
+		expect(high.reasoning_effort).toBe("high");
+	});
 });
