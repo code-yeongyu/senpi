@@ -222,6 +222,7 @@ export function createCoreEditToolDefinition(
 					await ops.access(absolutePath);
 				} catch (error: unknown) {
 					throwIfAborted();
+					if (error instanceof Error && "code" in error && error.code === "policy_denied") throw error;
 					// A filesystem that did not answer says so in its message, which its io_error code alone would hide (senpi#6736).
 					const errorMessage =
 						error instanceof Error && error.name === "FilesystemNotAnsweringError"
