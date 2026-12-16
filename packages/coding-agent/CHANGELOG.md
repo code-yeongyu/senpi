@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.16-2] - 2026-12-16
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- A global or project `settings.json` that fails to parse no longer silently drops its permission rules (deny rules included): the permission system refuses every tool call and names the file, line and column and how to fix it ([#6556](https://github.com/code-yeongyu/senpi/issues/6556), [#2624](https://github.com/code-yeongyu/senpi/issues/2624))
 
 ### Removed
 
