@@ -1,19 +1,18 @@
 // senpi#6736: a macOS privacy-protected folder (a screenshot's TemporaryItems staging folder) held a `read` for ~30
 // minutes before EPERM, and the session made no progress meanwhile. A FIFO with no writer holds a real open(2) on a
-// filesystem-pool thread the same way, so the tools run against the real filesystem with no module mocks.
+// filesystem-pool thread the same way, so the bounded open runs against the real filesystem with no module mocks.
+// The file tools refuse a FIFO before opening it (senpi#2888, covered by issue-2888-non-regular-file-targets), so
+// the held open is driven through `openAnswered`, the bounded open every file tool goes through.
 //
-// The answer deadline is the behavior under test, so it runs on the real clock: a call fans out bounded lookups
-// (path canonicalization, identity-file checks) before the held open, and a faked clock cannot tell a lookup whose
-// answer is still in flight on the pool from the one the OS holds.
+// The answer deadline is the behavior under test, so it runs on the real clock: a faked clock cannot tell a lookup
+// whose answer is still in flight on the pool from the one the OS holds.
 import { execFileSync } from "node:child_process";
 import { constants, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { open, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createEditTool } from "../../../src/core/tools/edit.ts";
-import { createReadTool } from "../../../src/core/tools/read.ts";
-import { createWriteTool } from "../../../src/core/tools/write.ts";
+import { FILESYSTEM_ANSWER_DEADLINE_MS, openAnswered } from "@code-yeongyu/senpi-machine-ops";
 
 /** The issue's bound: a lookup the OS does not answer fails the call in seconds, not minutes. */
 const ANSWER_BOUND_MS = 10_000;
@@ -58,18 +57,13 @@ function track(call: Promise<unknown>): {
 	return outcome;
 }
 
-describe.skipIf(process.platform === "win32")("senpi#6736: a file tool whose open the OS never answers", () => {
-	it.each([
-		["read", () => createReadTool(root).execute("call-read", { path: held })],
-		["write", () => createWriteTool(root).execute("call-write", { path: held, content: "x" })],
-		[
-			"edit",
-			() => createEditTool(root).execute("call-edit", { path: held, edits: [{ oldText: "a", newText: "b" }] }),
-		],
-	] as const)("%s fails within the bound while the session loop keeps running", async (_tool, run) => {
-		// when: the tool reaches the open the OS holds
+describe.skipIf(process.platform === "win32")("senpi#6736: a file open the OS never answers", () => {
+	it("fails within the bound while the session loop keeps running", async () => {
+		expect(FILESYSTEM_ANSWER_DEADLINE_MS).toBeLessThan(ANSWER_BOUND_MS);
+
+		// when: the open reaches a FIFO with no writer, which the OS holds
 		const started = performance.now();
-		const outcome = track(run());
+		const outcome = track(openAnswered(held, constants.O_RDONLY));
 
 		// then: the loop serves other work while the call waits (an unrelated file read completes)
 		expect(await readFile(join(root, "elsewhere.txt"), "utf8")).toBe("still readable");
