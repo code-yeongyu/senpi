@@ -25,7 +25,14 @@ test("the test runner keeps home and XDG writes out of the caller's profile (#86
 				writeFileSync(join(dir, "synthetic-config.json"), "{}");
 			}
 		`, parent, ...keys], {
-			env: { ...process.env, ...Object.fromEntries(keys.map((key) => [key, parent])) },
+			// The nested runner's CI temp guard must not count concurrent sibling tests' scratch files.
+			env: {
+				...process.env,
+				...Object.fromEntries(keys.map((key) => [key, parent])),
+				TMPDIR: parent,
+				TEMP: parent,
+				TMP: parent,
+			},
 			encoding: "utf8",
 		});
 		assert.equal(child.status, 0, child.stderr);
