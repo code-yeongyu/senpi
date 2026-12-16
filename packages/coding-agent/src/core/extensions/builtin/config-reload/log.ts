@@ -50,8 +50,7 @@ export interface ConfigReloadLogDetails {
 
 export interface ConfigReloadLogStatus {
 	written: boolean;
-	/** True while the sink is paused for the retry window after a write failure (senpi#2981); it recovers on its own. */
-	paused: boolean;
+	disabled: boolean;
 }
 
 export interface ConfigReloadLogger {
@@ -90,13 +89,13 @@ export function createConfigReloadLogger(
 		event: Event,
 		details: ConfigReloadLogDetails[Event],
 	): ConfigReloadLogStatus {
-		if (Date.now() < retryAt) return { written: false, paused: true };
+		if (Date.now() < retryAt) return { written: false, disabled: true };
 		try {
 			writeLine(filePath, JSON.stringify(formatEntry(level, event, details)), maxBytes);
-			return { written: true, paused: false };
+			return { written: true, disabled: false };
 		} catch {
 			retryAt = Date.now() + LOG_SINK_RETRY_MS;
-			return { written: false, paused: true };
+			return { written: false, disabled: true };
 		}
 	}
 
