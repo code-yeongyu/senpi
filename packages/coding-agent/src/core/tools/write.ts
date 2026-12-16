@@ -1,5 +1,5 @@
 import { dirname } from "node:path";
-import { FilesystemNotAnsweringError, openAnswered } from "@code-yeongyu/senpi-machine-ops";
+import { FilesystemNotAnsweringError, MachineOpError, readToolText } from "@code-yeongyu/senpi-machine-ops";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { ToolDefinition } from "../extensions/types.ts";
 import { createLocalSyntaxChecker } from "./bun-syntax-check.ts";
@@ -21,14 +21,10 @@ export interface WriteToolOptions extends Pick<CoreWriteToolOptions, "operations
 
 async function readLocalWriteBaseline(absolutePath: string): Promise<WriteBaseline> {
 	try {
-		const handle = await openAnswered(absolutePath, "r");
-		try {
-			return { kind: "present", content: await handle.readFile("utf-8") };
-		} finally {
-			await handle.close();
-		}
+		return { kind: "present", content: await readToolText(absolutePath) };
 	} catch (error) {
-		// A filesystem that does not answer fails the write now instead of again on the write itself (senpi#6736).
+		// A refused identity file and a filesystem that does not answer both fail the write now (senpi#6736).
+		if (error instanceof MachineOpError && error.code === "policy_denied") throw error;
 		if (error instanceof FilesystemNotAnsweringError) throw error;
 		if (error instanceof Error && "code" in error && error.code === "ENOENT") return { kind: "missing" };
 		if (error instanceof Error) return { kind: "unavailable" };
