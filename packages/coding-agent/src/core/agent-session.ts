@@ -36,6 +36,7 @@ import type {
 	InternalAgentChannel,
 	PreparedAgentToolCall,
 	PrepareNextTurnContext,
+	StreamFn,
 	ThinkingLevel,
 } from "@earendil-works/pi-agent-core";
 import {
@@ -5288,7 +5289,8 @@ export class AgentSession {
 								},
 							],
 						},
-						{ maxTokens: 1, signal, cwd: this._cwd },
+						// A policy that refuses the provider refuses its probe too (senpi#8465).
+						{ maxTokens: 1, signal, cwd: this._cwd, onPayload: this.agent.onPayload },
 					);
 					const ok = result.stopReason !== "error" && result.stopReason !== "aborted";
 					if (!ok && result.stopReason === "error" && admission.kind === "probe") {
@@ -8061,6 +8063,24 @@ export class AgentSession {
 		this._sessionTitleAbortController?.abort();
 		this._sessionTitleAbortController = undefined;
 	}
+
+	/**
+	 * The session's stream function for requests made outside the loop (compaction and branch summaries). The loop adds
+	 * `before_provider_request` per request; these calls run the caller's payload edit (the summary's server-search strip)
+	 * and then the session's hook, so a policy that refuses a provider refuses the summary of the whole conversation too
+	 * (senpi#8465).
+	 */
+	private readonly _streamWithProviderRequestHook: StreamFn = (model, context, options) => {
+		const callerPayload = options?.onPayload;
+		const sessionPayload = this.agent.onPayload;
+		return this.agent.streamFunction(model, context, {
+			...options,
+			onPayload: async (payload, payloadModel, request) => {
+				const edited = (await callerPayload?.(payload, payloadModel, request)) ?? payload;
+				return (await sessionPayload?.(edited, payloadModel, request)) ?? edited;
+			},
+		});
+	};
 
 	private _buildSessionTitleBaseOptions(): SimpleStreamOptions {
 		return {
@@ -12075,8 +12095,8 @@ export class AgentSession {
 					sourceContext,
 					turnPrefixSourceContext,
 					requestOptions: {
+						// The session's payload hook is added by `_streamWithProviderRequestHook`.
 						sessionId: this.agent.sessionId,
-						onPayload: this.agent.onPayload,
 						onResponse: this.agent.onResponse,
 						transport: this.agent.transport,
 						thinkingBudgets: this.agent.thinkingBudgets,
@@ -12096,7 +12116,7 @@ export class AgentSession {
 			extraBody,
 			// The routed thinking level under a virtual selection, the session's otherwise.
 			thinkingLevel,
-			this.agent.streamFunction,
+			this._streamWithProviderRequestHook,
 			env,
 			this.agent.transformContext,
 			this.settingsManager.getRetrySettings(),
@@ -16249,7 +16269,7 @@ export class AgentSession {
 					customInstructions,
 					replaceInstructions,
 					reserveTokens: branchSummarySettings.reserveTokens,
-					streamFn: this.agent.streamFunction,
+					streamFn: this._streamWithProviderRequestHook,
 					retry: this.settingsManager.getRetrySettings(),
 					callbacks: this._summarizationRetryCallbacks({
 						source: "branchSummary",
