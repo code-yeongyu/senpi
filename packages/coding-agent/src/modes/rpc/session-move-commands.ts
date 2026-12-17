@@ -24,7 +24,7 @@ import { revokeImportedMove } from "../../core/session-move/revoke.ts";
 import { orderedRealPath, realSessionPath } from "../../core/session-move/session-lock.ts";
 import { normalizePath, resolvePath } from "../../utils/paths.ts";
 import type { RpcResponse } from "./rpc-types.ts";
-import { landedWhenFenced, statusAnswer, statusFile } from "./session-move-landed.ts";
+import { landedWhenFenced, statusAnswer, statusFile, wireAnswer } from "./session-move-landed.ts";
 import {
 	MOVE_INLINE_MAX_FILES,
 	RPC_ERROR_INVALID_MOVE_REQUEST,
@@ -104,7 +104,7 @@ function refusalDetail(cause: unknown, op: MoveRequest["op"]): string {
 }
 
 const wireRecord = (record: MoveRecord): RpcMoveRecord =>
-	record.state === "ready" ? { state: "ready", expires_at: record.expiresAt } : record;
+	record.state === "ready" ? { state: "ready", expires_at: record.expiresAt } : wireAnswer(record);
 
 export async function moveSession(
 	port: MoveSessionPort,
