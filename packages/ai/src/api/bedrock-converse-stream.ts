@@ -32,7 +32,7 @@ import type {
 	Api,
 	AssistantMessage,
 	CacheRetention,
-	ImageContent,
+	InputContent,
 	JsonObject,
 	JsonValue,
 	Model,
@@ -64,7 +64,7 @@ import {
 } from "../utils/prompt-cache-ttl.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
-import { getSystemMessageText } from "../utils/text.ts";
+import { getSystemMessageText, textOrImage } from "../utils/text.ts";
 import { normalizeToolCallId } from "../utils/tool-call-id.ts";
 import { normalizeToolParametersForObjectRoot } from "../utils/tool-schema-compat.ts";
 import {
@@ -971,9 +971,9 @@ function sanitizeBedrockDocument(value: JsonValue): DocumentType {
 	return value;
 }
 
-function convertToolResultContent(content: (TextContent | ImageContent)[]): ToolResultContentBlock[] {
+function convertToolResultContent(content: InputContent[]): ToolResultContentBlock[] {
 	const result: ToolResultContentBlock[] = [];
-	for (const c of content) {
+	for (const c of content.map(textOrImage)) {
 		if (c.type === "image") {
 			result.push({ image: createImageBlock(c.mimeType, c.data) });
 		} else {
