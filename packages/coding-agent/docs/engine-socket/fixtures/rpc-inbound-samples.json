@@ -1,9 +1,9 @@
 {
 	"methodClassesVersion": 1,
-	"methodClassesDigest": "d9d87f7763dec19dcb56b7c5903e959897d6e3253b380d994ca376d12eac5907",
+	"methodClassesDigest": "25d1e59c893d995a9df8825ccfdf1aa0ac4dac38005fc10cca40e673612f70c1",
 	"sampleId": "00000000-0000-7000-8000-000000000000",
 	"samplePathRoot": "/nonexistent/senpi-rpc-inbound-sample",
-	"methodCount": 143,
+	"methodCount": 144,
 	"methods": [
 		{
 			"method": "abort",
@@ -693,6 +693,21 @@
 			"connectionLocal": false,
 			"sample": {
 				"type": "get_tree"
+			}
+		},
+		{
+			"method": "hand_link",
+			"class": "hand_link",
+			"sampleClass": "hand_link",
+			"connectionLocal": false,
+			"sample": {
+				"type": "hand_link",
+				"session": "00000000-0000-7000-8000-000000000000",
+				"loop": {
+					"id": "00000000-0000-7000-8000-000000000000",
+					"generation": 1
+				},
+				"packets": []
 			}
 		},
 		{

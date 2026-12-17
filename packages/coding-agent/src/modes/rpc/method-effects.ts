@@ -96,6 +96,8 @@ export const RPC_METHOD_EFFECT = {
 	set_telemetry_consent: "other",
 	attach_session: "other",
 	select_hand: "other",
+	// R3 tool-relay mode: one relayed packet batch runs tool calls on this machine's hand, never a model turn here.
+	hand_link: "other",
 	bash: "new_work",
 	abort_bash: "other",
 	record_bash_result: "other",

@@ -62,26 +62,35 @@ export interface GrantVerifier {
 /**
  * Whose calls an executor runs: its own device's (`self`: fused and split-local, no grant needed, 0009), one
  * authenticated peer's, every call checked by `verifier` (required, so a peer link without a verifier cannot be built),
- * or one `device` the hand's local endpoint authenticated by its signed device key (senpi#5924): the endpoint's
+ * one `device` the hand's local endpoint authenticated by its signed device key (senpi#5924): the endpoint's
  * owner-only boundary admitted the carrier, so no grant is checked, and the epoch fence keys its calls by `device`,
- * never by an identity a frame names.
+ * never by an identity a frame names; or one `relayed` peer's: the relay authenticated it and decides its grant on
+ * every delivery (each R3 `hand_link` batch gets the full verdict), so the hand checks no snapshot of its own and
+ * fences by `peer`.
  */
 export type HandAuthority =
 	| { readonly kind: "self" }
 	| { readonly kind: "device"; readonly device: string }
-	| { readonly kind: "peer"; readonly peer: string; readonly verifier: GrantVerifier };
+	| { readonly kind: "peer"; readonly peer: string; readonly verifier: GrantVerifier }
+	| { readonly kind: "relayed"; readonly peer: string };
 
-/** The root a call may open its scope on, or why it is refused; a self or device link keeps the call's root as given. */
+/** The root a call may open its scope on, or why it is refused; a self, device or relayed link keeps the call's root. */
 export function authorize(authority: HandAuthority, scopeRoot: string): GrantVerdict {
-	return authority.kind === "peer"
-		? authority.verifier.verify(authority.peer, scopeRoot)
-		: { ok: true, root: scopeRoot };
+	switch (authority.kind) {
+		case "self":
+		case "device":
+		case "relayed":
+			return { ok: true, root: scopeRoot };
+		case "peer":
+			return authority.verifier.verify(authority.peer, scopeRoot);
+	}
 }
 
 /** The sender the epoch fence sees for every frame of a link with this authority. */
 export function fenceSender(authority: HandAuthority, self: string): string {
 	switch (authority.kind) {
 		case "peer":
+		case "relayed":
 			return authority.peer;
 		case "device":
 			return authority.device;

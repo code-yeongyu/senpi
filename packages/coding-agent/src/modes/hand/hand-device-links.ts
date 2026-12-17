@@ -14,25 +14,19 @@
 import {
 	createHandWakeLink,
 	createReliableTransport,
-	createRemoteExecutor,
 	HAND_WAKE_LANE,
 	type HandEpochFence,
 	type HandWakeLink,
-	type RemoteExecutor,
-	serveLoopHooks,
-	type Transport,
 	type TransportSide,
 	type WakeOutbox,
 } from "@earendil-works/pi-agent-core";
 import type { createLooplessHand } from "../rpc/remote-executor-scope.ts";
 import type { HandCarrierIdentity, HandDevice } from "./hand-device-auth.ts";
+import { createHandEndpoint, type HandEndpoint, splitLanes } from "./hand-endpoint.ts";
 import type { CarrierBinding, CarrierSide } from "./socket-carrier.ts";
 
-type FrameHandler = Parameters<Transport["onFrame"]>[0];
 type CarrierConnection = Parameters<TransportSide["attached"]>[0];
 
-/** The lane the loop hooks of a hand's scopes travel on; every other lane is the remote executor's. */
-const HAND_LOOP_HOOK_LANE = "loop-hooks";
 /** The most devices a hand keeps a parked transport for; the device it serves now is never counted or evicted. */
 export const MAX_PARKED_HAND_DEVICES = 8;
 /**
@@ -69,8 +63,7 @@ interface HeldTransport {
 
 interface Served extends ServingDevice {
 	readonly held: HeldTransport;
-	readonly executor: RemoteExecutor;
-	readonly loopHooks: { close(): unknown };
+	readonly endpoint: HandEndpoint;
 }
 
 function holdTransport({ device, link }: HandCarrierIdentity, report: (message: string) => void): HeldTransport {
@@ -100,57 +93,30 @@ function holdTransport({ device, link }: HandCarrierIdentity, report: (message: 
 	return { device, link, transport, carrier, drop: () => connection?.close() };
 }
 
-/**
- * One transport seen as several: frames on each named lane go to that lane's view, every other frame to `rest`. A
- * view's `close` only stops its own frames; the transport outlives the services served on it.
- */
-function splitLanes<Lane extends string>(
-	transport: Transport,
-	lanes: readonly Lane[],
-): { readonly lane: (name: Lane) => Transport; readonly rest: Transport } {
-	const handlers = new Map<string, FrameHandler>();
-	const named = new Set<string>(lanes);
-	const REST = "";
-	transport.onFrame((frame) => handlers.get(named.has(frame.lane) ? frame.lane : REST)?.(frame));
-	const view = (key: string): Transport => ({
-		send: (to, payload) => transport.send(to, payload),
-		onFrame: (handler) => void handlers.set(key, handler),
-		inFlight: (to) => transport.inFlight(to),
-		close: () => void handlers.delete(key),
-	});
-	return { lane: view, rest: view(REST) };
-}
-
 function serve(held: HeldTransport, parts: HandDeviceLinkParts): Served {
 	const { fence, outbox, hand, report } = parts;
-	const lanes = splitLanes(held.transport, [HAND_LOOP_HOOK_LANE, HAND_WAKE_LANE]);
+	const lanes = splitLanes(held.transport, [HAND_WAKE_LANE]);
 	const wakeLink = createHandWakeLink({
 		transport: lanes.lane(HAND_WAKE_LANE),
 		outbox,
 		onFault: (error) => report(`wake fault: ${String(error)}`),
 	});
-	const executor = createRemoteExecutor({
-		authority: { kind: "device", device: held.device },
-		fence,
-		fileChannel: true,
+	// The engine every hand serves (`hand-endpoint.ts`, shared with the RPC host's `hand_link`), on the other lanes.
+	const endpoint = createHandEndpoint({
 		transport: lanes.rest,
 		openScope: hand.openScope,
-		onFault: (error) => report(`call fault: ${String(error)}`),
+		loopHooks: hand.loopHooks,
+		authority: { kind: "device", device: held.device },
+		fence,
+		report,
 	});
-	const loopHooks = serveLoopHooks({
-		transport: lanes.lane(HAND_LOOP_HOOK_LANE),
-		lane: HAND_LOOP_HOOK_LANE,
-		run: hand.loopHooks,
-		onFault: (error) => report(`loop hook fault: ${String(error)}`),
-	});
-	return { device: held.device, wakeLink, held, executor, loopHooks };
+	return { device: held.device, wakeLink, held, endpoint };
 }
 
-/** Stops a served device: its frames first, then its running calls are aborted and its scopes disposed. */
+/** Stops a served device: its wake link, then its loop hooks and executor (running calls aborted, scopes disposed). */
 async function stopServing(served: Served, step: (name: string, run: () => unknown) => Promise<void>): Promise<void> {
-	await step("loop hooks", () => served.loopHooks.close());
 	await step("wake link", () => served.wakeLink.close());
-	await step("executor", () => served.executor.close());
+	await step("hand endpoint", () => served.endpoint.close());
 }
 
 export function createHandDeviceLinks(parts: HandDeviceLinkParts): HandDeviceLinks {
