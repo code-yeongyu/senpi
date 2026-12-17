@@ -56,7 +56,9 @@
 		"src/core/session-file-lock.ts lockTranscript <- src/core/session-manager.ts _persist": "senpi#8843: lockTranscript's existing synchronous lock acquisition, now a direct call the classifier can follow (it went through lockStoreSync's realm-registry dispatch into proper-lockfile before); not new sync work on the session path. withTranscriptLock stays asynchronous.",
 		"src/core/session-file-lock.ts lockTranscript <- src/core/session-manager.ts _rewriteFile": "senpi#8843: lockTranscript's existing synchronous lock acquisition, now a direct call the classifier can follow (it went through lockStoreSync's realm-registry dispatch into proper-lockfile before); not new sync work on the session path. withTranscriptLock stays asynchronous.",
 		"src/core/session-file-lock.ts lockTranscript <- src/core/session-manager.ts _settleFinalLine": "senpi#8843: lockTranscript's existing synchronous lock acquisition, now a direct call the classifier can follow (it went through lockStoreSync's realm-registry dispatch into proper-lockfile before); not new sync work on the session path. withTranscriptLock stays asynchronous.",
-		"src/core/session-file-lock.ts lockTranscript <- src/core/session-manager.ts forkFrom": "senpi#8843: lockTranscript's existing synchronous lock acquisition, now a direct call the classifier can follow (it went through lockStoreSync's realm-registry dispatch into proper-lockfile before); not new sync work on the session path. withTranscriptLock stays asynchronous."
+		"src/core/session-file-lock.ts lockTranscript <- src/core/session-manager.ts forkFrom": "senpi#8843: lockTranscript's existing synchronous lock acquisition, now a direct call the classifier can follow (it went through lockStoreSync's realm-registry dispatch into proper-lockfile before); not new sync work on the session path. withTranscriptLock stays asynchronous.",
+		"src/core/model-registry.ts getApiKeyAndHeaders <- src/modes/rpc/realtime.ts handle": "senpi#8842: RpcRealtime.handle resolves the model's auth once when a client starts a private Realtime stream (the same getApiKeyAndHeaders every extension request uses); it runs once per user-started stream, never per turn or per token, and later audio frames reuse the open socket.",
+		"src/modes/rpc/realtime.ts handle <- src/modes/rpc/connection-handler.ts handleCommand": "senpi#8842: RpcRealtime.handle resolves the model's auth once when a client starts a private Realtime stream (the same getApiKeyAndHeaders every extension request uses); it runs once per user-started stream, never per turn or per token, and later audio frames reuse the open socket."
 	},
 	"edges": {
 		"src/config.ts assetDirIn <- src/config.ts resolveShippedAssetDir": 2,
@@ -1165,6 +1167,7 @@
 		"src/core/model-registry.ts constructor <- src/core/agent-session.ts constructor": 1,
 		"src/core/model-registry.ts constructor <- src/core/model-registry.ts create": 1,
 		"src/core/model-registry.ts constructor <- src/core/model-registry.ts inMemory": 1,
+		"src/core/model-registry.ts getApiKeyAndHeaders <- src/modes/rpc/realtime.ts handle": 1,
 		"src/core/model-registry.ts getAvailable <- src/core/model-resolver.ts resolveModelScopeWithDiagnostics": 1,
 		"src/core/model-registry.ts getAvailable <- src/modes/rpc/connection-handler.ts handleCommand": 1,
 		"src/core/model-registry.ts getAvailable <- src/modes/rpc/handlers-model.ts runSetModel": 1,
@@ -2249,6 +2252,7 @@
 		"src/modes/rpc/prompt-expected-leaf.ts refusePromptAtMovedLeaf <- src/modes/rpc/connection-handler.ts handleCommand": 1,
 		"src/modes/rpc/protocol-identity.ts protocolIdentity <- src/modes/rpc/connection-handler.ts handleCommand": 1,
 		"src/modes/rpc/protocol-identity.ts protocolIdentity <- src/modes/rpc/session-router-host-reads.ts answerProtocolInfo": 1,
+		"src/modes/rpc/realtime.ts handle <- src/modes/rpc/connection-handler.ts handleCommand": 1,
 		"src/modes/rpc/retire-session.ts retireSessionById <- src/modes/rpc/session-router-routing.ts dispatch": 1,
 		"src/modes/rpc/rpc-auth-client.ts connectAuthenticatedRpcSocket <- src/modes/rpc/predecessor-peer.ts connect": 1,
 		"src/modes/rpc/rpc-auth-client.ts rpcKeyRoot <- src/modes/rpc/rpc-auth-client.ts connectAuthenticatedRpcSocket": 1,

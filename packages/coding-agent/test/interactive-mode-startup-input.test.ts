@@ -95,6 +95,7 @@ type RunContext = {
 	showRiskyMainModelWarning: () => void;
 	showWarning: (message: string) => void;
 	showError: (message: string) => void;
+	sessionManager: { getCwd: () => string };
 };
 
 type InteractiveModePrivate = {
@@ -288,6 +289,7 @@ describe("InteractiveMode startup input", () => {
 			showPackageUpdateNotification: vi.fn(),
 			showRiskyMainModelWarning: vi.fn(),
 			showWarning: vi.fn(),
+			sessionManager: { getCwd: () => process.cwd() },
 			showError: vi.fn(),
 		};
 
