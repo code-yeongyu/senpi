@@ -4,12 +4,13 @@ import type {
 	AssistantMessageEvent,
 	AssistantMessageEventStream,
 	CursorExecHandlers,
-	InputContent,
+	ImageContent,
 	JsonValue,
 	Message,
 	Model,
 	ProviderDiagnostic,
 	SimpleStreamOptions,
+	TextContent,
 	ThinkingSelection,
 	Tool,
 	ToolResultMessage,
@@ -114,7 +115,7 @@ export interface BeforeToolCallResult {
  * There is no deep merge for `content`, `details`, or `usage`.
  */
 export interface AfterToolCallResult {
-	content?: InputContent[];
+	content?: (TextContent | ImageContent)[];
 	details?: unknown;
 	structuredContent?: JsonValue;
 	isError?: boolean;
@@ -587,8 +588,8 @@ export interface AgentState {
 
 /** Final or partial result produced by a tool. */
 export interface AgentToolResult<T = JsonValue | undefined> {
-	/** Text and media returned to the model. */
-	content: InputContent[];
+	/** Text or image content returned to the model. */
+	content: (TextContent | ImageContent)[];
 	/** Arbitrary structured details for logs or UI rendering. */
 	details: T;
 	/**

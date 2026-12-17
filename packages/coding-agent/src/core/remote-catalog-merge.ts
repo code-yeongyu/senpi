@@ -80,9 +80,7 @@ function isModelCatalogEntry(value: unknown): value is Model<Api> {
 function isInputArray(value: unknown): value is Model<Api>["input"] {
 	return (
 		Array.isArray(value) &&
-		value.every(
-			(modality) => modality === "text" || modality === "image" || modality === "audio" || modality === "video",
-		)
+		value.every((modality) => modality === "text" || modality === "image" || modality === "video")
 	);
 }
 

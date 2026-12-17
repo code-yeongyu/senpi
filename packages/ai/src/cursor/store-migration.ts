@@ -90,7 +90,7 @@ export function regroupStoredCursorModels(models: readonly Model<"cursor-agent">
 			legacy.map((model) => ({
 				id: model.id,
 				name: model.name,
-				input: model.input.filter((modality) => modality === "text" || modality === "image"),
+				input: model.input.filter((modality): modality is "text" | "image" => modality !== "video"),
 				cursorMaxMode: model.compat?.cursorMaxMode === true,
 			})),
 		).map((entry) => [entry.id, entryToModel(entry, maxTokensById)] as const),

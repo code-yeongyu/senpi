@@ -1,4 +1,4 @@
-import type { InputContent, TextContent } from "@earendil-works/pi-ai";
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type {
 	ExtensionContext,
 	ToolCallEvent,
@@ -122,8 +122,8 @@ function collectPostToolUseReplacement(
 	event: ToolResultEvent,
 	result: HookDispatchResult,
 	preToolContexts: readonly string[],
-): { readonly content: InputContent[]; readonly details?: unknown } | undefined {
-	let content: InputContent[] = [...event.content];
+): { readonly content: (TextContent | ImageContent)[]; readonly details?: unknown } | undefined {
+	let content: (TextContent | ImageContent)[] = [...event.content];
 	let details: unknown = event.details;
 	let replaced = false;
 	const postToolContexts: string[] = [];
@@ -151,7 +151,7 @@ function collectPostToolUseReplacement(
 
 function normalizeUpdatedToolOutput(
 	value: unknown,
-): { readonly content: InputContent[]; readonly details?: unknown } | undefined {
+): { readonly content: (TextContent | ImageContent)[]; readonly details?: unknown } | undefined {
 	if (typeof value === "string") {
 		return { content: [{ type: "text", text: value }] };
 	}
@@ -180,18 +180,14 @@ function contextTextPart(text: string): TextContent {
 	return { type: "text", text };
 }
 
-function isContentArray(value: unknown): value is InputContent[] {
+function isContentArray(value: unknown): value is (TextContent | ImageContent)[] {
 	return Array.isArray(value) && value.every(isContentPart);
 }
 
-function isContentPart(value: unknown): value is InputContent {
+function isContentPart(value: unknown): value is TextContent | ImageContent {
 	if (!isRecord(value)) return false;
 	if (value.type === "text") return typeof value.text === "string";
-	return (
-		(value.type === "image" || value.type === "audio" || value.type === "video") &&
-		typeof value.mimeType === "string" &&
-		typeof value.data === "string"
-	);
+	return value.type === "image" && typeof value.mimeType === "string" && typeof value.data === "string";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

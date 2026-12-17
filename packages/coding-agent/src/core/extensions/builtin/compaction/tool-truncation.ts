@@ -1,5 +1,5 @@
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import type { TextContent } from "@earendil-works/pi-ai";
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 
 const PER_RESULT_TRUNCATE_THRESHOLD_BYTES = 4096;
 const TRUNCATION_HEAD_CHARS = 800;
@@ -22,7 +22,9 @@ function totalTokens(results: AgentToolResult<unknown>[]): number {
 				total += approxTokens(block.text);
 				continue;
 			}
-			total += approxTokens(block.data);
+			if (block.type === "image") {
+				total += approxTokens(block.data);
+			}
 		}
 	}
 	return total;
@@ -49,7 +51,7 @@ function applyHeadTailTruncation(
 	tailChars: number,
 ): AgentToolResult<unknown> {
 	let modified = false;
-	const newContent = result.content.map((block) => {
+	const newContent: (TextContent | ImageContent)[] = result.content.map((block) => {
 		if (block.type !== "text") return block;
 		const truncated = truncateTextBlock(block, headChars, tailChars);
 		if (truncated) {
@@ -64,7 +66,7 @@ function applyHeadTailTruncation(
 
 function reduceMarkedTextToMarker(result: AgentToolResult<unknown>): AgentToolResult<unknown> {
 	let modified = false;
-	const newContent = result.content.map((block) => {
+	const newContent: (TextContent | ImageContent)[] = result.content.map((block) => {
 		if (block.type !== "text") return block;
 		const markerMatch = block.text.match(TRUNCATION_MARKER_RE);
 		if (markerMatch && block.text !== markerMatch[0]) {

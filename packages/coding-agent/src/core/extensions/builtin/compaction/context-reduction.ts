@@ -19,7 +19,7 @@
  */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, InputContent, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ImageContent, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import { inheritSessionContextEntryId } from "../../../session-manager.ts";
 
 const DEFAULT_READ_TOOL_NAMES = ["read", "Read", "read_file"];
@@ -165,7 +165,7 @@ function approxTextTokens(text: string): number {
 	return Math.ceil(text.length / 4);
 }
 
-function extractContentText(content: InputContent[] | undefined): string {
+function extractContentText(content: (TextContent | ImageContent)[] | undefined): string {
 	if (!Array.isArray(content)) return "";
 	let out = "";
 	for (const part of content) {
@@ -177,7 +177,7 @@ function extractContentText(content: InputContent[] | undefined): string {
 function extractMessageText(message: AgentMessage): string {
 	if (message.role === "user") {
 		if (typeof message.content === "string") return message.content;
-		return extractContentText(message.content);
+		return extractContentText(message.content as (TextContent | ImageContent)[]);
 	}
 	if (message.role === "assistant") {
 		let out = "";
@@ -361,11 +361,11 @@ export function collapseConsecutiveToolResults(
 			collapsedTokens += collapsed;
 			const result = nextMessages[op.resultIndex];
 			if (result.role !== "toolResult") continue;
-			const media = result.content.filter((c) => c.type !== "text");
+			const images = result.content.filter((c): c is ImageContent => c.type === "image");
 			nextMessages[op.resultIndex] = inheritSessionContextEntryId(
 				{
 					...result,
-					content: [{ type: "text", text: label } as TextContent, ...media],
+					content: [{ type: "text", text: label } as TextContent, ...images],
 				},
 				result,
 			);
@@ -499,11 +499,11 @@ export function clearOldToolResults(
 		const original = msg as ToolResultMessage;
 		const originalText = extractContentText(original.content);
 		const originalTokens = approxTextTokens(originalText);
-		const media = original.content.filter((c) => c.type !== "text");
+		const images = original.content.filter((c): c is ImageContent => c.type === "image");
 		result[idx] = inheritSessionContextEntryId(
 			{
 				...original,
-				content: [{ type: "text", text: replacementText } as TextContent, ...media],
+				content: [{ type: "text", text: replacementText } as TextContent, ...images],
 			},
 			msg,
 		);

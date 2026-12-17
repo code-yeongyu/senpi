@@ -10,7 +10,6 @@ import {
 	copyContextProvenance,
 	dropFailedAssistantTurns,
 	type ImageContent,
-	type InputContent,
 	type Message,
 	type TextContent,
 } from "@earendil-works/pi-ai";
@@ -321,7 +320,10 @@ export interface TransportConvertOptions extends ElideOldImagesOptions {
 }
 
 /** Drop consecutive duplicates of a placeholder produced by adjacent image replacements. */
-export function dedupeConsecutivePlaceholder(content: InputContent[], placeholder: string): InputContent[] {
+export function dedupeConsecutivePlaceholder(
+	content: (TextContent | ImageContent)[],
+	placeholder: string,
+): (TextContent | ImageContent)[] {
 	return content.filter(
 		(block, index, blocks) =>
 			!(
@@ -435,7 +437,7 @@ export function convertToLlmForTransport(messages: AgentMessage[], options: Tran
 		}
 		if (!message.content.some((block) => block.type === "image")) return message;
 
-		const replaced = message.content.map((block): InputContent =>
+		const replaced = message.content.map((block): TextContent | ImageContent =>
 			block.type === "image" ? { type: "text", text: BLOCKED_IMAGE_PLACEHOLDER } : block,
 		);
 		return {

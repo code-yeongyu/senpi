@@ -16,7 +16,7 @@
  */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { InputContent, Message } from "@earendil-works/pi-ai";
+import type { ImageContent, Message, TextContent } from "@earendil-works/pi-ai";
 import type { CustomMessage } from "./messages.ts";
 
 export const ENVIRONMENT_CONTEXT_MESSAGE_TYPE = "environment-context";
@@ -107,7 +107,7 @@ export function environmentContextMessageIfChanged(
 	return createEnvironmentContextMessage(current);
 }
 
-function contentBlocks(content: string | InputContent[]): InputContent[] {
+function contentBlocks(content: string | (TextContent | ImageContent)[]): (TextContent | ImageContent)[] {
 	return typeof content === "string" ? [{ type: "text", text: content }] : content;
 }
 

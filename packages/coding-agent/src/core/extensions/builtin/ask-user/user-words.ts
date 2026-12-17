@@ -1,4 +1,4 @@
-import type { InputContent } from "@earendil-works/pi-ai";
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { ToolResultUserWord } from "../../../tool-result-user-words.ts";
 
 /**
@@ -36,7 +36,7 @@ export function resolveUserWordReferences(text: string, words: readonly ToolResu
 }
 
 /** The label and word blocks after a later answer's frame block, as `userWordBlocks` wrote them. */
-export function readUserWordBlocks(content: readonly InputContent[]): ToolResultUserWord[] | undefined {
+export function readUserWordBlocks(content: readonly (TextContent | ImageContent)[]): ToolResultUserWord[] | undefined {
 	const texts = content.flatMap((block) => (block.type === "text" ? [block.text] : []));
 	if (texts.length % 2 !== 0) return undefined;
 	const words: ToolResultUserWord[] = [];

@@ -6,7 +6,6 @@ import type {
 } from "@earendil-works/pi-agent-core";
 import { createBashTool, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-agent-core";
 import type { JsonValue, ToolDeclaration, ToolResult } from "@earendil-works/pi-agent-core/experimental/pico3";
-import { textOrImage } from "@earendil-works/pi-ai/utils/text";
 import type { Static, TSchema } from "typebox";
 import type { ModelToolMetadata } from "./models.ts";
 
@@ -99,7 +98,7 @@ function adaptTool<P extends TSchema, Details>(
 				await updates;
 				if (updateError !== undefined) throw updateError;
 				return {
-					content: result.content.map(textOrImage),
+					content: result.content,
 					...(result.details === undefined ? {} : { details: jsonValue(result.details) }),
 					...(result.terminate ? { control: { terminate: true } } : {}),
 				};

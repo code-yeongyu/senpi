@@ -28,7 +28,7 @@ import type {
 	AssistantStopDetails,
 	CacheRetention,
 	Context,
-	InputContent,
+	ImageContent,
 	Message,
 	Model,
 	ProviderEnv,
@@ -184,7 +184,7 @@ interface AnthropicVideoBlock {
 	source: { type: "base64"; media_type: string; data: string };
 }
 
-function convertContentBlocks(content: InputContent[]):
+function convertContentBlocks(content: (TextContent | ImageContent)[]):
 	| string
 	| Array<
 			| { type: "text"; text: string }
@@ -199,7 +199,7 @@ function convertContentBlocks(content: InputContent[]):
 			| AnthropicVideoBlock
 	  > {
 	// If only text blocks, return as concatenated string for simplicity
-	const hasImages = content.some((c) => c.type !== "text");
+	const hasImages = content.some((c) => c.type === "image");
 	if (!hasImages) {
 		return sanitizeSurrogates(content.map((c) => (c as TextContent).text).join("\n"));
 	}
@@ -212,7 +212,7 @@ function convertContentBlocks(content: InputContent[]):
 				text: sanitizeSurrogates(block.text),
 			};
 		}
-		if (block.type === "video" || isVideoMimeType(block.mimeType)) {
+		if (isVideoMimeType(block.mimeType)) {
 			return {
 				type: "video" as const,
 				source: {
@@ -658,7 +658,9 @@ interface ProviderNativeToolPairing {
 // message serializes to nothing, so it closes nothing.
 function userMessageClosesServerTurn(message: UserMessage): boolean {
 	if (typeof message.content === "string") return message.content.trim().length > 0;
-	return message.content.some((block) => block.type !== "text" || block.text.trim().length > 0);
+	return message.content.some(
+		(block) => (block.type === "text" && block.text.trim().length > 0) || block.type === "image",
+	);
 }
 
 function collectProviderNativeToolPairing(
@@ -2801,7 +2803,7 @@ function convertMessages(
 							type: "text",
 							text: sanitizeSurrogates(item.text),
 						};
-					} else if (item.type === "video" || isVideoMimeType(item.mimeType)) {
+					} else if (isVideoMimeType(item.mimeType)) {
 						return {
 							type: "video",
 							source: {

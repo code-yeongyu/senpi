@@ -434,7 +434,10 @@ function extractText(messages: AgentMessage[]): string {
 				case "toolResult":
 					return typeof message.content === "string"
 						? message.content
-						: message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join(" ");
+						: message.content
+								.filter((block): block is { type: "text"; text: string } => block.type === "text")
+								.map((block) => block.text)
+								.join(" ");
 				case "bashExecution":
 					return `${message.command}\n${message.output}`;
 				default:

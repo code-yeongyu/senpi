@@ -71,7 +71,7 @@ interface ProviderModelConfigBase {
 	upstreamModelId?: string;
 	api?: string;
 	baseUrl?: string;
-	input: Model<Api>["input"];
+	input: ("text" | "image" | "video")[];
 	inputLimits?: AnyModel["inputLimits"];
 	cost: AnyModel["cost"];
 	headers?: Record<string, string>;
@@ -276,7 +276,7 @@ function applyModelOverride(model: Model<Api>, override: ModelsJsonModelOverride
 				? override.thinkingLevelMap
 				: { ...model.thinkingLevelMap, ...override.thinkingLevelMap }
 			: model.thinkingLevelMap,
-		input: override.input ?? model.input,
+		input: (override.input as ("text" | "image" | "video")[] | undefined) ?? model.input,
 		inputLimits: mergeInputLimits(model.inputLimits, override.inputLimits),
 		cost: override.cost
 			? {
@@ -359,7 +359,7 @@ function modelFromJson(
 		reasoning: definition.reasoning ?? false,
 		thinkingLevelMap: definition.thinkingLevelMap,
 		defaultThinkingLevel: definition.defaultThinkingLevel,
-		input: definition.input ?? ["text"],
+		input: (definition.input ?? ["text"]) as ("text" | "image" | "video")[],
 		inputLimits: definition.inputLimits,
 		cost: definition.cost ?? catalogModel?.cost ?? (providerId === "ollama" ? FREE_COST : UNKNOWN_COST),
 		promptCache: definition.promptCache,

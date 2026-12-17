@@ -1,4 +1,4 @@
-import type { Api, InputContent, JsonValue, Model, ThinkingSelection } from "@earendil-works/pi-ai";
+import type { Api, ImageContent, JsonValue, Model, TextContent, ThinkingSelection } from "@earendil-works/pi-ai";
 import type { AgentToolResult, ThinkingLevel } from "../types.ts";
 import { DEVICE_FILE_OPS, type DeviceFileOp } from "./device-files.ts";
 import type { ExecutionScope } from "./tool-host.ts";
@@ -173,7 +173,7 @@ export interface RemoteRefused {
 
 /** The serializable part of an {@link AgentToolResult}. */
 export interface RemoteToolResult {
-	readonly content: InputContent[];
+	readonly content: (TextContent | ImageContent)[];
 	readonly details: JsonValue | undefined;
 	readonly isError: boolean;
 	readonly structuredContent?: JsonValue;

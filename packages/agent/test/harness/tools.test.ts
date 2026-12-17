@@ -19,7 +19,6 @@ import {
 	type ShellExecResult,
 } from "../../src/harness/types.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateTail } from "../../src/harness/utils/truncate.ts";
-import type { AgentToolResult } from "../../src/types.ts";
 import { createTempDir } from "./session-test-utils.ts";
 
 const noUpdate = () => {};
@@ -809,7 +808,10 @@ describe("AgentHarness tools", () => {
 
 		it("coalesces updates and persists truncated full output", async () => {
 			const context = createContext();
-			const updates: AgentToolResult<BashToolDetails | undefined>[] = [];
+			const updates: Array<{
+				content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>;
+				details?: BashToolDetails;
+			}> = [];
 			const result = await createBashTool().execute(
 				"bash-5",
 				{ command: "i=1; while [ $i -le 3000 ]; do echo line-$i; i=$((i + 1)); done" },

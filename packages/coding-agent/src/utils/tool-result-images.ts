@@ -1,7 +1,7 @@
-import type { InputContent, ModelImageResizeOptions } from "@earendil-works/pi-ai";
+import type { ImageContent, ModelImageResizeOptions, TextContent } from "@earendil-works/pi-ai";
 import { processImage } from "./image-process.ts";
 
-export type ToolResultContent = InputContent;
+export type ToolResultContent = TextContent | ImageContent;
 
 export interface NormalizeToolResultImagesOptions {
 	/** Whether oversized images are resized to inline provider limits. Default: true */

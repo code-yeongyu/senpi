@@ -1,10 +1,10 @@
-import { type ImageContent, type InputContent, isVideoMimeType } from "@earendil-works/pi-ai";
+import { type ImageContent, isVideoMimeType, type TextContent } from "@earendil-works/pi-ai";
 import { buildImageDescriptionBlock } from "./prompts.ts";
 
 /** Every description is a request to the vision model, so a result with more images keeps the rest. */
 const MAX_DESCRIBED_IMAGES_PER_RESULT = 3;
 
-type ToolResultContent = InputContent[];
+type ToolResultContent = (TextContent | ImageContent)[];
 
 export interface ImageDescription {
 	/** `provider/id` of the vision model that wrote the description. */

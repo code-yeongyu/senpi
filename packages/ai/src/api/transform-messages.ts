@@ -1,9 +1,67 @@
-import type { Api, AssistantMessage, InputContent, Message, Model, ToolCall, ToolResultMessage } from "../types.ts";
+import type {
+	Api,
+	AssistantMessage,
+	ImageContent,
+	Message,
+	Model,
+	TextContent,
+	ToolCall,
+	ToolResultMessage,
+} from "../types.ts";
 import { isVideoMimeType } from "../types.ts";
 import { describeReplayHistory, describeReplayText } from "../utils/replay-header.ts";
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
+const NO_VIDEO_USER_PLACEHOLDER = "(video omitted: model does not support video input)";
+const NO_VIDEO_TOOL_PLACEHOLDER = "(tool video omitted: model does not support video input)";
+
+function replaceMediaWithPlaceholder(
+	content: (TextContent | ImageContent)[],
+	placeholder: string,
+	matches: (block: ImageContent) => boolean,
+): (TextContent | ImageContent)[] {
+	if (!content.some((block) => block.type === "image" && matches(block))) {
+		return content;
+	}
+	const result: (TextContent | ImageContent)[] = [];
+	let previousWasPlaceholder = false;
+
+	for (const block of content) {
+		if (block.type === "image" && matches(block)) {
+			if (!previousWasPlaceholder) {
+				result.push({ type: "text", text: placeholder });
+			}
+			previousWasPlaceholder = true;
+			continue;
+		}
+
+		result.push(block);
+		previousWasPlaceholder = block.type === "text" && block.text === placeholder;
+	}
+
+	return result;
+}
+
+function replaceImagesWithPlaceholder(content: (TextContent | ImageContent)[], placeholder: string): TextContent[] {
+	const result: TextContent[] = [];
+	let previousWasPlaceholder = false;
+
+	for (const block of content) {
+		if (block.type === "image") {
+			if (!previousWasPlaceholder) {
+				result.push({ type: "text", text: placeholder });
+			}
+			previousWasPlaceholder = true;
+			continue;
+		}
+
+		result.push(block);
+		previousWasPlaceholder = block.text === placeholder;
+	}
+
+	return result;
+}
 
 export interface ImageDowngradeOptions {
 	/**
@@ -23,6 +81,11 @@ export function downgradeUnsupportedImages<TApi extends Api>(
 	model: Model<TApi>,
 	options: ImageDowngradeOptions = {},
 ): Message[] {
+	const supportsImages = model.input.includes("image");
+	const supportsVideo = model.input.includes("video");
+	if (supportsImages && supportsVideo) {
+		return messages;
+	}
 	const tool = options.imageDescriptionTool;
 	const userImagePlaceholder = tool
 		? `(image omitted: this model cannot see images; ${tool} describes an image given its file path)`
@@ -32,25 +95,35 @@ export function downgradeUnsupportedImages<TApi extends Api>(
 		: NON_VISION_TOOL_IMAGE_PLACEHOLDER;
 
 	return messages.map((msg) => {
-		if ((msg.role !== "user" && msg.role !== "toolResult") || !Array.isArray(msg.content)) return msg;
-		const isTool = msg.role === "toolResult";
-		const content: InputContent[] = [];
-		for (const block of msg.content) {
-			const kind = block.type === "image" && isVideoMimeType(block.mimeType) ? "video" : block.type;
-			if ((kind !== "image" && kind !== "video" && kind !== "audio") || model.input.includes(kind)) {
-				content.push(block);
-				continue;
+		if (msg.role === "user" && Array.isArray(msg.content)) {
+			let content = msg.content;
+			// Video payloads ride ImageContent blocks; strip them first for models
+			// without the "video" modality so they never hit an incompatible wire.
+			if (!supportsVideo) {
+				content = replaceMediaWithPlaceholder(content, NO_VIDEO_USER_PLACEHOLDER, (b) =>
+					isVideoMimeType(b.mimeType),
+				);
 			}
-			const placeholder =
-				kind === "image"
-					? isTool
-						? toolImagePlaceholder
-						: userImagePlaceholder
-					: `(${isTool ? "tool " : ""}${kind} omitted: model does not support ${kind} input)`;
-			const last = content.at(-1);
-			if (last?.type !== "text" || last.text !== placeholder) content.push({ type: "text", text: placeholder });
+			if (!supportsImages) {
+				content = replaceImagesWithPlaceholder(content, userImagePlaceholder);
+			}
+			return { ...msg, content };
 		}
-		return { ...msg, content };
+
+		if (msg.role === "toolResult") {
+			let content = msg.content;
+			if (!supportsVideo) {
+				content = replaceMediaWithPlaceholder(content, NO_VIDEO_TOOL_PLACEHOLDER, (b) =>
+					isVideoMimeType(b.mimeType),
+				);
+			}
+			if (!supportsImages) {
+				content = replaceImagesWithPlaceholder(content, toolImagePlaceholder);
+			}
+			return { ...msg, content };
+		}
+
+		return msg;
 	});
 }
 

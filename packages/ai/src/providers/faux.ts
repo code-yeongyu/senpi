@@ -6,7 +6,7 @@ import type {
 	DeferredCancelOptions,
 	DeferredFetchOptions,
 	DeferredHandle,
-	InputContent,
+	ImageContent,
 	Message,
 	Model,
 	ProviderNativeContent,
@@ -214,7 +214,7 @@ function toLoggedContext(transcript: TranscriptContext): Context {
 	};
 }
 
-function contentToText(content: string | InputContent[]): string {
+function contentToText(content: string | Array<TextContent | ImageContent>): string {
 	if (typeof content === "string") {
 		return content;
 	}
@@ -223,7 +223,7 @@ function contentToText(content: string | InputContent[]): string {
 			if (block.type === "text") {
 				return block.text;
 			}
-			return `[${block.type}:${block.mimeType}:${block.data.length}]`;
+			return `[image:${block.mimeType}:${block.data.length}]`;
 		})
 		.join("\n");
 }

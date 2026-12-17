@@ -551,24 +551,11 @@ export interface ThinkingContent {
 export interface ImageContent {
 	type: "image";
 	data: string; // base64 encoded image data
-	mimeType: string;
+	mimeType: string; // e.g., "image/jpeg", "image/png". Video payloads (e.g. "video/mp4") ride this
+	// same block for models that declare the "video" input modality; use isVideoMimeType() to branch.
 }
 
-export interface AudioContent {
-	type: "audio";
-	data: string; // base64 encoded audio
-	mimeType: string;
-}
-
-export interface VideoContent {
-	type: "video";
-	data: string; // base64 encoded video
-	mimeType: string;
-}
-
-export type InputContent = TextContent | ImageContent | AudioContent | VideoContent;
-
-/** Older transcripts stored video bytes in image blocks. */
+/** True when an ImageContent block actually carries video data (e.g. "video/mp4"). */
 export function isVideoMimeType(mimeType: string): boolean {
 	return mimeType.toLowerCase().startsWith("video/");
 }
@@ -767,7 +754,7 @@ export interface SystemMessage {
 
 export interface UserMessage {
 	role: "user";
-	content: string | InputContent[];
+	content: string | (TextContent | ImageContent)[];
 	timestamp: number; // Unix timestamp in milliseconds
 	/** Optional JSON-serializable metadata, persisted with the session entry and forwarded on RPC (e.g. an ask-user answer's origin). */
 	details?: Record<string, unknown>;
@@ -903,7 +890,7 @@ export type ToolResultMessage<TDetails = JsonValue> =
 				role: "toolResult";
 				toolCallId: string;
 				toolName: string;
-				content: InputContent[];
+				content: (TextContent | ImageContent)[]; // Supports text and images
 				details?: JsonRepresentation<TDetails>;
 				/** Usage from the tool execution itself, if available. Not part of main LLM context accounting. */
 				usage?: Usage;
@@ -1513,7 +1500,8 @@ export interface BaseModel<TApi extends string> {
 	api: TApi;
 	provider: ProviderId;
 	baseUrl: string;
-	input: ("text" | "image" | "audio" | "video")[];
+	/** `"video"` rides the image block for models that declare it (see `isVideoMimeType`). */
+	input: ("text" | "image" | "video")[];
 	/** Provider input limits and cache-safe preprocessing metadata. */
 	inputLimits?: ModelInputLimits;
 	cost: ModelCost;

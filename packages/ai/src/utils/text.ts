@@ -1,6 +1,5 @@
 import type {
 	ImageContent,
-	InputContent,
 	ProviderNativeContent,
 	SystemMessage,
 	TextContent,
@@ -8,13 +7,7 @@ import type {
 	ToolCall,
 } from "../types.ts";
 
-type Content = InputContent | ThinkingContent | ToolCall | ProviderNativeContent;
-
-/** For transports whose wire format only has text and image blocks. */
-export function textOrImage(block: InputContent): TextContent | ImageContent {
-	if (block.type === "text" || block.type === "image") return block;
-	return { type: "text", text: `(${block.type} omitted: model does not support ${block.type} input)` };
-}
+type Content = TextContent | ImageContent | ThinkingContent | ToolCall | ProviderNativeContent;
 
 /** Extract and join text from message content. */
 export function contentText(content: string | readonly Content[], separator = "\n"): string {
