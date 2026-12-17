@@ -57,6 +57,23 @@ const navigateTreeFields = {
 const PROMPTING_SCHEMAS = {
 	prompt: session("prompt", {
 		message: Str,
+		content: Opt(
+			Type.Array(
+				Type.Union([
+					Type.Object({
+						type: Type.Literal("audio"),
+						mimeType: Type.String({ pattern: "^audio/[a-zA-Z0-9.+-]+$" }),
+						data: Type.String({ minLength: 1 }),
+					}),
+					Type.Object({
+						type: Type.Literal("video"),
+						mimeType: Type.String({ pattern: "^video/[a-zA-Z0-9.+-]+$" }),
+						data: Type.String({ minLength: 1 }),
+					}),
+				]),
+				{ maxItems: RPC_INBOUND_LIMITS.images },
+			),
+		),
 		images: Opt(Images),
 		streamingBehavior: Opt(literals("steer", "followUp")),
 		thinkingLevel: Opt(ThinkingLevel),
