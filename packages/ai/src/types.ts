@@ -834,11 +834,12 @@ export interface AssistantMessage {
 	errorMessage?: string;
 	/**
 	 * Redaction-safe cause: a provider limit, a model id its route does not serve (`model_config`,
-	 * never retried or fallen back), or local account labels requiring sign-in.
+	 * never retried or fallen back), or local account labels requiring sign-in. `poolEmpty` marks a proxy's
+	 * "unknown provider for model": the route lists the model but its credential pool was momentarily empty.
 	 */
 	errorCause?:
 		| { type: "usage_limit"; scope: "account" | "model" }
-		| { type: "model_config"; model: string }
+		| { type: "model_config"; model: string; poolEmpty?: true }
 		| { type: "sign_in_required"; accountNames: readonly string[] };
 	/** Structured provider failure family, minted only by a provider adapter from structured error metadata. */
 	providerDiagnostic?: ProviderDiagnostic;

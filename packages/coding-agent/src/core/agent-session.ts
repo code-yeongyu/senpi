@@ -2116,6 +2116,8 @@ export class AgentSession {
 	private readonly _retryFallback: RetryFallbackController;
 	// Every rung that failed this turn, in order: the exhaustion event leads with the first (senpi#4084).
 	private _fallbackTurnFailures: FallbackRungFailure[] = [];
+	/** Models that already spent their one same-model retry on a proxy's empty credential pool this turn. */
+	private _modelPoolRetried = new Set<string>();
 	private readonly _modelConfigErrors: ModelConfigErrorReporter;
 	private readonly _selectorCooldowns: SelectorCooldowns;
 	private readonly _fallbackCircuits: FallbackCircuitAccess;
@@ -4674,6 +4676,7 @@ export class AgentSession {
 			this._overflowRecoveryRungs = 0;
 			this._retryFallback.resetTurn();
 			this._fallbackTurnFailures = [];
+			this._modelPoolRetried.clear();
 			const messageText = userMessageText(event.message.content);
 			// Image-only input has no text to match: find it by the message the queue handed to the agent (#3592).
 			const imageOnlyQueued = messageText
@@ -10369,6 +10372,7 @@ export class AgentSession {
 		) {
 			this._retryFallback.resetTurn();
 			this._fallbackTurnFailures = [];
+			this._modelPoolRetried.clear();
 			// The account hold, or a gateway upstream hold on this model's vendor (senpi#4577).
 			const errorMessage = this._retryFallback.spentError(model);
 			// Routing around a remembered failure did not observe another provider failure.
@@ -10391,6 +10395,7 @@ export class AgentSession {
 		if (this.model && heldFamily) {
 			this._retryFallback.resetTurn();
 			this._fallbackTurnFailures = [];
+			this._modelPoolRetried.clear();
 			if (!(await this._retryFallback.tryFallback("transient", { errorMessage: heldFamily.errorMessage }, false))) {
 				throw new AccountUsageLimitError(this.model.provider, heldFamily.errorMessage, undefined, [
 					heldFamily.family,
@@ -11323,6 +11328,7 @@ export class AgentSession {
 		if (model && !this._pendingModelSwitch && this._retryFallback.isProviderSpent(model.provider)) {
 			this._retryFallback.resetTurn();
 			this._fallbackTurnFailures = [];
+			this._modelPoolRetried.clear();
 			const errorMessage = this._retryFallback.accountError(model.provider);
 			// Routing around a remembered failure did not observe another provider failure.
 			if (!(await this._retryFallback.tryFallback("transient", { errorMessage }, false))) {
@@ -15417,8 +15423,18 @@ export class AgentSession {
 			// succeed on the immediate next attempt and the fallback chain must not
 			// demote the user to a weaker model. The pending flag is consumed once,
 			// so a second rejection takes the ordinary hard-error path below.
-			const nativeSearchFailure = this._takeNativeToolSearchInjectionFailure();
-			if (nativeSearchFailure !== null) {
+			// A proxy that lists the model but momentarily has no credential for it ("unknown provider for model")
+			// refills on its own: the same model gets one retry after the profile's backoff before the chain hops.
+			const poolModel = `${message.provider}/${message.model}`;
+			const poolEmptyRetry =
+				message.errorCause?.type === "model_config" &&
+				message.errorCause.poolEmpty === true &&
+				!this._modelPoolRetried.has(poolModel);
+			const nativeSearchFailure = poolEmptyRetry ? null : this._takeNativeToolSearchInjectionFailure();
+			if (poolEmptyRetry) {
+				this._modelPoolRetried.add(poolModel);
+				this._retryAttempt = 1;
+			} else if (nativeSearchFailure !== null) {
 				sameModelNativeRecovery = true;
 				// The recovery starts fresh, mirroring the fallback branch's attempt bookkeeping.
 				this._retryAttempt = 1;
