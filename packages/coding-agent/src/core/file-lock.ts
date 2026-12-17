@@ -23,7 +23,7 @@ import { basename, resolve } from "node:path";
 import { hasFunctions, realmRegistry, realmRegistryLookup } from "@earendil-works/pi-realm-registry";
 import lockfile from "proper-lockfile";
 import { appendDebugLogEntry } from "./hidden-stdout-log.ts";
-import { acquireReclaiming, lockOwnerRecord, type ReclaimOption, removeOwnerToken } from "./lock-owner.ts";
+import { lockOwnerRecord, removeOwnerToken } from "./lock-owner.ts";
 import { sessionLockFs } from "./session-lock-fs.ts";
 
 export type FileLockOptions = Omit<lockfile.LockOptions, "onCompromised"> & {
@@ -226,34 +226,28 @@ export async function lockWithLossHandling(path: string, options: FileLockOption
  * machine suspends); on release that holder then leaves the new holder's lock in place instead of removing it by path.
  * proper-lockfile's sync adapter runs every fs call through the `Sync` variant, so the owner check is `rmdirSync`.
  */
-type StoreRelease = (() => void) & { readonly target?: string };
+type StoreRelease = () => void;
 
-export function lockSyncOwnerChecked(path: string, options: lockfile.LockOptions & ReclaimOption = {}): StoreRelease {
-	const { reclaimAbandoned, ...lockOptions } = options;
+export function lockSyncOwnerChecked(path: string, lockOptions: lockfile.LockOptions = {}): StoreRelease {
 	let ownerToken: string | undefined;
 	const baseFs = (lockOptions as { fs?: LockFs }).fs ?? nodeFs;
 	// Resolve once, before acquisition. The owner token and dependent locks must
 	// use the same resource even when the caller opened through a symlink.
 	const target = lockOptions.realpath === false ? resolve(path) : baseFs.realpathSync(path);
 	const lockDir = lockOptions.lockfilePath ?? `${target}.lock`;
-	const release = acquireReclaiming(
-		() => lockDir,
-		reclaimAbandoned,
-		() =>
-			lockfile.lockSync(target, {
-				...lockOptions,
-				realpath: false,
-				fs: ownerCheckedFs(
-					baseFs,
-					() => ownerToken,
-					(dir) =>
-						logLockEvent("file lock found taken over at release", {
-							event: "file_lock_lost_at_release",
-							...lockLogFields(dir),
-						}),
-				),
-			}),
-	);
+	const release = lockfile.lockSync(target, {
+		...lockOptions,
+		realpath: false,
+		fs: ownerCheckedFs(
+			baseFs,
+			() => ownerToken,
+			(dir) =>
+				logLockEvent("file lock found taken over at release", {
+					event: "file_lock_lost_at_release",
+					...lockLogFields(dir),
+				}),
+		),
+	});
 	try {
 		const token = lockOwnerRecord();
 		nodeFs.writeFileSync(`${lockDir}.owner`, token, { mode: 0o600 });
@@ -261,10 +255,10 @@ export function lockSyncOwnerChecked(path: string, options: lockfile.LockOptions
 	} catch {
 		// No token: release falls back to the library's plain removal, never worse than before.
 	}
-	return Object.assign(release, { target });
+	return release;
 }
 
-type StoreOptions = lockfile.LockOptions & ReclaimOption & { realpath: boolean };
+type StoreOptions = lockfile.LockOptions & { realpath: false };
 type StoreLock = (path: string, options: StoreOptions) => StoreRelease;
 interface SessionStoreLocks {
 	run<T>(task: () => Promise<T>): Promise<T>;
@@ -297,32 +291,11 @@ export function lockStoreSync(path: string, options: StoreOptions): StoreRelease
 }
 
 function lockSessionStore(path: string, options: StoreOptions): StoreRelease {
-	const { reclaimAbandoned, ...lockOptions } = options;
 	// The library keys its heartbeat and release by the resource, even with an
 	// explicit lockfilePath. Trust and hook state share a parent, but not a lock.
-	const dir = lockOptions.lockfilePath ? resolve(lockOptions.lockfilePath) : `${resolve(path)}.lock`;
+	const dir = options.lockfilePath ? resolve(options.lockfilePath) : `${resolve(path)}.lock`;
 	const adapter = sessionLockFs(nodeFs);
-	const release = acquireReclaiming(
-		() => (lockOptions.realpath ? `${nodeFs.realpathSync(path)}.lock` : dir),
-		reclaimAbandoned,
-		() =>
-			lockOptions.realpath
-				? lockfile.lockSync(path, { ...lockOptions, fs: adapter.fs })
-				: lockfile.lockSync(dir, { ...lockOptions, lockfilePath: dir, fs: adapter.fs }),
-	);
-	const lockedDir = adapter.acquired();
-	if (lockOptions.realpath && !lockedDir?.endsWith(".lock")) {
-		release();
-		throw new Error("Cannot establish canonical session lock identity");
-	}
-	// Other store locks stay sidecar-free; a reclaimable lock records who holds it.
-	if (reclaimAbandoned) {
-		try {
-			nodeFs.writeFileSync(`${lockedDir ?? dir}.owner`, lockOwnerRecord(), { mode: 0o600 });
-		} catch {
-			// No record: the lock is still held, and a contender keeps it like any owner-less lock.
-		}
-	}
-	if (!lockOptions.realpath || !lockedDir) return release;
-	return Object.assign(release, { target: lockedDir.slice(0, -".lock".length) });
+	const release = lockfile.lockSync(dir, { ...options, lockfilePath: dir, fs: adapter.fs });
+	adapter.acquired();
+	return release;
 }
