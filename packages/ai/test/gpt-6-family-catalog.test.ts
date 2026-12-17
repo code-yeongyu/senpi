@@ -113,6 +113,11 @@ const EXPECTED = {
 type FamilyId = keyof typeof EXPECTED;
 const FAMILY_IDS = Object.keys(EXPECTED) as FamilyId[];
 
+// The API's 6.3 Astra takes native audio and hosted video through Responses (#8836); the subscription route does not.
+function expectedInput(provider: string, id: FamilyId): readonly string[] {
+	return provider === "openai" && id === "gpt-6.3-astra" ? ["text", "image", "audio", "video"] : ["text", "image"];
+}
+
 function expectedContextWindow(provider: string, id: FamilyId): number {
 	return provider === "chatgpt-subscription" && (id === "gpt-6.1-sol" || id === "gpt-6.2-sol")
 		? SUBSCRIPTION_SOL_CONTEXT_WINDOW
@@ -131,7 +136,7 @@ for (const provider of ["openai", "chatgpt-subscription"] as const) {
 					provider,
 					baseUrl: provider === "openai" ? "https://api.openai.com/v1" : "https://chatgpt.com/backend-api",
 					reasoning: true,
-					input: ["text", "image"],
+					input: expectedInput(provider, id),
 					contextWindow: expectedContextWindow(provider, id),
 					maxTokens: 128000,
 					cost: EXPECTED[id].cost,
