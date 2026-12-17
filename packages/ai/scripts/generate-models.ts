@@ -4479,6 +4479,10 @@ async function generateModels() {
 		applyGpt6ThinkingLevels(model);
 		applyBaiReasoningConsistency(model);
 		applyPromptCacheMetadata(model);
+		// Priority variants below inherit the direct Responses endpoint's hosted media support.
+		if (model.provider === "openai" && model.api === "openai-responses" && model.id === "gpt-6.3-astra") {
+			model.input = ["text", "image", "audio", "video"];
+		}
 		applyImageInputMetadata(model);
 		applyDatedListPrice(model);
 	}

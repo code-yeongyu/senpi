@@ -22,6 +22,7 @@ import {
 	getContextProvenance,
 } from "../context-provenance.ts";
 import { calculateCost, supportsConfigurationUpdate } from "../models.ts";
+import { isVideoMimeType } from "../types.ts";
 import type {
 	Api,
 	AssistantMessage,
@@ -112,6 +113,26 @@ function parseReasoningSignature(signature: string | undefined): ResponseReasoni
 
 type ToolResultOutputContent = Array<ResponseInputText | ResponseInputImage>;
 
+// The pinned SDK predates Responses audio URLs and hosted video references.
+type UserPart =
+	| ResponseInputContent
+	| { type: "input_audio"; audio_url: string }
+	| { type: "input_video_reference"; execution: "server"; file_id: string };
+
+function userPart(item: InputContent, options?: ConvertResponsesMessagesOptions): UserPart {
+	if (item.type === "text") return { type: "input_text", text: sanitizeSurrogates(item.text) };
+	if (item.type === "video" || isVideoMimeType(item.mimeType)) {
+		// Compaction seals message ordinals before transport; it must not upload or persist file IDs.
+		if (options?.sealContextProvenance) return { type: "input_text", text: "(video attachment)" };
+		const fileId = options?.videoFiles?.get(item.data);
+		if (!fileId) throw new Error("Responses video requires a Files API upload before message conversion");
+		return { type: "input_video_reference", execution: "server", file_id: fileId };
+	}
+	const url = `data:${item.mimeType};base64,${item.data}`;
+	if (item.type === "audio") return { type: "input_audio", audio_url: url };
+	return { type: "input_image", detail: "auto", image_url: url };
+}
+
 function convertToolResultOutput<TApi extends Api>(
 	model: Model<TApi>,
 	content: readonly InputContent[],
@@ -158,6 +179,8 @@ export interface OpenAIResponsesStreamOptions {
 }
 
 export interface ConvertResponsesMessagesOptions {
+	/** Request-local uploaded file IDs keyed by the original base64 payload. */
+	videoFiles?: ReadonlyMap<string, string>;
 	includeSystemPrompt?: boolean;
 	preserveThinking?: boolean;
 	preserveTextSignatures?: boolean;
@@ -208,6 +231,7 @@ type AdditionalToolsInputItem = {
 
 type ResponseInputItem =
 	| OpenAIResponseInputItem
+	| { type?: "message"; role: "user"; content: UserPart[] }
 	| ResponseCustomToolCallItem
 	| ResponseCustomToolCallOutputItem
 	| AdditionalToolsInputItem
@@ -450,19 +474,7 @@ export function convertResponsesMessages<TApi extends Api>(
 					),
 				);
 			} else {
-				const content: ResponseInputContent[] = msg.content.map((item): ResponseInputContent => {
-					if (item.type === "text") {
-						return {
-							type: "input_text",
-							text: sanitizeSurrogates(item.text),
-						} satisfies ResponseInputText;
-					}
-					return {
-						type: "input_image",
-						detail: "auto",
-						image_url: `data:${item.mimeType};base64,${item.data}`,
-					} satisfies ResponseInputImage;
-				});
+				const content = msg.content.map((item) => userPart(item, options));
 				if (content.length === 0) continue;
 				messages.push(withContextProvenance({ role: "user", content }, msg, options?.sealContextProvenance));
 			}
@@ -599,7 +611,18 @@ export function convertResponsesMessages<TApi extends Api>(
 			messages.push(...output.map((item) => withContextProvenance(item, msg, options?.sealContextProvenance)));
 		} else if (msg.role === "toolResult") {
 			const [callId, itemIdRaw] = msg.toolCallId.split("|");
-			const output = convertToolResultOutput(model, msg.content);
+			// Function outputs allow text, image and file only. Keep the call paired,
+			// then attach audio and hosted video as adjacent user content.
+			const attachments: UserPart[] = [];
+			const remaining = msg.content.filter((block) => {
+				if (block.type === "text" || (block.type === "image" && !isVideoMimeType(block.mimeType))) return true;
+				attachments.push(userPart(block, options));
+				return false;
+			});
+			const output =
+				attachments.length && !remaining.length
+					? "(see attached media)"
+					: convertToolResultOutput(model, remaining);
 			const customInputProperty = options?.grammarToolInputProperties?.get(msg.toolName);
 			const isPersistedFreeform = itemIdRaw === CUSTOM_TOOL_CALL_ITEM_ID_SENTINEL;
 
@@ -632,6 +655,15 @@ export function convertResponsesMessages<TApi extends Api>(
 				messages.push(
 					withContextProvenance(
 						{ type: "function_call_output", call_id: callId, output },
+						msg,
+						options?.sealContextProvenance,
+					),
+				);
+			}
+			if (attachments.length) {
+				messages.push(
+					withContextProvenance(
+						{ role: "user" as const, content: attachments },
 						msg,
 						options?.sealContextProvenance,
 					),
