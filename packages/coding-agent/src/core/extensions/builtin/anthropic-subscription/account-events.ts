@@ -17,7 +17,18 @@ export type ProviderAccountFailoverEvent = {
 	readonly background?: true;
 };
 
-export type ProviderAccountEvent = ProviderAccountsChangedEvent | ProviderAccountFailoverEvent;
+/** An account's sign-in ends soon: only a new sign-in renews it (senpi#5350). */
+export type ProviderAccountSignInEndingEvent = {
+	readonly type: "sign_in_ending";
+	readonly provider: string;
+	readonly account: string;
+	readonly endsAt: number;
+};
+
+export type ProviderAccountEvent =
+	| ProviderAccountsChangedEvent
+	| ProviderAccountFailoverEvent
+	| ProviderAccountSignInEndingEvent;
 
 type ProviderAccountEventListener = (event: ProviderAccountEvent) => void;
 
@@ -40,6 +51,10 @@ export function emitProviderAccountFailover(
 	background = false,
 ): void {
 	emit({ type: "failover", provider, from, to, reason, ...(background ? { background: true as const } : {}) });
+}
+
+export function emitProviderAccountSignInEnding(provider: string, account: string, endsAt: number): void {
+	emit({ type: "sign_in_ending", provider, account, endsAt });
 }
 
 function emit(event: ProviderAccountEvent): void {

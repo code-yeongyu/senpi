@@ -110,7 +110,7 @@ import {
 } from "../../core/extensions/builtin/anthropic-subscription/account-command.ts";
 import { loadAnthropicSubscriptionProviderSettingsFromDisk } from "../../core/extensions/builtin/anthropic-subscription/settings.ts";
 import { registerTranscriptFigures } from "../../core/memory-report/memory-report-registry.ts";
-import { formatAccountFailoverNotice } from "./account-failover-notice.ts";
+import { formatAccountFailoverNotice, formatSignInEndingNotice } from "./account-failover-notice.ts";
 import {
 	askUserAnswerDetails,
 	askUserAnswerDisplayText,
@@ -7871,6 +7871,7 @@ export class InteractiveMode {
 		this.signalCleanupHandlers.push(
 			subscribeProviderAccountEvents((event) => {
 				if (event.type === "failover") this.showStatus(formatAccountFailoverNotice(event));
+				if (event.type === "sign_in_ending") this.showWarning(formatSignInEndingNotice(event));
 			}),
 		);
 

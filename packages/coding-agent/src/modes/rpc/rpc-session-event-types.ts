@@ -260,6 +260,15 @@ export interface RpcOpenQueuedEvent {
 	in_flight: number;
 }
 
+/** Emitted once per process when an account's sign-in (its refresh grant) ends within three days (senpi#5350). */
+export interface RpcAccountSignInEndingEvent {
+	type: "account_sign_in_ending";
+	provider: string;
+	account: string;
+	/** ISO time the sign-in ends. */
+	ends_at: string;
+}
+
 /** Emitted when the SDK failover engine advances to a different account slot. */
 export interface RpcAccountFailoverEvent {
 	type: "account_failover";

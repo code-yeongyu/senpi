@@ -1,4 +1,7 @@
-import type { ProviderAccountFailoverEvent } from "../../core/extensions/builtin/anthropic-subscription/account-events.ts";
+import type {
+	ProviderAccountFailoverEvent,
+	ProviderAccountSignInEndingEvent,
+} from "../../core/extensions/builtin/anthropic-subscription/account-events.ts";
 
 // Every kind is named, so a switch never reads as a bare "it failed" (senpi#8570); session.log has the error itself.
 const ACCOUNT_FAILOVER_REASONS: Record<ProviderAccountFailoverEvent["reason"], string> = {
@@ -17,4 +20,9 @@ const ACCOUNT_FAILOVER_REASONS: Record<ProviderAccountFailoverEvent["reason"], s
 export function formatAccountFailoverNotice(event: ProviderAccountFailoverEvent): string {
 	const switched = event.background === true ? "A background request switched" : "Switched";
 	return `${switched} ${event.provider} account ${event.from} -> ${event.to}: ${ACCOUNT_FAILOVER_REASONS[event.reason]}.`;
+}
+
+export function formatSignInEndingNotice(event: ProviderAccountSignInEndingEvent): string {
+	const when = new Date(event.endsAt).toISOString().replace("T", " ").slice(0, 16);
+	return `The ${event.provider} sign-in for account ${event.account} ends at ${when} UTC. Run /login ${event.provider} before then.`;
 }

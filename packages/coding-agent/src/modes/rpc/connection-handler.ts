@@ -599,6 +599,15 @@ export function createRpcConnectionHandler(
 			outputEvent({ type: "auth_accounts_changed", provider: event.provider });
 			return;
 		}
+		if (event.type === "sign_in_ending") {
+			outputEvent({
+				type: "account_sign_in_ending",
+				provider: event.provider,
+				account: event.account,
+				ends_at: new Date(event.endsAt).toISOString(),
+			});
+			return;
+		}
 		outputEvent({
 			type: "account_failover",
 			provider: event.provider,
