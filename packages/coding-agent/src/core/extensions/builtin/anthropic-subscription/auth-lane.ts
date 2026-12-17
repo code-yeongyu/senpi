@@ -430,6 +430,7 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 					account.name,
 					nextAccount.name,
 					classification.kind,
+					input.sessionId === undefined,
 				);
 			}
 		},

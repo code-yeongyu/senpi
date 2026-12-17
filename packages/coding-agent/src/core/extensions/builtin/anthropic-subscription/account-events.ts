@@ -13,6 +13,8 @@ export type ProviderAccountFailoverEvent = {
 	readonly from: string;
 	readonly to: string;
 	readonly reason: SdkErrorKind;
+	/** Set when the switch happened on a request without a session (a background request such as speculative compaction). */
+	readonly background?: true;
 };
 
 export type ProviderAccountEvent = ProviderAccountsChangedEvent | ProviderAccountFailoverEvent;
@@ -30,8 +32,14 @@ export function emitProviderAccountsChanged(provider: string, remedy?: ProviderA
 	emit({ type: "accounts_changed", provider, ...(remedy === undefined ? {} : { remedy }) });
 }
 
-export function emitProviderAccountFailover(provider: string, from: string, to: string, reason: SdkErrorKind): void {
-	emit({ type: "failover", provider, from, to, reason });
+export function emitProviderAccountFailover(
+	provider: string,
+	from: string,
+	to: string,
+	reason: SdkErrorKind,
+	background = false,
+): void {
+	emit({ type: "failover", provider, from, to, reason, ...(background ? { background: true as const } : {}) });
 }
 
 function emit(event: ProviderAccountEvent): void {

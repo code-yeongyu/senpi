@@ -267,4 +267,6 @@ export interface RpcAccountFailoverEvent {
 	from: string;
 	to: string;
 	reason: string;
+	/** Present when the switch happened on a request without a session (a background request). */
+	background?: true;
 }
