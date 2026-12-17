@@ -605,6 +605,7 @@ export function createRpcConnectionHandler(
 			from: event.from,
 			to: event.to,
 			reason: event.reason,
+			...(event.background === true ? { background: true } : {}),
 		});
 	});
 
