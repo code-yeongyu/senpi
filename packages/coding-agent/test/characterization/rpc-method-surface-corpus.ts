@@ -113,6 +113,7 @@ export const TODAY: { readonly [M in RpcCommand["type"]]: string } = {
 	abort_retry: "ok",
 	set_retry_fallback:
 		'{"retryFallback":{}} => no::set_retry_fallback is for a single-session rpc process; a host session takes open_session.retryFallback.',
+	realtime: '{"input":{"type":"close"}} => no::Realtime audio requires single-session stdio RPC.',
 	bash: '{"command":"true"} => ok{cancelled,exitCode,output,truncated}',
 	record_bash_result:
 		'{"command":"true","result":{"output":"","exitCode":0,"cancelled":false,"truncated":false}} => ok',

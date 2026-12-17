@@ -170,6 +170,7 @@ import { getProjectMcpServers, setProjectMcpServers } from "./project-mcp-comman
 import { readProjectSkillFile, writeProjectSkillFile } from "./project-skill-commands.ts";
 import { readUserSkillFile, writeUserSkillFile } from "./user-skill-commands.ts";
 import { protocolIdentity } from "./protocol-identity.ts";
+import { RpcRealtime } from "./realtime.ts";
 import { loadedSurfacesFingerprint } from "./loaded-surfaces-fingerprint.ts";
 import { buildRpcCommandsForSession, createCommandsChangedEvent, rpcCommandListDigest } from "./rpc-command-surface.ts";
 import {
@@ -251,6 +252,8 @@ export interface RpcConnectionOptions {
 	 * session connection leaves it off; a host session takes its chain from `open_session.retryFallback`.
 	 */
 	retryFallbackCommand?: boolean;
+	/** Only the dedicated stdio process has a private event sink. */
+	realtimeAudio?: boolean;
 	/** A single-session `--mode rpc` process advertises its `--tool-runtime` as `tool_runtime:<value>`. */
 	toolRuntime?: ToolRuntimeKind;
 	/**
@@ -473,6 +476,7 @@ export function createRpcConnectionHandler(
 	const turnOrigin = (): ConnectionOrigin =>
 		connectionOrigin() === "delegated" && !connectionRoles.sameAccount(currentConnectionId()) ? "delegated" : "local";
 	const routingSessionId = options.sessionId;
+	const realtime = options.realtimeAudio && routingSessionId === undefined ? new RpcRealtime() : undefined;
 	// True only while THIS connection's own command drives a replacement; the issuer
 	// already learns the new identity from its command response.
 	let replacementIssuedHere = false;
@@ -1107,6 +1111,7 @@ export function createRpcConnectionHandler(
 		// session's manager and starts the new session in it before this rebind, so the outgoing AgentSession
 		// already reads the replacement's id and file here.
 		const replaced = session !== runtimeHost.session ? boundIdentity : undefined;
+		if (replaced) realtime?.close();
 		session = runtimeHost.session;
 		boundIdentity = { sessionId: session.sessionId, sessionFile: session.sessionFile };
 		unregisterDialogBinding?.();
@@ -1487,6 +1492,7 @@ export function createRpcConnectionHandler(
 								SET_PERMISSION_PRESET_CAPABILITY,
 								DELIVERY_NOTICE_CAPABILITY,
 								...(options.retryFallbackCommand ? [RETRY_FALLBACK_COMMAND_CAPABILITY] : []),
+								...(realtime ? ["realtime_audio"] : []),
 								...(options.toolRuntime ? toolRuntimeCapabilities(options.toolRuntime) : []),
 								// Client flags cannot advertise a host guard this classic binding does not run, nor a tool runtime.
 								...advertisedCompactCapabilities(options.capabilities ?? [], false).filter(
@@ -2004,6 +2010,10 @@ export function createRpcConnectionHandler(
 				return success(id, "abort_retry");
 			}
 
+			case "realtime":
+				if (!realtime) return error(id, "realtime", "Realtime audio requires single-session stdio RPC.");
+				await realtime.handle(session, command, (event) => outputEvent({ type: "realtime_event", event }));
+				return success(id, "realtime");
 			case "set_retry_fallback": {
 				if (!options.retryFallbackCommand) {
 					return error(
@@ -2890,6 +2900,7 @@ export function createRpcConnectionHandler(
 			? subscriptionLimits.subscribe((limits) => outputEvent({ type: "subscription_limits", ...limits }))
 			: () => {};
 	const dispose = async (disposeOptions: { readonly processExit?: boolean } = {}): Promise<void> => {
+		realtime?.close();
 		unbindMcpForms?.();
 		grantPresentationAbort.abort();
 		detachGrantPresentation?.();

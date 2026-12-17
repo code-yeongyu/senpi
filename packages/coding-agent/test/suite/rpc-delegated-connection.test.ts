@@ -50,7 +50,8 @@ import {
 // senpi#7085 moves open_session's rule to version 3 (forkFrom makes an open device_admin), which moves it again.
 // senpi#7107 adds one observe command, read_extension_state, which moves the digest.
 // senpi#7862 adds one observe command, list_background, which moves the digest.
-const DIGEST_ON_BASE = "f277c98063a8749d039ea2a94d881ca2b57b6acd8f41ab714e687b8ac3837c7f";
+// senpi#8834 adds realtime (drive); the shared host refuses this stdio-only command.
+const DIGEST_ON_BASE = "d9d87f7763dec19dcb56b7c5903e959897d6e3253b380d994ca376d12eac5907";
 const FORWARDABLE = [
 	"observe",
 	"drive",

@@ -152,6 +152,7 @@ export const RPC_INBOUND_SAMPLES = {
 	set_permission_preset: { type: "set_permission_preset", permissionPreset: "ask" },
 	set_auto_retry: { type: "set_auto_retry", enabled: false },
 	abort_retry: { type: "abort_retry" },
+	realtime: { type: "realtime", input: { type: "close" } },
 	set_retry_fallback: {
 		type: "set_retry_fallback",
 		retryFallback: { modelFallback: false, fallbackChains: { main: [`${PROVIDER}/${MODEL}`] } },
