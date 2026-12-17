@@ -1,3 +1,23 @@
+## 2026-12-17 - A failed move record says on the wire that it is final (#8830)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-move-landed.ts`: `wireAnswer` answers a `failed` record with `final: true`; `statusAnswer` uses it.
+- `packages/coding-agent/src/modes/rpc/session-move-commands.ts`: `wireRecord` (the `prepare` and `cancel` answers) uses `wireAnswer`.
+- `packages/coding-agent/src/modes/rpc/session-move-wire.ts`: `RpcMoveFailed`, the `failed` member of `RpcMoveRecord`, carries `final: true`.
+
+### Why
+
+- Since senpi#6417 every `failed` this engine answers is final: no import of the move lands after it, one still running included. A sender could not tell that from an older engine, so it kept its own copy sealed forever; with the mark it may take the session back.
+
+### Why an extension could not handle it
+
+- The `move_session` answers are written by the RPC host itself; no extension sees or shapes them.
+
+### Expected merge conflict zones
+
+- LOW: fork-only files under `src/modes/rpc/session-move-*`; upstream has no counterpart.
+
 ## 2026-12-17 - Private Realtime streams (#8842)
 ### What changed
 - `packages/coding-agent/src/modes/rpc/rpc-mode.ts`, `packages/coding-agent/src/modes/rpc/connection-handler.ts` and `packages/coding-agent/src/modes/rpc/realtime.ts` scope audio to one stdio connection.

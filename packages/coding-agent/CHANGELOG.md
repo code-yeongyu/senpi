@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.17-5] - 2026-12-17
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- `move_session` answers a failed move record with `final: true`, so a sender knows no import of that move can land any more ([#8830](https://github.com/code-yeongyu/senpi/pull/8830))
 
 ### Fixed
 
