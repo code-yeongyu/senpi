@@ -33,6 +33,7 @@ import {
 	HOST_CHILD_WATCH_FD,
 	loadHostChildTrustHandOff,
 	parseSupervisorArgs,
+	reportEngineAndExit,
 	type SupervisorLaunch,
 	spawnHostChild,
 } from "./host-lifecycle-launch.ts";
@@ -55,7 +56,7 @@ import {
 	supervisorSender,
 } from "./host-lifecycle-shutdown.ts";
 import { startSupervisorTicker } from "./host-lifecycle-ticker.ts";
-import { errorMessage, writeHostReady, writeStderrLine } from "./host-supervisor-log.ts";
+import { errorMessage, installHostLogPrefix, writeHostReady, writeStderrLine } from "./host-supervisor-log.ts";
 import { RpcPublicEndpoint } from "./rpc-public-key.ts";
 import { PUBLIC_SOCKET_IDENTITY_FILE, statSocketIdentity, writeSocketIdentityFile } from "./socket-ownership.ts";
 
@@ -67,6 +68,7 @@ export {
 	findInternalSupervisorArgs,
 	INTERNAL_SUPERVISOR_FLAG,
 	parseSupervisorArgs,
+	reportEngineAndExit,
 	resolveCliMainPath,
 	resolveHostChildLaunch,
 	type SupervisorLaunch,
@@ -95,6 +97,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	// (the hidden supervisor route, with no ensure behind it) names itself so its child agrees.
 	const told = process.env[HOST_INSTANCE_ID_ENV];
 	const instanceId = told !== undefined && told.trim() !== "" ? told : randomUUID();
+	installHostLogPrefix(instanceId);
 	const generation = generationPaths(paths, instanceId);
 	// A direct launch registers its own endpoint; an ensured one finds it registered. Neither recreates a collected
 	// endpoint directory (senpi#7564): a generation that cannot be made inside a registered endpoint fails startup.
@@ -117,8 +120,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	const settings = await readSettingsFile(paths.settingsFile);
 	const policy = resolveHostPolicy(settings, process.env);
 	const publicSocket = launch.socket;
-	const publicEndpoint =
-		process.platform === "win32" ? undefined : new RpcPublicEndpoint(launch.agentDir ?? getAgentDir(), publicSocket);
+	const publicEndpoint = new RpcPublicEndpoint(launch.agentDir ?? getAgentDir(), publicSocket);
 	// A successor generation binds its own name and adopts the public one by rename; an ordinary
 	// start binds the public name directly. Everything downstream - the child's environment, the
 	// ownership token, the teardown - is expressed in terms of the PUBLIC path either way.
@@ -236,20 +238,22 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	const admission = new HostAdmission(
 		{ protocolVersion: 1, serverVersion: VERSION, capabilities: [], instanceId },
 		(request) => activity.listSessions(request),
+		() => owner.reclaimable(activity),
 	);
 	const drain = new SupervisorDrain(
 		child,
 		() => state.shuttingDown,
 		() => admission.stop(),
-		{ file: generation.childDrainRequestFile, sender: supervisorSender(instanceId) },
+		{ file: generation.childDrainRequestFile, sender: supervisorSender(instanceId), supervisorDir: internal.dir },
 		(drainingForMs) => recordDrainOverdue(paths.dir, instanceId, drainingForMs),
 		identity,
+		(drainingForMs) => void shutdown(`drain still running after ${drainingForMs}ms: retiring this generation`, 0),
 	);
 	const server = createPublicProxy({
 		internalSocket,
 		...hop.transport,
 		...(publicSecret ? { publicSecret } : {}),
-		...(publicEndpoint ? { publicEndpoint } : {}),
+		publicEndpoint,
 		clients: activity.clients,
 		admission,
 		onDetach: () => activity.refresh(),
@@ -283,7 +287,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 		drain,
 		admission,
 		state,
-		...(publicEndpoint ? { publicEndpoint } : {}),
+		publicEndpoint,
 		stopWatchers: () => {
 			for (const stop of watchers.splice(0)) stop();
 		},
@@ -299,7 +303,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	// Registered before the startup handshake, not after it: the private internal directory already
 	// exists, so a SIGTERM arriving during host startup must run the same cleanup instead of Node's
 	// default kill, which would leave that directory behind.
-	registerSupervisorSignals(shutdown, () => drain.drain());
+	registerSupervisorSignals(shutdown);
 	startupRegistered = true;
 	try {
 		// Direct supervisor launches predate owner records and may have no generation settings.
@@ -365,7 +369,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	await new Promise<never>(() => {});
 }
 
-if (!isBundledNode && isCliModuleEntry(import.meta.url)) {
+if (!isBundledNode && isCliModuleEntry(import.meta.url) && !reportEngineAndExit(process.argv.slice(2))) {
 	const launch = parseSupervisorArgs(process.argv.slice(2));
 	if (!launch) {
 		writeStderrLine("usage: host-lifecycle.ts --socket <path> [host cli args...]");

@@ -5,6 +5,7 @@ import type { BedrockOptions } from "./api/bedrock-converse-stream.ts";
 import type { CursorAgentOptions } from "./api/cursor-agent/types.ts";
 import type { DevinAgentOptions } from "./api/devin-agent/types.ts";
 import type { GoogleOptions } from "./api/google-generative-ai.ts";
+import type { GoogleInteractionsOptions } from "./api/google-interactions.ts";
 import type { GoogleVertexOptions } from "./api/google-vertex.ts";
 import type { MistralOptions } from "./api/mistral-conversations.ts";
 import type { OpenAICodexResponsesOptions } from "./api/openai-codex-responses.ts";
@@ -56,6 +57,7 @@ export type KnownApi =
 	| "bedrock-converse-stream"
 	| "google-generative-ai"
 	| "google-vertex"
+	| "google-interactions"
 	| "pi-messages";
 
 export type Api = KnownApi | (string & {});
@@ -127,7 +129,7 @@ export type KnownImagesProvider = "openai" | "openrouter";
 export type ImagesProviderId = KnownImagesProvider | string;
 
 export type ToolChoice = "auto" | "none";
-export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
 export type ModelThinkingLevel = "off" | ThinkingLevel;
 
 /**
@@ -219,6 +221,12 @@ export interface ProviderRequestOptions<TModel = Model<Api>> {
 	 * (`context.files`, `skills`, `extensions.prompt`). Other providers ignore it.
 	 */
 	sessionGrants?: readonly string[];
+	/**
+	 * The originating session keeps no transcript (an in-memory session such as a background job). A
+	 * subprocess-backed provider must then leave no session record of its own either (no persisted CLI
+	 * session, no resumable lineage on disk). Other providers ignore it.
+	 */
+	ephemeralSession?: boolean;
 	/**
 	 * Identifies whether the stream belongs to the main agent loop or an auxiliary request.
 	 * An absent value must be treated as auxiliary as a fail-safe.
@@ -372,6 +380,7 @@ export interface ApiOptionsMap {
 	"azure-openai-responses": AzureOpenAIResponsesOptions;
 	"google-generative-ai": GoogleOptions;
 	"google-vertex": GoogleVertexOptions;
+	"google-interactions": GoogleInteractionsOptions;
 	"mistral-conversations": MistralOptions;
 	"bedrock-converse-stream": BedrockOptions;
 	"pi-messages": PiMessagesOptions;
@@ -548,11 +557,24 @@ export interface ThinkingContent {
 export interface ImageContent {
 	type: "image";
 	data: string; // base64 encoded image data
-	mimeType: string; // e.g., "image/jpeg", "image/png". Video payloads (e.g. "video/mp4") ride this
-	// same block for models that declare the "video" input modality; use isVideoMimeType() to branch.
+	mimeType: string;
 }
 
-/** True when an ImageContent block actually carries video data (e.g. "video/mp4"). */
+export interface AudioContent {
+	type: "audio";
+	data: string; // base64 encoded audio
+	mimeType: string;
+}
+
+export interface VideoContent {
+	type: "video";
+	data: string; // base64 encoded video
+	mimeType: string;
+}
+
+export type InputContent = TextContent | ImageContent | AudioContent | VideoContent;
+
+/** Older transcripts stored video bytes in image blocks. */
 export function isVideoMimeType(mimeType: string): boolean {
 	return mimeType.toLowerCase().startsWith("video/");
 }
@@ -751,8 +773,10 @@ export interface SystemMessage {
 
 export interface UserMessage {
 	role: "user";
-	content: string | (TextContent | ImageContent)[];
+	content: string | InputContent[];
 	timestamp: number; // Unix timestamp in milliseconds
+	/** Optional JSON-serializable metadata, persisted with the session entry and forwarded on RPC (e.g. an ask-user answer's origin). */
+	details?: Record<string, unknown>;
 }
 
 /** A durable Responses configuration change projected into the message stream. */
@@ -810,16 +834,20 @@ export interface AssistantMessage {
 	errorMessage?: string;
 	/**
 	 * Redaction-safe cause: a provider limit, a model id its route does not serve (`model_config`,
-	 * never retried or fallen back), or local account labels requiring sign-in.
+	 * never retried or fallen back), or local account labels requiring sign-in. `poolEmpty` marks a proxy's
+	 * "unknown provider for model": the route lists the model but its credential pool was momentarily empty.
 	 */
 	errorCause?:
 		| { type: "usage_limit"; scope: "account" | "model" }
-		| { type: "model_config"; model: string }
+		| { type: "model_config"; model: string; poolEmpty?: true }
 		| { type: "sign_in_required"; accountNames: readonly string[] };
 	/** Structured provider failure family, minted only by a provider adapter from structured error metadata. */
 	providerDiagnostic?: ProviderDiagnostic;
-	/** Explicit owner for an abort initiated by the provider retry watchdog. */
-	abortSource?: "provider";
+	/**
+	 * Explicit owner of an abort: the provider retry watchdog, or the session's compaction, which stopped the turn to
+	 * rebuild its context and continues the work afterwards (senpi#4172).
+	 */
+	abortSource?: "provider" | "compaction";
 	/**
 	 * Set when the run failed in local code (session bookkeeping, a local file) rather than in a provider request.
 	 * No model produced the failure, so retry and model fallback must not act on it.
@@ -882,7 +910,7 @@ export type ToolResultMessage<TDetails = JsonValue> =
 				role: "toolResult";
 				toolCallId: string;
 				toolName: string;
-				content: (TextContent | ImageContent)[]; // Supports text and images
+				content: InputContent[];
 				details?: JsonRepresentation<TDetails>;
 				/** Usage from the tool execution itself, if available. Not part of main LLM context accounting. */
 				usage?: Usage;
@@ -1492,8 +1520,7 @@ export interface BaseModel<TApi extends string> {
 	api: TApi;
 	provider: ProviderId;
 	baseUrl: string;
-	/** `"video"` rides the image block for models that declare it (see `isVideoMimeType`). */
-	input: ("text" | "image" | "video")[];
+	input: ("text" | "image" | "audio" | "video")[];
 	/** Provider input limits and cache-safe preprocessing metadata. */
 	inputLimits?: ModelInputLimits;
 	cost: ModelCost;

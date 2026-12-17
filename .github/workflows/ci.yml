@@ -9,11 +9,22 @@ on:
   # `ci / Check and test` (senpi#7969). The event decides the set: a pull request runs the light checks, every other
   # event the full set.
   workflow_call:
-  # Checkpoint run (senpi#7914): the latest main commit every 30 minutes, in its own group that main pushes never replace,
-  # so a stream of merges cannot keep every main commit from reaching a settled "Check and test".
-  schedule:
-    - cron: "*/30 * * * *"
+  # Checkpoint run (senpi#7914): ci-checkpoint.yml dispatches this workflow on main every 30 minutes, in its own group
+  # that main pushes never replace, so a stream of merges cannot keep every main commit from reaching a settled
+  # "Check and test". It dispatches only when the main head has no CI run that is queued, running or finished without
+  # being cancelled: the old schedule trigger re-ran the full set on an already-tested head 48 times of 49 (senpi#8348).
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: 'macOS runner for this run only (empty: the SENPI_MACOS_RUNNER repository variable, else macos-latest)'
+        required: false
+        type: string
+        default: ''
+      windows_runner:
+        description: 'Windows runner for this run only (empty: the SENPI_WINDOWS_RUNNER repository variable, else windows-latest)'
+        required: false
+        type: string
+        default: ''
 
 # A pull request has one run group (its ref is refs/pull/<n>/merge): a push or restack cancels the run it
 # supersedes. A main push gets its own group per commit, so its run never waits behind another main run and is
@@ -24,15 +35,25 @@ concurrency:
   # One group per branch (senpi#7910): a main or hotfix push run is never cancelled once it starts, but a newer push
   # replaces a run still waiting in the queue, so the hosted pool runs the latest commit instead of every commit. A red
   # result then covers the commits since the last green run; the release gate moves to the newer commit on its own.
-  # The checkpoint group holds the schedule and a dispatch on main; a dispatch on any other ref gets its own group, so
-  # a branch diagnostic and the main checkpoint never replace each other's queued run (senpi#8047).
-  group: ci-${{ github.workflow }}-${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && 'main-checkpoint' || (github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.ref)) || github.ref }}
+  # The checkpoint group holds a dispatch on main (ci-checkpoint.yml's or a hand one); a dispatch on any other ref gets its own group, so
+  # a branch diagnostic and the main checkpoint never replace each other's queued run (senpi#8047). Only a pull request
+  # run is ever cancelled (senpi#8348, scripts/workflow-cancel-policy.test.mjs); a newer dispatch on a branch still
+  # replaces an older one that is waiting in the queue.
+  group: ci-${{ github.workflow }}-${{ (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') && 'main-checkpoint' || (github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.ref)) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   SENPI_TEST_TEMP_GUARD: "1"
-  CODING_AGENT_BUN_VERSION: "1.4.4"
+  CODING_AGENT_BUN_VERSION: "1.4.5"
 
+# Runners (senpi#7894): this repository's own push, dispatch and same-repository pull request runs put every Linux job on
+# InstaBox (a fresh machine per job, deleted after it; instabox-large = 8 vCPU / 16 GiB, the memory of the hosted Ubuntu
+# runner); a fork pull request runs them on GitHub-hosted Ubuntu. macOS and Windows jobs run on macos-latest and
+# windows-latest unless the repository variable SENPI_MACOS_RUNNER (instabox-macos or a Blacksmith macOS label) or
+# SENPI_WINDOWS_RUNNER (a Blacksmith Windows label) names another pool for trusted runs (senpi#3457); a dispatch can pick
+# one for its own run with the macos_runner / windows_runner inputs. A fork pull request always stays GitHub-hosted.
+# scripts/workflow-runner-policy.test.mjs fails on any other GitHub-hosted job and on a macOS or Windows job without
+# the switch.
 jobs:
   # Measured 2026-11-21 over 51 CI runs: tuned job caps are ceil(2 × runner-duration p95), with a 5-minute floor.
   # Hosted macOS and Windows runners are scarce, so a pull request never runs the jobs that need one
@@ -40,7 +61,7 @@ jobs:
   # revert of the culprit merge when that run is red (senpi#7969).
   platform-scope:
     name: Platform scope
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -64,9 +85,43 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: node scripts/ci-platform-scope.mjs classify --event "$EVENT_NAME"
 
+  # Prompt-sensitive EQ cases (senpi#8311): a pull request that changes prompt text an EQ golden captures runs those
+  # cases in fused-equivalence even though the run is light. Kept out of platform-scope, which decides from the event
+  # alone. Every other event runs every case already, so it selects nothing.
+  prompt-eq-scope:
+    name: Prompt EQ scope
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      cases: ${{ steps.select.outputs.cases }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request merge commit and both parents: trees only, to list the changed paths.
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: scripts/ci-prompt-eq-scope.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Select
+        id: select
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" != pull_request ]; then
+            node scripts/ci-prompt-eq-scope.mjs select < /dev/null
+            exit 0
+          fi
+          git rev-parse --verify --quiet 'HEAD^2' > /dev/null || { echo "::error::expected the pull request merge commit"; exit 1; }
+          git diff --no-renames --name-only HEAD^1 HEAD | node scripts/ci-prompt-eq-scope.mjs select
+
   codemode-gate:
     name: codemode-gate
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 22
     steps:
       - name: Checkout
@@ -77,7 +132,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.4.5"
       - name: Setup Node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -129,7 +184,7 @@ jobs:
     name: codemode-tests
     needs: platform-scope
     if: needs.platform-scope.outputs.heavy == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -137,7 +192,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.4.5"
       - name: Setup Node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -214,7 +269,7 @@ jobs:
 
   check:
     name: Static checks
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 6
     steps:
       - name: Checkout
@@ -242,7 +297,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.4.5"
 
       - name: Check
         env:
@@ -261,25 +316,37 @@ jobs:
         shell: bash
         run: node scripts/test-temp-guard.mjs snapshot local-ignore/test-temp-before.json --export-env
 
-      # Export coverage never shrinks: every file knip export-checks under the base branch's knip.jsonc stays
-      # export-checked (scripts/check-knip-export-coverage.mjs; senpi#4421). The shallow checkout lacks the base, and for
-      # a pull request its own commits (used when the base has no knip.jsonc yet), so fetch both first. The server can refuse
-      # the --shallow-exclude fetch ("error processing shallow info") for a stacked PR whose base just merged; then fetch
-      # the PR head with a bounded depth instead (senpi#4714).
+      # Export coverage never shrinks: every file knip export-checks under the knip.jsonc a pull request forked from (the
+      # merge base of the base branch and the PR head, not the base tip, senpi#8360) stays export-checked
+      # (scripts/check-knip-export-coverage.mjs; senpi#4421). The shallow checkout lacks the base and, for a pull request,
+      # the PR head and its own commits, so fetch both at growing depths until their merge base is in the local graph. A
+      # plain --depth, not --shallow-exclude: refetching a PR head that merged the base after a --shallow-exclude fetch dies
+      # with "error in object: unshallow", and the server can refuse --shallow-exclude for a stacked PR (senpi#4714).
+      # Outside a pull request (a dispatch of a branch) the history is the checked-out commit itself: fetch it at each depth
+      # too, or only the base deepens and HEAD stays one grafted commit with no merge base at any depth. A fork older than
+      # the deepest step falls back to --unshallow (senpi#8505).
       - name: Knip export coverage
         env:
           BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          refs=("+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}")
           history=HEAD
           if [ -n "$PR_NUMBER" ]; then
-            if ! git fetch --no-tags --shallow-exclude="refs/heads/${BASE_REF}" origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-head"; then
-              echo "knip-export-coverage: --shallow-exclude fetch of the PR head failed; falling back to --depth=500 (senpi#4714)"
-              git fetch --no-tags --depth=500 origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-head"
-            fi
+            refs+=("+refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-head")
             history=origin/pr-head
+          else
+            refs+=("$(git rev-parse HEAD)")
           fi
+          for depth in 1 64 256 1024 4096 unshallow; do
+            if [ "$depth" = unshallow ]; then
+              git fetch --no-tags --unshallow origin "${refs[@]}"
+            else
+              git fetch --no-tags --depth="$depth" origin "${refs[@]}"
+            fi
+            git merge-base "origin/${BASE_REF}" "$history" > /dev/null && break
+            echo "knip-export-coverage: no merge base of origin/${BASE_REF} and ${history} at depth ${depth}; fetching deeper (senpi#8360)"
+          done
           KNIP_COVERAGE_BASE="origin/${BASE_REF}" KNIP_COVERAGE_HISTORY="$history" node scripts/run-tests.mjs node --test scripts/check-knip-export-coverage.mjs
 
       - name: Real CLI text-tool recovery self-test
@@ -322,7 +389,7 @@ jobs:
     name: Build (coding-agent shards)
     needs: platform-scope
     if: needs.platform-scope.outputs.heavy == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
       CODING_AGENT_SHARD_COUNT: "13"
@@ -409,7 +476,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -480,7 +547,13 @@ jobs:
           SHARD_LABEL: Test (coding-agent ${{ matrix.shard }}/13)
         run: node scripts/ci-shard-budget.mjs
 
+      # The report is a few KB and uploads in seconds, but one upload from an InstaBox runner stalled for over 15 min
+      # after its shard's tests passed in 5.4 min (an eighteen-shard trial, run 49325995740, shard 6/18), holding the run until the job cap.
+      # A stalled upload is cut at 2 minutes and tried once more; overwrite replaces anything the first try left.
       - name: Upload coding-agent shard report
+        id: report_upload
+        timeout-minutes: 2
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: coding-agent-report-${{ matrix.shard }}
@@ -488,6 +561,27 @@ jobs:
           retention-days: 7
           if-no-files-found: error
           overwrite: true
+
+      - name: Retry the coding-agent shard report upload
+        if: steps.report_upload.outcome == 'failure'
+        timeout-minutes: 3
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: coding-agent-report-${{ matrix.shard }}
+          path: ${{ runner.temp }}/report-${{ matrix.shard }}.json
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+      # Scratch dirs (host logs, session files) that failed tests kept as evidence (senpi#8453).
+      - name: Upload kept test scratch
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: coding-agent-test-artifacts-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: packages/coding-agent/test-artifacts/
+          retention-days: 14
+          if-no-files-found: ignore
 
       - name: Workflow summary
         if: always()
@@ -504,12 +598,16 @@ jobs:
 
   # Fused-path equivalence (EQ, plan P0-05b): the real CLI on the Bun child runs cases E01-E20 against the fake model
   # server and must match the B0 goldens recorded for this platform; the Z1.n smoke compares a Node and a Bun child.
+  # A light pull request run takes only the prompt EQ cases prompt-eq-scope selected (senpi#8311).
   fused-equivalence:
     name: Fused equivalence (EQ E01-E20, Node smoke)
-    needs: platform-scope
-    if: needs.platform-scope.outputs.heavy == 'true'
-    runs-on: ubuntu-latest
+    needs: [platform-scope, prompt-eq-scope]
+    if: needs.platform-scope.outputs.heavy == 'true' || needs.prompt-eq-scope.outputs.cases != ''
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 10
+    env:
+      # Empty runs every case: a heavy run, and a pull request whose prompt change reaches every golden.
+      EQ_CASES: ${{ needs.platform-scope.outputs.heavy != 'true' && needs.prompt-eq-scope.outputs.cases != '*' && needs.prompt-eq-scope.outputs.cases || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -529,7 +627,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.4.5"
 
       - name: Snapshot OS temp before tests
         id: test_temp_snapshot
@@ -541,13 +639,14 @@ jobs:
         run: |
           # tui-smoke.test.mjs drives the real tmux driver (senpi#4986 regression); make sure tmux exists.
           command -v tmux >/dev/null || { sudo apt-get update && sudo apt-get install -y tmux; }
-          node --test .agents/skills/senpi-qa/scripts/lib/equivalence-normalize.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-tui-compare.test.mjs .agents/skills/senpi-qa/scripts/lib/tui-smoke.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-mutations.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-codemode-settings.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-record-guard.test.mjs
+          node --test .agents/skills/senpi-qa/scripts/lib/equivalence-normalize.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-tui-compare.test.mjs .agents/skills/senpi-qa/scripts/lib/tui-smoke.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-mutations.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-codemode-settings.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-record-guard.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-deferred.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-env-guard.test.mjs
 
       # E29 (example extension gondolin) starts a real micro-VM, so the runner needs QEMU and a gondolin image store with
       # alpine-base:latest pulled ahead of time (the senpi#4751 M0 readiness recipe). Provisioned here so E29 runs on CI
       # instead of reporting SKIPPED(host-capability) (#5265). KVM is enabled when the runner exposes /dev/kvm; gondolin
       # falls back to TCG otherwise.
       - name: Enable KVM for the E29 micro-VM
+        if: env.EQ_CASES == ''
         shell: bash
         run: |
           if [ -e /dev/kvm ]; then
@@ -556,16 +655,19 @@ jobs:
           fi
 
       - name: Install QEMU for E29
+        if: env.EQ_CASES == ''
         shell: bash
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils
 
       - name: Cache the gondolin image store for E29
+        if: env.EQ_CASES == ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gondolin-images
           key: gondolin-images-alpine-base-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
       - name: Pull alpine-base into the gondolin image store and smoke-test a VM
+        if: env.EQ_CASES == ''
         shell: bash
         env:
           GONDOLIN_IMAGE_STORE: ${{ runner.temp }}/gondolin-images
@@ -579,9 +681,11 @@ jobs:
 
       - name: EQ compare against the B0 goldens
         timeout-minutes: 10
-        run: node .agents/skills/senpi-qa/scripts/scenarios/fused-equivalence-qa.mjs --compare --placement fused --evidence eq-ci
+        shell: bash
+        run: node .agents/skills/senpi-qa/scripts/scenarios/fused-equivalence-qa.mjs --compare --placement fused ${EQ_CASES:+--cases "$EQ_CASES"} --evidence eq-ci
 
       - name: Z1.n Node smoke (node vs bun)
+        if: needs.platform-scope.outputs.heavy == 'true'
         timeout-minutes: 10
         run: node .agents/skills/senpi-qa/scripts/scenarios/node-smoke-qa.mjs --compare --runtimes node,bun --evidence node-smoke
 
@@ -592,7 +696,7 @@ jobs:
 
 
   grep-native-contract:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -607,7 +711,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.4.5"
 
       - name: Install system dependencies
         timeout-minutes: 5
@@ -676,13 +780,13 @@ jobs:
     name: Windows combined
     needs: platform-scope
     if: needs.platform-scope.outputs.full == 'true'
-    runs-on: windows-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || 'windows-latest' }}
     # Each suite step's cap is twice its slowest step time over the last 10 completed main CI runs of its former
     # job, rounded up to whole minutes, with a 2-minute floor (measured 2026-11-29, runs 46232701167..46240346777):
     # a slow Windows runner stays inside it, while a hung suite fails within minutes. The job cap is the sum of the
     # suite step caps plus 10 minutes of shared setup, so one hung suite holds the runner only for its own budget
     # and the later suites still run (#7192).
-    timeout-minutes: 28
+    timeout-minutes: 32
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -696,7 +800,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.4.5"
 
       - name: Install dependencies
         id: install
@@ -850,6 +954,38 @@ jobs:
         shell: bash
         run: node scripts/test-temp-guard.mjs check local-ignore/bash-console-test-temp-before.json
 
+      # senpi#2628: a stored tool image is read-only, and deleting a session removes its images. On Windows a read-only
+      # file or folder carries the read-only attribute, which removal has to clear first; on Linux and macOS only POSIX
+      # modes are exercised. The JSON check fails the job if either file was skipped instead of run.
+      - name: Snapshot OS temp before tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        id: tool_media_test_temp_snapshot
+        shell: bash
+        run: node scripts/test-temp-guard.mjs snapshot local-ignore/tool-media-test-temp-before.json --export-env
+
+      - name: Run tool-image media store and session delete tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.tool_media_test_temp_snapshot.outcome == 'success' }}
+        id: tool_media
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          node ../../scripts/run-tests.mjs vitest run test/rpc-tool-media-store.test.ts test/session-selector-delete-media.test.ts --reporter=default --reporter=json --outputFile=vitest-tool-media.json
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync("vitest-tool-media.json", "utf8"));
+            for (const name of ["rpc-tool-media-store.test.ts", "session-selector-delete-media.test.ts"]) {
+              const file = r.testResults.find((t) => t.name.replace(/\\/g, "/").endsWith("/" + name));
+              const passed = file ? file.assertionResults.filter((a) => a.status === "passed").length : 0;
+              console.log(name + " passed=" + passed);
+              if (passed === 0) process.exit(1);
+            }
+          '
+        working-directory: packages/coding-agent
+
+      - name: Check OS temp after tests
+        if: always() && steps.tool_media_test_temp_snapshot.outcome == 'success'
+        shell: bash
+        run: node scripts/test-temp-guard.mjs check local-ignore/tool-media-test-temp-before.json
+
       # On Linux the PTY suite runs in test-workspaces and these coding-agent files run in the test-coding-agent shards
       # (senpi#6637, senpi#7700); macos-combined runs them on macOS.
       # The persistent-terminal TS runtime + tool suite must pass on all three OS. Native
@@ -876,6 +1012,16 @@ jobs:
         run: node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts
         working-directory: packages/coding-agent
 
+      # senpi#8526: the guard's case-variant and directory-link cases run only where the file system is
+      # case-insensitive, so they need this runner; on Linux the coding-agent shards run the rest of both files.
+      - name: Test-run config-dir guard tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.terminal_test_temp_snapshot.outcome == 'success' }}
+        id: agent_dir_guard
+        timeout-minutes: 2
+        shell: bash
+        run: node ../../scripts/run-tests.mjs vitest run test/suite/regressions/6246-project-settings-real-home.test.ts test/suite/regressions/4753-agent-directory-command.test.ts
+        working-directory: packages/coding-agent
+
       - name: Check OS temp after tests
         if: always() && steps.terminal_test_temp_snapshot.outcome == 'success'
         shell: bash
@@ -887,10 +1033,11 @@ jobs:
     name: Windows combined (build)
     needs: platform-scope
     if: needs.platform-scope.outputs.full == 'true'
-    runs-on: windows-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || 'windows-latest' }}
     # Caps as in windows-combined: 2x the slowest step time over the last 10 main runs, floor 2 minutes (RPC host
-    # ensure 79 s -> 3, lifecycle 107 s -> 4, host CLI 69 s -> 3; every other suite 2). Job cap = suite step caps + 10.
-    timeout-minutes: 40
+    # ensure 79 s -> 3, lifecycle 107 s -> 4, host CLI 69 s -> 3; every other suite 2). The pipe host identity
+    # regression (senpi#7571), new and unmeasured, starts two pipe hosts: 4. Job cap = suite step caps + 10.
+    timeout-minutes: 44
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -904,7 +1051,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.4.5"
 
       - name: Install dependencies and build workspace entries
         id: install
@@ -1092,6 +1239,16 @@ jobs:
         run: node ../../scripts/run-tests.mjs vitest run test/suite/host-cli-win32.test.ts --reporter=verbose
         working-directory: packages/coding-agent
 
+      # senpi#7571: a pipe endpoint proves its launch before a client writes the pipe secret or any command. The public
+      # clients refuse a pipe host that does not, and a real supervised and a real bare pipe host prove it.
+      - name: Run pipe host identity regression (senpi#7571)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.rpc_test_temp_snapshot.outcome == 'success' }}
+        id: rpc_pipe_host_identity
+        timeout-minutes: 4
+        shell: bash
+        run: node ../../scripts/run-tests.mjs vitest run test/suite/regressions/7571-win32-pipe-host-identity.test.ts --reporter=verbose --reporter=json --outputFile=vitest-pipe-host-identity.json
+        working-directory: packages/coding-agent
+
       - name: Run shared process identity tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.rpc_test_temp_snapshot.outcome == 'success' }}
         id: rpc_process_identity
@@ -1118,13 +1275,13 @@ jobs:
         run: node ../../scripts/run-tests.mjs vitest run test/suite/interactive-session-control-win32.test.ts src/modes/rpc/tui-socket.observer.test.ts src/modes/interactive/attach.test.ts --reporter=verbose --reporter=json --outputFile=vitest-tui-control-win32.json
         working-directory: packages/coding-agent
 
-      # A skipped suite exits 0: fail unless the win32-only cases (the named-pipe wrong-secret test and
-      # the TUI pipe-endpoint suite) executed and every test in those files passed.
+      # A skipped suite exits 0: fail unless the win32-only cases (the named-pipe wrong-secret test, the
+      # pipe host identity regression and the TUI pipe-endpoint suite) executed and every test in those files passed.
       - name: Require the win32 gateway parity tests to have executed
-        if: ${{ !cancelled() && steps.rpc_socket_transport.outcome == 'success' && steps.rpc_tui_control.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.rpc_socket_transport.outcome == 'success' && steps.rpc_pipe_host_identity.outcome == 'success' && steps.rpc_tui_control.outcome == 'success' }}
         shell: bash
         run: |
-          for pair in vitest-socket-transport.json:rpc-socket-transport.test.ts vitest-tui-control-win32.json:interactive-session-control-win32.test.ts vitest-tui-control-win32.json:attach.test.ts; do
+          for pair in vitest-socket-transport.json:rpc-socket-transport.test.ts vitest-pipe-host-identity.json:7571-win32-pipe-host-identity.test.ts vitest-tui-control-win32.json:interactive-session-control-win32.test.ts vitest-tui-control-win32.json:attach.test.ts; do
             node -e '
               const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
               const file = r.testResults.find((t) => t.name.replace(/\\/g, "/").endsWith(process.argv[2]));
@@ -1148,7 +1305,7 @@ jobs:
     name: Socket-secret native receipts (Windows)
     needs: platform-scope
     if: needs.platform-scope.outputs.full == 'true'
-    runs-on: windows-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || 'windows-latest' }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -1290,7 +1447,7 @@ jobs:
       matrix:
         # Windows only for a full run (senpi#3957); Linux always.
         os: ${{ fromJSON(needs.platform-scope.outputs.full == 'true' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || matrix.os == 'macos-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) || matrix.os == 'windows-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || matrix.os }}
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -1305,7 +1462,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.4.5"
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
@@ -1412,7 +1569,7 @@ jobs:
     name: Python kernel cold startup (Windows)
     needs: platform-scope
     if: needs.platform-scope.outputs.full == 'true'
-    runs-on: windows-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || 'windows-latest' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1421,7 +1578,7 @@ jobs:
           python-version: "3.12.10"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.4.5"
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Snapshot OS temp before tests
@@ -1435,6 +1592,36 @@ jobs:
       - name: Slow and hung bootstrap regressions
         working-directory: packages/senpi-codemode
         run: bun ../../scripts/run-tests.mjs vitest run test/py-kernel-startup.test.ts test/py-kernel.test.ts test/py-kernel-child-error.test.ts
+      # senpi#8463: a session's Python kernel runs under the permission core with the kill guard on; until senpi#8460 every
+      # authorized spawn or bytecode write there was refused, and no Windows job ran a cell in that configuration.
+      - name: Python cells under the permission core with the kill guard on
+        working-directory: packages/senpi-codemode
+        shell: bash
+        run: |
+          bun ../../scripts/run-tests.mjs vitest run test/py-kernel-permission-kill-guard.test.ts --reporter=default --reporter=json --outputFile.json=vitest-permission-kill-guard.json
+          # A skipped test is not a pass: every case must have run on this Windows interpreter.
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync("vitest-permission-kill-guard.json", "utf8"));
+            const results = r.testResults.flatMap((file) => file.assertionResults);
+            const passed = results.filter((a) => a.status === "passed").length;
+            console.log("permission core + kill guard: passed=" + passed + " total=" + results.length);
+            if (results.length < 4 || passed !== results.length) process.exit(1);
+          '
+      # senpi#8370: Popen's program lookup is pinned on Windows (CreateProcess search order, PATHEXT); the file skips
+      # everywhere else, so only this job proves it.
+      - name: Python Popen program lookup under the permission core (Windows)
+        working-directory: packages/senpi-codemode
+        shell: bash
+        run: |
+          bun ../../scripts/run-tests.mjs vitest run test/py-kernel-permission-windows-path.test.ts --reporter=default --reporter=json --outputFile.json=vitest-permission-windows-path.json
+          # A skipped test is not a pass: every case must have run on this Windows interpreter.
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync("vitest-permission-windows-path.json", "utf8"));
+            const results = r.testResults.flatMap((file) => file.assertionResults);
+            const passed = results.filter((a) => a.status === "passed").length;
+            console.log("windows program lookup: passed=" + passed + " total=" + results.length);
+            if (results.length < 5 || passed !== results.length) process.exit(1);
+          '
       - name: Upload Python kernel stall diagnostics
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -1519,7 +1706,7 @@ jobs:
               --workspace packages/server
               --workspace packages/telemetry
               --workspace packages/tui
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 7
     steps:
       - name: Checkout
@@ -1534,7 +1721,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.4.5"
 
       - name: Install system dependencies
         timeout-minutes: 5
@@ -1583,7 +1770,7 @@ jobs:
 
   test-scripts:
     name: Test (scripts)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -1598,7 +1785,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.4.5"
 
       - name: Install system dependencies
         timeout-minutes: 5
@@ -1688,6 +1875,7 @@ jobs:
     needs:
       [
         platform-scope,
+        prompt-eq-scope,
         check,
         codemode-gate,
         codemode-tests,
@@ -1704,7 +1892,7 @@ jobs:
         test-scripts,
       ]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Checkout the gate verifier
@@ -1745,7 +1933,7 @@ jobs:
         shell: bash
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-        run: node scripts/ci-platform-scope.mjs verify --full "${{ needs.platform-scope.outputs.full }}" --heavy "${{ needs.platform-scope.outputs.heavy }}"
+        run: node scripts/ci-platform-scope.mjs verify --full "${{ needs.platform-scope.outputs.full }}" --heavy "${{ needs.platform-scope.outputs.heavy }}" --eq-cases "${{ needs.prompt-eq-scope.outputs.cases }}"
 
       # Default-branch caches are available to PR runs. Save only after all gates succeed, never from a PR.
       - name: Save verified coding-agent timings
@@ -1767,6 +1955,7 @@ jobs:
             echo "- codemode-tests: ${{ needs.codemode-tests.result }}"
             echo "- test-coding-agent: ${{ needs.test-coding-agent.result }}"
             echo "- coding-agent shard coverage: ${{ steps.shard-coverage.outcome }}"
+            echo "- prompt-eq-scope: ${{ needs.prompt-eq-scope.result }} (cases=${{ needs.prompt-eq-scope.outputs.cases }})"
             echo "- fused-equivalence: ${{ needs.fused-equivalence.result }}"
             echo "- macos-combined: ${{ needs.macos-combined.result }}"
             echo "- grep-native-contract: ${{ needs.grep-native-contract.result }}"
@@ -1785,12 +1974,12 @@ jobs:
     name: macOS combined
     needs: platform-scope
     if: needs.platform-scope.outputs.full == 'true'
-    runs-on: macos-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) || 'macos-latest' }}
     # Each suite step keeps the cap it had on its old leg: its own step timeout where it had one
     # (process and WebView: 12), else its old job cap (the terminal part's two steps share its 30).
     # The job cap is the sum of those step caps plus 10 minutes of shared setup, so one hung suite
     # holds the macOS runner only for its own budget and the later suites still run (#7192).
-    timeout-minutes: 104
+    timeout-minutes: 109
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1804,7 +1993,35 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.4.5"
+
+      # senpi#3457: the WebView suites need Google Chrome. GitHub's macOS image ships it; a macOS runner without it
+      # (InstaBox macOS, picked by SENPI_MACOS_RUNNER) installs Google's stable build for this job and refuses a copy
+      # whose code signature is not Google's.
+      - name: Ensure Google Chrome
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="/Applications/Google Chrome.app"
+          if [ -d "$app" ]; then
+            echo "Google Chrome present: $("$app/Contents/MacOS/Google Chrome" --version)"
+            exit 0
+          fi
+          dmg="$RUNNER_TEMP/googlechrome.dmg"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$dmg" https://dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg
+          mount="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" > /dev/null
+          # Verify the copy on the read-only image (Google's team, every nested component, Gatekeeper's notarization
+          # check), then copy it with ditto, which keeps the bundle as signed. Not --strict: Chrome's own helper
+          # bundles carry Finder metadata that strict mode rejects even on Google's image.
+          codesign --verify --deep -R='anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"' "$mount/Google Chrome.app"
+          spctl --assess --type execute "$mount/Google Chrome.app"
+          app="$RUNNER_TEMP/chrome/Google Chrome.app"
+          ditto "$mount/Google Chrome.app" "$app"
+          hdiutil detach "$mount" > /dev/null
+          codesign --verify -R='anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"' "$app"
+          echo "BUN_CHROME_PATH=$app/Contents/MacOS/Google Chrome" >> "$GITHUB_ENV"
+          echo "Installed $("$app/Contents/MacOS/Google Chrome" --version)"
 
       - name: Install dependencies and build workspace entries
         id: install
@@ -1926,6 +2143,15 @@ jobs:
         timeout-minutes: 15
         shell: bash
         run: node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts
+        working-directory: packages/coding-agent
+
+      # The macOS copy of the Windows step: macOS volumes are case-insensitive by default (senpi#8526).
+      - name: Test-run config-dir guard tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.terminal_test_temp_snapshot.outcome == 'success' }}
+        id: agent_dir_guard
+        timeout-minutes: 5
+        shell: bash
+        run: node ../../scripts/run-tests.mjs vitest run test/suite/regressions/6246-project-settings-real-home.test.ts test/suite/regressions/4753-agent-directory-command.test.ts
         working-directory: packages/coding-agent
 
       - name: Check OS temp after tests

@@ -160,7 +160,11 @@ export interface CreateAgentSessionOptions {
 	/** Session manager. Default: SessionManager.create(cwd) */
 	sessionManager?: SessionManager;
 
-	/** Settings manager. Default: SettingsManager.create(cwd, agentDir) */
+	/**
+	 * Settings manager. Default: SettingsManager.create(cwd, agentDir), which makes no trust decision: the project is
+	 * untrusted unless one is saved for the folder, and the settings an untrusted project may not set (commands, shells,
+	 * the session directory) are ignored. Pass a SettingsManager with projectTrusted: true to trust the project.
+	 */
 	settingsManager?: SettingsManager;
 	/** Session start event metadata for extension runtime startup. */
 	sessionStartEvent?: SessionStartEvent;
@@ -237,7 +241,7 @@ export function clampThinkingLevelToModel(
 	const requested = level ?? "off";
 	const available = getSupportedThinkingLevels(model);
 	if (available.includes(requested)) return requested;
-	const ordered: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+	const ordered: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"];
 	const requestedIndex = ordered.indexOf(requested);
 	for (let index = requestedIndex - 1; index >= 0; index--) {
 		const candidate = ordered[index];
@@ -280,7 +284,7 @@ function getDefaultAgentDir(): string {
  * const loader = new DefaultResourceLoader({
  *   cwd: process.cwd(),
  *   agentDir: getAgentDir(),
- *   settingsManager: SettingsManager.create(),
+ *   settingsManager: SettingsManager.create(process.cwd(), getAgentDir(), { projectTrusted: true }),
  * });
  * await loader.reload();
  * const { session } = await createAgentSession({
@@ -571,6 +575,8 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 				cwd,
 				// The session's own policy reaches subprocess-backed providers (the Claude lane, senpi#7944).
 				...(sessionGrants === undefined ? {} : { sessionGrants }),
+				// A session that keeps no transcript asks subprocess-backed providers to keep none either (senpi#8850).
+				...(sessionManager.isPersisted() ? {} : { ephemeralSession: true }),
 				serviceTier,
 				timeoutMs,
 				websocketConnectTimeoutMs,
@@ -589,12 +595,12 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 				},
 			});
 		},
-		onPayload: async (payload, _model, request) => {
+		onPayload: async (payload, model, request) => {
 			const runner = extensionRunnerRef.current;
 			if (!runner?.isActive || !runner.hasHandlers("before_provider_request")) {
 				return payload;
 			}
-			return runner.emitBeforeProviderRequest(payload, undefined, request);
+			return runner.emitBeforeProviderRequest(payload, undefined, request ?? { model });
 		},
 		onResponse: async (response, _model) => {
 			const runner = extensionRunnerRef.current;
@@ -621,6 +627,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		timeoutMs: settingsManager.getAgentStreamIdleTimeoutMs(),
 		streamStartTimeoutMs: settingsManager.getAgentStreamStartTimeoutMs(),
 		streamKeepAliveTimeoutMs: settingsManager.getAgentStreamKeepAliveTimeoutMs(),
+		transportSilenceTimeoutMs: settingsManager.getAgentTransportSilenceTimeoutMs(),
 		maxRetryDelayMs: settingsManager.getProviderRetrySettings().maxRetryDelayMs,
 		cursorExecHandlers: (runSignal: AbortSignal) => createSessionCursorExecBridge(sessionRef, () => agent, runSignal),
 	});

@@ -32,6 +32,7 @@ import { execCommand } from "../exec.ts";
 import { RESERVED_MEMORY_REPORT_KEYS } from "../memory-report/memory-report-registry.ts";
 import type { CustomMessage } from "../messages.ts";
 import { readPiManifest } from "../pi-manifest.ts";
+import { isExtensionSource, unsupportedExtensionWarning } from "./extension-source.ts";
 import { unboundSessionControlActions } from "../session-control-actions.ts";
 import { redactForUpload, type UploadRedactionOptions } from "../share/upload-redaction.ts";
 import { createSyntheticSourceInfo, getSyntheticPathSource, isSyntheticPath } from "../source-info.ts";
@@ -73,8 +74,8 @@ import type {
 	ExtensionContext,
 	ExtensionFactory,
 	ExtensionRuntime,
+	ExtensionPlacement,
 	ExtensionSessionProfile,
-	ExtensionSide,
 	ExtensionVirtualModel,
 	FilesystemPolicy,
 	FilesystemPolicyRegistration,
@@ -92,6 +93,7 @@ import type {
 	RegisteredCommand,
 	RegisteredMcpServer,
 	RegisteredMcpServerDeclaration,
+	RegisteredTool,
 	SendMessageItem,
 	SendMessageOptions,
 	SendMessageReceipt,
@@ -101,6 +103,7 @@ import type {
 	ToolDefinition,
 } from "./types.ts";
 import type { ToolMachine } from "../tools/machine.ts";
+import { registersSide } from "./placement.ts";
 import {
 	SecretResolverConflictError,
 	type SecretResolverRegistration,
@@ -112,15 +115,15 @@ import { DEFAULT_EXTENSION_SESSION_PROFILE, DeviceMachineConflictError, EMPTY_SE
 export interface ExtensionSessionOptions {
 	sessionKind?: SessionKind;
 	sessionContext?: SessionContext;
-	/** The side of a split session to load for; a handler declared `runs` for the other side is not registered. Absent: fused. */
-	side?: ExtensionSide;
+	/** Where this generation runs; it decides which `runs` declarations register. Absent: fused. */
+	placement?: ExtensionPlacement;
 }
 
 function sessionProfile(options: ExtensionSessionOptions | undefined): ExtensionSessionProfile {
 	return {
 		sessionKind: options?.sessionKind ?? "interactive",
 		sessionContext: options?.sessionContext ?? EMPTY_SESSION_CONTEXT,
-		...(options?.side === undefined ? {} : { side: options.side }),
+		placement: options?.placement ?? "fused",
 	};
 }
 
@@ -500,10 +503,42 @@ function createExtensionAPI(
 		loadingUnsubscribers.length = 0;
 	};
 
+	function prepareTool(tool: ToolDefinition): RegisteredTool {
+		if (tool.name === "tool_search" && extension.sourceInfo.source !== "builtin") {
+			throw new Error('Tool name "tool_search" is reserved for the builtin tool-search extension.');
+		}
+		if (typeof tool.parameters !== "object" || tool.parameters === null || Array.isArray(tool.parameters)) {
+			throw new Error(
+				`Tool "${tool.name}" registered by extension "${extension.path}" must define an object parameter schema.`,
+			);
+		}
+		if (tool.runs !== undefined) assertExtensionSide(extension, tool.runs, `tool "${tool.name}"`);
+		return {
+			definition: Object.assign(Object.create(Object.getPrototypeOf(tool)), tool, {
+				execute: ownedBy(extension, tool.execute),
+			}),
+			sourceInfo: extension.sourceInfo,
+		};
+	}
+
+	function registerTools(tools: readonly ToolDefinition[]): void {
+		runtime.assertActive();
+		if (tools.length === 0) return;
+		// Validate the entire catalog before publishing any of it. A refresh rebuilds every tool and the prompt.
+		const prepared = new Map<string, RegisteredTool>();
+		for (const tool of tools) {
+			if (!tool) throw new TypeError("Missing tool definition in registration batch.");
+			prepared.set(tool.name, prepareTool(tool));
+		}
+		for (const [name, tool] of prepared) extension.tools.set(name, tool);
+		runtime.refreshTools();
+	}
+
 	const api = {
 		cwd,
 		sessionKind: session.sessionKind,
 		sessionContext: session.sessionContext,
+		placement: session.placement,
 		get engine() {
 			return _bundledPiCodingAgent;
 		},
@@ -533,7 +568,7 @@ function createExtensionAPI(
 				PROVIDER_HOOK_EVENTS.includes(event) && options?.providers !== undefined
 					? declaredProviders(extension, options.providers, `"${event}"`)
 					: undefined;
-			if (runs !== undefined && session.side !== undefined && runs !== session.side) return () => {};
+			if (runs !== undefined && !registersSide(session.placement, runs)) return () => {};
 			const registeredHandler: HandlerFn = ownedBy(extension, (...args: unknown[]) => {
 				// A child event can run inside its parent's task-tool async scope.
 				// Bind the host context here, preserving registered-handler metadata.
@@ -610,24 +645,9 @@ function createExtensionAPI(
 		},
 
 		registerTool(tool: ToolDefinition): void {
-			runtime.assertActive();
-			if (tool.name === "tool_search" && extension.sourceInfo.source !== "builtin") {
-				throw new Error('Tool name "tool_search" is reserved for the builtin tool-search extension.');
-			}
-			if (typeof tool.parameters !== "object" || tool.parameters === null || Array.isArray(tool.parameters)) {
-				throw new Error(
-					`Tool "${tool.name}" registered by extension "${extension.path}" must define an object parameter schema.`,
-				);
-			}
-			if (tool.runs !== undefined) assertExtensionSide(extension, tool.runs, `tool "${tool.name}"`);
-			extension.tools.set(tool.name, {
-				definition: Object.assign(Object.create(Object.getPrototypeOf(tool)), tool, {
-					execute: ownedBy(extension, tool.execute),
-				}),
-				sourceInfo: extension.sourceInfo,
-			});
-			runtime.refreshTools();
+			registerTools([tool]);
 		},
+		registerTools,
 
 		registerLazyToolActivator(activator: LazyToolActivator): void {
 			runtime.assertActive();
@@ -1320,12 +1340,17 @@ async function loadExtensionsInternal(
 	};
 }
 
-export async function loadExtensions(
+type LoadExtensionsOptions = ExtensionSessionOptions & { factoryResolver?: ExtensionFactoryResolver };
+
+/** `O` with each key `LoadExtensionsOptions` does not name typed `never`: a stray key fails to compile, also from a spread. */
+type KnownLoadExtensionsOptions<O> = O & { readonly [K in Exclude<keyof O, keyof LoadExtensionsOptions>]: never };
+
+export async function loadExtensions<O extends LoadExtensionsOptions>(
 	paths: string[],
 	cwd: string,
 	eventBus?: EventBus,
 	runtime?: ExtensionRuntime,
-	options?: ExtensionSessionOptions & { factoryResolver?: ExtensionFactoryResolver },
+	options?: KnownLoadExtensionsOptions<O>,
 ): Promise<LoadExtensionsResult> {
 	return loadExtensionsInternal(paths, cwd, eventBus, runtime, options);
 }
@@ -1337,10 +1362,6 @@ export async function loadExtensionsCached(
 	runtime?: ExtensionRuntime,
 ): Promise<LoadExtensionsResult> {
 	return loadExtensionsInternal(paths, cwd, eventBus, runtime);
-}
-
-function isExtensionFile(name: string): boolean {
-	return name.endsWith(".ts") || name.endsWith(".js");
 }
 
 /**
@@ -1388,13 +1409,13 @@ function resolveExtensionEntries(dir: string): string[] | null {
  * Discover extensions in a directory.
  *
  * Discovery rules:
- * 1. Direct files: `extensions/*.ts` or `*.js` → load
+ * 1. Direct `.ts`, `.js`, `.mts`, or `.mjs` files → load
  * 2. Subdirectory with index: `extensions/* /index.ts` or `index.js` → load
  * 3. Subdirectory with package.json: `extensions/* /package.json` with "pi" field → load what it declares
  *
  * No recursion beyond one level. Complex packages must use package.json manifest.
  */
-function discoverExtensionsInDir(dir: string): string[] {
+function discoverExtensionsInDir(dir: string, skipped: Set<string>): string[] {
 	if (!fs.existsSync(dir)) {
 		return [];
 	}
@@ -1409,11 +1430,11 @@ function discoverExtensionsInDir(dir: string): string[] {
 		for (const entry of entries) {
 			const entryPath = path.join(dir, entry.name);
 
-			// 1. Direct files: *.ts or *.js
-			if ((entry.isFile() || entry.isSymbolicLink()) && isExtensionFile(entry.name)) {
+			if ((entry.isFile() || entry.isSymbolicLink()) && isExtensionSource(entry.name)) {
 				discovered.push(entryPath);
 				continue;
 			}
+			if (entry.isFile()) skipped.add(entryPath);
 
 			// 2 & 3. Subdirectories
 			if (entry.isDirectory() || entry.isSymbolicLink()) {
@@ -1442,6 +1463,7 @@ export async function discoverAndLoadExtensions(
 	const resolvedCwd = resolvePath(cwd);
 	const resolvedAgentDir = resolvePath(agentDir);
 	const allPaths: string[] = [];
+	const skipped = new Set<string>();
 	const seen = new Set<string>();
 
 	const addPaths = (paths: string[]) => {
@@ -1456,11 +1478,11 @@ export async function discoverAndLoadExtensions(
 
 	// 1. Project-local extensions: cwd/${CONFIG_DIR_NAME}/extensions/
 	const localExtDir = path.join(resolvedCwd, CONFIG_DIR_NAME, "extensions");
-	addPaths(discoverExtensionsInDir(localExtDir));
+	addPaths(discoverExtensionsInDir(localExtDir, skipped));
 
 	// 2. Global extensions: agentDir/extensions/
 	const globalExtDir = path.join(resolvedAgentDir, "extensions");
-	addPaths(discoverExtensionsInDir(globalExtDir));
+	addPaths(discoverExtensionsInDir(globalExtDir, skipped));
 
 	// 3. Explicitly configured paths
 	for (const p of configuredPaths) {
@@ -1473,15 +1495,18 @@ export async function discoverAndLoadExtensions(
 				continue;
 			}
 			// No explicit entries - discover individual files in directory
-			addPaths(discoverExtensionsInDir(resolved));
+			addPaths(discoverExtensionsInDir(resolved, skipped));
 			continue;
 		}
 
 		addPaths([resolved]);
 	}
 
-	return loadExtensions(allPaths, resolvedCwd, eventBus, undefined, {
+	const result = await loadExtensions(allPaths, resolvedCwd, eventBus, undefined, {
 		factoryResolver: (_extensionPath, resolvedPath) =>
 			resolveGeneratedDefaultExtensionFactory(resolvedPath, resolvedAgentDir),
 	});
+	if (skipped.size)
+		result.warnings = [...(result.warnings ?? []), ...Array.from(skipped, unsupportedExtensionWarning)];
+	return result;
 }

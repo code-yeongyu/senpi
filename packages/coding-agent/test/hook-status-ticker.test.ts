@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type Ticker, tickerClock } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
 import {
 	loadEntriesFromFileAsync,
@@ -15,20 +16,19 @@ type HookStatusTickerPrototype = {
 };
 
 type HookStatusTickerThis = {
-	hookStatusIntervalId: ReturnType<typeof setInterval> | undefined;
+	hookStatusTicker: Ticker | undefined;
 	sessionManager: Pick<SessionManager, "getEntryCount">;
 	refreshToolHookStatuses(): void;
 };
 
 describe("InteractiveMode hook status ticker", () => {
-	test("unrefs the interval handle when starting the hook status ticker", () => {
+	test("steps the hook status row on the shared ticker clock, once per start", () => {
 		// Given
 		const prototype = InteractiveMode.prototype as unknown as HookStatusTickerPrototype;
-		const intervalHandle = setInterval(() => {}, 60_000);
-		const setIntervalSpy = vi.spyOn(globalThis, "setInterval").mockReturnValue(intervalHandle);
-		const unrefSpy = vi.spyOn(intervalHandle, "unref");
+		const ticker: Ticker = { stop: vi.fn() };
+		const every = vi.spyOn(tickerClock, "every").mockReturnValue(ticker);
 		const fakeThis: HookStatusTickerThis = {
-			hookStatusIntervalId: undefined,
+			hookStatusTicker: undefined,
 			sessionManager: { getEntryCount: () => 0 },
 			refreshToolHookStatuses: vi.fn(),
 		};
@@ -36,13 +36,14 @@ describe("InteractiveMode hook status ticker", () => {
 		try {
 			// When
 			prototype.startToolHookStatusTimer.call(fakeThis);
+			prototype.startToolHookStatusTimer.call(fakeThis);
+			every.mock.calls[0]?.[1]();
 
 			// Then
-			expect(setIntervalSpy).toHaveBeenCalledTimes(1);
-			expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 32);
-			expect(unrefSpy).toHaveBeenCalledTimes(1);
+			expect(every).toHaveBeenCalledExactlyOnceWith(32, expect.any(Function));
+			expect(fakeThis.hookStatusTicker).toBe(ticker);
+			expect(fakeThis.refreshToolHookStatuses).toHaveBeenCalledTimes(1);
 		} finally {
-			clearInterval(intervalHandle);
 			vi.restoreAllMocks();
 		}
 	});
@@ -53,12 +54,11 @@ describe("InteractiveMode hook status ticker", () => {
 		[1000, 1000],
 	])("uses %i entries to select a %i ms cadence", (entryCount, intervalMs) => {
 		const prototype = InteractiveMode.prototype as unknown as HookStatusTickerPrototype;
-		const intervalHandle = setInterval(() => {}, 60_000);
-		const setIntervalSpy = vi.spyOn(globalThis, "setInterval").mockReturnValue(intervalHandle);
+		const every = vi.spyOn(tickerClock, "every").mockReturnValue({ stop: vi.fn() });
 		const session = SessionManager.inMemory();
 		for (let i = 0; i < entryCount; i++) session.appendCustomEntry("synthetic", { index: i });
 		const fakeThis: HookStatusTickerThis = {
-			hookStatusIntervalId: undefined,
+			hookStatusTicker: undefined,
 			sessionManager: session,
 			refreshToolHookStatuses: vi.fn(),
 		};
@@ -66,18 +66,15 @@ describe("InteractiveMode hook status ticker", () => {
 		try {
 			prototype.startToolHookStatusTimer.call(fakeThis);
 
-			expect(setIntervalSpy).toHaveBeenCalledTimes(1);
-			expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), intervalMs);
+			expect(every).toHaveBeenCalledExactlyOnceWith(intervalMs, expect.any(Function));
 		} finally {
-			clearInterval(intervalHandle);
 			vi.restoreAllMocks();
 		}
 	});
 
 	test("starts the ticker on a trimmed persisted session without loading history", () => {
 		const tempDir = mkdtempSync(join(tmpdir(), "hook-status-count-"));
-		const intervalHandle = setInterval(() => {}, 60_000);
-		const setIntervalSpy = vi.spyOn(globalThis, "setInterval").mockReturnValue(intervalHandle);
+		const every = vi.spyOn(tickerClock, "every").mockReturnValue({ stop: vi.fn() });
 		let loadCount = 0;
 		const restoreLoader = setSessionEntryLoaderForTesting((...args) => {
 			loadCount++;
@@ -92,16 +89,15 @@ describe("InteractiveMode hook status ticker", () => {
 			expect(session.getEntryCount()).toBe(1001);
 			const owner: HookStatusTickerThis = {
 				sessionManager: session,
-				hookStatusIntervalId: undefined,
+				hookStatusTicker: undefined,
 				refreshToolHookStatuses: vi.fn(),
 			};
 			const prototype = InteractiveMode.prototype as unknown as HookStatusTickerPrototype;
 			prototype.startToolHookStatusTimer.call(owner);
-			expect(setIntervalSpy).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 1_000);
+			expect(every).toHaveBeenCalledExactlyOnceWith(1_000, expect.any(Function));
 			expect(loadCount).toBe(0);
 		} finally {
 			restoreLoader();
-			clearInterval(intervalHandle);
 			vi.restoreAllMocks();
 			rmSync(tempDir, { recursive: true, force: true });
 		}

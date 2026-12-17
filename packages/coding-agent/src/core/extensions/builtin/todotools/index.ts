@@ -40,7 +40,7 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 	let currentState: TodoState = { phases: [], ask: undefined };
 	const executedHere = new Set<string>();
 	// Armed by the first-turn opener; cleared once that run's first assistant message lands.
-	let pendingForce: { forceNamed: boolean; logged: boolean } | undefined;
+	let pendingForce: { forceNamed: boolean; logged: boolean; offeredTools?: number } | undefined;
 	let logger: SessionLogger | undefined;
 	const clearPendingForce = (): void => {
 		pendingForce = undefined;
@@ -102,7 +102,17 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 		"message_end",
 		async (event, ctx) => {
 			const message = event.message;
-			if (message?.role === "assistant") clearPendingForce();
+			if (message?.role === "assistant") {
+				if (
+					pendingForce?.logged &&
+					message.stopReason === "stop" &&
+					message.content.some((block) => block.type === "text") &&
+					!message.content.some((block) => block.type === "toolCall")
+				) {
+					logger?.info("todo_first_turn_text_only", { kind: "offered_tools", count: pendingForce.offeredTools });
+				}
+				clearPendingForce();
+			}
 			// A todo call that ran outside this process (on a hand) returns its list in the result's details: adopt it so
 			// the widget, /todo and the next call see it. A call this instance ran already set its list, and its result
 			// arrives only after the whole batch, so adopting it would bring back an older list.
@@ -142,7 +152,9 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 			const section =
 				presetSharedSections(preset) === "full" ? FULL_TASK_MANAGEMENT_SECTION : TASK_MANAGEMENT_SECTION;
 			// A preset whose core states the todo rules gets no second copy of them (senpi#7101).
-			const systemPrompt = presetOwnsTodoRules(preset) ? event.systemPrompt : `${event.systemPrompt}\n${section}`;
+			const systemPrompt = presetOwnsTodoRules(preset, ctx.model)
+				? event.systemPrompt
+				: `${event.systemPrompt}\n${section}`;
 			if (event.preview) return { systemPrompt };
 			const branchEntries = await ctx.sessionManager.getBranch();
 			const setting = readFirstTurnPlan(ctx, presetFirstTurnPlanDefault(preset));
@@ -159,7 +171,11 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 			pendingForce = { forceNamed: setting === "force", logged: false };
 			return {
 				systemPrompt,
-				message: { customType: FIRST_TURN_CUSTOM_TYPE, content: FIRST_TURN_REMINDER, display: false },
+				message: {
+					customType: FIRST_TURN_CUSTOM_TYPE,
+					content: FIRST_TURN_REMINDER,
+					display: false,
+				},
 			};
 		},
 		{ previewSafe: true, policySafe: true, ...LOOP },
@@ -174,6 +190,10 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 				: undefined;
 			if (!pendingForce.logged) {
 				pendingForce.logged = true;
+				const payload = event.payload;
+				if (payload && typeof payload === "object" && "tools" in payload && Array.isArray(payload.tools)) {
+					pendingForce.offeredTools = payload.tools.length;
+				}
 				logger ??= createSessionLogger(ctx.agentDir);
 				logger.info("todo_first_turn", { mode: forced === undefined ? "reminder-only" : "forced" });
 			}

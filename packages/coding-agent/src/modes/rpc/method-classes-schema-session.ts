@@ -57,6 +57,23 @@ const navigateTreeFields = {
 const PROMPTING_SCHEMAS = {
 	prompt: session("prompt", {
 		message: Str,
+		content: Opt(
+			Type.Array(
+				Type.Union([
+					Type.Object({
+						type: Type.Literal("audio"),
+						mimeType: Type.String({ pattern: "^audio/[a-zA-Z0-9.+-]+$" }),
+						data: Type.String({ minLength: 1 }),
+					}),
+					Type.Object({
+						type: Type.Literal("video"),
+						mimeType: Type.String({ pattern: "^video/[a-zA-Z0-9.+-]+$" }),
+						data: Type.String({ minLength: 1 }),
+					}),
+				]),
+				{ maxItems: RPC_INBOUND_LIMITS.images },
+			),
+		),
 		images: Opt(Images),
 		streamingBehavior: Opt(literals("steer", "followUp")),
 		thinkingLevel: Opt(ThinkingLevel),
@@ -83,7 +100,7 @@ const PROMPTING_SCHEMAS = {
 	continue_from_leaf: session("continue_from_leaf", {}),
 	resume_session: session("resume_session", {
 		expectedSeq: OptNum,
-		mode: Opt(literals("continue", "release")),
+		mode: Opt(literals("continue", "release", "interrupted")),
 		message: OptStr,
 		effectId: OptId,
 		unlessStopped: OptBool,
@@ -154,6 +171,8 @@ const STATE_AND_MODEL_SCHEMAS = {
 		modelId: Id,
 		scope: Opt(Type.Literal("session")),
 		effectId: OptId,
+		settingsRevision: OptId,
+		expectedDurableSessionId: OptId,
 	}),
 	set_favorite_models: session("set_favorite_models", { models: ModelEntries }),
 	set_scoped_models: session("set_scoped_models", { models: ModelEntries }),
@@ -177,6 +196,23 @@ const STATE_AND_MODEL_SCHEMAS = {
 	set_auto_retry: session("set_auto_retry", { enabled: Bool }),
 	abort_retry: session("abort_retry", {}),
 	set_retry_fallback: session("set_retry_fallback", { retryFallback: RetryFallback }),
+	realtime: session("realtime", {
+		input: Type.Union([
+			Type.Object({
+				type: Type.Literal("start"),
+				model: OptId,
+				instructions: OptStr,
+				voice: OptId,
+				manualTurn: OptBool,
+				transcriptionModel: OptId,
+			}),
+			Type.Object({ type: Type.Literal("audio"), data: Str }),
+			Type.Object({ type: Type.Literal("text"), text: Str, role: Opt(literals("user", "assistant")) }),
+			Type.Object({ type: literals("respond", "commit", "clear", "cancel", "close") }),
+			Type.Object({ type: Type.Literal("handoff"), handoffId: Id, text: Str }),
+			Type.Object({ type: Type.Literal("function_output"), callId: Id, text: Str }),
+		]),
+	}),
 };
 
 const BASH_AND_TREE_SCHEMAS = {
@@ -292,6 +328,7 @@ const SURFACE_AND_ACCOUNT_SCHEMAS = {
 	set_client_info: session("set_client_info", {
 		width: Type.Integer({ minimum: 1, maximum: 100_000 }),
 		capabilities: Opt(Strings),
+		client_id: Opt(Type.String({ minLength: 1, maxLength: 256 })),
 		remoteOrigin: Opt(Type.Object({ deviceId: Id, deviceName: OptId }, { additionalProperties: false })),
 	}),
 };

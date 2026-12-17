@@ -12,6 +12,554 @@
 
 ### Removed
 
+## [2026.12.17-11] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-10] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-9] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-8] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Typing a space after an unquoted `@` path or a Tab path completion closes the picker instead of opening a listing of the working directory; a quoted `@"...` path keeps narrowing across spaces ([#2739](https://github.com/code-yeongyu/senpi/issues/2739)).
+
+### Removed
+
+## [2026.12.17-7] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-6] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-5] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-4] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-3] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-2] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-10] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-9] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-8] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-7] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-6] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-5] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-4] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- `Text` keeps its wrapped lines for unchanged text and re-wraps only from the last line of a grown text, and `Box` pads again only the rows whose child line changed, so a streaming card no longer re-wraps and re-pads its whole body on every update ([#8802](https://github.com/code-yeongyu/senpi/pull/8802))
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-3] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-2] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-7] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-6] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-5] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-4] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Rendering takes less CPU and writes fewer bytes: frames write only what changes the terminal, animation tickers share one clock, Markdown reuses finished blocks and the finished lines of a growing block and keeps stream states out of its shared caches, key ids are parsed once, text that cannot join a neighbour skips the ICU segmenter, and window titles ride the next frame ([#8713](https://github.com/code-yeongyu/senpi/pull/8713))
+- `PI_TUI_HISTORY_LINES` may ask for up to 1,000,000 lines of main-screen history instead of at most 5,000 ([#8713](https://github.com/code-yeongyu/senpi/pull/8713))
+- A frame no longer copies every row's selection source or the unchanged held frame, and composite revisions compare in place, so render time per frame grows far less with history ([#8770](https://github.com/code-yeongyu/senpi/pull/8770))
+
+### Fixed
+
+- A key typed during a turn no longer replays the whole scrollback while only rows below the settled transcript are stale, such as the header of a streaming patch card taller than the viewport (doriterm#3866) ([#8770](https://github.com/code-yeongyu/senpi/pull/8770))
+
+### Removed
+
+## [2026.12.15-2] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Render, parse, highlight, width and image caches are bounded by bytes under one shared 64 MiB budget (`SENPI_TUI_CACHE_BUDGET_MB`) ([#8633](https://github.com/code-yeongyu/senpi/pull/8633))
+
+### Fixed
+
+### Removed
+
+## [2026.12.15] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-5] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-4] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-3] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-2] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-7] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-6] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-5] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-4] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-3] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-2] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.11-2] - 2026-12-11
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.11] - 2026-12-11
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.10] - 2026-12-10
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.9] - 2026-12-09
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.8] - 2026-12-08
+
+### Breaking Changes
+
+### Added
+
+- Exported `isWindowsTerminalWslSession()`, the direct-local Windows Terminal on WSL predicate (non-blank `WT_SESSION`, validated WSL interop socket, no SSH or multiplexer), sharing its boundary with `isWarpWslSession()` ([#619](https://github.com/code-yeongyu/senpi/issues/619))
+
+### Changed
+
+### Fixed
+
+- Terminal APC/DCS/OSC replies split across stdin reads or by the input flush timer, including their 8-bit forms, no longer leak their body into the prompt as typed text ([#7344](https://github.com/code-yeongyu/senpi/pull/7344))
+- While a turn holds the scrollback replay, a table that re-lays out above the viewport while it grows no longer drops a row that was on screen from the scrollback, and a long run of identical rows above the viewport no longer hides an insertion above ([#7350](https://github.com/code-yeongyu/senpi/pull/7350))
+- On Windows, the scrollback catch-up after a long turn no longer sends a scrollback clear that makes the console host re-emit its whole buffer ([#3926](https://github.com/code-yeongyu/senpi/issues/3926))
+- Fullscreen selection copy uses the shared OSC 52 transport, including tty delivery and tmux passthrough, with stdout fallback on Windows and when no tty is available (#4263).
+- Enter after a message typed key by key now submits it instead of inserting a working-directory entry from a completion list nobody opened ([#8402](https://github.com/code-yeongyu/senpi/pull/8402))
+
+### Removed
+
 ## [2026.12.6] - 2026-12-06
 
 ### Breaking Changes

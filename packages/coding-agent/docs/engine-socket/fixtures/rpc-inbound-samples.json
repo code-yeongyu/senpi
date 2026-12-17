@@ -1,9 +1,9 @@
 {
 	"methodClassesVersion": 1,
-	"methodClassesDigest": "f277c98063a8749d039ea2a94d881ca2b57b6acd8f41ab714e687b8ac3837c7f",
+	"methodClassesDigest": "d9d87f7763dec19dcb56b7c5903e959897d6e3253b380d994ca376d12eac5907",
 	"sampleId": "00000000-0000-7000-8000-000000000000",
 	"samplePathRoot": "/nonexistent/senpi-rpc-inbound-sample",
-	"methodCount": 142,
+	"methodCount": 143,
 	"methods": [
 		{
 			"method": "abort",
@@ -930,6 +930,18 @@
 			"sample": {
 				"type": "read_user_skill_file",
 				"skill": "sample-skill"
+			}
+		},
+		{
+			"method": "realtime",
+			"class": "drive",
+			"sampleClass": "drive",
+			"connectionLocal": false,
+			"sample": {
+				"type": "realtime",
+				"input": {
+					"type": "close"
+				}
 			}
 		},
 		{

@@ -43,10 +43,10 @@ export function accountDirFor(agentDir: string, dirId: string): string {
  * its expiry: only the claude CLI, run on the store's own config dir, can refresh it.
  */
 export type ClaudeCliLoginRead =
-	| { readonly kind: "token"; readonly accessToken: string }
+	| { readonly kind: "token"; readonly accessToken: string; readonly signInEndsAt?: number }
 	| { readonly kind: "missing" }
 	| { readonly kind: "unreadable" }
-	| { readonly kind: "stale" };
+	| { readonly kind: "stale"; readonly signInEndsAt?: number };
 
 /** A real directory, never a link to one. */
 export async function isAccountDir(path: string): Promise<boolean> {
@@ -70,17 +70,9 @@ export async function readClaudeCliLogin(accountDir: string, now: number): Promi
 	try {
 		const [dirStats, fileStats] = await Promise.all([lstat(accountDir), lstat(file)]);
 		if (!dirStats.isDirectory() || !fileStats.isFile()) return { kind: "unreadable" };
-		// Checked, then read: a link swapped in between must not be followed. The open refuses a final link where the
-		// platform can (O_NOFOLLOW; Windows has none), and the opened handle must be the very file that was checked.
-		const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-		try {
-			const opened = await handle.stat();
-			if (!opened.isFile() || opened.ino !== fileStats.ino || opened.dev !== fileStats.dev)
-				return { kind: "unreadable" };
-			parsed = JSON.parse(await handle.readFile("utf8"));
-		} finally {
-			await handle.close();
-		}
+		const text = await readFileAsChecked(file, fileStats);
+		if (text === undefined) return { kind: "unreadable" };
+		parsed = JSON.parse(text);
 		// The dir is not opened, so a dir swapped for a link during the read shows up as a changed dir afterwards.
 		const dirAfter = await lstat(accountDir);
 		if (!dirAfter.isDirectory() || dirAfter.ino !== dirStats.ino || dirAfter.dev !== dirStats.dev)
@@ -91,15 +83,44 @@ export async function readClaudeCliLogin(accountDir: string, now: number): Promi
 	return parseClaudeCliLogin(parsed, now);
 }
 
+/**
+ * The text of `file`, if it is still the very regular file `checked` describes; undefined otherwise. Checked, then
+ * read: a link swapped in between must not be followed. The open refuses a final link where the platform can
+ * (O_NOFOLLOW; Windows has none), and the opened handle must be the very file that was checked. O_NONBLOCK keeps a
+ * FIFO swapped in from blocking the open, so the handle check refuses it (senpi#5768).
+ *
+ * Contract: `checked` MUST be the lstat of `file` taken immediately before this call, never a cached or earlier one.
+ * The opened handle's ino/dev are compared against it to detect a swap between lstat and open.
+ */
+export async function readFileAsChecked(file: string, checked: Stats): Promise<string | undefined> {
+	const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+	try {
+		const opened = await handle.stat();
+		if (!opened.isFile() || opened.ino !== checked.ino || opened.dev !== checked.dev) return undefined;
+		return await handle.readFile("utf8");
+	} finally {
+		await handle.close();
+	}
+}
+
 /** The `claudeAiOauth` record both stores hold (the file, the Keychain item), told as a login read. */
 export function parseClaudeCliLogin(parsed: unknown, now: number): ClaudeCliLoginRead {
 	const oauth =
 		typeof parsed === "object" && parsed !== null ? (parsed as { claudeAiOauth?: unknown }).claudeAiOauth : undefined;
 	if (typeof oauth !== "object" || oauth === null) return { kind: "unreadable" };
-	const { accessToken, expiresAt } = oauth as { accessToken?: unknown; expiresAt?: unknown };
+	const { accessToken, expiresAt, refreshTokenExpiresAt } = oauth as {
+		accessToken?: unknown;
+		expiresAt?: unknown;
+		refreshTokenExpiresAt?: unknown;
+	};
 	if (typeof accessToken !== "string" || accessToken === "") return { kind: "unreadable" };
-	if (typeof expiresAt === "number" && expiresAt <= now) return { kind: "stale" };
-	return { kind: "token", accessToken };
+	// When the refresh grant itself runs out, only a new sign-in renews the login (senpi#5350).
+	const end =
+		typeof refreshTokenExpiresAt === "number" && Number.isFinite(refreshTokenExpiresAt) && refreshTokenExpiresAt > 0
+			? { signInEndsAt: refreshTokenExpiresAt }
+			: {};
+	if (typeof expiresAt === "number" && expiresAt <= now) return { kind: "stale", ...end };
+	return { kind: "token", accessToken, ...end };
 }
 
 /** The file store's current access token; undefined unless it holds a live one (the CLI renews it on its next turn). */

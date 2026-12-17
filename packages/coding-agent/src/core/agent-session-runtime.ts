@@ -34,6 +34,8 @@ import { reserveSessionWrite, unregisterSessionWriter } from "./session-write-re
 import type { SettingsManager } from "./settings-manager.ts";
 import { resetTimings, time } from "./timings.ts";
 import { getSavedProjectTrust, ProjectTrustStore } from "./trust-manager.ts";
+import { listTrustGatedProjectContentAsync } from "./trust-gated-content.ts";
+import { DefaultResourceLoader } from "./resource-loader.ts";
 
 /**
  * Result returned by runtime creation.
@@ -123,6 +125,8 @@ export interface SessionRetryFallbackProfile {
 	readonly modelFallback: boolean;
 	/** Chain key (selector, optionally `:thinking`) to its ordered fallback selectors. */
 	readonly fallbackChains: Readonly<Record<string, readonly string[]>>;
+	/** `retry.modelConfigFallback` for this session; omitted keeps the settings value. */
+	readonly modelConfigFallback?: boolean;
 }
 
 /** Overlays a session's fallback policy on its settings in memory: never saved, never shared. */
@@ -136,6 +140,7 @@ export function applyRetryFallbackProfile(
 			fallbackChains: Object.fromEntries(
 				Object.entries(profile.fallbackChains).map(([key, entries]) => [key, [...entries]]),
 			),
+			...(profile.modelConfigFallback === undefined ? {} : { modelConfigFallback: profile.modelConfigFallback }),
 		},
 	});
 }
@@ -191,6 +196,7 @@ function extractUserMessageText(content: string | Array<{ type: string; text?: s
 export class AgentSessionRuntime {
 	private rebindSession?: (session: AgentSession) => Promise<void>;
 	private beforeSessionInvalidate?: () => void;
+	private afterSessionSwap?: () => void;
 	private readonly sessionReplaceListeners = new Set<() => void>();
 	private _session: AgentSession;
 	private _services: AgentSessionServices;
@@ -328,11 +334,21 @@ export class AgentSessionRuntime {
 				);
 				// The session may have been retired while the decision was read; a retired session is never rebuilt.
 				if (session === this._disposedSession) return;
-				if (preset !== "full-access" && settings.isTrustFromFullAccess() && saved !== true)
+				// The trust always follows the preset. The session is rebuilt only when that can change what it loads: a
+				// session whose loader never saw gated content under trust, in a folder that has none now, has nothing to
+				// load or unload either way, and a rebuild would only race the prompt that follows the preset change.
+				const loader = session.resourceLoader;
+				const nothingToRebuild = async (): Promise<boolean> =>
+					loader instanceof DefaultResourceLoader &&
+					!loader.hasLoadedProjectContent() &&
+					(await listTrustGatedProjectContentAsync(session.sessionManager.getCwd(), session.agentDir)).length ===
+						0;
+				if (preset !== "full-access" && settings.isTrustFromFullAccess() && saved !== true) {
 					settings.setProjectTrusted(false);
-				else if (preset === "full-access" && settings.canRestoreFullAccessTrust() && saved !== false)
+				} else if (preset === "full-access" && settings.canRestoreFullAccessTrust() && saved !== false) {
 					settings.setProjectTrusted(true);
-				else return;
+				} else return;
+				if (await nothingToRebuild()) return;
 				await session.applyProjectTrustChange().catch((error: unknown) => {
 					this._trustChangeDiagnostics = [
 						...this._trustChangeDiagnostics,
@@ -391,6 +407,7 @@ export class AgentSessionRuntime {
 					Object.entries(profile.fallbackChains).map(([key, entries]) => [key, Object.freeze([...entries])]),
 				),
 			),
+			...(profile.modelConfigFallback === undefined ? {} : { modelConfigFallback: profile.modelConfigFallback }),
 		});
 		this._launchProfile = Object.freeze({ ...(this._launchProfile ?? { cwd: this.cwd }), retryFallback });
 		applyRetryFallbackProfile(this._session.settingsManager, retryFallback);
@@ -404,6 +421,14 @@ export class AgentSessionRuntime {
 
 	setRebindSession(rebindSession?: (session: AgentSession) => Promise<void>): void {
 		this.rebindSession = rebindSession;
+	}
+
+	/**
+	 * Called in the same synchronous step that makes a replacement's session the current one, before anything can run
+	 * against it: a host that keeps its own record of the session behind a handle brings that record in line here.
+	 */
+	setAfterSessionSwap(afterSessionSwap?: () => void): void {
+		this.afterSessionSwap = afterSessionSwap;
 	}
 
 	/**
@@ -562,6 +587,7 @@ export class AgentSessionRuntime {
 		}
 		const profile = this._launchProfile;
 		this._session = result.session;
+		this.afterSessionSwap?.();
 		if (profile?.permissionPreset !== undefined)
 			this._session.extensionRunner.setFlagValue("permission-preset", profile.permissionPreset);
 		markHostDefaultPresetFlag(this._session, profile);
@@ -824,7 +850,8 @@ export class AgentSessionRuntime {
 	/**
 	 * Abort the active run, waiting at most the #3711 quit budget. Arming the budget first makes this wait count
 	 * against the same total the `session_shutdown` handlers share, so a turn held by an extension cannot delay quit
-	 * past it.
+	 * past it. When the budget runs out first and the process exits, the message ends the held run already produced
+	 * are persisted here, before `session_shutdown`, where a settled abort would have persisted them.
 	 */
 	private async endActiveRunWithinQuitBudget(processExit: boolean): Promise<void> {
 		if (processExit) this.session.extensionRunner.armProcessExitBudget();
@@ -835,12 +862,13 @@ export class AgentSessionRuntime {
 		}
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
-			await Promise.race([
-				this.session.abort(),
-				new Promise<void>((resolve) => {
-					timer = setTimeout(resolve, budgetMs);
+			const ended = await Promise.race([
+				this.session.abort().then(() => true),
+				new Promise<false>((resolve) => {
+					timer = setTimeout(() => resolve(false), budgetMs);
 				}),
 			]);
+			if (!ended && processExit) this.session.persistPendingMessageEnds();
 		} finally {
 			if (timer !== undefined) clearTimeout(timer);
 		}

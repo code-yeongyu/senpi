@@ -57,6 +57,7 @@ export {
 	RPC_ERROR_SESSION_HELD,
 	RPC_ERROR_SESSION_ID_IN_USE,
 	RPC_ERROR_SESSION_IDENTITY_MISMATCH,
+	RPC_ERROR_SESSION_MISMATCH,
 	RPC_ERROR_SESSION_NOT_ATTACHED,
 	RPC_ERROR_SESSION_NOT_HELD,
 	RPC_ERROR_SESSION_PATH_IN_USE,
@@ -73,6 +74,7 @@ export {
 	RPC_ERROR_WARM_FAILED,
 } from "./rpc-error-types.ts";
 export type { RpcCommand, RpcInboundRecord } from "./rpc-host-command-types.ts";
+export type { RpcDetachDeferredReason } from "./rpc-host-response-types.ts";
 export type { RpcHostRequest, RpcHostResponse, RpcRelocationDueEvent } from "./rpc-relocation-types.ts";
 export type {
 	RpcHostKernelMemory,
@@ -115,6 +117,7 @@ export type { RpcWhenIdle } from "./rpc-session-command-types.ts";
 export { STEER_WHEN_IDLE_CAPABILITY, USER_ACTIVITY_CAPABILITY } from "./rpc-session-command-types.ts";
 export type {
 	RpcAccountFailoverEvent,
+	RpcAccountSignInEndingEvent,
 	RpcAuthAccountsChangedEvent,
 	RpcBackgroundSetEvent,
 	RpcExtensionEvent,

@@ -59,6 +59,7 @@ import {
 	runBudgetedHandler,
 	runBudgetedSequence,
 } from "./handler-budget.ts";
+import { recordExtensionFailure } from "./error-notice.ts";
 import { activeKernelToolInvoker, activeKernelTools, type ExtensionKernelTools } from "./kernel-tools-context.ts";
 import { drainPendingProviderRegistrations } from "./loader.ts";
 import { emitReportedToolResult, type ReportedToolResult } from "./reported-tool-result.ts";
@@ -133,6 +134,7 @@ import type {
 	SendMessageReceipt,
 	ServiceTier,
 	SessionBeforeCompactResult,
+	SessionCompactRequestedResult,
 	SessionBeforeForkResult,
 	SessionBeforeReloadResult,
 	SessionBeforeSwitchResult,
@@ -151,6 +153,8 @@ import type {
 	UserBashEventResult,
 } from "./types.ts";
 import { type ExtensionRuntimeContext, RUNTIME_EXTENSION_PATH } from "./types.ts";
+import { extensionFailureFields } from "./user-facing-error.ts";
+import { isProviderRequestRefusal } from "./provider-request-refusal.ts";
 import {
 	servesForwardedHandler,
 	toolEventHandlers,
@@ -159,6 +163,7 @@ import {
 } from "./two-sided-forwarding.ts";
 import { narrowSkillAllowList } from "../skill-allow-list.ts";
 import { combinedToolCallSignal } from "./tool-call-signal.ts";
+import { ToolCallWork } from "./tool-call-work.ts";
 import { toolResultHandlerTimeoutMs, waitForToolHook } from "./tool-hook-wait.ts";
 
 const RUNTIME_CONTEXT_MEMBERS: ReadonlySet<string> = new Set<keyof ExtensionRuntimeContext>([
@@ -171,6 +176,7 @@ const RUNTIME_CONTEXT_MEMBERS: ReadonlySet<string> = new Set<keyof ExtensionRunt
 	"loadedExtensionPaths",
 	"modelRegistry",
 	"isProjectTrusted",
+	"refreshProjectTrust",
 	"kernelTools",
 	"evalHandleHost",
 	"resolveSecretForFill",
@@ -396,7 +402,9 @@ type RunnerEmitResult<TEvent extends RunnerEmitEvent> = TEvent extends { type: "
 				? SessionBeforeCompactResult | undefined
 				: TEvent extends { type: "session_before_tree" }
 					? SessionBeforeTreeResult | undefined
-					: undefined;
+					: TEvent extends { type: "session_compact_requested" }
+						? SessionCompactRequestedResult | undefined
+						: undefined;
 
 export type ExtensionErrorListener = (error: ExtensionError) => void;
 
@@ -502,6 +510,9 @@ const QUEUED_LIFECYCLE_EVENTS: ReadonlySet<string> = new Set([
 	"tool_execution_end",
 ]);
 
+/** Lifecycle events a tool call emits: their handlers are work started inside that call (senpi#5470). */
+const isToolCallEvent = (type: string): boolean => type.startsWith("tool_execution_");
+
 const UNBOUNDED_HANDLER_BUDGET: ExtensionHandlerBudget = { warnMs: 0, timeoutMs: 0 };
 
 /**
@@ -567,6 +578,25 @@ function flattenHandlers(extensions: Extension[], event: ExtensionEvent["type"])
 	);
 }
 
+/** True while `entries` is still what `flattenHandlers(extensions, event)` would build, checked without allocating. */
+function handlerEntriesCurrent(
+	extensions: readonly Extension[],
+	event: ExtensionEvent["type"],
+	entries: readonly HandlerEntry[],
+): boolean {
+	let index = 0;
+	for (const ext of extensions) {
+		const handlers = ext.handlers.get(event);
+		if (handlers === undefined) continue;
+		for (const handler of handlers) {
+			const entry = entries[index];
+			if (entry === undefined || entry.handler !== handler || entry.path !== ext.path) return false;
+			index += 1;
+		}
+	}
+	return index === entries.length;
+}
+
 function entryAt(entries: readonly HandlerEntry[], index: number): HandlerEntry {
 	const entry = entries[index];
 	if (entry === undefined) throw new RangeError(`no extension handler at index ${index}`);
@@ -593,8 +623,7 @@ export async function emitProjectTrustEvent(
 				errors.push({
 					extensionPath: ext.path,
 					event: event.type,
-					error: error instanceof Error ? error.message : String(error),
-					stack: error instanceof Error ? error.stack : undefined,
+					...extensionFailureFields(error),
 				});
 			}
 		}
@@ -673,7 +702,14 @@ export const noOpUIContext: ExtensionUIContext = {
 };
 
 export class ExtensionRunner {
+	/** Tool hook and tool event handlers started by the current run's tool calls (senpi#5470). */
+	private toolCallWork = new ToolCallWork();
 	private extensions: Extension[];
+	/**
+	 * The flattened handler list of the last dispatch, per event type. `on()` and its unsubscribe edit the handler
+	 * arrays in place, so `handlerEntries` checks a list against them before reusing it.
+	 */
+	private readonly handlerEntryCache = new Map<ExtensionEvent["type"], readonly HandlerEntry[]>();
 	private runtime: ExtensionRuntime;
 	private uiContext: ExtensionUIContext;
 	private uiBroker: RuntimeUiBroker | undefined;
@@ -701,7 +737,9 @@ export class ExtensionRunner {
 	private registerRunBackgroundJobFn: ExtensionContextActions["registerRunBackgroundJob"];
 	private questionInput: ExtensionContextActions["questionInput"];
 	private personAnswerPending = false;
-	private isProjectTrustedFn: () => boolean = () => true;
+	// No bound session means no trust decision, which is untrusted (senpi#8324).
+	private isProjectTrustedFn: () => boolean = () => false;
+	private refreshProjectTrustFn: (() => Promise<boolean>) | undefined;
 	private getSignalFn: () => AbortSignal | undefined = () => undefined;
 	private waitForIdleFn: () => Promise<void> = async () => {};
 	private abortFn: ExtensionContextActions["abort"] = () => {};
@@ -787,7 +825,7 @@ export class ExtensionRunner {
 		this.emitError({
 			extensionPath: RUNTIME_EXTENSION_PATH,
 			event: "session_start",
-			error: error instanceof Error ? error.message : String(error),
+			...extensionFailureFields(error),
 		}),
 	);
 	private shortcutDiagnostics: ResourceDiagnostic[] = [];
@@ -823,6 +861,16 @@ export class ExtensionRunner {
 	}
 
 	/**
+	 * Hands over the tool-call work of the run that just ended; work started afterwards belongs to the next run, so a
+	 * handler that outlives one run's settlement wait never holds a later run's (senpi#5470).
+	 */
+	takeRunToolCallWork(): ToolCallWork {
+		const work = this.toolCallWork;
+		this.toolCallWork = new ToolCallWork();
+		return work;
+	}
+
+	/**
 	 * Binds the runtime facts a runner without a session (a loopless runtime, S27a) can still answer: the registered
 	 * tools (`pi.getAllTools()`), the active set (`pi.getActiveTools()` is empty and `pi.setActiveTools()` changes nothing:
 	 * the active set belongs to a loop, as `getActiveTools()` answers) and, when given, where hook configuration is loaded from (its contexts then answer
@@ -830,6 +878,10 @@ export class ExtensionRunner {
 	 */
 	bindSessionlessFacts(facts: {
 		readonly getAllTools: GetAllToolsHandler;
+		/** The runtime's own project trust decision: a runtime without a session never calls `bindCore` (senpi#8422). */
+		readonly isProjectTrusted: () => boolean;
+		/** The runtime's trust decision read fresh (`ctx.refreshProjectTrust`). */
+		readonly refreshProjectTrust?: () => Promise<boolean>;
 		/** Runs when an extension registers a tool after the runtime was built, so its registry takes the tool in. */
 		readonly refreshTools?: RefreshToolsHandler;
 		readonly getLoadedHookSources?: ExtensionContextActions["getLoadedHookSources"];
@@ -842,6 +894,8 @@ export class ExtensionRunner {
 		readonly loopHookSend?: () => LoopHookCallFacts["sendMessage"] | undefined;
 		/** Where `pi.appendEntry` and `pi.sendUserMessage` go from a loop-hook call's work, routed as `loopHookSend`. */
 		readonly loopHookWrite?: () => Pick<LoopHookCallFacts, "appendEntry" | "sendUserMessage"> | undefined;
+		/** The runtime's agent directory, whose settings budget its handlers (a session binds it through `bindCore`). */
+		readonly getAgentDir?: () => string;
 		/**
 		 * A hand's route to the brain that owns its scope (H3): `pi.sendMessage`, `pi.sendUserMessage` and `pi.appendEntry`
 		 * from work no loop-hook call started (a background command, a monitor, a detached eval cell, a subagent) go there,
@@ -854,12 +908,30 @@ export class ExtensionRunner {
 		readonly promptSurfaceOf?: (toolCallId: string) => PromptSurface | undefined;
 		/** Backs `ExtensionToolContext.inlineHtml` on a runtime without a session: the brain's, sent with the call. */
 		readonly inlineHtmlOf?: (toolCallId: string) => boolean | undefined;
+		/**
+		 * Backs `ctx.scopedModels` on a runtime without a session: the brain session's scope, as its calls sent it
+		 * (senpi#8624). Undefined until one did, and then the member stays refused as loop-side: an unknown scope is never
+		 * read as an empty one, which would mean every model is usable.
+		 */
+		readonly scopedModels?: () => readonly ScopedModel[] | undefined;
 	}): void {
 		this.runtime.getAllTools = facts.getAllTools;
+		if (facts.getAgentDir !== undefined) this.getAgentDirFn = facts.getAgentDir;
+		this.isProjectTrustedFn = facts.isProjectTrusted;
+		this.refreshProjectTrustFn = facts.refreshProjectTrust;
 		if (facts.refreshTools !== undefined) this.runtime.refreshTools = facts.refreshTools;
 		if (facts.isModelIssuedToolCall !== undefined) this.isModelIssuedToolCallFn = facts.isModelIssuedToolCall;
 		if (facts.promptSurfaceOf !== undefined) this.promptSurfaceOfFn = facts.promptSurfaceOf;
 		if (facts.inlineHtmlOf !== undefined) this.inlineHtmlOfFn = facts.inlineHtmlOf;
+		const scopedModels = facts.scopedModels;
+		if (scopedModels !== undefined) {
+			this.getScopedModels = () => {
+				const scope = scopedModels();
+				if (scope === undefined) throw loopSideUnbound("scopedModels");
+				return scope;
+			};
+			this.sessionlessBoundMembers.add("scopedModels");
+		}
 		this.loopHookCallFn = facts.loopHookCall;
 		const send = facts.loopHookSend;
 		const wake = facts.loopWake;
@@ -970,6 +1042,7 @@ export class ExtensionRunner {
 		this.registerRunBackgroundJobFn = contextActions.registerRunBackgroundJob;
 		this.questionInput = contextActions.questionInput;
 		this.isProjectTrustedFn = contextActions.isProjectTrusted;
+		this.refreshProjectTrustFn = contextActions.refreshProjectTrust;
 		this.getSignalFn = contextActions.getSignal;
 		this.abortFn = contextActions.abort;
 		this.hasPendingMessagesFn = contextActions.hasPendingMessages;
@@ -1049,8 +1122,7 @@ export class ExtensionRunner {
 				this.emitError({
 					extensionPath: registration.extensionPath,
 					event: "register_provider",
-					error: err instanceof Error ? err.message : String(err),
-					stack: err instanceof Error ? err.stack : undefined,
+					...extensionFailureFields(err),
 				});
 			}
 		}
@@ -1065,8 +1137,7 @@ export class ExtensionRunner {
 				this.emitError({
 					extensionPath,
 					event: "register_virtual_model",
-					error: err instanceof Error ? err.message : String(err),
-					stack: err instanceof Error ? err.stack : undefined,
+					...extensionFailureFields(err),
 				});
 			}
 		}
@@ -1479,7 +1550,7 @@ export class ExtensionRunner {
 
 	private startShutdownOnRetirement(event: SessionShutdownEvent): void {
 		this.shutdownStarted = true;
-		const handlers = flattenHandlers(this.extensions, "session_shutdown");
+		const handlers = this.handlerEntries("session_shutdown");
 		if (handlers.length === 0) {
 			reclaimRunnerHandles(this);
 			return;
@@ -1494,8 +1565,7 @@ export class ExtensionRunner {
 				this.emitError({
 					extensionPath,
 					event: "session_shutdown",
-					error: error instanceof Error ? error.message : String(error),
-					stack: error instanceof Error ? error.stack : undefined,
+					...extensionFailureFields(error),
 				}),
 		).then(() => reclaimRunnerHandles(this));
 	}
@@ -1517,7 +1587,7 @@ export class ExtensionRunner {
 			this.emitError({
 				extensionPath: RUNTIME_EXTENSION_PATH,
 				event: "session_start",
-				error: error instanceof Error ? error.message : String(error),
+				...extensionFailureFields(error),
 			});
 		};
 		try {
@@ -1605,41 +1675,76 @@ export class ExtensionRunner {
 		this.emitError({
 			extensionPath,
 			event,
-			error: err instanceof Error ? err.message : String(err),
-			stack: err instanceof Error ? err.stack : undefined,
+			...extensionFailureFields(err),
 		});
 	}
 
 	/**
 	 * One loop-side event a hosted loop forwarded to this hand (senpi#5898): only the extensions `only` accepts run it,
-	 * serially under the host's event handler budget, with failures reported as in a session.
+	 * serially under the host's event handler budget, with failures reported as in a session. `session_shutdown` takes a
+	 * session's own shutdown path instead (its per-handler cap and `event.signal`). A `session_before_*` event returns its
+	 * result as a session's emit does: the last handler result, and the first `cancel` ends the walk.
 	 */
-	emitForwardedLoopEvent(event: RunnerEmitEvent, only: (extensionPath: string) => boolean): Promise<undefined> {
-		return this.dispatchLifecycle(event, only);
+	emitForwardedLoopEvent<TEvent extends RunnerEmitEvent>(
+		event: TEvent,
+		only: (extensionPath: string) => boolean,
+	): Promise<RunnerEmitResult<TEvent>> {
+		if (event.type === "session_shutdown") return this.dispatchEmit(event, only);
+		return this.dispatchLifecycle(event, only) as Promise<RunnerEmitResult<TEvent>>;
 	}
 
-	/** Agent lifecycle events: every handler runs, serially, under the host budget (senpi#3650). */
-	private dispatchLifecycle(event: RunnerEmitEvent, only?: (extensionPath: string) => boolean): Promise<undefined> {
-		const all = flattenHandlers(this.extensions, event.type);
+	/**
+	 * `flattenHandlers` over this runner's extensions, reusing the previous list for `event` while every extension still
+	 * holds the same handlers in the same order: a registration, a removal or an extension list change rebuilds it.
+	 */
+	private handlerEntries(event: ExtensionEvent["type"]): readonly HandlerEntry[] {
+		const cached = this.handlerEntryCache.get(event);
+		if (cached !== undefined && handlerEntriesCurrent(this.extensions, event, cached)) return cached;
+		const entries = flattenHandlers(this.extensions, event);
+		this.handlerEntryCache.set(event, entries);
+		return entries;
+	}
+
+	/**
+	 * Agent lifecycle events: every handler runs, serially, under the host budget (senpi#3650). Only a forwarded
+	 * `session_before_*` event has a result (see `emitForwardedLoopEvent`).
+	 */
+	private dispatchLifecycle(
+		event: RunnerEmitEvent,
+		only?: (extensionPath: string) => boolean,
+	): Promise<SessionBeforeEventResult | undefined> {
+		const all = this.handlerEntries(event.type);
 		const entries = only === undefined ? all : all.filter((entry) => only(entry.path));
-		return this.walkHandlers<undefined>({
+		if (entries.length === 0) {
+			// An empty walk settles before it returns, so a settled promise keeps the emission's microtask timing. The
+			// budget is still resolved, so an invalid setting is reported at the same emission.
+			this.resolveEventHandlerBudget();
+			return Promise.resolve(undefined);
+		}
+		let result: SessionBeforeEventResult | undefined;
+		return this.walkHandlers<SessionBeforeEventResult | undefined>({
 			event: event.type,
 			length: entries.length,
 			extensionPath: (index) => entryAt(entries, index).path,
 			start: (index) => {
 				const { path, handler } = entryAt(entries, index);
-				return handler(event, this.createContext(path));
+				const work = handler(event, this.createContext(path));
+				return isToolCallEvent(event.type) ? this.toolCallWork.track(work) : work;
 			},
 			settle: (index, outcome) => {
 				if (!outcome.ok) this.reportHandlerFailure(entryAt(entries, index).path, event.type, outcome.error);
+				else if (this.isSessionBeforeEvent(event) && outcome.value)
+					result = outcome.value as SessionBeforeEventResult;
 			},
 			skip: (index, verdict, budget) =>
 				this.reportStoppedHandler(entryAt(entries, index).path, event.type, verdict, budget),
-			finish: () => undefined,
+			halted: () => result?.cancel === true,
+			finish: () => result,
 		});
 	}
 
 	emitError(error: ExtensionError): void {
+		recordExtensionFailure(error);
 		for (const listener of this.errorListeners) {
 			listener(error);
 		}
@@ -1990,6 +2095,10 @@ export class ExtensionRunner {
 				runner.assertActive();
 				return runner.isProjectTrustedFn();
 			},
+			refreshProjectTrust: async () => {
+				runner.assertActive();
+				return runner.refreshProjectTrustFn ? await runner.refreshProjectTrustFn() : runner.isProjectTrustedFn();
+			},
 			get signal() {
 				runner.assertActive();
 				return runner.getSignalFn();
@@ -2087,7 +2196,7 @@ export class ExtensionRunner {
 						runner.emitError({
 							extensionPath: excludeBeforeProviderRequestExtensionPath ?? RUNTIME_EXTENSION_PATH,
 							event: "user_activity",
-							error: error instanceof Error ? error.message : String(error),
+							...extensionFailureFields(error),
 						});
 					}
 				});
@@ -2341,7 +2450,7 @@ export class ExtensionRunner {
 			throw err;
 		}
 		let valid = true;
-		const handlers = this.dropsLoopEvent(baseEvent.type) ? [] : flattenHandlers(this.extensions, baseEvent.type);
+		const handlers = this.dropsLoopEvent(baseEvent.type) ? [] : this.handlerEntries(baseEvent.type);
 
 		// Boundary handlers hold the agent loop's turn end and the run's settle, so they run under the same host budget
 		// as the lifecycle events and the turn deadline can release them (senpi#3650).
@@ -2378,8 +2487,8 @@ export class ExtensionRunner {
 					this.emitError({
 						extensionPath: path,
 						event: baseEvent.type,
+						...extensionFailureFields(err),
 						error: `Invalid boundary entries: ${err instanceof Error ? err.message : String(err)}`,
-						stack: err instanceof Error ? err.stack : undefined,
 					});
 				}
 			},
@@ -2509,7 +2618,7 @@ export class ExtensionRunner {
 	 * the import hand-over keeps the moved state for the next open on an import failure.
 	 */
 	async emitSessionMove(event: SessionMoveEmission): Promise<readonly SessionMoveFailure[]> {
-		const calls = (this.dropsLoopEvent(event.type) ? [] : flattenHandlers(this.extensions, event.type)).map(
+		const calls = (this.dropsLoopEvent(event.type) ? [] : this.handlerEntries(event.type)).map(
 			({ path, handler }) => ({
 				extensionPath: path,
 				call: (signal: AbortSignal) => handler({ ...event, signal }, this.createContext(path)),
@@ -2525,7 +2634,7 @@ export class ExtensionRunner {
 	 * handler budget, and one that fails or runs past it is reported under `failed` instead of holding the stop.
 	 */
 	async emitSessionStop(requestedBy: SessionStopEvent["requestedBy"]): Promise<SessionStopReport> {
-		const calls = flattenHandlers(this.extensions, "session_stop").map(({ path, handler }) => ({
+		const calls = this.handlerEntries("session_stop").map(({ path, handler }) => ({
 			extensionPath: path,
 			call: (signal: AbortSignal) =>
 				handler({ type: "session_stop", requestedBy, signal } satisfies SessionStopEvent, this.createContext(path)),
@@ -2538,7 +2647,10 @@ export class ExtensionRunner {
 		return report;
 	}
 
-	private async dispatchEmit<TEvent extends RunnerEmitEvent>(event: TEvent): Promise<RunnerEmitResult<TEvent>> {
+	private async dispatchEmit<TEvent extends RunnerEmitEvent>(
+		event: TEvent,
+		only?: (extensionPath: string) => boolean,
+	): Promise<RunnerEmitResult<TEvent>> {
 		let result: SessionBeforeEventResult | undefined;
 		// Host-bounded events: a hung session_shutdown handler must not hold Ctrl+C / quit / reload / new / resume
 		// hostage (agent lifecycle events take `dispatchLifecycle`, senpi#3650). Every other event still awaits its
@@ -2555,6 +2667,7 @@ export class ExtensionRunner {
 		const timer = event.type === "session_start" && openTimingEnabled() ? startOpenTimer("session_start") : undefined;
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
+			if (only !== undefined && !only(ext.path)) continue;
 			for (const handler of handlers) {
 				try {
 					if (isSessionShutdown) {
@@ -2583,6 +2696,10 @@ export class ExtensionRunner {
 					const handlerResult = await handler(event, this.createContext(ext.path));
 					timer?.mark(basename(ext.path));
 
+					if (event.type === "session_compact_requested" && handlerResult) {
+						const served = handlerResult as SessionCompactRequestedResult;
+						if (served.compaction) return served as RunnerEmitResult<TEvent>;
+					}
 					if (this.isSessionBeforeEvent(event) && handlerResult) {
 						result = handlerResult as SessionBeforeEventResult;
 						if (result.cancel) {
@@ -2590,13 +2707,10 @@ export class ExtensionRunner {
 						}
 					}
 				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
 					this.emitError({
 						extensionPath: ext.path,
 						event: event.type,
-						error: message,
-						stack,
+						...extensionFailureFields(err),
 					});
 				}
 			}
@@ -2641,13 +2755,10 @@ export class ExtensionRunner {
 						}
 					}
 				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
 					this.emitError({
 						extensionPath: ext.path,
 						event: "model_select",
-						error: message,
-						stack,
+						...extensionFailureFields(err),
 					});
 				}
 			}
@@ -2659,7 +2770,7 @@ export class ExtensionRunner {
 	emitMessageEnd(event: MessageEndEvent): Promise<AgentMessage | undefined> {
 		let currentMessage = event.message;
 		let modified = false;
-		const entries = flattenHandlers(this.extensions, "message_end");
+		const entries = this.handlerEntries("message_end");
 		return this.walkHandlers<AgentMessage | undefined>({
 			event: "message_end",
 			length: entries.length,
@@ -2721,7 +2832,7 @@ export class ExtensionRunner {
 				const toolResultSignal = hookRun.context.signal;
 				try {
 					const waited = await waitForToolHook({
-						run: () => handler(currentEvent, hookRun.context),
+						run: () => this.toolCallWork.track(handler(currentEvent, hookRun.context)),
 						// A turn that was already aborted still runs its tool_result handlers (they record the aborted
 						// result); only an abort that arrives during the wait ends it.
 						signal: toolResultSignal?.aborted ? undefined : toolResultSignal,
@@ -2767,17 +2878,15 @@ export class ExtensionRunner {
 						modified = true;
 					}
 				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
+					const failure = extensionFailureFields(err);
 					endStatus = "failed";
-					errorMessage = message;
+					errorMessage = failure.error;
 					this.emitError({
 						extensionPath: ext.path,
 						event: "tool_result",
-						error: message,
-						stack,
+						...failure,
 					});
-					options.onHandlerFailure?.({ extensionPath: ext.path, error: message });
+					options.onHandlerFailure?.({ extensionPath: ext.path, error: failure.error });
 				} finally {
 					hookRun.end(endStatus, errorMessage);
 				}
@@ -2835,7 +2944,7 @@ export class ExtensionRunner {
 					// No deadline: a tool_call handler may hold an approval prompt open. The turn's abort still ends the wait,
 					// and the tool then does not run.
 					const waited = await waitForToolHook({
-						run: () => handler(event, hookRun.context),
+						run: () => this.toolCallWork.track(handler(event, hookRun.context)),
 						signal: hookRun.context.signal,
 						timeoutMs: 0,
 					});
@@ -2877,13 +2986,15 @@ export class ExtensionRunner {
 		if (!this.hasHandlers("tool_call_ready")) return undefined;
 		const waited = await waitForToolHook({
 			run: () =>
-				this.emit({
-					type: "tool_call_ready",
-					toolCallId: event.toolCallId,
-					toolName: event.toolName,
-					...(event.parentToolCallId === undefined ? {} : { parentToolCallId: event.parentToolCallId }),
-					input: structuredClone(event.input),
-				}),
+				this.toolCallWork.track(
+					this.emit({
+						type: "tool_call_ready",
+						toolCallId: event.toolCallId,
+						toolName: event.toolName,
+						...(event.parentToolCallId === undefined ? {} : { parentToolCallId: event.parentToolCallId }),
+						input: structuredClone(event.input),
+					}),
+				),
 			signal: combinedToolCallSignal(signal, this.createContext().signal),
 			timeoutMs: 0,
 		});
@@ -2905,13 +3016,10 @@ export class ExtensionRunner {
 					}
 					return handlerResult;
 				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
 					this.emitError({
 						extensionPath: ext.path,
 						event: "user_bash",
-						error: message,
-						stack,
+						...extensionFailureFields(err),
 					});
 					throw err;
 				}
@@ -2951,10 +3059,11 @@ export class ExtensionRunner {
 		const transformedMessages = await this.emitContext(messages, excludeExtensionPath, "projection");
 		return {
 			messages: transformedMessages,
-			transformPayload: async (payload) =>
+			transformPayload: async (payload, model) =>
 				await this.emitBeforeProviderRequest(
 					options?.allowServerSearch ? payload : disableServerSearch(payload),
 					excludeExtensionPath,
+					model === undefined ? undefined : { model },
 				),
 			transformHeaders: async (headers) => await this.emitBeforeProviderHeaders(headers),
 		};
@@ -2963,7 +3072,7 @@ export class ExtensionRunner {
 	async emitBeforeProviderRequest(
 		payload: unknown,
 		excludeExtensionPath?: string,
-		request?: { model: Model<Api>; headers: ProviderHeaders },
+		request?: { model: Model<Api>; headers?: ProviderHeaders },
 		hand?: HandRequestHookDispatch,
 	): Promise<unknown> {
 		let currentPayload = payload;
@@ -2983,7 +3092,8 @@ export class ExtensionRunner {
 					const event: BeforeProviderRequestEvent = {
 						type: "before_provider_request",
 						payload: currentPayload,
-						...(request ? { model: request.model, headers: request.headers } : {}),
+						...(request ? { model: request.model } : {}),
+						...(request?.headers === undefined ? {} : { headers: request.headers }),
 						...(hand?.model === undefined ? {} : { model: hand.model }),
 					};
 					const handlerResult = await handler(event, this.createContext(ext.path));
@@ -2991,13 +3101,11 @@ export class ExtensionRunner {
 						currentPayload = handlerResult;
 					}
 				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
+					if (isProviderRequestRefusal(err)) throw err;
 					this.emitError({
 						extensionPath: ext.path,
 						event: "before_provider_request",
-						error: message,
-						stack,
+						...extensionFailureFields(err),
 					});
 				}
 			}
@@ -3020,13 +3128,10 @@ export class ExtensionRunner {
 					};
 					await handler(event, this.createContext(ext.path));
 				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
 					this.emitError({
 						extensionPath: ext.path,
 						event: "before_provider_headers",
-						error: message,
-						stack,
+						...extensionFailureFields(err),
 					});
 				}
 			}
@@ -3147,13 +3252,10 @@ export class ExtensionRunner {
 						});
 					}
 				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
 					this.emitError({
 						extensionPath: ext.path,
 						event: "before_agent_start",
-						error: message,
-						stack,
+						...extensionFailureFields(err),
 					});
 				}
 			}
@@ -3217,13 +3319,10 @@ export class ExtensionRunner {
 						skillAllowList = narrowSkillAllowList(skillAllowList, result.skillAllowList);
 					}
 				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
 					this.emitError({
 						extensionPath: ext.path,
 						event: "resources_discover",
-						error: message,
-						stack,
+						...extensionFailureFields(err),
 					});
 				}
 			}
@@ -3240,7 +3339,7 @@ export class ExtensionRunner {
 
 	/** Awaits every `provider_login_start` handler in order; a failing handler is reported and the login goes on. */
 	async emitProviderLoginStart(event: ProviderLoginStartEvent): Promise<void> {
-		for (const { path, handler } of flattenHandlers(this.extensions, event.type)) {
+		for (const { path, handler } of this.handlerEntries(event.type)) {
 			try {
 				await handler(event, this.createContext(path));
 			} catch (err) {
@@ -3292,8 +3391,7 @@ export class ExtensionRunner {
 					this.emitError({
 						extensionPath: ext.path,
 						event: "input",
-						error: err instanceof Error ? err.message : String(err),
-						stack: err instanceof Error ? err.stack : undefined,
+						...extensionFailureFields(err),
 					});
 				}
 			}

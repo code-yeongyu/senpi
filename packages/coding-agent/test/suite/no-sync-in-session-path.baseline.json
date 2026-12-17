@@ -88,12 +88,6 @@
 		{
 			"file": "src/core/auth-storage.ts",
 			"callee": "existsSync",
-			"symbol": "withLockAsync",
-			"count": 1
-		},
-		{
-			"file": "src/core/auth-storage.ts",
-			"callee": "existsSync",
 			"symbol": "writeAuthFile",
 			"count": 1
 		},
@@ -269,6 +263,62 @@
 			"reason": "Already on main before this baseline lands: no-goal lifecycle admission deliberately avoids waiting on unrelated asynchronous filesystem work (#3864)."
 		},
 		{
+			"file": "src/core/lock-steps.ts",
+			"callee": "linkSync",
+			"symbol": "performSync",
+			"count": 1,
+			"reason": "senpi#8843: the synchronous transcript lock (lockTranscript, used by the session manager's sync writers) publishes its owner record with link() instead of proper-lockfile's mkdir plus a separate record. This is the sync work lockTranscript already did inside proper-lockfile and 8827's sync reclaim, which the classifier could not see behind lockStoreSync's realm-registry dispatch; take and release now cost fewer calls (create, link, unlink; read, unlink). The asynchronous withTranscriptLock path stays fully asynchronous."
+		},
+		{
+			"file": "src/core/lock-steps.ts",
+			"callee": "readFileSync",
+			"symbol": "performSync",
+			"count": 1,
+			"reason": "senpi#8843: the synchronous transcript lock (lockTranscript, used by the session manager's sync writers) publishes its owner record with link() instead of proper-lockfile's mkdir plus a separate record. This is the sync work lockTranscript already did inside proper-lockfile and 8827's sync reclaim, which the classifier could not see behind lockStoreSync's realm-registry dispatch; take and release now cost fewer calls (create, link, unlink; read, unlink). The asynchronous withTranscriptLock path stays fully asynchronous."
+		},
+		{
+			"file": "src/core/lock-steps.ts",
+			"callee": "readFileSync",
+			"symbol": "startSync",
+			"count": 2,
+			"reason": "senpi#8843: the synchronous transcript lock (lockTranscript, used by the session manager's sync writers) publishes its owner record with link() instead of proper-lockfile's mkdir plus a separate record. This is the sync work lockTranscript already did inside proper-lockfile and 8827's sync reclaim, which the classifier could not see behind lockStoreSync's realm-registry dispatch; take and release now cost fewer calls (create, link, unlink; read, unlink). The asynchronous withTranscriptLock path stays fully asynchronous."
+		},
+		{
+			"file": "src/core/lock-steps.ts",
+			"callee": "renameSync",
+			"symbol": "performSync",
+			"count": 1,
+			"reason": "senpi#8843: the synchronous transcript lock (lockTranscript, used by the session manager's sync writers) publishes its owner record with link() instead of proper-lockfile's mkdir plus a separate record. This is the sync work lockTranscript already did inside proper-lockfile and 8827's sync reclaim, which the classifier could not see behind lockStoreSync's realm-registry dispatch; take and release now cost fewer calls (create, link, unlink; read, unlink). The asynchronous withTranscriptLock path stays fully asynchronous."
+		},
+		{
+			"file": "src/core/lock-steps.ts",
+			"callee": "rmSync",
+			"symbol": "performSync",
+			"count": 1,
+			"reason": "senpi#8843: the synchronous transcript lock (lockTranscript, used by the session manager's sync writers) publishes its owner record with link() instead of proper-lockfile's mkdir plus a separate record. This is the sync work lockTranscript already did inside proper-lockfile and 8827's sync reclaim, which the classifier could not see behind lockStoreSync's realm-registry dispatch; take and release now cost fewer calls (create, link, unlink; read, unlink). The asynchronous withTranscriptLock path stays fully asynchronous."
+		},
+		{
+			"file": "src/core/lock-steps.ts",
+			"callee": "rmdirSync",
+			"symbol": "performSync",
+			"count": 1,
+			"reason": "senpi#8843: the synchronous transcript lock (lockTranscript, used by the session manager's sync writers) publishes its owner record with link() instead of proper-lockfile's mkdir plus a separate record. This is the sync work lockTranscript already did inside proper-lockfile and 8827's sync reclaim, which the classifier could not see behind lockStoreSync's realm-registry dispatch; take and release now cost fewer calls (create, link, unlink; read, unlink). The asynchronous withTranscriptLock path stays fully asynchronous."
+		},
+		{
+			"file": "src/core/lock-steps.ts",
+			"callee": "statSync",
+			"symbol": "performSync",
+			"count": 1,
+			"reason": "senpi#8843: the synchronous transcript lock (lockTranscript, used by the session manager's sync writers) publishes its owner record with link() instead of proper-lockfile's mkdir plus a separate record. This is the sync work lockTranscript already did inside proper-lockfile and 8827's sync reclaim, which the classifier could not see behind lockStoreSync's realm-registry dispatch; take and release now cost fewer calls (create, link, unlink; read, unlink). The asynchronous withTranscriptLock path stays fully asynchronous."
+		},
+		{
+			"file": "src/core/lock-steps.ts",
+			"callee": "writeFileSync",
+			"symbol": "performSync",
+			"count": 1,
+			"reason": "senpi#8843: the synchronous transcript lock (lockTranscript, used by the session manager's sync writers) publishes its owner record with link() instead of proper-lockfile's mkdir plus a separate record. This is the sync work lockTranscript already did inside proper-lockfile and 8827's sync reclaim, which the classifier could not see behind lockStoreSync's realm-registry dispatch; take and release now cost fewer calls (create, link, unlink; read, unlink). The asynchronous withTranscriptLock path stays fully asynchronous."
+		},
+		{
 			"file": "src/core/log-file-rotation.ts",
 			"callee": "chmodSync",
 			"symbol": "rotateLogIfNeeded",
@@ -404,12 +454,6 @@
 			"count": 1
 		},
 		{
-			"file": "src/core/session-cwd.ts",
-			"callee": "existsSync",
-			"symbol": "getMissingSessionCwdIssue",
-			"count": 1
-		},
-		{
 			"file": "src/core/session-discovery.ts",
 			"callee": "existsSync",
 			"symbol": "listSessionsFromDir",
@@ -500,10 +544,11 @@
 			"count": 1
 		},
 		{
-			"file": "src/core/session-file-replace.ts",
-			"callee": "closeSync",
-			"symbol": "rewriteInPlace",
-			"count": 1
+			"file": "src/core/session-file-lock.ts",
+			"callee": "realpathSync",
+			"symbol": "canonicalSync",
+			"count": 2,
+			"reason": "senpi#8843: the synchronous transcript lock (lockTranscript, used by the session manager's sync writers) publishes its owner record with link() instead of proper-lockfile's mkdir plus a separate record. This is the sync work lockTranscript already did inside proper-lockfile and 8827's sync reclaim, which the classifier could not see behind lockStoreSync's realm-registry dispatch; take and release now cost fewer calls (create, link, unlink; read, unlink). The asynchronous withTranscriptLock path stays fully asynchronous."
 		},
 		{
 			"file": "src/core/session-file-replace.ts",
@@ -539,12 +584,6 @@
 			"file": "src/core/session-file-replace.ts",
 			"callee": "openSync",
 			"symbol": "openTemp",
-			"count": 1
-		},
-		{
-			"file": "src/core/session-file-replace.ts",
-			"callee": "openSync",
-			"symbol": "rewriteInPlace",
 			"count": 1
 		},
 		{
@@ -844,12 +883,6 @@
 		{
 			"file": "src/core/settings-manager.ts",
 			"callee": "existsSync",
-			"symbol": "resolveSettingsSource",
-			"count": 2
-		},
-		{
-			"file": "src/core/settings-manager.ts",
-			"callee": "existsSync",
 			"symbol": "withPathLock",
 			"count": 3
 		},
@@ -899,6 +932,18 @@
 			"file": "src/core/trust-manager.ts",
 			"callee": "mkdirSync",
 			"symbol": "writeTrustFile",
+			"count": 1
+		},
+		{
+			"file": "src/core/trust-walk.ts",
+			"callee": "existsSync",
+			"symbol": "answerSync",
+			"count": 1
+		},
+		{
+			"file": "src/core/trust-walk.ts",
+			"callee": "lstatSync",
+			"symbol": "answerSync",
 			"count": 1
 		},
 		{

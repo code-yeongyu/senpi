@@ -12,6 +12,12 @@ import {
 	stripTurnRetrySuppressionPrefix,
 } from "@earendil-works/pi-ai";
 import type { AgentSessionRuntime } from "../core/agent-session-runtime.ts";
+import type { PromptMedia } from "../core/tools/media-file.ts";
+import {
+	describeExtensionError,
+	displayDebugLogPath,
+	extensionErrorNoticeLines,
+} from "../core/extensions/error-notice.ts";
 import { flushRawStdout, waitForRawStdoutBackpressure, writeRawStdout } from "../core/output-guard.ts";
 import { describeFallbackExhaustion } from "../core/retry-fallback/exhaustion.ts";
 import { usageLimitCause, usageLimitScope } from "../core/retry-fallback/usage-limit.ts";
@@ -31,6 +37,7 @@ export interface PrintModeOptions {
 	initialMessage?: string;
 	/** Images to attach to the initial message */
 	initialImages?: ImageContent[];
+	initialContent?: PromptMedia[];
 }
 
 /**
@@ -124,7 +131,9 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 				},
 			},
 			onError: (err) => {
-				console.error(`Extension error (${err.extensionPath}): ${err.error}`);
+				console.error(
+					extensionErrorNoticeLines(describeExtensionError(err, { logPath: displayDebugLogPath() })).join("\n"),
+				);
 			},
 		});
 
@@ -142,6 +151,10 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 				for (const refusal of event.refusals ?? []) {
 					console.error(`Model fallback refused ${refusal.model}: ${refusal.detail}`);
 				}
+			} else if (event.type === "retry_fallback_unavailable") {
+				console.error(
+					`Model fallback unavailable: ${event.model} hit a usage limit and no fallback chain governs it`,
+				);
 			} else if (event.type === "retry_fallback_reverted") {
 				const cause = event.cause === "fallback-unusable" ? ` (${event.from} cannot serve right now)` : "";
 				console.error(`Model fallback reverted: ${event.from} -> ${event.to}${cause}`);
@@ -169,7 +182,11 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		await rebindSession();
 
 		if (initialMessage) {
-			await session.prompt(initialMessage, { images: initialImages, sessionTitlePrompt: false });
+			await session.prompt(initialMessage, {
+				images: initialImages,
+				content: options.initialContent,
+				sessionTitlePrompt: false,
+			});
 		}
 
 		for (const message of messages) {

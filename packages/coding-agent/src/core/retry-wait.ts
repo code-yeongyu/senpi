@@ -14,7 +14,7 @@ export interface RetryWait {
 
 const ERROR_CHARS = 200;
 // The same 429-class markers the retry tier routing reads, plus usage and quota limits.
-const RATE_LIMITED =
+export const RATE_LIMITED =
 	/rate.?limit|usage.?limit|quota|too many requests|resource.?exhausted|(?:^|\b(?:HTTP\/1\.[01]|HTTP|status(?: code)?|error|code)\s+)429\b/i;
 
 type RetryWaitEvent =

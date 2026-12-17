@@ -11,7 +11,6 @@ import { VERSION } from "../../config.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import { engineBuildIdentity } from "../../core/engine-build-identity.ts";
 import { isSessionArchived, setSessionArchived } from "../../core/session-archived.ts";
-import type { SessionEntry } from "../../core/session-manager.ts";
 import {
 	parseSessionSettled,
 	readSessionSettled,
@@ -38,6 +37,7 @@ import { closeTerminalGracefully } from "./session-control-close.ts";
 import type { ControlFeed } from "./session-control-feed.ts";
 import { runTuiRpcCommand, TUI_RPC_COMMANDS } from "./session-control-rpc-commands.ts";
 import { type ControlCommand, type ControlConnection, failure, success } from "./session-control-server.ts";
+import { TERMINAL_PRESENTER_COMMANDS } from "./terminal-presenter-surface.ts";
 import {
 	runSessionControlCommand,
 	SESSION_CONTROL_COMMANDS,
@@ -69,7 +69,7 @@ export interface ControlCommandContext {
 
 const TUI_CONTROL_CAPABILITY = "tui_control";
 
-const TUI_CONTROL_COMMANDS = [
+export const TUI_CONTROL_COMMANDS = [
 	"get_protocol_info",
 	"list_sessions",
 	"get_state",
@@ -85,6 +85,10 @@ const TUI_CONTROL_COMMANDS = [
 	...SESSION_CONTROL_COMMANDS,
 	...TUI_RPC_COMMANDS,
 ];
+
+// The presenter frames are served only when the endpoint has a presenter surface (#5782).
+const PRESENTER_FRAMES = new Set<string>(TERMINAL_PRESENTER_COMMANDS);
+const TUI_CONTROL_COMMANDS_WITHOUT_PRESENTER = TUI_CONTROL_COMMANDS.filter((command) => !PRESENTER_FRAMES.has(command));
 
 export async function runControlCommand(
 	context: ControlCommandContext,
@@ -116,12 +120,12 @@ export async function runControlCommand(
 				generation: 0,
 				engineVersion: build.text,
 				engineOrdinal: build.ordinal,
-				commands: TUI_CONTROL_COMMANDS,
+				commands: context.attachments.presenters ? TUI_CONTROL_COMMANDS : TUI_CONTROL_COMMANDS_WITHOUT_PRESENTER,
 				method_classes: describeRpcMethodClasses(),
 			});
 		}
 		case "list_sessions":
-			return success(id, type, { sessions: [await sessionRow(session)] });
+			return success(id, type, { sessions: [sessionRow(session)] });
 		case "get_state":
 			return success(id, type, {
 				...buildRpcSessionState(session),
@@ -181,12 +185,9 @@ export async function runControlCommand(
 	}
 }
 
-async function sessionRow(session: AgentSession): Promise<Readonly<Record<string, unknown>>> {
+function sessionRow(session: AgentSession): Readonly<Record<string, unknown>> {
 	const manager = session.sessionManager;
 	const created = manager.getHeader()?.timestamp ?? null;
-	// The last entry appended, on whatever branch: the leaf can sit on an earlier one after a tree navigation.
-	let last: SessionEntry | undefined;
-	for await (const entry of manager.entries()) last = entry;
 	return {
 		sessionId: session.sessionId,
 		sessionPath: session.sessionFile ?? null,
@@ -196,7 +197,7 @@ async function sessionRow(session: AgentSession): Promise<Readonly<Record<string
 		cwd: manager.getCwd(),
 		name: session.sessionName ?? null,
 		created_at: created,
-		updated_at: last?.timestamp ?? created,
+		updated_at: manager.getLastEntryTimestamp() ?? created,
 		attachments: 1,
 		// A release here never ends the terminal's own session.
 		retain_on_disconnect: true,

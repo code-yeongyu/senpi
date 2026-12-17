@@ -17,7 +17,7 @@ import {
 	runAgentLoop,
 	runAgentLoopContinue,
 } from "./agent-loop.ts";
-import { ProviderRetryWatchdogAbortError } from "./assistant-terminal-state.ts";
+import { ownedAbortSource } from "./assistant-terminal-state.ts";
 import {
 	dispatchInternalAgent,
 	type InternalAgentChannel,
@@ -26,6 +26,7 @@ import {
 } from "./internal-events.ts";
 import { isLocalFailure, localFailurePort, markLocalFailure } from "./local-failure.ts";
 import { getDefaultStreamFn } from "./stream-fn.ts";
+import type { TransportSilenceStatus } from "./transport-silence.ts";
 import type {
 	AfterToolCallContext,
 	AfterToolCallResult,
@@ -167,6 +168,7 @@ export interface AgentOptions {
 	/** Maximum time to await each raw subscriber; defaults to 60 seconds. */
 	listenerTimeoutMs?: number;
 	streamKeepAliveTimeoutMs?: number;
+	transportSilenceTimeoutMs?: number;
 	maxRetryDelayMs?: number;
 	toolExecution?: ToolExecutionMode;
 	toolHost?: AgentLoopConfig["toolHost"];
@@ -361,7 +363,10 @@ export class Agent {
 	public readonly listenerTimeoutMs: number;
 	/** Optional bound on how long keep-alives alone may hold a provider request without content. */
 	public streamKeepAliveTimeoutMs?: number;
+	/** Optional bound on a provider request that receives no bytes at all, on routes that send keep-alives. */
+	public transportSilenceTimeoutMs?: number;
 	private readonly transportActivityListeners = new Set<() => void>();
+	private readonly transportSilenceListeners = new Set<(status: TransportSilenceStatus) => void>();
 	/** Optional cap for provider-requested retry delays. */
 	public maxRetryDelayMs?: number;
 	/** Tool execution strategy for assistant messages that contain multiple tool calls. */
@@ -373,6 +378,8 @@ export class Agent {
 	private readonly commitStep?: AgentLoopConfig["commitStep"];
 	public getExecutionScope?: () => NonNullable<AgentLoopConfig["executionScope"]>;
 	public onExecutionPipeline?: AgentLoopConfig["onExecutionPipeline"];
+	/** See `AgentLoopConfig.messageRecorded`; a session sets it to its durable transcript write. */
+	public messageRecorded?: AgentLoopConfig["messageRecorded"];
 	/** Migration guidance returned when a removed tool name is called. */
 	public removedToolHints: Record<string, string>;
 	/** Optional call-time resolver for tools absent from the request context. */
@@ -421,6 +428,7 @@ export class Agent {
 			throw new RangeError("listenerTimeoutMs must be positive and finite");
 		}
 		this.streamKeepAliveTimeoutMs = runtimeOptions.streamKeepAliveTimeoutMs;
+		this.transportSilenceTimeoutMs = runtimeOptions.transportSilenceTimeoutMs;
 		this.maxRetryDelayMs = runtimeOptions.maxRetryDelayMs;
 		this.toolExecution = runtimeOptions.toolExecution ?? "parallel";
 		this.toolHost = runtimeOptions.toolHost;
@@ -453,6 +461,12 @@ export class Agent {
 	onTransportActivity(listener: () => void): () => void {
 		this.transportActivityListeners.add(listener);
 		return () => this.transportActivityListeners.delete(listener);
+	}
+
+	/** The provider-wait status of the active request (senpi#4608). Returns the unsubscribe. */
+	onTransportSilence(listener: (status: TransportSilenceStatus) => void): () => void {
+		this.transportSilenceListeners.add(listener);
+		return () => this.transportSilenceListeners.delete(listener);
 	}
 
 	subscribe(listener: (event: AgentEvent, signal: AbortSignal) => Promise<void> | void): () => void {
@@ -488,14 +502,19 @@ export class Agent {
 		return this.followUpQueue.mode;
 	}
 
-	/** Queue a message to be injected after the current assistant turn finishes. */
-	steer(message: AgentMessage): void {
-		this.steeringQueue.enqueue(message);
+	/**
+	 * Queue a message to be injected after the current assistant turn finishes. `ahead` puts it before
+	 * the messages already queued (an answer the agent asked for, senpi#3785).
+	 */
+	steer(message: AgentMessage, options?: { readonly ahead?: boolean }): void {
+		if (options?.ahead) this.steeringQueue.prepend([message]);
+		else this.steeringQueue.enqueue(message);
 	}
 
-	/** Queue a message to run only after the agent would otherwise stop. */
-	followUp(message: AgentMessage): void {
-		this.followUpQueue.enqueue(message);
+	/** Queue a message to run only after the agent would otherwise stop; `ahead` as for `steer`. */
+	followUp(message: AgentMessage, options?: { readonly ahead?: boolean }): void {
+		if (options?.ahead) this.followUpQueue.prepend([message]);
+		else this.followUpQueue.enqueue(message);
 	}
 
 	/**
@@ -725,7 +744,7 @@ export class Agent {
 				// A run started from new input takes follow-ups an error-ended run parked; a retry or other continuation
 				// leaves them for that run (omo#14428).
 				this.createLoopConfig({ ...options, takeParkedFollowUps: true }),
-				(event) => this.processEvents(event),
+				(event) => this.emitRunEvent(event, signal),
 				signal,
 				this.streamFunction,
 			);
@@ -755,7 +774,7 @@ export class Agent {
 				messages,
 				this.createContextSnapshot(),
 				this.createLoopConfig(options),
-				(event) => this.processEvents(event),
+				(event) => this.emitRunEvent(event, signal),
 				signal,
 				this.streamFunction,
 			);
@@ -808,7 +827,7 @@ export class Agent {
 					initialRequestTimeoutMs: options.timeoutMs,
 					initialRequestStreamStartTimeoutMs: options.streamStartTimeoutMs,
 				}),
-				(event) => this.processEvents(event),
+				(event) => this.emitRunEvent(event, signal),
 				signal,
 				this.streamFunction,
 			);
@@ -862,6 +881,10 @@ export class Agent {
 			onTransportActivity: () => {
 				for (const listener of this.transportActivityListeners) listener();
 			},
+			transportSilenceTimeoutMs: this.transportSilenceTimeoutMs,
+			onTransportSilence: (status) => {
+				for (const listener of this.transportSilenceListeners) listener(status);
+			},
 			initialRequestTimeoutMs: options.initialRequestTimeoutMs,
 			initialRequestStreamStartTimeoutMs: options.initialRequestStreamStartTimeoutMs,
 			maxRetryDelayMs: this.maxRetryDelayMs,
@@ -874,6 +897,7 @@ export class Agent {
 			executionScope: this.getExecutionScope?.() ?? this.executionScope,
 			...(this.commitStep ? { commitStep: this.commitStep } : {}),
 			onExecutionPipeline: this.onExecutionPipeline,
+			messageRecorded: this.messageRecorded,
 			removedToolHints: this.removedToolHints,
 			resolveUnknownToolCall: this.resolveUnknownToolCall,
 			beforeToolCall: this.beforeToolCall,
@@ -956,6 +980,8 @@ export class Agent {
 
 		try {
 			await executor(abortController.signal);
+			// An abandoned run already emitted its terminal events and freed the agent (senpi#8804).
+			if (this.activeRun !== run) return;
 			// A provider-returned terminal error/abort has no safe implicit owner for
 			// queued work. Park it until an external retry/compaction owner continues,
 			// or until a later admitted prompt drains it through the normal queue poll.
@@ -976,10 +1002,45 @@ export class Agent {
 				this.followUpQueue.hasItems() &&
 				this.lastAssistantStopReason() === "error";
 		} catch (error) {
-			await this.handleRunFailure(error, abortController.signal.aborted && error !== run.listenerFailure);
+			if (this.activeRun === run)
+				await this.handleRunFailure(error, abortController.signal.aborted && error !== run.listenerFailure);
 		} finally {
-			this.finishRun();
+			if (this.activeRun === run) this.finishRun();
 		}
+	}
+
+	/**
+	 * Terminalize a run its abort could not end (senpi#8804): something the loop awaits ignores the abort signal, so
+	 * the run would otherwise hold the agent forever. The aborted terminal events go out under a fresh run context
+	 * (the aborted one would release every listener at its first call), then the agent is free; any later event the
+	 * abandoned loop emits is dropped. Resolves false when no run is active.
+	 */
+	async abandonRun(reason: Error): Promise<boolean> {
+		const abandoned = this.activeRun;
+		if (!abandoned) return false;
+		if (!abandoned.abortController.signal.aborted) abandoned.abortController.abort(reason);
+		for (const release of [...abandoned.listenerWaits]) release();
+		const terminal: ActiveRun = {
+			promise: abandoned.promise,
+			resolve: abandoned.resolve,
+			abortController: new AbortController(),
+			suppressQueuedMessageDrain: true,
+			listenerWaits: new Set(),
+			retiredListeners: new Set(),
+		};
+		this.activeRun = terminal;
+		try {
+			await this.handleRunFailure(reason, true);
+		} finally {
+			if (this.activeRun === terminal) this.finishRun();
+		}
+		return true;
+	}
+
+	/** A loop event reaches listeners only while its own run is the active one; an abandoned loop's events are dropped. */
+	private emitRunEvent(event: AgentEvent, runSignal: AbortSignal): Promise<void> {
+		if (this.activeRun?.abortController.signal !== runSignal) return Promise.resolve();
+		return this.processEvents(event);
 	}
 
 	private lastAssistantStopReason(): string | undefined {
@@ -1002,7 +1063,7 @@ export class Agent {
 				queuedSteering,
 				this.createContextSnapshot(),
 				this.createLoopConfig({ skipInitialSteeringPoll: true }),
-				(event) => this.processEvents(event),
+				(event) => this.emitRunEvent(event, signal),
 				signal,
 				this.streamFunction,
 			);
@@ -1018,7 +1079,7 @@ export class Agent {
 			queuedFollowUps,
 			this.createContextSnapshot(),
 			this.createLoopConfig(),
-			(event) => this.processEvents(event),
+			(event) => this.emitRunEvent(event, signal),
 			signal,
 			this.streamFunction,
 		);
@@ -1036,7 +1097,7 @@ export class Agent {
 			stopReason: aborted ? "aborted" : "error",
 			errorMessage: error instanceof Error ? error.message : String(error),
 			...(providerDiagnostic === undefined ? {} : { providerDiagnostic }),
-			...(error instanceof ProviderRetryWatchdogAbortError ? { abortSource: "provider" as const } : {}),
+			...ownedAbortSource(error),
 			...(!aborted && isLocalFailure(error) ? { failureSource: "local" as const } : {}),
 			timestamp: Date.now(),
 		} satisfies AgentMessage;

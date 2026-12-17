@@ -187,11 +187,15 @@ Applies only to tool calls on modern servers advertising the
 `io.modelcontextprotocol/tasks` extension. After a task handle arrives, the tool
 row stays pending and displays task status until completion, failure, cancellation,
 or this cap. Each poll has its own `requestTimeoutMs` timeout and follows the
-server's `pollIntervalMs`; absent that hint, polling backs off from 1 to 30 seconds.
-Esc requests `tasks/cancel`. Reaching the cap also requests cancellation and fails
+server's `pollIntervalMs`, never faster than one poll per 250 ms (a hint of `0`
+waits 250 ms); absent that hint, polling backs off from 1 to 30 seconds.
+Esc sends `tasks/cancel` and ends the call at once, without waiting for the
+server to answer it. Reaching the cap also requests cancellation and fails
 with an error naming the task ID and this setting. Cancellation is cooperative;
 it does not guarantee that the server stops its work. Tasks are not resumed after
 a restart. Ordinary non-task calls retain their existing whole-operation deadline.
+An invalid value fails every tool call to a server that advertises tasks, including
+calls that would not have become tasks, with an error naming this setting.
 
 ### `connectTimeoutMs`
 Connect + initialize handshake timeout. Default `15000`.
@@ -580,11 +584,12 @@ A tool whose schema cannot be offered is left out on its own; its siblings
 stay. Each skipped tool is written once to the server's MCP log with its code,
 and `/mcp` status lists it as `skipped=<tool>,...`.
 
-A modern list result's `ttlMs` is honoured on access, never by polling: when
-the tools list is read at turn start, resources by `mcp_list_resources`, or
-prompts when their commands are listed after the TTL has passed, senpi refreshes
-that list once through the list-changed path (at most once per second per
-server). A cached catalog whose TTL has run out is refreshed at startup.
+A positive `ttlMs` on a modern list result takes effect on access. After it
+expires, starting a turn, listing resources or completing or running a prompt
+command schedules a refresh of the relevant server. Requests coalesce to at
+most one refresh per second per server. Publishing the catalog does not count
+as an access. A zero `ttlMs` sets no expiry. Server change notifications
+still refresh the catalog, and the usual startup cache age limit applies.
 `cacheScope` is recorded but has no effect: the catalog cache is already keyed
 by credential identity.
 

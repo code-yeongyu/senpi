@@ -346,6 +346,10 @@ function isOpenAIReasoningDetail(detail: unknown): detail is OpenAIReasoningDeta
 }
 
 export interface OpenAICompletionsOptions extends StreamOptions {
+	/** Omit even the empty tools array normally sent for proxy compatibility with tool history. */
+	omitEmptyTools?: boolean;
+	/** Use an explicit off switch where supported, falling back to reasoningEffort elsewhere. */
+	preferDisabledThinking?: boolean;
 	toolChoice?: OpenAI.Chat.Completions.ChatCompletionToolChoiceOption;
 	reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 	/** Token budgets per thinking level. Used when `compat.thinkingTokenBudgetField` or `compat.supportsThinkingTokenBudget` is set, or by `{ "$var": "thinking.budget" }`. */
@@ -504,9 +508,10 @@ function toReplayableReasoningDetails(details: readonly OpenAIReasoningDetail[])
 
 type OpenAICompletionsReasoningField = "reasoning" | "reasoning_content" | "reasoning_text";
 
+/** In stream precedence order: a delta's thinking comes from the first non-empty field. */
 const OPENAI_COMPLETIONS_REASONING_FIELDS: readonly OpenAICompletionsReasoningField[] = [
-	"reasoning",
 	"reasoning_content",
+	"reasoning",
 	"reasoning_text",
 ];
 
@@ -620,7 +625,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				body: OpenAICompletionsRequestParams,
 				requestConfig: typeof requestOptions,
 			) => { withResponse(): Promise<{ data: AsyncIterable<ChatCompletionChunk>; response: Response }> };
-			const createStream = async (body: OpenAICompletionsRequestParams) => {
+			const createStream = async (
+				body: OpenAICompletionsRequestParams,
+			): Promise<{ data: AsyncIterable<ChatCompletionChunk>; response: Response }> => {
 				const { data, response } = await awaitProviderTransport(
 					() => createChatCompletion(body, requestOptions).withResponse(),
 					openAICompatibleProviderDiagnosticFromError,
@@ -633,13 +640,11 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					params,
 					acceptsForcedToolChoice: compat.supportsForcedToolChoice !== false,
 					isForced: isForcedOpenAICompletionsToolChoice,
-					// A keepalive gateway answers 200 and refuses a forced choice in-band (senpi#2801): a forced
-					// request is read up to its first content so that refusal can still be retried.
-					send: async (sentParams) => {
-						const created = await createStream(sentParams);
-						if (!isForcedOpenAICompletionsToolChoice(sentParams.tool_choice)) return created;
-						return { ...created, data: await primeStreamUntilContent(created.data, chatChunkHasContent) };
-					},
+					send: createStream,
+					prime: async (created) => ({
+						...created,
+						data: await primeStreamUntilContent(created.data, chatChunkHasContent),
+					}),
 				});
 				params = sent.params;
 				return sent.result;
@@ -935,10 +940,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						typeof choice.delta.content === "string" && choice.delta.content.length > 0
 							? choice.delta.content
 							: null;
-					const reasoningFields = ["reasoning_content", "reasoning", "reasoning_text"];
 					const deltaFields = choice.delta as Record<string, unknown>;
 					let foundReasoningField: string | null = null;
-					for (const field of reasoningFields) {
+					for (const field of OPENAI_COMPLETIONS_REASONING_FIELDS) {
 						const value = deltaFields[field];
 						if (typeof value === "string" && value.length > 0) {
 							foundReasoningField = field;
@@ -1189,17 +1193,31 @@ function createClient(
 function buildParams(
 	model: Model<"openai-completions">,
 	context: TranscriptContext,
-	options?: OpenAICompletionsOptions,
+	requested?: OpenAICompletionsOptions,
 	compat: ResolvedOpenAICompletionsCompat = getCompat(model),
 	cacheRetention: CacheRetention = resolveCacheRetention(
-		options?.cacheRetention ?? model.cacheRetention,
-		options?.env,
+		requested?.cacheRetention ?? model.cacheRetention,
+		requested?.env,
 	),
 	grammarToolInputProperties: ReadonlyMap<string, string> = createGrammarToolInputProperties(
 		getDeclaredTools(context.messages),
 		compat.supportsOpenAIGrammarTools,
 	),
 ) {
+	// Resolve the switch before replay and token budgeting. On Z.ai the
+	// thinking toggle is independent of the effort ladder (#8585).
+	const thinkingLevelMap = getThinkingLevelMap(model, compat);
+	const explicitSwitch = ["qwen", "qwen-chat-template", "deepseek", "together", "string-thinking"].includes(
+		compat.thinkingFormat,
+	);
+	const disableThinking =
+		requested?.preferDisabledThinking &&
+		model.reasoning &&
+		compat.supportsDisabledThinking &&
+		(compat.thinkingFormat === "zai" ||
+			typeof thinkingLevelMap?.off === "string" ||
+			(explicitSwitch && thinkingLevelMap?.off !== null));
+	const options = disableThinking ? { ...requested, reasoningEffort: undefined } : requested;
 	const transcriptTools = resolveTranscriptTools(
 		context.messages,
 		compat.supportsMidConvoSystemMessages === true && compat.supportsMidConvoToolAdditions === true,
@@ -1211,7 +1229,6 @@ function buildParams(
 		grammarToolInputProperties,
 	});
 	const cacheControl = getCompatCacheControl(compat, cacheRetention);
-	const thinkingLevelMap = getThinkingLevelMap(model, compat);
 
 	const params: OpenAICompletionsRequestParams = {
 		model: model.id,
@@ -1258,7 +1275,7 @@ function buildParams(
 		if (compat.zaiToolStream) {
 			params.tool_stream = true;
 		}
-	} else if (hasToolHistory(context.messages)) {
+	} else if (!options?.omitEmptyTools && hasToolHistory(context.messages)) {
 		// Anthropic (via LiteLLM/proxy) requires tools param when conversation has tool_calls/tool_results
 		params.tools = [];
 	}
@@ -1276,9 +1293,16 @@ function buildParams(
 	}
 
 	const thinkingTokenBudgetField = resolveThinkingTokenBudgetField(compat);
-	const thinkingBudget = resolveClampedThinkingBudget(model, options, params);
+	// An empty-stop retry can remove the effort pin. The explicit budget
+	// still applies if the server defaults to reasoning without an effort.
+	const thinkingBudget = disableThinking
+		? undefined
+		: (resolveClampedThinkingBudget(model, options, params) ??
+			(options?.preferDisabledThinking ? options.thinkingBudgets?.low : undefined));
 
-	if (compat.thinkingFormat === "zai" && model.reasoning) {
+	if (disableThinking && (compat.thinkingFormat === "zai" || compat.thinkingFormat === "deepseek")) {
+		params.thinking = { type: "disabled" };
+	} else if (compat.thinkingFormat === "zai" && model.reasoning) {
 		const isGlm53 = /(?:^|[/:-])glm-5\.3(?:-(?:flash|highspeed))?(?:$|[/.:_])/.test(model.id.toLowerCase());
 		const zaiParams = params as Omit<typeof params, "reasoning_effort"> & {
 			thinking?: { type: "enabled" | "disabled"; clear_thinking?: boolean };

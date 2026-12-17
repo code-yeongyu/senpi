@@ -14,6 +14,7 @@ import type { InputOrigin } from "../input-origin.ts";
 import type { LifecycleApi } from "../session-lifecycle-types.ts";
 import type { UploadRedaction, UploadRedactionOptions } from "../share/upload-redaction.ts";
 import type { ContextEvent } from "./context-event.ts";
+import type { UserFacingErrorInfo } from "./user-facing-error.ts";
 import type { ExtensionRpcHandleOptions, ExtensionRpcObserveScope, ExtensionRpcRequestHandler } from "./rpc-context.ts";
 
 export type { ContextEvent } from "./context-event.ts";
@@ -41,6 +42,7 @@ import type {
 	FreeformToolFormat,
 	ImageApi,
 	ImageContent,
+	InputContent,
 	JsonValue,
 	Message,
 	Model,
@@ -57,6 +59,7 @@ import type {
 	ToolResultMessage,
 	TranscriptContext,
 	Usage,
+	UserMessage,
 } from "@earendil-works/pi-ai";
 import type {
 	AutocompleteItem,
@@ -196,11 +199,38 @@ export interface ExtensionUIDialogOptions {
 	toolCallId?: string;
 	/** Set with `toolCallId` when another tool (for example a codemode script) issued that call. */
 	parentToolCallId?: string;
+	/** A permission prompt's request as fields, sent to RPC clients as is so they never parse the title. */
+	permissionRequest?: PermissionPromptRequest;
 	/**
 	 * `session`: address the dialog to every client attached to the session instead of the connection whose command
 	 * is running, so a prompt raised after that command returned still reaches someone who can answer. RPC field.
 	 */
 	audience?: "session";
+}
+
+/** What a permission prompt asks, as fields (senpi#2710). The prompt's title says the same in prose. */
+export interface PermissionPromptRequest {
+	/** The permission asked for: `read`, `edit`, `bash`, `eval`, `external_directory`, or a tool's own name. */
+	permission: string;
+	/** The patterns this call needs; "Allow once" approves exactly these. */
+	patterns: string[];
+	/** The patterns "Allow always" approves. */
+	always: string[];
+	/** A wider "always" option the prompt offers: its option label and the patterns it approves. */
+	widerAlways?: { label: string; patterns: string[] };
+	/** What the call acts on; `values` is empty when the call did not say. */
+	target: {
+		kind: "file" | "path" | "pattern" | "command" | "query" | "directory" | "tool";
+		values: string[];
+	};
+	/** `bash`: the description the call gave its command. */
+	description?: string;
+	/** `external_directory`: the paths as the call spelled them, before resolving. */
+	requestedPaths?: string[];
+	/** The command or code the call runs (`bash`, `eval`). */
+	preview?: { language: string; text: string };
+	/** The session's other requests pending when this prompt was raised; a "Deny" refuses them too. */
+	pendingRejectCount: number;
 }
 
 /** A guarded private single-line input; callers on older hosts must check capabilities first. */
@@ -703,8 +733,14 @@ export interface ExtensionContext {
 	 * returns each owner's report. Safe to call with nothing armed.
 	 */
 	stopSession?(requestedBy: SessionStopEvent["requestedBy"]): Promise<SessionStopReport>;
-	/** Whether project-local trust is active for this context. */
+	/** Whether project-local trust is active for this context, from the session's cached decision. */
 	isProjectTrusted(): boolean;
+	/**
+	 * The session's trust decision read fresh, so a trust withdrawn mid-turn is seen at once. Every action project trust
+	 * gates (a hook dispatch, an MCP connect, a project config load) awaits it before acting. Optional for contexts built
+	 * outside a session runner; every runner-built context has it.
+	 */
+	refreshProjectTrust?(): Promise<boolean>;
 	/** The current abort signal, or undefined when the agent is not streaming. */
 	signal: AbortSignal | undefined;
 	/**
@@ -877,6 +913,7 @@ export type ExtensionRuntimeContext = Pick<
 	| "loadedExtensionPaths"
 	| "modelRegistry"
 	| "isProjectTrusted"
+	| "refreshProjectTrust"
 	| "kernelTools"
 	| "evalHandleHost"
 	| "resolveSecretForFill"
@@ -913,7 +950,8 @@ export type PromptCachePrefixResult =
 /** Request-local transformations shared by normal and compaction provider calls. */
 export interface ProviderRequestPreparation {
 	messages: AgentMessage[];
-	transformPayload(payload: unknown): Promise<unknown>;
+	/** `model` is the request's model, so a `before_provider_request` policy can judge an auxiliary call too. */
+	transformPayload(payload: unknown, model?: Model<Api>): Promise<unknown>;
 	transformHeaders(headers: ProviderHeaders): Promise<ProviderHeaders>;
 }
 
@@ -1054,7 +1092,12 @@ export interface ReplacedSessionContext extends ExtensionCommandContext {
 
 	sendUserMessage(
 		content: string | (TextContent | ImageContent)[],
-		options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
+		options?: {
+			deliverAs?: "steer" | "followUp";
+			expandPromptTemplates?: boolean;
+			details?: UserMessage["details"];
+			ahead?: boolean;
+		},
 	): Promise<void>;
 }
 
@@ -1652,6 +1695,27 @@ export interface SessionBeforeCompactEvent {
 }
 
 /**
+ * Fired by manual compaction (`/compact`, RPC) and `ctx.compact()` when native preparation finds nothing to
+ * summarize, so `session_before_compact` cannot fire. It fires inside the compaction lifecycle, after the active
+ * turn is aborted and `compaction_start`. An extension that owns compaction returns a `compaction` to serve the
+ * request; with no result the native "Already compacted" / "Nothing to compact" refusal stands. Additive:
+ * `session_before_compact` is unchanged.
+ */
+export interface SessionCompactRequestedEvent {
+	type: "session_compact_requested";
+	/** `manual` for `/compact` and RPC (and `ctx.compact()` in interactive mode), `extension` for headless `ctx.compact()`. */
+	reason: "manual" | "extension";
+	/** The compaction request this event serves; `compaction_start` and `compaction_end` carry the same id. */
+	requestId: string;
+	/** Why native preparation is empty: the branch already ends in a compaction, or it is too small. */
+	nativeOutcome: "already-compacted" | "too-small";
+	branchEntries: SessionEntry[];
+	customInstructions?: string;
+	/** Aborted when the compaction is aborted or superseded; an owner stops its own summarization on it. */
+	signal: AbortSignal;
+}
+
+/**
  * Fired after context compaction, including rejections. Discriminated on
  * `accepted` so extension handlers get correct narrowing: only accepted events
  * carry a `compactionEntry`; rejected events carry the `rejectionCause`. Prior
@@ -1864,6 +1928,7 @@ export type SessionEvent =
 	| SessionBeforeForkEvent
 	| SessionBeforeReloadEvent
 	| SessionBeforeCompactEvent
+	| SessionCompactRequestedEvent
 	| SessionCompactEvent
 	| SessionCompactFailedEvent
 	| SessionShutdownEvent
@@ -1889,7 +1954,10 @@ export interface ContextWithSystemEvent {
 	messages: AgentMessage[];
 }
 
-/** Fired before a provider request is sent. Can replace the payload. */
+/**
+ * Fired before a provider request is sent. Can replace the payload, or refuse the request by throwing a
+ * `ProviderRequestRefusedError`: the request is not sent and the call fails with that error.
+ */
 export interface BeforeProviderRequestEvent {
 	type: "before_provider_request";
 	payload: unknown;
@@ -1960,9 +2028,10 @@ export type ExtensionSide = "brain" | "hand";
 export interface HandlerRegistrationOptions {
 	/**
 	 * The side this handler runs on when a session's agent loop (`"brain"`) and its tool execution (`"hand"`)
-	 * run as separate processes: the extension generation loaded for the other side does not register it.
-	 * Omitted, the handler registers wherever the extension loads, as before `runs` existed. A fused session,
-	 * where one process is both sides, registers every handler whatever this says.
+	 * run as separate processes: a split-local hand (`pi.placement === "hand"`) does not register a `"brain"`
+	 * handler, because its loop runs that one. Omitted, the handler registers wherever the extension loads, as before
+	 * `runs` existed. A fused session, where one process is both sides, and a hosted hand, the home of the loop's
+	 * extension hooks, register every handler whatever this says.
 	 */
 	runs?: ExtensionSide;
 }
@@ -2117,6 +2186,8 @@ export interface AgentBeforeSettleEvent extends BoundaryState {
 /** Fired after an agent run has fully settled and no automatic retry, compaction, or queued continuation will run. */
 export interface AgentSettledEvent {
 	type: "agent_settled";
+	/** Local notification window closing. Chain work onto this promise; never await it inside the handler. */
+	readonly deliveryDone?: Promise<void>;
 	/**
 	 * Present when every fallback rung failed and at least one failure was limit-shaped. `resumeAt`
 	 * (epoch ms) is the soonest future reset the run named, or the latest past reset if all passed.
@@ -2450,7 +2521,7 @@ interface ToolResultEventBase {
 	/** Set when another tool (for example a codemode script) issued this call. */
 	parentToolCallId?: string;
 	input: Record<string, unknown>;
-	content: (TextContent | ImageContent)[];
+	content: InputContent[];
 	/**
 	 * Machine-readable result for tools that declare an `outputSchema`. Handlers that redact
 	 * `content` should also replace this; replacing `content` alone drops it.
@@ -2666,7 +2737,7 @@ export type UserBashEventResult =
  * longer match. Return it along with `content` to keep it.
  */
 export interface ToolResultEventResult {
-	content?: (TextContent | ImageContent)[];
+	content?: InputContent[];
 	details?: unknown;
 	structuredContent?: JsonValue;
 	isError?: boolean;
@@ -2721,6 +2792,11 @@ export interface ReloadVetoDecision {
 	cancelled: boolean;
 	/** Human-readable veto reason forwarded from the cancelling extension. */
 	reason?: string;
+}
+
+/** Result of a `session_compact_requested` handler. The first handler returning `compaction` serves the request. */
+export interface SessionCompactRequestedResult {
+	compaction?: CompactionResult;
 }
 
 export interface SessionBeforeCompactResult {
@@ -2849,6 +2925,14 @@ export type SessionContext = Readonly<Record<string, string>>;
 /** What a session opened without `context` sees - shared so no caller invents its own. */
 export const EMPTY_SESSION_CONTEXT: SessionContext = Object.freeze({});
 
+/**
+ * Where an extension generation runs, set by the host that builds its runtime: `"fused"` (one process is both the agent
+ * loop and tool execution), `"hand"` (the tool side of a split-local session, whose loop runs elsewhere on the same
+ * machine and runs the loop-side handlers), or `"hosted-hand"` (the tool side of a hosted session: the loop runs
+ * remotely and this machine is the extensions' home, so their loop-side handlers run here too).
+ */
+export type ExtensionPlacement = "fused" | "hand" | "hosted-hand";
+
 /** What `ExtensionContext.session` reports about the session a handler runs for. */
 export interface ExtensionSessionFacts {
 	/** The session's grants verbatim; `undefined` is unrestricted. A fresh copy per read. */
@@ -2859,14 +2943,15 @@ export interface ExtensionSessionFacts {
 export interface ExtensionSessionProfile {
 	readonly sessionKind: SessionKind;
 	readonly sessionContext: SessionContext;
-	/** The side of a split session this extension generation is loaded for; absent on a fused session. Not exposed on `pi`. */
-	readonly side?: ExtensionSide;
+	/** Where this extension generation runs; decides which `runs` declarations it registers. */
+	readonly placement: ExtensionPlacement;
 }
 
 /** The profile a classic launch (and any caller that names none) loads extensions with. */
 export const DEFAULT_EXTENSION_SESSION_PROFILE: ExtensionSessionProfile = Object.freeze({
 	sessionKind: "interactive",
 	sessionContext: EMPTY_SESSION_CONTEXT,
+	placement: "fused",
 });
 
 // ============================================================================
@@ -2901,6 +2986,12 @@ export interface ExtensionAPI {
 	 * of a shared host and still gate itself per session.
 	 */
 	readonly sessionContext: SessionContext;
+	/**
+	 * Where this extension instance runs (`"fused"`, `"hand"` or `"hosted-hand"`), fixed for its life, so a factory can
+	 * compose by placement before it registers anything. A `"hand"` generation does not register handlers declared
+	 * `runs: "brain"`; `"fused"` and `"hosted-hand"` register every handler.
+	 */
+	readonly placement: ExtensionPlacement;
 	/**
 	 * The engine this extension is running in: the namespace the loader serves for `@code-yeongyu/senpi`. An extension
 	 * that needs the running engine's exports reads them here instead of importing that specifier, because on some
@@ -3006,6 +3097,11 @@ export interface ExtensionAPI {
 	on(
 		event: "session_move_import",
 		handler: ExtensionHandler<SessionMoveImportEvent>,
+		options?: HandlerRegistrationOptions,
+	): () => void;
+	on(
+		event: "session_compact_requested",
+		handler: ExtensionHandler<SessionCompactRequestedEvent, SessionCompactRequestedResult>,
 		options?: HandlerRegistrationOptions,
 	): () => void;
 	on(
@@ -3195,6 +3291,11 @@ export interface ExtensionAPI {
 		tool: ToolDefinition<TParams, TDetails, TState>,
 	): void;
 
+	/** Validate a catalog before publishing its definitions with one synchronous registry refresh. */
+	registerTools?<TParams extends TSchema, TDetails, TState>(
+		tools: readonly ToolDefinition<TParams, TDetails, TState>[],
+	): void;
+
 	/** Register migration guidance returned when an intentionally removed tool is called. */
 	registerRemovedToolHint(name: string, hint: string): void;
 
@@ -3380,10 +3481,16 @@ export interface ExtensionAPI {
 	 * When the agent is streaming, use deliverAs to specify how to queue the message.
 	 * Set expandPromptTemplates to dispatch extension commands and expand skill commands and prompt templates.
 	 * From a command handler, send before the handler returns: text sent after it returned is not held behind the user's input.
+	 * Set ahead to queue the message before the input already waiting (an answer the agent asked for, senpi#3785).
 	 */
 	sendUserMessage(
 		content: string | (TextContent | ImageContent)[],
-		options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
+		options?: {
+			deliverAs?: "steer" | "followUp";
+			expandPromptTemplates?: boolean;
+			details?: UserMessage["details"];
+			ahead?: boolean;
+		},
 	): void;
 
 	/**
@@ -3748,7 +3855,7 @@ interface ProviderModelConfigBase {
 	/** API endpoint URL override for this model. */
 	baseUrl?: string;
 	/** Supported input types (`"video"` only for chat models that declare it). */
-	input: ("text" | "image" | "video")[];
+	input: Model<Api>["input"];
 	/** Provider input limits and cache-safe image preprocessing metadata. */
 	inputLimits?: AnyModel["inputLimits"];
 	/** Per-million-token cost rates and optional request-wide input pricing tiers. */
@@ -3902,7 +4009,12 @@ export type SendItemizedMessageHandler = <T = unknown>(
 
 export type SendUserMessageHandler = (
 	content: string | (TextContent | ImageContent)[],
-	options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
+	options?: {
+		deliverAs?: "steer" | "followUp";
+		expandPromptTemplates?: boolean;
+		details?: UserMessage["details"];
+		ahead?: boolean;
+	},
 ) => void;
 
 export interface AppendEntryOptions {
@@ -4164,6 +4276,8 @@ export interface ExtensionContextActions {
 	/** Internal delivery for a human-settled builtin question, never exposed on ExtensionAPI. */
 	questionInput?: () => void;
 	isProjectTrusted: () => boolean;
+	/** Backs `ctx.refreshProjectTrust()`; without it the context answers from `isProjectTrusted`. */
+	refreshProjectTrust?: () => Promise<boolean>;
 	getSignal: () => AbortSignal | undefined;
 	abort: (source?: "user" | "system") => void;
 	hasPendingMessages: () => boolean;
@@ -4223,8 +4337,6 @@ export interface LoadedHookSources {
 	readonly agentDir: string;
 	readonly globalHooksPath: string;
 	readonly projectHooksPath: string;
-	readonly globalSettingsHooks?: unknown;
-	readonly projectSettingsHooks?: unknown;
 	readonly globalHookSourcePaths: readonly string[];
 	readonly projectHookSourcePaths: readonly string[];
 	readonly preSessionHookSourcePaths: readonly string[];
@@ -4352,7 +4464,10 @@ export interface ExtensionError {
 	extensionPath: string;
 	event: string;
 	error: string;
+	/** Kept for programmatic listeners and the debug log; hosts never render it. */
 	stack?: string;
+	/** Present when the thrown value carried the user-facing contract (see `UserFacingError`). */
+	userFacing?: UserFacingErrorInfo;
 }
 
 /** A second registerDeviceMachine in one session. */

@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { AttachClient } from "./attach-client.ts";
+import type { PromptMedia } from "../../core/tools/media-file.ts";
 
 export interface AttachPrompt {
 	readonly text: string;
 	readonly images?: readonly ImageContent[];
+	readonly content?: PromptMedia[];
 }
 
 /**
@@ -37,6 +39,7 @@ export async function applyAttachStartup(
 			type: "prompt",
 			sessionId,
 			message: prompt.text,
+			...(prompt.content?.length ? { content: prompt.content } : {}),
 			...(prompt.images && prompt.images.length > 0 ? { images: [...prompt.images] } : {}),
 			streamingBehavior: "followUp",
 			clientMessageId: randomUUID(),

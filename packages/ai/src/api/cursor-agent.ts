@@ -20,7 +20,12 @@ import { createHash, randomUUID } from "node:crypto";
 import * as http2 from "node:http2";
 import { create, fromBinary, fromJson, type JsonValue as PbJsonValue, toBinary, toJson } from "@bufbuild/protobuf";
 import { ValueSchema } from "@bufbuild/protobuf/wkt";
-import { CURSOR_COMPOSER_PROMPT, isCursorComposerModel } from "../cursor/composer-prompt.ts";
+import {
+	buildCursorOperatingPrefix,
+	CURSOR_MCP_PROVIDER_IDENTIFIER,
+	CURSOR_NATIVE_TOOL_NAMES,
+	isCursorComposerModel,
+} from "../cursor/composer-prompt.ts";
 import { cursorDiscoveredInput } from "../cursor/model-input.ts";
 import { calculateCost } from "../models.ts";
 import { registerSessionResourceCleanup } from "../session-resources.ts";
@@ -54,6 +59,7 @@ import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
 import { parseJsonWithRepair, parseStreamingJson } from "../utils/json-parse.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
+import { textOrImage } from "../utils/text.ts";
 import { getCurrentSystemPrompt, getCurrentTools } from "../utils/transcript.ts";
 import { deterministicUuid } from "./cursor-agent/deterministic-id.ts";
 import { armExecHeartbeat } from "./cursor-agent/exec-lifecycle.ts";
@@ -322,8 +328,15 @@ export function sanitizeCursorCallerHeaders(headers: Record<string, string> | un
  */
 const NOT_IMPLEMENTED_SUFFIX = "not implemented by this client";
 const NOT_IMPLEMENTED = "Not implemented by this client";
-/** Bare gRPC `resource_exhausted` end-streams (also inside a Connect error message). */
-const conversationStateCache = new Map<string, ConversationStateStructure>();
+
+interface CachedConversation {
+	readonly state: ConversationStateStructure;
+	/** The host follows the optional tool map, whose presence can change between turns. */
+	readonly hostPromptIndex: number;
+	readonly composer: boolean;
+}
+
+const conversationStateCache = new Map<string, CachedConversation>();
 const conversationBlobStores = new Map<string, ConversationBlobStore>();
 /** Cache key -> the senpi session that owns it, so session teardown can evict. */
 const conversationCacheKeySessions = new Map<string, string>();
@@ -745,20 +758,25 @@ export const stream: StreamFunction<"cursor-agent", CursorAgentOptions> = (
 		// snapshot. The wait is bounded by the abort signal: exec handlers have
 		// no cancellation contract, so a hung tool must not hold the terminal
 		// event hostage after the user already gave up on the turn.
-		let abortSettled: Promise<void> | undefined;
 		const drainInFlightDispatches = async (): Promise<void> => {
 			const signal = options?.signal;
-			while (inFlightDispatches.size > 0) {
-				if (signal?.aborted) return;
-				const settled = Promise.all([...inFlightDispatches]);
-				if (!signal) {
-					await settled;
-					continue;
+			if (!signal) {
+				while (inFlightDispatches.size > 0) await Promise.all([...inFlightDispatches]);
+				return;
+			}
+			if (inFlightDispatches.size === 0 || signal.aborted) return;
+			// One abort wait per drain, removed when the drain ends: the caller's signal can outlive this request.
+			let onAbort = (): void => {};
+			const aborted = new Promise<void>((resolve) => {
+				onAbort = resolve;
+			});
+			signal.addEventListener("abort", onAbort, { once: true });
+			try {
+				while (inFlightDispatches.size > 0 && !signal.aborted) {
+					await Promise.race([Promise.all([...inFlightDispatches]), aborted]);
 				}
-				abortSettled ??= new Promise<void>((resolve) =>
-					signal.addEventListener("abort", () => resolve(), { once: true }),
-				);
-				await Promise.race([settled, abortSettled]);
+			} finally {
+				signal.removeEventListener("abort", onAbort);
 			}
 		};
 
@@ -820,6 +838,7 @@ export const stream: StreamFunction<"cursor-agent", CursorAgentOptions> = (
 			// This attempt's live hold and blob pins, released when it settles.
 			let attemptLiveKey: string | undefined;
 			let attemptPinnedStore: ConversationBlobStore | undefined;
+			let detachAttemptAbort: (() => void) | undefined;
 			try {
 				const apiKey = options?.apiKey;
 				if (!apiKey) {
@@ -838,14 +857,14 @@ export const stream: StreamFunction<"cursor-agent", CursorAgentOptions> = (
 				attemptPinnedStore = blobStore;
 				blobStore.beginRequestPins();
 				const cachedState = conversationStateCache.get(conversationId);
-				const { requestBytes, conversationState, requestedModel, modelDetails } = await buildGrpcRequest(
+				const { requestBytes, cacheEntry, requestedModel, modelDetails } = await buildGrpcRequest(
 					model,
 					requestView,
 					options,
 					{
 						conversationId,
 						blobStore,
-						conversationState: cachedState,
+						cached: cachedState,
 						forceResumeAction,
 						pinnedRequestedModel,
 						pinnedModelDetails,
@@ -853,7 +872,7 @@ export const stream: StreamFunction<"cursor-agent", CursorAgentOptions> = (
 				);
 				pinnedRequestedModel ??= requestedModel;
 				pinnedModelDetails ??= modelDetails;
-				conversationStateCache.set(conversationId, conversationState);
+				conversationStateCache.set(conversationId, cacheEntry);
 				// This request's working set is pinned now, so the process ceiling can
 				// reclaim from cold conversations without touching what it needs.
 				enforceConversationTotalBlobLimit();
@@ -951,7 +970,7 @@ export const stream: StreamFunction<"cursor-agent", CursorAgentOptions> = (
 					// The server states this model's real ceiling here; the catalog only
 					// guesses it. The first checkpoint of a conversation reports 0.
 					recordCursorContextLimit(model.id, checkpoint.tokenDetails?.maxTokens);
-					conversationStateCache.set(conversationId!, checkpoint);
+					conversationStateCache.set(conversationId!, { ...cacheEntry, state: checkpoint });
 				};
 				const healthFailThresholdMs =
 					options?.streamHealthFailThresholdMs ?? CURSOR_STREAM_HEALTH_FAIL_THRESHOLD_MS;
@@ -1118,11 +1137,14 @@ export const stream: StreamFunction<"cursor-agent", CursorAgentOptions> = (
 					);
 				});
 
-				if (options?.signal) {
-					options.signal.addEventListener("abort", () => {
+				const attemptSignal = options?.signal;
+				if (attemptSignal) {
+					const onAttemptAbort = () => {
 						h2Request?.close();
 						settleH2(new Error("Request was aborted"));
-					});
+					};
+					attemptSignal.addEventListener("abort", onAttemptAbort);
+					detachAttemptAbort = () => attemptSignal.removeEventListener("abort", onAttemptAbort);
 				}
 
 				h2Request.write(frameConnectMessage(requestBytes));
@@ -1251,6 +1273,7 @@ export const stream: StreamFunction<"cursor-agent", CursorAgentOptions> = (
 					stream.end();
 				}
 			} finally {
+				detachAttemptAbort?.();
 				attemptPinnedStore?.releaseRequestPins();
 				if (attemptLiveKey !== undefined) releaseLiveConversation(attemptLiveKey);
 				if (attemptPinnedStore) enforceConversationTotalBlobLimit();
@@ -3537,7 +3560,7 @@ function buildMcpResultFromToolResult(_mcpCall: CursorMcpCall, toolResult: ToolR
 	if (toolResult.isError) {
 		return buildMcpErrorResult(toolResultToText(toolResult) || "MCP tool failed");
 	}
-	const content = toolResult.content.map((item) => {
+	const content = toolResult.content.map(textOrImage).map((item) => {
 		if (item.type === "image") {
 			return create(McpToolResultContentItemSchema, {
 				content: {
@@ -4054,13 +4077,6 @@ function readCursorBlob(blobStore: Map<string, Uint8Array>, blobId: Uint8Array):
 	return data;
 }
 
-/**
- * Local tools Cursor already drives natively over the exec channel, so
- * advertising them again as MCP tools would give the model two ways to call
- * the same thing.
- */
-const CURSOR_NATIVE_TOOL_NAMES = new Set(["bash", "read", "write", "delete", "ls", "grep", "todo"]);
-
 /** Strip TypeBox symbol metadata down to a plain JSON Schema document. */
 function toolParametersToJsonSchema(tool: Tool): unknown {
 	try {
@@ -4112,7 +4128,7 @@ export function buildMcpToolDefinitions(tools: Tool[] | undefined): McpToolDefin
 		return create(McpToolDefinitionSchema, {
 			name: tool.name,
 			description: tool.description || "",
-			providerIdentifier: "pi-agent",
+			providerIdentifier: CURSOR_MCP_PROVIDER_IDENTIFIER,
 			toolName: tool.name,
 			inputSchema,
 		});
@@ -4122,7 +4138,7 @@ export function buildMcpToolDefinitions(tools: Tool[] | undefined): McpToolDefin
 /** Extract text content from a user message. */
 function extractUserMessageText(msg: Message): string {
 	if (msg.role !== "user") return "";
-	const content = msg.content;
+	const content = typeof msg.content === "string" ? msg.content : msg.content.map(textOrImage);
 	if (typeof content === "string") return content.trim();
 	const text = content
 		.filter((c): c is TextContent => c.type === "text")
@@ -4215,19 +4231,25 @@ function findLastUserMessageIndex(messages: Message[]): number {
  * prompt is provided, returns a single default greeting so we never emit an
  * empty `rootPromptMessagesJson` head.
  *
- * Composer models get their operating prefix as its own leading blob rather
- * than concatenated into the host prompt, so Cursor's per-blob prompt cache
- * keeps the prefix stable while the host prompt changes underneath it.
+ * The operating prefix (the tool map built from `tools`, plus Composer's
+ * operating rules) goes in its own leading blob rather than concatenated into
+ * the host prompt, so Cursor's per-blob prompt cache keeps the prefix stable
+ * while the host prompt changes underneath it.
  */
-export function buildCursorSystemPromptJsons(systemPrompt: string | undefined, modelId?: string): string[] {
+export function buildCursorSystemPromptJsons(
+	systemPrompt: string | undefined,
+	modelId?: string,
+	tools: readonly Tool[] = [],
+): string[] {
 	const trimmed = systemPrompt?.trim();
 	const host = trimmed
 		? [JSON.stringify({ role: "system", content: trimmed })]
 		: [JSON.stringify({ role: "system", content: "You are a helpful assistant." })];
-	if (modelId !== undefined && isCursorComposerModel(modelId)) {
-		return [JSON.stringify({ role: "system", content: CURSOR_COMPOSER_PROMPT }), ...host];
-	}
-	return host;
+	const prefix = buildCursorOperatingPrefix(
+		modelId,
+		tools.map((tool) => tool.name),
+	);
+	return prefix === undefined ? host : [JSON.stringify({ role: "system", content: prefix }), ...host];
 }
 
 /**
@@ -4255,7 +4277,9 @@ function buildRootPromptMessagesJson(
 		if (i === activeUserMessageIndex) break;
 		const msg = messages[i];
 		if (msg.role === "user") {
-			const content = buildCursorRootPromptContent(msg.content);
+			const content = buildCursorRootPromptContent(
+				typeof msg.content === "string" ? msg.content : msg.content.map(textOrImage),
+			);
 			if (content.length === 0) continue;
 			pushJson({ role: "user", content });
 		} else if (msg.role === "assistant") {
@@ -4328,7 +4352,7 @@ function createCursorMcpResult(result: ToolResultMessage) {
 		result: {
 			case: "success",
 			value: create(McpSuccessSchema, {
-				content: result.content.map((item) =>
+				content: result.content.map(textOrImage).map((item) =>
 					item.type === "text"
 						? create(McpToolResultContentItemSchema, {
 								content: { case: "text", value: create(McpTextContentSchema, { text: item.text }) },
@@ -4354,7 +4378,7 @@ function createCursorToolCallStep(toolCall: ToolCall, result: ToolResultMessage 
 			name: toolCall.name,
 			args: encodeCursorMcpArguments(toolCall),
 			toolCallId: toolCall.id,
-			providerIdentifier: "pi-agent",
+			providerIdentifier: CURSOR_MCP_PROVIDER_IDENTIFIER,
 			toolName: toolCall.name,
 		}),
 		...(result ? { result: createCursorMcpResult(result) } : {}),
@@ -4411,10 +4435,11 @@ function buildConversationTurns(
 			continue;
 		}
 
+		const content = typeof msg.content === "string" ? msg.content : msg.content.map(textOrImage);
 		const userMessage = createCursorUserMessage(
-			msg.content,
+			content,
 			userText,
-			deterministicUuid(`u:${turns.length}:${cursorUserContentKey(msg.content)}`),
+			deterministicUuid(`u:${turns.length}:${cursorUserContentKey(content)}`),
 		);
 		const userMessageBlobId = storeCursorBlob(blobStore, toBinary(UserMessageSchema, userMessage));
 		const stepBlobIds: Uint8Array[] = [];
@@ -4571,7 +4596,7 @@ async function buildGrpcRequest(
 	state: {
 		conversationId: string;
 		blobStore: Map<string, Uint8Array>;
-		conversationState?: ConversationStateStructure;
+		cached?: CachedConversation;
 		forceResumeAction?: boolean;
 		pinnedRequestedModel?: RequestedModel;
 		pinnedModelDetails?: ModelDetails;
@@ -4579,13 +4604,13 @@ async function buildGrpcRequest(
 ): Promise<{
 	requestBytes: Uint8Array;
 	blobStore: Map<string, Uint8Array>;
-	conversationState: ConversationStateStructure;
+	cacheEntry: CachedConversation;
 	requestedModel: RequestedModel;
 	modelDetails: ModelDetails;
 }> {
 	const blobStore = state.blobStore;
 
-	const systemPromptIds = buildCursorSystemPromptJsons(request.systemPrompt, model.id).map((json) =>
+	const systemPromptIds = buildCursorSystemPromptJsons(request.systemPrompt, model.id, request.tools).map((json) =>
 		storeCursorBlob(blobStore, new TextEncoder().encode(json)),
 	);
 
@@ -4596,7 +4621,10 @@ async function buildGrpcRequest(
 	let userText = "";
 	let hasUserImages = false;
 	if (activeUserMessage) {
-		userContent = activeUserMessage.content;
+		userContent =
+			typeof activeUserMessage.content === "string"
+				? activeUserMessage.content
+				: activeUserMessage.content.map(textOrImage);
 		if (typeof userContent === "string") {
 			userText = userContent.trim();
 		} else {
@@ -4635,15 +4663,17 @@ async function buildGrpcRequest(
 		activeUserMessage ? activeUserMessageIndex : -1,
 	);
 
-	// Preserve cached non-history state fields (todos, file states, summaries)
-	// when the system prompt is unchanged; otherwise start fresh.
-	const cachedPromptHead = state.conversationState?.rootPromptMessagesJson?.slice(0, systemPromptIds.length) ?? [];
-	const hasMatchingPrompt =
-		cachedPromptHead.length === systemPromptIds.length &&
-		systemPromptIds.every((id, idx) => Buffer.from(cachedPromptHead[idx]).equals(id));
+	// Tool discovery changes the leading blob, not the host instructions. Compare the
+	// host in each turn's own layout and keep Composer's operating rules as a boundary.
+	const hostPromptIndex = systemPromptIds.length - 1;
+	const composer = isCursorComposerModel(model.id);
+	const cached = state.cached;
+	const cachedHostId = cached?.state.rootPromptMessagesJson[cached.hostPromptIndex];
 	const baseState =
-		state.conversationState && hasMatchingPrompt
-			? state.conversationState
+		cached?.composer === composer &&
+		cachedHostId &&
+		Buffer.from(cachedHostId).equals(systemPromptIds[hostPromptIndex])
+			? cached.state
 			: create(ConversationStateStructureSchema, {
 					rootPromptMessagesJson: systemPromptIds,
 					turns: [],
@@ -4705,7 +4735,8 @@ async function buildGrpcRequest(
 		tools: request.tools.length,
 	});
 
-	return { requestBytes, blobStore, conversationState, requestedModel, modelDetails };
+	const cacheEntry = { state: conversationState, hostPromptIndex, composer };
+	return { requestBytes, blobStore, cacheEntry, requestedModel, modelDetails };
 }
 
 function hasImages(content: (TextContent | ImageContent)[]): boolean {

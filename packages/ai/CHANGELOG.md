@@ -12,6 +12,614 @@
 
 ### Removed
 
+## [2026.12.17-11] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-10] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+- `errorCause` `model_config` carries `poolEmpty: true` when a proxy answers `unknown provider for model` ([#8865](https://github.com/code-yeongyu/senpi/pull/8865))
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-9] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-8] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Tool-result images that arrive already prefixed with a data URL are normalized to raw base64, so Codex/Responses requests no longer send an invalid double-prefixed `image_url` ([#1421](https://github.com/code-yeongyu/senpi/pull/1421)).
+
+### Removed
+
+## [2026.12.17-7] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-6] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`baseten`, `fireworks`, `github-copilot`, `huggingface`, `opencode-go`, `openrouter`, `together`, `venice`, `vercel-ai-gateway`).
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-5] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-4] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+- GPT-6.3 Astra and Fast accept `persistent` reasoning on Responses ([#8840](https://github.com/code-yeongyu/senpi/pull/8840)).
+- Stream PCM audio and transcripts with `openRealtimeSession` from `api/openai-realtime` on models that support Realtime ([#8842](https://github.com/code-yeongyu/senpi/pull/8842)).
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-3] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+- User messages and tool results accept audio and video blocks. Models that cannot consume a block get a text placeholder ([#8835](https://github.com/code-yeongyu/senpi/pull/8835)).
+- OpenAI GPT-6.3 Astra accepts audio data URLs and hosted video references in Responses requests. Video requires a provider with Files uploads and server-side `video_read` ([#8836](https://github.com/code-yeongyu/senpi/pull/8836)).
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-2] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it removes `xiaomi/mimo-v2.6-flash-ultrafast`; updates limits, prices, or capabilities for 2 models.
+
+### Fixed
+
+### Removed
+
+## [2026.12.17] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-10] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-9] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-8] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-7] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-6] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Switching to a Google model no longer replays the previous model's thinking as a reply. Interactions respects the new model's minimum thinking level ([#8813](https://github.com/code-yeongyu/senpi/pull/8813)).
+
+### Removed
+
+## [2026.12.16-5] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`github-copilot`, `huggingface`, `opencode-go`, `opengateway`, `openrouter`, `venice`, `vercel-ai-gateway`).
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-4] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-3] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-2] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-7] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`amazon-bedrock`, `azure-openai-responses`, `baseten`, `fireworks`, `github-copilot`, `huggingface`, `nvidia`, `openai`, `opencode`, `opencode-go`, `opengateway`, `openrouter`, `radius`, `together`, `venice`, `vercel-ai-gateway`, `zai`).
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-6] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it adds `xiaomi/mimo-v2.6-flash-ultrafast`; updates limits, prices, or capabilities for 1 models.
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-5] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-4] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it removes `google/gemini-2.5-flash`, `google/gemini-2.5-pro`, `z-ai/glm-5.3-flash-ultrafast`; updates limits, prices, or capabilities for 2 models.
+- Streaming tool-call arguments take less CPU: an incomplete prefix goes straight to the partial parser instead of failing a full parse and a repair first, and the event stream releases each event as soon as it is consumed ([#8709](https://github.com/code-yeongyu/senpi/pull/8709))
+
+### Fixed
+
+- A forced `tool_choice` that a gateway refuses inside a 200 stream (keepalive first, refusal in-band) is retried once without the choice on `openai-responses` and `anthropic-messages`, as on `openai-completions` ([#8640](https://github.com/code-yeongyu/senpi/pull/8640))
+- A rejected Google API key now prompts re-authentication instead of suggesting that you resend the message ([#8753](https://github.com/code-yeongyu/senpi/pull/8753)).
+- `Models.signOutSignal` exposes the per-account sign-out abort signal to callers that dispatch with `getAuth` ([#8763](https://github.com/code-yeongyu/senpi/pull/8763))
+- A model quoting a tool transcript, fenced or not, no longer runs the quoted call. The legacy `[Tool Call: …]` recovery applies only after another model contributed tool history, and never to a header the request itself showed as text ([#8766](https://github.com/code-yeongyu/senpi/pull/8766))
+- Google and Vertex models that advertise `xhigh` no longer fail with "Unsupported Google thinking level mapping". `xhigh` sends the native `XHIGH` level, or the `high` token budget on budget-based models.
+
+### Removed
+
+## [2026.12.15-2] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- First-party Claude Mythos models (`claude-mythos-*`, `claude-mythos-preview`) now default to tool-reference support, and the default applies only to the api.anthropic.com endpoint, not to gateways configured under the `anthropic` provider id ([#7324](https://github.com/code-yeongyu/senpi/pull/7324))
+- Incomplete assistant text blocks no longer interrupt replay when you send the next message ([#8725](https://github.com/code-yeongyu/senpi/pull/8725)).
+
+### Removed
+
+## [2026.12.15] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-5] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-4] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- After a model switch, a complete copied tool call can run through normal tool handling instead of ending the turn as text ([#8686](https://github.com/code-yeongyu/senpi/pull/8686)).
+
+### Removed
+
+## [2026.12.14-3] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-2] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-7] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+- `capCacheBreakpoints`, `countCacheBreakpoints` and `MAX_ANTHROPIC_CACHE_BREAKPOINTS` (`@earendil-works/pi-ai/api/anthropic-cache-breakpoints`); the Anthropic request builder ends with the cap ([#8629](https://github.com/code-yeongyu/senpi/pull/8629))
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-6] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-5] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-4] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-3] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Every Cursor-routed model, not only Composer, now gets a tool map built from the tools the request advertises: which built-in Cursor tool serves each of read, ls, grep, write, delete, bash and todo, and the exact MCP names of every other tool. Claude, GPT and Kimi models picked through a Cursor sign-in no longer call tool names from Cursor's own harness until corrected ([#3624](https://github.com/code-yeongyu/senpi/issues/3624), [#8403](https://github.com/code-yeongyu/senpi/pull/8403))
+
+### Removed
+
+## [2026.12.13-2] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+- GPT-6.3 Astra on OpenAI and the ChatGPT subscription (with a Fast variant), Azure OpenAI, Cloudflare AI Gateway, OpenCode, OpenRouter, Vercel AI Gateway and Venice ([#8564](https://github.com/code-yeongyu/senpi/pull/8564))
+
+### Changed
+
+### Fixed
+
+- ChatGPT-subscription (Codex) requests send the system prompt as the leading developer item, so GPT-6.2 models such as gpt-6.2-astra reuse the cached prompt prefix instead of re-reading it every turn ([#8572](https://github.com/code-yeongyu/senpi/pull/8572))
+- Model switches no longer teach the old tool action header. A complete copied call to an active tool at the end of an answer now becomes a tool event on the affected adapters ([#8576](https://github.com/code-yeongyu/senpi/pull/8576)).
+- Chat Completions callers can omit the empty tools array when replaying tool results and disable thinking on supported endpoints ([#8587](https://github.com/code-yeongyu/senpi/pull/8587)).
+
+### Removed
+
+## [2026.12.11-2] - 2026-12-11
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Cursor attempts, the Cursor drain and retry waits, and Codex retry sleeps no longer leave an abort listener on the caller's signal ([#8530](https://github.com/code-yeongyu/senpi/pull/8530))
+
+### Removed
+
+## [2026.12.11] - 2026-12-11
+
+### Breaking Changes
+
+### Added
+
+- Google per-user quota sign-in (Google AI Ultra plan): PKCE, DPoP-bound refresh tokens, a 7-day grant and tokens kept in an injected OS keyring `SecretStore`; no client ships, the host app supplies its own ([#8486](https://github.com/code-yeongyu/senpi/pull/8486))
+- Google per-user quota (Google AI Ultra plan) provider factory `googlePerUserQuotaProvider({ client, secretStore, userAgent })` on the new `google-interactions` API, with plan error messages (sign in again, not eligible, monthly allowance, unsupported model or feature); it is not a builtin provider ([#8487](https://github.com/code-yeongyu/senpi/pull/8487))
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it adds `amazon/ergo-1.0-ultrafast`.
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`alibaba-token-plan`, `fireworks`, `huggingface`, `opencode`, `opencode-go`, `openrouter`, `qwen-token-plan`, `qwen-token-plan-cn`, `together`).
+- The OpenGateway model catalog now matches the gateway: it updates limits, prices, or capabilities for 1 models.
+
+### Fixed
+
+- The Google per-user quota sign-in keeps the code exchange's DPoP nonce, so the first refresh needs no extra nonce round trip ([#8487](https://github.com/code-yeongyu/senpi/pull/8487))
+
+### Removed
+
+## [2026.12.10] - 2026-12-10
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Fixed Cursor logins never renewing: every refresh was rejected with "Invalid User API Key", so logins lapsed about 60 days after sign-in; a session Cursor has ended is now disabled with a re-login hint Thanks @surlymochan ([#6155](https://github.com/code-yeongyu/senpi/pull/6155))
+
+### Removed
+
+## [2026.12.9] - 2026-12-09
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it adds `google/gemini-4-argon`, `google/gemini-4-carbon`, `google/gemini-4-hydrogen`, `google/gemini-4-neon`; updates limits, prices, or capabilities for 1 models.
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`amazon-bedrock`, `fireworks`, `huggingface`, `meta`, `opencode`, `opencode-go`, `openrouter`, `venice`, `vercel-ai-gateway`, `xiaomi-token-plan-ams`, `xiaomi-token-plan-cn`, `xiaomi-token-plan-sgp`).
+
+### Fixed
+
+### Removed
+
+## [2026.12.8] - 2026-12-08
+
+### Breaking Changes
+
+### Added
+
+- `toAnthropicMessageParams` converts a history to Anthropic message params with the Messages API's own rules ([#5091](https://github.com/code-yeongyu/senpi/pull/5091))
+- `sendsTransportKeepAlives(model)` names the routes that send keep-alives while the model thinks, and "Provider transport went silent" is classified and described as a provider stall ([#8232](https://github.com/code-yeongyu/senpi/pull/8232))
+- `usageAtPush(event)` returns the partial's usage as it stood when the provider pushed that event to an `AssistantMessageEventStream` ([#4054](https://github.com/code-yeongyu/senpi/issues/4054)).
+- `ProviderDiagnostic.accountPool`: an all-blocked account pool's diagnostic lists every account (name, block reason, `blockedUntil` or none) and a typed next step (`wait` until `resetsAt`, `relogin` named accounts, or `unblock` one named account), revalidated with its own bounds; `accountPoolDetail` builds it, and omits it for a pool larger than that bound so the flat category, code and reset still reach the caller; new code `account_pool_unavailable` (`unknown`) for a pool nothing brings back on its own ([#8286](https://github.com/code-yeongyu/senpi/issues/8286))
+- `AuthResult.requestTimeAuth` marks a resolution whose provider client authenticates the request itself at send time (AWS SDK signing, Google ADC, Anthropic workload identity federation); Amazon Bedrock, Google Vertex and Anthropic federation set it on every keyless resolution ([#3840](https://github.com/code-yeongyu/senpi/issues/3840))
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it updates limits, prices, or capabilities for 2 models.
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`huggingface`, `openrouter`, `vercel-ai-gateway`).
+
+### Fixed
+
+- A text-tool-call recovery failure for "Invalid assistant content event order" names the refused event and the validator's state (`details.event`), without block content ([#3798](https://github.com/code-yeongyu/senpi/pull/3798))
+- An OpenAI Responses session no longer fails every turn after a request is served as another caller: on `reasoning encrypted_content was not issued to this caller` the turn is sent again without the replayed reasoning items, and the session keeps skipping them ([#1836](https://github.com/code-yeongyu/senpi/issues/1836))
+- OpenAI Responses requests no longer fail with `invalid_function_parameters` when a tool schema has a root union, such as the `eval` tool ([#7093](https://github.com/code-yeongyu/senpi/pull/7093))
+- OpenGateway no longer restores an empty model catalog or replaces a shipped model's current capabilities with stale cached metadata. Models discovered only in the cached listing are still available offline ([#7226](https://github.com/code-yeongyu/senpi/pull/7226)).
+- Reconcile OAuth refreshes with the identified account when flat and pooled tokens differ, without overwriting an unrelated account ([#3407](https://github.com/code-yeongyu/senpi/issues/3407)).
+- The `pi-ai` CLI publishes its device id atomically, so a concurrent first run never reads an empty id, and it repairs a corrupt id instead of keeping it ([#8234](https://github.com/code-yeongyu/senpi/pull/8234), part of [#5107](https://github.com/code-yeongyu/senpi/issues/5107))
+- Sign in with ChatGPT: a refresh that completes after its request was cancelled keeps the new token instead of stranding the account; plan-usage consent keeps the saved account's checks; signing out an unknown account name is refused; cut-off answers explain how to continue ([#8386](https://github.com/code-yeongyu/senpi/pull/8386))
+- Signing out one ChatGPT account no longer blocks or interrupts requests on the provider's other accounts; a refresh token the server refused is removed from storage instead of being retried ([#8390](https://github.com/code-yeongyu/senpi/pull/8390))
+
+### Removed
+
 ## [2026.12.6] - 2026-12-06
 
 ### Breaking Changes

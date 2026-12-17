@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { observeSummaryRetries } from "../../../delivery-timing.ts";
 import {
 	type AssistantMessage,
 	hasCredentialHeaders,
@@ -42,7 +43,7 @@ import {
 	SUMMARIZATION_INPUT_BUDGET_RATIO,
 	SummarizationOverflowExhaustedError,
 	shrinkSummarizationInputForOverflowRetry,
-} from "./overflow-retry.ts";
+} from "../../../compaction/overflow-retry.ts";
 import { computeEffectiveKeepRecentTokens, computeEffectiveThreshold } from "./policy.ts";
 import { buildPrompt, type MergedCompactionPromptVariant } from "./prompts.ts";
 import {
@@ -109,7 +110,7 @@ export interface SpeculativeCompactionSnapshot {
 	systemPrompt?: string;
 	/** The turn's stable prefix of `systemPrompt`, so the summary request splits it like the turn (senpi#4447). */
 	systemPromptStablePrefix?: string;
-	/** Agent tool definitions; forwarded so the request shape matches normal agent traffic. */
+	/** Agent tool definitions for Anthropic tool history replay. */
 	tools?: Tool[];
 }
 
@@ -275,11 +276,15 @@ export async function runExtensionCompaction(
 ): Promise<CompactionResult | undefined> {
 	if (signal?.aborted) return undefined;
 	// A provider is authenticated for summarization by a resolved key, a credential
-	// request header, or ambient request-time auth. The ambient marker comes from the
+	// request header, or auth its client applies at request time (a stored or ambient
+	// AWS profile, ADC, a bearer token env; senpi#3840). Both markers come from the
 	// same provider resolution normal turns use; an unconfigured keyed provider still
 	// has none of these and is rejected before a request.
 	const authenticated = (resolved: ResolvedRequestAuth | undefined): boolean =>
-		resolved?.ok === true && Boolean(resolved.apiKey || hasCredentialHeaders(resolved.headers) || resolved.ambient);
+		resolved?.ok === true &&
+		Boolean(
+			resolved.apiKey || hasCredentialHeaders(resolved.headers) || resolved.ambient || resolved.requestTimeAuth,
+		);
 	const session = { sessionId: context.sessionManager.getSessionId() };
 	let selectedModel = context.getCompactionModel?.() ?? snapshot.model;
 	let auth = await context.modelRegistry?.getApiKeyAndHeaders(selectedModel, session);
@@ -327,9 +332,7 @@ export async function runExtensionCompaction(
 	);
 	const overflowRetryStartMs = Date.now();
 	let overflowAttempts = 0;
-	const summarizationToolsOffered = (requestSnapshot.tools?.length ?? 0) > 0;
 	const reasoningOverrideOffered = hasSummarizationReasoningOverride(requestSnapshot.model);
-	let toolUseRetrySpent = false;
 	let reasoningOverrideRetrySpent = false;
 
 	while (true) {
@@ -360,7 +363,6 @@ export async function runExtensionCompaction(
 				async () => {
 					const attempt = await generateSummaryMessage({
 						context,
-						forbidToolCalls: toolUseRetrySpent,
 						// Re-clamped per attempt, not per loop turn: a retry that starts
 						// near the deadline gets only what is left, and none starts past it.
 						maxDurationMs: deadline.attemptBudgetMs(attemptBudgetMs),
@@ -399,6 +401,7 @@ export async function runExtensionCompaction(
 					isRetryableSummaryAttempt(error),
 				DEFAULT_SUMMARIZATION_RETRY_POLICY,
 				signal,
+				observeSummaryRetries(),
 			);
 		} catch (error) {
 			if (signal?.aborted) return undefined;
@@ -441,15 +444,6 @@ export async function runExtensionCompaction(
 		const summary = getSummaryText(response);
 		if (!summary) {
 			const stopReason = isAssistantMessage(response) ? response.stopReason : "unknown";
-			// A summarizer can hijack the forwarded agent tools and answer with a
-			// bare tool call (observed on chatgpt-subscription gpt-5.6-sol, 2026-08-31),
-			// which used to surface as a terminal empty-summary failure. Spend one
-			// retry with tool calling forbidden; the tools stay in the request
-			// because Anthropic rejects tool_use history without the tools param.
-			if (stopReason === "toolUse" && summarizationToolsOffered && !toolUseRetrySpent) {
-				toolUseRetrySpent = true;
-				continue;
-			}
 			// Some OpenAI-completions relays complete with a normal stop but zero
 			// text when the summarization prompt pins an explicit reasoning effort
 			// (GLM-5.3-flash behind a custom relay, 2026-09-17: HTTP 200 carrying

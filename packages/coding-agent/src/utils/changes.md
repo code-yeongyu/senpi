@@ -1,5 +1,173 @@
 # changes
 
+## 2026-12-17 - Image normalization (#8834)
+### What changed
+- `packages/coding-agent/src/utils/tool-result-images.ts` preserves audio and video during image resizing.
+### Why
+- Mixed results may include several media types.
+### Why an extension could not handle it
+- Normalization runs after hooks.
+### Expected merge conflict zones
+- Tool result content.
+
+## 2026-12-15 - Image sniff open is bounded by the filesystem answer deadline (senpi#6736)
+
+### What changed
+- `packages/coding-agent/src/utils/mime.ts`: `detectSupportedImageMimeTypeFromFile` opens through the machine-ops `openAnswered`. An open the filesystem does not answer within 5 s fails with `FilesystemNotAnsweringError`, and a handle that arrives late is closed.
+
+### Why
+- The read tool sniffs every file for an image type. An open the OS held (a macOS privacy-protected screenshot folder) kept the read pending until the OS answered (#6736).
+
+### Why an extension could not handle it
+- It is the read tool's own image detection.
+
+### Expected merge conflict zones
+- LOW: the open in `detectSupportedImageMimeTypeFromFile`.
+
+## 2026-12-15 - The open-free walk asks its I/O for the automount check and can answer a walk from a memo (senpi#8710)
+
+### What changed
+
+- `packages/coding-agent/src/utils/realpath-without-open.ts`: `OpenFreeWalkIo` gains `refuseUnmountedAutomountPath(path)`, which the walk calls before probing each component instead of calling the module function directly, and an optional `remember(absolutePath, walk)` that may answer a walk from an earlier one. `realpathWithoutOpen` and `realpathWithoutOpenStrict` pass the module's `refuseUnmountedAutomountPath`, so they behave as before. `OpenFreeResolution` is exported, and the walk body moves into `walkWithoutOpen`.
+
+### Why
+
+- A permission decision walks the same paths in every fact round. These two calls let it answer the automount check and a repeated walk from what the decision already worked out; see the `packages/coding-agent/src/core/extensions/builtin/permission-system/changes.md` entry of the same date.
+
+### Why an extension could not handle it
+
+- The walk is a core path utility that the permission system calls directly.
+
+### Expected merge conflict zones
+
+- LOW: the `OpenFreeWalkIo` interface, `resolveWithoutOpen` and the two default I/O objects in `realpath-without-open.ts`.
+
+## 2026-12-14 - networkRoot moves to a shared module (senpi#6509)
+
+### What changed
+
+- `packages/coding-agent/src/utils/network-root.ts` (new): `networkRoot()`, moved unchanged from the moved-path guard (senpi#3404).
+
+### Why
+
+- The moved-path guard and the permission system both classify Windows network roots by text without probing them.
+
+### Why an extension could not handle it
+
+- It is an internal helper shared by two builtins.
+
+### Expected merge conflict zones
+
+- LOW: none; new file.
+
+## 2026-12-13 - Read the macOS daemon owner from the kernel (#8593)
+
+### What changed
+
+- `packages/coding-agent/src/utils/process-identity.ts` uses proc_pidinfo for the current process and sysctl for other PIDs under Bun. Both return the PID, parent, state and UTC start time from one kernel record.
+
+### Why
+
+- Seatbelt refuses to run the setuid ps binary. A failed probe of a live process leaves its identity unknown.
+
+### Why an extension could not handle it
+
+- The daemon checks its identity before it loads extensions.
+
+### Expected merge conflict zones
+
+- LOW in the Darwin process reader and the pidfile identity probe.
+
+## 2026-12-11 - Changelog URL template takes the version literally (senpi#8542)
+
+### What changed
+
+- `packages/coding-agent/src/utils/version-check.ts`: `getReleaseChangelogUrl` fills `{version}` through a replacer function.
+
+### Why
+
+- `String.prototype.replace` / `replaceAll` with a string value expands `$&`, `$'`, `` $` `` and `$$` (ECMAScript `GetSubstitution`), so text this code does not author was rewritten on insertion (senpi#8542).
+
+### Why an extension could not handle it
+
+- The substitution happens inside this module before any hook sees the result.
+
+### Expected merge conflict zones
+
+- LOW: the one changed call per file.
+
+## 2026-12-11 - `foldAgentDirGuardCase` sits beside the guard's hook key (senpi#8526)
+
+### What changed
+
+- `packages/coding-agent/src/utils/paths.ts`: `foldAgentDirGuardCase(path)` lowercases on win32 and darwin and returns the path unchanged elsewhere. `config.ts` and `test/support/agent-dir-guard-path-forms.ts` both use it.
+
+### Why
+
+- Case folding is a string operation, so the guard can apply it without the preload's synchronous canonicalization. One definition keeps the product fallback and the test hook from drifting apart.
+
+### Why an extension could not handle it
+
+- It is a helper of the core test-run guard, and `config.ts` cannot take it from a module that imports `config.ts`.
+
+### Expected merge conflict zones
+
+- LOW: one new export after `AGENT_DIR_GUARD_PATH_FORMS_KEY`.
+
+## 2026-11-22 - Handle-inherit clearing caches a failed loader and rejects -2 (senpi#7310)
+
+### What changed
+
+- `packages/coding-agent/src/utils/private-fd-inherit.ts`: a failed native loader is cached as fail-closed, and `_get_osfhandle` results of -2 are rejected with the other invalid handles.
+
+### Why
+
+- A partial `dlopen` failure repeated both load attempts on every descriptor, and -2 reached `SetHandleInformation` (senpi#4873).
+
+### Why an extension could not handle it
+
+- Descriptor inheritance is cleared at the process receipt boundary before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `clearPrivateFdInherit` in `private-fd-inherit.ts`.
+
+## 2026-12-08 - Clipboard OSC 52 reaches the controlling terminal (senpi#4263)
+
+### What changed
+
+- `packages/coding-agent/src/utils/clipboard.ts`: delegate OSC 52 delivery to the shared TUI clipboard transport while retaining the encoded-size limit.
+
+### Why
+
+- `packages/coding-agent/src/utils/clipboard.ts`: ipmaru diagnosed and supplied a patch for clipboard escapes diverted into a log by stdout redirection and consumed by tmux without DCS passthrough.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/utils/clipboard.ts`: the clipboard utility owns the terminal write before callers report copy success.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/utils/clipboard.ts`: imports and the final write in `emitOsc52`.
+
+## 2026-12-06 - Reuse the path utility for the settings guard hook (#6246, #8213)
+
+### What changed
+
+- `paths.ts` owns `AGENT_DIR_GUARD_PATH_FORMS_KEY`, shared by config and the test preload. The standalone key module is removed.
+
+### Why
+
+- The extra module made the supervisor's measured base graph 56 modules against its unchanged 55-module ceiling. Reusing config's existing path dependency removes that load without moving synchronous canonicalization into production code or importing config before quarantine.
+
+### Why an extension could not handle it
+
+- The test preload installs the hook before extensions and config load.
+
+### Expected merge conflict zones
+
+- LOW: the exported key above the path helpers.
+
 ## 2026-12-04 - processIsRunning reads a zombie state from the kernel instead of a ps child (oh-my-openagent#16191)
 
 ### What changed

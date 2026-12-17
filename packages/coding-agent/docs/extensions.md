@@ -158,6 +158,11 @@ Extensions are auto-discovered from trusted locations. Project-local `.senpi/ext
 | `.senpi/extensions/*.ts` | Project-local |
 | `.senpi/extensions/*/index.ts` | Project-local (subdirectory) |
 
+Direct files may use `.ts`, `.js`, `.mts`, or `.mjs`. Automatic discovery skips other
+direct files, including `.cjs` and `.cts`, and reports their paths. Subdirectory entry
+points are unchanged: use `index.ts`, `index.js`, or declare `pi.extensions` in the
+package manifest.
+
 Additional paths via `settings.json`:
 
 ```json
@@ -698,6 +703,22 @@ pi.on("session_compact_failed", async (event, ctx) => {
 
 This accepted/rejected contract has been emitted since [#248](https://github.com/code-yeongyu/senpi/pull/248): accepted events carry `compactionEntry`, while rejected events carry `accepted: false` and `rejectionCause` with no compaction entry. Built-in handlers are required to guard on `event.accepted`; for example, the `claude-sdk-oauth` session registry now does so before recording a compaction fork.
 
+#### session_compact_requested
+
+Fired by manual compaction (`/compact`, RPC) and `ctx.compact()` when native preparation finds nothing to summarize, so `session_before_compact` cannot fire: the branch already ends in a compaction entry, or it is too small for the native cut. It fires inside the compaction lifecycle, after the active turn is aborted and `compaction_start` is emitted, with the same `requestId`. An extension that owns compaction can serve the request by returning a `compaction`; the first handler that returns one wins, and the result is applied like a `session_before_compact` result (it passes the same staleness checks, and `session_compact` reports `fromExtension: true`). With no result the native "Already compacted" / "Nothing to compact (session too small)" refusal stands. When no handler is registered, an empty preparation is refused before the active turn is aborted, as before. `session_before_compact` is unchanged, so an owner subscribes to both events.
+
+```typescript
+pi.on("session_compact_requested", async (event, ctx) => {
+  // event.reason - "manual" (/compact, RPC, interactive ctx.compact()) or "extension" (headless ctx.compact())
+  // event.nativeOutcome - "already-compacted" or "too-small"
+  // event.requestId, event.branchEntries, event.customInstructions
+  // event.signal - aborted when the compaction is aborted or superseded
+  return {
+    compaction: { summary: "...", firstKeptEntryId: "...", tokensBefore: 0 },
+  };
+});
+```
+
 #### session_before_tree / session_tree
 
 Fired on `/tree` navigation. See [Sessions](sessions.md) for tree navigation concepts.
@@ -886,6 +907,8 @@ pi.on("agent_end", async (event, ctx) => {
 
 pi.on("agent_settled", async (event, ctx) => {
   // ctx.isIdle() is true here unless another extension started a new run.
+  // Local observers can chain work that may reload the runner onto event.deliveryDone.
+  // Never await deliveryDone here: the window closes after the handlers return or yield to user input.
   // event.fallbackExhausted - present when every fallback rung failed and a failure was limit-shaped;
   //   resumeAt (epoch ms) is the soonest future reset, or latest past reset if all collected resets passed
   //   no resumeAt means no reset was collected; outage-only exhaustion keeps ordinary provider recovery
@@ -1105,6 +1128,18 @@ pi.on("before_provider_request", (event, ctx) => {
 ```
 
 This is mainly useful for debugging provider serialization and cache behavior.
+
+`event.model` is the model the request goes to. The event fires for the session's own turns and fallback, core compaction and branch summaries, probe-back, title generation, and the auxiliary calls made through `ctx.prepareProviderRequest` (extension compaction, cache keepalive, `look_at`, `/btw`, job-widget authoring, codemode `completion()`). The Claude subscription and Devin lanes, which do not send an HTTP payload, fire it with a read-only view of the request. Image generation does not fire it yet. An extension that relies on refusal checks that the package root exports `PROVIDER_REQUEST_REFUSAL_CAPABILITY` when it registers, and refuses to start its policy without it: an older engine reports a refusal and sends the request. A handler that must hold every provider call to a policy can refuse one by throwing a `ProviderRequestRefusedError`: the request is not sent and the call fails with that error. Any other throw is reported as an extension error and the request is sent as if the handler had returned nothing.
+
+```typescript
+import { ProviderRequestRefusedError } from "@code-yeongyu/senpi";
+
+pi.on("before_provider_request", (event) => {
+  if (event.model?.provider === "blocked-provider") {
+    throw new ProviderRequestRefusedError("blocked-provider is not allowed here");
+  }
+});
+```
 
 `before_provider_request`, `provider_stream_event` and `after_provider_response` handlers can declare the providers whose requests or streams they read or change:
 
@@ -1562,6 +1597,8 @@ Access to models, providers, and resolved authentication. `ctx.modelRegistry.get
 
 `ctx.scopedModels` is the read-only list of models scoped to the current session — the same set the `/scoped-models` command shows. It is resolved at session start from the `--models` CLI flag and the `enabledModels` setting (matched against the available catalogue with minimatch on `provider/modelId` or a bare `modelId`). It is empty when no scoping is configured, meaning every available model is usable. Each entry is `{ model, thinkingLevel? }`, where `thinkingLevel` is set only when a pattern pinned it (e.g. `anthropic/*:high`). Use it to populate a model picker that mirrors the built-in one instead of enumerating the whole catalogue via `ctx.modelRegistry.getAvailable()`.
 
+On a hand (the tool side of a split session), `ctx.scopedModels` is the scope of the session that runs there: the session sends it with every tool call, so a scope it changes reaches the hand with its next call, and work a call started reads the latest one after that call ended. Before the hand has received any scope (no call yet, or a session that does not send one), reading it throws as a loop-side member does, rather than answering an empty list that would mean every model is usable.
+
 #### Streaming model calls
 
 Use `ctx.modelRegistry.streamSimple(model, context, options)` for provider-neutral options such as `reasoning`, or `stream()` for API-specific options. Both use configured providers and resolve authentication, including for providers registered with `pi.registerProvider()`. Use these instead of `pi-ai/compat` streaming functions, which cannot see extension provider registrations.
@@ -1975,6 +2012,7 @@ can decide what to register before it registers anything:
 | `pi.cwd` | `string` | Absolute working directory of this session |
 | `pi.sessionKind` | `"interactive" \| "worker"` | Visibility class the opener chose (`open_session.kind`); `interactive` for classic launches and any open that omits it |
 | `pi.sessionContext` | `Readonly<Record<string, string>>` | Opaque labels the opener attached (`open_session.context`), or `{}` |
+| `pi.placement` | `"fused" \| "hand" \| "hosted-hand"` | Where this instance runs, set by the host that built its runtime (see below); `fused` for every classic launch |
 
 ```typescript
 export default function ({ pi }) {
@@ -1992,6 +2030,29 @@ or any other host decision, and it is republished only on `list_sessions { inclu
 enforced at the RPC boundary (at most 32 keys matching `^[a-z][a-z0-9_]*$`, each value at most 16 KiB, at most 32 KiB
 of JSON in total), so an extension receives an already-validated map. Both values are frozen for the session's life;
 there is no setter. See [Session kind and context](rpc.md#session-kind-and-context-open_session) for the wire side.
+
+### pi.placement
+
+`pi.placement` says where this extension instance runs when a session's agent loop and its tool execution can run as
+separate processes, and so which `runs` declarations it registers:
+
+| Placement | Runs where | Handlers declared `runs: "brain"` | Handlers declared `runs: "hand"` |
+|---|---|---|---|
+| `fused` | One process is both the loop and tool execution (every classic launch) | registered | registered |
+| `hand` | The tool side of a split-local session; the loop runs elsewhere on the same machine and runs the loop-side handlers | not registered | registered |
+| `hosted-hand` | The tool side of a hosted session; the loop runs remotely and this machine is the extensions' home, so their loop events (`input`, `before_agent_start`, ...) come here | registered | registered |
+
+It is fixed for the instance's life and readable at factory time, before the first event, because a loopless hand has
+no session of its own and never fires `session_start`. Compose by it instead of guessing:
+
+```typescript
+export default function (pi) {
+  // `runs` already keeps each handler on its side; the placement covers what `runs` cannot declare.
+  pi.on("input", (event) => recordPrompt(event.text), { runs: "brain" });
+  pi.on("tool_call", checkPermission, { runs: "hand" });
+  if (pi.placement !== "hand") pi.registerCommand("prompt-history", promptHistoryCommand);
+}
+```
 
 ### pi.session
 
@@ -2096,6 +2157,8 @@ An older host ignores the option, and the handler stays reachable through `exten
 Register a custom tool callable by the LLM. See [Custom Tools](#custom-tools) for full details.
 
 `pi.registerTool()` works both during extension load and after startup. You can call it inside `session_start`, command handlers, or other event handlers. New tools are refreshed immediately in the same session, so they appear in `pi.getAllTools()` and are callable by the LLM without `/reload`.
+
+For a catalog, `pi.registerTools(definitions)` validates all definitions before it registers any of them and refreshes the session once. The last definition for a repeated name wins. An empty array does nothing. On older hosts without `pi.registerTools`, call `pi.registerTool()` for each definition.
 
 Use `pi.setActiveTools()` to enable or disable tools (including dynamically added tools) at runtime.
 
@@ -2444,6 +2507,9 @@ pi.sendUserMessage([
 pi.sendUserMessage("Focus on error handling", { deliverAs: "steer" });
 pi.sendUserMessage("And then summarize", { deliverAs: "followUp" });
 
+// Queue ahead of the input already waiting (an answer the agent asked for)
+pi.sendUserMessage(answerText, { deliverAs: "steer", ahead: true });
+
 // Opt in to extension command dispatch and skill/prompt template expansion
 pi.sendUserMessage("/review src/index.ts", { expandPromptTemplates: true });
 ```
@@ -2453,6 +2519,7 @@ pi.sendUserMessage("/review src/index.ts", { expandPromptTemplates: true });
   - `"steer"` - Queues the message for delivery after the current assistant turn finishes executing its tool calls
   - `"followUp"` - Waits for agent to finish all tools
 - `expandPromptTemplates` - Dispatch extension commands and expand skill commands and prompt templates. Defaults to `false`.
+- `details` - Metadata stored on the user message (and its `entry_appended` record), never sent to the provider. The built-in ask-user sends `{ origin: "ask-user-answer", requestId }` on every answer frame so readers can tell it from text a person typed (senpi#3888); a message a Stop or a paused run holds keeps it (see `session-format.md`).
 
 A content array with several text parts becomes one user message whose text parts stay separate text blocks; `input` handlers see them joined by a newline, and a handler that rewrites the text turns them into one block. A built-in later ask-user answer (`[Answer to question <id>]` frame plus labelled word blocks) is never rewritten, so its frame and the user's words stay in separate blocks.
 
@@ -4271,6 +4338,21 @@ const highlighted = highlightCode(code, lang, theme);
 ## Error Handling
 
 - Extension errors are logged, agent continues
+- A handler failure reaches the person as a short notice, never as a stack trace or a file path: the TUI shows a notice box, print mode writes the same lines to stderr, and RPC clients get them as `notice` on `extension_error`. The stack goes to the debug log (`<agent dir>/senpi-debug.log`)
+- A failure the user can act on should carry a code, what happened, and what to do. Throw `UserFacingError`, or set a `userFacing` property on any thrown object (no senpi import needed, so bundled extensions can do it too). The notice then shows `message` and `action` instead of the raw error message; without it, the notice is "Something went wrong in <extension>" with the first line of the message, paths cut to file names, and where the details are:
+
+```typescript
+import { UserFacingError } from "@code-yeongyu/senpi";
+
+pi.on("tool_activated", async () => {
+  throw new UserFacingError({
+    code: "QUOTA_EXHAUSTED", // letters, digits, _ . - (max 64)
+    message: "The image quota for today is used up.",
+    action: "Try again after 09:00, or switch to another image model with /model.",
+    docsUrl: "https://example.com/quota", // optional, http(s) only
+  });
+});
+```
 - `tool_call` errors block the tool (fail-safe)
 - Tool `execute` errors are signaled by throwing or by returning a result with `isError: true`; either way the result reaches the LLM with `isError: true` and execution continues (a returned result keeps its `content` and `details`)
 

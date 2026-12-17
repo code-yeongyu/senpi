@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
-import { applyBackgroundToLine, visibleWidth, wrapTextWithAnsi } from "../src/utils.ts";
+import { applyBackgroundToLine, splitLinesWithAnsi, visibleWidth, wrapTextWithAnsi } from "../src/utils.ts";
 
 describe("wrapTextWithAnsi", () => {
 	describe("background layering", () => {
@@ -218,6 +218,38 @@ describe("wrapTextWithAnsi", () => {
 				`${red}second`,
 				`${red}third${reset}`,
 			]);
+		});
+
+		it("splits lines with the codes still active before each, and each wraps on its own as inside the whole text", () => {
+			// Markdown keeps the finished wrap of one such line across renders of a growing block.
+			const red = "\x1b[31m";
+			const bold = "\x1b[1m";
+			const underline = "\x1b[4m";
+			const reset = "\x1b[0m";
+			const link = (url: string) => `\x1b]8;;${url}\x1b\\`;
+			assert.deepStrictEqual(splitLinesWithAnsi(`${red}first\r\nsecond\rthird${reset}\nfourth`), [
+				`${red}first`,
+				`${red}second`,
+				`${red}third${reset}`,
+				"fourth",
+			]);
+
+			const texts = [
+				"first\nsecond\r\nthird\rfourth\n\nafter a blank line",
+				`${bold}bold across\nlines${reset} then plain\n${red}red ${underline}underlined\r\nstill both${reset}\nnone`,
+				`before ${link("https://example.com")}a link that runs\nover two lines${link("")} after\nplain`,
+				`漢字かな 👨‍👩‍👧 ＡＢＣ wide\n${"unbroken".repeat(4)} and more\n`,
+			];
+			for (const text of texts) {
+				for (const width of [1, 6, 12, 80]) {
+					const lines = splitLinesWithAnsi(text).flatMap((line) => wrapTextWithAnsi(line, width));
+					assert.deepStrictEqual(
+						lines,
+						wrapTextWithAnsi(text, width),
+						`${JSON.stringify(text)} at width ${width}`,
+					);
+				}
+			}
 		});
 
 		it("should wrap plain text correctly", () => {

@@ -9,6 +9,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { classify, HEAVY_JOBS, PLATFORM_JOBS, verifyNeeds } from "./ci-platform-scope.mjs";
+import { alwaysLinux, RUNNER_CONTEXTS, runnerFor, switchExpression } from "./workflow-text.test-support.mjs";
 
 const workflowDir = new URL("../.github/workflows/", import.meta.url);
 const workflow = (file) => parse(readFileSync(new URL(file, workflowDir), "utf8"));
@@ -24,6 +25,15 @@ const PLATFORM_WORKFLOWS = {
 	"session-worker-compile.yml": "Compiled session worker",
 };
 const LINUX_MATRIX = (job) => Array.isArray(job.strategy?.matrix?.os) && job.strategy.matrix.os.every((label) => /^ubuntu-/.test(label));
+// A matrix leg's runner: the row's own label, or outside a fork pull request InstaBox for an Ubuntu row and the
+// macOS/Windows switch for those rows (senpi#3457).
+const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const TRUSTED = "(github.event.pull_request.head.repo.full_name || github.repository) == github.repository";
+const MATRIX_OS = new RegExp(
+	`^\\$\\{\\{ (${escape(`matrix.os == 'ubuntu-latest' && ${TRUSTED} && `)}'instabox-(small|medium|large)' \\|\\| )?` +
+		`(${escape(`matrix.os == 'macos-latest' && ${TRUSTED} && ${switchExpression("macos-latest")} || `)})?` +
+		`(${escape(`matrix.os == 'windows-latest' && ${TRUSTED} && ${switchExpression("windows-latest")} || `)})?matrix\\.os \\}\\}$`,
+);
 
 // Runs a workflow's own classify step (its run text and env expressions) the way the runner would, for one event.
 function decide(file, jobName, { event }) {
@@ -81,7 +91,7 @@ describe("pull request runners across every workflow (senpi#6834)", () => {
 	const LINUX = /^ubuntu-/;
 
 	it("PLATFORM_WORKFLOWS names exactly the pull request workflows that can reach a macOS/Windows runner", () => {
-		const platform = reachable.filter((file) => Object.values(workflow(file).jobs).some((job) => !job.uses && !/^ubuntu-/.test(String(job["runs-on"])) && !LINUX_MATRIX(job)));
+		const platform = reachable.filter((file) => Object.values(workflow(file).jobs).some((job) => !job.uses && !alwaysLinux(job) && !LINUX_MATRIX(job)));
 		assert.deepEqual(platform, Object.keys(PLATFORM_WORKFLOWS).sort());
 		for (const [file, name] of Object.entries(PLATFORM_WORKFLOWS)) assert.equal(workflow(file).name, name, file);
 	});
@@ -92,19 +102,25 @@ describe("pull request runners across every workflow (senpi#6834)", () => {
 			for (const [name, job] of Object.entries(jobs)) {
 				if (job.uses) continue;
 				const runsOn = String(job["runs-on"]);
-				if (LINUX.test(runsOn)) continue;
+				const native = file === "native-prebuilds.yml";
+				if (native) {
+					// A fork pull request stays on GitHub-hosted Ubuntu; a same-repository one uses InstaBox (senpi#7894).
+					const github = { ...RUNNER_CONTEXTS["fork pull request"], workflow: PLATFORM_WORKFLOWS[file] };
+					assert.equal(runnerFor(job, { github }), "ubuntu-latest", name);
+					if (name !== "build") continue;
+				} else if (alwaysLinux(job)) continue;
 				const where = `${file}: ${name} (runs-on ${runsOn})`;
-				if (/macos|windows/.test(runsOn)) {
+				if (!native && !runsOn.includes("matrix.") && /macos|windows/.test(runsOn)) {
 					assert.equal(job.if, FULL_IF, where);
 					assert.ok([job.needs].flat().includes("platform-scope"), where);
-				} else if (runsOn === "${{ matrix.os }}") {
+				} else if (MATRIX_OS.test(runsOn)) {
 					const os = job.strategy.matrix.os;
 					if (Array.isArray(os)) assert.ok(os.every((label) => LINUX.test(label)), where);
 					else {
 						assert.match(os, /^\$\{\{ fromJSON\(needs\.platform-scope\.outputs\.full == 'true' && '\[.*\]' \|\| '\["ubuntu-latest"\]'\) \}\}$/, where);
 						assert.ok([job.needs].flat().includes("platform-scope"), where);
 					}
-				} else if (runsOn === "${{ matrix.runner }}") {
+				} else if (native || runsOn === "${{ matrix.runner }}") {
 					// The matrix comes from a planning job, which must narrow it by the scope decision.
 					const planner = String(job.strategy.matrix).match(/needs\.([\w-]+)\.outputs\./)?.[1];
 					assert.ok(planner, where);
@@ -152,6 +168,20 @@ describe("Check and test fan-in", () => {
 		assert.equal(verifyNeeds(needs({ ...skipped, "test-coding-agent": "failure" }), "true", "false").length, 1);
 	});
 
+	// senpi#8311: a pull request that changes prompt text its EQ goldens capture must run those cases.
+	it("refuses a skipped fused-equivalence run once prompt EQ cases were selected", () => {
+		const skipped = Object.fromEntries(HEAVY_JOBS.map((name) => [name, "skipped"]));
+		assert.deepEqual(verifyNeeds(needs(skipped), "false", "false", ""), []);
+		for (const cases of ["E27", "*"]) {
+			assert.deepEqual(verifyNeeds(needs(skipped), "false", "false", cases), ["fused-equivalence finished with result 'skipped'"], cases);
+			assert.deepEqual(verifyNeeds(needs({ ...skipped, "fused-equivalence": "success" }), "false", "false", cases), [], cases);
+		}
+		const run = (cases) => spawnSync(process.execPath, [script, "verify", "--full", "false", "--heavy", "false", "--eq-cases", cases],
+			{ encoding: "utf8", env: { ...process.env, NEEDS_JSON: JSON.stringify(needs(skipped)) } });
+		assert.equal(run("").status, 0);
+		assert.equal(run("E27").status, 1);
+	});
+
 	it("rejects a skipped non-platform job and any failed or cancelled job", () => {
 		assert.deepEqual(verifyNeeds(needs({ check: "skipped" }), "false"), ["check finished with result 'skipped'"]);
 		for (const result of ["failure", "cancelled"]) {
@@ -175,7 +205,10 @@ describe("ci.yml wiring", () => {
 	const { jobs, on } = workflow("ci.yml");
 
 	it("gates exactly the macOS/Windows-only jobs on the platform scope", () => {
-		const platformOnly = Object.keys(jobs).filter((name) => /macos|windows/.test(String(jobs[name]["runs-on"])));
+		const platformOnly = Object.keys(jobs).filter((name) => {
+			const runsOn = String(jobs[name]["runs-on"]);
+			return !runsOn.includes("matrix.") && /macos|windows/.test(runsOn);
+		});
 		assert.deepEqual(platformOnly.sort(), [...PLATFORM_JOBS].sort());
 		for (const [name, job] of Object.entries(jobs)) {
 			if (!PLATFORM_JOBS.includes(name)) assert.notEqual(job.if, FULL_IF, name);
@@ -194,7 +227,7 @@ describe("ci.yml wiring", () => {
 
 	it("runs the heavy Linux jobs on every event but a pull request, and on catalog refresh pull requests (senpi#7904, senpi#8035)", () => {
 		assert.equal(jobs["platform-scope"].outputs.heavy, "${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'automation/') }}");
-		for (const name of ["build-coding-agent", "codemode-tests", "fused-equivalence"]) {
+		for (const name of ["build-coding-agent", "codemode-tests"]) {
 			assert.equal(jobs[name].if, "needs.platform-scope.outputs.heavy == 'true'", name);
 		}
 		for (const name of ["test-coding-agent", "test-workspaces"]) assert.deepEqual([jobs[name].needs].flat(), ["build-coding-agent"], name);

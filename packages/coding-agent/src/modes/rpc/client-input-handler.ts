@@ -109,123 +109,128 @@ async function admitClientInput(
 		});
 	};
 	const admission = await clientInputContext.run(clientMessageIdentity(command), () =>
-		admissions.admit(command, async (hooks) => {
-			// A sealed file would refuse this input only when the turn writes it, after `prompt` was accepted (senpi#5889).
-			const movedAway = movedAwayError(session.sessionManager);
-			if (movedAway !== undefined) throw movedAway;
-			// `prompt` and `steer`/`follow_up { whenIdle: "start" }` share one path: the session decides
-			// atomically whether the input starts a turn or joins the running one.
-			const promptPath = (options: PromptPathOptions): Promise<PromptDisposition> => {
-				// An admission that resumed after its input was abandoned reaches no session (senpi#8061).
-				if (lifetime.signal.aborted) return Promise.reject(lifetime.signal.reason);
-				const accepted = Promise.withResolvers<PromptDisposition>();
-				let acceptedAdmission: ClientMessageAdmission | undefined;
-				const answer = (next: PromptDisposition) => {
-					// An abandoned preflight was already answered with its failure; it never answers again.
-					if (lifetime.signal.aborted) return;
-					disposition = next;
-					accepted.resolve(next);
-					respond(acceptedAdmission);
-				};
-				const call = session
-					.prompt(command.message, {
-						...clientMessageIdentity(command),
-						images: command.images,
-						...options,
-						signal: lifetime.signal,
-						source: "rpc",
-						interactiveUser: client.interactiveUser,
-						...(client.connectionOrigin === undefined ? {} : { connectionOrigin: client.connectionOrigin }),
-						...chain,
-						onQueuedInput: (prepared) => {
-							hooks.queued(prepared);
-							// Custody is recorded, but the engine cannot take the input or announce it yet.
-							// A lost start race can also reach this hook after the started answer.
-							if (!lifetime.responded) {
-								acceptedAdmission = hooks.accepted("queued");
-								answer("queued");
-							}
-						},
-						promptDisposition: (next) => {
-							disposition = next;
-							if (!lifetime.responded && next !== "started") acceptedAdmission = hooks.accepted(next);
-						},
-						preflightResult: (succeeded) => {
-							if (!lifetime.responded && succeeded && disposition !== undefined && disposition !== "started")
-								answer(disposition);
-						},
-						onTurnAdmitted: () => {
-							// The epoch exists here, before agent.prompt emits the user message.
-							turnId = session.currentTurnId;
-							acceptedAdmission = hooks.accepted("started", turnId);
-							answer("started");
-						},
-					})
-					.catch((error: unknown) => {
-						if (!lifetime.responded) accepted.reject(error);
-					});
-				io.promptCalls.add(call);
-				// An abandoned preflight leaves the host's prompt bookkeeping even while an await it cannot leave holds it.
-				const release = (): void => {
-					io.promptCalls.delete(call);
-				};
-				lifetime.signal.addEventListener("abort", release, { once: true });
-				void call.finally(() => {
-					release();
-					lifetime.signal.removeEventListener("abort", release);
-				});
-				return accepted.promise;
-			};
-			switch (command.type) {
-				case "prompt": {
-					if (
-						command.thinkingLevel !== undefined &&
-						session.isStreaming &&
-						command.streamingBehavior !== undefined
-					) {
-						throw new Error(
-							"Cannot set thinkingLevel on a queued prompt; set it after the current turn completes.",
-						);
-					}
-					return promptPath({
-						streamingBehavior: command.streamingBehavior,
-						// The session checks it where the steer enters the queue, in the same step (senpi#5776).
-						expectedTurnId: command.expectedTurnId,
-						thinkingLevel: command.thinkingLevel,
-						sessionTitlePrompt: command.sessionTitlePrompt,
-						expandPromptTemplates: command.expandPromptTemplates,
-						unknownCommandAsText: command.unknownCommandAsText,
-						toolBarrier: command.toolBarrier,
-					});
-				}
-				case "steer":
-				case "follow_up": {
-					if (command.whenIdle === "start")
-						return promptPath({
-							streamingBehavior: command.type === "steer" ? "steer" : "followUp",
-							enqueueOrder: command.enqueueOrder,
-							expectedTurnId: command.expectedTurnId,
-						});
-					const options = {
-						...clientMessageIdentity(hooks.identity),
-						enqueueOrder: command.enqueueOrder,
-						// Checked where the input enters the queue, in the same step (senpi#5776).
-						expectedTurnId: command.expectedTurnId,
-						source: "rpc" as const,
-						interactiveUser: client.interactiveUser,
-						...(client.connectionOrigin === undefined ? {} : { connectionOrigin: client.connectionOrigin }),
-						...chain,
-						onQueuedInput: hooks.queued,
+		admissions.admit(
+			command,
+			async (hooks) => {
+				// A sealed file would refuse this input only when the turn writes it, after `prompt` was accepted (senpi#5889).
+				const movedAway = movedAwayError(session.sessionManager);
+				if (movedAway !== undefined) throw movedAway;
+				// `prompt` and `steer`/`follow_up { whenIdle: "start" }` share one path: the session decides
+				// atomically whether the input starts a turn or joins the running one.
+				const promptPath = (options: PromptPathOptions): Promise<PromptDisposition> => {
+					// An admission that resumed after its input was abandoned reaches no session (senpi#8061).
+					if (lifetime.signal.aborted) return Promise.reject(lifetime.signal.reason);
+					const accepted = Promise.withResolvers<PromptDisposition>();
+					let acceptedAdmission: ClientMessageAdmission | undefined;
+					const answer = (next: PromptDisposition) => {
+						// An abandoned preflight was already answered with its failure; it never answers again.
+						if (lifetime.signal.aborted) return;
+						disposition = next;
+						accepted.resolve(next);
+						respond(acceptedAdmission);
 					};
-					disposition =
-						command.type === "steer"
-							? await session.steer(command.message, command.images, options)
-							: await session.followUp(command.message, command.images, options);
-					hooks.accepted(disposition);
-					return disposition;
+					const call = session
+						.prompt(command.message, {
+							...clientMessageIdentity(command),
+							images: command.images,
+							content: command.type === "prompt" ? command.content : undefined,
+							...options,
+							signal: lifetime.signal,
+							source: "rpc",
+							interactiveUser: client.interactiveUser,
+							...(client.connectionOrigin === undefined ? {} : { connectionOrigin: client.connectionOrigin }),
+							...chain,
+							onQueuedInput: (prepared) => {
+								hooks.queued(prepared);
+								// Custody is recorded, but the engine cannot take the input or announce it yet.
+								// A lost start race can also reach this hook after the started answer.
+								if (!lifetime.responded) {
+									acceptedAdmission = hooks.accepted("queued");
+									answer("queued");
+								}
+							},
+							promptDisposition: (next) => {
+								disposition = next;
+								if (!lifetime.responded && next !== "started") acceptedAdmission = hooks.accepted(next);
+							},
+							preflightResult: (succeeded) => {
+								if (!lifetime.responded && succeeded && disposition !== undefined && disposition !== "started")
+									answer(disposition);
+							},
+							onTurnAdmitted: () => {
+								// The epoch exists here, before agent.prompt emits the user message.
+								turnId = session.currentTurnId;
+								acceptedAdmission = hooks.accepted("started", turnId);
+								answer("started");
+							},
+						})
+						.catch((error: unknown) => {
+							if (!lifetime.responded) accepted.reject(error);
+						});
+					io.promptCalls.add(call);
+					// An abandoned preflight leaves the host's prompt bookkeeping even while an await it cannot leave holds it.
+					const release = (): void => {
+						io.promptCalls.delete(call);
+					};
+					lifetime.signal.addEventListener("abort", release, { once: true });
+					void call.finally(() => {
+						release();
+						lifetime.signal.removeEventListener("abort", release);
+					});
+					return accepted.promise;
+				};
+				switch (command.type) {
+					case "prompt": {
+						if (
+							command.thinkingLevel !== undefined &&
+							session.isStreaming &&
+							command.streamingBehavior !== undefined
+						) {
+							throw new Error(
+								"Cannot set thinkingLevel on a queued prompt; set it after the current turn completes.",
+							);
+						}
+						return promptPath({
+							streamingBehavior: command.streamingBehavior,
+							// The session checks it where the steer enters the queue, in the same step (senpi#5776).
+							expectedTurnId: command.expectedTurnId,
+							thinkingLevel: command.thinkingLevel,
+							sessionTitlePrompt: command.sessionTitlePrompt,
+							expandPromptTemplates: command.expandPromptTemplates,
+							unknownCommandAsText: command.unknownCommandAsText,
+							toolBarrier: command.toolBarrier,
+						});
+					}
+					case "steer":
+					case "follow_up": {
+						if (command.whenIdle === "start")
+							return promptPath({
+								streamingBehavior: command.type === "steer" ? "steer" : "followUp",
+								enqueueOrder: command.enqueueOrder,
+								expectedTurnId: command.expectedTurnId,
+							});
+						const options = {
+							...clientMessageIdentity(hooks.identity),
+							enqueueOrder: command.enqueueOrder,
+							// Checked where the input enters the queue, in the same step (senpi#5776).
+							expectedTurnId: command.expectedTurnId,
+							source: "rpc" as const,
+							interactiveUser: client.interactiveUser,
+							...(client.connectionOrigin === undefined ? {} : { connectionOrigin: client.connectionOrigin }),
+							...chain,
+							onQueuedInput: hooks.queued,
+						};
+						disposition =
+							command.type === "steer"
+								? await session.steer(command.message, command.images, options)
+								: await session.followUp(command.message, command.images, options);
+						hooks.accepted(disposition);
+						return disposition;
+					}
 				}
-			}
-		}),
+			},
+			lifetime.signal,
+		),
 	);
 	respond(admission);
 }

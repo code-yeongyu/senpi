@@ -32,7 +32,7 @@ import type {
 	Api,
 	AssistantMessage,
 	CacheRetention,
-	ImageContent,
+	InputContent,
 	JsonObject,
 	JsonValue,
 	Model,
@@ -64,9 +64,9 @@ import {
 } from "../utils/prompt-cache-ttl.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
-import { getSystemMessageText } from "../utils/text.ts";
+import { getSystemMessageText, textOrImage } from "../utils/text.ts";
 import { normalizeToolCallId } from "../utils/tool-call-id.ts";
-import { normalizeToolParametersForBedrock } from "../utils/tool-schema-compat.ts";
+import { normalizeToolParametersForObjectRoot } from "../utils/tool-schema-compat.ts";
 import {
 	collapseSystemMessages,
 	getCurrentTools,
@@ -971,9 +971,9 @@ function sanitizeBedrockDocument(value: JsonValue): DocumentType {
 	return value;
 }
 
-function convertToolResultContent(content: (TextContent | ImageContent)[]): ToolResultContentBlock[] {
+function convertToolResultContent(content: InputContent[]): ToolResultContentBlock[] {
 	const result: ToolResultContentBlock[] = [];
-	for (const c of content) {
+	for (const c of content.map(textOrImage)) {
 		if (c.type === "image") {
 			result.push({ image: createImageBlock(c.mimeType, c.data) });
 		} else {
@@ -1189,7 +1189,7 @@ function convertToolConfig(
 	if (toolChoice === "none") return undefined;
 
 	const bedrockTools: BedrockTool[] = tools.map((tool) => {
-		const wireTool = { ...tool, parameters: normalizeToolParametersForBedrock({ ...tool.parameters }) };
+		const wireTool = { ...tool, parameters: normalizeToolParametersForObjectRoot({ ...tool.parameters }) };
 		const strict = resolveJsonSchemaStrictSampling(wireTool, supportsStrictMode);
 		return {
 			toolSpec: {
@@ -1340,18 +1340,16 @@ function buildAdditionalModelRequestFields(
 					output_config: { effort: mapThinkingLevelToEffort(model, options.reasoning) },
 				}
 			: (() => {
-					const defaultBudgets: Record<ThinkingLevel, number> = {
+					const defaultBudgets = {
 						minimal: 1024,
 						low: 2048,
 						medium: 8192,
 						high: 16384,
-						xhigh: 16384, // Budget-based Claude clamps extended levels to high
-						max: 16384,
 					};
 
 					// Custom budgets only cover token-based levels through high.
-					const level = options.reasoning === "xhigh" || options.reasoning === "max" ? "high" : options.reasoning;
-					const budget = options.thinkingBudgets?.[level] ?? defaultBudgets[options.reasoning];
+					const level = clampReasoning(options.reasoning) ?? "high";
+					const budget = options.thinkingBudgets?.[level] ?? defaultBudgets[level];
 
 					return {
 						thinking: {

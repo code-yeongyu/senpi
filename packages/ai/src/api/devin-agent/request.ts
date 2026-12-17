@@ -13,7 +13,8 @@
 
 import { create } from "@bufbuild/protobuf";
 import type { Message, Model, Tool, TranscriptContext } from "../../types.ts";
-import { normalizeToolParametersForBedrock } from "../../utils/tool-schema-compat.ts";
+import { textOrImage } from "../../utils/text.ts";
+import { normalizeToolParametersForObjectRoot } from "../../utils/tool-schema-compat.ts";
 import { getCurrentSystemPrompt, getCurrentTools } from "../../utils/transcript.ts";
 import { deterministicUuid } from "../cursor-agent/deterministic-id.ts";
 import {
@@ -119,7 +120,7 @@ function toolDefinition(tool: Tool) {
 		description: tool.description,
 		// Cascade's Anthropic-family backend rejects any root anyOf/oneOf/allOf with `invalid_argument`,
 		// the same class Bedrock Converse refuses (senpi#3119, #1947); nested combinators are accepted.
-		jsonSchemaString: JSON.stringify(normalizeToolParametersForBedrock({ ...tool.parameters })),
+		jsonSchemaString: JSON.stringify(normalizeToolParametersForObjectRoot({ ...tool.parameters })),
 		strict: false,
 	});
 }
@@ -140,7 +141,7 @@ function mapHistory(messages: readonly Message[], cascadeId: string, model: Mode
 }
 
 function userPrompt(message: UserMessage, messageId: string): ChatMessagePrompt {
-	const { text, images } = splitContent(typeof message.content === "string" ? [] : message.content);
+	const { text, images } = splitContent(typeof message.content === "string" ? [] : message.content.map(textOrImage));
 	return create(ChatMessagePromptSchema, {
 		messageId,
 		source: ChatMessageSource.USER,
@@ -187,7 +188,7 @@ function assistantPrompt(
 }
 
 function toolResultPrompt(message: ToolResultMessage, messageId: string): ChatMessagePrompt {
-	const { text, images } = splitContent(message.content);
+	const { text, images } = splitContent(message.content.map(textOrImage));
 	return create(ChatMessagePromptSchema, {
 		messageId,
 		source: ChatMessageSource.TOOL,

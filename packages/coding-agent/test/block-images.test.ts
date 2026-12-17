@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { processFileArguments } from "../src/cli/file-processor.ts";
+import { mentionedMedia, processFileArguments } from "../src/cli/file-processor.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { createReadTool } from "../src/core/tools/read.ts";
 
@@ -68,6 +68,23 @@ describe("blockImages setting", () => {
 
 		afterEach(() => {
 			rmSync(testDir, { recursive: true, force: true });
+		});
+
+		// #8834: binary media must not go through UTF-8 decoding or image resizing.
+		it.each([
+			["audio", "tone.WAV", "audio/wav"],
+			["video", "clip.mp4", "video/mp4"],
+		] as const)("preserves %s bytes through read and @file", async (type, name, mimeType) => {
+			const path = join(testDir, name);
+			const bytes = Buffer.from([0, 255, 128, 1]);
+			writeFileSync(path, bytes);
+			const part = { type, mimeType, data: bytes.toString("base64") };
+			const result = await createReadTool(testDir).execute("media", { path });
+			expect(result.content).toContainEqual(part);
+			const files = await processFileArguments([path]);
+			expect(files.content).toEqual([part]);
+			expect(await mentionedMedia(`inspect @${name} @"${name}"`, testDir)).toEqual([part]);
+			expect(files.text).not.toContain("\uFFFD");
 		});
 
 		it("should always read images (filtering happens at convertToLlm layer)", async () => {

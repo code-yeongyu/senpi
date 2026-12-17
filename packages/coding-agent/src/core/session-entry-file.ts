@@ -19,6 +19,7 @@ import {
 	loadedFileIdentities,
 } from "./session-file-identity.ts";
 import type { FileEntry } from "./session-manager.ts";
+import { entryAfterTornPrefix } from "./session-torn-line.ts";
 import { backupTornBytes, type SessionRecovery, type SessionRecoveryCause } from "./session-write-recovery.ts";
 
 export const SESSION_READ_BUFFER_SIZE = 1024 * 1024;
@@ -28,8 +29,8 @@ export function parseSessionEntryLine(line: string): FileEntry | null {
 	try {
 		return JSON.parse(line) as FileEntry;
 	} catch {
-		// Skip malformed lines
-		return null;
+		// A malformed line is skipped, except for a whole entry another writer appended after a torn fragment.
+		return entryAfterTornPrefix<FileEntry>(line)?.entry ?? null;
 	}
 }
 
@@ -45,6 +46,8 @@ export interface SessionEntryPager {
 
 /** The pager a load ran its entries through, keyed by the entries it returned (like the file identities). */
 export const loadedPages = new WeakMap<readonly FileEntry[], SessionEntryPager>();
+/** Actual bytes consumed by the loader, including lines the parser rejected. */
+export const loadedFileSizes = new WeakMap<readonly FileEntry[], number>();
 
 /**
  * The byte range of each line a `SessionLineSplitter` returns for the same chunks. A newline byte never sits inside a
@@ -113,7 +116,11 @@ function countEntry(
 function acceptSessionEntries(entries: FileEntry[]): FileEntry[] {
 	if (entries.length === 0) return entries;
 	const header = entries[0];
-	if (header?.type !== "session" || typeof header.id !== "string") return [];
+	if (header?.type !== "session" || typeof header.id !== "string") {
+		const rejected: FileEntry[] = [];
+		loadedFileSizes.set(rejected, loadedFileSizes.get(entries) ?? 0);
+		return rejected;
+	}
 	return entries;
 }
 
@@ -168,11 +175,13 @@ function readRawEntriesFromFile(filePath: string, captureIdentity = false, pager
 	const ranges = pager ? new LineByteRanges() : undefined;
 	const content = captureIdentity ? new BaseContentHash() : undefined;
 	const fd = openSync(resolvedFilePath, "r");
+	let size = 0;
 	try {
 		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
 		while (true) {
 			const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
 			if (bytesRead === 0) break;
+			size += bytesRead;
 			const chunk = buffer.subarray(0, bytesRead);
 			const bounds = ranges?.push(chunk);
 			for (const [index, line] of splitter.push(chunk).entries())
@@ -184,6 +193,7 @@ function readRawEntriesFromFile(filePath: string, captureIdentity = false, pager
 		if (captureIdentity) loadedFileIdentities.set(entries, captureAndCloseFileIdentity(fd, resolvedFilePath));
 		else closeSync(fd);
 	}
+	loadedFileSizes.set(entries, size);
 	if (content) loadedContentFingerprints.set(entries, content.digest());
 	return entries;
 }
@@ -206,11 +216,13 @@ export async function loadEntriesFromFileAsync(
 	const ranges = pager ? new LineByteRanges() : undefined;
 	const content = captureIdentity ? new BaseContentHash() : undefined;
 	const handle = await open(resolvedFilePath, "r");
+	let size = 0;
 	try {
 		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
 		while (true) {
 			const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
 			if (bytesRead === 0) break;
+			size += bytesRead;
 			const chunk = buffer.subarray(0, bytesRead);
 			const bounds = ranges?.push(chunk);
 			for (const [index, line] of splitter.push(chunk).entries()) {
@@ -229,6 +241,7 @@ export async function loadEntriesFromFileAsync(
 		}
 		await handle.close();
 	}
+	loadedFileSizes.set(entries, size);
 	return notePages(acceptSessionEntries(entries), pager);
 }
 
@@ -252,7 +265,10 @@ export function terminateFinalSessionLine(
 	if (!existsSync(filePath) || !statSync(filePath).isFile()) return undefined;
 	const fd = openSync(filePath, "r+");
 	try {
-		const size = fstatSync(fd).size;
+		const { size, nlink } = fstatSync(fd);
+		// Another name for the inode has its own sibling lock. Do not even terminate a
+		// line under that uncertainty: the writer at the other name may still be active.
+		if (nlink !== 1) return { kind: "deferred" };
 		const segmentStart = finalSegmentStart(fd, size);
 		if (segmentStart === size) return undefined;
 		const segment = Buffer.alloc(size - segmentStart);

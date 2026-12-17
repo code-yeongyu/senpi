@@ -1,5 +1,150 @@
 # changes — senpi-monorepo root
 
+## 2026-12-14 - Keep the npm and Bun toolchain resolutions aligned (senpi#8674)
+
+### What changed
+
+- `package.json` pins shell-quote 1.11.0, cross-spawn 6.0.8 for execa, Vite 8.2.4 and Zod 4.6.7 for the sandbox runtime. `bun.lock` and `package-lock.json` resolve proxy-addr 2.0.8 and source-map-js 1.3.0.
+
+### Why
+
+- Both package managers must install the patched releases. The existing MCP and source map consumers already allow the new resolutions.
+
+### Why an extension could not handle it
+
+- Extensions cannot select the dependencies that install the workspace.
+
+### Expected merge conflict zones
+
+- LOW: pins and overrides in `package.json`; regenerate both locks after concurrent changes.
+
+## 2026-12-15 - Automount trigger checks skip paths outside autofs mounts and re-read only a stale view (senpi#8710)
+
+### What changed
+
+- `packages/machine-ops/src/files/automount-trigger.ts`: `unmountedAutomount` returns early when no autofs entry of the mount view contains the path, before it looks for the path's deepest owner among all mounts. The lookup also reports whether its view is `stale()`, and `automountTriggerPathSync` starts a background re-read only then, where it started an asynchronous lookup of the root on every call. `automountTriggerPathSync` takes an optional `answers` map (`AutomountTriggerAnswers`) in which a caller keeps answers per view and absolute path.
+
+### Why
+
+- The host thread's synchronous probes check every path component against the mount table, and a permission decision checks the same paths in every round. Outside an autofs mount no owner can be an autofs trigger, so the answer is unchanged, and a fresh view needs no re-read.
+
+### Why an extension could not handle it
+
+- The check is part of the shared machine-ops file layer that the agent's synchronous path probes call.
+
+### Expected merge conflict zones
+
+- LOW: the top of `unmountedAutomount`; `createAutomountTriggerLookup` and the new `triggerLookup`; the `ActiveTriggers` fields and `automountTriggerPathSync`.
+
+## 2026-12-14 - Refresh native crate pins (senpi#7161)
+
+### What changed
+
+- `Cargo.toml`: update the N-API build stack, ignore, globset and regex-syntax. `Cargo.lock` records their resolved versions.
+
+### Why
+
+- Build the native workspace with the updated, exact crate versions without moving JavaScript dependencies.
+
+### Why an extension could not handle it
+
+- Cargo resolves these dependencies before compilation.
+
+### Expected merge conflict zones
+
+- The workspace dependency table and its lockfile.
+
+## 2026-12-10 - The protobufjs override moves to 7.6.6 (senpi#8492)
+
+### What changed
+
+- `package.json`: the `protobufjs` override moves from 7.6.5 to 7.6.6. `package-lock.json` and `bun.lock` change only the protobufjs entry.
+
+### Why
+
+- protobufjs 7.6.5 is affected by GHSA-vr58-973w-rrxh and GHSA-85hq-9rm8-3w8q, published 2026-12-09, which turned the scheduled npm audit on `main` red (senpi#8491). 7.6.6 is the patched release, so no audit exception is needed.
+
+### Why an extension could not handle it
+
+- Dependency overrides and lockfiles are not extension surfaces.
+
+### Expected merge conflict zones
+
+- LOW: the `protobufjs` line in the root `overrides` block and its lockfile entries.
+
+## 2026-12-07 - EQ record guard counts a failed golden once and takes --leave-unrecorded rest (senpi#8235)
+
+### What changed
+
+- `.agents/skills/senpi-qa/scripts/lib/equivalence-deferred.mjs`: `summarizeRun` counts a golden left unrecorded because its own case failed as that one failure, and fails a run in which no selected case executed. `unrecordedGoldens` honours `LEAVE_UNSELECTED` (`--leave-unrecorded rest`), leaving every golden the run did not select.
+- `.agents/skills/senpi-qa/scripts/scenarios/fused-equivalence-qa.mjs`: the header documents `--leave-unrecorded rest`.
+
+### Why
+
+- The record-guard review found a double count in the summary line, a run with every case deferred or skipped passing, and a single-case re-record having to list every other golden (#5215).
+
+### Why an extension could not handle it
+
+- The fused-equivalence QA harness is repository tooling, not runtime behavior.
+
+### Expected merge conflict zones
+
+- LOW: `unrecordedGoldens` and `summarizeRun` in `equivalence-deferred.mjs`.
+
+## 2026-12-06 - Patch ws and node-forge overrides (senpi#8210)
+
+### What changed
+
+- `package.json`: pin the `ws` override to 8.23.1 and both scoped `node-forge` overrides to 1.4.4. Regenerate `package-lock.json`, `bun.lock`, and the coding-agent installer lock.
+
+### Why
+
+- `package.json`: the previous pins were affected by GHSA-37g9-w4hg-h9qr and GHSA-w73w-hhm4-q25p (senpi#8209). Both dependencies have published patches, so no audit exception is needed.
+
+### Why an extension could not handle it
+
+- `package.json`: the root manifest controls dependency resolution before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `package.json` `overrides`; regenerate the lockfiles after resolving any conflict.
+
+## 2026-12-01 - execa's cross-spawn copy moves past GHSA-ghv9-86vm-4v8m (senpi#7948)
+
+### What changed
+
+- `package.json` `overrides`: new scoped entry `execa > cross-spawn` 6.0.7. The lockfiles (`package-lock.json`, `bun.lock`) are regenerated to match.
+
+### Why
+
+- GHSA-ghv9-86vm-4v8m (critical): cross-spawn <6.0.7 and >=7.0.0 <7.1.0 allow command injection on Windows when spawning batch files. The dev-only `shelljs -> execa@1.0.0` chain requires `cross-spawn ^6.0.0` and resolved 6.0.6; no execa 1.x release moves it, so the override pins the patched 6.x release inside the range execa declares.
+
+### Why an extension could not handle it
+
+- Dependency resolution for the monorepo is set by the root manifest.
+
+### Expected merge conflict zones
+
+- LOW: the `execa` block in the root `overrides`; the lockfiles regenerate on any conflict.
+
+## 2026-12-06 - ws and node-forge overrides move to their patched releases (senpi#8209)
+
+### What changed
+
+- `package.json` `overrides`: `ws` 8.21.3 -> 8.23.1, and the scoped `node-forge` pins under `@anthropic-ai/sandbox-runtime` and `@earendil-works/gondolin` 1.4.3 -> 1.4.4. `package-lock.json`, `bun.lock` and `packages/coding-agent/install-lock/package-lock.json` are regenerated to match; only the `ws` and `node-forge` entries change.
+
+### Why
+
+- GHSA-37g9-w4hg-h9qr (high) covers ws `>=8.0.0 <8.23.0`, and the root override held the copy that `openai` and `@google/genai` resolve (`^8.18.0`) at 8.21.3. GHSA-w73w-hhm4-q25p covers node-forge `<=1.4.3`; it failed `scripts/npm-audit-gate.mjs` through the `@anthropic-ai/sandbox-runtime` finding, where only the zod advisory is excepted. Both have published fixes inside their dependents' ranges, so no audit exception is added.
+
+### Why an extension could not handle it
+
+- Dependency resolution for the monorepo is set by the root manifest.
+
+### Expected merge conflict zones
+
+- LOW: the `ws` line and the two `node-forge` lines in the root `overrides`; the lockfiles regenerate on any conflict.
+
 ## 2026-11-22 - The root type check refuses an older Bun instead of recursing (senpi#4783)
 
 ### What changed

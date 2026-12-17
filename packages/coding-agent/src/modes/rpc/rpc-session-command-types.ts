@@ -1,5 +1,7 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { RealtimeInput } from "@earendil-works/pi-ai/api/openai-realtime";
+import type { PromptMedia } from "../../core/tools/media-file.ts";
 
 import type { SessionRetryFallbackProfile } from "../../core/agent-session-runtime.ts";
 import type { BashResult } from "../../core/bash-executor.ts";
@@ -28,6 +30,7 @@ export type RpcSessionCommand =
 			id?: string;
 			type: "prompt";
 			message: string;
+			content?: PromptMedia[];
 			images?: ImageContent[];
 			streamingBehavior?: "steer" | "followUp";
 			thinkingLevel?: ThinkingLevel;
@@ -67,7 +70,7 @@ export type RpcSessionCommand =
 			id?: string;
 			type: "resume_session";
 			expectedSeq?: number;
-			mode?: "continue" | "release";
+			mode?: "continue" | "release" | "interrupted";
 			message?: string;
 			effectId?: string;
 			/** Answer `stopped` and resume nothing while a person's Stop or a parent's run hold is live (senpi#7016). */
@@ -209,7 +212,17 @@ export type RpcSessionCommand =
 
 	// Model
 	/** `scope: "session"` switches only this session's model; without it the device's default model follows. */
-	| { id?: string; type: "set_model"; provider: string; modelId: string; scope?: "session"; effectId?: string }
+	| {
+			id?: string;
+			type: "set_model";
+			provider: string;
+			modelId: string;
+			scope?: "session";
+			effectId?: string;
+			/** Opt in to a tracked session-only selection, guarded by the durable identity. */
+			settingsRevision?: string;
+			expectedDurableSessionId?: string;
+	  }
 	| { id?: string; type: "set_favorite_models"; models: RpcSessionModelEntry[] }
 	| { id?: string; type: "set_scoped_models"; models: RpcSessionModelEntry[] }
 	| { id?: string; type: "cycle_model"; direction?: "forward" | "backward" }
@@ -240,6 +253,21 @@ export type RpcSessionCommand =
 	| { id?: string; type: "set_auto_retry"; enabled: boolean }
 	| { id?: string; type: "abort_retry" }
 	| { id?: string; type: "set_retry_fallback"; retryFallback: SessionRetryFallbackProfile }
+	| {
+			id?: string;
+			type: "realtime";
+			input:
+				| {
+						type: "start";
+						model?: string;
+						instructions?: string;
+						voice?: string;
+						manualTurn?: boolean;
+						transcriptionModel?: string;
+				  }
+				| RealtimeInput
+				| { type: "close" };
+	  }
 
 	// Bash
 	| {
@@ -433,6 +461,12 @@ export type RpcSessionCommand =
 			type: "set_client_info";
 			width: number;
 			capabilities?: string[];
+			/**
+			 * Who this client is, the same on every connection it opens (senpi#6443): an opaque string of 1-256
+			 * characters, compared byte for byte and never shown to a model. Holds of connections that share it are
+			 * this caller's own, for the `attached` refusal and the unload dry run. Capability `client_identity`.
+			 */
+			client_id?: string;
 			/** Declared by a relay forwarder for the remote device this connection speaks for (senpi#5475). */
 			remoteOrigin?: RpcRemoteOrigin;
 	  };
@@ -448,3 +482,4 @@ export const USER_ACTIVITY_CAPABILITY = "user_activity";
 
 /** Capability: `set_model` honours `scope: "session"` and leaves the default model alone (senpi#5933). */
 export const SESSION_MODEL_SCOPE_CAPABILITY = "session_model_scope";
+export const SESSION_MODEL_APPLY_CAPABILITY = "session_model_apply_v1";

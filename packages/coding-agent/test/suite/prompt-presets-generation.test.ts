@@ -46,8 +46,10 @@ describe("public prompt generation (#3104)", () => {
 			for (const model of catalog) {
 				const settings = { ...input, surface };
 				const generated = resolvePreset(model, { promptPreset: "auto" }, settings);
+				// Check the catalog against the existing byte baselines independently of the runtime matcher.
+				const baseAstra = /\bgpt[-_ ]6[-_ ]astra\b/i.test(`${model.id} ${model.name}`);
 				expectNativeBytes(
-					generated?.name ?? "auto",
+					baseAstra ? "gpt-6.2" : (generated?.name ?? "auto"),
 					generated?.prompt ?? buildDynamicSystemPrompt(settings),
 					surface,
 					index,

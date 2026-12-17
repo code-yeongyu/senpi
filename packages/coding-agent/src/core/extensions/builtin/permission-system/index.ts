@@ -26,6 +26,7 @@ import { readDecisionPresetOverride, registerPermissionPresetReader } from "./pr
 import { showPermissionPrompt } from "./prompt.ts";
 import { PermissionService } from "./service.ts";
 import { loadPermissionSettings } from "./settings.ts";
+import { assertPermissionSettingsLoaded } from "./settings-load-guard.ts";
 import { appendApproved } from "./storage.ts";
 import { createWalkEntryPolicy } from "./walk-entry-policy.ts";
 import {
@@ -58,8 +59,10 @@ function getReason(error: unknown): string {
 }
 
 /**
- * A DeniedError's refusal: the model-facing sentence that tells it not to retry, then the exact
- * settings rule and its layer so the user can change it.
+ * A DeniedError's refusal as the model receives it: the error's own message (which tells it not to reach the
+ * result another way), followed by the deciding settings rule and its layer when one can be found. With no
+ * settings manager or no matching rule, the message is returned alone; an unblock hint is added only when no
+ * other layer still denies the call.
  */
 function denyReason(
 	error: DeniedError,
@@ -139,6 +142,11 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 	let staticRuleset: Ruleset = [];
 	let activePreset: PermissionPresetName | null = null;
 	let setupError: string | null = null;
+	// The ignored untrusted project preset of the last load (senpi#8324), shown when a context attaches.
+	let presetNotice: string | undefined;
+	// The attached session's own trust decision (senpi#8324): the rules' settings manager reads the project file whatever
+	// was decided, so a declined project can still narrow, but only this decides whether it may widen.
+	let sessionProjectTrusted: () => boolean = () => false;
 	let activeSettingsManager: SettingsManager | null = null;
 	// The `permission-preset` flag value the rules were last loaded from; absent until session_start.
 	let loadedPresetFlag: { readonly value: boolean | string | undefined } | undefined;
@@ -194,6 +202,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 
 	const attach = (ctx: ExtensionContext): void => {
 		cellSession = contextKey(ctx);
+		sessionProjectTrusted = () => ctx.isProjectTrusted();
 		retireCellAuthorizers.get(contextKey(ctx))?.();
 		retireCellAuthorizers.set(
 			contextKey(ctx),
@@ -233,8 +242,9 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 			if (cellSession) updateCellEnforcement(cellSession, staticRuleset, activePreset, true);
 			throw error;
 		}
+		if (presetNotice !== undefined) ctx.ui.notify(presetNotice, "warning");
 		retireAuthorizers.get(contextKey(ctx))?.();
-		retireAuthorizers.set(contextKey(ctx), registerDispatchAuthorizer(contextKey(ctx), dispatchAuthorizer));
+		retireAuthorizers.set(contextKey(ctx), registerDispatchAuthorizer(contextKey(ctx), dispatchAuthorizer, ctx));
 	};
 
 	// `sessionApproved` carries this session's "Always" answers, not yet written to disk, across a reload.
@@ -258,9 +268,18 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 			);
 		}
 
-		const loadedSettings = loadPermissionSettings(settingsManager, cliRuleset, cwd, cliPreset, agentDir);
+		assertPermissionSettingsLoaded(settingsManager);
+		const loadedSettings = loadPermissionSettings(
+			settingsManager,
+			cliRuleset,
+			cwd,
+			cliPreset,
+			agentDir,
+			sessionProjectTrusted(),
+		);
 		staticRuleset = loadedSettings.staticRuleset;
 		activePreset = loadedSettings.preset;
+		presetNotice = loadedSettings.notice;
 		const approved = loadedSettings.approved;
 		parserRegistry = createBuiltinParserRegistry();
 		const previous = service;
@@ -268,7 +287,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 			staticRuleset,
 			[...approved, ...sessionApproved],
 			createEventEmitter(pi),
-			activePreset,
+			{ name: loadedSettings.preset, layer: loadedSettings.presetLayer },
 			cwd,
 			agentDir,
 			sharedPathIdentityResolver(),
@@ -450,7 +469,11 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 					noAnswerer: noAnswerer(),
 				});
 			if (ctx.hasUI && !refusedByOpener && !noAnswerer()) {
-				const shown = await showPermissionPrompt(ctx, request, signal);
+				// A "Deny" refuses every other pending request of the session too (PendingRequests.reply).
+				const otherPending = activeService
+					.list()
+					.filter((pending) => pending.sessionID === request.sessionID && pending.id !== request.id).length;
+				const shown = await showPermissionPrompt(ctx, request, signal, otherPending);
 				const reply = shown.reply === "reject" && shown.message === undefined && noAnswerer() ? noUI() : shown;
 				activeService.reply(reply);
 				if (reply.reply === "always") {
