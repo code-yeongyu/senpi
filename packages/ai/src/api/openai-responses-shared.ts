@@ -21,7 +21,7 @@ import {
 	contextProvenanceFingerprint,
 	getContextProvenance,
 } from "../context-provenance.ts";
-import { calculateCost, supportsConfigurationUpdate } from "../models.ts";
+import { calculateCost, inferOpenAIThinkingLevelMap, supportsConfigurationUpdate } from "../models.ts";
 import { isVideoMimeType } from "../types.ts";
 import type {
 	Api,
@@ -435,14 +435,16 @@ export function convertResponsesMessages<TApi extends Api>(
 		if (msg.role === "configurationUpdate") {
 			// Sign in with ChatGPT rejects the item; openai-responses sends the level as reasoning.effort (senpi#6607).
 			if (!supportsConfigurationUpdate(model) || (model.compat as { siwc?: boolean } | undefined)?.siwc) continue;
+			const effort = msg.effort === "persistent" ? inferOpenAIThinkingLevelMap(model)?.persistent : msg.effort;
+			if (!effort) continue;
 			const previous = messages[messages.length - 1];
 			if (previous?.type === "configuration_update") {
 				messages[messages.length - 1] = {
 					type: "configuration_update",
-					reasoning: { effort: msg.effort },
+					reasoning: { effort },
 				};
 			} else {
-				messages.push({ type: "configuration_update", reasoning: { effort: msg.effort } });
+				messages.push({ type: "configuration_update", reasoning: { effort } });
 			}
 			continue;
 		}

@@ -129,7 +129,7 @@ export type KnownImagesProvider = "openai" | "openrouter";
 export type ImagesProviderId = KnownImagesProvider | string;
 
 export type ToolChoice = "auto" | "none";
-export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
 export type ModelThinkingLevel = "off" | ThinkingLevel;
 
 /**

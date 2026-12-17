@@ -362,7 +362,7 @@ function shapeSiwcRequest(params: MutableResponsesPayload): MutableResponsesPayl
 
 // OpenAI Responses-specific options
 export interface OpenAIResponsesOptions extends StreamOptions {
-	reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+	reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
 	reasoningSummary?: "auto" | "detailed" | "concise" | null;
 	serviceTier?: ResponseCreateParamsStreaming["service_tier"] | "fast" | "ultrafast";
 	toolChoice?: ResponseCreateParamsStreaming["tool_choice"];
@@ -627,8 +627,8 @@ function resolveSimpleOptions(
 	const reasoningEffort =
 		clampedReasoning === "off"
 			? undefined
-			: clampedReasoning === "max" && supportsMax(model)
-				? "max"
+			: clampedReasoning === "persistent" || (clampedReasoning === "max" && supportsMax(model))
+				? clampedReasoning
 				: clampMaxForOpenAI(clampedReasoning, supportsXhigh(model));
 
 	return { ...base, reasoningEffort } satisfies OpenAIResponsesOptions;
