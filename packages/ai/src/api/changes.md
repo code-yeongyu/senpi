@@ -1,3 +1,24 @@
+## 2026-12-17 - Realtime audio (#8842)
+### What changed
+- `packages/ai/src/api/openai-realtime.ts` negotiates an audio session and streams frames, transcripts and handoffs.
+### Why
+A WebSocket upgrade can succeed before the provider rejects the model.
+### Why an extension could not handle it
+SDK callers need the provider transport without an agent.
+### Expected merge conflict zones
+OpenAI authentication and audio event names.
+
+## 2026-12-17 - Responses effort serialization (#8840)
+### What changed
+- `packages/ai/src/api/openai-responses.ts` and `packages/ai/src/api/openai-responses-shared.ts` map persistent to disabled.
+- `packages/ai/src/api/simple-options.ts`, `packages/ai/src/api/bedrock-converse-stream.ts`, `packages/ai/src/api/google-shared.ts` and `packages/ai/src/api/azure-openai-responses.ts` preserve provider-specific limits.
+### Why
+Only Responses supports the new value.
+### Why an extension could not handle it
+Adapters build requests after extension hooks.
+### Expected merge conflict zones
+Budget clamps and configuration updates.
+
 ## 2026-12-17 - Hosted video and audio URLs (#8834)
 
 ### What changed

@@ -1,3 +1,37 @@
+## 2026-12-17 - Private Realtime streams (#8842)
+### What changed
+- `packages/coding-agent/src/modes/rpc/rpc-mode.ts`, `packages/coding-agent/src/modes/rpc/connection-handler.ts` and `packages/coding-agent/src/modes/rpc/realtime.ts` scope audio to one stdio connection.
+- `packages/coding-agent/src/modes/rpc/rpc-client.ts` and `packages/coding-agent/src/modes/rpc/rpc-client-events.ts` expose typed input and events.
+- `packages/coding-agent/src/modes/rpc/rpc-session-command-types.ts`, `packages/coding-agent/src/modes/rpc/rpc-mutation-response-types.ts` and `packages/coding-agent/src/modes/rpc/method-classes-schema-session.ts` define the wire contract.
+- `packages/coding-agent/src/modes/rpc/method-classes.ts` and `packages/coding-agent/src/modes/rpc/method-effects.ts` classify the new command.
+### Why
+Shared session fanout would send audio to unrelated observers.
+### Why an extension could not handle it
+The host owns connection disposal and validates commands before extension dispatch.
+### Expected merge conflict zones
+RPC dispatch, schemas and method classification.
+
+## 2026-12-17 - RPC prompt content (#8841)
+### What changed
+- `packages/coding-agent/src/modes/rpc/rpc-client.ts`, `packages/coding-agent/src/modes/rpc/rpc-session-command-types.ts` and `packages/coding-agent/src/modes/rpc/method-classes-schema-session.ts` expose typed media.
+- `packages/coding-agent/src/modes/rpc/client-input-handler.ts`, `packages/coding-agent/src/modes/rpc/client-admission-intake.ts` and `packages/coding-agent/src/modes/rpc/client-admission-record.ts` forward, fingerprint and restore prompt media.
+### Why
+Two prompts with different files must not share a delivery identity.
+### Why an extension could not handle it
+The RPC host validates and deduplicates input before invoking the agent.
+### Expected merge conflict zones
+Prompt schema, admission and recovery.
+
+## 2026-12-17 - RPC effort (#8840)
+### What changed
+- `packages/coding-agent/src/modes/rpc/method-classes-schema-fields.ts`, `packages/coding-agent/src/modes/rpc/host-handover-parked-open.ts` and `packages/coding-agent/src/modes/rpc/project-setting-policy.ts` accept persistent.
+### Why
+Clients need the same levels as the selector.
+### Why an extension could not handle it
+RPC validates commands before dispatch.
+### Expected merge conflict zones
+RPC field validation.
+
 ## 2026-12-08 - Keep live-child guards stable across Linux clock steps and deduplicate unknown-identity warnings (senpi#3067 L2/L3)
 
 ### What changed

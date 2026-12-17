@@ -1,3 +1,13 @@
+## 2026-12-17 - Provider effort vocabulary (#8840, recorded in #8841)
+### What changed
+- `packages/ai/scripts/models-dev-reasoning-options.ts` and `packages/ai/scripts/openrouter-reasoning-options.ts` keep the provider effort sets separate from persistent reasoning.
+### Why
+The local persistent option does not imply provider support.
+### Why an extension could not handle it
+Model generation runs outside the agent.
+### Expected merge conflict zones
+Provider metadata types.
+
 ## 2026-12-17 - Astra media capabilities (#8834)
 
 ### What changed

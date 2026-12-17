@@ -1,14 +1,20 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.17-4] - 2026-12-17
 
 ### Breaking Changes
 
 ### Added
 
+- Select persistent reasoning on Astra with the thinking selector, `/efforts`, RPC or SDK ([#8840](https://github.com/code-yeongyu/senpi/pull/8840)).
+- Attach audio and video with `read`, `@file` or the `content` option of SDK and RPC prompts. The terminal shows attachment labels ([#8841](https://github.com/code-yeongyu/senpi/pull/8841)).
+- Start and control a private audio session with `RpcClient.realtime` over single-session stdio RPC ([#8842](https://github.com/code-yeongyu/senpi/pull/8842)).
+
 ### Changed
 
 ### Fixed
+
+- A session whose writer was killed while taking or releasing its transcript lock opens again: the lock is now one file holding its owner's record, so it always names an owner that can be checked ([#8844](https://github.com/code-yeongyu/senpi/pull/8844))
 
 ### Removed
 

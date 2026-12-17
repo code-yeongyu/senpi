@@ -1,10 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.17-4] - 2026-12-17
 
 ### Breaking Changes
 
 ### Added
+
+- Agent thinking selections can carry `persistent` ([#8840](https://github.com/code-yeongyu/senpi/pull/8840)).
 
 ### Changed
 

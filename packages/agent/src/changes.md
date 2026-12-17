@@ -1,3 +1,13 @@
+## 2026-12-17 - Persistent selection (#8840)
+### What changed
+- `packages/agent/src/types.ts` accepts persistent thinking.
+### Why
+The agent carries the selection into streaming.
+### Why an extension could not handle it
+The agent owns the public union.
+### Expected merge conflict zones
+ThinkingLevel.
+
 ## 2026-12-17 - Tool media (#8834)
 ### What changed
 - `packages/agent/src/types.ts`, `packages/agent/src/execution/remote-protocol.ts` and `packages/agent/src/harness/compaction/utils.ts` use the shared input union.

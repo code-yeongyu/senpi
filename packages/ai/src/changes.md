@@ -1,3 +1,13 @@
+## 2026-12-17 - Astra effort map (#8840)
+### What changed
+- `packages/ai/src/types.ts` and `packages/ai/src/models.ts` expose persistent for Astra Responses.
+### Why
+Persistent is distinct from off.
+### Why an extension could not handle it
+SDK callers use the shared capability map directly.
+### Expected merge conflict zones
+Thinking levels and inference.
+
 ## 2026-12-17 - Independent media inputs (#8834)
 ### What changed
 - `packages/ai/src/types.ts` adds audio and video to input content. `packages/ai/src/cursor/store-migration.ts` selects only supported modalities.

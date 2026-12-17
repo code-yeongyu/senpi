@@ -1,3 +1,45 @@
+## 2026-12-17 - A killed transcript lock holder never leaves an owner-less lock (senpi#8843)
+
+### What changed
+
+- `packages/coding-agent/src/core/lock-owner.ts`: a transcript lock is one file, `<transcript>.lock`, holding its owner's record. `takeLockSync` / `takeLock` write the record to a private temp file and publish it with `link` (EEXIST on any existing lock, file or directory), falling back to an exclusive create where hard links are missing; on EEXIST they reclaim a lock whose owner is provably gone and publish once more. `releaseLockSync` / `releaseLock` unlink the lock only while it still holds this holder's record. A file lock is reclaimed by moving it aside and removing it only while it is still the judged inode (otherwise it is linked back). Directory locks left by older builds keep the earlier judgment (record beside the directory; owner-less kept unless it predates this boot). `reclaimAbandonedLockSync`, `reclaimAbandonedLock`, `acquireReclaiming` and `ReclaimOption` are gone.
+- `packages/coding-agent/src/core/lock-steps.ts` (new): the protocol's step vocabulary (`Step`, `ask`) and its synchronous and asynchronous performers and drivers, split out of `lock-owner.ts`; a step that throws is thrown back into the protocol so its temp file is still removed.
+- `packages/coding-agent/src/core/session-file-lock.ts`: `lockTranscript` and `withTranscriptLock` both take that lock on the canonical transcript (a new file resolves its parent directory) instead of a proper-lockfile or `mkdir` directory plus a separate owner record.
+- `packages/coding-agent/src/core/file-lock.ts`: `lockSyncOwnerChecked` and `lockSessionStore` no longer take `reclaimAbandoned`; `lockSessionStore` drops the realpath/`target` branch only transcripts used, and `StoreOptions` takes `realpath: false`.
+- `packages/coding-agent/src/core/session-lock-fs.ts`: an owned release no longer removes an owner record (store locks under this policy write none).
+
+### Why
+
+- Taking the lock was two steps (create the directory, then write `<lock>.owner`) and so was release (remove the record, then the directory). A SIGKILL between them left an owner-less directory, which the reclaim keeps on the same boot, so the session refused to open until the lock was removed by hand. Seen about 1 run in 40 downstream after senpi#8827. Publishing the record as the lock itself leaves no instant at which a lock names no one.
+
+### Why an extension could not handle it
+
+- The lock is taken inside session persistence, before any extension hook runs.
+
+### Expected merge conflict zones
+
+- LOW: `lock-owner.ts`, `session-file-lock.ts`, `lockSyncOwnerChecked` / `lockSessionStore` in `file-lock.ts`.
+
+## 2026-12-17 - Prompt attachments (#8841)
+### What changed
+- `packages/coding-agent/src/core/agent-session.ts` constructs media turns. `packages/coding-agent/src/core/client-message-identity.ts`, `packages/coding-agent/src/core/held-inputs.ts` and `packages/coding-agent/src/core/pending-input-session.ts` retain their identities and content.
+### Why
+Edits, holds and retries must keep the original attachments.
+### Why an extension could not handle it
+Only the session controls admission and replay.
+### Expected merge conflict zones
+Input queues, holds and user content assembly.
+
+## 2026-12-17 - Session reasoning (#8840)
+### What changed
+- `packages/coding-agent/src/core/agent-session.ts`, `packages/coding-agent/src/core/sdk.ts`, `packages/coding-agent/src/core/settings-manager.ts`, `packages/coding-agent/src/core/session-thinking-memory.ts` and `packages/coding-agent/src/core/model-config-thinking-schema.ts` retain the persistent selection.
+### Why
+Restore and model switching must honor supported levels.
+### Why an extension could not handle it
+The session clamps and stores the selection.
+### Expected merge conflict zones
+Settings and ordered levels.
+
 ## 2026-12-17 - Media-aware configuration (#8834)
 ### What changed
 - `packages/coding-agent/src/core/model-config-schema.ts`, `packages/coding-agent/src/core/provider-composer.ts` and `packages/coding-agent/src/core/remote-catalog-merge.ts` accept audio.

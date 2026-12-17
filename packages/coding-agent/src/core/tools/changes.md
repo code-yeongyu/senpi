@@ -1,5 +1,15 @@
 # core/tools changes
 
+## 2026-12-17 - Native read results (#8841)
+### What changed
+- `packages/coding-agent/src/core/tools/read-core.ts` uses `packages/coding-agent/src/core/tools/media-file.ts` for typed binary results.
+### Why
+Providers need original bytes for audio and hosted video.
+### Why an extension could not handle it
+The core owns file access checks and decoding.
+### Expected merge conflict zones
+Binary branches in read.
+
 ## 2026-10-13 - edit, write and read refuse a non-regular target instead of blocking on it (senpi#2888)
 
 ### What changed

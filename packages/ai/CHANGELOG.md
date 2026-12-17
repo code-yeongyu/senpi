@@ -1,10 +1,13 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.17-4] - 2026-12-17
 
 ### Breaking Changes
 
 ### Added
+
+- GPT-6.3 Astra and Fast accept `persistent` reasoning on Responses ([#8840](https://github.com/code-yeongyu/senpi/pull/8840)).
+- Stream PCM audio and transcripts with `openRealtimeSession` from `api/openai-realtime` on models that support Realtime ([#8842](https://github.com/code-yeongyu/senpi/pull/8842)).
 
 ### Changed
 
