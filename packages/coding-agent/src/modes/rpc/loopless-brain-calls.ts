@@ -9,6 +9,8 @@ export interface LooplessCallFacts {
 	readonly inlineHtml?: boolean;
 	/** Its model scope (senpi#8624); empty when it has none. */
 	readonly scopedModels?: readonly ScopedModel[];
+	/** This machine's host gate approved the call (R3 `hand_link`): a permission ask about it is answered by that. */
+	readonly hostApproved?: true;
 }
 
 /**

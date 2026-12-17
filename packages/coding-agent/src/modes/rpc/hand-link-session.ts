@@ -16,6 +16,9 @@ import { createHandPacketReader, encodeHandPackets, type HandWirePacket } from "
 import type { LooplessHand } from "./remote-executor-scope.ts";
 import { MAX_RPC_MESSAGE_CHARACTERS } from "./rpc-input-validation.ts";
 import type { ScopeClaim } from "./hand-link-state.ts";
+import type { HandLinkModes } from "./hand-approvals.ts";
+import { createHandLinkGate } from "./hand-link-gate.ts";
+import type { HostApprovalBroker } from "./host-approval-broker.ts";
 
 export interface SessionLinkOptions {
 	readonly hand: Pick<LooplessHand, "openScope" | "loopHooks">;
@@ -23,7 +26,11 @@ export interface SessionLinkOptions {
 	/** Binds a scope a loop-hook call names to this session; `false` when another session holds it. */
 	readonly claimScope: (scope: string) => Promise<ScopeClaim>;
 	readonly sender: string;
+	/** The hosted session this link serves; its `prompt` questions name it. */
+	readonly session: string;
 	readonly generation: number;
+	/** Where this machine asks its owner about a `prompt`-mode call (`host-approval-broker.ts`). */
+	readonly approvals: HostApprovalBroker;
 	readonly report: (message: string) => void;
 }
 
@@ -33,6 +40,8 @@ export interface SessionLink {
 	/** A batch's wire packets, read in full before any is delivered; `undefined` when one does not read. */
 	read(wire: readonly unknown[]): ReferencePacket[] | undefined;
 	deliver(packets: readonly ReferencePacket[]): void;
+	/** The owner's modes from the batch being admitted; every call the link starts from now on is gated by them. */
+	setModes(modes: HandLinkModes): void;
 	/** What the hand queued, up to one record's worth, and whether more is still queued. */
 	answer(): { readonly packets: readonly HandWirePacket[]; readonly more: boolean };
 	/** Aborts the link's running calls, disposes its scopes and closes its transport. */
@@ -87,6 +96,11 @@ export function openSessionLink(options: SessionLinkOptions): SessionLink {
 		},
 		close: () => outbox.clear(),
 	});
+	const approval = createHandLinkGate({
+		session: options.session,
+		generation: options.generation,
+		approvals: options.approvals,
+	});
 	const endpoint = createHandEndpoint({
 		transport,
 		openScope: hand.openScope,
@@ -98,6 +112,7 @@ export function openSessionLink(options: SessionLinkOptions): SessionLink {
 		},
 		authority: { kind: "relayed", peer: options.sender },
 		fence: options.fence,
+		hostGate: approval.gate,
 		report,
 	});
 	const reader = createHandPacketReader();
@@ -114,6 +129,7 @@ export function openSessionLink(options: SessionLinkOptions): SessionLink {
 			}
 			return packets;
 		},
+		setModes: (modes) => approval.setModes(modes),
 		deliver(packets) {
 			for (const packet of packets) transport.message(packet);
 		},
@@ -131,6 +147,7 @@ export function openSessionLink(options: SessionLinkOptions): SessionLink {
 		async close() {
 			await endpoint.close();
 			transport.close();
+			options.approvals.forgetSession(options.session);
 		},
 	};
 }

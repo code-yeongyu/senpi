@@ -1,4 +1,5 @@
 import type { HandWirePacket } from "../hand/hand-packet-codec.ts";
+import type { PendingHostApproval } from "./host-approval-broker.ts";
 import type { RpcUnloadAnswer } from "./rpc-effect-answer-types.ts";
 import type { RpcSubscriptionLimitsEvent } from "./rpc-host-lifecycle-types.ts";
 import type { RpcProtocolInfo } from "./rpc-protocol-info-types.ts";
@@ -58,6 +59,22 @@ export type RpcHostCommandResponse =
 			command: "select_hand";
 			success: true;
 			data: { sessionId: string; selected: string | null };
+	  }
+	| {
+			id?: string;
+			type: "response";
+			command: "host_approval_list";
+			success: true;
+			/** Open questions, oldest first; listing marks this host's owner present to answer. */
+			data: { approvals: readonly PendingHostApproval[] };
+	  }
+	| {
+			id?: string;
+			type: "response";
+			command: "host_approval_answer";
+			success: true;
+			/** False when the question had already ended (answered, timed out, or its call aborted). */
+			data: { answered: boolean };
 	  }
 	| {
 			id?: string;

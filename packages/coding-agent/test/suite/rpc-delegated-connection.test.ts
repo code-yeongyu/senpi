@@ -52,7 +52,8 @@ import {
 // senpi#7862 adds one observe command, list_background, which moves the digest.
 // senpi#8834 adds realtime (drive); the shared host refuses this stdio-only command.
 // senpi#5924 adds hand_link in its own class (R3 tool-relay mode).
-const DIGEST_ON_BASE = "25d1e59c893d995a9df8825ccfdf1aa0ac4dac38005fc10cca40e673612f70c1";
+// The R3 hand_link approvals add host_approval_list and host_approval_answer (connection_local, refused on delegated).
+const DIGEST_ON_BASE = "303157245b77fbf2244c0b57059e8183484dd39006197b0e67708dab11330ff8";
 const FORWARDABLE = [
 	"observe",
 	"drive",

@@ -62,6 +62,7 @@ export {
 	type RemoteExecutor,
 	type RemoteExecutorOptions,
 } from "./execution/remote-executor.ts";
+export type { HostGate, HostGateCall, HostGateRefusal, HostGateVerdict } from "./execution/host-gate.ts";
 export {
 	createHandLedger,
 	type HandAdmission,

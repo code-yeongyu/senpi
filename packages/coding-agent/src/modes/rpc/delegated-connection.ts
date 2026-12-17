@@ -96,6 +96,9 @@ const CONNECTION_LOCAL_REQUIREMENT = {
 	release_recovery: "self",
 	cancel_attempt: "self",
 	reset_stream: "self",
+	// The handler refuses every delegated connection (`host-approval-commands.ts`); the strictest class backs it up.
+	host_approval_list: "device_admin",
+	host_approval_answer: "device_admin",
 } as const satisfies Record<ConnectionLocalType, "self" | Exclude<RpcMethodClass, "connection_local">>;
 
 /** The records a connection may send before its first declaration without making that declaration late. */

@@ -1,9 +1,9 @@
 {
 	"methodClassesVersion": 1,
-	"methodClassesDigest": "25d1e59c893d995a9df8825ccfdf1aa0ac4dac38005fc10cca40e673612f70c1",
+	"methodClassesDigest": "303157245b77fbf2244c0b57059e8183484dd39006197b0e67708dab11330ff8",
 	"sampleId": "00000000-0000-7000-8000-000000000000",
 	"samplePathRoot": "/nonexistent/senpi-rpc-inbound-sample",
-	"methodCount": 144,
+	"methodCount": 146,
 	"methods": [
 		{
 			"method": "abort",
@@ -720,6 +720,26 @@
 				"inputId": "00000000-0000-7000-8000-000000000000",
 				"revision": 1,
 				"text": "Sample held input."
+			}
+		},
+		{
+			"method": "host_approval_answer",
+			"class": "connection_local",
+			"sampleClass": "connection_local",
+			"connectionLocal": true,
+			"sample": {
+				"type": "host_approval_answer",
+				"approvalId": "00000000-0000-7000-8000-000000000000",
+				"decision": "deny"
+			}
+		},
+		{
+			"method": "host_approval_list",
+			"class": "connection_local",
+			"sampleClass": "connection_local",
+			"connectionLocal": true,
+			"sample": {
+				"type": "host_approval_list"
 			}
 		},
 		{

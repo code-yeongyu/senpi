@@ -327,6 +327,11 @@ export interface ExtensionUIContext {
 		 * now would wait for nobody; read it at ask time. Absent or `"present"` otherwise.
 		 */
 		readonly answerer?: "present" | "absent";
+		/**
+		 * The call this UI belongs to was approved by the host's own gate (an R3 `hand_link` call): a permission prompt
+		 * about it is answered by that approval, once, and never asked of anyone.
+		 */
+		readonly hostApproved?: true;
 	};
 	/** Show a selector and return the user's choice. */
 	select(title: string, options: string[], opts?: ExtensionUIDialogOptions): Promise<string | undefined>;

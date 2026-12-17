@@ -10,6 +10,7 @@ import type { JsonValue } from "@earendil-works/pi-ai";
 import type { HandWake } from "../../core/execution/hand-wake-route.ts";
 import type { InlineExtension } from "../../core/extensions/types.ts";
 import type { SettingsManager } from "../../core/settings-manager.ts";
+import type { PermissionPresetName } from "../../core/extensions/builtin/permission-system/types.ts";
 import type { CliRuntimeConfiguration } from "../../main.ts";
 import { createHandFileOps } from "./hand-file-ops.ts";
 import { loadFlock } from "./hand-flock-binding.ts";
@@ -32,6 +33,7 @@ function callFacts(call: HandCall): LooplessCallFacts {
 		...(surface === "terminal" || surface === "app" || surface === "chat" ? { promptSurface: surface } : {}),
 		...(call.inlineHtml === undefined ? {} : { inlineHtml: call.inlineHtml }),
 		...(call.scopedModels === undefined ? {} : { scopedModels: call.scopedModels }),
+		...(call.hostApproved === true ? { hostApproved: true } : {}),
 	};
 }
 
@@ -55,6 +57,8 @@ export interface LooplessHandOptions {
 	startupSettingsManager?: SettingsManager;
 	twoSidedHome?: TwoSidedHome;
 	wakes?: HandWakes;
+	/** The loosest preset every runtime of this hand may run under (see `LooplessRuntimeProfile.presetCeiling`). */
+	presetCeiling?: PermissionPresetName;
 }
 
 /** A hand on loopless runtimes: its scopes for the remote executor, and its loop hooks for a loop that runs elsewhere. */
@@ -131,6 +135,7 @@ export function createLooplessHand(
 		const { wakes } = local;
 		const opened = factory({
 			cwd: scope.root,
+			...(local.presetCeiling === undefined ? {} : { presetCeiling: local.presetCeiling }),
 			...(wakes === undefined ? {} : { wake: (wake: HandWake) => wakes.offer(scope.id, wake) }),
 		});
 		runtimes.set(scope.id, { root: scope.root, runtime: opened });
