@@ -149,6 +149,26 @@ export interface TransformMessagesOptions {
 }
 
 /**
+ * Tool results can carry an already-prefixed `data:<mime>;base64,...` payload even though
+ * `ImageContent.data` is raw base64. Strip only the canonical prefix for the declared MIME
+ * type so serializers never add a second prefix; leave raw and arbitrary payloads untouched.
+ */
+function normalizeToolResultImageData(messages: Message[]): Message[] {
+	return messages.map((msg) => {
+		if (msg.role !== "toolResult") return msg;
+		let changed = false;
+		const content = msg.content.map((block) => {
+			if (block.type !== "image") return block;
+			const prefix = `data:${block.mimeType};base64,`;
+			if (typeof block.data !== "string" || !block.data.startsWith(prefix)) return block;
+			changed = true;
+			return { ...block, data: block.data.slice(prefix.length) };
+		});
+		return changed ? { ...msg, content } : msg;
+	});
+}
+
+/**
  * Normalize tool call ID for cross-provider compatibility.
  * OpenAI Responses API generates IDs that are 450+ chars with special characters like `|`.
  * Anthropic APIs require IDs matching ^[a-zA-Z0-9_-]+$ (max 64 chars).
@@ -164,7 +184,7 @@ export function transformMessages<TApi extends Api>(
 	// Normalize null/undefined content from untyped callers (custom tools, hand-built
 	// histories, old session files) so downstream code can rely on the type contract.
 	const normalizedMessages = messages.map((msg) => (msg.content == null ? { ...msg, content: [] } : msg));
-	const imageAwareMessages = downgradeUnsupportedImages(normalizedMessages, model);
+	const imageAwareMessages = downgradeUnsupportedImages(normalizeToolResultImageData(normalizedMessages), model);
 	const preserveThinking = options.preserveThinking ?? true;
 	const preserveTextSignatures = options.preserveTextSignatures ?? false;
 	const preserveUnsignedThinking = options.preserveUnsignedThinking ?? false;
