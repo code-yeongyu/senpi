@@ -57,7 +57,7 @@ const OWNER_READ_ATTEMPTS = 3;
 /** Consecutive unreadable re-checks after which the watch treats ownership as lost. */
 const OWNER_UNREADABLE_LIMIT = 3;
 
-export class LockedFileStoreReadError extends Error {
+class LockedFileStoreReadError extends Error {
 	readonly code = "store_read_failed" as const;
 	constructor(path: string, cause: unknown) {
 		super(`the store's owner file ${path} could not be read (${String(cause)})`);
@@ -68,7 +68,7 @@ export class LockedFileStoreReadError extends Error {
 /** How often the owner is re-read when no watch event came: a bound for a file system whose watch misses a rename. */
 const OWNER_RECHECK_MS = 2_000;
 
-export class LockedFileStoreWriteError extends Error {
+class LockedFileStoreWriteError extends Error {
 	readonly code = "store_write_refused" as const;
 	constructor(path: string, cause: unknown) {
 		super(`the store file ${path} was not written: its temp file could not be created (${String(cause)})`);
@@ -76,7 +76,7 @@ export class LockedFileStoreWriteError extends Error {
 	}
 }
 
-export class LockedFileStoreCorruptError extends Error {
+class LockedFileStoreCorruptError extends Error {
 	constructor(path: string, reason: string) {
 		super(`the store file ${path} is unreadable: ${reason}`);
 		this.name = "LockedFileStoreCorruptError";
