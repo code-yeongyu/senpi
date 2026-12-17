@@ -5533,6 +5533,12 @@ With images:
 {"type": "prompt", "message": "What's in this image?", "images": [{"type": "image", "data": "base64-encoded-data", "mimeType": "image/png"}]}
 ```
 
+For audio and video, put the original file bytes in `content` as base64 without a data URL prefix. The MIME type must match the part type. The RPC record size limit still applies. A provider that requires hosted video must also support file uploads.
+
+```json
+{"type":"prompt","message":"How does the pitch change?","content":[{"type":"audio","mimeType":"audio/wav","data":"<base64>"}]}
+```
+
 **During streaming**: If the agent is already streaming, you must specify `streamingBehavior` to queue the message. A prompt without it is refused with `errorCode: "streaming"`:
 
 ```json

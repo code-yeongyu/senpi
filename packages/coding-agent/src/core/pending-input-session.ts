@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentMessage, QueuedInputPort } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { PromptMedia } from "./tools/media-file.ts";
 import { SessionPendingInputJournal } from "./pending-input-journal.ts";
 import type { PendingInputProjection } from "./pending-input-projection.ts";
 import { createSessionQueuedInputPort, type SessionQueuedInputPort } from "./pending-input-session-port.ts";
@@ -24,6 +25,7 @@ export interface IdentifiedInput {
 	readonly clientMessageId: string;
 	readonly text: string;
 	readonly images?: readonly ImageContent[];
+	readonly content?: readonly PromptMedia[];
 	readonly mode: PendingInputMode;
 }
 
@@ -185,7 +187,7 @@ export class SessionPendingInputs {
 					clientMessageId: input.clientMessageId,
 					fingerprint: admissionFingerprint(input),
 					text: input.text,
-					attachments: (input.images ?? []).map(attachmentFingerprint),
+					attachments: [...(input.content ?? []), ...(input.images ?? [])].map(attachmentFingerprint),
 					requestedMode: input.mode,
 				});
 			} catch (error) {
@@ -453,11 +455,11 @@ function requeuedInputs(store: PendingInputStore): RequeuedInput[] {
 }
 
 function admissionFingerprint(input: IdentifiedInput): string {
-	const images = (input.images ?? []).map(attachmentFingerprint);
+	const images = [...(input.content ?? []), ...(input.images ?? [])].map(attachmentFingerprint);
 	return sha256(JSON.stringify([input.mode, input.text, images]));
 }
 
-function attachmentFingerprint(image: ImageContent): string {
+function attachmentFingerprint(image: ImageContent | PromptMedia): string {
 	return `${image.mimeType}:${sha256(image.data)}`;
 }
 
