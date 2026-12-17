@@ -1,3 +1,14 @@
+## 2026-12-17 - Media-aware configuration (#8834)
+### What changed
+- `packages/coding-agent/src/core/model-config-schema.ts`, `packages/coding-agent/src/core/provider-composer.ts` and `packages/coding-agent/src/core/remote-catalog-merge.ts` accept audio.
+- `packages/coding-agent/src/core/edited-user-message.ts`, `packages/coding-agent/src/core/environment-context.ts`, `packages/coding-agent/src/core/image-elision-placeholder.ts` and `packages/coding-agent/src/core/messages.ts` preserve non-image media.
+### Why
+- A configured capability must survive validation and prompt editing.
+### Why an extension could not handle it
+- Model validation precedes extension dispatch.
+### Expected merge conflict zones
+- Model schemas and user content transforms.
+
 ## 2026-12-16 - A transcript lock records its owner and is reclaimed once that owner is gone (senpi#8824)
 
 ### What changed

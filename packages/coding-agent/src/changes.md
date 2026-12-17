@@ -1,3 +1,13 @@
+## 2026-12-17 - Micro transport (#8834)
+### What changed
+- `packages/coding-agent/src/experimental/micro/tools.ts` projects tool results to text and images.
+### Why
+- Pico accepts only those blocks.
+### Why an extension could not handle it
+- Micro owns the adapter.
+### Expected merge conflict zones
+- Tool conversion.
+
 ## 2026-12-09 - The package exports the provider request refusal (senpi#8465)
 
 ### What changed

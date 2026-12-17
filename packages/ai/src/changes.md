@@ -1,3 +1,13 @@
+## 2026-12-17 - Independent media inputs (#8834)
+### What changed
+- `packages/ai/src/types.ts` adds audio and video to input content. `packages/ai/src/cursor/store-migration.ts` selects only supported modalities.
+### Why
+- A video should not require image support.
+### Why an extension could not handle it
+- The message union and migration are shared contracts.
+### Expected merge conflict zones
+- User and tool message content.
+
 ## 2026-12-16 - The Devin adapter calls onPayload before it sends (senpi#8465)
 
 ### What changed

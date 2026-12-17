@@ -1,3 +1,21 @@
+## 2026-12-17 - Astra media capabilities (#8834)
+
+### What changed
+
+- `packages/ai/scripts/generate-models.ts` enables audio and video for OpenAI Astra 6.3 before cloning the priority variant. `packages/ai/scripts/model-data.ts` validates audio input.
+
+### Why
+
+- The message transformer uses this metadata to select supported content.
+
+### Why an extension could not handle it
+
+- The generator builds the bundled catalog.
+
+### Expected merge conflict zones
+
+- Input metadata and generated data validation.
+
 ## 2026-12-12 - GPT-6.3 Astra catalog rows (senpi#8564, senpi#8562)
 
 ### What changed

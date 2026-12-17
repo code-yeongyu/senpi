@@ -1,3 +1,13 @@
+## 2026-12-17 - Media estimates (#8834)
+### What changed
+- `packages/ai/src/utils/estimate.ts` counts media and `packages/ai/src/utils/text.ts` projects input for image-only adapters.
+### Why
+- Binary payloads are not prompt text.
+### Why an extension could not handle it
+- Providers share these helpers.
+### Expected merge conflict zones
+- Content unions.
+
 ## 2026-12-15 - Share the replay header grammar with quotation checks (senpi#8682)
 
 ### What changed

@@ -1,10 +1,13 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.17-3] - 2026-12-17
 
 ### Breaking Changes
 
 ### Added
+
+- User messages and tool results accept audio and video blocks. Models that cannot consume a block get a text placeholder ([#8835](https://github.com/code-yeongyu/senpi/pull/8835)).
+- OpenAI GPT-6.3 Astra accepts audio data URLs and hosted video references in Responses requests. Video requires a provider with Files uploads and server-side `video_read` ([#8836](https://github.com/code-yeongyu/senpi/pull/8836)).
 
 ### Changed
 

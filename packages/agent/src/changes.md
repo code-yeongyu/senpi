@@ -1,3 +1,13 @@
+## 2026-12-17 - Tool media (#8834)
+### What changed
+- `packages/agent/src/types.ts`, `packages/agent/src/execution/remote-protocol.ts` and `packages/agent/src/harness/compaction/utils.ts` use the shared input union.
+### Why
+- Results must survive execution before reaching a provider.
+### Why an extension could not handle it
+- The core owns execution types.
+### Expected merge conflict zones
+- Result and summary contracts.
+
 ## 2026-12-16 - Re-land: a run its abort cannot end can be force-settled (senpi#8804)
 
 ### What changed

@@ -1,12 +1,16 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.17-3] - 2026-12-17
 
 ### Breaking Changes
 
 ### Added
 
+- Model definitions and overrides accept audio input ([#8835](https://github.com/code-yeongyu/senpi/pull/8835)).
+
 ### Changed
+
+- `read_video` returns a video block instead of an image carrying a video MIME type ([#8836](https://github.com/code-yeongyu/senpi/pull/8836)).
 
 ### Fixed
 

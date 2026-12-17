@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.17-3] - 2026-12-17
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- Tool results carry audio and video through execution and hooks ([#8835](https://github.com/code-yeongyu/senpi/pull/8835)).
 
 ### Fixed
 

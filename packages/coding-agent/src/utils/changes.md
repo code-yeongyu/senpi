@@ -1,5 +1,15 @@
 # changes
 
+## 2026-12-17 - Image normalization (#8834)
+### What changed
+- `packages/coding-agent/src/utils/tool-result-images.ts` preserves audio and video during image resizing.
+### Why
+- Mixed results may include several media types.
+### Why an extension could not handle it
+- Normalization runs after hooks.
+### Expected merge conflict zones
+- Tool result content.
+
 ## 2026-12-15 - Image sniff open is bounded by the filesystem answer deadline (senpi#6736)
 
 ### What changed

@@ -1,3 +1,31 @@
+## 2026-12-17 - Regenerate the direct OpenAI rows (#8834)
+
+### What changed
+
+- `packages/ai/src/providers/data/openai.json` and `packages/ai/src/providers/data/.manifest.json` reflect the new standard and fast inputs.
+
+### Why
+
+- The offline catalog needs to match the generator.
+
+### Why an extension could not handle it
+
+- The manifest authenticates generated data at build time.
+
+### Expected merge conflict zones
+
+- Regenerate on catalog refresh.
+
+## 2026-12-17 - Faux input (#8834)
+### What changed
+- `packages/ai/src/providers/faux.ts` identifies the media type.
+### Why
+- Tests need to distinguish video from images.
+### Why an extension could not handle it
+- Faux formats its own transcript.
+### Expected merge conflict zones
+- Content formatting.
+
 ## 2026-12-08 - Custom gateways inherit only model-intrinsic catalog compat (senpi#6286 follow-up to #7215)
 
 ### What changed

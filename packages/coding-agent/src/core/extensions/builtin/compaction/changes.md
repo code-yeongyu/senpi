@@ -1,3 +1,13 @@
+## 2026-12-17 - Preserve media during text truncation (#8834)
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction.ts` and `packages/coding-agent/src/core/extensions/builtin/compaction/tool-truncation.ts` retain attachments. `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-convert.ts` omits unsupported media from summary requests.
+### Why
+- Truncating text should not silently discard media from history.
+### Why an extension could not handle it
+- These transforms rebuild the message.
+### Expected merge conflict zones
+- Summary and reduction passes.
+
 ## 2026-12-09 - Compaction requests name their model to before_provider_request (senpi#8465)
 
 ### What changed
