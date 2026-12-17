@@ -222,12 +222,6 @@ export interface ProviderRequestOptions<TModel = Model<Api>> {
 	 */
 	sessionGrants?: readonly string[];
 	/**
-	 * The originating session keeps no transcript (an in-memory session such as a background job). A
-	 * subprocess-backed provider must then leave no session record of its own either (no persisted CLI
-	 * session, no resumable lineage on disk). Other providers ignore it.
-	 */
-	ephemeralSession?: boolean;
-	/**
 	 * Identifies whether the stream belongs to the main agent loop or an auxiliary request.
 	 * An absent value must be treated as auxiliary as a fail-safe.
 	 */

@@ -575,8 +575,6 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 				cwd,
 				// The session's own policy reaches subprocess-backed providers (the Claude lane, senpi#7944).
 				...(sessionGrants === undefined ? {} : { sessionGrants }),
-				// A session that keeps no transcript asks subprocess-backed providers to keep none either (senpi#8850).
-				...(sessionManager.isPersisted() ? {} : { ephemeralSession: true }),
 				serviceTier,
 				timeoutMs,
 				websocketConnectTimeoutMs,

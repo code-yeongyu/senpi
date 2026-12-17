@@ -182,8 +182,6 @@ export function buildAnthropicSubscriptionQueryOptions(input: AnthropicSubscript
 		undefined,
 		claudeAiConnectorsEnabled,
 	);
-	// A session that keeps no transcript leaves no Claude Code session record either (senpi#8850).
-	if (input.streamOptions?.ephemeralSession === true) queryOptions.persistSession = false;
 	if (input.pathToClaudeCodeExecutable) queryOptions.pathToClaudeCodeExecutable = input.pathToClaudeCodeExecutable;
 	if (toolLessRequest) queryOptions.maxTurns = 1;
 	if (strictMcpConfig) queryOptions.extraArgs = { "strict-mcp-config": null };

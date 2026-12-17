@@ -32,7 +32,6 @@ export const WIRE_STREAM_OPTION_KEYS = [
 	"affinitySessionId",
 	"cacheRetention",
 	"deferred",
-	"ephemeralSession",
 	"extraBody",
 	"maxRetries",
 	"maxRetryDelayMs",

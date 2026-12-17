@@ -212,14 +212,8 @@ export function streamAnthropicSubscription(
 					},
 				];
 			};
-			// A session that keeps no transcript has no lineage to resume: it never holds a resident SDK session and
-			// sends each turn as one flattened, non-persisted query (senpi#8850).
-			const ephemeralSession = options?.ephemeralSession === true;
 			const useResidentSession =
-				!ephemeralSession &&
-				options?.streamKind === "main" &&
-				providerSettings.resumeMode !== "off" &&
-				options.sessionId !== undefined;
+				options?.streamKind === "main" && providerSettings.resumeMode !== "off" && options.sessionId !== undefined;
 			const contextTokens = () =>
 				estimateLongContextFallbackTokens(
 					context,
@@ -228,7 +222,7 @@ export function streamAnthropicSubscription(
 				);
 			const outputReserveTokens = options?.maxTokens;
 			const historyTranscript =
-				!useResidentSession && !ephemeralSession && coldSeedReplay === "frames" && framesApply(context)
+				!useResidentSession && coldSeedReplay === "frames" && framesApply(context)
 					? await loadHistoryTranscript()
 					: undefined;
 			const onSeedRejected = (rejection: SeedRejection): void => {
