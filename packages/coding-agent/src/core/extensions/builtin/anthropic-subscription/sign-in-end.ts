@@ -2,7 +2,7 @@ import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "./account-management.ts";
 import { emitProviderAccountSignInEnding } from "./account-events.ts";
 
 /** How long before a sign-in ends that the person is told to sign in again (senpi#5350). */
-export const SIGN_IN_END_WARNING_MS = 3 * 24 * 60 * 60 * 1_000;
+const SIGN_IN_END_WARNING_MS = 3 * 24 * 60 * 60 * 1_000;
 
 const warned = new Set<string>();
 
