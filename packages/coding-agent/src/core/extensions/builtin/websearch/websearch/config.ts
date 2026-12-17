@@ -2,7 +2,7 @@ import { access, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { CONFIG_DIR_NAME } from "../../../../../config.ts";
+import { CONFIG_DIR_NAME, getBrandHomeDir } from "../../../../../config.ts";
 import { isAllowedProviderBaseUrl, isAllowedSearxngBaseUrl } from "./provider-endpoints.ts";
 import type {
 	CodexSearchMode,
@@ -343,7 +343,7 @@ export function websearchConfigPaths(cwd: string, home: string, projectTrusted: 
 	return [
 		...(projectTrusted ? projectWebsearchConfigPaths(cwd) : []),
 		join(home, "websearch.json"),
-		join(home, CONFIG_DIR_NAME, "websearch.json"),
+		join(getBrandHomeDir(home), "websearch.json"),
 		join(home, ".pi", "websearch.json"),
 	].filter((path, index, all) => all.indexOf(path) === index);
 }

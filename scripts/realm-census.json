@@ -3034,6 +3034,10 @@
 			"class": "constant",
 			"reason": "value computed or aliased at load; never written after load"
 		},
+		"packages/coding-agent/src/config.ts#ENV_HOME": {
+			"class": "constant",
+			"reason": "value computed or aliased at load; never written after load"
+		},
 		"packages/coding-agent/src/config.ts#ENV_PREFIX": {
 			"class": "constant",
 			"reason": "value computed or aliased at load; never written after load"
