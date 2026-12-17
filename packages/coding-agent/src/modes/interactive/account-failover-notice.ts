@@ -1,4 +1,7 @@
-import type { ProviderAccountFailoverEvent } from "../../core/extensions/builtin/anthropic-subscription/account-events.ts";
+import type {
+	ProviderAccountFailoverEvent,
+	ProviderAccountSignInEndingEvent,
+} from "../../core/extensions/builtin/anthropic-subscription/account-events.ts";
 
 const ACCOUNT_FAILOVER_REASONS: Partial<Record<ProviderAccountFailoverEvent["reason"], string>> = {
 	auth_error: "its login expired or was refused",
@@ -10,4 +13,9 @@ const ACCOUNT_FAILOVER_REASONS: Partial<Record<ProviderAccountFailoverEvent["rea
 export function formatAccountFailoverNotice(event: ProviderAccountFailoverEvent): string {
 	const why = ACCOUNT_FAILOVER_REASONS[event.reason] ?? "it failed";
 	return `Switched ${event.provider} account ${event.from} -> ${event.to}: ${why}.`;
+}
+
+export function formatSignInEndingNotice(event: ProviderAccountSignInEndingEvent): string {
+	const when = new Date(event.endsAt).toISOString().replace("T", " ").slice(0, 16);
+	return `The ${event.provider} sign-in for account ${event.account} ends at ${when} UTC. Run /login ${event.provider} before then.`;
 }

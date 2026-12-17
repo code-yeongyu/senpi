@@ -13063,6 +13063,10 @@
 		"packages/tui/src/ticker-clock.ts#tickerClock": {
 			"class": "per-copy-safe",
 			"reason": "animation clock of the copy whose components register tickers with it; a split gives each copy its own grid, which only loses the batching of their frames"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/sign-in-end.ts#warned": {
+			"class": "per-copy-safe",
+			"reason": "state keyed by account and sign-in end, written and read by the copy that serves the turn; a split only repeats one warning"
 		}
 	}
 }
