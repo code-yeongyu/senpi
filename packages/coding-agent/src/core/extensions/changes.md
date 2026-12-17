@@ -1,3 +1,13 @@
+## 2026-12-17 - Tool events (#8834)
+### What changed
+- `packages/coding-agent/src/core/extensions/types.ts` shares input and model types with AI.
+### Why
+- Extensions receive the same media as the agent.
+### Why an extension could not handle it
+- This defines the extension contract.
+### Expected merge conflict zones
+- Tool hooks and provider configuration.
+
 ## 2026-12-09 - A before_provider_request handler can refuse the request (senpi#8465)
 
 ### What changed

@@ -1,3 +1,13 @@
+## 2026-12-17 - Media accounting (#8834)
+### What changed
+- `packages/coding-agent/src/core/compaction/compaction.ts` and `packages/coding-agent/src/core/compaction/utils.ts` accept media.
+### Why
+- Summaries need text while estimates include media.
+### Why an extension could not handle it
+- Compaction owns token accounting.
+### Expected merge conflict zones
+- Estimates and text extraction.
+
 ## 2026-12-14 - Separate history and prefix summaries (#8704)
 
 ### What changed

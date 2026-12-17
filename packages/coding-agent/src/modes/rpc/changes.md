@@ -1,3 +1,57 @@
+## 2026-12-17 - A failed move record says on the wire that it is final (#8830)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-move-landed.ts`: `wireAnswer` answers a `failed` record with `final: true`; `statusAnswer` uses it.
+- `packages/coding-agent/src/modes/rpc/session-move-commands.ts`: `wireRecord` (the `prepare` and `cancel` answers) uses `wireAnswer`.
+- `packages/coding-agent/src/modes/rpc/session-move-wire.ts`: `RpcMoveFailed`, the `failed` member of `RpcMoveRecord`, carries `final: true`.
+
+### Why
+
+- Since senpi#6417 every `failed` this engine answers is final: no import of the move lands after it, one still running included. A sender could not tell that from an older engine, so it kept its own copy sealed forever; with the mark it may take the session back.
+
+### Why an extension could not handle it
+
+- The `move_session` answers are written by the RPC host itself; no extension sees or shapes them.
+
+### Expected merge conflict zones
+
+- LOW: fork-only files under `src/modes/rpc/session-move-*`; upstream has no counterpart.
+
+## 2026-12-17 - Private Realtime streams (#8842)
+### What changed
+- `packages/coding-agent/src/modes/rpc/rpc-mode.ts`, `packages/coding-agent/src/modes/rpc/connection-handler.ts` and `packages/coding-agent/src/modes/rpc/realtime.ts` scope audio to one stdio connection.
+- `packages/coding-agent/src/modes/rpc/rpc-client.ts` and `packages/coding-agent/src/modes/rpc/rpc-client-events.ts` expose typed input and events.
+- `packages/coding-agent/src/modes/rpc/rpc-session-command-types.ts`, `packages/coding-agent/src/modes/rpc/rpc-mutation-response-types.ts` and `packages/coding-agent/src/modes/rpc/method-classes-schema-session.ts` define the wire contract.
+- `packages/coding-agent/src/modes/rpc/method-classes.ts` and `packages/coding-agent/src/modes/rpc/method-effects.ts` classify the new command.
+### Why
+Shared session fanout would send audio to unrelated observers.
+### Why an extension could not handle it
+The host owns connection disposal and validates commands before extension dispatch.
+### Expected merge conflict zones
+RPC dispatch, schemas and method classification.
+
+## 2026-12-17 - RPC prompt content (#8841)
+### What changed
+- `packages/coding-agent/src/modes/rpc/rpc-client.ts`, `packages/coding-agent/src/modes/rpc/rpc-session-command-types.ts` and `packages/coding-agent/src/modes/rpc/method-classes-schema-session.ts` expose typed media.
+- `packages/coding-agent/src/modes/rpc/client-input-handler.ts`, `packages/coding-agent/src/modes/rpc/client-admission-intake.ts` and `packages/coding-agent/src/modes/rpc/client-admission-record.ts` forward, fingerprint and restore prompt media.
+### Why
+Two prompts with different files must not share a delivery identity.
+### Why an extension could not handle it
+The RPC host validates and deduplicates input before invoking the agent.
+### Expected merge conflict zones
+Prompt schema, admission and recovery.
+
+## 2026-12-17 - RPC effort (#8840)
+### What changed
+- `packages/coding-agent/src/modes/rpc/method-classes-schema-fields.ts`, `packages/coding-agent/src/modes/rpc/host-handover-parked-open.ts` and `packages/coding-agent/src/modes/rpc/project-setting-policy.ts` accept persistent.
+### Why
+Clients need the same levels as the selector.
+### Why an extension could not handle it
+RPC validates commands before dispatch.
+### Expected merge conflict zones
+RPC field validation.
+
 ## 2026-12-08 - Keep live-child guards stable across Linux clock steps and deduplicate unknown-identity warnings (senpi#3067 L2/L3)
 
 ### What changed

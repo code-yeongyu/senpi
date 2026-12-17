@@ -1,3 +1,23 @@
+## 2026-12-17 - Terminal media labels (#8841)
+### What changed
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/attach-startup.ts` and `packages/coding-agent/src/modes/interactive/record-renderer.ts` send attachments and identify their type in chat.
+### Why
+Media-only messages need a visible label.
+### Why an extension could not handle it
+The terminal owns prompt submission and history rendering.
+### Expected merge conflict zones
+User message rendering and startup arguments.
+
+## 2026-12-17 - Thinking menus (#8840)
+### What changed
+- `packages/coding-agent/src/modes/interactive/components/settings-selector.ts`, `packages/coding-agent/src/modes/interactive/components/thinking-selector.ts` and `packages/coding-agent/src/modes/interactive/theme/theme.ts` display persistent reasoning.
+### Why
+The menu needs a label for the new option.
+### Why an extension could not handle it
+The selectors own these descriptions.
+### Expected merge conflict zones
+Level descriptions and border colors.
+
 ## 2026-12-16 - Tool cards keep their content box across rebuilds and build fallbacks only on failure (senpi#8806)
 
 ### What changed

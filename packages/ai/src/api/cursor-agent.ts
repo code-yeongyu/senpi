@@ -59,6 +59,7 @@ import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
 import { parseJsonWithRepair, parseStreamingJson } from "../utils/json-parse.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
+import { textOrImage } from "../utils/text.ts";
 import { getCurrentSystemPrompt, getCurrentTools } from "../utils/transcript.ts";
 import { deterministicUuid } from "./cursor-agent/deterministic-id.ts";
 import { armExecHeartbeat } from "./cursor-agent/exec-lifecycle.ts";
@@ -3559,7 +3560,7 @@ function buildMcpResultFromToolResult(_mcpCall: CursorMcpCall, toolResult: ToolR
 	if (toolResult.isError) {
 		return buildMcpErrorResult(toolResultToText(toolResult) || "MCP tool failed");
 	}
-	const content = toolResult.content.map((item) => {
+	const content = toolResult.content.map(textOrImage).map((item) => {
 		if (item.type === "image") {
 			return create(McpToolResultContentItemSchema, {
 				content: {
@@ -4137,7 +4138,7 @@ export function buildMcpToolDefinitions(tools: Tool[] | undefined): McpToolDefin
 /** Extract text content from a user message. */
 function extractUserMessageText(msg: Message): string {
 	if (msg.role !== "user") return "";
-	const content = msg.content;
+	const content = typeof msg.content === "string" ? msg.content : msg.content.map(textOrImage);
 	if (typeof content === "string") return content.trim();
 	const text = content
 		.filter((c): c is TextContent => c.type === "text")
@@ -4276,7 +4277,9 @@ function buildRootPromptMessagesJson(
 		if (i === activeUserMessageIndex) break;
 		const msg = messages[i];
 		if (msg.role === "user") {
-			const content = buildCursorRootPromptContent(msg.content);
+			const content = buildCursorRootPromptContent(
+				typeof msg.content === "string" ? msg.content : msg.content.map(textOrImage),
+			);
 			if (content.length === 0) continue;
 			pushJson({ role: "user", content });
 		} else if (msg.role === "assistant") {
@@ -4349,7 +4352,7 @@ function createCursorMcpResult(result: ToolResultMessage) {
 		result: {
 			case: "success",
 			value: create(McpSuccessSchema, {
-				content: result.content.map((item) =>
+				content: result.content.map(textOrImage).map((item) =>
 					item.type === "text"
 						? create(McpToolResultContentItemSchema, {
 								content: { case: "text", value: create(McpTextContentSchema, { text: item.text }) },
@@ -4432,10 +4435,11 @@ function buildConversationTurns(
 			continue;
 		}
 
+		const content = typeof msg.content === "string" ? msg.content : msg.content.map(textOrImage);
 		const userMessage = createCursorUserMessage(
-			msg.content,
+			content,
 			userText,
-			deterministicUuid(`u:${turns.length}:${cursorUserContentKey(msg.content)}`),
+			deterministicUuid(`u:${turns.length}:${cursorUserContentKey(content)}`),
 		);
 		const userMessageBlobId = storeCursorBlob(blobStore, toBinary(UserMessageSchema, userMessage));
 		const stepBlobIds: Uint8Array[] = [];
@@ -4617,7 +4621,10 @@ async function buildGrpcRequest(
 	let userText = "";
 	let hasUserImages = false;
 	if (activeUserMessage) {
-		userContent = activeUserMessage.content;
+		userContent =
+			typeof activeUserMessage.content === "string"
+				? activeUserMessage.content
+				: activeUserMessage.content.map(textOrImage);
 		if (typeof userContent === "string") {
 			userText = userContent.trim();
 		} else {

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { InputContent, TextContent } from "@earendil-works/pi-ai";
 
 export const IMAGE_ELISION_PLACEHOLDER =
 	"[Image elided: an older image was removed to keep the request within the provider's size limit. Re-read the source file if you need to view it again.]";
@@ -24,10 +24,10 @@ export function elidedImageIds(text: string): readonly string[] | undefined {
 
 /** Placeholder ids let the subscription lane's sent-stream digest match a placeholder to the image it replaced (senpi#2768). */
 export function replaceElidedImages(
-	content: readonly (TextContent | ImageContent)[],
+	content: readonly InputContent[],
 	isElided: (blockIndex: number) => boolean,
-): (TextContent | ImageContent)[] {
-	const replaced: (TextContent | ImageContent)[] = [];
+): InputContent[] {
+	const replaced: InputContent[] = [];
 	let pending: string[] = [];
 	const flush = () => {
 		if (pending.length > 0) replaced.push(elisionPlaceholder(pending));

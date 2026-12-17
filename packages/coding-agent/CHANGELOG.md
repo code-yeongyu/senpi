@@ -12,6 +12,66 @@
 
 ### Removed
 
+## [2026.12.17-5] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- `move_session` answers a failed move record with `final: true`, so a sender knows no import of that move can land any more ([#8830](https://github.com/code-yeongyu/senpi/pull/8830))
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-4] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+- Select persistent reasoning on Astra with the thinking selector, `/efforts`, RPC or SDK ([#8840](https://github.com/code-yeongyu/senpi/pull/8840)).
+- Attach audio and video with `read`, `@file` or the `content` option of SDK and RPC prompts. The terminal shows attachment labels ([#8841](https://github.com/code-yeongyu/senpi/pull/8841)).
+- Start and control a private audio session with `RpcClient.realtime` over single-session stdio RPC ([#8842](https://github.com/code-yeongyu/senpi/pull/8842)).
+
+### Changed
+
+### Fixed
+
+- A session whose writer was killed while taking or releasing its transcript lock opens again: the lock is now one file holding its owner's record, so it always names an owner that can be checked ([#8844](https://github.com/code-yeongyu/senpi/pull/8844))
+
+### Removed
+
+## [2026.12.17-3] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+- Model definitions and overrides accept audio input ([#8835](https://github.com/code-yeongyu/senpi/pull/8835)).
+
+### Changed
+
+- `read_video` returns a video block instead of an image carrying a video MIME type ([#8836](https://github.com/code-yeongyu/senpi/pull/8836)).
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-2] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.17] - 2026-12-17
 
 ### Breaking Changes

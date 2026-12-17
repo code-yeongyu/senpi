@@ -1,3 +1,23 @@
+## 2026-12-17 - Media file references (#8841)
+### What changed
+- `packages/coding-agent/src/cli/file-processor.ts` reads audio and video as binary. `packages/coding-agent/src/cli/held-session-attach.ts` carries those parts into an attached session.
+### Why
+UTF-8 replacement corrupts binary inputs.
+### Why an extension could not handle it
+File arguments are processed before extensions receive the turn.
+### Expected merge conflict zones
+File processing and attach startup.
+
+## 2026-12-17 - Persistent CLI option (#8840)
+### What changed
+- `packages/coding-agent/src/cli/args.ts` recognizes persistent.
+### Why
+CLI selection needs the new spelling.
+### Why an extension could not handle it
+Parsing precedes extensions.
+### Expected merge conflict zones
+Argument validation.
+
 ## 2026-12-15 - setupCli awaits the dispatcher step (senpi#8711)
 
 ### What changed

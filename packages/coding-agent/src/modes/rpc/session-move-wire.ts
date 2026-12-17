@@ -196,9 +196,19 @@ export type RpcMoveLanded =
  * beside `accepted` (absent when the record names no landing target).
  */
 export type RpcMoveRecord =
-	| MoveAnswer
+	| Exclude<MoveAnswer, { state: "failed" }>
+	| RpcMoveFailed
 	| (Extract<MoveAnswer, { state: "accepted" }> & RpcMoveLanded)
 	| { state: "ready"; expires_at: string };
+
+/**
+ * A `failed` record as a client hears it. `final`: no import of the move lands after this answer, one still running
+ * included. A commit re-checks the record under its lock right before its stamp and again before its rename, and a
+ * stamp is settled as failed only once no holder can still rename (senpi#6417), so every `failed` this engine answers
+ * is final. A client may then give the session back to its source; one that hears no `final` from an older engine
+ * must not, because that engine's running import may still land.
+ */
+export type RpcMoveFailed = Extract<MoveAnswer, { state: "failed" }> & { final: true };
 
 export type RpcMoveSessionData =
 	| RpcMoveRecord

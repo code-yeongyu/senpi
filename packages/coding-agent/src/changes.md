@@ -1,3 +1,24 @@
+## 2026-12-17 - Startup media and reasoning labels (#8841)
+### What changed
+- `packages/coding-agent/src/main.ts` and `packages/coding-agent/src/modes/print-mode.ts` pass startup attachments into the first prompt.
+- `packages/coding-agent/src/experimental/services/slash-commands-provider.ts` describes the persistent level added in #8840.
+### Why
+Print and interactive sessions need the same initial attachments and reasoning vocabulary.
+### Why an extension could not handle it
+Startup and menu construction are host responsibilities.
+### Expected merge conflict zones
+Startup options, slash command descriptions.
+
+## 2026-12-17 - Micro transport (#8834)
+### What changed
+- `packages/coding-agent/src/experimental/micro/tools.ts` projects tool results to text and images.
+### Why
+- Pico accepts only those blocks.
+### Why an extension could not handle it
+- Micro owns the adapter.
+### Expected merge conflict zones
+- Tool conversion.
+
 ## 2026-12-09 - The package exports the provider request refusal (senpi#8465)
 
 ### What changed

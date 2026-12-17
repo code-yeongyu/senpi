@@ -27,7 +27,7 @@ import { parseStreamingJson } from "../utils/json-parse.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
-import { getSystemMessageText } from "../utils/text.ts";
+import { getSystemMessageText, textOrImage } from "../utils/text.ts";
 import {
 	collapseSystemMessages,
 	getCurrentTools,
@@ -290,7 +290,7 @@ function convertMessages(model: Model<"google-interactions">, context: Transcrip
 			const content =
 				typeof message.content === "string"
 					? [{ type: "text" as const, text: sanitizeSurrogates(message.content) }]
-					: message.content.map(convertContent);
+					: message.content.map((block) => convertContent(textOrImage(block)));
 			if (content.length > 0) steps.push({ type: "user_input", content });
 		} else if (message.role === "assistant") {
 			let signed = false;

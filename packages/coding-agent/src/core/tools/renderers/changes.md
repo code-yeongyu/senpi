@@ -1,5 +1,15 @@
 # core/tools/renderers changes
 
+## 2026-12-17 - Read result type (#8834)
+### What changed
+- `packages/coding-agent/src/core/tools/renderers/read.ts` accepts the shared input union.
+### Why
+- Renderers receive complete tool results.
+### Why an extension could not handle it
+- The builtin renderer owns its parameter type.
+### Expected merge conflict zones
+- Read result formatting.
+
 ## 2026-12-16 - The streaming write card normalizes and styles only the lines a delta changed (senpi#8806)
 
 ### What changed

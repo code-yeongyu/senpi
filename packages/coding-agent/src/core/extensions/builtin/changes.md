@@ -1,3 +1,32 @@
+## 2026-12-17 - Native read_video results (#8834)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/video-in/index.ts` emits a video block.
+
+### Why
+
+- A video attachment must bypass image processing.
+
+### Why an extension could not handle it
+
+- The existing builtin constructs the result.
+
+### Expected merge conflict zones
+
+- Video attachment return type.
+
+## 2026-12-17 - Media in hooks (#8834)
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts` and `packages/coding-agent/src/core/extensions/builtin/ask-user/user-words.ts` read text from mixed content.
+- `packages/coding-agent/src/core/extensions/builtin/hooks/tool-adapter.ts` and `packages/coding-agent/src/core/extensions/builtin/look-at/tool-result-images.ts` preserve media.
+### Why
+- Image descriptions must not replace video.
+### Why an extension could not handle it
+- The builtins themselves transform results.
+### Expected merge conflict zones
+- Hook validation and image selection.
+
 ## 2026-12-14 - moved-path-guard imports the shared networkRoot (senpi#6509)
 
 ### What changed

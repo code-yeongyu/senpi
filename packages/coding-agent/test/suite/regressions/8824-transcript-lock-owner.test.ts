@@ -101,7 +101,7 @@ describe("transcript lock owner (senpi#8824)", () => {
 			const file = await started();
 			const locker = lockingProcess(file, holder);
 			expect(await locker.report()).toBe("held");
-			expect(JSON.parse(readFileSync(`${file}.lock.owner`, "utf8"))).toMatchObject({ pid: locker.child.pid });
+			expect(JSON.parse(readFileSync(`${file}.lock`, "utf8"))).toMatchObject({ pid: locker.child.pid });
 
 			await kill(locker.child);
 			expect(existsSync(`${file}.lock`)).toBe(true);
@@ -186,7 +186,7 @@ describe("transcript lock owner (senpi#8824)", () => {
 		const reports = await Promise.all(racers.map((racer) => racer.report()));
 		expect([...reports].sort()).toEqual(["busy", "held"]);
 		const holder = racers[reports.indexOf("held")];
-		expect(JSON.parse(readFileSync(`${file}.lock.owner`, "utf8"))).toMatchObject({ pid: holder?.child.pid });
+		expect(JSON.parse(readFileSync(`${file}.lock`, "utf8"))).toMatchObject({ pid: holder?.child.pid });
 	});
 
 	it("lets exactly one of two writers in one process take over a dead owner's lock", async () => {

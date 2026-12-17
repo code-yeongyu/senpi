@@ -8,6 +8,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import type { Socket } from "node:net";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { PromptMedia } from "../../core/tools/media-file.ts";
 import type { PromptDisposition, QueuedInputDisposition, SessionStats } from "../../core/agent-session.ts";
 import type { SessionRetryFallbackProfile } from "../../core/agent-session-runtime.ts";
 import type { BashResult } from "../../core/bash-executor.ts";
@@ -125,6 +126,7 @@ export interface ModelInfo {
 }
 
 type PromptOptions = ClientMessageIdentity & {
+	content?: PromptMedia[];
 	images?: ImageContent[];
 	streamingBehavior?: "steer" | "followUp";
 	thinkingLevel?: ThinkingLevel;
@@ -660,6 +662,7 @@ export class RpcClient {
 				message,
 				...clientMessageIdentity(options),
 				...(options.images ? { images: options.images } : {}),
+				...(options.content ? { content: options.content } : {}),
 				...(options.streamingBehavior ? { streamingBehavior: options.streamingBehavior } : {}),
 				...(options.thinkingLevel ? { thinkingLevel: options.thinkingLevel } : {}),
 				...(options.sessionTitlePrompt !== undefined ? { sessionTitlePrompt: options.sessionTitlePrompt } : {}),
@@ -1039,6 +1042,11 @@ export class RpcClient {
 	 */
 	async abortRetry(): Promise<void> {
 		await this.send({ type: "abort_retry" });
+	}
+
+	/** Single-session stdio. Subscribe with onEvent before starting to receive realtime_event frames. */
+	async realtime(input: Extract<RpcCommand, { type: "realtime" }>["input"]): Promise<void> {
+		this.getData(await this.send({ type: "realtime", input }));
 	}
 
 	/**
@@ -1449,6 +1457,7 @@ export class RpcClient {
 			const unsubscribe = this.onEvent((event) => {
 				if (
 					isProviderAccountEvent(event) ||
+					event.type === "realtime_event" ||
 					event.type === "extension_event" ||
 					event.type === "bash_start" ||
 					event.type === "bash_end" ||

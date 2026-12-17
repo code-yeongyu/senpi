@@ -53,6 +53,7 @@ export const admissionCommands = [
 	"set_auto_retry",
 	"abort_retry",
 	"set_retry_fallback",
+	"realtime",
 	"bash",
 	"record_bash_result",
 	"abort_bash",

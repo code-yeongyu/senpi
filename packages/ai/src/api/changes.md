@@ -1,3 +1,53 @@
+## 2026-12-17 - Realtime audio (#8842)
+### What changed
+- `packages/ai/src/api/openai-realtime.ts` negotiates an audio session and streams frames, transcripts and handoffs.
+### Why
+A WebSocket upgrade can succeed before the provider rejects the model.
+### Why an extension could not handle it
+SDK callers need the provider transport without an agent.
+### Expected merge conflict zones
+OpenAI authentication and audio event names.
+
+## 2026-12-17 - Responses effort serialization (#8840)
+### What changed
+- `packages/ai/src/api/openai-responses.ts` and `packages/ai/src/api/openai-responses-shared.ts` map persistent to disabled.
+- `packages/ai/src/api/simple-options.ts`, `packages/ai/src/api/bedrock-converse-stream.ts`, `packages/ai/src/api/google-shared.ts` and `packages/ai/src/api/azure-openai-responses.ts` preserve provider-specific limits.
+### Why
+Only Responses supports the new value.
+### Why an extension could not handle it
+Adapters build requests after extension hooks.
+### Expected merge conflict zones
+Budget clamps and configuration updates.
+
+## 2026-12-17 - Hosted video and audio URLs (#8834)
+
+### What changed
+
+- `packages/ai/src/api/openai-responses.ts` uploads videos with a one-hour expiry and enables server-side reads. `packages/ai/src/api/openai-responses-shared.ts` serializes audio and video in user content, including attachments following function results.
+
+### Why
+
+- The Responses API accepts audio and video references in user messages. Neither belongs in an image block or function output.
+
+### Why an extension could not handle it
+
+- The transport owns the authenticated Files client and the final Responses payload.
+
+### Expected merge conflict zones
+
+- Message serialization, tool assembly and request preparation.
+
+## 2026-12-17 - Media replay (#8834)
+### What changed
+- `packages/ai/src/api/transform-messages.ts` gates each modality. `packages/ai/src/api/anthropic-messages.ts` accepts Kimi video and legacy transcripts.
+- `packages/ai/src/api/bedrock-converse-stream.ts`, `packages/ai/src/api/cursor-agent.ts`, `packages/ai/src/api/cursor-agent/measure.ts`, `packages/ai/src/api/devin-agent/request.ts`, `packages/ai/src/api/google-interactions.ts` and `packages/ai/src/api/openai-responses-shared.ts` handle the wider input union.
+### Why
+- Replaying unsupported media as an image produces invalid requests.
+### Why an extension could not handle it
+- Each adapter owns its wire blocks.
+### Expected merge conflict zones
+- Content conversion and history measurement.
+
 ## 2026-12-16 - Keep foreign reasoning out of Google replies (senpi#8812)
 
 ### What changed

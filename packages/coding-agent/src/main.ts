@@ -37,6 +37,7 @@ import {
 	dispatchScheduleCommand,
 } from "./cli/deferred-commands.ts";
 import { processFileArguments } from "./cli/file-processor.ts";
+import type { PromptMedia } from "./core/tools/media-file.ts";
 import { resolveHelpExtensionFlags } from "./cli/help-extension-flags.ts";
 import { helpFlagsScope, isPlainHelpRequest, resolveHelpProjectTrust } from "./cli/help-fast-path.ts";
 import { writeHelpFlagsCache } from "./cli/help-flags-cache.ts";
@@ -333,19 +334,23 @@ async function prepareInitialMessage(
 ): Promise<{
 	initialMessage?: string;
 	initialImages?: ImageContent[];
+	initialContent?: PromptMedia[];
 	initialTitlePrompt?: string;
 }> {
 	if (parsed.fileArgs.length === 0) {
 		return buildInitialMessage({ parsed, stdinContent });
 	}
 
-	const { text, images } = await processFileArguments(parsed.fileArgs, { autoResizeImages });
-	return buildInitialMessage({
-		parsed,
-		fileText: text,
-		fileImages: images,
-		stdinContent,
-	});
+	const { text, images, content } = await processFileArguments(parsed.fileArgs, { autoResizeImages });
+	return {
+		initialContent: content,
+		...buildInitialMessage({
+			parsed,
+			fileText: text,
+			fileImages: images,
+			stdinContent,
+		}),
+	};
 }
 
 /** Result from resolving a session argument */
@@ -1774,7 +1779,7 @@ export async function main(args: string[], options?: MainOptions) {
 	recordProcessLifetime(agentDir, appMode, { supervised: appMode === "rpc" });
 	time("recordProcessLifetime");
 
-	const { initialMessage, initialImages, initialTitlePrompt } = await prepareInitialMessage(
+	const { initialMessage, initialImages, initialContent, initialTitlePrompt } = await prepareInitialMessage(
 		parsed,
 		settingsManager.getImageAutoResize(),
 		stdinContent,
@@ -1882,6 +1887,7 @@ export async function main(args: string[], options?: MainOptions) {
 			modelFallbackMessage,
 			initialMessage,
 			initialImages,
+			initialContent,
 			initialTitlePrompt,
 			initialMessages: parsed.messages,
 			verbose: parsed.verbose,
@@ -1919,6 +1925,7 @@ export async function main(args: string[], options?: MainOptions) {
 			messages: parsed.messages,
 			initialMessage,
 			initialImages,
+			initialContent,
 		});
 		reportDiagnostics(await collectAuthDiagnostics(services.authStorage, "print mode", { persistSeen: true }));
 		stopChildReaper();

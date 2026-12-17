@@ -12,6 +12,58 @@
 
 ### Removed
 
+## [2026.12.17-5] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-4] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+- Agent thinking selections can carry `persistent` ([#8840](https://github.com/code-yeongyu/senpi/pull/8840)).
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-3] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Tool results carry audio and video through execution and hooks ([#8835](https://github.com/code-yeongyu/senpi/pull/8835)).
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-2] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.17] - 2026-12-17
 
 ### Breaking Changes
