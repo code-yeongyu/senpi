@@ -12,6 +12,7 @@ import {
 	stripTurnRetrySuppressionPrefix,
 } from "@earendil-works/pi-ai";
 import type { AgentSessionRuntime } from "../core/agent-session-runtime.ts";
+import type { PromptMedia } from "../core/tools/media-file.ts";
 import {
 	describeExtensionError,
 	displayDebugLogPath,
@@ -36,6 +37,7 @@ export interface PrintModeOptions {
 	initialMessage?: string;
 	/** Images to attach to the initial message */
 	initialImages?: ImageContent[];
+	initialContent?: PromptMedia[];
 }
 
 /**
@@ -180,7 +182,11 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		await rebindSession();
 
 		if (initialMessage) {
-			await session.prompt(initialMessage, { images: initialImages, sessionTitlePrompt: false });
+			await session.prompt(initialMessage, {
+				images: initialImages,
+				content: options.initialContent,
+				sessionTitlePrompt: false,
+			});
 		}
 
 		for (const message of messages) {

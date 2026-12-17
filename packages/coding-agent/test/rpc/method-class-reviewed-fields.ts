@@ -43,6 +43,7 @@ export const REVIEWED_FIELDS = {
 			"chainCount",
 			"clientMessageId",
 			"clientTurnId",
+			"content",
 			"expandPromptTemplates",
 			"expectedLeafId",
 			"expectedTurnId",

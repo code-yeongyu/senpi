@@ -16,7 +16,8 @@ import {
 	legacyProviderIdRejection,
 	modelsAreEqual,
 } from "@earendil-works/pi-ai";
-import type { AssistantMessage, ImageContent, Message, Model, TextContent, Usage } from "@earendil-works/pi-ai/compat";
+import type { AssistantMessage, ImageContent, Message, Model, Usage } from "@earendil-works/pi-ai/compat";
+import type { PromptMedia } from "../../core/tools/media-file.ts";
 import type {
 	AutocompleteItem,
 	AutocompleteProvider,
@@ -299,6 +300,7 @@ import type { TranscriptRunSource, TranscriptSegment } from "./components/transc
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
+import { mentionedMedia } from "../../cli/file-processor.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
 import { insertProgrammaticComposerInput, observeComposerActivity } from "./composer-user-activity.ts";
 import { expandEditorSubmission, expandSubmittedText, transferEditorContent } from "./editor-paste-transfer.ts";
@@ -1080,6 +1082,7 @@ export interface InteractiveModeOptions {
 	initialMessage?: string;
 	/** Images to attach to the initial message */
 	initialImages?: ImageContent[];
+	initialContent?: PromptMedia[];
 	initialTitlePrompt?: string;
 	/** Additional messages to send after the initial message */
 	initialMessages?: string[];
@@ -2174,6 +2177,7 @@ export class InteractiveMode {
 			modelFallbackMessage,
 			initialMessage,
 			initialImages,
+			initialContent,
 			initialMessages,
 			initialTitlePrompt,
 		} = this.options;
@@ -2246,6 +2250,7 @@ export class InteractiveMode {
 			try {
 				await this.session.prompt(initialMessage, {
 					images: initialImages,
+					content: initialContent,
 					sessionTitlePrompt: initialTitlePrompt ?? false,
 				});
 			} catch (error: unknown) {
@@ -2269,7 +2274,11 @@ export class InteractiveMode {
 		while (true) {
 			const userInput = await this.getUserInput();
 			try {
-				await this.session.prompt(userInput.text, this.buildMainLoopPromptOptions(userInput));
+				const content = await mentionedMedia(userInput.text, this.sessionManager.getCwd());
+				await this.session.prompt(userInput.text, {
+					...this.buildMainLoopPromptOptions(userInput),
+					...(content.length ? { content } : {}),
+				});
 			} catch (error: unknown) {
 				this.optimisticUserEchoes.reject(userInput.pendingEchoId);
 				this.clearStatusIndicator("working");
@@ -6551,11 +6560,12 @@ export class InteractiveMode {
 	/** Extract text content from a user message */
 	private getUserMessageText(message: Message): string {
 		if (message.role !== "user") return "";
-		const textBlocks: TextContent[] =
-			typeof message.content === "string"
-				? [{ type: "text", text: message.content }]
-				: message.content.filter((content): content is TextContent => content.type === "text");
-		return textBlocks.map((content) => content.text).join("");
+		if (typeof message.content === "string") return message.content;
+		return message.content
+			.map((part) =>
+				part.type === "text" ? part.text : part.type === "image" ? "" : `\n[${part.type}: ${part.mimeType}]`,
+			)
+			.join("");
 	}
 
 	/** Show a managed-tool status update in the chat. */

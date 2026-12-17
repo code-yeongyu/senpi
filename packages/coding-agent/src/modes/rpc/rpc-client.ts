@@ -8,6 +8,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import type { Socket } from "node:net";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { PromptMedia } from "../../core/tools/media-file.ts";
 import type { PromptDisposition, QueuedInputDisposition, SessionStats } from "../../core/agent-session.ts";
 import type { SessionRetryFallbackProfile } from "../../core/agent-session-runtime.ts";
 import type { BashResult } from "../../core/bash-executor.ts";
@@ -125,6 +126,7 @@ export interface ModelInfo {
 }
 
 type PromptOptions = ClientMessageIdentity & {
+	content?: PromptMedia[];
 	images?: ImageContent[];
 	streamingBehavior?: "steer" | "followUp";
 	thinkingLevel?: ThinkingLevel;
@@ -660,6 +662,7 @@ export class RpcClient {
 				message,
 				...clientMessageIdentity(options),
 				...(options.images ? { images: options.images } : {}),
+				...(options.content ? { content: options.content } : {}),
 				...(options.streamingBehavior ? { streamingBehavior: options.streamingBehavior } : {}),
 				...(options.thinkingLevel ? { thinkingLevel: options.thinkingLevel } : {}),
 				...(options.sessionTitlePrompt !== undefined ? { sessionTitlePrompt: options.sessionTitlePrompt } : {}),

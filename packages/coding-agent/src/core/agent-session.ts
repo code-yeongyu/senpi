@@ -65,11 +65,11 @@ import type {
 	AuthResult,
 	Context,
 	ImageContent,
+	InputContent,
 	Message,
 	Model,
 	ProviderHeaders,
 	SimpleStreamOptions,
-	TextContent,
 	ToolResultMessage,
 	Usage,
 	UserMessage,
@@ -587,6 +587,7 @@ import {
 import { commandShapedName, findUnknownCommand } from "./unknown-command.ts";
 import { addUsageToTotals, combineUsage, createUsageTotals } from "./usage-totals.ts";
 import { joinUserTextBlocks, keepsTextBlocksVerbatim, userMessageText, userTextContent } from "./user-text-blocks.ts";
+import type { PromptMedia } from "./tools/media-file.ts";
 import {
 	findLatestResponse,
 	getBranchSelection,
@@ -1408,6 +1409,7 @@ export interface HumanInputAdmittedEvent {
 
 /** Options accepted by the queued-input entry points `steer()` and `followUp()`. */
 export interface QueuedInputOptions extends ClientMessageIdentity {
+	content?: PromptMedia[];
 	/** Metadata persisted on the delivered user message (senpi#3888: an ask-user answer's origin). */
 	details?: UserMessage["details"];
 	/**
@@ -1437,6 +1439,8 @@ export interface QueuedInputOptions extends ClientMessageIdentity {
 type QueuedInputEventId = { readonly inputId?: string | undefined };
 
 export interface PromptOptions extends ClientMessageIdentity {
+	/** Native audio and video parts appended to the prompt. */
+	content?: PromptMedia[];
 	/** Metadata persisted on the delivered user message (senpi#3888: an ask-user answer's origin). */
 	details?: UserMessage["details"];
 	/** Internal: this input was already reported to `onHumanInputAdmitted` by the caller, so it is not reported again. */
@@ -1756,7 +1760,7 @@ export class AgentSession {
 	private _deliveredHeldInputIds: string[] = [];
 	private _heldCommandRun: Promise<void> | undefined;
 	/** Held person input is captured synchronously but its skills are read asynchronously, so it waits here as a promise. */
-	private readonly _releaseExtras: (CustomMessage | Promise<CustomMessage>)[] = [];
+	private readonly _releaseExtras: (CustomMessage | Promise<CustomMessage | UserMessage>)[] = [];
 	private _releaseExtrasGeneration = 0;
 	private _engineTurnPauseRecorded = false;
 	// The pause warning is shown once per pause: a stream of refused events would otherwise add one line each (senpi#2537).
@@ -4176,6 +4180,7 @@ export class AgentSession {
 									typeof userMessage.content === "string"
 										? undefined
 										: userMessage.content.filter((part) => part.type === "image"),
+								content: typeof userMessage.content === "string" ? undefined : userMessage.content.filter(part => part.type === "audio" || part.type === "video"),
 								mode: "steer" as const,
 								enqueueOrder: this.reserveQueuedInputOrder(),
 								...(source === undefined ? {} : { source }),
@@ -7078,6 +7083,7 @@ export class AgentSession {
 			revision: 0,
 			text,
 			...(images === undefined || images.length === 0 ? {} : { images }),
+			...(options?.content?.length ? {content: options.content} : {}),
 			...((options?.expandPromptTemplates ?? true) ? { prepare: true as const } : {}),
 			...(options?.details === undefined ? {} : { details: options.details }),
 		});
@@ -7091,6 +7097,7 @@ export class AgentSession {
 			revision: 0,
 			text,
 			...(images === undefined || images.length === 0 ? {} : { images }),
+			...(options.content?.length ? {content: options.content} : {}),
 			...(options.details === undefined ? {} : { details: options.details }),
 		});
 	}
@@ -7258,7 +7265,7 @@ export class AgentSession {
 		let messages: AgentMessage[] | undefined;
 		let titlePrompt: string | undefined;
 		let consumedNextTurnMessages: CustomMessage[] | undefined;
-		let consumedReleaseExtras: (CustomMessage | Promise<CustomMessage>)[] | undefined;
+		let consumedReleaseExtras: (CustomMessage | Promise<CustomMessage | UserMessage>)[] | undefined;
 		let inputId: string | undefined;
 		let pendingCommandInvocation: CommandInvocation | undefined;
 		const emitPendingCommandInvocation = (): void => {
@@ -7294,7 +7301,7 @@ export class AgentSession {
 				isManualContinueSubmission({
 					text,
 					hasMessages: this.agent.state.messages.length > 0,
-					hasImages: (options?.images?.length ?? 0) > 0,
+					hasImages: Boolean(options?.images?.length || options?.content?.length),
 				})
 			) {
 				// Report acceptance once the runtime took the continuation - its turn started (as
@@ -7561,7 +7568,8 @@ export class AgentSession {
 				messages.push(...prepared.flatMap((result) => (result.status === "fulfilled" ? [result.value] : [])));
 			}
 			messages.push(...turnInput);
-			const userContent: (TextContent | ImageContent)[] = userTextContent(expandedText, options?.textBlocks);
+			const userContent: InputContent[] = userTextContent(expandedText, options?.textBlocks);
+			if (options?.content) userContent.push(...options.content);
 			if (currentImages) {
 				userContent.push(...currentImages);
 			}
@@ -8133,7 +8141,7 @@ export class AgentSession {
 			return;
 		}
 		await this._pendingInputs.admit(
-			{ clientMessageId, text: input.text, ...(input.images ? { images: input.images } : {}), mode: input.mode },
+			{ clientMessageId, text: input.text, ...(input.images ? { images: input.images } : {}), content: input.content, mode: input.mode },
 			(queuedId) => this._enqueuePreparedInput({ ...sourced, queuedId }),
 			refusal,
 		);
@@ -8162,6 +8170,7 @@ export class AgentSession {
 			...clientMessageIdentity(input),
 			text: input.text,
 			images: input.images,
+			...(input.content?.length ? { content: input.content } : {}),
 			mode: input.mode,
 			enqueueOrder,
 			...(input.source === undefined ? {} : { source: input.source }),
@@ -8176,8 +8185,9 @@ export class AgentSession {
 			mode: input.mode,
 			count: queue.length,
 		});
-		const content: (TextContent | ImageContent)[] = [
+		const content: InputContent[] = [
 			...userTextContent(input.text, input.textBlocks),
+			...(input.content ?? []),
 			...(input.images ?? []),
 		];
 		const message: AgentMessage = {
@@ -9240,7 +9250,7 @@ export class AgentSession {
 		const hasMessages = this.agent.state.messages.length > 0;
 		for (const input of this._heldInputs.pending()) {
 			if (input.prepare !== true) continue;
-			const hasImages = (input.images?.length ?? 0) > 0;
+			const hasImages = Boolean(input.images?.length || input.content?.length);
 			if (this._isExtensionCommandText(input.text)) commands.push(input);
 			else if (isManualContinueSubmission({ text: input.text, hasMessages, hasImages }))
 				continues.add(input.inputId);
@@ -9259,17 +9269,22 @@ export class AgentSession {
 		return expandPromptTemplateWithMetadata(await this._expandSkillCommand(input.text), [...this.promptTemplates]).text;
 	}
 
-	private _takeHeldInputs(): { messages: Promise<CustomMessage>[]; commands: Promise<void> | undefined } {
+	private _takeHeldInputs(): { messages: Promise<CustomMessage | UserMessage>[]; commands: Promise<void> | undefined } {
 		const { run, continues } = this._takeHeldCommands();
 		const pending = this._heldInputs.pending();
 		// Consumed at settlement only if the releasing turn was delivered; a "." rides that turn without a message.
 		this._deliveredHeldInputIds.push(...pending.map((input) => input.inputId));
 		const messages = pending
 			.filter((input) => !continues.has(input.inputId))
-			.map((input): Promise<CustomMessage> => {
+			.map((input): Promise<CustomMessage | UserMessage> => {
 				const timestamp = Date.now();
 				const message = this._preparedHeldText(input).then(
-					(text): CustomMessage => ({
+					(text): CustomMessage | UserMessage => input.content?.length ? {
+						role: "user",
+						content: [{type:"text",text}, ...input.content, ...(input.images ?? [])],
+						details: input.details,
+						timestamp,
+					} : ({
 						role: "custom",
 						customType: HELD_INPUT_ENTRY,
 						content: input.images === undefined ? text : [{ type: "text", text }, ...input.images],
@@ -9854,7 +9869,7 @@ export class AgentSession {
 	 * @param options.ahead If the message is queued, it goes ahead of the input already waiting (senpi#3785).
 	 */
 	async sendUserMessage(
-		content: string | (TextContent | ImageContent)[],
+		content: string | InputContent[],
 		options?: {
 			deliverAs?: "steer" | "followUp";
 			expandPromptTemplates?: boolean;
@@ -9865,6 +9880,10 @@ export class AgentSession {
 		inputOrigin: InputOrigin = "extension",
 	): Promise<void> {
 		if (this._engineTurnHold.held && inputOrigin !== "person") {
+			if (typeof content !== "string" && !content.every(part => part.type === "text" || part.type === "image")) {
+				deferredTurnClaim?.resolve("finished-without-start");
+				throw new Error("Cannot deliver extension media during a turn hold. Retry after resume.");
+			}
 			await this.sendCustomMessage(
 				{
 					customType: "extension-user-message",
@@ -9891,6 +9910,7 @@ export class AgentSession {
 		// try below, so resolve the deferred-turn claim first to keep agent_idle reachable.
 		let text: string;
 		let images: ImageContent[] | undefined;
+		const media: PromptMedia[] = [];
 		let textBlocks: string[] | undefined;
 
 		try {
@@ -9902,8 +9922,10 @@ export class AgentSession {
 				for (const part of content) {
 					if (part.type === "text") {
 						textParts.push(part.text);
-					} else {
+					} else if (part.type === "image") {
 						images.push(part);
+					} else {
+						media.push(part);
 					}
 				}
 				text = joinUserTextBlocks(textParts);
@@ -9919,7 +9941,7 @@ export class AgentSession {
 		if (this._sizesOnlyStartup) {
 			// Size inspection makes no model call (#3483): queue the input instead of starting a turn.
 			try {
-				await this._queueFollowUp(text, images, { textBlocks, details: options?.details });
+				await this._queueFollowUp(text, images, { content: media, textBlocks, details: options?.details });
 			} finally {
 				deferredTurnClaim?.resolve("finished-without-start");
 				resolveBindingPromptReadiness?.();
@@ -9938,6 +9960,7 @@ export class AgentSession {
 				streamingBehavior: options?.deliverAs,
 				...(options?.ahead ? { ahead: true } : {}),
 				images,
+				content: media,
 				textBlocks,
 				details: options?.details,
 				source: "extension",
@@ -9959,7 +9982,7 @@ export class AgentSession {
 			// Extension bindings invoke this method fire-and-forget, so a rejection
 			// before prompt() accepted the message must not silently drop it.
 			if (disposition === undefined) {
-				const retained = { textBlocks, ...(options?.ahead ? { ahead: true } : {}) };
+				const retained = { content: media, textBlocks, ...(options?.ahead ? { ahead: true } : {}) };
 				if (options?.deliverAs === "steer") {
 					await this._queueSteer(text, images, {
 						...retained,
@@ -10136,7 +10159,7 @@ export class AgentSession {
 							...userTextContent(nextText),
 							...(typeof message.content === "string"
 								? []
-								: message.content.filter((part) => part.type === "image")),
+								: message.content.filter((part) => part.type !== "text")),
 						],
 					};
 		const deferredIndex = message === undefined ? -1 : deferred.indexOf(message);
