@@ -303,12 +303,20 @@ export class McpService {
 	/**
 	 * The config the shared connections follow: `preferred` (the attaching session's) plus every server another live
 	 * session declares and `preferred` does not, so a peer's attach never tears down a server a live session still
-	 * uses (senpi#2597). A name both declare follows `preferred`, as connections are one per server name.
+	 * uses (senpi#2597). A name both declare follows `preferred`, as connections are one per server name — except a
+	 * non-enabled entry in `preferred` (such as an untrusted peer's `{ state: "untrusted" }` stub, senpi#6302 / #8334)
+	 * never shadows an enabled server declared by another live binding; per-session isolation stays enforced by
+	 * `offersConnection()` and `admitProjectServer()`.
 	 */
 	#effectiveConfig(preferred: ResolvedMcpConfig): ResolvedMcpConfig {
 		const servers = { ...preferred.servers };
 		for (const binding of this.#liveBindings()) {
-			for (const [name, server] of Object.entries(binding.config.servers)) servers[name] ??= server;
+			for (const [name, server] of Object.entries(binding.config.servers)) {
+				const current = servers[name];
+				if (current === undefined || (current.state !== "enabled" && server.state === "enabled")) {
+					servers[name] = server;
+				}
+			}
 		}
 		return { ...preferred, servers };
 	}
