@@ -5751,6 +5751,10 @@
 			"class": "constant",
 			"reason": "lookup collection filled at load; never written after load"
 		},
+		"packages/coding-agent/src/core/extensions/builtin/rules/rules/constants.ts#OVERRIDDEN_SINGLE_FILES": {
+			"class": "constant",
+			"reason": "lookup collection filled at load; never written after load"
+		},
 		"packages/coding-agent/src/core/extensions/builtin/rules/rules/constants.ts#PROJECT_MARKERS": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
