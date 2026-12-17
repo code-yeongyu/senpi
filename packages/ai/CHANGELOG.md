@@ -1,10 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.17-10] - 2026-12-17
 
 ### Breaking Changes
 
 ### Added
+
+- `errorCause` `model_config` carries `poolEmpty: true` when a proxy answers `unknown provider for model` ([#8865](https://github.com/code-yeongyu/senpi/pull/8865))
 
 ### Changed
 

@@ -1,3 +1,21 @@
+## 2026-12-18 - The proxy's "unknown provider for model" marks poolEmpty (senpi#8865)
+
+### What changed
+
+- `packages/ai/src/utils/provider-error.ts`: `sanitizeProviderErrorMessage` adds `poolEmpty: true` to the `model_config` cause when the raw body says `unknown provider for model`. Every other model configuration wording keeps the plain cause.
+
+### Why
+
+- That wording is CLIProxyAPI's empty-pool answer, which clears on its own within seconds; other wordings mean the route really does not serve the model (omo#17080).
+
+### Why an extension could not handle it
+
+- Classification happens on the raw body, which only this choke point sees before redaction.
+
+### Expected merge conflict zones
+
+- LOW: the `errorCause` assignment in `sanitizeProviderErrorMessage`.
+
 ## 2026-12-17 - Media estimates (#8834)
 ### What changed
 - `packages/ai/src/utils/estimate.ts` counts media and `packages/ai/src/utils/text.ts` projects input for image-only adapters.

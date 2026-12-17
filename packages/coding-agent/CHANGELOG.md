@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.17-10] - 2026-12-17
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- With `retry.modelConfigFallback` on, a proxy's momentary "unknown provider for model" now gets one same-model retry before the session hops to the next fallback model ([#8865](https://github.com/code-yeongyu/senpi/pull/8865))
 
 ### Removed
 

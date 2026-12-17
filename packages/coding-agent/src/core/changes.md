@@ -1,3 +1,21 @@
+## 2026-12-18 - One same-model retry for a proxy's empty pool before the model-config hop (senpi#8865)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: in `_handleRetryableError`'s hard-error branch, a `model_config` failure marked `poolEmpty` retries the same model once per model per turn (`_modelPoolRetried`, cleared wherever `_fallbackTurnFailures` resets) with the profile's normal backoff, before the `retry.modelConfigFallback` hop. A second identical answer hops as before.
+
+### Why
+
+- With `retry.modelConfigFallback` on (omo task children, omo#10832), a momentary empty pool on the proxy exhausted a whole designated chain in about three seconds, because every rung on that proxy answered the same way at the same instant (omo#17080).
+
+### Why an extension could not handle it
+
+- The retry-versus-hop decision and its backoff are owned by the session's retry loop; an extension cannot re-send a failed turn on the same model before the core hops.
+
+### Expected merge conflict zones
+
+- MEDIUM: the hard-error branch of `_handleRetryableError` and the four `_fallbackTurnFailures` reset sites in `agent-session.ts`.
+
 ## 2026-12-17 - Ephemeral sessions are signalled to providers (senpi#8850)
 
 ### What changed

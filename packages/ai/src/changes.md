@@ -1,3 +1,21 @@
+## 2026-12-18 - A model_config cause can mark a proxy's empty credential pool (senpi#8865)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `AssistantMessage.errorCause` `model_config` accepts an optional `poolEmpty: true`.
+
+### Why
+
+- A proxy (CLIProxyAPI) answers `unknown provider for model <id>` when its credential pool momentarily has nobody for a model it still lists. The session needs that distinction on the typed cause, because the redacted text is never re-tested (omo#17080).
+
+### Why an extension could not handle it
+
+- The cause is set by the provider stream before any extension sees the message, and the retry decision that reads it lives in the session core.
+
+### Expected merge conflict zones
+
+- LOW: one optional field on the `errorCause` union in `types.ts`.
+
 ## 2026-12-17 - `ephemeralSession` request option (senpi#8850)
 
 ### What changed
