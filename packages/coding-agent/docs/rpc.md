@@ -6600,6 +6600,38 @@ Response:
 {"type": "response", "command": "abort_retry", "success": true}
 ```
 
+#### realtime
+
+Use a dedicated `--mode rpc` process with an OpenAI Responses model selected.
+Check `get_protocol_info` for `realtime_audio`. Shared hosts refuse this command
+because their session events can reach other attached clients.
+
+```jsonl
+{"type":"realtime","id":"1","input":{"type":"start","manualTurn":true}}
+{"type":"realtime","id":"2","input":{"type":"audio","data":"AAA="}}
+{"type":"realtime","id":"3","input":{"type":"commit"}}
+{"type":"realtime","id":"4","input":{"type":"respond"}}
+```
+
+Wait for `start` to succeed before sending frames. It waits for `session.updated`.
+The provider supplies the URL and credentials. `start` defaults to the selected
+model and accepts `model`, `voice`, `instructions` and `transcriptionModel`.
+A model listed for Responses may reject Realtime with `invalid_model`. There is
+no automatic fallback. To use a different model, name it in `start`.
+
+Send base64 PCM16 little-endian mono at 24 kHz. The example shows a single
+sample; send at least 100 ms before committing. By default server voice
+detection handles turns. Use `manualTurn` for explicit `commit` and `respond`.
+Other inputs include `clear`, `cancel`, `text` (`text`, optional `role`),
+`handoff` (`handoffId`, `text`), `function_output` (`callId`, `text`) and `close`.
+
+In the SDK, subscribe with `client.onEvent` before calling
+`await client.realtime({type: "start"})`. Each `realtime_event` carries an
+`event` such as `{"type":"audio","data":"AQI=","sampleRate":24000,"channels":1}`.
+Transcript events carry `text` (`input_delta`, `input_done`, `output_delta`,
+`output_done`). The stream ends on `close`, connection disposal or session
+replacement. Audio is not appended to the agent transcript.
+
 #### set_retry_fallback
 
 A single-session `--mode rpc` process has no `open_session`. A caller that spawns one process per session (e.g. a task

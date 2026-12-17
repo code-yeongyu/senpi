@@ -148,6 +148,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime, toolRuntime?:
 	const handler = createRpcConnectionHandler(runtimeHost, sink, {
 		capabilities,
 		retryFallbackCommand: true,
+		realtimeAudio: true,
 		...(toolRuntime === undefined ? {} : { toolRuntime }),
 	});
 	ClientAdmissions.sealQueuedOnReplace(runtimeHost);

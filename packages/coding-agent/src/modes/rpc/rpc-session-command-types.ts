@@ -1,5 +1,6 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { RealtimeInput } from "@earendil-works/pi-ai/api/openai-realtime";
 import type { PromptMedia } from "../../core/tools/media-file.ts";
 
 import type { SessionRetryFallbackProfile } from "../../core/agent-session-runtime.ts";
@@ -252,6 +253,21 @@ export type RpcSessionCommand =
 	| { id?: string; type: "set_auto_retry"; enabled: boolean }
 	| { id?: string; type: "abort_retry" }
 	| { id?: string; type: "set_retry_fallback"; retryFallback: SessionRetryFallbackProfile }
+	| {
+			id?: string;
+			type: "realtime";
+			input:
+				| {
+						type: "start";
+						model?: string;
+						instructions?: string;
+						voice?: string;
+						manualTurn?: boolean;
+						transcriptionModel?: string;
+				  }
+				| RealtimeInput
+				| { type: "close" };
+	  }
 
 	// Bash
 	| {
