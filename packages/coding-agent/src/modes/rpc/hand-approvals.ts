@@ -23,7 +23,7 @@ export type HandLinkModes = Readonly<Record<HandLinkFamily, HandLinkMode>>;
 export type CallFamily = HandLinkFamily | "read";
 
 /** The stamp version this engine reads; any other is denied whole. */
-export const HOST_APPROVALS_VERSION = 1;
+const HOST_APPROVALS_VERSION = 1;
 
 const MODES: ReadonlySet<string> = new Set(["deny", "prompt", "allow"]);
 const isMode = (value: unknown): value is HandLinkMode => typeof value === "string" && MODES.has(value);

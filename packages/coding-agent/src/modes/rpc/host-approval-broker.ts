@@ -14,9 +14,9 @@ import { randomUUID } from "node:crypto";
 import type { HostGateVerdict } from "@earendil-works/pi-agent-core";
 import type { HandLinkFamily } from "./hand-approvals.ts";
 
-export const HOST_APPROVAL_TIMEOUT_MS = 120_000;
+const HOST_APPROVAL_TIMEOUT_MS = 120_000;
 /** How recently a local answerer must have listed the questions for a new one to be asked rather than refused. */
-export const HOST_APPROVAL_PRESENCE_MS = 15_000;
+const HOST_APPROVAL_PRESENCE_MS = 15_000;
 
 export type HostApprovalDecision = "once" | "session" | "deny";
 
