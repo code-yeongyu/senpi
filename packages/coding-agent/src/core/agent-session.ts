@@ -1590,7 +1590,7 @@ function isSameOverflowSource(
 // ============================================================================
 
 /** Thinking levels including native max (Opus 4.6 legacy / Opus 4.7 native). */
-const THINKING_LEVELS_WITH_MAX: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const THINKING_LEVELS_WITH_MAX: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"];
 
 /**
  * Cursor admission lives in its own module; the names stay exported here so

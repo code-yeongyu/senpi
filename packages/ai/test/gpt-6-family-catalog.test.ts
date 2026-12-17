@@ -1,6 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { streamSimple } from "../src/api/openai-responses.ts";
+import { normalizeContext } from "../src/utils/transcript.ts";
 import { getModel, getModels, getSupportedThinkingLevels, supportsMax, supportsXhigh } from "../src/compat.ts";
 import type { Api, Model } from "../src/types.ts";
 
@@ -160,6 +162,7 @@ for (const provider of ["openai", "chatgpt-subscription"] as const) {
 					expect(model.thinkingLevelMap?.off).toBe("none");
 				}
 				const ladder = ["low", "medium", "high", "xhigh", "max"];
+				if (provider === "openai" && id === "gpt-6.3-astra") ladder.push("persistent");
 				expect(getSupportedThinkingLevels(model)).toEqual(EXPECTED[id].supportsNone ? ["off", ...ladder] : ladder);
 				expect(supportsXhigh(model)).toBe(true);
 				expect(supportsMax(model)).toBe(true);
@@ -186,6 +189,30 @@ for (const provider of ["openai", "chatgpt-subscription"] as const) {
 		});
 	}
 }
+
+// #8834: the local level must not leak into the Responses request.
+it.each(["gpt-6.3-astra", "gpt-6.3-astra-fast"] as const)("sends persistent as disabled for %s", async (id) => {
+	const model = getModel("openai", id);
+	let payload: unknown;
+	const result = await streamSimple(
+		model,
+		normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] }),
+		{
+			apiKey: "dummy",
+			reasoning: "persistent",
+			fetch: async (url, init) => {
+				payload = await new Request(url, init).json();
+				return new Response(
+					'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\ndata: [DONE]\n\n',
+					{
+						headers: { "content-type": "text/event-stream" },
+					},
+				);
+			},
+		},
+	).result();
+	expect(payload, result.errorMessage).toMatchObject({ reasoning: { effort: "disabled" } });
+});
 
 describe("GPT-6.3 Astra Ultrafast", () => {
 	it("ships no ultrafast alias on any provider", () => {

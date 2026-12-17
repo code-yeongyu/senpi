@@ -177,6 +177,7 @@ const THINKING_LEVEL_VALUES: ReadonlySet<string> = new Set<ThinkingLevel>([
 	"high",
 	"xhigh",
 	"max",
+	"persistent",
 ]);
 
 const MODEL_SERVICE_TIER_VALUES: ReadonlySet<string> = new Set<ModelServiceTier>(["auto", "flex", "priority"]);

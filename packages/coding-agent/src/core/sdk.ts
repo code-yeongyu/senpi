@@ -241,7 +241,7 @@ export function clampThinkingLevelToModel(
 	const requested = level ?? "off";
 	const available = getSupportedThinkingLevels(model);
 	if (available.includes(requested)) return requested;
-	const ordered: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+	const ordered: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"];
 	const requestedIndex = ordered.indexOf(requested);
 	for (let index = requestedIndex - 1; index >= 0; index--) {
 		const candidate = ordered[index];

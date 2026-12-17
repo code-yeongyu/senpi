@@ -162,7 +162,7 @@ function hasSafeToolResultEnvelope(message: Record<string, unknown>): boolean {
 }
 
 /** Reasoning-effort values a `configuration_update` entry can carry: the producer (`appendConfigurationUpdate`) writes a ThinkingLevel. */
-const CONFIGURATION_UPDATE_EFFORTS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const CONFIGURATION_UPDATE_EFFORTS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"]);
 
 function hasSafeConfigurationUpdate(message: Record<string, unknown>): boolean {
 	return (
