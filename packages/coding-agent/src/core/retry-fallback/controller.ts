@@ -40,6 +40,8 @@ export class RetryFallbackController {
 	private heldForNetworkBlip = false;
 	// The model a network blip just failed on: none of its rungs is tried in that walk (senpi#3344).
 	private blipModel: string | undefined;
+	/** Bases that failed on a pure network blip this turn; the blip leaves no hold to clear, so none of them has "recovered". */
+	private readonly turnBlips = new Set<string>();
 	// The model a configuration error just failed on: none of its rungs is tried in that walk, rescans included
 	// (senpi#8557). Another thinking level of a model the route does not serve fails the same way.
 	private configFailedModel: string | undefined;
@@ -131,6 +133,7 @@ export class RetryFallbackController {
 
 	resetTurn(): void {
 		this.triedSelectors.clear();
+		this.turnBlips.clear();
 		this.refusedProviders.clear();
 		this.refusals.length = 0;
 		this.lastExhaustedChainKey = undefined;
@@ -379,6 +382,7 @@ export class RetryFallbackController {
 		const current = this.deps.getCurrentSelector();
 		const blip = reason === "transient" && isPureNetworkTransient(failure.errorMessage);
 		this.blipModel = blip && current ? formatSelector(current.model) : undefined;
+		if (this.blipModel) this.turnBlips.add(this.blipModel);
 		this.configFailedModel = failure.modelConfig && current ? formatSelector(current.model) : undefined;
 		try {
 			return await this.walkFallback(reason, failure, failureObserved);
@@ -586,7 +590,10 @@ export class RetryFallbackController {
 					...filters,
 					// An open circuit suppresses instead of probing: the breaker's own
 					// probe schedule, not this wrap, re-opens the road to that head.
-					isSuppressed: (base) => filters.isSuppressed(base) || this.probes.isOpen(base),
+					// A head that blipped earlier this turn shows no recovery; wrapping
+					// to it would skip the outage backoff (senpi#3709).
+					isSuppressed: (base) =>
+						filters.isSuppressed(base) || this.probes.isOpen(base) || this.turnBlips.has(base),
 					isCircuitOpen: () => false,
 				});
 			}
