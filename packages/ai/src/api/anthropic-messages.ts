@@ -167,10 +167,7 @@ const AUTO_LONG_CACHE_MIN_OUTPUT_TOKENS = 16384;
 // or budget-expanded maxTokens (on budget-thinking models), rather than the caller's explicit output cap.
 const simpleExplicitMaxTokens = new WeakMap<AnthropicOptions, number | undefined>();
 
-function turnCanOutliveShortCache(
-	model: Model<"anthropic-messages">,
-	options: AnthropicOptions | undefined,
-): boolean {
+function turnCanOutliveShortCache(model: Model<"anthropic-messages">, options: AnthropicOptions | undefined): boolean {
 	if (options?.thinkingEnabled !== false) {
 		const effort = options?.effort ?? managedEffortForRequest(model, options);
 		if (effort === "high" || effort === "xhigh" || effort === "max") return true;

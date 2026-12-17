@@ -914,6 +914,10 @@
 			"class": "per-copy-safe",
 			"reason": "credential-bearing client or read cache of the copy that makes the call; each copy re-reads and re-validates from the store"
 		},
+		"packages/ai/src/api/anthropic-messages.ts#simpleExplicitMaxTokens": {
+			"class": "per-copy-safe",
+			"reason": "WeakMap of caller maxTokens keyed by AnthropicOptions objects created by this copy's streamSimple and read synchronously by this copy's stream/buildParams; a split only keeps separate tables for options that never cross copies"
+		},
 		"packages/ai/src/api/anthropic-messages.ts#toolReferenceReplayFallbacks": {
 			"class": "per-copy-safe",
 			"reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
