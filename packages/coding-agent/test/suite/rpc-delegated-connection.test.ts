@@ -72,6 +72,9 @@ const CONNECTION_LOCAL_NEEDS: Partial<Record<RpcMethodType, RpcMethodClass>> = {
 	warm: "device_admin",
 	reclaim_session: "device_admin",
 	move_session: "device_admin",
+	// R3 hand_link approvals: the handler refuses every delegated connection past this grant too (HAP4).
+	host_approval_list: "device_admin",
+	host_approval_answer: "device_admin",
 };
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 

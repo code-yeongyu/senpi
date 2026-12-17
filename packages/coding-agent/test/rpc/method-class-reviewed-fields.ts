@@ -11,8 +11,6 @@ export const REVIEWED_FIELDS = {
 	get_subscription_limits: { fields: ["admissionId", "id", "observe", "type"] },
 	list_sessions: { fields: ["admissionId", "id", "include_workers", "observe", "type"] },
 	list_hands: { fields: ["admissionId", "id", "sessionId", "type"] },
-	host_approval_list: { fields: ["admissionId", "id", "type"] },
-	host_approval_answer: { fields: ["admissionId", "approvalId", "decision", "id", "type"] },
 	hand_link: {
 		fields: ["admissionId", "close", "hostApprovals", "id", "instance", "loop", "packets", "session", "type"],
 	},
