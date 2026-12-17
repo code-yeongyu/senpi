@@ -1,3 +1,18 @@
+## 2026-12-17 - Ephemeral sessions are signalled to providers (senpi#8850)
+
+### What changed
+- `packages/coding-agent/src/core/sdk.ts`: the session stream function sends `ephemeralSession: true` on every provider request when the session manager is not persisted.
+- `packages/coding-agent/src/core/egress/wire.ts`: `ephemeralSession` is a wire stream option.
+
+### Why
+Subprocess-backed providers need to know the session keeps no transcript, so they keep no session record of their own.
+
+### Why an extension could not handle it
+Persistence is owned by the session manager, which only core sees on the stream path.
+
+### Expected merge conflict zones
+Low: one spread line beside `sessionGrants`.
+
 ## 2026-12-17 - Keep the outage backoff when an exhausted ladder would wrap to a blipped head (senpi#8859)
 
 ### What changed

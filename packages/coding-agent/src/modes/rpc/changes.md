@@ -1,3 +1,24 @@
+## 2026-12-18 - RPC account_sign_in_ending event (senpi#5350)
+
+### What changed
+
+- `connection-handler.ts`: the provider's `sign_in_ending` event goes out as `account_sign_in_ending { provider, account, ends_at }`.
+- `rpc-session-event-types.ts`: declares `RpcAccountSignInEndingEvent`.
+- `rpc-client-events.ts`: counts it as a provider account event for clients.
+- `rpc-types.ts`: exports the new event type.
+
+### Why
+
+- Desktop clients warn the person the same way the TUI does.
+
+### Why an extension could not handle it
+
+- RPC events are emitted by the connection handler from the engine's own event bus; an extension cannot add an RPC event type.
+
+### Expected merge conflict zones
+
+- LOW: `connection-handler.ts` provider account event forwarding; `rpc-client-events.ts` `RpcProviderAccountEvent` union.
+
 ## 2026-12-17 - A failed move record says on the wire that it is final (#8830)
 
 ### What changed

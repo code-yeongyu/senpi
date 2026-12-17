@@ -1,3 +1,17 @@
+## 2026-12-17 - `ephemeralSession` request option (senpi#8850)
+
+### What changed
+- `packages/ai/src/types.ts`: `ProviderRequestOptions.ephemeralSession`.
+
+### Why
+Carries "the originating session keeps no transcript" to subprocess-backed providers.
+
+### Why an extension could not handle it
+It is a shared request-option type.
+
+### Expected merge conflict zones
+Low: one optional field next to `sessionGrants`.
+
 ## 2026-12-17 - Astra effort map (#8840)
 ### What changed
 - `packages/ai/src/types.ts` and `packages/ai/src/models.ts` expose persistent for Astra Responses.

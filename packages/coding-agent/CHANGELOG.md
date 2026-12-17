@@ -1,14 +1,19 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.17-9] - 2026-12-17
 
 ### Breaking Changes
 
 ### Added
 
+- `/claude-account` shows when each Claude sign-in ends, and a warning (TUI and RPC `account_sign_in_ending`) appears three days before, so you can run `/login anthropic-subscription` before work stops ([#8862](https://github.com/code-yeongyu/senpi/pull/8862)).
+
 ### Changed
 
 ### Fixed
+
+- Background sessions that keep no transcript (such as omo memory jobs) no longer leave Claude Code session records or per-run folder-trust prompts through the anthropic-subscription provider ([#8860](https://github.com/code-yeongyu/senpi/pull/8860))
+- An anthropic-subscription account switch no longer reads "it failed" with nothing logged: every switch writes an `account_failover` line with its reason and error to session.log, the notice names every reason, and a switch on a background request says so ([#8861](https://github.com/code-yeongyu/senpi/pull/8861)).
 
 ### Removed
 

@@ -1,3 +1,21 @@
+## 2026-12-18 - Warn when a Claude sign-in is about to end (senpi#5350)
+
+### What changed
+
+- `account-failover-notice.ts`: `formatSignInEndingNotice` words a `sign_in_ending` event; `interactive-mode.ts` shows it as a warning.
+
+### Why
+
+- The provider now announces a sign-in that ends within three days, so the TUI must show it.
+
+### Why an extension could not handle it
+
+- The warning comes from the provider's account event bus, which the interactive mode subscribes to itself; an extension has no hook into the TUI status line for provider events.
+
+### Expected merge conflict zones
+
+- LOW: `interactive-mode.ts`, the provider account event subscription next to the failover notice.
+
 ## 2026-12-17 - Terminal media labels (#8841)
 ### What changed
 - `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/attach-startup.ts` and `packages/coding-agent/src/modes/interactive/record-renderer.ts` send attachments and identify their type in chat.
