@@ -111,7 +111,8 @@ describe("omo#10832 retry.modelConfigFallback", () => {
 	it("on: ends the turn when the next rung is the same model on the same provider", async () => {
 		const { harness, runs } = await toolThenUnknownProvider([`${primary}:high`], true);
 
-		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual(["faux-1", "faux-1", "faux-1"]);
+		// No other model to continue to, so the empty-pool retry (which precedes a hop) never starts either.
+		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual(["faux-1", "faux-1"]);
 		expect(runs).toEqual(["ran"]);
 		expect(harness.eventsOfType("retry_fallback_applied")).toEqual([]);
 		expect(harness.session.state.messages.at(-1)).toMatchObject({
