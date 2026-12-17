@@ -468,7 +468,12 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 					refusedByOpener,
 					noAnswerer: noAnswerer(),
 				});
-			if (ctx.hasUI && !refusedByOpener && !noAnswerer()) {
+			if (ctx.ui.capabilities?.hostApproved === true) {
+				// An R3 hand_link call this machine's host gate approved (its owner's mode, or an answer the owner gave on
+				// this machine): that approval answers the ask, once. Nothing is persisted and no one else is asked, so the
+				// relayed brain never answers it, and a call no host gate decided never gets here.
+				activeService.reply({ requestID: request.id, reply: "once" });
+			} else if (ctx.hasUI && !refusedByOpener && !noAnswerer()) {
 				// A "Deny" refuses every other pending request of the session too (PendingRequests.reply).
 				const otherPending = activeService
 					.list()

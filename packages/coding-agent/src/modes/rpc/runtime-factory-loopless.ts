@@ -221,7 +221,7 @@ export function createLooplessRuntimeFactory(
 			const tool = registry.toolRegistry.get(name);
 			if (tool === undefined) return Promise.reject(new LooplessToolNotFoundError(name));
 			return brainCalls.run(toolCallId, facts, () =>
-				presentation.present(nested, planes ?? [], () =>
+				presentation.present(nested, planes ?? [], facts?.hostApproved === true, () =>
 					runLooplessToolCall(
 						tool,
 						{
@@ -242,7 +242,8 @@ export function createLooplessRuntimeFactory(
 						// requester. It reaches the attached client only when the brain lets file operations host the presentation
 						// plane (`filePlanes`); by default it does not, so the UI stays on the hand and the refusal is reported.
 						beforeToolCall: (toolName, toolCallId, input, nested) =>
-							presentation.present(nested, [], () =>
+							// No host approval rides a file operation's check: its asks stay unanswered (refused).
+							presentation.present(nested, [], false, () =>
 								toolHandlers.beforeToolCall({ toolName, toolCallId, input, ...(nested ? { nested } : {}) }),
 							),
 						filesystemPolicy: () => runtime.filesystemPolicy,

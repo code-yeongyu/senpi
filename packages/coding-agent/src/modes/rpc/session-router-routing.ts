@@ -14,6 +14,7 @@ import type { RpcCommand, RpcResponse } from "./rpc-types.ts";
 import { compactTransportDisabled } from "./compact-transport-refusal.ts";
 import { RPC_ERROR_MISSING_SESSION_ID } from "./rpc-types.ts";
 import { answerHandLink } from "./hand-link-command.ts";
+import { answerHostApprovalAnswer, answerHostApprovalList } from "./host-approval-commands.ts";
 import { answerListHands, answerSelectHand } from "./hand-selection-commands.ts";
 import { reclaimSession, releaseAttachment } from "./session-attachment-commands.ts";
 import { answerAttachSession } from "./session-attach-wake.ts";
@@ -148,6 +149,8 @@ async function dispatch(
 	if (command.type === "list_hands") return answerListHands(host, command);
 	if (command.type === "select_hand") return answerSelectHand(host, command);
 	if (command.type === "hand_link") return answerHandLink(host, command);
+	if (command.type === "host_approval_list") return answerHostApprovalList(host, command);
+	if (command.type === "host_approval_answer") return answerHostApprovalAnswer(host, command);
 	if (command.type === "detach_connection")
 		return detachConnection(command, host.writer.currentConnection(), (id) =>
 			releaseConnection(host, id, liveIncarnation(host, id)),

@@ -7,6 +7,7 @@ import {
 	createRemoteExecutor,
 	type HandAuthority,
 	type HandEpochFence,
+	type HostGate,
 	serveLoopHooks,
 	type Transport,
 } from "@earendil-works/pi-agent-core";
@@ -45,6 +46,8 @@ export interface HandEndpointOptions {
 	readonly authority: HandAuthority;
 	/** The hand's epoch floors (S35); without it a floor is refused `epoch_unsupported`. */
 	readonly fence?: HandEpochFence;
+	/** The host's own approval of each call (required for a `relayed` authority, see agent-core `HostGate`). */
+	readonly hostGate?: HostGate;
 	readonly report: (message: string) => void;
 }
 
@@ -62,6 +65,7 @@ export function createHandEndpoint(options: HandEndpointOptions): HandEndpoint {
 		transport: lanes.rest,
 		openScope: options.openScope,
 		...(options.fence === undefined ? {} : { fence: options.fence }),
+		...(options.hostGate === undefined ? {} : { hostGate: options.hostGate }),
 		onFault: (error) => report(`call fault: ${String(error)}`),
 	});
 	const loopHooks = serveLoopHooks({

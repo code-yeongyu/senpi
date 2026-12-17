@@ -4,6 +4,7 @@
  * connection's principal as the forwarder declared it: the record names the session and its loop, never who sent it.
  */
 import type { DelegatedConnectionView } from "./connection-roles.ts";
+import { readHostApprovals } from "./hand-approvals.ts";
 import type { HandLinkBatch, HandLinkEndpoint } from "./hand-link-endpoint.ts";
 import type { RpcCommand, RpcResponse } from "./rpc-types.ts";
 import { error } from "./session-router-errors.ts";
@@ -35,6 +36,9 @@ function batchOf(command: HandLinkCommand): HandLinkBatch | undefined {
 		packets,
 		...(instance === undefined ? {} : { instance }),
 		...(close === true ? { close } : {}),
+		// The forwarder's stamp of the owner's modes; the hosted brain cannot set it (the relayed record's fields are
+		// closed), and anything that does not read is deny for every family.
+		hostApprovals: readHostApprovals(command.hostApprovals),
 	};
 }
 

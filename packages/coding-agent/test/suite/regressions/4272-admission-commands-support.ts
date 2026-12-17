@@ -137,6 +137,8 @@ export const admissionCommands = [
 	"list_hands",
 	"select_hand",
 	"hand_link",
+	"host_approval_list",
+	"host_approval_answer",
 	"subscribe_sessions",
 	"unsubscribe_sessions",
 	"set_session_context",

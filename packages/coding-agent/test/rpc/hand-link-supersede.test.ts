@@ -11,7 +11,16 @@ import { handLinkStatePath } from "../../src/modes/rpc/hand-link-state.ts";
 import { type LockedFileStore, openLockedFileStore } from "../../src/modes/rpc/locked-file-store.ts";
 import { afterEach, expect, it } from "vitest";
 import { cleanupHands, handConfiguration, handDirs } from "../hand/remote-hand-fixture.ts";
-import { type Brain, brain, call, type HandProbe, handProbe, probeTools } from "../suite/rpc-hand-link-support.ts";
+import { readHostApprovals } from "../../src/modes/rpc/hand-approvals.ts";
+import {
+	ALLOW_EVERY_FAMILY,
+	type Brain,
+	brain,
+	call,
+	type HandProbe,
+	handProbe,
+	probeTools,
+} from "../suite/rpc-hand-link-support.ts";
 
 const SENDER = "hb-brain-a";
 const endpoints: HandLinkEndpoint[] = [];
@@ -28,6 +37,7 @@ async function send(endpoint: HandLinkEndpoint, from: Brain) {
 		loop: from.loop,
 		packets,
 		...(instance === undefined ? {} : { instance }),
+		hostApprovals: readHostApprovals(ALLOW_EVERY_FAMILY),
 	});
 	if (answer.kind === "packets") {
 		from.link.instance = answer.instance;

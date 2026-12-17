@@ -8341,6 +8341,34 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/modes/rpc/hand-approvals.ts#MODES": {
+			"class": "constant",
+			"reason": "lookup set literal; never written after load"
+		},
+		"packages/coding-agent/src/modes/rpc/hand-approvals.ts#DENY_EVERY_FAMILY": {
+			"class": "constant",
+			"reason": "lookup data built once at load from a constant list; never written after load"
+		},
+		"packages/coding-agent/src/modes/rpc/hand-approvals.ts#STRICTNESS": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/modes/rpc/hand-approvals.ts#CAPPED": {
+			"class": "constant",
+			"reason": "lookup set literal; never written after load"
+		},
+		"packages/coding-agent/src/modes/rpc/hand-approvals.ts#BY_NAME": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/modes/rpc/hand-approvals.ts#FILE_OPS": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/modes/rpc/host-approval-commands.ts#DECISIONS": {
+			"class": "constant",
+			"reason": "lookup set literal; never written after load"
+		},
 		"packages/coding-agent/src/modes/hand/hand-packet-codec.ts#HAND_PACKET_MAX_PARTS": {
 			"class": "constant",
 			"reason": "number derived once from two constants at load; never written after"

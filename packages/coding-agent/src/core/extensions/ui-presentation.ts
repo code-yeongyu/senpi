@@ -87,6 +87,7 @@ export function openPresentationPort(
 	base: ExtensionUIContext = noOpUIContext,
 	onUndelivered: (error: unknown) => void = () => {},
 	dialogs = false,
+	hostApproved = false,
 ): PresentationPort {
 	let closed = false;
 	let undeliverable = false;
@@ -124,7 +125,12 @@ export function openPresentationPort(
 	);
 	// With the loop serving dialogs (S26b) the port answers them, so the hand has a UI; without, it only presents.
 	const answers = dialogs ? remoteDialogs(nested, base, () => closed) : { [PRESENTATION_ONLY]: true };
-	const ui = { ...base, ...presentations, ...answers } as ExtensionUIContext;
+	const ui = {
+		...base,
+		...presentations,
+		...answers,
+		...(hostApproved ? { capabilities: { ...base.capabilities, hostApproved: true } } : {}),
+	} as ExtensionUIContext;
 	// `base` can itself be presentation-only (the wake route's late UI); a port that answers dialogs is a UI either way.
 	if (dialogs) Reflect.deleteProperty(ui, PRESENTATION_ONLY);
 	return {
@@ -190,13 +196,19 @@ export class PresentationBroker extends RuntimeUiBroker {
 		return this.#calls.getStore() ?? super.presenter ?? this.#late;
 	}
 
-	async present<T>(nested: NestedRequest | undefined, planes: readonly string[], run: () => Promise<T>): Promise<T> {
+	async present<T>(
+		nested: NestedRequest | undefined,
+		planes: readonly string[],
+		hostApproved: boolean,
+		run: () => Promise<T>,
+	): Promise<T> {
 		if (nested === undefined) return run();
 		const port = openPresentationPort(
 			nested,
 			super.presenter ?? this.#late ?? noOpUIContext,
 			this.#onUndelivered,
 			planes.includes(UI_DIALOG_PLANE),
+			hostApproved,
 		);
 		try {
 			return await this.#calls.run(port.ui, run);

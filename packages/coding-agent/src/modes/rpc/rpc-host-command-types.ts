@@ -316,6 +316,21 @@ type RpcCommandBody =
 	  }
 	| {
 			id?: string;
+			/**
+			 * The questions this machine's `prompt`-mode `hand_link` calls ask its owner (R3); a local connection only,
+			 * refused `host_approval_relayed` on any delegated one.
+			 */
+			type: "host_approval_list";
+	  }
+	| {
+			id?: string;
+			/** Answers one question (`once`, `session`, `deny`); a local connection only, like `host_approval_list`. */
+			type: "host_approval_answer";
+			approvalId: string;
+			decision: "once" | "session" | "deny";
+	  }
+	| {
+			id?: string;
 			/** Records which hand runs this session's tools; `null` returns them to this process (R4). */
 			type: "select_hand";
 			sessionId: string;
@@ -335,6 +350,11 @@ type RpcCommandBody =
 			packets: unknown[];
 			instance?: string;
 			close?: true;
+			/**
+			 * The host owner's approval mode per side-effecting family, stamped by this machine's forwarder on each batch
+			 * it admitted (`{ v: 1, modes }`). Absent or unreadable: every family is `deny` (`hand-approvals.ts`).
+			 */
+			hostApprovals?: unknown;
 	  }
 	| {
 			id?: string;

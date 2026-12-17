@@ -2,6 +2,9 @@ import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-ser
 import { presetTrustsProject, projectTrustBasisOf, resolveProjectTrusted } from "../../core/project-trust.ts";
 import type { ResourceLoaderReloadOptions } from "../../core/resource-loader.ts";
 import { sessionExtensionFlagValues } from "../../core/session-extension-flags.ts";
+import { parsePermissionPresetName } from "../../core/extensions/builtin/permission-system/cli.ts";
+import { DEFAULT_PERMISSION_PRESET, presetWithin } from "../../core/extensions/builtin/permission-system/config.ts";
+import type { PermissionPresetName } from "../../core/extensions/builtin/permission-system/types.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
 import {
 	getSavedProjectTrust,
@@ -26,6 +29,13 @@ export interface LooplessRuntimeSettings {
  * loop has no one to ask, exactly like an RPC worker today (`createCliRuntimeFactory`, main.ts). A `project_trust`
  * handler's error is reported to `diagnostics`, as the CLI factory reports it.
  */
+/** The runtime's preset flag: the one the flags or global settings name when within `ceiling`, else `ceiling`. */
+function capPreset(flags: Map<string, boolean | string>, globalPreset: unknown, ceiling: PermissionPresetName): void {
+	const named = flags.get("permission-preset") ?? globalPreset ?? DEFAULT_PERMISSION_PRESET;
+	const configured = typeof named === "string" ? parsePermissionPresetName(named) : undefined;
+	flags.set("permission-preset", configured !== undefined && presetWithin(configured, ceiling) ? configured : ceiling);
+}
+
 export async function resolveLooplessSettings(
 	configuration: CliRuntimeConfiguration,
 	startupSettingsManager: SettingsManager,
@@ -40,6 +50,7 @@ export async function resolveLooplessSettings(
 	const savedProjectTrust = await getSavedProjectTrust(trustStore, cwd);
 	const globalPreset = (startupSettingsManager.getGlobalSettings() as { readonly permissionPreset?: unknown })
 		.permissionPreset;
+	if (profile.presetCeiling !== undefined) capPreset(flagValues, globalPreset, profile.presetCeiling);
 	const fullAccessTrust =
 		presetTrustsProject(flagValues.get("permission-preset"), globalPreset) && savedProjectTrust !== false;
 	const shouldResolveProjectTrust =

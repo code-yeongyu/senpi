@@ -31,6 +31,8 @@ import { handLinkStatePath, type HandLinkState, openHandLinkState } from "./hand
 import { openSessionLink, scopeLanes, type SessionLink } from "./hand-link-session.ts";
 import { type LockedFileStore, openLockedFileStore } from "./locked-file-store.ts";
 import { createLooplessHand, type LooplessHand } from "./remote-executor-scope.ts";
+import type { HandLinkModes } from "./hand-approvals.ts";
+import { createHostApprovalBroker, type HostApprovalBroker } from "./host-approval-broker.ts";
 
 export interface HandLinkBatch {
 	readonly session: string;
@@ -41,6 +43,11 @@ export interface HandLinkBatch {
 	readonly instance?: string;
 	/** Retires the session: its link ends and every later batch is refused `hand_link_session_closed`. */
 	readonly close?: true;
+	/**
+	 * The owner's approval modes this machine's forwarder stamped on the batch (`hostApprovals`, never a field of the
+	 * relayed record), read fail-closed: absent or unreadable, every side-effecting family is `deny`.
+	 */
+	readonly hostApprovals: HandLinkModes;
 }
 
 export type HandLinkRefusal =
@@ -66,6 +73,8 @@ export type HandLinkAnswer =
 
 export interface HandLinkEndpoint {
 	link(sender: string, batch: HandLinkBatch): Promise<HandLinkAnswer>;
+	/** The questions this machine's `prompt`-mode calls ask its owner; read and answered only by local clients. */
+	readonly approvals: HostApprovalBroker;
 	close(): Promise<void>;
 }
 
@@ -74,6 +83,8 @@ export interface HandLinkEndpointOptions {
 	readonly openHand: () => Pick<LooplessHand, "openScope" | "loopHooks" | "close">;
 	/** Opens the store the floors and link records persist in, on the first link; this daemon claims it. */
 	readonly openStore: () => LockedFileStore;
+	/** Where `prompt`-mode calls ask this machine's owner; one for the whole endpoint by default. */
+	readonly approvals?: HostApprovalBroker;
 	readonly report: (message: string) => void;
 }
 
@@ -87,9 +98,16 @@ const isStaleEpoch = (error: unknown): boolean =>
 	error instanceof Error && Reflect.get(error, "code") === "stale-epoch";
 
 /** The RPC host's endpoint: the machine's hand on the host's own configuration, home of its loop hooks like `--hand`. */
+/**
+ * How a `hand_link` hand opens: the home of its extensions' loop hooks, like `--hand`, and never looser than the
+ * `workspace` preset whatever the owner's local default (R3 approval ruling: no implicit `full-access` for a hosted
+ * brain). Its asks are answered only by this machine's host gate (`hostApproved`), never by the brain.
+ */
+export const HAND_LINK_HAND_OPTIONS = { twoSidedHome: "hand", presetCeiling: "workspace" } as const;
+
 export function createHostHandLink(configuration: CliRuntimeConfiguration): HandLinkEndpoint {
 	return createHandLinkEndpoint({
-		openHand: () => createLooplessHand(configuration, { twoSidedHome: "hand" }),
+		openHand: () => createLooplessHand(configuration, HAND_LINK_HAND_OPTIONS),
 		openStore: () => openLockedFileStore(handLinkStatePath(configuration.agentDir)),
 		report: (message) => void process.stderr.write(`senpi hand_link: ${message}\n`),
 	});
@@ -97,6 +115,7 @@ export function createHostHandLink(configuration: CliRuntimeConfiguration): Hand
 
 export function createHandLinkEndpoint(options: HandLinkEndpointOptions): HandLinkEndpoint {
 	const { report } = options;
+	const approvals = options.approvals ?? createHostApprovalBroker();
 	/** This daemon's claim on the store: stable for its life, so a retried claim is idempotent. */
 	const token = crypto.randomUUID();
 	const links = new Map<string, SessionLink>();
@@ -166,7 +185,9 @@ export function createHandLinkEndpoint(options: HandLinkEndpointOptions): HandLi
 			fence: state.fence,
 			claimScope: (scope) => state.claim(scope, session),
 			sender,
+			session,
 			generation: loop.generation,
+			approvals,
 			report,
 		});
 		links.set(session, link);
@@ -181,6 +202,8 @@ export function createHandLinkEndpoint(options: HandLinkEndpointOptions): HandLi
 			await state.retire(batch.session);
 			return { kind: "packets", packets: [], more: false, instance: link.instance };
 		}
+		// The calls this batch carries, and every later call of the link until the next batch, run under its modes.
+		link.setModes(batch.hostApprovals);
 		const packets = link.read(batch.packets);
 		if (packets === undefined) return refuseAndEnd(state, batch, "hand_link_malformed");
 		for (const scope of scopeLanes(packets)) {
@@ -215,6 +238,7 @@ export function createHandLinkEndpoint(options: HandLinkEndpointOptions): HandLi
 	};
 
 	return {
+		approvals,
 		link(sender, batch) {
 			const previous = queues.get(batch.session) ?? Promise.resolve();
 			const next = previous.then(() => handle(sender, batch));

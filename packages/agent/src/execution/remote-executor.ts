@@ -13,9 +13,11 @@ import {
 	toRemoteToolResult,
 } from "./remote-protocol.ts";
 import { authorize, fenceSender, type HandAuthority } from "./grant-verify.ts";
+import type { HostGate, HostGateVerdict } from "./host-gate.ts";
 import { answerFloor, echoFloor, fencedRefusal, HAND_SELF_SENDER, type HandEpochFence } from "./remote-epoch.ts";
 import type { HandLedger } from "./remote-hand-ledger.ts";
 import type { ExecutionScope } from "./tool-host.ts";
+import { UI_DIALOG_PLANE } from "./remote-ui.ts";
 
 /** One call as a hand runs it: the raw name and arguments, never anything about the session that sent it. */
 export interface HandCall {
@@ -33,6 +35,11 @@ export interface HandCall {
 	readonly scopedModels?: readonly RemoteScopedModel[];
 	/** The nested planes the brain serves to this call (S26b); empty when it serves none. */
 	readonly planes?: readonly string[];
+	/**
+	 * The host's own gate approved this call (`RemoteExecutorOptions.hostGate`): the hand may treat a permission
+	 * question about it as answered by that approval, once. Absent on every call no host gate decided.
+	 */
+	readonly hostApproved?: true;
 }
 
 /**
@@ -77,6 +84,11 @@ export interface RemoteExecutorOptions {
 	readonly fence?: HandEpochFence;
 	/** This hand process's identity in its `hello`; a fresh one per start by default. */
 	readonly instance?: string;
+	/**
+	 * The host's own approval of every call and device file operation, asked right before it starts (`host-gate.ts`).
+	 * Required for a `relayed` authority: such an executor cannot be built without one.
+	 */
+	readonly hostGate?: HostGate;
 	/** Announce the device file channel (S40) in `hello`; its scopes then serve `HandScope.file`. */
 	readonly fileChannel?: boolean;
 	/**
@@ -98,6 +110,17 @@ export interface RemoteExecutor {
 	close(): Promise<void>;
 }
 
+/** A call the host's gate refused: it never ran. A file operation answers in the file channel's own form. */
+function hostRefusal(refused: Extract<HostGateVerdict, { ok: false }>, file: boolean): AgentToolResult<unknown> {
+	return file
+		? fileRefusal("refused_by_policy", refused.message)
+		: {
+				content: [{ type: "text", text: refused.message }],
+				details: { hostApproval: refused.reason },
+				isError: true,
+			};
+}
+
 interface ScopeState {
 	readonly root: string;
 	readonly opened: Promise<HandScope>;
@@ -112,8 +135,33 @@ interface ScopeState {
  * passed on: the hand keys on the scope and does not know the session (R16).
  */
 export function createRemoteExecutor(options: RemoteExecutorOptions): RemoteExecutor {
-	const { transport, openScope, ledger, authority, fence } = options;
+	const { transport, openScope, ledger, authority, fence, hostGate } = options;
+	// A relay decides who may send; only this machine decides what runs here, so a relayed hand never runs ungated.
+	if (authority.kind === "relayed" && hostGate === undefined)
+		throw new Error("a relayed hand needs a host gate (RemoteExecutorOptions.hostGate)");
 	const sender = fenceSender(authority, HAND_SELF_SENDER);
+	const approval = (
+		call: RemoteInvoke,
+		file: { readonly op: string } | undefined,
+		signal: AbortSignal,
+	): Promise<HostGateVerdict> =>
+		hostGate === undefined
+			? Promise.resolve({ ok: true })
+			: hostGate(
+					{
+						executionId: call.executionId,
+						toolCallId: call.toolCallId,
+						name: call.name,
+						...(file === undefined ? {} : { op: file.op }),
+						arguments: call.arguments,
+						scope: call.scope,
+					},
+					signal,
+				);
+	// A relayed sender never answers a dialog this machine raises (a permission prompt, an elicitation): its calls get
+	// no `ui-dialog` plane, so their dialogs stay on this machine.
+	const servedPlanes = (served: readonly string[] | undefined): readonly string[] =>
+		authority.kind === "relayed" ? (served ?? []).filter((plane) => plane !== UI_DIALOG_PLANE) : (served ?? []);
 	const admits = (lane: string, epoch: number | undefined): boolean =>
 		fence === undefined || fence.admits(lane, epoch, sender);
 	const scopes = new Map<string, ScopeState>();
@@ -200,12 +248,15 @@ export function createRemoteExecutor(options: RemoteExecutorOptions): RemoteExec
 			}
 			let result: AgentToolResult<unknown>;
 			try {
+				// The host's own approval comes first: it may wait for an answer on this machine.
+				const approved = await approval(call, file, controller.signal);
 				// The grant must still hold when the call starts: a snapshot installed while it waited (scope opening,
 				// durable admission, earlier calls of its scope) may have revoked it, and then the tool never runs.
 				if (controller.signal.aborted || !authorize(authority, call.scope.root).ok)
 					throw new Error("The call's grant was revoked before it ran");
-				result =
-					file === undefined
+				result = !approved.ok
+					? hostRefusal(approved, file !== undefined)
+					: file === undefined
 						? await scope.run({
 								toolCallId: call.toolCallId,
 								name: call.name,
@@ -215,7 +266,8 @@ export function createRemoteExecutor(options: RemoteExecutorOptions): RemoteExec
 								...(call.promptSurface === undefined ? {} : { promptSurface: call.promptSurface }),
 								...(call.inlineHtml === undefined ? {} : { inlineHtml: call.inlineHtml }),
 								...(call.scopedModels === undefined ? {} : { scopedModels: call.scopedModels }),
-								planes: call.planes ?? [],
+								planes: servedPlanes(call.planes),
+								...(hostGate === undefined ? {} : { hostApproved: true as const }),
 							})
 						: scope.file === undefined
 							? fileRefusal("unsupported", "this hand serves no file channel")

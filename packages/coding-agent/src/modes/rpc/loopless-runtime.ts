@@ -2,6 +2,7 @@ import type { AgentToolResult, NestedRequest } from "@earendil-works/pi-agent-co
 import type { AgentSessionLaunchProfile } from "../../core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
 import type { HandWake } from "../../core/execution/hand-wake-route.ts";
+import type { PermissionPresetName } from "../../core/extensions/builtin/permission-system/types.ts";
 import type { ToolDefinitionEntry } from "../../core/runtime/bootstrap.ts";
 import type { HandFileGuards } from "./hand-file-ops.ts";
 import type { LooplessCallFacts } from "./loopless-brain-calls.ts";
@@ -61,6 +62,12 @@ export interface LooplessRuntimeProfile {
 	 * ended (messages, user messages, notices) goes there. Absent, that work stays loop-side and unbound.
 	 */
 	wake?: (wake: HandWake) => void;
+	/**
+	 * The loosest permission preset this runtime may run under (an R3 `hand_link` hand: `workspace`). The preset the
+	 * flags and settings name applies only when it is within the ceiling; otherwise the ceiling does. Set as the
+	 * runtime's preset flag, so no global or project setting loosens it.
+	 */
+	presetCeiling?: PermissionPresetName;
 }
 
 export type LooplessRuntimeFactory = (profile: LooplessRuntimeProfile) => Promise<LooplessRuntime>;

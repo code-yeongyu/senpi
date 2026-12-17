@@ -382,6 +382,9 @@ export const RPC_METHOD_CLASS = {
 	cancel_attempt: "connection_local",
 	// resets the asking connection's own stream under an admission it completed
 	reset_stream: "connection_local",
+	// R3 hand_link approvals: this machine's owner reads and answers them; every delegated connection is refused.
+	host_approval_list: "connection_local",
+	host_approval_answer: "connection_local",
 } as const satisfies RpcMethodClassTable;
 
 /**

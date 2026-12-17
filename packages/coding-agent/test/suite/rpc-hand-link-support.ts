@@ -15,8 +15,10 @@ import {
 import type { JsonObject } from "@earendil-works/pi-ai";
 import type { InlineExtension } from "../../src/core/extensions/types.ts";
 import { createHandPacketReader, encodeHandPackets } from "../../src/modes/hand/hand-packet-codec.ts";
-import { createHandLinkEndpoint } from "../../src/modes/rpc/hand-link-endpoint.ts";
+import { createHandLinkEndpoint, HAND_LINK_HAND_OPTIONS } from "../../src/modes/rpc/hand-link-endpoint.ts";
+import { HAND_LINK_FAMILIES } from "../../src/modes/rpc/hand-approvals.ts";
 import { handLinkStatePath } from "../../src/modes/rpc/hand-link-state.ts";
+import type { HostApprovalBroker } from "../../src/modes/rpc/host-approval-broker.ts";
 import { openLockedFileStore } from "../../src/modes/rpc/locked-file-store.ts";
 import { createLooplessHand } from "../../src/modes/rpc/remote-executor-scope.ts";
 import { declare, type HandLinkFactory, type Peer, startHost, type WireRecord } from "./rpc-delegated-host-support.ts";
@@ -80,11 +82,12 @@ export async function handLinkHost(probe: HandProbe = handProbe()) {
 	return startHost({ handLink: handLinkOn(probe) });
 }
 
-export function handLinkOn(probe: HandProbe): HandLinkFactory {
+export function handLinkOn(probe: HandProbe, approvals?: HostApprovalBroker): HandLinkFactory {
 	return (configuration) =>
 		createHandLinkEndpoint({
+			...(approvals === undefined ? {} : { approvals }),
 			openHand: () =>
-				createLooplessHand(configuration, { twoSidedHome: "hand", extensionFactories: [probeTools(probe)] }),
+				createLooplessHand(configuration, { ...HAND_LINK_HAND_OPTIONS, extensionFactories: [probeTools(probe)] }),
 			openStore: () => openLockedFileStore(handLinkStatePath(configuration.agentDir)),
 			report: (message) => {
 				throw new Error(`hand_link report: ${message}`);
@@ -153,8 +156,22 @@ export function brain(
 	};
 }
 
+/**
+ * The forwarder's stamp that allows every family: these suites test the link, so the owner's modes (gated in
+ * `hand-link-gate.ts`, tested by HAP) let every call run.
+ */
+export const ALLOW_EVERY_FAMILY = {
+	v: 1,
+	modes: Object.fromEntries(HAND_LINK_FAMILIES.map((family) => [family, "allow"])),
+} as const;
+
 /** One `hand_link` record carrying everything the brain queued; the answer's packets are fed to the brain. */
-export async function batch(peer: Peer, from: Brain): Promise<WireRecord> {
+export async function batch(
+	peer: Peer,
+	from: Brain,
+	/** The forwarder's `hostApprovals`; `null` sends none. */
+	stamp: object | null = ALLOW_EVERY_FAMILY,
+): Promise<WireRecord> {
 	const packets = from.outgoing.splice(0).flatMap((message) => encodeHandPackets(message) ?? []);
 	const { instance } = from.link;
 	const answer = await peer.send({
@@ -163,6 +180,7 @@ export async function batch(peer: Peer, from: Brain): Promise<WireRecord> {
 		loop: from.loop,
 		packets,
 		...(instance === undefined ? {} : { instance }),
+		...(stamp === null ? {} : { hostApprovals: stamp }),
 	});
 	if (answer.success !== true) return answer;
 	from.link.instance = (answer.data as { instance: string }).instance;
@@ -183,13 +201,18 @@ export async function untilRefused(peer: Peer, from: Brain): Promise<WireRecord>
 }
 
 /** Round trips until `until` settles (the brain must pull: late output only arrives on a batch's answer). */
-export async function pump<T>(peer: Peer, from: Brain, until: Promise<T>): Promise<T> {
+export async function pump<T>(
+	peer: Peer,
+	from: Brain,
+	until: Promise<T>,
+	stamp: object | null = ALLOW_EVERY_FAMILY,
+): Promise<T> {
 	let settled = false;
 	const done = until.finally(() => {
 		settled = true;
 	});
 	while (!settled) {
-		const answer = await batch(peer, from);
+		const answer = await batch(peer, from, stamp);
 		if (answer.success !== true) throw new Error(`hand_link refused: ${JSON.stringify(answer)}`);
 	}
 	return done;
