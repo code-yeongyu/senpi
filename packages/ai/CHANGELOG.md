@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.17-2] - 2026-12-17
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- The OpenGateway model catalog now matches the gateway: it removes `xiaomi/mimo-v2.6-flash-ultrafast`; updates limits, prices, or capabilities for 2 models.
 
 ### Fixed
 
