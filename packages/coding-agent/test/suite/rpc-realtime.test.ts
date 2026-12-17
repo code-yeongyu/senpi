@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
+import { catalogModel } from "../../../ai/test/catalog-model.ts";
 import { createRpcConnectionHandler } from "../../src/modes/rpc/connection-handler.ts";
 import { makeHarness, makeSink } from "./rpc-connection-harness.ts";
 
@@ -44,14 +45,20 @@ it("keeps Realtime on the configured provider and releases audio when the RPC co
 			error: expect.stringContaining("OpenAI"),
 		});
 		authStorage.setRuntimeApiKey("openai", "fixture");
-		const model = runtimeHost.session.modelRegistry.find("openai", "gpt-6.3-astra");
-		if (!model) throw new Error("Missing Astra catalog row");
+		const responses = catalogModel(
+			"openai",
+			"openai-responses",
+			(candidate) => candidate.upstreamModelId === undefined,
+			"no upstream id",
+		);
+		const model = runtimeHost.session.modelRegistry.find("openai", responses.id);
+		if (!model) throw new Error(`Missing ${responses.id} in the registry`);
 		await runtimeHost.session.setModel(model);
 		expect(await send("start", { type: "start", baseUrl: "https://example.invalid" })).toMatchObject({
 			success: true,
 		});
 		expect(new URL(endpoint).hostname).toBe(new URL(model.baseUrl).hostname);
-		expect(new URL(endpoint).searchParams.get("model")).toBe("gpt-6.3-astra");
+		expect(new URL(endpoint).searchParams.get("model")).toBe(model.id);
 		expect(await send("invalid", { type: "audio" })).toMatchObject({ success: false });
 		expect(await send("audio", { type: "audio", data: "AAA=" })).toMatchObject({ success: true });
 		expect(sent[1]).toEqual({ type: "input_audio_buffer.append", audio: "AAA=" });
