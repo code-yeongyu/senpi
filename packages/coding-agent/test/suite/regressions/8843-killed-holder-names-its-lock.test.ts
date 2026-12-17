@@ -86,6 +86,5 @@ describe("a killed transcript lock holder never leaves an owner-less lock (senpi
 			);
 			expect(left).toEqual([]);
 		},
-		120_000,
 	);
 });
