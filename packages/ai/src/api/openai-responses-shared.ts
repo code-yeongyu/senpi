@@ -26,6 +26,7 @@ import type {
 	Api,
 	AssistantMessage,
 	ImageContent,
+	InputContent,
 	Message,
 	Model,
 	ProviderNativeContent,
@@ -113,7 +114,7 @@ type ToolResultOutputContent = Array<ResponseInputText | ResponseInputImage>;
 
 function convertToolResultOutput<TApi extends Api>(
 	model: Model<TApi>,
-	content: readonly (TextContent | ImageContent)[],
+	content: readonly InputContent[],
 ): string | ToolResultOutputContent {
 	const textResult = content
 		.filter((c): c is TextContent => c.type === "text")
