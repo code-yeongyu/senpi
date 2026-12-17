@@ -1044,6 +1044,11 @@ export class RpcClient {
 		await this.send({ type: "abort_retry" });
 	}
 
+	/** Single-session stdio. Subscribe with onEvent before starting to receive realtime_event frames. */
+	async realtime(input: Extract<RpcCommand, { type: "realtime" }>["input"]): Promise<void> {
+		this.getData(await this.send({ type: "realtime", input }));
+	}
+
 	/**
 	 * Give this single-session process its fallback chain before the first turn (`set_retry_fallback`).
 	 * Requires the `retry_fallback_command` capability.
@@ -1452,6 +1457,7 @@ export class RpcClient {
 			const unsubscribe = this.onEvent((event) => {
 				if (
 					isProviderAccountEvent(event) ||
+					event.type === "realtime_event" ||
 					event.type === "extension_event" ||
 					event.type === "bash_start" ||
 					event.type === "bash_end" ||
