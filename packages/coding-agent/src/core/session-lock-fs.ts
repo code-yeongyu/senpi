@@ -3,11 +3,10 @@ import { removeOwnerToken } from "./lock-owner.ts";
 
 /**
  * The fs a session-store lock runs proper-lockfile through: it learns the acquired directory's identity and removes the
- * lock (with its owner record) only while the directory is still that one, including at exit cleanup.
+ * lock only while the directory is still that one, including at exit cleanup.
  */
 export function sessionLockFs(base: typeof nodeFs) {
 	let held = false;
-	let ownerDir: string | undefined;
 	let owner: nodeFs.BigIntStats | undefined;
 	let mtimeNs: bigint | undefined;
 	return {
@@ -16,7 +15,6 @@ export function sessionLockFs(base: typeof nodeFs) {
 			// probe, even when acquisition first inspected a stale lock.
 			held = true;
 			mtimeNs = owner?.mtimeNs;
-			return ownerDir;
 		},
 		fs: {
 			...base,
@@ -25,7 +23,6 @@ export function sessionLockFs(base: typeof nodeFs) {
 				// stats truncate the timestamp and can falsely report a lost millisecond.
 				if (held) return base.statSync(dir);
 				owner = base.statSync(dir, { bigint: true });
-				ownerDir = dir;
 				return owner;
 			},
 			utimesSync(dir: string, atime: Date, mtime: Date) {
@@ -52,7 +49,6 @@ export function sessionLockFs(base: typeof nodeFs) {
 					) {
 						return;
 					}
-					removeOwnerToken(dir, base.unlinkSync);
 				}
 				base.rmdirSync(dir);
 			},
