@@ -78,7 +78,12 @@ export type ClaudeCliAccountSlot = SlotBlockState & {
 export type AccountSlot = EnvAccountSlot | ClaudeCliAccountSlot;
 
 /** The sign-in an `auth_error` block on a Claude CLI slot is about: its account dir and the block's `blockedAt`. */
-export type ClaudeCliAuthVerdict = { readonly dirId: string; readonly at: number };
+export type ClaudeCliAuthVerdict = {
+	readonly dirId: string;
+	readonly at: number;
+	/** Digest of the rejected attempt's readable login or confirmed empty store, captured before the attempt. */
+	readonly loginRevision?: string;
+};
 
 /**
  * Whether a Claude CLI slot carries an `auth_error` block that no Claude CLI verdict backs (senpi#5623). An engine from

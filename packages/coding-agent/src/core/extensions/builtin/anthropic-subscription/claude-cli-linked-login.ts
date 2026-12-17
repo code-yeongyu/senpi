@@ -180,6 +180,13 @@ function loginDigest(dir: OwnerAccountDir, login: OwnerLogin): string {
 	return digest.digest("hex");
 }
 
+/** Read-only comparison with the revision captured at launch. Opaque metadata alone cannot prove a new login. */
+export async function readClaudeLoginRevision(configDir: string): Promise<string | undefined> {
+	const dir = { spellings: [configDir], resolved: configDir };
+	const login = await readOwnerLogin(dir);
+	return login.kind === "token" ? loginDigest(dir, login) : undefined;
+}
+
 export type LoginAfterRejection = "replaced" | "opaque" | "unchanged";
 
 /** A regular account only hands the CLI its directory. A linked one needs a live access token from the
@@ -198,6 +205,8 @@ export async function prepareClaudeLogin(owner: LinkedSignInOwner | undefined, d
 	const credentialDigest = loginDigest(dir, login);
 	return {
 		credentialDigest,
+		// A confirmed empty local store can be compared with a later token; an unreadable store cannot.
+		loginRevision: login.kind === "token" || (!owner && login.kind === "missing") ? credentialDigest : undefined,
 		accessToken: owner && login.kind === "token" ? login.accessToken : undefined,
 		async loginAfterRejection(): Promise<LoginAfterRejection> {
 			const latest = await readOwnerLogin(dir);
