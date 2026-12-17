@@ -1,3 +1,21 @@
+## 2026-12-14 - Update CLI tooling and the sandbox example (senpi#8674)
+
+### What changed
+
+- `packages/coding-agent/package.json` pins minimatch 11.0.7. `packages/coding-agent/examples/extensions/sandbox/package.json` uses sandbox-runtime 0.0.83 with Zod 4.6.7.
+
+### Why
+
+- The sandbox runtime imports the Zod v3 compatibility entry point but still declares a 3.x dependency. The standalone example needs the same override as the workspace.
+
+### Why an extension could not handle it
+
+- This changes the example's own installation and the CLI development dependencies.
+
+### Expected merge conflict zones
+
+- LOW: the minimatch pin and the sandbox example manifest.
+
 ## 2026-12-15 - The tracked launcher build carries the prepare-child step (senpi#8711)
 
 ### What changed

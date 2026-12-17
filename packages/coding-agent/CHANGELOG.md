@@ -1,14 +1,18 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.17-7] - 2026-12-17
 
 ### Breaking Changes
 
 ### Added
 
+- `<ENV_PREFIX>_HOME` (`OMO_HOME` under the OmO brand) relocates the brand home: the agent dir default, the user websearch config and the brand's user rules move into it, and no legacy layout is migrated into it ([#8853](https://github.com/code-yeongyu/senpi/pull/8853))
+
 ### Changed
 
 ### Fixed
+
+- The standalone sandbox example now installs the same patched Zod release as the workspace ([#8674](https://github.com/code-yeongyu/senpi/pull/8674)).
 
 ### Removed
 
