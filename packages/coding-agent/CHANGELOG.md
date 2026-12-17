@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.17-8] - 2026-12-17
 
 ### Breaking Changes
 
@@ -9,6 +9,13 @@
 ### Changed
 
 ### Fixed
+
+- Automatic wakes now recover the primary model before provider admission (a network-blip hold survives the wake), and an exhausted fallback tail can return to the original primary once it has actually recovered, without looping. Billing and refusal pins, manual selections, the never policy, reset-window recovery, network-failure handling and per-rung hard-error cooldowns remain authoritative ([#3302](https://github.com/code-yeongyu/senpi/pull/3302)).
+- Domain-scoped permission grants accept uppercase HTTP(S) schemes and zero-padded default ports while preserving non-default port boundaries ([#3458](https://github.com/code-yeongyu/senpi/issues/3458)).
+- Omit native web-search replay from tool-free /btw side-query history while retaining visible context ([#3506](https://github.com/code-yeongyu/senpi/issues/3506)).
+- Forward the session ID during compaction and supply one for standalone OpenCode streams when available, avoiding missing-session routing errors ([#3406](https://github.com/code-yeongyu/senpi/issues/3406)).
+- `AGENTS.override.md` now also replaces the `AGENTS.md` / `CLAUDE.md` in its directory for project rules and nested `AGENTS.md` injection, not only for startup context files. The shadowed files no longer reach the model through the project-rules block or on file reads ([#3949](https://github.com/code-yeongyu/senpi/pull/3949)).
+- An exhausted fallback ladder no longer wraps straight back to a primary that failed on a network blip earlier in the same turn; the outage backoff applies as before ([#8859](https://github.com/code-yeongyu/senpi/pull/8859)).
 
 ### Removed
 

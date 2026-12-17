@@ -1,3 +1,61 @@
+## 2026-12-17 - Keep the outage backoff when an exhausted ladder would wrap to a blipped head (senpi#8859)
+
+### What changed
+
+- `packages/coding-agent/src/core/retry-fallback/controller.ts`: the controller records every base that failed on a pure network blip in the current turn (`turnBlips`, cleared by `resetTurn()`), and the senpi#3302 head wrap suppresses a head in that set. Every other wrap case is unchanged.
+
+### Why
+
+- A network blip leaves no cooldown and no open circuit, and `blipModel` only remembers the latest rung that blipped, so the wrap took a head that failed moments earlier in the same turn as recovered and re-requested it at once, skipping the outage backoff senpi#3709 guarantees.
+
+### Why an extension could not handle it
+
+- Core owns fallback candidate selection and the per-turn failure bookkeeping.
+
+### Expected merge conflict zones
+
+- MEDIUM: `nextCandidate` head-wrap filters and `tryFallback` blip bookkeeping in `packages/coding-agent/src/core/retry-fallback/controller.ts`.
+
+## 2026-11-26 - Supply a session ID for standalone OpenCode streams (senpi#3406)
+
+### What changed
+
+- `packages/coding-agent/src/core/provider-attribution.ts`: Generate a session ID for OpenCode attribution headers when no session ID is supplied and `crypto.randomUUID` is available.
+
+### Why
+
+Helper streams without a session manager also need a routing header for OpenCode Go.
+
+### Why an extension could not handle it
+
+Provider attribution headers are assembled inside the coding-agent request path.
+
+### Expected merge conflict zones
+
+- LOW: The OpenCode session-header logic in `packages/coding-agent/src/core/provider-attribution.ts`.
+
+## 2026-10-29 - Recover fallback heads on automatic wakes and chain exhaustion (senpi#3302)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: an admitted idle custom wake (a monitor notification, a goal continuation, a chat-bridge wake) runs a narrow turn-boundary fallback preparation before provider admission, and only when there is fallback state to act on, so wakes without it keep the exact existing admission ordering. The preparation restores the recovered primary on the `"continuation"` boundary — a network-blip hold survives the wake, matching the other automatic continuations, and the next real prompt boundary clears it — then reroutes off a provider the session knows is spent, refusing the wake before admission when no candidate remains. A wake cancelled during the awaited preparation is retained through the existing queue contract. The prompt path keeps its own inline preparation unchanged.
+- `packages/coding-agent/src/core/retry-fallback/controller.ts`: when the last chain entry is exhausted, consider the chain's original head once, but only once it has actually recovered: its circuit closed (or free for this session to claim as the half-open probe) and no session cooldown — a Retry-After or a usage-limit reset window — still holding it. A circuit that is still open does not wrap and never becomes an all-open probe; spent heads, billing and refusal pins, the never policy, manual selections and thinking overrides never wrap.
+- `packages/coding-agent/src/core/retry-fallback/controller-types.ts`: expose the revert policy to candidate selection.
+
+### Why
+
+- Automatic wakes skipped primary recovery and spent-account routing. A chain tail could also fail without trying a primary that had recovered during the turn.
+
+### Why an extension could not handle it
+
+- Core owns authentication and provider admission ordering, fallback state, candidate selection and circuit probe accounting.
+
+### Expected merge conflict zones
+
+- HIGH: idle custom-trigger admission in `packages/coding-agent/src/core/agent-session.ts` (the prompt-boundary preparation stays inline).
+- HIGH: primary restoration and `nextCandidate` in `packages/coding-agent/src/core/retry-fallback/controller.ts`.
+- LOW: fallback settings in `packages/coding-agent/src/core/retry-fallback/controller-types.ts`.
+
 ## 2026-12-17 - A killed transcript lock holder never leaves an owner-less lock (senpi#8843)
 
 ### What changed

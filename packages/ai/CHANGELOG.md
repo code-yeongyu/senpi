@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.17-8] - 2026-12-17
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Tool-result images that arrive already prefixed with a data URL are normalized to raw base64, so Codex/Responses requests no longer send an invalid double-prefixed `image_url` ([#1421](https://github.com/code-yeongyu/senpi/pull/1421)).
 
 ### Removed
 

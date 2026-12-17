@@ -1,3 +1,21 @@
+## 2026-11-26 - Forward the session ID during compaction (senpi#3406)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts`: Pass the active session ID to the summarization stream when it is available.
+
+### Why
+
+Compaction requests to OpenCode Go need the session ID for the `x-opencode-session` routing header.
+
+### Why an extension could not handle it
+
+The built-in compaction path creates the summarization stream and its request options internally.
+
+### Expected merge conflict zones
+
+- LOW: The summarization stream options in `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts`.
+
 ## 2026-12-17 - Preserve media during text truncation (#8834)
 ### What changed
 - `packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction.ts` and `packages/coding-agent/src/core/extensions/builtin/compaction/tool-truncation.ts` retain attachments. `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-convert.ts` omits unsupported media from summary requests.
