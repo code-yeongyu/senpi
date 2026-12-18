@@ -95,11 +95,8 @@ export class SessionFilePages implements SessionEntryPager {
 	}
 
 	/** One read session over the file: a handle, a reused buffer, and at most one re-index. */
-	async open(sequential = false): Promise<SessionPageFile> {
-		// Read ahead at most to the end of this index, even if the file has grown since it was loaded.
-		const last = this.size - 1;
-		const through = sequential ? (this.offsets[last] ?? 0) + (this.lengths[last] ?? 0) : 0;
-		return new SessionPageFile(this, new SessionPageReader(await open(this.filePath, "r"), through));
+	async open(): Promise<SessionPageFile> {
+		return new SessionPageFile(this, new SessionPageReader(await open(this.filePath, "r")));
 	}
 
 	/** Records the listed lines' ranges again; a line whose entry the file no longer holds exactly once stops resolving. */

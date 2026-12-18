@@ -15,8 +15,6 @@ export interface SessionBodySource {
 	readonly residentStore: ResidentStringStore;
 	/** The indexes whose tokens the read may meet, as they were when it started (a copy is taken). */
 	readonly pagers: readonly SessionFilePages[];
-	/** The caller is folding the complete history in append order. */
-	readonly sequential?: boolean;
 	/** The persisted entries for `ids`, parsed from the file whole: the recovery for a string gone from the store. */
 	readonly recover: (ids: ReadonlySet<string>, signal: AbortSignal) => Promise<ReadonlyMap<string, SessionEntry>>;
 	/** A line parsed from the file, with what loading takes out of every entry taken out (its call keys). */
@@ -148,7 +146,7 @@ export class SessionBodyReader {
 	private fileOf(pager: SessionFilePages, entryId: string): Promise<SessionPageFile> {
 		let file = this.files.get(pager.key);
 		if (file === undefined) {
-			file = pager.open(this.source.sequential).catch((error: unknown) => {
+			file = pager.open().catch((error: unknown) => {
 				throw new SessionTranscriptUnreadableError(entryId, error);
 			});
 			this.files.set(pager.key, file);

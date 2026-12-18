@@ -23,43 +23,14 @@ export interface PagedLine {
 const MAX_READ_GAP = 64 * 1024;
 /** One `readLines` read covers at most this many bytes, unless a single line is longer. */
 const MAX_READ_SPAN = 4 * 1024 * 1024;
-/** Raw bytes only. A long line can grow the scratch buffer, never the read-ahead window. */
-const READ_WINDOW = 256 * 1024;
 
 /** One handle and a reused buffer for a whole read: a buffer per line left the allocator holding their total. */
 export class SessionPageReader {
 	private readonly handle: FileHandle;
-	private scratch: Buffer;
-	private readonly readThrough: number;
-	private start = 0;
-	private buffered = 0;
+	private scratch = Buffer.allocUnsafe(64 * 1024);
 
-	constructor(handle: FileHandle, readThrough = 0) {
+	constructor(handle: FileHandle) {
 		this.handle = handle;
-		this.readThrough = readThrough;
-		this.scratch = Buffer.allocUnsafe(readThrough ? Math.min(READ_WINDOW, readThrough) : 64 * 1024);
-	}
-
-	/** A sequential fold can reuse unread bytes across calls. Decode only the span requested now. */
-	private async span(start: number, length: number): Promise<Buffer | undefined> {
-		const skip = start - this.start;
-		const kept = skip >= 0 && skip < this.buffered ? this.buffered - skip : 0;
-		if (kept >= length) return this.scratch.subarray(skip, skip + length);
-
-		const size = Math.max(length, Math.min(READ_WINDOW, this.readThrough - start));
-		const previous = this.scratch;
-		if (previous.length < size) this.scratch = Buffer.allocUnsafe(size);
-		// A line crossing the boundary can reuse its prefix even when it requires a larger buffer.
-		if (kept > 0) previous.copy(this.scratch, 0, skip, this.buffered);
-		this.buffered = 0;
-		const buffer = this.scratch;
-		const { bytesRead } = await this.handle.read(buffer, kept, size - kept, start + kept);
-		if (kept + bytesRead < length) return undefined;
-		if (this.readThrough > 0 && this.scratch === buffer) {
-			this.start = start;
-			this.buffered = kept + bytesRead;
-		}
-		return buffer.subarray(0, length);
 	}
 
 	/**
@@ -79,13 +50,16 @@ export class SessionPageReader {
 				end = nextEnd;
 				last++;
 			}
-			const span = await this.span(start, end - start);
+			// Grown to the span this read needs, never past it: a doubled buffer outlived the read at twice the span.
+			if (this.scratch.length < end - start) this.scratch = Buffer.allocUnsafe(end - start);
+			const span = this.scratch.subarray(0, end - start);
+			const { bytesRead } = await this.handle.read(span, 0, span.length, start);
 			// An ASCII span is decoded once and each line parsed from a substring of it, which shares its characters: a
 			// decoded copy per line doubled the transient memory of a read of many long bodies.
-			const text = span && isAscii(span) ? span.toString("latin1") : undefined;
+			const text = bytesRead === span.length && isAscii(span) ? span.toString("latin1") : undefined;
 			for (let index = first; index <= last; index++) {
 				const line = sorted[index];
-				if (line === undefined || !span) continue;
+				if (line === undefined || bytesRead !== span.length) continue;
 				const at = line.offset - start;
 				const lineText = text?.slice(at, at + line.length) ?? span.toString("utf8", at, at + line.length);
 				const entry = parseSessionEntryLine(lineText);
@@ -98,7 +72,6 @@ export class SessionPageReader {
 
 	/** Every line's id and byte range as the file holds them now, for lines whose id appears exactly once. */
 	async lineRanges(wanted: ReadonlySet<string>): Promise<Map<string, readonly [number, number]>> {
-		this.buffered = 0;
 		const found = new Map<string, number[]>();
 		const note = (line: string, offset: number, length: number) => {
 			const entry = parseSessionEntryLine(line);
@@ -127,7 +100,6 @@ export class SessionPageReader {
 	}
 
 	close(): Promise<void> {
-		this.buffered = 0;
 		this.scratch = Buffer.alloc(0);
 		return this.handle.close();
 	}

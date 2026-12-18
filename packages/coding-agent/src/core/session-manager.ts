@@ -1393,8 +1393,7 @@ export class SessionManager {
 		readAll: (count, signal, scope) => {
 			const snapshot =
 				scope && "entries" in scope ? async () => scope.entries : this._historySnapshot(scope?.branch, count, false);
-			// Only a complete reduction owns its progress through the file. Public iterators and selections stay exact.
-			return this._streamEntries(snapshot, signal, scope === undefined);
+			return this._streamEntries(snapshot, signal);
 		},
 	});
 	// The mirror's entries without its header, token-bearing; rebuilt after a mutation.
@@ -3713,14 +3712,10 @@ export class SessionManager {
 	private async *_streamEntries(
 		snapshot: EntrySnapshot,
 		signal: AbortSignal | undefined,
-		sequential = false,
 	): AsyncGenerator<SessionEntry, void, undefined> {
-		const reader = this._openReader(signal, sequential);
-		// Several rows can now resolve without a trip through the filesystem. Keep sockets and timers running.
-		const slicer = sequential ? new EventLoopSlicer() : undefined;
+		const reader = this._openReader(signal);
 		try {
 			for (const entry of await snapshot(reader)) {
-				if (slicer?.due) await slicer.yield();
 				const [materialized] = await reader.materialize([entry]);
 				if (materialized !== undefined) yield materialized;
 			}
@@ -3740,14 +3735,13 @@ export class SessionManager {
 		}
 	}
 
-	private _openReader(signal: AbortSignal | undefined, sequential = false): SessionBodyReader {
+	private _openReader(signal: AbortSignal | undefined): SessionBodyReader {
 		const sessionFile = this.sessionFile;
 		const pagers = [this.pages, this.pagedHistory?.pages].filter((pages) => pages !== undefined);
 		const reader = new SessionBodyReader(
 			{
 				residentStore: this.residentStore,
 				pagers,
-				sequential,
 				recover: async (ids, readSignal) => {
 					const found = new Map<string, SessionEntry>();
 					if (sessionFile === undefined) return found;
