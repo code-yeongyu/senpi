@@ -309,8 +309,15 @@ export default function compactionExtension(
 		) {
 			return skip("below-threshold");
 		}
-		const result = await applyGeneratedCompaction(ctx, job.snapshot, () => speculativeGeneration, compaction);
-		if (!result.applied) return skip(`refused-${result.reason}`);
+		// Generation and agent_settled can both offer this job before the first apply returns.
+		if (job.idleApplyInFlight) return skip("in-flight");
+		job.idleApplyInFlight = true;
+		try {
+			const result = await applyGeneratedCompaction(ctx, job.snapshot, () => speculativeGeneration, compaction);
+			if (!result.applied) return skip(`refused-${result.reason}`);
+		} finally {
+			job.idleApplyInFlight = false;
+		}
 		// The job is consumed: clearing it here is also what stands the idle
 		// retry watcher down for this generation.
 		if (speculativeJob === job) speculativeJob = undefined;

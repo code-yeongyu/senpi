@@ -291,6 +291,67 @@ describe("warm summary reuse (senpi#5481)", () => {
 		expect(events).toContainEqual(expect.objectContaining({ event: "idle_applied" }));
 	});
 
+	// senpi#5510
+	it("does not offer the warm summary again when agent_settled arrives during idle apply", async () => {
+		const harness = createHarness();
+		const releaseSummary = createDeferred();
+		const applying = createDeferred();
+		const releaseApply = createDeferred();
+		harness.registration.setResponses([
+			async () => {
+				await releaseSummary.promise;
+				return fauxAssistantMessage("warm summary");
+			},
+		]);
+		harness.applyCompaction.mockImplementationOnce(async () => {
+			applying.resolve();
+			await releaseApply.promise;
+			return { applied: true, reason: "ok" };
+		});
+
+		harness.setUsage(harness.thresholdTokens + 500);
+		harness.setIdle(false);
+		await harness.agentEnd();
+		harness.setIdle(true);
+		releaseSummary.resolve();
+		await applying.promise;
+		try {
+			await harness.agentSettled();
+			expect(harness.applyCompaction).toHaveBeenCalledTimes(1);
+		} finally {
+			releaseApply.resolve();
+		}
+	});
+
+	it.each(["refusal", "exception"])(
+		"releases the idle apply after a host %s and keeps the summary warm",
+		async (failure) => {
+			const harness = createHarness();
+			const attempted = createDeferred();
+			harness.registration.setResponses([fauxAssistantMessage("reusable summary")]);
+			harness.applyCompaction
+				.mockImplementationOnce(async () => {
+					// Deliver the next event after the failed apply's promise has unwound.
+					setImmediate(attempted.resolve);
+					if (failure === "exception") throw new Error("apply failed");
+					return { applied: false, reason: "stale" };
+				})
+				.mockResolvedValueOnce({ applied: false, reason: "stale" });
+
+			harness.setUsage(harness.thresholdTokens + 500);
+			await harness.agentEnd();
+			await attempted.promise;
+			await harness.agentSettled();
+			expect(harness.applyCompaction).toHaveBeenCalledTimes(2);
+
+			await harness.beforeAgentStart();
+			expect(harness.registration.state.callCount).toBe(1);
+			expect(harness.applyCompaction.mock.calls[2]?.[0]).toMatchObject({
+				summary: expect.stringContaining("reusable summary"),
+			});
+		},
+	);
+
 	it("regenerates an unfit finished candidate once per lineage, not on every turn", async () => {
 		const harness = createHarness();
 		const start = harness.floorTokens + 200;

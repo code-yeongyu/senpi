@@ -12439,7 +12439,11 @@ export class AgentSession {
 			});
 		}
 		const controller = this._compactionAbortController;
-		if (!controller) return { applied: false, reason: "rejected" };
+		// A feedback controller can enter execution once. Sharing an execution would let both callers append.
+		const current = this._compactionLifecycle.state;
+		if (!controller || (current.status === "running" && current.stage === "execution")) {
+			return { applied: false, reason: "rejected" };
+		}
 		this._claimCompactionController(controller, "compaction");
 
 		try {
