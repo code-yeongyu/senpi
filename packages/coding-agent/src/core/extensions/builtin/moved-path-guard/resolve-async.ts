@@ -3,7 +3,13 @@ import { homedir } from "node:os";
 import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import { canonicalizeFilesystemPath } from "../../../tools/filesystem-policy.ts";
 import type { MovedBreadcrumb } from "./breadcrumb.ts";
-import { breadcrumbFile, fileIdentityAsync, type FolderReply, type MovedPath, readJsonFileAsync } from "./breadcrumb-trust.ts";
+import {
+	breadcrumbFile,
+	fileIdentityAsync,
+	type FolderReply,
+	type MovedPath,
+	readJsonFileAsync,
+} from "./breadcrumb-trust.ts";
 import { knownPrefixKeys, prefixKey } from "./known-moves.ts";
 import { currentPathPlatform, type PathPlatform } from "./path-match.ts";
 import { networkRoot } from "../../../../utils/network-root.ts";
@@ -64,7 +70,7 @@ async function answer(step: ResolverStep, onTimeout: () => void, platform: PathP
 	// filesystem pool thread for good (senpi#7157), so it is answered without one. A network root is never probed at all.
 	if (step.op === "canonical" ? networkRoot(step.path, platform) : offThisMachine(step, platform))
 		return failedReply(step);
-	const io =
+	const io: Promise<unknown> =
 		step.op === "canonical"
 			? canonicalizeFilesystemPath(step.path)
 			: step.op === "json"

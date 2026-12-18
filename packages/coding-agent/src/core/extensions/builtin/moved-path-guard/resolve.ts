@@ -3,7 +3,13 @@ import { automountTriggerPathSync } from "@code-yeongyu/senpi-machine-ops";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { networkRoot } from "../../../../utils/network-root.ts";
-import { breadcrumbFile, fileIdentitySync, type FolderReply, type MovedPath, readJsonFileSync } from "./breadcrumb-trust.ts";
+import {
+	breadcrumbFile,
+	fileIdentitySync,
+	type FolderReply,
+	type MovedPath,
+	readJsonFileSync,
+} from "./breadcrumb-trust.ts";
 import { currentPathPlatform, type PathPlatform } from "./path-match.ts";
 import { failedReply, movedPathWalk, type ResolverStep } from "./walk.ts";
 
