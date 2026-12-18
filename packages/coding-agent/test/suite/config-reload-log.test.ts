@@ -2,8 +2,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createConfigReloadLogger } from "../../src/core/extensions/builtin/config-reload/log.ts";
 import { settledLogRotations } from "../../src/core/log-file-rotation.ts";
+import { createConfigReloadLogger } from "../../src/core/extensions/builtin/config-reload/log.ts";
 
 const tempDirs: string[] = [];
 

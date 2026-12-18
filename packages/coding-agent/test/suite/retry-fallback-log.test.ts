@@ -2,9 +2,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { settledLogRotations } from "../../src/core/log-file-rotation.ts";
 import { createFallbackLogger } from "../../src/core/retry-fallback/log.ts";
 import { READABLE_PROVIDER_TEXT, SECRET_CELLS } from "./secret-inventory.ts";
-import { settledLogRotations } from "../../src/core/log-file-rotation.ts";
 
 const tempDirs: string[] = [];
 

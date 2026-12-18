@@ -2,8 +2,8 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createSessionLogger } from "../src/core/session-log.ts";
 import { settledLogRotations } from "../src/core/log-file-rotation.ts";
+import { createSessionLogger } from "../src/core/session-log.ts";
 
 const tempDirs: string[] = [];
 

@@ -1,9 +1,9 @@
-import {
-import { settledLogRotations } from "../../src/core/log-file-rotation.ts"; createHmac } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { settledLogRotations } from "../../src/core/log-file-rotation.ts";
 import {
 	createMcpLogger,
 	fingerprintSecret,

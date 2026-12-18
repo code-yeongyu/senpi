@@ -124,7 +124,9 @@ export function rotateLogIfNeeded(filePath: string, incomingBytes: number, maxBy
 	if (rotations.has(filePath) || !exceedsCap(filePath, incomingBytes, maxBytes)) return;
 	const rotation = rotateLog(filePath, incomingBytes, maxBytes)
 		.catch((error: unknown) => {
-			process.emitWarning(`log rotation of ${filePath} failed: ${error instanceof Error ? error.message : String(error)}`);
+			process.emitWarning(
+				`log rotation of ${filePath} failed: ${error instanceof Error ? error.message : String(error)}`,
+			);
 		})
 		.finally(() => rotations.delete(filePath));
 	rotations.set(filePath, rotation);

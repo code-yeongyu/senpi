@@ -88,7 +88,10 @@ describe("senpi#2981 log rotation follow-ups", () => {
 		writeFileSync(logPath, "line\n", { flag: "a" });
 		await settledLogRotations();
 
-		const kept = [existsSync(logPath) ? readFileSync(logPath, "utf8") : "", readFileSync(`${logPath}.1`, "utf8")].join("");
+		const kept = [
+			existsSync(logPath) ? readFileSync(logPath, "utf8") : "",
+			readFileSync(`${logPath}.1`, "utf8"),
+		].join("");
 		expect(kept).toContain("line\n");
 	});
 
