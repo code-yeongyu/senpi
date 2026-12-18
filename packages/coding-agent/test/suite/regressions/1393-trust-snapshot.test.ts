@@ -1,5 +1,5 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { lstat, open, rename, symlink, utimes } from "node:fs/promises";
+import { lstat, mkdir, open, rename, symlink, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -118,4 +118,39 @@ it("invalidates a revision on an equal-size replacement with the same timestamp"
 	await rename(replacement, file);
 	expect(await store.revision()).not.toBe(revision);
 	expect(store.get(project)).toBeNull();
+});
+
+it("publishes through a linked agent directory with a dangling relative trust target", async () => {
+	const parent = join(dir, "real");
+	const agent = join(parent, "sub");
+	const linked = join(dir, "linked-agent");
+	await mkdir(agent, { recursive: true });
+	await symlink(agent, linked, "dir");
+	await symlink("../saved.json", join(agent, "trust.json"), "file");
+	const linkedStore = new ProjectTrustStore(linked);
+	await linkedStore.set(project, true);
+	expect(linkedStore.get(project)).toBe(true);
+	expect(existsSync(join(dir, "saved.json"))).toBe(false);
+	expect(Object.values(JSON.parse(readFileSync(join(parent, "saved.json"), "utf8")))).toEqual([true]);
+	await linkedStore.set(project, false);
+	expect(new ProjectTrustStore(agent).get(project)).toBe(false);
+	expect((await lstat(join(agent, "trust.json"))).isSymbolicLink()).toBe(true);
+});
+
+it("follows a directory link inside a dangling trust target before resolving its parent", async () => {
+	const target = join(dir, "real", "sub");
+	await mkdir(target, { recursive: true });
+	await symlink(target, join(dir, "linked"), "dir");
+	await symlink("linked/../saved.json", file, "file");
+	await store.set(project, false);
+	expect(store.get(project)).toBe(false);
+	expect(existsSync(join(dir, "saved.json"))).toBe(false);
+	expect(existsSync(join(dir, "real", "saved.json"))).toBe(true);
+});
+
+it("does not turn a missing directory target into a trust file", async () => {
+	await symlink("missing/", file, "file");
+	await expect(store.set(project, true)).rejects.toThrow(/directory/);
+	expect(existsSync(join(dir, "missing"))).toBe(false);
+	expect((await lstat(file)).isSymbolicLink()).toBe(true);
 });

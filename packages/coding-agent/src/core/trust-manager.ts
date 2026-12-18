@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { readFile, readlink, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { lockStoreSync } from "./file-lock.ts";
 import { writeAtomic } from "./session-sidecar-store.ts";
 import { resolvePath } from "../utils/paths.ts";
@@ -161,7 +161,13 @@ async function trustWriteTarget(path: string): Promise<string> {
 	const target = await realpath(path).catch(absentAsUndefined);
 	if (target !== undefined) return target;
 	const link = await readlink(path).catch(absentAsUndefined);
-	return link === undefined ? path : trustWriteTarget(resolve(dirname(path), link));
+	if (link === undefined) return path;
+	if (link.endsWith("/") || link.endsWith(sep)) throw new Error("Trust store link targets a directory");
+	// Resolve the parent on disk before joining the missing leaf. Normalizing ".." first
+	// loses the parent of a directory link in either the agent path or the link itself.
+	const pointed = isAbsolute(link) ? link : `${dirname(path)}${sep}${link}`;
+	const parent = await realpath(dirname(pointed));
+	return trustWriteTarget(join(parent, basename(pointed)));
 }
 
 function writeTrustFile(path: string, data: TrustFile): Promise<void> {
