@@ -2070,6 +2070,7 @@
 		"src/core/trust-manager.ts setMany <- src/core/trust-manager.ts set": 1,
 		"src/core/trust-manager.ts setMany <- src/modes/rpc/project-workspace-commands.ts writeProjectTrust": 1,
 		"src/core/trust-manager.ts withTrustFileWriteLock <- src/core/trust-manager.ts setMany": 1,
+		"src/core/trust-manager.ts writeTrustFile <- src/core/trust-manager.ts setMany": 1,
 		"src/core/trust-store-write-log.ts projectTrustKey <- src/core/project-trust-folder.ts constructor": 1,
 		"src/core/trust-store-write-log.ts projectTrustKey <- src/core/trust-manager.ts findNearestTrustEntry": 1,
 		"src/core/trust-store-write-log.ts projectTrustKey <- src/core/trust-manager.ts getProjectTrustNoInheritOption": 1,
