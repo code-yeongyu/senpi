@@ -1,5 +1,25 @@
 # core/tools changes
 
+## 2026-12-18 - Keep decoded text selections proportional to the requested range (senpi#8967)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/read-core.ts` passes the original file bytes to the text reader.
+- `packages/coding-agent/src/core/tools/read-text.ts` finds requested LF boundaries, keeps exact continuation counts and supplies only eligible text to summaries.
+- `packages/coding-agent/src/core/tools/truncate.ts` counts lines without allocating every row, bounds candidate selection and decodes clipped bytes independently of the large source.
+
+### Why
+
+- Reading one line used to decode and split every row. A small clipped result could also retain an entire decoded file.
+
+### Why an extension could not handle it
+
+- The read tool owns byte decoding and truncation before extensions receive the result.
+
+### Expected merge conflict zones
+
+- The read-core text handoff, read-text selection and notices, and truncateHead byte and complete-line accounting.
+
 ## 2026-12-17 - Native read results (#8841)
 ### What changed
 - `packages/coding-agent/src/core/tools/read-core.ts` uses `packages/coding-agent/src/core/tools/media-file.ts` for typed binary results.

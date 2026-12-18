@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.18-12] - 2026-12-18
 
 ### Breaking Changes
 
@@ -9,6 +9,12 @@
 ### Changed
 
 ### Fixed
+
+- Reading a saved project trust decision during startup or an RPC state request no longer waits for another writer's lock. ([#8931](https://github.com/code-yeongyu/senpi/pull/8931))
+- Memory-only RPC sessions no longer create control inboxes on socket hosts. Direct wakes still reach the session's extensions. ([#8963](https://github.com/code-yeongyu/senpi/pull/8963))
+- Reduced disk requests when extensions scan the full history of a large session. ([#8965](https://github.com/code-yeongyu/senpi/pull/8965))
+- Reduced allocation and latency when reading a small range or a truncated prefix of a large text file. ([#8967](https://github.com/code-yeongyu/senpi/pull/8967))
+- A restarted RPC host can reopen a session after its previous opener dies while holding the retirement lock. Explicit retirement still prevents automatic restore. ([#8971](https://github.com/code-yeongyu/senpi/pull/8971))
 
 ### Removed
 

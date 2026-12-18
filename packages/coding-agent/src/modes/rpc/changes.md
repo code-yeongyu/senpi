@@ -1,3 +1,40 @@
+## 2026-12-18 - Verify the retirement owner before accepting the opened identity (senpi#8971)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-open.ts` awaits the retirement owner check before committing an open.
+
+### Why
+
+- Checking the published owner is asynchronous. The router must observe failure before it replies or consumes a marker.
+
+### Why an extension could not handle it
+
+- The host owns the admission and its rollback before an extension can observe the session.
+
+### Expected merge conflict zones
+
+- LOW around the identity check in `packages/coding-agent/src/modes/rpc/session-router-open.ts`. Keep the check inside the open rollback boundary.
+
+## 2026-12-18 - Keep memory-only RPC sessions out of control inboxes (senpi#2899)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts` declines endpoint registration for `persistence: "none"` at every bind. Direct wakes still reach the extension. Speculative and persistent conversations keep the host socket.
+- `packages/coding-agent/test/suite/rpc-open-session-no-persistence.test.ts` exercises registration, direct wakes, replacement and close on in-process and worker socket hosts. `packages/coding-agent/docs/rpc.md` documents the registration result.
+
+### Why
+
+- A registration creates an inbox and lets a gateway store the identity of a controller that can never be reopened.
+
+### Why an extension could not handle it
+
+- The host owns the launch profile and the inbox watch. A missing session file can also mean a speculative session that a client can still claim.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts` where a replacement binds its control endpoint.
+
 ## 2026-12-18 - Guard optional externalAdmission in RPC session state and align quiescence goldens (#8930)
 
 ### What changed

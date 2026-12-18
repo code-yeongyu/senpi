@@ -1,3 +1,60 @@
+## 2026-12-18 - Recover a departed opener’s retirement admission (senpi#8971)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-retirement.ts` uses the transcript owner protocol at the existing retirement lock path and checks ownership before commit, marker consumption and rollback.
+
+### Why
+
+- A host killed while releasing an admission could leave its successor waiting out the contention budget and unable to restore a healthy session.
+
+### Why an extension could not handle it
+
+- The session store must serialize physical admission and retirement even when no extension can start.
+
+### Expected merge conflict zones
+
+- MEDIUM around the owner check, marker syncs and rollback in `packages/coding-agent/src/core/session-retirement.ts`. Preserve the original requested record on a failed explicit reopen.
+
+## 2026-12-18 - Reuse raw page bytes across a full history reduction (senpi#8965)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts` and `packages/coding-agent/src/core/session-body-reader.ts` identify complete append-order reductions and cold priming.
+- `packages/coding-agent/src/core/session-file-pages.ts` and `packages/coding-agent/src/core/session-page-reader.ts` bound reads by the existing page index and parse and check each entry only when the reducer reaches it.
+- Public iterators, tails, branch reads and bounded reductions keep their exact ranges. The complete fold yields on the existing event-loop budget.
+
+### Why
+
+- An extension opening a large session could spend tens of thousands of file requests on a single reduction. The page reader previously combined only ranges supplied in one call.
+
+### Why an extension could not handle it
+
+- Only the session manager knows the read scope and owns page offsets, reindexing and disposal. Extensions cannot combine reads safely across those boundaries.
+
+### Expected merge conflict zones
+
+- SessionManager history streaming, SessionBodyReader reader creation, SessionFilePages and SessionPageReader.
+
+## 2026-12-18 - Read complete trust decisions while another writer is active (senpi#8931)
+
+### What changed
+
+- `packages/coding-agent/src/core/trust-manager.ts` reads a fresh published file on each query. Serialized writers use atomic replacement, preserve a user-managed symlink, and yield on contention. Revision checks include the identity of the published file.
+- `packages/coding-agent/src/core/trust-store-writers.ts` keeps the writer turn and held-lock registry shared with older engine copies.
+
+### Why
+
+- A reader wrote a lock owner record on every observation, including RPC state. A competing writer could make a read fail during startup.
+
+### Why an extension could not handle it
+
+- The engine checks trust before it loads project extensions.
+
+### Expected merge conflict zones
+
+- MEDIUM around the generation bump, nearest-entry read and write notification in `packages/coding-agent/src/core/trust-manager.ts`. Keep the generation update before publication and the write notification after it.
+
 ## 2026-12-18 - Charge a host restart only for continuations that made progress (senpi#8960)
 
 ### What changed
