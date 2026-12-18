@@ -1791,9 +1791,14 @@ export interface SessionShutdownEvent {
 	signal?: AbortSignal;
 }
 
-/** Fired when the user aborts the session outside an active agent run (retry backoff, compaction, or queued continuation), stopping in-flight work without an agent_end that carries abortSource. Extensions that track run-progress state (e.g. goal) use this to mark their state as user-interrupted. */
+export type HostShutdownCause = { readonly kind: "host_shutdown" };
+
+/** An abort outside a running turn, such as during compaction or with queued input. */
 export interface SessionAbortEvent {
 	type: "session_abort";
+	/** Absent for a user abort. */
+	abortSource?: "system";
+	abortCause?: HostShutdownCause;
 }
 
 /**

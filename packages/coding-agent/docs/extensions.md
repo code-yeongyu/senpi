@@ -742,6 +742,13 @@ pi.on("session_tree", async (event, ctx) => {
 });
 ```
 
+#### session_abort
+
+An interruption between turns, such as cancelling manual compaction or queued work, can fire `session_abort`.
+A user abort has no `abortSource`. When the RPC host stops, the event carries `abortSource: "system"` and
+`abortCause: { kind: "host_shutdown" }`. Check the source before marking work as interrupted by the user.
+An idle session with no work emits no abort. A running turn reports its interruption through `agent_end`.
+
 #### session_shutdown
 
 Fired before a started session runtime is torn down. Use this to clean up resources opened from `session_start` or other session-scoped hooks.
