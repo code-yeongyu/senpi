@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSessionLogger } from "../src/core/session-log.ts";
+import { settledLogRotations } from "../src/core/log-file-rotation.ts";
 
 const tempDirs: string[] = [];
 
@@ -82,13 +83,16 @@ describe("createSessionLogger", () => {
 		expect(String(line?.error)).toContain("[redacted]");
 	});
 
-	it("rotates the log once it exceeds maxBytes", () => {
+	it("rotates the log once it exceeds maxBytes", async () => {
 		const agentDir = makeAgentDir();
 		const logger = createSessionLogger(agentDir, { maxBytes: 300 });
 
 		for (let i = 0; i < 10; i++) {
 			logger.info("stream_stall", { kind: "idle", durationMs: 300_000 });
 		}
+		// Rotation runs after the append that crossed the cap (senpi#2981); the next line starts the fresh file.
+		await settledLogRotations();
+		logger.info("stream_stall", { kind: "idle", durationMs: 300_000 });
 
 		const rotated = statSync(join(agentDir, "logs", "session.log.1"));
 		expect(rotated.size).toBeGreaterThan(0);
