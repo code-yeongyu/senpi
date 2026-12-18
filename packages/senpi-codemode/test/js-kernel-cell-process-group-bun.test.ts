@@ -111,7 +111,11 @@ function retireRecordedGroup(record: GroupRecord | undefined): void {
 
 async function runGroupDriver(
 	cell: string,
-	options: { readonly timeoutMs?: number; readonly hangAfterRecord?: boolean; readonly onRecord?: (record: GroupRecord) => void } = {},
+	options: {
+		readonly timeoutMs?: number;
+		readonly hangAfterRecord?: boolean;
+		readonly onRecord?: (record: GroupRecord) => void;
+	} = {},
 ): Promise<GroupReport> {
 	const root = await mkdtemp(join(tmpdir(), "senpi-cell-process-group-"));
 	const groupFile = join(root, "group.json");
