@@ -8629,6 +8629,13 @@
 			],
 			"reason": "senpi#8465 (omo#10378): completion() from an eval cell passes the session's provider-request preparation, so a before_provider_request handler sees, edits headers for, and can refuse the request. The two new contracts check the refusal and the header transform. No prompt, schema or import changes.",
 			"changes": []
+		},
+		"senpi#8875": {
+			"additions": [
+				"legacyContracts/test/js-kernel-cell-process-group-bun.test.ts/JavaScript kernel children start their own process group (senpi#2995) Given a driver killed at its timeout after the cell started its job when the test finishes then no sleep 30 is left"
+			],
+			"reason": "senpi#3021: the process-group test records its job's group before signalling and retires it in finally, so a driver killed at its timeout leaves no sleep 30. The new contract forces that timeout. Test-only; no prompt, schema or import changes.",
+			"changes": []
 		}
 	}
 }
