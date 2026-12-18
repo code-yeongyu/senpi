@@ -1,6 +1,14 @@
 const ACTIVATION_MARKER_PREFIX = "[tool_search:activated";
 
 /**
+ * Without escapes a marker has to appear literally. On the first escape, defer to the
+ * parsed entry: any letter of the marker could have been written as a Unicode escape.
+ */
+export function mayHoldActivationMarkerLine(line: string): boolean {
+	return line.includes("\\") || line.includes(ACTIVATION_MARKER_PREFIX);
+}
+
+/**
  * Whether `JSON.stringify(message)` could contain an activation marker, without serializing it.
  *
  * Exact for plain JSON data: the marker has no character JSON escapes and cannot be formed by

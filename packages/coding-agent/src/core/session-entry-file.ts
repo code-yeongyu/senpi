@@ -39,7 +39,7 @@ export function parseSessionEntryLine(line: string): FileEntry | null {
  * asynchronously when a reader awaits it (senpi#3968, senpi#7775). A load hands it every parsed line in file order.
  */
 export interface SessionEntryPager {
-	page(entry: FileEntry, offset: number, length: number): FileEntry;
+	page(entry: FileEntry, offset: number, length: number, line: string): FileEntry;
 	/** How many lines the load indexed. */
 	readonly count: number;
 }
@@ -109,7 +109,7 @@ function countEntry(
 ): void {
 	const entry = parseSessionEntryLine(line);
 	if (!entry) return;
-	entries.push(pager ? pager.page(entry, offset, length) : entry);
+	entries.push(pager ? pager.page(entry, offset, length, line) : entry);
 	content?.line(line);
 }
 
