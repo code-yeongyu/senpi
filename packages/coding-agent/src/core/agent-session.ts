@@ -6041,7 +6041,10 @@ export class AgentSession {
 					: undefined;
 		if (seen === undefined) return;
 		void this._extensionRunner.emit(seen).catch((error: unknown) => {
-			this._sessionLogger.warn("retry_wait_extension_emit_failed", { type: seen.type }, error);
+			this._sessionLogger.warn("retry_wait_extension_emit_failed", {
+				type: seen.type,
+				error: error instanceof Error ? error.name : "unknown",
+			});
 		});
 	}
 
