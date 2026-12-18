@@ -218,6 +218,35 @@ The `session_lifecycle` capability advertises one engine-owned root-work state.
 publishes changes on the ordered session stream. Shared hosts broadcast the event
 to observers and replay only the latest lifecycle snapshot on attachment.
 
+The state returned by `get_state`, `open_session.state` and `host session state`
+also carries `quiescence`. Older engines may omit it. A fresh idle session reports
+the following shape.
+
+```json
+{
+  "version": 1,
+  "seq": 0,
+  "epoch": 0,
+  "humanInputRevision": 0,
+  "quiet": true,
+  "reason": "idle",
+  "blockers": []
+}
+```
+
+Use `quiet` to decide whether work is running, queued or awaiting attention.
+An ended run, an isolated `stalled` wait or an `unattended` hold can be quiet.
+The reasons are `idle`, `ended`, `stalled`, `unattended` and `blocked`.
+With a blocker, `quiet` is false. The `blockers` array identifies all observed
+kinds, including work masked by a hold, child or background work, incoming
+input, real human waits, holds, restoration and retries. A retry with a known
+deadline supplies the earliest `retryAtMs` in Unix milliseconds.
+
+The three revision fields come from the accompanying lifecycle. Recheck on
+each read, even when the revision is unchanged. An input can enter admission
+between two lifecycle events. The snapshot grants no reservation for a later
+mutation, which remains subject to its normal admission checks.
+
 The shared `SessionLifecycle` type is exported by `@code-yeongyu/senpi`:
 
 - `state`: `running`, `waiting_children`, `waiting_background`, `waiting_human`,
