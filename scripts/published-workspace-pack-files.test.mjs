@@ -16,7 +16,7 @@ const AGENT_CORE_FILES = [
 	"assets/tree-sitter/web-tree-sitter.wasm",
 ];
 const PTY_LOADER_FILES = ["package.json", "dist/index.js", "native/index.js"];
-const CODEMODE_FILES = ["package.json", "src/index.ts", "src/kernels/py/prelude.py", "README.md", "CHANGELOG.md", "LICENSE"];
+const CODEMODE_FILES = ["package.json", "src/index.ts", "src/kernels/py/prelude.py", "jiti-transforms.br", "README.md", "CHANGELOG.md", "LICENSE"];
 
 function packed(paths, prefix = "package/") {
 	return { files: paths.map((path) => ({ path: `${prefix}${path}` })) };
@@ -77,6 +77,14 @@ describe("assertPublishedWorkspacePackFiles", () => {
 		assert.throws(
 			() => assertPublishedWorkspacePackFiles(tarball, CODEMODE),
 			/missing loader-visible files: src\/kernels\/py\/prelude\.py$/,
+		);
+	});
+
+	it("rejects a codemode pack that lost the prepared Node transforms", () => {
+		const tarball = packed(without(CODEMODE_FILES, "jiti-transforms.br"));
+		assert.throws(
+			() => assertPublishedWorkspacePackFiles(tarball, CODEMODE),
+			/missing loader-visible files: jiti-transforms\.br$/,
 		);
 	});
 

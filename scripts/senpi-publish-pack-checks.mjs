@@ -59,7 +59,7 @@ const publishedWorkspaceRequiredFiles = new Map([
 	["@earendil-works/pi-realm-registry", ["package.json", "dist/index.js"]],
 	[
 		"@code-yeongyu/senpi-codemode",
-		["package.json", "src/index.ts", "src/kernels/py/prelude.py", "README.md", "CHANGELOG.md", "LICENSE"],
+		["package.json", "src/index.ts", "src/kernels/py/prelude.py", "jiti-transforms.br", "README.md", "CHANGELOG.md", "LICENSE"],
 	],
 ]);
 
