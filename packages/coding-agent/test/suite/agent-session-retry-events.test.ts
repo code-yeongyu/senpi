@@ -86,7 +86,10 @@ describe("AgentSession retry and event characterization", () => {
 		});
 		harnesses.push(harness);
 		harness.setResponses([
-			fauxAssistantMessage("", { stopReason: "error", errorMessage: "HTTP 429: rate_limit_error secret-ish detail" }),
+			fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: "HTTP 429: rate_limit_error secret-ish detail",
+			}),
 			fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
 			fauxAssistantMessage("recovered"),
 		]);
