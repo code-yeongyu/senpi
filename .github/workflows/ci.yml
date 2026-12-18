@@ -200,7 +200,10 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: "3.13"
+          # 3.9 only provides python3.9 for the minimum-version kernel test (senpi#8868); the last entry is the default.
+          python-version: |
+            3.9
+            3.13
       - name: Setup Ruby
         uses: ruby/setup-ruby@14594264cd68ce8a2345dd349bc3d138a4ef85c8 # v1.327.0
         with:
