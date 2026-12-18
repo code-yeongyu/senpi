@@ -118,18 +118,17 @@ export function transformMessages<TApi extends Api>(
 	const normalizeSameModelToolCallIds = options.normalizeSameModelToolCallIds ?? false;
 	const googleReplay =
 		model.api === "google-generative-ai" || model.api === "google-vertex" || model.api === "google-interactions";
-	// Subscription aliases resolve to Claude after history is built. Messages-compatible routes
-	// (including overrides of the anthropic provider) can instead serve other model families.
+	// The SDK resolves Claude aliases after history is built. A provider key alone does not
+	// select that transport: a configured Messages override can serve other model families.
 	const targetId = model.upstreamModelId?.trim() || model.id.trim();
-	// Only consult a profile name when the Bedrock ARN hides the backing model.
+	// Only consult a profile name when the Bedrock ARN hides the backing model. Accept
+	// punctuation around a model family or version, not embedded words or "Claude Code".
 	const claudeProfile =
 		model.api === "bedrock-converse-stream" &&
 		targetId.includes(":application-inference-profile/") &&
-		/claude(?:$|[ ._-]*(?:\d|opus|sonnet|haiku|fable|mythos))/i.test(model.name);
+		/(?:^|[\W_])(?:anthropic)?claude[\W_]*(?:$|\d|(?:opus|sonnet|haiku|fable|mythos)(?![a-z]))/i.test(model.name);
 	const claudeReplay =
-		model.provider === "anthropic-subscription" ||
-		/(?:^|[./:_-])claude(?:$|[./:_-])/i.test(targetId) ||
-		claudeProfile;
+		model.api === "claude-sdk-oauth" || /(?:^|[./:_-])claude(?:$|[./:_-])/i.test(targetId) || claudeProfile;
 	const dropForeignThinking = googleReplay || claudeReplay;
 
 	// First pass: transform messages (unsupported image downgrade, thinking blocks, tool call ID normalization)

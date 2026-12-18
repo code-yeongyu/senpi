@@ -130,6 +130,8 @@ describe("Anthropic empty thinking signature compat", () => {
 		["catalog", model],
 		["compatibility label", { ...model, name: `${model.name} (Claude Code compatible)` }],
 		["anthropic provider override", { ...model, provider: "anthropic" }],
+		["subscription provider override", { ...model, provider: "anthropic-subscription" }],
+		["SDK key alias", { ...model, provider: "anthropic-subscription", id: "alias", upstreamModelId: model.id }],
 		["upstream ID", { ...model, provider: "anthropic", id: "claude-alias", upstreamModelId: model.id }],
 	] as const)("retains cross-model Fireworks text with %s", async (_, target) => {
 		const payload = await capturePayload(target, makeContext("", "internal reasoning", "fireworks", otherModel.id));
