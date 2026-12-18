@@ -67,6 +67,15 @@ export const MOVE_SESSION_OWNERSHIP_CAPABILITY = "move_session_ownership";
 export const RPC_ERROR_INVALID_MOVE_REQUEST = "invalid_move_request";
 /** `export` of a session this host still has open: release it with `release_session` reason `move` first. */
 export const RPC_ERROR_SESSION_OPEN_HERE = "session_open_here";
+
+/**
+ * `session_open_here`'s `errorData` beside `detail` (senpi#8900): how many attachments hold the session open, the
+ * asking client's own (`self`) apart from anyone else's (`other`). A caller whose own hold is the only one can release
+ * it; any `other` is a session someone may be using, which a caller must never close.
+ */
+export interface RpcMoveOpenHereData {
+	holders: { self: number; other: number };
+}
 /** `export` of a session file that is not sealed for this move by a `release_session` reason `move`. */
 export const RPC_ERROR_MOVE_NOT_RELEASED = "move_not_released";
 /** `ownership` of a path with no session file (missing, or no session header): never read as a writable session. */

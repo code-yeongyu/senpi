@@ -7,6 +7,7 @@ import type { RpcResponse } from "./rpc-types.ts";
 import { moveSession } from "./session-move-commands.ts";
 import type { RpcMoveSessionCommand } from "./session-move-wire.ts";
 import type { RouterContext } from "./session-router-context.ts";
+import { otherAttachments } from "./session-router-attachments.ts";
 import { error } from "./session-router-errors.ts";
 import { openWithBarrier } from "./session-router-open.ts";
 
@@ -26,6 +27,12 @@ export function routeMoveSession(
 			agentDir,
 			hostedPaths: () =>
 				host.registry.list().flatMap((row) => (row.sessionPath === undefined ? [] : [row.sessionPath])),
+			holdersOf: (sessionPath) => {
+				const row = host.registry.list().find((entry) => entry.sessionPath === sessionPath);
+				if (row === undefined) return { self: 0, other: 0 };
+				const other = otherAttachments(host, host.writer.currentConnection(), row.sessionId);
+				return { self: Math.max(0, row.attachments - other), other };
+			},
 			open: async (open, reply) => {
 				if (host.draining) return error(open.id, open.type, "host_draining");
 				return compactAdmissionGate(host, open) ?? openWithBarrier(host, open, reply);
