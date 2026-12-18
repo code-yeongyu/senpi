@@ -1,3 +1,44 @@
+## 2026-12-18 - session_open_here names the hosted session's id (senpi#8900)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-move-wire.ts`: `RpcMoveOpenHereData` gains `sessionId`, the hosted session's registry id.
+- `packages/coding-agent/src/modes/rpc/session-move-refusals.ts`: `refuseOpenHere` puts it beside `holders`.
+- `packages/coding-agent/test/suite/rpc-move-session-open-here-holders.test.ts`: the asking connection's refusal carries the session's id.
+
+### Why
+
+- `release_attachment` takes the registry id, which the refusal did not name, so a caller whose own hold is the only one could not release it (sisyphuslabs/omo-desktop-app#6641 item 3). The caller names the session file already, so the id tells it nothing new.
+
+### Why an extension could not handle it
+
+- `move_session` refusals are built in the RPC host.
+
+### Expected merge conflict zones
+
+- LOW: `RpcMoveOpenHereData` in `session-move-wire.ts`.
+
+## 2026-12-18 - session_open_here names who holds the session open (senpi#8900)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-move-wire.ts`: `RpcMoveOpenHereData`, the `errorData.holders` of a `session_open_here` refusal: `{ self, other }` attachment counts.
+- `packages/coding-agent/src/modes/rpc/session-move-router.ts`: the move port's `holdersOf` counts the asking client's attachments as `self` (the `otherAttachments` rule) and the rest as `other`.
+- `packages/coding-agent/src/modes/rpc/session-move-refusals.ts`: `MoveRefusal`, `refuseOpenHere` and `refuseUnlessSealedFor`, moved out of `session-move-commands.ts`; `refuseOpenHere` attaches the holders.
+- `packages/coding-agent/test/suite/rpc-move-session-open-here-holders.test.ts`: the asking connection alone is `{self:1, other:0}`, another connection `{self:0, other:1}`.
+
+### Why
+
+- A caller stuck on `session_open_here` could not tell its own leftover hold from a live session someone uses, so it could neither release safely nor finish (sisyphuslabs/omo-desktop-app#6641 item 3). Closing a session that may be in use is never allowed.
+
+### Why an extension could not handle it
+
+- `move_session` refusals are built in the RPC host; an extension sees neither the registry's attachments nor the refusal.
+
+### Expected merge conflict zones
+
+- LOW: the `moveSession` port in `session-move-router.ts` and the refusal helpers' former place at the end of `session-move-commands.ts`.
+
 ## 2026-12-18 - The unregistered-handoff drain gate is a named function (senpi#2856)
 
 ### What changed

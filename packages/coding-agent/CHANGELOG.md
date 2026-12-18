@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.18-4] - 2026-12-18
 
 ### Breaking Changes
 
@@ -8,7 +8,12 @@
 
 ### Changed
 
+- `move_session`'s `session_open_here` refusal carries `errorData.holders` (`self` / `other` attachment counts) ([#8901](https://github.com/code-yeongyu/senpi/pull/8901))
+- `move_session`'s `session_open_here` refusal names the hosted session's id beside its holders ([#8903](https://github.com/code-yeongyu/senpi/pull/8903))
+
 ### Fixed
+
+- A session append made while this process's own transcript writer holds the lock is written right after it instead of failing the turn with "Session file is busy" ([#8895](https://github.com/code-yeongyu/senpi/pull/8895))
 
 ### Removed
 

@@ -1,3 +1,43 @@
+## 2026-12-18 - Only a session manager's own transcript writer defers its appends (oh-my-openagent#17070)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-file-lock.ts`: in-process transcript writers register under an owner. `withTranscriptLock` takes `{ owner, afterOwner }` in place of `afterThisProcess`, and `lockTranscript(path, owner)` throws `TranscriptHeldInProcess` only while a writer of that same owner holds the lock. An ownerless holder registers nothing.
+- `packages/coding-agent/src/core/session-manager.ts`: the first header write and the header adoption hold the lock as `{ owner: this }`; `_persist` asks with `lockTranscript(sessionFile, this)`.
+- `packages/coding-agent/src/core/session-deferred-append.ts`: `DeferredAppends` takes its manager as owner and waits only for that manager's writers.
+
+### Why
+
+- #8895 treated any asynchronous lock holder in the process as the appending manager's own. A second manager (through an alias or an adoption across a short write) and a bare holder were then deferred instead of refused, which broke the 8483 live-transcript exclusion tests. Deferral is now limited to the exact writer identity.
+
+### Why an extension could not handle it
+
+- The lock and append ordering live in the session manager.
+
+### Expected merge conflict zones
+
+- LOW: `withTranscriptLock` and `lockTranscript` signatures in `session-file-lock.ts`.
+
+## 2026-12-18 - A synchronous append waits behind this process's own transcript writer (oh-my-openagent#17070)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-file-lock.ts`: `withTranscriptLock` registers each in-process asynchronous holder of a transcript lock. `lockTranscript` throws `TranscriptHeldInProcess` (still `code: "ELOCKED"`) when such a holder exists, and `withTranscriptLock` gains `afterThisProcess` to wait for those holders before taking the lock.
+- `packages/coding-agent/src/core/session-deferred-append.ts`: new `DeferredAppends`, which queues transcript lines in order and appends them under the lock once every in-process writer has let go; `committed()` rejects while a line is unwritten.
+- `packages/coding-agent/src/core/session-manager.ts`: `_persist` defers an entry when the transcript lock is held by this process's own asynchronous writer (or a deferred append is pending), instead of failing with ELOCKED. The next synchronous append writes a failed backlog first, a whole-file rewrite absorbs it, and `transcriptCommitted()` waits for the deferred lines.
+
+### Why
+
+- An extension appending from an `input_disposition` handler (omo's memory nudge) on the first turn failed with "Session file is busy" whenever this process's own asynchronous transcript writer (the first header write's tail, a projection repair, a discard check) still held the lock. That ended `senpi -p` with exit 1, intermittently on Windows CI. A synchronous caller cannot wait for an asynchronous holder in its own process, so it now hands the write to run after it. Contention from another process still refuses as before.
+
+### Why an extension could not handle it
+
+- The lock and the append ordering live in the session manager; an extension cannot see or wait for the process's own transcript writer.
+
+### Expected merge conflict zones
+
+- LOW: `_persist` around `lockTranscript`, and `withTranscriptLock` in `session-file-lock.ts`.
+
 ## 2026-12-18 - Log rotation runs under an owned lock, asynchronously (senpi#2981)
 
 ### What changed
