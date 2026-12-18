@@ -82,8 +82,7 @@ import {
 import { archivedFlagOf } from "./session-archived.ts";
 import { NOT_SETTLED, type SessionSettled, settledStateOf } from "./session-settled.ts";
 import { replaceFileAtomically, SessionStagingError } from "./session-file-replace.ts";
-import { lockTranscript, TranscriptHeldInProcess, unavailable, withTranscriptLock } from "./session-file-lock.ts";
-import { DeferredAppends } from "./session-deferred-append.ts";
+import { lockTranscript, unavailable, withTranscriptLock } from "./session-file-lock.ts";
 import { type HistoryReducer, HistoryReductions, LoadFolds } from "./session-history-reduce.ts";
 import type { SpawnedBy } from "./session-lifecycle-types.ts";
 import { engineBuildIdentity } from "./engine-build-identity.ts";
@@ -1324,8 +1323,6 @@ export class SessionManager {
 	private readonly projectionWarningListeners = new Set<(warning: ProjectionWarning) => void>();
 	private flushed: boolean = false;
 	private headerWrite: Promise<void> | undefined;
-	// Appends handed to run after this process's own asynchronous transcript writer (oh-my-openagent#17070).
-	private deferredAppends: DeferredAppends | undefined;
 	// The file persistHeaderNow() created in this process; only it may be discarded on close (senpi#3263).
 	private ownedHeaderFile: string | undefined;
 	private deferredMigration: string | undefined;
@@ -1884,8 +1881,6 @@ export class SessionManager {
 				durable.projectionFailed(sessionFile, error);
 				return;
 			}
-			// The whole file now holds every committed entry, deferred ones included: none may be appended again.
-			this._deferredAppendsFor(sessionFile)?.absorbed();
 			durable?.recordWhole(sessionFile);
 		} finally {
 			release();
@@ -2125,8 +2120,7 @@ export class SessionManager {
 	 * session without a file has no backend to wait for: its entries are held only in memory, and this resolves.
 	 */
 	async transcriptCommitted(): Promise<void> {
-		const sessionFile = this.persistedFile();
-		if (!sessionFile) return;
+		if (!this.persistedFile()) return;
 		// The header write appends everything buffered behind it before it counts as flushed; it rejects when it failed.
 		while (this.headerWrite !== undefined) await this.headerWrite;
 		if (!this.flushed) {
@@ -2134,39 +2128,6 @@ export class SessionManager {
 				cause: this.adoptionFailure,
 			});
 		}
-		await this._deferredAppendsFor(sessionFile)?.committed();
-	}
-
-	private _deferredAppendsFor(sessionFile: string): DeferredAppends | undefined {
-		const deferred = this.deferredAppends;
-		return deferred?.file === sessionFile && deferred.sessionId === this.sessionId ? deferred : undefined;
-	}
-
-	/**
-	 * Hands `entry` to run after this process's own asynchronous writer, which holds the transcript lock a synchronous
-	 * append cannot wait for. Returns the exact bytes that will be appended.
-	 */
-	private _deferAppend(sessionFile: string, entry: SessionEntry): string {
-		const bytes = this._transcriptEntryBytes(entry);
-		let deferred = this._deferredAppendsFor(sessionFile);
-		if (!deferred) {
-			const sessionId = this.sessionId;
-			deferred = new DeferredAppends(sessionFile, sessionId, {
-				current: () => this.sessionFile === sessionFile && this.sessionId === sessionId,
-				beforeWrite: () => {
-					if (this.tailMayBeTorn) throw new Error("Session file may end in a partial line; the next append repairs it");
-					this.writeFence.assertOwned(sessionFile);
-				},
-				failed: (error) => {
-					if (this.tailMayBeTorn) return;
-					this.tailMayBeTorn = true;
-					this.tornTailCause = sessionRecoveryCause(error);
-				},
-			});
-			this.deferredAppends = deferred;
-		}
-		deferred.defer(bytes);
-		return bytes;
 	}
 
 	/**
@@ -2410,13 +2371,9 @@ export class SessionManager {
 					durable.scheduleRepair(sessionFile);
 					return bound.line;
 				}
-				// Behind a pending deferred append, so the file keeps the order memory commits in.
-				if (!durable && this._deferredAppendsFor(sessionFile)?.scheduled) return this._deferAppend(sessionFile, entry);
 				try {
 					release = lockTranscript(sessionFile);
 				} catch (error) {
-					// This process's own asynchronous writer holds the lock: write after it instead of failing the turn.
-					if (!durable && error instanceof TranscriptHeldInProcess) return this._deferAppend(sessionFile, entry);
 					if (!durable || !bound) throw error;
 					durable.projectionFailed(sessionFile, error);
 					return bound.line;
@@ -2481,10 +2438,7 @@ export class SessionManager {
 				try {
 					if (append) {
 						bytes = bound?.line ?? this._transcriptEntryBytes(entry);
-						// Lines a failed deferred append left go first, in the order memory committed them.
-						const deferred = durable ? undefined : this._deferredAppendsFor(sessionFile);
-						appendFileSync(fd, `${separator}${deferred?.backlog() ?? ""}${bytes}\n`);
-						deferred?.absorbed();
+						appendFileSync(fd, `${separator}${bytes}\n`);
 					} else {
 						for (const e of [...this.fileEntries, entry]) {
 							const serialized = this._transcriptEntryBytes(e);

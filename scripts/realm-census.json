@@ -7061,10 +7061,6 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
-		"packages/coding-agent/src/core/session-file-lock.ts#asyncWriters": {
-			"class": "per-copy-safe",
-			"reason": "records this copy's own in-flight withTranscriptLock holders so its own synchronous appends can queue behind them; another engine copy never consults it and keeps the cross-process lock behavior (a synchronous append it makes during this copy's write is refused with ELOCKED, as before oh-my-openagent#17070)"
-		},
 		"packages/coding-agent/src/core/session-persona-record.ts#firstPersonaRecord": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
