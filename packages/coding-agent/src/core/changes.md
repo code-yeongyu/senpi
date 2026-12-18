@@ -1,3 +1,39 @@
+## 2026-12-18 - Log rotation runs under an owned lock, asynchronously (senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/log-file-rotation.ts`: `rotateLogIfNeeded` keeps its synchronous size check and schedules one asynchronous rotation per file; the rotation lock records `<pid>:<nonce>`, a stale lock is cleared only once its owner is gone (or after 10 min), and only the own lock is removed. `settledLogRotations()` is new.
+
+### Why
+
+- A rotation holder paused past the staleness window could lose its lock, letting two processes rotate together; the owner record could not be added synchronously on the RPC session path.
+
+### Why an extension could not handle it
+
+- Every core and builtin log sink shares this rotation.
+
+### Expected merge conflict zones
+
+- MEDIUM: `log-file-rotation.ts` (rewritten) and the two session-path baseline JSON files.
+
+## 2026-12-18 - Extensions hear the retry wait (senpi#8791)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_emit` hands `auto_retry_start` (`attempt`, `maxAttempts`, `delayMs`, `kind` from the wait's `RATE_LIMITED` classification) and `auto_retry_end` (`success`, `attempt`) to the extension runner, asynchronously and without the error text.
+
+### Why
+
+- The retry wait reached RPC subscribers (`session_status` `retryWait`) but no extension, so the Dori's chat could not say "waiting for the provider's limit" while a turn waited out a 429 (sisyphuslabs/dori-bot#2785).
+
+### Why an extension could not handle it
+
+- Only the session sees the retry decision; an extension had no event carrying it.
+
+### Expected merge conflict zones
+
+- LOW: the lines after `nextRetryWait` in `_emit`.
+
 ## 2026-12-18 - One same-model retry for a proxy's empty pool before the model-config hop (senpi#8865)
 
 ### What changed

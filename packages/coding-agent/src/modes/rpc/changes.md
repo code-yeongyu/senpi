@@ -1,3 +1,41 @@
+## 2026-12-18 - The unregistered-handoff drain gate is a named function (senpi#2856)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-handoff-unregistered.ts`: the drain gate passed to `startSuccessor` is extracted unchanged as `idleRecountGate(counted)`.
+
+### Why
+
+- The drain-signal path of senpi#2701 needs a deterministic test; the real-host one depends on which side of a 1 s poll the race lands.
+
+### Why an extension could not handle it
+
+- RPC host handoff is core.
+
+### Expected merge conflict zones
+
+- LOW: the `startSuccessor` call in `handoffUnregisteredHost`.
+
+## 2026-12-18 - The declaration that makes a connection role-bound answers its relayExec with the receipt (senpi#8874)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/multi-session-host.ts`: a `declare_delegation` on a connection that is not yet host-mode and carries `relayExec` takes the exec first (a malformed one is refused as before) and runs under a `CommandAuthority` whose descriptor is the one the declaration itself creates.
+- `packages/coding-agent/src/modes/rpc/command-authority.ts`: `CommandAuthority` accepts a lazy descriptor (a lookup) for that case; every other caller still passes the captured descriptor.
+- `packages/coding-agent/test/suite/rpc-delegated-origin-receipts.test.ts`: the first declaration with `relayExec` gets `authority.exec` equal to it.
+
+### Why
+
+- The first declaration ran outside any `CommandAuthority`, so its `relayExec` stayed in the record and its reply carried no `authority` receipt. A forwarder that settles exec-numbered forwards by the receipt (omo-relay-daemon's connector wire) waited for its own deadline and closed the connection, dropping every session it drove (omo-relay-daemon#1715).
+
+### Why an extension could not handle it
+
+- The receipt is stamped by the RPC host's per-command authority scope, which extensions do not reach.
+
+### Expected merge conflict zones
+
+- LOW: `handle()` in `multi-session-host.ts` and the `CommandAuthority` constructor.
+
 ## 2026-12-18 - RPC account_sign_in_ending event (senpi#5350)
 
 ### What changed

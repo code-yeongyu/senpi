@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.18-3] - 2026-12-18
 
 ### Breaking Changes
 
@@ -8,7 +8,11 @@
 
 ### Changed
 
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`amazon-bedrock`, `fireworks`, `huggingface`, `meta`, `mistral`, `opencode`, `opencode-go`, `openrouter`, `radius`, `vercel-ai-gateway`).
+
 ### Fixed
+
+- Anthropic: a 429 whose `anthropic-ratelimit-unified-status` is `rejected` is a usage limit (`providerDiagnostic.category: "quota"`) carrying the `anthropic-ratelimit-unified-reset` time, instead of a retried rate limit ([#8890](https://github.com/code-yeongyu/senpi/pull/8890))
 
 ### Removed
 

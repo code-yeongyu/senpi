@@ -1,14 +1,23 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.18-3] - 2026-12-18
 
 ### Breaking Changes
 
 ### Added
 
+- Extensions receive `auto_retry_start` (`attempt`, `maxAttempts`, `delayMs`, `kind: "rate_limit" | "retry"`) and `auto_retry_end` (`success`, `attempt`) while a turn waits to retry; the provider's error text is never passed ([#8894](https://github.com/code-yeongyu/senpi/pull/8894))
+
 ### Changed
 
+- A log sink that failed a write reports itself as paused (it retries) instead of disabled, and the MCP log notes the outage once instead of every retry window ([#8889](https://github.com/code-yeongyu/senpi/pull/8889))
+- Internal: the RPC host's unregistered-handoff drain gate is a named function with a deterministic regression test of the drain-signal path; behavior is unchanged ([#8897](https://github.com/code-yeongyu/senpi/pull/8897))
+
 ### Fixed
+
+- RPC host: the `declare_delegation` that makes a connection role-bound now answers a `relayExec`-numbered record with the `authority` receipt, so an exec-keyed forwarder settles it instead of timing out ([#8884](https://github.com/code-yeongyu/senpi/pull/8884))
+- Scheduled prompts: a recurring schedule whose run hits a usage limit with a known reset waits until the reset instead of firing into the limit every interval ([#8892](https://github.com/code-yeongyu/senpi/pull/8892))
+- Log rotation never lets two processes rotate the same log at once: the rotation lock records its owner and a stale lock is cleared only once that owner is gone. Rotation now runs in the background; appends are unchanged ([#8896](https://github.com/code-yeongyu/senpi/pull/8896))
 
 ### Removed
 

@@ -1,3 +1,21 @@
+## 2026-12-18 - auto_retry_start / auto_retry_end extension events (senpi#8791)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `AutoRetryStartEvent` and `AutoRetryEndEvent` join `ExtensionEvent` with `pi.on` overloads; `event-placement.ts` places both under `loop`.
+
+### Why
+
+- An extension can show a provider-limit wait and its end without polling session status.
+
+### Why an extension could not handle it
+
+- The event union is senpi's; an extension cannot add an event the session never emits to it.
+
+### Expected merge conflict zones
+
+- LOW: the `ExtensionEvent` union and the `agent_end` overloads.
+
 ## 2026-12-18 - pi.executeTool is documented as ephemeral (senpi#1565)
 
 ### What changed

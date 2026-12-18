@@ -1,3 +1,41 @@
+## 2026-12-18 - A recurring schedule waits for a usage-limit reset (senpi#8793)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/schedule/delivery-contract.ts`: a failed `DeliveryResult` may carry `usageLimitResetsAt`.
+- `packages/coding-agent/src/core/extensions/builtin/schedule/runner.ts`: a recurring occurrence that failed with a later `usageLimitResetsAt` re-arms the job at the reset; the `fired` event carries it.
+
+### Why
+
+- Every interval fired one more provider request into a usage limit whose reset was known.
+
+### Why an extension could not handle it
+
+- This is the schedule builtin's own runner.
+
+### Expected merge conflict zones
+
+- LOW: `deliverClaimed` in `runner.ts` and the failure variant of `DeliveryResult`.
+
+## 2026-12-18 - Log sinks say paused, not disabled; MCP notes an outage once (senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/log.ts`: `ConfigReloadLogStatus.disabled` is renamed `paused`.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/log.ts`: the file sink's failure note reads "paused after write failure; retrying" and is pushed once per outage.
+
+### Why
+
+- Since senpi#2977 a failed sink retries after `LOG_SINK_RETRY_MS`, so "disabled" was wrong, and the MCP ring filled with one note per retry window.
+
+### Why an extension could not handle it
+
+- These are the builtins' own log sinks.
+
+### Expected merge conflict zones
+
+- LOW: the status type in `config-reload/log.ts` and the catch branch in `FileMcpLogger`.
+
 ## 2026-12-18 - moved-path-guard keeps the breadcrumb binding off the synchronous session path (senpi#8886)
 
 ### What changed
