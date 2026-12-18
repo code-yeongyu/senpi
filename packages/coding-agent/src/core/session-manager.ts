@@ -1390,6 +1390,7 @@ export class SessionManager {
 		generation: () => this.historyGeneration,
 		count: () => this.fullEntryCount,
 		appendedSince: (count) => this._appendedSince(count),
+		readSelected: (entries, signal) => this._streamEntries(async () => entries, signal),
 		readAll: (count, signal) => this._streamEntries(this._historySnapshot(undefined, count, false), signal),
 	});
 	// The mirror's entries without its header, token-bearing; rebuilt after a mutation.
@@ -1788,7 +1789,7 @@ export class SessionManager {
 	 */
 	private _retainLoadedTail(): SessionEntry[] | undefined {
 		if (!this.persist || this.loadingFullMirror) return undefined;
-		const tail = planLoadedTail(this.fileEntries);
+		const tail = planLoadedTail(this.fileEntries, (path) => this.pages?.folds?.selectBranch(path));
 		if (tail === undefined) return undefined;
 		const history = this.fileEntries.filter((entry): entry is SessionEntry => entry.type !== "session");
 		this.usageTotals = emptyUsageTotals();
@@ -3576,13 +3577,16 @@ export class SessionManager {
 	}
 
 	/**
-	 * Folds the whole history (every branch, append order, like `getEntries()`) without keeping a full-history view
-	 * (senpi#2537): the history is read once per load, one entry at a time, and later calls fold only the entries appended
-	 * since, without IO. For per-turn readers that need the latest or the since-last of something; see `HistoryReducer`
-	 * for the reducer contract.
+	 * Folds every entry in append order without keeping a full-history view (senpi#2537). Later calls on the
+	 * same reducer fold only appended entries. With `branch`, fold the path from the root to that id, including
+	 * entries before compaction, as in `entries({ branch })`. A path read is independent of the append-order
+	 * memo and can read the path again. See `HistoryReducer` for the reducer contract.
 	 */
-	reduceHistory<S>(reducer: HistoryReducer<S>, options?: ReadOptions): Promise<S> {
-		return this.historyReductions.reduce(reducer, options?.signal);
+	reduceHistory<S>(reducer: HistoryReducer<S>, options?: ReadOptions & { readonly branch?: string }): Promise<S> {
+		const { branch, signal } = options ?? {};
+		if (branch === undefined) return this.historyReductions.reduce(reducer, signal);
+		if (signal?.aborted) return Promise.reject(signal.reason);
+		return this.historyReductions.reduceBranch(reducer, branch, () => this.entries({ branch, signal }));
 	}
 
 	/**
