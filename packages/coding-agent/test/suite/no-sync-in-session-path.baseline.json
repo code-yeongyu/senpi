@@ -876,20 +876,8 @@
 		},
 		{
 			"file": "src/core/trust-manager.ts",
-			"callee": "existsSync",
-			"symbol": "readTrustFile",
-			"count": 1
-		},
-		{
-			"file": "src/core/trust-manager.ts",
 			"callee": "mkdirSync",
 			"symbol": "acquireTrustLockSync",
-			"count": 1
-		},
-		{
-			"file": "src/core/trust-manager.ts",
-			"callee": "mkdirSync",
-			"symbol": "writeTrustFile",
 			"count": 1
 		},
 		{
