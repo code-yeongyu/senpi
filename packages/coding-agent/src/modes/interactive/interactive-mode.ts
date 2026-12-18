@@ -16,7 +16,8 @@ import {
 	legacyProviderIdRejection,
 	modelsAreEqual,
 } from "@earendil-works/pi-ai";
-import type { AssistantMessage, ImageContent, Message, Model, TextContent, Usage } from "@earendil-works/pi-ai/compat";
+import type { AssistantMessage, ImageContent, Message, Model, Usage } from "@earendil-works/pi-ai/compat";
+import type { PromptMedia } from "../../core/tools/media-file.ts";
 import type {
 	AutocompleteItem,
 	AutocompleteProvider,
@@ -109,7 +110,7 @@ import {
 } from "../../core/extensions/builtin/anthropic-subscription/account-command.ts";
 import { loadAnthropicSubscriptionProviderSettingsFromDisk } from "../../core/extensions/builtin/anthropic-subscription/settings.ts";
 import { registerTranscriptFigures } from "../../core/memory-report/memory-report-registry.ts";
-import { formatAccountFailoverNotice } from "./account-failover-notice.ts";
+import { formatAccountFailoverNotice, formatSignInEndingNotice } from "./account-failover-notice.ts";
 import {
 	askUserAnswerDetails,
 	askUserAnswerDisplayText,
@@ -198,6 +199,7 @@ import { formatTimings, resetTimings, time } from "../../core/timings.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
+import { buildDeadlineStoppedStatus } from "../../core/turn-deadline.ts";
 import { UnknownCommandError } from "../../core/unknown-command.ts";
 import { getUsageCostBreakdown } from "../../core/usage-totals.ts";
 import {
@@ -298,6 +300,7 @@ import type { TranscriptRunSource, TranscriptSegment } from "./components/transc
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
+import { mentionedMedia } from "../../cli/file-processor.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
 import { insertProgrammaticComposerInput, observeComposerActivity } from "./composer-user-activity.ts";
 import { expandEditorSubmission, expandSubmittedText, transferEditorContent } from "./editor-paste-transfer.ts";
@@ -1079,6 +1082,7 @@ export interface InteractiveModeOptions {
 	initialMessage?: string;
 	/** Images to attach to the initial message */
 	initialImages?: ImageContent[];
+	initialContent?: PromptMedia[];
 	initialTitlePrompt?: string;
 	/** Additional messages to send after the initial message */
 	initialMessages?: string[];
@@ -1181,6 +1185,8 @@ export class InteractiveMode {
 	private onInputCallback?: (input: InteractiveUserInput) => void;
 	private pendingUserInputs: InteractiveUserInput[] = [];
 	private agentIdle = false;
+	/** A deadline stopped the current run: its Working row stays down until the next run starts (senpi#8804). */
+	private deadlineStoppedRun = false;
 	// One unsaved-turn notice per run, however many of its messages the session file refused.
 	private transcriptWriteNoticeShown = false;
 	private readonly optimisticUserEchoes: OptimisticUserEchoController;
@@ -2171,6 +2177,7 @@ export class InteractiveMode {
 			modelFallbackMessage,
 			initialMessage,
 			initialImages,
+			initialContent,
 			initialMessages,
 			initialTitlePrompt,
 		} = this.options;
@@ -2243,6 +2250,7 @@ export class InteractiveMode {
 			try {
 				await this.session.prompt(initialMessage, {
 					images: initialImages,
+					content: initialContent,
 					sessionTitlePrompt: initialTitlePrompt ?? false,
 				});
 			} catch (error: unknown) {
@@ -2266,7 +2274,11 @@ export class InteractiveMode {
 		while (true) {
 			const userInput = await this.getUserInput();
 			try {
-				await this.session.prompt(userInput.text, this.buildMainLoopPromptOptions(userInput));
+				const content = await mentionedMedia(userInput.text, this.sessionManager.getCwd());
+				await this.session.prompt(userInput.text, {
+					...this.buildMainLoopPromptOptions(userInput),
+					...(content.length ? { content } : {}),
+				});
 			} catch (error: unknown) {
 				this.optimisticUserEchoes.reject(userInput.pendingEchoId);
 				this.clearStatusIndicator("working");
@@ -5666,6 +5678,7 @@ export class InteractiveMode {
 		switch (event.type) {
 			case "agent_start":
 				this.agentIdle = false;
+				this.deadlineStoppedRun = false;
 				this.openLiveRun?.();
 				// Keep a scrolled-up reader in place for this turn: rows re-laid out above the viewport are not
 				// replayed until the next key press (#2836). No catch-up here: a turn nobody typed (auto-retry,
@@ -5691,6 +5704,7 @@ export class InteractiveMode {
 				break;
 
 			case "turn_start":
+				if (this.deadlineStoppedRun) break;
 				if (this.settingsManager.getShowTerminalProgress() && this.ui.terminal) {
 					this.ui.terminal.setProgress(true);
 				}
@@ -6061,6 +6075,14 @@ export class InteractiveMode {
 				this.showWarning(sanitizeTerminalLabel(event.notice));
 				break;
 
+			case "turn_deadline_stop":
+				// The stopped run can take up to two abort graces to settle; it must not read as still working.
+				this.deadlineStoppedRun = true;
+				this.clearStatusIndicator("working");
+				this.showWarning(buildDeadlineStoppedStatus(event.deadline));
+				this.ui.requestRender();
+				break;
+
 			case "transcript_write_failed": {
 				if (this.transcriptWriteNoticeShown) break;
 				this.transcriptWriteNoticeShown = true;
@@ -6394,9 +6416,8 @@ export class InteractiveMode {
 				break;
 
 			case "auto_retry_start": {
-				if (isRetryableProviderError(event.errorMessage)) {
-					this.getProviderErrors().retrying(event.errorMessage, this.toolOutputExpanded);
-				}
+				// The session decided to retry, so the failure is transient whatever its wording (senpi#2897).
+				this.getProviderErrors().retrying(event.errorMessage, this.toolOutputExpanded);
 				// During retry waits, isStreaming flips false between attempts. The main Esc handler
 				// keys off both isStreaming and retryAttempt so we keep the same close-out path here;
 				// no separate retry-only handler is installed (the prior one only called
@@ -6436,7 +6457,7 @@ export class InteractiveMode {
 				// Show error only on final failure (success shows normal response)
 				if (event.success || event.finalError === "Retry cancelled") {
 					this.providerErrors?.clear();
-				} else if (isRetryableProviderError(event.finalError)) {
+				} else if (this.providerErrors?.hasActiveRetry === true || isRetryableProviderError(event.finalError)) {
 					this.getProviderErrors().finish(event.finalError, event.attempt);
 				} else {
 					this.showError(`Retry failed after ${event.attempt} attempts: ${event.finalError || "Unknown error"}`);
@@ -6538,11 +6559,12 @@ export class InteractiveMode {
 	/** Extract text content from a user message */
 	private getUserMessageText(message: Message): string {
 		if (message.role !== "user") return "";
-		const textBlocks: TextContent[] =
-			typeof message.content === "string"
-				? [{ type: "text", text: message.content }]
-				: message.content.filter((content): content is TextContent => content.type === "text");
-		return textBlocks.map((content) => content.text).join("");
+		if (typeof message.content === "string") return message.content;
+		return message.content
+			.map((part) =>
+				part.type === "text" ? part.text : part.type === "image" ? "" : `\n[${part.type}: ${part.mimeType}]`,
+			)
+			.join("");
 	}
 
 	/** Show a managed-tool status update in the chat. */
@@ -7848,6 +7870,7 @@ export class InteractiveMode {
 		this.signalCleanupHandlers.push(
 			subscribeProviderAccountEvents((event) => {
 				if (event.type === "failover") this.showStatus(formatAccountFailoverNotice(event));
+				if (event.type === "sign_in_ending") this.showWarning(formatSignInEndingNotice(event));
 			}),
 		);
 

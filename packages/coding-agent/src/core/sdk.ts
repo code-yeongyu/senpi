@@ -241,7 +241,7 @@ export function clampThinkingLevelToModel(
 	const requested = level ?? "off";
 	const available = getSupportedThinkingLevels(model);
 	if (available.includes(requested)) return requested;
-	const ordered: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+	const ordered: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"];
 	const requestedIndex = ordered.indexOf(requested);
 	for (let index = requestedIndex - 1; index >= 0; index--) {
 		const candidate = ordered[index];
@@ -575,6 +575,8 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 				cwd,
 				// The session's own policy reaches subprocess-backed providers (the Claude lane, senpi#7944).
 				...(sessionGrants === undefined ? {} : { sessionGrants }),
+				// A session that keeps no transcript asks subprocess-backed providers to keep none either (senpi#8850).
+				...(sessionManager.isPersisted() ? {} : { ephemeralSession: true }),
 				serviceTier,
 				timeoutMs,
 				websocketConnectTimeoutMs,
@@ -593,12 +595,12 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 				},
 			});
 		},
-		onPayload: async (payload, _model, request) => {
+		onPayload: async (payload, model, request) => {
 			const runner = extensionRunnerRef.current;
 			if (!runner?.isActive || !runner.hasHandlers("before_provider_request")) {
 				return payload;
 			}
-			return runner.emitBeforeProviderRequest(payload, undefined, request);
+			return runner.emitBeforeProviderRequest(payload, undefined, request ?? { model });
 		},
 		onResponse: async (response, _model) => {
 			const runner = extensionRunnerRef.current;

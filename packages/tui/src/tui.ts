@@ -1024,12 +1024,8 @@ const JOIN_BATCH = 1024;
  * which keeps a frame over a long transcript from paying a per-line iterator and push.
  */
 export function joinLineArrays(chunks: readonly (readonly string[])[]): string[] {
-	if (chunks.length <= JOIN_BATCH) return deferLineSources(chunks, ([] as string[]).concat(...chunks));
-	const batches: string[][] = [];
-	for (let start = 0; start < chunks.length; start += JOIN_BATCH) {
-		batches.push(joinLineArrays(chunks.slice(start, start + JOIN_BATCH)));
-	}
-	return joinLineArrays(batches);
+	// Batch the text only. Copying a batch's sources again would fill sparse rows between its children.
+	return deferLineSources(chunks, concatLines(chunks));
 }
 
 /** {@link joinLineArrays} without line sources, for a frame nothing reads them from. */

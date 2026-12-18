@@ -129,7 +129,7 @@ export type KnownImagesProvider = "openai" | "openrouter";
 export type ImagesProviderId = KnownImagesProvider | string;
 
 export type ToolChoice = "auto" | "none";
-export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
 export type ModelThinkingLevel = "off" | ThinkingLevel;
 
 /**
@@ -221,6 +221,12 @@ export interface ProviderRequestOptions<TModel = Model<Api>> {
 	 * (`context.files`, `skills`, `extensions.prompt`). Other providers ignore it.
 	 */
 	sessionGrants?: readonly string[];
+	/**
+	 * The originating session keeps no transcript (an in-memory session such as a background job). A
+	 * subprocess-backed provider must then leave no session record of its own either (no persisted CLI
+	 * session, no resumable lineage on disk). Other providers ignore it.
+	 */
+	ephemeralSession?: boolean;
 	/**
 	 * Identifies whether the stream belongs to the main agent loop or an auxiliary request.
 	 * An absent value must be treated as auxiliary as a fail-safe.
@@ -551,11 +557,24 @@ export interface ThinkingContent {
 export interface ImageContent {
 	type: "image";
 	data: string; // base64 encoded image data
-	mimeType: string; // e.g., "image/jpeg", "image/png". Video payloads (e.g. "video/mp4") ride this
-	// same block for models that declare the "video" input modality; use isVideoMimeType() to branch.
+	mimeType: string;
 }
 
-/** True when an ImageContent block actually carries video data (e.g. "video/mp4"). */
+export interface AudioContent {
+	type: "audio";
+	data: string; // base64 encoded audio
+	mimeType: string;
+}
+
+export interface VideoContent {
+	type: "video";
+	data: string; // base64 encoded video
+	mimeType: string;
+}
+
+export type InputContent = TextContent | ImageContent | AudioContent | VideoContent;
+
+/** Older transcripts stored video bytes in image blocks. */
 export function isVideoMimeType(mimeType: string): boolean {
 	return mimeType.toLowerCase().startsWith("video/");
 }
@@ -754,7 +773,7 @@ export interface SystemMessage {
 
 export interface UserMessage {
 	role: "user";
-	content: string | (TextContent | ImageContent)[];
+	content: string | InputContent[];
 	timestamp: number; // Unix timestamp in milliseconds
 	/** Optional JSON-serializable metadata, persisted with the session entry and forwarded on RPC (e.g. an ask-user answer's origin). */
 	details?: Record<string, unknown>;
@@ -815,11 +834,12 @@ export interface AssistantMessage {
 	errorMessage?: string;
 	/**
 	 * Redaction-safe cause: a provider limit, a model id its route does not serve (`model_config`,
-	 * never retried or fallen back), or local account labels requiring sign-in.
+	 * never retried or fallen back), or local account labels requiring sign-in. `poolEmpty` marks a proxy's
+	 * "unknown provider for model": the route lists the model but its credential pool was momentarily empty.
 	 */
 	errorCause?:
 		| { type: "usage_limit"; scope: "account" | "model" }
-		| { type: "model_config"; model: string }
+		| { type: "model_config"; model: string; poolEmpty?: true }
 		| { type: "sign_in_required"; accountNames: readonly string[] };
 	/** Structured provider failure family, minted only by a provider adapter from structured error metadata. */
 	providerDiagnostic?: ProviderDiagnostic;
@@ -890,7 +910,7 @@ export type ToolResultMessage<TDetails = JsonValue> =
 				role: "toolResult";
 				toolCallId: string;
 				toolName: string;
-				content: (TextContent | ImageContent)[]; // Supports text and images
+				content: InputContent[];
 				details?: JsonRepresentation<TDetails>;
 				/** Usage from the tool execution itself, if available. Not part of main LLM context accounting. */
 				usage?: Usage;
@@ -1126,6 +1146,23 @@ export interface OpenAICompletionsCompat {
 	supportsStore?: boolean;
 	/** Whether the provider supports the `developer` role (vs `system`). Default: auto-detected from URL. */
 	supportsDeveloperRole?: boolean;
+	/**
+	 * Whether to omit the `tools` field entirely when the request has no tools
+	 * instead of sending `tools: []` when the conversation has tool history.
+	 * Some OpenAI-compatible providers reject an empty tools array with HTTP 400
+	 * ("`tools` must not be an empty array. Either provide at least one tool or
+	 * omit the field entirely"). Default: auto-detected from URL — omit except
+	 * for api.openai.com and Anthropic-backed models, which keep `tools: []`
+	 * because the Anthropic side requires it when the history holds tool calls.
+	 */
+	omitEmptyTools?: boolean;
+	/**
+	 * Whether the model accepts sampling parameters. When false, `temperature`, `top_p` and `top_k` are dropped from
+	 * the request, whether set as the named field or through `samplingParams`; other passthrough keys stay. Default:
+	 * false for the Claude models that reject them with a 400 (Opus 4.7+, Sonnet 5.5, Haiku 5.5) on any
+	 * OpenAI-compatible route, true otherwise (senpi#2928).
+	 */
+	supportsSamplingParams?: boolean;
 	/** Whether the provider supports `reasoning_effort`. Default: auto-detected from URL. */
 	supportsReasoningEffort?: boolean;
 	/** Whether the provider supports `stream_options: { include_usage: true }` for token usage in streaming responses. Default: true. */
@@ -1500,8 +1537,7 @@ export interface BaseModel<TApi extends string> {
 	api: TApi;
 	provider: ProviderId;
 	baseUrl: string;
-	/** `"video"` rides the image block for models that declare it (see `isVideoMimeType`). */
-	input: ("text" | "image" | "video")[];
+	input: ("text" | "image" | "audio" | "video")[];
 	/** Provider input limits and cache-safe preprocessing metadata. */
 	inputLimits?: ModelInputLimits;
 	cost: ModelCost;

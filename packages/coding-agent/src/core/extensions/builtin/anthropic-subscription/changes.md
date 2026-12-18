@@ -1,3 +1,59 @@
+## 2026-12-18 - Surface when a Claude sign-in ends and warn before it (senpi#5350)
+
+### What changed
+
+- `claude-cli-account-dir.ts`: `parseClaudeCliLogin` keeps Claude Code's `refreshTokenExpiresAt` as `signInEndsAt` on live and stale logins (file store and Keychain).
+- `claude-cli-linked-login.ts`: `prepareClaudeLogin` returns it; `readClaudeSignInEnd` reads it without refreshing.
+- `sign-in-end.ts` (new), `auth-lane.ts`, `account-events.ts`: a turn within three days of the end emits `sign_in_ending` once per account and end time.
+- `account-list.ts`, `account-command.ts`: `/claude-account` shows "sign-in valid until", "sign-in ends ...; run /login ... before then", or "sign-in ended".
+
+### Why
+
+- A Claude sign-in lasts 18-29 days and nothing said when it would end; every session on the account stopped until a manual /login.
+
+### Why an extension could not handle it
+
+- The end is read from the account's own credential store, which only this extension reads, and the warning rides the provider's account events.
+
+### Expected merge conflict zones
+
+- LOW: `account-list.ts` `slotStatus`; `auth-lane.ts` `prepareClaudeCliSlot`.
+
+## 2026-12-18 - An account switch keeps its cause in session.log and in the notice (senpi#8570)
+
+### What changed
+
+- `failover.ts`: every switch to another account writes one `account_failover` line to session.log (seat digests, the classified kind, the first 200 characters of the error), including the switch away from a login this process could not read, which logged nothing before.
+- `account-failover-notice.ts`: every error kind has its own text; none falls through to "it failed".
+- `account-events.ts`, `auth-lane.ts`, RPC `account_failover`: a switch on a request without a session carries `background: true`, and the notice reads "A background request switched ...".
+
+### Why
+
+- A turn-end background request switched accounts with "it failed" four times in one session and left no error anywhere. Only the `login_unreadable` branch can switch without an `account_blocked` line, so the cause was untraceable.
+
+### Why an extension could not handle it
+
+- The switch happens inside the provider's own failover loop and the notice is built from the engine's account event; an extension sees neither the error nor whether the request had a session.
+
+### Expected merge conflict zones
+
+- LOW: `failover.ts`, two `logAccountFailover` calls next to the existing `onFailover` calls.
+
+## 2026-12-17 - Background sessions leave no Claude Code session records (senpi#8850)
+
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/options.ts`: a stream marked `ephemeralSession` builds its query with `persistSession: false`.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/stream.ts`: an ephemeral session never takes the resident lane and never writes a frames seed transcript; each turn is one flattened, non-persisted query.
+
+### Why
+Background memory jobs (facts extraction, recall judge, reflection) run as in-memory senpi sessions, but every run still left a `~/.claude/projects/<run-dir>` session record and a folder-trust decision, cluttering Claude Code history.
+
+### Why an extension could not handle it
+This is the provider extension itself; the signal must come from the session's stream options.
+
+### Expected merge conflict zones
+Low: two guarded lines in `options.ts`, the `useResidentSession` / `historyTranscript` conditions in `stream.ts`.
+
 ## 2026-12-14 - Seeded Claude Code requests stay within four cache breakpoints (senpi#8628)
 
 ### What changed

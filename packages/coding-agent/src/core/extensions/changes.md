@@ -1,3 +1,71 @@
+## 2026-12-18 - auto_retry_start / auto_retry_end extension events (senpi#8791)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `AutoRetryStartEvent` and `AutoRetryEndEvent` join `ExtensionEvent` with `pi.on` overloads; `event-placement.ts` places both under `loop`.
+
+### Why
+
+- An extension can show a provider-limit wait and its end without polling session status.
+
+### Why an extension could not handle it
+
+- The event union is senpi's; an extension cannot add an event the session never emits to it.
+
+### Expected merge conflict zones
+
+- LOW: the `ExtensionEvent` union and the `agent_end` overloads.
+
+## 2026-12-18 - pi.executeTool is documented as ephemeral (senpi#1565)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: the `ExtensionAPI.executeTool` docstring states that the run is ephemeral: the result reaches only the caller, no toolCall/toolResult entry is appended and no transcript row renders.
+
+### Why
+
+- The docstring claimed the model-dispatched pipeline and said nothing about persistence, a trap for an extension expecting a recorded call.
+
+### Why an extension could not handle it
+
+- The public extension API contract is documented in core.
+
+### Expected merge conflict zones
+
+- LOW: the `executeTool` docstring in `ExtensionAPI`.
+
+## 2026-12-17 - Tool events (#8834)
+### What changed
+- `packages/coding-agent/src/core/extensions/types.ts` shares input and model types with AI.
+### Why
+- Extensions receive the same media as the agent.
+### Why an extension could not handle it
+- This defines the extension contract.
+### Expected merge conflict zones
+- Tool hooks and provider configuration.
+
+## 2026-12-09 - A before_provider_request handler can refuse the request (senpi#8465)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/provider-request-refusal.ts` (new): `ProviderRequestRefusedError` and `isProviderRequestRefusal`, recognized by the error's `name` so an extension bundled with its own copy of the class refuses the same way.
+- `packages/coding-agent/src/core/extensions/runner.ts`: `emitBeforeProviderRequest` rethrows a refusal instead of reporting it through `emitError` and sending the request; any other throw is reported as before. Its `request` argument takes optional `headers`, and `prepareProviderRequest`'s `transformPayload(payload, model?)` passes the auxiliary call's model through, so `event.model` is set on those calls too.
+- `packages/coding-agent/src/core/extensions/types.ts`: `ProviderRequestPreparation.transformPayload(payload, model?)`; the `BeforeProviderRequestEvent` doc names the refusal.
+- `packages/coding-agent/src/core/extensions/index.ts`: exports `ProviderRequestRefusedError`, `isProviderRequestRefusal` and `PROVIDER_REQUEST_REFUSAL_CAPABILITY`, the value a policy extension checks at registration (F4). `isProviderRequestRefusal` matches on `name` alone, without `instanceof Error`, so a refusal from another realm fails closed (N3).
+- `packages/senpi-codemode/src/completion/handler.ts`: `completion()` from an eval cell passes the session's `prepareProviderRequest` (headers through `transformHeaders`, the payload and the request's model through `transformPayload`), so a `before_provider_request` handler sees and can refuse it like any other provider call. Before, it called the provider directly, and its `smol` and `slow` tiers picked models no handler judged (omo#16403 security read, F1).
+
+### Why
+
+- omo#10378: an extension that must hold every provider call to a policy (omo's `task.allowedProviders` delegation allowlist) needs one fail-closed point that a prompt, a follow-up, a retry and an in-session fallback all pass. `before_provider_request` is that point, but a throw there was logged and the request went out anyway.
+
+### Why an extension could not handle it
+
+- The runner swallows every handler throw; nothing an extension returns or throws stopped the request.
+
+### Expected merge conflict zones
+
+- LOW: the catch block and the `request` parameter of `emitBeforeProviderRequest`, and the `transformPayload` lambda in `prepareProviderRequest`.
+
 ## 2026-12-15 - Handler budget timers start only for asynchronous handlers (senpi#8712)
 
 ### What changed

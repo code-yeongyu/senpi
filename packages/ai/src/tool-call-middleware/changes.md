@@ -1,5 +1,15 @@
 # Tool Call Middleware Changes
 
+## 2026-12-17 - Text protocol input (#8834)
+### What changed
+- `packages/ai/src/tool-call-middleware/context-transformer.ts` projects unsupported media before text formatting.
+### Why
+- These protocols only accept text and images.
+### Why an extension could not handle it
+- The middleware formats results before dispatch.
+### Expected merge conflict zones
+- Tool response conversion.
+
 ## 2026-12-15 - Keep quoted tool transcripts as text (senpi#8682)
 
 ### What changed

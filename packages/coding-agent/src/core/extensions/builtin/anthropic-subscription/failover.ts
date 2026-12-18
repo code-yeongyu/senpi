@@ -9,7 +9,7 @@ import {
 } from "../../../credential-pool/model-scope.ts";
 import { usageLimitResetMs } from "../../../credential-pool/reset-time.ts";
 import { type AccountSlot, type AnthropicSubscriptionCredential, listAccounts } from "./accounts.ts";
-import { logAccountBlocked } from "./account-block-log.ts";
+import { logAccountBlocked, logAccountFailover } from "./account-block-log.ts";
 import { AllAccountsBlockedError, clearExpiredBlocks } from "./affinity.ts";
 import type { LoginAfterRejection } from "./claude-cli-linked-login.ts";
 import { ColdSeedLimitError, forgetColdSeat, recordColdSeat, spentColdSeat } from "./cold-seat-budget.ts";
@@ -567,6 +567,12 @@ export async function* runFailover<TEvent>(options: FailoverOptions<TEvent>): As
 					if (selectError instanceof AllAccountsBlockedError) throw classified;
 					throw selectError;
 				}
+				logAccountFailover({
+					from: account.name,
+					to: nextAccount.name,
+					reason: classification.kind,
+					detail: errorText(error),
+				});
 				await options.onFailover?.({
 					account: unreadable,
 					classification,
@@ -653,6 +659,13 @@ export async function* runFailover<TEvent>(options: FailoverOptions<TEvent>): As
 				if (!(selectError instanceof AllAccountsBlockedError)) throw selectError;
 				poolState = selectError;
 			} finally {
+				if (event.nextAccount !== undefined)
+					logAccountFailover({
+						from: account.name,
+						to: event.nextAccount.name,
+						reason: classification.kind,
+						detail: errorText(error),
+					});
 				await options.onFailover?.(event);
 			}
 			if (poolState !== undefined)

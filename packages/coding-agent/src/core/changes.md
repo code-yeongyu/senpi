@@ -1,3 +1,416 @@
+## 2026-12-18 - Long paths after a compaction no longer overflow the stack (senpi#8922)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts` uses the existing latest-checkpoint lookup and copies the post-compaction suffix directly into reserved result slots.
+
+### Why
+
+- A spread into a single push hit the runtime argument limit and required a temporary array containing the entire suffix.
+
+### Why an extension could not handle it
+
+- Core session projection creates this path before extensions receive context.
+
+### Expected merge conflict zones
+
+- LOW in `contextEntriesOfPath`. Keep the latest checkpoint before the retained window and subsequent entries.
+
+## 2026-12-18 - A disposed session's blob directory stays removed (senpi#8910)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-resident-store.ts`: `ResidentStringStore` tracks its asynchronous spills; `stopSpills()` ends them at their next step and `whenSpillsSettled()` resolves once none is writing.
+- `packages/coding-agent/src/core/session-manager.ts`: `dispose()` stops spills, removes the blob directory, and removes it again once they settle; `whenBlobsReleased()` resolves after that.
+- `packages/coding-agent/src/core/agent-session.ts`: `dispose()` adds `whenBlobsReleased()` to `whenToolChildClosed()`.
+
+### Why
+
+- An idle release's untracked spill could recreate the blob directory and write blobs after `dispose()` removed it, so a disposer that then removed or moved the session tree found it still being written.
+
+### Why an extension could not handle it
+
+- The resident store and session disposal are core session-manager state.
+
+### Expected merge conflict zones
+
+- LOW: `SessionManager.dispose()`, `AgentSession.dispose()` around `sessionManager.dispose()`, and `spillResidentAsync`.
+
+## 2026-12-18 - Only a session manager's own transcript writer defers its appends (oh-my-openagent#17070)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-file-lock.ts`: in-process transcript writers register under an owner. `withTranscriptLock` takes `{ owner, afterOwner }` in place of `afterThisProcess`, and `lockTranscript(path, owner)` throws `TranscriptHeldInProcess` only while a writer of that same owner holds the lock. An ownerless holder registers nothing.
+- `packages/coding-agent/src/core/session-manager.ts`: the first header write and the header adoption hold the lock as `{ owner: this }`; `_persist` asks with `lockTranscript(sessionFile, this)`.
+- `packages/coding-agent/src/core/session-deferred-append.ts`: `DeferredAppends` takes its manager as owner and waits only for that manager's writers.
+
+### Why
+
+- #8895 treated any asynchronous lock holder in the process as the appending manager's own. A second manager (through an alias or an adoption across a short write) and a bare holder were then deferred instead of refused, which broke the 8483 live-transcript exclusion tests. Deferral is now limited to the exact writer identity.
+
+### Why an extension could not handle it
+
+- The lock and append ordering live in the session manager.
+
+### Expected merge conflict zones
+
+- LOW: `withTranscriptLock` and `lockTranscript` signatures in `session-file-lock.ts`.
+
+## 2026-12-18 - A synchronous append waits behind this process's own transcript writer (oh-my-openagent#17070)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-file-lock.ts`: `withTranscriptLock` registers each in-process asynchronous holder of a transcript lock. `lockTranscript` throws `TranscriptHeldInProcess` (still `code: "ELOCKED"`) when such a holder exists, and `withTranscriptLock` gains `afterThisProcess` to wait for those holders before taking the lock.
+- `packages/coding-agent/src/core/session-deferred-append.ts`: new `DeferredAppends`, which queues transcript lines in order and appends them under the lock once every in-process writer has let go; `committed()` rejects while a line is unwritten.
+- `packages/coding-agent/src/core/session-manager.ts`: `_persist` defers an entry when the transcript lock is held by this process's own asynchronous writer (or a deferred append is pending), instead of failing with ELOCKED. The next synchronous append writes a failed backlog first, a whole-file rewrite absorbs it, and `transcriptCommitted()` waits for the deferred lines.
+
+### Why
+
+- An extension appending from an `input_disposition` handler (omo's memory nudge) on the first turn failed with "Session file is busy" whenever this process's own asynchronous transcript writer (the first header write's tail, a projection repair, a discard check) still held the lock. That ended `senpi -p` with exit 1, intermittently on Windows CI. A synchronous caller cannot wait for an asynchronous holder in its own process, so it now hands the write to run after it. Contention from another process still refuses as before.
+
+### Why an extension could not handle it
+
+- The lock and the append ordering live in the session manager; an extension cannot see or wait for the process's own transcript writer.
+
+### Expected merge conflict zones
+
+- LOW: `_persist` around `lockTranscript`, and `withTranscriptLock` in `session-file-lock.ts`.
+
+## 2026-12-18 - Log rotation runs under an owned lock, asynchronously (senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/log-file-rotation.ts`: `rotateLogIfNeeded` keeps its synchronous size check and schedules one asynchronous rotation per file; the rotation lock records `<pid>:<nonce>`, a stale lock is cleared only once its owner is gone (or after 10 min), and only the own lock is removed. `settledLogRotations()` is new.
+
+### Why
+
+- A rotation holder paused past the staleness window could lose its lock, letting two processes rotate together; the owner record could not be added synchronously on the RPC session path.
+
+### Why an extension could not handle it
+
+- Every core and builtin log sink shares this rotation.
+
+### Expected merge conflict zones
+
+- MEDIUM: `log-file-rotation.ts` (rewritten) and the two session-path baseline JSON files.
+
+## 2026-12-18 - Extensions hear the retry wait (senpi#8791)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_emit` hands `auto_retry_start` (`attempt`, `maxAttempts`, `delayMs`, `kind` from the wait's `RATE_LIMITED` classification) and `auto_retry_end` (`success`, `attempt`) to the extension runner, asynchronously and without the error text.
+
+### Why
+
+- The retry wait reached RPC subscribers (`session_status` `retryWait`) but no extension, so the Dori's chat could not say "waiting for the provider's limit" while a turn waited out a 429 (sisyphuslabs/dori-bot#2785).
+
+### Why an extension could not handle it
+
+- Only the session sees the retry decision; an extension had no event carrying it.
+
+### Expected merge conflict zones
+
+- LOW: the lines after `nextRetryWait` in `_emit`.
+
+## 2026-12-18 - One same-model retry for a proxy's empty pool before the model-config hop (senpi#8865)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: in `_handleRetryableError`'s hard-error branch, a `model_config` failure marked `poolEmpty` retries the same model once per model per turn (`_modelPoolRetried`, cleared wherever `_fallbackTurnFailures` resets) with the profile's normal backoff, before the `retry.modelConfigFallback` hop. A second identical answer hops as before.
+
+### Why
+
+- With `retry.modelConfigFallback` on (omo task children, omo#10832), a momentary empty pool on the proxy exhausted a whole designated chain in about three seconds, because every rung on that proxy answered the same way at the same instant (omo#17080).
+
+### Why an extension could not handle it
+
+- The retry-versus-hop decision and its backoff are owned by the session's retry loop; an extension cannot re-send a failed turn on the same model before the core hops.
+
+### Expected merge conflict zones
+
+- MEDIUM: the hard-error branch of `_handleRetryableError` and the four `_fallbackTurnFailures` reset sites in `agent-session.ts`.
+
+## 2026-12-17 - Ephemeral sessions are signalled to providers (senpi#8850)
+
+### What changed
+- `packages/coding-agent/src/core/sdk.ts`: the session stream function sends `ephemeralSession: true` on every provider request when the session manager is not persisted.
+- `packages/coding-agent/src/core/egress/wire.ts`: `ephemeralSession` is a wire stream option.
+
+### Why
+Subprocess-backed providers need to know the session keeps no transcript, so they keep no session record of their own.
+
+### Why an extension could not handle it
+Persistence is owned by the session manager, which only core sees on the stream path.
+
+### Expected merge conflict zones
+Low: one spread line beside `sessionGrants`.
+
+## 2026-12-17 - Keep the outage backoff when an exhausted ladder would wrap to a blipped head (senpi#8859)
+
+### What changed
+
+- `packages/coding-agent/src/core/retry-fallback/controller.ts`: the controller records every base that failed on a pure network blip in the current turn (`turnBlips`, cleared by `resetTurn()`), and the senpi#3302 head wrap suppresses a head in that set. Every other wrap case is unchanged.
+
+### Why
+
+- A network blip leaves no cooldown and no open circuit, and `blipModel` only remembers the latest rung that blipped, so the wrap took a head that failed moments earlier in the same turn as recovered and re-requested it at once, skipping the outage backoff senpi#3709 guarantees.
+
+### Why an extension could not handle it
+
+- Core owns fallback candidate selection and the per-turn failure bookkeeping.
+
+### Expected merge conflict zones
+
+- MEDIUM: `nextCandidate` head-wrap filters and `tryFallback` blip bookkeeping in `packages/coding-agent/src/core/retry-fallback/controller.ts`.
+
+## 2026-11-26 - Supply a session ID for standalone OpenCode streams (senpi#3406)
+
+### What changed
+
+- `packages/coding-agent/src/core/provider-attribution.ts`: Generate a session ID for OpenCode attribution headers when no session ID is supplied and `crypto.randomUUID` is available.
+
+### Why
+
+Helper streams without a session manager also need a routing header for OpenCode Go.
+
+### Why an extension could not handle it
+
+Provider attribution headers are assembled inside the coding-agent request path.
+
+### Expected merge conflict zones
+
+- LOW: The OpenCode session-header logic in `packages/coding-agent/src/core/provider-attribution.ts`.
+
+## 2026-10-29 - Recover fallback heads on automatic wakes and chain exhaustion (senpi#3302)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: an admitted idle custom wake (a monitor notification, a goal continuation, a chat-bridge wake) runs a narrow turn-boundary fallback preparation before provider admission, and only when there is fallback state to act on, so wakes without it keep the exact existing admission ordering. The preparation restores the recovered primary on the `"continuation"` boundary — a network-blip hold survives the wake, matching the other automatic continuations, and the next real prompt boundary clears it — then reroutes off a provider the session knows is spent, refusing the wake before admission when no candidate remains. A wake cancelled during the awaited preparation is retained through the existing queue contract. The prompt path keeps its own inline preparation unchanged.
+- `packages/coding-agent/src/core/retry-fallback/controller.ts`: when the last chain entry is exhausted, consider the chain's original head once, but only once it has actually recovered: its circuit closed (or free for this session to claim as the half-open probe) and no session cooldown — a Retry-After or a usage-limit reset window — still holding it. A circuit that is still open does not wrap and never becomes an all-open probe; spent heads, billing and refusal pins, the never policy, manual selections and thinking overrides never wrap.
+- `packages/coding-agent/src/core/retry-fallback/controller-types.ts`: expose the revert policy to candidate selection.
+
+### Why
+
+- Automatic wakes skipped primary recovery and spent-account routing. A chain tail could also fail without trying a primary that had recovered during the turn.
+
+### Why an extension could not handle it
+
+- Core owns authentication and provider admission ordering, fallback state, candidate selection and circuit probe accounting.
+
+### Expected merge conflict zones
+
+- HIGH: idle custom-trigger admission in `packages/coding-agent/src/core/agent-session.ts` (the prompt-boundary preparation stays inline).
+- HIGH: primary restoration and `nextCandidate` in `packages/coding-agent/src/core/retry-fallback/controller.ts`.
+- LOW: fallback settings in `packages/coding-agent/src/core/retry-fallback/controller-types.ts`.
+
+## 2026-12-17 - A killed transcript lock holder never leaves an owner-less lock (senpi#8843)
+
+### What changed
+
+- `packages/coding-agent/src/core/lock-owner.ts`: a transcript lock is one file, `<transcript>.lock`, holding its owner's record. `takeLockSync` / `takeLock` write the record to a private temp file and publish it with `link` (EEXIST on any existing lock, file or directory), falling back to an exclusive create where hard links are missing; on EEXIST they reclaim a lock whose owner is provably gone and publish once more. `releaseLockSync` / `releaseLock` unlink the lock only while it still holds this holder's record. A file lock is reclaimed by moving it aside and removing it only while it is still the judged inode (otherwise it is linked back). Directory locks left by older builds keep the earlier judgment (record beside the directory; owner-less kept unless it predates this boot). `reclaimAbandonedLockSync`, `reclaimAbandonedLock`, `acquireReclaiming` and `ReclaimOption` are gone.
+- `packages/coding-agent/src/core/lock-steps.ts` (new): the protocol's step vocabulary (`Step`, `ask`) and its synchronous and asynchronous performers and drivers, split out of `lock-owner.ts`; a step that throws is thrown back into the protocol so its temp file is still removed.
+- `packages/coding-agent/src/core/session-file-lock.ts`: `lockTranscript` and `withTranscriptLock` both take that lock on the canonical transcript (a new file resolves its parent directory) instead of a proper-lockfile or `mkdir` directory plus a separate owner record.
+- `packages/coding-agent/src/core/file-lock.ts`: `lockSyncOwnerChecked` and `lockSessionStore` no longer take `reclaimAbandoned`; `lockSessionStore` drops the realpath/`target` branch only transcripts used, and `StoreOptions` takes `realpath: false`.
+- `packages/coding-agent/src/core/session-lock-fs.ts`: an owned release no longer removes an owner record (store locks under this policy write none).
+
+### Why
+
+- Taking the lock was two steps (create the directory, then write `<lock>.owner`) and so was release (remove the record, then the directory). A SIGKILL between them left an owner-less directory, which the reclaim keeps on the same boot, so the session refused to open until the lock was removed by hand. Seen about 1 run in 40 downstream after senpi#8827. Publishing the record as the lock itself leaves no instant at which a lock names no one.
+
+### Why an extension could not handle it
+
+- The lock is taken inside session persistence, before any extension hook runs.
+
+### Expected merge conflict zones
+
+- LOW: `lock-owner.ts`, `session-file-lock.ts`, `lockSyncOwnerChecked` / `lockSessionStore` in `file-lock.ts`.
+
+## 2026-12-17 - Prompt attachments (#8841)
+### What changed
+- `packages/coding-agent/src/core/agent-session.ts` constructs media turns. `packages/coding-agent/src/core/client-message-identity.ts`, `packages/coding-agent/src/core/held-inputs.ts` and `packages/coding-agent/src/core/pending-input-session.ts` retain their identities and content.
+### Why
+Edits, holds and retries must keep the original attachments.
+### Why an extension could not handle it
+Only the session controls admission and replay.
+### Expected merge conflict zones
+Input queues, holds and user content assembly.
+
+## 2026-12-17 - Session reasoning (#8840)
+### What changed
+- `packages/coding-agent/src/core/agent-session.ts`, `packages/coding-agent/src/core/sdk.ts`, `packages/coding-agent/src/core/settings-manager.ts`, `packages/coding-agent/src/core/session-thinking-memory.ts` and `packages/coding-agent/src/core/model-config-thinking-schema.ts` retain the persistent selection.
+### Why
+Restore and model switching must honor supported levels.
+### Why an extension could not handle it
+The session clamps and stores the selection.
+### Expected merge conflict zones
+Settings and ordered levels.
+
+## 2026-12-17 - Media-aware configuration (#8834)
+### What changed
+- `packages/coding-agent/src/core/model-config-schema.ts`, `packages/coding-agent/src/core/provider-composer.ts` and `packages/coding-agent/src/core/remote-catalog-merge.ts` accept audio.
+- `packages/coding-agent/src/core/edited-user-message.ts`, `packages/coding-agent/src/core/environment-context.ts`, `packages/coding-agent/src/core/image-elision-placeholder.ts` and `packages/coding-agent/src/core/messages.ts` preserve non-image media.
+### Why
+- A configured capability must survive validation and prompt editing.
+### Why an extension could not handle it
+- Model validation precedes extension dispatch.
+### Expected merge conflict zones
+- Model schemas and user content transforms.
+
+## 2026-12-16 - A transcript lock records its owner and is reclaimed once that owner is gone (senpi#8824)
+
+### What changed
+
+- `packages/coding-agent/src/core/lock-owner.ts` (new): the owner record every lock holder writes to `<lock>.owner` (`{ token, pid, processStartedAtMs }`, `lockOwnerRecord`) and the reclaim of an abandoned lock (`reclaimAbandonedLockSync` / `reclaimAbandonedLock`). A contended lock is reclaimed only when its recorded owner is provably gone: no running process wears the pid (an exited, unreaped process counts as gone), or the process wearing it started at another instant (pid reuse; our own pid is checked against this process's start). A live or paused owner, and an owner whose start instant cannot be read, keep the lock. A lock with no readable record is kept unless its directory predates this boot. The reclaim moves the record aside first, so one contender acts on it, then moves the directory aside and removes it only while it is the directory that was judged; a lock taken meanwhile is put back. The protocol is written once as a sequence of steps, run synchronously or asynchronously. It also holds `removeOwnerToken` and `acquireReclaiming` (moved from `file-lock.ts`).
+- `packages/coding-agent/src/core/file-lock.ts`: `lockWithLossHandling` and `lockSyncOwnerChecked` write the owner record instead of a bare random token (the release check still compares it whole). `lockSessionStore`, the policy a session command runs under, writes the record only for a lock taken with `reclaimAbandoned`, so other store locks stay sidecar-free (senpi#6431). Both synchronous policies take `reclaimAbandoned: true`: on `ELOCKED` they reclaim a lock whose owner is gone and acquire once more. `sessionLockFs` moved to `session-lock-fs.ts` unchanged except that its owned release removes the record before the directory.
+- `packages/coding-agent/src/core/session-lock-fs.ts` (new): `sessionLockFs`, moved from `file-lock.ts`.
+- `packages/coding-agent/src/core/session-file-lock.ts`: `lockTranscript` passes `reclaimAbandoned: true`. `withTranscriptLock`'s `acquire` writes the owner record after its `mkdir` (and gives the lock up if it cannot), reclaims an abandoned lock on `EEXIST` before acquiring once more, and removes the record on release.
+
+### Why
+
+- A transcript lock left by a process killed mid-write had no owner and was never reclaimed (`stale: Infinity`, a bare `mkdir`), so every later open of that session was refused until someone deleted the directory by hand. The age-based rule stays removed (a paused owner keeps its lock); ownership is now established from the record, as this tracker's earlier entry required.
+
+### Why an extension could not handle it
+
+- The lock is taken inside session persistence and the store-lock policy, before any extension hook runs.
+
+### Expected merge conflict zones
+
+- LOW: `lockSyncOwnerChecked`, `lockSessionStore` and the owner-token writes in `file-lock.ts`; `acquire` in `session-file-lock.ts`.
+
+## 2026-12-09 - before_provider_request sees the request model on every provider call (senpi#8465)
+
+### What changed
+
+- `packages/coding-agent/src/core/sdk.ts`: `onPayload` passes `request ?? { model }` to `emitBeforeProviderRequest`, so `event.model` is set even where a provider does not report request metadata.
+- `packages/coding-agent/src/core/agent-session.ts`: core compaction and branch summaries stream through `_streamWithProviderRequestHook`, which adds the session's `onPayload` unless the caller passes its own, and the probe-back request passes `onPayload`. A refused provider receives no summary of the conversation and no probe (senpi#8465 security read F1 and the probe-back finding).
+
+### Why
+
+- See "A before_provider_request handler can refuse the request" in `src/core/extensions/changes.md`: a policy that refuses by model needs the model on every request.
+
+### Why an extension could not handle it
+
+- The event is built by the session's `onPayload`; an extension only sees what it is handed.
+
+### Expected merge conflict zones
+
+- LOW: the `onPayload` callback in `createAgentSession`; the `compact(...)` and `generateBranchSummary` stream arguments and the probe-back `completeSimple` options in `agent-session.ts`.
+
+## 2026-12-17 - Claude limit windows are read from `unifiedWindows` on ordinary turns (senpi#6361)
+
+### What changed
+
+- `packages/coding-agent/src/core/subscription-limits/limit-windows.ts`: `claudeWindowsFromSdkEvent` reads every known entry of `rate_limit_info.unifiedWindows` (`five_hour`, `seven_day`, `seven_day_opus`, `seven_day_sonnet`), keeps a reading past the cap (over 100%), and lets the top-level `rateLimitType`/`utilization` reading win for its own window.
+- `packages/coding-agent/test/suite/regressions/6361-claude-unified-windows.test.ts`: recorded CLI event shape.
+
+### Why
+
+- The Claude CLI bundled with the Agent SDK sets the top-level `utilization` only when a window nears its limit. Ordinary turns carry the Session and Weekly readings only in `unifiedWindows`, so most turns recorded no Claude window and clients showed no Anthropic limits.
+
+### Why an extension could not handle it
+
+- The SDK event is parsed in the core subscription-limits module that every lane records through; an extension sees the same unparsed event and would have to duplicate the store write.
+
+### Expected merge conflict zones
+
+- LOW: fork-only file, absent from the pinned upstream tree.
+
+## 2026-12-16 - First durable session on Windows (#8818)
+
+### What changed
+
+`session-retirement.ts` distinguishes directory sync from marker sync. Windows flushes the marker through a writable handle. POSIX still flushes both files and directories.
+
+### Why
+
+Opening the parent directory as a file made creation of a fresh retirement store fail on Windows.
+
+### Why an extension could not handle it
+
+The host checks retirement before admitting the session.
+
+### Expected merge conflict zones
+
+The retirement lock's marker publication and removal paths.
+
+## 2026-12-16 - Re-land: deadline-stopped runs settle and release their queue; invalidated compaction reruns (senpi#8804)
+
+### What changed
+
+- `packages/coding-agent/src/core/turn-deadline.ts`: re-lands #8808. A deadline-stopped turn still running after both abort graces is force-settled through the owner method `abandonTurnForDeadline()` (`AgentDeadlineTracker.unsettled` records it); exports `DEADLINE_ABANDONED_RUN_MESSAGE`, `buildDeadlineStoppedStatus()` and the `TurnDeadlineStopEvent` type.
+- `packages/coding-agent/src/core/agent-session.ts`: `abandonTurnForDeadline()` force-settles the run through `Agent.abandonRun`, and its session `agent_end` carries `deadlineUnsettled: true`. The `agent_end` of any deadline-stopped run now releases the input queued behind it through the existing queued-continuation decision in `_processAgentEvent` (continuing with queued input), instead of the drain calls #8808 added to `abortTurnForDeadline` / `abandonTurnForDeadline`. `_runPrePromptCompaction` reruns an attempt that an internal state change cancelled (at most `MAX_INVALIDATED_COMPACTION_RERUNS`, 2) by calling itself, instead of #8808's split into a loop plus `_runPrePromptCompactionAttempt`; `setActiveToolsByName` and `_invalidateCompactionForModelSelection` mark the invalidation with the flag-only `_noteCompactionInvalidated()` and still cancel through `abortCompaction()`.
+- `packages/coding-agent/src/core/lifecycle-session-binding.ts`: `deadlineStopped(deadline, atMs)` takes the whole deadline and publishes `turn_deadline_stop { deadline }` through the binding's host `emit`, the seam lifecycle events already use, so `_recordDeadlineStop` gains no event call of its own.
+
+### Why
+
+- #8808 fixed the stuck session from #8804 but added new calls into synchronous work on the RPC session path (`_drainJoinedInput <- abortTurnForDeadline/abandonTurnForDeadline`, `_emit <- _recordDeadlineStop`, the compaction calls moved under `_runPrePromptCompactionAttempt`, `abortCompaction <- _invalidateRunningCompaction`). The shrink-only `no-sync-callers-in-session-path` ledger rejects these, so main CI went red and #8809 reverted the fix. This shape keeps the behavior and adds no ledger or baseline entry.
+
+### Why an extension could not handle it
+
+- Turn deadlines, run settlement, queued-input continuation and required-compaction admission are session core.
+
+### Expected merge conflict zones
+
+- MEDIUM: `AgentDeadlineTracker.expire` in `turn-deadline.ts`; `_runPrePromptCompaction`, `abortCompaction`'s neighbourhood, `setActiveToolsByName`, `_invalidateCompactionForModelSelection`, `_recordDeadlineStop`, the queued-continuation decision and `agent_end` composition in `_processAgentEvent`, and `AgentSessionAgentEndEvent` in `agent-session.ts`; `deadlineStopped` and `LifecycleBindingHost` in `lifecycle-session-binding.ts`.
+
+## 2026-12-16 - Revert deadline-stop force-settle and rotation-lock owner changes (senpi#8804, senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` returns to its pre-#8808/#6320 state.
+- `packages/coding-agent/src/core/log-file-rotation.ts` returns to its pre-#8808/#6320 state.
+- `packages/coding-agent/src/core/turn-deadline.ts` returns to its pre-#8808/#6320 state.
+- Reverted senpi#8808 (deadline-stop force-settle, compaction rerun, stopped TUI state); #8804 is reopened to reland with asynchronous deadline paths. Reverted senpi#6320 (rotation-lock owners, paused-sink wording); #2981 is reopened to reland without synchronous lock reads on the session path.
+
+### Why
+
+- Main CI run 49751874904 failed its RPC session-path sync guards (no-sync-in-session-path, no-sync-callers-in-session-path) and lint:ratchet; making the new paths asynchronous is a redesign, so the change was reverted to unblock the release.
+
+### Why an extension could not handle it
+
+- This reverts core code that has no extension hook.
+
+### Expected merge conflict zones
+
+- `src/core/agent-session.ts` deadline/compaction paths; `src/core/log-file-rotation.ts`.
+
+## 2026-12-16 - A deadline-stopped run that never settles is force-settled; invalidated required compaction reruns (senpi#8804)
+
+### What changed
+
+- `packages/coding-agent/src/core/turn-deadline.ts`: when a deadline-stopped turn is still running after both abort graces, the tracker logs `turn_deadline_unsettled` (now ending "force-settling it") and calls the new owner method `abandonTurnForDeadline()`; `AgentDeadlineTracker.unsettled` records it until the next turn or admitted input after the settle. New exports: `DEADLINE_ABANDONED_RUN_MESSAGE` and `buildDeadlineStoppedStatus()`, the one-line stopped state a client shows ("Stopped: no tool progress for 60 min - send a message to continue"); `buildDeadlineStopNotice` shares its limit formatting.
+- `packages/coding-agent/src/core/agent-session.ts`: `abandonTurnForDeadline()` force-settles the run through `Agent.abandonRun`; the session `agent_end` of such a run carries `deadlineUnsettled: true` beside `deadline`. `_recordDeadlineStop` emits a new `turn_deadline_stop { deadline }` session event when the stop begins. Compaction cancelled by an internal state change (an active tool set change, a model selection that changes context) goes through `_invalidateRunningCompaction()`, and `_runPrePromptCompaction` reruns an invalidated attempt (at most `MAX_INVALIDATED_COMPACTION_RERUNS`, 2) instead of failing the required compaction; a cancel someone asked for (`abortCompaction()`) still ends it.
+
+### Why
+
+- An inactivity deadline stopped a turn waiting on a background child; the abort never settled it, the session stayed streaming for about 14 hours, and every delivery from another session was queued as a steer/follow-up nothing would consume until the backlog was full. After a restart, the resumed session above the threshold refused input with "Auto-compaction cancelled" / "Context remains above the compaction threshold because compaction did not complete", because resume-time tool changes cancelled the required compaction, while a manual /compact of the same context succeeded.
+
+### Why an extension could not handle it
+
+- Turn deadlines, run settlement and required-compaction admission are session core.
+
+### Expected merge conflict zones
+
+- MEDIUM: `AgentDeadlineTracker.expire` in `turn-deadline.ts`; `_runPrePromptCompaction` (split into a rerun loop plus `_runPrePromptCompactionAttempt`), `abortCompaction`'s neighbourhood, `setActiveToolsByName`, `_invalidateCompactionForModelSelection`, `_recordDeadlineStop`, the session `agent_end` composition and `AgentSessionAgentEndEvent` in `agent-session.ts`.
+
+## 2026-11-10 - Rotation locks record their owner; only a dead owner's stale lock is cleared (senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/log-file-rotation.ts`: the rotation lock file now records its owner as `<pid>:<nonce>` when it is taken. `clearStaleLock` never clears a stale lock whose owner process is still alive (a paused holder, not a crashed one), re-reads the owner before removing a dead owner's lock, and locks written by older releases (no owner recorded) keep the previous staleness-only removal. Rotation cleanup only removes the lock this process took, so a fresh lock taken by another process is never removed.
+
+### Why
+
+- Two writers could clear the same stale lock at once, and one of them could then remove a fresh lock a third writer had just taken, so two rotations ran together and one rotated generation was lost (senpi#2981 item 1).
+
+### Why an extension could not handle it
+
+- Log rotation is core file handling shared by the engine host, CLI, and desktop host; no extension API owns the lock file or the rotation path.
+
+### Expected merge conflict zones
+
+- LOW: `clearStaleLock` and the `finally` cleanup in `rotateLogIfNeeded` only; the lock acquisition and rename paths are unchanged.
+
 ## 2026-11-26 - Identity protection for file effects and tool output (senpi#7528)
 
 ### What changed

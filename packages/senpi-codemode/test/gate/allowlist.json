@@ -8621,6 +8621,32 @@
 			],
 			"reason": "senpi#8713: the eval result card's live ticker steps on the shared ticker clock (tickerClock.every) instead of its own setInterval, phased from the running cell's start. The new contract pins that a running cell whose 100 ms spinner frames do not line up with the clock grid still paints each spinner glyph once and in order; the other ticker and elapsed contracts keep their names and outcomes. No prompt, schema or import changes.",
 			"changes": []
+		},
+		"senpi#8465": {
+			"additions": [
+				"legacyContracts/test/completion-handler.test.ts/completion() and the session's provider-request preparation #given a handler that refuses #when completion() sends its request #then the refusal stops it and the handler saw the request's model",
+				"legacyContracts/test/completion-handler.test.ts/completion() and the session's provider-request preparation #given a preparation #when completion() sends its request #then its headers pass the header transform"
+			],
+			"reason": "senpi#8465 (omo#10378): completion() from an eval cell passes the session's provider-request preparation, so a before_provider_request handler sees, edits headers for, and can refuse the request. The two new contracts check the refusal and the header transform. No prompt, schema or import changes.",
+			"changes": []
+		},
+		"senpi#8869": {
+			"additions": [
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) skips a Python 3.9 python3 and uses a newer python later on the candidate list",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) names the version and the minimum when every candidate is older than 3.10",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) refuses an explicit languages.pyInterpreter that is older than 3.10",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) accepts 3.10 and later, including two-digit minor versions",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) a Python 3.9 interpreter fails kernel startup with the required version"
+			],
+			"reason": "senpi#8868: the Python kernel requires Python 3.10+. Detection skips an older interpreter and names its version and the minimum when none fits; an explicit languages.pyInterpreter below 3.10 is refused; the prelude exits on < 3.10 with that message. The five new contracts cover the fall-through, the reasons, 3.10+ acceptance and a real python3.9 start. No prompt, schema or import changes.",
+			"changes": []
+		},
+		"senpi#8875": {
+			"additions": [
+				"legacyContracts/test/js-kernel-cell-process-group-bun.test.ts/JavaScript kernel children start their own process group (senpi#2995) Given a driver killed at its timeout after the cell started its job when the test finishes then no sleep 30 is left"
+			],
+			"reason": "senpi#3021: the process-group test records its job's group before signalling and retires it in finally, so a driver killed at its timeout leaves no sleep 30. The new contract forces that timeout. Test-only; no prompt, schema or import changes.",
+			"changes": []
 		}
 	}
 }

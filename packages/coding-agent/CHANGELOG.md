@@ -12,6 +12,389 @@
 
 ### Removed
 
+## [2026.12.18-8] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Reduced stalls when many RPC sessions send events to standard output at once. ([#8918](https://github.com/code-yeongyu/senpi/pull/8918))
+- Reduced pauses when preparing summaries of long branches during tree navigation. ([#8919](https://github.com/code-yeongyu/senpi/pull/8919))
+- Fixed a stack overflow when reopening a session with a very long history after compaction. ([#8922](https://github.com/code-yeongyu/senpi/pull/8922))
+
+### Removed
+
+## [2026.12.18-7] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `compaction.enabled: false` now also stops the proactive context-reduction compaction, which used to pause the running turn with "Paused to compact the conversation" regardless of the setting (oh-my-openagent#17047).
+
+### Removed
+
+## [2026.12.18-6] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-5] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `host ensure` no longer starts a second host beside a busy one whose listen backlog is full; it refuses `foreign_writer` naming the holder ([#8905](https://github.com/code-yeongyu/senpi/pull/8905))
+- An RPC host that is stalled with a busy listener is refused as `host_stalled` again instead of `foreign_writer` ([#8906](https://github.com/code-yeongyu/senpi/pull/8906))
+- `host ensure` finds a live host whose registration pointer was dropped, instead of refusing its socket as an unnamed `endpoint_occupied` ([#8908](https://github.com/code-yeongyu/senpi/pull/8908))
+- A session's resident-blob directory is no longer recreated by an idle memory release after the session was disposed ([#8910](https://github.com/code-yeongyu/senpi/pull/8910))
+- An ensure against a silent foreign host whose supervisor still accepts is refused as `foreign_writer` again, not `host_stalled` ([#8911](https://github.com/code-yeongyu/senpi/pull/8911))
+
+### Removed
+
+## [2026.12.18-4] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- `move_session`'s `session_open_here` refusal carries `errorData.holders` (`self` / `other` attachment counts) ([#8901](https://github.com/code-yeongyu/senpi/pull/8901))
+- `move_session`'s `session_open_here` refusal names the hosted session's id beside its holders ([#8903](https://github.com/code-yeongyu/senpi/pull/8903))
+
+### Fixed
+
+- A session append made while this process's own transcript writer holds the lock is written right after it instead of failing the turn with "Session file is busy" ([#8895](https://github.com/code-yeongyu/senpi/pull/8895))
+
+### Removed
+
+## [2026.12.18-3] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+- Extensions receive `auto_retry_start` (`attempt`, `maxAttempts`, `delayMs`, `kind: "rate_limit" | "retry"`) and `auto_retry_end` (`success`, `attempt`) while a turn waits to retry; the provider's error text is never passed ([#8894](https://github.com/code-yeongyu/senpi/pull/8894))
+
+### Changed
+
+- A log sink that failed a write reports itself as paused (it retries) instead of disabled, and the MCP log notes the outage once instead of every retry window ([#8889](https://github.com/code-yeongyu/senpi/pull/8889))
+- Internal: the RPC host's unregistered-handoff drain gate is a named function with a deterministic regression test of the drain-signal path; behavior is unchanged ([#8897](https://github.com/code-yeongyu/senpi/pull/8897))
+
+### Fixed
+
+- RPC host: the `declare_delegation` that makes a connection role-bound now answers a `relayExec`-numbered record with the `authority` receipt, so an exec-keyed forwarder settles it instead of timing out ([#8884](https://github.com/code-yeongyu/senpi/pull/8884))
+- Scheduled prompts: a recurring schedule whose run hits a usage limit with a known reset waits until the reset instead of firing into the limit every interval ([#8892](https://github.com/code-yeongyu/senpi/pull/8892))
+- Log rotation never lets two processes rotate the same log at once: the rotation lock records its owner and a stale lock is cleared only once that owner is gone. Rotation now runs in the background; appends are unchanged ([#8896](https://github.com/code-yeongyu/senpi/pull/8896))
+
+### Removed
+
+## [2026.12.18-2] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- CI checks the Rust formatting of the native PTY crate (`cargo fmt --all --check` in Static checks), and the one unformatted PTY test import is fixed ([#8867](https://github.com/code-yeongyu/senpi/pull/8867))
+- Docs: `pi.executeTool()` is documented as ephemeral; its result reaches only the caller and nothing is recorded in the session ([#8878](https://github.com/code-yeongyu/senpi/pull/8878))
+
+### Fixed
+
+- A provider failure the session is retrying, such as a transient OAuth refresh failure, now shows the quiet retry status instead of a hard error box ([#8871](https://github.com/code-yeongyu/senpi/pull/8871))
+- MCP: tools announced through `list_changed` are registered even when the MCP catalog cache cannot be written; the write failure is still reported ([#8872](https://github.com/code-yeongyu/senpi/pull/8872))
+- moved-path-guard: a breadcrumb is trusted only when it is the file in the folder that passed the owner and mode check, closing a symlink swap between the two ([#8880](https://github.com/code-yeongyu/senpi/pull/8880))
+- moved-path-guard: the breadcrumb/folder binding from #8880 runs only in the asynchronous probe, so the synchronous session path takes on no new blocking work ([#8886](https://github.com/code-yeongyu/senpi/pull/8886))
+
+### Removed
+
+## [2026.12.18] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-11] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-10] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- With `retry.modelConfigFallback` on, a proxy's momentary "unknown provider for model" now gets one same-model retry before the session hops to the next fallback model ([#8865](https://github.com/code-yeongyu/senpi/pull/8865))
+
+### Removed
+
+## [2026.12.17-9] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+- `/claude-account` shows when each Claude sign-in ends, and a warning (TUI and RPC `account_sign_in_ending`) appears three days before, so you can run `/login anthropic-subscription` before work stops ([#8862](https://github.com/code-yeongyu/senpi/pull/8862)).
+
+### Changed
+
+### Fixed
+
+- Background sessions that keep no transcript (such as omo memory jobs) no longer leave Claude Code session records or per-run folder-trust prompts through the anthropic-subscription provider ([#8860](https://github.com/code-yeongyu/senpi/pull/8860))
+- An anthropic-subscription account switch no longer reads "it failed" with nothing logged: every switch writes an `account_failover` line with its reason and error to session.log, the notice names every reason, and a switch on a background request says so ([#8861](https://github.com/code-yeongyu/senpi/pull/8861)).
+
+### Removed
+
+## [2026.12.17-8] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Automatic wakes now recover the primary model before provider admission (a network-blip hold survives the wake), and an exhausted fallback tail can return to the original primary once it has actually recovered, without looping. Billing and refusal pins, manual selections, the never policy, reset-window recovery, network-failure handling and per-rung hard-error cooldowns remain authoritative ([#3302](https://github.com/code-yeongyu/senpi/pull/3302)).
+- Domain-scoped permission grants accept uppercase HTTP(S) schemes and zero-padded default ports while preserving non-default port boundaries ([#3458](https://github.com/code-yeongyu/senpi/issues/3458)).
+- Omit native web-search replay from tool-free /btw side-query history while retaining visible context ([#3506](https://github.com/code-yeongyu/senpi/issues/3506)).
+- Forward the session ID during compaction and supply one for standalone OpenCode streams when available, avoiding missing-session routing errors ([#3406](https://github.com/code-yeongyu/senpi/issues/3406)).
+- `AGENTS.override.md` now also replaces the `AGENTS.md` / `CLAUDE.md` in its directory for project rules and nested `AGENTS.md` injection, not only for startup context files. The shadowed files no longer reach the model through the project-rules block or on file reads ([#3949](https://github.com/code-yeongyu/senpi/pull/3949)).
+- An exhausted fallback ladder no longer wraps straight back to a primary that failed on a network blip earlier in the same turn; the outage backoff applies as before ([#8859](https://github.com/code-yeongyu/senpi/pull/8859)).
+
+### Removed
+
+## [2026.12.17-7] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+- `<ENV_PREFIX>_HOME` (`OMO_HOME` under the OmO brand) relocates the brand home: the agent dir default, the user websearch config and the brand's user rules move into it, and no legacy layout is migrated into it ([#8853](https://github.com/code-yeongyu/senpi/pull/8853))
+
+### Changed
+
+### Fixed
+
+- The standalone sandbox example now installs the same patched Zod release as the workspace ([#8674](https://github.com/code-yeongyu/senpi/pull/8674)).
+
+### Removed
+
+## [2026.12.17-6] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-5] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- `move_session` answers a failed move record with `final: true`, so a sender knows no import of that move can land any more ([#8830](https://github.com/code-yeongyu/senpi/pull/8830))
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-4] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+- Select persistent reasoning on Astra with the thinking selector, `/efforts`, RPC or SDK ([#8840](https://github.com/code-yeongyu/senpi/pull/8840)).
+- Attach audio and video with `read`, `@file` or the `content` option of SDK and RPC prompts. The terminal shows attachment labels ([#8841](https://github.com/code-yeongyu/senpi/pull/8841)).
+- Start and control a private audio session with `RpcClient.realtime` over single-session stdio RPC ([#8842](https://github.com/code-yeongyu/senpi/pull/8842)).
+
+### Changed
+
+### Fixed
+
+- A session whose writer was killed while taking or releasing its transcript lock opens again: the lock is now one file holding its owner's record, so it always names an owner that can be checked ([#8844](https://github.com/code-yeongyu/senpi/pull/8844))
+
+### Removed
+
+## [2026.12.17-3] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+- Model definitions and overrides accept audio input ([#8835](https://github.com/code-yeongyu/senpi/pull/8835)).
+
+### Changed
+
+- `read_video` returns a video block instead of an image carrying a video MIME type ([#8836](https://github.com/code-yeongyu/senpi/pull/8836)).
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-2] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-10] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A session whose writer was killed while holding its transcript lock opens again: the lock records its owner and is reclaimed once that owner is provably gone ([#8827](https://github.com/code-yeongyu/senpi/pull/8827))
+
+### Removed
+
+## [2026.12.16-9] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+- A `before_provider_request` handler can refuse a provider request by throwing `ProviderRequestRefusedError`: the request is not sent and the call fails with that error, and the event now fires for compaction, branch summaries, probe-back, `look_at`, `/btw`, widget authoring and the Claude subscription and Devin lanes; extensions check `PROVIDER_REQUEST_REFUSAL_CAPABILITY` before relying on it ([#8465](https://github.com/code-yeongyu/senpi/pull/8465))
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-8] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Claude subscription Session and Weekly windows are recorded on ordinary turns, read from the Claude CLI's `unifiedWindows` ([#8822](https://github.com/code-yeongyu/senpi/pull/8822))
+
+### Removed
+
+## [2026.12.16-7] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- A streaming apply_patch or write card restyles, wraps and pads only what each arguments delta changed, and a tool card keeps its content box across rebuilds, so the per-delta CPU no longer grows with the card (doriterm#3866) ([#8806](https://github.com/code-yeongyu/senpi/pull/8806))
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-6] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Report missing session, fork, and rebind file paths consistently without starting a new session ([#2889](https://github.com/code-yeongyu/senpi/issues/2889)).
+- Refuse special-file targets before read, edit, or write operations can block ([#2888](https://github.com/code-yeongyu/senpi/issues/2888)).
+- Windows can open an existing session on the first attempt with a fresh profile ([#8819](https://github.com/code-yeongyu/senpi/pull/8819)).
+
+### Removed
+
+## [2026.12.16-5] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Reverted the deadline-stop delivery fix (#8808) and the log-rotation follow-ups (#6320) after they failed main's session-path sync guards ([#8809](https://github.com/code-yeongyu/senpi/pull/8809)).
+
+### Fixed
+
+- Log rotation no longer clears a stale lock whose owner is still alive, the log-rotation race test waits for its workers to be ready, a paused MCP file sink is noted once per outage, and the config-reload log status says `paused` instead of `disabled` ([#6320](https://github.com/code-yeongyu/senpi/pull/6320))
+- Preserve live RPC host-child guards across Linux wall-clock steps using boot-relative start ticks, and deduplicate unknown-child warnings by generation and PID ([#8448](https://github.com/code-yeongyu/senpi/pull/8448), remaining L2/L3 of [#3067](https://github.com/code-yeongyu/senpi/issues/3067)).
+- A turn stopped by its inactivity or max-runtime deadline that does not end after the abort is force-settled (its `agent_end` carries `deadlineUnsettled: true`), so the session goes idle and later deliveries start a turn instead of queuing forever; the TUI shows the stopped state instead of a running Working timer; a required compaction cancelled by an internal state change (such as resume-time tool changes) runs again instead of refusing input ([#8808](https://github.com/code-yeongyu/senpi/pull/8808))
+- Re-landed the deadline-stop delivery fix: a turn stopped by its inactivity or max-runtime deadline that does not end after the abort is force-settled (its `agent_end` carries `deadlineUnsettled: true`), and the input queued behind a deadline-stopped run starts the next turn instead of waiting forever. The TUI shows the stopped state instead of a running Working timer, and a required compaction cancelled by an internal state change runs again instead of refusing input ([#8811](https://github.com/code-yeongyu/senpi/pull/8811))
+
+### Removed
+
 ## [2026.12.16-4] - 2026-12-16
 
 ### Breaking Changes

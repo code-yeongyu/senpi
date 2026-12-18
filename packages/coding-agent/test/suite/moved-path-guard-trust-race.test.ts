@@ -2,12 +2,16 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { answer } from "../../src/core/extensions/builtin/moved-path-guard/resolve-async.ts";
 import { findMovedPath } from "../../src/core/extensions/builtin/moved-path-guard/resolve.ts";
+import { currentPathPlatform } from "../../src/core/extensions/builtin/moved-path-guard/path-match.ts";
+import { movedPathWalk } from "../../src/core/extensions/builtin/moved-path-guard/walk.ts";
 import {
 	breadcrumbBody,
 	createMovedLayout,
 	MOVED_WORKTREE,
 	type MovedLayout,
+	writeBreadcrumb,
 	writeHomeMarker,
 } from "./moved-path-guard-fixtures.ts";
 
@@ -86,6 +90,40 @@ describe.runIf(process.platform !== "win32")("moved-path-guard trust on the open
 		swap.file = join(layout.oldRoot, "omo-desktop-moved.json");
 		return { layout, attackerHome, attackerBody: JSON.stringify(breadcrumbBody(attackerHome, [MOVED_WORKTREE])) };
 	}
+
+	it("the async probe ignores a breadcrumb read through a link repointed at a trusted folder before the folder check (#2934)", async () => {
+		const { layout, attackerHome, attackerBody } = attackerSetup();
+		// A trusted folder with the user's genuine breadcrumb, and a shared folder holding a different file.
+		const trusted = join(layout.home, "proj");
+		writeBreadcrumb(trusted, breadcrumbBody(layout.newRoot, [MOVED_WORKTREE]));
+		const shared = join(layout.home, "shared");
+		fs.mkdirSync(join(shared, "proj", MOVED_WORKTREE), { recursive: true });
+		fs.writeFileSync(join(shared, "proj", "omo-desktop-moved.json"), attackerBody, { mode: 0o600 });
+		const evil = join(layout.home, "evil");
+		fs.symlinkSync(shared, evil);
+		const target = join(evil, "proj", MOVED_WORKTREE, "a.ts");
+		fs.writeFileSync(target, "");
+		const breadcrumb = join(evil, "proj", "omo-desktop-moved.json");
+
+		// The probe's own step answers, except that canonicalization fails (the walk then uses the path as spelled) and
+		// the link is repointed at the home right after the breadcrumb was read through it.
+		const walk = movedPathWalk(target, currentPathPlatform());
+		let step = walk.next();
+		let swapped = false;
+		while (!step.done) {
+			const current = step.value;
+			const reply = current.op === "canonical" ? undefined : await answer(current, () => {}, currentPathPlatform());
+			if (current.op === "json" && current.file === breadcrumb && !swapped) {
+				swapped = true;
+				fs.rmSync(evil);
+				fs.symlinkSync(layout.home, evil);
+			}
+			step = walk.next(reply);
+		}
+
+		expect(swapped).toBe(true);
+		expect(step.value?.movedTo).not.toBe(attackerHome);
+	});
 
 	it("never follows a breadcrumb replaced by a symlink after the guard first touched it", () => {
 		const { layout, attackerHome, attackerBody } = attackerSetup();

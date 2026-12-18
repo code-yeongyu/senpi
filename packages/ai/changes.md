@@ -1,3 +1,49 @@
+## 2026-12-18 - The generator shares the Claude sampling predicate (senpi#2928)
+
+### What changed
+
+- `packages/ai/scripts/generate-models.ts`: `isAnthropicTemperatureUnsupportedModel` moved unchanged to `src/utils/claude-sampling.ts` as `rejectsSamplingParams`; the generator imports it for the Anthropic Messages `supportsTemperature: false` rows.
+
+### Why
+
+- The openai-completions compat detection needs the same rule at runtime; one predicate keeps the Anthropic and gateway rows in agreement.
+
+### Why an extension could not handle it
+
+- Catalog generation is this package's own script.
+
+### Expected merge conflict zones
+
+- LOW: the import block and `applyThinkingLevelMetadata` in `generate-models.ts`.
+
+## 2026-12-17 - Provider effort vocabulary (#8840, recorded in #8841)
+### What changed
+- `packages/ai/scripts/models-dev-reasoning-options.ts` and `packages/ai/scripts/openrouter-reasoning-options.ts` keep the provider effort sets separate from persistent reasoning.
+### Why
+The local persistent option does not imply provider support.
+### Why an extension could not handle it
+Model generation runs outside the agent.
+### Expected merge conflict zones
+Provider metadata types.
+
+## 2026-12-17 - Astra media capabilities (#8834)
+
+### What changed
+
+- `packages/ai/scripts/generate-models.ts` enables audio and video for OpenAI Astra 6.3 before cloning the priority variant. `packages/ai/scripts/model-data.ts` validates audio input.
+
+### Why
+
+- The message transformer uses this metadata to select supported content.
+
+### Why an extension could not handle it
+
+- The generator builds the bundled catalog.
+
+### Expected merge conflict zones
+
+- Input metadata and generated data validation.
+
 ## 2026-12-12 - GPT-6.3 Astra catalog rows (senpi#8564, senpi#8562)
 
 ### What changed

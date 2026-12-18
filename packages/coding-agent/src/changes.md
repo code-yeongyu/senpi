@@ -1,3 +1,98 @@
+## 2026-12-18 - Print mode and the schedule delivery child report a usage-limit reset (senpi#8793)
+
+### What changed
+
+- `packages/coding-agent/src/core/usage-limit-reset-marker.ts`: new; reads a future reset from a `quota` provider diagnostic and formats/parses one stderr marker line.
+- `packages/coding-agent/src/modes/print-mode.ts`: a failed turn with such a reset writes the marker to stderr.
+- `packages/coding-agent/src/cli/schedule-delivery.ts`: `runDeliveryProcess` parses the marker into `usageLimitResetsAt` and strips it from the error text.
+
+### Why
+
+- The out-of-process schedule runner only sees its delivery child's exit code and stderr, so the structured reset had to cross the process boundary.
+
+### Why an extension could not handle it
+
+- The print-mode exit path and the CLI delivery process are core.
+
+### Expected merge conflict zones
+
+- LOW: the failed-turn branch of `print-mode.ts` and the close handler of `runDeliveryProcess`.
+
+## 2026-12-17 - <ENV_PREFIX>_HOME relocates the brand home (senpi#8853)
+
+### What changed
+
+- `packages/coding-agent/src/config.ts`: adds `ENV_HOME` (`<ENV_PREFIX>_HOME`, `OMO_HOME` for OmO), `getBrandHomeDir()` and `hasRelocatedBrandHome()`; `resolveAgentDir` defaults to `<brand home>/agent` (the brand home itself for a flat layout) instead of `<home>/<configDir>`.
+
+### Why
+
+- An app that bundles a brand must run its engine without reading or writing the user's own `~/<configDir>` (oh-my-openagent#17049). The engine joined the config dir onto the user's home in several places, so one setting now names that directory and every home default resolves through it.
+
+### Why an extension could not handle it
+
+- The agent-dir default is resolved by `config.ts` before any extension loads; no extension hook can move it.
+
+### Expected merge conflict zones
+
+- LOW: `resolveAgentDir`'s two home defaults and the new exports after `ENV_SESSION_DIR` in `config.ts`.
+
+## 2026-12-17 - Startup media and reasoning labels (#8841)
+### What changed
+- `packages/coding-agent/src/main.ts` and `packages/coding-agent/src/modes/print-mode.ts` pass startup attachments into the first prompt.
+- `packages/coding-agent/src/experimental/services/slash-commands-provider.ts` describes the persistent level added in #8840.
+### Why
+Print and interactive sessions need the same initial attachments and reasoning vocabulary.
+### Why an extension could not handle it
+Startup and menu construction are host responsibilities.
+### Expected merge conflict zones
+Startup options, slash command descriptions.
+
+## 2026-12-17 - Micro transport (#8834)
+### What changed
+- `packages/coding-agent/src/experimental/micro/tools.ts` projects tool results to text and images.
+### Why
+- Pico accepts only those blocks.
+### Why an extension could not handle it
+- Micro owns the adapter.
+### Expected merge conflict zones
+- Tool conversion.
+
+## 2026-12-09 - The package exports the provider request refusal (senpi#8465)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports `ProviderRequestRefusedError`, `isProviderRequestRefusal` and `PROVIDER_REQUEST_REFUSAL_CAPABILITY`.
+
+### Why
+
+- See "A before_provider_request handler can refuse the request" in `src/core/extensions/changes.md`.
+
+### Why an extension could not handle it
+
+- An extension imports the class from the package root.
+
+### Expected merge conflict zones
+
+- LOW: the extensions export list.
+
+## 2026-10-11 - A session path that names no file is reported, not opened as a new session (senpi#2889)
+
+### What changed
+
+- `packages/coding-agent/src/main.ts`: `resolveSessionPath` resolves a path-shaped `--session`, `--fork` or `--rebind` argument to `not_found`, carrying the resolved path, when no file exists there. `createSessionManager` reports that case as `No session file at <path>` and exits 1, the way an unknown id or prefix already exits with `No session found matching '<arg>'`. An existing path opens unchanged.
+
+### Why
+
+- `SessionManager.open` accepts a path that does not exist and starts a fresh session at it, so a mistyped session path in print, RPC or interactive mode silently began a new conversation instead of failing like the id form. `--fork` already failed, but with a different message.
+
+### Why an extension could not handle it
+
+- The CLI resolves session arguments and creates the session manager before any extension loads.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/main.ts`: the `ResolvedSession` type, the path branch of `resolveSessionPath`, the `sessionNotFoundMessage` helper after it, and the three `not_found` reports in `createSessionManager` (`--fork`, `--rebind`, `--session`).
+
 ## 2026-12-15 - Print mode reports a usage limit no fallback chain covers (senpi#8758)
 
 ### What changed

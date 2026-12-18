@@ -123,11 +123,8 @@ describe("#4577 gateway upstream hold", () => {
 				fauxAssistantMessage("served again"),
 			]);
 			await harness.session.prompt("spend the gateway");
-			await harness.session.sendCustomMessage(
-				{ customType: "continuation", content: "keep going", display: true },
-				{ triggerTurn: true },
-			);
-			await harness.session.agent.waitForIdle();
+			// A person's turn asks the held gateway again (no reset was stated); an automated wake keeps the hold (senpi#3302).
+			await harness.session.prompt("keep going");
 			expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual([claude, claude]);
 			await bloatTranscript(harness, 95_000);
 			const requests = scripted(harness, "continue after recovery", "a gateway summary", [

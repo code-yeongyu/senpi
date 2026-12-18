@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, statSync } fr
 import { homedir } from "node:os";
 import { join } from "node:path";
 import chalk from "chalk";
-import { CONFIG_DIR_NAME, getAgentDir } from "./config.ts";
+import { CONFIG_DIR_NAME, getAgentDir, getBrandHomeDir, hasRelocatedBrandHome } from "./config.ts";
 import {
 	copyMissingEntries,
 	isRegenerableEntry,
@@ -78,9 +78,9 @@ function restoreDir(from: string, to: string, include: (entry: string) => boolea
 
 /** Copies back what an earlier start moved out of `~/.pi`, only into an agent/mom dir holding no user state. */
 export function restoreDrainedPiDirs(completed: ReadonlySet<ScanMigrationName>, homeDir: string = homedir()): void {
-	if (CONFIG_DIR_NAME === ".pi") return;
+	if (CONFIG_DIR_NAME === ".pi" || hasRelocatedBrandHome()) return;
 	const agentDir = getAgentDir();
-	const brandDir = join(homeDir, CONFIG_DIR_NAME);
+	const brandDir = getBrandHomeDir(homeDir);
 	const piDir = join(homeDir, ".pi");
 	if (!isWithinOrSamePath(agentDir, brandDir) || !isDirectory(piDir)) return;
 	if (!movingMigrationMayHaveRun(agentDir, completed)) return;

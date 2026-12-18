@@ -36,6 +36,7 @@ import type {
 	InternalAgentChannel,
 	PreparedAgentToolCall,
 	PrepareNextTurnContext,
+	StreamFn,
 	ThinkingLevel,
 } from "@earendil-works/pi-agent-core";
 import {
@@ -64,11 +65,11 @@ import type {
 	AuthResult,
 	Context,
 	ImageContent,
+	InputContent,
 	Message,
 	Model,
 	ProviderHeaders,
 	SimpleStreamOptions,
-	TextContent,
 	ToolResultMessage,
 	Usage,
 	UserMessage,
@@ -575,15 +576,18 @@ import type { BashOperations } from "./tools/bash.ts";
 import { TranscriptWriteFailures } from "./transcript-write-failures.ts";
 import {
 	AgentDeadlineTracker,
+	DEADLINE_ABANDONED_RUN_MESSAGE,
 	resolveTurnDeadlineSettings,
 	TURN_DEADLINE_ENTRY_TYPE,
 	TURN_DEADLINE_GRACE_MS,
 	type TurnDeadline,
+	type TurnDeadlineStopEvent,
 	type TurnDeadlineWarning,
 } from "./turn-deadline.ts";
 import { commandShapedName, findUnknownCommand } from "./unknown-command.ts";
 import { addUsageToTotals, combineUsage, createUsageTotals } from "./usage-totals.ts";
 import { joinUserTextBlocks, keepsTextBlocksVerbatim, userMessageText, userTextContent } from "./user-text-blocks.ts";
+import type { PromptMedia } from "./tools/media-file.ts";
 import {
 	findLatestResponse,
 	getBranchSelection,
@@ -613,6 +617,8 @@ function evalHelperCall(name: string): string {
  * rung spent in an earlier turn (oh-my-openagent#8411, senpi#2480).
  */
 const OVERFLOW_RECOVERY_RUNGS = 2;
+/** Bounds how often a required compaction reruns after state changes cancel it, so a flapping tool set cannot loop. */
+const MAX_INVALIDATED_COMPACTION_RERUNS = 2;
 const OVERFLOW_RECOVERY_EXHAUSTED_MESSAGE =
 	"Context overflow recovery failed after two compact-and-retry attempts. Try reducing context or switching to a larger-context model.";
 const DEFERRED_RETRY_QUEUE_OWNERS = new WeakSet<object>();
@@ -669,6 +675,8 @@ type AgentSessionAgentEndEvent = Extract<AgentEvent, { type: "agent_end" }> & {
 	abortSource?: AgentAbortSource;
 	/** Set when the turn's inactivity lease or hard max runtime ended it (see turn-deadline.ts). */
 	deadline?: TurnDeadline;
+	/** The deadline-stopped run did not end after its abort and both graces, so it was force-settled (senpi#8804). */
+	deadlineUnsettled?: true;
 	/** Present when the turn ended with a provider error; see provider-failure.ts. */
 	failure?: ProviderFailure;
 	/** Present when the run was aborted by an abort that named its cause (for example a session replacement). */
@@ -741,6 +749,7 @@ export type AgentSessionEvent =
 	 * every write waiting on them fails fast, and they are released when it finishes or the session is closed.
 	 */
 	| ({ type: "offload_module_stuck" } & StuckModuleNotice)
+	| TurnDeadlineStopEvent
 	| {
 			type: "skill_invocation";
 			skills: readonly {
@@ -1400,6 +1409,7 @@ export interface HumanInputAdmittedEvent {
 
 /** Options accepted by the queued-input entry points `steer()` and `followUp()`. */
 export interface QueuedInputOptions extends ClientMessageIdentity {
+	content?: PromptMedia[];
 	/** Metadata persisted on the delivered user message (senpi#3888: an ask-user answer's origin). */
 	details?: UserMessage["details"];
 	/**
@@ -1429,6 +1439,8 @@ export interface QueuedInputOptions extends ClientMessageIdentity {
 type QueuedInputEventId = { readonly inputId?: string | undefined };
 
 export interface PromptOptions extends ClientMessageIdentity {
+	/** Native audio and video parts appended to the prompt. */
+	content?: PromptMedia[];
 	/** Metadata persisted on the delivered user message (senpi#3888: an ask-user answer's origin). */
 	details?: UserMessage["details"];
 	/** Internal: this input was already reported to `onHumanInputAdmitted` by the caller, so it is not reported again. */
@@ -1582,7 +1594,7 @@ function isSameOverflowSource(
 // ============================================================================
 
 /** Thinking levels including native max (Opus 4.6 legacy / Opus 4.7 native). */
-const THINKING_LEVELS_WITH_MAX: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const THINKING_LEVELS_WITH_MAX: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"];
 
 /**
  * Cursor admission lives in its own module; the names stay exported here so
@@ -1748,7 +1760,7 @@ export class AgentSession {
 	private _deliveredHeldInputIds: string[] = [];
 	private _heldCommandRun: Promise<void> | undefined;
 	/** Held person input is captured synchronously but its skills are read asynchronously, so it waits here as a promise. */
-	private readonly _releaseExtras: (CustomMessage | Promise<CustomMessage>)[] = [];
+	private readonly _releaseExtras: (CustomMessage | Promise<CustomMessage | UserMessage>)[] = [];
 	private _releaseExtrasGeneration = 0;
 	private _engineTurnPauseRecorded = false;
 	// The pause warning is shown once per pause: a stream of refused events would otherwise add one line each (senpi#2537).
@@ -1957,6 +1969,8 @@ export class AgentSession {
 	private readonly _assistantsPendingAtCompaction = new WeakSet<AssistantMessage>();
 	private readonly _postCompactionUsageExemptAssistants = new WeakSet<AssistantMessage>();
 	private _messageRevision = 0;
+	/** The running compaction was cancelled by a state change, not a request to stop (senpi#8804). */
+	private _compactionInvalidated = false;
 
 	// Branch summarization state
 	// Only the end of a tree navigation is a lifecycle edge. Its start is not: a lifecycle record written while the
@@ -2102,6 +2116,8 @@ export class AgentSession {
 	private readonly _retryFallback: RetryFallbackController;
 	// Every rung that failed this turn, in order: the exhaustion event leads with the first (senpi#4084).
 	private _fallbackTurnFailures: FallbackRungFailure[] = [];
+	/** Models that already spent their one same-model retry on a proxy's empty credential pool this turn. */
+	private _modelPoolRetried = new Set<string>();
 	private readonly _modelConfigErrors: ModelConfigErrorReporter;
 	private readonly _selectorCooldowns: SelectorCooldowns;
 	private readonly _fallbackCircuits: FallbackCircuitAccess;
@@ -3499,6 +3515,7 @@ export class AgentSession {
 		this._recoveryIdentity?.observe(event);
 		this._retryWait = nextRetryWait(this._retryWait, event, Date.now());
 		this._providerWaitTiming(event);
+		void this._retryWaitToExtensions(event);
 		const produced = event;
 		if (
 			event.type === "session_paused" ||
@@ -3813,6 +3830,7 @@ export class AgentSession {
 	}
 
 	private _invalidateCompactionForModelSelection(): void {
+		this._noteCompactionInvalidated();
 		this.abortCompaction();
 		this.abortBranchSummary();
 		this._delegatedCompactionKey = undefined;
@@ -4165,6 +4183,7 @@ export class AgentSession {
 									typeof userMessage.content === "string"
 										? undefined
 										: userMessage.content.filter((part) => part.type === "image"),
+								content: typeof userMessage.content === "string" ? undefined : userMessage.content.filter(part => part.type === "audio" || part.type === "video"),
 								mode: "steer" as const,
 								enqueueOrder: this.reserveQueuedInputOrder(),
 								...(source === undefined ? {} : { source }),
@@ -4658,6 +4677,7 @@ export class AgentSession {
 			this._overflowRecoveryRungs = 0;
 			this._retryFallback.resetTurn();
 			this._fallbackTurnFailures = [];
+			this._modelPoolRetried.clear();
 			const messageText = userMessageText(event.message.content);
 			// Image-only input has no text to match: find it by the message the queue handed to the agent (#3592).
 			const imageOnlyQueued = messageText
@@ -4714,6 +4734,7 @@ export class AgentSession {
 							...(this._deadlineTracker.current !== undefined
 								? { aborted: true, abortSource: "system" as const, deadline: this._deadlineTracker.current }
 								: {}),
+							...(this._deadlineTracker.unsettled ? { deadlineUnsettled: true as const } : {}),
 							...(abortCause === undefined ? {} : { abortCause }),
 						},
 						this._endSelectedModels.get(event),
@@ -4791,9 +4812,15 @@ export class AgentSession {
 		if (userAbortSuppressedQueuedContinuation) {
 			this._suppressQueuedContinuationAfterUserAbort = false;
 		}
+		// A deadline-stopped run, settled or force-settled, never runs the input queued behind it on its own: a delivery
+		// that arrived while it was stopping starts the next turn here instead of waiting forever (senpi#8804).
+		const deadlineStopReleasesQueue =
+			event.type === "agent_end" &&
+			!userAbortSuppressedQueuedContinuation &&
+			this._deadlineTracker.current !== undefined;
 		const allowsQueuedContinuation =
 			event.type === "agent_end" && !userAbortSuppressedQueuedContinuation
-				? this._agentEndAllowsQueuedContinuation(event.messages)
+				? deadlineStopReleasesQueue || this._agentEndAllowsQueuedContinuation(event.messages)
 				: false;
 		if (event.type === "agent_end" && this._lastAssistantMessage) {
 			const msg = this._lastAssistantMessage;
@@ -5072,6 +5099,8 @@ export class AgentSession {
 				// A scheduled continuation owns the queue now; the stored admission
 				// rejection from a superseded required compaction must not surface.
 				this._requiredCompactionAdmissionError = undefined;
+				// The stopped run's transcript ends on its aborted response: the queued input starts the turn itself.
+				if (deadlineStopReleasesQueue) this._continueWithQueuedInput = true;
 				this._scheduleContinuationAfterCurrentEvent();
 				launchedContinuation = true;
 			}
@@ -5269,7 +5298,8 @@ export class AgentSession {
 								},
 							],
 						},
-						{ maxTokens: 1, signal, cwd: this._cwd },
+						// A policy that refuses the provider refuses its probe too (senpi#8465).
+						{ maxTokens: 1, signal, cwd: this._cwd, onPayload: this.agent.onPayload },
 					);
 					const ok = result.stopReason !== "error" && result.stopReason !== "aborted";
 					if (!ok && result.stopReason === "error" && admission.kind === "probe") {
@@ -5657,6 +5687,9 @@ export class AgentSession {
 		// Nothing reads or writes this manager once its session is gone: it releases
 		// its writer grant and its disposable blob directory here.
 		this.sessionManager.dispose();
+		// A resident spill an idle release started may still be writing there; disposers wait for it too.
+		const blobsReleased = this.sessionManager.whenBlobsReleased();
+		this._toolChildClosed = Promise.all([this._toolChildClosed, blobsReleased]).then(() => undefined);
 		const listeners = [...this._disposeListeners];
 		this._disposeListeners.clear();
 		for (const listener of listeners) {
@@ -5992,6 +6025,34 @@ export class AgentSession {
 		return this._retryAttempt;
 	}
 
+	/**
+	 * The retry wait as extensions see it (senpi#8791): the same wait `session_status` publishes, without the provider's
+	 * words. Fire-and-forget: a slow or failing handler never holds the retry.
+	 */
+	private async _retryWaitToExtensions(event: AgentSessionEvent): Promise<void> {
+		const seen =
+			event.type === "auto_retry_start" && this._retryWait !== undefined
+				? {
+						type: "auto_retry_start" as const,
+						attempt: event.attempt,
+						maxAttempts: event.maxAttempts,
+						delayMs: event.delayMs,
+						kind: this._retryWait.kind,
+					}
+				: event.type === "auto_retry_end"
+					? { type: "auto_retry_end" as const, success: event.success, attempt: event.attempt }
+					: undefined;
+		if (seen === undefined) return;
+		try {
+			await this._extensionRunner.emit(seen);
+		} catch (error) {
+			this._sessionLogger.warn("retry_wait_extension_emit_failed", {
+				type: seen.type,
+				error: error instanceof Error ? error.name : "unknown",
+			});
+		}
+	}
+
 	get retryWait(): RetryWait | undefined {
 		return this._retryWait;
 	}
@@ -6029,6 +6090,14 @@ export class AgentSession {
 		await this._abortActiveAgentAndRetry("system");
 		// An abort that joined an open agent_end boundary returns at once; the run is still held until it settles.
 		if (!this.isIdle) await this._waitForIdleAfterAbort();
+	}
+
+	/**
+	 * Adapter for the deadline owner interface: force-settle a stopped run no abort could end (senpi#8804). Its
+	 * agent_end runs the input queued behind it, as every deadline-stopped run's does (see _processAgentEvent).
+	 */
+	async abandonTurnForDeadline(): Promise<void> {
+		await this.agent.abandonRun(new Error(DEADLINE_ABANDONED_RUN_MESSAGE));
 	}
 
 	/**
@@ -6072,7 +6141,8 @@ export class AgentSession {
 	_recordDeadlineStop(deadline: TurnDeadline): void {
 		const at = Date.now();
 		// The lifecycle stop is captured before the write, so a refused write keeps it for this run (senpi#3864).
-		this._lifecycleBinding.deadlineStopped(deadline.kind, at);
+		// It also publishes turn_deadline_stop, so a client stops showing the run as working (senpi#8804).
+		this._lifecycleBinding.deadlineStopped(deadline, at);
 		let entryId: string;
 		try {
 			entryId = this.sessionManager.appendCustomEntry(TURN_DEADLINE_ENTRY_TYPE, {
@@ -6403,6 +6473,7 @@ export class AgentSession {
 			// committed to the client, so cancelling or invalidating work it started
 			// against that session would be spurious.
 			if (this._extensionBindingPromptReadiness === undefined) {
+				this._noteCompactionInvalidated();
 				this.abortCompaction();
 				this._incrementMessageRevision();
 			}
@@ -7047,6 +7118,7 @@ export class AgentSession {
 			revision: 0,
 			text,
 			...(images === undefined || images.length === 0 ? {} : { images }),
+			...(options?.content?.length ? {content: options.content} : {}),
 			...((options?.expandPromptTemplates ?? true) ? { prepare: true as const } : {}),
 			...(options?.details === undefined ? {} : { details: options.details }),
 		});
@@ -7060,6 +7132,7 @@ export class AgentSession {
 			revision: 0,
 			text,
 			...(images === undefined || images.length === 0 ? {} : { images }),
+			...(options.content?.length ? {content: options.content} : {}),
 			...(options.details === undefined ? {} : { details: options.details }),
 		});
 	}
@@ -7227,7 +7300,7 @@ export class AgentSession {
 		let messages: AgentMessage[] | undefined;
 		let titlePrompt: string | undefined;
 		let consumedNextTurnMessages: CustomMessage[] | undefined;
-		let consumedReleaseExtras: (CustomMessage | Promise<CustomMessage>)[] | undefined;
+		let consumedReleaseExtras: (CustomMessage | Promise<CustomMessage | UserMessage>)[] | undefined;
 		let inputId: string | undefined;
 		let pendingCommandInvocation: CommandInvocation | undefined;
 		const emitPendingCommandInvocation = (): void => {
@@ -7263,7 +7336,7 @@ export class AgentSession {
 				isManualContinueSubmission({
 					text,
 					hasMessages: this.agent.state.messages.length > 0,
-					hasImages: (options?.images?.length ?? 0) > 0,
+					hasImages: Boolean(options?.images?.length || options?.content?.length),
 				})
 			) {
 				// Report acceptance once the runtime took the continuation - its turn started (as
@@ -7530,7 +7603,8 @@ export class AgentSession {
 				messages.push(...prepared.flatMap((result) => (result.status === "fulfilled" ? [result.value] : [])));
 			}
 			messages.push(...turnInput);
-			const userContent: (TextContent | ImageContent)[] = userTextContent(expandedText, options?.textBlocks);
+			const userContent: InputContent[] = userTextContent(expandedText, options?.textBlocks);
+			if (options?.content) userContent.push(...options.content);
 			if (currentImages) {
 				userContent.push(...currentImages);
 			}
@@ -8033,6 +8107,24 @@ export class AgentSession {
 		this._sessionTitleAbortController = undefined;
 	}
 
+	/**
+	 * The session's stream function for requests made outside the loop (compaction and branch summaries). The loop adds
+	 * `before_provider_request` per request; these calls run the caller's payload edit (the summary's server-search strip)
+	 * and then the session's hook, so a policy that refuses a provider refuses the summary of the whole conversation too
+	 * (senpi#8465).
+	 */
+	private readonly _streamWithProviderRequestHook: StreamFn = (model, context, options) => {
+		const callerPayload = options?.onPayload;
+		const sessionPayload = this.agent.onPayload;
+		return this.agent.streamFunction(model, context, {
+			...options,
+			onPayload: async (payload, payloadModel, request) => {
+				const edited = (await callerPayload?.(payload, payloadModel, request)) ?? payload;
+				return (await sessionPayload?.(edited, payloadModel, request)) ?? edited;
+			},
+		});
+	};
+
 	private _buildSessionTitleBaseOptions(): SimpleStreamOptions {
 		return {
 			onPayload: this.agent.onPayload,
@@ -8084,7 +8176,7 @@ export class AgentSession {
 			return;
 		}
 		await this._pendingInputs.admit(
-			{ clientMessageId, text: input.text, ...(input.images ? { images: input.images } : {}), mode: input.mode },
+			{ clientMessageId, text: input.text, ...(input.images ? { images: input.images } : {}), content: input.content, mode: input.mode },
 			(queuedId) => this._enqueuePreparedInput({ ...sourced, queuedId }),
 			refusal,
 		);
@@ -8113,6 +8205,7 @@ export class AgentSession {
 			...clientMessageIdentity(input),
 			text: input.text,
 			images: input.images,
+			...(input.content?.length ? { content: input.content } : {}),
 			mode: input.mode,
 			enqueueOrder,
 			...(input.source === undefined ? {} : { source: input.source }),
@@ -8127,8 +8220,9 @@ export class AgentSession {
 			mode: input.mode,
 			count: queue.length,
 		});
-		const content: (TextContent | ImageContent)[] = [
+		const content: InputContent[] = [
 			...userTextContent(input.text, input.textBlocks),
+			...(input.content ?? []),
 			...(input.images ?? []),
 		];
 		const message: AgentMessage = {
@@ -8700,6 +8794,22 @@ export class AgentSession {
 				try {
 					if (this._extensionBindingPromptReadiness === undefined && !this._lifecycleBinding.isRestored)
 						await this._lifecycleBinding.restore();
+					const wakeModel = this.model;
+					if (
+						this._retryFallback.activeState !== undefined ||
+						(wakeModel !== undefined &&
+							!this._pendingModelSwitch &&
+							this._retryFallback.isProviderSpent(wakeModel.provider))
+					) {
+						// Idle-wake fallback preparation runs only when there is fallback
+						// state to act on, so wakes without it keep the exact admission
+						// ordering (no extra awaits before the model checks below).
+						await this._prepareFallbackForWake();
+						if (userAbortGeneration !== this._userAbortGeneration) {
+							queueTriggerForLater();
+							return;
+						}
+					}
 					await this._assertModelReadyForTurn();
 					await deliveryGate(delivery, "pre_prompt", () =>
 						this._enforceCompactionBeforeProvider(this._findLastAssistantMessage(), false, "pre_prompt"),
@@ -9191,7 +9301,7 @@ export class AgentSession {
 		const hasMessages = this.agent.state.messages.length > 0;
 		for (const input of this._heldInputs.pending()) {
 			if (input.prepare !== true) continue;
-			const hasImages = (input.images?.length ?? 0) > 0;
+			const hasImages = Boolean(input.images?.length || input.content?.length);
 			if (this._isExtensionCommandText(input.text)) commands.push(input);
 			else if (isManualContinueSubmission({ text: input.text, hasMessages, hasImages }))
 				continues.add(input.inputId);
@@ -9210,17 +9320,22 @@ export class AgentSession {
 		return expandPromptTemplateWithMetadata(await this._expandSkillCommand(input.text), [...this.promptTemplates]).text;
 	}
 
-	private _takeHeldInputs(): { messages: Promise<CustomMessage>[]; commands: Promise<void> | undefined } {
+	private _takeHeldInputs(): { messages: Promise<CustomMessage | UserMessage>[]; commands: Promise<void> | undefined } {
 		const { run, continues } = this._takeHeldCommands();
 		const pending = this._heldInputs.pending();
 		// Consumed at settlement only if the releasing turn was delivered; a "." rides that turn without a message.
 		this._deliveredHeldInputIds.push(...pending.map((input) => input.inputId));
 		const messages = pending
 			.filter((input) => !continues.has(input.inputId))
-			.map((input): Promise<CustomMessage> => {
+			.map((input): Promise<CustomMessage | UserMessage> => {
 				const timestamp = Date.now();
 				const message = this._preparedHeldText(input).then(
-					(text): CustomMessage => ({
+					(text): CustomMessage | UserMessage => input.content?.length ? {
+						role: "user",
+						content: [{type:"text",text}, ...input.content, ...(input.images ?? [])],
+						details: input.details,
+						timestamp,
+					} : ({
 						role: "custom",
 						customType: HELD_INPUT_ENTRY,
 						content: input.images === undefined ? text : [{ type: "text", text }, ...input.images],
@@ -9805,7 +9920,7 @@ export class AgentSession {
 	 * @param options.ahead If the message is queued, it goes ahead of the input already waiting (senpi#3785).
 	 */
 	async sendUserMessage(
-		content: string | (TextContent | ImageContent)[],
+		content: string | InputContent[],
 		options?: {
 			deliverAs?: "steer" | "followUp";
 			expandPromptTemplates?: boolean;
@@ -9816,6 +9931,10 @@ export class AgentSession {
 		inputOrigin: InputOrigin = "extension",
 	): Promise<void> {
 		if (this._engineTurnHold.held && inputOrigin !== "person") {
+			if (typeof content !== "string" && !content.every(part => part.type === "text" || part.type === "image")) {
+				deferredTurnClaim?.resolve("finished-without-start");
+				throw new Error("Cannot deliver extension media during a turn hold. Retry after resume.");
+			}
 			await this.sendCustomMessage(
 				{
 					customType: "extension-user-message",
@@ -9842,6 +9961,7 @@ export class AgentSession {
 		// try below, so resolve the deferred-turn claim first to keep agent_idle reachable.
 		let text: string;
 		let images: ImageContent[] | undefined;
+		const media: PromptMedia[] = [];
 		let textBlocks: string[] | undefined;
 
 		try {
@@ -9853,8 +9973,10 @@ export class AgentSession {
 				for (const part of content) {
 					if (part.type === "text") {
 						textParts.push(part.text);
-					} else {
+					} else if (part.type === "image") {
 						images.push(part);
+					} else {
+						media.push(part);
 					}
 				}
 				text = joinUserTextBlocks(textParts);
@@ -9870,7 +9992,7 @@ export class AgentSession {
 		if (this._sizesOnlyStartup) {
 			// Size inspection makes no model call (#3483): queue the input instead of starting a turn.
 			try {
-				await this._queueFollowUp(text, images, { textBlocks, details: options?.details });
+				await this._queueFollowUp(text, images, { content: media, textBlocks, details: options?.details });
 			} finally {
 				deferredTurnClaim?.resolve("finished-without-start");
 				resolveBindingPromptReadiness?.();
@@ -9889,6 +10011,7 @@ export class AgentSession {
 				streamingBehavior: options?.deliverAs,
 				...(options?.ahead ? { ahead: true } : {}),
 				images,
+				content: media,
 				textBlocks,
 				details: options?.details,
 				source: "extension",
@@ -9910,7 +10033,7 @@ export class AgentSession {
 			// Extension bindings invoke this method fire-and-forget, so a rejection
 			// before prompt() accepted the message must not silently drop it.
 			if (disposition === undefined) {
-				const retained = { textBlocks, ...(options?.ahead ? { ahead: true } : {}) };
+				const retained = { content: media, textBlocks, ...(options?.ahead ? { ahead: true } : {}) };
 				if (options?.deliverAs === "steer") {
 					await this._queueSteer(text, images, {
 						...retained,
@@ -10087,7 +10210,7 @@ export class AgentSession {
 							...userTextContent(nextText),
 							...(typeof message.content === "string"
 								? []
-								: message.content.filter((part) => part.type === "image")),
+								: message.content.filter((part) => part.type !== "text")),
 						],
 					};
 		const deferredIndex = message === undefined ? -1 : deferred.indexOf(message);
@@ -10281,6 +10404,7 @@ export class AgentSession {
 		) {
 			this._retryFallback.resetTurn();
 			this._fallbackTurnFailures = [];
+			this._modelPoolRetried.clear();
 			// The account hold, or a gateway upstream hold on this model's vendor (senpi#4577).
 			const errorMessage = this._retryFallback.spentError(model);
 			// Routing around a remembered failure did not observe another provider failure.
@@ -10303,6 +10427,7 @@ export class AgentSession {
 		if (this.model && heldFamily) {
 			this._retryFallback.resetTurn();
 			this._fallbackTurnFailures = [];
+			this._modelPoolRetried.clear();
 			if (!(await this._retryFallback.tryFallback("transient", { errorMessage: heldFamily.errorMessage }, false))) {
 				throw new AccountUsageLimitError(this.model.provider, heldFamily.errorMessage, undefined, [
 					heldFamily.family,
@@ -11219,6 +11344,35 @@ export class AgentSession {
 		}
 	}
 
+	/**
+	 * Turn-boundary fallback preparation for an admitted idle custom wake (a monitor
+	 * notification, a goal continuation, a chat-bridge wake): restore the primary
+	 * when it recovered, then reroute off a provider this session knows is spent,
+	 * refusing the wake before provider admission when no candidate remains. The
+	 * "continuation" boundary keeps a network-blip hold for the wake, matching the
+	 * retry and post-compaction continuations; the next real prompt boundary clears
+	 * it. The prompt path keeps its own inline copy of this preparation so the
+	 * common prompt and wake orderings gain no shared awaits (senpi#3302 review).
+	 */
+	private async _prepareFallbackForWake(): Promise<void> {
+		await this._maybeRestoreFallbackPrimary("continuation");
+		const model = this.model;
+		if (model && !this._pendingModelSwitch && this._retryFallback.isProviderSpent(model.provider)) {
+			this._retryFallback.resetTurn();
+			this._fallbackTurnFailures = [];
+			this._modelPoolRetried.clear();
+			const errorMessage = this._retryFallback.accountError(model.provider);
+			// Routing around a remembered failure did not observe another provider failure.
+			if (!(await this._retryFallback.tryFallback("transient", { errorMessage }, false))) {
+				throw new AccountUsageLimitError(
+					model.provider,
+					errorMessage,
+					this._retryFallback.accountResetAt(model.provider),
+				);
+			}
+		}
+	}
+
 	private async _maybeRestoreFallbackPrimary(boundary: "turn" | "continuation" = "turn"): Promise<void> {
 		try {
 			await this._retryFallback.maybeRestorePrimary(boundary);
@@ -12046,8 +12200,8 @@ export class AgentSession {
 					sourceContext,
 					turnPrefixSourceContext,
 					requestOptions: {
+						// The session's payload hook is added by `_streamWithProviderRequestHook`.
 						sessionId: this.agent.sessionId,
-						onPayload: this.agent.onPayload,
 						onResponse: this.agent.onResponse,
 						transport: this.agent.transport,
 						thinkingBudgets: this.agent.thinkingBudgets,
@@ -12067,7 +12221,7 @@ export class AgentSession {
 			extraBody,
 			// The routed thinking level under a virtual selection, the session's otherwise.
 			thinkingLevel,
-			this.agent.streamFunction,
+			this._streamWithProviderRequestHook,
 			env,
 			this.agent.transformContext,
 			this.settingsManager.getRetrySettings(),
@@ -12797,6 +12951,15 @@ export class AgentSession {
 	}
 
 	/**
+	 * The running compaction is about to be cancelled because the state it was computed against changed (the active
+	 * tools, the model), not because anyone asked to stop it: a required compaction runs again against the new state
+	 * (senpi#8804). Only marks it; the caller cancels it through abortCompaction().
+	 */
+	private _noteCompactionInvalidated(): void {
+		if (this.isCompacting) this._compactionInvalidated = true;
+	}
+
+	/**
 	 * Cancel in-progress compaction (manual or auto).
 	 */
 	abortCompaction(): void {
@@ -13372,7 +13535,9 @@ export class AgentSession {
 		willRetry = false,
 		allowSummaryOnly = false,
 		keepRecentTokensOverride?: number,
+		invalidatedReruns = 0,
 	): Promise<boolean> {
+		this._compactionInvalidated = false;
 		// The flag reports THIS attempt's "nothing to compact" outcome only; a value left by an earlier attempt
 		// must not make a caller treat a cancelled or rejected compaction as too small (senpi#2925 review).
 		this._compactionSkippedTooSmall = false;
@@ -13390,6 +13555,7 @@ export class AgentSession {
 		this._emit({ type: "compaction_start", reason, requestId });
 
 		const finishCompaction = beginDeliveryOperation("compact");
+		let compacted = false;
 		try {
 			const execution = await this._executeCompaction({
 				controller,
@@ -13409,33 +13575,47 @@ export class AgentSession {
 			) {
 				this._overflowRecoveryRungs = 0;
 			}
-			return execution.accepted;
+			compacted = execution.accepted;
 		} catch (error) {
-			if (!compactionExecutionOwnsTerminalTransition(error)) {
-				return false;
+			// An error the execution does not own was already terminalized by its owner; only an owned one is reported here.
+			if (compactionExecutionOwnsTerminalTransition(error)) {
+				if (lastAssistantMessage && isContextOverflow(lastAssistantMessage, this.model?.contextWindow ?? 0)) {
+					this._overflowRecoveryRungs = 0;
+				}
+				const errorMessage = error instanceof Error ? error.message : "compaction failed";
+				this._compactionSkippedTooSmall = shouldRetryOverflowWithoutCompact(false, errorMessage);
+				const aborted = isCompactionExecutionAborted(error);
+				this._emit({
+					type: "compaction_end",
+					reason,
+					result: undefined,
+					aborted,
+					willRetry: false,
+					requestId,
+					errorMessage: aborted ? undefined : `Pre-prompt compaction failed: ${errorMessage}`,
+				});
 			}
-			if (lastAssistantMessage && isContextOverflow(lastAssistantMessage, this.model?.contextWindow ?? 0)) {
-				this._overflowRecoveryRungs = 0;
-			}
-			const errorMessage = error instanceof Error ? error.message : "compaction failed";
-			this._compactionSkippedTooSmall = shouldRetryOverflowWithoutCompact(false, errorMessage);
-			const aborted = isCompactionExecutionAborted(error);
-			this._emit({
-				type: "compaction_end",
-				reason,
-				result: undefined,
-				aborted,
-				willRetry: false,
-				requestId,
-				errorMessage: aborted ? undefined : `Pre-prompt compaction failed: ${errorMessage}`,
-			});
-			return false;
 		} finally {
 			finishCompaction?.();
 			if (this._compactionAbortController === controller && this._compactionLifecycle.state.status !== "running") {
 				this._compactionAbortController = undefined;
 			}
 		}
+		const invalidated = this._compactionInvalidated;
+		this._compactionInvalidated = false;
+		if (compacted || !invalidated || invalidatedReruns >= MAX_INVALIDATED_COMPACTION_RERUNS) return compacted;
+		// An attempt an internal state change cancelled runs again against the new state, as a manual /compact would;
+		// only a cancel someone asked for (or a real failure) ends the required compaction (senpi#8804).
+		this._sessionLogger.info("compaction_rerun_after_invalidation", { reason, rerun: invalidatedReruns + 1 });
+		return this._runPrePromptCompaction(
+			lastAssistantMessage,
+			skipAbortedCheck,
+			reason,
+			willRetry,
+			allowSummaryOnly,
+			keepRecentTokensOverride,
+			invalidatedReruns + 1,
+		);
 	}
 
 	private async _revalidateScheduledContinuationAdmission(): Promise<void> {
@@ -15275,8 +15455,18 @@ export class AgentSession {
 			// succeed on the immediate next attempt and the fallback chain must not
 			// demote the user to a weaker model. The pending flag is consumed once,
 			// so a second rejection takes the ordinary hard-error path below.
-			const nativeSearchFailure = this._takeNativeToolSearchInjectionFailure();
-			if (nativeSearchFailure !== null) {
+			// A proxy that lists the model but momentarily has no credential for it ("unknown provider for model")
+			// refills on its own: the same model gets one retry after the profile's backoff before the chain hops.
+			const poolModel = `${message.provider}/${message.model}`;
+			const poolEmptyRetry =
+				message.errorCause?.type === "model_config" &&
+				message.errorCause.poolEmpty === true &&
+				!this._modelPoolRetried.has(poolModel);
+			const nativeSearchFailure = poolEmptyRetry ? null : this._takeNativeToolSearchInjectionFailure();
+			if (poolEmptyRetry) {
+				this._modelPoolRetried.add(poolModel);
+				this._retryAttempt = 1;
+			} else if (nativeSearchFailure !== null) {
 				sameModelNativeRecovery = true;
 				// The recovery starts fresh, mirroring the fallback branch's attempt bookkeeping.
 				this._retryAttempt = 1;
@@ -16194,7 +16384,7 @@ export class AgentSession {
 					customInstructions,
 					replaceInstructions,
 					reserveTokens: branchSummarySettings.reserveTokens,
-					streamFn: this.agent.streamFunction,
+					streamFn: this._streamWithProviderRequestHook,
 					retry: this.settingsManager.getRetrySettings(),
 					callbacks: this._summarizationRetryCallbacks({
 						source: "branchSummary",

@@ -3,6 +3,13 @@ from __future__ import annotations
 # noqa: SIZE_OK — this dependency-free subprocess prelude must ship as one file.
 import sys
 
+# senpi#8868: the permission layer needs 3.10+ stdlib internals; refuse before anything else runs.
+if sys.version_info < (3, 10):
+    sys.exit(
+        f"the Python kernel needs Python 3.10 or newer; {sys.executable} is Python {sys.version.split()[0]}. "
+        "Install a newer Python or set languages.pyInterpreter."
+    )
+
 # Emit before importing the stdlib graph: a cold interpreter can still be making
 # progress after the former five-second total startup deadline.
 sys.__stdout__.write('{"type":"status","event":{"op":"kernel-startup","stage":"stdlib-imports"}}\n')

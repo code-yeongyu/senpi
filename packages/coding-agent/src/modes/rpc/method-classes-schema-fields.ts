@@ -78,7 +78,7 @@ export const ThreadSettledBy = Type.Union([
 	Type.Object({ kind: Type.Literal("inactivity"), days: Num }),
 ]);
 
-export const ThinkingLevel = literals("off", "minimal", "low", "medium", "high", "xhigh", "max");
+export const ThinkingLevel = literals("off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent");
 export const SessionKind = literals("interactive", "worker");
 export const SessionContext = Type.Record(Id, Str, { maxProperties: SESSION_CONTEXT_LIMITS.keys });
 export const SessionEnv = Type.Record(

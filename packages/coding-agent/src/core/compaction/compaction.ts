@@ -19,11 +19,10 @@ import {
 import type {
 	AssistantMessage,
 	Context,
-	ImageContent,
+	InputContent,
 	Model,
 	SimpleStreamOptions,
 	SystemMessage,
-	TextContent,
 	Tool,
 	TranscriptContext,
 	Usage,
@@ -462,7 +461,7 @@ function estimateCutPointTokens(message: AgentMessage): number {
 	return base + Math.ceil(cjkExtraChars(serialized) / 4);
 }
 
-function estimateTextAndImageContentChars(content: string | readonly (TextContent | ImageContent)[]): number {
+function estimateTextAndImageContentChars(content: string | readonly InputContent[]): number {
 	if (typeof content === "string") {
 		return weightedChars(content);
 	}
@@ -471,7 +470,7 @@ function estimateTextAndImageContentChars(content: string | readonly (TextConten
 	for (const block of content) {
 		if (block.type === "text" && block.text) {
 			chars += weightedChars(block.text);
-		} else if (block.type === "image") {
+		} else if (block.type !== "text") {
 			chars += ESTIMATED_IMAGE_CHARS;
 		}
 	}

@@ -1,3 +1,49 @@
+## 2026-11-26 - Forward the session ID during compaction (senpi#3406)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts`: Pass the active session ID to the summarization stream when it is available.
+
+### Why
+
+Compaction requests to OpenCode Go need the session ID for the `x-opencode-session` routing header.
+
+### Why an extension could not handle it
+
+The built-in compaction path creates the summarization stream and its request options internally.
+
+### Expected merge conflict zones
+
+- LOW: The summarization stream options in `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts`.
+
+## 2026-12-17 - Preserve media during text truncation (#8834)
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction.ts` and `packages/coding-agent/src/core/extensions/builtin/compaction/tool-truncation.ts` retain attachments. `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-convert.ts` omits unsupported media from summary requests.
+### Why
+- Truncating text should not silently discard media from history.
+### Why an extension could not handle it
+- These transforms rebuild the message.
+### Expected merge conflict zones
+- Summary and reduction passes.
+
+## 2026-12-09 - Compaction requests name their model to before_provider_request (senpi#8465)
+
+### What changed
+
+- `openai-remote.ts`, `openai-remote-responses-v2.ts` and `speculative-summary.ts` pass the compaction request's model to `transformPayload`, so a `before_provider_request` policy judges compaction calls like any other request and can refuse them.
+
+### Why
+
+- See "A before_provider_request handler can refuse the request" in `src/core/extensions/changes.md`.
+
+### Why an extension could not handle it
+
+- These are the builtin's own requests.
+
+### Expected merge conflict zones
+
+- LOW: the `transformPayload` calls.
+
 ## 2026-11-27 - compaction log redacts resolved reference values (senpi#6337, senpi#7551)
 
 ### What changed

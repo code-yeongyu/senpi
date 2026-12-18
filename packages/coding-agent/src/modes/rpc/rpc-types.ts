@@ -117,6 +117,7 @@ export type { RpcWhenIdle } from "./rpc-session-command-types.ts";
 export { STEER_WHEN_IDLE_CAPABILITY, USER_ACTIVITY_CAPABILITY } from "./rpc-session-command-types.ts";
 export type {
 	RpcAccountFailoverEvent,
+	RpcAccountSignInEndingEvent,
 	RpcAuthAccountsChangedEvent,
 	RpcBackgroundSetEvent,
 	RpcExtensionEvent,

@@ -1,5 +1,23 @@
 # Cache Keep-Alive Extension Changes
 
+## 2026-12-09 - The keepalive ping names its model to before_provider_request (senpi#8465)
+
+### What changed
+
+- `index.ts`: the ping's `onPayload` passes its model to `transformPayload`, so a `before_provider_request` policy judges the ping like any other request and can refuse it.
+
+### Why
+
+- See "A before_provider_request handler can refuse the request" in `src/core/extensions/changes.md`.
+
+### Why an extension could not handle it
+
+- This is the builtin's own request.
+
+### Expected merge conflict zones
+
+- LOW: the `onPayload` option of the ping.
+
 ## 2026-12-11 - The keep-alive keeps no copy of a reopened session's context (senpi#8528)
 
 ### What changed

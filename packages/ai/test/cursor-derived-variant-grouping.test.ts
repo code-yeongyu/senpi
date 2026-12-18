@@ -11,7 +11,7 @@ function rawEntry(id: string): { id: string; name: string; input: ("text" | "ima
 }
 
 /** Derived maps are total: every unobserved level is explicitly unsupported (null). */
-function levelMap(observed: Partial<Record<ModelThinkingLevel, string>>): Record<ModelThinkingLevel, string | null> {
+function levelMap(observed: Partial<Record<ModelThinkingLevel, string>>) {
 	return { off: null, minimal: null, low: null, medium: null, high: null, xhigh: null, max: null, ...observed };
 }
 

@@ -357,4 +357,30 @@ describe("compaction hard-limit emergency behavior", () => {
 			});
 		});
 	});
+
+	describe("Given compaction.enabled is false (oh-my-openagent#17047)", () => {
+		describe("When the context hook projects past the reduction ceiling", () => {
+			it("Then it still prunes but never requests a summarizing compaction", async () => {
+				// Given
+				const handler = createContextHandler();
+				const compact = vi.fn();
+				const context = {
+					...createContext(2_000, 2_000, compact),
+					getCompactionSettings: () => ({ ...HARD_LIMIT_SETTINGS, enabled: false }),
+				} as ExtensionContext;
+				const messages: AgentMessage[] = [
+					userMessage("Run a command", 1),
+					assistantWithToolCall("call-1", "produce output", 2),
+					toolResult("call-1", "A".repeat(20_000), 3),
+					userMessage("Continue from this result", 4),
+				];
+
+				// When
+				await handler({ type: "context", messages }, context);
+
+				// Then
+				expect(compact).not.toHaveBeenCalled();
+			});
+		});
+	});
 });

@@ -38,6 +38,7 @@ import {
 import { isExtraUsageExhausted } from "./errors.ts";
 import { runFailover } from "./failover.ts";
 import { logContinuityEvent } from "./session-observability.ts";
+import { noteSignInEnd } from "./sign-in-end.ts";
 import { markLongContextRefused } from "./long-context.ts";
 import { classifyForRequest, retryAtStandardWindowOnce, sdkFailure, visibleSdkMessage } from "./long-context-retry.ts";
 import { refreshFailure } from "./refresh-failure.ts";
@@ -202,11 +203,16 @@ async function prepareClaudeCliSlot(
 	});
 	const env = buildClaudeCliEnvironment(pool.environment, { configDir: accountDir });
 	const owner = await linkedSignInOwner(join(agentDir, "auth.json"));
-	const { credentialDigest, accessToken, loginAfterRejection } = await prepareClaudeLogin(owner, slot.dirId, {
-		...run,
-		environment: pool.environment,
-		cwd: accountDir,
-	});
+	const { credentialDigest, accessToken, loginAfterRejection, signInEndsAt } = await prepareClaudeLogin(
+		owner,
+		slot.dirId,
+		{
+			...run,
+			environment: pool.environment,
+			cwd: accountDir,
+		},
+	);
+	noteSignInEnd(slot.name, signInEndsAt, activeBoundary.now());
 	return {
 		credentialDigest,
 		loginAfterRejection,
@@ -430,6 +436,7 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 					account.name,
 					nextAccount.name,
 					classification.kind,
+					input.sessionId === undefined,
 				);
 			}
 		},

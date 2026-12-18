@@ -213,6 +213,14 @@ await session.prompt("What's in this image?", {
   images: [{ type: "image", source: { type: "base64", mediaType: "image/png", data: "..." } }]
 });
 
+// Native audio and video use the original file bytes, encoded as base64.
+await session.prompt("Compare the sound with the movement", {
+  content: [
+    { type: "audio", mimeType: "audio/wav", data: wavBase64 },
+    { type: "video", mimeType: "video/mp4", data: mp4Base64 }
+  ]
+});
+
 // During streaming: must specify how to queue the message
 await session.prompt("Stop and do this instead", { streamingBehavior: "steer" });
 await session.prompt("After you're done, also check X", { streamingBehavior: "followUp" });

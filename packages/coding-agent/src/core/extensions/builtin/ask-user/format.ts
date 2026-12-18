@@ -1,4 +1,4 @@
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { InputContent, TextContent } from "@earendil-works/pi-ai";
 import { type ToolResultUserWord, userWordBlocks } from "../../../tool-result-user-words.ts";
 import {
 	type AskUserVariant,
@@ -255,7 +255,7 @@ export function formatUserMessage(
 }
 
 /** Display text of a framed answer whose words travel as labelled blocks; undefined otherwise. */
-export function askUserAnswerDisplayText(content: string | (TextContent | ImageContent)[]): string | undefined {
+export function askUserAnswerDisplayText(content: string | InputContent[]): string | undefined {
 	if (typeof content === "string") return undefined;
 	const [first, ...rest] = content;
 	if (first?.type !== "text" || rest.length === 0 || !parseAskUserAnswerFrame(first.text)) return undefined;
