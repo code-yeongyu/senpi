@@ -303,8 +303,9 @@ jobs:
       # runs rustfmt, so drift reached main unnoticed (senpi#8707).
       - name: Rust format check
         run: |
-          rustup show active-toolchain || rustup toolchain install
-          cargo fmt --all --check
+          toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt
+          cargo +"$toolchain" fmt --all --check
 
       - name: Check
         env:
