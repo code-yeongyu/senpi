@@ -154,6 +154,8 @@ export interface RpcSessionRegistryOptions {
 
 /** Host-side lifecycle policy for one `open_session`, distinct from the session's launch profile. */
 export interface RpcSessionOpenOptions {
+	/** Identity locked by the router, including the header id on a path-only resume. */
+	readonly admittedSessionId?: string;
 	/** Host-only handle already issued while this file's writer was on a predecessor. */
 	readonly routedHandle?: string;
 	/** Router-owned park construction; never accepted directly from the wire. */

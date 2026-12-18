@@ -8,6 +8,19 @@ import { canonicalSessionPath } from "./session-path-key.ts";
 import { canonicalSessionPathAsync, outsideThisMachine } from "./session-path-on-this-machine.ts";
 import { type RpcSessionEntry, RpcSessionRegistryError } from "./session-registry-types.ts";
 
+/** Check and publish the identity in the same turn. A resume can learn its id after its entry was reserved. */
+export function assertDurableIdAvailable(
+	entries: Iterable<RpcSessionEntry>,
+	id: string,
+	opening?: RpcSessionEntry,
+): void {
+	for (const entry of entries) {
+		if (entry === opening || entry.speculative || entry.state === "closed") continue;
+		if ((entry.worker?.snapshot?.state.sessionId ?? entry.durableSessionId) === id)
+			throw new RpcSessionRegistryError("session_id_in_use");
+	}
+}
+
 /** Opens between their in-process reservation and their entry, by path: their cross-generation claim is in flight. */
 export type PendingClaims = Map<string, Promise<void>>;
 
