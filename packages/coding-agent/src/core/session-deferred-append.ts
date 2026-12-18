@@ -55,9 +55,12 @@ export class DeferredAppends {
 	async committed(): Promise<void> {
 		while (this.draining !== undefined) await this.draining;
 		if (this.lines.length > 0) {
-			throw new Error("transcript_not_committed: entries written behind this process's own transcript writer are not in the session file", {
-				cause: this.failure,
-			});
+			throw new Error(
+				"transcript_not_committed: entries written behind this process's own transcript writer are not in the session file",
+				{
+					cause: this.failure,
+				},
+			);
 		}
 	}
 
