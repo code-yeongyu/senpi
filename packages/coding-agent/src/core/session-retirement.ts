@@ -280,6 +280,7 @@ export async function admitRetirement(
 		if (recorded && !explicit) throw new RetirementFault("session_retired", { ...recorded });
 		let consuming = false;
 		return {
+			id,
 			async check(actualId: string | undefined) {
 				await lock.assertHeld();
 				if (actualId && actualId !== id) throw new Error("session identity changed during retirement admission");
