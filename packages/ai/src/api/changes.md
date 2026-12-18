@@ -1,3 +1,21 @@
+## 2026-12-13 - Respect request and model settings for empty tools (senpi#8462)
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts` omits an empty tools array when either the request or the model asks for omission. Nonempty tool lists still pass through.
+
+### Why
+
+- Some endpoints reject empty tools after a tool call. Compaction also needs to suppress the field on models that normally keep it.
+
+### Why an extension could not handle it
+
+- The adapter decides which fields to send when it builds the request.
+
+### Expected merge conflict zones
+
+- The tool-history fallback in `buildParams`.
+
 ## 2026-12-17 - Normalize canonical tool-result image data URLs before provider serialization (senpi#1260)
 
 ### What changed
