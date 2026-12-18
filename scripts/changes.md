@@ -1,3 +1,39 @@
+## 2026-12-18 - Register the move id validation reducer (senpi#8938)
+
+### What changed
+
+- `scripts/realm-census.json` classifies the immutable reducer definition.
+
+### Why
+
+- The validation flag belongs to the loaded history of each session.
+
+### Why an extension could not handle it
+
+- The repository audit checks every module binding before extensions run.
+
+### Expected merge conflict zones
+
+- Census entries for session-move.
+
+## 2026-12-18 - Classify immutable resume reducer definitions (senpi#8934)
+
+### What changed
+
+- `realm-census.json` records the five new reducer definitions. All history state stays with the session.
+
+### Why
+
+- The census checks that each module-level binding has an explicit ownership classification.
+
+### Why an extension could not handle it
+
+- The repository checker reads this manifest before any extension runs.
+
+### Expected merge conflict zones
+
+- Realm census entries for the affected modules.
+
 ## 2026-12-18 - Tighten the stdio lane lint allowance (senpi#8918)
 
 ### What changed

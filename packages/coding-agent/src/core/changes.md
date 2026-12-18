@@ -1,3 +1,42 @@
+## 2026-12-18 - Avoid a second transcript parse on session open (senpi#8938)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-move/extension-state.ts` checks for incoming state before asking the on-disk history to authorize delivery. During load it records whether the newest move id needs validation even in the absence of state.
+
+### Why
+
+- A session that never moved used to parse its entire file again during extension binding. The importer puts state in place before publishing the session.
+
+### Why an extension could not handle it
+
+- The engine owns the import order, receipt and retry state and invokes the extension only after it decides to deliver.
+
+### Expected merge conflict zones
+
+- Extension-state lookup at startup and move delivery.
+
+## 2026-12-18 - Restore paged sessions during indexing (senpi#8934)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-entry-file.ts` and `packages/coding-agent/src/core/session-file-pages.ts` pass the current line and its content-free reference to the load folds.
+- `packages/coding-agent/src/core/session-history-reduce.ts`, `packages/coding-agent/src/core/session-loaded-tail.ts` and `packages/coding-agent/src/core/session-manager.ts` fold facts on the original branch and let a reader materialize just a bounded set of pages.
+- `packages/coding-agent/src/core/sdk.ts` reads selection metadata from the structural branch. `packages/coding-agent/src/core/session-persona-record.ts` remembers the first persona or its refusal. `packages/coding-agent/src/core/agent-session-runtime.ts` tracks the first assistant reply for the file hold.
+- `packages/coding-agent/docs/extensions.md` documents the optional branch argument to `reduceHistory`.
+
+### Why
+
+- After a compaction, a cold whole-history reducer can index the file again and then read every individual line. Reusing the index pass avoids those reads during open.
+
+### Why an extension could not handle it
+
+- The loader owns page lifetimes and original ancestry. Persona checks and file holds also precede extension startup.
+
+### Expected merge conflict zones
+
+- File paging, compaction boundaries, branch reads, session creation and persona validation.
+
 ## 2026-12-18 - Long paths after a compaction no longer overflow the stack (senpi#8922)
 
 ### What changed

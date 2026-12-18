@@ -1,3 +1,22 @@
+## 2026-12-18 - Keep resume state across the compaction boundary (senpi#8934)
+
+### What changed
+
+- `handoff-hint/index.ts` obtains the first prompt usage, last reply time and dismissal on the selected branch.
+- `prompt-url-widget.ts` restores the last matching prompt URL across all branches and `repository-identity.ts` folds the latest valid repository record.
+
+### Why
+
+- Restoring these facts used to materialize the full conversation or walk every line.
+
+### Why an extension could not handle it
+
+- These builtin extensions own their restore rules. A separate extension cannot replace their startup handlers.
+
+### Expected merge conflict zones
+
+- Resume and session-start hooks in the three builtins.
+
 ## 2026-12-18 - A recurring schedule waits for a usage-limit reset (senpi#8793)
 
 ### What changed

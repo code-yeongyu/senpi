@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.18-9] - 2026-12-18
 
 ### Breaking Changes
 
@@ -9,6 +9,9 @@
 ### Changed
 
 ### Fixed
+
+- Large compacted sessions resume faster by restoring builtin state while the session file is indexed. ([#8934](https://github.com/code-yeongyu/senpi/pull/8934))
+- Opening a session without incoming extension state no longer parses the session file a second time to check for it. ([#8938](https://github.com/code-yeongyu/senpi/pull/8938))
 
 ### Removed
 

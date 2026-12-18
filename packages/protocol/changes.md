@@ -1,5 +1,25 @@
 # changes
 
+## 2026-12-18 - Copy complete binary frame payloads once (senpi#8928)
+
+### What changed
+
+- `src/framing.ts` reads the unsigned length in place and copies the final chunk directly into the independent payload. Earlier fragments still use bounded blocks.
+- `test/framing.test.ts` covers split headers and bodies, high-bit lengths, input ownership and copying across the block boundary.
+- `scripts/lint-ratchet.baseline.json` lowers the non-null assertion count for the decoder.
+
+### Why
+
+- Staging bytes from an already complete read doubled the payload allocation above 64 KiB. A contiguous 1 MiB input now needs 1 MiB of additional buffers.
+
+### Why an extension could not handle it
+
+- Binary transport decoding precedes dispatch to a session or extension.
+
+### Expected merge conflict zones
+
+- The incremental decoder, its framing tests and the tracked lint counts.
+
 ## 2026-12-08 - A heavy-run worker budget lowers the Vitest worker bound, never raises it (senpi#8011)
 
 ### What changed
