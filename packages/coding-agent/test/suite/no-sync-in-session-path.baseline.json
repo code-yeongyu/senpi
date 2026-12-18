@@ -320,48 +320,6 @@
 		},
 		{
 			"file": "src/core/log-file-rotation.ts",
-			"callee": "chmodSync",
-			"symbol": "rotateLogIfNeeded",
-			"count": 1
-		},
-		{
-			"file": "src/core/log-file-rotation.ts",
-			"callee": "closeSync",
-			"symbol": "rotateLogIfNeeded",
-			"count": 1
-		},
-		{
-			"file": "src/core/log-file-rotation.ts",
-			"callee": "openSync",
-			"symbol": "rotateLogIfNeeded",
-			"count": 1
-		},
-		{
-			"file": "src/core/log-file-rotation.ts",
-			"callee": "renameSync",
-			"symbol": "rotateLogIfNeeded",
-			"count": 1
-		},
-		{
-			"file": "src/core/log-file-rotation.ts",
-			"callee": "rmSync",
-			"symbol": "clearStaleLock",
-			"count": 1
-		},
-		{
-			"file": "src/core/log-file-rotation.ts",
-			"callee": "rmSync",
-			"symbol": "rotateLogIfNeeded",
-			"count": 1
-		},
-		{
-			"file": "src/core/log-file-rotation.ts",
-			"callee": "statSync",
-			"symbol": "clearStaleLock",
-			"count": 1
-		},
-		{
-			"file": "src/core/log-file-rotation.ts",
 			"callee": "statSync",
 			"symbol": "exceedsCap",
 			"count": 1
