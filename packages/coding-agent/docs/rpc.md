@@ -5901,6 +5901,21 @@ with a higher `parentPauseSeq` raises the hold; a different `parentSessionId` is
 {"type": "response", "command": "pause_for_run", "success": true, "data": {"held": true, "childSeq": 4}}
 ```
 
+#### cancel_for_run
+
+A `task_parent` connection can retire the inherited pause of a cancelled run without starting a turn.
+Pass the same owner as for `pause_for_run`. A different parent gets `wrong_parent`. A different run kind,
+run ID or pause sequence returns `released: false` with reason `stale`. An absent hold returns reason
+`not_held`. Direct Stops, held input and pending notices remain in place.
+
+```json
+{"type": "cancel_for_run", "parentSessionId": "s-parent", "parentPauseSeq": 2, "runRef": {"kind": "dag", "id": "r1"}}
+```
+
+```json
+{"type": "response", "command": "cancel_for_run", "success": true, "data": {"released": true}}
+```
+
 #### resume_for_run
 
 Release a run-owned pause and start this child's resumed turn: held human input first, then the notices held while

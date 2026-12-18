@@ -268,6 +268,11 @@ export class LifecycleLedger {
 		}
 		// A brand-new idle session has no completed work epoch to announce.
 		if (terminal && base.epoch === 0) {
+			// A pre-turn pause was already durable. Retire that snapshot without announcing completion.
+			if (this.current.state === "paused") {
+				this.write(next, false);
+				return;
+			}
 			this.current = next;
 			return;
 		}

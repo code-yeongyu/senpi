@@ -208,7 +208,7 @@ import {
 	USER_ACTIVITY_CAPABILITY,
 } from "./rpc-types.ts";
 import { SESSION_MODEL_APPLY_CAPABILITY, SESSION_MODEL_SCOPE_CAPABILITY } from "./rpc-session-command-types.ts";
-import { runPauseForRun, runResumeForRun } from "./run-hold-commands.ts";
+import { runCancelForRun, runPauseForRun, runResumeForRun } from "./run-hold-commands.ts";
 import { interruptRunningTurn } from "./session-control-actions-data.ts";
 import { backgroundSetEvent, subscribeBackgroundSet } from "./background-set-events.ts";
 import {
@@ -1724,6 +1724,11 @@ export function createRpcConnectionHandler(
 			case "pause_for_run": {
 				const answer = await runPauseForRun(session, command, hasRole(TASK_PARENT_CAPABILITY));
 				return answer.ok ? success(id, "pause_for_run", answer.data) : error(id, "pause_for_run", answer.error);
+			}
+
+			case "cancel_for_run": {
+				const answer = await runCancelForRun(session, command, hasRole(TASK_PARENT_CAPABILITY));
+				return answer.ok ? success(id, "cancel_for_run", answer.data) : error(id, "cancel_for_run", answer.error);
 			}
 
 			case "resume_for_run": {

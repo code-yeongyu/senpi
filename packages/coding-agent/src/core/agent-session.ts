@@ -468,7 +468,13 @@ import {
 	type RunBackgroundStopOutcome,
 	type StoppedRunBackgroundJob,
 } from "./run-background-jobs.ts";
-import { type InheritResult, type ReleaseInheritedResult, RunHolds, type RunRef } from "./run-holds.ts";
+import {
+	type CancelInheritedResult,
+	type InheritResult,
+	type ReleaseInheritedResult,
+	type RunHoldOwner,
+	RunHolds,
+} from "./run-holds.ts";
 import { HOST_DRAIN_HOLD_KEY, restartHoldData, restartRelease } from "./host-restart-continuation.ts";
 import { startRunResumeTurn } from "./run-resume-turn.ts";
 import { SecurityNoticeSnapshot } from "./security-notices.ts";
@@ -2427,7 +2433,9 @@ export class AgentSession {
 			(message) => this._extensionRunner.getUIContext().notify(message, "info"),
 			(event) => {
 				this._emit(event);
-				if (event.type === "session_paused" || event.type === "session_resumed") this._emitHoldChanged(event);
+				// A cancelled child must not propagate a resume to its own dependants.
+				if (event.type === "session_paused" || (event.type === "session_resumed" && event.cause !== "run_cancelled"))
+					this._emitHoldChanged(event);
 			},
 		);
 		this._engineTurnInput = new EngineTurnInput(this._engineTurnHold);
@@ -9415,13 +9423,16 @@ export class AgentSession {
 	}
 
 	/** A parent's Stop reaching this child (senpi#3811): hold every automatic turn until the parent's run Resume. */
-	async pauseForRun(owner: {
-		parentSessionId: string;
-		parentPauseSeq: number;
-		runRef: RunRef;
-	}): Promise<InheritResult> {
+	async pauseForRun(owner: RunHoldOwner): Promise<InheritResult> {
 		const result = this._runHolds.inherit(owner);
 		if ("childSeq" in result) await this.abort();
+		return result;
+	}
+
+	/** Retire a cancelled run's inherited hold without starting a turn or delivering its pending notices. */
+	async cancelForRun(owner: RunHoldOwner): Promise<CancelInheritedResult> {
+		const result = this._runHolds.cancelInherited(owner);
+		if (result.released && this.paused) this.refreshLifecycle();
 		return result;
 	}
 

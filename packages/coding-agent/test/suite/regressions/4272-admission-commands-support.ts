@@ -16,6 +16,7 @@ export const admissionCommands = [
 	"hold_input",
 	"withdraw_held_input",
 	"pause_for_run",
+	"cancel_for_run",
 	"resume_for_run",
 	"abort_compaction",
 	"reload",
