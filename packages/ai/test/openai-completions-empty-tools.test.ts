@@ -490,7 +490,11 @@ describe("openai-completions sampling parameters for Claude models that reject t
 		async (_provider, model) => {
 			expect(getOpenAICompletionsCompat(model).supportsSamplingParams).toBe(false);
 
-			await stream(model, { messages: samplingMessages }, { apiKey: "test", temperature: 0.4, samplingParams: { top_p: 0.5 } }).result();
+			await stream(
+				model,
+				{ messages: samplingMessages },
+				{ apiKey: "test", temperature: 0.4, samplingParams: { top_p: 0.5 } },
+			).result();
 
 			expect(mockState.lastParams).not.toHaveProperty("temperature");
 			expect(mockState.lastParams).not.toHaveProperty("top_p");
