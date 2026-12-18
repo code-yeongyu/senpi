@@ -5829,6 +5829,10 @@ An aborted turn's `agent_end` carries `aborted: true`, `abortSource` and, when a
 Every attached client sees it. `abortSource` is `user` for a client or user abort, `provider` when the
 provider retry watchdog gave up, and `system` for a host-side stop such as a turn deadline.
 
+When the host stops between turns, extensions receive `session_abort` with `abortSource: "system"` and
+`abortCause: { kind: "host_shutdown" }` if the stop interrupts compaction or queued work. The client binding
+may already be closed. Use the terminal `session_parked` or `session_closed` record to observe the host stop.
+
 
 #### interrupt
 

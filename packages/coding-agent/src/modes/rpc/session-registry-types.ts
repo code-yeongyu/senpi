@@ -4,7 +4,7 @@ import type { ProviderScope } from "@earendil-works/pi-ai/node/provider-scope";
 import type { AgentSessionLaunchProfile, AgentSessionRuntime } from "../../core/agent-session-runtime.ts";
 import type { EventLoopSlicer } from "../../core/event-loop-slicer.ts";
 import type { HostMcpRegistry } from "../../core/extensions/builtin/mcp/host-registry.ts";
-import type { SessionContext, SessionKind } from "../../core/extensions/types.ts";
+import type { HostShutdownCause, SessionContext, SessionKind } from "../../core/extensions/types.ts";
 import { EMPTY_SESSION_CONTEXT } from "../../core/extensions/types.ts";
 import { frozenPersona } from "../../core/session-persona.ts";
 import type { ThreadSettledBy } from "../../core/session-settled.ts";
@@ -97,6 +97,8 @@ export interface RpcSessionEntry {
 	closeCompletion?: Promise<void>;
 	closeResolve?: () => void;
 	closeStarted?: boolean;
+	/** Set only when host shutdown won the close claim. */
+	closeCause?: HostShutdownCause;
 }
 
 export class RpcSessionRegistryError extends Error {

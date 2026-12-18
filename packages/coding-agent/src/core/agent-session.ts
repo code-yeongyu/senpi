@@ -310,10 +310,12 @@ import type {
 	CompactionReason,
 	CompactionRejectionCause,
 	FilesystemPolicyChecker,
+	HostShutdownCause,
 	ModelSelectSource,
 	SendMessageItem,
 	SendMessageOptions,
 	SendMessageReceipt,
+	SessionAbortEvent,
 	SessionHoldRecord,
 	ToolChildJob,
 } from "./extensions/types.ts";
@@ -673,7 +675,7 @@ export type AgentAbortCause =
 			readonly targetSessionFile?: string;
 			readonly targetSessionId?: string;
 	  }
-	| { readonly kind: "host_shutdown" };
+	| HostShutdownCause;
 
 type AgentSessionAgentEndEvent = Extract<AgentEvent, { type: "agent_end" }> & {
 	willRetry: boolean;
@@ -710,7 +712,7 @@ export type AgentSessionEvent =
 	| { type: "agent_idle" }
 	/** The session's tool child changed state (senpi#3566; the minimal record todo 14 extends). */
 	| { type: "session_tool_child"; state: "spawned" | "exited" | "respawned"; generation: number; pid: number }
-	| { type: "session_abort" }
+	| SessionAbortEvent
 	/** A workspace-writing tool call started waiting on the turn's tool barrier (senpi#3717). */
 	| { type: "tool_barrier_waiting"; id: string; toolCallId: string; toolName: string }
 	/** The tool barrier's ceiling passed before a release; it opened by itself (senpi#3717). */
@@ -5254,9 +5256,12 @@ export class AgentSession {
 		this._circuitProbeWatchdog = undefined;
 	}
 
-	private async _emitSessionAbort(): Promise<void> {
-		await this._extensionRunner.emit({ type: "session_abort" });
-		this._emit({ type: "session_abort" });
+	private async _emitSessionAbort(cause?: HostShutdownCause): Promise<void> {
+		const event: SessionAbortEvent = cause
+			? { type: "session_abort", abortSource: "system", abortCause: cause }
+			: { type: "session_abort" };
+		await this._extensionRunner.emit(event);
+		this._emit(event);
 	}
 
 	/**
@@ -10560,10 +10565,12 @@ export class AgentSession {
 	 * Abort current operation and wait for agent to become idle.
 	 */
 	async abort(options?: { readonly cause?: AgentAbortCause; readonly keepQueued?: boolean }): Promise<void> {
+		const hostShutdown = options?.cause?.kind === "host_shutdown" ? options.cause : undefined;
+		if (hostShutdown && this.isStreaming) return this.abortForHostShutdown();
 		// The first named cause wins until the `agent_end` it explains is emitted (or a new run starts):
 		// a plain abort racing a replacement's teardown never erases the replacement's cause.
 		if (options?.cause !== undefined && this._abortCause === undefined) this._abortCause = options.cause;
-		await this._abortWithProvenance(options?.keepQueued === true);
+		await this._abortWithProvenance(options?.keepQueued === true, hostShutdown);
 	}
 
 	/**
@@ -10571,7 +10578,7 @@ export class AgentSession {
 	 * once the session is idle, from the same queue entries (nothing is re-sent, so nothing runs twice). An abort that
 	 * ends no run, or a session a Stop or run hold pauses, leaves the queue waiting as a plain abort does.
 	 */
-	private async _abortWithProvenance(keepQueued = false): Promise<void> {
+	private async _abortWithProvenance(keepQueued = false, cause?: HostShutdownCause): Promise<void> {
 		// Streaming aborts are carried by agent_end provenance; only gaps need session_abort.
 		const wasMidRun = this.isStreaming && this._retryAbortController === undefined;
 		const hadRetryBackoff = this._retryAbortController !== undefined;
@@ -10589,7 +10596,7 @@ export class AgentSession {
 		this.abortSessionTitleGeneration();
 		if (hasPendingTriggerTurnAdmission) this._recordUserAbort();
 		if (this._isBeforeSettle) this._abortDuringBeforeSettle = true;
-		await this._abortActiveAgentAndRetry("user");
+		await this._abortActiveAgentAndRetry(cause ? "system" : "user");
 		const resumesQueue = keepQueued && (wasMidRun || hadRetryBackoff);
 		const releaseStranded = () => {
 			if (resumesQueue && this._canRunKeptQueue()) this._runKeptQueue();
@@ -10614,7 +10621,7 @@ export class AgentSession {
 		}
 		if (!shouldEmitAbort) return;
 		try {
-			await this._emitSessionAbort();
+			await this._emitSessionAbort(cause);
 		} catch {
 			// Extension runner may be torn down during RPC close — best-effort.
 		}

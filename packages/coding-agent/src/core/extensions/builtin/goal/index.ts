@@ -444,8 +444,8 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		if (goal !== undefined) syncContinuationGoal(ctx, goal);
 	});
 
-	pi.on("session_abort", async (_event, ctx) => {
-		await onUserAbort(ctx);
+	pi.on("session_abort", async (event, ctx) => {
+		if (event.abortSource !== "system") await onUserAbort(ctx);
 	});
 
 	async function onUserAbort(ctx: ExtensionContext): Promise<void> {

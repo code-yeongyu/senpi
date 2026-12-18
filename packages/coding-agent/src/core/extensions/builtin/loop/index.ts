@@ -848,8 +848,8 @@ export function createLoopExtension(deps: LoopExtensionDeps = {}): ExtensionFact
 			refreshStatus();
 		});
 
-		pi.on("session_abort", async () => {
-			await stopOrPauseAttributedLoop();
+		pi.on("session_abort", async (event) => {
+			if (event.abortSource !== "system") await stopOrPauseAttributedLoop();
 		});
 
 		// Under a user Stop the session holds every later tick, so the loop is not paused itself.
