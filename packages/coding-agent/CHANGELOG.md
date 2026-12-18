@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.18-2] - 2026-12-18
 
 ### Breaking Changes
 
@@ -8,7 +8,15 @@
 
 ### Changed
 
+- CI checks the Rust formatting of the native PTY crate (`cargo fmt --all --check` in Static checks), and the one unformatted PTY test import is fixed ([#8867](https://github.com/code-yeongyu/senpi/pull/8867))
+- Docs: `pi.executeTool()` is documented as ephemeral; its result reaches only the caller and nothing is recorded in the session ([#8878](https://github.com/code-yeongyu/senpi/pull/8878))
+
 ### Fixed
+
+- A provider failure the session is retrying, such as a transient OAuth refresh failure, now shows the quiet retry status instead of a hard error box ([#8871](https://github.com/code-yeongyu/senpi/pull/8871))
+- MCP: tools announced through `list_changed` are registered even when the MCP catalog cache cannot be written; the write failure is still reported ([#8872](https://github.com/code-yeongyu/senpi/pull/8872))
+- moved-path-guard: a breadcrumb is trusted only when it is the file in the folder that passed the owner and mode check, closing a symlink swap between the two ([#8880](https://github.com/code-yeongyu/senpi/pull/8880))
+- moved-path-guard: the breadcrumb/folder binding from #8880 runs only in the asynchronous probe, so the synchronous session path takes on no new blocking work ([#8886](https://github.com/code-yeongyu/senpi/pull/8886))
 
 ### Removed
 

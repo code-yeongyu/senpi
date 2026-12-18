@@ -1,3 +1,75 @@
+## 2026-12-18 - Pull requests run the RPC session-path sync guards (senpi#8885)
+
+### What changed
+
+- `.github/workflows/ci.yml`: `Test (scripts)` runs `no-sync-in-session-path` and `no-sync-callers-in-session-path` from `packages/coding-agent`.
+
+### Why
+
+- The guards lived only in the coding-agent shards, which pull requests skip (senpi#7904), so session-path drift merged and turned main red (senpi#8880, senpi#6320).
+
+### Why an extension could not handle it
+
+- CI workflow configuration, not runtime behavior.
+
+### Expected merge conflict zones
+
+- LOW: the step list of the `test-scripts` job.
+
+## 2026-12-18 - The WebView job keeps its suite output as an artifact (senpi#2879)
+
+### What changed
+
+- `.github/workflows/ci.yml`: `webview-kernel` uploads both WebView suites' output, JSON reports and the readiness log with `if: always()` (`webview-suite-output-<os>`).
+
+### Why
+
+- A failed WebView run left no artifact, so an assertion that scrolled out of the step log could not be classified afterwards.
+
+### Why an extension could not handle it
+
+- CI workflow configuration, not runtime behavior.
+
+### Expected merge conflict zones
+
+- LOW: the step list of the `webview-kernel` job.
+
+## 2026-12-18 - codemode-tests installs Python 3.9 beside 3.13 (senpi#8868)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the codemode-tests job's setup-python installs 3.9 and 3.13 (3.13 stays the default `python3`).
+
+### Why
+
+- The minimum-version kernel test starts a real `python3.9` and is skipped where none exists.
+
+### Why an extension could not handle it
+
+- CI workflow configuration, not runtime behavior.
+
+### Expected merge conflict zones
+
+- LOW: the codemode-tests Setup Python step.
+
+## 2026-12-18 - Static checks run cargo fmt --check (senpi#8707)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the Static checks job runs `cargo fmt --all --check` with the toolchain `rust-toolchain.toml` selects, before `npm run check`.
+
+### Why
+
+- No hosted workflow ran rustfmt, so an unformatted import in `crates/senpi-pty/src/session_input_pty_tests.rs` reached main and every local `cargo fmt --check` failed (senpi#8707).
+
+### Why an extension could not handle it
+
+- CI workflow configuration, not runtime behavior.
+
+### Expected merge conflict zones
+
+- LOW: the Static checks step list in `.github/workflows/ci.yml`.
+
 ## 2026-12-15 - The Windows build job runs the pipe host identity regression (senpi#7571)
 
 ### What changed

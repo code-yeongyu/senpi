@@ -1,3 +1,22 @@
+## 2026-12-18 - A retried failure takes the quiet path whatever its wording (senpi#2897)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `auto_retry_start` always opens the quiet retry episode; an `auto_retry_end` failure closes an active episode with its one quiet final notice instead of `Retry failed after N attempts`.
+- `packages/coding-agent/src/modes/interactive/provider-error-presentation.ts`: `isRetryableProviderMessage` folds a failed attempt carrying the `oauth_refresh_unavailable` diagnostic into the episode when `isTurnRetryableFailure` says the engine retries it.
+
+### Why
+
+- The wording classifier matched "auth" inside "OAuth", so a transient OAuth refresh failure the session was retrying (senpi#2893) was painted as a hard auth error.
+
+### Why an extension could not handle it
+
+- The transcript presentation of retry events is the interactive mode's own rendering.
+
+### Expected merge conflict zones
+
+- LOW: the `auto_retry_start` / `auto_retry_end` cases in `handleEvent`, and `isRetryableProviderMessage`.
+
 ## 2026-12-18 - Warn when a Claude sign-in is about to end (senpi#5350)
 
 ### What changed

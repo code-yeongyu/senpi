@@ -1,3 +1,22 @@
+## 2026-12-18 - Claude models that reject sampling get none on OpenAI-compatible routes (senpi#2928)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `OpenAICompletionsCompat` gains `supportsSamplingParams?: boolean`.
+- `packages/ai/src/utils/prompt-cache-ttl.ts`: `detectOpenAICompletionsCompat` defaults `supportsSamplingParams` to false for `rejectsSamplingParams(model.id)`; `getOpenAICompletionsCompat` passes an explicit `model.compat.supportsSamplingParams` through.
+
+### Why
+
+- Opus 4.7+, Sonnet 5.5 and Haiku 5.5 reject non-default `temperature`/`top_p` and any `top_k`; the OpenAI-compatible gateway rows (OpenRouter `:batch`, Venice, OpenGateway) forwarded a caller's sampling parameters to them.
+
+### Why an extension could not handle it
+
+- The AI package resolves model compatibility before extensions see the request.
+
+### Expected merge conflict zones
+
+- LOW: the compat type and the detection/override lists in `prompt-cache-ttl.ts`.
+
 ## 2026-12-09 - Omit empty tools for OpenAI-compatible endpoints that refuse them (senpi#8462)
 
 ### What changed

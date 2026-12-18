@@ -1,3 +1,43 @@
+## 2026-12-18 - moved-path-guard keeps the breadcrumb binding off the synchronous session path (senpi#8886)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts`: `FolderReply` gains `bound`; `trustedFolder` compares the breadcrumb identity only for a bound reply and keeps one `ignoreBreadcrumb` call site; `fileIdentitySync` is removed.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve.ts`: the synchronous folder step answers with its baselined `stat`/`lstat` and `bound: false`.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: the async folder step reports `bound: true`; its step answerer is exported for the regression test.
+
+### Why
+
+- senpi#8880 added synchronous fs work and a new sync caller to the RPC session path through the synchronous resolver, which the frozen no-sync baselines forbid; main failed both guards.
+
+### Why an extension could not handle it
+
+- This is the moved-path-guard builtin's own resolver.
+
+### Expected merge conflict zones
+
+- LOW: `trustedFolder` and the folder step answers in both resolvers.
+
+## 2026-12-18 - moved-path-guard trusts a breadcrumb only from the folder that passed the check (senpi#2934)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts`: trusted JSON reads return their file identity; `trustedFolder` requires the breadcrumb in the checked folder's realpath to be that file.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve.ts`, `resolve-async.ts`: the `folder` step lstats the spelled folder, then examines its realpath and the breadcrumb there.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/walk.ts`: passes the read's identity to `trustedFolder`.
+
+### Why
+
+- A symlink above the folder could be repointed between the breadcrumb read and the folder check, pairing one folder's content with another folder's trust.
+
+### Why an extension could not handle it
+
+- This is the moved-path-guard builtin's own trust decision.
+
+### Expected merge conflict zones
+
+- LOW: the `folder` step answers in both resolvers and `trustedFolder`.
+
 ## 2026-12-17 - Native read_video results (#8834)
 
 ### What changed

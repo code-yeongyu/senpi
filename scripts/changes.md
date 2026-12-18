@@ -1,3 +1,21 @@
+## 2026-12-18 - prompt-cache-ttl entry budget 4 (senpi#2928)
+
+### What changed
+
+- `scripts/check-entry-graphs.mjs`: `./utils/prompt-cache-ttl` gets a per-export override of 4 files for `utils/claude-sampling.ts`; every other `./utils/*` entry stays at 3.
+
+### Why
+
+- The compat detection imports the shared Claude sampling predicate.
+
+### Why an extension could not handle it
+
+- Repository tooling.
+
+### Expected merge conflict zones
+
+- LOW: the `./utils/*` overrides map.
+
 ## 2026-12-15 - Preserve co-authorship on automated release commits (senpi#8733)
 
 ### What changed

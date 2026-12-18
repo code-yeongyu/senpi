@@ -1,3 +1,21 @@
+## 2026-12-18 - pi.executeTool is documented as ephemeral (senpi#1565)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: the `ExtensionAPI.executeTool` docstring states that the run is ephemeral: the result reaches only the caller, no toolCall/toolResult entry is appended and no transcript row renders.
+
+### Why
+
+- The docstring claimed the model-dispatched pipeline and said nothing about persistence, a trap for an extension expecting a recorded call.
+
+### Why an extension could not handle it
+
+- The public extension API contract is documented in core.
+
+### Expected merge conflict zones
+
+- LOW: the `executeTool` docstring in `ExtensionAPI`.
+
 ## 2026-12-17 - Tool events (#8834)
 ### What changed
 - `packages/coding-agent/src/core/extensions/types.ts` shares input and model types with AI.

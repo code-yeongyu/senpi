@@ -1,3 +1,21 @@
+## 2026-12-18 - openai-completions drops sampling for models that reject it (senpi#2928)
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts`: `buildParams` sets `temperature` only when `compat.supportsSamplingParams`, and removes `temperature`, `top_p` and `top_k` after the `samplingParams` merge when it is false.
+
+### Why
+
+- A named or passthrough sampling parameter reached Claude models that answer it with a 400.
+
+### Why an extension could not handle it
+
+- The adapter decides which fields to send when it builds the request.
+
+### Expected merge conflict zones
+
+- LOW: the temperature branch and the tail of `buildParams`.
+
 ## 2026-12-13 - Respect request and model settings for empty tools (senpi#8462)
 
 ### What changed
