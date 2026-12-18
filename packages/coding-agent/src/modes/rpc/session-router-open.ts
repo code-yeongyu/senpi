@@ -143,6 +143,7 @@ export async function open(
 				// Host lifecycle policy, deliberately outside the immutable launch profile.
 				{
 					routedHandle,
+					admittedSessionId: retirement?.id,
 					retainOnDisconnect: command.retain_on_disconnect === true,
 					attachOnly: command.expectedHostInstance !== undefined,
 					...(options?.park ? { speculative: true } : {}),

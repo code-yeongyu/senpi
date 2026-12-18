@@ -3773,6 +3773,15 @@ successor generation reopens a parked session with them, and an attach naming ot
 with `persona: {}`) is refused with `persona_mismatch`. Probe `session_grants` in `get_protocol_info` and fail closed
 without it: a host that does not name it may ignore the field and give the session everything.
 
+#### Choosing a durable session ID (`durable_session_id`)
+
+`open_session.durableSessionId` sets the ID when creating a session. Opening an existing file keeps its
+header ID. The host refuses a different file with an ID already in use (`session_id_in_use`), even when
+the request supplies only `sessionPath`. Reopening the same live file attaches to its existing handle.
+
+Once the session closes, its ID can be reused. If multiple files on disk share an ID, use the intended
+`sessionPath` to resume one. The host CLI reports `ambiguous_session` for an ambiguous ID.
+
 #### A session that is never written (`session_persistence_none`)
 
 `open_session.persistence: "none"` is THIS session's `--no-session`: the session lives in memory only, for a
