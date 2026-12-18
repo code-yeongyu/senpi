@@ -78,86 +78,124 @@ export function formatSize(bytes: number): string {
  * returns empty content with firstLineExceedsLimit=true.
  */
 export function truncateHead(content: string, options: TruncationOptions = {}): TruncationResult {
+	return head(content, utf8ByteLength(content), options).truncation;
+}
+
+interface HeadResult {
+	truncation: TruncationResult;
+	oversizedLineBytes?: number;
+}
+
+/** A text read still owns the source bytes. Only a replacement character can hide a change in encoded length. */
+export function truncateUtf8Head(bytes: Uint8Array): HeadResult {
+	const text = decodeUtf8(bytes);
+	const totalBytes = text.includes("\uFFFD") ? utf8ByteLength(text) : bytes.byteLength;
+	return head(text, totalBytes, {}, bytes);
+}
+
+function head(content: string, totalBytes: number, options: TruncationOptions, source?: Uint8Array): HeadResult {
 	const maxLines = options.maxLines ?? DEFAULT_MAX_LINES;
 	const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
 
-	const totalBytes = utf8ByteLength(content);
-	const lines = splitLinesForCounting(content);
-	const totalLines = lines.length;
+	let totalLines = 0;
+	for (let start = 0; start < content.length;) {
+		totalLines++;
+		const lf = content.indexOf("\n", start);
+		if (lf < 0) break;
+		start = lf + 1;
+	}
 
 	// Check if no truncation needed
 	if (totalLines <= maxLines && totalBytes <= maxBytes) {
 		return {
-			content,
-			truncated: false,
-			truncatedBy: null,
-			totalLines,
-			totalBytes,
-			outputLines: totalLines,
-			outputBytes: totalBytes,
-			lastLinePartial: false,
-			firstLineExceedsLimit: false,
-			maxLines,
-			maxBytes,
+			truncation: {
+				content,
+				truncated: false,
+				truncatedBy: null,
+				totalLines,
+				totalBytes,
+				outputLines: totalLines,
+				outputBytes: totalBytes,
+				lastLinePartial: false,
+				firstLineExceedsLimit: false,
+				maxLines,
+				maxBytes,
+			},
 		};
 	}
 
-	// Check if first line alone exceeds byte limit
-	const firstLineBytes = utf8ByteLength(lines[0]);
+	// A byte budget admits at most maxBytes + 1 blank lines. Inspect one more to detect byte overflow.
+	// Even a zero-line limit must report an oversized first line.
+	const lineBound = maxLines > 0 ? Math.ceil(maxLines) : 1;
+	const byteBound = maxBytes >= 0 ? Math.floor(maxBytes) + 2 : totalLines;
+	const candidates = Math.min(totalLines, lineBound, byteBound);
+	const lines = content.split("\n", candidates);
+	const firstLineBytes =
+		totalLines === 1
+			? totalBytes - Number(content.endsWith("\n"))
+			: source?.byteLength === totalBytes
+				? source.indexOf(10)
+				: utf8ByteLength(lines[0]);
 	if (firstLineBytes > maxBytes) {
 		return {
-			content: "",
-			truncated: true,
-			truncatedBy: "bytes",
-			totalLines,
-			totalBytes,
-			outputLines: 0,
-			outputBytes: 0,
-			lastLinePartial: false,
-			firstLineExceedsLimit: true,
-			maxLines,
-			maxBytes,
+			oversizedLineBytes: firstLineBytes,
+			truncation: {
+				content: "",
+				truncated: true,
+				truncatedBy: "bytes",
+				totalLines,
+				totalBytes,
+				outputLines: 0,
+				outputBytes: 0,
+				lastLinePartial: false,
+				firstLineExceedsLimit: true,
+				maxLines,
+				maxBytes,
+			},
 		};
 	}
 
 	// Collect complete lines that fit
-	const outputLinesArr: string[] = [];
+	let outputLines = 0;
 	let outputBytesCount = 0;
 	let truncatedBy: "lines" | "bytes" = "lines";
 
 	for (let i = 0; i < lines.length && i < maxLines; i++) {
 		const line = lines[i];
-		const lineBytes = utf8ByteLength(line) + (i > 0 ? 1 : 0); // +1 for newline
+		const lineBytes = i === 0 ? firstLineBytes : utf8ByteLength(line) + 1;
 
 		if (outputBytesCount + lineBytes > maxBytes) {
 			truncatedBy = "bytes";
 			break;
 		}
 
-		outputLinesArr.push(line);
+		outputLines++;
 		outputBytesCount += lineBytes;
 	}
 
-	// If we exited due to line limit
-	if (outputLinesArr.length >= maxLines && outputBytesCount <= maxBytes) {
-		truncatedBy = "lines";
+	// A substring (including a one-element join) can pin the whole decoded file. Decode the bounded prefix
+	// separately. If malformed UTF-8 changed the byte count, locate its end using the original line breaks.
+	let end = outputBytesCount;
+	if (source && source.byteLength !== totalBytes) {
+		end = -1;
+		for (let i = 0; i < outputLines; i++) end = source.indexOf(10, end + 1);
+		if (end < 0) end = 0;
 	}
-
-	const outputContent = outputLinesArr.join("\n");
-	const finalOutputBytes = utf8ByteLength(outputContent);
-
+	lines.length = outputLines;
 	return {
-		content: outputContent,
-		truncated: true,
-		truncatedBy,
-		totalLines,
-		totalBytes,
-		outputLines: outputLinesArr.length,
-		outputBytes: finalOutputBytes,
-		lastLinePartial: false,
-		firstLineExceedsLimit: false,
-		maxLines,
-		maxBytes,
+		truncation: {
+			content: source ? decodeUtf8(source.subarray(0, end)) : lines.join("\n"),
+			truncated: true,
+			truncatedBy,
+			totalLines,
+			totalBytes,
+			outputLines,
+			outputBytes: outputBytesCount,
+			lastLinePartial: false,
+			firstLineExceedsLimit: false,
+			maxLines,
+			maxBytes,
+		},
 	};
 }
 
