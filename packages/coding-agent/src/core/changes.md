@@ -1,3 +1,40 @@
+## 2026-12-18 - Scan each part of a session line once (senpi#8947)
+
+### What changed
+
+- `session-entry-file.ts` searches the freshly decoded text for line feeds and joins any carried prefix to the first completed line.
+
+### Why
+
+- Searching an incomplete multi-chunk tool result on each read repeatedly flattened its prefix, increasing open time and temporary heap use.
+
+### Why an extension could not handle it
+
+- Both session readers must delimit raw byte ranges before parsing records or exposing them to extensions.
+
+### Expected merge conflict zones
+
+- The line splitter shared by the synchronous and asynchronous readers in `session-entry-file.ts`.
+
+## 2026-12-18 - Reuse the awaited brief when writing a compaction (senpi#8943)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts` selects the original user message from the projected branch read for this compaction. A weak key checks that the read belongs to the current manager revision.
+- `packages/coding-agent/src/core/agent-session.ts` and `packages/coding-agent/src/core/sdk.ts` pass the branch they used to plan a resume, apply a boundary draft or replace a context. Direct append callers can still omit it.
+
+### Why
+
+- Hydrating a paged brief synchronously loaded the full transcript on the host thread, even when the planner had just read that message.
+
+### Why an extension could not handle it
+
+- The engine controls branch revisions, compaction checkpoints and resume admission before extensions run.
+
+### Expected merge conflict zones
+
+- Branch reads, compaction append and resume admission.
+
 ## 2026-12-18 - Avoid a second transcript parse on session open (senpi#8938)
 
 ### What changed

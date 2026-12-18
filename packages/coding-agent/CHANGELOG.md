@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.18-10] - 2026-12-18
 
 ### Breaking Changes
 
@@ -9,6 +9,10 @@
 ### Changed
 
 ### Fixed
+
+- Opening an over-window session no longer blocks the RPC host to reread the whole transcript for the first user message. ([#8943](https://github.com/code-yeongyu/senpi/pull/8943))
+- Opening sessions with large tool results uses less temporary memory and avoids searching incomplete lines repeatedly. ([#8947](https://github.com/code-yeongyu/senpi/pull/8947))
+- Bash PTYs now default unset `GIT_PAGER` and `PAGER` to `cat` so unattended commands can exit. Explicit settings still apply ([#8948](https://github.com/code-yeongyu/senpi/pull/8948)).
 
 ### Removed
 
