@@ -25,7 +25,9 @@ import { CONFIG_DIR_NAME, getAgentDir, isBunBinary, isBundledNode, isBunRuntime,
 // NOTE: This import works because loader.ts exports are NOT re-exported from index.ts,
 // avoiding a circular dependency. Extensions can import from @code-yeongyu/senpi.
 import * as _bundledPiCodingAgent from "../../index.ts";
+import { isRuntimePrepareChild } from "../../runtime-snapshot/prepare-child.ts";
 import { resolvePath } from "../../utils/paths.ts";
+import { bundledBuiltinExtensions } from "../bundled-resources.ts";
 import { createEventBus, type EventBus, EXTENSION_RPC_EVENT_CHANNEL, type ExtensionRpcEvent } from "../event-bus.ts";
 import type { ExecOptions } from "../exec.ts";
 import { execCommand } from "../exec.ts";
@@ -1151,7 +1153,7 @@ async function createExtensionModuleImporter(): Promise<ExtensionModuleImporter>
 		);
 	}
 	const { createJiti } = await importNodeOnlyApi("jiti/static");
-	return createJiti(import.meta.url, {
+	const importer = createJiti(import.meta.url, {
 		moduleCache: false,
 		// Compiled binaries and the bundled Node distribution use embedded modules.
 		// Source TypeScript reuses host modules and root tsconfig paths. Unbundled
@@ -1162,6 +1164,15 @@ async function createExtensionModuleImporter(): Promise<ExtensionModuleImporter>
 				? { alias: getAliases(), virtualModules: VIRTUAL_MODULES, tsconfigPaths: true }
 				: { alias: getAliases() }),
 	});
+	if (isBundledNode && isRuntimePrepareChild()) {
+		// Keep the pack reader and its decompressed output out of long-lived sessions and Bun.
+		const codemode = bundledBuiltinExtensions.find((extension) => extension.id === "codemode");
+		if (codemode) {
+			const { prepareCodemodeImporter } = await import("./prepared-jiti.ts");
+			await prepareCodemodeImporter(importer, codemode.resolvePackage);
+		}
+	}
+	return importer;
 }
 
 async function loadExtensionModule(extensionPath: string, getImporter: () => Promise<ExtensionModuleImporter>) {

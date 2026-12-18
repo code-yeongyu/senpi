@@ -756,8 +756,6 @@
         // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
         "src/core/extensions/jiti-loader.ts",
         // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
-        "src/core/extensions/jiti-static-loader.ts",
-        // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
         "src/core/extensions/virtual-modules.ts",
         // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
         "src/experimental/mini/server/entry.ts",
