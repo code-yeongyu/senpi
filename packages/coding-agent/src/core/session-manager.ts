@@ -1404,8 +1404,6 @@ export class SessionManager {
 	private pagedHistory: TokenHistory | null = null;
 	// Monotonic counter bumped by every mutator; the token-bearing entry list is keyed on it.
 	private mutationCount = 0;
-	/** An awaited branch can supply a compaction only on the manager and revision it came from. No body is held. */
-	private readonly compactionRevisions = new WeakMap<SessionEntry[], number>();
 	private sessionNameCache: string | undefined = undefined;
 	// The newest `session_archived` entry naming this session (senpi#6677), kept like the usage totals: a trimmed
 	// mirror cannot recompute it, so `_buildIndex` leaves it alone while the mirror is trimmed.
@@ -2945,8 +2943,7 @@ export class SessionManager {
 	/**
 	 * Append a compaction summary as child of current leaf, then advance leaf. Returns entry id. `replyLanguage` is the
 	 * reply language the caller read from the context the compaction replaces (`compactionReplyLanguageFields` over an
-	 * awaited read, omo#11527). Engine callers pass that read as `source` so pinning the brief needs no file I/O.
-	 * A direct synchronous caller without a current source still resolves a paged brief from the file.
+	 * awaited read, omo#11527); the append itself reads no history, so it does no file I/O on the caller's thread.
 	 */
 	appendCompaction<T = unknown>(
 		summary: string,
@@ -2956,18 +2953,14 @@ export class SessionManager {
 		fromHook?: boolean,
 		usage?: Usage,
 		replyLanguage?: CompactionReplyLanguageFields,
-		source?: SessionEntry[],
 	): string {
 		const timestamp = new Date().toISOString();
-		const current = source && this.compactionRevisions.get(source) === this.mutationCount ? source : undefined;
-		const from = current
-			? projectSession(current, this.leafId, undefined, current).projection
-			: this._structuralProjection();
+		const from = this._structuralProjection();
 		// System prompts are never paged (senpi#3968), so the store resolves every token they hold.
 		const systemMessage = getCurrentSystemMessage(
 			from.messages.map((message) => (message.role === "system" ? this.residentStore.materialize(message) : message)),
 		);
-		const firstUserMessage = this._briefBeforeKeptWindow(firstKeptEntryId, from, current);
+		const firstUserMessage = this._briefBeforeKeptWindow(firstKeptEntryId);
 		const id = generateId(this.idsInUse);
 		const entry: CompactionEntry<T> = {
 			type: "compaction",
@@ -3037,22 +3030,17 @@ export class SessionManager {
 
 	/**
 	 * The brief a compaction keeping `firstKeptEntryId` onward must pin (oh-my-openagent#9570): the one an earlier
-	 * compaction pinned, or the first user message when the new kept window starts after it. The projection decides
-	 * eligibility, but the pin always uses its source entry, even if the projected text has been edited.
+	 * compaction pinned, or the first user message when the new kept window starts after it. Resolved from the
+	 * entry's line, since a loaded entry is only a skeleton.
 	 */
-	private _briefBeforeKeptWindow(
-		firstKeptEntryId: string | null,
-		from: SessionProjection,
-		entries: readonly SessionEntry[] | undefined,
-	): SessionBrief | undefined {
-		const located = findSessionBrief(from.entries);
+	private _briefBeforeKeptWindow(firstKeptEntryId: string | null): SessionBrief | undefined {
+		const path = this._structuralBranch();
+		const located = findSessionBrief(this._structuralProjection().entries);
 		if (!located) return undefined;
 		if (located.holder.type === "message" && firstKeptEntryId !== null) {
-			const path = entries ?? this._structuralBranch();
 			const keptIndex = path.findIndex((entry) => entry.id === firstKeptEntryId);
 			if (keptIndex >= 0 && path.findIndex((entry) => entry.id === located.holder.id) >= keptIndex) return undefined;
 		}
-		if (entries) return located.brief;
 		const [holder] = this._hydrate([located.holder]);
 		const brief =
 			holder.type === "compaction"
@@ -3347,20 +3335,14 @@ export class SessionManager {
 	 * Walk from entry to root, returning all entries in path order.
 	 * Includes all entry types (messages, compaction, model changes, etc.).
 	 * Use buildSessionContext() to get the resolved messages for the LLM.
-	 * With `forCompaction`, the current branch can be passed to appendCompaction to reuse its materialized bodies.
 	 */
-	async getBranch(fromId?: string, options?: ReadOptions & { readonly forCompaction?: boolean }): Promise<SessionEntry[]> {
+	async getBranch(fromId?: string, options?: ReadOptions): Promise<SessionEntry[]> {
 		// An explicit start the mirror does not hold is looked up in the whole history of a trimmed mirror.
 		if (fromId !== undefined && !this.byId.has(fromId) && this.mirrorTrimmed && this.sessionFile) {
 			return this._fullBranch(fromId, options);
 		}
 		const path = this._pathFrom(fromId ?? this.leafId, this.byId);
-		const read = this._read(options, (reader) => reader.materialize(path));
-		if (!options?.forCompaction || fromId !== undefined) return read;
-		const revision = this.mutationCount;
-		const entries = await read;
-		this.compactionRevisions.set(entries, revision);
-		return entries;
+		return this._read(options, (reader) => reader.materialize(path));
 	}
 
 	/**

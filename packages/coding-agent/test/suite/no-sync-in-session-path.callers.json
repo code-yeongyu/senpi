@@ -1593,6 +1593,7 @@
 		"src/core/session-manager.ts buildSessionContext <- src/core/agent-session.ts applyResumeSlice": 1,
 		"src/core/session-manager.ts buildSessionContext <- src/core/lifecycle-session-binding.ts recordInterruptedTools": 1,
 		"src/core/session-manager.ts buildSessionContext <- src/modes/rpc/connection-handler.ts handleCommand": 1,
+		"src/core/session-manager.ts buildSessionProjection <- src/core/agent-session.ts _applyBoundaryDrafts": 1,
 		"src/core/session-manager.ts buildSessionProjection <- src/core/agent-session.ts _buildBoundaryContext": 2,
 		"src/core/session-manager.ts buildSessionProjection <- src/core/agent-session.ts _refreshFinalizedContext": 1,
 		"src/core/session-manager.ts constructor <- src/core/session-manager.ts continueRecent": 2,

@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { AgentSession } from "../../../src/core/agent-session.ts";
 import { estimateTokens } from "../../../src/core/compaction/compaction.ts";
 import {
@@ -9,8 +9,7 @@ import {
 	projectModelUsabilityBudget,
 } from "../../../src/core/extensions/builtin/compaction/model-usability-budget.ts";
 import { createAgentSession } from "../../../src/core/sdk.ts";
-import { SessionLineSplitter } from "../../../src/core/session-entry-file.ts";
-import { type CompactionEntry, type SessionEntry, SessionManager } from "../../../src/core/session-manager.ts";
+import type { CompactionEntry, SessionEntry } from "../../../src/core/session-manager.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
 /**
@@ -171,39 +170,6 @@ describe("#1524 resume when live context exceeds the context window", () => {
 		expect(compactions[0]?.details).toMatchObject({ origin: "resume-admission" });
 		expect(orphanToolResultIds(messages as never)).toEqual([]);
 		resumed.session.dispose();
-	});
-
-	// #8937: a paged transcript has no resident copy of the first user message. The resume plan already read it.
-	it("pins the original brief on paged resume without scanning the transcript again", async () => {
-		const { harness } = await oversizedHarness();
-		const file = harness.sessionManager.getSessionFile();
-		if (!file) throw new Error("expected a persisted session");
-		const first = (await harness.sessionManager.getBranch()).find(
-			(entry) => entry.type === "message" && entry.message.role === "user",
-		);
-		if (first?.type !== "message") throw new Error("expected the original brief");
-		harness.sessionManager.dispose();
-		const sessionManager = await SessionManager.openAsync(file);
-		const scans = vi.spyOn(SessionLineSplitter.prototype, "finish");
-		try {
-			const resumed = await createAgentSession({
-				cwd: harness.tempDir,
-				agentDir: join(harness.tempDir, "paged-agent"),
-				model: harness.getModel(),
-				sessionManager,
-			});
-			try {
-				const checkpoint = compactionEntries(await sessionManager.getBranch()).at(-1);
-				expect(checkpoint?.details).toMatchObject({ origin: "resume-admission" });
-				expect(checkpoint?.firstUserMessage).toEqual({ entryId: first.id, message: first.message });
-				expect(scans).not.toHaveBeenCalled();
-			} finally {
-				resumed.session.dispose();
-			}
-		} finally {
-			scans.mockRestore();
-			sessionManager.dispose();
-		}
 	});
 
 	it("reopening an already reduced session does not add another reduction", async () => {

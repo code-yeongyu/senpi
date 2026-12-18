@@ -3336,9 +3336,8 @@ export class AgentSession {
 					entryId = manager.appendContextEdit(draft.targetId, draft.replacement);
 					break;
 				case "compaction": {
-					const source = await manager.getBranch(undefined, { forCompaction: true });
-					const replaced = buildSessionProjection(source, manager.getLeafId());
-					const tokensBefore = estimateProjectedContextTokens(replaced, source).tokens;
+					const replaced = await manager.buildSessionProjection();
+					const tokensBefore = estimateProjectedContextTokens(replaced, await manager.getBranch()).tokens;
 					entryId = manager.appendCompaction(
 						draft.summary,
 						draft.firstKeptEntryId,
@@ -3347,7 +3346,6 @@ export class AgentSession {
 						true,
 						draft.usage,
 						compactionReplyLanguageFields(replaced.messages),
-						source,
 					);
 					break;
 				}
@@ -10889,10 +10887,9 @@ export class AgentSession {
 		const projection = this._projectSwitchFit(model, tokenScale);
 		if (projection.usable || projection.verdict !== "fits-after-compaction")
 			return charged(projection.liveContextTokens);
-		const source = await this.sessionManager.getBranch(undefined, { forCompaction: true });
-		const plan = planResumeSlice({ entries: source, projection, tokenScale });
+		const plan = planResumeSlice({ entries: await this.sessionManager.getBranch(), projection, tokenScale });
 		if (!plan) return charged(projection.liveContextTokens);
-		await this.applyResumeSlice(plan, source);
+		await this.applyResumeSlice(plan);
 		return charged(this._projectSwitchFit(model, tokenScale).liveContextTokens);
 	}
 
@@ -11040,10 +11037,9 @@ export class AgentSession {
 		const tokenScale = this._pendingSwitchTokenScale;
 		let projection = this._projectSwitchFit(pending.model, tokenScale);
 		if (!projection.usable) {
-			const source = await this.sessionManager.getBranch(undefined, { forCompaction: true });
-			const plan = planResumeSlice({ entries: source, projection, tokenScale });
+			const plan = planResumeSlice({ entries: await this.sessionManager.getBranch(), projection, tokenScale });
 			if (plan) {
-				await this.applyResumeSlice(plan, source);
+				await this.applyResumeSlice(plan);
 				projection = this._projectSwitchFit(pending.model, tokenScale);
 			}
 		}
@@ -11116,7 +11112,7 @@ export class AgentSession {
 	}
 
 	/** Reduce an over-window restored context deterministically while the recorded transcript stays intact. */
-	async applyResumeSlice(plan: ResumeSlicePlan, source?: SessionEntry[]): Promise<void> {
+	async applyResumeSlice(plan: ResumeSlicePlan): Promise<void> {
 		// The restored context this slice replaces is the agent's, so its user turns name the reply language.
 		this.sessionManager.appendCompaction(
 			plan.summary,
@@ -11126,7 +11122,6 @@ export class AgentSession {
 			undefined,
 			undefined,
 			compactionReplyLanguageFields(this.agent.state.messages),
-			source,
 		);
 		this.agent.state.messages = (await this.sessionManager.buildSessionContext()).messages;
 		this._resumeSlice = plan;
@@ -12719,13 +12714,13 @@ export class AgentSession {
 				return await this._rejectCompaction(request, requestId, operationId, "would-overflow", false);
 			}
 
-			const source = await this.sessionManager.getBranch(undefined, { forCompaction: true });
-			const latestConfigurationEffort = source.findLast(
+			const replacedBranch = await this.sessionManager.getBranch();
+			const latestConfigurationEffort = replacedBranch.findLast(
 				(entry) => entry.type === "configuration_update",
 			)?.reasoning.effort;
 			// The reply language is read here, off the awaited branch, so the append reads no history (omo#11527).
 			const replyLanguage = compactionReplyLanguageFields(
-				buildSessionProjection(source, this.sessionManager.getLeafId()).messages,
+				buildSessionProjection(replacedBranch, this.sessionManager.getLeafId()).messages,
 			);
 			const compactionEntryId = this.sessionManager.appendCompaction(
 				compactionResult.summary,
@@ -12735,7 +12730,6 @@ export class AgentSession {
 				fromExtension,
 				compactionResult.usage,
 				replyLanguage,
-				source,
 			);
 			const savedEntry = await this.sessionManager.getEntry(compactionEntryId);
 			if (savedEntry?.type !== "compaction") {
