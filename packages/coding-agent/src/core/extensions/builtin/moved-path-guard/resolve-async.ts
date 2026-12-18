@@ -60,12 +60,13 @@ function realHome(): Promise<string | undefined> {
 /** The walked folder at its realpath plus the breadcrumb found there (senpi#2934); see `FolderReply`. */
 async function folderAsync(dir: string, follow: boolean): Promise<FolderReply> {
 	const own = await (follow ? stat : lstat)(dir);
-	if (!own.isDirectory()) return { stats: own, breadcrumbIdentity: undefined };
+	if (!own.isDirectory()) return { stats: own, bound: true, breadcrumbIdentity: undefined };
 	const real = await realpath(dir);
-	return { stats: await lstat(real), breadcrumbIdentity: await fileIdentityAsync(breadcrumbFile(real)) };
+	return { stats: await lstat(real), bound: true, breadcrumbIdentity: await fileIdentityAsync(breadcrumbFile(real)) };
 }
 
-async function answer(step: ResolverStep, onTimeout: () => void, platform: PathPlatform): Promise<unknown> {
+/** One walk step answered with the probe's own I/O; exported so a test can drive the walk step by step (senpi#2934). */
+export async function answer(step: ResolverStep, onTimeout: () => void, platform: PathPlatform): Promise<unknown> {
 	// `canonical` keeps its out-of-process automount resolution (#7158); every other probe of such a path would hold a
 	// filesystem pool thread for good (senpi#7157), so it is answered without one. A network root is never probed at all.
 	if (step.op === "canonical" ? networkRoot(step.path, platform) : offThisMachine(step, platform))
