@@ -51,13 +51,15 @@ import {
 // senpi#7107 adds one observe command, read_extension_state, which moves the digest.
 // senpi#7862 adds one observe command, list_background, which moves the digest.
 // senpi#8834 adds realtime (drive); the shared host refuses this stdio-only command.
-const DIGEST_ON_BASE = "d9d87f7763dec19dcb56b7c5903e959897d6e3253b380d994ca376d12eac5907";
+// senpi#5924 adds hand_link in its own class (R3 tool-relay mode).
+const DIGEST_ON_BASE = "25d1e59c893d995a9df8825ccfdf1aa0ac4dac38005fc10cca40e673612f70c1";
 const FORWARDABLE = [
 	"observe",
 	"drive",
 	"answer",
 	"thread",
 	"device_admin",
+	"hand_link",
 ] as const satisfies readonly RpcMethodClass[];
 /** The `connection_local` methods that reach beyond the asking connection: they need `device_admin`. */
 /** DS2b section 2c: the `connection_local` records that need a grant on a delegated connection; the rest act on it alone. */

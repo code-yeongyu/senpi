@@ -8357,6 +8357,10 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/modes/hand/hand-packet-codec.ts#HAND_PACKET_MAX_PARTS": {
+			"class": "constant",
+			"reason": "number derived once from two constants at load; never written after"
+		},
 		"packages/coding-agent/src/modes/headless/testing/kill-presence.ts#KILL_PRESENCE_CASES": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
@@ -9587,6 +9591,10 @@
 		"packages/coding-agent/src/modes/rpc/jsonl.ts#OMITTED": {
 			"class": "constant",
 			"reason": "unique sentinel symbol, never mutated; compared only by code of the same copy"
+		},
+		"packages/coding-agent/src/modes/rpc/locked-file-store.ts#TRANSIENT_READ_ERRORS": {
+			"class": "constant",
+			"reason": "lookup set of error codes built at load; never written after"
 		},
 		"packages/coding-agent/src/modes/rpc/loop-blocked-time.ts#blockedMsTotal": {
 			"class": "per-copy-safe",
