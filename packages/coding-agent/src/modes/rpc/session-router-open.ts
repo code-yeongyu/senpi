@@ -168,7 +168,7 @@ export async function open(
 		const entry = host.registry.getForCommand(openedSession.sessionId, "open_session");
 		if (!opened.attached && options?.contextOverlay !== undefined) entry.contextOverlay = options.contextOverlay;
 		const state = entry.worker?.snapshot?.state;
-		retirement?.check(entry.runtime?.session.sessionId ?? state?.sessionId ?? entry.durableSessionId);
+		await retirement?.check(entry.runtime?.session.sessionId ?? state?.sessionId ?? entry.durableSessionId);
 		// The runtime has now published its own lease. Recheck before attaching or replying,
 		// so an opener racing the initial lookup is rolled back rather than admitted.
 		await assertSessionNotHeld(
