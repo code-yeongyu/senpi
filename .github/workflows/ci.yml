@@ -1830,6 +1830,13 @@ jobs:
         shell: bash
         run: node scripts/test-temp-guard.mjs snapshot local-ignore/test-temp-before.json --export-env
 
+      # senpi#8885: the RPC session-path guards are static analyses of the source graph with frozen, shrink-only
+      # baselines. They also run in the coding-agent shards, which a pull request skips (senpi#7904), so run them
+      # here as well: a PR that adds synchronous work or a new sync caller on the session path fails before merge.
+      - name: Session-path sync guards
+        working-directory: packages/coding-agent
+        run: node ../../scripts/run-tests.mjs vitest run test/suite/no-sync-in-session-path.test.ts test/suite/no-sync-callers-in-session-path.test.ts
+
       - name: Fresh release entry graphs (codemode and exclusions)
         run: |
           node scripts/run-tests.mjs bun test scripts/release-graph-codemode.test.ts
