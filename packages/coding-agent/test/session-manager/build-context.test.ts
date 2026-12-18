@@ -203,6 +203,23 @@ describe("buildSessionContext", () => {
 			expect(ctx.messages.map((message) => message.role)).toEqual(["compactionSummary", "user", "assistant"]);
 		});
 
+		// #8920. The suffix can exceed the engine's limit on arguments to a single call.
+		it("preserves a long post-compaction path in order without copying its entries", () => {
+			const kept = msg("0", null, "user", "kept");
+			const checkpoint = compaction("1", "0", "Summary", "0");
+			const entries: SessionEntry[] = [kept, checkpoint];
+			for (let id = 2; id < 200_000; id++) {
+				entries.push(custom(String(id), String(id - 1), "event", id));
+			}
+
+			const context = buildContextEntries(entries);
+
+			expect(context).toHaveLength(entries.length);
+			expect(context[0]).toBe(checkpoint);
+			expect(context[1]).toBe(kept);
+			expect(entries.every((entry, index) => index < 2 || entry === context[index])).toBe(true);
+		});
+
 		it("SessionManager.buildContextEntries materializes resident strings in messages and custom messages", async () => {
 			const tempDir = mkdtempSync(join(tmpdir(), "senpi-build-context-resident-"));
 			try {

@@ -924,14 +924,7 @@ export function buildContextEntries(
 }
 
 function contextEntriesOfPath(path: SessionEntry[]): SessionEntry[] {
-	let compaction: CompactionEntry | null = null;
-
-	for (const entry of path) {
-		if (entry.type === "compaction") {
-			compaction = entry;
-		}
-	}
-
+	const compaction = getLatestCompactionEntry(path);
 	if (!compaction) {
 		return path;
 	}
@@ -956,7 +949,12 @@ function contextEntriesOfPath(path: SessionEntry[]): SessionEntry[] {
 			contextEntries.push(entry);
 		}
 	}
-	contextEntries.push(...path.slice(compactionIdx + 1));
+	// The entire suffix survives. Reserve it once without spreading a long path into call arguments.
+	let next = contextEntries.length;
+	contextEntries.length += path.length - compactionIdx - 1;
+	for (let i = compactionIdx + 1; i < path.length; i++) {
+		contextEntries[next++] = path[i];
+	}
 	return contextEntries;
 }
 
