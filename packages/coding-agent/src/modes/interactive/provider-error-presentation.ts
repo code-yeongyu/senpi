@@ -1,6 +1,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { isRetryableErrorMessage } from "@earendil-works/pi-ai";
+import { OAUTH_REFRESH_UNAVAILABLE_DIAGNOSTIC } from "@earendil-works/pi-ai/utils/retry";
 import { type Component, type Container, Text } from "@earendil-works/pi-tui";
 import { z } from "zod";
 import { keyText } from "./components/keybinding-hints.ts";
@@ -59,6 +60,12 @@ export function isRetryableProviderMessage(message: AssistantMessage, session: R
 	const contextWindow = session?.model?.contextWindow ?? 0;
 	if (isExcludedFromTurnRetry(message, contextWindow)) return false;
 	if (isNetworkProviderError(message.errorMessage)) return true;
+	// The engine's structural marker for a transient OAuth refresh failure (senpi#2893); its text says "OAuth",
+	// which the wording classifier reads as a hard auth failure (senpi#2897).
+	const oauthRefreshUnavailable = message.diagnostics?.some(
+		(diagnostic) => diagnostic.type === OAUTH_REFRESH_UNAVAILABLE_DIAGNOSTIC,
+	);
+	if (oauthRefreshUnavailable === true) return isTurnRetryableFailure(message, contextWindow);
 	return (
 		isTurnRetryableFailure(message, contextWindow) &&
 		isRetryableProviderError(message.errorMessage) &&
