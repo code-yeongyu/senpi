@@ -8647,6 +8647,13 @@
 			],
 			"reason": "senpi#3021: the process-group test records its job's group before signalling and retires it in finally, so a driver killed at its timeout leaves no sleep 30. The new contract forces that timeout. Test-only; no prompt, schema or import changes.",
 			"changes": []
+		},
+		"senpi#8954": {
+			"additions": [
+				"legacyContracts/test/py-kernel-stall-diagnostics.test.ts/starts all Windows stall probes together and keeps each result with its interpreter"
+			],
+			"reason": "senpi#8953: hold two interpreters' diagnostic probes behind a barrier to verify concurrent collection and per-interpreter results without changing the live test deadline.",
+			"changes": []
 		}
 	}
 }
