@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import { canonicalizeFilesystemPath } from "../../../tools/filesystem-policy.ts";
 import type { MovedBreadcrumb } from "./breadcrumb.ts";
-import { type MovedPath, readJsonFileAsync } from "./breadcrumb-trust.ts";
+import { breadcrumbFile, fileIdentityAsync, type FolderReply, type MovedPath, readJsonFileAsync } from "./breadcrumb-trust.ts";
 import { knownPrefixKeys, prefixKey } from "./known-moves.ts";
 import { currentPathPlatform, type PathPlatform } from "./path-match.ts";
 import { networkRoot } from "../../../../utils/network-root.ts";
@@ -51,6 +51,14 @@ function realHome(): Promise<string | undefined> {
 	return real;
 }
 
+/** The walked folder at its realpath plus the breadcrumb found there (senpi#2934); see `FolderReply`. */
+async function folderAsync(dir: string, follow: boolean): Promise<FolderReply> {
+	const own = await (follow ? stat : lstat)(dir);
+	if (!own.isDirectory()) return { stats: own, breadcrumbIdentity: undefined };
+	const real = await realpath(dir);
+	return { stats: await lstat(real), breadcrumbIdentity: await fileIdentityAsync(breadcrumbFile(real)) };
+}
+
 async function answer(step: ResolverStep, onTimeout: () => void, platform: PathPlatform): Promise<unknown> {
 	// `canonical` keeps its out-of-process automount resolution (#7158); every other probe of such a path would hold a
 	// filesystem pool thread for good (senpi#7157), so it is answered without one. A network root is never probed at all.
@@ -64,7 +72,7 @@ async function answer(step: ResolverStep, onTimeout: () => void, platform: PathP
 				: step.op === "home"
 					? realHome()
 					: step.op === "folder"
-						? (step.follow ? stat : lstat)(step.path)
+						? folderAsync(step.path, step.follow)
 						: pathExists(step.path);
 	try {
 		const reply = await withResolutionDeadline(io, STEP_DEADLINE_MS);

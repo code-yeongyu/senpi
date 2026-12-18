@@ -3,7 +3,7 @@ import { automountTriggerPathSync } from "@code-yeongyu/senpi-machine-ops";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { networkRoot } from "../../../../utils/network-root.ts";
-import { type MovedPath, readJsonFileSync } from "./breadcrumb-trust.ts";
+import { breadcrumbFile, fileIdentitySync, type FolderReply, type MovedPath, readJsonFileSync } from "./breadcrumb-trust.ts";
 import { currentPathPlatform, type PathPlatform } from "./path-match.ts";
 import { failedReply, movedPathWalk, type ResolverStep } from "./walk.ts";
 
@@ -42,6 +42,14 @@ function pathExistsSync(path: string): boolean | undefined {
 	}
 }
 
+/** The walked folder at its realpath plus the breadcrumb found there (senpi#2934); see `FolderReply`. */
+function folderSync(dir: string, follow: boolean): FolderReply {
+	const own = (follow ? statSync : lstatSync)(dir);
+	if (!own.isDirectory()) return { stats: own, breadcrumbIdentity: undefined };
+	const real = realpathSync(dir);
+	return { stats: lstatSync(real), breadcrumbIdentity: fileIdentitySync(breadcrumbFile(real)) };
+}
+
 function answer(step: ResolverStep, platform: PathPlatform): unknown {
 	// A path under an unmounted automount names nothing on this machine; any probe of it would park this thread (senpi#4565).
 	if (offThisMachine(step, platform)) return failedReply(step);
@@ -49,7 +57,7 @@ function answer(step: ResolverStep, platform: PathPlatform): unknown {
 		if (step.op === "canonical") return canonicalPath(step.path);
 		if (step.op === "json") return readJsonFileSync(step.file);
 		if (step.op === "home") return realpathSync(homedir());
-		if (step.op === "folder") return (step.follow ? statSync : lstatSync)(step.path);
+		if (step.op === "folder") return folderSync(step.path, step.follow);
 		return pathExistsSync(step.path);
 	} catch {
 		return failedReply(step);
