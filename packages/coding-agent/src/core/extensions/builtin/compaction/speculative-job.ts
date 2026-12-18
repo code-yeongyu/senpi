@@ -2,6 +2,7 @@ import type { CompactionResult } from "../../../compaction/index.ts";
 import type { SpeculativeCompactionSnapshot } from "./speculative.ts";
 
 export interface SpeculativeJob {
+	readonly remoteSessionId?: string;
 	generation: number;
 	snapshot: SpeculativeCompactionSnapshot;
 	controller: AbortController;
@@ -15,6 +16,7 @@ export interface SpeculativeJob {
 }
 
 export function trackSpeculativeJob(input: {
+	readonly remoteSessionId?: string;
 	generation: number;
 	snapshot: SpeculativeCompactionSnapshot;
 	controller: AbortController;
@@ -22,6 +24,7 @@ export function trackSpeculativeJob(input: {
 	armedAtTokens: number;
 }): SpeculativeJob {
 	const job: SpeculativeJob = {
+		remoteSessionId: input.remoteSessionId,
 		generation: input.generation,
 		snapshot: input.snapshot,
 		controller: input.controller,

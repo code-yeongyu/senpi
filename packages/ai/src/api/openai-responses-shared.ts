@@ -384,6 +384,14 @@ export function convertResponsesMessages<TApi extends Api>(
 		return `${normalizedCallId}|${normalizedItemId}`;
 	};
 
+	// Seal the source, not the provider's rendering of it. Turning reasoning off can
+	// strip an otherwise unchanged assistant's text signature after the context hooks.
+	const assistantSources = new Map<ContextProvenance, AssistantMessage | undefined>();
+	for (const message of normalizedContext.messages) {
+		if (message.role !== "assistant") continue;
+		const provenance = getContextProvenance(message);
+		if (provenance) assistantSources.set(provenance, assistantSources.has(provenance) ? undefined : message);
+	}
 	const transformedMessages = transformMessages(normalizedContext.messages, model, normalizeToolCallId, {
 		preserveThinking: options?.preserveThinking,
 		preserveTextSignatures: options?.preserveTextSignatures,
@@ -610,7 +618,9 @@ export function convertResponsesMessages<TApi extends Api>(
 				}
 			}
 			if (output.length === 0) continue;
-			messages.push(...output.map((item) => withContextProvenance(item, msg, options?.sealContextProvenance)));
+			const provenance = getContextProvenance(msg);
+			const source = provenance && assistantSources.get(provenance);
+			messages.push(...output.map((item) => withContextProvenance(item, source, options?.sealContextProvenance)));
 		} else if (msg.role === "toolResult") {
 			const [callId, itemIdRaw] = msg.toolCallId.split("|");
 			// Function outputs allow text, image and file only. Keep the call paired,

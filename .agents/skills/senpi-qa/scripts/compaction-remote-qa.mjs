@@ -87,7 +87,8 @@ function startMockServer() {
 			} catch {
 				body = { unparseable: raw.slice(0, 200) };
 			}
-			const url = req.url ?? "";
+			// Match the endpoint, not SDK query parameters such as /v1/messages?beta=true.
+			const url = new URL(req.url ?? "/", "http://localhost").pathname;
 			requests.push({ method: req.method, url, body });
 			if (url.endsWith("/messages")) return writeAnthropicSse(res, CLAUDE_TEXT, body.model ?? "mock-claude");
 			if (url.endsWith("/responses/compact")) {
@@ -248,6 +249,9 @@ async function selfTest(evidenceSlug) {
 		await client.send({ type: "set_model", provider: "anthropic", modelId: "mock-claude" });
 		await prompt("Turn one: lay out the plan.");
 		await client.waitForEvent((e) => e.type === "agent_end");
+		checks.ok("first provider completed the mixed-history turn", client.events.some(
+			(e) => e.type === "message_end" && e.message?.role === "assistant" && e.message.stopReason === "stop",
+		));
 
 		await client.send({ type: "set_model", provider: "openai", modelId: "mock-gpt" });
 		await prompt("Turn two: keep going.");

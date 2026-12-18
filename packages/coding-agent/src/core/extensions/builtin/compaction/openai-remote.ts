@@ -42,6 +42,7 @@ import {
 	openAiRemoteCompactionEndpointUrl,
 	openAiRemoteCompactionIdentity,
 	openAiRemoteCompactionOrigin,
+	remoteRequestModel,
 } from "./openai-remote-model.ts";
 import {
 	attemptOpenAiResponsesV2Compaction,
@@ -55,7 +56,7 @@ import {
 	type RemoteCompactionTimeoutNextStep,
 	runWithRemoteTimeout,
 } from "./openai-remote-timeout.ts";
-import { leadingPromptMessages, MISSING_REMOTE_REPLAY_ORIGIN_REASON } from "./openai-remote-replay.ts";
+import { leadingPromptMessages, MISSING_REMOTE_REPLAY_ORIGIN_REASON, priorCheckpointReplay } from "./openai-remote-replay.ts";
 
 export type {
 	OpenAiRemoteCompactionDetails,
@@ -88,6 +89,8 @@ type OpenAiCompactedResponse = {
 import type { OpenAiResponsesStreamRunner, SpeculativeJobSettlement } from "./openai-remote-dependencies.ts";
 
 export type OpenAiRemoteCompactionDependencies = SpeculativeJobSettlement & {
+	/** A speculative request must not purchase a second transport on failure. */
+	readonly speculative?: boolean;
 	fetch?: typeof fetch;
 	now?: () => number;
 	remoteTimeoutMs?: number;
@@ -108,6 +111,7 @@ type OpenAiRemoteCompactionContext = {
 					headers?: ProviderHeaders;
 					extraBody?: Record<string, unknown>;
 					baseUrl?: string;
+					siwc?: true;
 					upstreamModelId?: string;
 					serviceTier?: ServiceTier;
 			  }
@@ -586,16 +590,12 @@ export async function runOpenAiRemoteCompaction(
 		return undefined;
 	}
 
-	const requestModel: OpenAiRemoteCompactionModel =
-		auth.upstreamModelId || auth.baseUrl
-			? {
-					...model,
-					...(auth.upstreamModelId ? { id: auth.upstreamModelId } : {}),
-					...(auth.baseUrl ? { baseUrl: auth.baseUrl } : {}),
-				}
-			: model;
+	const requestModel = remoteRequestModel(model, auth);
 	const serviceTier = ctx.serviceTier ?? auth.serviceTier;
-	const providerRequest = await ctx.prepareProviderRequest?.(buildSessionContext(event.branchEntries).messages);
+	const prior = priorCheckpointReplay(requestModel, event.branchEntries);
+	const messages = buildSessionContext(event.branchEntries).messages;
+	const marked = prior?.mark(messages) ?? messages;
+	const providerRequest = await ctx.prepareProviderRequest?.(marked);
 	const request = createOpenAiRemoteCompactionRequest({
 		model: requestModel,
 		systemPrompt: ctx.getSystemPrompt(),
@@ -673,6 +673,22 @@ export async function runOpenAiRemoteCompaction(
 		return undefined;
 	}
 
+	if (prior) {
+		const replayed = prior.replay(providerRequest?.messages ?? marked, origin);
+		if (!isOpenAiCompactBody(replayed)) {
+			emit?.({
+				version: 1,
+				action: "remote_fallback",
+				route: "builtin.compaction.openai_remote",
+				requestId: event.requestId,
+				modelId: requestModel.id,
+				reason: "unproven-prior-checkpoint",
+			});
+			return undefined;
+		}
+		request.body.input = replayed.input;
+		request.inputItemCount = replayed.input.length;
+	}
 	const siwc = requestModel.api === "openai-responses" && requestModel.compat?.siwc === true;
 	if (supportsOpenAiResponsesRemoteCompactionV2(requestModel)) {
 		// The v2 beta header is request-local, so the checkpoint keeps the origin every later
@@ -705,8 +721,9 @@ export async function runOpenAiRemoteCompaction(
 							: "compact-endpoint",
 				),
 		});
-		if (result || requestModel.api === "openai-codex-responses") return result;
+		if (result || dependencies.speculative || requestModel.api === "openai-codex-responses") return result;
 	}
+	if (dependencies.speculative) return undefined;
 
 	// SIWC permits only streaming /responses; unavailable v2 falls back to the local summary.
 	if (siwc) {
