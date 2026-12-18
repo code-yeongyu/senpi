@@ -1324,6 +1324,7 @@ export class SessionManager {
 	private readonly projectionWarningListeners = new Set<(warning: ProjectionWarning) => void>();
 	private flushed: boolean = false;
 	private headerWrite: Promise<void> | undefined;
+	private blobsReleased: Promise<void> = Promise.resolve();
 	// Appends handed to run after this process's own asynchronous transcript writer (oh-my-openagent#17070).
 	private deferredAppends: DeferredAppends | undefined;
 	// The file persistHeaderNow() created in this process; only it may be discarded on close (senpi#3263).
@@ -2994,7 +2995,16 @@ export class SessionManager {
 		this.liveReaders.clear();
 		this.transcriptFile.reset();
 		unregisterSessionWriter(this);
+		// A spill still writing could recreate the directory after it is removed here: stop it, remove now, and
+		// remove again once it has settled, so the session's directory is final when whenBlobsReleased() resolves.
+		this.residentStore.stopSpills();
 		this._releaseBlobsDirUnlessShared();
+		this.blobsReleased = this.residentStore.whenSpillsSettled().then(() => this._releaseBlobsDirUnlessShared());
+	}
+
+	/** Resolves after dispose() once no resident spill can write into this session's blob directory any more. */
+	whenBlobsReleased(): Promise<void> {
+		return this.blobsReleased;
 	}
 
 	/**
