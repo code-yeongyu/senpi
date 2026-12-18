@@ -47,9 +47,10 @@ async function fakeHost(answer: (request: Request) => Record<string, unknown>) {
 }
 
 describe("senpi#3811 RpcClient run controls", () => {
-	it("sends pause_for_run, resume_for_run and hold_input with their fields and returns the answers", async () => {
+	it("sends pause_for_run, resume_for_run, cancel_for_run and hold_input with their fields and returns the answers", async () => {
 		const { client, requests } = await fakeHost((request) => {
 			if (request.type === "pause_for_run") return { success: true, data: { held: true, childSeq: 4 } };
+			if (request.type === "cancel_for_run") return { success: true, data: { released: false, reason: "not_held" } };
 			if (request.type === "resume_for_run") return { success: true, data: { released: true, turnId: "7" } };
 			return { success: true, data: { entryId: "e1", duplicate: false } };
 		});
@@ -70,6 +71,10 @@ describe("senpi#3811 RpcClient run controls", () => {
 			childSeqCutoff: 4,
 		});
 
+		expect(await client.cancelForRun({ parentSessionId: "p", parentPauseSeq: 2, runRef })).toEqual({
+			released: false,
+			reason: "not_held",
+		});
 		expect(paused).toEqual({ held: true, childSeq: 4 });
 		expect(held).toEqual({ entryId: "e1", duplicate: false });
 		expect(resumed).toEqual({ released: true, turnId: "7" });
@@ -84,6 +89,7 @@ describe("senpi#3811 RpcClient run controls", () => {
 				origin: "human",
 			},
 			{ type: "resume_for_run", parentSessionId: "p", parentPauseSeq: 2, resumeId: "rs-1", childSeqCutoff: 4 },
+			{ type: "cancel_for_run", parentSessionId: "p", parentPauseSeq: 2, runRef },
 		]);
 	});
 

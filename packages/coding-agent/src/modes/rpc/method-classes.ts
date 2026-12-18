@@ -253,6 +253,7 @@ export const RPC_METHOD_CLASS = {
 	set_retry_fallback: "drive",
 	realtime: "drive",
 	pause_for_run: "drive",
+	cancel_for_run: "drive",
 	resume_for_run: "drive",
 	wake: "drive",
 	// the engine writes its own fixed delivery entry: no role=user, input event, command or template expansion (senpi#6233)

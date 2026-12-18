@@ -73,6 +73,7 @@ export const RPC_METHOD_EFFECT = {
 	set_retry_fallback: "other",
 	realtime: "other",
 	pause_for_run: "other",
+	cancel_for_run: "other",
 	resume_for_run: "other",
 	wake: "new_work",
 	admit_external_message: "new_work",

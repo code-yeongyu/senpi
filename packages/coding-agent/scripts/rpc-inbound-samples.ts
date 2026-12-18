@@ -103,6 +103,12 @@ export const RPC_INBOUND_SAMPLES = {
 		parentPauseSeq: 1,
 		runRef: { kind: "task", id: SAMPLE_ID },
 	},
+	cancel_for_run: {
+		type: "cancel_for_run",
+		parentSessionId: SAMPLE_ID,
+		parentPauseSeq: 1,
+		runRef: { kind: "task", id: SAMPLE_ID },
+	},
 	resume_for_run: {
 		type: "resume_for_run",
 		parentSessionId: SAMPLE_ID,
