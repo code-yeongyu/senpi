@@ -37,5 +37,4 @@ it.each(["in-process", "worker"] as const)(
 			await host.dispose();
 		}
 	},
-	60_000,
 );
