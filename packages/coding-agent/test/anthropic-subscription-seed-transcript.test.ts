@@ -38,7 +38,7 @@ const usage: AssistantMessage["usage"] = {
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
-function threeTurnHistory(): Context {
+function threeTurnHistory(modelId = model.id): Context {
 	return {
 		systemPrompt: "system prompt is not part of the transcript",
 		messages: [
@@ -76,7 +76,7 @@ function threeTurnHistory(): Context {
 				],
 				api: "claude-sdk-oauth",
 				provider: "anthropic-subscription",
-				model: "claude-sonnet-4-6",
+				model: modelId,
 				usage,
 				stopReason: "stop",
 				timestamp: 1_790_000_003_000,
@@ -112,17 +112,22 @@ describe("anthropic-subscription seeded Claude Code transcript", () => {
 		rmSync(root, { recursive: true, force: true });
 	});
 
-	async function seedAndRead(cwd: string) {
-		const seed = buildSeedTranscript(threeTurnHistory(), { sessionId: SESSION_ID, cwd, model, cacheTtl: "1h" });
+	async function seedAndRead(cwd: string, id = model.id) {
+		const seed = buildSeedTranscript(threeTurnHistory(id), {
+			sessionId: SESSION_ID,
+			cwd,
+			model: { ...model, id, name: id },
+			cacheTtl: "1h",
+		});
 		const path = writeSeedTranscript(configDir, cwd, seed.entries);
 		const messages = await getSessionMessages(SESSION_ID, { dir: cwd });
 		return { seed, path, messages };
 	}
 
-	it("writes the history before the final user message as native frames the SDK reads back in order", async () => {
+	it.each([model.id, "opus", "sonnet", "fable"])("omits foreign thinking in native frames for %s", async (id) => {
 		const cwd = join(root, "work");
 		mkdirSync(cwd);
-		const { seed, path, messages } = await seedAndRead(cwd);
+		const { seed, path, messages } = await seedAndRead(cwd, id);
 
 		expect(path).toBe(claudeTranscriptPath(configDir, cwd, SESSION_ID));
 		expect(statSync(path).mode & 0o777).toBe(0o600);

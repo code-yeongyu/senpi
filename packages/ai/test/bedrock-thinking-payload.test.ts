@@ -3,6 +3,7 @@ import { type BedrockOptions, stream as streamBedrock } from "../src/api/bedrock
 import { getModel, normalizeContext } from "../src/compat.ts";
 import type { AssistantMessage, Context, Model } from "../src/types.ts";
 import { hasBedrockCredentials } from "./bedrock-utils.ts";
+import { catalogModel } from "./catalog-model.ts";
 
 interface BedrockThinkingPayload {
 	messages?: Array<{ role?: string; content?: Array<Record<string, unknown>> }>;
@@ -186,14 +187,16 @@ describe("Bedrock thinking payload", () => {
 		id: "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/my-profile",
 		name: "prod_claude_sonnet_4_5",
 	};
+	const nova = catalogModel("amazon-bedrock", "bedrock-converse-stream", (m) => m.id.startsWith("amazon.nova-pro"));
+	const withReasoning = [{ text: "prior Bedrock reasoning" }, { text: "previous answer" }];
 	it.each([
 		{ model: opus, expected: [{ text: "previous answer" }] },
 		{ model: profile, expected: [{ text: "previous answer" }] },
-		{
-			model: { ...profile, upstreamModelId: "amazon.nova-pro-v1:0" },
-			expected: [{ text: "prior Bedrock reasoning" }, { text: "previous answer" }],
-		},
-	])("replays history with thinking off for $model.id ($model.upstreamModelId)", async ({ model, expected }) => {
+		{ model: { ...profile, name: "ClaudeSonnet45" }, expected: [{ text: "previous answer" }] },
+		{ model: { ...profile, upstreamModelId: nova.id }, expected: withReasoning },
+		{ model: { ...nova, id: profile.id }, expected: withReasoning },
+		{ model: { ...nova, id: profile.id, name: "production" }, expected: withReasoning },
+	])("replays history with thinking off for $model.name ($model.upstreamModelId)", async ({ model, expected }) => {
 		const previousAssistant: AssistantMessage = {
 			role: "assistant",
 			api: "bedrock-converse-stream",
