@@ -1,3 +1,77 @@
+## 2026-12-18 - The foreign and stall refusals follow what the serving probe saw (senpi#8911)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-ensure-unanswered.ts`: for a generation this ensure does not manage, `refuseIfForeignHeld` runs first while the serving probe saw something accept, and `refuseIfStalled` runs first only when it saw nothing (`absent`).
+
+### Why
+
+- #8906 checked stall evidence first in every case, so a frozen child behind a live supervisor was refused as `host_stalled` instead of `foreign_writer`. Only the `absent` case, which #8905 changed, needs the stall evidence named first.
+
+### Why an extension could not handle it
+
+- The ensure's refusal order lives in the RPC host code.
+
+### Expected merge conflict zones
+
+- LOW: the refusal calls in `settleUnansweredGeneration`.
+
+## 2026-12-18 - ensureHost elects a dropped pointer before reading the registration (oh-my-openagent#14251)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-ensure.ts`: `ensureHostLocked` calls `electPointer` under the ensure lock before reading the registration, as `host stop`, `host handoff` and `host status` already do.
+- `packages/coding-agent/test/suite/rpc-host-ensure-foreign-holder.test.ts`: a registered live host whose pointer was removed is refused `foreign_writer` naming it, not an unnamed `endpoint_occupied`.
+
+### Why
+
+- A live generation whose pointer a prune dropped read as no registration, so every ensure refused its socket as an unnamed `endpoint_occupied` holder forever and the device had no session host.
+
+### Why an extension could not handle it
+
+- The ensure's registration read happens inside the RPC host's ensure path.
+
+### Expected merge conflict zones
+
+- LOW: the top of `ensureHostLocked` in `host-ensure.ts`.
+
+## 2026-12-18 - Fresh stall evidence is named before a foreign writer (senpi#8906)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-ensure-unanswered.ts`: for a generation this ensure does not manage, `refuseIfStalled` runs before `refuseIfForeignHeld`.
+
+### Why
+
+- #8905 made a live listener with a full backlog refuse as `foreign_writer`. A stalled host keeps such a listener, so its fresh stall evidence was reported as a foreign writer instead of `host_stalled`.
+
+### Why an extension could not handle it
+
+- The ensure's refusal order lives in the RPC host code.
+
+### Expected merge conflict zones
+
+- LOW: the two refusal calls in `settleUnansweredGeneration`.
+
+## 2026-12-18 - An ensure refuses a busy foreign host whose listen backlog is full (oh-my-openagent#15634)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-ensure-liveness.ts`: `refuseIfForeignHeld` lets an `absent` serving verdict through only when `socketEntryListenerState` finds no live listener behind the entry; a live one is refused `foreign_writer`.
+- `packages/coding-agent/test/suite/rpc-host-ensure-foreign-holder.test.ts`: a registered host whose event loop is blocked and whose one-slot backlog is full is refused, named and left running.
+
+### Why
+
+- A host too busy to accept fails the serving probe's connect once its backlog is full (EAGAIN on Linux, ECONNREFUSED on macOS), which read as `absent`; a periodic `host ensure` then started a second supervisor for the same socket beside the live one, and both kept their sessions.
+
+### Why an extension could not handle it
+
+- The ensure's start-or-refuse decision is made inside the RPC host's ensure path.
+
+### Expected merge conflict zones
+
+- LOW: `refuseIfForeignHeld` in `host-ensure-liveness.ts`.
+
 ## 2026-12-18 - session_open_here names the hosted session's id (senpi#8900)
 
 ### What changed

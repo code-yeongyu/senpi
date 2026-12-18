@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.18-5] - 2026-12-18
 
 ### Breaking Changes
 
@@ -9,6 +9,12 @@
 ### Changed
 
 ### Fixed
+
+- `host ensure` no longer starts a second host beside a busy one whose listen backlog is full; it refuses `foreign_writer` naming the holder ([#8905](https://github.com/code-yeongyu/senpi/pull/8905))
+- An RPC host that is stalled with a busy listener is refused as `host_stalled` again instead of `foreign_writer` ([#8906](https://github.com/code-yeongyu/senpi/pull/8906))
+- `host ensure` finds a live host whose registration pointer was dropped, instead of refusing its socket as an unnamed `endpoint_occupied` ([#8908](https://github.com/code-yeongyu/senpi/pull/8908))
+- A session's resident-blob directory is no longer recreated by an idle memory release after the session was disposed ([#8910](https://github.com/code-yeongyu/senpi/pull/8910))
+- An ensure against a silent foreign host whose supervisor still accepts is refused as `foreign_writer` again, not `host_stalled` ([#8911](https://github.com/code-yeongyu/senpi/pull/8911))
 
 ### Removed
 

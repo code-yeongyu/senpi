@@ -1,3 +1,23 @@
+## 2026-12-18 - A disposed session's blob directory stays removed (senpi#8910)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-resident-store.ts`: `ResidentStringStore` tracks its asynchronous spills; `stopSpills()` ends them at their next step and `whenSpillsSettled()` resolves once none is writing.
+- `packages/coding-agent/src/core/session-manager.ts`: `dispose()` stops spills, removes the blob directory, and removes it again once they settle; `whenBlobsReleased()` resolves after that.
+- `packages/coding-agent/src/core/agent-session.ts`: `dispose()` adds `whenBlobsReleased()` to `whenToolChildClosed()`.
+
+### Why
+
+- An idle release's untracked spill could recreate the blob directory and write blobs after `dispose()` removed it, so a disposer that then removed or moved the session tree found it still being written.
+
+### Why an extension could not handle it
+
+- The resident store and session disposal are core session-manager state.
+
+### Expected merge conflict zones
+
+- LOW: `SessionManager.dispose()`, `AgentSession.dispose()` around `sessionManager.dispose()`, and `spillResidentAsync`.
+
 ## 2026-12-18 - Only a session manager's own transcript writer defers its appends (oh-my-openagent#17070)
 
 ### What changed
