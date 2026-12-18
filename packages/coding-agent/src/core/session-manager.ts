@@ -32,7 +32,7 @@ import { basename, dirname, join, resolve } from "path";
 import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
 import { normalizePath, resolvePath } from "../utils/paths.ts";
-import { EventLoopSlicer, mapInSlices } from "./event-loop-slicer.ts";
+import { EventLoopSlicer, mapInSlices, runSync } from "./event-loop-slicer.ts";
 import { refusedTurnIndexes } from "./policy-refusal-exchange.ts";
 import { projectRetainedMessages } from "./extensions/builtin/compaction/retained-message-projection.ts";
 import { resolveMovedPath } from "./extensions/builtin/moved-path-guard/resolve.ts";
@@ -1390,7 +1390,12 @@ export class SessionManager {
 		generation: () => this.historyGeneration,
 		count: () => this.fullEntryCount,
 		appendedSince: (count) => this._appendedSince(count),
-		readAll: (count, signal) => this._streamEntries(this._historySnapshot(undefined, count, false), signal),
+		readAll: (count, signal, scope) => {
+			const snapshot =
+				scope && "entries" in scope ? async () => scope.entries : this._historySnapshot(scope?.branch, count, false);
+			// Only a complete reduction owns its progress through the file. Public iterators and selections stay exact.
+			return this._streamEntries(snapshot, signal, scope === undefined);
+		},
 	});
 	// The mirror's entries without its header, token-bearing; rebuilt after a mutation.
 	private compactEntriesCache: { mutation: number; entries: SessionEntry[] } | null = null;
@@ -1400,6 +1405,8 @@ export class SessionManager {
 	private pagedHistory: TokenHistory | null = null;
 	// Monotonic counter bumped by every mutator; the token-bearing entry list is keyed on it.
 	private mutationCount = 0;
+	/** An awaited branch can supply a compaction only on the manager and revision it came from. No body is held. */
+	private readonly compactionRevisions = new WeakMap<SessionEntry[], number>();
 	private sessionNameCache: string | undefined = undefined;
 	// The newest `session_archived` entry naming this session (senpi#6677), kept like the usage totals: a trimmed
 	// mirror cannot recompute it, so `_buildIndex` leaves it alone while the mirror is trimmed.
@@ -1505,11 +1512,11 @@ export class SessionManager {
 		const existingFile = this._beginSessionFile(path, entries, newSessionOptions);
 		if (existingFile === undefined) return;
 		this._captureTranscriptBase(loadedFileIdentities.get(entries), entries);
-		if (!this._adoptFileEntries(existingFile, entries, newSessionOptions)) return;
+		if (!runSync(this._adoptFileEntries(existingFile, entries, newSessionOptions))) return;
 		this._adoptPages(entries);
-		const loadedHistory = this._retainLoadedTail();
+		const loadedHistory = runSync(this._retainLoadedTail());
 		this.fileEntries = this.fileEntries.map((entry) => this._resident(entry));
-		this._completeFileLoad(loadedHistory);
+		runSync(this._completeFileLoad(loadedHistory));
 	}
 
 	/** A loaded entry as the mirror keeps it: a skeleton holds no content to externalize, and stays the same object. */
@@ -1526,7 +1533,7 @@ export class SessionManager {
 
 	/**
 	 * `_setSessionFile` for a host that shares its event loop: the same steps, with the
-	 * transcript-sized parse and externalize run in slices that yield (senpi#3518).
+	 * parse, compaction window, externalization and indexing sharing one slice budget (senpi#3518, #3581).
 	 */
 	private async _setSessionFileAsync(
 		sessionFile: string,
@@ -1541,11 +1548,11 @@ export class SessionManager {
 		const existingFile = this._beginSessionFile(path, entries, newSessionOptions);
 		if (existingFile === undefined) return;
 		this._captureTranscriptBase(loadedFileIdentities.get(entries), entries);
-		if (!this._adoptFileEntries(existingFile, entries, newSessionOptions)) return;
+		if (!(await slicer.run(this._adoptFileEntries(existingFile, entries, newSessionOptions, slicer)))) return;
 		this._adoptPages(entries);
-		const loadedHistory = this._retainLoadedTail();
+		const loadedHistory = await slicer.run(this._retainLoadedTail(slicer));
 		this.fileEntries = await mapInSlices(this.fileEntries, (entry) => this._resident(entry), slicer);
-		this._completeFileLoad(loadedHistory);
+		await slicer.run(this._completeFileLoad(loadedHistory, slicer));
 		await this.transcriptFile.ready;
 	}
 
@@ -1601,11 +1608,12 @@ export class SessionManager {
 	}
 
 	/** Takes the loaded entries as this session's history; false when an empty file was initialized instead. */
-	private _adoptFileEntries(
+	private *_adoptFileEntries(
 		sessionFile: string,
 		entries: FileEntry[],
 		newSessionOptions?: NewSessionOptions,
-	): boolean {
+		slicer?: EventLoopSlicer,
+	): Generator<void, boolean> {
 		// If file was empty, initialize it with a valid session header. If it was
 		// non-empty but did not parse as a pi session, fail without modifying it.
 		if (entries.length === 0) {
@@ -1627,7 +1635,7 @@ export class SessionManager {
 				? migrationFingerprint(entries)
 				: undefined;
 		this.fileEntries = entries;
-		this.callKeys.adopt(entries);
+		yield* this.callKeys.adopt(entries, slicer);
 
 		this.sessionId = header.id;
 		// Blobs left under this id by a process that is gone are a disposable cache:
@@ -1649,8 +1657,8 @@ export class SessionManager {
 	}
 
 	/** Indexes the externalized entries; the file is the session's flushed authority from here on. */
-	private _completeFileLoad(loadedHistory: SessionEntry[] | undefined): void {
-		this._buildIndex();
+	private *_completeFileLoad(loadedHistory: SessionEntry[] | undefined, slicer?: EventLoopSlicer): Generator<void> {
+		yield* this._buildIndex(slicer);
 		// Bringing an entry back into the mirror reloads the same history: folds over it stay valid.
 		if (!this.loadingFullMirror) this.historyGeneration++;
 		// A load that paged nothing (a file below the current version, migrated in memory) keeps the history it parsed for
@@ -1660,7 +1668,7 @@ export class SessionManager {
 			loadedHistory === undefined
 				? null
 				: { source: this.fileEntries, length: this.fileEntries.length, entries: loadedHistory, pages: this.pages };
-		this._seedLoadFolds(loadedHistory);
+		yield* this._seedLoadFolds(loadedHistory, slicer);
 		this.mutationCount++;
 		this.flushed = true;
 		this.ownedHeaderFile = undefined;
@@ -1671,7 +1679,7 @@ export class SessionManager {
 	 * bodies as it was read; a load that paged nothing holds its bodies, so a trimmed one is folded from what it parsed and
 	 * an untrimmed one is folded from the mirror on its first peek.
 	 */
-	private _seedLoadFolds(loadedHistory: SessionEntry[] | undefined): void {
+	private *_seedLoadFolds(loadedHistory: SessionEntry[] | undefined, slicer?: EventLoopSlicer): Generator<void> {
 		const generation = this.historyGeneration;
 		const count = this.fullEntryCount;
 		if (this.pages?.paging) {
@@ -1680,7 +1688,10 @@ export class SessionManager {
 		}
 		if (loadedHistory === undefined) return;
 		const folds = new LoadFolds();
-		for (const entry of loadedHistory) folds.add(entry);
+		for (const entry of loadedHistory) {
+			if (slicer?.due) yield;
+			folds.add(entry);
+		}
 		folds.seed(this.historyReductions, generation, count);
 	}
 
@@ -1760,7 +1771,7 @@ export class SessionManager {
 		// Ingested entries load like a file's: their persisted call keys go to the side table (RULING-127 (c)).
 		if (header) {
 			this.fileEntries = entries;
-			this.callKeys.adopt(entries);
+			runSync(this.callKeys.adopt(entries));
 			this.sessionId = header.id;
 
 			if (migrateToCurrentVersion(this.fileEntries)) {
@@ -1768,14 +1779,14 @@ export class SessionManager {
 			}
 		} else {
 			this.newSession(options);
-			this.callKeys.adopt(entries);
+			runSync(this.callKeys.adopt(entries));
 			this.fileEntries = this.fileEntries.concat(entries);
 		}
 
 		// Ingested entries join the same resident-string store as file-loaded ones, so large
 		// payloads stay out-of-line and every reader materializes through the one path.
 		this.fileEntries = this.fileEntries.map((entry) => this.residentStore.externalize(entry));
-		this._buildIndex();
+		runSync(this._buildIndex());
 		this.historyGeneration++;
 		this.mutationCount++;
 	}
@@ -1786,29 +1797,32 @@ export class SessionManager {
 	 * cannot recompute them, so `_buildIndex` leaves them alone while the mirror is trimmed. Returns the
 	 * full history of a file it trimmed that paged nothing, undefined otherwise.
 	 */
-	private _retainLoadedTail(): SessionEntry[] | undefined {
+	private *_retainLoadedTail(slicer?: EventLoopSlicer): Generator<void, SessionEntry[] | undefined> {
 		if (!this.persist || this.loadingFullMirror) return undefined;
-		const tail = planLoadedTail(this.fileEntries);
+		const tail = yield* planLoadedTail(this.fileEntries, this.pages?.folds, slicer);
 		if (tail === undefined) return undefined;
-		const history = this.fileEntries.filter((entry): entry is SessionEntry => entry.type !== "session");
+		const history: SessionEntry[] | undefined = this.pages?.paging ? undefined : [];
 		this.usageTotals = emptyUsageTotals();
-		this.fullEntryCount = history.length;
+		this.fullEntryCount = 0;
 		this.archivedCache = false;
 		this.settledCache = NOT_SETTLED;
-		for (const entry of history) {
+		for (const entry of this.fileEntries) {
+			if (slicer?.indexDue) yield;
+			if (entry.type === "session") continue;
+			history?.push(entry);
+			this.fullEntryCount++;
 			this._accumulateUsage(entry);
 			this._noteSessionFlags(entry);
 		}
-		this.trimmedIds.addAll(tail.trimmedIds);
-		this.callKeys.forget(tail.trimmedIds);
+		yield* this.trimmedIds.addAll(tail.trimmedIds, slicer);
+		yield* this.callKeys.forget(tail.trimmedIds, slicer);
 		this.mirrorTrimmed = true;
 		this.fileEntries = tail.retained;
-		this.verbatimFromCount = history.length - tail.windowLength;
-		// Entries outside the window are read only through a whole-history read, which reads them from the file.
-		return this.pages?.paging ? undefined : history;
+		this.verbatimFromCount = this.fullEntryCount - tail.windowLength;
+		return history;
 	}
 
-	private _buildIndex(): void {
+	private *_buildIndex(slicer?: EventLoopSlicer): Generator<void> {
 		if (!this.mirrorTrimmed) this.verbatimFromCount = 0;
 		this.entryOrdersById.clear();
 		this.messageEntryPositions = new WeakMap();
@@ -1824,6 +1838,7 @@ export class SessionManager {
 		}
 		let fullEntryCount = 0;
 		for (const [order, entry] of this.fileEntries.entries()) {
+			if (slicer?.indexDue) yield;
 			if (entry.type === "session") continue;
 			fullEntryCount++;
 			this.entryOrdersById.set(entry.id, order);
@@ -2939,7 +2954,8 @@ export class SessionManager {
 	/**
 	 * Append a compaction summary as child of current leaf, then advance leaf. Returns entry id. `replyLanguage` is the
 	 * reply language the caller read from the context the compaction replaces (`compactionReplyLanguageFields` over an
-	 * awaited read, omo#11527); the append itself reads no history, so it does no file I/O on the caller's thread.
+	 * awaited read, omo#11527). Engine callers pass that read as `source` so pinning the brief needs no file I/O.
+	 * A direct synchronous caller without a current source still resolves a paged brief from the file.
 	 */
 	appendCompaction<T = unknown>(
 		summary: string,
@@ -2949,14 +2965,18 @@ export class SessionManager {
 		fromHook?: boolean,
 		usage?: Usage,
 		replyLanguage?: CompactionReplyLanguageFields,
+		source?: SessionEntry[],
 	): string {
 		const timestamp = new Date().toISOString();
-		const from = this._structuralProjection();
+		const current = source && this.compactionRevisions.get(source) === this.mutationCount ? source : undefined;
+		const from = current
+			? projectSession(current, this.leafId, undefined, current).projection
+			: this._structuralProjection();
 		// System prompts are never paged (senpi#3968), so the store resolves every token they hold.
 		const systemMessage = getCurrentSystemMessage(
 			from.messages.map((message) => (message.role === "system" ? this.residentStore.materialize(message) : message)),
 		);
-		const firstUserMessage = this._briefBeforeKeptWindow(firstKeptEntryId);
+		const firstUserMessage = this._briefBeforeKeptWindow(firstKeptEntryId, from, current);
 		const id = generateId(this.idsInUse);
 		const entry: CompactionEntry<T> = {
 			type: "compaction",
@@ -3026,17 +3046,22 @@ export class SessionManager {
 
 	/**
 	 * The brief a compaction keeping `firstKeptEntryId` onward must pin (oh-my-openagent#9570): the one an earlier
-	 * compaction pinned, or the first user message when the new kept window starts after it. Resolved from the
-	 * entry's line, since a loaded entry is only a skeleton.
+	 * compaction pinned, or the first user message when the new kept window starts after it. The projection decides
+	 * eligibility, but the pin always uses its source entry, even if the projected text has been edited.
 	 */
-	private _briefBeforeKeptWindow(firstKeptEntryId: string | null): SessionBrief | undefined {
-		const path = this._structuralBranch();
-		const located = findSessionBrief(this._structuralProjection().entries);
+	private _briefBeforeKeptWindow(
+		firstKeptEntryId: string | null,
+		from: SessionProjection,
+		entries: readonly SessionEntry[] | undefined,
+	): SessionBrief | undefined {
+		const located = findSessionBrief(from.entries);
 		if (!located) return undefined;
 		if (located.holder.type === "message" && firstKeptEntryId !== null) {
+			const path = entries ?? this._structuralBranch();
 			const keptIndex = path.findIndex((entry) => entry.id === firstKeptEntryId);
 			if (keptIndex >= 0 && path.findIndex((entry) => entry.id === located.holder.id) >= keptIndex) return undefined;
 		}
+		if (entries) return located.brief;
 		const [holder] = this._hydrate([located.holder]);
 		const brief =
 			holder.type === "compaction"
@@ -3077,14 +3102,14 @@ export class SessionManager {
 		const trimmed = this.fileEntries.flatMap((entry) =>
 			entry.type !== "session" && !retainedIds.has(entry.id) ? [entry.id] : [],
 		);
-		this.trimmedIds.addAll(trimmed);
-		this.callKeys.forget(trimmed);
+		runSync(this.trimmedIds.addAll(trimmed));
+		runSync(this.callKeys.forget(trimmed));
 		this.residentStore.spillResident();
 		this.mirrorTrimmed = true;
 		this.fileEntries = [header, ...retained]
 			.filter((entry): entry is FileEntry => entry !== undefined)
 			.map((entry) => this._resident(entry));
-		this._buildIndex();
+		runSync(this._buildIndex());
 		this.mutationCount++;
 	}
 
@@ -3331,14 +3356,20 @@ export class SessionManager {
 	 * Walk from entry to root, returning all entries in path order.
 	 * Includes all entry types (messages, compaction, model changes, etc.).
 	 * Use buildSessionContext() to get the resolved messages for the LLM.
+	 * With `forCompaction`, the current branch can be passed to appendCompaction to reuse its materialized bodies.
 	 */
-	async getBranch(fromId?: string, options?: ReadOptions): Promise<SessionEntry[]> {
+	async getBranch(fromId?: string, options?: ReadOptions & { readonly forCompaction?: boolean }): Promise<SessionEntry[]> {
 		// An explicit start the mirror does not hold is looked up in the whole history of a trimmed mirror.
 		if (fromId !== undefined && !this.byId.has(fromId) && this.mirrorTrimmed && this.sessionFile) {
 			return this._fullBranch(fromId, options);
 		}
 		const path = this._pathFrom(fromId ?? this.leafId, this.byId);
-		return this._read(options, (reader) => reader.materialize(path));
+		const read = this._read(options, (reader) => reader.materialize(path));
+		if (!options?.forCompaction || fromId !== undefined) return read;
+		const revision = this.mutationCount;
+		const entries = await read;
+		this.compactionRevisions.set(entries, revision);
+		return entries;
 	}
 
 	/**
@@ -3576,13 +3607,15 @@ export class SessionManager {
 	}
 
 	/**
-	 * Folds the whole history (every branch, append order, like `getEntries()`) without keeping a full-history view
-	 * (senpi#2537): the history is read once per load, one entry at a time, and later calls fold only the entries appended
-	 * since, without IO. For per-turn readers that need the latest or the since-last of something; see `HistoryReducer`
-	 * for the reducer contract.
+	 * Folds every entry in append order without keeping a full-history view (senpi#2537). Later calls on the
+	 * same reducer fold only appended entries. With `branch`, fold the path from the root to that id, including
+	 * entries before compaction, as in `entries({ branch })`. A path read is independent of the append-order
+	 * memo and can read the path again. See `HistoryReducer` for the reducer contract.
 	 */
-	reduceHistory<S>(reducer: HistoryReducer<S>, options?: ReadOptions): Promise<S> {
-		return this.historyReductions.reduce(reducer, options?.signal);
+	reduceHistory<S>(reducer: HistoryReducer<S>, options?: ReadOptions & { readonly branch?: string }): Promise<S> {
+		const { branch, signal } = options ?? {};
+		if (branch === undefined) return this.historyReductions.reduce(reducer, signal);
+		return this.historyReductions.reduceBranch(reducer, branch, signal);
 	}
 
 	/**
@@ -3680,10 +3713,14 @@ export class SessionManager {
 	private async *_streamEntries(
 		snapshot: EntrySnapshot,
 		signal: AbortSignal | undefined,
+		sequential = false,
 	): AsyncGenerator<SessionEntry, void, undefined> {
-		const reader = this._openReader(signal);
+		const reader = this._openReader(signal, sequential);
+		// Several rows can now resolve without a trip through the filesystem. Keep sockets and timers running.
+		const slicer = sequential ? new EventLoopSlicer() : undefined;
 		try {
 			for (const entry of await snapshot(reader)) {
+				if (slicer?.due) await slicer.yield();
 				const [materialized] = await reader.materialize([entry]);
 				if (materialized !== undefined) yield materialized;
 			}
@@ -3703,13 +3740,14 @@ export class SessionManager {
 		}
 	}
 
-	private _openReader(signal: AbortSignal | undefined): SessionBodyReader {
+	private _openReader(signal: AbortSignal | undefined, sequential = false): SessionBodyReader {
 		const sessionFile = this.sessionFile;
 		const pagers = [this.pages, this.pagedHistory?.pages].filter((pages) => pages !== undefined);
 		const reader = new SessionBodyReader(
 			{
 				residentStore: this.residentStore,
 				pagers,
+				sequential,
 				recover: async (ids, readSignal) => {
 					const found = new Map<string, SessionEntry>();
 					if (sessionFile === undefined) return found;
@@ -4001,7 +4039,7 @@ export class SessionManager {
 			this.moveToHomeSessionDir();
 			this.sessionFile = newSessionFile;
 			this.fileEntries = [header, ...branchedEntries.map((entry) => this.residentStore.externalize(entry))];
-			this._buildIndex();
+			runSync(this._buildIndex());
 			this.historyGeneration++;
 			this.mutationCount++;
 
@@ -4037,7 +4075,7 @@ export class SessionManager {
 		this.residentStore.clear();
 		this.fileEntries = [header, ...branchedEntries.map((entry) => this.residentStore.externalize(entry))];
 		this.sessionId = newSessionId;
-		this._buildIndex();
+		runSync(this._buildIndex());
 		this.historyGeneration++;
 		this.mutationCount++;
 		this._journalReplace();

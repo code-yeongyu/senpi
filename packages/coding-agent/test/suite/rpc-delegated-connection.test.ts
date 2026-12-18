@@ -51,7 +51,8 @@ import {
 // senpi#7107 adds one observe command, read_extension_state, which moves the digest.
 // senpi#7862 adds one observe command, list_background, which moves the digest.
 // senpi#8834 adds realtime (drive); the shared host refuses this stdio-only command.
-const DIGEST_ON_BASE = "d9d87f7763dec19dcb56b7c5903e959897d6e3253b380d994ca376d12eac5907";
+// senpi#8949 adds cancel_for_run (drive).
+const DIGEST_ON_BASE = "28cb7c915edb654e82710ceca0eed27bc0b2eee6271e3ea9cf4227338da77573";
 const FORWARDABLE = [
 	"observe",
 	"drive",

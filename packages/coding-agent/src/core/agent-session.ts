@@ -468,7 +468,13 @@ import {
 	type RunBackgroundStopOutcome,
 	type StoppedRunBackgroundJob,
 } from "./run-background-jobs.ts";
-import { type InheritResult, type ReleaseInheritedResult, RunHolds, type RunRef } from "./run-holds.ts";
+import {
+	type CancelInheritedResult,
+	type InheritResult,
+	type ReleaseInheritedResult,
+	type RunHoldOwner,
+	RunHolds,
+} from "./run-holds.ts";
 import { HOST_DRAIN_HOLD_KEY, restartHoldData, restartRelease } from "./host-restart-continuation.ts";
 import { startRunResumeTurn } from "./run-resume-turn.ts";
 import { SecurityNoticeSnapshot } from "./security-notices.ts";
@@ -2427,7 +2433,9 @@ export class AgentSession {
 			(message) => this._extensionRunner.getUIContext().notify(message, "info"),
 			(event) => {
 				this._emit(event);
-				if (event.type === "session_paused" || event.type === "session_resumed") this._emitHoldChanged(event);
+				// A cancelled child must not propagate a resume to its own dependants.
+				if (event.type === "session_paused" || (event.type === "session_resumed" && event.cause !== "run_cancelled"))
+					this._emitHoldChanged(event);
 			},
 		);
 		this._engineTurnInput = new EngineTurnInput(this._engineTurnHold);
@@ -3336,8 +3344,9 @@ export class AgentSession {
 					entryId = manager.appendContextEdit(draft.targetId, draft.replacement);
 					break;
 				case "compaction": {
-					const replaced = await manager.buildSessionProjection();
-					const tokensBefore = estimateProjectedContextTokens(replaced, await manager.getBranch()).tokens;
+					const source = await manager.getBranch(undefined, { forCompaction: true });
+					const replaced = buildSessionProjection(source, manager.getLeafId());
+					const tokensBefore = estimateProjectedContextTokens(replaced, source).tokens;
 					entryId = manager.appendCompaction(
 						draft.summary,
 						draft.firstKeptEntryId,
@@ -3346,6 +3355,7 @@ export class AgentSession {
 						true,
 						draft.usage,
 						compactionReplyLanguageFields(replaced.messages),
+						source,
 					);
 					break;
 				}
@@ -9413,13 +9423,16 @@ export class AgentSession {
 	}
 
 	/** A parent's Stop reaching this child (senpi#3811): hold every automatic turn until the parent's run Resume. */
-	async pauseForRun(owner: {
-		parentSessionId: string;
-		parentPauseSeq: number;
-		runRef: RunRef;
-	}): Promise<InheritResult> {
+	async pauseForRun(owner: RunHoldOwner): Promise<InheritResult> {
 		const result = this._runHolds.inherit(owner);
 		if ("childSeq" in result) await this.abort();
+		return result;
+	}
+
+	/** Retire a cancelled run's inherited hold without starting a turn or delivering its pending notices. */
+	async cancelForRun(owner: RunHoldOwner): Promise<CancelInheritedResult> {
+		const result = this._runHolds.cancelInherited(owner);
+		if (result.released && this.paused) this.refreshLifecycle();
 		return result;
 	}
 
@@ -10887,9 +10900,10 @@ export class AgentSession {
 		const projection = this._projectSwitchFit(model, tokenScale);
 		if (projection.usable || projection.verdict !== "fits-after-compaction")
 			return charged(projection.liveContextTokens);
-		const plan = planResumeSlice({ entries: await this.sessionManager.getBranch(), projection, tokenScale });
+		const source = await this.sessionManager.getBranch(undefined, { forCompaction: true });
+		const plan = planResumeSlice({ entries: source, projection, tokenScale });
 		if (!plan) return charged(projection.liveContextTokens);
-		await this.applyResumeSlice(plan);
+		await this.applyResumeSlice(plan, source);
 		return charged(this._projectSwitchFit(model, tokenScale).liveContextTokens);
 	}
 
@@ -11037,9 +11051,10 @@ export class AgentSession {
 		const tokenScale = this._pendingSwitchTokenScale;
 		let projection = this._projectSwitchFit(pending.model, tokenScale);
 		if (!projection.usable) {
-			const plan = planResumeSlice({ entries: await this.sessionManager.getBranch(), projection, tokenScale });
+			const source = await this.sessionManager.getBranch(undefined, { forCompaction: true });
+			const plan = planResumeSlice({ entries: source, projection, tokenScale });
 			if (plan) {
-				await this.applyResumeSlice(plan);
+				await this.applyResumeSlice(plan, source);
 				projection = this._projectSwitchFit(pending.model, tokenScale);
 			}
 		}
@@ -11112,7 +11127,7 @@ export class AgentSession {
 	}
 
 	/** Reduce an over-window restored context deterministically while the recorded transcript stays intact. */
-	async applyResumeSlice(plan: ResumeSlicePlan): Promise<void> {
+	async applyResumeSlice(plan: ResumeSlicePlan, source?: SessionEntry[]): Promise<void> {
 		// The restored context this slice replaces is the agent's, so its user turns name the reply language.
 		this.sessionManager.appendCompaction(
 			plan.summary,
@@ -11122,6 +11137,7 @@ export class AgentSession {
 			undefined,
 			undefined,
 			compactionReplyLanguageFields(this.agent.state.messages),
+			source,
 		);
 		this.agent.state.messages = (await this.sessionManager.buildSessionContext()).messages;
 		this._resumeSlice = plan;
@@ -12714,13 +12730,13 @@ export class AgentSession {
 				return await this._rejectCompaction(request, requestId, operationId, "would-overflow", false);
 			}
 
-			const replacedBranch = await this.sessionManager.getBranch();
-			const latestConfigurationEffort = replacedBranch.findLast(
+			const source = await this.sessionManager.getBranch(undefined, { forCompaction: true });
+			const latestConfigurationEffort = source.findLast(
 				(entry) => entry.type === "configuration_update",
 			)?.reasoning.effort;
 			// The reply language is read here, off the awaited branch, so the append reads no history (omo#11527).
 			const replyLanguage = compactionReplyLanguageFields(
-				buildSessionProjection(replacedBranch, this.sessionManager.getLeafId()).messages,
+				buildSessionProjection(source, this.sessionManager.getLeafId()).messages,
 			);
 			const compactionEntryId = this.sessionManager.appendCompaction(
 				compactionResult.summary,
@@ -12730,6 +12746,7 @@ export class AgentSession {
 				fromExtension,
 				compactionResult.usage,
 				replyLanguage,
+				source,
 			);
 			const savedEntry = await this.sessionManager.getEntry(compactionEntryId);
 			if (savedEntry?.type !== "compaction") {

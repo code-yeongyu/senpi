@@ -12,6 +12,61 @@
 
 ### Removed
 
+## [2026.12.18-11] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+- RPC state and `host session state` report whether the session is quiet and what work or decisions still block it. ([#8930](https://github.com/code-yeongyu/senpi/pull/8930))
+- RPC listings and session status records can show the Git worktree root and branch. Detached checkouts report only the root. ([#8936](https://github.com/code-yeongyu/senpi/pull/8936))
+
+### Changed
+
+### Fixed
+
+- The subscription tool handoff explains how the host returns the result without asking the model to hide the message. ([#8932](https://github.com/code-yeongyu/senpi/pull/8932))
+- Concurrent calls to ensure the same RPC host no longer block its local lock owner while waiting for SQLite. ([#8935](https://github.com/code-yeongyu/senpi/pull/8935))
+- Reusing an RPC host spends less time scanning large temporary directories, particularly during concurrent launches. ([#8939](https://github.com/code-yeongyu/senpi/pull/8939))
+- Task parents can clear a cancelled child's inherited Stop without starting a turn or releasing the child's own Stop ([#8950](https://github.com/code-yeongyu/senpi/pull/8950)).
+- Reduced the time to reopen large sessions with compact updates enabled by computing recovery fingerprints as the session loads. ([#8956](https://github.com/code-yeongyu/senpi/pull/8956))
+- Keep timers and socket traffic moving while reopening a large compacted session. ([#8958](https://github.com/code-yeongyu/senpi/pull/8958))
+- Fixed interrupted sessions getting held too early after a host restart when earlier resume attempts ended before doing any work. ([#8960](https://github.com/code-yeongyu/senpi/pull/8960))
+- Guard optional `externalAdmission` in `buildRpcSessionState` and align RPC/EQ golden snapshots with `quiescence` from #8930. ([#8962](https://github.com/code-yeongyu/senpi/pull/8962))
+
+### Removed
+
+## [2026.12.18-10] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Opening an over-window session no longer blocks the RPC host to reread the whole transcript for the first user message. ([#8943](https://github.com/code-yeongyu/senpi/pull/8943))
+- Opening sessions with large tool results uses less temporary memory and avoids searching incomplete lines repeatedly. ([#8947](https://github.com/code-yeongyu/senpi/pull/8947))
+- Bash PTYs now default unset `GIT_PAGER` and `PAGER` to `cat` so unattended commands can exit. Explicit settings still apply ([#8948](https://github.com/code-yeongyu/senpi/pull/8948)).
+
+### Removed
+
+## [2026.12.18-9] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Large compacted sessions resume faster by restoring builtin state while the session file is indexed. ([#8934](https://github.com/code-yeongyu/senpi/pull/8934))
+- Opening a session without incoming extension state no longer parses the session file a second time to check for it. ([#8938](https://github.com/code-yeongyu/senpi/pull/8938))
+
+### Removed
+
 ## [2026.12.18-8] - 2026-12-18
 
 ### Breaking Changes

@@ -6,7 +6,7 @@ import { type Static, Type } from "typebox";
 import { detectSupportedImageMimeType, IMAGE_TYPE_SNIFF_BYTES } from "../../utils/image-mime.ts";
 import type { ProcessImageOptions, ProcessImageResult } from "../../utils/image-process.ts";
 import type { ExtensionContext, FilesystemPolicyChecker, ToolDefinition } from "../extensions/types.ts";
-import { decodeUtf8, encodeBase64 } from "./encoding.ts";
+import { encodeBase64 } from "./encoding.ts";
 import {
 	lexicalCanonicalPath,
 	refuseSpecialFile,
@@ -244,7 +244,7 @@ export function createCoreReadToolDefinition(
 							const shaped = await shapeTextRead({
 								path,
 								absolutePath,
-								textContent: decodeUtf8(buffer),
+								bytes: buffer,
 								offset,
 								limit,
 								folder: options.folder,

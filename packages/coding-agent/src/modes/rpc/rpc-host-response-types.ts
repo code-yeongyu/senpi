@@ -182,6 +182,8 @@ export type RpcHostCommandResponse =
 					durableSessionId?: string;
 					sessionPath?: string;
 					cwd: string;
+					worktree?: string;
+					branch?: string;
 					name?: string;
 					status: "opening" | "open" | "closing" | "closed";
 					/** Live client attachments; `0` is a retained session with no client attached. */

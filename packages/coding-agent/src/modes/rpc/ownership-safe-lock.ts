@@ -1,4 +1,5 @@
 import { stat } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 
 export interface OwnershipSafeLockOptions {
 	readonly retries?: {
@@ -41,25 +42,38 @@ async function openLockDatabase(lockPath: string): Promise<LockDatabase> {
 	return { exec: (sql) => database.exec(sql), close: () => database.close() };
 }
 
+// Use the same short-lived connection and attempt budget as SQLite's busy handler,
+// but yield the event loop between attempts so a local holder can finish. Start
+// with a short delay for brief cross-process handoffs, then back off under load.
+async function beginExclusive(database: LockDatabase, deadline: number): Promise<void> {
+	database.exec("PRAGMA busy_timeout = 0;");
+	let waitMs = 1;
+	while (true) {
+		try {
+			database.exec("BEGIN EXCLUSIVE;");
+			return;
+		} catch (error) {
+			const remaining = deadline - Date.now();
+			if (!isBusy(error) || remaining <= 0) throw error;
+			await delay(Math.min(waitMs, remaining));
+			waitMs *= 2;
+		}
+	}
+}
+
 export async function acquireOwnershipSafeLock(
 	lockPath: string,
 	options: OwnershipSafeLockOptions = {},
 ): Promise<() => Promise<void>> {
 	const retries = options.retries ?? DEFAULT_RETRIES;
-	// One cumulative deadline caps the total wait (proper-lockfile's profile
-	// waited ~10s); each SQLite busy wait stays SHORT because it blocks the
-	// event loop synchronously - a long busy_timeout would stop a same-process
-	// holder from ever finishing its critical section - and the async sleep
-	// between attempts yields without adding to the budget (the deadline is the
-	// only limit).
+	// One cumulative deadline bounds the database attempts and the waits between connections.
 	const deadline = Date.now() + retries.retries * retries.maxTimeout;
 	while (true) {
 		await rejectLegacyDirectory(lockPath);
-		const busyMs = Math.max(1, Math.min(retries.maxTimeout, deadline - Date.now()));
 		let database: LockDatabase | undefined;
 		try {
 			database = await openLockDatabase(lockPath);
-			database.exec(`PRAGMA busy_timeout = ${busyMs}; BEGIN EXCLUSIVE;`);
+			await beginExclusive(database, Math.min(deadline, Date.now() + retries.maxTimeout));
 			let released = false;
 			const held = database;
 			return async () => {
@@ -81,9 +95,7 @@ export async function acquireOwnershipSafeLock(
 			// it as the typed legacy error instead of a raw SQLITE_CANTOPEN.
 			await rejectLegacyDirectory(lockPath);
 			if (isBusy(error) && Date.now() < deadline) {
-				await new Promise((resolve) =>
-					setTimeout(resolve, Math.min(retries.minTimeout, Math.max(1, deadline - Date.now()))),
-				);
+				await delay(Math.min(retries.minTimeout, Math.max(1, deadline - Date.now())));
 				continue;
 			}
 			throw error;

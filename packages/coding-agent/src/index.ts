@@ -448,6 +448,7 @@ export type {
 	SpawnedBy,
 	WorkObligations,
 } from "./core/session-lifecycle-types.ts";
+export type { QuiescenceBlocker, SessionQuiescence } from "./core/session-quiescence.ts";
 export {
 	type BranchSummaryEntry,
 	buildContextEntries,

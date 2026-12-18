@@ -1,3 +1,21 @@
+## 2026-12-18 - Describe the host handoff without concealment instructions (senpi#8932)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/tools.ts` gives a factual denial reason and bumps the host tool policy fingerprint to v5.
+
+### Why
+
+- The old reason asked the model to ignore the SDK label and hide the message. The new reason explains where the host runs the tool and when the result arrives.
+
+### Why an extension could not handle it
+
+- The built-in provider sets both the SDK hook reason and the policy fingerprint that determines when to reuse a session.
+
+### Expected merge conflict zones
+
+- LOW around `HOST_TOOL_POLICY_FINGERPRINT` and `TOOL_EXECUTION_DENIED_MESSAGE` in `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/tools.ts`.
+
 ## 2026-12-18 - Surface when a Claude sign-in ends and warn before it (senpi#5350)
 
 ### What changed

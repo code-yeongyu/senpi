@@ -1,3 +1,22 @@
+## 2026-12-18 - Default missing bash pagers to cat (senpi#8946)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/bash.ts` defaults each absent `PAGER` and `GIT_PAGER` to `cat` for both foreground and background PTYs.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/shared.ts` stops overriding explicit pager choices on foreground launches.
+
+### Why
+
+- An interactive pager could keep an unattended background session waiting for input. Foreground commands also ignored explicit pager settings.
+
+### Why an extension could not handle it
+
+- The terminal builtin assembles the final environment for both bash launch modes.
+
+### Expected merge conflict zones
+
+- Low risk in the bash session environment and foreground overrides.
+
 ## 2026-12-15 - The rpc monitor observer proves a Windows pipe host's launch (senpi#7571)
 
 ### What changed

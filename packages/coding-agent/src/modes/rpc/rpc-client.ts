@@ -23,6 +23,7 @@ import { signalSpawnedChild } from "../../utils/child-signal.ts";
 import { DETACH_CONNECTION_CAPABILITY } from "./custom-capability.ts";
 import { ORIGIN_HOST_INSTANCE_FIELD, originHostInstance } from "./host-observe-request.ts";
 import { RpcCommandError } from "./rpc-command-error.ts";
+import type { RpcRunCancellation } from "./rpc-pause-response-types.ts";
 import { type RpcWhenIdle, SESSION_MODEL_APPLY_CAPABILITY } from "./rpc-session-command-types.ts";
 import { handleRpcReply, UnawaitedReplies } from "./rpc-client-replies.ts";
 import {
@@ -491,6 +492,12 @@ export class RpcClient {
 		command: Omit<Extract<RpcCommand, { type: "pause_for_run" }>, "type" | "id">,
 	): Promise<{ held: true; childSeq: number }> {
 		return this.getData<{ held: true; childSeq: number }>(await this.send({ ...command, type: "pause_for_run" }));
+	}
+
+	async cancelForRun(
+		command: Omit<Extract<RpcCommand, { type: "cancel_for_run" }>, "type" | "id">,
+	): Promise<RpcRunCancellation> {
+		return this.getData<RpcRunCancellation>(await this.send({ ...command, type: "cancel_for_run" }));
 	}
 
 	async resumeForRun(command: Omit<Extract<RpcCommand, { type: "resume_for_run" }>, "type" | "id">): Promise<{

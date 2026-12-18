@@ -25,6 +25,7 @@ import {
 } from "./permission-mode.ts";
 import type { CreateAgentSessionResult } from "./sdk.ts";
 import { assertSessionCwdExists } from "./session-cwd.ts";
+import { foldAtLoad, type HistoryReducer } from "./session-history-reduce.ts";
 import type { SessionHolderEndpoint } from "./session-hold-errors.ts";
 import { holdSessionFile, type SessionHold } from "./session-holders.ts";
 import { SessionManager } from "./session-manager.ts";
@@ -633,7 +634,7 @@ export class AgentSessionRuntime {
 		// Held before the current session is torn down: a session being moved fails the switch here.
 		const hold = await holdActiveSession(
 			sessionManager,
-			await wasFlushed(sessionManager),
+			await sessionManager.reduceHistory(hasAssistantReply),
 			this._launchProfile?.holderEndpoint,
 		);
 		time("open", "switch");
@@ -897,14 +898,12 @@ export class AgentSessionRuntime {
 
 // A persisted session is written to disk with its first assistant message, so one that has an
 // assistant message and no file was moved away after it was read.
-// Streamed, and stopped at the first assistant message: `getEntries()` held every body of the session at once on every
-// open (omo#15434).
-async function wasFlushed(sessionManager: SessionManager): Promise<boolean> {
-	for await (const entry of sessionManager.entries()) {
-		if (entry.type === "message" && entry.message.role === "assistant") return true;
-	}
-	return false;
-}
+// The reply may precede the last compaction. Remember its presence while the loader sees the whole file.
+const hasAssistantReply: HistoryReducer<boolean> = {
+	initial: () => false,
+	add: (seen, entry) => seen || (entry.type === "message" && entry.message.role === "assistant"),
+};
+foldAtLoad(hasAssistantReply);
 
 async function holdActiveSession(
 	sessionManager: SessionManager,
@@ -964,7 +963,7 @@ export async function holdRuntimeSession(
 	sessionManager: SessionManager,
 	holderEndpoint?: SessionHolderEndpoint,
 ): Promise<SessionHold | undefined> {
-	return holdActiveSession(sessionManager, await wasFlushed(sessionManager), holderEndpoint);
+	return holdActiveSession(sessionManager, await sessionManager.reduceHistory(hasAssistantReply), holderEndpoint);
 }
 
 export {

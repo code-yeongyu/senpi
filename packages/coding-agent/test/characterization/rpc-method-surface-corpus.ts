@@ -70,6 +70,8 @@ export const TODAY: { readonly [M in RpcCommand["type"]]: string } = {
 	withdraw_held_input: '{"inputId":"$NO"} => no::hold_input_requires_interactive_client',
 	pause_for_run:
 		'{"parentSessionId":"$NO","parentPauseSeq":1,"runRef":{"kind":"task","id":"$NO"}} => no::task_parent_required: only the connection that owns this task child may pause or resume it for a run',
+	cancel_for_run:
+		'{"parentSessionId":"$NO","parentPauseSeq":1,"runRef":{"kind":"task","id":"$NO"}} => no::task_parent_required: only the task parent may cancel its run hold',
 	resume_for_run:
 		'{"parentSessionId":"$NO","parentPauseSeq":1,"resumeId":"$NO","childSeqCutoff":0} => no::task_parent_required: only the connection that owns this task child may pause or resume it for a run',
 	abort_compaction: "ok",
@@ -86,7 +88,7 @@ export const TODAY: { readonly [M in RpcCommand["type"]]: string } = {
 	admit_external_message:
 		'{"deliveryId":"$NO","text":"X14 delivery.","deliverAs":"followUp","whenIdle":"queue"} => ok{kind,queuePosition,turnId}',
 	get_state:
-		"ok{activity,answeredUiRequests,autoCompactionEnabled,contextUsage,cwd,effectivePermissionPreset,effectiveProjectTrust,entries,fastMode,favoriteModels,followUp,followUpMode,holds,isBashRunning,isCompacting,isStreaming,lifecycle,messageCount,model,ordered,pause,paused,pausedHeldInputCount,pausedNoticeCount,pendingDialogs,pendingMessageCount,pendingModelSwitch,pendingQuestions,permissionPreset,permissionPresetSource,permissionPresetStatus,projectTrusted,retryAttempt,runPaused,scopedModels,sessionFile,sessionId,sessionModelThinkingLevels,steering,steeringMode,streamStartTimeoutMs,thinkingLevel,thinkingLevelSource,usageTotals}",
+		"ok{activity,answeredUiRequests,autoCompactionEnabled,contextUsage,cwd,effectivePermissionPreset,effectiveProjectTrust,entries,fastMode,favoriteModels,followUp,followUpMode,holds,isBashRunning,isCompacting,isStreaming,lifecycle,messageCount,model,ordered,pause,paused,pausedHeldInputCount,pausedNoticeCount,pendingDialogs,pendingMessageCount,pendingModelSwitch,pendingQuestions,permissionPreset,permissionPresetSource,permissionPresetStatus,projectTrusted,quiescence,retryAttempt,runPaused,scopedModels,sessionFile,sessionId,sessionModelThinkingLevels,steering,steeringMode,streamStartTimeoutMs,thinkingLevel,thinkingLevelSource,usageTotals}",
 	get_snapshot: '{"tail":0} => ok{entries,history_truncated,markerId,next_before,state}',
 	request_self_settle: "ok{epoch,humanInputRevision,reason,recorded}",
 	get_effect_status: '{"effectId":"$NO"} => ok{found,searched}',

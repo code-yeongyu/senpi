@@ -218,6 +218,35 @@ The `session_lifecycle` capability advertises one engine-owned root-work state.
 publishes changes on the ordered session stream. Shared hosts broadcast the event
 to observers and replay only the latest lifecycle snapshot on attachment.
 
+The state returned by `get_state`, `open_session.state` and `host session state`
+also carries `quiescence`. Older engines may omit it. A fresh idle session reports
+the following shape.
+
+```json
+{
+  "version": 1,
+  "seq": 0,
+  "epoch": 0,
+  "humanInputRevision": 0,
+  "quiet": true,
+  "reason": "idle",
+  "blockers": []
+}
+```
+
+Use `quiet` to decide whether work is running, queued or awaiting attention.
+An ended run, an isolated `stalled` wait or an `unattended` hold can be quiet.
+The reasons are `idle`, `ended`, `stalled`, `unattended` and `blocked`.
+With a blocker, `quiet` is false. The `blockers` array identifies all observed
+kinds, including work masked by a hold, child or background work, incoming
+input, real human waits, holds, restoration and retries. A retry with a known
+deadline supplies the earliest `retryAtMs` in Unix milliseconds.
+
+The three revision fields come from the accompanying lifecycle. Recheck on
+each read, even when the revision is unchanged. An input can enter admission
+between two lifecycle events. The snapshot grants no reservation for a later
+mutation, which remains subject to its normal admission checks.
+
 The shared `SessionLifecycle` type is exported by `@code-yeongyu/senpi`:
 
 - `state`: `running`, `waiting_children`, `waiting_background`, `waiting_human`,
@@ -3195,6 +3224,7 @@ A connection without an attachment receives `errorCode: "session_not_attached"` 
 - `lastChange.cause`: `open`, `prompt`, `agent_end`, `agent_idle`, `abort`, `question`, `compaction`, `set_model`, `queue`, `attach`, `detach`, `replace`, `park`, `close`, `context`, `rename` (the session's name changed: `set_session_name` or a generated title), `archive` (`set_session_archived`), `settle` (`set_session_settled`) or `retry` (an auto-retry wait started or ended); `by` is `client`, `agent` or `host`.
 - `waiting: { kind, attempt, maxAttempts, delayMs, until, error? }` is present only while a `running` session sleeps in an auto-retry backoff: `kind` is `rate_limit` for a 429, rate, usage or quota limit and `retry` for any other transient error, `until` is the ISO time of the next attempt, `error` the provider error cut to 200 characters. It clears when the retried request starts or the retry ends. `get_state` carries it as `retryWait`. A `list_sessions` row carries the same `waiting` without `error`: a listing reaches every connection that can list sessions, so the provider's error text stays on `get_state` and on `session_status`.
 - `archived` is the session file's archived flag (`set_session_archived`); it is always present.
+- `list_sessions` and `session_status` can include `worktree`, the absolute Git checkout root that contains `cwd`, and `branch`, the local branch name from its HEAD. A detached HEAD has only `worktree`. Both fields are absent outside a checkout or if metadata cannot be read. Each listing and subscription snapshot reads the local metadata again. Status deltas carry the last observation for that session and cwd, including at open. A branch change alone does not send a status event.
 - Hosts advertising `session_row_hold` include `hold: { kind, key, since?, queueDepth }` on `list_sessions` and `session_status` rows for paused sessions. `key` is a public family, never a raw ledger key: sequenced Stops report `session_hold`, unknown keys report `other`, and run fences are excluded. `since` is present only for a canonical ISO timestamp. Engine `queueDepth` (relay/omo `queue_depth`) counts distinct pending peer deliveries, not automatic notices or user prompts. A person's or parent's hold takes precedence over `interrupted-run`, then `blocked_by_history`, then `unattended`. A `blocked_by_history` row (key `blocked-by-history`, senpi#8003) also carries `data: { model, refusals, since }`; it holds automatic turns only, so a client serves a person's input, Stop and a model switch as usual. No hold means no field; without the capability absence proves nothing. A pause, resume or held notice publishes a status change with cause `hold`.
 - `settled` is the session file's Done flag (`set_session_settled`); it is always present. `settledBy` says how the session reached Done and is present only while `settled` is true and the flag was written with a `by`.
 - `context` is present only with `include_context`. `lastEffect: { effectId, kind, state }` names the session's most recent effect receipt (an input with a `clientMessageId`, an abort, a model or thinking-level switch) and is absent on hosts without the `effect_ledger` capability or before the session's first effect.
@@ -3628,6 +3658,11 @@ promise engine-enforced retirement.
 Retirement does not add a file-only session to the resident list.
 
 The store is `<agentDir>/retired-sessions/<durable-id>.json`, keyed by the transcript header.
+Opening and retiring the same session share a lock. After a host exits, a successor can reclaim
+its lock as soon as it confirms the owner is gone. A live or unverifiable owner keeps the lock.
+If contention outlasts the bounded wait, the host returns `retirement_store_unavailable` with
+`errorData.action: "check_retirement_store_and_retry"`. Recovery leaves any retirement marker intact.
+
 An absent directory means no retirements. A malformed or unreadable marker refuses that identity
 (`retirement_marker_unavailable`), and so does a header id that is not a valid session id, which names
 no marker (`errorData.action: "repair_session_header"`). Restore keeps such a session parked and
@@ -3747,6 +3782,8 @@ other value is refused with `invalid_launch_profile`. A memory-only session:
   claim, no tool media, no recovery generation, no retained or handover-parked record. `get_state.sessionFile` and
   the open's `sessionPath` are absent. It writes nothing except content-free lines in the host's diagnostic log
   (`<agentDir>/logs/session.log`), which name its session id and lifecycle stages and never its messages or output.
+- declines `pi.session.registerControlEndpoint` with `unsupported_mode`, even on a socket host. It creates no
+  control inbox. A direct `wake` still emits `session_control_wake` and answers `{ admitted: [] }`.
 - is listed by `list_sessions` while it is live, with `persistence: "none"` on its row, so a client that shows the
   user's sessions leaves it out. `find_session` never finds it.
 - ends when its last attachment closes. `retain_on_disconnect: true` and a `sessionPath` are refused with
@@ -4566,10 +4603,10 @@ The drain then runs on the session's `session_control_wake` edges - `agent_idle`
 the transcript, an entry created or deleted in `inboxDir`, and this command - one pass at a time, edges that
 arrive during a pass coalescing into one more. `wake` answers `{ admitted: [{ delivery_id, kind }] }`, the outcome
 of the pass that covered it (`delivery_ids` appear on that pass's event). With no drain registered it still
-emits `session_control_wake` into the session's extensions and answers `{ admitted: [] }`. A host without a
-public socket (stdio) answers a registration `{ status: "unsupported", reason: "unsupported_mode" }`: nothing
-outside its parent could reach it. `pi.session.admitExternalMessage` and `listAdmittedDeliveries` work on host
-sessions exactly as in a terminal.
+emits `session_control_wake` into the session's extensions and answers `{ admitted: [] }`. Registration returns
+`{ status: "unsupported", reason: "unsupported_mode" }` on a host without a public socket (stdio) or for a
+memory-only session (`persistence: "none"`). `pi.session.admitExternalMessage` and `listAdmittedDeliveries`
+work on host sessions exactly as in a terminal.
 
 ### Handing a session over (`release_session`)
 
@@ -5899,6 +5936,21 @@ with a higher `parentPauseSeq` raises the hold; a different `parentSessionId` is
 
 ```json
 {"type": "response", "command": "pause_for_run", "success": true, "data": {"held": true, "childSeq": 4}}
+```
+
+#### cancel_for_run
+
+A `task_parent` connection can retire the inherited pause of a cancelled run without starting a turn.
+Pass the same owner as for `pause_for_run`. A different parent gets `wrong_parent`. A different run kind,
+run ID or pause sequence returns `released: false` with reason `stale`. An absent hold returns reason
+`not_held`. Direct Stops, held input and pending notices remain in place.
+
+```json
+{"type": "cancel_for_run", "parentSessionId": "s-parent", "parentPauseSeq": 2, "runRef": {"kind": "dag", "id": "r1"}}
+```
+
+```json
+{"type": "response", "command": "cancel_for_run", "success": true, "data": {"released": true}}
 ```
 
 #### resume_for_run

@@ -7065,6 +7065,10 @@
 			"class": "per-copy-safe",
 			"reason": "records the in-flight withTranscriptLock writers each session manager of this copy owns, so that manager's own synchronous appends queue behind them; a manager of another engine copy never consults it and is refused with ELOCKED as before oh-my-openagent#17070, as is every non-owner writer"
 		},
+		"packages/coding-agent/src/core/session-move/extension-state.ts#malformedMoveId": {
+			"class": "constant",
+			"reason": "immutable reducer definition, with one boolean kept by each session"
+		},
 		"packages/coding-agent/src/core/session-persona-record.ts#firstPersonaRecord": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
@@ -7304,6 +7308,10 @@
 		"packages/coding-agent/src/core/session-file-identity.ts#loadedContentFingerprints": {
 			"class": "per-copy-safe",
 			"reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
+		},
+		"packages/coding-agent/src/core/session-file-identity.ts#loadedEntryFingerprints": {
+			"class": "per-copy-safe",
+			"reason": "only the loader's own entries and descriptor capture reuse the digest, all other captures recompute it"
 		},
 		"packages/coding-agent/src/core/session-file-identity.ts#loadedFileIdentities": {
 			"class": "per-copy-safe",
@@ -9395,6 +9403,10 @@
 		"packages/coding-agent/src/utils/paths.ts#TRANSIENT_RENAME_CODES": {
 			"class": "constant",
 			"reason": "lookup collection filled at load; never written after load"
+		},
+		"packages/coding-agent/src/modes/rpc/host-scratch-scan.ts#scanning": {
+			"class": "per-copy-safe",
+			"reason": "only concurrent directory reads share names within a module copy. Other copies scan independently and verify ownership and liveness afresh."
 		},
 		"packages/coding-agent/src/modes/rpc/host-watchdog.ts#WATCH_ENV_SUFFIXES": {
 			"class": "constant",
@@ -12457,6 +12469,26 @@
 			"reason": "immutable reducer definition; the session manager owns its per-history state"
 		},
 		"packages/coding-agent/src/core/extensions/builtin/ttsr/injected-history.ts#injectedTtsrRules": {
+			"class": "constant",
+			"reason": "immutable reducer definition; the session manager owns its per-history state"
+		},
+		"packages/coding-agent/src/core/agent-session-runtime.ts#hasAssistantReply": {
+			"class": "constant",
+			"reason": "immutable reducer definition; the session manager owns its per-history state"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/extension.ts#swappedTools": {
+			"class": "constant",
+			"reason": "immutable reducer definition; the session manager owns its per-history state"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/handoff-hint/index.ts#hintHistory": {
+			"class": "constant",
+			"reason": "immutable reducer definition; the session manager owns its per-history state"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/prompt-url-widget.ts#latestPromptUrl": {
+			"class": "constant",
+			"reason": "immutable reducer definition; the session manager owns its per-history state"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/repository-identity.ts#latestRecordedIdentity": {
 			"class": "constant",
 			"reason": "immutable reducer definition; the session manager owns its per-history state"
 		},

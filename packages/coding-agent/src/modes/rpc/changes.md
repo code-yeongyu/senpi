@@ -1,3 +1,119 @@
+## 2026-12-18 - Guard optional externalAdmission in RPC session state and align quiescence goldens (#8930)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/rpc-session-state.ts` guards optional `session.externalAdmission`, `session.hasPendingBashMessages`, and `session.isRetrying` when projecting `state.quiescence`, so minimal fake runtimes in shared RPC host tests do not throw during `open_session`.
+- Updated the X14 `get_state` response-key expectation (`rpc-method-surface-corpus.ts`), the T7/X06 admission legacy golden (`h-legacy.json`), and the `O8.headless` fused-equivalence goldens (`linux-x64` E01/E04/E09/E12/E14/E17 and `darwin-arm64` E01/E04/E09/E12/E14/E17/E25) for the `quiescence` field added by #8930.
+
+### Why
+
+- #8930 added `state.quiescence` to `buildRpcSessionState` without optional-chaining `session.externalAdmission` and without updating the golden snapshots that capture full `get_state` / `open_session` payloads.
+
+### Why an extension could not handle it
+
+- `buildRpcSessionState` is core RPC host state projection owned by `packages/coding-agent`.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/rpc/rpc-session-state.ts` and the `O8.headless` / `h-legacy.json` golden fixtures.
+
+## 2026-12-18 - Let a task parent cancel its run hold over RPC (senpi#8949)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts` and `run-hold-commands.ts` accept `cancel_for_run` on task-parent connections. `rpc-client.ts` exposes the typed call. The session command, pause response, schema, validation, method classes and effect table describe a drive command that starts no work.
+
+### Why
+
+- A parent controlling a hosted child needs the same cancellation semantics as an in-process parent.
+
+### Why an extension could not handle it
+
+- The host validates commands and enforces connection roles before dispatch.
+
+### Expected merge conflict zones
+
+- LOW in the task-parent command table and its generated method digest.
+
+## 2026-12-18 - Share concurrent scratch directory reads before host ensure (senpi#8939)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-scratch-scan.ts` shares pending reads of a scratch root and releases the entry on completion or failure.
+- `packages/coding-agent/src/modes/rpc/host-internal-dir-reaper.ts` and `packages/coding-agent/src/modes/rpc/host-bind-alias-reaper.ts` verify the candidate names independently. The internal reaper reads the Linux socket table only when a directory would otherwise be removed.
+
+### Why
+
+- Each call to ensure a live host scanned the same temporary directory twice, multiplying the time and CPU cost under contention.
+
+### Why an extension could not handle it
+
+- The RPC host performs cleanup before probing or starting a host and before extensions are available.
+
+### Expected merge conflict zones
+
+- LOW around candidate discovery in `packages/coding-agent/src/modes/rpc/host-internal-dir-reaper.ts` and `packages/coding-agent/src/modes/rpc/host-bind-alias-reaper.ts`. Preserve per-entry checks.
+
+## 2026-12-18 - Include checkout and branch on RPC session rows (senpi#8936)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-worktree.ts` resolves shared paths within a snapshot without running Git.
+- `packages/coding-agent/src/modes/rpc/rpc-host-response-types.ts`, `packages/coding-agent/src/modes/rpc/session-registry-types.ts` and `packages/coding-agent/src/modes/rpc/session-status.ts` declare optional checkout fields.
+- `packages/coding-agent/src/modes/rpc/session-router-host-reads.ts`, `packages/coding-agent/src/modes/rpc/session-router-open.ts` and `packages/coding-agent/src/modes/rpc/session-router-park.ts` sample checkout metadata for listings and observed opens.
+- `packages/coding-agent/src/modes/rpc/session-status-stream.ts` keeps each observed session's last completed sample for deltas.
+- `packages/coding-agent/src/modes/rpc/session-status-commands.ts`, `packages/coding-agent/src/modes/rpc/session-router-subscriptions.ts` and `packages/coding-agent/src/modes/rpc/compact-subscribe-admission.ts` prepare checkout metadata before taking a subscription snapshot.
+
+### Why
+
+- A session's working directory alone does not identify its branch. A remote client cannot inspect the checkout.
+
+### Why an extension could not handle it
+
+- The host owns listing, subscription admission, ordering and visibility across active and dormant sessions.
+
+### Expected merge conflict zones
+
+- LOW around snapshot preparation in `packages/coding-agent/src/modes/rpc/session-status-stream.ts`. Keep event delivery free of filesystem reads.
+
+## 2026-12-18 - Let a local lock owner finish under contention (senpi#8935)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/ownership-safe-lock.ts` retries a busy exclusive transaction asynchronously on the same SQLite connection.
+- `packages/coding-agent/src/modes/rpc/host-ensure-lock.ts` and `packages/coding-agent/src/modes/rpc/host-ensure.ts` document the per-connection and cumulative wait budgets.
+
+### Why
+
+- Synchronous busy waits blocked the event loop that needed to release the lock. Simultaneous calls could take seconds to reuse an existing host.
+
+### Why an extension could not handle it
+
+- The host acquires the ownership lock before the engine can run extensions.
+
+### Expected merge conflict zones
+
+- LOW around the retry loop in `packages/coding-agent/src/modes/rpc/ownership-safe-lock.ts`. Preserve the one-shot path and legacy directory refusal.
+
+## 2026-12-18 - Include quiescence in session state (senpi#8930)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/rpc-session-state.ts` includes the verdict in the shared session projection.
+- `packages/coding-agent/src/modes/rpc/rpc-session-state-types.ts` accepts older responses without it.
+
+### Why
+
+- Clients previously had to derive busy status separately, which could delay a model change indefinitely.
+
+### Why an extension could not handle it
+
+- The wire projection belongs to the host and feeds the CLI as well as RPC clients.
+
+### Expected merge conflict zones
+
+- LOW in the return value of `packages/coding-agent/src/modes/rpc/rpc-session-state.ts`.
+
 ## 2026-12-18 - Stdio drains each ready lane in constant queue work (senpi#8918)
 
 ### What changed

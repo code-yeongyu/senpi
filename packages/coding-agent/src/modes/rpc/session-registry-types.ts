@@ -175,6 +175,8 @@ export interface RpcSessionRow {
 	durableSessionId?: string;
 	sessionPath?: string;
 	cwd: string;
+	worktree?: string;
+	branch?: string;
 	name?: string;
 	status: Exclude<RpcSessionState, "quarantined">;
 	attachments: number;

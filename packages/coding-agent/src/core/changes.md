@@ -1,3 +1,175 @@
+## 2026-12-18 - Charge a host restart only for continuations that made progress (senpi#8960)
+
+### What changed
+
+- Walk the branch once to count interrupted continuations with a completed model response or a real tool result. A separate engine turn ends the previous interval.
+- Keep the latest no-progress hold, provider error, user and peer boundaries, planned handoffs and the limit of three productive continuations.
+- Exercise persisted reopens with abandoned attempts, multiple responses, a separate engine turn and an explicit Resume carrying three paused notices.
+
+### Why
+
+- Saving the directive before the host exited could exhaust the limit before the session completed three continuations (senpi#8959).
+
+### Why an extension could not handle it
+
+- The core decides which interruption holds to release before admitting the next turn. An extension cannot safely override that decision.
+
+### Expected merge conflict zones
+
+- `host-restart-continuation.ts` and the persisted reopen regressions.
+
+## 2026-12-18 - Yield while restoring the compaction window (senpi#8958)
+
+### What changed
+
+- Share the asynchronous reader’s time budget with call-key adoption, branch replay, window selection, usage and index construction in `packages/coding-agent/src/core/session-manager.ts`.
+- Use one order map for parent checks and ancestry. Sort bounded runs of trimmed ID hashes and merge them incrementally for an asynchronous open.
+- Drive the same restoration steps inline for synchronous callers. Preserve full history when the window crosses a fork.
+
+### Why
+
+- After parsing, the host could still block for a complete walk over a large compacted session before it could service timers or socket traffic.
+
+### Why an extension could not handle it
+
+- The session manager restores the file and seeds branch reductions before an extension can inspect the session.
+
+### Expected merge conflict zones
+
+- Session files, the loaded tail planner, history reductions, file call keys, the entry ID set and the event-loop slicer.
+
+## 2026-12-18 - Fingerprint the transcript while reading the session (senpi#8956)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-entry-file.ts` and `packages/coding-agent/src/core/session-file-identity.ts` hash accepted rows and their stored type and id in the read loop. Only complete, valid UTF-8 lines in the current page use the original byte range.
+- `packages/coding-agent/src/core/session-transcript-file.ts` reuses the result for the matching descriptor and entries. `packages/coding-agent/src/core/session-transcript-journal.ts` retains the recovery scanner's record format and exports.
+
+### Why
+
+- Re-encoding a large session and walking the loaded entries again delayed other clients of the same host. The last capture call alone took 12.245 ms on a 475.5 MiB session.
+
+### Why an extension could not handle it
+
+- The loader owns the byte ranges and the descriptor lifetime. An extension only sees the session after that work has completed.
+
+### Expected merge conflict zones
+
+- Session paging, line splitting, descriptor capture, migration, transcript recovery and the realm census.
+
+## 2026-12-18 - Cancel a child's inherited pause without starting a turn (senpi#8949)
+
+### What changed
+
+- `packages/coding-agent/src/core/run-holds.ts` checks parent, sequence and run reference before retiring an inherited hold. `packages/coding-agent/src/core/agent-session.ts` exposes `cancelForRun` without dispatching input or propagating a resume. `packages/coding-agent/src/core/lifecycle-ledger.ts` saves the end of a pause that predates the first turn.
+
+### Why
+
+- A cancelled run could leave a child paused on reopen. A normal resume could instead start another turn and consume the pending notices.
+
+### Why an extension could not handle it
+
+- The engine owns the hold ledger and the durable lifecycle snapshot.
+
+### Expected merge conflict zones
+
+- LOW in the run-hold methods and pre-turn lifecycle write.
+
+## 2026-12-18 - Distinguish inert holds from outstanding work (senpi#8930)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-quiescence.ts` combines lifecycle, queue, retry and input observations in one verdict.
+- `packages/coding-agent/src/core/external-admission.ts` reports whether a delivery is still pending without consuming it.
+
+### Why
+
+- A stalled session can be quiet. A held session can still have live work or need an answer.
+
+### Why an extension could not handle it
+
+- Only the engine has the pending delivery owners and the turn admission state.
+
+### Expected merge conflict zones
+
+- LOW around the read-only accessors in `packages/coding-agent/src/core/external-admission.ts`.
+
+## 2026-12-18 - Scan each part of a session line once (senpi#8947)
+
+### What changed
+
+- `session-entry-file.ts` searches the freshly decoded text for line feeds and joins any carried prefix to the first completed line.
+
+### Why
+
+- Searching an incomplete multi-chunk tool result on each read repeatedly flattened its prefix, increasing open time and temporary heap use.
+
+### Why an extension could not handle it
+
+- Both session readers must delimit raw byte ranges before parsing records or exposing them to extensions.
+
+### Expected merge conflict zones
+
+- The line splitter shared by the synchronous and asynchronous readers in `session-entry-file.ts`.
+
+## 2026-12-18 - Reuse the awaited brief when writing a compaction (senpi#8943)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts` selects the original user message from the projected branch read for this compaction. A weak key checks that the read belongs to the current manager revision.
+- `packages/coding-agent/src/core/agent-session.ts` and `packages/coding-agent/src/core/sdk.ts` pass the branch they used to plan a resume, apply a boundary draft or replace a context. Direct append callers can still omit it.
+
+### Why
+
+- Hydrating a paged brief synchronously loaded the full transcript on the host thread, even when the planner had just read that message.
+
+### Why an extension could not handle it
+
+- The engine controls branch revisions, compaction checkpoints and resume admission before extensions run.
+
+### Expected merge conflict zones
+
+- Branch reads, compaction append and resume admission.
+
+## 2026-12-18 - Avoid a second transcript parse on session open (senpi#8938)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-move/extension-state.ts` checks for incoming state before asking the on-disk history to authorize delivery. During load it records whether the newest move id needs validation even in the absence of state.
+
+### Why
+
+- A session that never moved used to parse its entire file again during extension binding. The importer puts state in place before publishing the session.
+
+### Why an extension could not handle it
+
+- The engine owns the import order, receipt and retry state and invokes the extension only after it decides to deliver.
+
+### Expected merge conflict zones
+
+- Extension-state lookup at startup and move delivery.
+
+## 2026-12-18 - Restore paged sessions during indexing (senpi#8934)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-entry-file.ts` and `packages/coding-agent/src/core/session-file-pages.ts` pass the current line and its content-free reference to the load folds.
+- `packages/coding-agent/src/core/session-history-reduce.ts`, `packages/coding-agent/src/core/session-loaded-tail.ts` and `packages/coding-agent/src/core/session-manager.ts` fold facts on the original branch and let a reader materialize just a bounded set of pages.
+- `packages/coding-agent/src/core/sdk.ts` reads selection metadata from the structural branch. `packages/coding-agent/src/core/session-persona-record.ts` remembers the first persona or its refusal. `packages/coding-agent/src/core/agent-session-runtime.ts` tracks the first assistant reply for the file hold.
+- `packages/coding-agent/docs/extensions.md` documents the optional branch argument to `reduceHistory`.
+
+### Why
+
+- After a compaction, a cold whole-history reducer can index the file again and then read every individual line. Reusing the index pass avoids those reads during open.
+
+### Why an extension could not handle it
+
+- The loader owns page lifetimes and original ancestry. Persona checks and file holds also precede extension startup.
+
+### Expected merge conflict zones
+
+- File paging, compaction boundaries, branch reads, session creation and persona validation.
+
 ## 2026-12-18 - Long paths after a compaction no longer overflow the stack (senpi#8922)
 
 ### What changed

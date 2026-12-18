@@ -1,3 +1,22 @@
+## 2026-12-18 - Show Git checkout metadata on interactive control sessions (senpi#8936)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-commands.ts` decorates the control session listing.
+- `packages/coding-agent/src/modes/interactive/session-control-rpc-commands.ts` waits for the subscription snapshot before enqueuing the answer.
+
+### Why
+
+- A remote observer needs the checkout and branch on a terminal session as well as on a hosted session.
+
+### Why an extension could not handle it
+
+- The interactive endpoint owns the wire response and subscription activation.
+
+### Expected merge conflict zones
+
+- LOW around the observe methods of `packages/coding-agent/src/modes/interactive/session-control-commands.ts`.
+
 ## 2026-12-18 - A retried failure takes the quiet path whatever its wording (senpi#2897)
 
 ### What changed

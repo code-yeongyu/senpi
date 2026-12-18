@@ -155,6 +155,13 @@ export class ExternalAdmission {
 		return this.closedReason;
 	}
 
+	get hasPendingDeliveries(): boolean {
+		for (const lane of this.pending.values()) {
+			if (typeof lane !== "function" || lane()) return true;
+		}
+		return false;
+	}
+
 	get hasInputWork(): boolean {
 		return this.inputHolds.size > 0;
 	}
