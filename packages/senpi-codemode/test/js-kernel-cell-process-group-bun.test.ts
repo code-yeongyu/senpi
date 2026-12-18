@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +28,9 @@ function groupCell(spawnLine: string): string {
 		"const { value } = await stdout.getReader().read(); const jobPid = Number(new TextDecoder().decode(value).trim().split(/\\s+/)[0]);",
 		'const pgidOf = (pid) => Number(Bun.spawnSync(["ps", "-o", "pgid=", "-p", String(pid)]).stdout.toString().trim());',
 		"const agentPgid = pgidOf(process.pid); const childPgid = pgidOf(childPid); const jobPgid = pgidOf(jobPid);",
+		// senpi#3021: recorded before anything is signalled, so the test cleans the group up even if this driver dies.
+		"await Bun.write(__GROUP_FILE__, JSON.stringify({ pgid: childPgid, jobPid }));",
+		"if (__HANG_AFTER_RECORD__) await new Promise(() => {});",
 		"let jobAliveAfterGroupKill = true;",
 		"if (childPgid > 0 && childPgid !== agentPgid) {",
 		'  process.kill(-childPgid, "SIGTERM");',
@@ -85,16 +88,55 @@ function driverSource(cell: string): string {
 	].join("\n");
 }
 
-async function runGroupDriver(cell: string): Promise<GroupReport> {
+type GroupRecord = { readonly pgid: number; readonly jobPid: number };
+
+function processGroupOf(pid: number): number {
+	return Number(execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).trim());
+}
+
+function isRunning(pid: number): boolean {
+	const stat = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+	return stat !== "" && !stat.startsWith("Z");
+}
+
+/** Kills the group the cell recorded; never the test runner's own group. */
+function retireRecordedGroup(record: GroupRecord | undefined): void {
+	if (record === undefined || !(record.pgid > 1) || record.pgid === processGroupOf(process.pid)) return;
+	try {
+		process.kill(-record.pgid, "SIGKILL");
+	} catch (error) {
+		if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
+	}
+}
+
+async function runGroupDriver(
+	cell: string,
+	options: { readonly timeoutMs?: number; readonly hangAfterRecord?: boolean; readonly onRecord?: (record: GroupRecord) => void } = {},
+): Promise<GroupReport> {
 	const root = await mkdtemp(join(tmpdir(), "senpi-cell-process-group-"));
+	const groupFile = join(root, "group.json");
+	let record: GroupRecord | undefined;
 	try {
 		const driverPath = join(root, "driver.ts");
 		const reportPath = join(root, "report.json");
-		await writeFile(driverPath, driverSource(cell), "utf8");
-		const run = spawnSync("bun", [driverPath, reportPath], { encoding: "utf8", cwd: root, timeout: 90_000 });
+		const recordingCell = cell
+			.replaceAll("__GROUP_FILE__", JSON.stringify(groupFile))
+			.replaceAll("__HANG_AFTER_RECORD__", String(options.hangAfterRecord === true));
+		await writeFile(driverPath, driverSource(recordingCell), "utf8");
+		const run = spawnSync("bun", [driverPath, reportPath], {
+			encoding: "utf8",
+			cwd: root,
+			timeout: options.timeoutMs ?? 90_000,
+		});
+		record = await readFile(groupFile, "utf8").then(
+			(text): GroupRecord => JSON.parse(text),
+			() => undefined,
+		);
+		if (record !== undefined) options.onRecord?.(record);
 		if (run.status !== 0) throw new Error(`bun driver exited with ${run.status} ${run.signal ?? ""}: ${run.stderr}`);
 		return JSON.parse(await readFile(reportPath, "utf8"));
 	} finally {
+		retireRecordedGroup(record);
 		await rm(root, { recursive: true, force: true });
 	}
 }
@@ -132,6 +174,30 @@ describe.skipIf(!bunAvailable || !posix)(
 			// then
 			expect(report.ok).toBe(true);
 			expect(report.stderr).toContain("[senpi:group-signal]");
+		});
+
+		it("Given a driver killed at its timeout after the cell started its job when the test finishes then no sleep 30 is left", async () => {
+			// given: a cell that records its job's group, then never finishes
+			let recorded: GroupRecord | undefined;
+
+			// when: the driver is killed at its timeout
+			await expect(
+				runGroupDriver(BUN_SPAWN_CELL, {
+					timeoutMs: 20_000,
+					hangAfterRecord: true,
+					onRecord: (record) => {
+						recorded = record;
+					},
+				}),
+			).rejects.toThrow(/bun driver exited/);
+
+			// then: the job the cell started is gone (SIGKILL is delivered at once; init reaps the orphan)
+			expect(recorded?.jobPid).toBeGreaterThan(0);
+			const deadline = Date.now() + 5_000;
+			while (recorded !== undefined && isRunning(recorded.jobPid) && Date.now() < deadline) {
+				await new Promise((resolve) => setImmediate(resolve));
+			}
+			expect(recorded !== undefined && isRunning(recorded.jobPid)).toBe(false);
 		});
 
 		it("Given a cell that promisifies child_process.exec when it runs then the result keeps stdout and stderr and the group-signal notice still fires", async () => {
