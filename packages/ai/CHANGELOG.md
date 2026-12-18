@@ -12,6 +12,38 @@
 
 ### Removed
 
+## [2026.12.18-3] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`amazon-bedrock`, `fireworks`, `huggingface`, `meta`, `mistral`, `opencode`, `opencode-go`, `openrouter`, `radius`, `vercel-ai-gateway`).
+
+### Fixed
+
+- Anthropic: a 429 whose `anthropic-ratelimit-unified-status` is `rejected` is a usage limit (`providerDiagnostic.category: "quota"`) carrying the `anthropic-ratelimit-unified-reset` time, instead of a retried rate limit ([#8890](https://github.com/code-yeongyu/senpi/pull/8890))
+
+### Removed
+
+## [2026.12.18-2] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it updates limits, prices, or capabilities for 1 models.
+
+### Fixed
+
+- OpenAI-compatible routes no longer send `temperature`, `top_p` or `top_k` to Claude Opus 4.7+, Sonnet 5.5 and Haiku 5.5, which reject them; set `compat.supportsSamplingParams` to override ([#8883](https://github.com/code-yeongyu/senpi/pull/8883))
+
+### Removed
+
 ## [2026.12.18] - 2026-12-18
 
 ### Breaking Changes

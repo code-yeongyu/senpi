@@ -12,6 +12,32 @@
 
 ### Removed
 
+## [2026.12.18-3] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-2] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- The Python kernel needs Python 3.10 or newer: an older `python3` is skipped in favour of a newer candidate, and otherwise Python is reported unavailable with the version found, instead of failing every cell with `No module named 'importlib.readers'` ([#8869](https://github.com/code-yeongyu/senpi/pull/8869))
+
+### Removed
+
 ## [2026.12.18] - 2026-12-18
 
 ### Breaking Changes

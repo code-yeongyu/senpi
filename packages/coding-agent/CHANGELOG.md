@@ -12,6 +12,47 @@
 
 ### Removed
 
+## [2026.12.18-3] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+- Extensions receive `auto_retry_start` (`attempt`, `maxAttempts`, `delayMs`, `kind: "rate_limit" | "retry"`) and `auto_retry_end` (`success`, `attempt`) while a turn waits to retry; the provider's error text is never passed ([#8894](https://github.com/code-yeongyu/senpi/pull/8894))
+
+### Changed
+
+- A log sink that failed a write reports itself as paused (it retries) instead of disabled, and the MCP log notes the outage once instead of every retry window ([#8889](https://github.com/code-yeongyu/senpi/pull/8889))
+- Internal: the RPC host's unregistered-handoff drain gate is a named function with a deterministic regression test of the drain-signal path; behavior is unchanged ([#8897](https://github.com/code-yeongyu/senpi/pull/8897))
+
+### Fixed
+
+- RPC host: the `declare_delegation` that makes a connection role-bound now answers a `relayExec`-numbered record with the `authority` receipt, so an exec-keyed forwarder settles it instead of timing out ([#8884](https://github.com/code-yeongyu/senpi/pull/8884))
+- Scheduled prompts: a recurring schedule whose run hits a usage limit with a known reset waits until the reset instead of firing into the limit every interval ([#8892](https://github.com/code-yeongyu/senpi/pull/8892))
+- Log rotation never lets two processes rotate the same log at once: the rotation lock records its owner and a stale lock is cleared only once that owner is gone. Rotation now runs in the background; appends are unchanged ([#8896](https://github.com/code-yeongyu/senpi/pull/8896))
+
+### Removed
+
+## [2026.12.18-2] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- CI checks the Rust formatting of the native PTY crate (`cargo fmt --all --check` in Static checks), and the one unformatted PTY test import is fixed ([#8867](https://github.com/code-yeongyu/senpi/pull/8867))
+- Docs: `pi.executeTool()` is documented as ephemeral; its result reaches only the caller and nothing is recorded in the session ([#8878](https://github.com/code-yeongyu/senpi/pull/8878))
+
+### Fixed
+
+- A provider failure the session is retrying, such as a transient OAuth refresh failure, now shows the quiet retry status instead of a hard error box ([#8871](https://github.com/code-yeongyu/senpi/pull/8871))
+- MCP: tools announced through `list_changed` are registered even when the MCP catalog cache cannot be written; the write failure is still reported ([#8872](https://github.com/code-yeongyu/senpi/pull/8872))
+- moved-path-guard: a breadcrumb is trusted only when it is the file in the folder that passed the owner and mode check, closing a symlink swap between the two ([#8880](https://github.com/code-yeongyu/senpi/pull/8880))
+- moved-path-guard: the breadcrumb/folder binding from #8880 runs only in the asynchronous probe, so the synchronous session path takes on no new blocking work ([#8886](https://github.com/code-yeongyu/senpi/pull/8886))
+
+### Removed
+
 ## [2026.12.18] - 2026-12-18
 
 ### Breaking Changes
