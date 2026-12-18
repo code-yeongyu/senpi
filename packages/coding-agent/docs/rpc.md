@@ -3777,6 +3777,8 @@ other value is refused with `invalid_launch_profile`. A memory-only session:
   claim, no tool media, no recovery generation, no retained or handover-parked record. `get_state.sessionFile` and
   the open's `sessionPath` are absent. It writes nothing except content-free lines in the host's diagnostic log
   (`<agentDir>/logs/session.log`), which name its session id and lifecycle stages and never its messages or output.
+- declines `pi.session.registerControlEndpoint` with `unsupported_mode`, even on a socket host. It creates no
+  control inbox. A direct `wake` still emits `session_control_wake` and answers `{ admitted: [] }`.
 - is listed by `list_sessions` while it is live, with `persistence: "none"` on its row, so a client that shows the
   user's sessions leaves it out. `find_session` never finds it.
 - ends when its last attachment closes. `retain_on_disconnect: true` and a `sessionPath` are refused with
@@ -4596,10 +4598,10 @@ The drain then runs on the session's `session_control_wake` edges - `agent_idle`
 the transcript, an entry created or deleted in `inboxDir`, and this command - one pass at a time, edges that
 arrive during a pass coalescing into one more. `wake` answers `{ admitted: [{ delivery_id, kind }] }`, the outcome
 of the pass that covered it (`delivery_ids` appear on that pass's event). With no drain registered it still
-emits `session_control_wake` into the session's extensions and answers `{ admitted: [] }`. A host without a
-public socket (stdio) answers a registration `{ status: "unsupported", reason: "unsupported_mode" }`: nothing
-outside its parent could reach it. `pi.session.admitExternalMessage` and `listAdmittedDeliveries` work on host
-sessions exactly as in a terminal.
+emits `session_control_wake` into the session's extensions and answers `{ admitted: [] }`. Registration returns
+`{ status: "unsupported", reason: "unsupported_mode" }` on a host without a public socket (stdio) or for a
+memory-only session (`persistence: "none"`). `pi.session.admitExternalMessage` and `listAdmittedDeliveries`
+work on host sessions exactly as in a terminal.
 
 ### Handing a session over (`release_session`)
 
