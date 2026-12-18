@@ -108,9 +108,10 @@ export function buildRpcSessionState(session: AgentSession, lastAbortSource?: Ag
 		scopedModels: session.scopedModels?.map((entry) => ({ ...entry })) ?? [],
 	};
 	state.quiescence = sessionQuiescence(state, {
-		inputAdmissionPending: session.externalAdmission.hasInputWork,
-		pendingDelivery: session.externalAdmission.hasPendingDeliveries || session.hasPendingBashMessages,
-		retrying: session.isRetrying,
+		inputAdmissionPending: session.externalAdmission?.hasInputWork ?? false,
+		pendingDelivery:
+			(session.externalAdmission?.hasPendingDeliveries ?? false) || (session.hasPendingBashMessages ?? false),
+		retrying: session.isRetrying ?? false,
 	});
 	return state;
 }
