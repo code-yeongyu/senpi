@@ -70,6 +70,21 @@ describe.skipIf(process.platform === "win32")("a foreign_writer refusal names it
 		}
 	});
 
+	it("elects a live generation whose pointer was dropped, so its socket is never an unnamed endpoint_occupied (oh-my-openagent#14251)", async () => {
+		const qa = await scratch("no-pointer");
+		const cli = await startSilentCliHost(qa);
+		await rm(createHostDaemonPaths({ socket: qa.socket, agentDir: qa.agentDir }).pointerFile);
+		const failure = await ensureHost({
+			agentDir: qa.agentDir,
+			socket: qa.socket,
+			_test: { existingHostProbeTimeoutMs: 500, spawn: refuseToSpawn() },
+		}).catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(HostEnsureRefusedError);
+		expect((failure as HostEnsureRefusedError).reason).toBe("foreign_writer");
+		expect((failure as HostEnsureRefusedError).holder).toEqual(cli.holder);
+		expect(processIsLive(cli.pid)).toBe(true);
+	});
+
 	it("reports the holder in the `host ensure` payload", async () => {
 		const qa = await scratch("payload");
 		const cli = await startSilentCliHost(qa);
