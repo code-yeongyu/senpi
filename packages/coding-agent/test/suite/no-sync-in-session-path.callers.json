@@ -60,7 +60,10 @@
 		"src/core/model-registry.ts getApiKeyAndHeaders <- src/modes/rpc/realtime.ts handle": "senpi#8842: RpcRealtime.handle resolves the model's auth once when a client starts a private Realtime stream (the same getApiKeyAndHeaders every extension request uses); it runs once per user-started stream, never per turn or per token, and later audio frames reuse the open socket.",
 		"src/modes/rpc/realtime.ts handle <- src/modes/rpc/connection-handler.ts handleCommand": "senpi#8842: RpcRealtime.handle resolves the model's auth once when a client starts a private Realtime stream (the same getApiKeyAndHeaders every extension request uses); it runs once per user-started stream, never per turn or per token, and later audio frames reuse the open socket.",
 		"src/core/agent-session.ts _retryWaitToExtensions <- src/core/agent-session.ts _emit": "senpi#8791: each auto_retry_start / auto_retry_end is handed to extensions once, asynchronously and without the error text, so a turn's provider-limit wait reaches them as it reaches RPC subscribers.",
-		"src/core/extensions/runner.ts emit <- src/core/agent-session.ts _retryWaitToExtensions": "senpi#8791: one awaited extension emit per retry wait start or end; the same dispatch every session emit reaches, nothing read of its own."
+		"src/core/extensions/runner.ts emit <- src/core/agent-session.ts _retryWaitToExtensions": "senpi#8791: one awaited extension emit per retry wait start or end; the same dispatch every session emit reaches, nothing read of its own.",
+		"src/core/session-write-fence.ts assertOwned <- src/core/session-manager.ts beforeWrite": "oh-my-openagent#17070 adds the second: the deferred-append drain's beforeWrite hook runs the same write-fence ownership check _persist runs before every append, inside the asynchronous drain.",
+		"src/core/session-manager.ts _deferAppend <- src/core/session-manager.ts _persist": "oh-my-openagent#17070: when this process's own asynchronous transcript writer holds the lock, _persist hands the entry to _deferAppend instead of failing the turn with ELOCKED. _deferAppend only serializes the entry and queues it in memory; the write runs asynchronously under withTranscriptLock, so no new synchronous I/O reaches the session path.",
+		"src/core/session-manager.ts _transcriptEntryBytes <- src/core/session-manager.ts _deferAppend": "oh-my-openagent#17070: the same pure entry serialization _persist already runs for an append, moved into _deferAppend for a deferred entry; no I/O."
 	},
 	"edges": {
 		"src/config.ts assetDirIn <- src/config.ts resolveShippedAssetDir": 2,
@@ -1460,6 +1463,7 @@
 		"src/core/session-manager.ts _captureTranscriptBase <- src/core/session-manager.ts _writeHeaderAsync": 1,
 		"src/core/session-manager.ts _captureTranscriptBase <- src/core/session-manager.ts afterReplace": 1,
 		"src/core/session-manager.ts _commitBoundAppend <- src/core/session-manager.ts _persist": 1,
+		"src/core/session-manager.ts _deferAppend <- src/core/session-manager.ts _persist": 2,
 		"src/core/session-manager.ts _flowMessage <- src/core/session-manager.ts _branchFlow": 1,
 		"src/core/session-manager.ts _flowMessage <- src/core/session-manager.ts appendContextEdit": 1,
 		"src/core/session-manager.ts _fullBranch <- src/core/session-manager.ts getBranch": 1,
@@ -1513,6 +1517,7 @@
 		"src/core/session-manager.ts _streamEntries <- src/core/session-manager.ts readAll": 1,
 		"src/core/session-manager.ts _transcriptEntryBytes <- src/core/session-manager.ts _appendEntry": 1,
 		"src/core/session-manager.ts _transcriptEntryBytes <- src/core/session-manager.ts _commitBoundAppend": 1,
+		"src/core/session-manager.ts _transcriptEntryBytes <- src/core/session-manager.ts _deferAppend": 1,
 		"src/core/session-manager.ts _transcriptEntryBytes <- src/core/session-manager.ts _headerLine": 1,
 		"src/core/session-manager.ts _transcriptEntryBytes <- src/core/session-manager.ts _persist": 5,
 		"src/core/session-manager.ts _transcriptEntryBytes <- src/core/session-manager.ts _serializedFileEntries": 1,
@@ -1809,7 +1814,7 @@
 		"src/core/session-write-fence.ts assertOwned <- src/core/session-manager.ts _persist": 1,
 		"src/core/session-write-fence.ts assertOwned <- src/core/session-manager.ts _rewriteFile": 1,
 		"src/core/session-write-fence.ts assertOwned <- src/core/session-manager.ts _writeHeaderAsync": 1,
-		"src/core/session-write-fence.ts assertOwned <- src/core/session-manager.ts beforeWrite": 1,
+		"src/core/session-write-fence.ts assertOwned <- src/core/session-manager.ts beforeWrite": 2,
 		"src/core/session-write-fence.ts opened <- src/core/session-manager.ts _beginSessionFile": 1,
 		"src/core/session-write-fence.ts opened <- src/core/session-write-fence.ts assertOwned": 1,
 		"src/core/session-write-fence.ts readSessionFence <- src/core/session-write-fence.ts assertOwned": 1,
