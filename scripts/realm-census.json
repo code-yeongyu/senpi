@@ -7065,6 +7065,10 @@
 			"class": "per-copy-safe",
 			"reason": "records the in-flight withTranscriptLock writers each session manager of this copy owns, so that manager's own synchronous appends queue behind them; a manager of another engine copy never consults it and is refused with ELOCKED as before oh-my-openagent#17070, as is every non-owner writer"
 		},
+		"packages/coding-agent/src/core/session-move/extension-state.ts#malformedMoveId": {
+			"class": "constant",
+			"reason": "immutable reducer definition, with one boolean kept by each session"
+		},
 		"packages/coding-agent/src/core/session-persona-record.ts#firstPersonaRecord": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
