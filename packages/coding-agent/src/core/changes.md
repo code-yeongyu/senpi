@@ -1,3 +1,99 @@
+## 2026-12-18 - Charge a host restart only for continuations that made progress (senpi#8960)
+
+### What changed
+
+- Walk the branch once to count interrupted continuations with a completed model response or a real tool result. A separate engine turn ends the previous interval.
+- Keep the latest no-progress hold, provider error, user and peer boundaries, planned handoffs and the limit of three productive continuations.
+- Exercise persisted reopens with abandoned attempts, multiple responses, a separate engine turn and an explicit Resume carrying three paused notices.
+
+### Why
+
+- Saving the directive before the host exited could exhaust the limit before the session completed three continuations (senpi#8959).
+
+### Why an extension could not handle it
+
+- The core decides which interruption holds to release before admitting the next turn. An extension cannot safely override that decision.
+
+### Expected merge conflict zones
+
+- `host-restart-continuation.ts` and the persisted reopen regressions.
+
+## 2026-12-18 - Yield while restoring the compaction window (senpi#8958)
+
+### What changed
+
+- Share the asynchronous reader’s time budget with call-key adoption, branch replay, window selection, usage and index construction in `packages/coding-agent/src/core/session-manager.ts`.
+- Use one order map for parent checks and ancestry. Sort bounded runs of trimmed ID hashes and merge them incrementally for an asynchronous open.
+- Drive the same restoration steps inline for synchronous callers. Preserve full history when the window crosses a fork.
+
+### Why
+
+- After parsing, the host could still block for a complete walk over a large compacted session before it could service timers or socket traffic.
+
+### Why an extension could not handle it
+
+- The session manager restores the file and seeds branch reductions before an extension can inspect the session.
+
+### Expected merge conflict zones
+
+- Session files, the loaded tail planner, history reductions, file call keys, the entry ID set and the event-loop slicer.
+
+## 2026-12-18 - Fingerprint the transcript while reading the session (senpi#8956)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-entry-file.ts` and `packages/coding-agent/src/core/session-file-identity.ts` hash accepted rows and their stored type and id in the read loop. Only complete, valid UTF-8 lines in the current page use the original byte range.
+- `packages/coding-agent/src/core/session-transcript-file.ts` reuses the result for the matching descriptor and entries. `packages/coding-agent/src/core/session-transcript-journal.ts` retains the recovery scanner's record format and exports.
+
+### Why
+
+- Re-encoding a large session and walking the loaded entries again delayed other clients of the same host. The last capture call alone took 12.245 ms on a 475.5 MiB session.
+
+### Why an extension could not handle it
+
+- The loader owns the byte ranges and the descriptor lifetime. An extension only sees the session after that work has completed.
+
+### Expected merge conflict zones
+
+- Session paging, line splitting, descriptor capture, migration, transcript recovery and the realm census.
+
+## 2026-12-18 - Cancel a child's inherited pause without starting a turn (senpi#8949)
+
+### What changed
+
+- `packages/coding-agent/src/core/run-holds.ts` checks parent, sequence and run reference before retiring an inherited hold. `packages/coding-agent/src/core/agent-session.ts` exposes `cancelForRun` without dispatching input or propagating a resume. `packages/coding-agent/src/core/lifecycle-ledger.ts` saves the end of a pause that predates the first turn.
+
+### Why
+
+- A cancelled run could leave a child paused on reopen. A normal resume could instead start another turn and consume the pending notices.
+
+### Why an extension could not handle it
+
+- The engine owns the hold ledger and the durable lifecycle snapshot.
+
+### Expected merge conflict zones
+
+- LOW in the run-hold methods and pre-turn lifecycle write.
+
+## 2026-12-18 - Distinguish inert holds from outstanding work (senpi#8930)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-quiescence.ts` combines lifecycle, queue, retry and input observations in one verdict.
+- `packages/coding-agent/src/core/external-admission.ts` reports whether a delivery is still pending without consuming it.
+
+### Why
+
+- A stalled session can be quiet. A held session can still have live work or need an answer.
+
+### Why an extension could not handle it
+
+- Only the engine has the pending delivery owners and the turn admission state.
+
+### Expected merge conflict zones
+
+- LOW around the read-only accessors in `packages/coding-agent/src/core/external-admission.ts`.
+
 ## 2026-12-18 - Scan each part of a session line once (senpi#8947)
 
 ### What changed

@@ -1,3 +1,21 @@
+## 2026-12-18 - Export the session quiescence types (senpi#8930)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts` exports `SessionQuiescence` and `QuiescenceBlocker`.
+
+### Why
+
+- Typed clients can share the engine's vocabulary for quiet sessions and outstanding work.
+
+### Why an extension could not handle it
+
+- The package entry point defines the types a client can import.
+
+### Expected merge conflict zones
+
+- LOW near the session type exports in `packages/coding-agent/src/index.ts`.
+
 ## 2026-12-18 - Print mode and the schedule delivery child report a usage-limit reset (senpi#8793)
 
 ### What changed
