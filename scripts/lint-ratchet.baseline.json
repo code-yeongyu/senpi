@@ -1442,9 +1442,6 @@
   "packages/coding-agent/src/modes/rpc/rpc-session-state-types.ts": {
     "typescript/no-explicit-any": 2
   },
-  "packages/coding-agent/src/modes/rpc/session-event-writer-lanes.ts": {
-    "typescript/no-non-null-assertion": 1
-  },
   "packages/coding-agent/src/modes/rpc/tool-child/channel-root-sweep.test.ts": {
     "senpi-testing/no-module-mock": 1
   },
