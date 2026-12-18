@@ -330,7 +330,8 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	// Check if session has existing data to restore
 	const existingSession = await sessionManager.buildSessionContext();
 	const hasExistingSession = existingSession.messages.length > 0;
-	const branch = await sessionManager.getBranch();
+	// Model and thinking selections use only structural fields, including across a paged reopen.
+	const branch = sessionManager.getBranchStructure();
 	const thinkingEntries = branch.filter((entry) => entry.type === "thinking_level_change");
 	const hasThinkingEntry = thinkingEntries.length > 0;
 
@@ -483,9 +484,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 
 	// oxlint-disable-next-line eslint/prefer-const -- a closure reads it; const would throw in the TDZ if that closure ran before the assignment, so the rewrite is reviewed separately
 	let agent: Agent;
-	const reasoningBaseline = existingSession.configurationUpdate
-		? resumeReasoningBaseline(await sessionManager.getBranch())
-		: undefined;
+	const reasoningBaseline = existingSession.configurationUpdate ? resumeReasoningBaseline(branch) : undefined;
 
 	// Read blockImages per request so a mid-session settings change takes effect.
 	const convertToLlmWithBlockImages = (messages: AgentMessage[]): Message[] =>

@@ -12460,6 +12460,26 @@
 			"class": "constant",
 			"reason": "immutable reducer definition; the session manager owns its per-history state"
 		},
+		"packages/coding-agent/src/core/agent-session-runtime.ts#hasAssistantReply": {
+			"class": "constant",
+			"reason": "immutable reducer definition; the session manager owns its per-history state"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/extension.ts#swappedTools": {
+			"class": "constant",
+			"reason": "immutable reducer definition; the session manager owns its per-history state"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/handoff-hint/index.ts#hintHistory": {
+			"class": "constant",
+			"reason": "immutable reducer definition; the session manager owns its per-history state"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/prompt-url-widget.ts#latestPromptUrl": {
+			"class": "constant",
+			"reason": "immutable reducer definition; the session manager owns its per-history state"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/repository-identity.ts#latestRecordedIdentity": {
+			"class": "constant",
+			"reason": "immutable reducer definition; the session manager owns its per-history state"
+		},
 		"packages/coding-agent/src/core/extensions/builtin/ttsr/repetitive-turns-lane.ts#persistedAssistantTexts": {
 			"class": "constant",
 			"reason": "immutable reducer definition; the session manager owns its per-history state"
