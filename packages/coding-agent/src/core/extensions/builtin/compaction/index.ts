@@ -66,6 +66,7 @@ import {
 	wouldCompactionOverflow,
 } from "./rejected-recovery.ts";
 import * as restoration from "./restoration-tracker.ts";
+import { canWarmRemote, claimRemote, coversRemoteSnapshot, RemoteLead, warmRemote } from "./remote-warmup.ts";
 import {
 	applyGeneratedCompaction,
 	createEmergencyPruneLatch,
@@ -125,6 +126,7 @@ export default function compactionExtension(
 	state = { ...state, restoration: restorationState };
 	let speculativeGeneration = 0;
 	let speculativeJob: SpeculativeJob | undefined;
+	const remoteLead = new RemoteLead();
 	let reusedLoggedGeneration: number | undefined;
 	let warmRegenerations = 0;
 	const pendingMetadata = new Map<string, PendingCompactionMetadata>();
@@ -309,6 +311,25 @@ export default function compactionExtension(
 		) {
 			return skip("below-threshold");
 		}
+		if (job.remoteSessionId !== undefined) {
+			const revision = ctx.getMessageRevision();
+			const event = await createBlockingRemoteCompactionEvent(
+				ctx,
+				job.snapshot,
+				idle.IDLE_COMPACTION_INSTRUCTIONS,
+				job.controller.signal,
+			);
+			const handoff = await claimRemote(ctx, job, event);
+			if (
+				handoff.kind !== "ready" ||
+				speculativeJob !== job ||
+				!sessionIdleSinceAgentEnd ||
+				!ctx.isIdle() ||
+				ctx.getMessageRevision() !== revision
+			) {
+				return skip("remote-stale");
+			}
+		}
 		const result = await applyGeneratedCompaction(ctx, job.snapshot, () => speculativeGeneration, compaction);
 		if (!result.applied) return skip(`refused-${result.reason}`);
 		// The job is consumed: clearing it here is also what stands the idle
@@ -349,8 +370,12 @@ export default function compactionExtension(
 		if (!job) return undefined;
 		if (event.customInstructions !== undefined) return undefined;
 		if (job.snapshot.origin !== "speculative") return undefined;
-		if (job.snapshot.preparation.firstKeptEntryId !== event.preparation.firstKeptEntryId) return undefined;
 		if (!isSameModelIdentity(job.snapshot.model, ctx.model)) return undefined;
+		if (job.remoteSessionId !== undefined) {
+			if (event.reason !== "threshold" && event.reason !== "pre_prompt" && event.reason !== "overflow")
+				return undefined;
+			if (!coversRemoteSnapshot(job, branchEntries)) return undefined;
+		} else if (job.snapshot.preparation.firstKeptEntryId !== event.preparation.firstKeptEntryId) return undefined;
 		const anchor = createWarmAnchorSnapshot(
 			job.snapshot.preparation.firstKeptEntryId,
 			job.snapshot.branchEntries ?? [],
@@ -409,6 +434,14 @@ export default function compactionExtension(
 
 	/** False only when the summarized prefix of the job's snapshot was rewritten on the current branch. */
 	async function hasValidWarmAnchor(ctx: ExtensionContext, job: SpeculativeJob): Promise<boolean> {
+		if (job.remoteSessionId !== undefined) {
+			return (
+				canWarmRemote(ctx) &&
+				isSameModelIdentity(job.snapshot.model, ctx.model) &&
+				job.remoteSessionId === ctx.sessionManager.getSessionId() &&
+				coversRemoteSnapshot(job, await ctx.sessionManager.getBranch())
+			);
+		}
 		const anchor = createWarmAnchorSnapshot(
 			job.snapshot.preparation.firstKeptEntryId,
 			job.snapshot.branchEntries ?? [],
@@ -455,18 +488,65 @@ export default function compactionExtension(
 	function launchSpeculativeJob(ctx: ExtensionContext, snapshot: SpeculativeCompactionSnapshot): void {
 		const generation = snapshot.generation;
 		const controller = new AbortController();
-		const settled = generateCompaction(ctx, snapshot, controller.signal).then(
+		const remoteSessionId = canWarmRemote(ctx) ? ctx.sessionManager.getSessionId() : undefined;
+		const started = Date.now();
+		const work =
+			remoteSessionId !== undefined && snapshot.branchEntries
+				? warmRemote(
+						ctx,
+						{
+							type: "session_before_compact",
+							reason: "extension",
+							requestId: crypto.randomUUID(),
+							willRetry: false,
+							preparation: snapshot.preparation,
+							branchEntries: snapshot.branchEntries,
+							signal: controller.signal,
+						},
+						remoteCompactionDependencies,
+					)
+				: generateCompaction(ctx, snapshot, controller.signal);
+		const settled = work.then(
 			(result) => ({ result, error: undefined }),
 			(error: unknown) => ({ result: undefined, error: error instanceof Error ? error : new Error(String(error)) }),
 		);
 		speculativeJob = trackSpeculativeJob({
+			remoteSessionId,
 			generation,
 			snapshot,
 			controller,
 			settled,
 			armedAtTokens: ctx.getContextUsage()?.tokens ?? 0,
 		});
-		void settled.then(() => remoteCompactionDependencies.onSpeculativeJobSettled?.());
+		void settled.then(({ result }) => {
+			if (remoteSessionId !== undefined && result && !controller.signal.aborted) {
+				remoteLead.finished(Date.now() - started);
+			}
+			remoteCompactionDependencies.onSpeculativeJobSettled?.();
+		});
+	}
+
+	// Observe persisted tool boundaries too: a long-running tool loop may cross
+	// the entire lead band before another user prompt arrives.
+	async function prepareRemote(
+		ctx: ExtensionContext,
+		tokens: number,
+		geometry: ReturnType<typeof resolveCompactionGeometry>,
+	) {
+		if (!canWarmRemote(ctx)) return;
+		remoteLead.observe(tokens, Date.now());
+		const lead =
+			ctx.getCompactionSettings().speculativeLeadTokens === undefined
+				? remoteLead.tokens(geometry)
+				: geometry.leadTokens;
+		if (
+			tokens >= geometry.thresholdTokens - lead &&
+			tokens < geometry.thresholdTokens &&
+			!speculativeJob &&
+			!cap.shouldRejectByCap(state).cancel
+		) {
+			await startSpeculativeCompaction(ctx, PROACTIVE_COMPACTION_INSTRUCTIONS);
+		}
 	}
 
 	async function capturePendingMetadata(requestId: string, ctx: ExtensionContext): Promise<void> {
@@ -621,18 +701,37 @@ export default function compactionExtension(
 				getLogger(ctx).debug("blocking_started", { generation: remoteGeneration, origin: "blocking" });
 				if (remoteSnapshot) {
 					const remoteSignal = feedbackSignal ?? new AbortController().signal;
-					const remoteCompaction = await runOpenAiRemoteCompaction(
+					const event = await createBlockingRemoteCompactionEvent(
 						ctx,
-						await createBlockingRemoteCompactionEvent(ctx, remoteSnapshot, customInstructions, remoteSignal),
-						(data) => {
-							if (data?.action === "remote_fallback" && typeof data.reason === "string") {
-								remoteFallbackReason = data.reason;
-							}
-							reportRemoteCompactionTimeout(ctx, "extension", feedbackSignal, data);
-							pi.events.emit(SENPI_COMPACTION_EVENT, data);
-						},
-						remoteCompactionDependencies,
+						remoteSnapshot,
+						customInstructions,
+						remoteSignal,
 					);
+					const job = speculativeJob;
+					const handoff = job?.remoteSessionId !== undefined ? await claimRemote(ctx, job, event) : undefined;
+					if (handoff && speculativeJob === job) speculativeJob = undefined;
+					if (remoteSignal.aborted || speculativeGeneration !== remoteGeneration - 1) {
+						const result = { applied: false, reason: "stale" } as const;
+						endCompactionFeedback(ctx, feedbackSignal, result);
+						return result;
+					}
+					const remoteCompaction =
+						handoff?.kind === "ready"
+							? handoff.result
+							: handoff?.kind === "fallback"
+								? undefined
+								: await runOpenAiRemoteCompaction(
+										ctx,
+										event,
+										(data) => {
+											if (data?.action === "remote_fallback" && typeof data.reason === "string") {
+												remoteFallbackReason = data.reason;
+											}
+											reportRemoteCompactionTimeout(ctx, "extension", feedbackSignal, data);
+											pi.events.emit(SENPI_COMPACTION_EVENT, data);
+										},
+										remoteCompactionDependencies,
+									);
 					if (remoteCompaction) {
 						if (speculativeGeneration !== remoteGeneration - 1) {
 							const result = { applied: false, reason: "stale" } as const;
@@ -650,7 +749,10 @@ export default function compactionExtension(
 							remoteCompaction,
 							feedbackSignal,
 						);
-						getLogger(ctx).debug("speculative_applied", { generation: remoteGeneration, origin: "blocking" });
+						getLogger(ctx).debug("speculative_applied", {
+							generation: remoteGeneration,
+							origin: handoff?.kind === "ready" ? "speculative" : "blocking",
+						});
 						endCompactionFeedback(ctx, feedbackSignal, result);
 						return result;
 					}
@@ -848,10 +950,20 @@ export default function compactionExtension(
 			}
 			let remoteCompaction: Awaited<ReturnType<typeof runOpenAiRemoteCompaction>>;
 			try {
+				const handoff =
+					claimedWarmJob?.remoteSessionId !== undefined
+						? await claimRemote(ctx, claimedWarmJob, event)
+						: undefined;
+				if (event.signal.aborted || speculativeGeneration !== claimedGeneration) return undefined;
+				if (handoff?.kind === "ready") {
+					warmJobConsumed = true;
+					getLogger(ctx).debug("warm_consumed", { generation: claimedGeneration, route: "remote" });
+					return { compaction: handoff.result };
+				}
 				// Native remote compaction is tied to the active provider's replay origin.
 				// A different summary model must use the bounded local summary route.
 				remoteCompaction =
-					(ctx.getCompactionModel?.() ?? model) !== model
+					handoff?.kind === "fallback" || (ctx.getCompactionModel?.() ?? model) !== model
 						? undefined
 						: await runOpenAiRemoteCompaction(
 								ctx,
@@ -877,7 +989,7 @@ export default function compactionExtension(
 			}
 
 			let inheritedWarmFailure: Error | undefined;
-			if (claimedWarmJob) {
+			if (claimedWarmJob && claimedWarmJob.remoteSessionId === undefined) {
 				const unlinkAbort = linkAbortSignal(event.signal, claimedWarmJob.controller);
 				let warmCompaction: CompactionResult | undefined;
 				let warmFailure: Error | undefined;
@@ -993,6 +1105,7 @@ export default function compactionExtension(
 	pi.on("session_compact", async (event: SessionCompactEvent, ctx) => {
 		const compactEvent = event;
 		invalidateSpeculativeCompaction(ctx);
+		remoteLead.resetSample();
 		warmRegenerations = 0;
 		if (compactEvent.accepted) {
 			contextReduction.reset();
@@ -1082,11 +1195,12 @@ export default function compactionExtension(
 		const laneOwnsCompaction = lanePolicy.disablesSenpiCompaction(ctx);
 		const breakerCoolingDown = breaker.isTripped(state, Date.now()) || laneOwnsCompaction;
 		if (!laneOwnsCompaction) await replaceRewrittenWarmJob(ctx);
-		const { reserveTokens, thresholdTokens, leadTokens } = resolveCompactionGeometry({
+		const geometry = resolveCompactionGeometry({
 			contextWindow,
 			settings,
 			lastYield: state.lastYield ?? undefined,
 		});
+		const { reserveTokens, thresholdTokens, leadTokens } = geometry;
 		if (
 			!laneOwnsCompaction &&
 			usage &&
@@ -1142,6 +1256,8 @@ export default function compactionExtension(
 			// "emergency_prune" here mislabeled proactive speculation as pruning and
 			// corrupted the counter the incident analysis relies on.
 			await startSpeculativeCompaction(ctx, PROACTIVE_COMPACTION_INSTRUCTIONS);
+		} else if (!breakerCoolingDown && usageWithPendingPrompt?.tokens != null) {
+			await prepareRemote(ctx, usageWithPendingPrompt.tokens, geometry);
 		}
 
 		if (!message) return undefined;
@@ -1191,7 +1307,7 @@ export default function compactionExtension(
 		);
 	});
 
-	pi.on("turn_end", async (_event, ctx) => {
+	pi.on("turn_end", async (event, ctx) => {
 		try {
 			if (lanePolicy.disablesSenpiCompaction(ctx)) return;
 			handleTurnEnd(degradationState);
@@ -1200,6 +1316,24 @@ export default function compactionExtension(
 				// The recovery runs on after turn_end; reading its branch here starts its admission within this turn_end.
 				const branch = await ctx.sessionManager.getBranch();
 				void applyBlockingCompaction(ctx, RECOVERY_INSTRUCTIONS, branch).catch(() => {});
+			} else if (
+				event.toolResults?.length &&
+				event.outcome === "completed" &&
+				isOpenAiRemoteCompactionModel(ctx.model) &&
+				!breaker.isTripped(state, Date.now())
+			) {
+				const usage = ctx.getContextUsage();
+				if (usage?.tokens != null) {
+					await prepareRemote(
+						ctx,
+						usage.tokens,
+						resolveCompactionGeometry({
+							contextWindow: usage.contextWindow,
+							settings: ctx.getCompactionSettings(),
+							lastYield: state.lastYield ?? undefined,
+						}),
+					);
+				}
 			}
 		} finally {
 			state = resetTurnCounter(state, "");
@@ -1207,6 +1341,7 @@ export default function compactionExtension(
 	});
 
 	pi.on("agent_end", async (event, ctx) => {
+		remoteLead.resetSample();
 		state = resetTurnCounter(state, "");
 		if (lanePolicy.disablesSenpiCompaction(ctx)) return;
 		const usage = ctx.getContextUsage();
@@ -1238,12 +1373,7 @@ export default function compactionExtension(
 			armIdleWarmupRetry(ctx);
 			armIdleApply(ctx);
 		} else {
-			// A sub-threshold OpenAI warm-up cannot be consumed by the remote
-			// compaction route. Once threshold admission succeeds remotely, it would
-			// only abort and discard this paid local summary. Above threshold we keep
-			// the existing local idle apply, which can finish before the next prompt;
-			// if remote compaction later falls back, blocking local generation remains
-			// unchanged.
+			// Remote lanes use their own lead, never the half-window local warm-up.
 			if (isOpenAiRemoteCompactionModel(ctx.model)) return;
 			const job = speculativeJob;
 			const fit = job?.completed ? await assessFinishedCandidate(ctx, job) : undefined;
@@ -1321,6 +1451,11 @@ export default function compactionExtension(
 
 	pi.on("tool_call", (event) => {
 		restoration.trackToolCall(restorationState, event);
+	});
+
+	pi.on("session_tree", (_event, ctx) => {
+		if (speculativeJob?.remoteSessionId !== undefined) invalidateSpeculativeCompaction(ctx);
+		remoteLead.resetSample();
 	});
 
 	// The reload path retires this extension generation right after this event

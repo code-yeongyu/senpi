@@ -61,11 +61,13 @@ The behaviours below are all on by default. Each has a switch, listed with its d
 
 When the context comes within the lead of the threshold, senpi starts writing the summary in the background while the turn goes on. Once the threshold is reached, the finished summary is applied, so the session does not stop to write one.
 
-The lead is 12.5% of the threshold. `speculativeLeadTokens` replaces that figure. Either way the lead stays between 8192 and 32768 tokens.
+For local summaries the lead is 12.5% of the threshold, bounded between 8192 and 32768 tokens. An explicit `speculativeLeadTokens` selects a fixed lead within those bounds for both local and remote work.
 
-No background summary starts on a model that compacts through OpenAI's remote compaction route, or while automatic compaction is paused after repeated failures. With `speculativeEnabled: false` none starts at all, and a prompt that reaches the threshold waits while the summary is written.
+On Responses v2, including ChatGPT subscriptions, senpi can prepare one native checkpoint in the background. It checks before a prompt and after tool batches. The initial lead is a sixth of the threshold. Once the session has measured both the time to compact and token growth, it uses the expected growth over that time, with the local lead as a floor and a quarter of the threshold as a cap. At a 480,000-token threshold the first request can start at 400,000 tokens. Starting earlier does not widen the grace band.
 
-`enabled: false` does not stop background summaries. With threshold compaction off, such a summary is written and paid for but not applied at the threshold, so set `speculativeEnabled: false` together with `enabled: false`.
+The checkpoint replaces only the history the provider saw. Messages and tool results added while it ran still follow it in the next request. Changing model, account or branch can discard that work. A failed remote attempt falls back to ordinary summarization when compaction is required. Legacy remote transports and a different configured summary model do not start speculative native requests.
+
+Set `speculativeEnabled: false` to turn off advance preparation. `enabled: false` stops native speculation but does not by itself stop local background summaries. A request that jumps past the lead or needs the response reserve may still wait.
 
 `speculativeFraction` is read from settings but does not change this: the lead always decides the starting point.
 
@@ -80,7 +82,7 @@ This runs in the TUI and in RPC mode, when a run ends without being aborted or r
 
 #### Grace band
 
-If a prompt reaches the threshold while a background summary is still being written, the prompt starts anyway, as long as the context stays below the smaller of `threshold + lead` and `contextWindow - reserve`. Past that point, or with `graceBandEnabled: false`, the prompt waits for compaction.
+If a prompt reaches the threshold while a background summary is still being written, the prompt starts anyway, as long as the context stays below the smaller of `threshold + local lead` and `contextWindow - reserve`. Past that point, or with `graceBandEnabled: false`, the prompt waits for compaction.
 
 #### Tool-result admission
 

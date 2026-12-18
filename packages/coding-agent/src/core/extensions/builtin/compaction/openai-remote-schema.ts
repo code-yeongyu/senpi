@@ -72,20 +72,25 @@ export type OpenAiCompactBody = {
 	service_tier?: ServiceTier;
 };
 
-export type OpenAiRemoteCompactionDetails = OpenAiRemoteCompactionIdentity & {
-	schema: typeof OPENAI_REMOTE_COMPACTION_SCHEMA;
-	mode: "openai-remote";
-	transport: OpenAiRemoteTransport;
-	modelId: string;
-	responseId: string;
-	createdAt: number;
-	requestInputItemCount: number;
-	retainedInputItemCount: number;
-	replacementInput: OpenAiRemoteInputItem[];
-	/** Absent in legacy checkpoints, which intentionally cannot use native replay. */
-	origin?: OpenAiRemoteCompactionOrigin;
-	usage?: Record<string, unknown>;
-};
+// Older readers must decline a partial checkpoint, not replay it up to the time of commit.
+type RemoteCoverage =
+	| { readonly mode: "openai-remote" }
+	| { readonly mode: "openai-remote-prefix"; readonly throughEntryId: string };
+
+export type OpenAiRemoteCompactionDetails = OpenAiRemoteCompactionIdentity &
+	RemoteCoverage & {
+		schema: typeof OPENAI_REMOTE_COMPACTION_SCHEMA;
+		transport: OpenAiRemoteTransport;
+		modelId: string;
+		responseId: string;
+		createdAt: number;
+		requestInputItemCount: number;
+		retainedInputItemCount: number;
+		replacementInput: OpenAiRemoteInputItem[];
+		/** Absent in legacy checkpoints, which intentionally cannot use native replay. */
+		origin?: OpenAiRemoteCompactionOrigin;
+		usage?: Record<string, unknown>;
+	};
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -97,6 +102,8 @@ function parseOpenAiRemoteCompactionOrigin(value: unknown): OpenAiRemoteCompacti
 		typeof value.endpoint !== "string" ||
 		typeof value.trustDomain !== "string" ||
 		typeof value.authTenantFingerprint !== "string" ||
+		(value.memberFingerprint !== undefined &&
+			(typeof value.memberFingerprint !== "string" || !value.memberFingerprint.startsWith("sha256:"))) ||
 		!value.authTenantFingerprint.startsWith("sha256:")
 	) {
 		return undefined;
@@ -105,12 +112,22 @@ function parseOpenAiRemoteCompactionOrigin(value: unknown): OpenAiRemoteCompacti
 		endpoint: value.endpoint,
 		trustDomain: value.trustDomain,
 		authTenantFingerprint: value.authTenantFingerprint,
+		...(typeof value.memberFingerprint === "string" ? { memberFingerprint: value.memberFingerprint } : {}),
 	};
 }
 
 export function getOpenAiRemoteCompactionDetails(value: unknown): OpenAiRemoteCompactionDetails | undefined {
 	if (!isRecord(value)) return undefined;
-	if (value.schema !== OPENAI_REMOTE_COMPACTION_SCHEMA || value.mode !== "openai-remote") return undefined;
+	if (value.schema !== OPENAI_REMOTE_COMPACTION_SCHEMA) return undefined;
+	let coverage: RemoteCoverage;
+	if (value.mode === "openai-remote-prefix") {
+		if (typeof value.throughEntryId !== "string" || !value.throughEntryId) return undefined;
+		coverage = { mode: value.mode, throughEntryId: value.throughEntryId };
+	} else if (value.mode === "openai-remote" && value.throughEntryId === undefined) {
+		coverage = { mode: value.mode };
+	} else {
+		return undefined;
+	}
 	const identity = parseOpenAiRemoteCompactionIdentity(value.provider, value.api);
 	if (!identity) return undefined;
 	if (typeof value.modelId !== "string" || typeof value.responseId !== "string") return undefined;
@@ -121,7 +138,7 @@ export function getOpenAiRemoteCompactionDetails(value: unknown): OpenAiRemoteCo
 	if (!Array.isArray(value.replacementInput)) return undefined;
 	return {
 		schema: OPENAI_REMOTE_COMPACTION_SCHEMA,
-		mode: "openai-remote",
+		...coverage,
 		...identity,
 		transport:
 			value.transport === "websocket" || value.transport === "responses-v2" ? value.transport : "compact-endpoint",

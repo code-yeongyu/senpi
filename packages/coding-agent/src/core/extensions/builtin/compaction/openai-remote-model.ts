@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { arch, platform, release } from "node:os";
 import { type Api, extractChatGptSubscriptionAccountId, type Model } from "@earendil-works/pi-ai";
+import { extractChatGptSubscriptionIdentity } from "@earendil-works/pi-ai/utils/chatgpt-subscription-auth";
 
 export type OpenAiRemoteCompactionModel = Model<"openai-responses"> | Model<"openai-codex-responses">;
 
@@ -13,6 +14,7 @@ export type OpenAiRemoteCompactionOrigin = {
 	endpoint: string;
 	trustDomain: string;
 	authTenantFingerprint: string;
+	readonly memberFingerprint?: string;
 };
 
 type RemoteCompactionAuth = {
@@ -135,9 +137,17 @@ export function openAiRemoteCompactionOrigin(
 		})
 		.sort();
 	if (tenantMaterial.length === 0) return undefined;
+	// A subscription workspace can have several members. Compare stable identity,
+	// not the rotating access token, and never persist the member identifier.
+	const bearer = finalHeaders.find(([name]) => name.toLowerCase() === "authorization")?.[1];
+	const member =
+		model.api === "openai-codex-responses" && bearer?.startsWith("Bearer ")
+			? extractChatGptSubscriptionIdentity(bearer.slice(7))
+			: undefined;
 	return {
 		...endpoint,
 		authTenantFingerprint: `sha256:${createHash("sha256").update(tenantMaterial.join("\n")).digest("hex")}`,
+		...(member ? { memberFingerprint: `sha256:${createHash("sha256").update(member).digest("hex")}` } : {}),
 	};
 }
 

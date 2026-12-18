@@ -234,7 +234,7 @@ Context cuts, skipped files, and compacted or omitted skills share the "Context 
 | `compaction.reserveScalingEnabled` | boolean | `true` | Raise the reserve on large windows to the larger of `reserveTokens` and 4% of the context window (at most 49152). `false` uses `reserveTokens` as written |
 | `compaction.model` | string | - | `"provider/modelId"` that writes the summary instead of the session model. An unknown, malformed, spent or credential-less value falls back to the session model |
 | `compaction.speculativeEnabled` | boolean | `true` | Write the summary in the background shortly before the threshold, so compaction does not stop the turn to write it |
-| `compaction.speculativeLeadTokens` | number | 12.5% of the threshold | How many tokens before the threshold the background summary starts. Always held between 8192 and 32768 |
+| `compaction.speculativeLeadTokens` | number | 12.5% locally; adaptive on Responses v2 | A fixed lead of 8192 to 32768 tokens overrides [adaptive remote preparation](compaction.md#background-summaries). The grace band stays bounded even when the automatic lead is longer |
 | `compaction.speculativeCooldownMs` | number | `30000` | Minimum time after a background summary finishes before an idle session rebuilds one that no longer fits |
 | `compaction.speculativeFraction` | number | `0.75` | Read but without effect: the lead above always decides when the background summary starts |
 | `compaction.idleCompactionEnabled` | boolean | `true` | When a run ends in the TUI or RPC mode, compact or prepare a summary while nobody is waiting |

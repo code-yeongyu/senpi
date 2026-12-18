@@ -45,6 +45,25 @@ function latestRemoteCompaction(
 	return undefined;
 }
 
+// Auxiliary compaction calls exclude this extension from their own hook chain.
+// Seal before the remaining context hooks, then prove the prefix on their output.
+export function priorCheckpointReplay(model: Model<Api>, branchEntries: SessionEntry[]) {
+	if (!latestRemoteCompaction(branchEntries)) return undefined;
+	const options = { model, branchEntries };
+	return {
+		mark: (messages: AgentMessage[]) => markOpenAiRemoteReplayBoundary(messages, options),
+		replay(messages: AgentMessage[], origin: OpenAiRemoteCompactionOrigin) {
+			const input = convertResponsesMessages(
+				model,
+				normalizeContext({ messages: convertToLlm(messages) }),
+				OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+				replayBoundaryConversionOptions(model),
+			);
+			return rewriteOpenAiPayloadWithRemoteCompaction({ model: model.id, input }, { ...options, origin });
+		},
+	};
+}
+
 type OpenAiRemoteReplayBoundary = ContextProvenance & {
 	scope: typeof OPENAI_REMOTE_REPLAY_BOUNDARY_SCOPE;
 	compactionEntryId: string;
@@ -63,8 +82,18 @@ type RemoteCompactionCheckpoint = {
 };
 
 function checkpointContextEntries(entries: SessionEntry[], remote: RemoteCompactionCheckpoint): SessionEntry[] {
+	const context = buildContextEntries(entries);
+	const details = remote.details;
+	if (details.mode === "openai-remote-prefix") {
+		// The projection puts the checkpoint (and its pinned brief) first. Only the entries
+		// through the snapshot belong to it, even when the commit came several turns later.
+		const end = context.findIndex((entry) => entry.id === details.throughEntryId);
+		if (end < 1 || end > remote.index || context[0]?.id !== remote.entryId) return [];
+		if (!entries.slice(0, remote.index).some((entry) => entry.id === details.throughEntryId)) return [];
+		return context.slice(0, end + 1);
+	}
 	const checkpointEntryIds = new Set(entries.slice(0, remote.index + 1).map((entry) => entry.id));
-	return buildContextEntries(entries).filter((entry) => checkpointEntryIds.has(entry.id));
+	return context.filter((entry) => checkpointEntryIds.has(entry.id));
 }
 
 export function leadingPromptMessages(input: unknown): OpenAiRemoteInputItem[] {
@@ -157,7 +186,7 @@ function emitReplayFallback(
 	});
 }
 
-function matchingReplayOrigin(
+export function matchingReplayOrigin(
 	persisted: OpenAiRemoteCompactionOrigin | undefined,
 	current: OpenAiRemoteCompactionOrigin | undefined,
 ): boolean {
@@ -166,6 +195,7 @@ function matchingReplayOrigin(
 		current !== undefined &&
 		persisted.endpoint === current.endpoint &&
 		persisted.trustDomain === current.trustDomain &&
+		(persisted.memberFingerprint === undefined || persisted.memberFingerprint === current.memberFingerprint) &&
 		persisted.authTenantFingerprint === current.authTenantFingerprint
 	);
 }
@@ -251,7 +281,10 @@ export function rewriteOpenAiPayloadWithRemoteCompaction(
 	if (!Array.isArray(payloadInput)) return undefined;
 	const remote = latestRemoteCompaction(options.branchEntries);
 	if (!remote) return undefined;
-	if (!matchesOpenAiRemoteCompactionIdentity(options.model, remote.details)) {
+	if (
+		!matchesOpenAiRemoteCompactionIdentity(options.model, remote.details) ||
+		(remote.details.mode === "openai-remote-prefix" && options.model.id !== remote.details.modelId)
+	) {
 		emitReplayFallback(emit, remote, options.model.id, "remote-replay-identity-mismatch");
 		return undefined;
 	}
