@@ -210,10 +210,10 @@ async function lockRetirement(agentDir: string, id: string) {
 			},
 			record: async (reason: SessionRetirement["reason"]) => {
 				const previous = await readSessionRetirement(agentDir, id);
-				if (previous) return previous;
+				if (previous) return { retirement: previous, alreadyRetired: true };
 				const retirement = { retiredAt: new Date().toISOString(), reason };
 				await persist(retirement);
-				return retirement;
+				return { retirement, alreadyRetired: false };
 			},
 		};
 	} catch {
@@ -221,14 +221,19 @@ async function lockRetirement(agentDir: string, id: string) {
 	}
 }
 
-/** Records retirement under the identity's lock; an identity already retired keeps its first record. */
-export async function recordRetirement(agentDir: string, id: string, reason: SessionRetirement["reason"]) {
+/** Decide whether this call created the marker under the same lock that protects the write. */
+export async function recordRetirementWithStatus(agentDir: string, id: string, reason: SessionRetirement["reason"]) {
 	const lock = await lockRetirement(agentDir, id);
 	try {
 		return await lock.record(reason);
 	} finally {
 		await lock.release();
 	}
+}
+
+/** Records retirement under the identity's lock; an identity already retired keeps its first record. */
+export async function recordRetirement(agentDir: string, id: string, reason: SessionRetirement["reason"]) {
+	return (await recordRetirementWithStatus(agentDir, id, reason)).retirement;
 }
 
 /** Retires a transcript without starting its host or loading its extensions. Does not stop a live turn. */

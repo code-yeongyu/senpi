@@ -3680,7 +3680,8 @@ user: that process can write or remove it.
 `retire_session { durableSessionId }` retires a session this host holds only as a file, without opening it, so a
 controller on another device can retire a thread nothing runs. It has the authority of `close_session` (method class
 `thread`): it names no host path and answers none. It answers `{ retirement: { retiredAt, reason: "requested" },
-alreadyRetired }`; a repeat keeps and answers the first record with `alreadyRetired: true`. Refusals:
+alreadyRetired }`. Only the request that creates the record returns `alreadyRetired: false`. A repeat returns
+the same record with `alreadyRetired: true`, even when the requests overlap. Refusals include
 `session_live` (an engine of this host holds the session, or an open admitted before the mark made it resident: close it
 with `close_session { retire: true }`, which drains its turn), `session_not_found` (no session file of this host carries
 the id), `session_ambiguous` (two do), `invalid_argument`, `retire_session_unsupported` (the host keeps no agent
