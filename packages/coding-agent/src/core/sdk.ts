@@ -695,12 +695,10 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 				throw error;
 			}
 			if (error.projection.liveContextTokens > error.projection.contextWindow) {
-				const plan = planResumeSlice({
-					entries: await session.sessionManager.getBranch(),
-					projection: error.projection,
-				});
+				const source = await session.sessionManager.getBranch(undefined, { forCompaction: true });
+				const plan = planResumeSlice({ entries: source, projection: error.projection });
 				if (!plan) throw error;
-				await session.applyResumeSlice(plan);
+				await session.applyResumeSlice(plan, source);
 			} else {
 				session.admitResumeCompactionRequired(error.projection);
 			}
