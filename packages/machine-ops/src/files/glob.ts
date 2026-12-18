@@ -128,7 +128,19 @@ function runFdGlob(
 
 		const out = collector(limit, order);
 		const child = spawn(fdPath, args, { cwd: walk.start, stdio: ["ignore", "pipe", "pipe"] });
+		const rl = createInterface({ input: child.stdout });
+		// A failed spawn (ENOENT, EACCES) never closes stdout under Bun: it ends the read here and is thrown after.
+		let spawnError: Error | undefined;
+		const exited = new Promise<number | null>((resolve) => {
+			child.on("error", (error) => {
+				spawnError = error;
+				rl.close();
+				resolve(null);
+			});
+			child.on("close", (code) => resolve(code));
+		});
 		const onAbort = () => {
+			rl.close();
 			// A child whose spawn failed has no pid; kill() on it would signal our own process group.
 			if (child.pid !== undefined && !child.killed) child.kill();
 		};
@@ -137,23 +149,20 @@ function runFdGlob(
 		child.stderr?.on("data", (chunk) => {
 			stderr += chunk.toString();
 		});
-		const exited = new Promise<number | null>((resolve, reject) => {
-			child.on("error", (error) =>
-				reject(new MachineOpError("io_error", `Failed to run fd: ${error.message}`, { cause: error })),
-			);
-			child.on("close", (code) => resolve(code));
-		});
 		let printed = false;
 		try {
 			// Lines are taken one at a time (the read waits while a line is checked), so a hidden path is dropped before it
 			// can take a place among the smallest, and nothing beyond the kept matches is held.
-			for await (const rawLine of createInterface({ input: child.stdout })) {
+			for await (const rawLine of rl) {
+				if (signal.aborted) break;
 				const line = rawLine.replace(/\r$/, "").trim();
 				if (!line) continue;
 				printed = true;
 				if (!walk.hidden(await canonicalizeFilesystemPath(path.resolve(searchPath, line)))) out.add(line);
 			}
 			const code = await exited;
+			if (spawnError !== undefined)
+				throw new MachineOpError("io_error", `Failed to run fd: ${spawnError.message}`, { cause: spawnError });
 			if (signal.aborted) throw new MachineOpError("aborted", "Operation aborted");
 			if (code !== 0 && !printed) {
 				const message = stderr.trim() || `fd exited with code ${code}`;
@@ -161,6 +170,9 @@ function runFdGlob(
 			}
 		} finally {
 			signal.removeEventListener("abort", onAbort);
+			rl.close();
+			// A read that ended early (an abort, a failed path check) leaves no fd behind.
+			if (child.pid !== undefined && !child.killed && child.exitCode === null) child.kill();
 		}
 		return out.result();
 	})();
