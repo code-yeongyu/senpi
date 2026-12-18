@@ -7337,6 +7337,10 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/core/log-file-rotation.ts#rotations": {
+			"class": "per-copy-safe",
+			"reason": "in-flight rotation per log file, an in-process dedupe only; the exclusive on-disk rotate-lock serializes rotations across copies and processes (senpi#2981)"
+		},
 		"packages/coding-agent/src/core/session-log.ts#DEBUG_PREFIX": {
 			"class": "constant",
 			"reason": "value computed or aliased at load; never written after load"
