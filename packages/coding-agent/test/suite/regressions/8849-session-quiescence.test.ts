@@ -226,3 +226,16 @@ it("keeps the earliest scheduled wake and never copies the provider error", () =
 	expect(verdict).toMatchObject({ quiet: false, blockers: ["retry"], retryAtMs: retryAtMs - 1000 });
 	expect(JSON.stringify(verdict)).not.toContain("private diagnostic");
 });
+
+it("still computes quiescence when a minimal fake session omits externalAdmission", () => {
+	const minimal = Object.create(harness.runtimeHost.session) as typeof harness.runtimeHost.session;
+	Object.defineProperties(minimal, {
+		externalAdmission: { value: undefined, configurable: true },
+		ownedActivity: { value: undefined, configurable: true },
+	});
+	expect(buildRpcSessionState(minimal).quiescence).toMatchObject({
+		version: 1,
+		quiet: true,
+		blockers: [],
+	});
+});

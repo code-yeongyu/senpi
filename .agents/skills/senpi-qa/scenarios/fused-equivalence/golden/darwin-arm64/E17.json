@@ -9545,8 +9545,8 @@
      "cwd": "<sandbox>/work",
      "projectTrusted": false,
      "effectiveProjectTrust": {
-       "trusted": false,
-       "basis": "vacuous"
+      "trusted": false,
+      "basis": "vacuous"
      },
      "steering": [],
      "followUp": [],
@@ -9568,7 +9568,16 @@
       "percent": 0.0015625
      },
      "favoriteModels": [],
-     "scopedModels": []
+     "scopedModels": [],
+     "quiescence": {
+      "version": 1,
+      "seq": 9,
+      "epoch": 1,
+      "humanInputRevision": 3,
+      "quiet": true,
+      "reason": "ended",
+      "blockers": []
+     }
     }
    ]
   }

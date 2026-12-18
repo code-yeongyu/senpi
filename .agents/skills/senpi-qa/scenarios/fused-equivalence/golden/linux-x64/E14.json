@@ -5333,7 +5333,16 @@
       "percent": 0.0015625
      },
      "favoriteModels": [],
-     "scopedModels": []
+     "scopedModels": [],
+     "quiescence": {
+      "version": 1,
+      "seq": 7,
+      "epoch": 1,
+      "humanInputRevision": 2,
+      "quiet": true,
+      "reason": "ended",
+      "blockers": []
+     }
     }
    ]
   }
