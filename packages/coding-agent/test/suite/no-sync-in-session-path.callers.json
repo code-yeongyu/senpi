@@ -58,7 +58,9 @@
 		"src/core/session-file-lock.ts lockTranscript <- src/core/session-manager.ts _settleFinalLine": "senpi#8843: lockTranscript's existing synchronous lock acquisition, now a direct call the classifier can follow (it went through lockStoreSync's realm-registry dispatch into proper-lockfile before); not new sync work on the session path. withTranscriptLock stays asynchronous.",
 		"src/core/session-file-lock.ts lockTranscript <- src/core/session-manager.ts forkFrom": "senpi#8843: lockTranscript's existing synchronous lock acquisition, now a direct call the classifier can follow (it went through lockStoreSync's realm-registry dispatch into proper-lockfile before); not new sync work on the session path. withTranscriptLock stays asynchronous.",
 		"src/core/model-registry.ts getApiKeyAndHeaders <- src/modes/rpc/realtime.ts handle": "senpi#8842: RpcRealtime.handle resolves the model's auth once when a client starts a private Realtime stream (the same getApiKeyAndHeaders every extension request uses); it runs once per user-started stream, never per turn or per token, and later audio frames reuse the open socket.",
-		"src/modes/rpc/realtime.ts handle <- src/modes/rpc/connection-handler.ts handleCommand": "senpi#8842: RpcRealtime.handle resolves the model's auth once when a client starts a private Realtime stream (the same getApiKeyAndHeaders every extension request uses); it runs once per user-started stream, never per turn or per token, and later audio frames reuse the open socket."
+		"src/modes/rpc/realtime.ts handle <- src/modes/rpc/connection-handler.ts handleCommand": "senpi#8842: RpcRealtime.handle resolves the model's auth once when a client starts a private Realtime stream (the same getApiKeyAndHeaders every extension request uses); it runs once per user-started stream, never per turn or per token, and later audio frames reuse the open socket.",
+		"src/core/agent-session.ts _retryWaitToExtensions <- src/core/agent-session.ts _emit": "senpi#8791: each auto_retry_start / auto_retry_end is handed to extensions once, asynchronously and without the error text, so a turn's provider-limit wait reaches them as it reaches RPC subscribers.",
+		"src/core/extensions/runner.ts emit <- src/core/agent-session.ts _retryWaitToExtensions": "senpi#8791: one awaited extension emit per retry wait start or end; the same dispatch every session emit reaches, nothing read of its own."
 	},
 	"edges": {
 		"src/config.ts assetDirIn <- src/config.ts resolveShippedAssetDir": 2,
@@ -528,6 +530,7 @@
 		"src/core/agent-session.ts _resumeRequirementStillBlocks <- src/core/agent-session.ts _enforceCompactionBeforeProvider": 2,
 		"src/core/agent-session.ts _retireFailedRetryAssistant <- src/core/agent-session.ts _processAgentEvent": 2,
 		"src/core/agent-session.ts _retireFailedRetryAssistant <- src/core/agent-session.ts continueRun": 1,
+		"src/core/agent-session.ts _retryWaitToExtensions <- src/core/agent-session.ts _emit": 1,
 		"src/core/agent-session.ts _revalidateScheduledContinuationAdmission <- src/core/agent-session.ts _continueAgentAfterCurrentRun": 1,
 		"src/core/agent-session.ts _runAutoCompaction <- src/core/agent-session.ts _checkCompaction": 2,
 		"src/core/agent-session.ts _runAutoCompaction <- src/core/agent-session.ts runRung": 2,
@@ -990,6 +993,7 @@
 		"src/core/extensions/runner.ts emit <- src/core/agent-session.ts _rebuildRuntimeNow": 3,
 		"src/core/extensions/runner.ts emit <- src/core/agent-session.ts _rejectCompaction": 1,
 		"src/core/extensions/runner.ts emit <- src/core/agent-session.ts _requestOwnerCompaction": 1,
+		"src/core/extensions/runner.ts emit <- src/core/agent-session.ts _retryWaitToExtensions": 1,
 		"src/core/extensions/runner.ts emit <- src/core/agent-session.ts _setThinkingLevel": 1,
 		"src/core/extensions/runner.ts emit <- src/core/agent-session.ts bindExtensions": 1,
 		"src/core/extensions/runner.ts emit <- src/core/agent-session.ts constructor": 1,
