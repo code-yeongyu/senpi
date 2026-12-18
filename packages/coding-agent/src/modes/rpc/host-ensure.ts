@@ -76,8 +76,8 @@ async function ensureHostInKeyRoot(options: EnsureHostOptions): Promise<EnsuredH
 	// reaper's (60s age, this user's 0700 directory, its bind directory gone).
 	await Promise.all([reapOrphanedInternalHostDirs([paths.dir]), reapOrphanedBindAliases()]);
 	// A lock waiter must outlast the longest critical section one compliant holder can run: W, derived from
-	// the resolved child-stall setting once per operation (senpi#4602, `startupEnvelope`). Each SQLite busy
-	// wait stays short because it blocks the event loop; W is the cumulative budget. Exhausting it is
+	// the resolved child-stall setting once per operation (senpi#4602, `startupEnvelope`). Retries yield the event
+	// loop while the holder makes progress. Exhausting the cumulative budget is
 	// reported as the ensure-lock expiry, never as a raw "database is locked", and starts nothing.
 	const { lockWait } = startupEnvelope(childStalledStopMaxMs());
 	const release = await acquireOwnershipSafeLock(`${lockTarget}.lock`, hostEnsureLockOptions(lockWait)).catch(
