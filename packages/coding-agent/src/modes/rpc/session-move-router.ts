@@ -26,12 +26,15 @@ export function routeMoveSession(
 		{
 			agentDir,
 			hostedPaths: () =>
-				host.registry.list().flatMap((row) => (row.sessionPath === undefined ? [] : [row.sessionPath])),
-			holdersOf: (sessionPath) => {
-				const row = host.registry.list().find((entry) => entry.sessionPath === sessionPath);
-				if (row === undefined) return { self: 0, other: 0 };
-				const other = otherAttachments(host, host.writer.currentConnection(), row.sessionId);
-				return { self: Math.max(0, row.attachments - other), other };
+				host.registry
+					.list()
+					.flatMap((row) =>
+						row.sessionPath === undefined ? [] : [{ path: row.sessionPath, sessionId: row.sessionId }],
+					),
+			holdersOf: (sessionId) => {
+				const total = host.registry.peek(sessionId)?.attachments ?? 0;
+				const other = otherAttachments(host, host.writer.currentConnection(), sessionId);
+				return { self: Math.max(0, total - other), other };
 			},
 			open: async (open, reply) => {
 				if (host.draining) return error(open.id, open.type, "host_draining");

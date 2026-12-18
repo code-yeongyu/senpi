@@ -41,13 +41,14 @@ import { importMoved, type MoveImportPort, openLanded, sessionDirRefusal } from 
 import { type MoveRequest, parseMoveRequest } from "./session-move-request.ts";
 
 export interface MoveSessionPort extends MoveImportPort {
-	hostedPaths(): readonly string[];
+	/** The sessions this host has open: each one's file and registry id. */
+	hostedPaths(): readonly { readonly path: string; readonly sessionId: string }[];
 	/**
-	 * Who holds the hosted session at `sessionPath` open (senpi#8900): attachments of the asking client (`self`) and of
+	 * Who holds the hosted session `sessionId` open (senpi#8900): attachments of the asking client (`self`) and of
 	 * anyone else (`other`). A `session_open_here` carries them, so a caller can tell its own leftover hold from a live
 	 * session someone else uses. Counts only: no connection or client is named.
 	 */
-	holdersOf(sessionPath: string): { readonly self: number; readonly other: number };
+	holdersOf(sessionId: string): { readonly self: number; readonly other: number };
 }
 
 /** The core steps `moveSession` drives; a test hands in a wrapper to act between the handler's checks (senpi#6615). */

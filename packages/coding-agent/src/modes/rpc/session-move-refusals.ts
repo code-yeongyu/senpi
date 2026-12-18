@@ -38,9 +38,9 @@ export async function refuseOpenHere(
 	detail: string,
 ): Promise<void> {
 	const hosted = await Promise.all(
-		port.hostedPaths().map(async (path) => ({ path, real: await realSessionPath(path) })),
+		port.hostedPaths().map(async (hosted) => ({ ...hosted, real: await realSessionPath(hosted.path) })),
 	);
 	const here = hosted.find((entry) => entry.real === sessionFile);
 	if (here !== undefined)
-		throw new MoveRefusal(RPC_ERROR_SESSION_OPEN_HERE, detail, { holders: port.holdersOf(here.path) });
+		throw new MoveRefusal(RPC_ERROR_SESSION_OPEN_HERE, detail, { holders: port.holdersOf(here.sessionId) });
 }
