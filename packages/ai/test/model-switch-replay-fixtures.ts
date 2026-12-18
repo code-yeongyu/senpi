@@ -57,6 +57,7 @@ export const COMPLETIONS_COMPAT = {
 	supportsStore: true,
 	supportsDeveloperRole: true,
 	omitEmptyTools: false,
+	supportsSamplingParams: true,
 	supportsReasoningEffort: true,
 	supportsUsageInStreaming: true,
 	supportsFinishReason: true,

@@ -1156,6 +1156,13 @@ export interface OpenAICompletionsCompat {
 	 * because the Anthropic side requires it when the history holds tool calls.
 	 */
 	omitEmptyTools?: boolean;
+	/**
+	 * Whether the model accepts sampling parameters. When false, `temperature`, `top_p` and `top_k` are dropped from
+	 * the request, whether set as the named field or through `samplingParams`; other passthrough keys stay. Default:
+	 * false for the Claude models that reject them with a 400 (Opus 4.7+, Sonnet 5.5, Haiku 5.5) on any
+	 * OpenAI-compatible route, true otherwise (senpi#2928).
+	 */
+	supportsSamplingParams?: boolean;
 	/** Whether the provider supports `reasoning_effort`. Default: auto-detected from URL. */
 	supportsReasoningEffort?: boolean;
 	/** Whether the provider supports `stream_options: { include_usage: true }` for token usage in streaming responses. Default: true. */

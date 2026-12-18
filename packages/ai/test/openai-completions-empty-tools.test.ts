@@ -462,3 +462,54 @@ describe("openai-completions empty tools handling", () => {
 		},
 	);
 });
+
+// senpi#2928: Claude models that reject sampling parameters must not receive them through an OpenAI-compatible
+// gateway either, whether they come as the named field or through samplingParams.
+const samplingMessages: Message[] = [{ role: "user", content: "hi", timestamp: 1 }];
+
+function gatewayModel(provider: string, id: string, baseUrl: string): Model<"openai-completions"> {
+	const { compat: _compat, ...base } = catalogModel("openrouter", "openai-completions");
+	return {
+		...base,
+		id,
+		provider,
+		baseUrl,
+		api: "openai-completions",
+		samplingParams: { top_p: 0.9, top_k: 40, seed: 7 },
+	};
+}
+
+const rejecting = [
+	gatewayModel("venice", "claude-opus-4-7", "https://api.venice.ai/api/v1"),
+	gatewayModel("openrouter", "anthropic/claude-haiku-5.5:batch", "https://openrouter.ai/api/v1"),
+];
+
+describe("openai-completions sampling parameters for Claude models that reject them (#2928)", () => {
+	it.each(rejecting.map((model) => [model.provider, model] as const))(
+		"drops temperature, top_p and top_k on %s and keeps other passthrough keys",
+		async (_provider, model) => {
+			expect(getOpenAICompletionsCompat(model).supportsSamplingParams).toBe(false);
+
+			await stream(
+				model,
+				{ messages: samplingMessages },
+				{ apiKey: "test", temperature: 0.4, samplingParams: { top_p: 0.5 } },
+			).result();
+
+			expect(mockState.lastParams).not.toHaveProperty("temperature");
+			expect(mockState.lastParams).not.toHaveProperty("top_p");
+			expect(mockState.lastParams).not.toHaveProperty("top_k");
+			expect(mockState.lastParams).toHaveProperty("seed", 7);
+		},
+	);
+
+	it("keeps sampling parameters for a model that accepts them, and honors an explicit override", async () => {
+		const accepting = gatewayModel("openrouter", "anthropic/claude-sonnet-4.6", "https://openrouter.ai/api/v1");
+		expect(getOpenAICompletionsCompat(accepting).supportsSamplingParams).toBe(true);
+		await stream(accepting, { messages: samplingMessages }, { apiKey: "test", temperature: 0.4 }).result();
+		expect(mockState.lastParams).toMatchObject({ temperature: 0.4, top_p: 0.9, top_k: 40 });
+
+		const overridden = { ...rejecting[0], compat: { supportsSamplingParams: true } };
+		expect(getOpenAICompletionsCompat(overridden).supportsSamplingParams).toBe(true);
+	});
+});

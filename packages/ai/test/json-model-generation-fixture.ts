@@ -16,6 +16,7 @@ export function copyJsonModelGenerationFixture(destination: string): void {
 		"src/api/cloudflare.ts",
 		"src/utils/provider-env.ts",
 		"src/utils/openai-input-cap.ts",
+		"src/utils/claude-sampling.ts",
 		"src/providers/opengateway-catalog.ts",
 		"src/providers/radius-config.ts",
 	]) {

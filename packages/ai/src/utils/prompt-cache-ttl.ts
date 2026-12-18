@@ -8,6 +8,7 @@ import type {
 } from "../types.ts";
 import { classifyOpenAIPromptCacheLane, type OpenAIPromptCacheLane } from "./openai-prompt-cache-lane.ts";
 import { getProviderEnvValue } from "./provider-env.ts";
+import { rejectsSamplingParams } from "./claude-sampling.ts";
 
 export const PROMPT_CACHE_TTL_SHORT_SECONDS = 300;
 export const PROMPT_CACHE_TTL_LONG_SECONDS = 3600;
@@ -260,6 +261,7 @@ function detectOpenAICompletionsCompat(model: Model<"openai-completions">): Reso
 		// reject `tools: []` with a 400; real OpenAI accepts it, and
 		// Anthropic-backed models routed through a proxy keep it.
 		omitEmptyTools: !(isOpenAI || isAnthropicModel),
+		supportsSamplingParams: !rejectsSamplingParams(model.id),
 		supportsReasoningEffort:
 			!isGrok && !isZai && !isMoonshot && !isTogether && !isCloudflareAiGateway && !isNvidia && !isAntLing,
 		supportsUsageInStreaming: true,
@@ -322,6 +324,7 @@ export function getOpenAICompletionsCompat(model: Model<"openai-completions">): 
 		supportsStore: model.compat.supportsStore ?? detected.supportsStore,
 		supportsDeveloperRole: model.compat.supportsDeveloperRole ?? detected.supportsDeveloperRole,
 		omitEmptyTools: model.compat.omitEmptyTools ?? detected.omitEmptyTools,
+		supportsSamplingParams: model.compat.supportsSamplingParams ?? detected.supportsSamplingParams,
 		supportsReasoningEffort: model.compat.supportsReasoningEffort ?? detected.supportsReasoningEffort,
 		supportsUsageInStreaming: model.compat.supportsUsageInStreaming ?? detected.supportsUsageInStreaming,
 		supportsFinishReason: model.compat.supportsFinishReason ?? detected.supportsFinishReason,
