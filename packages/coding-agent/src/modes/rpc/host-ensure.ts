@@ -35,6 +35,7 @@ import { reapOrphanedBindAliases } from "./host-bind-alias-reaper.ts";
 import { reapOrphanedInternalHostDirs } from "./host-internal-dir-reaper.ts";
 import { retireIdleLegacyHost } from "./host-legacy.ts";
 import type { HostColdStart, HostLifecyclePolicyInput } from "./host-lifecycle.ts";
+import { electPointer } from "./host-pointer-election.ts";
 import { holdProtocolInfo } from "./host-probe.ts";
 import { childStalledStopMaxMs, hostChildAlive } from "./host-stalled-evidence.ts";
 import { ensureLockWaitDetail, startupEnvelope } from "./host-startup-policy.ts";
@@ -105,6 +106,10 @@ async function ensureHostLocked(
 ): Promise<EnsuredHost> {
 	// Under the lock, so a torn or foreign `endpoint.json` is repaired rather than left unaddressable.
 	await ensureEndpointIdentity(paths, socket, { repair: true });
+	// Every reader of the pointer elects first (senpi#1911): a live generation whose pointer a prune dropped would
+	// otherwise read as no registration at all, and its socket as an unnamed `endpoint_occupied` holder forever
+	// (oh-my-openagent#14251).
+	await electPointer(paths);
 	const testOptions = options._test;
 	const registered = await readHostRegistration(paths);
 	// A record naming ANOTHER endpoint is not about this ensure's host. The per-socket directory
