@@ -1,5 +1,26 @@
 # senpi-codemode fork changes
 
+## 2026-12-18 - The Python kernel requires Python 3.10+ (senpi#8868)
+
+### What changed
+
+- `packages/senpi-codemode/src/interpreters/version-probe.ts`: a Python below 3.10 is a failed probe whose detail names the version and the 3.10 minimum (`belowMinimum`).
+- `packages/senpi-codemode/src/interpreters/probe-cache.ts`: `ProbeRunOutcome` carries `belowMinimum`.
+- `packages/senpi-codemode/src/interpreters/detect.ts`: a too-old candidate is skipped; when no candidate fits, the unavailable reason names it, its version, the minimum and `languages.pyInterpreter`.
+- `packages/senpi-codemode/src/kernels/py/prelude.py`: the kernel exits before any other work on Python < 3.10 with a message naming the interpreter and its version.
+
+### Why
+
+- On Python 3.9 (macOS `/usr/bin/python3`) every Python cell failed at host-init with `No module named 'importlib.readers'`. Supporting 3.9 is unsafe: 3.9's pathlib reaches `os` through an accessor bound before interposition, so `Path.unlink`/`mkdir`/`rename` denials did not apply.
+
+### Why an extension could not handle it
+
+- Interpreter detection and the kernel prelude are this extension's own code.
+
+### Expected merge conflict zones
+
+- LOW: the candidate loop in `detectUncached` and the head of `prelude.py`.
+
 ## 2026-12-15 - Windows Popen runs the program the permission core checked (senpi#8370)
 
 ### What changed

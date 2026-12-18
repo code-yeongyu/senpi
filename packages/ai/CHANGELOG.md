@@ -12,6 +12,116 @@
 
 ### Removed
 
+## [2026.12.18-4] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-3] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`amazon-bedrock`, `fireworks`, `huggingface`, `meta`, `mistral`, `opencode`, `opencode-go`, `openrouter`, `radius`, `vercel-ai-gateway`).
+
+### Fixed
+
+- Anthropic: a 429 whose `anthropic-ratelimit-unified-status` is `rejected` is a usage limit (`providerDiagnostic.category: "quota"`) carrying the `anthropic-ratelimit-unified-reset` time, instead of a retried rate limit ([#8890](https://github.com/code-yeongyu/senpi/pull/8890))
+
+### Removed
+
+## [2026.12.18-2] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it updates limits, prices, or capabilities for 1 models.
+
+### Fixed
+
+- OpenAI-compatible routes no longer send `temperature`, `top_p` or `top_k` to Claude Opus 4.7+, Sonnet 5.5 and Haiku 5.5, which reject them; set `compat.supportsSamplingParams` to override ([#8883](https://github.com/code-yeongyu/senpi/pull/8883))
+
+### Removed
+
+## [2026.12.18] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Omit the `tools` field instead of sending `tools: []` for OpenAI-compatible endpoints that reject an empty array, except for real OpenAI and Anthropic-backed models which keep it ([#8462](https://github.com/code-yeongyu/senpi/pull/8462))
+
+### Removed
+
+## [2026.12.17-11] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-10] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+- `errorCause` `model_config` carries `poolEmpty: true` when a proxy answers `unknown provider for model` ([#8865](https://github.com/code-yeongyu/senpi/pull/8865))
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-9] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-8] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Tool-result images that arrive already prefixed with a data URL are normalized to raw base64, so Codex/Responses requests no longer send an invalid double-prefixed `image_url` ([#1421](https://github.com/code-yeongyu/senpi/pull/1421)).
+
+### Removed
+
 ## [2026.12.17-7] - 2026-12-17
 
 ### Breaking Changes

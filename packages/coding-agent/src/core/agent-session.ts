@@ -2116,6 +2116,8 @@ export class AgentSession {
 	private readonly _retryFallback: RetryFallbackController;
 	// Every rung that failed this turn, in order: the exhaustion event leads with the first (senpi#4084).
 	private _fallbackTurnFailures: FallbackRungFailure[] = [];
+	/** Models that already spent their one same-model retry on a proxy's empty credential pool this turn. */
+	private _modelPoolRetried = new Set<string>();
 	private readonly _modelConfigErrors: ModelConfigErrorReporter;
 	private readonly _selectorCooldowns: SelectorCooldowns;
 	private readonly _fallbackCircuits: FallbackCircuitAccess;
@@ -3513,6 +3515,7 @@ export class AgentSession {
 		this._recoveryIdentity?.observe(event);
 		this._retryWait = nextRetryWait(this._retryWait, event, Date.now());
 		this._providerWaitTiming(event);
+		void this._retryWaitToExtensions(event);
 		const produced = event;
 		if (
 			event.type === "session_paused" ||
@@ -4674,6 +4677,7 @@ export class AgentSession {
 			this._overflowRecoveryRungs = 0;
 			this._retryFallback.resetTurn();
 			this._fallbackTurnFailures = [];
+			this._modelPoolRetried.clear();
 			const messageText = userMessageText(event.message.content);
 			// Image-only input has no text to match: find it by the message the queue handed to the agent (#3592).
 			const imageOnlyQueued = messageText
@@ -5683,6 +5687,9 @@ export class AgentSession {
 		// Nothing reads or writes this manager once its session is gone: it releases
 		// its writer grant and its disposable blob directory here.
 		this.sessionManager.dispose();
+		// A resident spill an idle release started may still be writing there; disposers wait for it too.
+		const blobsReleased = this.sessionManager.whenBlobsReleased();
+		this._toolChildClosed = Promise.all([this._toolChildClosed, blobsReleased]).then(() => undefined);
 		const listeners = [...this._disposeListeners];
 		this._disposeListeners.clear();
 		for (const listener of listeners) {
@@ -6016,6 +6023,34 @@ export class AgentSession {
 	/** Current retry attempt (0 if not retrying) */
 	get retryAttempt(): number {
 		return this._retryAttempt;
+	}
+
+	/**
+	 * The retry wait as extensions see it (senpi#8791): the same wait `session_status` publishes, without the provider's
+	 * words. Fire-and-forget: a slow or failing handler never holds the retry.
+	 */
+	private async _retryWaitToExtensions(event: AgentSessionEvent): Promise<void> {
+		const seen =
+			event.type === "auto_retry_start" && this._retryWait !== undefined
+				? {
+						type: "auto_retry_start" as const,
+						attempt: event.attempt,
+						maxAttempts: event.maxAttempts,
+						delayMs: event.delayMs,
+						kind: this._retryWait.kind,
+					}
+				: event.type === "auto_retry_end"
+					? { type: "auto_retry_end" as const, success: event.success, attempt: event.attempt }
+					: undefined;
+		if (seen === undefined) return;
+		try {
+			await this._extensionRunner.emit(seen);
+		} catch (error) {
+			this._sessionLogger.warn("retry_wait_extension_emit_failed", {
+				type: seen.type,
+				error: error instanceof Error ? error.name : "unknown",
+			});
+		}
 	}
 
 	get retryWait(): RetryWait | undefined {
@@ -8759,6 +8794,22 @@ export class AgentSession {
 				try {
 					if (this._extensionBindingPromptReadiness === undefined && !this._lifecycleBinding.isRestored)
 						await this._lifecycleBinding.restore();
+					const wakeModel = this.model;
+					if (
+						this._retryFallback.activeState !== undefined ||
+						(wakeModel !== undefined &&
+							!this._pendingModelSwitch &&
+							this._retryFallback.isProviderSpent(wakeModel.provider))
+					) {
+						// Idle-wake fallback preparation runs only when there is fallback
+						// state to act on, so wakes without it keep the exact admission
+						// ordering (no extra awaits before the model checks below).
+						await this._prepareFallbackForWake();
+						if (userAbortGeneration !== this._userAbortGeneration) {
+							queueTriggerForLater();
+							return;
+						}
+					}
 					await this._assertModelReadyForTurn();
 					await deliveryGate(delivery, "pre_prompt", () =>
 						this._enforceCompactionBeforeProvider(this._findLastAssistantMessage(), false, "pre_prompt"),
@@ -10353,6 +10404,7 @@ export class AgentSession {
 		) {
 			this._retryFallback.resetTurn();
 			this._fallbackTurnFailures = [];
+			this._modelPoolRetried.clear();
 			// The account hold, or a gateway upstream hold on this model's vendor (senpi#4577).
 			const errorMessage = this._retryFallback.spentError(model);
 			// Routing around a remembered failure did not observe another provider failure.
@@ -10375,6 +10427,7 @@ export class AgentSession {
 		if (this.model && heldFamily) {
 			this._retryFallback.resetTurn();
 			this._fallbackTurnFailures = [];
+			this._modelPoolRetried.clear();
 			if (!(await this._retryFallback.tryFallback("transient", { errorMessage: heldFamily.errorMessage }, false))) {
 				throw new AccountUsageLimitError(this.model.provider, heldFamily.errorMessage, undefined, [
 					heldFamily.family,
@@ -11288,6 +11341,35 @@ export class AgentSession {
 		if (this._retryAttempt > 0) {
 			this._retryAttempt = 1;
 			this._resetHintTierState();
+		}
+	}
+
+	/**
+	 * Turn-boundary fallback preparation for an admitted idle custom wake (a monitor
+	 * notification, a goal continuation, a chat-bridge wake): restore the primary
+	 * when it recovered, then reroute off a provider this session knows is spent,
+	 * refusing the wake before provider admission when no candidate remains. The
+	 * "continuation" boundary keeps a network-blip hold for the wake, matching the
+	 * retry and post-compaction continuations; the next real prompt boundary clears
+	 * it. The prompt path keeps its own inline copy of this preparation so the
+	 * common prompt and wake orderings gain no shared awaits (senpi#3302 review).
+	 */
+	private async _prepareFallbackForWake(): Promise<void> {
+		await this._maybeRestoreFallbackPrimary("continuation");
+		const model = this.model;
+		if (model && !this._pendingModelSwitch && this._retryFallback.isProviderSpent(model.provider)) {
+			this._retryFallback.resetTurn();
+			this._fallbackTurnFailures = [];
+			this._modelPoolRetried.clear();
+			const errorMessage = this._retryFallback.accountError(model.provider);
+			// Routing around a remembered failure did not observe another provider failure.
+			if (!(await this._retryFallback.tryFallback("transient", { errorMessage }, false))) {
+				throw new AccountUsageLimitError(
+					model.provider,
+					errorMessage,
+					this._retryFallback.accountResetAt(model.provider),
+				);
+			}
 		}
 	}
 
@@ -15373,8 +15455,18 @@ export class AgentSession {
 			// succeed on the immediate next attempt and the fallback chain must not
 			// demote the user to a weaker model. The pending flag is consumed once,
 			// so a second rejection takes the ordinary hard-error path below.
-			const nativeSearchFailure = this._takeNativeToolSearchInjectionFailure();
-			if (nativeSearchFailure !== null) {
+			// A proxy that lists the model but momentarily has no credential for it ("unknown provider for model")
+			// refills on its own: the same model gets one retry after the profile's backoff before the chain hops.
+			const poolModel = `${message.provider}/${message.model}`;
+			const poolEmptyRetry =
+				message.errorCause?.type === "model_config" &&
+				message.errorCause.poolEmpty === true &&
+				!this._modelPoolRetried.has(poolModel);
+			const nativeSearchFailure = poolEmptyRetry ? null : this._takeNativeToolSearchInjectionFailure();
+			if (poolEmptyRetry) {
+				this._modelPoolRetried.add(poolModel);
+				this._retryAttempt = 1;
+			} else if (nativeSearchFailure !== null) {
 				sameModelNativeRecovery = true;
 				// The recovery starts fresh, mirroring the fallback branch's attempt bookkeeping.
 				this._retryAttempt = 1;

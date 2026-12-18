@@ -1,3 +1,23 @@
+## 2026-12-18 - Print mode and the schedule delivery child report a usage-limit reset (senpi#8793)
+
+### What changed
+
+- `packages/coding-agent/src/core/usage-limit-reset-marker.ts`: new; reads a future reset from a `quota` provider diagnostic and formats/parses one stderr marker line.
+- `packages/coding-agent/src/modes/print-mode.ts`: a failed turn with such a reset writes the marker to stderr.
+- `packages/coding-agent/src/cli/schedule-delivery.ts`: `runDeliveryProcess` parses the marker into `usageLimitResetsAt` and strips it from the error text.
+
+### Why
+
+- The out-of-process schedule runner only sees its delivery child's exit code and stderr, so the structured reset had to cross the process boundary.
+
+### Why an extension could not handle it
+
+- The print-mode exit path and the CLI delivery process are core.
+
+### Expected merge conflict zones
+
+- LOW: the failed-turn branch of `print-mode.ts` and the close handler of `runDeliveryProcess`.
+
 ## 2026-12-17 - <ENV_PREFIX>_HOME relocates the brand home (senpi#8853)
 
 ### What changed

@@ -294,7 +294,7 @@ export function createHostCore(
 		// omo-relay-daemon#307: a host-mode delegated line runs under one authority snapshot, its forwarder's `relayExec`
 		// taken out of the record before anything else reads it.
 		const delegation = writer.connectionContext.delegation;
-		if (delegation?.mode !== "host") return handleParsed(connection, parsed);
+		if (delegation?.mode !== "host") return declaringHost(connection, parsed) ?? handleParsed(connection, parsed);
 		const exec = takeRelayExec(parsed);
 		if (exec === "malformed") {
 			await writer.enqueueControl(relayExecRefusal(parsed));
@@ -303,6 +303,20 @@ export function createHostCore(
 		return commandAuthority.run(new CommandAuthority(connection, delegation, exec), () =>
 			handleParsed(connection, parsed),
 		);
+	};
+	/**
+	 * senpi#8874: the declaration that makes a connection role-bound arrives before the connection has a host descriptor,
+	 * so it ran outside any CommandAuthority and its reply carried no receipt. A forwarder that numbered it with
+	 * `relayExec` keys the forward by that exec and could not settle it. Take the exec first and answer under the
+	 * descriptor the declaration itself creates (read once its own reply is queued, as every later command does).
+	 */
+	const declaringHost = (connection: string | undefined, parsed: unknown): Promise<void> | undefined => {
+		if (connection === undefined || authRecord(parsed)?.type !== "declare_delegation") return undefined;
+		if (!Object.hasOwn(parsed as object, "relayExec")) return undefined;
+		const exec = takeRelayExec(parsed);
+		if (exec === "malformed") return writer.enqueueControl(relayExecRefusal(parsed));
+		const authority = new CommandAuthority(connection, () => writer.delegations.descriptorOf(connection), exec);
+		return commandAuthority.run(authority, () => handleParsed(connection, parsed));
 	};
 	const handleParsed = async (connection: string | undefined, parsed: unknown): Promise<void> => {
 		if (connection?.startsWith("generation-route-") && !router.admitsRoutedRecord(connection, parsed)) {

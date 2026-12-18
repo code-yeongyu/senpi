@@ -1,3 +1,103 @@
+## 2026-12-18 - session_open_here names the hosted session's id (senpi#8900)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-move-wire.ts`: `RpcMoveOpenHereData` gains `sessionId`, the hosted session's registry id.
+- `packages/coding-agent/src/modes/rpc/session-move-refusals.ts`: `refuseOpenHere` puts it beside `holders`.
+- `packages/coding-agent/test/suite/rpc-move-session-open-here-holders.test.ts`: the asking connection's refusal carries the session's id.
+
+### Why
+
+- `release_attachment` takes the registry id, which the refusal did not name, so a caller whose own hold is the only one could not release it (sisyphuslabs/omo-desktop-app#6641 item 3). The caller names the session file already, so the id tells it nothing new.
+
+### Why an extension could not handle it
+
+- `move_session` refusals are built in the RPC host.
+
+### Expected merge conflict zones
+
+- LOW: `RpcMoveOpenHereData` in `session-move-wire.ts`.
+
+## 2026-12-18 - session_open_here names who holds the session open (senpi#8900)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-move-wire.ts`: `RpcMoveOpenHereData`, the `errorData.holders` of a `session_open_here` refusal: `{ self, other }` attachment counts.
+- `packages/coding-agent/src/modes/rpc/session-move-router.ts`: the move port's `holdersOf` counts the asking client's attachments as `self` (the `otherAttachments` rule) and the rest as `other`.
+- `packages/coding-agent/src/modes/rpc/session-move-refusals.ts`: `MoveRefusal`, `refuseOpenHere` and `refuseUnlessSealedFor`, moved out of `session-move-commands.ts`; `refuseOpenHere` attaches the holders.
+- `packages/coding-agent/test/suite/rpc-move-session-open-here-holders.test.ts`: the asking connection alone is `{self:1, other:0}`, another connection `{self:0, other:1}`.
+
+### Why
+
+- A caller stuck on `session_open_here` could not tell its own leftover hold from a live session someone uses, so it could neither release safely nor finish (sisyphuslabs/omo-desktop-app#6641 item 3). Closing a session that may be in use is never allowed.
+
+### Why an extension could not handle it
+
+- `move_session` refusals are built in the RPC host; an extension sees neither the registry's attachments nor the refusal.
+
+### Expected merge conflict zones
+
+- LOW: the `moveSession` port in `session-move-router.ts` and the refusal helpers' former place at the end of `session-move-commands.ts`.
+
+## 2026-12-18 - The unregistered-handoff drain gate is a named function (senpi#2856)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-handoff-unregistered.ts`: the drain gate passed to `startSuccessor` is extracted unchanged as `idleRecountGate(counted)`.
+
+### Why
+
+- The drain-signal path of senpi#2701 needs a deterministic test; the real-host one depends on which side of a 1 s poll the race lands.
+
+### Why an extension could not handle it
+
+- RPC host handoff is core.
+
+### Expected merge conflict zones
+
+- LOW: the `startSuccessor` call in `handoffUnregisteredHost`.
+
+## 2026-12-18 - The declaration that makes a connection role-bound answers its relayExec with the receipt (senpi#8874)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/multi-session-host.ts`: a `declare_delegation` on a connection that is not yet host-mode and carries `relayExec` takes the exec first (a malformed one is refused as before) and runs under a `CommandAuthority` whose descriptor is the one the declaration itself creates.
+- `packages/coding-agent/src/modes/rpc/command-authority.ts`: `CommandAuthority` accepts a lazy descriptor (a lookup) for that case; every other caller still passes the captured descriptor.
+- `packages/coding-agent/test/suite/rpc-delegated-origin-receipts.test.ts`: the first declaration with `relayExec` gets `authority.exec` equal to it.
+
+### Why
+
+- The first declaration ran outside any `CommandAuthority`, so its `relayExec` stayed in the record and its reply carried no `authority` receipt. A forwarder that settles exec-numbered forwards by the receipt (omo-relay-daemon's connector wire) waited for its own deadline and closed the connection, dropping every session it drove (omo-relay-daemon#1715).
+
+### Why an extension could not handle it
+
+- The receipt is stamped by the RPC host's per-command authority scope, which extensions do not reach.
+
+### Expected merge conflict zones
+
+- LOW: `handle()` in `multi-session-host.ts` and the `CommandAuthority` constructor.
+
+## 2026-12-18 - RPC account_sign_in_ending event (senpi#5350)
+
+### What changed
+
+- `connection-handler.ts`: the provider's `sign_in_ending` event goes out as `account_sign_in_ending { provider, account, ends_at }`.
+- `rpc-session-event-types.ts`: declares `RpcAccountSignInEndingEvent`.
+- `rpc-client-events.ts`: counts it as a provider account event for clients.
+- `rpc-types.ts`: exports the new event type.
+
+### Why
+
+- Desktop clients warn the person the same way the TUI does.
+
+### Why an extension could not handle it
+
+- RPC events are emitted by the connection handler from the engine's own event bus; an extension cannot add an RPC event type.
+
+### Expected merge conflict zones
+
+- LOW: `connection-handler.ts` provider account event forwarding; `rpc-client-events.ts` `RpcProviderAccountEvent` union.
+
 ## 2026-12-17 - A failed move record says on the wire that it is final (#8830)
 
 ### What changed

@@ -71,7 +71,9 @@ const BUDGETS = {
 			// provider-error.ts and the three redactor modules (secret-redaction, secret-classifier, secret-lexer).
 			// S02c adds the two capture leaves described above. Measured: event-stream 8 files,
 			// provider-error 4; every other ./utils/* entry stays at 3.
-			overrides: { "./utils/event-stream": 8, "./utils/provider-error": 4 },
+			// senpi#2928: prompt-cache-ttl 4 adds utils/claude-sampling.ts, the one Claude sampling-rejection predicate the
+			// generator and the openai-completions compat detection share.
+			overrides: { "./utils/event-stream": 8, "./utils/provider-error": 4, "./utils/prompt-cache-ttl": 4 },
 			forbid: ["providers/", "api/", "index.ts"],
 		},
 	},

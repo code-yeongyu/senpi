@@ -1,3 +1,39 @@
+## 2026-12-18 - auto_retry_start / auto_retry_end extension events (senpi#8791)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `AutoRetryStartEvent` and `AutoRetryEndEvent` join `ExtensionEvent` with `pi.on` overloads; `event-placement.ts` places both under `loop`.
+
+### Why
+
+- An extension can show a provider-limit wait and its end without polling session status.
+
+### Why an extension could not handle it
+
+- The event union is senpi's; an extension cannot add an event the session never emits to it.
+
+### Expected merge conflict zones
+
+- LOW: the `ExtensionEvent` union and the `agent_end` overloads.
+
+## 2026-12-18 - pi.executeTool is documented as ephemeral (senpi#1565)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: the `ExtensionAPI.executeTool` docstring states that the run is ephemeral: the result reaches only the caller, no toolCall/toolResult entry is appended and no transcript row renders.
+
+### Why
+
+- The docstring claimed the model-dispatched pipeline and said nothing about persistence, a trap for an extension expecting a recorded call.
+
+### Why an extension could not handle it
+
+- The public extension API contract is documented in core.
+
+### Expected merge conflict zones
+
+- LOW: the `executeTool` docstring in `ExtensionAPI`.
+
 ## 2026-12-17 - Tool events (#8834)
 ### What changed
 - `packages/coding-agent/src/core/extensions/types.ts` shares input and model types with AI.

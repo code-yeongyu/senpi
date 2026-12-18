@@ -219,9 +219,9 @@ describe.skipIf(process.platform === "win32")("gc against real supervised hosts"
 		const gc = gcHostEndpoints(qa.agentDir, { _test: { afterLockAcquired: holding.hook } });
 		await holding.entered;
 		await rm(paths.endpointFile);
-		const recreated = fileAppears(paths.endpointFile);
 		const ensured = realHost(qa, qa.legacy, { idleExitMs: 1_500 });
-		await recreated;
+		// Bounded by the ensure's own deadlines, not a fixed clock a loaded host can outrun (senpi#2876).
+		await fileAppears(paths.endpointFile, { before: ensured });
 		holding.open();
 
 		expect(await gc).toEqual({ removed: [{ socket: qa.legacy, dir: paths.dir, reason: "socket_absent" }], kept: [] });

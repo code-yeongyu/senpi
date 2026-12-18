@@ -1266,7 +1266,7 @@ function buildParams(
 		}
 	}
 
-	if (options?.temperature !== undefined) {
+	if (options?.temperature !== undefined && compat.supportsSamplingParams) {
 		params.temperature = options.temperature;
 	}
 
@@ -1275,8 +1275,8 @@ function buildParams(
 		if (compat.zaiToolStream) {
 			params.tool_stream = true;
 		}
-	} else if (!options?.omitEmptyTools && hasToolHistory(context.messages)) {
-		// Anthropic (via LiteLLM/proxy) requires tools param when conversation has tool_calls/tool_results
+	} else if (!options?.omitEmptyTools && !compat.omitEmptyTools && hasToolHistory(context.messages)) {
+		// Anthropic proxies require this field with tool history. Compaction and endpoints that reject [] opt out.
 		params.tools = [];
 	}
 
@@ -1459,6 +1459,9 @@ function buildParams(
 
 	// Last so custom keys override the named request fields. Per-request keys override model defaults.
 	Object.assign(params, model.samplingParams, options?.samplingParams);
+	if (!compat.supportsSamplingParams) {
+		for (const key of ["temperature", "top_p", "top_k"]) Reflect.deleteProperty(params, key);
+	}
 
 	return params;
 }

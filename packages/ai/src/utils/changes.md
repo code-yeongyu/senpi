@@ -1,3 +1,39 @@
+## 2026-12-18 - Anthropic unified-status rejected is a usage limit (senpi#8792)
+
+### What changed
+
+- `packages/ai/src/utils/provider-diagnostic-sources.ts`: `anthropicProviderDiagnosticFromError` classifies a 429 with `anthropic-ratelimit-unified-status: rejected` as `quota` (the usage-limit token) and adds a future `anthropic-ratelimit-unified-reset` to `resetsAt`.
+
+### Why
+
+- That 429 is the subscription usage limit; classifying it `rate_limit` retried the same account into the limit, and its reset was never carried as a structured fact.
+
+### Why an extension could not handle it
+
+- The adapter mints the provider diagnostic from the transport error before anything else sees it.
+
+### Expected merge conflict zones
+
+- LOW: the header block of `anthropicProviderDiagnosticFromError`.
+
+## 2026-12-18 - The proxy's "unknown provider for model" marks poolEmpty (senpi#8865)
+
+### What changed
+
+- `packages/ai/src/utils/provider-error.ts`: `sanitizeProviderErrorMessage` adds `poolEmpty: true` to the `model_config` cause when the raw body says `unknown provider for model`. Every other model configuration wording keeps the plain cause.
+
+### Why
+
+- That wording is CLIProxyAPI's empty-pool answer, which clears on its own within seconds; other wordings mean the route really does not serve the model (omo#17080).
+
+### Why an extension could not handle it
+
+- Classification happens on the raw body, which only this choke point sees before redaction.
+
+### Expected merge conflict zones
+
+- LOW: the `errorCause` assignment in `sanitizeProviderErrorMessage`.
+
 ## 2026-12-17 - Media estimates (#8834)
 ### What changed
 - `packages/ai/src/utils/estimate.ts` counts media and `packages/ai/src/utils/text.ts` projects input for image-only adapters.

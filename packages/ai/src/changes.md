@@ -1,3 +1,73 @@
+## 2026-12-18 - Claude models that reject sampling get none on OpenAI-compatible routes (senpi#2928)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `OpenAICompletionsCompat` gains `supportsSamplingParams?: boolean`.
+- `packages/ai/src/utils/prompt-cache-ttl.ts`: `detectOpenAICompletionsCompat` defaults `supportsSamplingParams` to false for `rejectsSamplingParams(model.id)`; `getOpenAICompletionsCompat` passes an explicit `model.compat.supportsSamplingParams` through.
+
+### Why
+
+- Opus 4.7+, Sonnet 5.5 and Haiku 5.5 reject non-default `temperature`/`top_p` and any `top_k`; the OpenAI-compatible gateway rows (OpenRouter `:batch`, Venice, OpenGateway) forwarded a caller's sampling parameters to them.
+
+### Why an extension could not handle it
+
+- The AI package resolves model compatibility before extensions see the request.
+
+### Expected merge conflict zones
+
+- LOW: the compat type and the detection/override lists in `prompt-cache-ttl.ts`.
+
+## 2026-12-09 - Omit empty tools for OpenAI-compatible endpoints that refuse them (senpi#8462)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `OpenAICompletionsCompat` gains `omitEmptyTools?: boolean`.
+- `packages/ai/src/utils/prompt-cache-ttl.ts`: `detectOpenAICompletionsCompat` defaults `omitEmptyTools` to true except for `api.openai.com` and Anthropic-backed models; `getOpenAICompletionsCompat` passes through an explicit `model.compat.omitEmptyTools` override.
+
+### Why
+
+- code-yeongyu/oh-my-openagent#16137: `/btw` side queries fail with HTTP 400 `PARAM_ERROR` on OpenAI-compatible providers (Zhipu GLM, MiniMax, MiMo, Qwen) because an empty `tools` array is sent when the main thread has tool history but the side query has no tools; those providers require the field to be omitted entirely.
+
+### Why an extension could not handle it
+
+- The AI package resolves model compatibility before extensions see the request.
+
+### Expected merge conflict zones
+
+- The model compatibility type and defaults in `packages/ai/src/utils/prompt-cache-ttl.ts`.
+
+## 2026-12-18 - A model_config cause can mark a proxy's empty credential pool (senpi#8865)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `AssistantMessage.errorCause` `model_config` accepts an optional `poolEmpty: true`.
+
+### Why
+
+- A proxy (CLIProxyAPI) answers `unknown provider for model <id>` when its credential pool momentarily has nobody for a model it still lists. The session needs that distinction on the typed cause, because the redacted text is never re-tested (omo#17080).
+
+### Why an extension could not handle it
+
+- The cause is set by the provider stream before any extension sees the message, and the retry decision that reads it lives in the session core.
+
+### Expected merge conflict zones
+
+- LOW: one optional field on the `errorCause` union in `types.ts`.
+
+## 2026-12-17 - `ephemeralSession` request option (senpi#8850)
+
+### What changed
+- `packages/ai/src/types.ts`: `ProviderRequestOptions.ephemeralSession`.
+
+### Why
+Carries "the originating session keeps no transcript" to subprocess-backed providers.
+
+### Why an extension could not handle it
+It is a shared request-option type.
+
+### Expected merge conflict zones
+Low: one optional field next to `sessionGrants`.
+
 ## 2026-12-17 - Astra effort map (#8840)
 ### What changed
 - `packages/ai/src/types.ts` and `packages/ai/src/models.ts` expose persistent for Astra Responses.

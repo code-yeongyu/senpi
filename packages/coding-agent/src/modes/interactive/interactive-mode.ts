@@ -110,7 +110,7 @@ import {
 } from "../../core/extensions/builtin/anthropic-subscription/account-command.ts";
 import { loadAnthropicSubscriptionProviderSettingsFromDisk } from "../../core/extensions/builtin/anthropic-subscription/settings.ts";
 import { registerTranscriptFigures } from "../../core/memory-report/memory-report-registry.ts";
-import { formatAccountFailoverNotice } from "./account-failover-notice.ts";
+import { formatAccountFailoverNotice, formatSignInEndingNotice } from "./account-failover-notice.ts";
 import {
 	askUserAnswerDetails,
 	askUserAnswerDisplayText,
@@ -6416,9 +6416,8 @@ export class InteractiveMode {
 				break;
 
 			case "auto_retry_start": {
-				if (isRetryableProviderError(event.errorMessage)) {
-					this.getProviderErrors().retrying(event.errorMessage, this.toolOutputExpanded);
-				}
+				// The session decided to retry, so the failure is transient whatever its wording (senpi#2897).
+				this.getProviderErrors().retrying(event.errorMessage, this.toolOutputExpanded);
 				// During retry waits, isStreaming flips false between attempts. The main Esc handler
 				// keys off both isStreaming and retryAttempt so we keep the same close-out path here;
 				// no separate retry-only handler is installed (the prior one only called
@@ -6458,7 +6457,7 @@ export class InteractiveMode {
 				// Show error only on final failure (success shows normal response)
 				if (event.success || event.finalError === "Retry cancelled") {
 					this.providerErrors?.clear();
-				} else if (isRetryableProviderError(event.finalError)) {
+				} else if (this.providerErrors?.hasActiveRetry === true || isRetryableProviderError(event.finalError)) {
 					this.getProviderErrors().finish(event.finalError, event.attempt);
 				} else {
 					this.showError(`Retry failed after ${event.attempt} attempts: ${event.finalError || "Unknown error"}`);
@@ -7871,6 +7870,7 @@ export class InteractiveMode {
 		this.signalCleanupHandlers.push(
 			subscribeProviderAccountEvents((event) => {
 				if (event.type === "failover") this.showStatus(formatAccountFailoverNotice(event));
+				if (event.type === "sign_in_ending") this.showWarning(formatSignInEndingNotice(event));
 			}),
 		);
 

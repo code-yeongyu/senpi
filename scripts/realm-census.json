@@ -5751,6 +5751,10 @@
 			"class": "constant",
 			"reason": "lookup collection filled at load; never written after load"
 		},
+		"packages/coding-agent/src/core/extensions/builtin/rules/rules/constants.ts#OVERRIDDEN_SINGLE_FILES": {
+			"class": "constant",
+			"reason": "lookup collection filled at load; never written after load"
+		},
 		"packages/coding-agent/src/core/extensions/builtin/rules/rules/constants.ts#PROJECT_MARKERS": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
@@ -7057,6 +7061,10 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/core/session-file-lock.ts#asyncWriters": {
+			"class": "per-copy-safe",
+			"reason": "records the in-flight withTranscriptLock writers each session manager of this copy owns, so that manager's own synchronous appends queue behind them; a manager of another engine copy never consults it and is refused with ELOCKED as before oh-my-openagent#17070, as is every non-owner writer"
+		},
 		"packages/coding-agent/src/core/session-persona-record.ts#firstPersonaRecord": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
@@ -7332,6 +7340,10 @@
 		"packages/coding-agent/src/core/session-import/jsonl-import.ts#jsonlFiles": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/core/log-file-rotation.ts#rotations": {
+			"class": "per-copy-safe",
+			"reason": "in-flight rotation per log file, an in-process dedupe only; the exclusive on-disk rotate-lock serializes rotations across copies and processes (senpi#2981)"
 		},
 		"packages/coding-agent/src/core/session-log.ts#DEBUG_PREFIX": {
 			"class": "constant",
@@ -13059,6 +13071,10 @@
 		"packages/tui/src/ticker-clock.ts#tickerClock": {
 			"class": "per-copy-safe",
 			"reason": "animation clock of the copy whose components register tickers with it; a split gives each copy its own grid, which only loses the batching of their frames"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/sign-in-end.ts#warned": {
+			"class": "per-copy-safe",
+			"reason": "state keyed by account and sign-in end, written and read by the copy that serves the turn; a split only repeats one warning"
 		}
 	}
 }

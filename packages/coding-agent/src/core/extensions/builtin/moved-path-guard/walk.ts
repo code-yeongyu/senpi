@@ -1,9 +1,9 @@
-import type { Stats } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import type { MovedBreadcrumb } from "./breadcrumb.ts";
 import {
 	breadcrumbFile,
+	type FolderReply,
 	gitEntryOf,
 	homeMarkerFile,
 	MAX_HOPS,
@@ -12,6 +12,7 @@ import {
 	movedToInHome,
 	parsedBreadcrumb,
 	trustedBreadcrumb,
+	type TrustedJson,
 	trustedFolder,
 } from "./breadcrumb-trust.ts";
 import { isLegacyRoot, prefixKey, rememberedReused, rememberReused, rememberTrustedBreadcrumb } from "./known-moves.ts";
@@ -72,7 +73,8 @@ function* movedOnce(path: string, platform: PathPlatform, onReused?: OnReused): 
 	const canonical = ((yield { op: "canonical", path }) as string | undefined) ?? resolve(path);
 	const stop = dirname(homedir());
 	for (let dir = dirname(canonical); ; dir = dirname(dir)) {
-		const breadcrumb = parsedBreadcrumb(dir, yield { op: "json", file: breadcrumbFile(dir) });
+		const read = (yield { op: "json", file: breadcrumbFile(dir) }) as TrustedJson | undefined;
+		const breadcrumb = parsedBreadcrumb(dir, read?.value);
 		// The listed-prefix match comes first: a breadcrumb that lists nothing this path is under never makes the
 		// walk touch the folder it names.
 		const match = breadcrumb && movedMatch(dir, breadcrumb, canonical, platform);
@@ -82,9 +84,15 @@ function* movedOnce(path: string, platform: PathPlatform, onReused?: OnReused): 
 			movedToInHome(dir, breadcrumb, homes, platform) &&
 			trustedFolder(
 				dir,
-				(yield { op: "folder", path: dir, follow: isLegacyRoot(dir, homes, platform) }) as Stats | undefined,
+				(yield { op: "folder", path: dir, follow: isLegacyRoot(dir, homes, platform) }) as FolderReply | undefined,
+				read,
 			) &&
-			trustedBreadcrumb(dir, breadcrumb, yield { op: "json", file: homeMarkerFile(breadcrumb.movedTo) }, platform)
+			trustedBreadcrumb(
+				dir,
+				breadcrumb,
+				((yield { op: "json", file: homeMarkerFile(breadcrumb.movedTo) }) as TrustedJson | undefined)?.value,
+				platform,
+			)
 		) {
 			// The re-used decision is recorded before the breadcrumb is remembered, so no text fallback in this call can
 			// refuse a prefix the walk just found live again.

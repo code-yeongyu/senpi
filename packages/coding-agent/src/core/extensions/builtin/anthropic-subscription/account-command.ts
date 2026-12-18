@@ -9,6 +9,11 @@ import {
 	unblockProviderAccount,
 } from "./account-management.ts";
 import { formatClaudeAccountList } from "./account-list.ts";
+import { activeBoundary } from "./auth-lane-boundary.ts";
+import { accountDirFor, isValidAccountDirId } from "./claude-cli-account-dir.ts";
+import { readClaudeSignInEnd } from "./claude-cli-linked-login.ts";
+import { linkedSignInOwner } from "../../../linked-sign-in.ts";
+import { join } from "node:path";
 import { type AccountSlot, type AnthropicSubscriptionCredential, emptyCredential, listAccounts } from "./accounts.ts";
 import { selectAccount } from "./affinity.ts";
 import {
@@ -95,7 +100,7 @@ export function registerClaudeAccountCommand(pi: ExtensionAPI, deps: ClaudeAccou
 			const args = parseArgs(rawArgs);
 			const action = args[0] ?? "list";
 			if (action === "list") {
-				showAccounts(ctx, loadSettings(ctx.cwd, ctx.isProjectTrusted()), environment);
+				await showAccounts(ctx, loadSettings(ctx.cwd, ctx.isProjectTrusted()), environment);
 				return;
 			}
 			if (action === "add") {
@@ -126,11 +131,11 @@ export function registerClaudeAccountCommand(pi: ExtensionAPI, deps: ClaudeAccou
 	});
 }
 
-function showAccounts(
+async function showAccounts(
 	ctx: ExtensionCommandContext,
 	settings: AnthropicSubscriptionProviderSettings,
 	environment: CommandEnvironment,
-): void {
+): Promise<void> {
 	const { credential, accounts } = readAccounts(ctx, environment);
 	const cliPin = getSessionClaudeAccountPin(ctx.sessionManager.getSessionId());
 	const pinned = resolveClaudeAccountPin(cliPin, settings.pinnedAccount, credential?.pinned);
@@ -151,10 +156,32 @@ function showAccounts(
 			affinityError = error instanceof Error ? error.message : String(error);
 		}
 	}
+	const signInEnds = await readSignInEnds(accounts);
 	ctx.ui.notify(
-		formatClaudeAccountList({ accounts, pinned, pinSource, affinityPick, affinityError, now: Date.now() }),
+		formatClaudeAccountList({
+			accounts,
+			pinned,
+			pinSource,
+			affinityPick,
+			affinityError,
+			now: Date.now(),
+			signInEnds,
+		}),
 		"info",
 	);
+}
+
+/** Each Claude CLI account's sign-in end, read from its store; an account whose store says nothing is left out. */
+async function readSignInEnds(accounts: readonly AccountSlot[]): Promise<Map<string, number>> {
+	const agentDir = activeBoundary.getAgentDir();
+	const owner = await linkedSignInOwner(join(agentDir, "auth.json"));
+	const ends = new Map<string, number>();
+	for (const account of accounts) {
+		if (account.store !== "claude-cli" || !isValidAccountDirId(account.dirId)) continue;
+		const endsAt = await readClaudeSignInEnd(owner, account.dirId, accountDirFor(agentDir, account.dirId));
+		if (endsAt !== undefined) ends.set(account.name, endsAt);
+	}
+	return ends;
 }
 
 async function addAccount(ctx: ExtensionCommandContext, deps: ClaudeAccountCommandDeps): Promise<void> {

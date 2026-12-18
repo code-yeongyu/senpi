@@ -1,3 +1,170 @@
+## 2026-12-18 - Only a session manager's own transcript writer defers its appends (oh-my-openagent#17070)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-file-lock.ts`: in-process transcript writers register under an owner. `withTranscriptLock` takes `{ owner, afterOwner }` in place of `afterThisProcess`, and `lockTranscript(path, owner)` throws `TranscriptHeldInProcess` only while a writer of that same owner holds the lock. An ownerless holder registers nothing.
+- `packages/coding-agent/src/core/session-manager.ts`: the first header write and the header adoption hold the lock as `{ owner: this }`; `_persist` asks with `lockTranscript(sessionFile, this)`.
+- `packages/coding-agent/src/core/session-deferred-append.ts`: `DeferredAppends` takes its manager as owner and waits only for that manager's writers.
+
+### Why
+
+- #8895 treated any asynchronous lock holder in the process as the appending manager's own. A second manager (through an alias or an adoption across a short write) and a bare holder were then deferred instead of refused, which broke the 8483 live-transcript exclusion tests. Deferral is now limited to the exact writer identity.
+
+### Why an extension could not handle it
+
+- The lock and append ordering live in the session manager.
+
+### Expected merge conflict zones
+
+- LOW: `withTranscriptLock` and `lockTranscript` signatures in `session-file-lock.ts`.
+
+## 2026-12-18 - A synchronous append waits behind this process's own transcript writer (oh-my-openagent#17070)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-file-lock.ts`: `withTranscriptLock` registers each in-process asynchronous holder of a transcript lock. `lockTranscript` throws `TranscriptHeldInProcess` (still `code: "ELOCKED"`) when such a holder exists, and `withTranscriptLock` gains `afterThisProcess` to wait for those holders before taking the lock.
+- `packages/coding-agent/src/core/session-deferred-append.ts`: new `DeferredAppends`, which queues transcript lines in order and appends them under the lock once every in-process writer has let go; `committed()` rejects while a line is unwritten.
+- `packages/coding-agent/src/core/session-manager.ts`: `_persist` defers an entry when the transcript lock is held by this process's own asynchronous writer (or a deferred append is pending), instead of failing with ELOCKED. The next synchronous append writes a failed backlog first, a whole-file rewrite absorbs it, and `transcriptCommitted()` waits for the deferred lines.
+
+### Why
+
+- An extension appending from an `input_disposition` handler (omo's memory nudge) on the first turn failed with "Session file is busy" whenever this process's own asynchronous transcript writer (the first header write's tail, a projection repair, a discard check) still held the lock. That ended `senpi -p` with exit 1, intermittently on Windows CI. A synchronous caller cannot wait for an asynchronous holder in its own process, so it now hands the write to run after it. Contention from another process still refuses as before.
+
+### Why an extension could not handle it
+
+- The lock and the append ordering live in the session manager; an extension cannot see or wait for the process's own transcript writer.
+
+### Expected merge conflict zones
+
+- LOW: `_persist` around `lockTranscript`, and `withTranscriptLock` in `session-file-lock.ts`.
+
+## 2026-12-18 - Log rotation runs under an owned lock, asynchronously (senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/log-file-rotation.ts`: `rotateLogIfNeeded` keeps its synchronous size check and schedules one asynchronous rotation per file; the rotation lock records `<pid>:<nonce>`, a stale lock is cleared only once its owner is gone (or after 10 min), and only the own lock is removed. `settledLogRotations()` is new.
+
+### Why
+
+- A rotation holder paused past the staleness window could lose its lock, letting two processes rotate together; the owner record could not be added synchronously on the RPC session path.
+
+### Why an extension could not handle it
+
+- Every core and builtin log sink shares this rotation.
+
+### Expected merge conflict zones
+
+- MEDIUM: `log-file-rotation.ts` (rewritten) and the two session-path baseline JSON files.
+
+## 2026-12-18 - Extensions hear the retry wait (senpi#8791)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_emit` hands `auto_retry_start` (`attempt`, `maxAttempts`, `delayMs`, `kind` from the wait's `RATE_LIMITED` classification) and `auto_retry_end` (`success`, `attempt`) to the extension runner, asynchronously and without the error text.
+
+### Why
+
+- The retry wait reached RPC subscribers (`session_status` `retryWait`) but no extension, so the Dori's chat could not say "waiting for the provider's limit" while a turn waited out a 429 (sisyphuslabs/dori-bot#2785).
+
+### Why an extension could not handle it
+
+- Only the session sees the retry decision; an extension had no event carrying it.
+
+### Expected merge conflict zones
+
+- LOW: the lines after `nextRetryWait` in `_emit`.
+
+## 2026-12-18 - One same-model retry for a proxy's empty pool before the model-config hop (senpi#8865)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: in `_handleRetryableError`'s hard-error branch, a `model_config` failure marked `poolEmpty` retries the same model once per model per turn (`_modelPoolRetried`, cleared wherever `_fallbackTurnFailures` resets) with the profile's normal backoff, before the `retry.modelConfigFallback` hop. A second identical answer hops as before.
+
+### Why
+
+- With `retry.modelConfigFallback` on (omo task children, omo#10832), a momentary empty pool on the proxy exhausted a whole designated chain in about three seconds, because every rung on that proxy answered the same way at the same instant (omo#17080).
+
+### Why an extension could not handle it
+
+- The retry-versus-hop decision and its backoff are owned by the session's retry loop; an extension cannot re-send a failed turn on the same model before the core hops.
+
+### Expected merge conflict zones
+
+- MEDIUM: the hard-error branch of `_handleRetryableError` and the four `_fallbackTurnFailures` reset sites in `agent-session.ts`.
+
+## 2026-12-17 - Ephemeral sessions are signalled to providers (senpi#8850)
+
+### What changed
+- `packages/coding-agent/src/core/sdk.ts`: the session stream function sends `ephemeralSession: true` on every provider request when the session manager is not persisted.
+- `packages/coding-agent/src/core/egress/wire.ts`: `ephemeralSession` is a wire stream option.
+
+### Why
+Subprocess-backed providers need to know the session keeps no transcript, so they keep no session record of their own.
+
+### Why an extension could not handle it
+Persistence is owned by the session manager, which only core sees on the stream path.
+
+### Expected merge conflict zones
+Low: one spread line beside `sessionGrants`.
+
+## 2026-12-17 - Keep the outage backoff when an exhausted ladder would wrap to a blipped head (senpi#8859)
+
+### What changed
+
+- `packages/coding-agent/src/core/retry-fallback/controller.ts`: the controller records every base that failed on a pure network blip in the current turn (`turnBlips`, cleared by `resetTurn()`), and the senpi#3302 head wrap suppresses a head in that set. Every other wrap case is unchanged.
+
+### Why
+
+- A network blip leaves no cooldown and no open circuit, and `blipModel` only remembers the latest rung that blipped, so the wrap took a head that failed moments earlier in the same turn as recovered and re-requested it at once, skipping the outage backoff senpi#3709 guarantees.
+
+### Why an extension could not handle it
+
+- Core owns fallback candidate selection and the per-turn failure bookkeeping.
+
+### Expected merge conflict zones
+
+- MEDIUM: `nextCandidate` head-wrap filters and `tryFallback` blip bookkeeping in `packages/coding-agent/src/core/retry-fallback/controller.ts`.
+
+## 2026-11-26 - Supply a session ID for standalone OpenCode streams (senpi#3406)
+
+### What changed
+
+- `packages/coding-agent/src/core/provider-attribution.ts`: Generate a session ID for OpenCode attribution headers when no session ID is supplied and `crypto.randomUUID` is available.
+
+### Why
+
+Helper streams without a session manager also need a routing header for OpenCode Go.
+
+### Why an extension could not handle it
+
+Provider attribution headers are assembled inside the coding-agent request path.
+
+### Expected merge conflict zones
+
+- LOW: The OpenCode session-header logic in `packages/coding-agent/src/core/provider-attribution.ts`.
+
+## 2026-10-29 - Recover fallback heads on automatic wakes and chain exhaustion (senpi#3302)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: an admitted idle custom wake (a monitor notification, a goal continuation, a chat-bridge wake) runs a narrow turn-boundary fallback preparation before provider admission, and only when there is fallback state to act on, so wakes without it keep the exact existing admission ordering. The preparation restores the recovered primary on the `"continuation"` boundary — a network-blip hold survives the wake, matching the other automatic continuations, and the next real prompt boundary clears it — then reroutes off a provider the session knows is spent, refusing the wake before admission when no candidate remains. A wake cancelled during the awaited preparation is retained through the existing queue contract. The prompt path keeps its own inline preparation unchanged.
+- `packages/coding-agent/src/core/retry-fallback/controller.ts`: when the last chain entry is exhausted, consider the chain's original head once, but only once it has actually recovered: its circuit closed (or free for this session to claim as the half-open probe) and no session cooldown — a Retry-After or a usage-limit reset window — still holding it. A circuit that is still open does not wrap and never becomes an all-open probe; spent heads, billing and refusal pins, the never policy, manual selections and thinking overrides never wrap.
+- `packages/coding-agent/src/core/retry-fallback/controller-types.ts`: expose the revert policy to candidate selection.
+
+### Why
+
+- Automatic wakes skipped primary recovery and spent-account routing. A chain tail could also fail without trying a primary that had recovered during the turn.
+
+### Why an extension could not handle it
+
+- Core owns authentication and provider admission ordering, fallback state, candidate selection and circuit probe accounting.
+
+### Expected merge conflict zones
+
+- HIGH: idle custom-trigger admission in `packages/coding-agent/src/core/agent-session.ts` (the prompt-boundary preparation stays inline).
+- HIGH: primary restoration and `nextCandidate` in `packages/coding-agent/src/core/retry-fallback/controller.ts`.
+- LOW: fallback settings in `packages/coding-agent/src/core/retry-fallback/controller-types.ts`.
+
 ## 2026-12-17 - A killed transcript lock holder never leaves an owner-less lock (senpi#8843)
 
 ### What changed
