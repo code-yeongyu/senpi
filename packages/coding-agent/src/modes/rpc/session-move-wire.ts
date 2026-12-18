@@ -75,6 +75,8 @@ export const RPC_ERROR_SESSION_OPEN_HERE = "session_open_here";
  */
 export interface RpcMoveOpenHereData {
 	holders: { self: number; other: number };
+	/** The hosted session's id, which `release_attachment` takes: the caller names its file, so it learns nothing new. */
+	sessionId: string;
 }
 /** `export` of a session file that is not sealed for this move by a `release_session` reason `move`. */
 export const RPC_ERROR_MOVE_NOT_RELEASED = "move_not_released";
