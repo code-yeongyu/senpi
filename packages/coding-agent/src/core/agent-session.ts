@@ -3515,6 +3515,7 @@ export class AgentSession {
 		this._recoveryIdentity?.observe(event);
 		this._retryWait = nextRetryWait(this._retryWait, event, Date.now());
 		this._providerWaitTiming(event);
+		this._retryWaitToExtensions(event);
 		const produced = event;
 		if (
 			event.type === "session_paused" ||
@@ -6019,6 +6020,29 @@ export class AgentSession {
 	/** Current retry attempt (0 if not retrying) */
 	get retryAttempt(): number {
 		return this._retryAttempt;
+	}
+
+	/**
+	 * The retry wait as extensions see it (senpi#8791): the same wait `session_status` publishes, without the provider's
+	 * words. Fire-and-forget: a slow or failing handler never holds the retry.
+	 */
+	private _retryWaitToExtensions(event: AgentSessionEvent): void {
+		const seen =
+			event.type === "auto_retry_start" && this._retryWait !== undefined
+				? {
+						type: "auto_retry_start" as const,
+						attempt: event.attempt,
+						maxAttempts: event.maxAttempts,
+						delayMs: event.delayMs,
+						kind: this._retryWait.kind,
+					}
+				: event.type === "auto_retry_end"
+					? { type: "auto_retry_end" as const, success: event.success, attempt: event.attempt }
+					: undefined;
+		if (seen === undefined) return;
+		void this._extensionRunner.emit(seen).catch((error: unknown) => {
+			this._sessionLogger.warn("retry_wait_extension_emit_failed", { type: seen.type }, error);
+		});
 	}
 
 	get retryWait(): RetryWait | undefined {

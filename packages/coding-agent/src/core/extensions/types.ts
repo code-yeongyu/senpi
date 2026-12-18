@@ -2196,6 +2196,25 @@ export interface AgentSettledEvent {
 	fallbackExhausted?: { resumeAt?: number };
 }
 
+/**
+ * The run waits before it tries the provider again (senpi#8791): how long, which attempt, and whether the provider
+ * named a rate or usage limit (`rate_limit`) or another failure (`retry`). Never the provider's words.
+ */
+export interface AutoRetryStartEvent {
+	type: "auto_retry_start";
+	attempt: number;
+	maxAttempts: number;
+	delayMs: number;
+	kind: "rate_limit" | "retry";
+}
+
+/** The wait an `auto_retry_start` announced is over: the retry ran (`success`) or was given up. */
+export interface AutoRetryEndEvent {
+	type: "auto_retry_end";
+	success: boolean;
+	attempt: number;
+}
+
 export type UIPromptKind = "select" | "confirm" | "input" | "editor" | "custom" | "question";
 
 /** Fired when Pi starts waiting on a blocking user-facing extension UI prompt. */
@@ -2670,6 +2689,8 @@ export type ExtensionEvent =
 	| AgentEndEvent
 	| AgentBeforeSettleEvent
 	| AgentSettledEvent
+	| AutoRetryStartEvent
+	| AutoRetryEndEvent
 	| SessionControlWakeEvent
 	| ExternalMessageAdmittedEvent
 	| UIPromptStartEvent
