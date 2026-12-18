@@ -22,12 +22,15 @@ export class DeferredAppends {
 	private lines: string[] = [];
 	private draining: Promise<void> | undefined;
 	private failure: unknown;
+	readonly file: string;
+	readonly sessionId: string;
+	private readonly hooks: DeferredAppendHooks;
 
-	constructor(
-		readonly file: string,
-		readonly sessionId: string,
-		private readonly hooks: DeferredAppendHooks,
-	) {}
+	constructor(file: string, sessionId: string, hooks: DeferredAppendHooks) {
+		this.file = file;
+		this.sessionId = sessionId;
+		this.hooks = hooks;
+	}
 
 	get scheduled(): boolean {
 		return this.draining !== undefined;
