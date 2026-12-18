@@ -9,6 +9,7 @@ export interface SpeculativeJob {
 	failure: Promise<Error | undefined>;
 	armedAtTokens: number;
 	completed: boolean;
+	idleApplyInFlight: boolean;
 	/** The finished summary, readable synchronously once `completed` is true; absent on failure or abort. */
 	result?: CompactionResult;
 	completedAt?: number;
@@ -29,6 +30,7 @@ export function trackSpeculativeJob(input: {
 		failure: input.settled.then(({ error }) => error),
 		armedAtTokens: input.armedAtTokens,
 		completed: false,
+		idleApplyInFlight: false,
 	};
 	void input.settled.then(({ result }) => {
 		job.completed = true;
