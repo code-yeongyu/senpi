@@ -105,7 +105,12 @@ describe("provider failure presentation (#1874)", () => {
 			delayMs: 2000,
 			errorMessage: "OAuth refresh failed for fixture",
 		});
-		await h.event({ type: "auto_retry_end", success: false, attempt: 2, finalError: "OAuth refresh failed for fixture" });
+		await h.event({
+			type: "auto_retry_end",
+			success: false,
+			attempt: 2,
+			finalError: "OAuth refresh failed for fixture",
+		});
 		expect(h.render()).toContain("The model provider could not complete the request after 2 retries");
 		expect(h.render()).not.toContain("Retry failed after");
 	});
