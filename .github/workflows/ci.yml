@@ -302,6 +302,14 @@ jobs:
         with:
           bun-version: "1.4.5"
 
+      # Rust formatting for the whole cargo workspace with the toolchain rust-toolchain.toml selects; nothing else in CI
+      # runs rustfmt, so drift reached main unnoticed (senpi#8707).
+      - name: Rust format check
+        run: |
+          toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt
+          cargo +"$toolchain" fmt --all --check
+
       - name: Check
         env:
           # Public ubuntu-latest has 16 GB RAM: cap the heap of each Node process `npm run check` starts (its node scripts
