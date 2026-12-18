@@ -69,6 +69,47 @@ describe("AgentSession retry and event characterization", () => {
 		expect(harness.session.isRetrying).toBe(false);
 	});
 
+	it("an extension hears the retry wait (attempt, delay, rate_limit or retry) and its end, never the provider's words (senpi#8791)", async () => {
+		const heard: unknown[] = [];
+		const harness = await createHarness({
+			settings: { retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("auto_retry_start", (event) => {
+						heard.push(event);
+					});
+					pi.on("auto_retry_end", (event) => {
+						heard.push(event);
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: "HTTP 429: rate_limit_error secret-ish detail",
+			}),
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
+			fauxAssistantMessage("recovered"),
+		]);
+
+		await harness.session.prompt("test");
+
+		expect(heard).toMatchObject([
+			{ type: "auto_retry_start", attempt: 1, kind: "rate_limit" },
+			{ type: "auto_retry_start", attempt: 2, kind: "retry" },
+			{ type: "auto_retry_end", success: true },
+		]);
+		for (const event of heard) {
+			expect(event).not.toHaveProperty("errorMessage");
+			expect(event).not.toHaveProperty("finalError");
+			expect(JSON.stringify(event)).not.toContain("secret-ish");
+		}
+		const starts = heard.filter((event) => (event as { type: string }).type === "auto_retry_start");
+		for (const start of starts) expect((start as { delayMs: number }).delayMs).toBeGreaterThan(0);
+	});
+
 	it("hinted 429 within tier1 cap uses half-hint as first probe delay", async () => {
 		// intentionally replaced by hint-aware tier routing (plan todo 6):
 		// hint 5ms <= 300_000 tier1 cap -> first auto_retry_start delayMs is ceil(5/2) = 3
