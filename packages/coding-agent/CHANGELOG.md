@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.18-7] - 2026-12-18
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- `compaction.enabled: false` now also stops the proactive context-reduction compaction, which used to pause the running turn with "Paused to compact the conversation" regardless of the setting (oh-my-openagent#17047).
 
 ### Removed
 
