@@ -118,12 +118,17 @@ export function transformMessages<TApi extends Api>(
 	const normalizeSameModelToolCallIds = options.normalizeSameModelToolCallIds ?? false;
 	const googleReplay =
 		model.api === "google-generative-ai" || model.api === "google-vertex" || model.api === "google-interactions";
-	// Gateways can route Claude under an alias. Display names can advertise Claude Code compatibility.
-	const targetId = model.upstreamModelId || model.id;
+	// A provider override can route a concrete non-Claude model through Anthropic Messages.
+	// Only fall back to the route for unresolved selectors or opaque numeric/hex IDs.
+	const targetId = model.upstreamModelId?.trim() || model.id.trim();
+	const opaqueId = !targetId || /^(?:auto|default|\d+|[a-f0-9-]{16,})$/i.test(targetId);
 	const claudeReplay =
-		model.provider === "anthropic" ||
-		model.provider === "anthropic-subscription" ||
-		/(?:^|[./:_-])claude(?:$|[./:_-])/i.test(targetId);
+		/(?:^|[./:_-])claude(?:$|[./:_-])/i.test(targetId) ||
+		(opaqueId &&
+			(model.provider === "anthropic" ||
+				model.provider === "anthropic-subscription" ||
+				model.api === "anthropic-messages" ||
+				model.api === "claude-sdk-oauth"));
 	// A Bedrock application profile ARN hides the backing model. Without a resolved ID, don't expose reasoning.
 	const opaqueProfile =
 		model.api === "bedrock-converse-stream" && targetId.includes(":application-inference-profile/");
