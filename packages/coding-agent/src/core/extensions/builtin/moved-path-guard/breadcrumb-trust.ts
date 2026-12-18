@@ -143,19 +143,6 @@ export function movedToInHome(
 }
 
 /** `dev:ino` of the file at `file`, opened without following a link; `undefined` when it cannot be opened. */
-export function fileIdentitySync(file: string): string | undefined {
-	try {
-		const fd = openSync(file, OPEN_FLAGS);
-		try {
-			return fileIdentity(fstatSync(fd));
-		} finally {
-			closeSync(fd);
-		}
-	} catch {
-		return undefined;
-	}
-}
-
 export async function fileIdentityAsync(file: string): Promise<string | undefined> {
 	const handle = await open(file, OPEN_FLAGS).catch(() => undefined);
 	if (!handle) return undefined;
@@ -167,12 +154,15 @@ export async function fileIdentityAsync(file: string): Promise<string | undefine
 }
 
 /**
- * The `folder` step's answer: the walked folder examined at its realpath, and the identity of the breadcrumb found
- * there. Without `follow` the walked folder is first `lstat`ed by its own spelling, so a symlink there is refused.
+ * The `folder` step's answer. The async probe (every tool call) examines the walked folder at its realpath and reports
+ * the identity of the breadcrumb found there (`bound`). The synchronous resolver serves only synchronous callers on
+ * the session path, which may not take on new synchronous work, so it answers with the folder's own stats and leaves
+ * the read unbound (senpi#2934).
  */
 export interface FolderReply {
 	readonly stats: Stats;
-	readonly breadcrumbIdentity: string | undefined;
+	readonly bound: boolean;
+	readonly breadcrumbIdentity?: string | undefined;
 }
 
 /**
@@ -189,14 +179,17 @@ export function trustedFolder(dir: string, folder: FolderReply | undefined, read
 	if (folder === undefined || read === undefined) return false;
 	if (process.platform === "win32") return true;
 	const { stats } = folder;
-	if (!(stats.isDirectory() && stats.uid === process.getuid?.() && (stats.mode & 0o022) === 0)) {
-		ignoreBreadcrumb(breadcrumbFile(dir), "its folder is shared or not the user's");
-		return false;
-	}
-	// senpi#2934: the folder that passed is examined at its realpath, and the breadcrumb there must be the file that was
-	// read, so a link above the folder repointed between the read and this check cannot pair the two.
-	if (folder.breadcrumbIdentity === read.identity) return true;
-	ignoreBreadcrumb(breadcrumbFile(dir), "the breadcrumb read is not the one in the folder that was checked");
+	const owned = stats.isDirectory() && stats.uid === process.getuid?.() && (stats.mode & 0o022) === 0;
+	// senpi#2934: where the resolver bound the read to the folder that passed, the breadcrumb there must be the file
+	// that was read, so a link above the folder repointed between the read and this check cannot pair the two.
+	const sameFile = !folder.bound || folder.breadcrumbIdentity === read.identity;
+	if (owned && sameFile) return true;
+	ignoreBreadcrumb(
+		breadcrumbFile(dir),
+		owned
+			? "the breadcrumb read is not the one in the folder that was checked"
+			: "its folder is shared or not the user's",
+	);
 	return false;
 }
 

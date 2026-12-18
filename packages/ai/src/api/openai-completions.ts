@@ -1266,7 +1266,7 @@ function buildParams(
 		}
 	}
 
-	if (options?.temperature !== undefined) {
+	if (options?.temperature !== undefined && compat.supportsSamplingParams) {
 		params.temperature = options.temperature;
 	}
 
@@ -1459,6 +1459,9 @@ function buildParams(
 
 	// Last so custom keys override the named request fields. Per-request keys override model defaults.
 	Object.assign(params, model.samplingParams, options?.samplingParams);
+	if (!compat.supportsSamplingParams) {
+		for (const key of ["temperature", "top_p", "top_k"]) Reflect.deleteProperty(params, key);
+	}
 
 	return params;
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "fs";
+import { rejectsSamplingParams } from "../src/utils/claude-sampling.ts";
 import { applyDatedListPrice } from "./dated-list-prices.ts";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
@@ -1010,22 +1011,6 @@ function isAnthropicAdaptiveThinkingModel(modelId: string): boolean {
 	);
 }
 
-function isAnthropicTemperatureUnsupportedModel(modelId: string): boolean {
-	const id = modelId.toLowerCase();
-	return (
-		id.includes("opus-4-7") ||
-		id.includes("opus-4.7") ||
-		id.includes("opus-4-8") ||
-		id.includes("opus-4.8") ||
-		id.includes("opus-5") ||
-		id.includes("opus.5") ||
-		id.includes("sonnet-5-5") ||
-		id.includes("sonnet-5.5") ||
-		id.includes("haiku-5-5") ||
-		id.includes("haiku-5.5")
-	);
-}
-
 const OPENAI_COMPLETIONS_DEFAULT_COMPAT = {
 	supportsStore: true,
 	supportsDeveloperRole: true,
@@ -1604,7 +1589,7 @@ function applyThinkingLevelMetadata(model: Model<any>): void {
 	if (model.api === "anthropic-messages" && isAnthropicAdaptiveThinkingModel(model.id)) {
 		mergeAnthropicMessagesCompat(model, { forceAdaptiveThinking: true });
 	}
-	if (model.api === "anthropic-messages" && isAnthropicTemperatureUnsupportedModel(model.id)) {
+	if (model.api === "anthropic-messages" && rejectsSamplingParams(model.id)) {
 		mergeAnthropicMessagesCompat(model, { supportsTemperature: false });
 	}
 	if (
