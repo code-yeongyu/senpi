@@ -32,7 +32,7 @@ import { basename, dirname, join, resolve } from "path";
 import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
 import { normalizePath, resolvePath } from "../utils/paths.ts";
-import { EventLoopSlicer, mapInSlices } from "./event-loop-slicer.ts";
+import { EventLoopSlicer, mapInSlices, runSync } from "./event-loop-slicer.ts";
 import { refusedTurnIndexes } from "./policy-refusal-exchange.ts";
 import { projectRetainedMessages } from "./extensions/builtin/compaction/retained-message-projection.ts";
 import { resolveMovedPath } from "./extensions/builtin/moved-path-guard/resolve.ts";
@@ -1511,11 +1511,11 @@ export class SessionManager {
 		const existingFile = this._beginSessionFile(path, entries, newSessionOptions);
 		if (existingFile === undefined) return;
 		this._captureTranscriptBase(loadedFileIdentities.get(entries), entries);
-		if (!this._adoptFileEntries(existingFile, entries, newSessionOptions)) return;
+		if (!runSync(this._adoptFileEntries(existingFile, entries, newSessionOptions))) return;
 		this._adoptPages(entries);
-		const loadedHistory = this._retainLoadedTail();
+		const loadedHistory = runSync(this._retainLoadedTail());
 		this.fileEntries = this.fileEntries.map((entry) => this._resident(entry));
-		this._completeFileLoad(loadedHistory);
+		runSync(this._completeFileLoad(loadedHistory));
 	}
 
 	/** A loaded entry as the mirror keeps it: a skeleton holds no content to externalize, and stays the same object. */
@@ -1532,7 +1532,7 @@ export class SessionManager {
 
 	/**
 	 * `_setSessionFile` for a host that shares its event loop: the same steps, with the
-	 * transcript-sized parse and externalize run in slices that yield (senpi#3518).
+	 * parse, compaction window, externalization and indexing sharing one slice budget (senpi#3518, #3581).
 	 */
 	private async _setSessionFileAsync(
 		sessionFile: string,
@@ -1547,11 +1547,11 @@ export class SessionManager {
 		const existingFile = this._beginSessionFile(path, entries, newSessionOptions);
 		if (existingFile === undefined) return;
 		this._captureTranscriptBase(loadedFileIdentities.get(entries), entries);
-		if (!this._adoptFileEntries(existingFile, entries, newSessionOptions)) return;
+		if (!(await slicer.run(this._adoptFileEntries(existingFile, entries, newSessionOptions, slicer)))) return;
 		this._adoptPages(entries);
-		const loadedHistory = this._retainLoadedTail();
+		const loadedHistory = await slicer.run(this._retainLoadedTail(slicer));
 		this.fileEntries = await mapInSlices(this.fileEntries, (entry) => this._resident(entry), slicer);
-		this._completeFileLoad(loadedHistory);
+		await slicer.run(this._completeFileLoad(loadedHistory, slicer));
 		await this.transcriptFile.ready;
 	}
 
@@ -1607,11 +1607,12 @@ export class SessionManager {
 	}
 
 	/** Takes the loaded entries as this session's history; false when an empty file was initialized instead. */
-	private _adoptFileEntries(
+	private *_adoptFileEntries(
 		sessionFile: string,
 		entries: FileEntry[],
 		newSessionOptions?: NewSessionOptions,
-	): boolean {
+		slicer?: EventLoopSlicer,
+	): Generator<void, boolean> {
 		// If file was empty, initialize it with a valid session header. If it was
 		// non-empty but did not parse as a pi session, fail without modifying it.
 		if (entries.length === 0) {
@@ -1633,7 +1634,7 @@ export class SessionManager {
 				? migrationFingerprint(entries)
 				: undefined;
 		this.fileEntries = entries;
-		this.callKeys.adopt(entries);
+		yield* this.callKeys.adopt(entries, slicer);
 
 		this.sessionId = header.id;
 		// Blobs left under this id by a process that is gone are a disposable cache:
@@ -1655,8 +1656,8 @@ export class SessionManager {
 	}
 
 	/** Indexes the externalized entries; the file is the session's flushed authority from here on. */
-	private _completeFileLoad(loadedHistory: SessionEntry[] | undefined): void {
-		this._buildIndex();
+	private *_completeFileLoad(loadedHistory: SessionEntry[] | undefined, slicer?: EventLoopSlicer): Generator<void> {
+		yield* this._buildIndex(slicer);
 		// Bringing an entry back into the mirror reloads the same history: folds over it stay valid.
 		if (!this.loadingFullMirror) this.historyGeneration++;
 		// A load that paged nothing (a file below the current version, migrated in memory) keeps the history it parsed for
@@ -1666,7 +1667,7 @@ export class SessionManager {
 			loadedHistory === undefined
 				? null
 				: { source: this.fileEntries, length: this.fileEntries.length, entries: loadedHistory, pages: this.pages };
-		this._seedLoadFolds(loadedHistory);
+		yield* this._seedLoadFolds(loadedHistory, slicer);
 		this.mutationCount++;
 		this.flushed = true;
 		this.ownedHeaderFile = undefined;
@@ -1677,7 +1678,7 @@ export class SessionManager {
 	 * bodies as it was read; a load that paged nothing holds its bodies, so a trimmed one is folded from what it parsed and
 	 * an untrimmed one is folded from the mirror on its first peek.
 	 */
-	private _seedLoadFolds(loadedHistory: SessionEntry[] | undefined): void {
+	private *_seedLoadFolds(loadedHistory: SessionEntry[] | undefined, slicer?: EventLoopSlicer): Generator<void> {
 		const generation = this.historyGeneration;
 		const count = this.fullEntryCount;
 		if (this.pages?.paging) {
@@ -1686,7 +1687,10 @@ export class SessionManager {
 		}
 		if (loadedHistory === undefined) return;
 		const folds = new LoadFolds();
-		for (const entry of loadedHistory) folds.add(entry);
+		for (const entry of loadedHistory) {
+			if (slicer?.due) yield;
+			folds.add(entry);
+		}
 		folds.seed(this.historyReductions, generation, count);
 	}
 
@@ -1766,7 +1770,7 @@ export class SessionManager {
 		// Ingested entries load like a file's: their persisted call keys go to the side table (RULING-127 (c)).
 		if (header) {
 			this.fileEntries = entries;
-			this.callKeys.adopt(entries);
+			runSync(this.callKeys.adopt(entries));
 			this.sessionId = header.id;
 
 			if (migrateToCurrentVersion(this.fileEntries)) {
@@ -1774,14 +1778,14 @@ export class SessionManager {
 			}
 		} else {
 			this.newSession(options);
-			this.callKeys.adopt(entries);
+			runSync(this.callKeys.adopt(entries));
 			this.fileEntries = this.fileEntries.concat(entries);
 		}
 
 		// Ingested entries join the same resident-string store as file-loaded ones, so large
 		// payloads stay out-of-line and every reader materializes through the one path.
 		this.fileEntries = this.fileEntries.map((entry) => this.residentStore.externalize(entry));
-		this._buildIndex();
+		runSync(this._buildIndex());
 		this.historyGeneration++;
 		this.mutationCount++;
 	}
@@ -1792,29 +1796,32 @@ export class SessionManager {
 	 * cannot recompute them, so `_buildIndex` leaves them alone while the mirror is trimmed. Returns the
 	 * full history of a file it trimmed that paged nothing, undefined otherwise.
 	 */
-	private _retainLoadedTail(): SessionEntry[] | undefined {
+	private *_retainLoadedTail(slicer?: EventLoopSlicer): Generator<void, SessionEntry[] | undefined> {
 		if (!this.persist || this.loadingFullMirror) return undefined;
-		const tail = planLoadedTail(this.fileEntries, (path) => this.pages?.folds?.selectBranch(path));
+		const tail = yield* planLoadedTail(this.fileEntries, this.pages?.folds, slicer);
 		if (tail === undefined) return undefined;
-		const history = this.fileEntries.filter((entry): entry is SessionEntry => entry.type !== "session");
+		const history: SessionEntry[] | undefined = this.pages?.paging ? undefined : [];
 		this.usageTotals = emptyUsageTotals();
-		this.fullEntryCount = history.length;
+		this.fullEntryCount = 0;
 		this.archivedCache = false;
 		this.settledCache = NOT_SETTLED;
-		for (const entry of history) {
+		for (const entry of this.fileEntries) {
+			if (slicer?.indexDue) yield;
+			if (entry.type === "session") continue;
+			history?.push(entry);
+			this.fullEntryCount++;
 			this._accumulateUsage(entry);
 			this._noteSessionFlags(entry);
 		}
-		this.trimmedIds.addAll(tail.trimmedIds);
-		this.callKeys.forget(tail.trimmedIds);
+		yield* this.trimmedIds.addAll(tail.trimmedIds, slicer);
+		yield* this.callKeys.forget(tail.trimmedIds, slicer);
 		this.mirrorTrimmed = true;
 		this.fileEntries = tail.retained;
-		this.verbatimFromCount = history.length - tail.windowLength;
-		// Entries outside the window are read only through a whole-history read, which reads them from the file.
-		return this.pages?.paging ? undefined : history;
+		this.verbatimFromCount = this.fullEntryCount - tail.windowLength;
+		return history;
 	}
 
-	private _buildIndex(): void {
+	private *_buildIndex(slicer?: EventLoopSlicer): Generator<void> {
 		if (!this.mirrorTrimmed) this.verbatimFromCount = 0;
 		this.entryOrdersById.clear();
 		this.messageEntryPositions = new WeakMap();
@@ -1830,6 +1837,7 @@ export class SessionManager {
 		}
 		let fullEntryCount = 0;
 		for (const [order, entry] of this.fileEntries.entries()) {
+			if (slicer?.indexDue) yield;
 			if (entry.type === "session") continue;
 			fullEntryCount++;
 			this.entryOrdersById.set(entry.id, order);
@@ -3093,14 +3101,14 @@ export class SessionManager {
 		const trimmed = this.fileEntries.flatMap((entry) =>
 			entry.type !== "session" && !retainedIds.has(entry.id) ? [entry.id] : [],
 		);
-		this.trimmedIds.addAll(trimmed);
-		this.callKeys.forget(trimmed);
+		runSync(this.trimmedIds.addAll(trimmed));
+		runSync(this.callKeys.forget(trimmed));
 		this.residentStore.spillResident();
 		this.mirrorTrimmed = true;
 		this.fileEntries = [header, ...retained]
 			.filter((entry): entry is FileEntry => entry !== undefined)
 			.map((entry) => this._resident(entry));
-		this._buildIndex();
+		runSync(this._buildIndex());
 		this.mutationCount++;
 	}
 
@@ -4025,7 +4033,7 @@ export class SessionManager {
 			this.moveToHomeSessionDir();
 			this.sessionFile = newSessionFile;
 			this.fileEntries = [header, ...branchedEntries.map((entry) => this.residentStore.externalize(entry))];
-			this._buildIndex();
+			runSync(this._buildIndex());
 			this.historyGeneration++;
 			this.mutationCount++;
 
@@ -4061,7 +4069,7 @@ export class SessionManager {
 		this.residentStore.clear();
 		this.fileEntries = [header, ...branchedEntries.map((entry) => this.residentStore.externalize(entry))];
 		this.sessionId = newSessionId;
-		this._buildIndex();
+		runSync(this._buildIndex());
 		this.historyGeneration++;
 		this.mutationCount++;
 		this._journalReplace();
