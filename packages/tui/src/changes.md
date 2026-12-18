@@ -1,3 +1,23 @@
+## 2026-12-18 - Render tall stacks and preserve sparse selection sources (senpi#8924)
+
+### What changed
+
+- `packages/tui/src/components/v-stack.ts` joins visible child arrays and slices only clipped rows.
+- `packages/tui/src/components/spacer.ts` shares blank rows and their padding markers with the stack.
+- `packages/tui/src/tui.ts` batches the text and records selection sources against the original children.
+
+### Why
+
+- Expanding every row into a function call threw on long transcripts. Copying intermediate batches also filled the gaps in sparse selection metadata.
+
+### Why an extension could not handle it
+
+- The renderer owns row composition and source offsets before a terminal or extension can consume the frame.
+
+### Expected merge conflict zones
+
+- Check `VStack.render`, the blank rows in `Spacer.render` and `joinLineArrays` when merging changes to row allocation or selection.
+
 ## 2026-10-04 - A space closes an unquoted @ or Tab path picker
 
 ### What changed

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.18-8] - 2026-12-18
 
 ### Breaking Changes
 
@@ -9,6 +9,10 @@
 ### Changed
 
 ### Fixed
+
+- Reduced stalls when many RPC sessions send events to standard output at once. ([#8918](https://github.com/code-yeongyu/senpi/pull/8918))
+- Reduced pauses when preparing summaries of long branches during tree navigation. ([#8919](https://github.com/code-yeongyu/senpi/pull/8919))
+- Fixed a stack overflow when reopening a session with a very long history after compaction. ([#8922](https://github.com/code-yeongyu/senpi/pull/8922))
 
 ### Removed
 

@@ -1,3 +1,23 @@
+## 2026-12-18 - Stdio drains each ready lane in constant queue work (senpi#8918)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-event-writer-lanes.ts` retires drained queues by registration key and takes ready lanes from a linked FIFO.
+- `packages/coding-agent/src/modes/rpc/session-event-writer-state.ts` keeps the head and tail of that FIFO.
+- `packages/coding-agent/src/modes/rpc/session-record-accounting.ts` retains the registration and the next ready queue on each lane.
+
+### Why
+
+- A burst across many sessions scanned all remaining queues for every drained lane, delaying other work on the event loop.
+
+### Why an extension could not handle it
+
+- The writer owns the queue registry and the order of raw writes under backpressure.
+
+### Expected merge conflict zones
+
+- LOW around lane scheduling and queue accounting. Preserve one write per record and requeue an active lane only after its write completes.
+
 ## 2026-12-18 - The foreign and stall refusals follow what the serving probe saw (senpi#8911)
 
 ### What changed

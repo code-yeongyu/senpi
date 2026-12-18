@@ -1,3 +1,21 @@
+## 2026-12-18 - Select branch history in linear time (senpi#8919)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/branch-summarization.ts` collects message entries alongside earlier file history, maps refused indexes to entries, and restores chronological order once after budget selection.
+
+### Why
+
+- Prepending each selected message moved the entire suffix on every step. Narrow budgets also paid for an extra scan of the discarded prefix.
+
+### Why an extension could not handle it
+
+- Branch selection finishes before the extension hook receives the prepared messages.
+
+### Expected merge conflict zones
+
+- LOW in `prepareBranchEntries`. Preserve the strict summary budget boundary and the exclusion of refused exchanges.
+
 ## 2026-12-17 - Media accounting (#8834)
 ### What changed
 - `packages/coding-agent/src/core/compaction/compaction.ts` and `packages/coding-agent/src/core/compaction/utils.ts` accept media.

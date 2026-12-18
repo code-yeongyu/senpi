@@ -1,3 +1,21 @@
+## 2026-12-18 - Long paths after a compaction no longer overflow the stack (senpi#8922)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts` uses the existing latest-checkpoint lookup and copies the post-compaction suffix directly into reserved result slots.
+
+### Why
+
+- A spread into a single push hit the runtime argument limit and required a temporary array containing the entire suffix.
+
+### Why an extension could not handle it
+
+- Core session projection creates this path before extensions receive context.
+
+### Expected merge conflict zones
+
+- LOW in `contextEntriesOfPath`. Keep the latest checkpoint before the retained window and subsequent entries.
+
 ## 2026-12-18 - A disposed session's blob directory stays removed (senpi#8910)
 
 ### What changed

@@ -1,3 +1,21 @@
+## 2026-12-18 - Tighten the stdio lane lint allowance (senpi#8918)
+
+### What changed
+
+- `scripts/lint-ratchet.baseline.json` drops the assertion allowance for the lane writer.
+
+### Why
+
+- Taking the head of a nonempty FIFO no longer needs a non-null assertion.
+
+### Why an extension could not handle it
+
+- The repository owns the lint budget.
+
+### Expected merge conflict zones
+
+- LOW near the RPC entries in the lint baseline.
+
 ## 2026-12-18 - prompt-cache-ttl entry budget 4 (senpi#2928)
 
 ### What changed

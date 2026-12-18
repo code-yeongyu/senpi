@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.18-8] - 2026-12-18
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Long vertical stacks render without overflowing the call stack and keep copied selections aligned with visible text. ([#8924](https://github.com/code-yeongyu/senpi/pull/8924))
 
 ### Removed
 
