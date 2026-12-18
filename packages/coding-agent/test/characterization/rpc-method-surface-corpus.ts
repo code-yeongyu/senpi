@@ -70,6 +70,8 @@ export const TODAY: { readonly [M in RpcCommand["type"]]: string } = {
 	withdraw_held_input: '{"inputId":"$NO"} => no::hold_input_requires_interactive_client',
 	pause_for_run:
 		'{"parentSessionId":"$NO","parentPauseSeq":1,"runRef":{"kind":"task","id":"$NO"}} => no::task_parent_required: only the connection that owns this task child may pause or resume it for a run',
+	cancel_for_run:
+		'{"parentSessionId":"$NO","parentPauseSeq":1,"runRef":{"kind":"task","id":"$NO"}} => no::task_parent_required: only the task parent may cancel its run hold',
 	resume_for_run:
 		'{"parentSessionId":"$NO","parentPauseSeq":1,"resumeId":"$NO","childSeqCutoff":0} => no::task_parent_required: only the connection that owns this task child may pause or resume it for a run',
 	abort_compaction: "ok",

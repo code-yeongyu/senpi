@@ -29,6 +29,13 @@ import { DELIVERY_RECORD_SCHEMAS } from "./method-classes-schema-delivery.ts";
 /** A thread call's hop count: 1 for the first call of a chain, one more per hop. */
 const ChainCount = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 
+const runHold = <const T extends "pause_for_run" | "cancel_for_run">(type: T) =>
+	session(type, {
+		parentSessionId: Id,
+		parentPauseSeq: Num,
+		runRef: Type.Object({ kind: literals("dag", "task", "workpool", "team"), id: Id }),
+	});
+
 const steerOrFollowUp = <const T extends "steer" | "follow_up">(type: T) =>
 	session(type, {
 		message: Str,
@@ -131,11 +138,8 @@ const PROMPTING_SCHEMAS = {
 		origin: Opt(Type.Literal("human")),
 	}),
 	withdraw_held_input: session("withdraw_held_input", { inputId: Id }),
-	pause_for_run: session("pause_for_run", {
-		parentSessionId: Id,
-		parentPauseSeq: Num,
-		runRef: Type.Object({ kind: literals("dag", "task", "workpool", "team"), id: Id }),
-	}),
+	pause_for_run: runHold("pause_for_run"),
+	cancel_for_run: runHold("cancel_for_run"),
 	resume_for_run: session("resume_for_run", {
 		parentSessionId: Id,
 		parentPauseSeq: Num,

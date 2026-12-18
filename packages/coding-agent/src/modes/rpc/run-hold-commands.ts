@@ -1,4 +1,5 @@
 import type { AgentSession } from "../../core/agent-session.ts";
+import type { RpcRunCancellation } from "./rpc-pause-response-types.ts";
 import type { RpcCommand } from "./rpc-types.ts";
 
 type PauseForRun = Extract<RpcCommand, { type: "pause_for_run" }>;
@@ -18,6 +19,19 @@ export async function runPauseForRun(
 	if ("refused" in result)
 		return { ok: false, error: "wrong_parent: this child is paused for another parent session" };
 	return { ok: true, data: { held: true, childSeq: result.childSeq } };
+}
+
+export async function runCancelForRun(
+	session: AgentSession,
+	command: Extract<RpcCommand, { type: "cancel_for_run" }>,
+	taskParent: boolean,
+): Promise<Answer<RpcRunCancellation>> {
+	if (!taskParent) return { ok: false, error: "task_parent_required: only the task parent may cancel its run hold" };
+	const result = await session.cancelForRun(command);
+	if (result.released) return { ok: true, data: result };
+	if (result.reason === "wrong_parent")
+		return { ok: false, error: "wrong_parent: this child is paused for another parent session" };
+	return { ok: true, data: { released: false, reason: result.reason } };
 }
 
 export async function runResumeForRun(
