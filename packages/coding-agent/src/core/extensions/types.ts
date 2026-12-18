@@ -3530,7 +3530,9 @@ export interface ExtensionAPI {
 
 	/**
 	 * Execute an active tool through the same validation, tool_call, permission, and
-	 * tool_result pipeline used by model-dispatched tool calls.
+	 * tool_result pipeline used by model-dispatched tool calls. The run is ephemeral:
+	 * the result goes only to the caller; no toolCall/toolResult entry is appended to
+	 * the session and no transcript row is rendered, so it is absent on resume (senpi#1565).
 	 */
 	executeTool<TDetails = unknown>(
 		toolName: string,
