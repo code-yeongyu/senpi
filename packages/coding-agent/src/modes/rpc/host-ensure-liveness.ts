@@ -45,9 +45,7 @@ export async function refuseIfStalled(
  * generation, so every client can say WHO is in the way instead of only that something is
  * (omo-desktop-app#3561). An endpoint nothing accepts at (`absent`) is left to the caller's stranded start (#1936),
  * but only where the public entry can be lost at all: a named pipe and an abstract socket have no entry, and an entry
- * this process cannot stat cannot be ruled out, so all three keep refusing. Nor does a live listener whose backlog is
- * full count as absent: a host too busy to accept fails the probe's connect (EAGAIN on Linux, ECONNREFUSED on macOS),
- * and starting beside it left two supervisors serving one socket (oh-my-openagent#15634).
+ * this process cannot stat cannot be ruled out, so all three keep refusing.
  */
 export async function refuseIfForeignHeld(
 	paths: HostDaemonPaths,
@@ -56,12 +54,7 @@ export async function refuseIfForeignHeld(
 	protocol: HostProtocolInfo | undefined,
 	serving: EndpointServing,
 ): Promise<void> {
-	if (
-		serving === "absent" &&
-		(await publicEntryCanBeLost(socket)) &&
-		(await socketEntryListenerState(socket)).verdict !== "live"
-	)
-		return;
+	if (serving === "absent" && (await publicEntryCanBeLost(socket))) return;
 	const holder = await readHostHolder(paths, registered);
 	throw new HostEnsureRefusedError(socket, "foreign_writer", protocol, undefined, holder);
 }
