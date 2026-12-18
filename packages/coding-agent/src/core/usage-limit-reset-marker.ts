@@ -28,6 +28,8 @@ export function formatUsageLimitResetMarker(resetsAt: number): string {
 export function takeUsageLimitResetMarker(text: string): { readonly resetsAt?: number; readonly rest: string } {
 	const match = MARKER_LINE.exec(text);
 	if (match === null) return { rest: text };
-	const rest = `${text.slice(0, match.index)}${text.slice(match.index + match[0].length)}`.replace(/\n{2,}/g, "\n").trim();
+	const rest = `${text.slice(0, match.index)}${text.slice(match.index + match[0].length)}`
+		.replace(/\n{2,}/g, "\n")
+		.trim();
 	return { resetsAt: Number(match[1]), rest };
 }

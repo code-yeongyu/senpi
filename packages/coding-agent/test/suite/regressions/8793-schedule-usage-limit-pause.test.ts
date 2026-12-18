@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runDeliveryProcess } from "../../../src/cli/schedule-delivery.ts";
-import type { Delivery, ScheduledPromptEvent } from "../../../src/core/extensions/builtin/schedule/delivery-contract.ts";
+import type {
+	Delivery,
+	ScheduledPromptEvent,
+} from "../../../src/core/extensions/builtin/schedule/delivery-contract.ts";
 import { runDueJobs } from "../../../src/core/extensions/builtin/schedule/runner.ts";
 import { createScheduledJob, listScheduledJobs } from "../../../src/core/extensions/builtin/schedule/store.ts";
 import {
@@ -30,16 +33,25 @@ async function scheduleDir(): Promise<string> {
 /** A provider that is limited until RESET: each delivery before it is one request that fails on the limit. */
 function limitedProvider() {
 	const requests: number[] = [];
-	const at = (now: number): Delivery =>
+	const at =
+		(now: number): Delivery =>
 		async (_event: ScheduledPromptEvent) => {
 			requests.push(now);
-			return now < RESET ? { ok: false, error: "exit code 1: usage limit", usageLimitResetsAt: RESET } : { ok: true };
+			return now < RESET
+				? { ok: false, error: "exit code 1: usage limit", usageLimitResetsAt: RESET }
+				: { ok: true };
 		};
 	return { requests, at };
 }
 
 function pass(dir: string, now: number, deliver: Delivery) {
-	return runDueJobs({ dir, now: () => now, deliver, owner: { pid: 101, processStartedAtMs: 1_000 }, runners: async () => [] });
+	return runDueJobs({
+		dir,
+		now: () => now,
+		deliver,
+		owner: { pid: 101, processStartedAtMs: 1_000 },
+		runners: async () => [],
+	});
 }
 
 describe("senpi#8793 a recurring schedule pauses until a usage limit resets", () => {
@@ -77,10 +89,14 @@ describe("senpi#8793 a recurring schedule pauses until a usage limit resets", ()
 	});
 
 	it("reads the reset only from a quota diagnostic in the future", () => {
-		const quota = { providerDiagnostic: { category: "quota", evidence: "structured_code", resetsAt: RESET } } as const;
+		const quota = {
+			providerDiagnostic: { category: "quota", evidence: "structured_code", resetsAt: RESET },
+		} as const;
 		expect(usageLimitResetsAt(quota, T0)).toBe(RESET);
 		expect(usageLimitResetsAt(quota, RESET + 1)).toBeUndefined();
-		const rateLimit = { providerDiagnostic: { category: "rate_limit", evidence: "structured_code", resetsAt: RESET } } as const;
+		const rateLimit = {
+			providerDiagnostic: { category: "rate_limit", evidence: "structured_code", resetsAt: RESET },
+		} as const;
 		expect(usageLimitResetsAt(rateLimit, T0)).toBeUndefined();
 		expect(takeUsageLimitResetMarker(`Usage limit reached\n${formatUsageLimitResetMarker(RESET)}`)).toEqual({
 			resetsAt: RESET,
