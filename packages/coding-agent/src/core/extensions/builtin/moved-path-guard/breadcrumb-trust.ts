@@ -186,7 +186,9 @@ export function trustedFolder(dir: string, folder: FolderReply | undefined, read
 	if (owned && sameFile) return true;
 	ignoreBreadcrumb(
 		breadcrumbFile(dir),
-		owned ? "the breadcrumb read is not the one in the folder that was checked" : "its folder is shared or not the user's",
+		owned
+			? "the breadcrumb read is not the one in the folder that was checked"
+			: "its folder is shared or not the user's",
 	);
 	return false;
 }
