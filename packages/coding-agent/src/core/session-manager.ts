@@ -1390,8 +1390,11 @@ export class SessionManager {
 		generation: () => this.historyGeneration,
 		count: () => this.fullEntryCount,
 		appendedSince: (count) => this._appendedSince(count),
-		readSelected: (entries, signal) => this._streamEntries(async () => entries, signal),
-		readAll: (count, signal) => this._streamEntries(this._historySnapshot(undefined, count, false), signal),
+		readAll: (count, signal, scope) => {
+			const snapshot =
+				scope && "entries" in scope ? async () => scope.entries : this._historySnapshot(scope?.branch, count, false);
+			return this._streamEntries(snapshot, signal);
+		},
 	});
 	// The mirror's entries without its header, token-bearing; rebuilt after a mutation.
 	private compactEntriesCache: { mutation: number; entries: SessionEntry[] } | null = null;
@@ -3585,8 +3588,7 @@ export class SessionManager {
 	reduceHistory<S>(reducer: HistoryReducer<S>, options?: ReadOptions & { readonly branch?: string }): Promise<S> {
 		const { branch, signal } = options ?? {};
 		if (branch === undefined) return this.historyReductions.reduce(reducer, signal);
-		if (signal?.aborted) return Promise.reject(signal.reason);
-		return this.historyReductions.reduceBranch(reducer, branch, () => this.entries({ branch, signal }));
+		return this.historyReductions.reduceBranch(reducer, branch, signal);
 	}
 
 	/**

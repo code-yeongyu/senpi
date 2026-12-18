@@ -25,14 +25,14 @@ export interface HistorySource {
 	/** The entries appended after the first `count`, or undefined when the mirror cannot supply them without IO. */
 	readonly appendedSince: (count: number) => readonly SessionEntry[] | undefined;
 	/**
-	 * The whole history as of the call, in append order, materialized one entry at a time and not kept (senpi#3968):
-	 * the first `count` entries, `count` taken when the fold started.
+	 * All entries in a reduction's scope, one at a time, without caching the history (senpi#2537).
+	 * By default this is the first `count` entries in append order. A branch is resolved over the
+	 * same snapshot. A bounded selection already names its entries in the order to replay them.
 	 */
-	readonly readAll: (count: number, signal: AbortSignal | undefined) => AsyncIterable<SessionEntry>;
-	/** A bounded selection from the current load, read through the same guarded reader as the whole history. */
-	readonly readSelected: (
-		entries: readonly SessionEntry[],
+	readonly readAll: (
+		count: number,
 		signal: AbortSignal | undefined,
+		scope?: { readonly branch: string } | { readonly entries: readonly SessionEntry[] },
 	) => AsyncIterable<SessionEntry>;
 }
 
@@ -220,7 +220,8 @@ export class HistoryReductions {
 	}
 
 	/** Only a verbatim chain of new entries can extend a branch the load folded. */
-	async reduceBranch<S>(reducer: HistoryReducer<S>, tip: string, read: () => AsyncIterable<SessionEntry>): Promise<S> {
+	async reduceBranch<S>(reducer: HistoryReducer<S>, tip: string, signal?: AbortSignal): Promise<S> {
+		signal?.throwIfAborted();
 		const previous = this.branches.get(reducer);
 		const generation = this.source.generation();
 		const count = this.source.count();
@@ -238,7 +239,7 @@ export class HistoryReductions {
 			}
 		}
 		let state = reducer.initial();
-		for await (const entry of read()) state = reducer.add(state, entry);
+		for await (const entry of this.source.readAll(count, signal, { branch: tip })) state = reducer.add(state, entry);
 		return state;
 	}
 
@@ -258,11 +259,8 @@ export class HistoryReductions {
 			window?.generation === generation && window.count <= count
 				? this.source.appendedSince(window.count)
 				: undefined;
-		const entries =
-			window && tail
-				? this.source.readSelected([...window.entries, ...tail], signal)
-				: this.source.readAll(count, signal);
-		const state = await this.foldAll(reducer, entries);
+		const scope = window && tail ? { entries: [...window.entries, ...tail] } : undefined;
+		const state = await this.foldAll(reducer, this.source.readAll(count, signal, scope));
 		// A history replaced while the fold read keeps no memo: the next call folds the new one.
 		if (generation !== this.source.generation()) return state;
 		return this.store(reducer, generation, count, state);

@@ -69,6 +69,7 @@ describe("SessionManager.reduceHistory folds the whole history without a full-hi
 		try {
 			expect(await session.reduceHistory(reducer)).toEqual([root, abandoned, selected, kept, tip]);
 			expect(await session.reduceHistory(reducer, { branch: tip })).toEqual([root, selected, kept, tip]);
+			expect(session.holdsMaterializedHistory()).toBe(false);
 			expect(await session.reduceHistory(reducer, { branch: abandoned })).toEqual([root, abandoned]);
 			const next = session.appendCustomEntry("note", "next");
 			expect(await session.reduceHistory(reducer, { branch: next })).toEqual([root, selected, kept, tip, next]);
