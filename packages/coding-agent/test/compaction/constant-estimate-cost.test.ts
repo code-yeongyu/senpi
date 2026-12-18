@@ -1,0 +1,74 @@
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { UserMessage } from "@earendil-works/pi-ai";
+import { describe, expect, it } from "vitest";
+import { markTransientMessage } from "../../src/core/compaction/estimate-cache-key.ts";
+import { estimateTokens } from "../../src/core/compaction/index.ts";
+import { estimateTotalTokens } from "../../src/core/compaction/overflow-retry.ts";
+
+describe("constant-time base token estimates (senpi#8979)", () => {
+	it("does not serialize an unrelated field to validate a length or a fixed value", () => {
+		const messages: AgentMessage[] = [
+			{ role: "user", content: "hello", timestamp: 1 },
+			{ role: "custom", customType: "note", content: "a".repeat(511), display: true, timestamp: 2 },
+			{ role: "branchSummary", summary: "a".repeat(512), fromId: null, timestamp: 3 },
+			{ role: "compactionSummary", summary: "abc", tokensBefore: 500, timestamp: 4 },
+			{ role: "configurationUpdate", effort: "high", content: [{ type: "text", text: "ignored" }], timestamp: 5 },
+		];
+		let reads = 0;
+		for (const message of messages) {
+			Object.defineProperty(message, "timestamp", {
+				enumerable: true,
+				get() {
+					reads++;
+					return 1;
+				},
+			});
+		}
+
+		expect(messages.map(estimateTokens)).toEqual([2, 128, 128, 1, 0]);
+		expect(messages.map(estimateTokens)).toEqual([2, 128, 128, 1, 0]);
+		expect(reads).toBe(0);
+	});
+
+	it("re-evaluates the same object across the 512-character boundary in both directions", () => {
+		const message: UserMessage = { role: "user", content: "a".repeat(511), timestamp: 1 };
+		expect(estimateTokens(message)).toBe(128);
+		message.content = "a".repeat(512);
+		expect(estimateTokens(message)).toBe(512);
+		message.content = "a".repeat(255) + " " + "a".repeat(256);
+		expect(estimateTokens(message)).toBe(128);
+		message.content = "tiny";
+		expect(estimateTokens(message)).toBe(1);
+		message.content = [
+			{ type: "text", text: "a".repeat(512) },
+			{ type: "image", data: "", mimeType: "image/png" },
+		];
+		expect(estimateTokens(message)).toBe(1712);
+		message.content = "";
+		expect(estimateTokens(message)).toBe(0);
+	});
+
+	it("keeps the CJK wire correction for content and metadata when the base estimate needs neither scan", () => {
+		const details = { note: "漢字" };
+		const message: UserMessage = { role: "user", content: "한글", details, timestamp: 1 };
+		expect(estimateTokens(message)).toBe(1);
+		expect(estimateTotalTokens([message])).toBe(3);
+		details.note = "ab";
+		expect(estimateTokens(message)).toBe(1);
+		expect(estimateTotalTokens([message])).toBe(2);
+	});
+
+	it("preserves the UTF-16 length rule and weighted runs on transient and circular messages", () => {
+		const details: Record<string, unknown> = {};
+		details.self = details;
+		const message: UserMessage = { role: "user", content: "a🙂b\ud800", details, timestamp: 1 };
+		expect(estimateTokens(message)).toBe(2);
+		message.content = "a".repeat(512);
+		expect(estimateTokens(message)).toBe(512);
+		markTransientMessage(message);
+		message.content = "a".repeat(511);
+		expect(estimateTokens(message)).toBe(128);
+		message.content = "/".repeat(512);
+		expect(estimateTokens(message)).toBe(512);
+	});
+});
