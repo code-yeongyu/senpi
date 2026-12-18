@@ -24,8 +24,7 @@ function spillingSession() {
 	return { manager, store, blobs, tokenIds };
 }
 
-const blobFiles = (dir: string) =>
-	existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith(".blob")) : [];
+const blobFiles = (dir: string) => (existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith(".blob")) : []);
 
 describe("a resident spill in flight when its session is disposed", () => {
 	it("leaves no blob directory behind once the manager's blobs are released", async () => {
