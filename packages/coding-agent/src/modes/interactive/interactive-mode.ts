@@ -1343,10 +1343,9 @@ export class InteractiveMode {
 	// Extension UI state
 	private extensionSelector: ExtensionSelectorComponent | undefined = undefined;
 	private extensionInput: ExtensionInputComponent | undefined = undefined;
-	private secretInputCleanup: (() => void) | undefined;
 	private extensionEditor: ExtensionEditorComponent | undefined = undefined;
-	/** Settles the shown extension dialog (selector, input or editor) as dismissed; see `dismissExtensionDialog`. */
-	private extensionDialogDismiss: (() => void) | undefined;
+	/** The one pending answer owned by the mounted dialog. */
+	private extensionDialogDismiss: ((value?: string) => void) | undefined;
 	private askUserQuestion: AskUserQuestionComponent | undefined = undefined;
 	private pendingQuestions = new Map<string, AsyncQuestionState>();
 	private pendingOrder: string[] = [];
@@ -3429,11 +3428,13 @@ export class InteractiveMode {
 		}
 		// A dialog about a tool call is a permission request (ExtensionUIDialogOptions.toolCallId).
 		const kind = opts?.toolCallId === undefined ? {} : { kind: "permission" as const };
-		this.session.emitExtensionEvent("herdr:blocked", { active: true, label, id, ...kind });
+		// A session can be replaced before the dismissed dialog resumes below.
+		const owner = this.session;
+		owner.emitExtensionEvent("herdr:blocked", { active: true, label, id, ...kind });
 		try {
 			return await show();
 		} finally {
-			this.session.emitExtensionEvent("herdr:blocked", { active: false, id });
+			owner.emitExtensionEvent("herdr:blocked", { active: false, id });
 		}
 	}
 
@@ -3891,9 +3892,7 @@ export class InteractiveMode {
 		if (this.extensionInput) {
 			this.hideExtensionInput();
 		}
-		if (this.extensionEditor) {
-			this.hideExtensionEditor();
-		}
+		if (this.extensionEditor) this.dismissExtensionDialog();
 		if (this.askUserQuestion) {
 			this.hideQuestionOverlay();
 		}
@@ -4201,91 +4200,88 @@ export class InteractiveMode {
 	}
 
 	/**
-	 * Show a selector for extensions.
+	 * An extension dialog owns its pending answer only while mounted. Removing a child
+	 * from the editor container disposes it, including when a custom UI takes its place.
+	 * Disposal must not restore focus or clear the replacing component (senpi#6470).
 	 */
-	private showExtensionSelector(
-		title: string,
-		options: string[],
+	private showExtensionDialog(
+		create: (
+			submit: (value: string) => void,
+			cancel: () => void,
+		) => ExtensionSelectorComponent | ExtensionInputComponent | ExtensionEditorComponent,
 		opts?: ExtensionUIDialogOptions,
 	): Promise<string | undefined> {
+		const signal = opts?.signal;
+		if (signal?.aborted) return Promise.resolve(undefined);
 		return new Promise((resolve) => {
-			if (opts?.signal?.aborted) {
-				resolve(undefined);
-				return;
-			}
-
-			// A dialog this one replaces settles as dismissed, so its herdr:blocked closes (senpi#6470).
-			this.closeExtensionDialogs();
-			const dismiss = () => {
-				opts?.signal?.removeEventListener("abort", onAbort);
-				resolve(undefined);
+			const finish = (value?: string) => {
+				if (this.extensionDialogDismiss !== dismiss) return;
+				// An admission listener can synchronously open another dialog.
+				const owner = this.session;
+				this.dismissExtensionDialog(value);
+				if (value !== undefined && (!opts?.ephemeral || !this.options?.mcpPresenterEnforcement)) {
+					owner.admitHumanAnswer();
+				}
 			};
-			const settle = (option: string | undefined) => {
+			const cancel = () => finish();
+			const dialog = create(finish, cancel);
+			const dismiss = (value?: string) => {
 				if (this.extensionDialogDismiss === dismiss) this.extensionDialogDismiss = undefined;
-				opts?.signal?.removeEventListener("abort", onAbort);
-				this.hideExtensionSelector();
-				resolve(option);
+				signal?.removeEventListener("abort", cancel);
+				dialog.onDispose = undefined;
+				if (this.extensionSelector === dialog) this.extensionSelector = undefined;
+				if (this.extensionInput === dialog) this.extensionInput = undefined;
+				if (this.extensionEditor === dialog) this.extensionEditor = undefined;
+				resolve(value);
 			};
-			const onAbort = () => settle(undefined);
-			opts?.signal?.addEventListener("abort", onAbort, { once: true });
-
-			this.extensionSelector = new ExtensionSelectorComponent(
-				title,
-				options,
-				(option) => {
-					if (!opts?.ephemeral || !this.options?.mcpPresenterEnforcement) this.session.admitHumanAnswer();
-					settle(option);
-				},
-				() => settle(undefined),
-				{
-					tui: this.ui,
-					timeout: opts?.timeout,
-					onToggleToolsExpanded: () => this.toggleToolOutputExpansion(),
-				},
-			);
-			this.extensionDialogDismiss = dismiss;
 
 			this.disposeActiveSelector();
 			this.editorContainer.clear();
-			this.editorContainer.addChild(this.extensionSelector);
-			this.ui.setFocus(this.extensionSelector);
-			if (opts?.ephemeral && this.options?.mcpPresenterEnforcement) {
+			if (dialog instanceof ExtensionSelectorComponent) this.extensionSelector = dialog;
+			else if (dialog instanceof ExtensionInputComponent) this.extensionInput = dialog;
+			else this.extensionEditor = dialog;
+			this.extensionDialogDismiss = dismiss;
+			dialog.onDispose = dismiss;
+			signal?.addEventListener("abort", cancel, { once: true });
+			this.editorContainer.addChild(dialog);
+			if (signal?.aborted) {
+				cancel();
+				return;
+			}
+			this.ui.setFocus(dialog);
+			if (dialog instanceof ExtensionSelectorComponent && opts?.ephemeral && this.options?.mcpPresenterEnforcement) {
 				this.ui.renderNow();
 				markMcpFormPresented(opts);
 			} else this.ui.requestRender();
 		});
 	}
 
-	/**
-	 * Hide the extension selector.
-	 */
-	private hideExtensionSelector(): void {
-		this.extensionSelector?.dispose();
+	private dismissExtensionDialog(value?: string): void {
+		this.extensionDialogDismiss?.(value);
 		this.editorContainer.clear();
 		this.editorContainer.addChild(this.editor);
-		this.extensionSelector = undefined;
 		this.ui.setFocus(this.editor);
 		this.ui.requestRender();
-		this.dismissExtensionDialog();
 	}
 
-	/**
-	 * Settle the shown extension dialog as dismissed. A dialog's promise settles only through its own callbacks, so a
-	 * dialog removed any other way (replaced by another dialog or selector, or hidden by `resetExtensionUI`) left
-	 * `withBlockedHostDialog` waiting forever and its `herdr:blocked` active: the pane stayed `blocked` (senpi#6470).
-	 */
-	private dismissExtensionDialog(): void {
-		const dismiss = this.extensionDialogDismiss;
-		this.extensionDialogDismiss = undefined;
-		dismiss?.();
+	private showExtensionSelector(
+		title: string,
+		options: string[],
+		opts?: ExtensionUIDialogOptions,
+	): Promise<string | undefined> {
+		return this.showExtensionDialog(
+			(submit, cancel) =>
+				new ExtensionSelectorComponent(title, options, submit, cancel, {
+					tui: this.ui,
+					timeout: opts?.timeout,
+					onToggleToolsExpanded: () => this.toggleToolOutputExpansion(),
+				}),
+			opts,
+		);
 	}
 
-	/** Remove the shown extension dialog, settling it as dismissed, before something else takes the editor's place. */
-	private closeExtensionDialogs(): void {
-		if (this.extensionSelector) this.hideExtensionSelector();
-		if (this.extensionInput) this.hideExtensionInput();
-		if (this.extensionEditor) this.hideExtensionEditor();
-		this.dismissExtensionDialog();
+	private hideExtensionSelector(): void {
+		if (this.extensionSelector) this.dismissExtensionDialog();
 	}
 
 	/**
@@ -4308,125 +4304,44 @@ export class InteractiveMode {
 		return confirmed ? error.issue.fallbackCwd : undefined;
 	}
 
-	/**
-	 * Show a text input for extensions.
-	 */
 	private showExtensionInput(
 		title: string,
 		placeholder?: string,
 		opts?: ExtensionUIInputOptions,
 	): Promise<string | undefined> {
 		const timeout = opts?.secret && !opts.signal?.aborted ? resolveSecretInputTimeout(opts) : opts?.timeout;
-		if (this.extensionInput?.secret) this.hideExtensionInput();
-		return new Promise((resolve) => {
-			if (opts?.signal?.aborted) {
-				resolve(undefined);
-				return;
-			}
-
-			// A dialog this one replaces settles as dismissed, so its herdr:blocked closes (senpi#6470).
-			this.closeExtensionDialogs();
-			const dismiss = () => {
-				opts?.signal?.removeEventListener("abort", onAbort);
-				resolve(undefined);
-			};
-			const settle = (value: string | undefined) => {
-				if (this.extensionDialogDismiss === dismiss) this.extensionDialogDismiss = undefined;
-				opts?.signal?.removeEventListener("abort", onAbort);
-				this.secretInputCleanup = undefined;
-				this.hideExtensionInput();
-				resolve(value);
-			};
-			const onAbort = () => settle(undefined);
-			opts?.signal?.addEventListener("abort", onAbort, { once: true });
-
-			this.extensionInput = new ExtensionInputComponent(
-				title,
-				placeholder,
-				(value) => {
-					if (!opts?.ephemeral || !this.options?.mcpPresenterEnforcement) this.session.admitHumanAnswer();
-					settle(value);
-				},
-				() => settle(undefined),
-				{ tui: this.ui, timeout, secret: opts?.secret },
-			);
-			this.extensionDialogDismiss = dismiss;
-
-			this.disposeActiveSelector();
-			if (opts?.secret)
-				this.secretInputCleanup = () => {
-					opts.signal?.removeEventListener("abort", onAbort);
-					resolve(undefined);
-				};
-			this.editorContainer.clear();
-			this.editorContainer.addChild(this.extensionInput);
-			this.ui.setFocus(this.extensionInput);
-			this.ui.requestRender();
-		});
+		return this.showExtensionDialog(
+			(submit, cancel) =>
+				new ExtensionInputComponent(title, placeholder, submit, cancel, {
+					tui: this.ui,
+					timeout,
+					secret: opts?.secret,
+				}),
+			opts,
+		);
 	}
 
-	/**
-	 * Hide the extension input.
-	 */
 	private hideExtensionInput(): void {
-		const cleanup = this.secretInputCleanup;
-		this.secretInputCleanup = undefined;
-		this.extensionInput?.dispose();
-		cleanup?.();
-		this.editorContainer.clear();
-		this.editorContainer.addChild(this.editor);
+		if (!this.extensionInput) return;
+		// The built-in rename input shares this slot without a pending extension answer.
 		this.extensionInput = undefined;
-		this.ui.setFocus(this.editor);
-		this.ui.requestRender();
 		this.dismissExtensionDialog();
 	}
 
-	/**
-	 * Show a multi-line editor for extensions (with Ctrl+G support).
-	 */
 	private showExtensionEditor(title: string, prefill?: string): Promise<string | undefined> {
-		return new Promise((resolve) => {
-			// A dialog this one replaces settles as dismissed, so its herdr:blocked closes (senpi#6470).
-			this.closeExtensionDialogs();
-			const dismiss = () => resolve(undefined);
-			const settle = (value: string | undefined) => {
-				if (this.extensionDialogDismiss === dismiss) this.extensionDialogDismiss = undefined;
-				this.hideExtensionEditor();
-				resolve(value);
-			};
-			this.extensionEditor = new ExtensionEditorComponent(
-				this.ui,
-				this.keybindings,
-				title,
-				prefill,
-				(value) => {
-					this.session.admitHumanAnswer();
-					settle(value);
-				},
-				() => settle(undefined),
-				undefined,
-				this.settingsManager.getExternalEditorCommand(),
-			);
-			this.extensionDialogDismiss = dismiss;
-
-			this.disposeActiveSelector();
-			this.editorContainer.clear();
-			this.editorContainer.addChild(this.extensionEditor);
-			this.ui.setFocus(this.extensionEditor);
-			this.ui.requestRender();
-		});
-	}
-
-	/**
-	 * Hide the extension editor.
-	 */
-	private hideExtensionEditor(): void {
-		this.editorContainer.clear();
-		this.editorContainer.addChild(this.editor);
-		this.extensionEditor = undefined;
-		this.ui.setFocus(this.editor);
-		this.ui.requestRender();
-		this.dismissExtensionDialog();
+		return this.showExtensionDialog(
+			(submit, cancel) =>
+				new ExtensionEditorComponent(
+					this.ui,
+					this.keybindings,
+					title,
+					prefill,
+					submit,
+					cancel,
+					undefined,
+					this.settingsManager.getExternalEditorCommand(),
+				),
+		);
 	}
 
 	/**
@@ -8680,7 +8595,6 @@ export class InteractiveMode {
 	// =========================================================================
 
 	private disposeActiveSelector(): void {
-		if (this.secretInputCleanup) this.hideExtensionInput();
 		const dispose = this.activeSelectorDispose;
 		this.activeSelectorToken = undefined;
 		this.activeSelectorDispose = undefined;
@@ -8711,7 +8625,6 @@ export class InteractiveMode {
 		};
 		const created = create(done);
 		dispose = created.dispose;
-		this.closeExtensionDialogs();
 		this.disposeActiveSelector();
 		// A selector is usually taller than the editor and can push the last status row above the screen. The
 		// status its choice reports ("Model: ...") must then append a row: rewriting that row in place changes a
@@ -10920,7 +10833,7 @@ export class InteractiveMode {
 
 	/** Swap the composer for a single-line input prefilled with the current name. */
 	private showSessionRenameInput(): void {
-		this.extensionInput = new ExtensionInputComponent(
+		const input = new ExtensionInputComponent(
 			"Rename session",
 			undefined,
 			(value) => {
@@ -10930,9 +10843,13 @@ export class InteractiveMode {
 			() => this.hideExtensionInput(),
 			{ tui: this.ui, initialValue: this.sessionManager.getSessionName() ?? "" },
 		);
+		input.onDispose = () => {
+			if (this.extensionInput === input) this.extensionInput = undefined;
+		};
 		this.editorContainer.clear();
-		this.editorContainer.addChild(this.extensionInput);
-		this.ui.setFocus(this.extensionInput);
+		this.extensionInput = input;
+		this.editorContainer.addChild(input);
+		this.ui.setFocus(input);
 		this.ui.requestRender();
 	}
 
@@ -11361,6 +11278,7 @@ export class InteractiveMode {
 		this.streamingReveal.stop();
 		this.toolResultReveal.stop();
 		this.disposeActiveSelector();
+		if (this.extensionDialogDismiss) this.editorContainer.clear();
 		if (this.settingsManager.getShowTerminalProgress()) {
 			this.ui.terminal.setProgress(false);
 		}

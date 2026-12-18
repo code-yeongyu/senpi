@@ -17,6 +17,7 @@ export interface ExtensionSelectorOptions {
 }
 
 export class ExtensionSelectorComponent extends Container {
+	onDispose?: () => void;
 	private static readonly DEFAULT_MAX_VISIBLE_OPTIONS = 10;
 	private options: string[];
 	private selectedIndex = 0;
@@ -136,5 +137,6 @@ export class ExtensionSelectorComponent extends Container {
 	dispose(): void {
 		this.answerSettled = true;
 		this.countdown?.dispose();
+		this.onDispose?.();
 	}
 }
