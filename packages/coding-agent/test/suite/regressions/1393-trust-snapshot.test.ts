@@ -2,11 +2,11 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { lstat, mkdir, open, rename, symlink, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { lockStoreSync } from "../../../src/core/file-lock.ts";
 import { ProjectTrustStore } from "../../../src/core/trust-manager.ts";
 import { buildRpcSessionState } from "../../../src/modes/rpc/rpc-session-state.ts";
-import { makeHarness } from "../rpc-connection-harness.ts";
+import { createHarness } from "../harness.ts";
 
 let dir: string;
 let project: string;
@@ -40,6 +40,16 @@ it("serves the last published decision under a concurrent writer without disturb
 	expect(store.get(join(project, "child"))).toBe(false);
 });
 
+it("reads a never-written store after a killed host leaves a lock directory behind", async () => {
+	const lock = `${file}.lock`;
+	await mkdir(lock);
+	expect(store.getNearestEntry(project)).toBeNull();
+	expect(store.getEntry(project)).toBeNull();
+	expect(store.get(project)).toBeNull();
+	expect(existsSync(file)).toBe(false);
+	expect((await lstat(lock)).isDirectory()).toBe(true);
+});
+
 it("a reader that already opened the previous file keeps its complete snapshot across publication", async () => {
 	await store.set(project, true);
 	const original = readFileSync(file, "utf8");
@@ -63,22 +73,24 @@ it("does not reuse a positive decision after the published snapshot becomes inva
 });
 
 it("projects RPC state while a writer holds the store and reflects a later revocation", async () => {
-	const harness = makeHarness(dir);
+	const harness = await createHarness();
 	try {
-		const { session } = harness.runtimeHost;
-		vi.spyOn(session, "agentDir", "get").mockReturnValue(dir);
+		const { session } = harness;
+		const decisions = new ProjectTrustStore(session.agentDir);
 		const cwd = session.sessionManager.getCwd();
-		await store.set(cwd, true);
-		const release = lockStoreSync(dir, { realpath: false, lockfilePath: `${file}.lock` });
+		await decisions.set(cwd, true);
+		const release = lockStoreSync(session.agentDir, {
+			realpath: false,
+			lockfilePath: join(session.agentDir, "trust.json.lock"),
+		});
 		try {
 			expect(buildRpcSessionState(session).projectTrusted).toBe(true);
 		} finally {
 			release();
 		}
-		await store.set(cwd, false);
+		await decisions.set(cwd, false);
 		expect(buildRpcSessionState(session).projectTrusted).toBe(false);
 	} finally {
-		vi.restoreAllMocks();
 		harness.cleanup();
 	}
 });
