@@ -9,6 +9,7 @@ import {
 	claudeTranscriptPath,
 	writeSeedTranscript,
 } from "../src/core/extensions/builtin/anthropic-subscription/history-transcript.ts";
+import { buildPromptBlocks } from "../src/core/extensions/builtin/anthropic-subscription/prompt-bridge.ts";
 
 const SESSION_ID = "6f1d7c1e-3d0a-4c39-9f5e-0b8a3e2f4a11";
 const FOREIGN_TOOL_CALL_ID = "call_x|fc_y";
@@ -129,10 +130,9 @@ describe("anthropic-subscription seeded Claude Code transcript", () => {
 		expect(messages.map((message) => message.uuid)).toEqual(seed.entries.map((entry) => entry.uuid));
 
 		const firstAssistant = blocksOf(messages[1]?.message);
-		// Thinking from another provider is never replayed as a thinking block (its signature is foreign).
-		expect(firstAssistant.map((block) => block.type)).toEqual(["text", "text", "tool_use"]);
-		expect(firstAssistant[0]).toEqual({ type: "text", text: "Plan from another model." });
-		const toolUse = firstAssistant[2];
+		expect(firstAssistant.map((block) => block.type)).toEqual(["text", "tool_use"]);
+		expect(firstAssistant[0]).toEqual({ type: "text", text: "I will read it." });
+		const toolUse = firstAssistant[1];
 		expect(toolUse?.name).toBe("Read");
 		expect(toolUse?.input).toEqual({ path: "shot.png" });
 		const toolUseId = String(toolUse?.id);
@@ -172,6 +172,14 @@ describe("anthropic-subscription seeded Claude Code transcript", () => {
 		expect(seed.payloadBytes).toBe(
 			Buffer.byteLength(JSON.stringify(seed.entries.map((entry) => entry.message)), "utf8"),
 		);
+	});
+
+	it("excludes foreign thinking from the flat fallback while retaining the visible answer", () => {
+		const blocks = buildPromptBlocks(threeTurnHistory(), undefined, undefined, { model });
+		const text = blocks.map((block) => (block.type === "text" ? block.text : "")).join("");
+		expect(text).not.toContain("Plan from another model.");
+		expect(text).toContain("I will read it.");
+		expect(text).toContain("The screenshot shows a login form.");
 	});
 
 	it("rebuilds the same history to byte-identical entries", () => {

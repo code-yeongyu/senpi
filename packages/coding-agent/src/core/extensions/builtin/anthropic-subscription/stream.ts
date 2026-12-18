@@ -223,7 +223,7 @@ export function streamAnthropicSubscription(
 			const contextTokens = () =>
 				estimateLongContextFallbackTokens(
 					context,
-					buildPromptBlocks(context, resolvedTools.customToolNameToSdk, toolWatchNote),
+					buildPromptBlocks(context, resolvedTools.customToolNameToSdk, toolWatchNote, { model }),
 					options?.sessionId,
 				);
 			const outputReserveTokens = options?.maxTokens;
@@ -248,14 +248,12 @@ export function streamAnthropicSubscription(
 						() =>
 							oneShotFrames?.prompt ??
 							dedupeUltraworkBlocks(
-								buildPromptBlocks(
-									context,
-									resolvedTools.customToolNameToSdk,
-									toolWatchNote,
-									oneShotCacheTtl === undefined || !oneShotBreakpointEnabled
-										? {}
-										: { cacheBreakpoint: oneShotCacheTtl },
-								),
+								buildPromptBlocks(context, resolvedTools.customToolNameToSdk, toolWatchNote, {
+									model,
+									...(oneShotCacheTtl !== undefined && oneShotBreakpointEnabled
+										? { cacheBreakpoint: oneShotCacheTtl }
+										: {}),
+								}),
 							).blocks,
 					),
 					query: getSdkBoundary().query,

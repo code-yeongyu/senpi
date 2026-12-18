@@ -2711,7 +2711,7 @@ export interface AnthropicMessageParams {
 
 /**
  * Convert a senpi history to Anthropic message params with the same rules a Messages API request applies: tool-call
- * id normalization and result pairing, thinking replay (signed same-model thinking kept, anything else as text), and
+ * id normalization and result pairing, thinking replay (Claude omits other models' thinking), and
  * tool results with their images. No cache breakpoints are set. The model only needs to be Anthropic-shaped: its
  * provider, api and id decide which assistant messages count as same-model.
  */

@@ -235,7 +235,9 @@ async function createResidentAttempt(
 			: undefined;
 	const flattenResult =
 		flatten && framesSeed === undefined
-			? dedupeUltraworkBlocks(buildPromptBlocks(input.context, input.customToolNameToSdk, input.toolWatchNote))
+			? dedupeUltraworkBlocks(
+					buildPromptBlocks(input.context, input.customToolNameToSdk, input.toolWatchNote, { model: input.model }),
+				)
 			: undefined;
 	const estimatedTokens = framesSeed
 		? estimateColdSeedTokens(input.context, framesSeed.estimateBlocks)
