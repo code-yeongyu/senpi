@@ -1,14 +1,13 @@
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { makeTempDir } from "../../../../../scripts/vitest-temp.ts";
 import registerApplyPatchExtension from "../../../src/core/extensions/builtin/gpt-apply-patch/index.ts";
 import type { ApplyPatchExtensionAPI } from "../../../src/core/extensions/builtin/gpt-apply-patch/types.ts";
 import type { LazyToolActivator } from "../../../src/core/extensions/types.ts";
 import { createAgentSession } from "../../../src/core/sdk.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
-import { SessionPageReader } from "../../../src/core/session-page-reader.ts";
 import { createHarness } from "../harness.ts";
 
 type StubModel = { api: string; id: string };
@@ -285,35 +284,6 @@ describe("tool flags stay a ceiling for a resumed GPT edit-tool swap (senpi#3838
 });
 
 describe("the swap record is read from the current branch only (senpi#3838 review)", () => {
-	it("uses only the selected pre-compaction swap, then honors a malformed replacement", async () => {
-		const dir = makeTempDir(join(tmpdir(), "senpi-8926-swap-"));
-		const file = join(dir, "swap.jsonl");
-		const writer = SessionManager.open(file, dir, dir);
-		writer.appendMessage({ role: "user", content: "start", timestamp: 1 });
-		const selected = writer.appendCustomEntry(SWAP_ENTRY, ["edit"]);
-		writer.appendCustomEntry(SWAP_ENTRY, ["write"]);
-		writer.branch(selected);
-		const kept = writer.appendMessage({ role: "user", content: "kept", timestamp: 2 });
-		writer.appendCompaction("summary", kept, 100);
-		writer.dispose();
-
-		const manager = await SessionManager.openAsync(file, dir);
-		const reads = vi.spyOn(SessionPageReader.prototype, "readLines");
-		try {
-			const tools = toolsHost(["read", "apply_patch"], manager);
-			await attach(tools).sessionStart(claude);
-			expect(tools.active).toEqual(["read", "edit"]);
-			manager.appendCustomEntry(SWAP_ENTRY, "invalid");
-			tools.active = ["read", "apply_patch"];
-			await attach(tools).sessionStart(claude);
-			expect(tools.active).toEqual(["read"]);
-			expect(reads.mock.calls).toHaveLength(0);
-		} finally {
-			reads.mockRestore();
-			manager.dispose();
-		}
-	});
-
 	it("ignores a sibling branch's restore record after navigating back to the GPT swap", async () => {
 		const sessionManager = SessionManager.inMemory();
 		sessionManager.appendMessage({ role: "user", content: "Hello", timestamp: Date.now() });

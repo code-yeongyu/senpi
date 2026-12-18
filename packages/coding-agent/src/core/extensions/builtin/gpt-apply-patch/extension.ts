@@ -1,5 +1,4 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { foldBranchAtLoad } from "../../../session-history-reduce.ts";
 import { createApplyPatchTool } from "./tool.ts";
 import type {
 	ApplyPatchExtensionAPI,
@@ -17,18 +16,6 @@ const APPLY_PATCH_JSON_APIS = new Set<Api>(["openai-completions"]);
 const EDIT_TOOL_NAMES = new Set(["edit", "write"]);
 const APPLY_PATCH_NAME = "apply_patch";
 const EDIT_TOOL_SWAP_ENTRY = "gpt-apply-patch:edit-tool-swap";
-
-// An empty or malformed later swap clears the previous one, but a swap on a sibling has no effect.
-const swappedTools = foldBranchAtLoad<readonly string[], readonly string[]>({
-	initial: () => [],
-	project: (entry) => {
-		if (entry.type !== "custom" || entry.customType !== EDIT_TOOL_SWAP_ENTRY) return undefined;
-		return Array.isArray(entry.data)
-			? entry.data.filter((name): name is string => typeof name === "string" && EDIT_TOOL_NAMES.has(name))
-			: [];
-	},
-	apply: (_previous, names) => names,
-});
 
 function isGptId(model: Pick<Model<string>, "api" | "id"> | undefined): model is Pick<Model<string>, "api" | "id"> {
 	return model !== undefined && /(?:^|[/@:._-])gpt(?:[._-]|\d)/i.test(model.id);
@@ -149,9 +136,19 @@ export function registerApplyPatchExtension(pi: ApplyPatchExtensionAPI): void {
 		{ tools: [APPLY_PATCH_NAME] },
 	);
 	pi.on("session_start", async (_event, ctx) => {
-		const branch = ctx.sessionManager.getLeafId();
-		state.removedEditToolNames =
-			branch === null ? [] : [...(await ctx.sessionManager.reduceHistory(swappedTools, { branch }))];
+		// The active list can survive a reload, but apply_patch can also be activated without a swap. Only the current
+		// branch counts: a sibling branch's record is not this conversation's (senpi#3838 review). The branch is
+		// streamed root to leaf, one entry at a time, and its latest record wins.
+		let names: unknown;
+		const leafId = ctx.sessionManager.getLeafId();
+		if (leafId !== null) {
+			for await (const entry of ctx.sessionManager.entries({ branch: leafId })) {
+				if (entry.type === "custom" && entry.customType === EDIT_TOOL_SWAP_ENTRY) names = entry.data;
+			}
+		}
+		state.removedEditToolNames = Array.isArray(names)
+			? names.filter((name): name is string => typeof name === "string" && EDIT_TOOL_NAMES.has(name))
+			: [];
 		syncToolset(pi, ctx.model, state, variants);
 	});
 	pi.on("model_select", async (event) => {

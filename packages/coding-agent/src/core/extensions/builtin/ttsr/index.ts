@@ -1,7 +1,6 @@
 import { getKeybindings } from "@earendil-works/pi-tui";
 
 import { enginePauseHistory } from "../../../engine-paused.ts";
-import { foldAtLoad } from "../../../session-history-reduce.ts";
 import { createSessionLogger } from "../../../session-log.ts";
 import type { AgentEndEvent, ExtensionAPI, ExtensionContext, MessageUpdateEvent } from "../../types.ts";
 import {
@@ -41,8 +40,6 @@ import {
 	type TtsrRule,
 } from "./types.ts";
 import { StreamWatcher } from "./watch.ts";
-
-foldAtLoad(injectedTtsrRules);
 
 interface PendingRemediation {
 	readonly resolution: DetectionResolution;

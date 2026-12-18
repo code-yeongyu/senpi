@@ -1514,7 +1514,7 @@ An opened session keeps entry bodies (message text, tool results, summaries) in 
 | `buildContextEntries(options?)` | `Promise<SessionEntry[]>` | Active branch entries with compaction applied |
 | `buildSessionContext(options?)` | `Promise<SessionContext>` | Messages, thinking level and model of the leaf |
 | `buildSessionProjection(options?)` | `Promise<SessionProjection>` | |
-| `reduceHistory(reducer, { branch?, signal? })` | `Promise<S>` | Fold all entries in append order or one path from the root |
+| `reduceHistory(reducer, options?)` | `Promise<S>` | Fold every entry without holding the history; see below |
 | `entries({ branch?, signal? })` | `AsyncIterableIterator<SessionEntry>` | Streams one entry's bodies at a time: the whole history, or root to `branch` |
 | `getEntryCount()` | `number` | Synchronous; reads no body |
 | `getUsageTotals()` | `UsageTotals` | Synchronous; reads no body |
@@ -1534,8 +1534,6 @@ A handler that runs every turn and needs only the latest or the since-last of so
 const latestNote = { initial: () => undefined, add: (latest, entry) => (entry.type === "custom" && entry.customType === "note" ? entry : latest) };
 const note = await ctx.sessionManager.reduceHistory(latestNote);
 ```
-
-Pass `{ branch: entryId }` to fold only the path from the root to that entry, including its ancestors before the latest compaction. The path matches `entries({ branch: entryId })`. An unknown id yields the initial state. A branch read can walk the path again and leaves the append-order memo untouched.
 
 #### Migrating from synchronous reads
 

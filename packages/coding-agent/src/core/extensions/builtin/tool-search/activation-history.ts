@@ -1,5 +1,4 @@
-import { foldAtLoad, type LoadReducer } from "../../../session-history-reduce.ts";
-import { mayHoldActivationMarkerLine } from "./engine/marker-candidates.ts";
+import type { HistoryReducer } from "../../../session-history-reduce.ts";
 import { type ParsedActivationMarker, parseActivationMarkers } from "./engine/marker.ts";
 
 /**
@@ -8,9 +7,8 @@ import { type ParsedActivationMarker, parseActivationMarkers } from "./engine/ma
  * that merely quotes the marker text does not stay resident, and it grows with distinct promotions, not with markers
  * written. The session keeps it across extension generations, so a later replay folds just the entries appended since.
  */
-export const activationMarkers: LoadReducer<Map<string, ParsedActivationMarker>> = {
+export const activationMarkers: HistoryReducer<Map<string, ParsedActivationMarker>> = {
 	initial: () => new Map(),
-	mayMatchLine: mayHoldActivationMarkerLine,
 	add: (promotions, entry) => {
 		for (const marker of parseActivationMarkers([entry])) {
 			// A name sliced out of the serialized entry can keep that whole string alive as its base; a clone holds its own.
@@ -29,4 +27,3 @@ export const activationMarkers: LoadReducer<Map<string, ParsedActivationMarker>>
 		return promotions;
 	},
 };
-foldAtLoad(activationMarkers);

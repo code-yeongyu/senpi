@@ -16,9 +16,7 @@ import {
 } from "../../src/core/extensions/builtin/handoff-hint/index.ts";
 import { StaleExtensionContextError } from "../../src/core/extensions/stale-context-error.ts";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "../../src/core/extensions/types.ts";
-import type { HistoryReducer } from "../../src/core/session-history-reduce.ts";
 import type { SessionEntry } from "../../src/core/session-manager.ts";
-import { reduceEntries } from "../helpers/reduce-entries.ts";
 
 const opus: Model<"anthropic-messages"> = {
 	id: "claude-opus-5-5",
@@ -145,8 +143,6 @@ function harness(
 			getSessionFile: () => "/sessions/s1.jsonl",
 			getSessionDir: () => "/sessions",
 			getFullBranch: () => entries,
-			getLeafId: () => entries.at(-1)?.id ?? null,
-			reduceHistory: async (reducer: HistoryReducer<unknown>) => reduceEntries(entries, reducer),
 		},
 		ui: {
 			setWidget: (key: string, lines: string[] | undefined, opts: unknown) =>

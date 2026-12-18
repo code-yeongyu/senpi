@@ -52,36 +52,6 @@ describe("SessionManager.reduceHistory folds the whole history without a full-hi
 		session.dropMaterializedCaches();
 	}
 
-	it("keeps a selected path separate from all entries and ignores abandoned siblings after a trim", async () => {
-		const writer = SessionManager.create(dir, dir);
-		const root = writer.appendMessage(userMsg("root"));
-		const abandoned = writer.appendCustomEntry("note", "abandoned");
-		writer.branch(root);
-		const selected = writer.appendCustomEntry("note", "selected");
-		const kept = writer.appendMessage(userMsg("kept"));
-		const tip = writer.appendCompaction("summary", kept, 100);
-		const file = writer.getSessionFile();
-		if (file === undefined) throw new Error("expected a session file");
-		writer.dispose();
-
-		const session = await SessionManager.openAsync(file, dir);
-		const reducer = idsReducer();
-		try {
-			expect(await session.reduceHistory(reducer)).toEqual([root, abandoned, selected, kept, tip]);
-			expect(await session.reduceHistory(reducer, { branch: tip })).toEqual([root, selected, kept, tip]);
-			expect(session.holdsMaterializedHistory()).toBe(false);
-			expect(await session.reduceHistory(reducer, { branch: abandoned })).toEqual([root, abandoned]);
-			const next = session.appendCustomEntry("note", "next");
-			expect(await session.reduceHistory(reducer, { branch: next })).toEqual([root, selected, kept, tip, next]);
-			expect(await session.reduceHistory(reducer, { branch: "absent" })).toEqual([]);
-			expect(await session.reduceHistory(reducer)).toEqual([root, abandoned, selected, kept, tip, next]);
-			const aborted = AbortSignal.abort(new Error("cancel branch read"));
-			await expect(session.reduceHistory(reducer, { branch: tip, signal: aborted })).rejects.toBe(aborted.reason);
-		} finally {
-			session.dispose();
-		}
-	});
-
 	it("matches getEntries() through appends, live compactions, a reopen and a branch to a trimmed entry", async () => {
 		const session = SessionManager.create(dir, dir);
 		const reducer = idsReducer();

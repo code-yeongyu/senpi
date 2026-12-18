@@ -70,22 +70,20 @@ export class SessionFilePages implements SessionEntryPager {
 		return this.pagingOn;
 	}
 
-	page(entry: FileEntry, offset: number, length: number, line: string): FileEntry {
+	page(entry: FileEntry, offset: number, length: number): FileEntry {
 		if (entry.type === "session") {
 			this.pagingOn = (entry.version ?? 1) >= this.currentVersion;
 			return entry;
 		}
 		if (!this.pagingOn || typeof entry !== "object" || entry === null || typeof entry.id !== "string") return entry;
 		if (this.keep?.has(entry.id)) return entry;
+		this.folds?.add(entry);
 		const index = this.record(offset, length);
 		const parentId = this.previousId;
 		this.previousId = entry.id;
-		const reference =
-			this.form === "stub"
-				? historyStub(entry, this.token, index, parentId)
-				: entrySkeleton(entry, this.token, index, parentId);
-		this.folds?.add(entry, reference, line);
-		return reference;
+		return this.form === "stub"
+			? historyStub(entry, this.token, index, parentId)
+			: entrySkeleton(entry, this.token, index, parentId);
 	}
 
 	/** Line `index` as recorded now, for the entry `id` (a length of 0 marks a line the file no longer holds). */

@@ -1,5 +1,4 @@
-import { foldWindowAtLoad, type HistoryReducer } from "../../../session-history-reduce.ts";
-import type { SessionEntry } from "../../../session-manager.ts";
+import type { HistoryReducer } from "../../../session-history-reduce.ts";
 import {
 	isNearDuplicateOfPreviousTurn,
 	normalizeTurnText,
@@ -29,14 +28,6 @@ export function hasToolCall(message: { readonly content: unknown }): boolean {
 
 const RESTORED_TURN_LIMIT = 8;
 
-/** A completed tool call clears the window. An unfinished or empty turn leaves it alone. */
-function restoredReply(entry: SessionEntry): string | null | undefined {
-	if (entry.type !== "message" || entry.message.role !== "assistant") return undefined;
-	if (entry.message.stopReason === "aborted" || entry.message.stopReason === "error") return undefined;
-	if (hasToolCall(entry.message)) return null;
-	return collectAssistantText(entry.message) ?? undefined;
-}
-
 /**
  * The text-only replies since the agent last called a tool, the window the cross-turn lane restores and compares
  * within (senpi#4537). An aborted or failed reply never completed, so it is skipped. Folded, so a rebuilt extension
@@ -45,23 +36,19 @@ function restoredReply(entry: SessionEntry): string | null | undefined {
 export const persistedAssistantTexts: HistoryReducer<string[]> = {
 	initial: () => [],
 	add: (texts, entry) => {
-		const text = restoredReply(entry);
-		if (text === undefined) return texts;
-		if (text === null) {
+		if (entry.type !== "message" || entry.message.role !== "assistant") return texts;
+		if (entry.message.stopReason === "aborted" || entry.message.stopReason === "error") return texts;
+		if (hasToolCall(entry.message)) {
 			texts.length = 0;
 			return texts;
 		}
+		const text = collectAssistantText(entry.message);
+		if (text === null) return texts;
 		texts.push(text);
 		if (texts.length > RESTORED_TURN_LIMIT) texts.shift();
 		return texts;
 	},
 };
-
-foldWindowAtLoad(persistedAssistantTexts, RESTORED_TURN_LIMIT, (entry) => {
-	const text = restoredReply(entry);
-	if (text === undefined) return "skip";
-	return text === null ? "reset" : "keep";
-});
 
 /**
  * Compares each completed text-only reply with the previous one. The rule is for a model that repeats its status

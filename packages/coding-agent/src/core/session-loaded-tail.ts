@@ -27,10 +27,7 @@ export interface LoadedTail {
  * Retained entries are shallow copies: the prefix is relinked into one chain and the window's root
  * entries hang off its end, as `_trimMirrorAfterCompaction` links them after a live compaction.
  */
-export function planLoadedTail(
-	entries: readonly FileEntry[],
-	onBranch?: (leafToRoot: readonly SessionEntry[]) => void,
-): LoadedTail | undefined {
+export function planLoadedTail(entries: readonly FileEntry[]): LoadedTail | undefined {
 	const byId = new Map<string, SessionEntry>();
 	let leaf: SessionEntry | undefined;
 	for (const entry of entries) {
@@ -40,7 +37,6 @@ export function planLoadedTail(
 		leaf = entry;
 	}
 	const path = leafPath(leaf, byId);
-	onBranch?.(path);
 	const compaction = path.find((entry): entry is CompactionEntry => entry.type === "compaction");
 	if (compaction === undefined) return undefined;
 	const pathIds = new Set(path.map((entry) => entry.id));
