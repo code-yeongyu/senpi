@@ -3658,6 +3658,11 @@ promise engine-enforced retirement.
 Retirement does not add a file-only session to the resident list.
 
 The store is `<agentDir>/retired-sessions/<durable-id>.json`, keyed by the transcript header.
+Opening and retiring the same session share a lock. After a host exits, a successor can reclaim
+its lock as soon as it confirms the owner is gone. A live or unverifiable owner keeps the lock.
+If contention outlasts the bounded wait, the host returns `retirement_store_unavailable` with
+`errorData.action: "check_retirement_store_and_retry"`. Recovery leaves any retirement marker intact.
+
 An absent directory means no retirements. A malformed or unreadable marker refuses that identity
 (`retirement_marker_unavailable`), and so does a header id that is not a valid session id, which names
 no marker (`errorData.action: "repair_session_header"`). Restore keeps such a session parked and

@@ -1,7 +1,9 @@
 import { constants } from "node:fs";
 import { access, lstat, mkdir, open, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { lockWithLossHandling } from "./file-lock.ts";
+import { setTimeout as delay } from "node:timers/promises";
+import { releaseLock, takeLock } from "./lock-owner.ts";
+import { isLockError } from "./lockfile-policy.ts";
 import { sessionIdFromFile } from "./foreign-session-holders.ts";
 import { resolveMovedPath } from "./extensions/builtin/moved-path-guard/resolve.ts";
 import { assertValidSessionId } from "./session-manager.ts";
@@ -158,30 +160,51 @@ async function readMarker({
 	}
 }
 
+// Use the transcript owner protocol at the existing lock path. A kill during release leaves the
+// successor either a complete record it can reclaim or no lock at all (senpi#8969).
+async function takeRetirementLock(path: string): Promise<string> {
+	// The ten waits total 10 + 20 + 40 + 80 + 160 + 5 * 250 ms. Count slow identity probes against that budget.
+	const deadline = performance.now() + 1_560;
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return await takeLock(path);
+		} catch (cause) {
+			const remaining = deadline - performance.now();
+			if (!isLockError(cause) || attempt >= 10 || remaining <= 0) throw cause;
+			await delay(Math.min(10 * 2 ** attempt, 250, remaining));
+		}
+	}
+}
+
 /** Serialize retirement and physical open for this durable identity across independent processes. */
 async function lockRetirement(agentDir: string, id: string) {
 	const { store, marker } = locations(agentDir, id);
+	const unavailable = () =>
+		new RetirementFault(
+			"retirement_store_unavailable",
+			{ store: STORE, action: "check_retirement_store_and_retry" },
+			store,
+		);
 	try {
 		if (await mkdir(store, { mode: 0o700, recursive: true })) await syncPath(agentDir, "directory");
-		const held = await lockWithLossHandling(marker, {
-			realpath: false,
-			retries: { retries: 10, minTimeout: 10, maxTimeout: 250 },
-			// Every marker write and removal asserts the lock first, so a lost lock refuses the write; this only names it.
-			onLost: () => process.stderr.write(`senpi retirement lock lost before release: ${marker}\n`),
-		});
+		const path = `${marker}.lock`;
+		const owner = await takeRetirementLock(path);
+		let releasing: Promise<void> | undefined;
+		const assertHeld = async () => {
+			if (releasing || (await readFile(path, "utf8").catch(() => undefined)) !== owner) throw unavailable();
+		};
 		const persist = async (retirement: SessionRetirement) => {
-			held.assertHeld();
+			await assertHeld();
 			await writeAtomic(marker, JSON.stringify({ version: 1, ...retirement }), "retirement");
 			await syncPath(marker, "marker");
 			await syncPath(store, "directory");
 		};
 		return {
-			release: held.release,
-			assertHeld: held.assertHeld,
+			release: () => (releasing ??= releaseLock(path, owner)),
+			assertHeld,
 			persist,
 			read: () => readSessionRetirement(agentDir, id),
 			clear: async () => {
-				held.assertHeld();
 				await unlink(marker);
 				await syncPath(store, "directory");
 			},
@@ -194,11 +217,7 @@ async function lockRetirement(agentDir: string, id: string) {
 			},
 		};
 	} catch {
-		throw new RetirementFault(
-			"retirement_store_unavailable",
-			{ store: STORE, action: "check_retirement_store_and_retry" },
-			store,
-		);
+		throw unavailable();
 	}
 }
 
@@ -256,11 +275,12 @@ export async function admitRetirement(
 		if (recorded && !explicit) throw new RetirementFault("session_retired", { ...recorded });
 		let consuming = false;
 		return {
-			check(actualId: string | undefined) {
-				lock.assertHeld();
+			async check(actualId: string | undefined) {
+				await lock.assertHeld();
 				if (actualId && actualId !== id) throw new Error("session identity changed during retirement admission");
 			},
 			async consume() {
+				await lock.assertHeld();
 				if (!recorded) return;
 				consuming = true;
 				await lock.clear();
