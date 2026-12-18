@@ -37,15 +37,23 @@ export function anthropicProviderDiagnosticFromError(error: unknown): ProviderDi
 		if (direct !== undefined && nested !== undefined && direct !== nested) return undefined;
 		const code = direct ?? nested;
 		if (code === undefined && (status === undefined || status === null)) return undefined;
-		const diagnostic = classifyProviderFailure({ status, code });
-		if (diagnostic?.category !== "quota" && diagnostic?.category !== "rate_limit") return diagnostic;
 		const headers = Reflect.get(error, "headers");
-		if (!(headers instanceof Headers)) return diagnostic;
+		const unified = headers instanceof Headers ? headers : undefined;
+		// senpi#8792: `anthropic-ratelimit-unified-status: rejected` on a 429 is the subscription usage limit, which no
+		// same-account retry clears before its reset. The vocabulary's usage-limit token makes it `quota`, so it passes
+		// revalidation; the header decides, never the message text.
+		const rejected = status === 429 && unified?.get("anthropic-ratelimit-unified-status") === "rejected";
+		const diagnostic = classifyProviderFailure({ status, code: rejected ? "usage_limit_reached" : code });
+		if (diagnostic?.category !== "quota" && diagnostic?.category !== "rate_limit") return diagnostic;
+		if (unified === undefined) return diagnostic;
+		const now = Date.now();
 		const resets = ["5h", "7d"].flatMap((window) => {
-			const utilization = Number(headers.get(`anthropic-ratelimit-unified-${window}-utilization`));
-			const reset = Number(headers.get(`anthropic-ratelimit-unified-${window}-reset`)) * 1000;
-			return utilization >= 1 && Number.isFinite(reset) && reset > Date.now() ? [reset] : [];
+			const utilization = Number(unified.get(`anthropic-ratelimit-unified-${window}-utilization`));
+			const reset = Number(unified.get(`anthropic-ratelimit-unified-${window}-reset`)) * 1000;
+			return utilization >= 1 && Number.isFinite(reset) && reset > now ? [reset] : [];
 		});
+		const overall = Number(unified.get("anthropic-ratelimit-unified-reset")) * 1000;
+		if (rejected && Number.isFinite(overall) && overall > now) resets.push(overall);
 		return resets.length === 0 ? diagnostic : { ...diagnostic, resetsAt: Math.max(...resets) };
 	} catch {
 		return undefined;
