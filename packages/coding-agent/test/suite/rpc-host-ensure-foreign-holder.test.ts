@@ -68,7 +68,7 @@ describe.skipIf(process.platform === "win32")("a foreign_writer refusal names it
 		} finally {
 			for (const socket of queued) socket.destroy();
 		}
-	}, 20_000);
+	});
 
 	it("reports the holder in the `host ensure` payload", async () => {
 		const qa = await scratch("payload");
