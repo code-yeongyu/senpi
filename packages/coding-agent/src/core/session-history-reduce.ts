@@ -1,3 +1,4 @@
+import type { EventLoopSlicer } from "./event-loop-slicer.ts";
 import type { SessionEntry } from "./session-manager.ts";
 
 /**
@@ -58,7 +59,7 @@ export function primedHistory<S>(history: PrimedHistory, reducer: HistoryReducer
 /** One reducer folding a history as it is loaded, then handed to the session's reductions. */
 interface LoadFold {
 	add(entry: SessionEntry, reference: SessionEntry, line: string | undefined): void;
-	selectBranch?(path: readonly SessionEntry[]): void;
+	selectBranch?(path: readonly SessionEntry[], slicer?: EventLoopSlicer): Generator<void>;
 	seed(reductions: HistoryReductions, generation: number, count: number): void;
 }
 
@@ -142,14 +143,18 @@ export function foldBranchAtLoad<S, T>(spec: {
 				const fact = spec.project(entry);
 				if (fact !== undefined) facts.set(entry.id, fact);
 			},
-			selectBranch(path) {
+			*selectBranch(path, slicer) {
 				tip = path[0]?.id;
 				if (!facts.size) return;
 				for (let i = path.length - 1; i >= 0; i--) {
+					if (slicer?.indexDue) yield;
 					const entry = path[i];
 					if (!entry) continue;
 					const fact = facts.get(entry.id);
-					if (fact !== undefined) state = spec.apply(state, fact);
+					if (fact !== undefined) {
+						state = spec.apply(state, fact);
+						if (slicer?.due) yield;
+					}
 				}
 				facts.clear();
 			},
@@ -177,8 +182,10 @@ export class LoadFolds {
 	}
 
 	/** The original path, leaf first, before a compaction trims or relinks it. */
-	selectBranch(path: readonly SessionEntry[]): void {
-		for (const fold of this.folds) fold.selectBranch?.(path);
+	*selectBranch(path: readonly SessionEntry[], slicer?: EventLoopSlicer): Generator<void> {
+		for (const fold of this.folds) {
+			if (fold.selectBranch) yield* fold.selectBranch(path, slicer);
+		}
 	}
 
 	seed(reductions: HistoryReductions, generation: number, count: number): void {
