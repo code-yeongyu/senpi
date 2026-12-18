@@ -63,7 +63,8 @@
 		"src/core/extensions/runner.ts emit <- src/core/agent-session.ts _retryWaitToExtensions": "senpi#8791: one awaited extension emit per retry wait start or end; the same dispatch every session emit reaches, nothing read of its own.",
 		"src/core/session-write-fence.ts assertOwned <- src/core/session-manager.ts beforeWrite": "oh-my-openagent#17070 adds the second: the deferred-append drain's beforeWrite hook runs the same write-fence ownership check _persist runs before every append, inside the asynchronous drain.",
 		"src/core/session-manager.ts _deferAppend <- src/core/session-manager.ts _persist": "oh-my-openagent#17070: when this process's own asynchronous transcript writer holds the lock, _persist hands the entry to _deferAppend instead of failing the turn with ELOCKED. _deferAppend only serializes the entry and queues it in memory; the write runs asynchronously under withTranscriptLock, so no new synchronous I/O reaches the session path.",
-		"src/core/session-manager.ts _transcriptEntryBytes <- src/core/session-manager.ts _deferAppend": "oh-my-openagent#17070: the same pure entry serialization _persist already runs for an append, moved into _deferAppend for a deferred entry; no I/O."
+		"src/core/session-manager.ts _transcriptEntryBytes <- src/core/session-manager.ts _deferAppend": "oh-my-openagent#17070: the same pure entry serialization _persist already runs for an append, moved into _deferAppend for a deferred entry; no I/O.",
+		"src/core/session-manager.ts _releaseBlobsDirUnlessShared <- src/core/session-manager.ts dispose": "The second (senpi#8910) is the same not-shared check and removal, run once the store's in-flight spills settle after dispose, so a spill that recreated the blob directory cannot leave it behind; it runs off the dispose call in a promise continuation, never on a turn."
 	},
 	"edges": {
 		"src/config.ts assetDirIn <- src/config.ts resolveShippedAssetDir": 2,
@@ -1489,7 +1490,7 @@
 		"src/core/session-manager.ts _projectCurrent <- src/core/session-manager.ts buildSessionContext": 1,
 		"src/core/session-manager.ts _projectCurrent <- src/core/session-manager.ts buildSessionProjection": 1,
 		"src/core/session-manager.ts _releaseBlobsDirUnlessShared <- src/core/session-manager.ts _adoptFileEntries": 1,
-		"src/core/session-manager.ts _releaseBlobsDirUnlessShared <- src/core/session-manager.ts dispose": 1,
+		"src/core/session-manager.ts _releaseBlobsDirUnlessShared <- src/core/session-manager.ts dispose": 2,
 		"src/core/session-manager.ts _removeBlobsDir <- src/core/session-manager.ts _releaseBlobsDirUnlessShared": 1,
 		"src/core/session-manager.ts _removeBlobsDir <- src/core/session-manager.ts _resetToNewSession": 1,
 		"src/core/session-manager.ts _removeBlobsDir <- src/core/session-manager.ts createBranchedSession": 1,
