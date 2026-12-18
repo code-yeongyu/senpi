@@ -98,5 +98,5 @@ describe("MCP list_changed on a non-shared connection (#2188)", () => {
 		expect(outcome).toBe("registered");
 		expect(withoutMcpUtilityTools(pi.registeredTools)).toContain("mcp_fx_after_change");
 		expect(pi.activeTools).not.toContain("mcp_fx_echo");
-	}, 30_000);
+	});
 });
