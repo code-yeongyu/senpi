@@ -221,6 +221,7 @@ export function createLocalFileOps(options: { resolveFd?: FdResolver }): FileOps
 					ctx.signal,
 					options.resolveFd,
 					privacyProtectedDirs(),
+					req.order,
 				);
 				for (const entry of result.entries) await checkIdentityAccess(resolve(cwd, entry.path));
 				return result;
