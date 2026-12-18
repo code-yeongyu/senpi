@@ -9396,6 +9396,10 @@
 			"class": "constant",
 			"reason": "lookup collection filled at load; never written after load"
 		},
+		"packages/coding-agent/src/modes/rpc/host-scratch-scan.ts#scanning": {
+			"class": "per-copy-safe",
+			"reason": "only concurrent directory reads share names within a module copy. Other copies scan independently and verify ownership and liveness afresh."
+		},
 		"packages/coding-agent/src/modes/rpc/host-watchdog.ts#WATCH_ENV_SUFFIXES": {
 			"class": "constant",
 			"reason": "lookup data derived at load from a literal; never written after load"
