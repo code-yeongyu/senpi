@@ -32,7 +32,8 @@ describe("Python 3.10 minimum (senpi#8868)", () => {
 
 		await expect(detector.detect("py")).resolves.toEqual({
 			ok: false,
-			reason: "python3 is Python 3.9.6; the Python kernel needs Python 3.10 or newer; install a newer Python or set languages.pyInterpreter",
+			reason:
+				"python3 is Python 3.9.6; the Python kernel needs Python 3.10 or newer; install a newer Python or set languages.pyInterpreter",
 		});
 	});
 
@@ -45,7 +46,8 @@ describe("Python 3.10 minimum (senpi#8868)", () => {
 
 		await expect(detector.detectExplicit("/opt/py39/bin/python3")).resolves.toEqual({
 			ok: false,
-			reason: 'languages.pyInterpreter "/opt/py39/bin/python3" is Python 3.9.25; the Python kernel needs Python 3.10 or newer; Python is unavailable in this session',
+			reason:
+				'languages.pyInterpreter "/opt/py39/bin/python3" is Python 3.9.25; the Python kernel needs Python 3.10 or newer; Python is unavailable in this session',
 		});
 	});
 
@@ -64,14 +66,17 @@ describe("Python 3.10 minimum (senpi#8868)", () => {
 	// prelude itself must refuse with the version, not fail later on a 3.10-only stdlib import.
 	const python39 = spawnSync("python3.9", ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" });
 	const python39Path = python39.status === 0 ? python39.stdout.trim() : "";
-	it.skipIf(python39Path === "")("a Python 3.9 interpreter fails kernel startup with the required version", async () => {
-		const started = PythonKernel.start({
-			interpreterPath: python39Path,
-			sessionId: "python-39-minimum",
-			cwd: process.cwd(),
-			connection: { port: 1, token: "fixture" },
-		});
+	it.skipIf(python39Path === "")(
+		"a Python 3.9 interpreter fails kernel startup with the required version",
+		async () => {
+			const started = PythonKernel.start({
+				interpreterPath: python39Path,
+				sessionId: "python-39-minimum",
+				cwd: process.cwd(),
+				connection: { port: 1, token: "fixture" },
+			});
 
-		await expect(started).rejects.toThrow(/needs Python 3\.10 or newer; .* is Python 3\.9\./);
-	});
+			await expect(started).rejects.toThrow(/needs Python 3\.10 or newer; .* is Python 3\.9\./);
+		},
+	);
 });
