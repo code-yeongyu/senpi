@@ -14,6 +14,7 @@ import type { ServiceTier } from "../../core/extensions/builtin/service-tier.ts"
 import type { ContextUsage } from "../../core/extensions/types.ts";
 
 import type { SessionEntry, UsageTotals } from "../../core/session-manager.ts";
+import type { SessionQuiescence } from "../../core/session-quiescence.ts";
 import type { ProjectTrustBasis } from "../../core/settings-manager.ts";
 import type { ThinkingLevelSource } from "../../core/session-thinking-memory.ts";
 import type { SourceInfo } from "../../core/source-info.ts";
@@ -168,6 +169,8 @@ export interface RpcSessionState extends Partial<PermissionMode> {
 	/** Present while two policy refusals in a row on one model hold automatic turns on the history (senpi#8003). */
 	blockedByHistory?: BlockedByHistory;
 	lifecycle: RpcSessionLifecycle;
+	/** Engine verdict for this state snapshot. Absent on older hosts. */
+	quiescence?: SessionQuiescence;
 	model?: Model<any>;
 	/**
 	 * Model switch held until the next compaction, or `null` when no switch is held.
