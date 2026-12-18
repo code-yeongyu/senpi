@@ -200,7 +200,10 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: "3.13"
+          # 3.9 only provides python3.9 for the minimum-version kernel test (senpi#8868); the last entry is the default.
+          python-version: |
+            3.9
+            3.13
       - name: Setup Ruby
         uses: ruby/setup-ruby@14594264cd68ce8a2345dd349bc3d138a4ef85c8 # v1.327.0
         with:
@@ -298,6 +301,14 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.5"
+
+      # Rust formatting for the whole cargo workspace with the toolchain rust-toolchain.toml selects; nothing else in CI
+      # runs rustfmt, so drift reached main unnoticed (senpi#8707).
+      - name: Rust format check
+        run: |
+          toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt
+          cargo +"$toolchain" fmt --all --check
 
       - name: Check
         env:
@@ -1559,6 +1570,19 @@ jobs:
             if (passed < 10 || failed !== 0 || unexpected.length !== 0) process.exit(1);
           '
         working-directory: packages/senpi-codemode
+      # senpi#2879: keep what a failed or timed-out suite printed, its JSON reports and the readiness log.
+      - name: Upload WebView suite output
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: webview-suite-output-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/vitest-webview.txt
+            ${{ runner.temp }}/vitest-webview-launch.txt
+            ${{ runner.temp }}/webview-readiness.log
+            packages/senpi-codemode/vitest-webview.json
+            packages/senpi-codemode/vitest-webview-launch.json
+          if-no-files-found: ignore
       - name: Check OS temp after tests
         if: always() && steps.test_temp_snapshot.outcome == 'success'
         shell: bash

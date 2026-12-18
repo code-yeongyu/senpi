@@ -1,3 +1,22 @@
+## 2026-12-09 - Omit empty tools for OpenAI-compatible endpoints that refuse them (senpi#8462)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `OpenAICompletionsCompat` gains `omitEmptyTools?: boolean`.
+- `packages/ai/src/utils/prompt-cache-ttl.ts`: `detectOpenAICompletionsCompat` defaults `omitEmptyTools` to true except for `api.openai.com` and Anthropic-backed models; `getOpenAICompletionsCompat` passes through an explicit `model.compat.omitEmptyTools` override.
+
+### Why
+
+- code-yeongyu/oh-my-openagent#16137: `/btw` side queries fail with HTTP 400 `PARAM_ERROR` on OpenAI-compatible providers (Zhipu GLM, MiniMax, MiMo, Qwen) because an empty `tools` array is sent when the main thread has tool history but the side query has no tools; those providers require the field to be omitted entirely.
+
+### Why an extension could not handle it
+
+- The AI package resolves model compatibility before extensions see the request.
+
+### Expected merge conflict zones
+
+- The model compatibility type and defaults in `packages/ai/src/utils/prompt-cache-ttl.ts`.
+
 ## 2026-12-18 - A model_config cause can mark a proxy's empty credential pool (senpi#8865)
 
 ### What changed

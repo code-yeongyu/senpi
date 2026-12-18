@@ -8,6 +8,7 @@ import {
 	createMovedLayout,
 	MOVED_WORKTREE,
 	type MovedLayout,
+	writeBreadcrumb,
 	writeHomeMarker,
 } from "./moved-path-guard-fixtures.ts";
 
@@ -16,6 +17,8 @@ import {
 // redirect paths to the swapped-in home.
 
 const swap = vi.hoisted(() => ({ file: "", run: undefined as (() => void) | undefined }));
+// senpi#2934: a path whose canonicalization fails is walked by its spelling; this stands in for that failure.
+const failRealpath = vi.hoisted(() => ({ under: "" }));
 const opened = vi.hoisted((): string[] => []);
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -32,8 +35,14 @@ vi.mock("node:fs", async (importOriginal) => {
 			return result;
 		};
 	const openSync = afterFirstTouch(actual.openSync);
+	const realpathSync = (...args: Parameters<typeof actual.realpathSync>) => {
+		if (failRealpath.under !== "" && String(args[0]).startsWith(failRealpath.under))
+			throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+		return actual.realpathSync(...args);
+	};
 	return {
 		...actual,
+		realpathSync: Object.assign(realpathSync, { native: actual.realpathSync.native }),
 		lstatSync: afterFirstTouch(actual.lstatSync),
 		openSync: (...args: Parameters<typeof actual.openSync>) => {
 			opened.push(String(args[0]));
@@ -75,6 +84,7 @@ describe.runIf(process.platform !== "win32")("moved-path-guard trust on the open
 
 	afterEach(() => {
 		swap.run = undefined;
+		failRealpath.under = "";
 		while (layouts.length > 0) layouts.pop()?.cleanup();
 	});
 
@@ -86,6 +96,32 @@ describe.runIf(process.platform !== "win32")("moved-path-guard trust on the open
 		swap.file = join(layout.oldRoot, "omo-desktop-moved.json");
 		return { layout, attackerHome, attackerBody: JSON.stringify(breadcrumbBody(attackerHome, [MOVED_WORKTREE])) };
 	}
+
+	it("ignores a breadcrumb read through a link that is repointed at a trusted folder before the folder check (#2934)", () => {
+		const { layout, attackerHome, attackerBody } = attackerSetup();
+		// A trusted folder with the user's genuine breadcrumb, and a shared folder holding a different file.
+		const trusted = join(layout.home, "proj");
+		writeBreadcrumb(trusted, breadcrumbBody(layout.newRoot, [MOVED_WORKTREE]));
+		const shared = join(layout.home, "shared");
+		fs.mkdirSync(join(shared, "proj", MOVED_WORKTREE), { recursive: true });
+		fs.writeFileSync(join(shared, "proj", "omo-desktop-moved.json"), attackerBody, { mode: 0o600 });
+		const evil = join(layout.home, "evil");
+		fs.symlinkSync(shared, evil);
+		const target = join(evil, "proj", MOVED_WORKTREE, "a.ts");
+		fs.writeFileSync(target, "");
+		failRealpath.under = join(evil, "proj", "worktrees");
+		// Right after the guard opens the shared breadcrumb through the link, the link is repointed at the home.
+		swap.file = join(evil, "proj", "omo-desktop-moved.json");
+		swap.run = () => {
+			fs.rmSync(evil);
+			fs.symlinkSync(layout.home, evil);
+		};
+
+		const moved = findMovedPath(target);
+
+		expect(swap.run).toBeUndefined();
+		expect(moved?.movedTo).not.toBe(attackerHome);
+	});
 
 	it("never follows a breadcrumb replaced by a symlink after the guard first touched it", () => {
 		const { layout, attackerHome, attackerBody } = attackerSetup();
