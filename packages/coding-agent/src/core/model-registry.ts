@@ -38,6 +38,8 @@ export type ResolvedRequestAuth =
 			headers?: ProviderHeaders;
 			extraBody?: Record<string, unknown>;
 			baseUrl?: string;
+			/** The selected slot requires the public Responses transport, even for a backend catalogue model. */
+			siwc?: true;
 			upstreamModelId?: string;
 			serviceTier?: "auto" | "flex" | "priority" | "ultrafast";
 			env?: Record<string, string>;
@@ -175,6 +177,12 @@ export class ModelRegistry {
 				headers: resolution.auth.headers,
 				extraBody: compatibility.extraBody,
 				baseUrl: resolution.auth.baseUrl,
+				...(resolution.auth.api === "openai-responses" &&
+				resolution.auth.compat &&
+				"siwc" in resolution.auth.compat &&
+				resolution.auth.compat.siwc === true
+					? { siwc: true as const }
+					: {}),
 				upstreamModelId: compatibility.upstreamModelId,
 				serviceTier: compatibility.serviceTier,
 				env: resolution.env,

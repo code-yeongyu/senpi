@@ -211,9 +211,15 @@ export function markOpenAiRemoteReplayBoundary(
 ): AgentMessage[] {
 	if (!isOpenAiRemoteCompactionModel(options.model)) return messages;
 	const remote = latestRemoteCompaction(options.branchEntries);
-	if (!remote?.details.origin || !matchesOpenAiRemoteCompactionIdentity(options.model, remote.details)) {
+	if (!remote?.details.origin) return messages;
+	// The context hook sees the catalogue model, before the credential selects
+	// its transport. Only mark here; the payload hook still checks exact API and origin.
+	const pendingSubscriptionRoute =
+		options.model.api === "openai-codex-responses" &&
+		remote.details.provider === "chatgpt-subscription" &&
+		remote.details.api === "openai-responses";
+	if (!pendingSubscriptionRoute && !matchesOpenAiRemoteCompactionIdentity(options.model, remote.details))
 		return messages;
-	}
 	// One id per message: a compaction entry contributes its pinned first user message beside its summary.
 	const entryIds = checkpointContextEntries(options.branchEntries, remote).flatMap((entry) =>
 		sessionEntryToContextMessages(entry).map(() => entry.id),

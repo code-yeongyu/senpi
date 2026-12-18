@@ -10,6 +10,7 @@ import {
 } from "./openai-remote-convert.ts";
 import type { OpenAiResponsesStreamRunner } from "./openai-remote-dependencies.ts";
 import {
+	isSubscriptionResponses,
 	type OpenAiRemoteCompactionModel,
 	type OpenAiRemoteCompactionOrigin,
 	openAiRemoteCompactionIdentity,
@@ -63,7 +64,7 @@ export function supportsOpenAiResponsesRemoteCompactionV2(model: OpenAiRemoteCom
 	if (model.compat?.supportsRemoteCompactionV2 !== undefined) {
 		return model.compat.supportsRemoteCompactionV2;
 	}
-	if (model.provider !== "openai") return false;
+	if (model.provider !== "openai") return isSubscriptionResponses(model);
 	try {
 		return new URL(model.baseUrl || "https://api.openai.com/v1").hostname === "api.openai.com";
 	} catch {
@@ -104,7 +105,7 @@ export async function runOpenAiResponsesV2Compaction(args: {
 			extraBody: args.auth.extraBody,
 			headers: withRemoteCompactionV2Header(args.headers),
 			// One remote request per compaction on the subscription lane: a failure falls back to the local summary.
-			...(args.model.api === "openai-codex-responses" ? { maxRetries: 0 } : {}),
+			...(args.model.provider === "chatgpt-subscription" ? { maxRetries: 0 } : {}),
 			sessionId: args.sessionId,
 			signal: args.event.signal,
 			transport: "sse",

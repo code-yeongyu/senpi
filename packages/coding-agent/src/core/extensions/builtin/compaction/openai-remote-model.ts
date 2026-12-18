@@ -61,12 +61,41 @@ export function parseOpenAiRemoteCompactionIdentity(
 	return undefined;
 }
 
+export function isSubscriptionResponses(model: Model<Api>): boolean {
+	return (
+		model.provider === "chatgpt-subscription" &&
+		model.api === "openai-responses" &&
+		model.baseUrl === "https://api.openai.com/v1" &&
+		model.compat !== undefined &&
+		"siwc" in model.compat &&
+		model.compat.siwc === true
+	);
+}
+
+/** As on a provider turn, the selected account can override the catalogue's transport. */
+export function remoteRequestModel(
+	model: OpenAiRemoteCompactionModel,
+	auth: { readonly baseUrl?: string; readonly upstreamModelId?: string; readonly siwc?: true },
+): OpenAiRemoteCompactionModel {
+	const resolved = {
+		...model,
+		id: auth.upstreamModelId ?? model.id,
+		baseUrl: auth.baseUrl ?? model.baseUrl,
+	};
+	if (model.provider !== "chatgpt-subscription" || !auth.siwc) return resolved;
+	return {
+		...resolved,
+		api: "openai-responses",
+		compat: { ...model.compat, siwc: true, webSearchToolType: "web_search" },
+	};
+}
+
 export function isOpenAiRemoteCompactionModel(model: Model<Api> | undefined): model is OpenAiRemoteCompactionModel {
 	const identity = parseOpenAiRemoteCompactionIdentity(model?.provider, model?.api);
 	if (!identity || !model) return false;
 	if (model.api === "openai-responses" && model.provider !== "openai") {
 		const compat = model.compat as Model<"openai-responses">["compat"] | undefined;
-		if (compat?.supportsRemoteCompactionV2 !== true) return false;
+		if (compat?.supportsRemoteCompactionV2 !== true && !isSubscriptionResponses(model)) return false;
 	}
 	return identity.api !== "openai-codex-responses" || isTrustedChatGptSubscriptionBaseUrl(model.baseUrl);
 }

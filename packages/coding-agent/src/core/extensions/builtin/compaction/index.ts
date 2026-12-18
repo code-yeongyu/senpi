@@ -55,6 +55,7 @@ import {
 	createOpenAiRemoteCompactionHeaders,
 	isOpenAiRemoteCompactionModel,
 	openAiRemoteCompactionOrigin,
+	remoteRequestModel,
 } from "./openai-remote-model.ts";
 import { resolveCompactionGeometry, resolveIdleWarmAction, shouldDeferGraceBand } from "./orchestration.ts";
 import * as cap from "./per-turn-cap.ts";
@@ -1285,14 +1286,7 @@ export default function compactionExtension(
 		if (!isOpenAiRemoteCompactionModel(model)) return undefined;
 		const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model, { sessionId: ctx.sessionManager.getSessionId() });
 		if (!auth.ok) return undefined;
-		const effectiveModel =
-			auth.upstreamModelId || auth.baseUrl
-				? {
-						...model,
-						...(auth.upstreamModelId ? { id: auth.upstreamModelId } : {}),
-						...(auth.baseUrl ? { baseUrl: auth.baseUrl } : {}),
-					}
-				: model;
+		const effectiveModel = remoteRequestModel(model, auth);
 		const headers = createOpenAiRemoteCompactionHeaders(
 			effectiveModel,
 			{ ...auth, headers: event.headers ?? auth.headers },

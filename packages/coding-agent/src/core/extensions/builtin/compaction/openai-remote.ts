@@ -42,6 +42,7 @@ import {
 	openAiRemoteCompactionEndpointUrl,
 	openAiRemoteCompactionIdentity,
 	openAiRemoteCompactionOrigin,
+	remoteRequestModel,
 } from "./openai-remote-model.ts";
 import {
 	attemptOpenAiResponsesV2Compaction,
@@ -110,6 +111,7 @@ type OpenAiRemoteCompactionContext = {
 					headers?: ProviderHeaders;
 					extraBody?: Record<string, unknown>;
 					baseUrl?: string;
+					siwc?: true;
 					upstreamModelId?: string;
 					serviceTier?: ServiceTier;
 			  }
@@ -588,14 +590,7 @@ export async function runOpenAiRemoteCompaction(
 		return undefined;
 	}
 
-	const requestModel: OpenAiRemoteCompactionModel =
-		auth.upstreamModelId || auth.baseUrl
-			? {
-					...model,
-					...(auth.upstreamModelId ? { id: auth.upstreamModelId } : {}),
-					...(auth.baseUrl ? { baseUrl: auth.baseUrl } : {}),
-				}
-			: model;
+	const requestModel = remoteRequestModel(model, auth);
 	const serviceTier = ctx.serviceTier ?? auth.serviceTier;
 	const prior = priorCheckpointReplay(requestModel, event.branchEntries);
 	const messages = buildSessionContext(event.branchEntries).messages;

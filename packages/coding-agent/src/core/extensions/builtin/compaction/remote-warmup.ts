@@ -7,6 +7,7 @@ import {
 	createOpenAiRemoteCompactionHeaders,
 	isOpenAiRemoteCompactionModel,
 	openAiRemoteCompactionOrigin,
+	remoteRequestModel,
 } from "./openai-remote-model.ts";
 import { matchingReplayOrigin } from "./openai-remote-replay.ts";
 import { supportsOpenAiResponsesRemoteCompactionV2 } from "./openai-remote-responses-v2.ts";
@@ -129,20 +130,17 @@ export async function claimRemote(
 	const details = getOpenAiRemoteCompactionDetails(result.details);
 	if (details?.mode !== "openai-remote-prefix") return fresh;
 	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model, { sessionId: job.remoteSessionId });
-	if (!auth.ok || (auth.upstreamModelId ?? model.id) !== details.modelId) return fresh;
+	if (!auth.ok) return fresh;
+	const effective = remoteRequestModel(model, auth);
+	if (effective.id !== details.modelId || effective.api !== details.api || effective.provider !== details.provider)
+		return fresh;
 	const request = await ctx.prepareProviderRequest?.(buildSessionContext(event.branchEntries).messages);
 	const headers = createOpenAiRemoteCompactionHeaders(
-		model,
+		effective,
 		{ apiKey: auth.apiKey, headers: request ? await request.transformHeaders(auth.headers ?? {}) : auth.headers },
 		job.remoteSessionId,
 	);
-	if (
-		!headers ||
-		!matchingReplayOrigin(
-			details.origin,
-			openAiRemoteCompactionOrigin(auth.baseUrl ? { ...model, baseUrl: auth.baseUrl } : model, headers),
-		)
-	)
+	if (!headers || !matchingReplayOrigin(details.origin, openAiRemoteCompactionOrigin(effective, headers)))
 		return fresh;
 	if (wouldCompactionOverflow(event.branchEntries, result, true, model, event.preparation.settings)) return fresh;
 	return { kind: "ready", result: { ...result, tokensBefore: event.preparation.tokensBefore } };
