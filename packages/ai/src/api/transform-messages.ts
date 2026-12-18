@@ -118,13 +118,16 @@ export function transformMessages<TApi extends Api>(
 	const normalizeSameModelToolCallIds = options.normalizeSameModelToolCallIds ?? false;
 	const googleReplay =
 		model.api === "google-generative-ai" || model.api === "google-vertex" || model.api === "google-interactions";
-	// Claude also runs behind gateways and Bedrock. Not every Messages-compatible endpoint is Claude.
+	// Gateways can route Claude under an alias. Display names can advertise Claude Code compatibility.
+	const targetId = model.upstreamModelId || model.id;
 	const claudeReplay =
 		model.provider === "anthropic" ||
 		model.provider === "anthropic-subscription" ||
-		/\bclaude\b/i.test(model.id) ||
-		/\bclaude\b/i.test(model.upstreamModelId ?? "") ||
-		/\bclaude\b/i.test(model.name);
+		/(?:^|[./:_-])claude(?:$|[./:_-])/i.test(targetId);
+	// A Bedrock application profile ARN hides the backing model. Without a resolved ID, don't expose reasoning.
+	const opaqueProfile =
+		model.api === "bedrock-converse-stream" && targetId.includes(":application-inference-profile/");
+	const dropForeignThinking = googleReplay || claudeReplay || opaqueProfile;
 
 	// First pass: transform messages (unsupported image downgrade, thinking blocks, tool call ID normalization)
 	const transformed = imageAwareMessages.map((msg) => {
@@ -154,8 +157,7 @@ export function transformMessages<TApi extends Api>(
 
 			const transformedContent = assistantMsg.content.flatMap((block) => {
 				if (block.type === "thinking") {
-					// Never present another model's reasoning as a visible reply to Google or Claude.
-					if (!isSameModel && (googleReplay || claudeReplay)) return [];
+					if (!isSameModel && dropForeignThinking) return [];
 					// Redacted thinking is opaque encrypted content, only valid for the same model.
 					// Drop it for cross-model to avoid API errors.
 					if (block.redacted) {

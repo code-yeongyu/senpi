@@ -124,10 +124,11 @@ describe("Anthropic empty thinking signature compat", () => {
 	);
 
 	// Regression for #9323: opting into unsigned replay must not change cross-model conversion.
-	it("still converts cross-model Fireworks thinking to text", async () => {
+	it.each(["catalog", "Claude Code compatible"])("retains cross-model Fireworks text with label %s", async (label) => {
 		const [model, otherModel] = messagesModels;
 		if (!model || !otherModel) throw new Error("expected two Fireworks Messages models");
-		const payload = await capturePayload(model, makeContext("", "internal reasoning", "fireworks", otherModel.id));
+		const target = label === "catalog" ? model : { ...model, name: `${model.name} (${label})` };
+		const payload = await capturePayload(target, makeContext("", "internal reasoning", "fireworks", otherModel.id));
 		expect(payload.messages?.find((message) => message.role === "assistant")?.content).toEqual([
 			{ type: "text", text: "internal reasoning" },
 		]);

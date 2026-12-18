@@ -180,13 +180,25 @@ describe("Bedrock thinking payload", () => {
 		expect(payload.additionalModelRequestFields?.anthropic_beta).toBeUndefined();
 	});
 
-	it("omits standalone same-model reasoning replay when thinking is off", async () => {
-		const model = getModel("amazon-bedrock", "global.anthropic.claude-opus-4-6-v1");
+	const opus = getModel("amazon-bedrock", "global.anthropic.claude-opus-4-6-v1");
+	const profile = {
+		...opus,
+		id: "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/my-profile",
+		name: "prod_claude_sonnet_4_5",
+	};
+	it.each([
+		{ model: opus, expected: [{ text: "previous answer" }] },
+		{ model: profile, expected: [{ text: "previous answer" }] },
+		{
+			model: { ...profile, upstreamModelId: "amazon.nova-pro-v1:0" },
+			expected: [{ text: "prior Bedrock reasoning" }, { text: "previous answer" }],
+		},
+	])("replays history with thinking off for $model.id ($model.upstreamModelId)", async ({ model, expected }) => {
 		const previousAssistant: AssistantMessage = {
 			role: "assistant",
 			api: "bedrock-converse-stream",
 			provider: "amazon-bedrock",
-			model: model.id,
+			model: opus.id,
 			content: [
 				{
 					type: "thinking",
@@ -216,6 +228,7 @@ describe("Bedrock thinking payload", () => {
 
 		const assistantMessage = payload.messages?.find((message) => message.role === "assistant");
 		expect(JSON.stringify(assistantMessage?.content)).not.toContain("reasoningContent");
+		expect(assistantMessage?.content).toEqual(expected);
 	});
 });
 
