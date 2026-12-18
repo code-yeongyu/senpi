@@ -2143,7 +2143,7 @@ export class SessionManager {
 	}
 
 	/**
-	 * Hands `entry` to run after this process's own asynchronous writer, which holds the transcript lock a synchronous
+	 * Hands `entry` to run after this manager's own asynchronous writer, which holds the transcript lock a synchronous
 	 * append cannot wait for. Returns the exact bytes that will be appended.
 	 */
 	private _deferAppend(sessionFile: string, entry: SessionEntry): string {
@@ -2151,7 +2151,7 @@ export class SessionManager {
 		let deferred = this._deferredAppendsFor(sessionFile);
 		if (!deferred) {
 			const sessionId = this.sessionId;
-			deferred = new DeferredAppends(sessionFile, sessionId, {
+			deferred = new DeferredAppends(sessionFile, sessionId, this, {
 				current: () => this.sessionFile === sessionFile && this.sessionId === sessionId,
 				beforeWrite: () => {
 					if (this.tailMayBeTorn) throw new Error("Session file may end in a partial line; the next append repairs it");
@@ -2249,7 +2249,7 @@ export class SessionManager {
 				const persistence = this.transcriptJournal && this._transcriptPersistence();
 				if (persistence) this.transcriptJournal?.record({ kind: "persisted", persistence });
 			}
-		});
+		}, { owner: this });
 	}
 
 	/**
@@ -2330,7 +2330,7 @@ export class SessionManager {
 					const persistence = this.transcriptJournal && this._transcriptPersistence();
 					if (persistence) this.transcriptJournal?.record({ kind: "persisted", persistence });
 				}
-			});
+			}, { owner: this });
 		} catch (error) {
 			this.adoptionFailure = error;
 		}
@@ -2413,9 +2413,9 @@ export class SessionManager {
 				// Behind a pending deferred append, so the file keeps the order memory commits in.
 				if (!durable && this._deferredAppendsFor(sessionFile)?.scheduled) return this._deferAppend(sessionFile, entry);
 				try {
-					release = lockTranscript(sessionFile);
+					release = lockTranscript(sessionFile, this);
 				} catch (error) {
-					// This process's own asynchronous writer holds the lock: write after it instead of failing the turn.
+					// This manager's own asynchronous writer holds the lock: write after it instead of failing the turn.
 					if (!durable && error instanceof TranscriptHeldInProcess) return this._deferAppend(sessionFile, entry);
 					if (!durable || !bound) throw error;
 					durable.projectionFailed(sessionFile, error);

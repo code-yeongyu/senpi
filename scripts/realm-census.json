@@ -7063,7 +7063,7 @@
 		},
 		"packages/coding-agent/src/core/session-file-lock.ts#asyncWriters": {
 			"class": "per-copy-safe",
-			"reason": "records this copy's own in-flight withTranscriptLock holders so its own synchronous appends can queue behind them; another engine copy never consults it and keeps the cross-process lock behavior (a synchronous append it makes during this copy's write is refused with ELOCKED, as before oh-my-openagent#17070)"
+			"reason": "records the in-flight withTranscriptLock writers each session manager of this copy owns, so that manager's own synchronous appends queue behind them; a manager of another engine copy never consults it and is refused with ELOCKED as before oh-my-openagent#17070, as is every non-owner writer"
 		},
 		"packages/coding-agent/src/core/session-persona-record.ts#firstPersonaRecord": {
 			"class": "constant",

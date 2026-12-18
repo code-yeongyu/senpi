@@ -11,10 +11,10 @@ interface DeferredAppendHooks {
 }
 
 /**
- * Transcript lines a synchronous append could not write because this process's own asynchronous writer held the
- * transcript lock: the tail of the first header write (it counts as flushed before its lock is released), a durable
- * projection repair, or a discard check. The synchronous append can neither wait for that writer nor refuse (it failed
- * the turn, oh-my-openagent#17070), so its line is taken here and appended in order once every in-process writer has
+ * Transcript lines a synchronous append could not write because an asynchronous writer of the same session manager
+ * held the transcript lock: the tail of its first header write (it counts as flushed before its lock is released) or
+ * of a header adoption. Any other holder still refuses the append. The synchronous append can neither wait for that writer nor refuse (it failed
+ * the turn, oh-my-openagent#17070), so its line is taken here and appended in order once every writer of that manager has
  * released the lock. `committed()` waits for that append and rejects while any line is unwritten. A failed append
  * keeps its lines; the next synchronous append writes them ahead of its own entry.
  */
@@ -24,11 +24,14 @@ export class DeferredAppends {
 	private failure: unknown;
 	readonly file: string;
 	readonly sessionId: string;
+	/** The session manager these lines belong to: only its own transcript writers are waited for. */
+	private readonly owner: object;
 	private readonly hooks: DeferredAppendHooks;
 
-	constructor(file: string, sessionId: string, hooks: DeferredAppendHooks) {
+	constructor(file: string, sessionId: string, owner: object, hooks: DeferredAppendHooks) {
 		this.file = file;
 		this.sessionId = sessionId;
+		this.owner = owner;
 		this.hooks = hooks;
 	}
 
@@ -68,7 +71,10 @@ export class DeferredAppends {
 		try {
 			// A line deferred while the lock is being released finds `draining` still set; the loop takes it.
 			while (this.lines.length > 0 && this.hooks.current()) {
-				await withTranscriptLock(this.file, (assertHeld) => this.write(assertHeld), { afterThisProcess: true });
+				await withTranscriptLock(this.file, (assertHeld) => this.write(assertHeld), {
+					owner: this.owner,
+					afterOwner: true,
+				});
 			}
 			this.failure = undefined;
 		} catch (error) {

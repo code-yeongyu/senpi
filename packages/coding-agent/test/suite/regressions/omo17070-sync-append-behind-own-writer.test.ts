@@ -11,7 +11,8 @@ import { SessionManager } from "../../../src/core/session-manager.ts";
 
 // oh-my-openagent#17070: a synchronous append (omo's memory nudge appends from an input_disposition handler) failed
 // the turn with "Session file is busy" while this process's own asynchronous writer held the transcript lock - the
-// first header write counts as flushed before it releases the lock. The append is now written right after that writer.
+// first header write counts as flushed before it releases the lock. The append is now written right after that writer;
+// a lock held by anyone else (another manager, a bare holder, another process) still refuses it.
 const sessionFileLock = new URL("../../../src/core/session-file-lock.ts", import.meta.url).pathname;
 const children: ChildProcess[] = [];
 
@@ -47,11 +48,15 @@ const memoryIds = async (manager: SessionManager) => [
 describe("oh-my-openagent#17070: a synchronous append behind this process's own transcript writer", () => {
 	it("is written after that writer releases the lock, in commit order, before the transcript counts as committed", async () => {
 		const { manager, file } = flushedSession();
-		await withTranscriptLock(file, async () => {
-			manager.appendCustomEntry("memory-nudge", { n: 1 });
-			manager.appendCustomEntry("memory-nudge", { n: 2 });
-			expect(fileIds(file)).toHaveLength(2);
-		});
+		await withTranscriptLock(
+			file,
+			async () => {
+				manager.appendCustomEntry("memory-nudge", { n: 1 });
+				manager.appendCustomEntry("memory-nudge", { n: 2 });
+				expect(fileIds(file)).toHaveLength(2);
+			},
+			{ owner: manager },
+		);
 		// The lock is free, but the deferred lines are not written yet: this one must queue behind them.
 		manager.appendCustomEntry("memory-nudge", { n: 3 });
 		await manager.transcriptCommitted();
@@ -62,10 +67,14 @@ describe("oh-my-openagent#17070: a synchronous append behind this process's own 
 
 	it("rejects transcriptCommitted when the deferred write fails, and the next append writes the backlog first", async () => {
 		const { manager, file } = flushedSession();
-		await withTranscriptLock(file, async () => {
-			manager.appendCustomEntry("memory-nudge", { n: 1 });
-			renameSync(file, `${file}.away`);
-		});
+		await withTranscriptLock(
+			file,
+			async () => {
+				manager.appendCustomEntry("memory-nudge", { n: 1 });
+				renameSync(file, `${file}.away`);
+			},
+			{ owner: manager },
+		);
 		const failure = await manager.transcriptCommitted().then(
 			() => undefined,
 			(error: unknown) => error,
@@ -78,6 +87,29 @@ describe("oh-my-openagent#17070: a synchronous append behind this process's own 
 		manager.appendCustomEntry("memory-nudge", { n: 2 });
 		await manager.transcriptCommitted();
 		expect(fileIds(file)).toEqual(await memoryIds(manager));
+		manager.dispose();
+	});
+
+	it("still refuses when a writer of anyone else in this process holds the lock", async () => {
+		const { manager, file } = flushedSession();
+		const peer = SessionManager.open(file);
+		await withTranscriptLock(file, async () => {
+			expect(() => manager.appendCustomEntry("memory-nudge", { n: 1 })).toThrow(
+				expect.objectContaining({ code: "ELOCKED", message: "Session file is busy" }),
+			);
+		});
+		await withTranscriptLock(
+			file,
+			async () => {
+				expect(() => manager.appendCustomEntry("memory-nudge", { n: 2 })).toThrow(
+					expect.objectContaining({ code: "ELOCKED", message: "Session file is busy" }),
+				);
+			},
+			{ owner: peer },
+		);
+		await manager.transcriptCommitted();
+		expect(fileIds(file)).toEqual(await memoryIds(manager));
+		peer.dispose();
 		manager.dispose();
 	});
 
