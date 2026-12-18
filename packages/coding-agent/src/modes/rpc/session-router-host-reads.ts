@@ -126,7 +126,7 @@ export async function answerListSessions(
 		command: "list_sessions",
 		success: true,
 		data: {
-			sessions: listed,
+			sessions: await host.writer.status.observeWorktrees(listed),
 			// senpi#7020: a successor still taking over its predecessor's sessions lists only part of them so far.
 			...(host.inheritedHandover === undefined
 				? {}

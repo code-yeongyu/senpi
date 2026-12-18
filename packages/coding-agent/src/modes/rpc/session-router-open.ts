@@ -203,6 +203,8 @@ export async function open(
 			options.park(openedSession);
 			return undefined;
 		}
+		await host.writer.status.prepareOpen(openedSession.sessionId, entry.cwd);
+		options?.signal?.throwIfAborted();
 		publishOpen(host, openedSession, entry);
 		host.routes.adopt(openedSession.sessionId);
 		if (!options?.accept && !host.draining && owner !== undefined && host.releasedConnections.has(owner)) {
