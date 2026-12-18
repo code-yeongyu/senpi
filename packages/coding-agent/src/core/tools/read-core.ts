@@ -8,8 +8,8 @@ import type { ProcessImageOptions, ProcessImageResult } from "../../utils/image-
 import type { ExtensionContext, FilesystemPolicyChecker, ToolDefinition } from "../extensions/types.ts";
 import { encodeBase64 } from "./encoding.ts";
 import {
+	assertNotSpecialFile,
 	lexicalCanonicalPath,
-	refuseSpecialFile,
 	resolvePosixToolPath,
 	resolveReadPathVariants,
 	type ToolPathCanonicalizer,
@@ -109,20 +109,17 @@ function machineReadPath(machine: ToolMachine): (path: string, cwd: string) => P
 function machineReadOperations(
 	machine: ToolMachine,
 	signal: AbortSignal | undefined,
+	displayPath: string,
 	detectImageMimeType: ReadOperations["detectImageMimeType"],
 ): ReadOperations {
 	const ctx = machine.context(signal);
 	return {
 		readFile: async (path) => (await machine.ops.files.read({ path }, ctx)).bytes,
 		access: async (path) => {
-			await machine.ops.files.stat({ path, access: "read" }, ctx);
+			const { type } = await machine.ops.files.stat({ path, access: "read" }, ctx);
+			assertNotSpecialFile(type, displayPath, "read");
 		},
-		detectImageMimeType:
-			detectImageMimeType ??
-			(async (path) => {
-				const head = await machine.ops.files.read({ path, offset: 0, limitBytes: IMAGE_TYPE_SNIFF_BYTES }, ctx);
-				return detectSupportedImageMimeType(head.bytes);
-			}),
+		detectImageMimeType,
 	};
 }
 
@@ -183,7 +180,7 @@ export function createCoreReadToolDefinition(
 						const admitted = machine.begin("files.read", { path, offset, limit }, signal);
 						if (admitted !== undefined) await admitted;
 						if (aborted) return;
-						const ops = customOps ?? machineReadOperations(machine, signal, options.detectImageMimeType);
+						const ops = customOps ?? machineReadOperations(machine, signal, path, options.detectImageMimeType);
 						const absolutePath = await resolveReadPath(path, ctx?.cwd || cwd);
 						if (aborted) return;
 						if (filesystemPolicy) {
@@ -195,32 +192,30 @@ export function createCoreReadToolDefinition(
 							if (!decision.allow) throw new Error(decision.reason);
 							if (aborted) return;
 						}
-						// Check if file exists and is readable.
 						await ops.access(absolutePath);
 						if (aborted) return;
-						// Custom operations own their filesystem; the machine's would block opening a FIFO or a device.
-						if (!customOps) {
-							await refuseSpecialFile(machine, machine.context(signal), absolutePath, path, "read");
-							if (aborted) return;
-						}
-						const mimeType = ops.detectImageMimeType ? await ops.detectImageMimeType(absolutePath) : undefined;
+						const detectFromBytes = !customOps && !ops.detectImageMimeType;
+						const detected = ops.detectImageMimeType ? await ops.detectImageMimeType(absolutePath) : undefined;
+						if (aborted) return;
 						const mediaType = mediaMimeType(absolutePath);
 						let content: InputContent[];
 						let details: ReadToolDetails | undefined;
 						const model = contextModel ? ctx?.model : undefined;
 						const nonVisionImageNote = getNonVisionImageNote(model);
+						const bytes = await ops.readFile(absolutePath);
+						if (aborted) return;
+						// Every result needs the payload. Inspect the same machine's bytes, even when a local name exists.
+						const mimeType = detectFromBytes
+							? detectSupportedImageMimeType(bytes.subarray(0, IMAGE_TYPE_SNIFF_BYTES))
+							: detected;
 						if (!mimeType && mediaType) {
-							const bytes = await ops.readFile(absolutePath);
-							if (aborted) return;
 							const part = mediaPart(mediaType, bytes);
 							content = [
 								{ type: "text", text: `Read ${part.type} file [${mediaType}, ${bytes.length} bytes]` },
 								part,
 							];
 						} else if (mimeType) {
-							// Read image as binary.
-							const buffer = await ops.readFile(absolutePath);
-							const processed = await processImage(buffer, mimeType, {
+							const processed = await processImage(bytes, mimeType, {
 								autoResizeImages,
 								resizeOptions: model?.inputLimits?.images?.resize ?? fallbackResizeOptions,
 							});
@@ -238,13 +233,10 @@ export function createCoreReadToolDefinition(
 								];
 							}
 						} else {
-							// Read text content.
-							const buffer = await ops.readFile(absolutePath);
-							if (aborted) return;
 							const shaped = await shapeTextRead({
 								path,
 								absolutePath,
-								bytes: buffer,
+								bytes,
 								offset,
 								limit,
 								folder: options.folder,

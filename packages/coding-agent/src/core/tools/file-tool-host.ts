@@ -1,7 +1,7 @@
 // What the file tools need from the host they run for, with defaults that need no Node runtime. The local tools
 // pass their Node implementations (path-utils.ts, the machine-ops mutation queue and realpath canonicalization).
 
-import type { OpContext } from "@code-yeongyu/senpi-machine-ops";
+import type { EntryType, OpContext } from "@code-yeongyu/senpi-machine-ops";
 import type { ToolMachine } from "./tool-machine.ts";
 
 /** Resolves a model-given path against the working directory. */
@@ -80,6 +80,10 @@ export async function refuseSpecialFile(
 		(stat) => stat.type,
 		() => undefined,
 	);
+	if (type !== undefined) assertNotSpecialFile(type, displayPath, verb);
+}
+
+export function assertNotSpecialFile(type: EntryType, displayPath: string, verb: "edit" | "write" | "read"): void {
 	if (type !== "other") return;
 	throw new Error(`Could not ${verb} file: ${displayPath}. It is a special file, not a regular file.`);
 }
