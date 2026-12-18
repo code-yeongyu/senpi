@@ -6,16 +6,16 @@
  * every other session's requests for seconds (senpi#3518). `loadEntriesFromFileAsync` reads
  * with asynchronous I/O and hands the loop back whenever its slice budget is spent.
  */
+import { isUtf8 } from "node:buffer";
 import { closeSync, existsSync, fstatSync, ftruncateSync, openSync, readSync, statSync, writeSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 import { normalizePath } from "../utils/paths.ts";
 import { EventLoopSlicer } from "./event-loop-slicer.ts";
 import {
-	BaseContentHash,
 	captureAndCloseFileIdentity,
 	captureFileIdentity,
-	loadedContentFingerprints,
+	LoadedBaseHash,
 	loadedFileIdentities,
 } from "./session-file-identity.ts";
 import type { FileEntry } from "./session-manager.ts";
@@ -102,19 +102,26 @@ export class SessionLineSplitter {
 	}
 }
 
-/** A parsed line becomes an entry; a capturing load also feeds its line to the content fingerprint (RULING-72). */
+/** A parsed line becomes an entry; a capturing load fingerprints its stored id and original line (RULING-72). */
 function countEntry(
 	entries: FileEntry[],
 	line: string,
-	content: BaseContentHash | undefined,
+	base: LoadedBaseHash | undefined,
 	pager?: SessionEntryPager,
 	offset = 0,
 	length = 0,
+	source?: { readonly bytes: Buffer; readonly start: number },
 ): void {
 	const entry = parseSessionEntryLine(line);
 	if (!entry) return;
-	entries.push(pager ? pager.page(entry, offset, length, line) : entry);
-	content?.line(line);
+	const stored = pager ? pager.page(entry, offset, length, line) : entry;
+	entries.push(stored);
+	if (!base) return;
+	// Only a complete, valid UTF-8 line in this read is byte-identical to the decoded text. Split, malformed
+	// and unterminated lines still use the splitter's text, including its replacement characters.
+	const start = source ? offset - source.start : -1;
+	const bytes = start >= 0 ? source?.bytes.subarray(start, start + length) : undefined;
+	base.add(bytes && isUtf8(bytes) ? bytes : line, stored);
 }
 
 function acceptSessionEntries(entries: FileEntry[]): FileEntry[] {
@@ -177,7 +184,7 @@ function readRawEntriesFromFile(filePath: string, captureIdentity = false, pager
 	const entries: FileEntry[] = [];
 	const splitter = new SessionLineSplitter();
 	const ranges = pager ? new LineByteRanges() : undefined;
-	const content = captureIdentity ? new BaseContentHash() : undefined;
+	const base = captureIdentity ? new LoadedBaseHash() : undefined;
 	const fd = openSync(resolvedFilePath, "r");
 	let size = 0;
 	try {
@@ -188,17 +195,18 @@ function readRawEntriesFromFile(filePath: string, captureIdentity = false, pager
 			size += bytesRead;
 			const chunk = buffer.subarray(0, bytesRead);
 			const bounds = ranges?.push(chunk);
+			const source = base && bounds ? { bytes: chunk, start: size - bytesRead } : undefined;
 			for (const [index, line] of splitter.push(chunk).entries())
-				countEntry(entries, line, content, pager, bounds?.[2 * index], bounds?.[2 * index + 1]);
+				countEntry(entries, line, base, pager, bounds?.[2 * index], bounds?.[2 * index + 1], source);
 		}
 		const [lastOffset, lastLength] = ranges?.finish() ?? [0, 0];
-		countEntry(entries, splitter.finish(), content, pager, lastOffset, lastLength);
+		countEntry(entries, splitter.finish(), base, pager, lastOffset, lastLength);
 	} finally {
 		if (captureIdentity) loadedFileIdentities.set(entries, captureAndCloseFileIdentity(fd, resolvedFilePath));
 		else closeSync(fd);
 	}
 	loadedFileSizes.set(entries, size);
-	if (content) loadedContentFingerprints.set(entries, content.digest());
+	base?.finish(entries);
 	return entries;
 }
 
@@ -218,7 +226,7 @@ export async function loadEntriesFromFileAsync(
 	const entries: FileEntry[] = [];
 	const splitter = new SessionLineSplitter();
 	const ranges = pager ? new LineByteRanges() : undefined;
-	const content = captureIdentity ? new BaseContentHash() : undefined;
+	const base = captureIdentity ? new LoadedBaseHash() : undefined;
 	const handle = await open(resolvedFilePath, "r");
 	let size = 0;
 	try {
@@ -229,14 +237,15 @@ export async function loadEntriesFromFileAsync(
 			size += bytesRead;
 			const chunk = buffer.subarray(0, bytesRead);
 			const bounds = ranges?.push(chunk);
+			const source = base && bounds ? { bytes: chunk, start: size - bytesRead } : undefined;
 			for (const [index, line] of splitter.push(chunk).entries()) {
-				countEntry(entries, line, content, pager, bounds?.[2 * index], bounds?.[2 * index + 1]);
+				countEntry(entries, line, base, pager, bounds?.[2 * index], bounds?.[2 * index + 1], source);
 				if (slicer.due) await slicer.yield();
 			}
 		}
 		const [lastOffset, lastLength] = ranges?.finish() ?? [0, 0];
-		countEntry(entries, splitter.finish(), content, pager, lastOffset, lastLength);
-		if (content) loadedContentFingerprints.set(entries, content.digest());
+		countEntry(entries, splitter.finish(), base, pager, lastOffset, lastLength);
+		base?.finish(entries);
 	} finally {
 		if (captureIdentity) {
 			const identity = captureFileIdentity(handle.fd, resolvedFilePath);
