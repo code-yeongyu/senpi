@@ -5687,6 +5687,9 @@ export class AgentSession {
 		// Nothing reads or writes this manager once its session is gone: it releases
 		// its writer grant and its disposable blob directory here.
 		this.sessionManager.dispose();
+		// A resident spill an idle release started may still be writing there; disposers wait for it too.
+		const blobsReleased = this.sessionManager.whenBlobsReleased();
+		this._toolChildClosed = Promise.all([this._toolChildClosed, blobsReleased]).then(() => undefined);
 		const listeners = [...this._disposeListeners];
 		this._disposeListeners.clear();
 		for (const listener of listeners) {

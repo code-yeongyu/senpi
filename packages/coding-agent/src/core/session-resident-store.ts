@@ -101,9 +101,12 @@ export class ResidentStringStore {
 	private blobsDir?: () => string | undefined;
 	// The opened file's pages (senpi#3968), for the stats: their tokens are read back only by an awaited session read.
 	private pages: SessionEntryPager | undefined;
-	// Bumped by clear(): an asynchronous spill started before it stops instead of writing into the next backing.
+	// Bumped by clear() and stopSpills(): an asynchronous spill started before it stops instead of writing into the
+	// next backing or into a directory its owner removed.
 	private generation = 0;
 	private spillSequence = 0;
+	// Spills still writing: an owner removing the blob directory waits for them, or one lands in it afterwards.
+	private readonly spills = new Set<Promise<void>>();
 
 	constructor(options: ResidentStringStoreOptions = {}) {
 		this.maxBytes = options.maxBytes ?? DEFAULT_RESIDENT_STRING_BUDGET_BYTES;
@@ -117,6 +120,16 @@ export class ResidentStringStore {
 	/** Reports the pages of the entries a paged load returned; a new load or `clear()` replaces it. */
 	adoptPages(pages: SessionEntryPager | undefined): void {
 		this.pages = pages;
+	}
+
+	/** Ends every spill in flight at its next step; strings it has not written yet stay resident. */
+	stopSpills(): void {
+		this.generation++;
+	}
+
+	/** Resolves once no spill is writing any more. Never rejects. */
+	async whenSpillsSettled(): Promise<void> {
+		while (this.spills.size > 0) await Promise.all(this.spills);
 	}
 
 	clear(): void {
@@ -157,7 +170,13 @@ export class ResidentStringStore {
 	 * until then its token still resolves from memory. A failed write or a `clear()` meanwhile ends the spill and the
 	 * rest stays resident, as a failed eviction leaves it. Never rejects.
 	 */
-	async spillResidentAsync(ids: ReadonlySet<string>): Promise<void> {
+	spillResidentAsync(ids: ReadonlySet<string>): Promise<void> {
+		const spill = this._spill(ids).finally(() => this.spills.delete(spill));
+		this.spills.add(spill);
+		return spill;
+	}
+
+	private async _spill(ids: ReadonlySet<string>): Promise<void> {
 		const dir = this.blobsDir?.();
 		if (!dir || ids.size === 0) return;
 		const generation = this.generation;
@@ -167,6 +186,7 @@ export class ResidentStringStore {
 			return;
 		}
 		for (const id of ids) {
+			if (this.generation !== generation) return;
 			const text = this.strings.get(id);
 			if (text === undefined) continue;
 			if (!(await this._writeBlobAsync(dir, id, text)) || this.generation !== generation) return;
