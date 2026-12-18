@@ -80,16 +80,20 @@ export class SessionLineSplitter {
 	private pending = "";
 
 	push(chunk: Buffer): string[] {
-		this.pending += this.decoder.write(chunk);
-		const lines: string[] = [];
-		let lineStart = 0;
-		let newlineIndex = this.pending.indexOf("\n", lineStart);
-		while (newlineIndex !== -1) {
-			lines.push(this.pending.slice(lineStart, newlineIndex));
-			lineStart = newlineIndex + 1;
-			newlineIndex = this.pending.indexOf("\n", lineStart);
+		// The unfinished prefix has no newline. Searching the concatenation would flatten and rescan it on every read.
+		const text = this.decoder.write(chunk);
+		const first = text.indexOf("\n");
+		if (first === -1) {
+			this.pending += text;
+			return [];
 		}
-		this.pending = this.pending.slice(lineStart);
+		const lines = [this.pending + text.slice(0, first)];
+		let start = first + 1;
+		for (let end = text.indexOf("\n", start); end !== -1; end = text.indexOf("\n", start)) {
+			lines.push(text.slice(start, end));
+			start = end + 1;
+		}
+		this.pending = text.slice(start);
 		return lines;
 	}
 
