@@ -1559,6 +1559,19 @@ jobs:
             if (passed < 10 || failed !== 0 || unexpected.length !== 0) process.exit(1);
           '
         working-directory: packages/senpi-codemode
+      # senpi#2879: keep what a failed or timed-out suite printed, its JSON reports and the readiness log.
+      - name: Upload WebView suite output
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: webview-suite-output-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/vitest-webview.txt
+            ${{ runner.temp }}/vitest-webview-launch.txt
+            ${{ runner.temp }}/webview-readiness.log
+            packages/senpi-codemode/vitest-webview.json
+            packages/senpi-codemode/vitest-webview-launch.json
+          if-no-files-found: ignore
       - name: Check OS temp after tests
         if: always() && steps.test_temp_snapshot.outcome == 'success'
         shell: bash
