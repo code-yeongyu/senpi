@@ -1147,9 +1147,12 @@ export function createRpcConnectionHandler(
 		sessionQuestionBridges.set(session, questions);
 		// Installed before the bind below: extensions register their control endpoint on session_start.
 		sessionControl?.dispose();
+		// A memory-only controller must never acquire an inbox. A speculative session also starts
+		// without a file, but keeps this binding when a caller claims it.
+		const profile = runtimeHost.launchProfile;
 		sessionControl = new HostSessionControl(
 			session,
-			runtimeHost.launchProfile?.sessionContext?.host_socket,
+			profile?.persistence === "none" ? undefined : profile?.sessionContext?.host_socket,
 			(line) => void process.stderr.write(`senpi rpc session ${routingSessionId ?? "classic"}: ${line}\n`),
 		);
 		session.setControlEndpointHost?.(sessionControl);
