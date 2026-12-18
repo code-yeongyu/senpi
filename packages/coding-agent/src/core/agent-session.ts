@@ -12696,6 +12696,12 @@ export class AgentSession {
 			if (signal.aborted) {
 				throw new CompactionCancelledError();
 			}
+			const wouldOverflow = await this._wouldCompactionOverflow(pathEntries, compactionResult, fromExtension, model);
+			const source = wouldOverflow
+				? undefined
+				: await this.sessionManager.getBranch(undefined, { forCompaction: true, signal });
+
+			// Check ownership and the message snapshot after the last await before appendCompaction.
 			if (!this._compactionLifecycle.isCurrent(operationId, controller)) {
 				throw new CompactionCancelledError();
 			}
@@ -12726,11 +12732,10 @@ export class AgentSession {
 				return await this._rejectCompaction(request, requestId, operationId, "stale-revision", false);
 			}
 
-			if (await this._wouldCompactionOverflow(pathEntries, compactionResult, fromExtension, model)) {
+			if (source === undefined) {
 				return await this._rejectCompaction(request, requestId, operationId, "would-overflow", false);
 			}
 
-			const source = await this.sessionManager.getBranch(undefined, { forCompaction: true });
 			const latestConfigurationEffort = source.findLast(
 				(entry) => entry.type === "configuration_update",
 			)?.reasoning.effort;
