@@ -1,3 +1,21 @@
+## 2026-12-18 - Apply a warm summary once when the session settles (senpi#5510)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-job.ts` tracks whether the job has an idle apply in progress. `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts` reserves it before calling the host and releases it in `finally`.
+
+### Why
+
+- Both generation and settlement can offer the same summary before the host returns. A refused or failed offer must leave the summary available for the next prompt.
+
+### Why an extension could not handle it
+
+- These two triggers share the builtin's private warm job. Other extensions cannot coordinate them.
+
+### Expected merge conflict zones
+
+- The guards in `tryIdleApply` and initialization in `trackSpeculativeJob`. Preserve the existing warm hold on refusal.
+
 ## 2026-11-26 - Forward the session ID during compaction (senpi#3406)
 
 ### What changed

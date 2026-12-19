@@ -1,3 +1,21 @@
+## 2026-12-18 - Preserve the goal across a host stop between turns (senpi#8978)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/index.ts` skips the user interruption handler on system aborts.
+
+### Why
+
+- A host stopping during manual compaction could persist a false user interruption and block the goal.
+
+### Why an extension could not handle it
+
+- The goal builtin owns the durable transition to blocked.
+
+### Expected merge conflict zones
+
+- LOW in the `session_abort` handler in `packages/coding-agent/src/core/extensions/builtin/goal/index.ts`.
+
 ## 2026-12-13 - Pause a goal waiting on an unanswered question (senpi#5160)
 
 ### What changed

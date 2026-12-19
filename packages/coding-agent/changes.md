@@ -1,3 +1,21 @@
+## 2026-12-18 - Document durable session ID reuse (senpi#8975)
+
+### What changed
+
+- `packages/coding-agent/docs/rpc.md` describes ID conflicts on create and resume, reuse after close and path selection for parked files.
+
+### Why
+
+- Clients need a way to choose between files that have the same header ID.
+
+### Why an extension could not handle it
+
+- The RPC guide describes a host protocol guarantee.
+
+### Expected merge conflict zones
+
+- LOW near the open options in `packages/coding-agent/docs/rpc.md`.
+
 ## 2026-12-14 - Update CLI tooling and the sandbox example (senpi#8674)
 
 ### What changed

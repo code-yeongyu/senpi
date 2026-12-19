@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.19] - 2026-12-19
 
 ### Breaking Changes
 
@@ -9,6 +9,17 @@
 ### Changed
 
 ### Fixed
+
+- Replacing or dismissing an extension dialog now clears its waiting status while keeping the next question active ([#8435](https://github.com/code-yeongyu/senpi/pull/8435)).
+- Reduced first-launch time by reusing dependency resolution while building the runtime snapshot. ([#8968](https://github.com/code-yeongyu/senpi/pull/8968))
+- When two `retire_session` requests overlap, only the one that creates the retirement record reports `alreadyRetired: false`. ([#8972](https://github.com/code-yeongyu/senpi/pull/8972))
+- RPC now refuses to open a different file with a durable session ID already in use. Reopening the same file still attaches to its live session. ([#8975](https://github.com/code-yeongyu/senpi/pull/8975))
+- Cancelling compaction or changing the conversation during the final history read now discards the outdated summary before it reaches the transcript. ([#8976](https://github.com/code-yeongyu/senpi/pull/8976))
+- Reduced the time to first response on a fresh bundled Node launch by preparing portable Codemode transforms during packaging. ([#8977](https://github.com/code-yeongyu/senpi/pull/8977))
+- Stopping an RPC host during compaction or with queued work now preserves active goals and avoids a false loop pause notice. ([#8978](https://github.com/code-yeongyu/senpi/pull/8978))
+- Reduced the time and memory needed to estimate context size for short prompts and summaries. ([#8980](https://github.com/code-yeongyu/senpi/pull/8980))
+- A summary that finishes as a session becomes idle is saved only once. ([#8982](https://github.com/code-yeongyu/senpi/pull/8982))
+- The read tool now checks a file once for access and detects images from the bytes it returns. A local file with the same name can no longer change how a remote file is read. ([#8983](https://github.com/code-yeongyu/senpi/pull/8983))
 
 ### Removed
 

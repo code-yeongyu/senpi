@@ -1,3 +1,40 @@
+## 2026-12-18 - Expose host shutdown on session_abort (senpi#8978)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds optional `abortSource` and `abortCause` fields to `SessionAbortEvent`. User aborts keep the original shape.
+
+### Why
+
+- Consumers need to distinguish a clean host stop from a user cancelling queued work or compaction.
+
+### Why an extension could not handle it
+
+- Extensions receive the event after the caller has made the decision. They cannot infer its source.
+
+### Expected merge conflict zones
+
+- LOW near `SessionAbortEvent` in `packages/coding-agent/src/core/extensions/types.ts`.
+
+## 2026-12-18 - Reuse portable Codemode transforms in the Node preparation child (senpi#8977)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/loader.ts` configures the child’s Jiti importer for the bundled extension during snapshot preparation.
+- `packages/coding-agent/src/core/extensions/prepared-jiti.ts` verifies the package, compiler options, digest, relative path and current source. A cache miss goes through Jiti.
+
+### Why
+
+- The first bundled Node launch spent most of the preparation child’s time compiling shipped files.
+
+### Why an extension could not handle it
+
+- The loader must set up the importer before the first extension runs.
+
+### Expected merge conflict zones
+
+- Node importer construction, the snapshot preparation boundary and compiler defaults.
+
 ## 2026-12-18 - auto_retry_start / auto_retry_end extension events (senpi#8791)
 
 ### What changed

@@ -1,3 +1,22 @@
+## 2026-12-18 - Settle dismissed dialogs and release their herdr blocks (senpi#6470)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` binds each pending answer to its mounted dialog. Replacement, reset and shutdown dismiss it, and only the current dialog can admit an answer or restore the editor. The close event goes to the session that opened the block.
+- `packages/coding-agent/src/modes/interactive/components/extension-selector.ts`, `packages/coding-agent/src/modes/interactive/components/extension-input.ts` and `packages/coding-agent/src/modes/interactive/components/extension-editor.ts` notify the host when the editor container disposes the component.
+
+### Why
+
+- Replacing a question could leave its promise pending indefinitely. Even after the user answered the replacement, the terminal showed `blocked` and the session reported `waiting_human`. A late answer from a removed editor could also dismiss its successor.
+
+### Why an extension could not handle it
+
+- The host owns the editor container and the session that publishes the paired `herdr:blocked` events. An extension cannot observe every host UI replacement.
+
+### Expected merge conflict zones
+
+- Interactive mode dialog presentation and teardown, plus the disposal methods in the three extension components.
+
 ## 2026-12-18 - Show Git checkout metadata on interactive control sessions (senpi#8936)
 
 ### What changed

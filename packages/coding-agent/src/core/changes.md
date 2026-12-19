@@ -1,3 +1,93 @@
+## 2026-12-18 - Refuse a second execution on one compaction controller (senpi#5510)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` rejects a second call to `applyCompaction` while its controller is already executing. Feedback can still advance to execution.
+
+### Why
+
+- `packages/coding-agent/src/core/agent-session.ts` could let two callers append with the same operation ID before either finished restoring the session and advancing the revision.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/agent-session.ts` owns the controller and lifecycle shared by independent callers. Only it can distinguish feedback from an execution already in progress.
+
+### Expected merge conflict zones
+
+- In `packages/coding-agent/src/core/agent-session.ts`, preserve the execution guard after the start notification and before calling `_executeCompaction`.
+
+## 2026-12-18 - Keep the host cause when aborting between turns (senpi#8978)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` carries the shutdown cause through the existing abort path to extension and session listeners. A running turn keeps its system abort and restart checkpoint.
+
+### Why
+
+- A plain `session_abort` during host teardown made an active goal look interrupted by the user.
+
+### Why an extension could not handle it
+
+- Only the session knows whether the abort reaches an active turn or pending work between turns.
+
+### Expected merge conflict zones
+
+- MEDIUM around `abort`, `_abortWithProvenance` and `_emitSessionAbort` in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-18 - Validate a summary after the last branch read (senpi#8976)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` passes the compaction signal to the final branch read and checks the controller, message revision and source prefix after the read resolves.
+
+### Why
+
+- An abort during the read could leave a summary in the transcript while the caller saw a cancellation. A new message could also make the summary stale before it was saved.
+
+### Why an extension could not handle it
+
+- The session owns the final asynchronous read and the append. A summary provider returns before either step.
+
+### Expected merge conflict zones
+
+- MEDIUM in `_executeCompaction` in `packages/coding-agent/src/core/agent-session.ts`. Keep validation and the append in the same turn, and preserve pending message identities.
+
+## 2026-12-18 - Share the locked transcript identity with RPC admission (senpi#8975)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-retirement.ts` returns the durable ID whose retirement lock the caller holds.
+
+### Why
+
+- A path-only open already reads the transcript header here. Workers need this ID before starting a second runtime.
+
+### Why an extension could not handle it
+
+- The host locks the identity before loading extensions.
+
+### Expected merge conflict zones
+
+- LOW around the admission result in `packages/coding-agent/src/core/session-retirement.ts`.
+
+## 2026-12-18 - Decide repeat retirement under the identity lock (senpi#8972)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-retirement.ts` returns the saved record and whether it already existed from one locked operation. Record-only callers keep their existing return value.
+
+### Why
+
+- A competing request could publish a marker between an unlocked read and the write.
+
+### Why an extension could not handle it
+
+- The retirement store owns the identity lock and can run without loading a session.
+
+### Expected merge conflict zones
+
+- The marker read and publication in `lockRetirement`.
+
 ## 2026-12-18 - Recover a departed opener’s retirement admission (senpi#8971)
 
 ### What changed

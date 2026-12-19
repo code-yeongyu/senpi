@@ -1,3 +1,22 @@
+## 2026-12-18 - Prepare portable Codemode output during package staging (senpi#8977)
+
+### What changed
+
+- `scripts/publish.mjs` passes the staged Codemode package to `scripts/prepare-codemode-transforms.mjs`, which compares the pinned compiler’s output at two locations and archives the identical results.
+- `scripts/senpi-publish-pack-checks.mjs` verifies that the Codemode tarball includes the archive.
+
+### Why
+
+- The published TypeScript sources are shared by Node, Bun and editor tooling. Preparing only path-independent code lets Node avoid repeated compilation while retaining those sources.
+
+### Why an extension could not handle it
+
+- Package staging happens before publication, outside of extension loading.
+
+### Expected merge conflict zones
+
+- Staged files, the Codemode manifest and package validation.
+
 ## 2026-12-18 - Register the move id validation reducer (senpi#8938)
 
 ### What changed

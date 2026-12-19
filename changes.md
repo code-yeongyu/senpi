@@ -1,5 +1,23 @@
 # changes — senpi-monorepo root
 
+## 2026-12-18 - Check the static Jiti loader used for package staging (senpi#8977)
+
+### What changed
+
+- `knip.jsonc` removes the obsolete file exclusion for `jiti-static-loader.ts`.
+
+### Why
+
+- The packer now imports the previously unused workspace entry for the pinned compiler.
+
+### Why an extension could not handle it
+
+- The workspace owns the static analysis configuration.
+
+### Expected merge conflict zones
+
+- Knip exclusions for the coding-agent workspace.
+
 ## 2026-12-14 - Keep the npm and Bun toolchain resolutions aligned (senpi#8674)
 
 ### What changed

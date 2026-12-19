@@ -1,3 +1,42 @@
+## 2026-12-19 - Give the #5374 flag-off sessions distinct durable IDs (senpi#8997)
+
+### What changed
+
+- `packages/coding-agent/test/suite/regressions/5374-call-key-fixture-support.ts` accepts an optional session ID.
+- `packages/coding-agent/test/suite/regressions/5374-flag-off-call-key-bytes.test.ts` writes its two session files with distinct durable IDs.
+
+### Why
+
+- The test kept two live sessions with one durable ID, which #8975 correctly refuses.
+
+### Why an extension could not handle it
+
+- Test-only change.
+
+### Expected merge conflict zones
+
+- None.
+
+## 2026-12-18 - Share resolved package metadata while planning a runtime snapshot (senpi#8968)
+
+### What changed
+
+- `packages/coding-agent/src/runtime-snapshot/layout.ts` reuses each installed manifest and dependency resolution only while planning. It verifies the install and snapshot again after the copy.
+- `packages/coding-agent/src/runtime-snapshot/dependency-files.ts` and `packages/coding-agent/src/runtime-snapshot/package-files.ts` use the plan’s manifest for file selection.
+- `packages/coding-agent/src/runtime-snapshot/tree.ts` descends ordinary directories from canonical parents and resolves links explicitly.
+
+### Why
+
+- First startup read the same package manifests and searched the same dependency directories several times.
+
+### Why an extension could not handle it
+
+- Snapshot creation runs before the CLI loads extensions.
+
+### Expected merge conflict zones
+
+- Dependency placement and external verification in layout, shipped-package selection and directory traversal.
+
 ## 2026-12-18 - Export the session quiescence types (senpi#8930)
 
 ### What changed

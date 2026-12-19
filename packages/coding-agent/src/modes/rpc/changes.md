@@ -1,3 +1,59 @@
+## 2026-12-18 - Keep the close owner through teardown in both RPC runtimes (senpi#8978)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-close.ts` records the host cause on the winning `packages/coding-agent/src/modes/rpc/session-registry-types.ts` entry. `packages/coding-agent/src/modes/rpc/session-teardown.ts` forwards it to the session.
+- `packages/coding-agent/src/modes/rpc/worker-session-registry.ts` and `packages/coding-agent/src/modes/rpc/session-worker-client.ts` pass the cause through the internal close message in `packages/coding-agent/src/modes/rpc/session-worker-protocol.ts` to `packages/coding-agent/src/modes/rpc/session-worker.ts`.
+
+### Why
+
+- The host stop and a client close used the same final abort, losing the distinction after binding disposal.
+
+### Why an extension could not handle it
+
+- The router decides which caller owns teardown before the session is stopped.
+
+### Expected merge conflict zones
+
+- LOW around the registry close claim, worker close message and final abort. Preserve existing park and close ordering.
+
+## 2026-12-18 - Keep one live holder per durable ID (senpi#8975)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-registry-claims.ts` checks live ID ownership. `packages/coding-agent/src/modes/rpc/session-registry-open.ts` checks the requested ID at reservation and the resolved header before creating a runtime.
+- `packages/coding-agent/src/modes/rpc/session-router-open.ts` passes the locked ID through `packages/coding-agent/src/modes/rpc/session-registry-types.ts`. `packages/coding-agent/src/modes/rpc/worker-session-open.ts` checks it after alias resolution and verifies the committed identity.
+
+### Why
+
+- A path-only resume could publish two live handles for one ID. Concurrent in-process creates could both pass the check before either reserved the ID.
+
+### Why an extension could not handle it
+
+- Only the host can compare opening entries and attach to the current owner before publishing a new handle.
+
+### Expected merge conflict zones
+
+- MEDIUM around path reservation, alias attachment, worker startup and rollback. Keep the ID check and reservation in the same turn.
+
+## 2026-12-18 - Identify overlapping retire_session repeats (senpi#8972)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/retire-session.ts` uses the store's decision for `alreadyRetired`. The RPC reference describes overlapping calls.
+
+### Why
+
+- Two controllers could both be told they created the same retirement record.
+
+### Why an extension could not handle it
+
+- The host handles this command for files whose sessions have no running extensions.
+
+### Expected merge conflict zones
+
+- The file-only success response in `retireSessionById`.
+
 ## 2026-12-18 - Verify the retirement owner before accepting the opened identity (senpi#8971)
 
 ### What changed
