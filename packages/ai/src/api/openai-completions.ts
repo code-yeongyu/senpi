@@ -427,18 +427,18 @@ function parseLegacyEncryptedReasoningDetail(
 	}
 }
 
-/**
- * Replays a thought signature that an OpenAI-compatible proxy returned in a tool call's
- * `provider_specific_fields` (LiteLLM serving Gemini) on the same field, so the replayed call
- * keeps it even though its id is normalized. A legacy encrypted reasoning detail sharing the
- * `thoughtSignature` slot travels through `reasoning_details` instead.
- */
-function withProviderThoughtSignature<TCall extends ChatCompletionMessageToolCall>(
+function withProviderThoughtSignatures<TCall extends ChatCompletionMessageToolCall>(
 	call: TCall,
-	thoughtSignature: string | undefined,
+	{ thoughtSignature, openAICompletionsGoogleThoughtSignature: google }: ToolCall,
 ): TCall {
-	if (!thoughtSignature || parseLegacyEncryptedReasoningDetail(thoughtSignature) !== undefined) return call;
-	return { ...call, provider_specific_fields: { thought_signature: thoughtSignature } };
+	const legacy = thoughtSignature && parseLegacyEncryptedReasoningDetail(thoughtSignature) === undefined;
+	const native = typeof google === "string" && google.length > 0;
+	if (!legacy && !native) return call;
+	return {
+		...call,
+		...(legacy ? { provider_specific_fields: { thought_signature: thoughtSignature } } : {}),
+		...(native ? { extra_content: { google: { thought_signature: google } } } : {}),
+	};
 }
 
 function fillMissingCommonReasoningDetailFields(
@@ -678,6 +678,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				function?: { name?: string; arguments?: string };
 				custom?: { name?: string; input?: string };
 				provider_specific_fields?: { thought_signature?: unknown };
+				extra_content?: { google?: { thought_signature?: unknown } };
 			};
 
 			let textBlock: TextContent | null = null;
@@ -1008,6 +1009,10 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 							const thoughtSignature = toolCall.provider_specific_fields?.thought_signature;
 							if (typeof thoughtSignature === "string" && thoughtSignature.length > 0) {
 								block.thoughtSignature = thoughtSignature;
+							}
+							const googleThoughtSignature = toolCall.extra_content?.google?.thought_signature;
+							if (typeof googleThoughtSignature === "string" && googleThoughtSignature.length > 0) {
+								block.openAICompletionsGoogleThoughtSignature = googleThoughtSignature;
 							}
 
 							let delta = "";
@@ -1852,7 +1857,7 @@ export function convertMessages(
 				assistantMsg.tool_calls = toolCalls.map((tc): ChatCompletionMessageToolCall => {
 					const customInputProperty = options?.grammarToolInputProperties?.get(tc.name);
 					if (customInputProperty !== undefined) {
-						return withProviderThoughtSignature(
+						return withProviderThoughtSignatures(
 							{
 								id: tc.id,
 								type: "custom",
@@ -1861,10 +1866,10 @@ export function convertMessages(
 									input: sanitizeSurrogates(getGrammarToolInput(tc.name, tc.arguments, customInputProperty)),
 								},
 							},
-							tc.thoughtSignature,
+							tc,
 						);
 					}
-					return withProviderThoughtSignature(
+					return withProviderThoughtSignatures(
 						{
 							id: tc.id,
 							type: "function",
@@ -1873,7 +1878,7 @@ export function convertMessages(
 								arguments: JSON.stringify(tc.arguments),
 							},
 						},
-						tc.thoughtSignature,
+						tc,
 					);
 				});
 			}
