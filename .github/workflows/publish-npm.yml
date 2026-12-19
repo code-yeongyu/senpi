@@ -165,7 +165,7 @@ jobs:
         with:
           bun-version: '1.5.0'
 
-      - name: Assert bun 1.4 toolchain
+      - name: Assert bun 1.5 toolchain
         run: bash scripts/assert-bun-toolchain.sh
 
       - name: Install dependencies
@@ -508,7 +508,7 @@ jobs:
           bun-version: '1.5.0'
           no-cache: true
 
-      - name: Assert bun 1.4 toolchain
+      - name: Assert bun 1.5 toolchain
         run: bash scripts/assert-bun-toolchain.sh
 
       - name: Install dependencies
@@ -971,7 +971,7 @@ jobs:
         with:
           bun-version: '1.5.0'
 
-      - name: Assert bun 1.4 toolchain
+      - name: Assert bun 1.5 toolchain
         run: bash scripts/assert-bun-toolchain.sh
 
       - name: Install dependencies
@@ -1070,7 +1070,7 @@ jobs:
         with:
           bun-version: '1.5.0'
 
-      - name: Assert bun 1.4 toolchain
+      - name: Assert bun 1.5 toolchain
         run: bash scripts/assert-bun-toolchain.sh
 
       - name: Install dependencies
