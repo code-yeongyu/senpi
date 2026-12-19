@@ -1,3 +1,21 @@
+## 2026-12-19 - Document overlapping opens during restore (senpi#9005)
+
+### What changed
+
+- `packages/coding-agent/docs/rpc.md` explains the local wait and the fresh marker check for each open.
+
+### Why
+
+- Clients may encounter a session that is already listed but still completing its restore.
+
+### Why an extension could not handle it
+
+- The RPC host owns the admission policy described in `packages/coding-agent/docs/rpc.md`.
+
+### Expected merge conflict zones
+
+- Retain the distinction between a local wait and a live filesystem owner in `packages/coding-agent/docs/rpc.md`.
+
 ## 2026-12-18 - Document durable session ID reuse (senpi#8975)
 
 ### What changed

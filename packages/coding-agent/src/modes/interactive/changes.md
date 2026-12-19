@@ -1,3 +1,22 @@
+## 2026-12-19 - Retry timed-out history reads in attached TUI (senpi#9007)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/attach-client.ts` adds `AttachRequestTimeoutError` and per-request `deadlineMs` and `AbortSignal` options on `AttachClient.request()` while keeping `requestDeadlineMs()` unchanged for mutation commands. Timed-out request ids are removed from `pending` immediately so late responses are dropped cleanly.
+- `packages/coding-agent/src/modes/interactive/attach.ts` retries timed-out idempotent `get_entries` history reads in `readHistory()` with capped exponential backoff (`1s` to `5s`), renders retry progress status, stays attached without duplicating `attach_session` or `subscribe_sessions`, and cancels immediately on `close()` or disconnect.
+
+### Why
+
+- On large sessions, a slow `get_entries` response crossing the 30-second acknowledgement deadline previously tore down the attached TUI and exited with code 1 (#8484).
+
+### Why an extension could not handle it
+
+- `AttachClient` and `AttachedTui` own the interactive `--attach` socket lifecycle and history pagination directly before extensions run.
+
+### Expected merge conflict zones
+
+- Keep `AttachRequestTimeoutError` handling in `packages/coding-agent/src/modes/interactive/attach.ts` aligned with `AttachClient.track()` timeout and abort cleanup in `packages/coding-agent/src/modes/interactive/attach-client.ts`.
+
 ## 2026-12-19 - Render the Bash transcript once per dirty frame (senpi#9004)
 
 ### What changed

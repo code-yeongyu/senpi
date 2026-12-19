@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.19-6] - 2026-12-19
 
 ### Breaking Changes
 
@@ -9,6 +9,10 @@
 ### Changed
 
 ### Fixed
+
+- Attaching to a listed session during a slow host restart now waits for its restore before checking retirement again ([#9005](https://github.com/code-yeongyu/senpi/pull/9005))
+- `omo --attach` now keeps the session attached and retries timed-out `get_entries` history reads with cancellable backoff while dropping late responses without duplicating entries ([#9007](https://github.com/code-yeongyu/senpi/pull/9007))
+- Attached TUI crash tests now allocate and clean up their endpoint socket directories in the surviving parent process instead of leaking `/tmp/attach-*` directories on abnormal child exits ([#9009](https://github.com/code-yeongyu/senpi/pull/9009))
 
 ### Removed
 
