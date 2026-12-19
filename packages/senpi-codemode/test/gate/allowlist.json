@@ -8654,8 +8654,7 @@
 			],
 			"reason": "senpi#8953: hold two interpreters' diagnostic probes behind a barrier to verify concurrent collection and per-interpreter results without changing the live test deadline.",
 			"changes": []
-		}
-,
+		},
 		"senpi#9006": {
 			"additions": [
 				"legacyContracts/test/kernel-replacement.test.ts/a replaceable kernel lets the first transferred cell cancel a later cell before it starts",
