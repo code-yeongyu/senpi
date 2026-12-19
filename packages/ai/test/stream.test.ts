@@ -5,6 +5,7 @@ import { Type } from "typebox";
 import { fileURLToPath } from "url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { complete, getModel, getModels, stream } from "../src/compat.ts";
+import { getSupportedThinkingLevels } from "../src/models.ts";
 import type { Api, Context, ImageContent, Model, StreamOptions, Tool, ToolResultMessage } from "../src/types.ts";
 
 type StreamOptionsWithExtras = StreamOptions & Record<string, unknown>;
@@ -862,8 +863,16 @@ describe("Generate E2E Tests", () => {
 		},
 	);
 
-	describe.skipIf(!openRouterApiKey)("OpenRouter Provider (glm-4.5v via OpenAI Completions)", () => {
-		const llm = getModel("openrouter", "z-ai/glm-4.5v");
+	describe.skipIf(!openRouterApiKey)("OpenRouter Provider (multimodal reasoning via OpenAI Completions)", () => {
+		const llm = catalogModel(
+			"openrouter",
+			"openai-completions",
+			(model) =>
+				!model.id.endsWith(":batch") &&
+				model.input.includes("image") &&
+				getSupportedThinkingLevels(model).includes("medium"),
+			"streaming image input and medium reasoning",
+		);
 
 		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm);
