@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.19-7] - 2026-12-19
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Queued eval cells stay cancellable during a kernel restart. New cells keep their place in line, and a retry immediately after a failed restart can run ([#9006](https://github.com/code-yeongyu/senpi/pull/9006))
 
 ### Removed
 

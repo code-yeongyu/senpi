@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.19-7] - 2026-12-19
 
 ### Breaking Changes
 
@@ -8,7 +8,12 @@
 
 ### Changed
 
+- Pre-commit hook now fast-paths docs-only and changelog-fragment commits with fragment validation, formatting, and conflict-marker checks instead of running the full lint and typecheck suite ([#9013](https://github.com/code-yeongyu/senpi/pull/9013))
+
 ### Fixed
+
+- Muted file, command and RPC watches stay muted across restarts. A file change detected while offline is reported once the watch is rearmed and attached ([#9010](https://github.com/code-yeongyu/senpi/pull/9010))
+- Excluded local UI `details` metadata on `toolResult`, `custom`, `compactionSummary`, and `user` messages from compaction CJK wire/cut-point token estimation so non-wire previews cannot trigger premature auto-compaction ([#9012](https://github.com/code-yeongyu/senpi/issues/9012), [#9014](https://github.com/code-yeongyu/senpi/pull/9014))
 
 ### Removed
 
