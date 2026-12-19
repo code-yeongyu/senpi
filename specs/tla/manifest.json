@@ -9,6 +9,28 @@
         "packages/coding-agent/src/core/extensions/builtin/goal/**/*.ts"
       ],
       "description": "Coding-agent turn admission and retry cancellation mutual exclusion"
+    },
+    {
+      "id": "eval-transfer-combined",
+      "spec": "specs/tla/eval-transfer-combined.tla.ts",
+      "watch": [
+        "packages/senpi-codemode/src/extension/kernel-replacement.ts",
+        "packages/senpi-codemode/src/kernels/shared/subprocess-queue.ts"
+      ],
+      "description": "Queued cancellation, FIFO handoff and retry after interpreter replacement"
+    },
+    {
+      "id": "monitor-restore-combined",
+      "spec": "specs/tla/monitor-restore-combined.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/terminal/restore*.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/durable-*.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/*-monitor-source.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/file-monitor-record.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/file-monitor-check.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/monitor-registry.ts"
+      ],
+      "description": "Persisted mute, first delivery and parked file checkpoints across monitor restarts"
     }
   ]
 }
