@@ -1,5 +1,24 @@
 # core/tools changes
 
+## 2026-12-19 - Select a contiguous tool output tail (senpi#9002)
+
+### What changed
+
+- Share the line count across truncation modes and scan backwards to find the first retained row.
+- Copy the selected range to release discarded text. Encode only a bounded suffix when the last row exceeds the byte budget.
+
+### Why
+
+- Prepending each line shifted the retained rows repeatedly. Keeping a single sliced row could also retain the full transcript.
+
+### Why an extension could not handle it
+
+- The shared truncation helper selects rows before tool snapshots and terminal results reach extensions.
+
+### Expected merge conflict zones
+
+- Line counting, UTF-8 clipping and tail metadata in `truncate.ts`.
+
 ## 2026-12-18 - Classify the bytes returned by the read machine (senpi#8983)
 
 ### What changed

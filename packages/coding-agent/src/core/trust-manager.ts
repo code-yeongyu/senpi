@@ -47,12 +47,12 @@ type TrustFile = Record<string, boolean | null | undefined>;
  * worktree, the main checkout decides for it. Readers older than that skip a `null` and keep walking: they inherit as
  * before, and never fail on it.
  */
-function findNearestTrustEntry(data: TrustFile, cwd: string): ProjectTrustNearestEntry | null {
+function findNearestTrustEntry(data: Readonly<TrustFile>, cwd: string): ProjectTrustNearestEntry | null {
 	return nearestTrustEntryAt(data, projectTrustKey(cwd));
 }
 
 /** `findNearestTrustEntry` from a folder already keyed as the store keys it (`projectTrustKey`). */
-function nearestTrustEntryAt(data: TrustFile, key: string): ProjectTrustNearestEntry | null {
+function nearestTrustEntryAt(data: Readonly<TrustFile>, key: string): ProjectTrustNearestEntry | null {
 	let currentDir = key;
 	while (true) {
 		const value = data[currentDir];
@@ -121,15 +121,24 @@ export function getProjectTrustNoInheritOption(cwd: string): ProjectTrustOption 
 	};
 }
 
-function readTrustFile(path: string): TrustFile {
-	let text: string;
+function readTrustFile(path: string): string | undefined {
 	try {
-		text = readFileSync(path, "utf-8");
+		return readFileSync(path, "utf-8");
 	} catch (error) {
-		if (fsErrorCode(error) === "ENOENT") return {};
-		throw error;
+		return absentAsUndefined(error);
 	}
-	return parseTrustFile(path, text);
+}
+
+const MAX_CACHED_TRUST_CHARS = 256 * 1024;
+let lastDecoded: { readonly path: string; readonly text: string; readonly data: Readonly<TrustFile> } | undefined;
+
+// RPC constructs a new store per observation. Share only the last validated table across readers.
+// Every lookup still reads the file and resolves the current workspace, which may be a retargeted link.
+function decodeTrustFile(path: string, text: string): Readonly<TrustFile> {
+	if (lastDecoded?.path === path && lastDecoded.text === text) return lastDecoded.data;
+	const data = parseTrustFile(path, text);
+	lastDecoded = text.length <= MAX_CACHED_TRUST_CHARS ? { path, text, data } : undefined;
+	return data;
 }
 
 function parseTrustFile(path: string, text: string): TrustFile {
@@ -267,7 +276,7 @@ export class ProjectTrustStore {
 				try {
 					return {
 						revision,
-						entry: text === undefined ? null : nearestTrustEntryAt(parseTrustFile(this.trustPath, text), key),
+						entry: text === undefined ? null : nearestTrustEntryAt(decodeTrustFile(this.trustPath, text), key),
 					};
 				} catch (error) {
 					failure = error;
@@ -289,7 +298,8 @@ export class ProjectTrustStore {
 	}
 
 	getNearestEntry(cwd: string): ProjectTrustNearestEntry | null {
-		return findNearestTrustEntry(readTrustFile(this.trustPath), cwd);
+		const text = readTrustFile(this.trustPath);
+		return text === undefined ? null : findNearestTrustEntry(decodeTrustFile(this.trustPath, text), cwd);
 	}
 
 	async set(cwd: string, decision: ProjectTrustDecision): Promise<void> {
@@ -299,7 +309,9 @@ export class ProjectTrustStore {
 	async setMany(decisions: ProjectTrustUpdate[]): Promise<void> {
 		await withTrustFileWriteLock(this.trustPath, async () => {
 			const target = await trustWriteTarget(this.trustPath);
-			const data = readTrustFile(target);
+			// Keep pending edits private even if publication fails.
+			const text = readTrustFile(target);
+			const data: TrustFile = text === undefined ? {} : parseTrustFile(target, text);
 			for (const { path, decision } of decisions) {
 				const key = projectTrustKey(path);
 				if (decision === null) {

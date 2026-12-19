@@ -1,3 +1,115 @@
+## 2026-12-19 - Serialize overlapping opens on the same host (senpi#9005)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-retirement.ts` passes each host-local waiter the turn to acquire and verify the retirement lock after its predecessor releases it. Cancellation and timeout remove the waiter.
+
+### Why
+
+- An attach could exhaust the filesystem retry budget on its own host during a slow restore. The disk protocol still applies to every admission.
+
+### Why an extension could not handle it
+
+- The lock and marker rollback belong to `packages/coding-agent/src/core/session-retirement.ts` before extensions receive a live session.
+
+### Expected merge conflict zones
+
+- Keep the handoff in `packages/coding-agent/src/core/session-retirement.ts` paired with both lock release and failed acquisition.
+
+## 2026-12-19 - Retain command output across uneven reads (senpi#9001)
+
+### What changed
+
+- `packages/coding-agent/src/core/bash-executor.ts` writes the full normalized prefix at the first spill and finalizes successful and interrupted commands from the same tail.
+- `packages/coding-agent/src/core/bash-output-tail.ts` rotates text batches after a complete display window and detaches oversized chunks without losing UTF-16 code units.
+
+### Why
+
+- `packages/coding-agent/src/core/bash-executor.ts` discarded a whole preceding read when only part was too old. `packages/coding-agent/src/core/bash-output-tail.ts` retains enough text for the byte limit, final newline and overflow decision.
+
+### Why an extension could not handle it
+
+- Only `packages/coding-agent/src/core/bash-executor.ts` owns the decoded stream and its spill. A later hook cannot reconstruct discarded rows or feed `packages/coding-agent/src/core/bash-output-tail.ts` before eviction.
+
+### Expected merge conflict zones
+
+- Keep the first spill, decoder flush and cancellation in `packages/coding-agent/src/core/bash-executor.ts` aligned with the window in `packages/coding-agent/src/core/bash-output-tail.ts`.
+
+## 2026-12-18 - Decide queued work once after a cancelled retry (senpi#3900)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` checks abort and usage holds before starting a follow-up after retry cancellation. It starts with the queued input even when a compaction already removed the failed assistant message. The session records what actually follows each turn on its local end event.
+- `packages/coding-agent/src/core/stop-kept-person-input.ts` reports whether Stop has reserved a person's input for the next run.
+
+### Why
+
+- `packages/coding-agent/src/core/agent-session.ts` could settle early, replay the original request or dispatch after a full abort. The reservation in `packages/coding-agent/src/core/stop-kept-person-input.ts` distinguishes an explicit keep from input left in the queue until a future prompt.
+
+### Why an extension could not handle it
+
+- Only `packages/coding-agent/src/core/agent-session.ts` owns the retry wait and the decision to start or settle. Only `packages/coding-agent/src/core/stop-kept-person-input.ts` tracks when Stop releases a person's input.
+
+### Expected merge conflict zones
+
+- Preserve the abort generation check, tool barrier release and queued continuation in `packages/coding-agent/src/core/agent-session.ts`. Keep the reservation in `packages/coding-agent/src/core/stop-kept-person-input.ts` tied to live person input before the stopped run reaches idle.
+
+## 2026-12-18 - Expose individual preset fields for permission resolution (senpi#8991)
+
+### What changed
+
+- `packages/coding-agent/src/core/settings-manager.ts` reads the current raw permission preset for a single settings layer. Keep malformed values isolated and preserve full snapshot semantics.
+
+### Why
+
+- Resolving a preset for each state request previously copied the global and project rule tables.
+
+### Why an extension could not handle it
+
+- SettingsManager owns the live settings layers and their snapshot guarantees.
+
+### Expected merge conflict zones
+
+- SettingsManager accessors and permission mode projection.
+
+## 2026-12-18 - Reuse validation of a freshly read trust store (senpi#8990)
+
+### What changed
+
+- `packages/coding-agent/src/core/trust-manager.ts` reuses one bounded reader table when the full text and path match a fresh read. Writers parse a private table and readers resolve the current folder every time.
+- `packages/coding-agent/test/suite/regressions/issue-8986-repeated-trust-reads.test.ts` covers eviction, stable reads, a retargeted workspace, revocation, invalid input and failed publication.
+
+### Why
+
+- Polling session state revalidated every workspace decision even when the published file had identical contents.
+
+### Why an extension could not handle it
+
+- Only the store owns both the current file contents and the mutable writer boundary.
+
+### Expected merge conflict zones
+
+- Trust store reads, revision checks and atomic publication.
+
+## 2026-12-18 - Limit warm summary reads to the retained entries (senpi#8985)
+
+### What changed
+
+- `SessionManager.getBranch` accepts a warm anchor for the current leaf. It verifies the summarized prefix and latest compaction on the structural path before reading just the retained bodies.
+- Check the anchor again if the branch changes during page IO. Only a complete branch may supply the source for appending a compaction.
+
+### Why
+
+- Reading every paged line for a fit check made the cost of each idle turn depend on the size of the discarded transcript.
+
+### Why an extension could not handle it
+
+- The session manager owns the structural path, page reader, revision checks and cancellation. Extensions may only access resolved entries.
+
+### Expected merge conflict zones
+
+- `session-manager.ts` branch reads and compaction revision tracking.
+
 ## 2026-12-18 - Settle provider failures when a predicted retry never starts (senpi#8459)
 
 ### What changed

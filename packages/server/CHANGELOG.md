@@ -8,6 +8,46 @@
 
 ### Fixed
 
+## [2026.12.19-7] - 2026-12-19
+
+### Breaking Changes
+
+### Changed
+
+### Fixed
+
+## [2026.12.19-6] - 2026-12-19
+
+### Breaking Changes
+
+### Changed
+
+### Fixed
+
+## [2026.12.19-5] - 2026-12-19
+
+### Breaking Changes
+
+### Changed
+
+### Fixed
+
+## [2026.12.19-4] - 2026-12-19
+
+### Breaking Changes
+
+### Changed
+
+### Fixed
+
+## [2026.12.19-3] - 2026-12-19
+
+### Breaking Changes
+
+### Changed
+
+### Fixed
+
 ## [2026.12.19-2] - 2026-12-19
 
 ### Breaking Changes

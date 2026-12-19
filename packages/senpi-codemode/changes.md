@@ -1,5 +1,23 @@
 # senpi-codemode fork changes
 
+## 2026-12-19 - Keep queued eval cells reachable during kernel replacement (senpi#9006)
+
+### What changed
+
+- `packages/senpi-codemode/src/extension/kernel-replacement.ts` transfers one cell at a time and releases the replacement before callers resume after a start or failure.
+
+### Why
+
+- In `packages/senpi-codemode/src/extension/kernel-replacement.ts`, a start callback could miss a queued cancellation. A new cell or immediate retry could wait forever after the last transfer.
+
+### Why an extension could not handle it
+
+- Only `packages/senpi-codemode/src/extension/kernel-replacement.ts` holds the queue between interpreters.
+
+### Expected merge conflict zones
+
+- Keep the transfer loop and failed startup cleanup in `packages/senpi-codemode/src/extension/kernel-replacement.ts` aligned with the replacement promise.
+
 ## 2026-12-18 - The Python kernel requires Python 3.10+ (senpi#8868)
 
 ### What changed

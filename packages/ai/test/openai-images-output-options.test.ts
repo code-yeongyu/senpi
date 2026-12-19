@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { generateImages, type OpenAIImagesOptions } from "../src/api/openai-images.ts";
+import { generateImages, type OpenAIImagesOptions, parseOpenAIImageOutputOptions } from "../src/api/openai-images.ts";
 import type { ImageContent, ImageModel, ImagesContext } from "../src/types.ts";
 
 const mockState = vi.hoisted(() => {
@@ -61,6 +61,18 @@ describe("OpenAI images output options", () => {
 		});
 		mockState.generate.mockImplementation(response);
 		mockState.edit.mockImplementation(response);
+	});
+
+	it("lets API consumers preflight a masked edit before creating a request", () => {
+		expect(parseOpenAIImageOutputOptions({ hasMask: true, imageCount: 0 })).toEqual({
+			ok: false,
+			error: expect.stringMatching(/mask.*input image/i),
+		});
+		expect(parseOpenAIImageOutputOptions({ hasMask: true, imageCount: 1 })).toEqual({
+			ok: true,
+			outputFormat: "png",
+		});
+		noRequests();
 	});
 
 	it("keeps the default wire body free of the optional fields", async () => {

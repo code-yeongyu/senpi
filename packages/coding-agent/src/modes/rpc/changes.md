@@ -1,3 +1,22 @@
+## 2026-12-19 - Track restore and attach by durable identity (senpi#9005)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-context.ts` owns the per-host waiters.
+- `packages/coding-agent/src/modes/rpc/session-router-open.ts` supplies the host’s close grace period and the caller’s cancellation signal.
+
+### Why
+
+- A registry entry can become visible while `packages/coding-agent/src/modes/rpc/session-router-open.ts` still holds its retirement admission. The waiters in `packages/coding-agent/src/modes/rpc/session-router-context.ts` allow unrelated identities to continue.
+
+### Why an extension could not handle it
+
+- Only `packages/coding-agent/src/modes/rpc/session-router-context.ts` spans both the automatic restore and client request handled by `packages/coding-agent/src/modes/rpc/session-router-open.ts`.
+
+### Expected merge conflict zones
+
+- Keep host ownership in `packages/coding-agent/src/modes/rpc/session-router-context.ts` and the retirement lifecycle in `packages/coding-agent/src/modes/rpc/session-router-open.ts` aligned.
+
 ## 2026-12-18 - Keep the close owner through teardown in both RPC runtimes (senpi#8978)
 
 ### What changed

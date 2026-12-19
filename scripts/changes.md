@@ -1,3 +1,21 @@
+## 2026-12-18 - Classify the derived trust reader table (senpi#8990)
+
+### What changed
+
+- `scripts/realm-census.json` classifies `lastDecoded` as per-copy-safe.
+
+### Why
+
+- Each copy validates its own input and can independently recompute the table.
+
+### Why an extension could not handle it
+
+- The realm census tracks engine module state at build time.
+
+### Expected merge conflict zones
+
+- The trust store entries in the realm census.
+
 ## 2026-12-18 - Prepare portable Codemode output during package staging (senpi#8977)
 
 ### What changed

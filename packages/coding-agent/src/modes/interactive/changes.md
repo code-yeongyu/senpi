@@ -1,3 +1,41 @@
+## 2026-12-19 - Retry timed-out history reads in attached TUI (senpi#9007)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/attach-client.ts` adds `AttachRequestTimeoutError` and per-request `deadlineMs` and `AbortSignal` options on `AttachClient.request()` while keeping `requestDeadlineMs()` unchanged for mutation commands. Timed-out request ids are removed from `pending` immediately so late responses are dropped cleanly.
+- `packages/coding-agent/src/modes/interactive/attach.ts` retries timed-out idempotent `get_entries` history reads in `readHistory()` with capped exponential backoff (`1s` to `5s`), renders retry progress status, stays attached without duplicating `attach_session` or `subscribe_sessions`, and cancels immediately on `close()` or disconnect.
+
+### Why
+
+- On large sessions, a slow `get_entries` response crossing the 30-second acknowledgement deadline previously tore down the attached TUI and exited with code 1 (#8484).
+
+### Why an extension could not handle it
+
+- `AttachClient` and `AttachedTui` own the interactive `--attach` socket lifecycle and history pagination directly before extensions run.
+
+### Expected merge conflict zones
+
+- Keep `AttachRequestTimeoutError` handling in `packages/coding-agent/src/modes/interactive/attach.ts` aligned with `AttachClient.track()` timeout and abort cleanup in `packages/coding-agent/src/modes/interactive/attach-client.ts`.
+
+## 2026-12-19 - Render the Bash transcript once per dirty frame (senpi#9004)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/bash-execution.ts` builds each preview from a bounded suffix on render. Its public component keeps all normalized chunks for `getOutput()`.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` uses the view for live commands, replay and transcript rebuilding.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/components/bash-execution.ts` joined every row after each callback and could exceed the argument limit while appending a large block. `packages/coding-agent/src/modes/interactive/interactive-mode.ts` already has the session result for persistence.
+
+### Why an extension could not handle it
+
+- Only `packages/coding-agent/src/modes/interactive/interactive-mode.ts` chooses the built-in transcript. An extension cannot change when `packages/coding-agent/src/modes/interactive/components/bash-execution.ts` marks its children dirty.
+
+### Expected merge conflict zones
+
+- Keep the three constructor sites in `packages/coding-agent/src/modes/interactive/interactive-mode.ts` aligned with the view and public component in `packages/coding-agent/src/modes/interactive/components/bash-execution.ts`.
+
 ## 2026-12-18 - Settle dismissed dialogs and release their herdr blocks (senpi#6470)
 
 ### What changed

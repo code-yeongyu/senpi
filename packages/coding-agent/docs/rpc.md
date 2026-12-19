@@ -3658,6 +3658,9 @@ promise engine-enforced retirement.
 Retirement does not add a file-only session to the resident list.
 
 The store is `<agentDir>/retired-sessions/<durable-id>.json`, keyed by the transcript header.
+When an open overlaps another open of the same durable ID on this host, including a restart
+restore, it waits up to the host's close grace period for its turn. It then acquires the store lock
+and checks the marker for itself. Opens of different IDs proceed independently.
 Opening and retiring the same session share a lock. After a host exits, a successor can reclaim
 its lock as soon as it confirms the owner is gone. A live or unverifiable owner keeps the lock.
 If contention outlasts the bounded wait, the host returns `retirement_store_unavailable` with

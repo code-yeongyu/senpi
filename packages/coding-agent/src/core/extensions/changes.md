@@ -1,3 +1,21 @@
+## 2026-12-18 - Associate the continuation decision with its original turn (senpi#3900)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds an optional continuation result to the local `AgentEndEvent`. The host fills it before the next start or settlement.
+
+### Why
+
+- The retry prediction in `packages/coding-agent/src/core/extensions/types.ts` is made before a retry can be cancelled or refused. An older settlement notification can arrive during a new prompt.
+
+### Why an extension could not handle it
+
+- The session supplies the result on the event defined in `packages/coding-agent/src/core/extensions/types.ts`. Notification order alone cannot identify which input started a turn.
+
+### Expected merge conflict zones
+
+- Preserve the timing of the prediction and result in `packages/coding-agent/src/core/extensions/types.ts` when merging changes to abort attribution. This field is local to extensions.
+
 ## 2026-12-18 - Expose host shutdown on session_abort (senpi#8978)
 
 ### What changed
