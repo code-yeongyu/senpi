@@ -37,7 +37,6 @@ import {
 	type Component,
 	Container,
 	decodeKittyPrintable,
-	encodeProgramStatus,
 	fuzzyFilter,
 	getCapabilities,
 	hyperlink,
@@ -1231,8 +1230,6 @@ export class InteractiveMode {
 	private hookStatusRevealTimeoutId: NodeJS.Timeout | undefined = undefined;
 	private activeToolTerminalTitle: string | undefined = undefined;
 	private extensionTerminalTitle: string | undefined = undefined;
-	/** The OSC 7501 report last written while a status is active; undefined once cleared. */
-	private programStatusSequence: string | undefined = undefined;
 	private programStatusClosed = false;
 	private programResume: ProgramResumeReporter | undefined;
 
@@ -1833,6 +1830,7 @@ export class InteractiveMode {
 				this.runtimeHost?.session?.settingsManager?.getFullscreenWheelScrollLines?.() ?? "auto",
 			mouse: this.terminalMouseMode !== "off",
 		});
+		nextUi.takeProgramStatusFrom(previousUi);
 		nextUi.setClearOnShrink(clearOnShrink);
 		nextUi.onDebug = onDebug;
 		if (nextUi instanceof TuiMainScreen && this.mainScreenRenderState) {
@@ -2112,12 +2110,7 @@ export class InteractiveMode {
 	}
 
 	private setProgramStatus(status: ProgramStatus | undefined): void {
-		if (this.programStatusClosed) return;
-		const sequence = encodeProgramStatus(status, APP_COMMAND);
-		if (status === undefined ? this.programStatusSequence === undefined : sequence === this.programStatusSequence)
-			return;
-		this.programStatusSequence = status === undefined ? undefined : sequence;
-		if (process.stdout.isTTY) this.ui.terminal.write(sequence);
+		if (!this.programStatusClosed && process.stdout.isTTY) this.ui.setProgramStatus(status, APP_COMMAND);
 	}
 
 	/**
@@ -11282,7 +11275,7 @@ export class InteractiveMode {
 		if (this.settingsManager.getShowTerminalProgress()) {
 			this.ui.terminal.setProgress(false);
 		}
-		// The terminal drops working/blocked records only when the process exits; clear before handing it back.
+		// Clear the report before handing the terminal back, including states that survive a new prompt.
 		this.setProgramStatus(undefined);
 		this.programStatusClosed = true;
 		this.clearStatusIndicator();

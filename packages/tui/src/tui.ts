@@ -14,6 +14,7 @@ import {
 	parseKittyGraphicsProbeResponse,
 } from "./kitty-graphics-probe.ts";
 import { isMultiplexerSession, useLegacyMuxRender, viewportRenderEnabled } from "./mux.ts";
+import { encodeProgramStatus, type ProgramStatus } from "./program-status.ts";
 import { deferLineSources } from "./selection-source.ts";
 import { type Terminal, terminalTitleSequence } from "./terminal.ts";
 import {
@@ -1140,6 +1141,8 @@ export function isViewportTUI(tui: TUI): tui is ViewportTUI {
 	return (tui as Partial<ViewportTUI>)[VIEWPORT_TUI] === true;
 }
 
+const OSC133_PROMPT_START = /\x1b\]133;A(?:\x07|\x1b\\)/;
+
 export abstract class TuiBase extends Container {
 	abstract readonly mode: TuiMode;
 	public terminal: Terminal;
@@ -1195,6 +1198,7 @@ export abstract class TuiBase extends Container {
 	#lastCursorVisibility: boolean | undefined;
 	/** Column the cursor sequence last moved the terminal cursor to; undefined once anything else may have moved it. */
 	#hardwareCursorCol: number | undefined;
+	#programStatus: { sequence: string; transient: boolean } | undefined;
 	/** Title this TUI last wrote while started; undefined before that and after a stop, when another program may set one. */
 	#title: string | undefined;
 	/** Title the next render writes (see `setTitle`). */
@@ -2010,6 +2014,31 @@ export abstract class TuiBase extends Container {
 		}
 		this.#pendingTitle = title === this.#title ? undefined : title;
 		if (this.#pendingTitle !== undefined) this.requestRender();
+	}
+
+	/** Write an OSC 7501 state change immediately; retain only the sanitized report. */
+	setProgramStatus(status: ProgramStatus | undefined, app?: string): void {
+		if (!status && !this.#programStatus) return;
+		const sequence = encodeProgramStatus(status, app);
+		if (sequence === this.#programStatus?.sequence) return;
+		this.terminal.write(sequence);
+		this.#programStatus = status
+			? { sequence, transient: status.state === "working" || status.state === "blocked" }
+			: undefined;
+	}
+
+	/** A renderer switch in the same session keeps the terminal's status without publishing it twice. */
+	takeProgramStatusFrom(previous: TuiBase): void {
+		if (previous.terminal !== this.terminal || previous === this) return;
+		this.#programStatus = previous.#programStatus;
+		previous.#programStatus = undefined;
+	}
+
+	/** OSC 133 A clears working and blocked. Restore once after the last prompt actually written, not per row. */
+	protected frameReports(buffer: string): string {
+		const status = this.#programStatus;
+		const restore = status?.transient && OSC133_PROMPT_START.test(buffer) ? status.sequence : "";
+		return restore + this.takePendingTitle();
 	}
 
 	/** The pending title as OSC 0 for the frame being written, counted as written from here on; "" when none is pending. */
@@ -3973,7 +4002,9 @@ export abstract class TuiBase extends Container {
 		this.hardwareCursorRow = hardwareCursorRow;
 		// The rows this frame wrote left the cursor after the last of them.
 		this.#hardwareCursorCol = undefined;
-		return buffer + this.buildHardwareCursorSequence(cursorPos, totalLines) + this.takePendingTitle() + TUI.FRAME_END;
+		return (
+			buffer + this.buildHardwareCursorSequence(cursorPos, totalLines) + this.frameReports(buffer) + TUI.FRAME_END
+		);
 	}
 
 	private positionHardwareCursor(cursorPos: { row: number; col: number } | null, totalLines: number): void {
