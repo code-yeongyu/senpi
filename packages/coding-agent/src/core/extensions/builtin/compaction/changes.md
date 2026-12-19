@@ -1,3 +1,22 @@
+## 2026-12-18 - Use one branch read for warm summary admission (senpi#8985)
+
+### What changed
+
+- Store the original warm anchor on the job and assess validity and fit together. Ineligible turns avoid the read.
+- Preserve exact projection for edits, refusals and recovery. Keep the complete branch when the provider's byte budget needs earlier reply-language evidence or a host lacks range reads.
+
+### Why
+
+- Separate reads for admission and validity loaded the same bodies twice. A summary finishing during validation also needs a consistent snapshot of its job state.
+
+### Why an extension could not handle it
+
+- The built-in compaction extension owns job selection and admission. Its host must select the retained range before resolving the bodies.
+
+### Expected merge conflict zones
+
+- `index.ts` idle decisions, `speculative-job.ts`, `warm-candidate.ts` and `rejected-recovery.ts`.
+
 ## 2026-12-18 - Apply a warm summary once when the session settles (senpi#5510)
 
 ### What changed

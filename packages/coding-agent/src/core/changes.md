@@ -1,3 +1,59 @@
+## 2026-12-18 - Expose individual preset fields for permission resolution (senpi#8991)
+
+### What changed
+
+- `packages/coding-agent/src/core/settings-manager.ts` reads the current raw permission preset for a single settings layer. Keep malformed values isolated and preserve full snapshot semantics.
+
+### Why
+
+- Resolving a preset for each state request previously copied the global and project rule tables.
+
+### Why an extension could not handle it
+
+- SettingsManager owns the live settings layers and their snapshot guarantees.
+
+### Expected merge conflict zones
+
+- SettingsManager accessors and permission mode projection.
+
+## 2026-12-18 - Reuse validation of a freshly read trust store (senpi#8990)
+
+### What changed
+
+- `packages/coding-agent/src/core/trust-manager.ts` reuses one bounded reader table when the full text and path match a fresh read. Writers parse a private table and readers resolve the current folder every time.
+- `packages/coding-agent/test/suite/regressions/issue-8986-repeated-trust-reads.test.ts` covers eviction, stable reads, a retargeted workspace, revocation, invalid input and failed publication.
+
+### Why
+
+- Polling session state revalidated every workspace decision even when the published file had identical contents.
+
+### Why an extension could not handle it
+
+- Only the store owns both the current file contents and the mutable writer boundary.
+
+### Expected merge conflict zones
+
+- Trust store reads, revision checks and atomic publication.
+
+## 2026-12-18 - Limit warm summary reads to the retained entries (senpi#8985)
+
+### What changed
+
+- `SessionManager.getBranch` accepts a warm anchor for the current leaf. It verifies the summarized prefix and latest compaction on the structural path before reading just the retained bodies.
+- Check the anchor again if the branch changes during page IO. Only a complete branch may supply the source for appending a compaction.
+
+### Why
+
+- Reading every paged line for a fit check made the cost of each idle turn depend on the size of the discarded transcript.
+
+### Why an extension could not handle it
+
+- The session manager owns the structural path, page reader, revision checks and cancellation. Extensions may only access resolved entries.
+
+### Expected merge conflict zones
+
+- `session-manager.ts` branch reads and compaction revision tracking.
+
 ## 2026-12-18 - Settle provider failures when a predicted retry never starts (senpi#8459)
 
 ### What changed

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.19-4] - 2026-12-19
 
 ### Breaking Changes
 
@@ -9,6 +9,10 @@
 ### Changed
 
 ### Fixed
+
+- Reduced end-of-turn delays on long sessions when a speculative compaction summary is ready. ([#8985](https://github.com/code-yeongyu/senpi/pull/8985))
+- Reduced the cost of repeated session state requests for large trust stores while checking the current file on every read. ([#8990](https://github.com/code-yeongyu/senpi/pull/8990))
+- Reduced the cost of polling session state when permission settings contain many rules. ([#8991](https://github.com/code-yeongyu/senpi/pull/8991))
 
 ### Removed
 
