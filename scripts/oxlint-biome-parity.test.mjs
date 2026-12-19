@@ -22,6 +22,13 @@ describe("the parity fixture tree", () => {
 	});
 });
 
+it("rejects attempts to regenerate the historical verdicts", () => {
+	const result = spawnSync(process.execPath, [join(root, "scripts/oxlint-biome-parity.mjs"), "--update"], { encoding: "utf8" });
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /historical parity verdicts are read-only/);
+	assert.deepEqual(JSON.parse(readFileSync(verdictsPath, "utf8")), verdicts);
+});
+
 describe("rules ported to oxlint flag exactly what Biome 2.5.14 flags", () => {
 	it("records a Biome verdict for every ported rule", () => {
 		assert.equal(verdicts.biome, "@biomejs/biome@2.5.14");
