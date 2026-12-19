@@ -15,6 +15,7 @@
 	"scripts": {
 		"clean": "shx rm -rf dist && node scripts/run-workspaces.mjs --if-present clean",
 		"build": "node scripts/build-all.mjs",
+		"build:offline": "node scripts/run-workspaces.mjs --workspace packages/ai check:model-data && node scripts/build-all.mjs",
 		"build:npm": "node scripts/build-all.mjs --pm npm",
 		"build:bun": "node scripts/build-all.mjs --pm bun",
 		"build:pnpm": "node scripts/build-all.mjs --pm pnpm",
