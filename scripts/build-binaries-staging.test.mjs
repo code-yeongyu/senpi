@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { it } from "node:test";
 
 const PTY = "native/prebuilds/darwin-arm64/senpi_pty.darwin-arm64.node";
@@ -43,7 +43,9 @@ function stage({ artifactPty, artifactGrep = "ci-built grep addon" }) {
 	file("packages/senpi-codemode/index.js", "module.exports = require('payload');");
 	file("node_modules/payload/package.json", JSON.stringify({ name: "payload", version: "1.0.0" }));
 	file("node_modules/payload/index.js", "module.exports = 'loaded payload';");
-	for (const script of ["copy-codemode-sidecar.mjs", "copy-native-pty-prebuilds.mjs", "native-prebuild-key.mjs", "native-prebuild-targets.json"]) {
+	const esbuild = dirname(createRequire(import.meta.url).resolve("esbuild/package.json"));
+	symlinkSync(esbuild, join(root, "node_modules/esbuild"), "junction");
+	for (const script of ["copy-codemode-sidecar.mjs", "prepare-codemode-judge.mjs", "copy-native-pty-prebuilds.mjs", "native-prebuild-key.mjs", "native-prebuild-targets.json"]) {
 		file(`scripts/${script}`, readFileSync(resolve("scripts", script)));
 	}
 	// The copier's real inputs from the checkout: the loader's table and the table it spreads in (senpi#7657).
