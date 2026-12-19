@@ -2222,7 +2222,7 @@
     "x-stainless-package-version": "0.127.0",
     "x-stainless-retry-count": "0",
     "x-stainless-runtime": "node",
-    "x-stainless-runtime-version": "v26.3.0",
+    "x-stainless-runtime-version": "v26.12.1",
     "x-stainless-timeout": "600"
    },
    {
@@ -2242,7 +2242,7 @@
     "x-stainless-package-version": "0.127.0",
     "x-stainless-retry-count": "0",
     "x-stainless-runtime": "node",
-    "x-stainless-runtime-version": "v26.3.0",
+    "x-stainless-runtime-version": "v26.12.1",
     "x-stainless-timeout": "600"
    }
   ],
