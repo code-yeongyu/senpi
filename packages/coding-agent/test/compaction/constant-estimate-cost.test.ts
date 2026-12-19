@@ -48,14 +48,17 @@ describe("constant-time base token estimates (senpi#8979)", () => {
 		expect(estimateTokens(message)).toBe(0);
 	});
 
-	it("keeps the CJK wire correction for content and metadata when the base estimate needs neither scan", () => {
+	it("keeps the CJK wire correction for content and ignores non-wire details when the base estimate needs no scan", () => {
 		const details = { note: "漢字" };
 		const message: UserMessage = { role: "user", content: "한글", details, timestamp: 1 };
 		expect(estimateTokens(message)).toBe(1);
-		expect(estimateTotalTokens([message])).toBe(3);
-		details.note = "ab";
+		expect(estimateTotalTokens([message])).toBe(2);
+		details.note = "한글".repeat(100);
 		expect(estimateTokens(message)).toBe(1);
 		expect(estimateTotalTokens([message])).toBe(2);
+		message.content = "한글漢字";
+		expect(estimateTokens(message)).toBe(1);
+		expect(estimateTotalTokens([message])).toBe(3);
 	});
 
 	it("preserves the UTF-16 length rule and weighted runs on transient and circular messages", () => {
