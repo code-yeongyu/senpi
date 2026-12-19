@@ -23,6 +23,8 @@ export type PermissionPresetLayer = "default" | "global" | "project" | "cli";
 export interface ActivePermissionPreset {
 	readonly name: PermissionPresetName;
 	readonly layer: PermissionPresetLayer;
+	/** True when this session follows a parent's mode rather than the operator naming one (omo#13119). */
+	readonly followed?: boolean;
 }
 
 /** User reply to a permission request */
