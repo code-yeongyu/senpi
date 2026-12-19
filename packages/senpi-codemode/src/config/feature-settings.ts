@@ -78,11 +78,10 @@ export function currentJsIsolationHost(
 /**
  * Without a setting, a POSIX host whose executable is bun runs the kernel in its own process: a Bun 1.4.4 Worker thread
  * can corrupt the JavaScriptCore heap and take the whole host down with it (SIGBUS/SIGTRAP on macOS, the open upstream
- * class behind omo#12369), and a kernel process cannot. A Node.js host keeps the worker thread, and so does a compiled
- * binary: its executable cannot run process-entry.js, so process mode there needs a bun or node on PATH, which only an
- * explicit setting asks for. A Windows bun host keeps the worker thread too: the crash evidence is macOS, and the
- * process kernel's Windows channel (no libc, cell output shares the frame channel) has no CI coverage, so there the
- * mode stays opt-in.
+ * class behind omo#12369), and a kernel process cannot. Node.js and compiled hosts keep the worker default even
+ * though a compiled Bun host can run the kernel subprocess itself. A Windows bun host keeps the worker thread too:
+ * the crash evidence is macOS, and the process kernel's Windows channel (no libc, cell output shares the frame
+ * channel) has no CI coverage, so there the mode stays opt-in.
  */
 export function defaultJsIsolation(host: JsIsolationHost): JsIsolation {
 	return host.executable === "bun" && host.platform !== "win32" ? "process" : "worker";

@@ -77,9 +77,8 @@ names the crash. Without a setting, the default follows the host's executable:
   `SIGBUS` or `SIGTRAP` (open upstream class; the symptom behind omo#12369),
   and a kernel in its own process cannot.
 - A Node.js host and a compiled binary (the desktop engine) default to
-  `"worker"`. A compiled executable cannot run the kernel child itself, so
-  process mode there needs a `bun` or `node` on `PATH`, which only an explicit
-  setting asks for.
+  `"worker"`. An engine that withholds engine-only environment variables
+  always uses `"process"`, regardless of the setting.
 - A Windows bun host also defaults to `"worker"`: the crash evidence is
   macOS, and the process kernel's Windows channel is not covered by CI, so
   there the mode stays opt-in.
@@ -107,9 +106,9 @@ debugger access while debugging the kernel.
 
 How it works:
 
-- **Runtime.** The child runs on the host's own runtime: bun when senpi runs on
-  Bun, node otherwise. A compiled binary whose executable is neither falls back to
-  `bun` or `node` on `PATH`, preferring the host's kind. The badge names the
+- **Runtime.** Standalone Bun and Node.js hosts run the child with their own
+  executable. A compiled Bun host tries `bun` and then `node` on `PATH`. If
+  neither is installed, it runs the child with its embedded Bun. The badge names the
   runtime that actually runs the child, for example `js (bun 1.4.x, process)`.
 - **Frames.** The host writes a random token as the child's first line on fd 0,
   and every frame the child sends carries it. The host parses only lines that
