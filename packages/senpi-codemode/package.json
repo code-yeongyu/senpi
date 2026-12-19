@@ -36,7 +36,7 @@
 		"@babel/parser": "8.1.8",
 		"@earendil-works/pi-ai": "^2026.12.19-7",
 		"@earendil-works/pi-realm-registry": "^2026.12.19-7",
-		"quickjs-wasi": "3.10.0",
+		"quickjs-wasi": "3.6.2",
 		"typebox": "1.4.10"
 	},
 	"peerDependencies": {
