@@ -45,16 +45,32 @@ async function flushAutocomplete(): Promise<void> {
 const EXPLICIT_NEWLINE = "\x1b[13;2u";
 
 describe("Editor cursor rendering", () => {
-	it("does not draw a fake cursor when the hardware cursor is visible", () => {
-		const tui = new TuiMainScreen(new VirtualTerminal(80, 24), true);
-		const editor = new Editor(tui, defaultEditorTheme);
-		editor.focused = true;
-		editor.setText("한글");
+	it("marks every cursor position without drawing a fake cursor when the hardware cursor is visible", () => {
+		// End of text, inside text (#6890: the marker went missing there), and start of text.
+		const cases: ReadonlyArray<readonly [string, number]> = [
+			["한글", 0],
+			["한글", 1],
+			["alpha beta gamma", 6],
+			["alpha beta gamma", 16],
+		];
+		for (const [text, leftPresses] of cases) {
+			const tui = new TuiMainScreen(new VirtualTerminal(80, 24), true);
+			const editor = new Editor(tui, defaultEditorTheme);
+			editor.focused = true;
+			editor.setText(text);
+			for (let press = 0; press < leftPresses; press++) editor.handleInput("\x1b[D");
 
-		const rendered = editor.render(80).join("\n");
+			const rendered = editor.render(80).join("\n");
+			const markerIndex = rendered.indexOf(CURSOR_MARKER);
+			const label = `${text} after ${leftPresses} left presses`;
 
-		assert.ok(rendered.includes(CURSOR_MARKER));
-		assert.doesNotMatch(rendered, /\x1b\[7m/);
+			assert.notStrictEqual(markerIndex, -1, label);
+			assert.ok(
+				stripVTControlCharacters(rendered.slice(0, markerIndex)).endsWith(text.slice(0, text.length - leftPresses)),
+				label,
+			);
+			assert.doesNotMatch(rendered, /\x1b\[7m/, label);
+		}
 	});
 });
 
