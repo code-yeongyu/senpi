@@ -3,6 +3,7 @@ import { type BedrockOptions, stream as streamBedrock } from "../src/api/bedrock
 import { getModel, normalizeContext } from "../src/compat.ts";
 import type { AssistantMessage, Context, Model } from "../src/types.ts";
 import { hasBedrockCredentials } from "./bedrock-utils.ts";
+import { catalogModel } from "./catalog-model.ts";
 
 interface BedrockThinkingPayload {
 	messages?: Array<{ role?: string; content?: Array<Record<string, unknown>> }>;
@@ -180,13 +181,31 @@ describe("Bedrock thinking payload", () => {
 		expect(payload.additionalModelRequestFields?.anthropic_beta).toBeUndefined();
 	});
 
-	it("omits standalone same-model reasoning replay when thinking is off", async () => {
-		const model = getModel("amazon-bedrock", "global.anthropic.claude-opus-4-6-v1");
+	const opus = getModel("amazon-bedrock", "global.anthropic.claude-opus-4-6-v1");
+	const profile = {
+		...opus,
+		id: "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/my-profile",
+		name: "prod_claude_sonnet_4_5",
+	};
+	const nova = catalogModel("amazon-bedrock", "bedrock-converse-stream", (m) => m.id.startsWith("amazon.nova-pro"));
+	const withReasoning = [{ text: "prior Bedrock reasoning" }, { text: "previous answer" }];
+	it.each([
+		{ model: opus, expected: [{ text: "previous answer" }] },
+		{ model: profile, expected: [{ text: "previous answer" }] },
+		{ model: { ...profile, name: "ClaudeSonnet45" }, expected: [{ text: "previous answer" }] },
+		{ model: { ...profile, name: "Anthropic Claude (Sonnet 4.5)" }, expected: [{ text: "previous answer" }] },
+		{ model: { ...profile, name: "Claude: Sonnet 4.5" }, expected: [{ text: "previous answer" }] },
+		{ model: { ...profile, upstreamModelId: nova.id }, expected: withReasoning },
+		{ model: { ...nova, id: profile.id }, expected: withReasoning },
+		{ model: { ...nova, id: profile.id, name: "production" }, expected: withReasoning },
+		{ model: { ...nova, id: profile.id, name: "Nova Pro (Claude Code compatible)" }, expected: withReasoning },
+		{ model: { ...nova, id: profile.id, name: "NotClaudeSonnet" }, expected: withReasoning },
+	])("replays history with thinking off for $model.name ($model.upstreamModelId)", async ({ model, expected }) => {
 		const previousAssistant: AssistantMessage = {
 			role: "assistant",
 			api: "bedrock-converse-stream",
 			provider: "amazon-bedrock",
-			model: model.id,
+			model: opus.id,
 			content: [
 				{
 					type: "thinking",
@@ -216,6 +235,7 @@ describe("Bedrock thinking payload", () => {
 
 		const assistantMessage = payload.messages?.find((message) => message.role === "assistant");
 		expect(JSON.stringify(assistantMessage?.content)).not.toContain("reasoningContent");
+		expect(assistantMessage?.content).toEqual(expected);
 	});
 });
 

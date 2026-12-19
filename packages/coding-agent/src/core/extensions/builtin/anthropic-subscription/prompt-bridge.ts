@@ -1,4 +1,4 @@
-import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
 import { replayHistoryImages } from "./cold-seed-images.ts";
 import { appendSdkContentBlocks, neutralizeToolResultText } from "./content-blocks.ts";
 import type { PromptCacheTtl } from "./prompt-cache-ttl.ts";
@@ -8,10 +8,14 @@ import { mapPiToolNameToSdk } from "./tools.ts";
 export { mapPiToolNameToSdk } from "./tools.ts";
 
 function contentToText(
-	content: AssistantMessage["content"],
+	message: AssistantMessage,
+	model: Model<Api> | undefined,
 	customToolNameToSdk?: ReadonlyMap<string, string>,
 ): string {
-	return content
+	const sameModel =
+		model && message.provider === model.provider && message.api === model.api && message.model === model.id;
+	return message.content
+		.filter((block) => block.type !== "thinking" || sameModel)
 		.map((block) => {
 			if (block.type === "text") return block.text;
 			if (block.type === "thinking") return block.thinking;
@@ -53,6 +57,8 @@ export const CONTINUE_TURN_INSTRUCTION =
 	'The above is the conversation history so far, provided as context. There is no new user message: the last entries are results of tool calls you made in your current turn, not anything the user sent. Continue that turn as the assistant. Never emit "USER:" or "ASSISTANT:" labels or continue the transcript.';
 
 export type PromptBlockOptions = {
+	/** Flat history bypasses the native message transform. Only replay thinking from this model. */
+	model?: Model<Api>;
 	/**
 	 * Mark the last history text block as a prompt-cache breakpoint with this lifetime. History only grows by
 	 * appending, so the next rebuilt prompt starts with the same bytes up to here and reads them from cache
@@ -108,9 +114,10 @@ export function buildPromptBlocks(
 				continue;
 			}
 			if (message.role === "assistant") {
+				const text = contentToText(message, options.model, customToolNameToSdk);
+				if (text.length === 0) continue;
 				pushPrefix("ASSISTANT:");
-				const text = contentToText(message.content, customToolNameToSdk);
-				if (text.length > 0) pushText(text);
+				pushText(text);
 				continue;
 			}
 			if (message.role === "configurationUpdate" || message.role === "system") continue;
