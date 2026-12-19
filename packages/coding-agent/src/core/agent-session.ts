@@ -305,6 +305,7 @@ import {
 import { emitSessionShutdownEvent } from "./extensions/runner.ts";
 import { combinedToolCallSignal } from "./extensions/tool-call-signal.ts";
 import type {
+	AgentEndEvent,
 	ApplyCompactionOptions,
 	ApplyCompactionResult,
 	CompactionReason,
@@ -2042,6 +2043,9 @@ export class AgentSession {
 	/** Resolved when a person's input moves on while this settle's agent_settled handlers still run (omo#11419). */
 	private _settledHandlersYield: PromiseWithResolvers<void> | undefined;
 	private _suppressQueuedContinuationAfterUserAbort = false;
+	private _resumeQueueAfterAbort = false;
+	/** A detached settlement handler can observe a later start. Keep the decision with its own end (#3900). */
+	private _pendingAgentEnd: { event: AgentEndEvent; retry: boolean } | undefined;
 	private _userAbortGeneration = 0;
 	/** Set when clearQueue({ abortWillFollow: true }) drains queues immediately before abort(). */
 	private _hadClearedQueuedMessages = false;
@@ -3944,6 +3948,16 @@ export class AgentSession {
 			return;
 		}
 		this._isAgentRunActive = false;
+		const kept = (this._resumeQueueAfterAbort && this._canRunKeptQueue()) || this._stopKeptPersonInput.hasKeptInput;
+		this._resumeQueueAfterAbort = false;
+		if (this._pendingAgentEnd) {
+			this._pendingAgentEnd.event.continuation = kept
+				? "queued"
+				: this._requiredCompactionAdmissionError
+					? "required-compaction"
+					: "settled";
+			this._pendingAgentEnd = undefined;
+		}
 		const toolCallWork = this._extensionRunner.takeRunToolCallWork();
 		// The run is over, so the turn a barrier was armed for is too. agent_end keeps it across an
 		// expected retry; a retry that is cancelled or declined settles here without another agent_end.
@@ -4813,6 +4827,7 @@ export class AgentSession {
 		// Check auto-retry and auto-compaction after agent completes.
 		let launchedContinuation = false;
 		let retryContinuationBlocked = false;
+		let retryCancelled = false;
 		let retryExhaustionAllowsQueuedContinuation = false;
 		let retryableFailureAwaitingDrain: AssistantMessage | undefined;
 		let allowsPostCompactionUsageExemptContinuation = false;
@@ -4830,7 +4845,7 @@ export class AgentSession {
 			event.type === "agent_end" &&
 			!userAbortSuppressedQueuedContinuation &&
 			this._deadlineTracker.current !== undefined;
-		const allowsQueuedContinuation =
+		let allowsQueuedContinuation =
 			event.type === "agent_end" && !userAbortSuppressedQueuedContinuation
 				? deadlineStopReleasesQueue || this._agentEndAllowsQueuedContinuation(event.messages)
 				: false;
@@ -5018,7 +5033,12 @@ export class AgentSession {
 			}
 			this._resolveRetry();
 			retryContinuationBlocked ||= retryOutcome === "blocked";
-			if (!retryContinuationBlocked && !userAbortSuppressedQueuedContinuation) {
+			if (retryOutcome === "cancelled") {
+				// Recovery may already have succeeded. Submit that queue to the same abort and hold
+				// checks below as any other follow-up, even after an accepted compaction (#3900).
+				retryCancelled = true;
+				allowsQueuedContinuation ||= compactedBeforeRetry;
+			} else if (!retryContinuationBlocked && !userAbortSuppressedQueuedContinuation) {
 				if (compactedBeforeRetry && this.agent.hasQueuedMessages()) {
 					// Accepted recovery supersedes the stored admission rejection: the
 					// queued continuation is about to run, so the originating prompt must
@@ -5111,8 +5131,9 @@ export class AgentSession {
 				// A scheduled continuation owns the queue now; the stored admission
 				// rejection from a superseded required compaction must not surface.
 				this._requiredCompactionAdmissionError = undefined;
-				// The stopped run's transcript ends on its aborted response: the queued input starts the turn itself.
-				if (deadlineStopReleasesQueue) this._continueWithQueuedInput = true;
+				// A cancelled retry may have removed the failed assistant. Start with the queue,
+				// since continuing from that transcript would send the original request again.
+				if (deadlineStopReleasesQueue || retryCancelled) this._continueWithQueuedInput = true;
 				this._scheduleContinuationAfterCurrentEvent();
 				launchedContinuation = true;
 			}
@@ -5452,6 +5473,10 @@ export class AgentSession {
 	private async _emitExtensionEvent(event: AgentEvent, agentEndWillRetry = false): Promise<void> {
 		if (event.type === "agent_start") {
 			this._turnIndex = 0;
+			if (this._pendingAgentEnd) {
+				this._pendingAgentEnd.event.continuation = this._pendingAgentEnd.retry ? "retry" : "queued";
+				this._pendingAgentEnd = undefined;
+			}
 			await this._extensionRunner.emit({ type: "agent_start" });
 		} else if (event.type === "agent_end") {
 			const extensionEvent = this._abortProvenance.beginAgentEnd(
@@ -5459,6 +5484,7 @@ export class AgentSession {
 				agentEndWillRetry,
 				this._findLastAssistantInMessages(event.messages)?.stopReason === "aborted",
 			);
+			this._pendingAgentEnd = { event: extensionEvent, retry: false };
 			try {
 				const guardStartLeafId = this.sessionManager.getLeafId();
 				await this._extensionRunner.emit(extensionEvent);
@@ -10596,8 +10622,10 @@ export class AgentSession {
 		this.abortSessionTitleGeneration();
 		if (hasPendingTriggerTurnAdmission) this._recordUserAbort();
 		if (this._isBeforeSettle) this._abortDuringBeforeSettle = true;
-		await this._abortActiveAgentAndRetry(cause ? "system" : "user");
 		const resumesQueue = keepQueued && (wasMidRun || hadRetryBackoff);
+		// Settlement can run inside the abort, before the idle callback below is attached.
+		this._resumeQueueAfterAbort ||= resumesQueue;
+		await this._abortActiveAgentAndRetry(cause ? "system" : "user");
 		const releaseStranded = () => {
 			if (resumesQueue && this._canRunKeptQueue()) this._runKeptQueue();
 			else this._releaseQueuedDeliveries(this._queuedDeliveryTickets(), "aborted");
@@ -13757,7 +13785,10 @@ export class AgentSession {
 	): Promise<void> {
 		await runBoundedRetryContinuation({
 			continueRun: async () => {
-				if (keepsTurnOrigin) noteTurnContinuation(this.sessionManager);
+				if (keepsTurnOrigin) {
+					noteTurnContinuation(this.sessionManager);
+					if (this._pendingAgentEnd) this._pendingAgentEnd.retry = true;
+				}
 				if (this._continueWithQueuedInput) {
 					// Joined input of a start that never ran: the transcript tail may be anything, even empty.
 					this._continueWithQueuedInput = false;
@@ -15839,7 +15870,10 @@ export class AgentSession {
 				this._retryAttempt = 0;
 				this._resetHintTierState();
 				this._retryAbortController = undefined;
-				await this._emitAgentSettled();
+				// A queued follow-up starts its own turn. Drop the retry's tool barrier, but
+				// leave settlement to the queue decision after the abort generation is checked.
+				if (this.agent.hasQueuedMessages()) this._toolBarrier.clear();
+				else await this._emitAgentSettled();
 				this._emit({
 					type: "auto_retry_end",
 					success: false,
