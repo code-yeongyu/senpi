@@ -28,6 +28,8 @@ export type AccessResult = { readonly access: string } | { readonly error: strin
 export interface PollAccount {
 	readonly provider: UsageProvider;
 	readonly account: string;
+	/** The token comes from the process environment, so `/login` cannot replace it (senpi#8540). */
+	readonly fromEnv?: true;
 	access(signal: AbortSignal): Promise<AccessResult>;
 }
 
@@ -40,6 +42,8 @@ export interface AccountSources {
 }
 
 export const SIGN_IN_NEEDED = "auth stale - run /login";
+/** A refused env token: only a different `CLAUDE_CODE_OAUTH_TOKEN` can change the answer, not `/login`. */
+export const ENV_TOKEN_REFUSED = "limits unavailable for this token";
 
 export async function listPollAccounts(sources: AccountSources): Promise<PollAccount[]> {
 	const [claude, chatgpt] = await Promise.all([
@@ -57,6 +61,7 @@ function claudeAccounts(stored: Credential | undefined, sources: AccountSources)
 				{
 					provider: "anthropic-subscription",
 					account: slot.name,
+					fromEnv: true,
 					async access() {
 						const token = envSlotToken(sources.env, slot.name);
 						return token === undefined ? undefined : { access: token };
