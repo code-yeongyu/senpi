@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { JavaScriptKernel } from "../src/kernels/js/context-manager.ts";
@@ -324,6 +324,32 @@ describe("JavaScriptKernel process isolation", () => {
 		},
 		30_000,
 	);
+
+	// senpi#9042: a fake execPath cannot exercise Bun's embedded entry or a real child re-entering the binary.
+	it("a compiled host runs JS without a system runtime and still prefers the user's Bun", async () => {
+		const root = await trackedTempRoot("senpi-js-compiled-");
+		const host = join(root, process.platform === "win32" ? "omo.exe" : "omo");
+		const scope = join(root, "node_modules", "@code-yeongyu");
+		mkdirSync(scope, { recursive: true });
+		symlinkSync(dirname(import.meta.dirname), join(scope, "senpi-codemode"), "junction");
+		const fixture = join(import.meta.dirname, "fixtures", "compiled-process-host.ts");
+		const bun = productChild();
+		execFileSync(bun, ["build", "--compile", fixture, "--external", "@code-yeongyu/senpi", "--outfile", host], {
+			timeout: 30_000,
+		});
+		const run = (path: string): unknown =>
+			JSON.parse(
+				execFileSync(host, [], {
+					cwd: root,
+					env: { ...process.env, PATH: path, BUN_BE_BUN: undefined },
+					encoding: "utf8",
+					timeout: 20_000,
+				}),
+			);
+		const expected = { answer: 42, separate: true, flag: null, descendant: "compiled-host" };
+		expect(run("")).toEqual({ ...expected, bundled: true });
+		expect(run(dirname(bun))).toEqual({ ...expected, bundled: false });
+	});
 
 	itProcessMode(
 		"When the host's executable is not bun or node (a compiled binary) and neither is on PATH, then the cell settles with a capability gap naming the runtime",
