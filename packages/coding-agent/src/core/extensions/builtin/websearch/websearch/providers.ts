@@ -22,6 +22,7 @@ import { parallelProvider } from "./providers/parallel.ts";
 import { openRouterProvider } from "./providers/openrouter.ts";
 import { perplexityProvider } from "./providers/perplexity.ts";
 import { publicProvider } from "./providers/public.ts";
+import { searchApiProvider } from "./providers/searchapi.ts";
 import { searxngProvider } from "./providers/searxng.ts";
 import { serpdiveProvider } from "./providers/serpdive.ts";
 import { serperProvider } from "./providers/serper.ts";
@@ -74,6 +75,7 @@ const PROVIDER_MODULES: Record<SearchProvider, ProviderModule> = {
 	public: publicProvider,
 	jina: jinaProvider,
 	tinyfish: tinyfishProvider,
+	searchapi: searchApiProvider,
 	synthetic: syntheticProvider,
 	ollama: ollamaProvider,
 };

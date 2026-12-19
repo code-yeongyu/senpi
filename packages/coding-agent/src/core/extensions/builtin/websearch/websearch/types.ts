@@ -30,6 +30,7 @@ export type SearchProvider =
 	| "public"
 	| "jina"
 	| "tinyfish"
+	| "searchapi"
 	| "synthetic"
 	| "ollama";
 
