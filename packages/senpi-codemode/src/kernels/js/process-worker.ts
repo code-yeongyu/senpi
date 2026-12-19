@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { accessSync, constants } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { KernelToHostMessage } from "../../bridge/protocol.ts";
+import type { HostToKernelMessage, KernelToHostMessage } from "../../bridge/protocol.ts";
 import { isKernelToHostMessage, parseBridgeJsonLine, validateBridgeMessage } from "../../bridge/protocol.ts";
 import type { EvalRuntimeInfo } from "../../tool/types.ts";
 import { type CodemodeRuntimeAssetEnvironment, requireCodemodeRuntimeAsset } from "../shared/runtime-asset.ts";
@@ -130,6 +130,24 @@ function isExecutable(path: string): boolean {
 	}
 }
 
+// Match the embedded file URL root, not an ordinary file with "~BUN" somewhere in its name.
+const EMBEDDED_MODULE_URL = /^file:\/\/\/(?:\$bunfs|[A-Za-z]:\/(?:~|%7E)BUN)\//;
+
+function processInit(message: Extract<HostToKernelMessage, { type: "init" }>, entry: URL, bundledBun: boolean) {
+	const guard = message.killGuard;
+	return {
+		...message,
+		// Deleting process.env alone leaves Bun.spawn's OS environment intact. The init removal also
+		// pins the cell's child environment, so launching the application again runs it, not Bun.
+		...(bundledBun ? { removedEnv: [...(message.removedEnv ?? []), "BUN_BE_BUN"] } : {}),
+		// Only a thread can import the host's embedded judge. Every separate runtime (even user Bun)
+		// needs the physical sibling of the process entry, never a module resolved from the cell cwd.
+		...(guard && isCompiledBunHost(process.execPath) && EMBEDDED_MODULE_URL.test(guard.moduleUrl)
+			? { killGuard: { ...guard, moduleUrl: new URL("./kill-guard.mjs", entry).href } }
+			: {}),
+	};
+}
+
 export function spawnProcessWorker(url: URL, options: JavaScriptProcessWorkerOptions): JavaScriptProcessWorker {
 	const command = resolveJavaScriptProcessCommand(options.searchPath, process.platform, undefined, options.execPath);
 	const runtime = runtimeNameOf(command);
@@ -214,12 +232,7 @@ export function spawnProcessWorker(url: URL, options: JavaScriptProcessWorkerOpt
 			return child.pid;
 		},
 		postMessage(message) {
-			// Deleting process.env alone leaves Bun.spawn's OS environment intact. The init removal also
-			// pins the cell's child environment, so launching the application again runs it, not Bun.
-			const frame =
-				bundledBun && message.type === "init"
-					? { ...message, removedEnv: [...(message.removedEnv ?? []), "BUN_BE_BUN"] }
-					: message;
+			const frame = message.type === "init" ? processInit(message, url, bundledBun) : message;
 			subprocess.send(`${JSON.stringify(frame)}\n`);
 		},
 		onMessage(handler) {
