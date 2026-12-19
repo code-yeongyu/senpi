@@ -31,6 +31,32 @@
         "packages/coding-agent/src/core/extensions/builtin/terminal/monitor-registry.ts"
       ],
       "description": "Persisted mute, first delivery and parked file checkpoints across monitor restarts"
+    },
+    {
+      "id": "mcp-reconnect-combined",
+      "spec": "specs/tla/mcp-reconnect-combined.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/mcp/connection.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/reconnect.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/health.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/diagnose.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/shared-connection.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/service-connection.ts"
+      ],
+      "description": "Reconnect timers, breaker limits and failure ownership across transport replacement"
+    },
+    {
+      "id": "mcp-catalog-combined",
+      "spec": "specs/tla/mcp-catalog-combined.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/mcp/startup-race.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/connection.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/service-tools-changed.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/service-register.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/expose/tier-b.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/service.ts"
+      ],
+      "description": "Deferred MCP catalog registration and activation across reconnect and session changes"
     }
   ]
 }
