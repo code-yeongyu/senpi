@@ -145,21 +145,55 @@ function resolveCacheRetention(
 	if (cacheRetention) {
 		return cacheRetention;
 	}
-	if (getProviderEnvValue("PI_CACHE_RETENTION", env) === "long") {
+	const envRetention = getProviderEnvValue("PI_CACHE_RETENTION", env);
+	if (envRetention === "long") {
 		return "long";
 	}
-	if (typeof process !== "undefined" && process.env.PI_CACHE_RETENTION !== undefined) {
+	if (
+		envRetention !== undefined ||
+		env?.PI_CACHE_RETENTION !== undefined ||
+		(typeof process !== "undefined" && process.env.PI_CACHE_RETENTION !== undefined)
+	) {
 		return "short";
 	}
 	return fallback;
+}
+
+// A turn sized to outlive the 5-minute default cache TTL: high/xhigh/max effort, a high
+// thinking budget, or an explicit expected output of at least this many tokens (senpi#3280).
+// 18k-60k-token responses were measured missing the 5-minute cache, so the floor sits just under that band.
+const AUTO_LONG_CACHE_MIN_OUTPUT_TOKENS = 16384;
+
+// Options built by streamSimple carry buildBaseOptions' model.maxTokens ceiling (when omitted)
+// or budget-expanded maxTokens (on budget-thinking models), rather than the caller's explicit output cap.
+const simpleExplicitMaxTokens = new WeakMap<AnthropicOptions, number | undefined>();
+
+function turnCanOutliveShortCache(model: Model<"anthropic-messages">, options: AnthropicOptions | undefined): boolean {
+	if (options?.thinkingEnabled !== false) {
+		const effort = options?.effort ?? managedEffortForRequest(model, options);
+		if (effort === "high" || effort === "xhigh" || effort === "max") return true;
+		if (
+			options?.thinkingEnabled === true &&
+			options.thinkingBudgetTokens !== undefined &&
+			options.thinkingBudgetTokens >= AUTO_LONG_CACHE_MIN_OUTPUT_TOKENS
+		) {
+			return true;
+		}
+	}
+	if (!options) return false;
+	const explicitMaxTokens = simpleExplicitMaxTokens.has(options)
+		? simpleExplicitMaxTokens.get(options)
+		: options.maxTokens;
+	return explicitMaxTokens !== undefined && explicitMaxTokens >= AUTO_LONG_CACHE_MIN_OUTPUT_TOKENS;
 }
 
 function getCacheControl(
 	model: Model<"anthropic-messages">,
 	cacheRetention?: CacheRetention,
 	env?: ProviderEnv,
+	fallback: CacheRetention = "short",
 ): { retention: CacheRetention; cacheControl?: CacheControlEphemeral } {
-	const retention = resolveCacheRetention(cacheRetention, env, "short");
+	const retention = resolveCacheRetention(cacheRetention, env, fallback);
 	if (retention === "none") {
 		return { retention };
 	}
@@ -1384,7 +1418,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				const cacheRetention = resolveCacheRetention(
 					options?.cacheRetention ?? model.cacheRetention,
 					options?.env,
-					"short",
+					turnCanOutliveShortCache(model, options) ? "long" : "short",
 				);
 				const affinityKey =
 					cacheRetention === "none" ? undefined : (options?.sessionAffinityKey ?? options?.sessionId);
@@ -2075,26 +2109,40 @@ export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOpti
 		assertRequestAuth(model.provider, apiKey, optionsHeaders);
 	}
 
+	const explicitMaxTokens = options?.maxTokens;
+	const withSimpleOptions = (next: AnthropicOptions): AnthropicOptions => {
+		simpleExplicitMaxTokens.set(next, explicitMaxTokens);
+		return next;
+	};
+
 	const base = {
 		...buildBaseOptions(model, context, options, options?.apiKey),
 		toolChoice: options?.toolChoice,
 	} satisfies AnthropicOptions;
 	if (!options?.reasoning) {
-		return stream(model, context, {
-			...base,
-			thinkingEnabled: false,
-		} satisfies AnthropicOptions);
+		return stream(
+			model,
+			context,
+			withSimpleOptions({
+				...base,
+				thinkingEnabled: false,
+			}),
+		);
 	}
 
 	// For models with adaptive thinking: use an effort level.
 	// For older models: use budget-based thinking.
 	if (supportsAdaptiveThinking(model)) {
 		const effort = mapThinkingLevelToEffort(model, options.reasoning);
-		return stream(model, context, {
-			...base,
-			thinkingEnabled: true,
-			effort,
-		} satisfies AnthropicOptions);
+		return stream(
+			model,
+			context,
+			withSimpleOptions({
+				...base,
+				thinkingEnabled: true,
+				effort,
+			}),
+		);
 	}
 
 	// Undefined means the caller did not request an output cap; let the helper use the model cap.
@@ -2108,12 +2156,16 @@ export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOpti
 
 	const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens);
 
-	return stream(model, context, {
-		...base,
-		maxTokens,
-		thinkingEnabled: true,
-		thinkingBudgetTokens: Math.min(adjusted.thinkingBudget, Math.max(0, maxTokens - 1024)),
-	} satisfies AnthropicOptions);
+	return stream(
+		model,
+		context,
+		withSimpleOptions({
+			...base,
+			maxTokens,
+			thinkingEnabled: true,
+			thinkingBudgetTokens: Math.min(adjusted.thinkingBudget, Math.max(0, maxTokens - 1024)),
+		}),
+	);
 };
 
 function createClient(
@@ -2348,7 +2400,12 @@ function buildParams(
 	replay = { bindReplayedThinking: false, replayedThinkingRemoved: false },
 ): MessageCreateParamsStreamingWithFallbacks {
 	const compat = getAnthropicCompat(model);
-	const { cacheControl } = getCacheControl(model, options?.cacheRetention ?? model.cacheRetention, options?.env);
+	const { cacheControl } = getCacheControl(
+		model,
+		options?.cacheRetention ?? model.cacheRetention,
+		options?.env,
+		turnCanOutliveShortCache(model, options) ? "long" : "short",
+	);
 	const initialSystemMessage = getInitialSystemMessage(context.messages);
 	const initialSystemText = initialSystemMessage ? getSystemMessageText(initialSystemMessage) : "";
 	const transformedMessages = transformAnthropicMessages(context.messages, model, options?.thinkingEnabled === true);
