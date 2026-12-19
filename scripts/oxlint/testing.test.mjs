@@ -28,9 +28,9 @@ const lint = (source, name = "fixture.test.ts") => {
 		const file = join(dir, name);
 		writeFileSync(file, source);
 		const result = spawnSync(
-			"bun",
+			process.execPath,
 			[
-				"lint", "--no-script",
+				join(root, "node_modules", "oxlint", "bin", "oxlint"),
 				"-c",
 				"scripts/lint-ratchet.oxlintrc.json",
 				"-f",

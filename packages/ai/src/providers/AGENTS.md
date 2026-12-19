@@ -19,6 +19,7 @@ radius.ts                Dynamic Radius provider with persisted model refresh
 radius-config.ts         Radius gateway/model catalog loading
 data/                    41 provider JSONs + .manifest.json (schemaVersion 3, sha256 per file +
                          structureHash) — committed generated artifacts, never hand-edited
+data-json.d.ts           Typed import shim for data/ JSON
 ollama.ts                Dynamic provider, no .models.ts; runtime catalog via /api/tags
 cloudflare-auth.ts       Cloudflare auth split out of the two Cloudflare providers
 cloudflare-stream.ts     Shared Cloudflare stream plumbing

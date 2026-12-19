@@ -37,8 +37,9 @@ describe("rules ported to oxlint flag exactly what Biome 2.5.14 flags", () => {
 
 describe("oxlint configuration", () => {
 	it("enables no type-aware rule, because lint runs without --type-aware and would skip it silently", () => {
+		const oxlint = join(root, "node_modules", ".bin", "oxlint");
 		const run = (args) => {
-			const result = spawnSync("bun", ["lint", "--no-script", ...args], { cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024, shell: process.platform === "win32" });
+			const result = spawnSync(oxlint, args, { cwd: root, encoding: "utf8", shell: process.platform === "win32" });
 			assert.equal(result.status, 0, result.stderr);
 			return JSON.parse(result.stdout);
 		};

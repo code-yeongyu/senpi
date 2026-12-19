@@ -69,7 +69,7 @@ export const oxlintLines = (rule, corpus) => {
 		const file = join(dir, "packages", "coding-agent", "src", "oxlint-biome-parity", "corpus.ts");
 		mkdirSync(join(file, ".."), { recursive: true });
 		copyFileSync(join(parityDir, `${corpus}.corpus`), file);
-		const result = spawnSync("bun", ["lint", "--no-script", "-c", ".oxlintrc.json", "-f", "json", file], {
+		const result = spawnSync(join(root, "node_modules", ".bin", "oxlint"), ["-c", ".oxlintrc.json", "-f", "json", file], {
 			cwd: dir,
 			encoding: "utf8",
 			shell: process.platform === "win32",

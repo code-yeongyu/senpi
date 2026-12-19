@@ -33,13 +33,11 @@ export default {
 					return above !== undefined;
 				};
 
-				// Bun's getDisableDirectives() omits oxlint-prefixed comments. Check both spellings
-				// directly so a migration cannot silently exempt an existing suppression.
-				for (const comment of comments) {
-					if (!/^\s*(?:oxlint|eslint)-disable(?:-next-line|-line)?(?:\s|$)/u.test(comment.value)) continue;
-					if (/\s--+\s+\S/u.test(comment.value) || explainedAbove(comment)) continue;
+				for (const directive of sourceCode.getDisableDirectives().directives) {
+					if (directive.type === "enable" || directive.justification?.trim()) continue;
+					if (explainedAbove(directive.node)) continue;
 					context.report({
-						loc: comment.loc,
+						loc: directive.node.loc,
 						message: "Say why: end the directive with `-- reason` or put a comment on the line above.",
 					});
 				}

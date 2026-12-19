@@ -18,7 +18,7 @@ const SHARED_SETUP = [
 	"Check out the tested commit",
 	"Setup Node.js",
 	"Setup Bun",
-	"Assert bun 1.5 toolchain",
+	"Assert bun 1.4 toolchain",
 	"Install dependencies",
 	"Provision ripgrep and fd",
 	"Build all workspaces (so husky pre-commit type check resolves)",
