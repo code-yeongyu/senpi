@@ -593,10 +593,12 @@
       "scripts/qa/read-summary-parity.mjs": ["frozenReadFiles"],
     },
   },
+  "ignore": ["specs/tla/**"],
   "workspaces": {
     ".": {
       "project": ["scripts/**/*.{js,mjs,cjs,ts,mts}"],
       "entry": [
+        "scripts/ci/review-evidence.mjs",
         // Root scripts are run by path (package.json scripts, CI workflows, release docs).
         "scripts/*.{js,mjs,ts}",
         "scripts/qa/*.{mjs,ts}",
