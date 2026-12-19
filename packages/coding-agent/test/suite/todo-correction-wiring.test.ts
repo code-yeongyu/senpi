@@ -121,7 +121,9 @@ describe("todo correction wiring", () => {
 		expect(schemaDescription(TODO_PARAMS_SCHEMA.properties.phase)).toBe(
 			"Exact phase name copied from the previous todo result",
 		);
-		expect(schemaDescription(TODO_PARAMS_SCHEMA.properties.items)).toBe("Task texts to append");
+		expect(schemaDescription(TODO_PARAMS_SCHEMA.properties.items)).toBe(
+			"Flat task texts for init (single phase, optionally named by phase) or append; never send beside list on init",
+		);
 		expect(JSON.stringify(TODO_PARAMS_SCHEMA).toLowerCase()).not.toContain("auto-correct");
 	});
 
@@ -219,6 +221,25 @@ describe("todo correction wiring", () => {
 				context as ExtensionToolContext,
 			),
 		).rejects.toThrow('Blank "task": pass the exact task text, or omit the field entirely for a bulk operation.');
+		expect(getCurrentPhases()).toEqual(initialPhases);
+	});
+
+	it("rejects a padded task-only init without clearing seeded state", async () => {
+		const initialPhases: TodoPhase[] = [
+			{ name: "Setup", tasks: [{ content: "Existing pending task", status: "pending" }] },
+		];
+		const { tool, getCurrentPhases, context } = await captureTodoTool(initialPhases);
+		if (!tool.execute) throw new Error("Expected todo execute");
+
+		await expect(
+			tool.execute(
+				"padded-task-only-init",
+				{ op: "init", task: "Replacement task", phase: "Setup", list: [], items: [] } as TodoParams,
+				undefined,
+				undefined,
+				context as ExtensionToolContext,
+			),
+		).rejects.toThrow('conflicting shapes: "init" does not accept "task"');
 		expect(getCurrentPhases()).toEqual(initialPhases);
 	});
 

@@ -187,8 +187,11 @@ describe("normalizeTodoParams", () => {
 			expect(expectError({ list: [{ phase: "A", items: ["x"] }], append: ["y"] })).toContain("conflicting shapes");
 		});
 
-		it("rejects direct list and items conflicts", () => {
-			expect(expectError({ list: [{ phase: "A", items: ["x"] }], items: ["y"] })).toContain("conflicting shapes");
+		it("applies list over stray flat items instead of rejecting", () => {
+			const result = normalizeTodoParams({ list: [{ phase: "A", items: ["x"] }], items: ["y"] }, emptyPhases);
+			expect(result.error).toBeUndefined();
+			expect(result.entry).toEqual({ op: "init", list: [{ phase: "A", items: ["x"] }] });
+			expect(result.corrections.some((c) => c.includes("[auto-corrected]") && c.includes('"items"'))).toBe(true);
 		});
 
 		it("rejects missing-op calls without a non-empty signal", () => {
@@ -209,8 +212,12 @@ describe("normalizeTodoParams", () => {
 			);
 		});
 
-		it("rejects explicit init clear combined with items", () => {
-			expect(expectError({ op: "init", list: [], items: ["x"] })).toContain("conflicting shapes");
+		it("applies flat items over an empty list pad instead of rejecting", () => {
+			const result = normalizeTodoParams({ op: "init", list: [], items: ["x"] }, emptyPhases);
+			expect(result.error).toBeUndefined();
+			expect(result.entry).toEqual({ op: "init", items: ["x"] });
+			expect(result.corrections).toHaveLength(1);
+			expect(result.corrections[0]).toContain('"list"');
 		});
 
 		it("passes fx17's duplicate-phase init shape through for the merge layer", () => {
@@ -274,6 +281,80 @@ describe("normalizeTodoParams", () => {
 		])("rejects incoherent %s fields", (raw, _op) => {
 			expect(expectError(raw)).toContain("conflicting shapes");
 		});
+	});
+});
+
+describe("normalizeTodoParams trapped init payloads (2026-12-14)", () => {
+	// Verbatim shape from live astra/mythos sessions: a correct phased init
+	// whose all-fields serializer also fills task=first task,
+	// phase=first phase (and on retries, items=[first task]). The generic
+	// conflicting-shapes error named none of those fields, so the model
+	// tweaked items forever. The list/items content is unambiguous, so
+	// strays are dropped with a correction instead of rejecting.
+	const LIST = [
+		{ phase: "Evidence", items: ["Read Leo and Tim in context", "Check calendar"] },
+		{ phase: "Replies", items: ["Draft reply"] },
+		{ phase: "Handoff", items: ["Summarize"] },
+		{ phase: "Cleanup", items: ["Archive threads"] },
+	];
+
+	it("applies a phased init carrying task=first task and phase=first phase", () => {
+		const result = normalizeTodoParams(
+			{ op: "init", list: LIST, task: "Read Leo and Tim in context", phase: "Evidence", items: [] },
+			emptyPhases,
+		);
+		expect(result.error).toBeUndefined();
+		expect(result.entry).toEqual({ op: "init", list: LIST });
+		expect(result.corrections).toHaveLength(1);
+		expect(result.corrections[0]).toContain('"task"');
+		expect(result.corrections[0]).toContain('"phase"');
+		expect(result.corrections[0]).toContain('{"op":"init","list":[...]}');
+	});
+
+	it("applies the retry variant carrying items=[first task] too", () => {
+		const result = normalizeTodoParams(
+			{
+				op: "init",
+				list: LIST,
+				task: "Read Leo and Tim in context",
+				phase: "Evidence",
+				items: ["Read Leo and Tim in context"],
+			},
+			emptyPhases,
+		);
+		expect(result.error).toBeUndefined();
+		expect(result.entry).toEqual({ op: "init", list: LIST });
+		expect(result.corrections).toHaveLength(1);
+		expect(result.corrections[0]).toContain('"items"');
+		expect(result.corrections[0]).toContain('"task"');
+		expect(result.corrections[0]).toContain('"phase"');
+	});
+
+	it("keeps phase as the flat init phase name while dropping a stray task", () => {
+		const result = normalizeTodoParams(
+			{ op: "init", items: ["First task", "Second task"], task: "First task", phase: "Setup" },
+			emptyPhases,
+		);
+		expect(result.error).toBeUndefined();
+		expect(result.entry).toEqual({ op: "init", phase: "Setup", items: ["First task", "Second task"] });
+		expect(result.corrections).toHaveLength(1);
+		expect(result.corrections[0]).toContain('"task"');
+	});
+
+	it("names the stray field when init carries only task", () => {
+		const caught = expectError({ op: "init", task: "x" });
+		expect(caught).toContain("conflicting shapes");
+		expect(caught).toContain('"task"');
+		expect(caught).toContain('{"op":"init","list":');
+	});
+
+	it("rejects a padded task-only init instead of treating empty list as a clear", () => {
+		const caught = expectError(
+			{ op: "init", task: "Replacement task", phase: "Setup", list: [], items: [] },
+			populatedPhases,
+		);
+		expect(caught).toContain("conflicting shapes");
+		expect(caught).toContain('"task"');
 	});
 });
 

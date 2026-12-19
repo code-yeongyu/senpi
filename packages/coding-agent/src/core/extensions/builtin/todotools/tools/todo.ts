@@ -73,7 +73,8 @@ export const TODO_PARAMS_SCHEMA = Type.Object({
 	// operation-specific errors, while unrelated operations may ignore it.
 	items: Type.Optional(
 		Type.Array(Type.String({ description: "Task content, in the language the user writes in" }), {
-			description: "Task texts to append",
+			description:
+				"Flat task texts for init (single phase, optionally named by phase) or append; never send beside list on init",
 		}),
 	),
 });

@@ -383,6 +383,12 @@ function hasTasks(phases: readonly TodoPhase[]): boolean {
 	return phases.some((phase) => phase.tasks.length > 0);
 }
 
+function unexpectedFields(op: string, fields: string[], form: string): TodoNormalization {
+	return error(
+		`conflicting shapes: "${op}" does not accept ${fields.map((field) => `"${field}"`).join(", ")}. Use: ${form}`,
+	);
+}
+
 export function normalizeTodoParams(
 	raw: Record<string, unknown>,
 	currentPhases: readonly TodoPhase[],
@@ -436,8 +442,21 @@ export function normalizeTodoParams(
 
 	const effectiveList = list(raw.list);
 	const hasList = Boolean(effectiveList && effectiveList.length > 0);
-	const hasItems = Boolean(effectiveItems && effectiveItems.length > 0);
-	if (hasList && hasItems) return error(CONFLICTING_SHAPES);
+	let hasItems = Boolean(effectiveItems && effectiveItems.length > 0);
+	// A non-empty "list" is the authoritative init shape: initPhases applies
+	// list ?? items, so a stray flat "items" beside it carries no meaning.
+	// Dropping it (instead of rejecting) breaks the retry loop where a model
+	// that fills every schema field keeps re-sending list+items+task+phase
+	// under a generic error that never names the stray field. An append
+	// candidate keeps the rejection: list belongs to init only.
+	const droppedInitFields: string[] = [];
+	const initListWins = hasList && (op ?? candidate) !== "append";
+	if (hasList && hasItems && !initListWins) return error(CONFLICTING_SHAPES);
+	if (initListWins && hasItems) {
+		droppedInitFields.push("items");
+		effectiveItems = undefined;
+		hasItems = false;
+	}
 
 	let effectiveOp = op;
 	if (!effectiveOp) {
@@ -471,31 +490,79 @@ export function normalizeTodoParams(
 
 	switch (effectiveOp) {
 		case "init": {
-			if (task || (effectiveList && effectiveList.length === 0 && hasItems)) return error(CONFLICTING_SHAPES);
+			const hasNonEmptyList = Boolean(effectiveList && effectiveList.length > 0);
+			// An empty list beside non-empty items is serializer padding (the
+			// mirror of the empty items beside a real list): items content
+			// cannot be padding, so it wins. An explicit clear still works
+			// when items is absent or empty, preserving list:[] semantics.
+			const emptyListDropped = Boolean(effectiveList && effectiveList.length === 0 && effectiveItems);
+			if (emptyListDropped) droppedInitFields.push("list");
+			// A nonblank task is only droppable when real init content (a
+			// non-empty list or items) makes the intent unambiguous. With
+			// neither, an empty list is padding, not an explicit clear:
+			// dropping the task and forwarding list:[] would silently clear
+			// every existing todo on a content-free call.
+			if (task && !hasNonEmptyList && !effectiveItems) {
+				return unexpectedFields("init", ["task"], '{"op":"init","list":[{"phase":"Setup","items":["..."]}]}');
+			}
+			// task never applies to init; phase only names a flattened init's
+			// single phase, so beside a non-empty list it is stray too. Drop
+			// strays with a correction instead of rejecting an otherwise
+			// unambiguous list/items payload (see initListWins above).
+			const dropped = [...droppedInitFields];
+			if (task) dropped.push("task");
+			if (phase && hasNonEmptyList) dropped.push("phase");
+			if (dropped.length > 0) {
+				corrections.push(
+					`[auto-corrected] "init" ignores ${dropped.map((field) => `"${field}"`).join(", ")}; dropped ${dropped.length === 1 ? "it" : "them"} so the ${hasNonEmptyList ? '"list"' : '"items"'} shape applies. Use only: ${hasNonEmptyList ? '{"op":"init","list":[...]}' : '{"op":"init","items":[...]}'}`,
+				);
+			}
 			const entry: TodoOpEntry = { op: "init" };
-			if (effectiveList) entry.list = effectiveList;
+			if (effectiveList && !emptyListDropped) entry.list = effectiveList;
 			if (effectiveItems) entry.items = effectiveItems;
-			if (phase) entry.phase = phase;
+			if (phase && !hasNonEmptyList) entry.phase = phase;
 			return { entry, corrections };
 		}
-		case "start":
-			if (phase || hasList || hasItems) return error(CONFLICTING_SHAPES);
+		case "start": {
+			const stray: string[] = [];
+			if (phase) stray.push("phase");
+			if (hasList) stray.push("list");
+			if (hasItems) stray.push("items");
+			if (stray.length > 0) return unexpectedFields("start", stray, '{"op":"start","task":"<exact task>"}');
 			return { entry: task ? { op: "start", task } : { op: "start" }, corrections };
+		}
 		case "done":
 		case "drop":
 		case "rm": {
-			if (hasList || hasItems) return error(CONFLICTING_SHAPES);
+			const stray: string[] = [];
+			if (hasList) stray.push("list");
+			if (hasItems) stray.push("items");
+			if (stray.length > 0) {
+				return unexpectedFields(
+					effectiveOp,
+					stray,
+					effectiveOp === "rm"
+						? '{"op":"rm","task":"<exact task>"} or {"op":"rm","phase":"<phase>"}'
+						: `{"op":"${effectiveOp}","task":"<exact task>"}`,
+				);
+			}
 			const entry: TodoOpEntry = { op: effectiveOp };
 			if (task) entry.task = task;
 			if (phase) entry.phase = phase;
 			return { entry, corrections };
 		}
-		case "append":
-			if (task || hasList) return error(CONFLICTING_SHAPES);
+		case "append": {
+			const stray: string[] = [];
+			if (task) stray.push("task");
+			if (hasList) stray.push("list");
+			if (stray.length > 0) {
+				return unexpectedFields("append", stray, '{"op":"append","phase":"<active phase>","items":[...]}');
+			}
 			return {
 				entry: { op: "append", ...(phase ? { phase } : {}), ...(effectiveItems ? { items: effectiveItems } : {}) },
 				corrections,
 			};
+		}
 		case "view":
 			return { entry: { op: "view" }, corrections: [] };
 	}
