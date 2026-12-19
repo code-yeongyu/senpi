@@ -612,16 +612,10 @@
   "packages/ai/test/fireworks-models.test.ts": {
     "senpi-testing/no-literal-catalog-lookup": 2
   },
-  "packages/ai/test/github-copilot-account-endpoint.test.ts": {
-    "senpi-testing/no-literal-catalog-lookup": 1
-  },
   "packages/ai/test/github-copilot-anthropic.test.ts": {
     "senpi-testing/no-literal-catalog-lookup": 4,
     "senpi-testing/no-module-mock": 1,
     "typescript/no-non-null-assertion": 2
-  },
-  "packages/ai/test/github-copilot-errors.test.ts": {
-    "senpi-testing/no-literal-catalog-lookup": 3
   },
   "packages/ai/test/glm-5.3-thinking.test.ts": {
     "senpi-testing/no-module-mock": 1,
@@ -899,7 +893,7 @@
   },
   "packages/ai/test/providers.test.ts": {
     "senpi-testing/no-fixed-sleep": 1,
-    "senpi-testing/no-literal-catalog-lookup": 18,
+    "senpi-testing/no-literal-catalog-lookup": 17,
     "typescript/no-non-null-assertion": 7
   },
   "packages/ai/test/qwen-token-plan-models.test.ts": {
@@ -929,7 +923,7 @@
   },
   "packages/ai/test/stream.test.ts": {
     "senpi-testing/no-flake-masking": 243,
-    "senpi-testing/no-literal-catalog-lookup": 45,
+    "senpi-testing/no-literal-catalog-lookup": 44,
     "typescript/no-non-null-assertion": 1
   },
   "packages/ai/test/supports-xhigh.test.ts": {
@@ -3653,9 +3647,6 @@
   },
   "packages/coding-agent/test/suite/regressions/issue-2096-prewarm-matches-websocket-turn.test.ts": {
     "senpi-testing/no-literal-catalog-lookup": 1
-  },
-  "packages/coding-agent/test/suite/regressions/issue-2297-copilot-rejected-token-reexchange.test.ts": {
-    "senpi-testing/no-literal-catalog-lookup": 4
   },
   "packages/coding-agent/test/suite/regressions/issue-2561-memory-report.test.ts": {
     "senpi-testing/no-flake-masking": 6
