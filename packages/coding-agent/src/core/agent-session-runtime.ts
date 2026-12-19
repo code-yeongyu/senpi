@@ -305,14 +305,14 @@ export class AgentSessionRuntime {
 		// While a replacement is in flight (or after one failed) the live session is the disposed one:
 		// nothing may rebuild it. The preset is recorded above, and apply() syncs the next replacement to
 		// it before that one goes live. There is no flag to clear: the check is the session itself.
-		if (this._session !== this._disposedSession) {
+		if (!this._retiredSessions.has(this._session)) {
 			this.syncFullAccessTrust(this._session, preset);
 			applyClientPermissionMode(this._session, preset, { announce: true });
 		}
 	}
 
-	/** The session teardownCurrent disposed; it stays the live session only until apply() installs a replacement. */
-	private _disposedSession: AgentSession | undefined;
+	/** Sessions teardownCurrent disposed; one stays the live session only until apply() installs a replacement. */
+	private readonly _retiredSessions = new WeakSet<AgentSession>();
 
 	/**
 	 * Keeps a Full-access-only project trust in step with the preset (senpi#3414, #3420). Leaving Full
@@ -334,7 +334,7 @@ export class AgentSessionRuntime {
 					session.sessionManager.getCwd(),
 				);
 				// The session may have been retired while the decision was read; a retired session is never rebuilt.
-				if (session === this._disposedSession) return;
+				if (this._retiredSessions.has(session)) return;
 				// The trust always follows the preset. The session is rebuilt only when that can change what it loads: a
 				// session whose loader never saw gated content under trust, in a folder that has none now, has nothing to
 				// load or unload either way, and a rebuild would only race the prompt that follows the preset change.
@@ -541,7 +541,7 @@ export class AgentSessionRuntime {
 		this.beforeSessionInvalidate?.();
 		const replaced = this.session.sessionManager;
 		this.session.dispose();
-		this._disposedSession = this.session;
+		this._retiredSessions.add(this.session);
 		// As in dispose(): the replaced session's tool child has stopped and its commands are swept before replacement.
 		await this.session.whenToolChildClosed();
 		// Nothing writes to the replaced manager once its session is disposed, so the
