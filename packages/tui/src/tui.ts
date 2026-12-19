@@ -38,6 +38,10 @@ import { planViewportInsertScroll, type ViewportInsertScrollPlan } from "./viewp
 import { insertedAboveViewport, movedAboveViewport } from "./viewport-shift.ts";
 
 const KITTY_SEQUENCE_PREFIX = "\x1b_G";
+const CHAR_COMMA = 0x2c;
+const CHAR_EQUALS = 0x3d;
+const CHAR_I = 0x69;
+const CHAR_R = 0x72;
 const MAX_RENDER_WRITE_CHARS = 1024 * 1024;
 
 function writeBounded(terminal: Terminal, data: string): void {
@@ -69,15 +73,27 @@ function parseKittyImageHeader(line: string): KittyImageHeader | undefined {
 	const paramsEnd = line.indexOf(";", paramsStart);
 	if (paramsEnd === -1) return undefined;
 
+	// Runs for every image row on every frame, so it scans the header in place instead of
+	// allocating a split per parameter. Only `i=` and `r=` are read; each value still goes
+	// through Number() exactly as a `split("=", 2)` value would. Scans stay inside the header:
+	// an unbounded indexOf would walk the multi-megabyte payload.
 	const ids: number[] = [];
 	let rows = 1;
-	for (const param of line.slice(paramsStart, paramsEnd).split(",")) {
-		const [key, value] = param.split("=", 2);
-		if (value === undefined) continue;
-		const numberValue = Number(value);
-		if (!Number.isInteger(numberValue) || numberValue <= 0 || numberValue > 0xffffffff) continue;
-		if (key === "i") ids.push(numberValue);
-		else if (key === "r") rows = numberValue;
+	let paramStart = paramsStart;
+	for (let index = paramsStart; index <= paramsEnd; index++) {
+		if (index < paramsEnd && line.charCodeAt(index) !== CHAR_COMMA) continue;
+		const key = line.charCodeAt(paramStart);
+		if ((key === CHAR_I || key === CHAR_R) && line.charCodeAt(paramStart + 1) === CHAR_EQUALS) {
+			const valueStart = paramStart + 2;
+			let valueEnd = valueStart;
+			while (valueEnd < index && line.charCodeAt(valueEnd) !== CHAR_EQUALS) valueEnd++;
+			const numberValue = Number(line.slice(valueStart, valueEnd));
+			if (Number.isInteger(numberValue) && numberValue > 0 && numberValue <= 0xffffffff) {
+				if (key === CHAR_I) ids.push(numberValue);
+				else rows = numberValue;
+			}
+		}
+		paramStart = index + 1;
 	}
 	return { ids, rows };
 }

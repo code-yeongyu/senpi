@@ -7461,6 +7461,10 @@
 			"class": "constant",
 			"reason": "unique sentinel symbol, never mutated; compared only by code of the same copy"
 		},
+		"packages/coding-agent/src/core/session-resident-store.ts#SCAN_BLOB_ENVELOPE": {
+			"class": "constant",
+			"reason": "immutable runtime check selecting the Bun blob decoder; holds no session data"
+		},
 		"packages/coding-agent/src/core/session-settled.ts#NOT_SETTLED": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
