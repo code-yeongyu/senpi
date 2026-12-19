@@ -1,9 +1,48 @@
 import type { ExtensionContext } from "../../types.ts";
 import { formatGoalElapsedSeconds, goalStatusLabel } from "./format.ts";
+import type { GoalWakeState } from "./goal-wake.ts";
 import type { Goal } from "./types.ts";
 import { goalDisplayStatus } from "./types.ts";
 
 export const STATUS_KEY = "goal";
+const GOAL_WAKE_STATUS_KEY = "goal-wake";
+
+/** Tracks whether this generation actually displayed the goal-wake footer. */
+export interface GoalWakeFooterState {
+	shown: boolean;
+}
+
+function goalWakeStatusText(state: GoalWakeState): string | undefined {
+	if (state.mode === "default") return undefined;
+	if (!state.goalActive) return "Goal wake: lanes";
+	if (state.childCount === 0) return "Goal wake: lanes (no lanes)";
+	if (state.questionPending) return "Goal wake: lanes (question)";
+	return `Goal wake: lanes (${state.childCount} waiting)`;
+}
+
+export function updateGoalWakeUi(ctx: ExtensionContext, state: GoalWakeState, footer: GoalWakeFooterState): void {
+	const text = goalWakeStatusText(state);
+	// Default mode never touched the footer before an explicit lanes opt-in. Clearing an
+	// unshown key still emits a host status event on every default session start.
+	if (text === undefined && !footer.shown) return;
+	if (!ctx.hasUI) {
+		footer.shown = false;
+		return;
+	}
+	ctx.ui.setStatus(GOAL_WAKE_STATUS_KEY, text);
+	footer.shown = text !== undefined;
+}
+
+/** Clear a footer this generation actually showed on a mode reset, session switch or shutdown. */
+export function clearGoalWakeUi(ctx: ExtensionContext, footer: GoalWakeFooterState): void {
+	if (!footer.shown) return;
+	if (!ctx.hasUI) {
+		footer.shown = false;
+		return;
+	}
+	ctx.ui.setStatus(GOAL_WAKE_STATUS_KEY, undefined);
+	footer.shown = false;
+}
 
 const OBJECTIVE_PREVIEW_MAX_LENGTH = 32;
 
