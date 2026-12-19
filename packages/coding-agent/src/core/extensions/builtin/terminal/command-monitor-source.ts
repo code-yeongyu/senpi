@@ -24,6 +24,7 @@ export interface RegisterMonitorOptions {
 	readonly deadlineMs?: number | null;
 	/** Caller-supplied stable identity so a restore can re-bind the same "mon_" id. */
 	readonly monitorId?: string;
+	readonly deliveryPaused?: boolean;
 	readonly description: string;
 	readonly runtime: TerminalRuntimeSession;
 	readonly filter?: RegExp;
@@ -110,7 +111,7 @@ export class CommandMonitorSource {
 			filter: options.filter,
 			lineBuffer: new MonitorLineBuffer(),
 			mutedDropped: 0,
-			paused: false,
+			paused: options.deliveryPaused ?? false,
 			settled: false,
 			fireWindow: durable ? { ...(options.fireWindow ?? { startMs: Date.now(), count: 0 }) } : undefined,
 			runaway: undefined,
