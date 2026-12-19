@@ -4,6 +4,8 @@ import { GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS } from "../../src/core/extension
 import { GOAL_LIMIT_WAIT_WAKE_LIMIT } from "../../src/core/extensions/builtin/goal/provider-retry.ts";
 import { readGoal, updateGoal } from "../../src/core/extensions/builtin/goal/store.ts";
 import type { ExtensionContext } from "../../src/core/extensions/types.ts";
+import type { SessionEntry } from "../../src/core/session-manager.ts";
+import { TURN_DEADLINE_ENTRY_TYPE } from "../../src/core/turn-deadline.ts";
 import { cleanAssistantStop, runGoalHandlers, waitForSentCount } from "./goal-monitor-test-harness.ts";
 import {
 	cleanupGoalWakeTempDirs,
@@ -99,6 +101,70 @@ function childCompletionMessage(): AgentMessage {
 		display: true,
 		timestamp: 0,
 	} as AgentMessage;
+}
+
+function errorAssistantMessage(errorMessage = "connection reset") {
+	const base = cleanAssistantStop();
+	if (base.role !== "assistant") throw new Error("Expected an assistant message");
+	return { ...base, stopReason: "error" as const, errorMessage };
+}
+
+function malformedToolUseMessage() {
+	const base = cleanAssistantStop();
+	if (base.role !== "assistant") throw new Error("Expected an assistant message");
+	return { ...base, stopReason: "toolUse" as const };
+}
+
+async function parkedLanes(threadId: string): Promise<{
+	harness: GoalWakeHarness;
+	ctx: ExtensionContext;
+	state: GoalWakeContextState;
+	notices: string[];
+}> {
+	const notices: string[] = [];
+	const { harness, ctx, state } = await setup({
+		threadId,
+		lanes: true,
+		sources: [["senpi-task", 2]],
+		state: createGoalWakeContextState(),
+		notices,
+	});
+	await endGoalTurn(harness, ctx);
+	notices.length = 0;
+	await runGoalWakeCommand(harness, "status", ctx);
+	expect(notices.at(-1)).toMatch(/parked by \/goal-wake lanes/i);
+	return { harness, ctx, state, notices };
+}
+
+async function acceptUserInput(harness: GoalWakeHarness, ctx: ExtensionContext, inputId: string): Promise<void> {
+	await runGoalHandlers(
+		harness.handlers,
+		"input",
+		{ type: "input", inputId, text: "work", source: "interactive" },
+		ctx,
+	);
+	await runGoalHandlers(
+		harness.handlers,
+		"input_disposition",
+		{ type: "input_disposition", inputId, disposition: "started" },
+		ctx,
+	);
+}
+
+async function expectNoMonitorWait(
+	harness: GoalWakeHarness,
+	ctx: ExtensionContext,
+	notices: string[],
+	label: string,
+): Promise<void> {
+	notices.length = 0;
+	await runGoalWakeCommand(harness, "status", ctx);
+	expect(notices.at(-1), label).toMatch(/Monitor timer: not armed\./);
+	expect(notices.at(-1), label).not.toMatch(/parked|armed \(/i);
+	const fireNow = harness.rpcHandlers.get("goal_continuation_fire_now");
+	await expect(fireNow?.(undefined), label).resolves.toEqual({ fired: false, reason: "not_armed" });
+	await runGoalWakeCommand(harness, "default", ctx);
+	await expect(fireNow?.(undefined), label).resolves.toEqual({ fired: false, reason: "not_armed" });
 }
 
 describe("/goal-wake lanes (#8684)", () => {
@@ -404,6 +470,126 @@ describe("/goal-wake lanes (#8684)", () => {
 		await vi.advanceTimersByTimeAsync(1_000);
 		await delivered;
 		expect(harness.sent).toHaveLength(beforeDrain + 1);
+	});
+
+	it.each(["settled", "required-compaction"] as const)(
+		"clears a parked lanes wait after accepted user input with pending messages (%s)",
+		async (continuation) => {
+			const { harness, ctx, state, notices } = await parkedLanes("goal-wake-stale-queue");
+			await acceptUserInput(harness, ctx, "stale-queue");
+			await runGoalHandlers(harness.handlers, "agent_start", { type: "agent_start" }, ctx);
+			state.pendingMessages = true;
+			await runGoalHandlers(
+				harness.handlers,
+				"agent_end",
+				{ type: "agent_end", willRetry: false, continuation, messages: [cleanAssistantStop()] },
+				ctx,
+			);
+			state.pendingMessages = false;
+			await runGoalHandlers(harness.handlers, "agent_settled", { type: "agent_settled" }, ctx);
+			await expectNoMonitorWait(harness, ctx, notices, continuation);
+		},
+	);
+
+	it.each(["settled", "required-compaction"] as const)(
+		"clears a parked lanes wait after accepted user input ends with willRetry (%s)",
+		async (continuation) => {
+			const { harness, ctx, notices } = await parkedLanes("goal-wake-stale-user-retry");
+			await acceptUserInput(harness, ctx, "stale-user-retry");
+			await runGoalHandlers(harness.handlers, "agent_start", { type: "agent_start" }, ctx);
+			await runGoalHandlers(
+				harness.handlers,
+				"agent_end",
+				{
+					type: "agent_end",
+					willRetry: true,
+					continuation,
+					messages: [errorAssistantMessage()],
+				},
+				ctx,
+			);
+			await runGoalHandlers(harness.handlers, "agent_settled", { type: "agent_settled" }, ctx);
+			await expectNoMonitorWait(harness, ctx, notices, continuation);
+		},
+	);
+
+	it.each(["settled", "required-compaction"] as const)(
+		"clears a parked lanes wait after a non-user delivery ends with willRetry (%s)",
+		async (continuation) => {
+			const { harness, ctx, notices } = await parkedLanes("goal-wake-stale-delivery-retry");
+			await runGoalHandlers(harness.handlers, "agent_start", { type: "agent_start" }, ctx);
+			await runGoalHandlers(
+				harness.handlers,
+				"agent_end",
+				{
+					type: "agent_end",
+					willRetry: true,
+					continuation,
+					messages: [errorAssistantMessage()],
+				},
+				ctx,
+			);
+			await runGoalHandlers(harness.handlers, "agent_settled", { type: "agent_settled" }, ctx);
+			await expectNoMonitorWait(harness, ctx, notices, continuation);
+		},
+	);
+
+	it.each(["settled", "required-compaction"] as const)(
+		"clears a parked lanes wait on afterProviderFailure with willRetry for a non-user delivery (%s)",
+		async (continuation) => {
+			const { harness, ctx, notices } = await parkedLanes("goal-wake-stale-provider-failure");
+			await runGoalHandlers(harness.handlers, "agent_start", { type: "agent_start" }, ctx);
+			await runGoalHandlers(
+				harness.handlers,
+				"agent_end",
+				{
+					type: "agent_end",
+					willRetry: true,
+					continuation,
+					messages: [malformedToolUseMessage()],
+				},
+				ctx,
+			);
+			await runGoalHandlers(harness.handlers, "agent_settled", { type: "agent_settled" }, ctx);
+			await expectNoMonitorWait(harness, ctx, notices, continuation);
+		},
+	);
+
+	it("clears a parked lanes wait after a deadline stop", async () => {
+		const { harness, ctx, notices } = await parkedLanes("goal-wake-stale-deadline");
+		harness.sessionBranch.push(
+			{
+				type: "message",
+				id: "deadline-user",
+				parentId: null,
+				timestamp: new Date(0).toISOString(),
+				message: { role: "user", content: [] },
+			} as unknown as SessionEntry,
+			{
+				type: "custom",
+				id: "deadline-stop",
+				parentId: null,
+				timestamp: new Date(0).toISOString(),
+				customType: TURN_DEADLINE_ENTRY_TYPE,
+				data: { kind: "inactivity", limitMs: 120_000, elapsedMs: 120_000, at: 0 },
+			} as unknown as SessionEntry,
+		);
+		await runGoalHandlers(harness.handlers, "agent_start", { type: "agent_start" }, ctx);
+		await runGoalHandlers(
+			harness.handlers,
+			"agent_end",
+			{
+				type: "agent_end",
+				aborted: true,
+				abortSource: "system",
+				willRetry: false,
+				continuation: "settled",
+				messages: [{ ...cleanAssistantStop(), stopReason: "aborted" }],
+			},
+			ctx,
+		);
+		await runGoalHandlers(harness.handlers, "agent_settled", { type: "agent_settled" }, ctx);
+		await expectNoMonitorWait(harness, ctx, notices, "deadline");
 	});
 
 	it("does not revive a stopped parked wait from a fresh idle source snapshot", async () => {
