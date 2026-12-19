@@ -1,3 +1,21 @@
+## 2026-12-19 - Package the public installer lock (senpi#9052)
+
+### What changed
+
+- `.github/workflows/build-binaries.yml` generates the public installer pair before computing release checksums.
+
+### Why
+
+- `.github/workflows/build-binaries.yml` copied the source graph, which requested upstream packages at fork-only versions.
+
+### Why an extension could not handle it
+
+- `.github/workflows/build-binaries.yml` runs before the CLI is installed.
+
+### Expected merge conflict zones
+
+- `.github/workflows/build-binaries.yml`: release payload preparation and recovery from older source refs.
+
 ## 2026-12-19 - Build, lint and release with Bun 1.5.0 (senpi#9022)
 
 ### What changed

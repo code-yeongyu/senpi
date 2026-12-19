@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.19-10] - 2026-12-19
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Using the installer lock from a GitHub release no longer makes npm fetch unpublished workspace versions ([#9052](https://github.com/code-yeongyu/senpi/pull/9052))
 
 ### Removed
 

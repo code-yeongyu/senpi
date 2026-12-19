@@ -1,3 +1,21 @@
+## 2026-12-19 - Resolve installer dependencies from published manifests (senpi#9052)
+
+### What changed
+
+- `scripts/generate-coding-agent-install-lock.mjs` walks public dependencies in release mode. `scripts/release-install-manifest.mjs` applies the registry names and shares the vendoring rules in `scripts/prepare-senpi-publish-manifest.mjs`.
+
+### Why
+
+- `scripts/generate-coding-agent-install-lock.mjs` previously used workspace names for npm tarballs. `scripts/release-install-manifest.mjs` and `scripts/prepare-senpi-publish-manifest.mjs` keep the release graph aligned with npm while preserving the source lock.
+
+### Why an extension could not handle it
+
+- `scripts/generate-coding-agent-install-lock.mjs`, `scripts/release-install-manifest.mjs` and `scripts/prepare-senpi-publish-manifest.mjs` run before the consumer installs the CLI.
+
+### Expected merge conflict zones
+
+- `scripts/generate-coding-agent-install-lock.mjs`: internal dependency traversal. `scripts/release-install-manifest.mjs` and `scripts/prepare-senpi-publish-manifest.mjs`: public aliases and vendoring.
+
 ## 2026-12-19 - Ship the existing kill guard with the JavaScript process kernel (senpi#9043)
 
 ### What changed
