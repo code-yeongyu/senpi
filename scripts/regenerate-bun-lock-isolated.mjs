@@ -119,8 +119,8 @@ export function assertIslandIsClean(islandRoot) {
 }
 
 export function assertSupportedBunVersion(version) {
-	if (!/^1\.4\./.test(String(version).trim())) {
-		throw new Error(`bun 1.4.x is required to regenerate bun.lock, found ${String(version).trim() || "<unknown>"}`);
+	if (!/^1\.5\./.test(String(version).trim())) {
+		throw new Error(`bun 1.5.x is required to regenerate bun.lock, found ${String(version).trim() || "<unknown>"}`);
 	}
 	return true;
 }
