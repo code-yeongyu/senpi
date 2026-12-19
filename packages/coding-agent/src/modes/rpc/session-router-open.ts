@@ -134,7 +134,11 @@ export async function open(
 		options?.signal?.throwIfAborted();
 		if (invalidSpawnedBy(command)) return error(command.id, "open_session", "invalid_spawned_by");
 		const agentDir = host.registry.agentDir ?? host.defaults.agentDir;
-		retirement = await admitRetirement(agentDir, command, options?.explicitReopen);
+		retirement = await admitRetirement(agentDir, command, options?.explicitReopen, {
+			pending: host.opensByDurableId,
+			graceMs: host.registry.closeGraceMs,
+			signal: options?.signal,
+		});
 		const ancestry = command.spawnedBy;
 		const routed = host.routes.handleFor(command.sessionPath);
 		opened = await openUnderDormantHandle(host, command.sessionPath, routed, (routedHandle) =>
