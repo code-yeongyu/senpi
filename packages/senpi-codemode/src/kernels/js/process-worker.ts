@@ -61,10 +61,16 @@ export interface JavaScriptProcessWorker extends WorkerLike {
 	readonly pid?: number;
 }
 
-/**
- * The runtime that runs the kernel child: the host's own runtime (bun when senpi runs on Bun, node otherwise), taken
- * from the host's executable when that is the runtime itself, else found on PATH, the host's runtime first.
- */
+// Only the running Bun executable with an embedded entry can re-enter as Bun. A non-runtime basename alone
+// is not enough: launching an arbitrary application with process-entry.js could start another agent.
+function isCompiledBunHost(execPath: string): boolean {
+	if (execPath !== process.execPath || process.versions.bun === undefined) return false;
+	const bun: unknown = Reflect.get(globalThis, "Bun");
+	if (typeof bun !== "object" || bun === null || !("main" in bun) || typeof bun.main !== "string") return false;
+	return /^(?:\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(bun.main);
+}
+
+/** Prefer a native runtime host, then installed runtimes on PATH, then the compiled host's own Bun. */
 export function resolveJavaScriptProcessCommand(
 	searchPath: string | undefined,
 	platform: NodeJS.Platform = process.platform,
@@ -74,8 +80,8 @@ export function resolveJavaScriptProcessCommand(
 	const candidates = hostRuntime === "bun" ? ["bun", "node"] : ["node", "bun"];
 	const extensions = platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
 	if (runtimeNameOf(execPath) !== undefined && isExecutable(execPath)) return execPath;
-	const pathValue = searchPath ?? process.env.PATH ?? "";
-	if (pathValue.trim().length === 0) throw new JavaScriptProcessRuntimeUnavailableError(hostRuntime, "");
+	const path = searchPath ?? process.env.PATH ?? "";
+	const pathValue = path.trim().length === 0 ? "" : path;
 	const directories = pathValue.split(platform === "win32" ? ";" : ":").filter((directory) => directory.length > 0);
 	for (const name of candidates) {
 		for (const directory of directories) {
@@ -85,6 +91,7 @@ export function resolveJavaScriptProcessCommand(
 			}
 		}
 	}
+	if (isCompiledBunHost(execPath) && isExecutable(execPath)) return execPath;
 	throw new JavaScriptProcessRuntimeUnavailableError(hostRuntime, pathValue);
 }
 
@@ -125,11 +132,13 @@ function isExecutable(path: string): boolean {
 
 export function spawnProcessWorker(url: URL, options: JavaScriptProcessWorkerOptions): JavaScriptProcessWorker {
 	const command = resolveJavaScriptProcessCommand(options.searchPath, process.platform, undefined, options.execPath);
-	const isBun = runtimeNameOf(command) === "bun";
-	const args = isBun ? [fileURLToPath(url)] : ["--experimental-strip-types", fileURLToPath(url)];
+	const runtime = runtimeNameOf(command);
+	const bundledBun = runtime === undefined;
+	const args = runtime === "node" ? ["--experimental-strip-types", fileURLToPath(url)] : [fileURLToPath(url)];
 	const env: NodeJS.ProcessEnv = {
 		...(options.inheritedEnv?.() ?? process.env),
 		...options.env,
+		...(bundledBun ? { BUN_BE_BUN: "1" } : {}),
 		SENPI_CODEMODE_PROCESS_CWD: options.cwd,
 		SENPI_CODEMODE_PROCESS_POOL_WIDTH: String(options.parallelPoolWidth),
 	};
@@ -205,7 +214,13 @@ export function spawnProcessWorker(url: URL, options: JavaScriptProcessWorkerOpt
 			return child.pid;
 		},
 		postMessage(message) {
-			subprocess.send(`${JSON.stringify(message)}\n`);
+			// Deleting process.env alone leaves Bun.spawn's OS environment intact. The init removal also
+			// pins the cell's child environment, so launching the application again runs it, not Bun.
+			const frame =
+				bundledBun && message.type === "init"
+					? { ...message, removedEnv: [...(message.removedEnv ?? []), "BUN_BE_BUN"] }
+					: message;
+			subprocess.send(`${JSON.stringify(frame)}\n`);
 		},
 		onMessage(handler) {
 			messageHandlers.add(handler);

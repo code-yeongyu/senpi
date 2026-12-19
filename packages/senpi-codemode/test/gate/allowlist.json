@@ -8662,6 +8662,13 @@
 			],
 			"reason": "During kernel replacement the first start can cancel a later cell. New submissions during and immediately after that start follow earlier waiters.",
 			"changes": []
+		},
+		"senpi#9042": {
+			"additions": [
+				"legacyContracts/test/js-process-kernel.test.ts/JavaScriptKernel process isolation a compiled host runs JS without a system runtime and still prefers the user's Bun"
+			],
+			"reason": "Run a real compiled host with and without a user Bun. The process kernel runs a cell without leaking the Bun launch flag into the cell or its child.",
+			"changes": []
 		}
 	}
 }
