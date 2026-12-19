@@ -42,7 +42,7 @@ import { registerGoalTools } from "./tool-registration.ts";
 import { collectTurnEndLivenessInput, reportTurnEndLiveness } from "./turn-end-liveness-report.ts";
 import { TurnUsageTracker } from "./turn-usage.ts";
 import type { Goal, GoalAccountingMode, GoalStoreRef } from "./types.ts";
-import { updateGoalUi, updateGoalWakeUi } from "./ui.ts";
+import { clearGoalWakeUi, type GoalWakeFooterState, updateGoalUi, updateGoalWakeUi } from "./ui.ts";
 import { registerGoalWaitInterrupt } from "./wait-interrupt.ts";
 import { GOAL_WAIT_STATUS_KEY, GoalWaitTicker } from "./wait-ticker.ts";
 
@@ -70,6 +70,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 	let completedThisTurnGoalId: string | null = null;
 	let continuationPending = false;
 	let activeContext: ExtensionContext | undefined;
+	const goalWakeFooter: GoalWakeFooterState = { shown: false };
 	let unsubscribeWaitInterrupt: (() => void) | undefined;
 	let lastAgentEnd: AgentEndEvent | undefined;
 	let lastTodoOutcome: TodoOwedOutcome | undefined;
@@ -92,7 +93,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 			const ctx = activeContext;
 			if (ctx === undefined) return;
 			try {
-				updateGoalWakeUi(ctx, state);
+				updateGoalWakeUi(ctx, state, goalWakeFooter);
 			} catch (error) {
 				if (isStaleExtensionContextError(error)) return;
 				throw error;
@@ -200,6 +201,8 @@ export default function goalExtension(pi: ExtensionAPI): void {
 
 	pi.on("session_start", async (event, ctx) => {
 		ctx.ui.setStatus("todo-waiting", undefined);
+		// A reset or session switch replaces the UI surface; clear a footer this generation showed.
+		clearGoalWakeFooter(ctx);
 		activeContext = ctx;
 		monitorContinuation.start(ctx);
 		await syncGoalWakeMode(ctx);
@@ -490,6 +493,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 
 	pi.on("session_shutdown", async (event, ctx) => {
 		retireLifecycleCollector?.();
+		clearGoalWakeFooter(ctx);
 		activeContext = undefined;
 		unsubscribeWaitInterrupt?.();
 		unsubscribeWaitInterrupt = undefined;
@@ -520,10 +524,20 @@ export default function goalExtension(pi: ExtensionAPI): void {
 
 	function renderGoalWakeUi(ctx: ExtensionContext): void {
 		try {
-			updateGoalWakeUi(ctx, monitorContinuation.goalWakeState());
+			updateGoalWakeUi(ctx, monitorContinuation.goalWakeState(), goalWakeFooter);
 		} catch (error) {
 			if (isStaleExtensionContextError(error)) return;
 			throw error;
+		}
+	}
+
+	function clearGoalWakeFooter(ctx: ExtensionContext): void {
+		try {
+			clearGoalWakeUi(ctx, goalWakeFooter);
+		} catch (error) {
+			if (!isStaleExtensionContextError(error)) throw error;
+			// A retired ctx cannot clear its own footer; the replacement UI starts clean.
+			goalWakeFooter.shown = false;
 		}
 	}
 
