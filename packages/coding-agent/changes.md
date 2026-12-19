@@ -1,3 +1,40 @@
+## 2026-12-19 - Keep subscription catalog verification intact (senpi#9030)
+
+### What changed
+
+- `packages/coding-agent/package.json` and the Bun, npm and CLI installer locks retain the last verifiable agent SDK and matching platform binaries.
+
+### Why
+
+- The newer SDK no longer exposes the rows used by the independent long-context catalog check.
+
+### Why an extension could not handle it
+
+- The CLI resolves its installed SDK before loading user extensions.
+
+### Expected merge conflict zones
+
+- SDK entries and their platform dependencies in the three lockfiles.
+
+## 2026-12-19 - Align coding-agent pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `packages/coding-agent/package.json`: refresh installer overrides, the agent and MCP SDKs, HTTP client, text rendering and test tools.
+- `packages/coding-agent/install-lock/package.json`: regenerate the CLI installer manifest with the matching overrides.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `packages/coding-agent/package.json`.
+
 ## 2026-12-19 - Document overlapping opens during restore (senpi#9005)
 
 ### What changed

@@ -1,3 +1,21 @@
+## 2026-12-19 - Build, lint and release with Bun 1.5.0 (senpi#9022)
+
+### What changed
+
+- `.github/workflows/build-binaries.yml`, `.github/workflows/ci.yml`, `.github/workflows/publish-npm.yml`, `.github/workflows/read-summary-binary-parity.yml`, `.github/workflows/releasability.yml`, `.github/workflows/session-worker-compile.yml`, `.github/workflows/verify-package-managers.yml`: run lint through the Bun toolchain, keep the custom rules and require Bun 1.5.x to regenerate the lock.
+
+### Why
+
+- The CI and release toolchains should use the same runtime and lint rules as local development, without a second linter installation.
+
+### Why an extension could not handle it
+
+- These checks run before any extension loads.
+
+### Expected merge conflict zones
+
+- Concurrent workflow pin or lint configuration updates.
+
 ## 2026-12-18 - The stale zod audit exception is removed (senpi#8912)
 
 ### What changed

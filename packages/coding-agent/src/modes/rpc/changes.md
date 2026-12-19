@@ -1,3 +1,21 @@
+## 2026-12-19 - Apply trust removals to the supervisor's inherited environment (senpi#6325)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-lifecycle-launch.ts` lazily loads a hand-off that processes the host child's actual environment instead of spreading trust entries over it.
+
+### Why
+
+- An overlay cannot remove a stale hop, an inherited Windows alias, an absent extra file or a server's system-store switches. The child could reject the hand-off and lose its startup pipe on re-exec.
+
+### Why an extension could not handle it
+
+- The supervisor builds the child environment before any extension can run.
+
+### Expected merge conflict zones
+
+- `HostChildOptions`, `loadHostChildTrustHandOff` and `hostChildEnvironment`.
+
 ## 2026-12-19 - Track restore and attach by durable identity (senpi#9005)
 
 ### What changed

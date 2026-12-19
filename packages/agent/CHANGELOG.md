@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.19-8] - 2026-12-19
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- Updated the file matching and schema dependencies ([#9020](https://github.com/code-yeongyu/senpi/pull/9020))
 
 ### Fixed
 

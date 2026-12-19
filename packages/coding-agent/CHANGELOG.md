@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.19-8] - 2026-12-19
 
 ### Breaking Changes
 
@@ -8,7 +8,16 @@
 
 ### Changed
 
+- Updated the agent SDK, MCP SDK, HTTP client, schema, Bedrock and terminal color dependencies in the CLI install lock ([#9020](https://github.com/code-yeongyu/senpi/pull/9020))
+- Build and test the CLI on Bun 1.5.0 and run the existing lint rules with Bun ([#9022](https://github.com/code-yeongyu/senpi/pull/9022)).
+
 ### Fixed
+
+- After `/new`, `/resume` or a fork, the replaced session (its transcript, tools and extension state) can be freed as soon as the new session is live; the runtime kept the last replaced session in memory until the next replacement ([#8909](https://github.com/code-yeongyu/senpi/pull/8909))
+- MCP servers keep retrying after a second failed send. Suspended servers stay stopped and late failures leave replacement connections alone ([#9017](https://github.com/code-yeongyu/senpi/pull/9017))
+- Windows hosts running Bun 1.5.0 can pass private pipe pairs to the engine without dropping support for Bun 1.4.4 and 1.4.5 ([#9022](https://github.com/code-yeongyu/senpi/pull/9022))
+- Kept the subscription agent SDK at 0.3.337 so the CLI can verify its long-context model list ([#9032](https://github.com/code-yeongyu/senpi/pull/9032))
+- Prevented Bun from trying to load an empty engine trust generation as a CA bundle and kept stale trust settings out of RPC host children ([#9041](https://github.com/code-yeongyu/senpi/pull/9041))
 
 ### Removed
 

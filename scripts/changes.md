@@ -1,3 +1,40 @@
+## 2026-12-19 - Build, lint and release with Bun 1.5.0 (senpi#9022)
+
+### What changed
+
+- `scripts/assert-bun-toolchain.sh`, `scripts/lint-ratchet.mjs`, `scripts/lint-ratchet.oxlintrc.json`, `scripts/oxlint-biome-parity.mjs`, `scripts/oxlint/require-suppression-reason.mjs`, `scripts/regenerate-bun-lock-isolated.mjs`: run lint through the Bun toolchain, keep the custom rules and require Bun 1.5.x to regenerate the lock.
+
+### Why
+
+- The CI and release toolchains should use the same runtime and lint rules as local development, without a second linter installation.
+
+### Why an extension could not handle it
+
+- These checks run before any extension loads.
+
+### Expected merge conflict zones
+
+- Concurrent workflow pin or lint configuration updates.
+
+## 2026-12-19 - Preserve the entry export probe on Knip 6.56 (senpi#9020)
+
+### What changed
+
+- `scripts/oxlint-biome-parity.mjs`, `scripts/oxlint-biome-parity.test.mjs`: compare Bun lint against the historical verdicts without downloading a second linter, and reject attempts to rewrite the fixtures.
+- `scripts/knip-entry-table.test-support.mjs` observes `recordEntryPath` and separates resolved inputs from glob matches using each workspace's resolution phase.
+
+### Why
+
+- Knip no longer calls `addEntryPaths` for configured entries. Relying on the old hooks produced an empty probe table.
+
+### Why an extension could not handle it
+
+- CI probes the dependency graph before running the CLI.
+
+### Expected merge conflict zones
+
+- Knip upgrades that change the workspace entry discovery order.
+
 ## 2026-12-18 - Classify the derived trust reader table (senpi#8990)
 
 ### What changed

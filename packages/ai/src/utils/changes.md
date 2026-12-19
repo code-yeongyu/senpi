@@ -1,3 +1,21 @@
+## 2026-12-19 - Honor native XHIGH on unversioned Google models (senpi#9025)
+
+### What changed
+
+- `packages/ai/src/utils/google-thinking-level.ts` recognizes an explicit native XHIGH mapping on unversioned models. Numbered budget models still use token limits.
+
+### Why
+
+- The catalog added an unversioned model that accepts discrete levels. The generation check alone selected a dynamic token budget even for an explicit XHIGH request.
+
+### Why an extension could not handle it
+
+- The shared selector chooses the request field inside both built-in adapters after the requested level is resolved.
+
+### Expected merge conflict zones
+
+- LOW: the wire-format predicate in `usesGoogleThinkingLevel`.
+
 ## 2026-12-18 - Anthropic unified-status rejected is a usage limit (senpi#8792)
 
 ### What changed

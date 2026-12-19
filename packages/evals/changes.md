@@ -1,5 +1,23 @@
 # changes — evals
 
+## 2026-12-19 - Align evals pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `packages/evals/package.json`: refresh the Node types, Vitest and coverage provider.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `packages/evals/package.json`.
+
 ## 2026-12-08 - A heavy-run worker budget lowers the Vitest worker bound, never raises it (senpi#8011)
 
 ### What changed

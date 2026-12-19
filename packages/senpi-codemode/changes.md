@@ -1,5 +1,23 @@
 # senpi-codemode fork changes
 
+## 2026-12-19 - Run the JavaScript process kernel from a compiled host without a system runtime (senpi#9042)
+
+### What changed
+
+- `packages/senpi-codemode/src/kernels/js/process-worker.ts` falls back to the running compiled Bun executable after installed runtime lookup. It sets the Bun launch flag for that child and removes it during kernel initialization. `packages/senpi-codemode/src/config/feature-settings.ts` documents the unchanged isolation defaults.
+
+### Why
+
+- `packages/senpi-codemode/src/kernels/js/process-worker.ts` needs a runtime before the kernel receives its shell PATH. Without Bun or Node installed, every process-mode cell failed. The comment in `packages/senpi-codemode/src/config/feature-settings.ts` also assumed a compiled host could not run the child.
+
+### Why an extension could not handle it
+
+- `packages/senpi-codemode/src/kernels/js/process-worker.ts` owns process launch and the init frame. A shell shim added after that point cannot start the kernel. `packages/senpi-codemode/src/config/feature-settings.ts` selects isolation, not the executable.
+
+### Expected merge conflict zones
+
+- Keep command resolution, runtime flags and child environment removal together in `packages/senpi-codemode/src/kernels/js/process-worker.ts`. Preserve the distinction between defaults and engine-required isolation in `packages/senpi-codemode/src/config/feature-settings.ts`.
+
 ## 2026-12-19 - Keep queued eval cells reachable during kernel replacement (senpi#9006)
 
 ### What changed

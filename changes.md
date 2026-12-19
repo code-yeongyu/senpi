@@ -1,5 +1,61 @@
 # changes — senpi-monorepo root
 
+## 2026-12-19 - Restore offline binary builds (senpi#9023)
+
+### What changed
+
+- `package.json` validates the bundled model data before running the workspace build for `build:offline`.
+
+### Why
+
+- The release script's `--offline-model-data` path stopped at a missing root script before compiling the executable.
+
+### Why an extension could not handle it
+
+- The release build runs before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: root build scripts in `package.json`.
+
+## 2026-12-19 - Build, lint and release with Bun 1.5.0 (senpi#9022)
+
+### What changed
+
+- `.oxlintrc.json`, `package.json`: run lint through the Bun toolchain, keep the custom rules and require Bun 1.5.x to regenerate the lock.
+
+### Why
+
+- The CI and release toolchains should use the same runtime and lint rules as local development, without a second linter installation.
+
+### Why an extension could not handle it
+
+- These checks run before any extension loads.
+
+### Expected merge conflict zones
+
+- Concurrent workflow pin or lint configuration updates.
+
+## 2026-12-19 - Align workspace pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `pnpm-workspace.yaml`: remove obsolete release age exemptions for Biome.
+- `knip.jsonc`: check the conformance archive script’s exports explicitly.
+- `package.json`: refresh development tools and align compatible dependency overrides.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `package.json`.
+
 ## 2026-12-18 - Check the static Jiti loader used for package staging (senpi#8977)
 
 ### What changed

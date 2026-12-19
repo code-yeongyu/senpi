@@ -1,3 +1,39 @@
+## 2026-12-19 - Keep an empty trust generation out of the native CA reader (senpi#9036)
+
+### What changed
+
+- `packages/coding-agent/src/engine-trust/empty-generation.ts` recognizes the canonical empty v1 generation. `packages/coding-agent/src/engine-trust/launch-environment.ts` omits the extra CA path only for that generation and recognizes the corresponding arrival. `packages/coding-agent/src/engine-trust/hand-off.ts` accepts an inherited environment for host children.
+
+### Why
+
+- A header-only file is valid metadata for verification and leases, but Bun warns when asked to parse it as PEM. Fallback alone does not imply emptiness: a user or server can supply additional certificates.
+
+### Why an extension could not handle it
+
+- Native CA inputs are fixed at process launch, before extension discovery.
+
+### Expected merge conflict zones
+
+- The v1 launch builder and classifier must agree on the file omission.
+
+## 2026-12-19 - Retain private Windows pipe pairs under Bun 1.5.0 (senpi#9022)
+
+### What changed
+
+- `packages/coding-agent/src/private-fds.ts` records Bun 1.5.0 alongside 1.4.4 and 1.4.5 after the compiled hop and old-parser control passed in Windows job 155711751694.
+
+### Why
+
+- The runtime update otherwise makes a valid Windows pair unavailable to the engine.
+
+### Why an extension could not handle it
+
+- Descriptor adoption precedes extension loading.
+
+### Expected merge conflict zones
+
+- Later exact-version proofs in `packages/coding-agent/src/private-fds.ts`.
+
 ## 2026-12-19 - Give the #5374 flag-off sessions distinct durable IDs (senpi#8997)
 
 ### What changed

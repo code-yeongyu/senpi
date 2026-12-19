@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.19-8] - 2026-12-19
 
 ### Breaking Changes
 
@@ -8,7 +8,11 @@
 
 ### Changed
 
+- Updated the Babel parser and schema library ([#9020](https://github.com/code-yeongyu/senpi/pull/9020))
+
 ### Fixed
+
+- JavaScript eval cells in process mode now work in a compiled app without Bun or Node installed. A user's own Bun still takes precedence ([#9044](https://github.com/code-yeongyu/senpi/pull/9044))
 
 ### Removed
 
