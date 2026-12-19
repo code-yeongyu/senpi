@@ -1,3 +1,24 @@
+## 2026-12-18 - Settle provider failures when a predicted retry never starts (senpi#8459)
+
+### What changed
+
+- `packages/coding-agent/src/core/lifecycle-session-binding.ts` records how the attempt ended even when the turn predicts a retry.
+- `packages/coding-agent/src/core/session-lifecycle.ts` counts the prediction only while the run is active.
+
+### Why
+
+- `packages/coding-agent/src/core/lifecycle-session-binding.ts` collected the turn before retry admission. A cancelled wait or unavailable fallback could leave the final failure classified as an unknown abort.
+- `packages/coding-agent/src/core/session-lifecycle.ts` kept reporting a running session after the last attempt had settled.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/lifecycle-session-binding.ts` owns the facts written to the session. Only `packages/coding-agent/src/core/session-lifecycle.ts` can reconcile them with the active run and remaining waits.
+
+### Expected merge conflict zones
+
+- Preserve the live turn classification in `packages/coding-agent/src/core/lifecycle-session-binding.ts` when merging changes to fact refresh and restore.
+- In `packages/coding-agent/src/core/session-lifecycle.ts`, keep queued continuations independent of the run that predicted the retry.
+
 ## 2026-12-18 - Refuse a second execution on one compaction controller (senpi#5510)
 
 ### What changed

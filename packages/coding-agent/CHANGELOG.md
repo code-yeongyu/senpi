@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.19-2] - 2026-12-19
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Sessions no longer appear to be running after a cancelled retry or an unavailable fallback leaves no work in progress. ([#8984](https://github.com/code-yeongyu/senpi/pull/8984))
 
 ### Removed
 
