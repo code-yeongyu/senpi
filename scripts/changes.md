@@ -1,3 +1,21 @@
+## 2026-12-19 - Ship the existing kill guard with the JavaScript process kernel (senpi#9043)
+
+### What changed
+
+- `scripts/prepare-codemode-judge.mjs` bundles the existing judge as a single ES module. `scripts/copy-codemode-sidecar.mjs` stages it for standalone binaries, `scripts/publish.mjs` stages it for npm, and `scripts/senpi-publish-pack-checks.mjs` requires it in the packed extension.
+
+### Why
+
+- Child processes cannot import the parent's embedded entry. `scripts/prepare-codemode-judge.mjs` avoids the host bundle's separate chunks. Both `scripts/copy-codemode-sidecar.mjs` and `scripts/publish.mjs` deliver process assets, and `scripts/senpi-publish-pack-checks.mjs` catches a missing file before publication.
+
+### Why an extension could not handle it
+
+- Only the build has the judge source. `scripts/prepare-codemode-judge.mjs`, `scripts/copy-codemode-sidecar.mjs`, `scripts/publish.mjs` and `scripts/senpi-publish-pack-checks.mjs` run before the extension is installed.
+
+### Expected merge conflict zones
+
+- Keep the entry and output in `scripts/prepare-codemode-judge.mjs` aligned with `scripts/copy-codemode-sidecar.mjs`, the temporary staging step in `scripts/publish.mjs`, and the required file list in `scripts/senpi-publish-pack-checks.mjs`.
+
 ## 2026-12-19 - Build, lint and release with Bun 1.5.0 (senpi#9022)
 
 ### What changed

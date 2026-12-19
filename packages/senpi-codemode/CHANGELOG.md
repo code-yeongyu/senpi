@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.19-9] - 2026-12-19
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- JavaScript cells that run in a separate process in a compiled app now load the same kill guard as worker threads ([#9045](https://github.com/code-yeongyu/senpi/pull/9045))
 
 ### Removed
 

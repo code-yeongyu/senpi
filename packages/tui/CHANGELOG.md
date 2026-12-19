@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.19-9] - 2026-12-19
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Rendering a prompt no longer clears the terminal's working or blocked status for the rest of a turn ([#9049](https://github.com/code-yeongyu/senpi/pull/9049))
 
 ### Removed
 

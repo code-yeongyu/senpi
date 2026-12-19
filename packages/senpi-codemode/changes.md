@@ -1,5 +1,23 @@
 # senpi-codemode fork changes
 
+## 2026-12-19 - Deliver the compiled host's kill guard to a separate JS runtime (senpi#9043)
+
+### What changed
+
+- `packages/senpi-codemode/src/kernels/js/process-worker.ts` replaces an embedded judge URL in a compiled host's init frame with the physical module beside the process entry. Explicit file URLs and worker threads keep their original behavior.
+
+### Why
+
+- The separate runtime started by `packages/senpi-codemode/src/kernels/js/process-worker.ts` cannot load files embedded in the parent application, even when it is the same executable running as Bun.
+
+### Why an extension could not handle it
+
+- `packages/senpi-codemode/src/kernels/js/process-worker.ts` owns the process entry URL and sends the init frame before any cell runs. The host's original embedded URL is still correct for a worker thread.
+
+### Expected merge conflict zones
+
+- Keep the embedded URL check and child environment handling together in `packages/senpi-codemode/src/kernels/js/process-worker.ts` when changing process startup.
+
 ## 2026-12-19 - Run the JavaScript process kernel from a compiled host without a system runtime (senpi#9042)
 
 ### What changed

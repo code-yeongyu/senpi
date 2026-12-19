@@ -1,3 +1,21 @@
+## 2026-12-19 - Restore a transient terminal report after the last prompt in a frame (senpi#9046)
+
+### What changed
+
+- `packages/tui/src/tui.ts` keeps the current encoded OSC 7501 report on the renderer. It restores working or blocked once after an emitted OSC 133 A prompt start. `packages/tui/src/tui-alt-screen.ts` uses the same rule on its final output, after removing transcript boundaries.
+
+### Why
+
+- A prompt start clears working and blocked. Checking the actual output in `packages/tui/src/tui.ts` and `packages/tui/src/tui-alt-screen.ts` avoids duplicate writes for unchanged rows or marks the renderer removed.
+
+### Why an extension could not handle it
+
+- Only `packages/tui/src/tui.ts` and `packages/tui/src/tui-alt-screen.ts` see which marks reached the terminal and can restore the report before synchronized output ends.
+
+### Expected merge conflict zones
+
+- Keep the report after the last prompt and before the frame ends in `packages/tui/src/tui.ts` and `packages/tui/src/tui-alt-screen.ts`, alongside the pending title.
+
 ## 2026-12-18 - Render tall stacks and preserve sparse selection sources (senpi#8924)
 
 ### What changed

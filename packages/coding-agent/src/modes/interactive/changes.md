@@ -1,3 +1,21 @@
+## 2026-12-19 - Preserve the active terminal report when changing renderers (senpi#9046)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` passes branded reports to the active renderer only on a TTY and transfers the report when switching screen modes on the same terminal.
+
+### Why
+
+- The previous deduplication in `packages/coding-agent/src/modes/interactive/interactive-mode.ts` could not see a prompt clear a report. The renderer needs that report to restore it after a transcript redraw.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` owns renderer replacement, TTY checks and the final clear. An extension sees turn events but not these transitions.
+
+### Expected merge conflict zones
+
+- Preserve the transfer in `switchTuiMode` and the clear before shutdown in `packages/coding-agent/src/modes/interactive/interactive-mode.ts`.
+
 ## 2026-12-19 - Retry timed-out history reads in attached TUI (senpi#9007)
 
 ### What changed

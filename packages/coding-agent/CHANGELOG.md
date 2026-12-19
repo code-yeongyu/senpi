@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.19-9] - 2026-12-19
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Terminals that display program status now keep showing when a turn is running or waiting for input, including after a screen mode change ([#9049](https://github.com/code-yeongyu/senpi/pull/9049))
 
 ### Removed
 
