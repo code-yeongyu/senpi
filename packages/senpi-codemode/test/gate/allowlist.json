@@ -8654,6 +8654,14 @@
 			],
 			"reason": "senpi#8953: hold two interpreters' diagnostic probes behind a barrier to verify concurrent collection and per-interpreter results without changing the live test deadline.",
 			"changes": []
+		},
+		"senpi#9006": {
+			"additions": [
+				"legacyContracts/test/kernel-replacement.test.ts/a replaceable kernel lets the first transferred cell cancel a later cell before it starts",
+				"legacyContracts/test/kernel-replacement.test.ts/a replaceable kernel keeps submissions during and just after the first start behind earlier queued cells"
+			],
+			"reason": "During kernel replacement the first start can cancel a later cell. New submissions during and immediately after that start follow earlier waiters.",
+			"changes": []
 		}
 	}
 }
