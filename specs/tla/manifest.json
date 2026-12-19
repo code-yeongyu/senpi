@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "id": "queue-admission",
+      "spec": "specs/tla/queue-admission.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/extensions/builtin/goal/**/*.ts"
+      ],
+      "description": "Coding-agent turn admission and retry cancellation mutual exclusion"
+    }
+  ]
+}
