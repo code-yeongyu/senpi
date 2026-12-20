@@ -59,6 +59,18 @@ const anthropicPolicyRefusal =
 	"This request triggered restrictions on violative cyber content and was blocked under Anthropic's Usage Policy. To learn more, see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback.";
 
 describe("classifier stop details", () => {
+	// senpi#9078: these may reach the session without the SDK's typed stop details.
+	it.each([
+		"Claude refused this request (cyber): blocked",
+		"reasoning_extraction",
+		"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering.",
+		"Model failed: the model declined this request under its provider's usage policy.",
+		'400 {"error":{"code":"content_policy_violation"}}',
+		'{"stop_reason":"refusal"}',
+	])("recognizes provider refusal: %s", (errorMessage) => {
+		expect(isClassifierRefusal(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(true);
+	});
+
 	it("maps Anthropic refusal and sensitive stops to typed error details", async () => {
 		const model = getModel("anthropic", "claude-fable-5");
 		const refusal = await streamAnthropic(model, normalizeContext(context), {
