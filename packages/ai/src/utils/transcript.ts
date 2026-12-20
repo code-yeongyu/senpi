@@ -156,7 +156,24 @@ export function toToolDeclaration(tool: Tool): Tool {
  * is exact. This avoids a deep-equal dependency in a browser-safe package.
  */
 export function declarationsEqual(left: Tool, right: Tool): boolean {
-	return JSON.stringify(toToolDeclaration(left)) === JSON.stringify(toToolDeclaration(right));
+	return toolDeclarationFingerprint(left) === toolDeclarationFingerprint(right);
+}
+
+/**
+ * Serialize only the model-visible declaration fields.
+ *
+ * JSON.stringify already applies the same symbol/undefined omission semantics as the
+ * JSON round-trip in {@link toToolDeclaration}; avoiding the intermediate parse means
+ * reconciliation does one serialization per distinct tool instead of serializing the
+ * normalized clone a second time.
+ */
+function toolDeclarationFingerprint(tool: Tool): string {
+	return JSON.stringify({
+		name: tool.name,
+		description: tool.description,
+		parameters: tool.parameters,
+		...(tool.constrainedSampling === undefined ? {} : { constrainedSampling: tool.constrainedSampling }),
+	});
 }
 
 export interface ToolStateChanges {
@@ -175,7 +192,7 @@ export function getToolStateChanges(previous: readonly Tool[], current: readonly
 	const fingerprint = (tool: Tool): string => {
 		const cached = fingerprints.get(tool);
 		if (cached !== undefined) return cached;
-		const value = JSON.stringify(toToolDeclaration(tool));
+		const value = toolDeclarationFingerprint(tool);
 		fingerprints.set(tool, value);
 		return value;
 	};
