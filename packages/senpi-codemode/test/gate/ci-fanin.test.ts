@@ -60,7 +60,7 @@ const lightRun = (cases: string): Outputs => ({
 });
 const lightSkips = new Set<string>([...HEAVY_JOBS, ...PLATFORM_JOBS]);
 
-it.skipIf(process.platform === "win32")("the real full gate rejects every skipped dependency independently", async () => {
+it.skipIf(process.platform === "win32")("full CI rejects each skipped job", async () => {
 	const job = await fanIn();
 	for (const skipped of job.needs) {
 		const needs = Object.fromEntries(
