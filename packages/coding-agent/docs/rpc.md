@@ -1752,6 +1752,10 @@ absent, and `in-process` is the default. Any other value, from either source, is
   recorded the launch. Today only an extension tool with `placement: "child"` and a `childModule` (`{ path, export }`,
   a file inside that extension's directory) runs there; every other tool still runs on the host.
 
+When a job reaches its deadline, the host rejects the caller and requests cancellation unless it already did so.
+The child has 5 seconds from the first cancel to acknowledge it before TERM, then 2 more seconds before KILL.
+Acknowledgement stops further escalation, even after the caller has received a deadline error.
+
 The child's state is visible two ways:
 
 - a `session_tool_child` record `{ state: "spawned" | "exited" | "respawned", generation, pid }` on the session's
