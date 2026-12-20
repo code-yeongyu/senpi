@@ -261,7 +261,30 @@ function blockedAccount(
 		const resetMs = retryAfterMs(error) ?? usageLimitResetMs(errorText(error), now);
 		const duration = Math.min(MAX_RATE_LIMIT_BLOCK_MS, resetMs !== undefined && resetMs > 0 ? resetMs : fallback);
 		const key = modelBlockKey(classification.modelFamily, model);
-		return { ...account, modelBlocks: withModelBlock(account.modelBlocks, key, now + duration, now) };
+		const {
+			blockedUntil: _blockedUntil,
+			blockReason: _blockReason,
+			blockedAt: _blockedAt,
+			...withoutAccountBlock
+		} = account;
+		return { ...withoutAccountBlock, modelBlocks: withModelBlock(account.modelBlocks, key, now + duration, now) };
+	}
+	if (classification.modelFamily !== undefined) {
+		// A family named by the provider is still model-scoped when the caller did not
+		// pass a concrete model id (for example a session-close writer). Keep it under
+		// the family key instead of falling back to account-wide blockedUntil.
+		const resetMs = retryAfterMs(error) ?? usageLimitResetMs(errorText(error), now);
+		const duration = Math.min(MAX_RATE_LIMIT_BLOCK_MS, resetMs !== undefined && resetMs > 0 ? resetMs : fallback);
+		const {
+			blockedUntil: _blockedUntil,
+			blockReason: _blockReason,
+			blockedAt: _blockedAt,
+			...withoutAccountBlock
+		} = account;
+		return {
+			...withoutAccountBlock,
+			modelBlocks: withModelBlock(account.modelBlocks, classification.modelFamily, now + duration, now),
+		};
 	}
 	// A spent account is out until its limit resets, capped at the limit's own window; a fixed
 	// short block sent a pinned account back to the same limit every minute (senpi#3462).
@@ -367,7 +390,7 @@ async function persistBlock(
 					[account.name]: {
 						blockedUntil: account.blockedUntil,
 						blockReason: account.blockReason,
-						...(account.blockedAt === undefined ? {} : { blockedAt: account.blockedAt }),
+						blockedAt: account.blockedAt,
 						// Union with what a concurrent request stored meanwhile, later expiry winning.
 						modelBlocks: mergeModelBlocks(
 							credential.slotState?.[account.name]?.modelBlocks,
@@ -393,7 +416,7 @@ async function persistBlock(
 						...existing,
 						blockedUntil: account.blockedUntil,
 						blockReason: account.blockReason,
-						...(account.blockedAt === undefined ? {} : { blockedAt: account.blockedAt }),
+						blockedAt: account.blockedAt,
 						...(account.store === "claude-cli" && account.signInRequired !== undefined
 							? { signInRequired: account.signInRequired }
 							: {}),
