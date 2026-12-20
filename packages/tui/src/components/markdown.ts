@@ -1555,9 +1555,9 @@ export class Markdown implements Component {
 						token.autolink ? undefined : childRanges,
 					);
 					const styledLink = this.theme.link(this.theme.underline(linkText));
-					if (getCapabilities().hyperlinks) {
-						// OSC 8: render as a clickable hyperlink. The URL is not printed inline,
-						// so we always show only the link text regardless of whether it matches href.
+					// The host resolves known paths to file: URLs. OSC 8 has no base for the rest,
+					// and URL.canParse alone mistakes a Windows drive letter for a scheme.
+					if (getCapabilities().hyperlinks && URL.canParse(token.href) && !/^[A-Za-z]:[\\/]/.test(token.href)) {
 						result += hyperlink(styledLink, token.href) + stylePrefix;
 					} else {
 						// Fallback: print URL in parentheses when text differs from href.
