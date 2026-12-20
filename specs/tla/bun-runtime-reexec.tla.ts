@@ -17,6 +17,7 @@ let decision: Decision = "pending"
 let reason: Reason = "none"
 let handoffs = 0
 let terminated = false
+let ranLocal = false
 
 export function chooseRuntime(next: Runtime) {
   if (phase !== "config") return
@@ -74,6 +75,17 @@ export function handoff() {
   phase = "terminated"
 }
 
+export function runLocal() {
+  if (phase !== "decided" || decision !== "stay") return
+  ranLocal = true
+  phase = "local"
+}
+
+function eligibleNode() {
+  return runtime === "node" && pin !== "node" && !inspector && bun !== "missing" &&
+    (pin === "bun" || install === "bun-global" || (install === "package" && bun === "current"))
+}
+
 export const alreadyBunStays = () =>
   phase === "config" || runtime !== "bun" || decision === "stay" && reason === "already-bun"
 export const nodePinWins = () =>
@@ -85,5 +97,10 @@ export const sourceNeverReexecs = () =>
 export const missingBunStays = () => phase === "config" || bun !== "missing" || decision !== "reexec"
 export const oldDiscoveredBunStays = () =>
   phase === "config" || bun === "current" || pin === "bun" || install === "bun-global" || decision !== "reexec"
-export const oneHandoff = () => phase === "config" || handoffs <= 1
-export const reexecTerminates = () => phase === "config" || decision !== "reexec" || handoffs === 0 || terminated
+export const eligibleNodeReexecs = () =>
+  phase === "config" || !eligibleNode() || (decision === "reexec" && reason === "reexec")
+export const stayNeverHandsOff = () =>
+  (handoffs === 0 || decision === "reexec") && (decision !== "stay" || !terminated)
+export const exclusiveExecution = () => !ranLocal || (handoffs === 0 && decision === "stay")
+export const oneHandoff = () => handoffs <= 1
+export const reexecTerminates = () => handoffs === 0 || terminated
