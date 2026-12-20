@@ -49,7 +49,9 @@ const tla = await import(isAbsolute(modulePath) ? pathToFileURL(modulePath).href
 async function check(source, fileName, checkDeadlock) {
 	const compiled = await tla.compile({ source, fileName });
 	const options = { ...compiled, workers: 1 };
-	if (checkDeadlock === true) options.checkDeadlock = true;
+	if (checkDeadlock === true) {
+		options.config = { ...tla.parseConfig(compiled.config), checkDeadlock: true };
+	}
 	return tla.check(options);
 }
 

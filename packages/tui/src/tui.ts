@@ -214,6 +214,9 @@ export interface Component {
 	 */
 	wantsKeyRelease?: boolean;
 
+	/** While focused, receive viewport navigation keys (including prompt jumps) instead of scrolling the transcript. */
+	capturesViewportInput?: boolean;
+
 	/**
 	 * Invalidate any cached rendering state.
 	 * Called when theme changes or when component needs to re-render from scratch.
@@ -959,6 +962,11 @@ export class Container implements Component {
 			childY += childHeight;
 		}
 		return undefined;
+	}
+
+	/** Child spans from the last paint, in output order, without rendering or reading selection sources. */
+	renderedChildren(width: number): Iterable<{ readonly component: Component; readonly height: number }> | undefined {
+		return this.mouseLayout?.width === width ? this.mouseLayout.children : undefined;
 	}
 
 	render(width: number): string[] {
@@ -3444,8 +3452,8 @@ export abstract class TuiBase extends Container {
 			chmodDiagnosticLogBestEffort(logPath);
 		};
 
-		// First render - just output everything without clearing (assumes clean screen)
-		if (this.previousLines.length === 0 && !widthChanged && !heightChanged) {
+		// An empty frame still commits its size. Only an unpainted screen has zero dimensions.
+		if (this.previousWidth === 0 && this.previousHeight === 0) {
 			logRedraw("first render");
 			fullRender(false);
 			return;

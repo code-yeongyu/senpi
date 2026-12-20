@@ -148,6 +148,9 @@ function layoutComponent(
 	if (node.type === "scroll") {
 		const previousScrollTop = node.state.scrollTop;
 		const contentWidth = node.state.getContentWidth(safeWidth);
+		const scrollView = node.state as ScrollView;
+		const allocatedHeight = height === undefined ? undefined : Math.max(0, Math.floor(height));
+		scrollView.prepareLayout?.(contentWidth, allocatedHeight);
 		// A scroll view's content renders at frame row 0: a container inside it learns its own content row from
 		// `claimFrameRow`, and with the scroll view's `scrollTop` and `viewportHeight` it knows which of its rows show.
 		if (!getLayoutNode(node.component)) renderCached(context, node.component, contentWidth, 0);
@@ -161,10 +164,11 @@ function layoutComponent(
 			clip,
 		);
 		const contentHeight = childBox.rect.height;
-		const viewportHeight = height === undefined ? contentHeight : Math.max(0, Math.floor(height));
+		const viewportHeight = allocatedHeight ?? contentHeight;
+		const scrollContentLines = renderCached(context, node.component, contentWidth);
+		scrollView.updateContent?.(contentWidth, scrollContentLines, contentHeight);
 		node.state.updateLayout(contentHeight, viewportHeight, context.requestRender);
 		translateBox(childBox, previousScrollTop - node.state.scrollTop);
-		const scrollView = node.state as ScrollView;
 		if (node.state.primary || !context.primaryScrollView) context.primaryScrollView = scrollView;
 		const rect = { x, y, width: safeWidth, height: viewportHeight };
 		const childClip = intersect(clip, rect);
@@ -174,7 +178,7 @@ function layoutComponent(
 			clip: childClip,
 			children: [childBox],
 			scrollView,
-			scrollContentLines: renderCached(context, node.component, contentWidth),
+			scrollContentLines,
 			layer: 0,
 		};
 		childBox.parent = box;

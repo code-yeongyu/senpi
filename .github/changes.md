@@ -1,3 +1,21 @@
+## 2026-12-20 - Run shell conformance on Windows (senpi#9097)
+
+### What changed
+
+- `.github/workflows/shell-conformance.yml` builds the native PTY and runs the oracle or Git-free leg against the chosen shell.
+
+### Why
+
+- Windows process behavior and Git discovery require a real Windows runner.
+
+### Why an extension could not handle it
+
+- The workflow must prepare the runner and validate its registry and PATH before launching tests.
+
+### Expected merge conflict zones
+
+- LOW: a new reusable workflow.
+
 ## 2026-12-20 - Run the coding-agent shards on coding-agent pull requests (senpi#9073)
 
 ### What changed
