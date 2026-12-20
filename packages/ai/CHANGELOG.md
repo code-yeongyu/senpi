@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.20-4] - 2026-12-20
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Retry transient provider-busy `api_error` responses instead of ending the turn immediately ([#9064](https://github.com/code-yeongyu/senpi/pull/9064)).
 
 ### Removed
 

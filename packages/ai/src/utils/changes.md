@@ -1,3 +1,21 @@
+## 2026-12-20 - Retry transient provider-busy API errors (senpi#9062)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts`: classify temporarily-busy provider `api_error` responses as bounded retryable failures while preserving quota and billing refusals as terminal.
+
+### Why
+
+- Anthropic-compatible providers can return a transient 503 `api_error` with “Service is temporarily busy”; treating it as unknown ended the turn without invoking the existing retry policy.
+
+### Why an extension could not handle it
+
+- Error classification is performed by the shared AI retry helper before provider-specific extensions or session fallback logic run.
+
+### Expected merge conflict zones
+
+- LOW: retry classification patterns and their focused tests.
+
 ## 2026-12-19 - Honor native XHIGH on unversioned Google models (senpi#9025)
 
 ### What changed
