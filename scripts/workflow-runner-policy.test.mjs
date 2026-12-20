@@ -52,6 +52,7 @@ const BUILD_STEP = /\b(npm (ci|install)\b|npm run (build|check|test)|bun install
 // GitHub-hosted jobs of trusted runs that stay hosted, `<file>#<job>` (or `#<job>@<label>` for one matrix row).
 const HOSTED_ALLOWED = {
 	"ci.yml#windows-combined": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
+	"shell-conformance.yml#conformance": "Windows: native PTY and Git Bash require a Windows runner; trusted x64 jobs follow SENPI_WINDOWS_RUNNER (senpi#9097)",
 	"ci.yml#windows-combined-build": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
 	"ci.yml#socket-secret-native-windows": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
 	"ci.yml#python-kernel-windows": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",

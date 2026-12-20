@@ -565,8 +565,6 @@
       "packages/tui/src/terminal.ts": ["parseKeyboardProtocolNegotiationSequence"],
       // pre-existing at origin main aceb1cc1d9: unused exports canReceiveKeys, visibleWidth, __viewportRenderStats
       "packages/tui/src/tui.ts": ["__viewportRenderStats", "canReceiveKeys", "visibleWidth"],
-      // pre-existing at origin main aceb1cc1d9: unused exports cjkPunctuationRegex
-      "packages/tui/src/utils.ts": ["cjkPunctuationRegex"],
       // pre-existing at origin main aceb1cc1d9: unused export agent (run-by-path entry, newly export-checked)
       "scripts/agent-treeshake-smoke-entry.ts": ["agent"],
       // pre-existing at origin main aceb1cc1d9: unused export collectExternalPackages (run-by-path entry, newly export-checked)
