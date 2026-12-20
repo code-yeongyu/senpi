@@ -168,17 +168,29 @@ export interface ToolStateChanges {
 export function getToolStateChanges(previous: readonly Tool[], current: readonly Tool[]): ToolStateChanges {
 	const previousTools = new Map(previous.map((tool) => [tool.name, tool]));
 	const currentTools = new Map(current.map((tool) => [tool.name, tool]));
+	// A reconciliation checkpoint commonly compares the same declaration object in both
+	// directions. Keep the normalized wire fingerprint local to this checkpoint so we
+	// avoid repeating the JSON round-trip without retaining mutable tool state across turns.
+	const fingerprints = new WeakMap<object, string>();
+	const fingerprint = (tool: Tool): string => {
+		const cached = fingerprints.get(tool);
+		if (cached !== undefined) return cached;
+		const value = JSON.stringify(toToolDeclaration(tool));
+		fingerprints.set(tool, value);
+		return value;
+	};
+	const equal = (left: Tool, right: Tool): boolean => fingerprint(left) === fingerprint(right);
 	return {
 		toolsAdded: current
 			.filter((tool) => {
 				const previousTool = previousTools.get(tool.name);
-				return previousTool === undefined || !declarationsEqual(previousTool, tool);
+				return previousTool === undefined || !equal(previousTool, tool);
 			})
 			.map(toToolDeclaration),
 		toolsRemoved: previous
 			.filter((tool) => {
 				const currentTool = currentTools.get(tool.name);
-				return currentTool === undefined || !declarationsEqual(tool, currentTool);
+				return currentTool === undefined || !equal(tool, currentTool);
 			})
 			.map((tool) => ({ name: tool.name })),
 	};
