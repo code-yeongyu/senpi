@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
+	bundledShellBlockedHint,
 	bundledShellHost,
 	gitBashCandidates,
 	locateBundledShell,
@@ -28,6 +29,7 @@ function fixture() {
 	const beside = join(root, "native", "shell", target);
 	const pkg = join(root, "package");
 	const options = {
+		expected: { version: "1.0.0", artifacts: { [target]: { files } } },
 		platform: "win32",
 		arch: "x64",
 		execPath: join(root, "senpi.exe"),
@@ -124,4 +126,47 @@ it("message contains every searched path", () => {
 	expect(
 		noBashShellMessage({ gitBashSearched, bundled: { kind: "invalid", dir: "bad", reason: "wrong size" } }),
 	).toContain("wrong size");
+});
+it("expected: null ignores a complete directory", () => {
+	const { beside, options } = fixture();
+	install(beside);
+	expect(locateBundledShell({ ...options, expected: null })).toEqual({ kind: "missing", searched: [] });
+});
+it.each(["bash.exe", "sh.exe", "tools/timeout.exe"])("missing %s mentions quarantine", (name) => {
+	const { beside, options } = fixture();
+	install(beside);
+	rmSync(join(beside, name));
+	const bundled = locateBundledShell(options);
+	if (bundled.kind !== "invalid") throw new Error(bundled.kind);
+	expect(noBashShellMessage({ gitBashSearched: [], bundled })).toMatch(/antivirus.*quarantined/i);
+});
+it("a refusing canStart reports a blocked shell and ends with the hint", () => {
+	const { beside, options } = fixture();
+	install(beside);
+	const bash = join(beside, "bash.exe");
+	const bundled = locateBundledShell({
+		...options,
+		canStart(path) {
+			expect(path).toBe(bash);
+			return { ok: false, code: "EACCES" };
+		},
+	});
+	expect(bundled).toEqual({ kind: "invalid", dir: beside, reason: "refused to start (EACCES)", blocked: true });
+	if (bundled.kind !== "invalid") throw new Error(bundled.kind);
+	const hint = bundledShellBlockedHint(bash);
+	for (const text of [bash, "antivirus", "Smart App Control", "Git for Windows", "shellPath"])
+		expect(hint).toContain(text);
+	expect(noBashShellMessage({ gitBashSearched: [], bundled }).endsWith(hint)).toBe(true);
+});
+it("does not call canStart when a size check fails", () => {
+	const { beside, options } = fixture();
+	install(beside);
+	writeFileSync(join(beside, "tools/timeout.exe"), Buffer.alloc(1));
+	const result = locateBundledShell({
+		...options,
+		canStart() {
+			throw new Error("unexpected probe");
+		},
+	});
+	expect(result.kind).toBe("invalid");
 });

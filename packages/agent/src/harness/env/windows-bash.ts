@@ -32,14 +32,18 @@ interface Options {
 	readText: (path: string) => string | undefined;
 	/** Return stat.size for existing paths (including directories), undefined for missing paths. */
 	fileSize: (path: string) => number | undefined;
-	expected?: { version: string; artifacts: Partial<Record<Host, { files: Files }>> };
+	canStart?: (bashPath: string) => { ok: true } | { ok: false; code: string };
+	expected: { version: string; artifacts: Partial<Record<Host, { files: Files }>> } | null;
 }
-type Failure = { kind: "missing"; searched: string[] } | { kind: "invalid"; dir: string; reason: string };
+type Failure =
+	| { kind: "missing"; searched: string[] }
+	| { kind: "invalid"; dir: string; reason: string; blocked?: true };
 type Manifest = { target: Host; files: Files };
 type Result = Failure | { kind: "found"; dir: string; bash: string; sh: string; manifest: Manifest };
 
-function inspect(dir: string, host: Host, { readText, fileSize, expected }: Options): Result {
+function inspect(dir: string, host: Host, { readText, fileSize, expected, canStart }: Options): Result {
 	const invalid = (reason: string): Failure => ({ kind: "invalid", dir, reason });
+	if (!expected) return { kind: "missing", searched: [] };
 	let manifest: Manifest;
 	try {
 		manifest = JSON.parse(readText(join(dir, "manifest.json")) ?? "");
@@ -49,25 +53,31 @@ function inspect(dir: string, host: Host, { readText, fileSize, expected }: Opti
 	if (manifest?.target !== host) return invalid(`manifest.json target ${manifest?.target} does not match ${host}`);
 	for (const name of executables) {
 		const actual = fileSize(join(dir, name));
-		if (actual === undefined) return invalid(`Missing ${name}`);
+		if (actual === undefined) return invalid(`Missing ${name}; antivirus software may have quarantined the file`);
 		const recorded = manifest.files?.[name]?.size;
 		if (actual !== recorded) return invalid(`${name}: ${actual} bytes, manifest.json expects ${recorded}`);
-		const pinned = expected?.artifacts[host]?.files[name]?.size;
-		if (expected && actual !== pinned)
-			return invalid(`${name}: ${actual} bytes, pin ${expected.version} expects ${pinned}`);
+		const pinned = expected.artifacts[host]?.files[name]?.size;
+		if (actual !== pinned) return invalid(`${name}: ${actual} bytes, pin ${expected.version} expects ${pinned}`);
 	}
-	return { kind: "found", dir, bash: join(dir, "bash.exe"), sh: join(dir, "sh.exe"), manifest };
+	const bash = join(dir, "bash.exe");
+	const probe = canStart?.(bash);
+	if (probe && !probe.ok) return { kind: "invalid", dir, reason: `refused to start (${probe.code})`, blocked: true };
+	return { kind: "found", dir, bash, sh: join(dir, "sh.exe"), manifest };
 }
 
 export function locateBundledShell(options: Options): Result {
 	const host = bundledShellHost(options.platform, options.arch);
-	if (!host) return { kind: "missing", searched: [] };
+	if (!host || !options.expected) return { kind: "missing", searched: [] };
 	const beside = join(dirname(options.execPath), "native", "shell", host);
 	if (options.fileSize(beside) !== undefined) return inspect(beside, host, options);
 	const name = `@code-yeongyu/senpi-shell-${host}`;
 	const pkg = options.packageDir?.(name);
 	if (pkg && options.fileSize(pkg) !== undefined) return inspect(pkg, host, options);
 	return { kind: "missing", searched: [beside, pkg ?? name] };
+}
+
+export function bundledShellBlockedHint(path: string): string {
+	return `Your antivirus software or Smart App Control may have blocked ${path}; install Git for Windows or set shellPath to avoid the bundled shell.`;
 }
 
 export function noBashShellMessage({
@@ -87,6 +97,9 @@ export function noBashShellMessage({
 		`  2. Add your bash to PATH (Cygwin, MSYS2, etc.)\n` +
 		"  3. Set shellPath in settings.json\n\n" +
 		`Searched Git Bash in:\n${gitBashSearched.map((p) => `  ${p}`).join("\n")}\n` +
-		`Bundled shell ${detail}; reinstall with optional dependencies to restore it.`
+		`Bundled shell ${detail}; reinstall with optional dependencies to restore it.` +
+		(bundled.kind === "invalid" && bundled.blocked
+			? `\n${bundledShellBlockedHint(join(bundled.dir, "bash.exe"))}`
+			: "")
 	);
 }
