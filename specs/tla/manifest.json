@@ -2,6 +2,12 @@
   "version": 1,
   "models": [
     {
+      "id": "prune-prefix",
+      "spec": "specs/tla/prune-prefix.tla.ts",
+      "watch": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],
+      "description": "Minimal prefix removal preserves the latest request even below its cost"
+    },
+    {
       "id": "queue-admission",
       "spec": "specs/tla/queue-admission.tla.ts",
       "watch": [
