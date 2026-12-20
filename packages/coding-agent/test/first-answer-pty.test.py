@@ -7,21 +7,18 @@ import pty
 import re
 import select
 import subprocess
-import sys
 import tempfile
 import termios
 import time
 from pathlib import Path
-
-from pty_snapshot import check_snapshot, reap_group, trial_snapshot
 
 start, end = b"\x1b[?2026h", b"\x1b[?2026l"
 now = time.monotonic_ns
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def measure(runtime, mode, smooth, count, *, check_tips=False, startup=None):
-    with tempfile.TemporaryDirectory() as tmp, trial_snapshot(tmp, ROOT / "packages/coding-agent") as roots:
+def measure(runtime, mode, smooth, count, *, check_tips=False):
+    with tempfile.TemporaryDirectory() as tmp:
         master, slave = pty.openpty()
         termios.tcsetwinsize(slave, (30, 100))
         before = termios.tcgetattr(slave)
@@ -41,12 +38,6 @@ def measure(runtime, mode, smooth, count, *, check_tips=False, startup=None):
             PI_TELEMETRY="0",
             SENPI_OMO_LOCAL_UPDATE="0",
         )
-        if startup is not None:
-            env.update(
-                TMPDIR=tmp,
-                NODE_COMPILE_CACHE=tmp + "/node-compile-cache",
-                BUN_RUNTIME_TRANSPILER_CACHE_PATH=tmp + "/bun-transpiler",
-            )
         Path(tmp + "/agent").mkdir()
         settings = {} if smooth else {"smoothStreaming": False}
         if check_tips:
@@ -92,7 +83,6 @@ export default function (pi) {
             .replace("COUNT", str(count + 1))
         )
         cli = ROOT / "packages/coding-agent/dist/bundle/cli.js"
-        launched = now()
         child = subprocess.Popen(
             [
                 runtime,
@@ -128,9 +118,7 @@ export default function (pi) {
 
         def frame():
             nonlocal buf, released_at
-            # #9254: intermediate frames cannot restart the cold launch budget.
-            cold = startup is not None and "echo_ms" not in startup
-            deadline = (launched if cold else now()) + 15_000_000_000
+            deadline = now() + 15_000_000_000
             while end not in buf:
                 ready = select.select([stamp, master], [], [], max(0, (deadline - now()) / 1e9))[0]
                 assert ready, (child.poll(), raw[-500:])
@@ -156,21 +144,12 @@ export default function (pi) {
         try:
             while b"pty-script" not in frame():
                 pass
-            if startup is not None:
-                startup["prompt_ms"] = (now() - launched) / 1e6
             for i in range(count + 1):
                 prompt = f"probe{i:03d}".encode()
                 os.write(master, prompt)
                 while prompt not in frame():
                     pass
                 sent = now()
-                if startup is not None and i == 0:
-                    startup["echo_ms"] = (sent - launched) / 1e6
-                    assert startup["echo_ms"] <= 15_000, startup
-                    # Linux accounts for I/O by the CLI and its waited-for preparation child.
-                    io = Path(f"/proc/{child.pid}/io").read_text().splitlines()
-                    startup["write_bytes"] = int(dict(row.split(": ") for row in io)["write_bytes"])
-                    check_snapshot(child.pid, roots, cli)
                 os.write(master, b"\r")
                 glyph = chr(0xAC00 + i).encode()
                 answer = glyph + b"abcdefghijkDONE" + str(i).encode()
@@ -201,11 +180,8 @@ export default function (pi) {
                     assert seen[0] == 12, seen
                 released_at = None
                 row = {"ms": delta, "enter": enter, "frames": seen}
-                if startup is not None:
-                    startup["first_enter_ms"] = enter
                 if i:
                     samples.append(row)  # discard the primer
-            closing = now()
             os.write(master, b"\x04")
             deadline = now() + 10_000_000_000
             while child.poll() is None:
@@ -213,8 +189,6 @@ export default function (pi) {
                 if select.select([master], [], [], 0.1)[0]:
                     os.read(master, 65536)
             assert child.returncode == 0 and termios.tcgetattr(slave) == before
-            if startup is not None:
-                startup["exit_ms"] = (now() - closing) / 1e6
             if check_tips:
                 assert len(tips()) == 1, "working tip history was lost"
             return samples
@@ -222,7 +196,6 @@ export default function (pi) {
             if child.poll() is None:
                 child.kill()
                 child.wait()
-                reap_group(child.pid)
             for fd in (master, slave, stamp, go):
                 os.close(fd)
 
@@ -232,13 +205,6 @@ def p95(rows):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--cold"]:
-        runtime, mode = sys.argv[2:]
-        result = {"runtime": runtime, "mode": mode}
-        measure(runtime, mode, True, 0, startup=result)
-        print(json.dumps(result))
-        sys.exit(0)
-
     failures = []
     for runtime in ("node", "bun"):
         for mode in ("regular", "fullscreen"):

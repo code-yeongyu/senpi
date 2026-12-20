@@ -6,7 +6,6 @@ export const RUNTIME_SNAPSHOT_MARKER = "runtime-snapshot.json";
 export interface RuntimeSnapshotMarker {
 	readonly buildId: string;
 	readonly installPackageDir: string;
-	readonly sharedHome?: string;
 }
 
 export function readRuntimeSnapshotMarker(packageRoot: string): RuntimeSnapshotMarker | undefined {
@@ -28,11 +27,7 @@ export function readRuntimeSnapshotMarker(packageRoot: string): RuntimeSnapshotM
 		"installPackageDir" in parsed &&
 		typeof parsed.installPackageDir === "string"
 	) {
-		const marker = { buildId: parsed.buildId, installPackageDir: parsed.installPackageDir };
-		if ("sharedHome" in parsed && typeof parsed.sharedHome === "string" && isAbsolute(parsed.sharedHome)) {
-			return { ...marker, sharedHome: parsed.sharedHome };
-		}
-		return marker;
+		return { buildId: parsed.buildId, installPackageDir: parsed.installPackageDir };
 	}
 	return undefined;
 }
