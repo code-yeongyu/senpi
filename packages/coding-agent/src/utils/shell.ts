@@ -10,6 +10,7 @@ import { getBinDir } from "../config.ts";
 import { withCredentialProxy } from "../core/credential-proxy/runtime.ts";
 import { agentChildEnvironmentOf } from "../core/engine-only-env.ts";
 import { withKillGuardRuntime } from "../core/kill-guard/runtime.ts";
+import { getBashShellConfig, resolveWindowsBashShell } from "./windows-bash-shell.ts";
 import { withBundledBunCommands } from "./bundled-bun.ts";
 
 /** Family of a resolved shell executable, used to pick invocation arguments. */
@@ -26,14 +27,6 @@ export interface ShellConfig {
 /** Environment variable that overrides shell resolution with an explicit bash path (Windows-first). */
 export const GIT_BASH_PATH_ENV = "SENPI_GIT_BASH_PATH";
 
-/**
- * Find bash executable on PATH (cross-platform)
- */
-function isLegacyWslBashPath(path: string): boolean {
-	const normalized = path.replace(/\//g, "\\").toLowerCase();
-	return /^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized);
-}
-
 /** Classify a shell executable by its basename so non-bash shells get correct args. */
 export function resolveShellKind(shellPath: string): ShellKind {
 	const base = shellPath
@@ -46,12 +39,6 @@ export function resolveShellKind(shellPath: string): ShellKind {
 	if (base === "powershell" || base === "pwsh") return "powershell";
 	if (base === "sh") return "sh";
 	return "bash";
-}
-
-function getBashShellConfig(shell: string): ShellConfig {
-	return isLegacyWslBashPath(shell)
-		? { shell, args: ["-s"], commandTransport: "stdin", kind: "bash" }
-		: { shell, args: ["-c"], kind: "bash" };
 }
 
 /**
@@ -135,35 +122,11 @@ export function getShellConfig(customShellPath?: string): ShellConfig {
 	}
 
 	if (process.platform === "win32") {
-		// 3. Try Git Bash in known locations
-		const paths: string[] = [];
-		const programFiles = process.env.ProgramFiles;
-		if (programFiles) {
-			paths.push(`${programFiles}\\Git\\bin\\bash.exe`);
-		}
-		const programFilesX86 = process.env["ProgramFiles(x86)"];
-		if (programFilesX86) {
-			paths.push(`${programFilesX86}\\Git\\bin\\bash.exe`);
-		}
-
-		for (const path of paths) {
-			if (existsSync(path)) {
-				return getBashShellConfig(path);
-			}
-		}
-
-		// 3. Fallback: search bash.exe on PATH (Cygwin, MSYS2, WSL, etc.)
-		const bashOnPath = findExecutableOnPath("bash.exe");
-		if (bashOnPath) {
-			return getBashShellConfig(bashOnPath);
-		}
-
-		throw new Error(
-			`No bash shell found. Options:\n` +
-				`  1. Install Git for Windows: https://git-scm.com/download/win\n` +
-				`  2. Add your bash to PATH (Cygwin, MSYS2, etc.)\n` +
-				"  3. Set shellPath in settings.json\n\n" +
-				`Searched Git Bash in:\n${paths.map((p) => `  ${p}`).join("\n")}`,
+		// Inline callbacks keep both calls attributed to getShellConfig in the session-path audit.
+		return resolveWindowsBashShell(
+			process.env,
+			(path) => existsSync(path),
+			(name) => findExecutableOnPath(name),
 		);
 	}
 
