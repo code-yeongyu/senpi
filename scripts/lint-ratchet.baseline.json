@@ -2415,7 +2415,7 @@
     "senpi-testing/no-module-mock": 1
   },
   "packages/coding-agent/test/socket-event-fanout.test.ts": {
-    "senpi-testing/no-fixed-sleep": 5
+    "senpi-testing/no-fixed-sleep": 3
   },
   "packages/coding-agent/test/startup-thinking-resolution.test.ts": {
     "senpi-testing/no-literal-catalog-lookup": 1,

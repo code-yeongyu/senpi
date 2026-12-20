@@ -5023,16 +5023,8 @@ export class AgentSession {
 				);
 			}
 			if (retryOutcome === "not-handled" && this._retryAttempt > 0 && msg.errorMessage) {
-				const attempt = this._retryAttempt;
-				this._retryAttempt = 0;
-				this._resetHintTierState();
-				this._emit({
-					type: "auto_retry_end",
-					success: false,
-					attempt,
-					// A user abort cancelled the pending retry, as an abort during backoff does.
-					finalError: userAbortSuppressedQueuedContinuation ? "Retry cancelled" : msg.errorMessage,
-				});
+				// A user abort cancelled the pending retry, as an abort during backoff does.
+				this._emit(this._takeRetryFailure(userAbortSuppressedQueuedContinuation ? "Retry cancelled" : msg.errorMessage));
 			}
 			this._resolveRetry();
 			retryContinuationBlocked ||= retryOutcome === "blocked";
@@ -5221,6 +5213,14 @@ export class AgentSession {
 		}
 		if (entryId) this._entryIdsByMessage.set(event.message, entryId);
 		// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
+	}
+
+	private _takeRetryFailure(finalError: string): AgentSessionEvent {
+		const attempt = this._retryAttempt;
+		this._retryAttempt = 0;
+		this._failedResponse = undefined;
+		this._resetHintTierState();
+		return { type: "auto_retry_end", success: false, attempt, finalError };
 	}
 
 	/** Resolve the pending retry promise */
@@ -13869,6 +13869,7 @@ export class AgentSession {
 		keepsTurnOrigin = retryContinuation,
 	): void {
 		// Tool hooks wait for queued message persistence, so continue() cannot run inside this event promise.
+		const scheduledWait = retryContinuation ? this._retryWait : undefined;
 		const currentEventQueue = this._agentEventQueue;
 		const finishContinuationWork = this._sessionWorkBarrier.begin();
 		const continueAfterEvent = async (): Promise<void> => {
@@ -13878,10 +13879,12 @@ export class AgentSession {
 					DEFERRED_RETRY_QUEUE_OWNERS.delete(this);
 				}
 			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
 				if (retryContinuation) {
 					DEFERRED_RETRY_QUEUE_OWNERS.delete(this);
+					// Admission failed before agent_start. A takeover or a newer wait owns its own retry end.
+					if (scheduledWait && this._retryWait === scheduledWait) this._emit(this._takeRetryFailure(message));
 				}
-				const message = error instanceof Error ? error.message : String(error);
 				this._emit({
 					type: "continuation_error",
 					errorMessage: `Failed to continue queued messages: ${message}`,
@@ -15910,15 +15913,7 @@ export class AgentSession {
 				!this._isCompactionDelegated() &&
 				!this._hasSupersedingCompactionClaim()
 			) {
-				const attempt = this._retryAttempt;
-				this._retryAttempt = 0;
-				this._resetHintTierState();
-				this._emit({
-					type: "auto_retry_end",
-					success: false,
-					attempt,
-					finalError: new RequiredCompactionError().message,
-				});
+				this._emit(this._takeRetryFailure(new RequiredCompactionError().message));
 				this._resolveRetry();
 				return "blocked";
 			}
