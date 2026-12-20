@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { on, once } from "node:events";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -35,6 +35,14 @@ const librarySubpaths = Object.entries(manifest.exports)
 // `bin.pi` ships this one file, and whichever runtime installed the package executes it: npm
 // installs run it on Node through its shebang, `bun install -g` runs the same file on Bun.
 const runtimes = ["node", "bun"] as const;
+function cleanupRuntimeSnapshots(): void {
+	for (const name of readdirSync(join(repo, "packages"))) {
+		if (name.startsWith(".senpi-runtime-")) rmSync(join(repo, "packages", name), { recursive: true, force: true });
+	}
+}
+
+afterEach(() => cleanupRuntimeSnapshots());
+
 // Help/extension spawns measured up to ~30 s under load (senpi#5952); the spawn gets this, its test 10 s more.
 const SPAWN_BUDGET_MS = 60_000;
 // The --cpu-prof spawn respawns the bundle and writes a profile: 12-21 s at ~2.6 load per core, 46 s and one
