@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { access, lstat, mkdir, open, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { raceWithAbortSignal } from "../utils/abort.ts";
 import { releaseLock, takeLock } from "./lock-owner.ts";
 import { isLockError } from "./lockfile-policy.ts";
 import { sessionIdFromFile } from "./foreign-session-holders.ts";
@@ -176,8 +177,51 @@ async function takeRetirementLock(path: string): Promise<string> {
 	}
 }
 
+interface HostOpens {
+	readonly pending: Map<string, Set<() => void>>;
+	readonly graceMs: number;
+	readonly signal?: AbortSignal;
+}
+
+/**
+ * A restored session can be listed before its host has finished opening it. Queue that host's
+ * next open behind this one, then let it take its own lock and read the marker again (senpi#9003).
+ */
+async function queueOpen(host: HostOpens, id: string, unavailable: () => RetirementFault): Promise<() => void> {
+	host.signal?.throwIfAborted();
+	const current = host.pending.get(id);
+	const waiters = current ?? new Set<() => void>();
+	const leave = () => {
+		const next = waiters.values().next().value;
+		if (!next) {
+			host.pending.delete(id);
+			return;
+		}
+		waiters.delete(next);
+		next();
+	};
+	if (!current) {
+		host.pending.set(id, waiters);
+		return leave;
+	}
+	const { promise, resolve, reject } = Promise.withResolvers<void>();
+	waiters.add(resolve);
+	const timer = setTimeout(() => reject(unavailable()), host.graceMs);
+	try {
+		await raceWithAbortSignal(promise, host.signal);
+		host.signal?.throwIfAborted();
+		return leave;
+	} catch (cause) {
+		// If release already handed us the turn before the abort, pass it on.
+		if (!waiters.delete(resolve)) leave();
+		throw cause;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 /** Serialize retirement and physical open for this durable identity across independent processes. */
-async function lockRetirement(agentDir: string, id: string) {
+async function lockRetirement(agentDir: string, id: string, host?: HostOpens) {
 	const { store, marker } = locations(agentDir, id);
 	const unavailable = () =>
 		new RetirementFault(
@@ -185,6 +229,7 @@ async function lockRetirement(agentDir: string, id: string) {
 			{ store: STORE, action: "check_retirement_store_and_retry" },
 			store,
 		);
+	const leave = host && (await queueOpen(host, id, unavailable));
 	try {
 		if (await mkdir(store, { mode: 0o700, recursive: true })) await syncPath(agentDir, "directory");
 		const path = `${marker}.lock`;
@@ -200,7 +245,7 @@ async function lockRetirement(agentDir: string, id: string) {
 			await syncPath(store, "directory");
 		};
 		return {
-			release: () => (releasing ??= releaseLock(path, owner)),
+			release: () => (releasing ??= releaseLock(path, owner).finally(leave)),
 			assertHeld,
 			persist,
 			read: () => readSessionRetirement(agentDir, id),
@@ -210,25 +255,31 @@ async function lockRetirement(agentDir: string, id: string) {
 			},
 			record: async (reason: SessionRetirement["reason"]) => {
 				const previous = await readSessionRetirement(agentDir, id);
-				if (previous) return previous;
+				if (previous) return { retirement: previous, alreadyRetired: true };
 				const retirement = { retiredAt: new Date().toISOString(), reason };
 				await persist(retirement);
-				return retirement;
+				return { retirement, alreadyRetired: false };
 			},
 		};
 	} catch {
+		leave?.();
 		throw unavailable();
 	}
 }
 
-/** Records retirement under the identity's lock; an identity already retired keeps its first record. */
-export async function recordRetirement(agentDir: string, id: string, reason: SessionRetirement["reason"]) {
+/** Decide whether this call created the marker under the same lock that protects the write. */
+export async function recordRetirementWithStatus(agentDir: string, id: string, reason: SessionRetirement["reason"]) {
 	const lock = await lockRetirement(agentDir, id);
 	try {
 		return await lock.record(reason);
 	} finally {
 		await lock.release();
 	}
+}
+
+/** Records retirement under the identity's lock; an identity already retired keeps its first record. */
+export async function recordRetirement(agentDir: string, id: string, reason: SessionRetirement["reason"]) {
+	return (await recordRetirementWithStatus(agentDir, id, reason)).retirement;
 }
 
 /** Retires a transcript without starting its host or loading its extensions. Does not stop a live turn. */
@@ -248,6 +299,7 @@ export async function admitRetirement(
 	agentDir: string | undefined,
 	target: { readonly sessionPath?: string; readonly durableSessionId?: string },
 	explicit = false,
+	host?: HostOpens,
 ) {
 	if (!agentDir) return undefined;
 	const id =
@@ -269,12 +321,13 @@ export async function admitRetirement(
 		}
 		return undefined;
 	}
-	const lock = await lockRetirement(agentDir, id);
+	const lock = await lockRetirement(agentDir, id, host);
 	try {
 		const recorded = await lock.read();
 		if (recorded && !explicit) throw new RetirementFault("session_retired", { ...recorded });
 		let consuming = false;
 		return {
+			id,
 			async check(actualId: string | undefined) {
 				await lock.assertHeld();
 				if (actualId && actualId !== id) throw new Error("session identity changed during retirement admission");

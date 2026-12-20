@@ -1,3 +1,78 @@
+## 2026-12-19 - Preserve the active terminal report when changing renderers (senpi#9046)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` passes branded reports to the active renderer only on a TTY and transfers the report when switching screen modes on the same terminal.
+
+### Why
+
+- The previous deduplication in `packages/coding-agent/src/modes/interactive/interactive-mode.ts` could not see a prompt clear a report. The renderer needs that report to restore it after a transcript redraw.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` owns renderer replacement, TTY checks and the final clear. An extension sees turn events but not these transitions.
+
+### Expected merge conflict zones
+
+- Preserve the transfer in `switchTuiMode` and the clear before shutdown in `packages/coding-agent/src/modes/interactive/interactive-mode.ts`.
+
+## 2026-12-19 - Retry timed-out history reads in attached TUI (senpi#9007)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/attach-client.ts` adds `AttachRequestTimeoutError` and per-request `deadlineMs` and `AbortSignal` options on `AttachClient.request()` while keeping `requestDeadlineMs()` unchanged for mutation commands. Timed-out request ids are removed from `pending` immediately so late responses are dropped cleanly.
+- `packages/coding-agent/src/modes/interactive/attach.ts` retries timed-out idempotent `get_entries` history reads in `readHistory()` with capped exponential backoff (`1s` to `5s`), renders retry progress status, stays attached without duplicating `attach_session` or `subscribe_sessions`, and cancels immediately on `close()` or disconnect.
+
+### Why
+
+- On large sessions, a slow `get_entries` response crossing the 30-second acknowledgement deadline previously tore down the attached TUI and exited with code 1 (#8484).
+
+### Why an extension could not handle it
+
+- `AttachClient` and `AttachedTui` own the interactive `--attach` socket lifecycle and history pagination directly before extensions run.
+
+### Expected merge conflict zones
+
+- Keep `AttachRequestTimeoutError` handling in `packages/coding-agent/src/modes/interactive/attach.ts` aligned with `AttachClient.track()` timeout and abort cleanup in `packages/coding-agent/src/modes/interactive/attach-client.ts`.
+
+## 2026-12-19 - Render the Bash transcript once per dirty frame (senpi#9004)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/bash-execution.ts` builds each preview from a bounded suffix on render. Its public component keeps all normalized chunks for `getOutput()`.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` uses the view for live commands, replay and transcript rebuilding.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/components/bash-execution.ts` joined every row after each callback and could exceed the argument limit while appending a large block. `packages/coding-agent/src/modes/interactive/interactive-mode.ts` already has the session result for persistence.
+
+### Why an extension could not handle it
+
+- Only `packages/coding-agent/src/modes/interactive/interactive-mode.ts` chooses the built-in transcript. An extension cannot change when `packages/coding-agent/src/modes/interactive/components/bash-execution.ts` marks its children dirty.
+
+### Expected merge conflict zones
+
+- Keep the three constructor sites in `packages/coding-agent/src/modes/interactive/interactive-mode.ts` aligned with the view and public component in `packages/coding-agent/src/modes/interactive/components/bash-execution.ts`.
+
+## 2026-12-18 - Settle dismissed dialogs and release their herdr blocks (senpi#6470)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` binds each pending answer to its mounted dialog. Replacement, reset and shutdown dismiss it, and only the current dialog can admit an answer or restore the editor. The close event goes to the session that opened the block.
+- `packages/coding-agent/src/modes/interactive/components/extension-selector.ts`, `packages/coding-agent/src/modes/interactive/components/extension-input.ts` and `packages/coding-agent/src/modes/interactive/components/extension-editor.ts` notify the host when the editor container disposes the component.
+
+### Why
+
+- Replacing a question could leave its promise pending indefinitely. Even after the user answered the replacement, the terminal showed `blocked` and the session reported `waiting_human`. A late answer from a removed editor could also dismiss its successor.
+
+### Why an extension could not handle it
+
+- The host owns the editor container and the session that publishes the paired `herdr:blocked` events. An extension cannot observe every host UI replacement.
+
+### Expected merge conflict zones
+
+- Interactive mode dialog presentation and teardown, plus the disposal methods in the three extension components.
+
 ## 2026-12-18 - Show Git checkout metadata on interactive control sessions (senpi#8936)
 
 ### What changed

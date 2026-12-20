@@ -1,3 +1,175 @@
+## 2026-12-20 - Expose launch receipts only to an attached socket (senpi#3529)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-capabilities.ts` and `packages/coding-agent/src/modes/rpc/session-router-host-reads.ts` advertise the capability only where the host can supply it.
+- `packages/coding-agent/src/modes/rpc/method-classes-schema-host.ts`, `packages/coding-agent/src/modes/rpc/method-classes.ts` and `packages/coding-agent/src/modes/rpc/method-effects.ts` classify the request as a device-admin read.
+- `packages/coding-agent/src/modes/rpc/rpc-client.ts`, `packages/coding-agent/src/modes/rpc/rpc-client-events.ts`, `packages/coding-agent/src/modes/rpc/rpc-host-command-types.ts`, `packages/coding-agent/src/modes/rpc/rpc-host-response-types.ts` and `packages/coding-agent/src/modes/rpc/rpc-types.ts` carry the snapshot and opt-in updates.
+- `packages/coding-agent/src/modes/rpc/session-spawn-command.ts`, `packages/coding-agent/src/modes/rpc/session-spawn-inventory.ts`, `packages/coding-agent/src/modes/rpc/session-router-context.ts` and `packages/coding-agent/src/modes/rpc/session-router-routing.ts` serve bounded snapshots and ordered updates.
+- `packages/coding-agent/src/modes/rpc/session-registry.ts`, `packages/coding-agent/src/modes/rpc/session-registry-types.ts`, `packages/coding-agent/src/modes/rpc/session-registry-open.ts`, `packages/coding-agent/src/modes/rpc/session-registry-claims.ts` and `packages/coding-agent/src/modes/rpc/session-teardown.ts` create and retire streams with the opening.
+- `packages/coding-agent/src/modes/rpc/session-router-attachments.ts`, `packages/coding-agent/src/modes/rpc/session-attachment-gate.ts`, `packages/coding-agent/src/modes/rpc/predecessor-routes.ts` and `packages/coding-agent/src/modes/rpc/session-event-writer.ts` prevent forwarding or delivering updates after the reader loses its grant or attachment.
+
+### Why
+
+- A settled conversation may still have a live shell. Its launch history must not follow a reused routing handle, a released connection or a queue whose reader lost access.
+
+### Why an extension could not handle it
+
+- Only the socket host knows the current attachment, delegated grant, writer queue and opening lifetime. A watch cannot be reconstructed from public session events.
+
+### Expected merge conflict zones
+
+- RPC method declarations, session replacement and teardown, and per-attachment delivery under backpressure.
+
+## 2026-12-20 - Negotiate session fallback reasons (senpi#9073)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-capabilities.ts`, `packages/coding-agent/src/modes/rpc/custom-capability.ts` and `packages/coding-agent/src/modes/rpc/connection-handler.ts` advertise `retry_fallback_reasons`.
+- `packages/coding-agent/src/modes/rpc/method-classes-schema-fields.ts`, `packages/coding-agent/src/modes/rpc/rpc-input-validation.ts` and `packages/coding-agent/src/modes/rpc/session-registry-types.ts` validate and copy `retryReasons`.
+
+### Why
+
+- A client needs to know whether an older host will ignore the filter.
+
+### Why an extension could not handle it
+
+- The RPC connection advertises capabilities and copies launch profiles before extension dispatch.
+
+### Expected merge conflict zones
+
+- LOW: RPC profile validation and capability lists.
+
+## 2026-12-19 - Apply trust removals to the supervisor's inherited environment (senpi#6325)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-lifecycle-launch.ts` lazily loads a hand-off that processes the host child's actual environment instead of spreading trust entries over it.
+
+### Why
+
+- An overlay cannot remove a stale hop, an inherited Windows alias, an absent extra file or a server's system-store switches. The child could reject the hand-off and lose its startup pipe on re-exec.
+
+### Why an extension could not handle it
+
+- The supervisor builds the child environment before any extension can run.
+
+### Expected merge conflict zones
+
+- `HostChildOptions`, `loadHostChildTrustHandOff` and `hostChildEnvironment`.
+
+## 2026-12-19 - Track restore and attach by durable identity (senpi#9005)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-context.ts` owns the per-host waiters.
+- `packages/coding-agent/src/modes/rpc/session-router-open.ts` supplies the host’s close grace period and the caller’s cancellation signal.
+
+### Why
+
+- A registry entry can become visible while `packages/coding-agent/src/modes/rpc/session-router-open.ts` still holds its retirement admission. The waiters in `packages/coding-agent/src/modes/rpc/session-router-context.ts` allow unrelated identities to continue.
+
+### Why an extension could not handle it
+
+- Only `packages/coding-agent/src/modes/rpc/session-router-context.ts` spans both the automatic restore and client request handled by `packages/coding-agent/src/modes/rpc/session-router-open.ts`.
+
+### Expected merge conflict zones
+
+- Keep host ownership in `packages/coding-agent/src/modes/rpc/session-router-context.ts` and the retirement lifecycle in `packages/coding-agent/src/modes/rpc/session-router-open.ts` aligned.
+
+## 2026-12-18 - Keep the close owner through teardown in both RPC runtimes (senpi#8978)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-close.ts` records the host cause on the winning `packages/coding-agent/src/modes/rpc/session-registry-types.ts` entry. `packages/coding-agent/src/modes/rpc/session-teardown.ts` forwards it to the session.
+- `packages/coding-agent/src/modes/rpc/worker-session-registry.ts` and `packages/coding-agent/src/modes/rpc/session-worker-client.ts` pass the cause through the internal close message in `packages/coding-agent/src/modes/rpc/session-worker-protocol.ts` to `packages/coding-agent/src/modes/rpc/session-worker.ts`.
+
+### Why
+
+- The host stop and a client close used the same final abort, losing the distinction after binding disposal.
+
+### Why an extension could not handle it
+
+- The router decides which caller owns teardown before the session is stopped.
+
+### Expected merge conflict zones
+
+- LOW around the registry close claim, worker close message and final abort. Preserve existing park and close ordering.
+
+## 2026-12-18 - Keep one live holder per durable ID (senpi#8975)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-registry-claims.ts` checks live ID ownership. `packages/coding-agent/src/modes/rpc/session-registry-open.ts` checks the requested ID at reservation and the resolved header before creating a runtime.
+- `packages/coding-agent/src/modes/rpc/session-router-open.ts` passes the locked ID through `packages/coding-agent/src/modes/rpc/session-registry-types.ts`. `packages/coding-agent/src/modes/rpc/worker-session-open.ts` checks it after alias resolution and verifies the committed identity.
+
+### Why
+
+- A path-only resume could publish two live handles for one ID. Concurrent in-process creates could both pass the check before either reserved the ID.
+
+### Why an extension could not handle it
+
+- Only the host can compare opening entries and attach to the current owner before publishing a new handle.
+
+### Expected merge conflict zones
+
+- MEDIUM around path reservation, alias attachment, worker startup and rollback. Keep the ID check and reservation in the same turn.
+
+## 2026-12-18 - Identify overlapping retire_session repeats (senpi#8972)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/retire-session.ts` uses the store's decision for `alreadyRetired`. The RPC reference describes overlapping calls.
+
+### Why
+
+- Two controllers could both be told they created the same retirement record.
+
+### Why an extension could not handle it
+
+- The host handles this command for files whose sessions have no running extensions.
+
+### Expected merge conflict zones
+
+- The file-only success response in `retireSessionById`.
+
+## 2026-12-18 - Verify the retirement owner before accepting the opened identity (senpi#8971)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-open.ts` awaits the retirement owner check before committing an open.
+
+### Why
+
+- Checking the published owner is asynchronous. The router must observe failure before it replies or consumes a marker.
+
+### Why an extension could not handle it
+
+- The host owns the admission and its rollback before an extension can observe the session.
+
+### Expected merge conflict zones
+
+- LOW around the identity check in `packages/coding-agent/src/modes/rpc/session-router-open.ts`. Keep the check inside the open rollback boundary.
+
+## 2026-12-18 - Keep memory-only RPC sessions out of control inboxes (senpi#2899)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts` declines endpoint registration for `persistence: "none"` at every bind. Direct wakes still reach the extension. Speculative and persistent conversations keep the host socket.
+- `packages/coding-agent/test/suite/rpc-open-session-no-persistence.test.ts` exercises registration, direct wakes, replacement and close on in-process and worker socket hosts. `packages/coding-agent/docs/rpc.md` documents the registration result.
+
+### Why
+
+- A registration creates an inbox and lets a gateway store the identity of a controller that can never be reopened.
+
+### Why an extension could not handle it
+
+- The host owns the launch profile and the inbox watch. A missing session file can also mean a speculative session that a client can still claim.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts` where a replacement binds its control endpoint.
+
 ## 2026-12-18 - Guard optional externalAdmission in RPC session state and align quiescence goldens (#8930)
 
 ### What changed

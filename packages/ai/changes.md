@@ -1,3 +1,21 @@
+## 2026-12-19 - Align ai pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `packages/ai/package.json`: refresh the Bedrock, Smithy, protobuf, schema and test libraries.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `packages/ai/package.json`.
+
 ## 2026-12-18 - The generator shares the Claude sampling predicate (senpi#2928)
 
 ### What changed

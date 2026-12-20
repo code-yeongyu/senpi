@@ -130,9 +130,9 @@ export class SessionEventWriter extends SessionEventWriterDestinations {
 	/**
 	 * Queue one session record for a single attached connection, outside the session's stream: it is neither retained
 	 * for later attachments nor delivered to the session's other connections. It is written only while that same
-	 * attachment still holds the session, checked again when the record leaves the queue.
+	 * attachment still holds the session and any narrower grant still applies, checked at dequeue.
 	 */
-	enqueueForAttachment(sessionId: string, connection: string, value: object): void {
+	enqueueForAttachment(sessionId: string, connection: string, value: object, allowed?: () => boolean): void {
 		if (this.sealedSessions.has(sessionId)) return;
 		const held = this.fanout.attachmentOf(connection, sessionId, false, undefined);
 		const target = this.fanout.get(connection);
@@ -144,7 +144,7 @@ export class SessionEventWriter extends SessionEventWriterDestinations {
 			undefined,
 			false,
 			held,
-			held,
+			allowed ? () => held() && allowed() : held,
 		);
 		this.requestFlush();
 	}

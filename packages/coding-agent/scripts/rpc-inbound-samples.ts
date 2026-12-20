@@ -50,6 +50,7 @@ export const RPC_INBOUND_SAMPLES = {
 	detach_connection: { type: "detach_connection" },
 	get_subscription_limits: { type: "get_subscription_limits" },
 	list_sessions: { type: "list_sessions" },
+	list_session_spawns: { type: "list_session_spawns", sessionId: SAMPLE_ID },
 	find_session: { type: "find_session", durableSessionId: SAMPLE_ID },
 	retire_session: { type: "retire_session", durableSessionId: SAMPLE_ID },
 	list_hands: { type: "list_hands" },

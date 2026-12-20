@@ -1,5 +1,59 @@
 # senpi-codemode fork changes
 
+## 2026-12-19 - Deliver the compiled host's kill guard to a separate JS runtime (senpi#9043)
+
+### What changed
+
+- `packages/senpi-codemode/src/kernels/js/process-worker.ts` replaces an embedded judge URL in a compiled host's init frame with the physical module beside the process entry. Explicit file URLs and worker threads keep their original behavior.
+
+### Why
+
+- The separate runtime started by `packages/senpi-codemode/src/kernels/js/process-worker.ts` cannot load files embedded in the parent application, even when it is the same executable running as Bun.
+
+### Why an extension could not handle it
+
+- `packages/senpi-codemode/src/kernels/js/process-worker.ts` owns the process entry URL and sends the init frame before any cell runs. The host's original embedded URL is still correct for a worker thread.
+
+### Expected merge conflict zones
+
+- Keep the embedded URL check and child environment handling together in `packages/senpi-codemode/src/kernels/js/process-worker.ts` when changing process startup.
+
+## 2026-12-19 - Run the JavaScript process kernel from a compiled host without a system runtime (senpi#9042)
+
+### What changed
+
+- `packages/senpi-codemode/src/kernels/js/process-worker.ts` falls back to the running compiled Bun executable after installed runtime lookup. It sets the Bun launch flag for that child and removes it during kernel initialization. `packages/senpi-codemode/src/config/feature-settings.ts` documents the unchanged isolation defaults.
+
+### Why
+
+- `packages/senpi-codemode/src/kernels/js/process-worker.ts` needs a runtime before the kernel receives its shell PATH. Without Bun or Node installed, every process-mode cell failed. The comment in `packages/senpi-codemode/src/config/feature-settings.ts` also assumed a compiled host could not run the child.
+
+### Why an extension could not handle it
+
+- `packages/senpi-codemode/src/kernels/js/process-worker.ts` owns process launch and the init frame. A shell shim added after that point cannot start the kernel. `packages/senpi-codemode/src/config/feature-settings.ts` selects isolation, not the executable.
+
+### Expected merge conflict zones
+
+- Keep command resolution, runtime flags and child environment removal together in `packages/senpi-codemode/src/kernels/js/process-worker.ts`. Preserve the distinction between defaults and engine-required isolation in `packages/senpi-codemode/src/config/feature-settings.ts`.
+
+## 2026-12-19 - Keep queued eval cells reachable during kernel replacement (senpi#9006)
+
+### What changed
+
+- `packages/senpi-codemode/src/extension/kernel-replacement.ts` transfers one cell at a time and releases the replacement before callers resume after a start or failure.
+
+### Why
+
+- In `packages/senpi-codemode/src/extension/kernel-replacement.ts`, a start callback could miss a queued cancellation. A new cell or immediate retry could wait forever after the last transfer.
+
+### Why an extension could not handle it
+
+- Only `packages/senpi-codemode/src/extension/kernel-replacement.ts` holds the queue between interpreters.
+
+### Expected merge conflict zones
+
+- Keep the transfer loop and failed startup cleanup in `packages/senpi-codemode/src/extension/kernel-replacement.ts` aligned with the replacement promise.
+
 ## 2026-12-18 - The Python kernel requires Python 3.10+ (senpi#8868)
 
 ### What changed

@@ -20,6 +20,7 @@ export interface ExtensionInputOptions {
 }
 
 export class ExtensionInputComponent extends Container implements Focusable {
+	onDispose?: () => void;
 	private input: Input;
 	private onSubmitCallback: (value: string) => void;
 	private onCancelCallback: () => void;
@@ -122,5 +123,6 @@ export class ExtensionInputComponent extends Container implements Focusable {
 		if (this.secret) this.input.dispose();
 		this.onSubmitCallback = () => {};
 		this.onCancelCallback = () => {};
+		this.onDispose?.();
 	}
 }

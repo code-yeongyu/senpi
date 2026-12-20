@@ -1,3 +1,21 @@
+## 2026-12-19 - Preserve inferred JSON catalog types under Bun 1.5 (senpi#9022)
+
+### What changed
+
+- Removed `packages/ai/src/providers/data-json.d.ts` so the existing `resolveJsonModule` setting supplies concrete inferred types.
+
+### Why
+
+- Bun 1.5 gives the wildcard declaration precedence and resolves every imported catalog as unknown. The root and scripts type checks produced cascading errors.
+
+### Why an extension could not handle it
+
+- Type resolution happens before any extension loads.
+
+### Expected merge conflict zones
+
+- Provider catalog generation and declaration changes.
+
 ## 2026-12-17 - Regenerate the direct OpenAI rows (#8834)
 
 ### What changed

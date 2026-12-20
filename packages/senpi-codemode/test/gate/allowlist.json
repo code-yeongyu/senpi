@@ -8654,6 +8654,21 @@
 			],
 			"reason": "senpi#8953: hold two interpreters' diagnostic probes behind a barrier to verify concurrent collection and per-interpreter results without changing the live test deadline.",
 			"changes": []
+		},
+		"senpi#9006": {
+			"additions": [
+				"legacyContracts/test/kernel-replacement.test.ts/a replaceable kernel lets the first transferred cell cancel a later cell before it starts",
+				"legacyContracts/test/kernel-replacement.test.ts/a replaceable kernel keeps submissions during and just after the first start behind earlier queued cells"
+			],
+			"reason": "During kernel replacement the first start can cancel a later cell. New submissions during and immediately after that start follow earlier waiters.",
+			"changes": []
+		},
+		"senpi#9042": {
+			"additions": [
+				"legacyContracts/test/js-process-kernel.test.ts/JavaScriptKernel process isolation a compiled host runs JS without a system runtime and still prefers the user's Bun"
+			],
+			"reason": "Run a real compiled host with and without a user Bun. The process kernel runs a cell without leaking the Bun launch flag into the cell or its child.",
+			"changes": []
 		}
 	}
 }

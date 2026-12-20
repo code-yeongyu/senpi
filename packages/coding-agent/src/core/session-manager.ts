@@ -32,6 +32,7 @@ import { basename, dirname, join, resolve } from "path";
 import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
 import { normalizePath, resolvePath } from "../utils/paths.ts";
+import { isWarmSummaryAnchorValid, type WarmAnchorSnapshot } from "./compaction/warm-anchor.ts";
 import { EventLoopSlicer, mapInSlices, runSync } from "./event-loop-slicer.ts";
 import { refusedTurnIndexes } from "./policy-refusal-exchange.ts";
 import { projectRetainedMessages } from "./extensions/builtin/compaction/retained-message-projection.ts";
@@ -3357,18 +3358,32 @@ export class SessionManager {
 	 * Includes all entry types (messages, compaction, model changes, etc.).
 	 * Use buildSessionContext() to get the resolved messages for the LLM.
 	 * With `forCompaction`, the current branch can be passed to appendCompaction to reuse its materialized bodies.
+	 * With `warmAnchor`, read only the current branch's retained tail, or [] for a stale anchor. A partial
+	 * read is never a source for appendCompaction. An explicit fromId always requests the whole path.
 	 */
-	async getBranch(fromId?: string, options?: ReadOptions & { readonly forCompaction?: boolean }): Promise<SessionEntry[]> {
+	async getBranch(
+		fromId?: string,
+		options?: ReadOptions & { readonly forCompaction?: boolean; readonly warmAnchor?: WarmAnchorSnapshot },
+	): Promise<SessionEntry[]> {
 		// An explicit start the mirror does not hold is looked up in the whole history of a trimmed mirror.
 		if (fromId !== undefined && !this.byId.has(fromId) && this.mirrorTrimmed && this.sessionFile) {
 			return this._fullBranch(fromId, options);
 		}
-		const path = this._pathFrom(fromId ?? this.leafId, this.byId);
+		const anchor = fromId === undefined ? options?.warmAnchor : undefined;
+		let path = this._pathFrom(fromId ?? this.leafId, this.byId);
+		if (anchor) {
+			path = isWarmSummaryAnchorValid(anchor, path) ? path.slice(anchor.prefixEntryIds.length) : [];
+		}
 		const read = this._read(options, (reader) => reader.materialize(path));
-		if (!options?.forCompaction || fromId !== undefined) return read;
+		if (!anchor && (!options?.forCompaction || fromId !== undefined)) return read;
 		const revision = this.mutationCount;
 		const entries = await read;
-		this.compactionRevisions.set(entries, revision);
+		if (anchor) {
+			// Appends preserve the summary, but a move or a new boundary during page IO can invalidate it.
+			if (revision !== this.mutationCount && !isWarmSummaryAnchorValid(anchor, this._structuralBranch())) return [];
+		} else {
+			this.compactionRevisions.set(entries, revision);
+		}
 		return entries;
 	}
 

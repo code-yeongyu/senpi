@@ -1,3 +1,94 @@
+## 2026-12-20 - Include the subprocess watch in the socket examples (senpi#3529)
+
+### What changed
+
+- `packages/coding-agent/scripts/rpc-inbound-samples.ts` supplies a watch request for the generated socket fixture.
+
+### Why
+
+- The request needs an attached session and an optional boolean, not a process ID.
+
+### Why an extension could not handle it
+
+- Protocol fixtures are compiled from the engine's method table before any extension runs.
+
+### Expected merge conflict zones
+
+- The host request samples and generated socket corpus.
+
+## 2026-12-19 - Keep subscription catalog verification intact (senpi#9030)
+
+### What changed
+
+- `packages/coding-agent/package.json` and the Bun, npm and CLI installer locks retain the last verifiable agent SDK and matching platform binaries.
+
+### Why
+
+- The newer SDK no longer exposes the rows used by the independent long-context catalog check.
+
+### Why an extension could not handle it
+
+- The CLI resolves its installed SDK before loading user extensions.
+
+### Expected merge conflict zones
+
+- SDK entries and their platform dependencies in the three lockfiles.
+
+## 2026-12-19 - Align coding-agent pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `packages/coding-agent/package.json`: refresh installer overrides, the agent and MCP SDKs, HTTP client, text rendering and test tools.
+- `packages/coding-agent/install-lock/package.json`: regenerate the CLI installer manifest with the matching overrides.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `packages/coding-agent/package.json`.
+
+## 2026-12-19 - Document overlapping opens during restore (senpi#9005)
+
+### What changed
+
+- `packages/coding-agent/docs/rpc.md` explains the local wait and the fresh marker check for each open.
+
+### Why
+
+- Clients may encounter a session that is already listed but still completing its restore.
+
+### Why an extension could not handle it
+
+- The RPC host owns the admission policy described in `packages/coding-agent/docs/rpc.md`.
+
+### Expected merge conflict zones
+
+- Retain the distinction between a local wait and a live filesystem owner in `packages/coding-agent/docs/rpc.md`.
+
+## 2026-12-18 - Document durable session ID reuse (senpi#8975)
+
+### What changed
+
+- `packages/coding-agent/docs/rpc.md` describes ID conflicts on create and resume, reuse after close and path selection for parked files.
+
+### Why
+
+- Clients need a way to choose between files that have the same header ID.
+
+### Why an extension could not handle it
+
+- The RPC guide describes a host protocol guarantee.
+
+### Expected merge conflict zones
+
+- LOW near the open options in `packages/coding-agent/docs/rpc.md`.
+
 ## 2026-12-14 - Update CLI tooling and the sandbox example (senpi#8674)
 
 ### What changed

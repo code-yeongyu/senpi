@@ -37,7 +37,6 @@ import {
 	type Component,
 	Container,
 	decodeKittyPrintable,
-	encodeProgramStatus,
 	fuzzyFilter,
 	getCapabilities,
 	hyperlink,
@@ -240,7 +239,7 @@ import {
 import { AskUserQuestionComponent } from "./components/ask-user-question.ts";
 import { formatCountdownLabel, type QuestionDraft } from "./components/ask-user-question-state.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
-import { BashExecutionComponent } from "./components/bash-execution.ts";
+import { BashExecutionView } from "./components/bash-execution.ts";
 import { BorderedLoader } from "./components/bordered-loader.ts";
 import { BranchSummaryMessageComponent } from "./components/branch-summary-message.ts";
 import { CompactionSummaryMessageComponent } from "./components/compaction-summary-message.ts";
@@ -1231,8 +1230,6 @@ export class InteractiveMode {
 	private hookStatusRevealTimeoutId: NodeJS.Timeout | undefined = undefined;
 	private activeToolTerminalTitle: string | undefined = undefined;
 	private extensionTerminalTitle: string | undefined = undefined;
-	/** The OSC 7501 report last written while a status is active; undefined once cleared. */
-	private programStatusSequence: string | undefined = undefined;
 	private programStatusClosed = false;
 	private programResume: ProgramResumeReporter | undefined;
 
@@ -1304,10 +1301,10 @@ export class InteractiveMode {
 	private isBashMode = false;
 
 	// Track current bash execution component
-	private bashComponent: BashExecutionComponent | undefined = undefined;
+	private bashComponent: BashExecutionView | undefined = undefined;
 
 	// Track pending bash components (shown in pending area, moved to chat on submit)
-	private pendingBashComponents: BashExecutionComponent[] = [];
+	private pendingBashComponents: BashExecutionView[] = [];
 
 	// Auto-compaction state
 	private autoCompactionEscapeHandler?: () => void;
@@ -1343,8 +1340,9 @@ export class InteractiveMode {
 	// Extension UI state
 	private extensionSelector: ExtensionSelectorComponent | undefined = undefined;
 	private extensionInput: ExtensionInputComponent | undefined = undefined;
-	private secretInputCleanup: (() => void) | undefined;
 	private extensionEditor: ExtensionEditorComponent | undefined = undefined;
+	/** The one pending answer owned by the mounted dialog. */
+	private extensionDialogDismiss: ((value?: string) => void) | undefined;
 	private askUserQuestion: AskUserQuestionComponent | undefined = undefined;
 	private pendingQuestions = new Map<string, AsyncQuestionState>();
 	private pendingOrder: string[] = [];
@@ -1832,6 +1830,7 @@ export class InteractiveMode {
 				this.runtimeHost?.session?.settingsManager?.getFullscreenWheelScrollLines?.() ?? "auto",
 			mouse: this.terminalMouseMode !== "off",
 		});
+		nextUi.takeProgramStatusFrom(previousUi);
 		nextUi.setClearOnShrink(clearOnShrink);
 		nextUi.onDebug = onDebug;
 		if (nextUi instanceof TuiMainScreen && this.mainScreenRenderState) {
@@ -2111,12 +2110,7 @@ export class InteractiveMode {
 	}
 
 	private setProgramStatus(status: ProgramStatus | undefined): void {
-		if (this.programStatusClosed) return;
-		const sequence = encodeProgramStatus(status, APP_COMMAND);
-		if (status === undefined ? this.programStatusSequence === undefined : sequence === this.programStatusSequence)
-			return;
-		this.programStatusSequence = status === undefined ? undefined : sequence;
-		if (process.stdout.isTTY) this.ui.terminal.write(sequence);
+		if (!this.programStatusClosed && process.stdout.isTTY) this.ui.setProgramStatus(status, APP_COMMAND);
 	}
 
 	/**
@@ -3427,11 +3421,13 @@ export class InteractiveMode {
 		}
 		// A dialog about a tool call is a permission request (ExtensionUIDialogOptions.toolCallId).
 		const kind = opts?.toolCallId === undefined ? {} : { kind: "permission" as const };
-		this.session.emitExtensionEvent("herdr:blocked", { active: true, label, id, ...kind });
+		// A session can be replaced before the dismissed dialog resumes below.
+		const owner = this.session;
+		owner.emitExtensionEvent("herdr:blocked", { active: true, label, id, ...kind });
 		try {
 			return await show();
 		} finally {
-			this.session.emitExtensionEvent("herdr:blocked", { active: false, id });
+			owner.emitExtensionEvent("herdr:blocked", { active: false, id });
 		}
 	}
 
@@ -3889,9 +3885,7 @@ export class InteractiveMode {
 		if (this.extensionInput) {
 			this.hideExtensionInput();
 		}
-		if (this.extensionEditor) {
-			this.hideExtensionEditor();
-		}
+		if (this.extensionEditor) this.dismissExtensionDialog();
 		if (this.askUserQuestion) {
 			this.hideQuestionOverlay();
 		}
@@ -4199,67 +4193,88 @@ export class InteractiveMode {
 	}
 
 	/**
-	 * Show a selector for extensions.
+	 * An extension dialog owns its pending answer only while mounted. Removing a child
+	 * from the editor container disposes it, including when a custom UI takes its place.
+	 * Disposal must not restore focus or clear the replacing component (senpi#6470).
 	 */
-	private showExtensionSelector(
-		title: string,
-		options: string[],
+	private showExtensionDialog(
+		create: (
+			submit: (value: string) => void,
+			cancel: () => void,
+		) => ExtensionSelectorComponent | ExtensionInputComponent | ExtensionEditorComponent,
 		opts?: ExtensionUIDialogOptions,
 	): Promise<string | undefined> {
+		const signal = opts?.signal;
+		if (signal?.aborted) return Promise.resolve(undefined);
 		return new Promise((resolve) => {
-			if (opts?.signal?.aborted) {
-				resolve(undefined);
-				return;
-			}
-
-			const onAbort = () => {
-				this.hideExtensionSelector();
-				resolve(undefined);
+			const finish = (value?: string) => {
+				if (this.extensionDialogDismiss !== dismiss) return;
+				// An admission listener can synchronously open another dialog.
+				const owner = this.session;
+				this.dismissExtensionDialog(value);
+				if (value !== undefined && (!opts?.ephemeral || !this.options?.mcpPresenterEnforcement)) {
+					owner.admitHumanAnswer();
+				}
 			};
-			opts?.signal?.addEventListener("abort", onAbort, { once: true });
-
-			this.extensionSelector = new ExtensionSelectorComponent(
-				title,
-				options,
-				(option) => {
-					if (!opts?.ephemeral || !this.options?.mcpPresenterEnforcement) this.session.admitHumanAnswer();
-					opts?.signal?.removeEventListener("abort", onAbort);
-					this.hideExtensionSelector();
-					resolve(option);
-				},
-				() => {
-					opts?.signal?.removeEventListener("abort", onAbort);
-					this.hideExtensionSelector();
-					resolve(undefined);
-				},
-				{
-					tui: this.ui,
-					timeout: opts?.timeout,
-					onToggleToolsExpanded: () => this.toggleToolOutputExpansion(),
-				},
-			);
+			const cancel = () => finish();
+			const dialog = create(finish, cancel);
+			const dismiss = (value?: string) => {
+				if (this.extensionDialogDismiss === dismiss) this.extensionDialogDismiss = undefined;
+				signal?.removeEventListener("abort", cancel);
+				dialog.onDispose = undefined;
+				if (this.extensionSelector === dialog) this.extensionSelector = undefined;
+				if (this.extensionInput === dialog) this.extensionInput = undefined;
+				if (this.extensionEditor === dialog) this.extensionEditor = undefined;
+				resolve(value);
+			};
 
 			this.disposeActiveSelector();
 			this.editorContainer.clear();
-			this.editorContainer.addChild(this.extensionSelector);
-			this.ui.setFocus(this.extensionSelector);
-			if (opts?.ephemeral && this.options?.mcpPresenterEnforcement) {
+			if (dialog instanceof ExtensionSelectorComponent) this.extensionSelector = dialog;
+			else if (dialog instanceof ExtensionInputComponent) this.extensionInput = dialog;
+			else this.extensionEditor = dialog;
+			this.extensionDialogDismiss = dismiss;
+			dialog.onDispose = dismiss;
+			signal?.addEventListener("abort", cancel, { once: true });
+			this.editorContainer.addChild(dialog);
+			if (signal?.aborted) {
+				cancel();
+				return;
+			}
+			this.ui.setFocus(dialog);
+			if (dialog instanceof ExtensionSelectorComponent && opts?.ephemeral && this.options?.mcpPresenterEnforcement) {
 				this.ui.renderNow();
 				markMcpFormPresented(opts);
 			} else this.ui.requestRender();
 		});
 	}
 
-	/**
-	 * Hide the extension selector.
-	 */
-	private hideExtensionSelector(): void {
-		this.extensionSelector?.dispose();
+	private dismissExtensionDialog(value?: string): void {
+		this.extensionDialogDismiss?.(value);
 		this.editorContainer.clear();
 		this.editorContainer.addChild(this.editor);
-		this.extensionSelector = undefined;
 		this.ui.setFocus(this.editor);
 		this.ui.requestRender();
+	}
+
+	private showExtensionSelector(
+		title: string,
+		options: string[],
+		opts?: ExtensionUIDialogOptions,
+	): Promise<string | undefined> {
+		return this.showExtensionDialog(
+			(submit, cancel) =>
+				new ExtensionSelectorComponent(title, options, submit, cancel, {
+					tui: this.ui,
+					timeout: opts?.timeout,
+					onToggleToolsExpanded: () => this.toggleToolOutputExpansion(),
+				}),
+			opts,
+		);
+	}
+
+	private hideExtensionSelector(): void {
+		if (this.extensionSelector) this.dismissExtensionDialog();
 	}
 
 	/**
@@ -4282,116 +4297,44 @@ export class InteractiveMode {
 		return confirmed ? error.issue.fallbackCwd : undefined;
 	}
 
-	/**
-	 * Show a text input for extensions.
-	 */
 	private showExtensionInput(
 		title: string,
 		placeholder?: string,
 		opts?: ExtensionUIInputOptions,
 	): Promise<string | undefined> {
 		const timeout = opts?.secret && !opts.signal?.aborted ? resolveSecretInputTimeout(opts) : opts?.timeout;
-		if (this.extensionInput?.secret) this.hideExtensionInput();
-		return new Promise((resolve) => {
-			if (opts?.signal?.aborted) {
-				resolve(undefined);
-				return;
-			}
-
-			const onAbort = () => {
-				this.secretInputCleanup = undefined;
-				this.hideExtensionInput();
-				resolve(undefined);
-			};
-			opts?.signal?.addEventListener("abort", onAbort, { once: true });
-
-			this.extensionInput = new ExtensionInputComponent(
-				title,
-				placeholder,
-				(value) => {
-					if (!opts?.ephemeral || !this.options?.mcpPresenterEnforcement) this.session.admitHumanAnswer();
-					opts?.signal?.removeEventListener("abort", onAbort);
-					this.secretInputCleanup = undefined;
-					this.hideExtensionInput();
-					resolve(value);
-				},
-				() => {
-					opts?.signal?.removeEventListener("abort", onAbort);
-					this.secretInputCleanup = undefined;
-					this.hideExtensionInput();
-					resolve(undefined);
-				},
-				{ tui: this.ui, timeout, secret: opts?.secret },
-			);
-
-			this.disposeActiveSelector();
-			if (opts?.secret)
-				this.secretInputCleanup = () => {
-					opts.signal?.removeEventListener("abort", onAbort);
-					resolve(undefined);
-				};
-			this.editorContainer.clear();
-			this.editorContainer.addChild(this.extensionInput);
-			this.ui.setFocus(this.extensionInput);
-			this.ui.requestRender();
-		});
+		return this.showExtensionDialog(
+			(submit, cancel) =>
+				new ExtensionInputComponent(title, placeholder, submit, cancel, {
+					tui: this.ui,
+					timeout,
+					secret: opts?.secret,
+				}),
+			opts,
+		);
 	}
 
-	/**
-	 * Hide the extension input.
-	 */
 	private hideExtensionInput(): void {
-		const cleanup = this.secretInputCleanup;
-		this.secretInputCleanup = undefined;
-		this.extensionInput?.dispose();
-		cleanup?.();
-		this.editorContainer.clear();
-		this.editorContainer.addChild(this.editor);
+		if (!this.extensionInput) return;
+		// The built-in rename input shares this slot without a pending extension answer.
 		this.extensionInput = undefined;
-		this.ui.setFocus(this.editor);
-		this.ui.requestRender();
+		this.dismissExtensionDialog();
 	}
 
-	/**
-	 * Show a multi-line editor for extensions (with Ctrl+G support).
-	 */
 	private showExtensionEditor(title: string, prefill?: string): Promise<string | undefined> {
-		return new Promise((resolve) => {
-			this.extensionEditor = new ExtensionEditorComponent(
-				this.ui,
-				this.keybindings,
-				title,
-				prefill,
-				(value) => {
-					this.session.admitHumanAnswer();
-					this.hideExtensionEditor();
-					resolve(value);
-				},
-				() => {
-					this.hideExtensionEditor();
-					resolve(undefined);
-				},
-				undefined,
-				this.settingsManager.getExternalEditorCommand(),
-			);
-
-			this.disposeActiveSelector();
-			this.editorContainer.clear();
-			this.editorContainer.addChild(this.extensionEditor);
-			this.ui.setFocus(this.extensionEditor);
-			this.ui.requestRender();
-		});
-	}
-
-	/**
-	 * Hide the extension editor.
-	 */
-	private hideExtensionEditor(): void {
-		this.editorContainer.clear();
-		this.editorContainer.addChild(this.editor);
-		this.extensionEditor = undefined;
-		this.ui.setFocus(this.editor);
-		this.ui.requestRender();
+		return this.showExtensionDialog(
+			(submit, cancel) =>
+				new ExtensionEditorComponent(
+					this.ui,
+					this.keybindings,
+					title,
+					prefill,
+					submit,
+					cancel,
+					undefined,
+					this.settingsManager.getExternalEditorCommand(),
+				),
+		);
 	}
 
 	/**
@@ -6713,7 +6656,7 @@ export class InteractiveMode {
 		if (message.role === "user") this.providerErrors?.newTurn();
 		switch (message.role) {
 			case "bashExecution": {
-				const component = new BashExecutionComponent(message.command, this.ui, message.excludeFromContext);
+				const component = new BashExecutionView(message.command, this.ui, message.excludeFromContext);
 				if (message.output) {
 					component.appendOutput(message.output);
 				}
@@ -8645,7 +8588,6 @@ export class InteractiveMode {
 	// =========================================================================
 
 	private disposeActiveSelector(): void {
-		if (this.secretInputCleanup) this.hideExtensionInput();
 		const dispose = this.activeSelectorDispose;
 		this.activeSelectorToken = undefined;
 		this.activeSelectorDispose = undefined;
@@ -10884,7 +10826,7 @@ export class InteractiveMode {
 
 	/** Swap the composer for a single-line input prefilled with the current name. */
 	private showSessionRenameInput(): void {
-		this.extensionInput = new ExtensionInputComponent(
+		const input = new ExtensionInputComponent(
 			"Rename session",
 			undefined,
 			(value) => {
@@ -10894,9 +10836,13 @@ export class InteractiveMode {
 			() => this.hideExtensionInput(),
 			{ tui: this.ui, initialValue: this.sessionManager.getSessionName() ?? "" },
 		);
+		input.onDispose = () => {
+			if (this.extensionInput === input) this.extensionInput = undefined;
+		};
 		this.editorContainer.clear();
-		this.editorContainer.addChild(this.extensionInput);
-		this.ui.setFocus(this.extensionInput);
+		this.extensionInput = input;
+		this.editorContainer.addChild(input);
+		this.ui.setFocus(input);
 		this.ui.requestRender();
 	}
 
@@ -11228,7 +11174,7 @@ export class InteractiveMode {
 			const result = eventResult.result;
 
 			// Create UI component for display
-			this.bashComponent = new BashExecutionComponent(command, this.ui, excludeFromContext);
+			this.bashComponent = new BashExecutionView(command, this.ui, excludeFromContext);
 			if (this.session.isStreaming) {
 				this.pendingMessagesContainer.addChild(this.bashComponent);
 				this.pendingBashComponents.push(this.bashComponent);
@@ -11256,7 +11202,7 @@ export class InteractiveMode {
 
 		// Normal execution path (possibly with custom operations)
 		const isDeferred = this.session.isStreaming;
-		this.bashComponent = new BashExecutionComponent(command, this.ui, excludeFromContext);
+		this.bashComponent = new BashExecutionView(command, this.ui, excludeFromContext);
 
 		if (isDeferred) {
 			// Show in pending area when agent is streaming
@@ -11325,10 +11271,11 @@ export class InteractiveMode {
 		this.streamingReveal.stop();
 		this.toolResultReveal.stop();
 		this.disposeActiveSelector();
+		if (this.extensionDialogDismiss) this.editorContainer.clear();
 		if (this.settingsManager.getShowTerminalProgress()) {
 			this.ui.terminal.setProgress(false);
 		}
-		// The terminal drops working/blocked records only when the process exits; clear before handing it back.
+		// Clear the report before handing the terminal back, including states that survive a new prompt.
 		this.setProgramStatus(undefined);
 		this.programStatusClosed = true;
 		this.clearStatusIndicator();

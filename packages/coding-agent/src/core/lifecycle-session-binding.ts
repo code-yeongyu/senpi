@@ -2,6 +2,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSession } from "./agent-session.ts";
 import { collectGoalLifecycleFacts, onGoalLifecycleChange } from "./extensions/builtin/goal/lifecycle-facts.ts";
 import { goalStoreRef } from "./extensions/builtin/goal/store-ref.ts";
+import { classifyTurnEnd } from "./extensions/builtin/goal/turn-end-liveness.ts";
 import { collectTurnEndLivenessInput } from "./extensions/builtin/goal/turn-end-liveness-report.ts";
 import type { Goal } from "./extensions/builtin/goal/types.ts";
 import type { ExtensionRunner } from "./extensions/runner.ts";
@@ -266,6 +267,11 @@ export class LifecycleSessionBinding {
 				if (isRetiredRead(error)) return;
 				throw error;
 			}
+		}
+		// A retry can be cancelled or refused without another agent_end. Keep the outcome of the
+		// attempt alongside the prediction so idle can settle it if no successor starts.
+		if (input?.willRetry && this.lastEnd?.willRetry) {
+			input = { ...input, endedBy: classifyTurnEnd({ ...this.lastEnd, willRetry: false }) };
 		}
 		if (input && saved)
 			input = {

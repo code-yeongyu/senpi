@@ -1842,7 +1842,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		// A frame that changes no cell, cursor position or visibility writes nothing: terminals present every
 		// synchronized update, even an empty one. A written frame also carries a pending window title.
 		if (buffer.length > 0)
-			this.terminal.write(BEGIN_SYNCHRONIZED_OUTPUT + buffer + this.takePendingTitle() + END_SYNCHRONIZED_OUTPUT);
+			this.terminal.write(BEGIN_SYNCHRONIZED_OUTPUT + buffer + this.frameReports(buffer) + END_SYNCHRONIZED_OUTPUT);
 
 		this.previousScreen = screen;
 		this.previousScreenWidth = width;

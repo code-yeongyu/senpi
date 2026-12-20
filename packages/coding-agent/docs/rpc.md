@@ -1770,6 +1770,39 @@ with large arguments and replies carried by acknowledged references). Both runti
 (`placement:offload`) and in the host process under `in-process`. A job worker cannot start worker threads of its
 own (`tool_child_nested_worker_refused`), so no launch escapes the barrier that way.
 
+### Session subprocesses (`session_spawns_v1`)
+
+On a shared socket host with both session and tool runtimes set to `in-process`, an attached client can send
+`list_session_spawns { sessionId, watch? }`. Use the routing handle returned by `open_session`. A delegated
+connection needs `device_admin`; `observe` alone is not enough. The host refuses an unattached connection
+(`session_not_attached`) even when the migration switch allows other unattached reads. Check `get_protocol_info`
+for `session_spawns_v1` first. A worker, a tool child or a stdio host does not offer this inventory.
+A session still routed to a predecessor generation returns `session_spawns_unsupported`. With `RpcClient`,
+register `onEvent` before calling `listSessionSpawns({ watch: true })` on the attached client.
+
+The response's `data` contains `hostInstanceId`, `hostGeneration` (a decimal string), `durableSessionId`,
+`streamId` (one opening of that session), `seq`, `active`, `exited`, `omittedActive` and `omittedExited`.
+`active` lists up to 256 outstanding launches in launch order. `exited` keeps the last 64 releases in release
+order. The omission counts tell you how many more rows are active or have already fallen out of history.
+Each row has `spawnId` (unique within this stream), `pid` and `attestation`. Only `"verified"` adds the kernel
+identity `startedAtMs`, `bootId` (nullable), `hostPid` and `hostStartedAtMs`. A new launch is `"pending"`;
+if the host cannot record its identity, it becomes `"unavailable"`. Neither a PID nor an inventory entry
+authorizes a signal.
+
+`watch: true` also subscribes this attachment to `session_spawn` records. They carry the four identity
+fields and `seq` above, plus `sessionId`, `phase` and `spawn` (one row). `launched` adds a pending row,
+`identified` updates its attestation, and `exited` moves it out of `active`. For a short command, identification
+can finish **after** exit: update the matching exited row, never put it back into `active`. Start at the
+snapshot's `seq`, apply later records in order and request a fresh snapshot on a gap. Do not combine streams
+or match launches by PID. Omit `watch` to leave delivery unchanged, or pass `false` to stop it. Losing the
+grant, releasing the last hold, disconnecting or replacing the session ends the watch. Attach again and take
+a new snapshot after a reconnect. A retained session keeps its inventory while detached, not its watches.
+
+This reports direct children that use the host's session spawn attestation, including the built-in local
+`bash` command. It does not enumerate descendants, arbitrary extension processes or earlier host generations.
+`exited` means that the launch owner released its receipt, not that every descendant has stopped. An empty
+snapshot is not proof that a session can safely be restarted. No command text, environment or output is sent.
+
 ### Session presence (headless engine)
 
 A headless host built with a presence binding (no CLI flag selects one yet; every other host is unchanged) adds
@@ -3658,6 +3691,9 @@ promise engine-enforced retirement.
 Retirement does not add a file-only session to the resident list.
 
 The store is `<agentDir>/retired-sessions/<durable-id>.json`, keyed by the transcript header.
+When an open overlaps another open of the same durable ID on this host, including a restart
+restore, it waits up to the host's close grace period for its turn. It then acquires the store lock
+and checks the marker for itself. Opens of different IDs proceed independently.
 Opening and retiring the same session share a lock. After a host exits, a successor can reclaim
 its lock as soon as it confirms the owner is gone. A live or unverifiable owner keeps the lock.
 If contention outlasts the bounded wait, the host returns `retirement_store_unavailable` with
@@ -3680,7 +3716,8 @@ user: that process can write or remove it.
 `retire_session { durableSessionId }` retires a session this host holds only as a file, without opening it, so a
 controller on another device can retire a thread nothing runs. It has the authority of `close_session` (method class
 `thread`): it names no host path and answers none. It answers `{ retirement: { retiredAt, reason: "requested" },
-alreadyRetired }`; a repeat keeps and answers the first record with `alreadyRetired: true`. Refusals:
+alreadyRetired }`. Only the request that creates the record returns `alreadyRetired: false`. A repeat returns
+the same record with `alreadyRetired: true`, even when the requests overlap. Refusals include
 `session_live` (an engine of this host holds the session, or an open admitted before the mark made it resident: close it
 with `close_session { retire: true }`, which drains its turn), `session_not_found` (no session file of this host carries
 the id), `session_ambiguous` (two do), `invalid_argument`, `retire_session_unsupported` (the host keeps no agent
@@ -3772,6 +3809,15 @@ successor generation reopens a parked session with them, and an attach naming ot
 with `persona: {}`) is refused with `persona_mismatch`. Probe `session_grants` in `get_protocol_info` and fail closed
 without it: a host that does not name it may ignore the field and give the session everything.
 
+#### Choosing a durable session ID (`durable_session_id`)
+
+`open_session.durableSessionId` sets the ID when creating a session. Opening an existing file keeps its
+header ID. The host refuses a different file with an ID already in use (`session_id_in_use`), even when
+the request supplies only `sessionPath`. Reopening the same live file attaches to its existing handle.
+
+Once the session closes, its ID can be reused. If multiple files on disk share an ID, use the intended
+`sessionPath` to resume one. The host CLI reports `ambiguous_session` for an ambiguous ID.
+
 #### A session that is never written (`session_persistence_none`)
 
 `open_session.persistence: "none"` is THIS session's `--no-session`: the session lives in memory only, for a
@@ -3800,7 +3846,13 @@ field and persists the session.
 
 #### Fallback chain per session (`retry_fallback_profile`)
 
-`open_session.retryFallback: { modelFallback: boolean, fallbackChains: Record<string, string[]>, modelConfigFallback?: boolean }` is the fallback
+Check for `retry_fallback_reasons` before relying on the filter. Older hosts can ignore unknown fields.
+`retryFallback.retryReasons` optionally restricts model switches to `rate_limit`, `overloaded`,
+or `server_error` (HTTP 5xx). The list only narrows existing fallback decisions. It does not enable
+fallback or change retries on the same model. An empty list blocks switching. Omit the list on
+`open_session` or `set_retry_fallback` for the usual policy, including billing fallback.
+
+`open_session.retryFallback: { modelFallback: boolean, fallbackChains: Record<string, string[]>, modelConfigFallback?: boolean, retryReasons?: string[] }` is the fallback
 policy THIS session runs with, e.g. a task child's own chain. It overrides that session's `retry.modelFallback` and
 `retry.fallbackChains` in memory only: it is never written to a settings file, and no other session on the host sees
 it. A session opened without the field keeps the host's settings. It is applied when the open creates the session; an
@@ -5818,6 +5870,10 @@ An aborted turn's `agent_end` carries `aborted: true`, `abortSource` and, when a
 `abortedBy: { connectionId, effectId? }`; a `session_abort` caused by a client carries the same `abortedBy`. `interrupt` records its caller the same way. An abort that reached no turn is forgotten once it settles, and a new turn starts with none, so a later system or extension abort never inherits an old client's `abortedBy`.
 Every attached client sees it. `abortSource` is `user` for a client or user abort, `provider` when the
 provider retry watchdog gave up, and `system` for a host-side stop such as a turn deadline.
+
+When the host stops between turns, extensions receive `session_abort` with `abortSource: "system"` and
+`abortCause: { kind: "host_shutdown" }` if the stop interrupts compaction or queued work. The client binding
+may already be closed. Use the terminal `session_parked` or `session_closed` record to observe the host stop.
 
 
 #### interrupt

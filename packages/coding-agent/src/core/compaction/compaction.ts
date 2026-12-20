@@ -432,10 +432,12 @@ const ESTIMATED_IMAGE_CHARS = 4800;
  * 4x so the shared chars/4 heuristic stays conservative for them; otherwise a
  * 1 MB inline screenshot estimates at ~256K tokens while providers count ~1M.
  */
-const BASE64_RUN_RE = /[A-Za-z0-9+/=_-]{512,}/g;
+const MIN_BASE64_RUN = 512;
+const BASE64_RUN_RE = new RegExp(`[A-Za-z0-9+/=_-]{${MIN_BASE64_RUN},}`, "g");
 const BASE64_CHAR_WEIGHT = 4;
 
 function weightedChars(text: string): number {
+	if (text.length < MIN_BASE64_RUN) return text.length;
 	let chars = text.length;
 	BASE64_RUN_RE.lastIndex = 0;
 	for (const match of text.matchAll(BASE64_RUN_RE)) {
@@ -477,17 +479,37 @@ function estimateTextAndImageContentChars(content: string | readonly InputConten
 	return chars;
 }
 
+/** These base estimates need only string lengths or a constant. Wire and cut-point estimates still scan for CJK. */
+function hasConstantEstimateCost(message: AgentMessage): boolean {
+	switch (message.role) {
+		case "user":
+		case "custom":
+			return typeof message.content === "string" && message.content.length < MIN_BASE64_RUN;
+		case "branchSummary":
+		case "compactionSummary":
+		case "configurationUpdate":
+			return true;
+		default:
+			return false;
+	}
+}
+
 /**
  * Estimate token count for a message using chars/4 heuristic.
  * This is conservative (overestimates tokens).
  *
- * Cached per message object (senpi#2525): a message whose JSON is unchanged returns the memoized
+ * Scan results are cached per message object (senpi#2525). Unchanged JSON returns the memoized
  * value instead of re-scanning every content block. Reuse is validated by the message's JSON text,
  * never by identity alone, so any in-place change (including the resident store's token/text swaps)
  * re-estimates.
  */
 export function estimateTokens(message: AgentMessage): number {
 	if (isTransientMessage(message)) return computeEstimateTokens(message);
+	if (hasConstantEstimateCost(message)) {
+		// The resident store can replace a large payload in place. Drop its previous key (senpi#8979).
+		tokenEstimateCache.delete(message);
+		return computeEstimateTokens(message);
+	}
 	const serialized = serializeForEstimate(message);
 	if (serialized === undefined) return computeEstimateTokens(message);
 	const key = estimateCacheKey(serialized);

@@ -1,5 +1,83 @@
 # core/tools changes
 
+## 2026-12-18 - Native grep ABI mismatch falls back to rg in auto mode (senpi#3532)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/grep/select-engine.ts`: in `auto` mode, a `NativeGrepSentinelMismatchError` from the native loader logs one warning (addon path, expected and actual ABI, remedy) and falls back to the rg engine. `SENPI_GREP_ENGINE=native` still rejects with the error.
+- `packages/coding-agent/src/core/tools/grep/native-loader.ts`: `NativeGrepSentinelMismatchError` records the value the addon actually reported (`actual`) and includes it in its message.
+
+### Why
+
+- A stale or corrupt native grep addon made every grep call fail instead of degrading to rg, even though rg was available.
+
+### Why an extension could not handle it
+
+- Grep engine selection is internal to the core grep tool; an extension cannot intercept the loader's error.
+
+### Expected merge conflict zones
+
+- LOW: the `catch` branch of `selectEngine()` and `assertNativeGrepBinding()`.
+
+## 2026-12-19 - Select a contiguous tool output tail (senpi#9002)
+
+### What changed
+
+- Share the line count across truncation modes and scan backwards to find the first retained row.
+- Copy the selected range to release discarded text. Encode only a bounded suffix when the last row exceeds the byte budget.
+
+### Why
+
+- Prepending each line shifted the retained rows repeatedly. Keeping a single sliced row could also retain the full transcript.
+
+### Why an extension could not handle it
+
+- The shared truncation helper selects rows before tool snapshots and terminal results reach extensions.
+
+### Expected merge conflict zones
+
+- Line counting, UTF-8 clipping and tail metadata in `truncate.ts`.
+
+## 2026-12-18 - Classify the bytes returned by the read machine (senpi#8983)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/read-core.ts` rejects special files from the checked access result and classifies the leading bytes of the payload used for the response.
+- `packages/coding-agent/src/core/tools/file-tool-host.ts` shares the refusal message with edit and write. `read.ts` no longer opens a local namesake for detection.
+- `packages/coding-agent/test/tools-core/read-input.test.ts` exercises worker operation counts, local and remote disagreement, denied reads, the detection window, explicit detectors and cancellation.
+
+### Why
+
+- A redundant stat and format probe repeated filesystem work. A remote machine could return text while an unrelated local file made the result look like an image.
+
+### Why an extension could not handle it
+
+- The built-in machine adapter performs these checks before the tool returns. A hook cannot remove an earlier machine request or correct a mismatched local probe.
+
+### Expected merge conflict zones
+
+- `read-core.ts` between the policy decision and payload dispatch, the `read.ts` adapter and the special-file check in `file-tool-host.ts`.
+
+## 2026-12-18 - Keep decoded text selections proportional to the requested range (senpi#8967)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/read-core.ts` passes the original file bytes to the text reader.
+- `packages/coding-agent/src/core/tools/read-text.ts` finds requested LF boundaries, keeps exact continuation counts and supplies only eligible text to summaries.
+- `packages/coding-agent/src/core/tools/truncate.ts` counts lines without allocating every row, bounds candidate selection and decodes clipped bytes independently of the large source.
+
+### Why
+
+- Reading one line used to decode and split every row. A small clipped result could also retain an entire decoded file.
+
+### Why an extension could not handle it
+
+- The read tool owns byte decoding and truncation before extensions receive the result.
+
+### Expected merge conflict zones
+
+- The read-core text handoff, read-text selection and notices, and truncateHead byte and complete-line accounting.
+
 ## 2026-12-17 - Native read results (#8841)
 ### What changed
 - `packages/coding-agent/src/core/tools/read-core.ts` uses `packages/coding-agent/src/core/tools/media-file.ts` for typed binary results.

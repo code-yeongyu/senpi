@@ -1,3 +1,150 @@
+## 2026-12-20 - Share the scope observer across engine copies (senpi#3529)
+
+### What changed
+
+- `scripts/realm-census.json` records the session spawn observer registry.
+
+### Why
+
+- A bundled tool and the socket host can load separate copies of the engine in one realm but must resolve the same opening.
+
+### Why an extension could not handle it
+
+- The registry belongs to the engine; a per-extension table would lose launches from the other copy.
+
+### Expected merge conflict zones
+
+- The realm registry census.
+
+## 2026-12-20 - Select the coding-agent shards from a pull request's diff (senpi#9073)
+
+### What changed
+
+- `scripts/ci-prompt-eq-scope.mjs` selects `coding_agent` for package changes and `full_ci` for workflow and CI scope changes.
+- `scripts/ci-platform-scope.mjs` and `scripts/ci-platform-scope.d.mts` let the fan-in accept only skips explicitly excluded by the selected scope.
+
+### Why
+
+- A pull request ran the light checks only, so a capability added with its list test unchanged merged green and failed on main.
+
+### Why an extension could not handle it
+
+- CI scope selection runs before any senpi process exists.
+
+### Expected merge conflict zones
+
+- LOW: the `select` output and `verifyNeeds` arguments.
+
+## 2026-12-19 - Resolve installer dependencies from published manifests (senpi#9052)
+
+### What changed
+
+- `scripts/generate-coding-agent-install-lock.mjs` walks public dependencies in release mode. `scripts/release-install-manifest.mjs` applies the registry names and shares the vendoring rules in `scripts/prepare-senpi-publish-manifest.mjs`.
+
+### Why
+
+- `scripts/generate-coding-agent-install-lock.mjs` previously used workspace names for npm tarballs. `scripts/release-install-manifest.mjs` and `scripts/prepare-senpi-publish-manifest.mjs` keep the release graph aligned with npm while preserving the source lock.
+
+### Why an extension could not handle it
+
+- `scripts/generate-coding-agent-install-lock.mjs`, `scripts/release-install-manifest.mjs` and `scripts/prepare-senpi-publish-manifest.mjs` run before the consumer installs the CLI.
+
+### Expected merge conflict zones
+
+- `scripts/generate-coding-agent-install-lock.mjs`: internal dependency traversal. `scripts/release-install-manifest.mjs` and `scripts/prepare-senpi-publish-manifest.mjs`: public aliases and vendoring.
+
+## 2026-12-19 - Ship the existing kill guard with the JavaScript process kernel (senpi#9043)
+
+### What changed
+
+- `scripts/prepare-codemode-judge.mjs` bundles the existing judge as a single ES module. `scripts/copy-codemode-sidecar.mjs` stages it for standalone binaries, `scripts/publish.mjs` stages it for npm, and `scripts/senpi-publish-pack-checks.mjs` requires it in the packed extension.
+
+### Why
+
+- Child processes cannot import the parent's embedded entry. `scripts/prepare-codemode-judge.mjs` avoids the host bundle's separate chunks. Both `scripts/copy-codemode-sidecar.mjs` and `scripts/publish.mjs` deliver process assets, and `scripts/senpi-publish-pack-checks.mjs` catches a missing file before publication.
+
+### Why an extension could not handle it
+
+- Only the build has the judge source. `scripts/prepare-codemode-judge.mjs`, `scripts/copy-codemode-sidecar.mjs`, `scripts/publish.mjs` and `scripts/senpi-publish-pack-checks.mjs` run before the extension is installed.
+
+### Expected merge conflict zones
+
+- Keep the entry and output in `scripts/prepare-codemode-judge.mjs` aligned with `scripts/copy-codemode-sidecar.mjs`, the temporary staging step in `scripts/publish.mjs`, and the required file list in `scripts/senpi-publish-pack-checks.mjs`.
+
+## 2026-12-19 - Build, lint and release with Bun 1.5.0 (senpi#9022)
+
+### What changed
+
+- `scripts/assert-bun-toolchain.sh`, `scripts/lint-ratchet.mjs`, `scripts/lint-ratchet.oxlintrc.json`, `scripts/oxlint-biome-parity.mjs`, `scripts/oxlint/require-suppression-reason.mjs`, `scripts/regenerate-bun-lock-isolated.mjs`: run lint through the Bun toolchain, keep the custom rules and require Bun 1.5.x to regenerate the lock.
+
+### Why
+
+- The CI and release toolchains should use the same runtime and lint rules as local development, without a second linter installation.
+
+### Why an extension could not handle it
+
+- These checks run before any extension loads.
+
+### Expected merge conflict zones
+
+- Concurrent workflow pin or lint configuration updates.
+
+## 2026-12-19 - Preserve the entry export probe on Knip 6.56 (senpi#9020)
+
+### What changed
+
+- `scripts/oxlint-biome-parity.mjs`, `scripts/oxlint-biome-parity.test.mjs`: compare Bun lint against the historical verdicts without downloading a second linter, and reject attempts to rewrite the fixtures.
+- `scripts/knip-entry-table.test-support.mjs` observes `recordEntryPath` and separates resolved inputs from glob matches using each workspace's resolution phase.
+
+### Why
+
+- Knip no longer calls `addEntryPaths` for configured entries. Relying on the old hooks produced an empty probe table.
+
+### Why an extension could not handle it
+
+- CI probes the dependency graph before running the CLI.
+
+### Expected merge conflict zones
+
+- Knip upgrades that change the workspace entry discovery order.
+
+## 2026-12-18 - Classify the derived trust reader table (senpi#8990)
+
+### What changed
+
+- `scripts/realm-census.json` classifies `lastDecoded` as per-copy-safe.
+
+### Why
+
+- Each copy validates its own input and can independently recompute the table.
+
+### Why an extension could not handle it
+
+- The realm census tracks engine module state at build time.
+
+### Expected merge conflict zones
+
+- The trust store entries in the realm census.
+
+## 2026-12-18 - Prepare portable Codemode output during package staging (senpi#8977)
+
+### What changed
+
+- `scripts/publish.mjs` passes the staged Codemode package to `scripts/prepare-codemode-transforms.mjs`, which compares the pinned compiler’s output at two locations and archives the identical results.
+- `scripts/senpi-publish-pack-checks.mjs` verifies that the Codemode tarball includes the archive.
+
+### Why
+
+- The published TypeScript sources are shared by Node, Bun and editor tooling. Preparing only path-independent code lets Node avoid repeated compilation while retaining those sources.
+
+### Why an extension could not handle it
+
+- Package staging happens before publication, outside of extension loading.
+
+### Expected merge conflict zones
+
+- Staged files, the Codemode manifest and package validation.
+
 ## 2026-12-18 - Register the move id validation reducer (senpi#8938)
 
 ### What changed

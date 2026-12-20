@@ -44,27 +44,6 @@ export interface RestoreHandlers {
 	readonly "checkpointed-rpc": RestoreHandler;
 }
 
-/** The registry surface a restore handler needs to re-apply a persisted mute. */
-export interface PersistedMuteRegistry {
-	pause(ids: readonly string[]): string[];
-}
-
-/**
- * Re-apply a persisted `deliveryPaused` mute to a freshly restored monitor and report the
- * outcome it contributes to the digest. The mute MUST be applied by the FRESH runtime id
- * (bash_N/watch_N) the restore just allocated: `MonitorRegistry.pause` resolves records by
- * runtime id only, so passing the persisted `mon_` id silently no-ops and the mute is lost.
- */
-export function reapplyPersistedMute(
-	registry: PersistedMuteRegistry,
-	monitor: Pick<ManifestMonitor, "deliveryPaused">,
-	runtimeId: string,
-): RestoreOutcome {
-	if (!monitor.deliveryPaused) return "restored";
-	registry.pause([runtimeId]);
-	return "muted";
-}
-
 /** Stub handlers: every monitor is reported lost until a caller plugs the real ones in. */
 export const stubRestoreHandlers: RestoreHandlers = {
 	"restartable-command": () => ({ outcome: "lost", reason: "no restore handler" }),

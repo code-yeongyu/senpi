@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { engineTrustAction } from "../../src/engine-trust/index.ts";
 import { type BundledBunHost, bundledBunDir, sweepFinishedGenerations } from "../../src/utils/bundled-bun.ts";
-import { serverMarker, standaloneMarker } from "./engine-trust-fixtures.ts";
+import { emptyMarker, serverMarker, standaloneMarker } from "./engine-trust-fixtures.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -91,6 +91,25 @@ describe("bundled bun shim of an adopted generation (POSIX)", () => {
 	};
 	const ambient = { PATH: "/usr/bin:/bin", NODE_USE_SYSTEM_CA: "1", BUN_OPTIONS: "--use-system-ca" };
 
+	it("unsets an inherited extra file for the empty generation without dropping the closure or fallback notice", () => {
+		const h = host();
+		const { fake } = hostile(h);
+		const trust = { ...emptyMarker, automatic: "fallback" as const, fallbackReason: "helper-timeout" as const };
+		const dir = bundledBunDir({ ...h, execPath: fake, trust });
+		if (dir === undefined) throw new Error("no shim directory");
+		for (const name of ["bun", "bunx"]) {
+			const run = spawnSync(join(dir, name), ["test"], {
+				env: { ...ambient, NODE_EXTRA_CA_CERTS: "/ambient.pem" },
+				encoding: "utf8",
+			});
+			expect(run.status).toBe(0);
+			expect(run.stdout).toBe(`1||unset|unset|${trust.defaults?.dir}|${name === "bunx" ? "x " : ""}test\n`);
+			if (name === "bun") expect(run.stderr).toContain("(helper-timeout)");
+			else expect(run.stderr).toBe("");
+			expect(readFileSync(join(dir, name), "utf8")).toContain("unset NODE_EXTRA_CA_CERTS\n");
+		}
+	});
+
 	it("runs the engine with the generation through hostile paths, clears both switches, and notices a fallback once", () => {
 		const h = host();
 		const { fake, trust } = hostile(h);
@@ -157,6 +176,16 @@ describe("bundled bun shim directories of finished generations", () => {
 });
 
 describe("bundled bun shim of an adopted generation (Windows .cmd)", () => {
+	it("clears the extra name for an empty selection in both localized commands", () => {
+		const h = host({ platform: "win32", trust: emptyMarker });
+		for (const name of ["bun.cmd", "bunx.cmd"]) {
+			const text = shim(h, name);
+			expect(text).toContain('set "NODE_EXTRA_CA_CERTS="\r\n');
+			expect(text).not.toContain(emptyMarker.file);
+			expect(text).toContain(`set "SSL_CERT_FILE=${emptyMarker.defaults?.file}"`);
+		}
+	});
+
 	it("localizes its variables, doubles %, and clears the system switches for a server launch", () => {
 		const trust = {
 			...serverMarker,

@@ -45,6 +45,7 @@ import {
 	GUARDED_RESUME_CAPABILITY,
 	RETAIN_ON_DISCONNECT_CAPABILITY,
 	RETRY_FALLBACK_PROFILE_CAPABILITY,
+	RETRY_FALLBACK_REASONS_CAPABILITY,
 	SESSION_CONTEXT_CAPABILITY,
 	SESSION_GRANTS_CAPABILITY,
 	SESSION_PERSONA_CAPABILITY,
@@ -121,6 +122,7 @@ export const SET_PERMISSION_PRESET_CAPABILITY = "set_permission_preset_v1";
 export function multiSessionHostCapabilities(options: {
 	readonly warm: boolean;
 	readonly parkClaim?: boolean;
+	readonly sessionSpawns?: boolean;
 	readonly toolRuntime: ToolRuntimeKind;
 	readonly negotiated: readonly string[];
 	readonly mcpPresenters?: boolean;
@@ -128,6 +130,7 @@ export function multiSessionHostCapabilities(options: {
 	return [
 		...new Set([
 			"multi_session",
+			...(options.sessionSpawns ? ["session_spawns_v1"] : []),
 			"snapshot_cursor",
 			"ui_answer_ledger",
 			"secret_input_v1",
@@ -259,6 +262,7 @@ export function multiSessionHostCapabilities(options: {
 			SESSION_ENV_CAPABILITY,
 			// Each session's fallback chain is its own in-memory settings override, never the host's file.
 			RETRY_FALLBACK_PROFILE_CAPABILITY,
+			RETRY_FALLBACK_REASONS_CAPABILITY,
 			// Each session's instructions and tool policy narrow its own runtime, held on its launch profile (omo#13057).
 			SESSION_PERSONA_CAPABILITY,
 			// The persona is recorded in the session file and every reopen runs under it (senpi#7979).

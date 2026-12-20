@@ -1,5 +1,23 @@
 # Permission System Builtin Extension
 
+## 2026-12-18 - Resolve preset names without copying rule tables (senpi#8991)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/settings.ts` uses the individual project and global values for preset resolution. Keep validation order, CLI precedence and the untrusted project clamp intact.
+
+### Why
+
+- A state request needs the preset names even when the settings contain thousands of unrelated rules.
+
+### Why an extension could not handle it
+
+- The built-in permission extension owns preset validation and selection for RPC callers.
+
+### Expected merge conflict zones
+
+- Preset resolution in settings.ts and permission projection tests.
+
 ## 2026-10-16 - Normalize domain-grant schemes and padded ports (senpi#3458)
 
 ### What changed

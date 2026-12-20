@@ -1,3 +1,22 @@
+## 2026-12-19 - Keep retries with the connection that failed (senpi#9017)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/connection.ts` tracks the generation of a failed attempt and checks it again after diagnostics.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/reconnect.ts` retires backoff timers when a connection leaves the degraded state and ignores failures from replaced connections.
+
+### Why
+
+A second failed send could lose the only retry. A pending timer could also reconnect a suspended server, and a late error could degrade a replacement connection.
+
+### Why an extension could not handle it
+
+The built-in MCP connection owns transport replacement, the failure notification and the scheduler that retries it.
+
+### Expected merge conflict zones
+
+The pending connect promise, handshake diagnostics and reconnect state listener.
+
 ## 2026-12-18 - A failed catalog cache write no longer blocks list_changed registration (senpi#2875)
 
 ### What changed

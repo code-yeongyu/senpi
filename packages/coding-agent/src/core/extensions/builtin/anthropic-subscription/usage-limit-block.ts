@@ -1,5 +1,6 @@
 import { usageLimitResetMs } from "../../../credential-pool/reset-time.ts";
 import { subscriptionLimits } from "../../../subscription-limits/limit-store.ts";
+import { isAccountWindow } from "../../../subscription-limits/limit-windows.ts";
 
 // The subscription-limit store keys accounts by this provider id (auth-attempt.ts).
 const PROVIDER = "anthropic-subscription";
@@ -41,14 +42,14 @@ function namedWindowMs(word: string | undefined): number | undefined {
 
 type SpentWindow = { resetMs: number; windowMs: number | undefined };
 
-/** The latest-resetting fully used window the SDK last reported for this account. */
+/** The latest-resetting fully used account window, never a single model's reset. */
 function spentWindow(accountName: string, now: number): SpentWindow | undefined {
 	const limits = subscriptionLimits
 		.snapshot()
 		.find((entry) => entry.provider === PROVIDER && entry.account === accountName);
 	let spent: SpentWindow | undefined;
 	for (const window of limits?.windows ?? []) {
-		if (window.usedPercent < 100 || window.resetsAt === undefined) continue;
+		if (!isAccountWindow(window) || window.usedPercent < 100 || window.resetsAt === undefined) continue;
 		const resetsAt = Date.parse(window.resetsAt);
 		if (!Number.isFinite(resetsAt) || resetsAt <= now) continue;
 		if (spent === undefined || resetsAt - now > spent.resetMs) {

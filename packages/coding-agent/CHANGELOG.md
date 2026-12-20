@@ -12,6 +12,310 @@
 
 ### Removed
 
+## [2026.12.20-7] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+- Attached clients on an in-process RPC socket host can list and watch direct subprocesses recorded for their own session, without receiving command text or environment values ([#9068](https://github.com/code-yeongyu/senpi/pull/9068)).
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-6] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+- RPC callers can restrict session model switches with `retryFallback.retryReasons` ([#9073](https://github.com/code-yeongyu/senpi/pull/9073)).
+
+### Changed
+
+### Fixed
+
+- Keep a model-specific Claude limit from blocking other models on the same account, without clearing a separate account limit ([#9074](https://github.com/code-yeongyu/senpi/pull/9074)).
+
+### Removed
+
+## [2026.12.20-5] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Continue on a different vendor behind the same gateway when one vendor reaches an unnamed usage limit, without retrying that vendor or a known shared limit ([#9071](https://github.com/code-yeongyu/senpi/pull/9071)).
+
+### Removed
+
+## [2026.12.20-4] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-3] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Keep model-scoped Claude subscription limits in per-model state instead of poisoning the account-wide block ([#9060](https://github.com/code-yeongyu/senpi/pull/9061)).
+
+### Removed
+
+## [2026.12.20-2] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A native grep addon with a mismatched ABI no longer fails every grep call: in auto mode senpi warns with the addon path and expected and actual ABI, then falls back to ripgrep ([#8988](https://github.com/code-yeongyu/senpi/pull/8988)).
+- Retired extension runners no longer report stale-context failures from non-boundary event handlers; genuine, cleanup and command failures remain visible ([#3149](https://github.com/code-yeongyu/senpi/issues/3149)).
+
+### Removed
+
+## [2026.12.19-12] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-11] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-10] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Using the installer lock from a GitHub release no longer makes npm fetch unpublished workspace versions ([#9052](https://github.com/code-yeongyu/senpi/pull/9052))
+
+### Removed
+
+## [2026.12.19-9] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Terminals that display program status now keep showing when a turn is running or waiting for input, including after a screen mode change ([#9049](https://github.com/code-yeongyu/senpi/pull/9049))
+
+### Removed
+
+## [2026.12.19-8] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Updated the agent SDK, MCP SDK, HTTP client, schema, Bedrock and terminal color dependencies in the CLI install lock ([#9020](https://github.com/code-yeongyu/senpi/pull/9020))
+- Build and test the CLI on Bun 1.5.0 and run the existing lint rules with Bun ([#9022](https://github.com/code-yeongyu/senpi/pull/9022)).
+
+### Fixed
+
+- After `/new`, `/resume` or a fork, the replaced session (its transcript, tools and extension state) can be freed as soon as the new session is live; the runtime kept the last replaced session in memory until the next replacement ([#8909](https://github.com/code-yeongyu/senpi/pull/8909))
+- MCP servers keep retrying after a second failed send. Suspended servers stay stopped and late failures leave replacement connections alone ([#9017](https://github.com/code-yeongyu/senpi/pull/9017))
+- Windows hosts running Bun 1.5.0 can pass private pipe pairs to the engine without dropping support for Bun 1.4.4 and 1.4.5 ([#9022](https://github.com/code-yeongyu/senpi/pull/9022))
+- Kept the subscription agent SDK at 0.3.337 so the CLI can verify its long-context model list ([#9032](https://github.com/code-yeongyu/senpi/pull/9032))
+- Prevented Bun from trying to load an empty engine trust generation as a CA bundle and kept stale trust settings out of RPC host children ([#9041](https://github.com/code-yeongyu/senpi/pull/9041))
+
+### Removed
+
+## [2026.12.19-7] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Pre-commit hook now fast-paths docs-only and changelog-fragment commits with fragment validation, formatting, and conflict-marker checks instead of running the full lint and typecheck suite ([#9013](https://github.com/code-yeongyu/senpi/pull/9013))
+
+### Fixed
+
+- Muted file, command and RPC watches stay muted across restarts. A file change detected while offline is reported once the watch is rearmed and attached ([#9010](https://github.com/code-yeongyu/senpi/pull/9010))
+- Excluded local UI `details` metadata on `toolResult`, `custom`, `compactionSummary`, and `user` messages from compaction CJK wire/cut-point token estimation so non-wire previews cannot trigger premature auto-compaction ([#9012](https://github.com/code-yeongyu/senpi/issues/9012), [#9014](https://github.com/code-yeongyu/senpi/pull/9014))
+
+### Removed
+
+## [2026.12.19-6] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Attaching to a listed session during a slow host restart now waits for its restore before checking retirement again ([#9005](https://github.com/code-yeongyu/senpi/pull/9005))
+- `omo --attach` now keeps the session attached and retries timed-out `get_entries` history reads with cancellable backoff while dropping late responses without duplicating entries ([#9007](https://github.com/code-yeongyu/senpi/pull/9007))
+- Attached TUI crash tests now allocate and clean up their endpoint socket directories in the surviving parent process instead of leaking `/tmp/attach-*` directories on abnormal child exits ([#9009](https://github.com/code-yeongyu/senpi/pull/9009))
+
+### Removed
+
+## [2026.12.19-5] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Reduced time and retained memory when showing the last lines of long tool outputs. ([#9002](https://github.com/code-yeongyu/senpi/pull/9002))
+
+### Fixed
+
+- Cancelling a retry with a queued follow-up no longer resends the original request. A full abort keeps the input queued even after compaction, and Goal only reports a queue wake when the input can run. ([#8994](https://github.com/code-yeongyu/senpi/pull/8994))
+- Bash results now include the last lines that fit and report truncation correctly when a large read ends in a short final block ([#9001](https://github.com/code-yeongyu/senpi/pull/9001))
+- Large Bash transcripts now update without rebuilding every line on each chunk or crashing on very large blocks ([#9004](https://github.com/code-yeongyu/senpi/pull/9004))
+
+### Removed
+
+## [2026.12.19-4] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Reduced end-of-turn delays on long sessions when a speculative compaction summary is ready. ([#8985](https://github.com/code-yeongyu/senpi/pull/8985))
+- Reduced the cost of repeated session state requests for large trust stores while checking the current file on every read. ([#8990](https://github.com/code-yeongyu/senpi/pull/8990))
+- Reduced the cost of polling session state when permission settings contain many rules. ([#8991](https://github.com/code-yeongyu/senpi/pull/8991))
+
+### Removed
+
+## [2026.12.19-3] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-2] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Sessions no longer appear to be running after a cancelled retry or an unavailable fallback leaves no work in progress. ([#8984](https://github.com/code-yeongyu/senpi/pull/8984))
+
+### Removed
+
+## [2026.12.19] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Replacing or dismissing an extension dialog now clears its waiting status while keeping the next question active ([#8435](https://github.com/code-yeongyu/senpi/pull/8435)).
+- Reduced first-launch time by reusing dependency resolution while building the runtime snapshot. ([#8968](https://github.com/code-yeongyu/senpi/pull/8968))
+- When two `retire_session` requests overlap, only the one that creates the retirement record reports `alreadyRetired: false`. ([#8972](https://github.com/code-yeongyu/senpi/pull/8972))
+- RPC now refuses to open a different file with a durable session ID already in use. Reopening the same file still attaches to its live session. ([#8975](https://github.com/code-yeongyu/senpi/pull/8975))
+- Cancelling compaction or changing the conversation during the final history read now discards the outdated summary before it reaches the transcript. ([#8976](https://github.com/code-yeongyu/senpi/pull/8976))
+- Reduced the time to first response on a fresh bundled Node launch by preparing portable Codemode transforms during packaging. ([#8977](https://github.com/code-yeongyu/senpi/pull/8977))
+- Stopping an RPC host during compaction or with queued work now preserves active goals and avoids a false loop pause notice. ([#8978](https://github.com/code-yeongyu/senpi/pull/8978))
+- Reduced the time and memory needed to estimate context size for short prompts and summaries. ([#8980](https://github.com/code-yeongyu/senpi/pull/8980))
+- A summary that finishes as a session becomes idle is saved only once. ([#8982](https://github.com/code-yeongyu/senpi/pull/8982))
+- The read tool now checks a file once for access and detects images from the bytes it returns. A local file with the same name can no longer change how a remote file is read. ([#8983](https://github.com/code-yeongyu/senpi/pull/8983))
+
+### Removed
+
+## [2026.12.18-12] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Reading a saved project trust decision during startup or an RPC state request no longer waits for another writer's lock. ([#8931](https://github.com/code-yeongyu/senpi/pull/8931))
+- Memory-only RPC sessions no longer create control inboxes on socket hosts. Direct wakes still reach the session's extensions. ([#8963](https://github.com/code-yeongyu/senpi/pull/8963))
+- Reduced disk requests when extensions scan the full history of a large session. ([#8965](https://github.com/code-yeongyu/senpi/pull/8965))
+- Reduced allocation and latency when reading a small range or a truncated prefix of a large text file. ([#8967](https://github.com/code-yeongyu/senpi/pull/8967))
+- A restarted RPC host can reopen a session after its previous opener dies while holding the retirement lock. Explicit retirement still prevents automatic restore. ([#8971](https://github.com/code-yeongyu/senpi/pull/8971))
+
+### Removed
+
 ## [2026.12.18-11] - 2026-12-18
 
 ### Breaking Changes

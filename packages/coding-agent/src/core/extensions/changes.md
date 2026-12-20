@@ -1,3 +1,80 @@
+## 2026-12-18 - Drop retired-runner stale-context handler reports (senpi#3149)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `reportHandlerFailure` drops a `StaleExtensionContextError` thrown while the runner is retired, and every handler-dispatch catch block reports through it.
+- `packages/coding-agent/src/core/extensions/context-dispatch.ts`: context-hook catch blocks report through a `reportHandlerFailure` callback that carries the thrown value.
+
+### Why
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: non-boundary handlers on a retired runner logged its stale-context leftovers as genuine extension failures.
+- `packages/coding-agent/src/core/extensions/context-dispatch.ts`: a formatted error message cannot tell a stale-context exception from an ordinary error with the same text.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: the host owns runner retirement and error publication.
+- `packages/coding-agent/src/core/extensions/context-dispatch.ts`: the shared dispatcher catches handler failures before any extension can see them.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `reportHandlerFailure` and the catch blocks of the dedicated emit helpers.
+- `packages/coding-agent/src/core/extensions/context-dispatch.ts`: the dispatch input contract and both context-hook catch blocks.
+
+## 2026-12-18 - Associate the continuation decision with its original turn (senpi#3900)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds an optional continuation result to the local `AgentEndEvent`. The host fills it before the next start or settlement.
+
+### Why
+
+- The retry prediction in `packages/coding-agent/src/core/extensions/types.ts` is made before a retry can be cancelled or refused. An older settlement notification can arrive during a new prompt.
+
+### Why an extension could not handle it
+
+- The session supplies the result on the event defined in `packages/coding-agent/src/core/extensions/types.ts`. Notification order alone cannot identify which input started a turn.
+
+### Expected merge conflict zones
+
+- Preserve the timing of the prediction and result in `packages/coding-agent/src/core/extensions/types.ts` when merging changes to abort attribution. This field is local to extensions.
+
+## 2026-12-18 - Expose host shutdown on session_abort (senpi#8978)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds optional `abortSource` and `abortCause` fields to `SessionAbortEvent`. User aborts keep the original shape.
+
+### Why
+
+- Consumers need to distinguish a clean host stop from a user cancelling queued work or compaction.
+
+### Why an extension could not handle it
+
+- Extensions receive the event after the caller has made the decision. They cannot infer its source.
+
+### Expected merge conflict zones
+
+- LOW near `SessionAbortEvent` in `packages/coding-agent/src/core/extensions/types.ts`.
+
+## 2026-12-18 - Reuse portable Codemode transforms in the Node preparation child (senpi#8977)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/loader.ts` configures the child’s Jiti importer for the bundled extension during snapshot preparation.
+- `packages/coding-agent/src/core/extensions/prepared-jiti.ts` verifies the package, compiler options, digest, relative path and current source. A cache miss goes through Jiti.
+
+### Why
+
+- The first bundled Node launch spent most of the preparation child’s time compiling shipped files.
+
+### Why an extension could not handle it
+
+- The loader must set up the importer before the first extension runs.
+
+### Expected merge conflict zones
+
+- Node importer construction, the snapshot preparation boundary and compiler defaults.
+
 ## 2026-12-18 - auto_retry_start / auto_retry_end extension events (senpi#8791)
 
 ### What changed

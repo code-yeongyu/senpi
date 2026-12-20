@@ -37,7 +37,11 @@ import { goalStoreRef as buildGoalStoreRef } from "./store-ref.ts";
 import { staleGoalTodoReminder, todoResultAddsOpenTasks } from "./todo-gate.ts";
 import { TodoOwedBackstop, type TodoOwedOutcome } from "./todo-owed-backstop.ts";
 import { registerGoalTools } from "./tool-registration.ts";
-import { collectTurnEndLivenessInput, reportTurnEndLiveness } from "./turn-end-liveness-report.ts";
+import {
+	collectTurnEndLivenessInput,
+	reportTurnEndLiveness,
+	type TurnEndLivenessState,
+} from "./turn-end-liveness-report.ts";
 import { TurnUsageTracker } from "./turn-usage.ts";
 import type { Goal, GoalAccountingMode, GoalStoreRef } from "./types.ts";
 import { updateGoalUi } from "./ui.ts";
@@ -70,6 +74,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 	let activeContext: ExtensionContext | undefined;
 	let unsubscribeWaitInterrupt: (() => void) | undefined;
 	let lastAgentEnd: AgentEndEvent | undefined;
+	let pendingReport: TurnEndLivenessState | undefined;
 	let lastTodoOutcome: TodoOwedOutcome | undefined;
 	let retireLifecycleCollector: (() => void) | undefined;
 	const turnUsage = new TurnUsageTracker();
@@ -354,6 +359,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 	);
 
 	pi.on("agent_start", async (_event, ctx) => {
+		if (pendingReport) await reportPendingEnd(ctx);
 		lastAgentEnd = undefined;
 		lastTodoOutcome = undefined;
 		ctx.ui.setStatus("todo-waiting", undefined);
@@ -430,22 +436,32 @@ export default function goalExtension(pi: ExtensionAPI): void {
 				});
 		lastAgentEnd = event;
 		lastTodoOutcome = todoOutcome;
-		await reportTurnEndLiveness(pi, ctx, event, {
-			goal,
-			todoOutcome,
-			deadlineStop,
-			continuationPending,
-			monitor: monitorContinuation,
-		});
+		const state = { goal, todoOutcome, deadlineStop, continuationPending, monitor: monitorContinuation };
+		// An agent_end prediction can still be cancelled or refused. The host decides whether
+		// a queued input or retry actually continues the run after these handlers return (#3900).
+		if (event.willRetry || (ctx.hasPendingMessages() && !continuationPending && todoOutcome !== "delivered")) {
+			pendingReport = state;
+		} else {
+			await reportTurnEndLiveness(pi, ctx, event, state);
+		}
 	});
 
+	async function reportPendingEnd(ctx: ExtensionContext): Promise<void> {
+		// An earlier agent_settled walk can run detached (omo#11419). Only consume a decided end.
+		if (!pendingReport || !lastAgentEnd?.continuation) return;
+		const state = pendingReport;
+		pendingReport = undefined;
+		await reportTurnEndLiveness(pi, ctx, lastAgentEnd, state);
+	}
+
 	pi.on("agent_settled", async (event, ctx) => {
+		if (pendingReport) await reportPendingEnd(ctx);
 		const goal = await monitorContinuation.afterAgentSettled(event.fallbackExhausted);
 		if (goal !== undefined) syncContinuationGoal(ctx, goal);
 	});
 
-	pi.on("session_abort", async (_event, ctx) => {
-		await onUserAbort(ctx);
+	pi.on("session_abort", async (event, ctx) => {
+		if (event.abortSource !== "system") await onUserAbort(ctx);
 	});
 
 	async function onUserAbort(ctx: ExtensionContext): Promise<void> {
@@ -462,6 +478,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 	}
 
 	pi.on("session_shutdown", async (event, ctx) => {
+		pendingReport = undefined;
 		retireLifecycleCollector?.();
 		activeContext = undefined;
 		unsubscribeWaitInterrupt?.();

@@ -4,6 +4,7 @@
  * launch decides adopt / import / refuse from, and the restore an adopting engine applies to its
  * JS `process.env` before any Worker, child or agent shell exists (omo#10762).
  */
+import { isEmptyGeneration } from "./empty-generation.ts";
 import { deleteName, type EnvironmentEntries, hasName, setName, valuesOf } from "./environment-names.ts";
 import {
 	ENGINE_TRUST_HOP_ENV,
@@ -30,9 +31,9 @@ export type TrustMarkerArrival =
 export type TrustArrival = { readonly hop: boolean; readonly marker: TrustMarkerArrival };
 
 /**
- * A marker is addressed only when its `file` is exactly the native `NODE_EXTRA_CA_CERTS`, which
- * every writer sets from the same string. Two different values under Windows case forms are never
- * resolved here: which one the child's CRT returns is not ours to guess, so the marker is foreign.
+ * A present native extra path must match the marker exactly (including older writers of an
+ * empty generation). Only the canonical empty generation can arrive without a path. This is
+ * addressing, not adoption: the engine still verifies the file, provenance and loaded set.
  */
 export function classifyTrustArrival(env: EnvironmentEntries, platform: NodeJS.Platform): TrustArrival {
 	const hop = hasName(env, ENGINE_TRUST_HOP_ENV, platform);
@@ -43,7 +44,8 @@ export function classifyTrustArrival(env: EnvironmentEntries, platform: NodeJS.P
 		return { hop, marker: { kind: "foreign", reason: "ambiguous" } };
 	const marker = parseEngineTrustMarker(markerTexts[0] ?? "");
 	if (marker === undefined) return { hop, marker: { kind: "foreign", reason: "unparseable" } };
-	if (extraFiles[0] !== marker.file) return { hop, marker: { kind: "foreign", reason: "file-mismatch" } };
+	if (extraFiles.length === 0 ? !isEmptyGeneration(marker) : extraFiles[0] !== marker.file)
+		return { hop, marker: { kind: "foreign", reason: "file-mismatch" } };
 	return { hop, marker: { kind: "addressed", marker } };
 }
 
@@ -70,7 +72,8 @@ export function buildTrustLaunchEnvironment(
 		setName(env, "SSL_CERT_FILE", representablePath(marker.defaults.file, platform), platform);
 		setName(env, "SSL_CERT_DIR", representablePath(marker.defaults.dir, platform), platform);
 	}
-	setName(env, EXTRA_CA_ENV, marker.file, platform);
+	if (isEmptyGeneration(marker)) deleteName(env, EXTRA_CA_ENV, platform);
+	else setName(env, EXTRA_CA_ENV, marker.file, platform);
 	setName(env, ENGINE_TRUST_MARKER_ENV, serializeEngineTrustMarker(marker), platform);
 	if (hop) setName(env, ENGINE_TRUST_HOP_ENV, "1", platform);
 	else deleteName(env, ENGINE_TRUST_HOP_ENV, platform);

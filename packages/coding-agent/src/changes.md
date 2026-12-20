@@ -1,3 +1,96 @@
+## 2026-12-20 - Export the session spawn wire types (senpi#3529)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts` and `packages/coding-agent/src/modes/index.ts` export the snapshot, receipt and event types alongside the RPC client.
+
+### Why
+
+- Callers need to distinguish pending, unavailable and verified identities without copying the wire schema.
+
+### Why an extension could not handle it
+
+- These are public package exports, not session tools.
+
+### Expected merge conflict zones
+
+- Re-exports of RPC types in the two entry points.
+
+## 2026-12-19 - Keep an empty trust generation out of the native CA reader (senpi#9036)
+
+### What changed
+
+- `packages/coding-agent/src/engine-trust/empty-generation.ts` recognizes the canonical empty v1 generation. `packages/coding-agent/src/engine-trust/launch-environment.ts` omits the extra CA path only for that generation and recognizes the corresponding arrival. `packages/coding-agent/src/engine-trust/hand-off.ts` accepts an inherited environment for host children.
+
+### Why
+
+- A header-only file is valid metadata for verification and leases, but Bun warns when asked to parse it as PEM. Fallback alone does not imply emptiness: a user or server can supply additional certificates.
+
+### Why an extension could not handle it
+
+- Native CA inputs are fixed at process launch, before extension discovery.
+
+### Expected merge conflict zones
+
+- The v1 launch builder and classifier must agree on the file omission.
+
+## 2026-12-19 - Retain private Windows pipe pairs under Bun 1.5.0 (senpi#9022)
+
+### What changed
+
+- `packages/coding-agent/src/private-fds.ts` records Bun 1.5.0 alongside 1.4.4 and 1.4.5 after the compiled hop and old-parser control passed in Windows job 155711751694.
+
+### Why
+
+- The runtime update otherwise makes a valid Windows pair unavailable to the engine.
+
+### Why an extension could not handle it
+
+- Descriptor adoption precedes extension loading.
+
+### Expected merge conflict zones
+
+- Later exact-version proofs in `packages/coding-agent/src/private-fds.ts`.
+
+## 2026-12-19 - Give the #5374 flag-off sessions distinct durable IDs (senpi#8997)
+
+### What changed
+
+- `packages/coding-agent/test/suite/regressions/5374-call-key-fixture-support.ts` accepts an optional session ID.
+- `packages/coding-agent/test/suite/regressions/5374-flag-off-call-key-bytes.test.ts` writes its two session files with distinct durable IDs.
+
+### Why
+
+- The test kept two live sessions with one durable ID, which #8975 correctly refuses.
+
+### Why an extension could not handle it
+
+- Test-only change.
+
+### Expected merge conflict zones
+
+- None.
+
+## 2026-12-18 - Share resolved package metadata while planning a runtime snapshot (senpi#8968)
+
+### What changed
+
+- `packages/coding-agent/src/runtime-snapshot/layout.ts` reuses each installed manifest and dependency resolution only while planning. It verifies the install and snapshot again after the copy.
+- `packages/coding-agent/src/runtime-snapshot/dependency-files.ts` and `packages/coding-agent/src/runtime-snapshot/package-files.ts` use the plan’s manifest for file selection.
+- `packages/coding-agent/src/runtime-snapshot/tree.ts` descends ordinary directories from canonical parents and resolves links explicitly.
+
+### Why
+
+- First startup read the same package manifests and searched the same dependency directories several times.
+
+### Why an extension could not handle it
+
+- Snapshot creation runs before the CLI loads extensions.
+
+### Expected merge conflict zones
+
+- Dependency placement and external verification in layout, shipped-package selection and directory traversal.
+
 ## 2026-12-18 - Export the session quiescence types (senpi#8930)
 
 ### What changed

@@ -1,3 +1,23 @@
+## 2026-12-18 - Avoid cache validation for constant-time base estimates (senpi#8980)
+
+### What changed
+
+- Compute short string, summary and configuration estimates directly. Use the same minimum run length for the weighting rule and for deciding when a scan is necessary.
+- Discard an old scan key if the message shrinks in place. Keep cache validation for scanned content and preserve the separate serialized CJK budget.
+- Cover the 511/512 boundary, unrelated field reads, in-place replacement, UTF-16 length and wire correction.
+
+### Why
+
+- Serializing a whole message to validate a result that only depends on string length or a constant made short histories and large extension metadata unnecessarily expensive (senpi#8979).
+
+### Why an extension could not handle it
+
+- Core owns the token estimator and its per-message cache. An extension cannot change cache validation for all context, branch and compaction walks.
+
+### Expected merge conflict zones
+
+- The base estimate cache, weighted run threshold and per-role dispatch in `compaction.ts`.
+
 ## 2026-12-18 - Select branch history in linear time (senpi#8919)
 
 ### What changed

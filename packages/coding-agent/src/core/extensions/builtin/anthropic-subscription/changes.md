@@ -1,3 +1,40 @@
+## 2026-12-20 - Limit a model refusal to the affected family (senpi#9060)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/failover.ts` merges a model refusal into the current locked record instead of saving the selection snapshot. It keeps session holds out of shared storage, protects replacement logins and does not clear a different family's block on success.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/usage-limit-block.ts` and `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/limit-recheck.ts` use account windows for the account reset and recheck. `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/affinity.ts` passes the requested model to the headroom comparison.
+
+### Why
+
+- A weekly Fable limit could outlast an account quota and prevent an Opus turn. A stale write could also discard a concurrent account decision or restore a cleared hold.
+
+### Why an extension could not handle it
+
+- This is the built-in provider extension. Only its failover loop sees which refusal it is saving and which session or shared store owns it.
+
+### Expected merge conflict zones
+
+- MEDIUM: locked credential updates, session affinity, reset selection and early rechecks.
+
+## 2026-12-20 - Keep model-scoped Claude limits out of account blocks (senpi#9060)
+
+### What changed
+
+- Family-scoped Anthropic subscription limits now discard stale account-level block fields before persistence, retain the reset under `modelBlocks`, and remain family-scoped even when a writer has no concrete requested model.
+
+### Why
+
+- A live session could merge an old `blockedUntil` snapshot back into `auth.json`, making a Fable-only limit refuse Opus and Sonnet on the same account.
+
+### Why an extension could not handle it
+
+- The stale state was written by Senpi's shared failover persistence path before OmO's fallback/session layers ran.
+
+### Expected merge conflict zones
+
+- LOW: Anthropic subscription failover tests and model-scoped block persistence.
+
 ## 2026-12-18 - Describe the host handoff without concealment instructions (senpi#8932)
 
 ### What changed

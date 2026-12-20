@@ -593,10 +593,12 @@
       "scripts/qa/read-summary-parity.mjs": ["frozenReadFiles"],
     },
   },
+  "ignore": ["specs/tla/**"],
   "workspaces": {
     ".": {
       "project": ["scripts/**/*.{js,mjs,cjs,ts,mts}"],
       "entry": [
+        "scripts/ci/review-evidence.mjs",
         // Root scripts are run by path (package.json scripts, CI workflows, release docs).
         "scripts/*.{js,mjs,ts}",
         "scripts/qa/*.{mjs,ts}",
@@ -642,6 +644,7 @@
         "benchmark/session/allocation-profile.ts",
         "benchmark/session/loaded-footprint.ts",
         "scripts/generate-telemetry-docs.ts",
+        "scripts/pack-conformance-archive.ts",
       ],
       "includeEntryExports": true,
       "ignoreDependencies": [
@@ -755,8 +758,6 @@
         "src/experimental/micro/tui.ts",
         // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
         "src/core/extensions/jiti-loader.ts",
-        // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
-        "src/core/extensions/jiti-static-loader.ts",
         // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
         "src/core/extensions/virtual-modules.ts",
         // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs

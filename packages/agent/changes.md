@@ -1,3 +1,21 @@
+## 2026-12-19 - Align agent pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `packages/agent/package.json`: refresh the ignore, schema and test libraries.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `packages/agent/package.json`.
+
 ## 2026-11-22 - Guard harness skill walks against ancestor links (senpi#5102)
 
 ### What changed
