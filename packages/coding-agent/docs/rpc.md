@@ -8043,7 +8043,7 @@ Events are streamed to stdout as JSON lines during agent operation. Events do no
 | `auto_retry_start` | Auto-retry begins (after transient error) |
 | `auto_retry_end` | Auto-retry completes (success or final failure) |
 | `provider_wait` | The active provider request received no bytes for 15 s (`silentSince`, epoch ms of the last byte), or bytes resumed or the request ended (no `silentSince`) |
-| `retry_fallback_applied` | The turn moved to a fallback model after an outage (`from`, `to`, `chainKey`, `reason`: `transient` \| `hard-error` \| `billing`, `scope`, optional `limit`). `scope: "turn"` means the next turn starts on the chosen model again (the default `retry.fallbackRevertPolicy: "turn"`); `"session"` means an opted-in revert policy keeps it. A policy refusal never produces this event |
+| `retry_fallback_applied` | The turn moved to a fallback model (`from`, `to`, `chainKey`, `reason`: `transient` \| `hard-error` \| `billing` \| `refusal`, `scope`, optional `limit`). `scope: "turn"` means the next turn starts on the chosen model again (the default `retry.fallbackRevertPolicy: "turn"`); `"session"` means an opted-in revert policy keeps it. A refusal does not set a limit. |
 | `retry_fallback_exhausted` | Every model in the fallback chain failed this turn (`chainKey`, `lastError`, optional `primaryError`, `failures`) |
 | `retry_fallback_unavailable` | A usage limit or spent account ended the turn and no fallback chain governs the model (`model`, `error`, optional `resetAt`) |
 | `summarization_retry_scheduled` | Retry scheduled for a transient compaction or branch-summary summarization error |
@@ -8377,7 +8377,7 @@ When the run ended with a provider error (the last assistant message has `stopRe
 | `network` | check connectivity |
 | `unknown` | send the message again; if it repeats, choose another model |
 
-`policy_refusal` is a turn the model declined under its provider's usage policy: a typed `stopDetails` refusal or sensitive stop, or the same block delivered as error text. It is never retried and never moves to a fallback model, so no `retry_fallback_applied` precedes it. The refused turn, from the input that started it through the refusal, stays in the session file and never reaches the model again: requests, compaction and branch summaries leave it out, also for a turn an earlier version recorded. A new refusal is also marked with `context_edit` entries (`replacement: null`), each published as `entry_appended`; compact-protocol clients receive `context_edit_removal` for those messages. The next turn runs on the same model without them.
+`policy_refusal` means the provider declined the request. Check `willRetry`: when another configured model can serve the turn, Senpi switches with `reason: "refusal"` and omits only the failed assistant response. If recovery fails or no candidate exists, later requests omit the entire declined exchange. The transcript retains it. Each `context_edit` (`replacement: null`) is published as `entry_appended`; compact-protocol clients receive `context_edit_removal` for those messages.
 
 Only `sign_in_required` carries `failure.accountNames`, copied from the assistant message's typed cause. For `provider: "anthropic-subscription"`, this means a retired sign-in or a confirmed signed-out CLI account needs a new login. The labels identify local accounts, not credentials. An HTTP 401 alone does not establish that condition: it stays `auth` unless the recent-success rule below makes it `request_refused`.
 

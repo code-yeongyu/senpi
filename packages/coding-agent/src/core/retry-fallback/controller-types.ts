@@ -21,8 +21,8 @@ export interface ActiveFallbackState {
 	pinnedUntil?: number;
 }
 
-/** Outage classes only: a provider policy refusal never falls back (senpi#7989). */
-export type FallbackReason = "transient" | "hard-error" | "billing";
+/** A refusal is scoped to this request, never a health failure. */
+export type FallbackReason = "transient" | "hard-error" | "billing" | "refusal";
 /** `turn`: the fallback ends with its turn. `session`: a staying revert policy keeps it across turns. */
 export type FallbackScope = "turn" | "session";
 /** Absent: the original recovered after its cooldown. `fallback-unusable`: the fallback itself could not serve. */
