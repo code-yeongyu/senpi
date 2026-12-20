@@ -3346,7 +3346,7 @@ export abstract class TuiBase extends Container {
 		return null;
 	}
 
-	protected doRender(): void {
+	protected doRender(appendAfterExternalWrite = false): void {
 		if (this.stopped) return;
 		const width = this.terminal.columns;
 		const height = this.terminal.rows;
@@ -3421,6 +3421,11 @@ export abstract class TuiBase extends Container {
 		newLines = normalizedLines.lines;
 		const preserveMuxScrollback = this.shouldPreserveMuxScrollback();
 
+		if (appendAfterExternalWrite) {
+			// The fresh frame supersedes the displaced one. Replaying it would erase the diagnostic.
+			this.#scrollbackCatchUpPending = false;
+			this.#scrollbackStale = false;
+		}
 		if (this.#scrollbackCatchUpPending) {
 			this.#scrollbackCatchUpPending = false;
 			if (!preserveMuxScrollback && !widthChanged && !heightChanged) {
@@ -3453,6 +3458,7 @@ export abstract class TuiBase extends Container {
 					buffer += "\x1b[3J";
 				}
 			} else {
+				if (appendAfterExternalWrite) buffer += "\r\n";
 				buffer += `\r\x1b[2K${TUI.SEGMENT_RESET}`;
 			}
 			for (let i = 0; i < newLines.length; i++) {
@@ -3488,6 +3494,7 @@ export abstract class TuiBase extends Container {
 			this.previousKittyImageIds = this.collectKittyImageIds();
 			this.previousWidth = width;
 			this.previousHeight = height;
+			if (appendAfterExternalWrite) this.mouseExternalWritePending = false;
 			this.noteFullRender(clear);
 		};
 
