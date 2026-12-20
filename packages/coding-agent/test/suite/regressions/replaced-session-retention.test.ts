@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
+import { createAssistantMessageEventStream, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, expect, it } from "vitest";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
 import { parseArgs } from "../../../src/cli/args.ts";
@@ -12,6 +13,7 @@ import { SessionManager } from "../../../src/core/session-manager.ts";
 import { createCliRuntimeFactory } from "../../../src/main.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../../../src/modes/interactive/theme/theme.ts";
+import type { ExtensionAPI } from "../../../src/index.ts";
 import { createRuntimeFixture } from "../agent-session-runtime-support.ts";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -27,6 +29,50 @@ it("releases every replaced session once its replacement is live", async () => {
 	const { runtime } = await createRuntimeForTest(() => {});
 	const replaced: WeakRef<object>[] = [];
 	for (let i = 0; i < 3; i++) {
+		replaced.push(new WeakRef(runtime.session));
+		expect((await runtime.newSession()).cancelled).toBe(false);
+		await runtime.session.bindExtensions({});
+	}
+	await expectReleased(replaced);
+});
+
+// The faux provider keeps each request's options, callbacks included, for getCallLog(): that alone keeps every
+// prompting session reachable. This provider answers without keeping anything from the request.
+function registerUnloggedProvider(pi: ExtensionAPI): void {
+	pi.registerProvider("unlogged", {
+		baseUrl: "http://unlogged.invalid",
+		apiKey: "unlogged-key",
+		api: "unlogged-api",
+		models: [
+			{
+				id: "unlogged-1",
+				name: "unlogged-1",
+				reasoning: false,
+				input: ["text"],
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				contextWindow: 128000,
+				maxTokens: 4096,
+			},
+		],
+		streamSimple: () => {
+			const stream = createAssistantMessageEventStream();
+			stream.push({ type: "done", reason: "stop", message: fauxAssistantMessage("done") });
+			stream.end();
+			return stream;
+		},
+	});
+}
+
+// A prompt points the process-wide MCP service's forms at the prompting session's context; replacing that session
+// must take the binding with it, not leave the session pinned until some later session prompts.
+it("releases a replaced session that prompted once its replacement is live", async () => {
+	const { runtime } = await createRuntimeForTest(registerUnloggedProvider);
+	const replaced: WeakRef<object>[] = [];
+	for (let i = 0; i < 3; i++) {
+		const model = runtime.session.modelRegistry.find("unlogged", "unlogged-1");
+		if (model === undefined) throw new Error("the unlogged model is not registered");
+		await runtime.session.setModel(model);
+		await runtime.session.prompt("test");
 		replaced.push(new WeakRef(runtime.session));
 		expect((await runtime.newSession()).cancelled).toBe(false);
 		await runtime.session.bindExtensions({});
