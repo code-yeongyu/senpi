@@ -53,10 +53,9 @@ export class HeldHandlerWaits {
 
 const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-interface HandlerWatch {
-	readonly startedAt: number;
-	disarm(): void;
-}
+/** Only an object or a function can be a thenable: `await` resumes on any other value before a timer can fire. */
+const mayBeThenable = (value: unknown): boolean =>
+	(typeof value === "object" && value !== null) || typeof value === "function";
 
 interface WatchOptions {
 	readonly extensionPath: string;
@@ -66,38 +65,87 @@ interface WatchOptions {
 	readonly now: () => number;
 }
 
-function watchHandler(
-	options: WatchOptions,
-	stop: (verdict: HandlerStopVerdict) => void,
-	held?: HeldHandlerSlot,
-): HandlerWatch {
-	const { budget, extensionPath, event, now } = options;
-	const startedAt = now();
-	const stall = (stage: ExtensionHandlerStallStage): void =>
-		options.onStall?.({ extensionPath, event, stage, elapsedMs: now() - startedAt, timeoutMs: budget.timeoutMs });
-	let stopped = false;
-	const end = (verdict: HandlerStopVerdict): void => {
-		if (stopped) return;
-		stopped = true;
-		disarm();
-		stall(verdict === "timed_out" ? "timeout" : "released");
-		stop(verdict);
-	};
-	const warnTimer = budget.warnMs > 0 ? setTimeout(() => stall("warn"), budget.warnMs) : undefined;
-	const capTimer = budget.timeoutMs > 0 ? setTimeout(() => end("timed_out"), budget.timeoutMs) : undefined;
-	const unhold = held?.waits.hold(held.scope(), (verdict) => end(verdict));
-	function disarm(): void {
-		clearTimeout(warnTimer);
-		clearTimeout(capTimer);
-		unhold?.();
+/**
+ * One running handler: its turn's held wait from its start, its warn and hard-cap timers once armed. The methods live
+ * on the prototype, so a watch allocates no closure besides the held wait's release.
+ */
+class HandlerWatch {
+	readonly startedAt: number;
+	private readonly options: WatchOptions;
+	private readonly stop: (verdict: HandlerStopVerdict) => void;
+	private readonly unhold: (() => void) | undefined;
+	private stopped = false;
+	private warnTimer: ReturnType<typeof setTimeout> | undefined;
+	private capTimer: ReturnType<typeof setTimeout> | undefined;
+	/** How far into its budget the handler was when its timers started. */
+	private armedAtMs = 0;
+
+	constructor(options: WatchOptions, stop: (verdict: HandlerStopVerdict) => void, held?: HeldHandlerSlot) {
+		this.options = options;
+		this.stop = stop;
+		this.startedAt = options.now();
+		this.unhold = held?.waits.hold(held.scope(), (verdict) => this.end(verdict));
 	}
-	return {
-		startedAt,
-		disarm: () => {
-			stopped = true;
-			disarm();
-		},
-	};
+
+	/** Starts the warn and hard-cap timers `elapsedMs` into the handler's budget; a stopped watch starts none. */
+	arm(elapsedMs: number): void {
+		if (this.stopped) return;
+		this.armedAtMs = elapsedMs;
+		const { budget } = this.options;
+		if (budget.warnMs > 0) this.warnTimer = setTimeout(() => this.warn(), Math.max(0, budget.warnMs - elapsedMs));
+		if (budget.timeoutMs > 0)
+			this.capTimer = setTimeout(() => this.end("timed_out"), Math.max(0, budget.timeoutMs - elapsedMs));
+	}
+
+	/**
+	 * Runs the stages that came due while the handler's result was pending, before that result is applied. Their timers
+	 * start once the handler returns, after any timer it scheduled while it ran, so such a timer firing at the same moment
+	 * would come first; armed before the handler (senpi#3650), the stage came first, and a result at the cap stays skipped.
+	 */
+	expireDue(): void {
+		if (this.stopped) return;
+		const { budget, now } = this.options;
+		const elapsedMs = now() - this.startedAt;
+		if (this.warnTimer !== undefined && this.armedAtMs < budget.warnMs && budget.warnMs <= elapsedMs) this.warn();
+		if (this.capTimer !== undefined && this.armedAtMs < budget.timeoutMs && budget.timeoutMs <= elapsedMs)
+			this.end("timed_out");
+	}
+
+	disarm(): void {
+		this.stopped = true;
+		this.clear();
+	}
+
+	private end(verdict: HandlerStopVerdict): void {
+		if (this.stopped) return;
+		this.stopped = true;
+		this.clear();
+		this.stall(verdict === "timed_out" ? "timeout" : "released");
+		this.stop(verdict);
+	}
+
+	private warn(): void {
+		clearTimeout(this.warnTimer);
+		this.warnTimer = undefined;
+		this.stall("warn");
+	}
+
+	private clear(): void {
+		clearTimeout(this.warnTimer);
+		clearTimeout(this.capTimer);
+		this.unhold?.();
+	}
+
+	private stall(stage: ExtensionHandlerStallStage): void {
+		const { extensionPath, event, budget, now } = this.options;
+		this.options.onStall?.({
+			extensionPath,
+			event,
+			stage,
+			elapsedMs: now() - this.startedAt,
+			timeoutMs: budget.timeoutMs,
+		});
+	}
 }
 
 export interface HeldHandlerSlot {
@@ -131,10 +179,11 @@ export async function runBudgetedHandler<T>(options: BudgetedHandlerRun<T>): Pro
 	if (options.budget.warnMs <= 0 && options.budget.timeoutMs <= 0) return settled;
 	let watch: HandlerWatch | undefined;
 	const outcome = await new Promise<BudgetedHandlerOutcome<T>>((resolve) => {
-		watch = watchHandler({ ...options, now: options.now ?? Date.now }, (verdict) => {
+		watch = new HandlerWatch({ ...options, now: options.now ?? Date.now }, (verdict) => {
 			controller.abort(new Error(`${options.event} handler ${verdict === "timed_out" ? "timed out" : "released"}`));
 			resolve({ kind: verdict });
 		});
+		watch.arm(0);
 		void settled.then(resolve);
 	});
 	watch?.disarm();
@@ -188,7 +237,7 @@ export function runBudgetedSequence<R>(sequence: BudgetedSequence<R>, options: S
 					onStall: options.onStall,
 					now,
 				};
-				const watch = watchHandler(
+				const watch = new HandlerWatch(
 					watchOptions,
 					(verdict) => {
 						if (owner !== generation) return;
@@ -200,10 +249,16 @@ export function runBudgetedSequence<R>(sequence: BudgetedSequence<R>, options: S
 				);
 				let outcome: HandlerCallOutcome;
 				try {
-					outcome = { ok: true, value: await sequence.start(index) };
+					const started = sequence.start(index);
+					// No timer fires while the handler runs synchronously, so its budget timers start only once it returns a
+					// possible thenable, with the time it already ran taken off. The held wait was registered before it started.
+					if (mayBeThenable(started)) watch.arm(now() - watch.startedAt);
+					outcome = { ok: true, value: await started };
 				} catch (error) {
 					outcome = { ok: false, error };
 				}
+				// A warning or cap that came due while the result was pending still comes first, so the deadline is unchanged.
+				watch.expireDue();
 				watch.disarm();
 				if (owner !== generation) {
 					if (!outcome.ok) {

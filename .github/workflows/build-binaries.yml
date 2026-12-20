@@ -1,4 +1,6 @@
 name: Build Binaries
+# senpi#7469: a dispatched recovery run runs on main, so its title carries the tag for publish-npm.yml's publisher guard.
+run-name: Build Binaries ${{ github.event.inputs.tag || github.ref_name }}
 
 on:
   push:
@@ -6,6 +8,16 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: 'macOS runner for this run only (empty: the SENPI_MACOS_RUNNER repository variable, else macos-latest)'
+        required: false
+        type: string
+        default: ''
+      windows_runner:
+        description: 'Windows runner for this run only (empty: the SENPI_WINDOWS_RUNNER repository variable, else windows-latest)'
+        required: false
+        type: string
+        default: ''
       tag:
         description: 'Tag to build (e.g., v0.12.0)'
         required: true
@@ -27,10 +39,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # senpi#7902: the standalone archives ship the PTY addons CI builds from the source commit, the same
+  # native-prebuild-* artifacts the npm publish stages, never the checked-in packages/pty prebuild.
+  native-prebuilds:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/native-prebuilds.yml
+    with:
+      ref: ${{ github.event.inputs.source_ref || github.event.inputs.tag || github.ref_name }}
+
   # Keep the public GitHub Release publication last. Binary assets are staged in
   # a draft release first; cleanup removes the draft if later publishing fails.
   build:
-    runs-on: ubuntu-latest
+    needs: native-prebuilds
+    # native-prebuilds skips its build jobs when every target is reused (senpi#6622), so its readiness is read from
+    # the output its ready job sets, not from the call's result (as publish-npm.yml does).
+    if: ${{ always() && needs.native-prebuilds.outputs.ready == 'true' }}
+    # The release build runs on InstaBox CI (a fresh 8 vCPU / 16 GiB machine, deleted after the job; the label must be a
+    # size alone, https://instabox.sh/docs/use-cases/ci), so a release never waits in the account's shared hosted-runner
+    # pool behind PR CI. This repository is public: InstaBox is allowed only in publish runs, and this workflow starts
+    # only from a tag push or a dispatch, never from a pull request. The npm publish stays on GitHub's runners
+    # (publish-npm.yml), where npm's trusted publishing works.
+    runs-on: instabox-large
+    # 1.6-3.4 min on instabox-large (runs 49298027262, 49287071499, 49256404771): twice the slowest plus setup slack.
+    timeout-minutes: 20
     permissions:
       contents: read
     env:
@@ -48,7 +80,7 @@ jobs:
         with:
           # Cross-compilation downloads target executables matching the running Bun
           # release. Canary can advance before those target artifacts are published.
-          bun-version: '1.4.4'
+          bun-version: '1.5.0'
 
       - name: Report Bun compiler version
         run: bun --version
@@ -60,8 +92,25 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false
 
+      - name: Download native prebuilds
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: native-prebuild-*
+          path: ${{ runner.temp }}/native-prebuild-artifacts
+          merge-multiple: true
+
       - name: Build binaries
-        run: ./scripts/build-binaries.sh
+        if: hashFiles('scripts/copy-native-pty-prebuilds.mjs') != ''
+        run: ./scripts/build-binaries.sh --native-prebuilds "${RUNNER_TEMP}/native-prebuild-artifacts"
+
+      # A source commit cut before senpi#7902: its build-binaries.sh takes no --native-prebuilds and packages
+      # the way it shipped then.
+      - name: Build binaries (source commit before senpi#7902)
+        if: hashFiles('scripts/copy-native-pty-prebuilds.mjs') == ''
+        run: |
+          set -euo pipefail
+          echo "PTY prebuilds: scripts/copy-native-pty-prebuilds.mjs is absent at this source commit (cut before senpi#7902); built with that commit's own build-binaries.sh." | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          ./scripts/build-binaries.sh
 
       - name: Prepare GitHub release payload
         run: |
@@ -73,8 +122,13 @@ jobs:
           VERSION="${VERSION#v}"  # Remove 'v' prefix
           node scripts/release-notes.mjs extract --version "${VERSION}" --tag "${RELEASE_TAG}" --published --out release-assets/RELEASE_NOTES.md
           node scripts/generate-coding-agent-install-lock.mjs --check
-          cp packages/coding-agent/install-lock/package.json release-assets/pi-coding-agent-install-package.json
-          cp packages/coding-agent/install-lock/package-lock.json release-assets/pi-coding-agent-install-package-lock.json
+          if [[ -f scripts/release-install-manifest.mjs ]]; then
+            node scripts/generate-coding-agent-install-lock.mjs --release-assets
+          else
+            # Recovery builds for tags before senpi#9051 use that tag's original asset format.
+            cp packages/coding-agent/install-lock/package.json release-assets/pi-coding-agent-install-package.json
+            cp packages/coding-agent/install-lock/package-lock.json release-assets/pi-coding-agent-install-package-lock.json
+          fi
 
           cd packages/coding-agent/binaries
 
@@ -114,9 +168,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The Ubuntu row runs on InstaBox like build; the row value (and so the job name release-finalize.mjs reads) stays
+  # ubuntu-latest. Windows has no InstaBox runner (senpi#7894).
   smoke-test-binaries:
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'ubuntu-latest' && 'instabox-small' || matrix.runner == 'macos-latest' && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) || matrix.runner == 'windows-latest' && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || matrix.runner }}
     needs: build
+    # A smoke row works for 0.1-1.1 min (runs 49298027262, 49287071499); the cap covers the archive download.
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -185,12 +243,18 @@ jobs:
           "${{ steps.binary.outputs.binary }}" --help
           "${{ steps.binary.outputs.binary }}" --version
 
+  # stage-github-release, publish-npm and finalize-release run on InstaBox like build (same trigger rule): on the
+  # hosted pool each of them waited up to 20-39 minutes per release while build started in seconds. They hold only
+  # this run's GITHUB_TOKEN with the permissions below and no OIDC grant; npm itself publishes from publish-npm.yml.
+  # senpi#3457: staging uploads the private draft beside the smoke matrix instead of after it (the upload took 4.6 min
+  # after a macOS smoke that finished at 10.7 min, run 49298027262). The draft goes public only from
+  # scripts/release-finalize.mjs, which waits for every smoke row and publishes only when all of them passed.
   stage-github-release:
-    runs-on: ubuntu-latest
-    needs:
-      - build
-      - smoke-test-binaries
+    runs-on: instabox-small
+    needs: build
     if: ${{ inputs.dry_run != true }}
+    # The upload of nine assets took 4.6 min (run 49298027262); a stalled upload fails within the cap.
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: write
@@ -287,7 +351,7 @@ jobs:
   # whichever of finalize-release (below) and the publish run's
   # finalize-github-release job sees both halves done finishes the release.
   publish-npm:
-    runs-on: ubuntu-latest
+    runs-on: instabox-small
     needs: build
     if: ${{ inputs.dry_run != true }}
     timeout-minutes: 15
@@ -320,15 +384,20 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NOT_BEFORE: ${{ steps.dispatch.outputs.not_before }}
+          VERSION: ${{ steps.dispatch.outputs.version }}
         run: |
           set -euo pipefail
 
-          # The dispatched run can take a few seconds to appear in the API.
+          # The dispatched run can take a while to appear in the API under a hosted-runner backlog (over a minute on
+          # 2026.11.28-1, senpi#7469), so wait up to three minutes, and match this tag's publish-only run by its title
+          # (publish-npm.yml run-name: "Release <version> publish-only") as well as by creation time.
           run_id=""
-          for _ in $(seq 1 12); do
+          for _ in $(seq 1 36); do
             run_id="$(gh run list --workflow publish-npm.yml --event workflow_dispatch --limit 20 \
-              --json databaseId,createdAt \
-              --jq "[.[] | select(.createdAt >= \"${NOT_BEFORE}\")] | .[0].databaseId // empty")"
+              --json databaseId,createdAt,displayTitle \
+              --jq "[.[] | select(.createdAt >= \"${NOT_BEFORE}\")
+                      | select(.displayTitle | split(\" \") | (any(. == \"${VERSION}\") and any(. == \"publish-only\") and (any(. == \"dry-run\") | not)))]
+                    | .[0].databaseId // empty")"
             if [[ -n "${run_id}" ]]; then
               break
             fi
@@ -349,7 +418,7 @@ jobs:
   # it leaves all of that to the publish run's finalize-github-release job, which runs the same script once npm is
   # done. The shared concurrency group runs the two one at a time, and every action is idempotent.
   finalize-release:
-    runs-on: ubuntu-latest
+    runs-on: instabox-small
     needs:
       - build
       - smoke-test-binaries

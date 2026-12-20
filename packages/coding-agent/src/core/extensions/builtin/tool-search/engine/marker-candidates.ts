@@ -1,6 +1,12 @@
-import type { EventLoopSlicer } from "../../../../event-loop-slicer.ts";
-
 const ACTIVATION_MARKER_PREFIX = "[tool_search:activated";
+
+/**
+ * Without escapes a marker has to appear literally. On the first escape, defer to the
+ * parsed entry: any letter of the marker could have been written as a Unicode escape.
+ */
+export function mayHoldActivationMarkerLine(line: string): boolean {
+	return line.includes("\\") || line.includes(ACTIVATION_MARKER_PREFIX);
+}
 
 /**
  * Whether `JSON.stringify(message)` could contain an activation marker, without serializing it.
@@ -26,16 +32,4 @@ function holds(value: unknown, seen: Set<object>): boolean {
 		if (key.includes(ACTIVATION_MARKER_PREFIX) || holds(item, seen)) return true;
 	}
 	return false;
-}
-
-export async function activationMarkerCandidates(
-	messages: readonly unknown[],
-	slicer: EventLoopSlicer,
-): Promise<unknown[]> {
-	const candidates: unknown[] = [];
-	for (const message of messages) {
-		if (mayHoldActivationMarker(message)) candidates.push(message);
-		if (slicer.due) await slicer.yield();
-	}
-	return candidates;
 }

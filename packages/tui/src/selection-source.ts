@@ -26,19 +26,59 @@ export interface SourceLine {
 
 // Undefined rows retain rendered plain text; null rows are known layout padding.
 const sources = new WeakMap<readonly string[], (SourceLine | null | undefined)[]>();
+/**
+ * Joins recorded by {@link deferLineSources}, in call order, whose copies have not run yet: each lays its chunks out one
+ * after another from `rowOffset`. Every reader and writer of an array's sources runs them first, so they take effect
+ * exactly where the eager copies would have.
+ */
+const deferred = new WeakMap<
+	readonly string[],
+	{ readonly chunks: readonly (readonly string[])[]; readonly rowOffset: number }[]
+>();
+
+function mappingOf(lines: readonly string[]): (SourceLine | null | undefined)[] | undefined {
+	const joins = deferred.get(lines);
+	if (joins !== undefined) {
+		deferred.delete(lines);
+		for (const { chunks, rowOffset } of joins) {
+			let offset = rowOffset;
+			for (const chunk of chunks) {
+				copyLineSources(chunk, lines as string[], offset);
+				offset += chunk.length;
+			}
+		}
+	}
+	return sources.get(lines);
+}
 
 export function setLineSources(lines: readonly string[], mapping: readonly (SourceLine | null | undefined)[]): void {
+	deferred.delete(lines);
 	sources.set(lines, [...mapping]);
 }
 
 export function setLineSource(lines: readonly string[], row: number, source: SourceLine | null): void {
-	const mapping = sources.get(lines) ?? [];
+	const mapping = mappingOf(lines) ?? [];
 	mapping[row] = source;
 	sources.set(lines, mapping);
 }
 
 export function getLineSources(lines: readonly string[]): readonly (SourceLine | null | undefined)[] | undefined {
-	return sources.get(lines);
+	return mappingOf(lines);
+}
+
+/**
+ * {@link copyLineSources} of each of `chunks`, laid out in `to` one after another from `rowOffset`, run the first time
+ * anything reads or writes the sources of `to`. A frame joins every row of a long transcript but almost never reads
+ * where they came from (only a selection copy does), so a join records its chunks instead of walking their rows. Like
+ * the eager copies it relies on the chunks keeping their sources once published; `chunks` must not change afterwards.
+ * `to` keeps the chunks alive until then, so a long-lived array should name the arrays it was made of, not an earlier
+ * join of them.
+ */
+export function deferLineSources(chunks: readonly (readonly string[])[], to: string[], rowOffset = 0): string[] {
+	const joins = deferred.get(to);
+	if (joins === undefined) deferred.set(to, [{ chunks, rowOffset }]);
+	else joins.push({ chunks, rowOffset });
+	return to;
 }
 
 /**
@@ -47,9 +87,9 @@ export function getLineSources(lines: readonly string[]): readonly (SourceLine |
  * Populate unpublished arrays only; retained frames must keep their original provenance.
  */
 export function copyLineSources(from: readonly string[], to: string[], rowOffset = 0, columnOffset = 0): string[] {
-	const mapping = sources.get(from);
+	const mapping = mappingOf(from);
 	if (mapping) {
-		const result = sources.get(to) ?? [];
+		const result = mappingOf(to) ?? [];
 		for (let row = 0; row < mapping.length && row + rowOffset < to.length; row++) {
 			const line = mapping[row];
 			result[row + rowOffset] =
@@ -74,7 +114,7 @@ export function resolveSourceSelection(
 	lines: readonly string[],
 	rows: readonly { readonly row: number; readonly start: number; readonly end: number }[],
 ): SourceSelection | undefined {
-	const mapping = sources.get(lines);
+	const mapping = mappingOf(lines);
 	if (!mapping) return undefined;
 	const resolvedDocuments = new Map<
 		SourceDocument,

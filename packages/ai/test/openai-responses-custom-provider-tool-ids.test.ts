@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { convertResponsesMessages } from "../src/api/openai-responses-shared.ts";
 import { stream as streamOpenAIResponses } from "../src/api/openai-responses.ts";
-import { normalizeContext } from "../src/compat.ts";
+import { normalizeContext } from "../src/utils/transcript.ts";
 import type { AssistantMessage, Model, ToolResultMessage, Usage } from "../src/types.ts";
 import { shortHash } from "../src/utils/hash.ts";
 

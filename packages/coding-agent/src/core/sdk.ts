@@ -40,7 +40,11 @@ import { sessionAffinityStreamOptions } from "./session-affinity-key.ts";
 import type { ResourceLoader } from "./resource-loader.ts";
 import { DefaultResourceLoader } from "./resource-loader.ts";
 import { getDefaultSessionDir, SessionManager } from "./session-manager.ts";
-import type { ThinkingLevelSource } from "./session-thinking-memory.ts";
+import {
+	deriveSessionModelThinkingLevels,
+	modelThinkingKey,
+	type ThinkingLevelSource,
+} from "./session-thinking-memory.ts";
 import { SettingsManager } from "./settings-manager.ts";
 import {
 	canStartOn,
@@ -156,7 +160,11 @@ export interface CreateAgentSessionOptions {
 	/** Session manager. Default: SessionManager.create(cwd) */
 	sessionManager?: SessionManager;
 
-	/** Settings manager. Default: SettingsManager.create(cwd, agentDir) */
+	/**
+	 * Settings manager. Default: SettingsManager.create(cwd, agentDir), which makes no trust decision: the project is
+	 * untrusted unless one is saved for the folder, and the settings an untrusted project may not set (commands, shells,
+	 * the session directory) are ignored. Pass a SettingsManager with projectTrusted: true to trust the project.
+	 */
 	settingsManager?: SettingsManager;
 	/** Session start event metadata for extension runtime startup. */
 	sessionStartEvent?: SessionStartEvent;
@@ -168,6 +176,8 @@ export interface CreateAgentSessionOptions {
 	browserEngine?: BrowserEngine;
 	/** Caller env for this session's tool subprocesses (`open_session.env`, senpi#4381); omitted means none. */
 	sessionEnv?: Readonly<Record<string, string>>;
+	/** The session's grants (`open_session.persona.grants`, senpi#7944); absent is unrestricted. See `ExtensionContext.session`. */
+	grants?: readonly string[];
 	/** Tool runtime for this session (senpi#3566); absent means `in-process`. */
 	toolRuntime?: ToolRuntimeKind;
 }
@@ -231,7 +241,7 @@ export function clampThinkingLevelToModel(
 	const requested = level ?? "off";
 	const available = getSupportedThinkingLevels(model);
 	if (available.includes(requested)) return requested;
-	const ordered: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+	const ordered: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"];
 	const requestedIndex = ordered.indexOf(requested);
 	for (let index = requestedIndex - 1; index >= 0; index--) {
 		const candidate = ordered[index];
@@ -274,7 +284,7 @@ function getDefaultAgentDir(): string {
  * const loader = new DefaultResourceLoader({
  *   cwd: process.cwd(),
  *   agentDir: getAgentDir(),
- *   settingsManager: SettingsManager.create(),
+ *   settingsManager: SettingsManager.create(process.cwd(), getAgentDir(), { projectTrusted: true }),
  * });
  * await loader.reload();
  * const { session } = await createAgentSession({
@@ -318,9 +328,12 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	}
 
 	// Check if session has existing data to restore
-	const existingSession = sessionManager.buildSessionContext();
+	const existingSession = await sessionManager.buildSessionContext();
 	const hasExistingSession = existingSession.messages.length > 0;
-	const hasThinkingEntry = sessionManager.getBranch().some((entry) => entry.type === "thinking_level_change");
+	// Model and thinking selections use only structural fields, including across a paged reopen.
+	const branch = sessionManager.getBranchStructure();
+	const thinkingEntries = branch.filter((entry) => entry.type === "thinking_level_change");
+	const hasThinkingEntry = thinkingEntries.length > 0;
 
 	let model = options.model;
 	let initialModelProvenance = options.initialModelProvenance;
@@ -340,9 +353,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	// Assistant messages name the physical model that answered, so a virtual selection is only in
 	// model_change entries. Every physical selection keeps the session context's restore rules
 	// (fallback windows, explicit selections, legacy provider ids).
-	const branchSelection = getBranchSelection(sessionManager.getBranch(), (provider, modelId) =>
-		modelRuntime.getModel(provider, modelId),
-	);
+	const branchSelection = getBranchSelection(branch, (provider, modelId) => modelRuntime.getModel(provider, modelId));
 	const branchSelectionModel =
 		branchSelection && modelRuntime.getModel(branchSelection.provider, branchSelection.modelId);
 	const sessionModel =
@@ -399,12 +410,26 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		initialThinkingSelection;
 	let thinkingLevelSource: ThinkingLevelSource = "explicit";
 
-	// An exact-session thinking entry wins over settings unless a real legacy alias already
-	// selected a level. Old entries have no provenance, including Cursor's synthetic off.
-	if (thinkingLevel === undefined && hasExistingSession && hasThinkingEntry) {
-		thinkingLevel = existingSession.thinkingLevel as ThinkingLevel;
-		thinkingSelection = existingSession.thinkingSelection;
-		thinkingLevelSource = "session";
+	if (thinkingLevel === undefined && hasExistingSession && model) {
+		const { provider, id } = model;
+		const remembered = deriveSessionModelThinkingLevels(thinkingEntries)[modelThinkingKey(model)];
+		if (remembered !== undefined) {
+			thinkingLevel = remembered;
+			thinkingSelection = thinkingEntries.findLast(
+				(entry) => entry.provider === provider && entry.modelId === id && entry.thinkingLevel === remembered,
+			)?.thinkingSelection;
+			thinkingLevelSource = "session";
+		} else if (
+			sessionModel?.provider === provider &&
+			sessionModel.modelId === id &&
+			hasThinkingEntry &&
+			thinkingEntries.every((entry) => entry.provider === undefined && entry.modelId === undefined)
+		) {
+			// Old journals did not tag thinking entries. Keep their projection for the saved model only.
+			thinkingLevel = existingSession.thinkingLevel as ThinkingLevel;
+			thinkingSelection = existingSession.thinkingSelection;
+			thinkingLevelSource = "session";
+		}
 	}
 	if (thinkingLevel === undefined && model) {
 		const remembered = settingsManager.getModelThinkingLevel(model.provider, model.id);
@@ -459,9 +484,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 
 	// oxlint-disable-next-line eslint/prefer-const -- a closure reads it; const would throw in the TDZ if that closure ran before the assignment, so the rewrite is reviewed separately
 	let agent: Agent;
-	const reasoningBaseline = existingSession.configurationUpdate
-		? resumeReasoningBaseline(sessionManager.getBranch())
-		: undefined;
+	const reasoningBaseline = existingSession.configurationUpdate ? resumeReasoningBaseline(branch) : undefined;
 
 	// Read blockImages per request so a mid-session settings change takes effect.
 	const convertToLlmWithBlockImages = (messages: AgentMessage[]): Message[] =>
@@ -473,6 +496,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		});
 
 	const extensionRunnerRef: { current?: ExtensionRunner } = {};
+	const sessionGrants = options.grants;
 	// The session (and its tool registry) is constructed after the Agent, so the Cursor exec
 	// bridge and the request-tier resolver below reach it through this late-bound ref.
 	const sessionRef: { current?: AgentSession } = {};
@@ -548,6 +572,10 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 				...options,
 				...sessionAffinityStreamOptions(model, options, settingsManager.getPromptCacheSessionAffinity(), agentDir),
 				cwd,
+				// The session's own policy reaches subprocess-backed providers (the Claude lane, senpi#7944).
+				...(sessionGrants === undefined ? {} : { sessionGrants }),
+				// A session that keeps no transcript asks subprocess-backed providers to keep none either (senpi#8850).
+				...(sessionManager.isPersisted() ? {} : { ephemeralSession: true }),
 				serviceTier,
 				timeoutMs,
 				websocketConnectTimeoutMs,
@@ -566,12 +594,12 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 				},
 			});
 		},
-		onPayload: async (payload, _model, request) => {
+		onPayload: async (payload, model, request) => {
 			const runner = extensionRunnerRef.current;
 			if (!runner?.isActive || !runner.hasHandlers("before_provider_request")) {
 				return payload;
 			}
-			return runner.emitBeforeProviderRequest(payload, undefined, request);
+			return runner.emitBeforeProviderRequest(payload, undefined, request ?? { model });
 		},
 		onResponse: async (response, _model) => {
 			const runner = extensionRunnerRef.current;
@@ -598,6 +626,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		timeoutMs: settingsManager.getAgentStreamIdleTimeoutMs(),
 		streamStartTimeoutMs: settingsManager.getAgentStreamStartTimeoutMs(),
 		streamKeepAliveTimeoutMs: settingsManager.getAgentStreamKeepAliveTimeoutMs(),
+		transportSilenceTimeoutMs: settingsManager.getAgentTransportSilenceTimeoutMs(),
 		maxRetryDelayMs: settingsManager.getProviderRetrySettings().maxRetryDelayMs,
 		cursorExecHandlers: (runSignal: AbortSignal) => createSessionCursorExecBridge(sessionRef, () => agent, runSignal),
 	});
@@ -608,9 +637,6 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	// Restore messages if session has existing data
 	if (hasExistingSession) {
 		agent.state.messages = existingSession.messages;
-		if (!hasThinkingEntry) {
-			sessionManager.appendThinkingLevelChange(thinkingLevel, thinkingSelection, undefined, model);
-		}
 	}
 
 	const sessionStartEvent = initialModelProvenance
@@ -620,7 +646,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			}
 		: options.sessionStartEvent;
 
-	const session = new AgentSession({
+	const session = await AgentSession.create({
 		agent,
 		internalChannel,
 		serviceTier: options.serviceTier,
@@ -637,6 +663,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		initialActiveToolNames,
 		defaultToolNames: sessionDefaultToolNames,
 		usesDefaultTools: options.tools === undefined && options.noTools === undefined,
+		noBuiltinTools: options.noTools === "builtin",
 		allowedToolNames,
 		excludedToolNames,
 		extensionRunnerRef,
@@ -645,6 +672,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		promptSurface: options.promptSurface,
 		browserEngine: options.browserEngine,
 		sessionEnv: options.sessionEnv,
+		grants: options.grants,
 		initialThinkingLevelSource: thinkingLevelSource,
 		...(options.toolRuntime !== undefined ? { toolRuntime: options.toolRuntime } : {}),
 	});
@@ -662,17 +690,15 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			if (
 				!hasExistingSession ||
 				!(error instanceof ModelUsabilityBudgetError) ||
-				!session.settingsManager.getCompactionEnabled()
+				!(session.settingsManager.getCompactionEnabled() || session.hasCompactionOwner())
 			) {
 				throw error;
 			}
 			if (error.projection.liveContextTokens > error.projection.contextWindow) {
-				const plan = planResumeSlice({
-					entries: session.sessionManager.getBranch(),
-					projection: error.projection,
-				});
+				const source = await session.sessionManager.getBranch(undefined, { forCompaction: true });
+				const plan = planResumeSlice({ entries: source, projection: error.projection });
 				if (!plan) throw error;
-				session.applyResumeSlice(plan);
+				await session.applyResumeSlice(plan, source);
 			} else {
 				session.admitResumeCompactionRequired(error.projection);
 			}
@@ -720,12 +746,11 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		}
 		throw error;
 	}
-	// Save the initial model and thinking level of a new session only once it has been admitted,
-	// so a refused startup pick never lands in the session log (senpi#3333).
-	if (!hasExistingSession) {
-		if (model) {
-			sessionManager.appendModelChange(model.provider, model.id);
-		}
+	// Write the startup selection only after admission, including the initial level for older sessions.
+	if (!hasExistingSession && model) {
+		sessionManager.appendModelChange(model.provider, model.id);
+	}
+	if (!hasExistingSession || !hasThinkingEntry) {
 		sessionManager.appendThinkingLevelChange(thinkingLevel, thinkingSelection, undefined, model);
 	}
 	sessionRef.current = session;

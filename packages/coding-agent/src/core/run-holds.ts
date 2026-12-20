@@ -2,13 +2,14 @@ import type { EngineTurnHold, SessionHold } from "./engine-turn-hold.ts";
 
 export type RunRef = { readonly kind: "dag" | "task" | "workpool" | "team"; readonly id: string };
 
+export type RunHoldOwner = { parentSessionId: string; parentPauseSeq: number; runRef: RunRef };
 type InheritedData = { parentSessionId: string; runRef: RunRef; highWater: number };
 type LocalSeqData = { localSeq: number };
 
 export type InheritResult = { readonly childSeq: number } | { readonly refused: "wrong_parent" };
-export type ReleaseInheritedResult =
-	| { readonly released: true; readonly otherHoldLive: boolean }
-	| { readonly released: false; readonly reason: "stale" | "wrong_parent" | "not_held" };
+type Refusal = { readonly released: false; readonly reason: "stale" | "wrong_parent" | "not_held" };
+export type CancelInheritedResult = { readonly released: true } | Refusal;
+export type ReleaseInheritedResult = { readonly released: true; readonly otherHoldLive: boolean } | Refusal;
 
 const INHERITED_KEY = "inherited_hold";
 const fenceKey = (runRef: RunRef): string => `run_fence:${runRef.kind}:${runRef.id}`;
@@ -80,17 +81,38 @@ export class RunHolds {
 		);
 	}
 
-	inherit(owner: { parentSessionId: string; parentPauseSeq: number; runRef: RunRef }): InheritResult {
+	inherit(owner: RunHoldOwner): InheritResult {
 		const current = this.inheritedOwner();
 		if (current !== undefined && current.parentSessionId !== owner.parentSessionId)
 			return { refused: "wrong_parent" };
-		const highWater = Math.max(current?.highWater ?? 0, owner.parentPauseSeq);
-		if (current !== undefined) this.ledger.release([INHERITED_KEY], "run_resume");
+		if (current && owner.parentPauseSeq <= current.highWater) return { childSeq: this.ledger.currentPauseSeq };
+		const highWater = owner.parentPauseSeq;
+		// A raised pause replaces the held record in place: the session never stops being held (senpi#3944).
 		this.ledger.addHold("inherited_hold", {
 			key: INHERITED_KEY,
 			data: { parentSessionId: owner.parentSessionId, runRef: owner.runRef, highWater } satisfies InheritedData,
+			replace: current !== undefined,
 		});
 		return { childSeq: this.ledger.currentPauseSeq };
+	}
+
+	private refusal(request: { parentSessionId: string; parentPauseSeq: number; runRef?: RunRef }): Refusal | undefined {
+		const owner = this.inheritedOwner();
+		if (owner === undefined) return { released: false, reason: "not_held" };
+		if (owner.parentSessionId !== request.parentSessionId) return { released: false, reason: "wrong_parent" };
+		if (request.parentPauseSeq !== owner.highWater) return { released: false, reason: "stale" };
+		const ref = request.runRef;
+		if (ref && (ref.kind !== owner.runRef.kind || ref.id !== owner.runRef.id))
+			return { released: false, reason: "stale" };
+		return undefined;
+	}
+
+	/** Cancellation retires only the run's hold. Even direct Stops observed before it survive. */
+	cancelInherited(request: RunHoldOwner): CancelInheritedResult {
+		const refusal = this.refusal(request);
+		if (refusal) return refusal;
+		this.ledger.release([INHERITED_KEY], "run_cancelled");
+		return { released: true };
 	}
 
 	releaseInherited(request: {
@@ -98,10 +120,8 @@ export class RunHolds {
 		parentPauseSeq: number;
 		childSeqCutoff: number;
 	}): ReleaseInheritedResult {
-		const owner = this.inheritedOwner();
-		if (owner === undefined) return { released: false, reason: "not_held" };
-		if (owner.parentSessionId !== request.parentSessionId) return { released: false, reason: "wrong_parent" };
-		if (request.parentPauseSeq !== owner.highWater) return { released: false, reason: "stale" };
+		const refusal = this.refusal(request);
+		if (refusal) return refusal;
 		const direct = this.ledger.holds.filter((hold) => hold.kind === "session_hold");
 		const observed = direct.filter((hold) => (localSeq(hold) ?? Number.POSITIVE_INFINITY) <= request.childSeqCutoff);
 		this.ledger.release([INHERITED_KEY, ...observed.map((hold) => hold.key)], "run_resume");

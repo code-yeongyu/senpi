@@ -3,17 +3,8 @@
  *
  * Registers a `read_video` tool that reads a local video file and attaches it
  * to the conversation as a base64 video payload. The tool is only active when
- * the current model declares the "video" input modality (currently only
- * kimi-coding `k3`); on `session_start` and `model_select` it is added to or
- * removed from the active tool set accordingly.
- *
- * Wire behavior: the payload rides an ImageContent block with a `video/*`
- * mimeType. The anthropic-messages API serializes such blocks as
- * `{type:"video", source:{type:"base64", media_type, data}}`, which the Kimi
- * Anthropic-compatible endpoint accepts (verified against MoonshotAI/kimi-code
- * kosong anthropic provider). transform-messages downgrades the block to a
- * placeholder for models without the "video" modality, so switching models
- * mid-session cannot wedge the request.
+ * the current model declares the "video" input modality. The provider owns
+ * video serialization; replay on a model without video uses a placeholder.
  */
 import { readFile as fsReadFile, stat as fsStat } from "node:fs/promises";
 import { basename, extname, isAbsolute, resolve as resolvePath } from "node:path";
@@ -98,7 +89,7 @@ export default function videoInExtension(pi: ExtensionAPI): void {
 						type: "text",
 						text: `Read video file "${basename(absolutePath)}" [${mimeType}, ${stats.size} bytes]. The video is attached below.`,
 					},
-					{ type: "image", data: data.toString("base64"), mimeType },
+					{ type: "video", data: data.toString("base64"), mimeType },
 				],
 				details: undefined,
 			};

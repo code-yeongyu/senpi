@@ -1,5 +1,96 @@
 # changes
 
+## 2026-12-18 - Restore edit tools from the original branch (senpi#8934)
+
+### What changed
+
+- `extension.ts` projects only swap records on the selected path and honors an invalid or empty replacement.
+
+### Why
+
+- A record on a sibling must never grant tools to the resumed conversation. Streaming every message made this check scale with transcript bytes.
+
+### Why an extension could not handle it
+
+- This builtin owns its edit-tool swap records and activation policy.
+
+### Expected merge conflict zones
+
+- Edit-tool selection at session start.
+
+## 2026-12-16 - The streaming apply_patch box restyles, wraps and pads only what a delta changed (senpi#8806)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/streaming-render.ts`: `renderStreamingPatchCall` takes the component the card returned for the last delta (`lastComponent`). When that is the streaming box built for the same theme object, the delta updates it in place. The box (`StreamingPatchBox`) keeps its title, one text for the finished hunks and one text for the last hunk and the line in flight. A hunk never changes once the next one starts, so a finished hunk's block is formatted, styled and wrapped once. A delta builds only the last hunk's block: an add hunk's line count is kept per hunk (`AddedLineCount`, which replaces senpi#8785's `streamingAddedLineCounts` map) and its last 12 lines are read from the end of its content; an update hunk builds only the lines it shows. The title and the finished lines are restyled when `getActiveTheme()` changes, and a raw escape code in a finished line puts everything back into one text.
+- `packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/tool.ts` passes `context.lastComponent`. `packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/types.ts` drops `streamingLastRenderKey` and `streamingAddedLineCounts`; the kept box replaces both.
+- `scripts/realm-census.json`: classifies the new module-level `NO_LINES` of `streaming-render.ts` as a constant.
+
+### Why
+
+- After senpi#8785 removed the whole-input passes, each args delta still rebuilt the box from scratch: new text components, every shown line wrapped again and every row padded with the background twice (the box and the card around it). On doriterm#3866 (a 137-line patch of 150-250 character lines), a delta costs 203 -> 42 us at 80 columns collapsed (-79%) and -81% to -82% at 120 columns and expanded (33 interleaved rounds against #8802, medians); the characters wrapped per stream fell from 3.38 M to 0.57 M, and a delta of a 20-file patch fell from 1,107 to 76 us. Frames are byte-identical.
+
+### Why an extension could not handle it
+
+- The streaming box is this builtin's own call renderer.
+
+### Expected merge conflict zones
+
+- MEDIUM: `streaming-render.ts` below `hunkPath`: `addedLineCount`, `addedTail`, `updateTail`, `hunkDiffTail`, `hunkChangeCounts`, `formatStreamingHunks`, `renderBox` and `MemoizedStreamingBox` are replaced by `AddedLineCount`, `addedTail`, `updatedLines`, `hunkLines`, `hunkBlock`, `styleLines` and `StreamingPatchBox`; `renderStreamingPatchCall` gains a `lastComponent` parameter.
+- LOW: the `renderStreamingPatchCall` call in `renderCall` in `tool.ts`; `ApplyPatchRenderState` in `types.ts`.
+
+## 2026-12-15 - The streaming apply_patch preview reads only the visible tail (senpi#8785, oh-my-openagent#16922)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/streaming-render.ts` computes each file's diff row count and its last 12 rows without re-splitting or re-mapping the file's whole body: an added file's non-empty line count resumes from where the previous delta stopped, its tail is read backwards from the end, and an update hunk's tail is read from its last chunks. The rendered box is unchanged.
+- `packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/types.ts` adds `streamingAddedLineCounts` to the render state, which holds that per-file scan position.
+
+### Why
+
+- Every streamed delta re-renders the preview, so a whole-body pass per delta made a long patch cost O(n^2) over the stream.
+
+### Why an extension could not handle it
+
+- The builtin extension owns this renderer.
+
+### Expected merge conflict zones
+
+- LOW: `formatStreamingHunks` and its helpers in `streaming-render.ts`.
+
+## 2026-12-05 - Declare the target for apply_patch error propagation (#8087)
+
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/extension.ts` declares the existing tool-name restriction when registering the hook.
+
+### Why
+- Other tools need neither a context nor hook lifecycle events for this handler.
+
+### Why an extension could not handle it
+- The builtin owns this registration; external code cannot safely narrow it.
+
+### Expected merge conflict zones
+- LOW: the registration of the apply_patch error propagation hook.
+
+## 2026-11-22 - Leaving GPT after a reload restores the edit tools (senpi#3838)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/extension.ts` leaves the active edit tools in place if `apply_patch` cannot activate. A successful swap records the tools it removed, keeping earlier names when settings reload adds another edit tool. On a non-GPT model, it removes `apply_patch` and restores only recorded tools that the current selection permits. The record is read from the current branch only, streamed root to leaf, so a sibling branch's record cannot apply.
+- `packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/types.ts` lets the extension use the existing session-entry API.
+
+### Why
+
+- A new extension instance needs to recover which tools the GPT swap removed. Lazy activation can add `apply_patch` without replacing any tools, and a settings reload can add or revoke an edit tool before the next model switch.
+
+### Why an extension could not handle it
+
+- The fix is inside the builtin extension that owns the swap.
+
+### Expected merge conflict zones
+
+- LOW: toolset synchronization and session startup in `extension.ts`, and the extension API type in `types.ts`.
+
 ## 2026-10-03 - Pin pi-apply-patch 0.1.4
 
 Upstream 0.1.4 carries three changes. The indented-header fix (pi-apply-patch#46) is ported by #2637, and the line-ending fix (pi-apply-patch#48) is ported here (#2638). The `constrainedSampling` grammar declaration (pi-apply-patch#43) needs no port: senpi already sends the Lark grammar natively (`tool.ts` `freeform`). Only `external-versions.json` changes for the pin.

@@ -3,9 +3,9 @@ import { ConnectError } from "./errors.ts";
 import type { McpLogger } from "./log.ts";
 import { safeTimer } from "./wrap.ts";
 
-export const MCP_RECONNECT_BACKOFF_MS = [500, 1000, 2000, 4000, 8000] as const;
-export const MCP_RECONNECT_BREAKER_WINDOW_MS = 30_000;
-export const MCP_RECONNECT_BREAKER_ATTEMPTS = 5;
+const MCP_RECONNECT_BACKOFF_MS = [500, 1000, 2000, 4000, 8000] as const;
+const MCP_RECONNECT_BREAKER_WINDOW_MS = 30_000;
+const MCP_RECONNECT_BREAKER_ATTEMPTS = 5;
 
 interface McpReconnectOptions {
 	readonly connection: ServerConnection;
@@ -45,7 +45,9 @@ export function configureMcpReconnect(options: McpReconnectOptions): void {
 		timer: undefined,
 		timerGeneration: undefined,
 		unsubscribe: options.connection.onStateChange((event) => {
+			// A direct renew can fail again before the previous backoff expires.
 			if (event.state === "degraded") scheduleReconnect(state, event.generation, event.error);
+			else clearReconnectTimer(state);
 			if (event.state === "connected") state.backoffIndex = 0;
 		}),
 	};
@@ -124,9 +126,10 @@ async function runReconnectAttempt(state: McpReconnectState, generation: number,
 		state.backoffIndex = 0;
 	} catch (error) {
 		const failure = error instanceof Error ? error : new Error(String(error));
+		if (state.disposed || state.connection.isSupersededConnectFailure(failure)) return throwIfManual(manual, failure);
 		if (state.connection.state !== "suspended" && state.connection.state !== "needs_auth") {
 			const visibleFailure =
-				isGenericReconnectFailure(failure) && state.connection.lastError !== undefined
+				failure.message.includes("transport closed") && state.connection.lastError !== undefined
 					? state.connection.lastError
 					: failure;
 			state.connection.markDegraded(visibleFailure);
@@ -134,10 +137,6 @@ async function runReconnectAttempt(state: McpReconnectState, generation: number,
 		}
 		throwIfManual(manual, failure);
 	}
-}
-
-function isGenericReconnectFailure(error: Error): boolean {
-	return error.message.includes("connect was superseded") || error.message.includes("transport closed");
 }
 
 function breakerShouldOpen(state: McpReconnectState, now: number): boolean {

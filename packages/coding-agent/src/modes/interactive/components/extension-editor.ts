@@ -25,6 +25,7 @@ export interface ExtensionEditorOptions extends EditorOptions {
 }
 
 export class ExtensionEditorComponent extends Container implements Focusable {
+	onDispose?: () => void;
 	private editor: Editor;
 	private onSubmitCallback: (value: string) => void;
 	private onCancelCallback: () => void;
@@ -103,6 +104,11 @@ export class ExtensionEditorComponent extends Container implements Focusable {
 
 		// Add bottom border
 		this.addChild(new DynamicBorder());
+	}
+
+	override dispose(): void {
+		super.dispose();
+		this.onDispose?.();
 	}
 
 	handleInput(keyData: string): void {

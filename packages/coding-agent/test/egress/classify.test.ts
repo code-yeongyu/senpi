@@ -53,7 +53,8 @@ describe("models.json field classes built per call (r11.2 R8, option a)", () => 
 	) as { fieldClasses: Record<string, string>; typeOnlyFields: Record<string, string> };
 
 	it("equals the compact derivation shipped at 920a085089, entry for entry", () => {
-		expect(Object.keys(oracle.fieldClasses)).toHaveLength(340);
+		// senpi#8840 added thinkingLevelMap.persistent to models[] and modelOverrides (+2 public fields).
+		expect(Object.keys(oracle.fieldClasses)).toHaveLength(346);
 		expect(Object.keys(oracle.typeOnlyFields)).toHaveLength(4);
 		expect(modelsJsonFieldClasses()).toEqual(oracle.fieldClasses);
 		expect(MODELS_JSON_TYPE_ONLY_FIELDS).toEqual(oracle.typeOnlyFields);

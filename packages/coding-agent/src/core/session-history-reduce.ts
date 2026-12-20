@@ -1,3 +1,4 @@
+import type { EventLoopSlicer } from "./event-loop-slicer.ts";
 import type { SessionEntry } from "./session-manager.ts";
 
 /**
@@ -22,10 +23,175 @@ export interface HistorySource {
 	readonly generation: () => number;
 	/** Entries in the whole history, including any a trim left only on disk. */
 	readonly count: () => number;
-	/** The entries appended after the first `count`, or undefined when the mirror cannot supply them. */
+	/** The entries appended after the first `count`, or undefined when the mirror cannot supply them without IO. */
 	readonly appendedSince: (count: number) => readonly SessionEntry[] | undefined;
-	/** The whole history, materialized for this one read and not kept. */
-	readonly readAll: () => readonly SessionEntry[];
+	/**
+	 * All entries in a reduction's scope, one at a time, without caching the history (senpi#2537).
+	 * By default this is the first `count` entries in append order. A branch is resolved over the
+	 * same snapshot. A bounded selection already names its entries in the order to replay them.
+	 */
+	readonly readAll: (
+		count: number,
+		signal: AbortSignal | undefined,
+		scope?: { readonly branch: string } | { readonly entries: readonly SessionEntry[] },
+	) => AsyncIterable<SessionEntry>;
+}
+
+/** A history the reader primed its reducers on (senpi#3968): `peekHistory` answers them without IO. */
+export interface PrimedHistory {
+	peekHistory<S>(reducer: HistoryReducer<S>): S | undefined;
+}
+
+/**
+ * The state of a reducer the caller primed with an awaited `reduceHistory` when it opened the session. Throws when it was
+ * not: a synchronous reader never answers from a fold it did not run.
+ */
+export function primedHistory<S>(history: PrimedHistory, reducer: HistoryReducer<S>): S {
+	const state = history.peekHistory(reducer);
+	if (state === undefined) {
+		throw new Error(
+			"A session history reducer was read before it was primed with an awaited reduceHistory (senpi#3968)",
+		);
+	}
+	return state;
+}
+
+/** One reducer folding a history as it is loaded, then handed to the session's reductions. */
+interface LoadFold {
+	add(entry: SessionEntry, reference: SessionEntry, line: string | undefined): void;
+	selectBranch?(path: readonly SessionEntry[], slicer?: EventLoopSlicer): Generator<void>;
+	seed(reductions: HistoryReductions, generation: number, count: number): void;
+}
+
+const loadFoldFactories: (() => LoadFold)[] = [];
+const registeredFolds: HistoryReducer<unknown>[] = [];
+
+export interface LoadReducer<S> extends HistoryReducer<S> {
+	/** A necessary condition on the original JSON line, if available. Never retain the line. */
+	readonly mayMatchLine?: (line: string) => boolean;
+}
+
+function loadFold<S>(reducer: LoadReducer<S>): LoadFold {
+	let state = reducer.initial();
+	return {
+		add: (entry, _reference, line) => {
+			if (line !== undefined && reducer.mayMatchLine && !reducer.mayMatchLine(line)) return;
+			state = reducer.add(state, entry);
+		},
+		seed: (reductions, generation, count) => reductions.seed(reducer, generation, count, state),
+	};
+}
+
+/**
+ * Registers reducers the session reads synchronously (`peekHistory`), to be folded while a session file loads (senpi#3968):
+ * the load sees every entry with its bodies once, so they answer right after an open without a read of their own.
+ */
+export function foldAtLoad<T extends unknown[]>(...reducers: { readonly [K in keyof T]: LoadReducer<T[K]> }): void {
+	for (const reducer of reducers) {
+		loadFoldFactories.push(() => loadFold(reducer));
+		registeredFolds.push(reducer);
+	}
+}
+
+/**
+ * Keep only the page references needed to reconstruct a bounded suffix. Its reducer still sees real
+ * bodies on the first awaited read. Opening a file alone must not pin even one large reply.
+ */
+export function foldWindowAtLoad<S>(
+	reducer: HistoryReducer<S>,
+	limit: number,
+	select: (entry: SessionEntry) => "keep" | "skip" | "reset",
+): void {
+	loadFoldFactories.push(() => {
+		const window: SessionEntry[] = [];
+		return {
+			add(entry, reference) {
+				const action = select(entry);
+				if (action === "reset") window.length = 0;
+				if (action !== "keep") return;
+				if (window.length === limit) window.shift();
+				window.push(reference);
+			},
+			seed: (reductions, generation, count) => reductions.seedWindow(reducer, generation, count, window),
+		};
+	});
+}
+
+/**
+ * Keep small facts only for entries that affect the reducer. The loader already walks the original
+ * leaf path to plan the compaction window. Replay those facts in path order before it relinks the
+ * mirror, then discard them. A branch that could not be resolved takes the normal reader path.
+ */
+export function foldBranchAtLoad<S, T>(spec: {
+	readonly initial: () => S;
+	readonly project: (entry: SessionEntry) => T | undefined;
+	readonly apply: (state: S, fact: T) => S;
+}): HistoryReducer<S> {
+	const reducer: HistoryReducer<S> = {
+		initial: spec.initial,
+		add(state, entry) {
+			const fact = spec.project(entry);
+			return fact === undefined ? state : spec.apply(state, fact);
+		},
+	};
+	loadFoldFactories.push(() => {
+		const facts = new Map<string, T>();
+		let tip: string | undefined;
+		let state = spec.initial();
+		return {
+			add(entry) {
+				const fact = spec.project(entry);
+				if (fact !== undefined) facts.set(entry.id, fact);
+			},
+			*selectBranch(path, slicer) {
+				tip = path[0]?.id;
+				if (!facts.size) return;
+				for (let i = path.length - 1; i >= 0; i--) {
+					if (slicer?.indexDue) yield;
+					const entry = path[i];
+					if (!entry) continue;
+					const fact = facts.get(entry.id);
+					if (fact !== undefined) {
+						state = spec.apply(state, fact);
+						if (slicer?.due) yield;
+					}
+				}
+				facts.clear();
+			},
+			seed(reductions, generation, count) {
+				if (tip !== undefined) reductions.seedBranch(reducer, generation, count, tip, state);
+			},
+		};
+	});
+	return reducer;
+}
+
+/** The registered folds for one load; `seed` hands their states to the loaded session's reductions. */
+export class LoadFolds {
+	private readonly folds = loadFoldFactories.map((create) => create());
+
+	add(entry: SessionEntry, reference = entry, line?: string): void {
+		for (let i = this.folds.length - 1; i >= 0; i--) {
+			try {
+				this.folds[i]?.add(entry, reference, line);
+			} catch {
+				// Only this reducer needs to start over at its first awaited read.
+				this.folds.splice(i, 1);
+			}
+		}
+	}
+
+	/** The original path, leaf first, before a compaction trims or relinks it. */
+	*selectBranch(path: readonly SessionEntry[], slicer?: EventLoopSlicer): Generator<void> {
+		for (const fold of this.folds) {
+			if (fold.selectBranch) yield* fold.selectBranch(path, slicer);
+		}
+	}
+
+	seed(reductions: HistoryReductions, generation: number, count: number): void {
+		for (const fold of this.folds) fold.seed(reductions, generation, count);
+		this.folds.length = 0;
+	}
 }
 
 interface Reduction {
@@ -37,12 +203,54 @@ interface Reduction {
 export class HistoryReductions {
 	private readonly source: HistorySource;
 	private reductions = new WeakMap<object, Reduction>();
+	private readonly windows = new WeakMap<
+		object,
+		{ generation: number; count: number; entries: readonly SessionEntry[] }
+	>();
+	private readonly branches = new WeakMap<object, Reduction & { tip: string }>();
 
 	constructor(source: HistorySource) {
 		this.source = source;
 	}
 
-	reduce<S>(reducer: HistoryReducer<S>): S {
+	seedWindow<S>(
+		reducer: HistoryReducer<S>,
+		generation: number,
+		count: number,
+		entries: readonly SessionEntry[],
+	): void {
+		this.windows.set(reducer, { generation, count, entries });
+	}
+
+	seedBranch<S>(reducer: HistoryReducer<S>, generation: number, count: number, tip: string, state: S): void {
+		this.branches.set(reducer, { generation, count, tip, state });
+	}
+
+	/** Only a verbatim chain of new entries can extend a branch the load folded. */
+	async reduceBranch<S>(reducer: HistoryReducer<S>, tip: string, signal?: AbortSignal): Promise<S> {
+		signal?.throwIfAborted();
+		const previous = this.branches.get(reducer);
+		const generation = this.source.generation();
+		const count = this.source.count();
+		if (previous?.generation === generation && previous.count <= count) {
+			if (previous.tip === tip && previous.count === count) return previous.state as S;
+			const tail = this.source.appendedSince(previous.count);
+			if (
+				tail?.at(-1)?.id === tip &&
+				tail.every((entry, i) => entry.parentId === (i === 0 ? previous.tip : tail[i - 1]?.id))
+			) {
+				let state = previous.state as S;
+				for (const entry of tail) state = reducer.add(state, entry);
+				this.seedBranch(reducer, generation, count, tip, state);
+				return state;
+			}
+		}
+		let state = reducer.initial();
+		for await (const entry of this.source.readAll(count, signal, { branch: tip })) state = reducer.add(state, entry);
+		return state;
+	}
+
+	async reduce<S>(reducer: HistoryReducer<S>, signal?: AbortSignal): Promise<S> {
 		const generation = this.source.generation();
 		const count = this.source.count();
 		const previous = this.reductions.get(reducer);
@@ -53,11 +261,69 @@ export class HistoryReductions {
 			const appended = this.source.appendedSince(previous.count);
 			if (appended !== undefined) return this.store(reducer, generation, count, this.fold(reducer, state, appended));
 		}
-		return this.store(reducer, generation, count, this.fold(reducer, reducer.initial(), this.source.readAll()));
+		const window = this.windows.get(reducer);
+		const tail =
+			window?.generation === generation && window.count <= count
+				? this.source.appendedSince(window.count)
+				: undefined;
+		const scope = window && tail ? { entries: [...window.entries, ...tail] } : undefined;
+		const state = await this.foldAll(reducer, this.source.readAll(count, signal, scope));
+		// A history replaced while the fold read keeps no memo: the next call folds the new one.
+		if (generation !== this.source.generation()) return state;
+		return this.store(reducer, generation, count, state);
+	}
+
+	/**
+	 * Folds every reducer `peek` cannot answer in one pass over the history (one read of each body for all of them), so a
+	 * session that reads several folds synchronously primes them with a single read.
+	 */
+	async prime<T extends readonly unknown[]>(
+		reducers: { readonly [K in keyof T]: HistoryReducer<T[K]> },
+		signal?: AbortSignal,
+	): Promise<void> {
+		const cold = reducers.filter((reducer) => this.peek(reducer) === undefined);
+		if (cold.length === 0) return;
+		const generation = this.source.generation();
+		const count = this.source.count();
+		const states = cold.map((reducer) => reducer.initial());
+		try {
+			for await (const entry of this.source.readAll(count, signal)) {
+				for (const [index, reducer] of cold.entries()) states[index] = reducer.add(states[index], entry);
+			}
+		} catch (error) {
+			for (const reducer of cold) this.reductions.delete(reducer);
+			throw error;
+		}
+		if (generation !== this.source.generation()) return;
+		for (const [index, reducer] of cold.entries()) this.store(reducer, generation, count, states[index]);
+	}
+
+	/**
+	 * The reducer's state when it is known without IO: a fold an awaited `reduce` memoized for this history, extended by
+	 * the entries appended since, or a fold of a history held whole in memory. Undefined when the history must be read
+	 * from the file (a paged session never folded by `reduce`, or a string gone from memory).
+	 */
+	peek<S>(reducer: HistoryReducer<S>): S | undefined {
+		const generation = this.source.generation();
+		const count = this.source.count();
+		const previous = this.reductions.get(reducer);
+		if (previous === undefined || previous.generation !== generation || previous.count > count) {
+			const whole = this.source.appendedSince(0);
+			return whole === undefined
+				? undefined
+				: this.store(reducer, generation, count, this.fold(reducer, reducer.initial(), whole));
+		}
+		// The state was produced by this reducer, so it has type S.
+		const state = previous.state as S;
+		if (previous.count === count) return state;
+		const appended = this.source.appendedSince(previous.count);
+		return appended === undefined
+			? undefined
+			: this.store(reducer, generation, count, this.fold(reducer, state, appended));
 	}
 
 	/** A fold that throws may have updated the memoized state in place, so the memo goes and the next call starts over. */
-	private fold<S>(reducer: HistoryReducer<S>, initial: S, entries: readonly SessionEntry[]): S {
+	private fold<S>(reducer: HistoryReducer<S>, initial: S, entries: Iterable<SessionEntry>): S {
 		try {
 			let state = initial;
 			for (const entry of entries) state = reducer.add(state, entry);
@@ -66,6 +332,37 @@ export class HistoryReductions {
 			this.reductions.delete(reducer);
 			throw error;
 		}
+	}
+
+	private async foldAll<S>(reducer: HistoryReducer<S>, entries: AsyncIterable<SessionEntry>): Promise<S> {
+		try {
+			let state = reducer.initial();
+			for await (const entry of entries) state = reducer.add(state, entry);
+			return state;
+		} catch (error) {
+			this.reductions.delete(reducer);
+			throw error;
+		}
+	}
+
+	/**
+	 * Brings every registered synchronous fold (`foldAtLoad`) up to date while the whole history is still in memory, so a
+	 * mirror trim does not leave them answerable only by a read (senpi#3968). A reducer that throws is folded again by its
+	 * first awaited read.
+	 */
+	keepRegisteredFolds(): void {
+		for (const reducer of registeredFolds) {
+			try {
+				this.peek(reducer);
+			} catch {
+				// peek dropped its memo; the reducer starts over on its next read.
+			}
+		}
+	}
+
+	/** Takes a fold the session computed while its history loaded, as if `reduce` had folded it. */
+	seed<S>(reducer: HistoryReducer<S>, generation: number, count: number, state: S): void {
+		this.store(reducer, generation, count, state);
 	}
 
 	private store<S>(reducer: HistoryReducer<S>, generation: number, count: number, state: S): S {

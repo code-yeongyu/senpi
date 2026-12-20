@@ -12,14 +12,21 @@ export function isComponent(value: unknown): value is Component {
 export class ToolRendererBoundary implements Component {
 	private component: Component;
 	private componentDisposed = false;
+	/** Builds the fallback from the card state of the last rebuild; only a failure builds it. */
+	private createFallback: () => Component | undefined;
 	private fallback?: Component;
 	private failed = false;
 	private onFailure: () => void;
 
-	constructor(component: Component, fallback: Component | undefined, onFailure: () => void) {
+	constructor(component: Component, createFallback: () => Component | undefined, onFailure: () => void) {
 		this.component = component;
-		this.fallback = fallback;
+		this.createFallback = createFallback;
 		this.onFailure = onFailure;
+	}
+
+	/** A rebuild that keeps this boundary hands it the fallback for the newer state. */
+	setFallback(createFallback: () => Component | undefined): void {
+		this.createFallback = createFallback;
 	}
 
 	render(width: number): string[] {
@@ -79,6 +86,7 @@ export class ToolRendererBoundary implements Component {
 	}
 
 	private renderFallback(width: number): string[] {
+		this.fallback ??= this.createFallback();
 		return this.fallback?.render(width) ?? [];
 	}
 }

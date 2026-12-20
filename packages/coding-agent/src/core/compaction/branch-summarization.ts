@@ -19,7 +19,8 @@ import {
 	createCustomMessage,
 	isContextExcludedCustomMessage,
 } from "../messages.ts";
-import type { ReadonlySessionManager, SessionEntry } from "../session-manager.ts";
+import { refusedTurnIndexes } from "../policy-refusal-exchange.ts";
+import type { ReadonlySessionManager, SessionEntry, SessionMessageEntry } from "../session-manager.ts";
 import type { CompactionPreparation } from "./compaction.ts";
 import { completeSummarization, estimateTokens, getSummarizationFailure } from "./compaction.ts";
 import {
@@ -119,19 +120,19 @@ export interface GenerateBranchSummaryOptions {
  * @param targetId - Target position (where we're navigating to)
  * @returns Entries to summarize and the common ancestor
  */
-export function collectEntriesForBranchSummary(
+export async function collectEntriesForBranchSummary(
 	session: ReadonlySessionManager,
 	oldLeafId: string | null,
 	targetId: string,
-): CollectEntriesResult {
+): Promise<CollectEntriesResult> {
 	// If no old position, nothing to summarize
 	if (!oldLeafId) {
 		return { entries: [], commonAncestorId: null };
 	}
 
 	// Find common ancestor (deepest node that's on both paths)
-	const oldPath = new Set(session.getBranch(oldLeafId).map((e) => e.id));
-	const targetPath = session.getBranch(targetId);
+	const oldPath = new Set((await session.getBranch(oldLeafId)).map((e) => e.id));
+	const targetPath = await session.getBranch(targetId);
 
 	// targetPath is root-first, so iterate backwards to find deepest common ancestor
 	let commonAncestorId: string | null = null;
@@ -147,7 +148,7 @@ export function collectEntriesForBranchSummary(
 	let current: string | null = oldLeafId;
 
 	while (current && current !== commonAncestorId) {
-		const entry = session.getEntry(current);
+		const entry = await session.getEntry(current);
 		if (!entry) break;
 		entries.push(entry);
 		current = entry.parentId;
@@ -213,12 +214,13 @@ function getMessageFromEntry(entry: SessionEntry): AgentMessage | undefined {
 export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: number = 0): BranchPreparation {
 	const messages: AgentMessage[] = [];
 	const fileOps = createFileOps();
+	const messageEntries: SessionMessageEntry[] = [];
 	let totalTokens = 0;
 
-	// First pass: collect file ops from ALL entries (even if they don't fit in token budget)
-	// This ensures we capture cumulative file tracking from nested branch summaries
-	// Only extract from pi-generated summaries (fromHook !== true), not extension-generated ones
+	// Refusal detection and built-in summaries' file history both span the entire branch,
+	// including entries outside the token budget.
 	for (const entry of entries) {
+		if (entry.type === "message") messageEntries.push(entry);
 		if (entry.type === "branch_summary" && !entry.fromHook && entry.details) {
 			const details = entry.details as BranchSummaryDetails;
 			if (Array.isArray(details.readFiles)) {
@@ -233,9 +235,15 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 		}
 	}
 
+	// A policy-refused turn is never summarized: the summary would replay what was refused (senpi#7989).
+	const refusedIndexes = refusedTurnIndexes(messageEntries.map((entry) => entry.message));
+	const refusedEntries = new Set<SessionMessageEntry>();
+	for (const index of refusedIndexes) refusedEntries.add(messageEntries[index]);
+
 	// Second pass: walk from newest to oldest, adding messages until token budget
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const entry = entries[i];
+		if (entry.type === "message" && refusedEntries.has(entry)) continue;
 		const message = getMessageFromEntry(entry);
 		if (!message) continue;
 
@@ -249,7 +257,7 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 			// If this is a summary entry, try to fit it anyway as it's important context
 			if (entry.type === "compaction" || entry.type === "branch_summary") {
 				if (totalTokens < tokenBudget * 0.9) {
-					messages.unshift(message);
+					messages.push(message);
 					totalTokens += tokens;
 				}
 			}
@@ -257,10 +265,11 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 			break;
 		}
 
-		messages.unshift(message);
+		messages.push(message);
 		totalTokens += tokens;
 	}
 
+	messages.reverse();
 	return { messages, fileOps, totalTokens };
 }
 

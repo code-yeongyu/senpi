@@ -19,22 +19,26 @@ import {
 import type {
 	AssistantMessage,
 	Context,
-	ImageContent,
+	InputContent,
 	Model,
 	SimpleStreamOptions,
 	SystemMessage,
-	TextContent,
+	Tool,
 	TranscriptContext,
 	Usage,
 } from "@earendil-works/pi-ai/compat";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
+import { beginDeliveryOperation, observeSummaryRetries } from "../delivery-timing.ts";
 import { estimateContextTokens as estimateProviderContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
 	allowOverflowRetry,
 	boundSummarizationInput,
+	cjkExtraChars,
+	estimateSerializedTokens,
 	SummarizationOverflowExhaustedError,
 	shrinkSummarizationInputForOverflowRetry,
-} from "../extensions/builtin/compaction/overflow-retry.ts";
+} from "./overflow-retry.ts";
+import { serializeSummarizationInput } from "./summarization-input-text.ts";
 import { resolveEffectiveReserveTokens } from "../extensions/builtin/compaction/policy.ts";
 import { withoutServerSearch } from "../extensions/builtin/server-search-fallback.ts";
 import { convertToLlm, isContextExcludedCustomMessage } from "../messages.ts";
@@ -46,6 +50,7 @@ import {
 	type SessionProjection,
 	sessionEntryToContextMessages,
 } from "../session-manager.ts";
+import { findSessionBrief } from "../session-brief.ts";
 import type { CompactionSettings as BaseCompactionSettings } from "./compaction-settings.ts";
 import { estimateCacheKey, isTransientMessage, serializeForEstimate } from "./estimate-cache-key.ts";
 
@@ -351,10 +356,21 @@ export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEst
 	};
 }
 
+/** What the next provider request carries ahead of the transcript: the current system prompt and tool schemas. */
+export type RequestPrefix = { systemPrompt: string; tools: readonly Tool[] };
+
+/** Tokens the request prefix adds to a provider request, measured as the request itself serializes it. */
+function estimateRequestPrefixTokens(requestPrefix: RequestPrefix): number {
+	return estimateProviderContextTokens(
+		normalizeContext({ systemPrompt: requestPrefix.systemPrompt, messages: [], tools: [...requestPrefix.tools] }),
+	).tokens;
+}
+
 /** Estimate projected context without trusting usage captured before a later edit or compaction. */
 export function estimateProjectedContextTokens(
 	projection: SessionProjection,
 	branchEntries: SessionEntry[],
+	requestPrefix?: RequestPrefix,
 ): ContextUsageEstimate {
 	const estimate = estimateContextTokens(projection.messages);
 	if (estimate.lastUsageIndex !== null) {
@@ -381,8 +397,14 @@ export function estimateProjectedContextTokens(
 		if (usageEntryIndex > latestInvalidatingEntryIndex) return estimate;
 	}
 
+	// Without trusted usage, the request prefix is counted exactly once: the current prompt and tools replace
+	// any persisted system snapshot, which describes an earlier request (senpi#3159).
 	const currentSystem = getCurrentSystemMessage(projection.messages);
-	let tokens = currentSystem ? estimateTokens(currentSystem) : 0;
+	let tokens = requestPrefix
+		? estimateRequestPrefixTokens(requestPrefix)
+		: currentSystem
+			? estimateTokens(currentSystem)
+			: 0;
 	// Count what the next provider request carries: failed assistant turns are dropped (see estimateContextTokens).
 	for (const message of dropFailedAssistantTurns(projection.messages)) {
 		if (message.role !== "system") tokens += estimateTokens(message);
@@ -410,35 +432,18 @@ const ESTIMATED_IMAGE_CHARS = 4800;
  * 4x so the shared chars/4 heuristic stays conservative for them; otherwise a
  * 1 MB inline screenshot estimates at ~256K tokens while providers count ~1M.
  */
-const BASE64_RUN_RE = /[A-Za-z0-9+/=_-]{512,}/g;
+const MIN_BASE64_RUN = 512;
+const BASE64_RUN_RE = new RegExp(`[A-Za-z0-9+/=_-]{${MIN_BASE64_RUN},}`, "g");
 const BASE64_CHAR_WEIGHT = 4;
 
 function weightedChars(text: string): number {
+	if (text.length < MIN_BASE64_RUN) return text.length;
 	let chars = text.length;
 	BASE64_RUN_RE.lastIndex = 0;
 	for (const match of text.matchAll(BASE64_RUN_RE)) {
 		chars += match[0].length * (BASE64_CHAR_WEIGHT - 1);
 	}
 	return chars;
-}
-
-/**
- * CJK density correction for cut-point budgets (senpi#4617), mirroring the
- * wire estimate in `extensions/builtin/compaction/overflow-retry.ts`: CJK
- * text tokenizes far denser than the chars/4 prose heuristic (roughly one
- * token per 1.5 Korean characters, not four), so the shared estimator
- * undercounts it by ~3x. Kept local rather than imported so this module
- * does not widen its existing import cycle with overflow-retry.
- */
-const CJK_RUN_RE = /[\u1100-\u11FF\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF\u{20000}-\u{2FA1F}]+/gu;
-const CJK_CHAR_WEIGHT = 3;
-
-function cjkExtraChars(text: string): number {
-	let extra = 0;
-	for (const match of text.matchAll(CJK_RUN_RE)) {
-		extra += match[0].length * (CJK_CHAR_WEIGHT - 1);
-	}
-	return extra;
 }
 
 /**
@@ -458,7 +463,7 @@ function estimateCutPointTokens(message: AgentMessage): number {
 	return base + Math.ceil(cjkExtraChars(serialized) / 4);
 }
 
-function estimateTextAndImageContentChars(content: string | readonly (TextContent | ImageContent)[]): number {
+function estimateTextAndImageContentChars(content: string | readonly InputContent[]): number {
 	if (typeof content === "string") {
 		return weightedChars(content);
 	}
@@ -467,24 +472,44 @@ function estimateTextAndImageContentChars(content: string | readonly (TextConten
 	for (const block of content) {
 		if (block.type === "text" && block.text) {
 			chars += weightedChars(block.text);
-		} else if (block.type === "image") {
+		} else if (block.type !== "text") {
 			chars += ESTIMATED_IMAGE_CHARS;
 		}
 	}
 	return chars;
 }
 
+/** These base estimates need only string lengths or a constant. Wire and cut-point estimates still scan for CJK. */
+function hasConstantEstimateCost(message: AgentMessage): boolean {
+	switch (message.role) {
+		case "user":
+		case "custom":
+			return typeof message.content === "string" && message.content.length < MIN_BASE64_RUN;
+		case "branchSummary":
+		case "compactionSummary":
+		case "configurationUpdate":
+			return true;
+		default:
+			return false;
+	}
+}
+
 /**
  * Estimate token count for a message using chars/4 heuristic.
  * This is conservative (overestimates tokens).
  *
- * Cached per message object (senpi#2525): a message whose JSON is unchanged returns the memoized
+ * Scan results are cached per message object (senpi#2525). Unchanged JSON returns the memoized
  * value instead of re-scanning every content block. Reuse is validated by the message's JSON text,
  * never by identity alone, so any in-place change (including the resident store's token/text swaps)
  * re-estimates.
  */
 export function estimateTokens(message: AgentMessage): number {
 	if (isTransientMessage(message)) return computeEstimateTokens(message);
+	if (hasConstantEstimateCost(message)) {
+		// The resident store can replace a large payload in place. Drop its previous key (senpi#8979).
+		tokenEstimateCache.delete(message);
+		return computeEstimateTokens(message);
+	}
 	const serialized = serializeForEstimate(message);
 	if (serialized === undefined) return computeEstimateTokens(message);
 	const key = estimateCacheKey(serialized);
@@ -866,6 +891,7 @@ export async function completeSummarization(
 	retry?: RetryPolicy,
 	callbacks?: RetryCallbacks,
 	summarizationMaxDurationMsOverride?: number,
+	summaryKind: "history" | "prefix" = "history",
 ): Promise<AssistantMessage> {
 	// Summary requests retain the fork's request-identity split: each request gets a
 	// fresh identity while affinity follows the caller. Cache-friendly callers may
@@ -895,6 +921,7 @@ export async function completeSummarization(
 			if (callerSignal.aborted) onCallerAbort();
 			else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
 		}
+		const finish = beginDeliveryOperation(summaryKind === "prefix" ? "summary_prefix" : "summary_history");
 		try {
 			const requestOptions = {
 				...isolatedOptions,
@@ -913,10 +940,11 @@ export async function completeSummarization(
 				settle: async () => await (await responseStream).result(),
 			});
 		} finally {
+			finish?.();
 			if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
 		}
 	};
-	return retryAssistantCall(produce, retry, callerSignal, callbacks);
+	return retryAssistantCall(produce, retry, callerSignal, observeSummaryRetries(callbacks));
 }
 
 async function transformSummarySource(
@@ -1102,13 +1130,13 @@ export async function generateSummaryWithUsage(
 	// that is close to the window by construction (an overflow, a required pre-prompt compaction) must not make the
 	// summary request overflow the same window, or the compaction - and with it overflow recovery - never succeeds.
 	const boundsHistory = !sourceContext && model.contextWindow > 0;
-	const promptTokens = Math.ceil(
-		`${SUMMARIZATION_SYSTEM_PROMPT}${basePrompt}${transformedSource.previousSummary ?? ""}${SUMMARY_PROMPT_WRAPPERS}`
-			.length / 4,
+	// Weighed like the history (senpi#4079): a CJK previous summary or focus is part of what is sent.
+	const promptTokens = estimateSerializedTokens(
+		`${SUMMARIZATION_SYSTEM_PROMPT}${basePrompt}${transformedSource.previousSummary ?? ""}${SUMMARY_PROMPT_WRAPPERS}`,
 	);
 	// Measured on what is sent (serialization already truncates long tool results), so a fitting request is unchanged.
 	const serializedFits = (messages: AgentMessage[]): boolean =>
-		Math.ceil(serializeConversation(convertToLlm(messages)).length / 4) + promptTokens + maxTokens <=
+		estimateSerializedTokens(serializeConversation(convertToLlm(messages))) + promptTokens + maxTokens <=
 		model.contextWindow;
 	let summarizedMessages = transformedSource.messages;
 	if (boundsHistory && !serializedFits(summarizedMessages)) {
@@ -1120,13 +1148,10 @@ export async function generateSummaryWithUsage(
 	while (true) {
 		let promptText = "";
 		if (!sourceContext) {
-			const llmMessages = convertToLlm(summarizedMessages);
-			const conversationText = serializeConversation(llmMessages);
-			// Bounding drops the oldest history from the summary for good: say so in the request, so the summary records
-			// the gap instead of silently losing it.
-			const omitted = transformedSource.messages.length - summarizedMessages.length;
-			const omittedNote = omitted > 0 ? `<omitted-history messages="${omitted}" />\n` : "";
-			promptText = `<conversation>\n${omittedNote}${conversationText}\n</conversation>\n\n`;
+			// Bounding drops messages from the summary for good: each gap is marked where it is, so the summary records
+			// it instead of silently losing it (senpi#4079).
+			const conversationText = serializeSummarizationInput(transformedSource.messages, summarizedMessages);
+			promptText = `<conversation>\n${conversationText}\n</conversation>\n\n`;
 			if (transformedSource.previousSummary) {
 				promptText += `<previous-summary>\n${transformedSource.previousSummary}\n</previous-summary>\n\n`;
 			}
@@ -1248,7 +1273,8 @@ function findProjectedCutPoint(
 	const weighted = keepBudgetWeighted(entries.slice(startIndex, endIndex).flatMap((entry) => entry.messages));
 	for (let i = endIndex - 1; i >= startIndex; i--) {
 		const messageTokens = keepBudgetTokens(entries[i].messages, weighted);
-		if (messageTokens === 0) continue;
+		// Keeping nothing cuts at the newest cut point; a weightless failed attempt must not pull it back (senpi#8308).
+		if (messageTokens === 0 && keepRecentTokens > 0) continue;
 		accumulatedTokens += messageTokens;
 		if (accumulatedTokens >= keepRecentTokens) {
 			exceededBudget = true;
@@ -1298,6 +1324,40 @@ function findProjectedCutPoint(
 	};
 }
 
+/**
+ * The cut point once the compaction pins the session's first user message (oh-my-openagent#9570). A brief outside
+ * the kept window is charged against `keepRecentTokens`, but the charge never shrinks the window below the newest
+ * whole turn. A brief inside the window that alone reaches the budget is never dropped or cut at: the window moves
+ * past it (to the newest whole turn at most) so the brief is pinned and the rest summarized.
+ */
+function findCutPointWithPinnedBrief(
+	entries: ProjectedSessionEntry[],
+	startIndex: number,
+	endIndex: number,
+	keepRecentTokens: number,
+): CutPointResult {
+	const cutPoint = findProjectedCutPoint(entries, startIndex, endIndex, keepRecentTokens);
+	const located = findSessionBrief(entries);
+	if (!located) return cutPoint;
+	const briefTokens = estimateTokens(located.brief.message);
+	const briefIndex =
+		located.holder.type === "message" ? entries.findIndex((entry) => entry.sourceEntry.id === located.holder.id) : -1;
+	const briefInWindow = briefIndex >= cutPoint.firstKeptEntryIndex;
+	if (briefInWindow && briefTokens < keepRecentTokens) return cutPoint;
+	const windowStart = briefInWindow ? briefIndex + 1 : startIndex;
+	if (briefInWindow && findProjectedValidCutPoints(entries, windowStart, endIndex).length === 0) return cutPoint;
+	const charged = findProjectedCutPoint(entries, windowStart, endIndex, Math.max(0, keepRecentTokens - briefTokens));
+	const newestTurn = findProjectedTurnStartIndex(entries, endIndex - 1, windowStart);
+	const uncharged = briefInWindow ? undefined : cutPoint;
+	if (uncharged && uncharged.firstKeptEntryIndex >= newestTurn) {
+		return charged.firstKeptEntryIndex > uncharged.firstKeptEntryIndex ? uncharged : charged;
+	}
+	if (newestTurn >= windowStart && charged.firstKeptEntryIndex > newestTurn) {
+		return { firstKeptEntryIndex: newestTurn, turnStartIndex: -1, isSplitTurn: false };
+	}
+	return charged;
+}
+
 export function prepareCompaction(
 	pathEntries: SessionEntry[],
 	settings: CompactionSettings,
@@ -1326,7 +1386,7 @@ export function prepareCompaction(
 	}
 	const boundaryEnd = projectedEntries.length;
 	const tokensBefore = estimateProjectedContextTokens(projection, pathEntries).tokens;
-	let cutPoint = findProjectedCutPoint(projectedEntries, boundaryStart, boundaryEnd, settings.keepRecentTokens);
+	let cutPoint = findCutPointWithPinnedBrief(projectedEntries, boundaryStart, boundaryEnd, settings.keepRecentTokens);
 
 	if (forceProgress && cutPoint.firstKeptEntryIndex === boundaryStart) {
 		const nextCutPoint = findProjectedValidCutPoints(projectedEntries, boundaryStart, boundaryEnd)[1];

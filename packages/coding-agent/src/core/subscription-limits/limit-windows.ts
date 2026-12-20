@@ -112,21 +112,44 @@ const SDK_WINDOWS: Readonly<Record<string, { readonly id: string; readonly label
 		seven_day_sonnet: { id: "claude:7d_sonnet", label: "7d sonnet", minutes: 10080 },
 	};
 
-/** The Claude SDK's `rate_limit_event` (`rate_limit_info`: type, 0-1 utilization, reset epoch seconds). */
+interface SdkReading {
+	readonly utilization?: unknown;
+	readonly resetsAt?: unknown;
+}
+
+function sdkWindow(type: string, reading: SdkReading | null | undefined): LimitWindow | undefined {
+	const window = Object.hasOwn(SDK_WINDOWS, type) ? SDK_WINDOWS[type] : undefined;
+	if (window === undefined || typeof reading?.utilization !== "number") return undefined;
+	const resetsAt = iso(typeof reading.resetsAt === "number" ? reading.resetsAt : undefined);
+	return {
+		id: window.id,
+		label: window.label,
+		windowMinutes: window.minutes,
+		// Above 100 when usage runs past the window's cap: kept, so the window reads as exhausted.
+		usedPercent: Math.round(reading.utilization * 10_000) / 100,
+		...(resetsAt === undefined ? {} : { resetsAt }),
+	};
+}
+
+/**
+ * The Claude SDK's `rate_limit_event` (`rate_limit_info`: type, 0-1 utilization, reset epoch seconds).
+ * The bundled CLI sets the top-level `utilization` only when a window nears its limit; every event carries
+ * each window's reading under `unifiedWindows`, which the SDK typings omit (senpi#6361). The top-level
+ * reading wins for its own window.
+ */
 export function claudeWindowsFromSdkEvent(data: unknown): LimitWindow[] {
 	if (typeof data !== "object" || data === null || !("type" in data) || data.type !== "rate_limit_event") return [];
-	const info = (data as { rate_limit_info?: { rateLimitType?: unknown; utilization?: unknown; resetsAt?: unknown } })
+	const info = (data as { rate_limit_info?: SdkReading & { rateLimitType?: unknown; unifiedWindows?: unknown } })
 		.rate_limit_info;
-	const window = typeof info?.rateLimitType === "string" ? SDK_WINDOWS[info.rateLimitType] : undefined;
-	if (window === undefined || typeof info?.utilization !== "number") return [];
-	const resetsAt = iso(typeof info.resetsAt === "number" ? info.resetsAt : undefined);
-	return [
-		{
-			id: window.id,
-			label: window.label,
-			windowMinutes: window.minutes,
-			usedPercent: Math.round(info.utilization * 10_000) / 100,
-			...(resetsAt === undefined ? {} : { resetsAt }),
-		},
-	];
+	const windows = new Map<string, LimitWindow>();
+	const unified = info?.unifiedWindows;
+	if (typeof unified === "object" && unified !== null) {
+		for (const [type, reading] of Object.entries(unified as Record<string, SdkReading | null>)) {
+			const window = sdkWindow(type, reading);
+			if (window !== undefined) windows.set(window.id, window);
+		}
+	}
+	const top = typeof info?.rateLimitType === "string" ? sdkWindow(info.rateLimitType, info) : undefined;
+	if (top !== undefined) windows.set(top.id, top);
+	return [...windows.values()];
 }

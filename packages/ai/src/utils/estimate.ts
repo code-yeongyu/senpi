@@ -1,4 +1,4 @@
-import type { AssistantMessage, ImageContent, Message, TextContent, TranscriptContext, Usage } from "../types.ts";
+import type { AssistantMessage, InputContent, Message, TranscriptContext, Usage } from "../types.ts";
 import { getSystemMessageText } from "./text.ts";
 import { getCurrentTools } from "./transcript.ts";
 
@@ -31,7 +31,7 @@ function safeJsonStringify(value: unknown): string {
 	}
 }
 
-function estimateTextAndImageContentChars(content: string | Array<TextContent | ImageContent>): number {
+function estimateTextAndImageContentChars(content: string | InputContent[]): number {
 	if (typeof content === "string") return content.length;
 
 	let chars = 0;
@@ -43,7 +43,7 @@ export function estimateTextTokens(text: string): number {
 	return Math.ceil(text.length / CHARS_PER_TOKEN);
 }
 
-export function estimateTextAndImageContentTokens(content: string | Array<TextContent | ImageContent>): number {
+export function estimateTextAndImageContentTokens(content: string | InputContent[]): number {
 	return Math.ceil(estimateTextAndImageContentChars(content) / CHARS_PER_TOKEN);
 }
 
@@ -114,7 +114,25 @@ export function estimateContextTokens(context: TranscriptContext | readonly Mess
 	}
 
 	let tokens = 0;
-	for (const message of messages) tokens += estimateMessageTokens(message);
+	let hasSystemMessage = false;
+	let hasDeclaredTools = false;
+	for (const message of messages) {
+		if (message.role === "system") {
+			hasSystemMessage = true;
+			if ((message.toolsAdded?.length ?? 0) > 0) hasDeclaredTools = true;
+		}
+		tokens += estimateMessageTokens(message);
+	}
+	if (!Array.isArray(context)) {
+		const rawSystemPrompt = "systemPrompt" in context ? Reflect.get(context, "systemPrompt") : undefined;
+		if (!hasSystemMessage && typeof rawSystemPrompt === "string" && rawSystemPrompt.length > 0) {
+			tokens += estimateTextTokens(rawSystemPrompt);
+		}
+		const rawTools = "tools" in context ? Reflect.get(context, "tools") : undefined;
+		if (!hasDeclaredTools && Array.isArray(rawTools) && rawTools.length > 0) {
+			tokens += estimateToolsTokens(rawTools);
+		}
+	}
 	return { tokens, usageTokens: 0, trailingTokens: tokens, lastUsageIndex: null };
 }
 

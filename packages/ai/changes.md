@@ -1,3 +1,104 @@
+## 2026-12-19 - Align ai pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `packages/ai/package.json`: refresh the Bedrock, Smithy, protobuf, schema and test libraries.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `packages/ai/package.json`.
+
+## 2026-12-18 - The generator shares the Claude sampling predicate (senpi#2928)
+
+### What changed
+
+- `packages/ai/scripts/generate-models.ts`: `isAnthropicTemperatureUnsupportedModel` moved unchanged to `src/utils/claude-sampling.ts` as `rejectsSamplingParams`; the generator imports it for the Anthropic Messages `supportsTemperature: false` rows.
+
+### Why
+
+- The openai-completions compat detection needs the same rule at runtime; one predicate keeps the Anthropic and gateway rows in agreement.
+
+### Why an extension could not handle it
+
+- Catalog generation is this package's own script.
+
+### Expected merge conflict zones
+
+- LOW: the import block and `applyThinkingLevelMetadata` in `generate-models.ts`.
+
+## 2026-12-17 - Provider effort vocabulary (#8840, recorded in #8841)
+### What changed
+- `packages/ai/scripts/models-dev-reasoning-options.ts` and `packages/ai/scripts/openrouter-reasoning-options.ts` keep the provider effort sets separate from persistent reasoning.
+### Why
+The local persistent option does not imply provider support.
+### Why an extension could not handle it
+Model generation runs outside the agent.
+### Expected merge conflict zones
+Provider metadata types.
+
+## 2026-12-17 - Astra media capabilities (#8834)
+
+### What changed
+
+- `packages/ai/scripts/generate-models.ts` enables audio and video for OpenAI Astra 6.3 before cloning the priority variant. `packages/ai/scripts/model-data.ts` validates audio input.
+
+### Why
+
+- The message transformer uses this metadata to select supported content.
+
+### Why an extension could not handle it
+
+- The generator builds the bundled catalog.
+
+### Expected merge conflict zones
+
+- Input metadata and generated data validation.
+
+## 2026-12-12 - GPT-6.3 Astra catalog rows (senpi#8564, senpi#8562)
+
+### What changed
+
+- `packages/ai/scripts/generate-models.ts`: the ChatGPT subscription catalog gains `gpt-6.3-astra`. Every GPT-6 id table (tool search, additional tools, short-context cap, long-context pricing, subscription `configuration_update`, standard costs, flagship and family context windows, the no-`none` effort markers and the thinking-level pass) now lists it, plus the dotless Venice marker `gpt-63-astra`.
+- `packages/ai/scripts/openai-priority-tier.ts`: both priority-tier sets gain `gpt-6.3-astra`, so the OpenAI and subscription catalogs ship a `gpt-6.3-astra-fast` row. No Ultrafast row is generated.
+
+### Why
+
+- OpenAI's GPT-6.3 guide (developers.openai.com/api/docs/guides/latest-model?model=gpt-6.3-astra) documents efforts low to max with no `none`, a Fast service tier, and no Ultrafast or Pro mode. openai/codex's models.json flags it `supports_reasoning_effort_updates`. Prices match 6.2 Astra, and the row keeps the 600k Astra prompt budget.
+
+### Why an extension could not handle it
+
+- The bundled catalog and its per-id metadata passes are generated here. An extension cannot add rows or capability flags to the built-in catalogs.
+
+### Expected merge conflict zones
+
+- LOW: the GPT-6 id sets, the context-window tables and the Codex model list.
+
+## 2026-12-08 - A heavy-run worker budget lowers the Vitest worker bound, never raises it (senpi#8011)
+
+### What changed
+
+- `packages/ai/vitest.config.ts`: `maxWorkers` comes from `vitestMaxWorkers()` (`scripts/heavy-run-workers.mjs`): the config's own bound (2 under CI) lowered to `HEAVY_RUN_WORKERS` when that is set, else unchanged.
+
+### Why
+
+- `scripts/run-tests.mjs` used to pass the budget as `--maxWorkers`, which replaces a config's own bound; an 8-worker budget turned the CI bound of 2 into 8 forks and starved the subprocess-heavy suites (coding-agent shard 2/13 RPC deadline timeouts on E2B whole runs). The budget now applies in the config, where the minimum of both is known.
+
+### Why an extension could not handle it
+
+- Test-runner configuration; no extension surface reaches it.
+
+### Expected merge conflict zones
+
+- LOW: the `maxWorkers` line of the test config; upstream sets no worker bound there.
+
 ## 2026-11-20 - Bedrock Haiku 5.5 on-demand route priced at its own band (senpi#7121)
 
 ### What changed

@@ -66,6 +66,7 @@ function compatFields(): readonly string[] {
 		"vercelGatewayRouting.order[]",
 		"zaiToolStream",
 		"supportsStrictMode",
+		"mixedStrictTools",
 		"toolCallFormat",
 		"sendSessionAffinityHeaders",
 		"deferredToolsMode",
@@ -97,6 +98,7 @@ const THINKING_LEVEL_MAP = [
 	"thinkingLevelMap.high",
 	"thinkingLevelMap.xhigh",
 	"thinkingLevelMap.max",
+	"thinkingLevelMap.persistent",
 ] as const;
 const INPUT_LIMITS = [
 	"inputLimits.maxRequestBytes",
@@ -127,6 +129,7 @@ function modelDefinition(): Readonly<Record<string, FieldClass>> {
 			"promptCache.short",
 			"promptCache.long",
 			"contextWindow",
+			"discoveredContextWindow",
 			"maxTokens",
 			"cacheRetention",
 			...compatFields().map((field) => `compat.${field}`),

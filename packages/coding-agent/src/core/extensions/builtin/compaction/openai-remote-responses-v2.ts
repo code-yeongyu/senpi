@@ -18,7 +18,7 @@ import type { OpenAiCompactionItem } from "./openai-remote-schema.ts";
 import { type RemoteCompactionTimeout, runWithRemoteTimeout } from "./openai-remote-timeout.ts";
 
 type ProviderRequestPreparation = {
-	transformPayload(payload: unknown): Promise<unknown>;
+	transformPayload(payload: unknown, model?: OpenAiRemoteCompactionModel): Promise<unknown>;
 };
 
 type RemoteRequest = {
@@ -31,7 +31,7 @@ export type ResponsesV2CompactionResult = CompactionResult<OpenAiRemoteCompactio
 	details: OpenAiRemoteCompactionDetails;
 };
 
-export function withRemoteCompactionV2Header(headers: ProviderHeaders): ProviderHeaders {
+function withRemoteCompactionV2Header(headers: ProviderHeaders): ProviderHeaders {
 	const key = Object.keys(headers).find((candidate) => candidate.toLowerCase() === "x-codex-beta-features");
 	const tokens = new Set(
 		(key === undefined ? "" : (headers[key] ?? ""))
@@ -117,7 +117,7 @@ export async function runOpenAiResponsesV2Compaction(args: {
 					input: [...args.request.body.input, { type: "compaction_trigger" }],
 				};
 				const transformed = args.providerRequest
-					? await args.providerRequest.transformPayload(rewritten)
+					? await args.providerRequest.transformPayload(rewritten, args.model)
 					: rewritten;
 				if (
 					!isRecord(transformed) ||

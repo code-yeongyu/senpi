@@ -7,7 +7,7 @@
 // session once the exited predecessor's claim is gone.
 import { rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { reservationFile } from "../../../src/modes/rpc/host-reservations.ts";
@@ -20,18 +20,42 @@ afterEach(async () => {
 });
 
 /**
- * How the exiting predecessor ends the successor's connection. It never reads (`pauseOnConnect`), then releases its
- * claim and closes: at once, before the successor's queued first frame is written (EPIPE), or a loop turn later, with
- * that frame unread in its receive queue (ECONNRESET on Linux).
+ * How the exiting predecessor ends the successor's connection. It releases its claim and closes: at once, before the
+ * successor's queued first frame is written (EPIPE); a loop turn later, with that frame unread in its receive queue
+ * (ECONNRESET on Linux, a plain end of stream on darwin); or after it read that frame, ending the stream with no answer
+ * (a plain end of stream everywhere).
  */
-const EXITS: ReadonlyArray<readonly [string, (exit: () => void) => void]> = [
-	["before the successor's first frame is written", (exit) => exit()],
-	["with the successor's first frame unread", (exit) => setImmediate(exit)],
+const EXITS: ReadonlyArray<readonly [string, (connection: Socket, release: () => void) => void]> = [
+	[
+		"before the successor's first frame is written",
+		(connection, release) => {
+			release();
+			connection.destroy();
+		},
+	],
+	[
+		"with the successor's first frame unread",
+		(connection, release) =>
+			setImmediate(() => {
+				release();
+				connection.destroy();
+			}),
+	],
+	[
+		"after it read the successor's first frame, unanswered",
+		(connection, release) => {
+			connection.once("data", () => {
+				release();
+				connection.end();
+			});
+			connection.resume();
+		},
+	],
 ];
 
 it.skipIf(process.platform === "win32").each(EXITS)(
 	"an open routed to a predecessor that exits during the handshake %s opens locally",
-	async (_shape, when) => {
+	async (_shape, exit) => {
 		const host = await successorWithPredecessorClaim(cleanups);
 		await host.predecessorHolds();
 		const claim = reservationFile(join(host.daemonDir, "reservations"), host.heldPath);
@@ -39,10 +63,7 @@ it.skipIf(process.platform === "win32").each(EXITS)(
 		let dials = 0;
 		const server = createServer({ pauseOnConnect: true }, (connection) => {
 			dials += 1;
-			when(() => {
-				rmSync(claim, { force: true });
-				connection.destroy();
-			});
+			exit(connection, () => rmSync(claim, { force: true }));
 		});
 		await new Promise<void>((resolve) => server.listen(socket, resolve));
 		cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));

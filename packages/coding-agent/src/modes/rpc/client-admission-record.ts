@@ -8,7 +8,7 @@ export const CLIENT_ADMISSION_ENTRY = "rpc_client_message_admission";
 /** Prefix of a `clientMessageId` the host minted for an id-less queued input; never shown to a client as its own. */
 export const HOST_MINTED_ID_PREFIX = "host:";
 
-export function isHostMintedId(id: string | undefined): boolean {
+function isHostMintedId(id: string | undefined): boolean {
 	return id?.startsWith(HOST_MINTED_ID_PREFIX) === true;
 }
 
@@ -25,6 +25,8 @@ const admissionIdentitySchema = clientMessageIdentitySchema.extend({
 	clientMessageId: z.string().min(1).max(256),
 	durableSessionId: z.string(),
 	fingerprint: z.string(),
+	/** The text and images a delivery under the same id is compared by (senpi#7479); older admissions omit it. */
+	messageDigest: z.string().optional(),
 	disposition: z.enum(["queued", "started", "handled"]),
 	/** The engine turn this admission started; older, queued, and handled admissions omit it. */
 	turnId: z.string().optional(),
@@ -33,12 +35,20 @@ const admissionIdentitySchema = clientMessageIdentitySchema.extend({
 });
 
 const preparedInputSchema = clientMessageIdentitySchema.extend({
+	content: z
+		.array(
+			z.union([
+				z.object({ type: z.literal("audio"), data: z.string(), mimeType: z.string() }),
+				z.object({ type: z.literal("video"), data: z.string(), mimeType: z.string() }),
+			]),
+		)
+		.optional(),
 	text: z.string(),
 	images: z.array(z.object({ type: z.literal("image"), data: z.string(), mimeType: z.string() })).optional(),
 	mode: z.enum(["steer", "followUp"]),
 	enqueueOrder: z.number(),
 	// Additive: a record written before this field restores with no source (unknown origin).
-	source: z.enum(["interactive", "rpc", "extension"]).optional(),
+	source: z.enum(["interactive", "rpc", "extension", "session_control"]).optional(),
 });
 
 export const clientAdmissionRecordSchema = z.discriminatedUnion("state", [
@@ -53,10 +63,10 @@ export const clientAdmissionRecordSchema = z.discriminatedUnion("state", [
 ]);
 
 export type ClientAdmissionRecord = z.infer<typeof clientAdmissionRecordSchema>;
-export type ClientMessageAdmission = Omit<ClientAdmissionRecord, "fingerprint" | "prepared">;
+export type ClientMessageAdmission = Omit<ClientAdmissionRecord, "fingerprint" | "prepared" | "messageDigest">;
 
 export function admissionSnapshot(record: ClientAdmissionRecord): ClientMessageAdmission {
-	const { fingerprint: _fingerprint, prepared: _prepared, ...snapshot } = record;
+	const { fingerprint: _fingerprint, prepared: _prepared, messageDigest: _messageDigest, ...snapshot } = record;
 	return snapshot;
 }
 
@@ -79,6 +89,9 @@ export function clientInputFingerprint(command: RpcClientInput): string {
 		clientTurnId: command.clientTurnId,
 		...(command.type === "prompt"
 			? {
+					...(command.content?.length
+						? { content: command.content.map(({ type, data, mimeType }) => ({ type, data, mimeType })) }
+						: {}),
 					streamingBehavior: command.streamingBehavior,
 					thinkingLevel: command.thinkingLevel,
 					sessionTitlePrompt: command.sessionTitlePrompt,

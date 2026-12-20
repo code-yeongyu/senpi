@@ -65,7 +65,8 @@ export async function createReductionHarness(
 		models: [{ id: "frontier", contextWindow: 100_000, maxTokens: options.maxTokens ?? 4_000 }],
 		settings: {
 			compaction: {
-				enabled: false,
+				// The reduction handoff is an automatic compaction, so it runs only with compaction enabled (oh-my-openagent#17047).
+				enabled: true,
 				speculativeEnabled: false,
 				idleCompactionEnabled: false,
 				toolAdmissionEnabled: false,
@@ -104,14 +105,14 @@ export function appendReduction(h: Harness, messages: StoredMessage[]) {
 	for (const message of messages) h.sessionManager.appendMessage(message);
 }
 export async function renderReduction(h: Harness) {
-	const messages = await h.getExtensionRunner().emitContext(h.sessionManager.buildSessionContext().messages);
+	const messages = await h.getExtensionRunner().emitContext((await h.sessionManager.buildSessionContext()).messages);
 	expect(contextErrors.get(h)).toEqual([]);
 	return messages;
 }
-export function savedReduction(h: Harness) {
-	const entry = h.sessionManager
-		.getBranch()
-		.findLast((item) => item.type === "custom" && item.customType === "senpi.context-reduction.v1");
+export async function savedReduction(h: Harness) {
+	const entry = (await h.sessionManager.getBranch()).findLast(
+		(item) => item.type === "custom" && item.customType === "senpi.context-reduction.v1",
+	);
 	return entry?.type === "custom"
 		? (readContextReductionState(entry.data) ?? createContextReductionState())
 		: createContextReductionState();

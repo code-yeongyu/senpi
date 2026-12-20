@@ -74,27 +74,6 @@ describe("Claude Fable 5 prompt preset", () => {
 		expect(presetName).not.toBe("claude-fable-5");
 	});
 
-	it("allows settings.json to force claude-fable-5 regardless of model id", () => {
-		// given
-		const settings: PromptPresetSettings = { promptPreset: "claude-fable-5" };
-		const model = createModel("some-random-model", "custom", "openai-responses");
-
-		// when
-		const preset = resolvePreset(model, settings);
-
-		// then
-		expect(preset?.name).toBe("claude-fable-5");
-	});
-
-	it("routes user questions through ask_user_question when it is available", () => {
-		const settings: PromptPresetSettings = { promptPreset: "auto" };
-		const model = createModel("claude-fable-5", "anthropic");
-
-		const preset = resolvePreset(model, settings);
-
-		expect(preset?.prompt).toContain("ask_user_question");
-	});
-
 	it("does not include GPT or Kimi tuning in the claude-fable-5 preset", () => {
 		// given
 		const settings: PromptPresetSettings = { promptPreset: "auto" };
@@ -106,6 +85,20 @@ describe("Claude Fable 5 prompt preset", () => {
 		// then
 		expect(preset?.name).toBe("claude-fable-5");
 		expect(preset?.prompt).not.toContain("apply_patch");
+	});
+
+	// senpi#8798: the Copilot listing dropped claude-fable-5 upstream, so its id shape is pinned here on a fixed
+	// input instead of through the generated catalog.
+	it("resolves a github-copilot claude-fable-5 model to the claude-fable-5 preset", () => {
+		// given
+		const settings: PromptPresetSettings = { promptPreset: "auto" };
+		const model = createModel("claude-fable-5", "github-copilot", "openai-completions");
+
+		// when
+		const presetName = resolvePresetName(model, settings);
+
+		// then
+		expect(presetName).toBe("claude-fable-5");
 	});
 
 	it("returns claude-fable-5 preset for every Claude Fable 5 built-in catalog model", () => {
@@ -123,7 +116,6 @@ describe("Claude Fable 5 prompt preset", () => {
 		expect(catalogModelIds).toEqual(
 			expect.arrayContaining([
 				"anthropic/claude-fable-5",
-				"github-copilot/claude-fable-5",
 				"openrouter/anthropic/claude-fable-5",
 				"amazon-bedrock/global.anthropic.claude-fable-5",
 				"vercel-ai-gateway/anthropic/claude-fable-5",

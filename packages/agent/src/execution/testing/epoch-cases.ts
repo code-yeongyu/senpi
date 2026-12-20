@@ -95,9 +95,9 @@ const delayedOldOwner: EpochCase = async (adapters) => {
 		[
 			["brain-new-1", "acked"],
 			["brain-old-1", "acked"],
-			["brain-old-3", "cancelled"],
+			["brain-old-3", "prepared"],
 		],
-		"EPOCH-03: the fenced walk's record is cancelled, never dispatched; the delayed invoke left no record",
+		"EPOCH-03: the fenced walk's record stays resumable, never dispatched; the delayed invoke left no record",
 	);
 };
 

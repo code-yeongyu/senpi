@@ -12,7 +12,7 @@ import type { ChildProcessIdentity } from "./process-identity.ts";
 import { sessionActivityBeforeMs } from "./session-activity.ts";
 import type { ManifestBackgroundSession, ManifestMonitor, TerminalManifest } from "./terminal-manifest.ts";
 
-export { InvalidTerminalManifestError, parseTerminalManifest } from "./terminal-manifest-parse.ts";
+export { InvalidTerminalManifestError } from "./terminal-manifest-parse.ts";
 
 export type RestoreOutcome = "restored" | "lost" | "muted" | "completed" | "attachedElsewhere";
 
@@ -42,27 +42,6 @@ export interface RestoreHandlers {
 	readonly "restartable-command": RestoreHandler;
 	readonly "checkpointed-file": RestoreHandler;
 	readonly "checkpointed-rpc": RestoreHandler;
-}
-
-/** The registry surface a restore handler needs to re-apply a persisted mute. */
-export interface PersistedMuteRegistry {
-	pause(ids: readonly string[]): string[];
-}
-
-/**
- * Re-apply a persisted `deliveryPaused` mute to a freshly restored monitor and report the
- * outcome it contributes to the digest. The mute MUST be applied by the FRESH runtime id
- * (bash_N/watch_N) the restore just allocated: `MonitorRegistry.pause` resolves records by
- * runtime id only, so passing the persisted `mon_` id silently no-ops and the mute is lost.
- */
-export function reapplyPersistedMute(
-	registry: PersistedMuteRegistry,
-	monitor: Pick<ManifestMonitor, "deliveryPaused">,
-	runtimeId: string,
-): RestoreOutcome {
-	if (!monitor.deliveryPaused) return "restored";
-	registry.pause([runtimeId]);
-	return "muted";
 }
 
 /** Stub handlers: every monitor is reported lost until a caller plugs the real ones in. */

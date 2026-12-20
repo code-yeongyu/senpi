@@ -1,3 +1,236 @@
+## 2026-12-18 - Use one branch read for warm summary admission (senpi#8985)
+
+### What changed
+
+- Store the original warm anchor on the job and assess validity and fit together. Ineligible turns avoid the read.
+- Preserve exact projection for edits, refusals and recovery. Keep the complete branch when the provider's byte budget needs earlier reply-language evidence or a host lacks range reads.
+
+### Why
+
+- Separate reads for admission and validity loaded the same bodies twice. A summary finishing during validation also needs a consistent snapshot of its job state.
+
+### Why an extension could not handle it
+
+- The built-in compaction extension owns job selection and admission. Its host must select the retained range before resolving the bodies.
+
+### Expected merge conflict zones
+
+- `index.ts` idle decisions, `speculative-job.ts`, `warm-candidate.ts` and `rejected-recovery.ts`.
+
+## 2026-12-18 - Apply a warm summary once when the session settles (senpi#5510)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-job.ts` tracks whether the job has an idle apply in progress. `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts` reserves it before calling the host and releases it in `finally`.
+
+### Why
+
+- Both generation and settlement can offer the same summary before the host returns. A refused or failed offer must leave the summary available for the next prompt.
+
+### Why an extension could not handle it
+
+- These two triggers share the builtin's private warm job. Other extensions cannot coordinate them.
+
+### Expected merge conflict zones
+
+- The guards in `tryIdleApply` and initialization in `trackSpeculativeJob`. Preserve the existing warm hold on refusal.
+
+## 2026-11-26 - Forward the session ID during compaction (senpi#3406)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts`: Pass the active session ID to the summarization stream when it is available.
+
+### Why
+
+Compaction requests to OpenCode Go need the session ID for the `x-opencode-session` routing header.
+
+### Why an extension could not handle it
+
+The built-in compaction path creates the summarization stream and its request options internally.
+
+### Expected merge conflict zones
+
+- LOW: The summarization stream options in `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts`.
+
+## 2026-12-17 - Preserve media during text truncation (#8834)
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction.ts` and `packages/coding-agent/src/core/extensions/builtin/compaction/tool-truncation.ts` retain attachments. `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-convert.ts` omits unsupported media from summary requests.
+### Why
+- Truncating text should not silently discard media from history.
+### Why an extension could not handle it
+- These transforms rebuild the message.
+### Expected merge conflict zones
+- Summary and reduction passes.
+
+## 2026-12-09 - Compaction requests name their model to before_provider_request (senpi#8465)
+
+### What changed
+
+- `openai-remote.ts`, `openai-remote-responses-v2.ts` and `speculative-summary.ts` pass the compaction request's model to `transformPayload`, so a `before_provider_request` policy judges compaction calls like any other request and can refuse them.
+
+### Why
+
+- See "A before_provider_request handler can refuse the request" in `src/core/extensions/changes.md`.
+
+### Why an extension could not handle it
+
+- These are the builtin's own requests.
+
+### Expected merge conflict zones
+
+- LOW: the `transformPayload` calls.
+
+## 2026-11-27 - compaction log redacts resolved reference values (senpi#6337, senpi#7551)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/log.ts`: `safeValueOf` runs every string leaf through `redactLogText`, so `origin`, `reason`, `route` and `variant` are redacted in `compaction.log`, the `sink` and the `COMPACTION_DEBUG` stderr mirror.
+
+### Why
+
+- The compaction log wrote its string fields with no redaction, so a resolved reference value quoted in a failure reason reached the file and the mirror.
+
+### Why an extension could not handle it
+
+- The log is the compaction builtin's own sink.
+
+### Expected merge conflict zones
+
+- LOW: the import block and the first lines of `safeValueOf`.
+
+## 2026-12-14 - Measure summary waits on the extension route (#8704)
+
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts` measures waits for an existing warm job.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-timeout.ts` times remote attempts.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts` measures local attempts.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative.ts` observes retry waits.
+
+### Why
+Waiting for earlier work differs from starting a new summary.
+
+### Why an extension could not handle it
+Only the built-in owner sees these internal waits and fallback attempts.
+
+### Expected merge conflict zones
+Warm job consumption and summary request loops.
+
+## 2026-12-14 - Carry requested effort with a deferred switch (senpi#8700)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/switch-admission.ts` keeps the optional requested effort with the target model.
+
+### Why
+
+The current model stays active until compaction makes room for the target.
+
+### Why an extension could not handle it
+
+The pending switch is internal to the session.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/switch-admission.ts` pending switch fields.
+
+## 2026-12-12 - Keep tool calls and thinking from displacing compaction summaries
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts` omits tool declarations from the first request. Anthropic Messages receives only schemas needed for tool history, with new calls forbidden. The token estimate counts the same schemas.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative.ts` stops replaying a tool-only response. The empty-stop retry keeps numeric thinking limits.
+- Numeric thinking budgets use at most half the output allowance and at most 2,048 tokens. When the provider only accepts effort levels, the summary requests disabled thinking or the lowest supported effort. Mandatory effort has no guaranteed token split.
+
+### Why
+
+- Relays can ignore `tool_choice: none` while tools are available (#8583). Reasoning can also consume the whole output allowance before the model writes summary text (#8585).
+
+### Why an extension could not handle it
+
+- The builtin compaction extension selects the summary model and constructs each attempt. Its hooks do not expose the retry state to other extensions.
+
+### Expected merge conflict zones
+
+- The request context and stream options in `generateSummaryMessage` and the empty-summary branch in `runExtensionCompaction`.
+
+## 2026-12-11 - Update prompt placeholders are substituted in one pass with literal values
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/prompts.ts`: the update variant fills `{{previousSummary}}` and `{{taskIntentInstruction}}` through `replaceUpdatePlaceholders`, a single-pass callback replacer, instead of chained `.replace(placeholder, value)` calls.
+- The `<task-intent>` anchor is built by `buildTaskIntentUpdateAnchor` from a template literal; `TASK_INTENT_UPDATE_ANCHOR_CLAUDE` and `TASK_INTENT_UPDATE_ANCHOR_GPT` (byte-identical) are replaced by `TASK_INTENT_UPDATE_ANCHOR_SUFFIX`.
+- `mergeTaskIntent` passes its instruction through a replacer function.
+
+### Why
+
+- A string replacement value makes `String.prototype.replace` expand `$'`, `$``, `$&` and `$$` (ECMAScript `GetSubstitution`). In `previousSummary`, `$'` spliced `</previous-summary>` plus the whole update instruction block into the middle of the summary, so the next compaction received a truncated summary. `$$` silently collapsed in quoted shell and code.
+- `taskIntent` went through two string replacements, so `$$'` became `$'` in pass one and spliced the PASS 2 block inside `<task-intent>` in pass two, bypassing `sanitizeTaskIntent`.
+- Each chained `.replace` rescanned text produced by the previous one, so a `taskIntent` holding `{{previousSummary}}` or `$$&` was expanded a second time. A single pass over the template cannot re-scan substituted values.
+
+### Why an extension could not handle it
+
+- `buildPrompt` is a module-private function of the builtin compaction extension; no hook exposes the assembled update prompt before it is sent, and the summarization request is built inside `runExtensionCompaction`.
+
+### Expected merge conflict zones
+
+- `prompts.ts`: the `case "update"` branch of `buildUserPrompt`, the `TASK_INTENT_UPDATE_ANCHOR_*` constants and `mergeTaskIntent`. Low risk; the file was unchanged on `origin/main` between `d01566a739` and `187377302c`.
+
+## 2026-12-08 - Model usability verdict counts the kept first user message (senpi#8411)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/model-usability-budget.ts`: `projectModelUsabilityBudget` takes optional `keptFirstMessageTokens`. That message plus the fixed overhead is a floor on `requiredTokens` (and so on `shortfallTokens`, `usable` and every verdict, `fits-now` included), applied as a floor rather than added to the live context again, so positive reported usage cannot make the target look like it fits. When the floor exceeds the window, the verdict is `impossible`. `postCompactionRequiredTokens` (the keep-recent geometry a held switch's compaction is sized from) is unchanged. The projection reports `keptFirstMessageTokens` and `keptFirstMessageOutgrowsWindow`, and a switch refused for that reason says the first message is kept through every compaction and that compacting cannot help.
+
+### Why
+
+- A verdict that ignored the pinned first message predicted a fit that compaction could not deliver (#8305 keeps that message verbatim).
+
+### Why an extension could not handle it
+
+- The projection is the core admission arithmetic every switch path shares; an extension sees neither the verdict nor the refusal before it is decided.
+
+### Expected merge conflict zones
+
+- LOW: the verdict expression and the returned projection in `projectModelUsabilityBudget`, and the switch branch of `ModelUsabilityBudgetError`'s message.
+
+## 2026-12-08 - OpenAI remote compaction replay keeps the task brief outside the provider payload (senpi#8307)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-replay.ts` (new): the replay-boundary unit (`markOpenAiRemoteReplayBoundary`, `rewriteOpenAiPayloadWithRemoteCompaction` and their helpers) moved out of `openai-remote.ts` unchanged, then changed: the session's first user message (the compaction's pinned brief, or its own entry) leaves the replaced checkpoint region and leads it with a `pinnedBrief` boundary; the payload rewrite keeps those items and drops a provider-retained user item equal to them.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote.ts`: re-exports both replay functions and exports `EmitCompactionEvent`.
+
+### Why
+
+- The remote replay replaced every checkpoint message with the provider's `replacementInput`, the #8305 pin included, so the next request carried the brief only if the provider kept it, in its own form; the v2 route keeps only the encrypted compaction item.
+
+### Why an extension could not handle it
+
+- The replay boundary is this builtin's own payload rewrite; another extension cannot reorder the marked checkpoint region without breaking its provenance check.
+
+### Expected merge conflict zones
+
+- LOW: `openai-remote.ts` imports and the end of the file (the moved replay unit); `openai-remote-replay.ts` is new.
+
+## 2026-12-08 - The summary bound moved into core compaction (senpi#4079)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/overflow-retry.ts`: moved to `packages/coding-agent/src/core/compaction/overflow-retry.ts`. `context-pipeline.ts`, `context-reduction-frontier.ts`, `context-reduction-lifecycle.ts`, `deterministic-fallback.ts`, `emergency-prune.ts`, `speculative.ts`, `transient-failure.ts` and `../btw/side-query.ts` import it from there.
+
+### Why
+
+- The bound and shrink-retry are mechanics core uses; core no longer imports them from the builtin.
+
+### Why an extension could not handle it
+
+- Import paths only.
+
+### Expected merge conflict zones
+
+- LOW: the `overflow-retry.ts` import line of each listed file.
+
 ## 2026-11-20 - Context budget notice removed (senpi#7113, senpi#3241)
 
 ### What changed

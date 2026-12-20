@@ -1,5 +1,13 @@
-import { sessionDirectoryRemoved } from "./session-path-key.ts";
 import type { RpcSessionRegistry } from "./session-registry.ts";
+import type { WorkerSessionRegistry } from "./worker-session-registry.ts";
+
+export type SweepRegistry = Pick<RpcSessionRegistry, "peek"> &
+	(Pick<RpcSessionRegistry, "sweepRows"> | Pick<WorkerSessionRegistry, "list">);
+
+/** Worker registries already list from their last snapshots without touching the filesystem. */
+export function sweepRows(registry: SweepRegistry) {
+	return "sweepRows" in registry ? registry.sweepRows() : registry.list();
+}
 
 export interface SweepVerdicts {
 	/** Open sessions idle past the window: a retained one parks, any other closes as `idle_evicted`. */
@@ -16,7 +24,7 @@ export interface SweepVerdicts {
  * park it: a disconnect that overlaps a sweep is a client about to come back,
  * and re-opening its runtime cold is the expensive path.
  */
-export const DETACHED_RETIREMENT_GRACE_MS = 5_000;
+const DETACHED_RETIREMENT_GRACE_MS = 5_000;
 
 /**
  * One occupancy sweep's decisions. "Idle" is the COMPLETE session-owned activity contract
@@ -29,18 +37,19 @@ export const DETACHED_RETIREMENT_GRACE_MS = 5_000;
  * A non-finite window evicts nothing idle.
  */
 export function selectSweepEvictions(
-	registry: Pick<RpcSessionRegistry, "list" | "peek">,
+	registry: SweepRegistry,
 	now: number,
 	idleEvictionMs: number,
-	hasPendingRequest: (sessionId: string) => boolean = () => false,
+	hasPendingRequest: (sessionId: string) => boolean,
+	directoryRemoved: (sessionFile: string) => boolean,
 ): SweepVerdicts {
 	const idle: string[] = [];
 	const orphaned: string[] = [];
-	for (const { sessionId, status, sessionPath } of registry.list()) {
+	for (const { sessionId, status, sessionPath } of sweepRows(registry)) {
 		if (status !== "open") continue;
 		const entry = registry.peek(sessionId);
 		if (!entry) continue;
-		if (entry.attachments === 0 && sessionPath !== undefined && sessionDirectoryRemoved(sessionPath)) {
+		if (entry.attachments === 0 && sessionPath !== undefined && directoryRemoved(sessionPath)) {
 			orphaned.push(sessionId);
 			continue;
 		}

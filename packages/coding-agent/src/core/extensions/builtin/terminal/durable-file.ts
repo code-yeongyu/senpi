@@ -38,7 +38,7 @@ type LiveCheckpoint = NonNullable<ReturnType<MonitorRegistry["fileCheckpoint"]>>
  * The single comparison, run once per restore. `created` and `replaced` outrank `modified`:
  * an absent→present transition or a new dev/ino is a stronger statement about the same file.
  */
-export function classifyDetachedChange(saved: TerminalManifestCheckpoint, live: LiveCheckpoint): DetachedChange {
+function classifyDetachedChange(saved: TerminalManifestCheckpoint, live: LiveCheckpoint): DetachedChange {
 	if (!saved.present) return live.present ? "created" : null;
 	if (!live.present) return "gone";
 	if (live.dev !== saved.dev || live.ino !== saved.ino) return "replaced";
@@ -98,6 +98,8 @@ export function createCheckpointedFileRestoreHandler(deps: CheckpointedFileResto
 				description: monitor.description,
 				path: monitor.path,
 				monitorId: monitor.monitorId,
+				deliveryPaused: monitor.deliveryPaused,
+				...(!ephemeral ? { startedAtMs: monitor.createdAt } : {}),
 				...lifetime,
 				event: monitor.event ?? "create",
 				cwd: monitor.cwd,
@@ -123,10 +125,10 @@ export function createCheckpointedFileRestoreHandler(deps: CheckpointedFileResto
 		}
 
 		deps.bindMonitorId?.(monitor.monitorId, runtimeId);
-		if (change !== null) deps.registry.emitFileLine(runtimeId, `changed while detached: ${change} ${monitor.path}`);
-		// Re-checkpoint on every restore: after `replaced` this is the new identity, and otherwise
-		// it re-states the tuple the next restart compares against.
-		deps.writer?.scheduleCheckpoint(monitor.monitorId, live);
-		return { outcome: "restored" };
+		// Keep the old checkpoint until delivery so a second restart can rediscover a muted change.
+		const checkpoint = () => deps.writer?.scheduleCheckpoint(monitor.monitorId, live);
+		if (change === null) checkpoint();
+		else deps.registry.emitFileLine(runtimeId, `changed while detached: ${change} ${monitor.path}`, checkpoint);
+		return { outcome: monitor.deliveryPaused ? "muted" : "restored" };
 	};
 }

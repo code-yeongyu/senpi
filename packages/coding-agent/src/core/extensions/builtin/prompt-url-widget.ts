@@ -1,3 +1,4 @@
+import { foldAtLoad, type HistoryReducer } from "../../session-history-reduce.ts";
 import { buildNoticeBox } from "../notice/index.ts";
 import type {
 	BeforeAgentStartEvent,
@@ -24,6 +25,8 @@ type GhMetadata = {
 };
 
 function extractPromptMatch(prompt: string): PromptMatch | undefined {
+	// Both formats name GitHub. Avoid two multiline searches through a large pasted prompt.
+	if (!/github/i.test(prompt)) return undefined;
 	const prMatch = prompt.match(PR_PROMPT_PATTERN);
 	if (prMatch?.[1]) {
 		return { kind: "pr", url: prMatch[1].trim() };
@@ -36,6 +39,26 @@ function extractPromptMatch(prompt: string): PromptMatch | undefined {
 
 	return undefined;
 }
+
+const latestPromptUrl: HistoryReducer<PromptMatch | undefined> = {
+	initial: () => undefined,
+	add: (previous, entry) => {
+		if (entry.type !== "message" || entry.message.role !== "user") return previous;
+		const content = entry.message.content;
+		if (!content) return previous;
+		const text =
+			typeof content === "string"
+				? content
+				: content
+						.filter((block) => block.type === "text")
+						.map((block) => block.text)
+						.join("\n");
+		const match = extractPromptMatch(text);
+		// A URL substring can otherwise keep the entire prompt alive.
+		return match ? structuredClone(match) : previous;
+	},
+};
+foldAtLoad(latestPromptUrl);
 
 async function fetchGhMetadata(
 	pi: ExtensionAPI,
@@ -116,31 +139,10 @@ export default function promptUrlWidgetExtension(pi: ExtensionAPI) {
 	};
 	pi.on("before_agent_start", onBeforeAgentStart, { previewSafe: true });
 
-	const getUserText = (content: string | { type: string; text?: string }[] | undefined): string => {
-		if (!content) return "";
-		if (typeof content === "string") return content;
-		return (
-			content
-				.filter((block): block is { type: "text"; text: string } => block.type === "text")
-				.map((block) => block.text)
-				.join("\n") ?? ""
-		);
-	};
-
-	const rebuildFromSession = (ctx: ExtensionContext) => {
+	const rebuildFromSession = async (ctx: ExtensionContext) => {
 		if (!ctx.hasUI) return;
 
-		const entries = ctx.sessionManager.getEntries();
-		const lastMatch = [...entries].reverse().find((entry) => {
-			if (entry.type !== "message" || entry.message.role !== "user") return false;
-			const text = getUserText(entry.message.content);
-			return !!extractPromptMatch(text);
-		});
-
-		const content =
-			lastMatch?.type === "message" && lastMatch.message.role === "user" ? lastMatch.message.content : undefined;
-		const text = getUserText(content);
-		const match = text ? extractPromptMatch(text) : undefined;
+		const match = await ctx.sessionManager.reduceHistory(latestPromptUrl);
 		if (!match) {
 			ctx.ui.setWidget("prompt-url", undefined);
 			return;
@@ -157,6 +159,6 @@ export default function promptUrlWidgetExtension(pi: ExtensionAPI) {
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
-		rebuildFromSession(ctx);
+		await rebuildFromSession(ctx);
 	});
 }

@@ -3,9 +3,17 @@ import { homedir } from "node:os";
 import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import { canonicalizeFilesystemPath } from "../../../tools/filesystem-policy.ts";
 import type { MovedBreadcrumb } from "./breadcrumb.ts";
-import { type MovedPath, readJsonFileAsync } from "./breadcrumb-trust.ts";
+import {
+	breadcrumbFile,
+	fileIdentityAsync,
+	type FolderReply,
+	type MovedPath,
+	readJsonFileAsync,
+} from "./breadcrumb-trust.ts";
 import { knownPrefixKeys, prefixKey } from "./known-moves.ts";
 import { currentPathPlatform, type PathPlatform } from "./path-match.ts";
+import { networkRoot } from "../../../../utils/network-root.ts";
+import { offThisMachine } from "./resolve.ts";
 import { failedReply, movedPathWalk, type ResolverStep } from "./walk.ts";
 
 /** Each filesystem step of a probe; strictly below the guard's whole-call deadline, so one slow step cannot use it all. */
@@ -49,8 +57,21 @@ function realHome(): Promise<string | undefined> {
 	return real;
 }
 
-async function answer(step: ResolverStep, onTimeout: () => void): Promise<unknown> {
-	const io =
+/** The walked folder at its realpath plus the breadcrumb found there (senpi#2934); see `FolderReply`. */
+async function folderAsync(dir: string, follow: boolean): Promise<FolderReply> {
+	const own = await (follow ? stat : lstat)(dir);
+	if (!own.isDirectory()) return { stats: own, bound: true, breadcrumbIdentity: undefined };
+	const real = await realpath(dir);
+	return { stats: await lstat(real), bound: true, breadcrumbIdentity: await fileIdentityAsync(breadcrumbFile(real)) };
+}
+
+/** One walk step answered with the probe's own I/O; exported so a test can drive the walk step by step (senpi#2934). */
+export async function answer(step: ResolverStep, onTimeout: () => void, platform: PathPlatform): Promise<unknown> {
+	// `canonical` keeps its out-of-process automount resolution (#7158); every other probe of such a path would hold a
+	// filesystem pool thread for good (senpi#7157), so it is answered without one. A network root is never probed at all.
+	if (step.op === "canonical" ? networkRoot(step.path, platform) : offThisMachine(step, platform))
+		return failedReply(step);
+	const io: Promise<unknown> =
 		step.op === "canonical"
 			? canonicalizeFilesystemPath(step.path)
 			: step.op === "json"
@@ -58,7 +79,7 @@ async function answer(step: ResolverStep, onTimeout: () => void): Promise<unknow
 				: step.op === "home"
 					? realHome()
 					: step.op === "folder"
-						? (step.follow ? stat : lstat)(step.path)
+						? folderAsync(step.path, step.follow)
 						: pathExists(step.path);
 	try {
 		const reply = await withResolutionDeadline(io, STEP_DEADLINE_MS);
@@ -100,7 +121,8 @@ export function createMovedPathProbe(platform: PathPlatform = currentPathPlatfor
 		async resolve(path) {
 			const walk = movedPathWalk(path, platform, onReused);
 			let step = walk.next();
-			while (!step.done) step = walk.next(stopped ? failedReply(step.value) : await answer(step.value, onTimeout));
+			while (!step.done)
+				step = walk.next(stopped ? failedReply(step.value) : await answer(step.value, onTimeout, platform));
 			return step.value;
 		},
 	};

@@ -29,6 +29,13 @@ import { DELIVERY_RECORD_SCHEMAS } from "./method-classes-schema-delivery.ts";
 /** A thread call's hop count: 1 for the first call of a chain, one more per hop. */
 const ChainCount = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 
+const runHold = <const T extends "pause_for_run" | "cancel_for_run">(type: T) =>
+	session(type, {
+		parentSessionId: Id,
+		parentPauseSeq: Num,
+		runRef: Type.Object({ kind: literals("dag", "task", "workpool", "team"), id: Id }),
+	});
+
 const steerOrFollowUp = <const T extends "steer" | "follow_up">(type: T) =>
 	session(type, {
 		message: Str,
@@ -39,6 +46,7 @@ const steerOrFollowUp = <const T extends "steer" | "follow_up">(type: T) =>
 		clientTurnId: OptId,
 		expectedTurnId: OptId,
 		chainCount: Opt(ChainCount),
+		origin: Opt(literals("person")),
 	});
 
 const editMessage = <const T extends "edit_assistant_message" | "edit_user_message">(type: T) =>
@@ -56,6 +64,23 @@ const navigateTreeFields = {
 const PROMPTING_SCHEMAS = {
 	prompt: session("prompt", {
 		message: Str,
+		content: Opt(
+			Type.Array(
+				Type.Union([
+					Type.Object({
+						type: Type.Literal("audio"),
+						mimeType: Type.String({ pattern: "^audio/[a-zA-Z0-9.+-]+$" }),
+						data: Type.String({ minLength: 1 }),
+					}),
+					Type.Object({
+						type: Type.Literal("video"),
+						mimeType: Type.String({ pattern: "^video/[a-zA-Z0-9.+-]+$" }),
+						data: Type.String({ minLength: 1 }),
+					}),
+				]),
+				{ maxItems: RPC_INBOUND_LIMITS.images },
+			),
+		),
 		images: Opt(Images),
 		streamingBehavior: Opt(literals("steer", "followUp")),
 		thinkingLevel: Opt(ThinkingLevel),
@@ -68,6 +93,7 @@ const PROMPTING_SCHEMAS = {
 		expectedLeafId: OptId,
 		toolBarrier: Opt(Type.Object({ id: Id, deadlineMs: Num })),
 		chainCount: Opt(ChainCount),
+		origin: Opt(literals("person")),
 	}),
 	release_tool_barrier: session("release_tool_barrier", { barrierId: Id }),
 	send_custom_message: session("send_custom_message", {
@@ -81,7 +107,7 @@ const PROMPTING_SCHEMAS = {
 	continue_from_leaf: session("continue_from_leaf", {}),
 	resume_session: session("resume_session", {
 		expectedSeq: OptNum,
-		mode: Opt(literals("continue", "release")),
+		mode: Opt(literals("continue", "release", "interrupted")),
 		message: OptStr,
 		effectId: OptId,
 		unlessStopped: OptBool,
@@ -96,11 +122,13 @@ const PROMPTING_SCHEMAS = {
 		clearQueue: OptBool,
 		graceMs: OptNum,
 		intent: Opt(literals("stop", "abort")),
+		keepQueued: OptBool,
 	}),
 	interrupt: session("interrupt", {
 		turnId: OptId,
 		intent: Opt(literals("stop", "abort")),
 		background: Opt(literals("stop")),
+		keepQueued: OptBool,
 	}),
 	hold_input: session("hold_input", {
 		inputId: Id,
@@ -110,11 +138,8 @@ const PROMPTING_SCHEMAS = {
 		origin: Opt(Type.Literal("human")),
 	}),
 	withdraw_held_input: session("withdraw_held_input", { inputId: Id }),
-	pause_for_run: session("pause_for_run", {
-		parentSessionId: Id,
-		parentPauseSeq: Num,
-		runRef: Type.Object({ kind: literals("dag", "task", "workpool", "team"), id: Id }),
-	}),
+	pause_for_run: runHold("pause_for_run"),
+	cancel_for_run: runHold("cancel_for_run"),
 	resume_for_run: session("resume_for_run", {
 		parentSessionId: Id,
 		parentPauseSeq: Num,
@@ -150,6 +175,8 @@ const STATE_AND_MODEL_SCHEMAS = {
 		modelId: Id,
 		scope: Opt(Type.Literal("session")),
 		effectId: OptId,
+		settingsRevision: OptId,
+		expectedDurableSessionId: OptId,
 	}),
 	set_favorite_models: session("set_favorite_models", { models: ModelEntries }),
 	set_scoped_models: session("set_scoped_models", { models: ModelEntries }),
@@ -173,6 +200,23 @@ const STATE_AND_MODEL_SCHEMAS = {
 	set_auto_retry: session("set_auto_retry", { enabled: Bool }),
 	abort_retry: session("abort_retry", {}),
 	set_retry_fallback: session("set_retry_fallback", { retryFallback: RetryFallback }),
+	realtime: session("realtime", {
+		input: Type.Union([
+			Type.Object({
+				type: Type.Literal("start"),
+				model: OptId,
+				instructions: OptStr,
+				voice: OptId,
+				manualTurn: OptBool,
+				transcriptionModel: OptId,
+			}),
+			Type.Object({ type: Type.Literal("audio"), data: Str }),
+			Type.Object({ type: Type.Literal("text"), text: Str, role: Opt(literals("user", "assistant")) }),
+			Type.Object({ type: literals("respond", "commit", "clear", "cancel", "close") }),
+			Type.Object({ type: Type.Literal("handoff"), handoffId: Id, text: Str }),
+			Type.Object({ type: Type.Literal("function_output"), callId: Id, text: Str }),
+		]),
+	}),
 };
 
 const BASH_AND_TREE_SCHEMAS = {
@@ -268,9 +312,11 @@ const SURFACE_AND_ACCOUNT_SCHEMAS = {
 		ifEtag: Type.Union([Id, Type.Null()]),
 	}),
 	extension_request: session("extension_request", { name: Id, data: Opt(Type.Unknown()) }),
+	read_extension_state: session("read_extension_state", { name: Id, data: Opt(Type.Unknown()), observe: OptBool }),
 	"eval_cells.list": session("eval_cells.list", {}),
 	"eval_cells.peek": session("eval_cells.peek", { cellId: Id, tailBytes: OptNum }),
 	"eval_cells.stop": session("eval_cells.stop", { cellId: Id }),
+	list_background: session("list_background", {}),
 	get_auth_providers: session("get_auth_providers", {}),
 	login_start: session("login_start", { provider: Id, slotId: OptId }),
 	login_cancel: session("login_cancel", { provider: Id }),
@@ -286,6 +332,7 @@ const SURFACE_AND_ACCOUNT_SCHEMAS = {
 	set_client_info: session("set_client_info", {
 		width: Type.Integer({ minimum: 1, maximum: 100_000 }),
 		capabilities: Opt(Strings),
+		client_id: Opt(Type.String({ minLength: 1, maxLength: 256 })),
 		remoteOrigin: Opt(Type.Object({ deviceId: Id, deviceName: OptId }, { additionalProperties: false })),
 	}),
 };

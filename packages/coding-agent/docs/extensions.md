@@ -158,6 +158,11 @@ Extensions are auto-discovered from trusted locations. Project-local `.senpi/ext
 | `.senpi/extensions/*.ts` | Project-local |
 | `.senpi/extensions/*/index.ts` | Project-local (subdirectory) |
 
+Direct files may use `.ts`, `.js`, `.mts`, or `.mjs`. Automatic discovery skips other
+direct files, including `.cjs` and `.cts`, and reports their paths. Subdirectory entry
+points are unchanged: use `index.ts`, `index.js`, or declare `pi.extensions` in the
+package manifest.
+
 Additional paths via `settings.json`:
 
 ```json
@@ -445,6 +450,8 @@ pi.on("resources_discover", async (event, _ctx) => {
 });
 ```
 
+`skillAllowList` names the only skills to list, whatever their source: default roots, packages, the CLI, or any extension's `skillPaths` (an extension-contributed skill included). Several lists narrow, giving their intersection. Each reload starts from none, so a handler returns it on every discovery. An embedder that runs a narrow assistant sets it to that assistant's skill names, so a skill a later version adds stays hidden until it is named.
+
 Each entry in `skillPaths`, `promptPaths`, `themePaths`, and `hookPaths` is a `ResourceDiscoverEntry`: either a path string or `{ path, scope? }`.
 
 A bare string inherits its scope from the contributing extension. It becomes `system` when the extension is builtin, or when the extension comes from a system package (see [`pi.system`](packages.md#creating-a-pi-package)) and the path lies inside that package. Otherwise the path keeps the `temporary` scope contributed paths have always had.
@@ -497,8 +504,9 @@ emits no `session_paused`/`session_resumed` and no `session_hold_changed`; each 
 `ctx.registerRunBackgroundJob({ kind, id, description?, stop })` records a background job under the turn running at
 that moment (outside a turn it records nothing), and returns the release to call once the job ended on its own. An RPC
 `interrupt` with `background: "stop"` calls `stop(turnId)` for each job that turn recorded and names it in its answer;
-`stop` ends the job without waking the session and rejects with the reason it could not. The terminal builtin records
-every background bash session this way.
+`stop` ends the job without waking the session and rejects with the reason it could not. `kind` is `"bash"` or
+`"eval_cell"`: the terminal builtin records every background bash session this way, and senpi-codemode every cell that
+detached during a turn.
 
 #### held_wakes_released
 
@@ -695,6 +703,22 @@ pi.on("session_compact_failed", async (event, ctx) => {
 
 This accepted/rejected contract has been emitted since [#248](https://github.com/code-yeongyu/senpi/pull/248): accepted events carry `compactionEntry`, while rejected events carry `accepted: false` and `rejectionCause` with no compaction entry. Built-in handlers are required to guard on `event.accepted`; for example, the `claude-sdk-oauth` session registry now does so before recording a compaction fork.
 
+#### session_compact_requested
+
+Fired by manual compaction (`/compact`, RPC) and `ctx.compact()` when native preparation finds nothing to summarize, so `session_before_compact` cannot fire: the branch already ends in a compaction entry, or it is too small for the native cut. It fires inside the compaction lifecycle, after the active turn is aborted and `compaction_start` is emitted, with the same `requestId`. An extension that owns compaction can serve the request by returning a `compaction`; the first handler that returns one wins, and the result is applied like a `session_before_compact` result (it passes the same staleness checks, and `session_compact` reports `fromExtension: true`). With no result the native "Already compacted" / "Nothing to compact (session too small)" refusal stands. When no handler is registered, an empty preparation is refused before the active turn is aborted, as before. `session_before_compact` is unchanged, so an owner subscribes to both events.
+
+```typescript
+pi.on("session_compact_requested", async (event, ctx) => {
+  // event.reason - "manual" (/compact, RPC, interactive ctx.compact()) or "extension" (headless ctx.compact())
+  // event.nativeOutcome - "already-compacted" or "too-small"
+  // event.requestId, event.branchEntries, event.customInstructions
+  // event.signal - aborted when the compaction is aborted or superseded
+  return {
+    compaction: { summary: "...", firstKeptEntryId: "...", tokensBefore: 0 },
+  };
+});
+```
+
 #### session_before_tree / session_tree
 
 Fired on `/tree` navigation. See [Sessions](sessions.md) for tree navigation concepts.
@@ -717,6 +741,13 @@ pi.on("session_tree", async (event, ctx) => {
   // event.newLeafId, oldLeafId, summaryEntry, fromExtension
 });
 ```
+
+#### session_abort
+
+An interruption between turns, such as cancelling manual compaction or queued work, can fire `session_abort`.
+A user abort has no `abortSource`. When the RPC host stops, the event carries `abortSource: "system"` and
+`abortCause: { kind: "host_shutdown" }`. Check the source before marking work as interrupted by the user.
+An idle session with no work emits no abort. A running turn reports its interruption through `agent_end`.
 
 #### session_shutdown
 
@@ -780,6 +811,23 @@ pi.on("session_move_import", async (event, ctx) => {
 Import handlers must be idempotent: a handler that already applied the state, or part of it, may see the same state again, and restoring it twice must leave the same result as restoring it once. Use `event.redelivered` to skip work cheaply, for example by checking what you already restored for `event.moveId`.
 
 Setting `sessionShutdownHandlerTimeoutMs` to `0` removes the cap for move handlers too: a hung `session_move_export` handler then holds the `move` release (and, on its `interrupt` path, the session's closed admission) until it returns, and a hung `session_move_import` handler holds the session open.
+
+#### session_stop
+
+Fired by a full stop of the session: `/stop all`, the model's `stop_session` tool, or `ctx.stopSession()`. Stop every piece of work your extension owns for the session for good, so none of it continues, wakes the session, or comes back on the next open, and return what you stopped and what you could not. Return `undefined` when you own nothing a stop ends. A stop with nothing armed must succeed.
+
+```typescript
+pi.on("session_stop", async (event, ctx) => {
+  // event.requestedBy: "user" | "agent"; event.signal aborts at the handler budget's hard cap
+  const ended = await myWorker.cancelAll(event.signal);
+  return {
+    stopped: ended.map((job) => ({ kind: "job", id: job.id, label: job.name })),
+    failed: [],
+  };
+});
+```
+
+Each handler runs under the `session_shutdown` handler budget. A handler that throws, answers something that is not `{ stopped, failed }` (every item needs a string `kind` and `id`, and every failed item a string `reason`), or is still running at the hard cap is reported under `failed` with the reason (as an item of kind `extension`, which handlers must not use themselves), and the stop moves on to the next extension. The builtins answer it too: `goal` clears the goal (it does not pause it) and cancels any scheduled continuation, and `terminal` kills every background shell and monitor (persistent ones included) and empties its restore record, so a restart restores none of them.
 
 ### Agent Events
 
@@ -847,6 +895,8 @@ Opt in only when the handler has no side effects in a preview: it returns the sa
 
 Set `systemPromptCache` on the result to say whether your change to `systemPrompt` is the same in every session (`"stable"`) or differs between sessions, turns or commits (`"volatile"`, e.g. a memory block or per-prompt hook output). Builtin extensions default to `"stable"`, every other extension to `"volatile"`. senpi sends the prompt up to the first volatile change as its own cached prefix where the provider supports it (Anthropic: a separate `system` block holding the system cache breakpoint), so a new session in the same working directory reads tools and that prefix from cache even when its tail differs (the base prompt names the cwd, so sessions in different directories do not share it); the rendered prompt text is unchanged (senpi#4447). Extensions that build their own provider request from `ctx.getSystemPrompt()` pass `ctx.getSystemPromptStablePrefix()` as `systemPromptStablePrefix` so that request splits the prompt the same way.
 
+A session opened with `open_session.persona.grants` that omits `extensions.prompt` (senpi#7944) keeps extension prompt text only from handlers registered with `{ policySafe: true }` on `before_agent_start` and `model_select`; every other handler still runs, and its returned `systemPrompt` and `message` are discarded. Declare it only when the text is your extension's own fixed copy, never files, memory, user configuration or other per-user context. Read the session's policy as `ctx.session?.grants`: `undefined` for an unrestricted session, otherwise a fresh `ReadonlySet<string>` of the grants the opener gave, verbatim, on every event including `session_start`. Enforce your own names with `grants === undefined || grants.has("memory.read")`.
+
 Register with `{ runLast: true }` to run after every `before_agent_start` handler registered without it, whatever order the extensions loaded in; run-last handlers keep their registration order among themselves, on real turns and previews alike. Builtin run-last handlers run after every other extension's run-last handlers: the builtin MCP extension uses this so `<mcp_instructions>` always closes the system prompt, even after your own run-last addition (senpi#4448). Because those instructions are also declared `"volatile"`, every stable addition, including one from an extension that loads after MCP, lands before them inside the cached prefix.
 
 `ctx.getPromptCachePrefixRequest({ signal })` resolves `{ status: "ready", request }` or `{ status: "skipped", reason }`. It is skipped when a handler is not preview-safe, when no model is selected, when `signal` aborts, and when a user prompt starts its turn first: senpi cancels every in-flight preview before a real turn dispatches `before_agent_start`, so the two passes never run the same handlers concurrently.
@@ -864,6 +914,8 @@ pi.on("agent_end", async (event, ctx) => {
 
 pi.on("agent_settled", async (event, ctx) => {
   // ctx.isIdle() is true here unless another extension started a new run.
+  // Local observers can chain work that may reload the runner onto event.deliveryDone.
+  // Never await deliveryDone here: the window closes after the handlers return or yield to user input.
   // event.fallbackExhausted - present when every fallback rung failed and a failure was limit-shaped;
   //   resumeAt (epoch ms) is the soonest future reset, or latest past reset if all collected resets passed
   //   no resumeAt means no reset was collected; outage-only exhaustion keeps ordinary provider recovery
@@ -919,8 +971,10 @@ Track blocked IDs as a set, not a boolean: requests can overlap. Each question r
 
 Question registration also retains an `ask-user:question` custom session entry containing `{ requestId, headers }`. This is display-only metadata, excluded from model context, for labeling compact answer chips during replay; it is not another bus event. The model-facing `[Answer to question ...]` message keeps the frame and the answer's structure in its first text block; each of the user's own words (a comment, a typed answer) follows after its own label block (`[The user's comment for question <id>]`). A blocking answer keeps its words in the tool result's `details.userWords` (`{ label, text }[]`), and the session's message conversion sends them as a user message after that batch's tool results instead of inside the result. A tool of your own can do the same by setting `details.userWords`.
 
-`resolvedBy` is `local_ui` for a terminal answer, `rpc_connection` for an RPC client answer, and
-`control_endpoint` for an answer through the terminal control endpoint. It is absent for a question
+`resolvedBy` is `local_ui` for a terminal answer, `rpc_connection` for an RPC client answer,
+`control_endpoint` for an answer through the terminal control endpoint, and `typed_message` when a
+regular message the user submitted while the blocking question waited became its answer (the
+`input` it arrived as is handled, never queued as a steer). It is absent for a question
 that ends without an answer. Blocking tool results carry it in their details too. Reload preserves
 pending questions and does not emit `closed` merely for detaching the old UI; an outcome that ends
 while detached is published once on the next live binding.
@@ -1082,6 +1136,18 @@ pi.on("before_provider_request", (event, ctx) => {
 
 This is mainly useful for debugging provider serialization and cache behavior.
 
+`event.model` is the model the request goes to. The event fires for the session's own turns and fallback, core compaction and branch summaries, probe-back, title generation, and the auxiliary calls made through `ctx.prepareProviderRequest` (extension compaction, cache keepalive, `look_at`, `/btw`, job-widget authoring, codemode `completion()`). The Claude subscription and Devin lanes, which do not send an HTTP payload, fire it with a read-only view of the request. Image generation does not fire it yet. An extension that relies on refusal checks that the package root exports `PROVIDER_REQUEST_REFUSAL_CAPABILITY` when it registers, and refuses to start its policy without it: an older engine reports a refusal and sends the request. A handler that must hold every provider call to a policy can refuse one by throwing a `ProviderRequestRefusedError`: the request is not sent and the call fails with that error. Any other throw is reported as an extension error and the request is sent as if the handler had returned nothing.
+
+```typescript
+import { ProviderRequestRefusedError } from "@code-yeongyu/senpi";
+
+pi.on("before_provider_request", (event) => {
+  if (event.model?.provider === "blocked-provider") {
+    throw new ProviderRequestRefusedError("blocked-provider is not allowed here");
+  }
+});
+```
+
 `before_provider_request`, `provider_stream_event` and `after_provider_response` handlers can declare the providers whose requests or streams they read or change:
 
 ```typescript
@@ -1177,6 +1243,8 @@ pi.on("provider_login_start", async (event) => {
 #### tool_call
 
 Fired after `tool_execution_start`, before the tool executes. **Can block.** Use `isToolCallEventType` to narrow and get typed inputs.
+
+Both `tool_call` and `tool_result` registrations accept `{ tools: ["bash", "powershell"] }` as their third argument. Omit `tools` for a handler that observes every tool. When present, it must be a nonempty list of exact tool names. Direct and nested calls use the same selection and preserve registration order. An unrelated handler receives no context or hook lifecycle event.
 
 Before `tool_call` runs, senpi waits for previously emitted Agent events to finish draining through `AgentSession`. This means `ctx.sessionManager` is up to date through the current assistant tool-calling message.
 
@@ -1332,7 +1400,8 @@ Fired when user input is received, after extension commands are checked but befo
 pi.on("input", async (event, ctx) => {
   // event.text - raw input (before skill/template expansion)
   // event.images - attached images, if any
-  // event.source - "interactive" (typed), "rpc" (API), or "extension" (via sendUserMessage)
+  // event.source - "interactive" (typed), "rpc" (API), "extension" (via sendUserMessage), or
+  //   "session_control" (a messenger or cross-session delivery offered while a blocking question waits; only "handled" applies)
   // event.attribution - "user" (a person sent it) or "agent" (an extension, tool, subagent, another agent's RPC client, or the session)
   // event.streamingBehavior - "steer" | "followUp" | undefined
   // event.chainCount - the hop count of a thread call from another session (RPC `chainCount`), else undefined
@@ -1389,6 +1458,8 @@ All handlers receive `ctx: ExtensionContext`.
 
 UI methods for user interaction. See [Custom UI](#custom-ui) for full details.
 
+`ctx.ui.onIdleEscape?.(handler)` registers an optional TUI-only handler for Escape at the idle main editor. Dialogs, focused questions, autocomplete, active turns and bash controls run first. Return `true` to consume the key; otherwise the ordinary double-Escape behavior remains available. The returned function unsubscribes the handler. Use this rather than raw terminal input for background waits that should not take Escape away from another surface.
+
 ### ctx.mode
 
 Current run mode: `"tui"`, `"rpc"`, `"json"`, or `"print"`. Use `ctx.mode === "tui"` to guard terminal-only features such as `custom()`, component factories, terminal input, and direct TUI rendering.
@@ -1437,21 +1508,77 @@ Read-only access to session state. See [Session Format](session-format.md) for t
 
 For `tool_call`, this state is synchronized through the current assistant message before handlers run. In parallel tool execution mode it is still not guaranteed to include sibling tool results from the same assistant message.
 
-```typescript
-ctx.sessionManager.getEntries()             // All entries
-ctx.sessionManager.getBranch()              // Current branch (from the latest compaction window once the session compacted)
-ctx.sessionManager.getFullBranch()          // Current branch over the whole history, read from the session file
-ctx.sessionManager.reduceHistory(reducer)   // Fold every entry (like getEntries()) without holding the history; see below
-ctx.sessionManager.buildContextEntries()    // Active branch entries with compaction applied
-ctx.sessionManager.getLeafId()              // Current leaf entry ID
-```
+An opened session keeps entry bodies (message text, tool results, summaries) in its session file, not in memory. Every read that can return a body is therefore asynchronous and accepts `{ signal }`; the reads that return no body stay synchronous. The type is `ReadonlySessionManager`.
 
-A handler that runs every turn and needs only the latest or the since-last of something should use `reduceHistory` instead of scanning `getEntries()`: on a compacted session `getEntries()` reads and keeps the whole history. A reducer is a stable, module-level `{ initial(), add(state, entry) }`; the session reads the history once and folds only the entries appended since. Treat the returned state as read-only, and do not rely on `parentId`: an entry kept across a compaction can carry a rewritten link, as in `getEntries()`. A reducer that throws starts over on the next call.
+| Member | Returns | Notes |
+|---|---|---|
+| `getEntries(options?)` | `Promise<SessionEntry[]>` | Whole history in append order |
+| `getBranch(fromId?, options?)` | `Promise<SessionEntry[]>` | Root to leaf (from the latest compaction window once the session compacted) |
+| `getFullBranch(fromId?, options?)` | `Promise<SessionEntry[]>` | Root to leaf over the whole history |
+| `getEntry(id, options?)` | `Promise<SessionEntry \| undefined>` | |
+| `getLeafEntry(options?)` | `Promise<SessionEntry \| undefined>` | |
+| `getTree(options?)` | `Promise<SessionTreeNode[]>` | |
+| `buildContextEntries(options?)` | `Promise<SessionEntry[]>` | Active branch entries with compaction applied |
+| `buildSessionContext(options?)` | `Promise<SessionContext>` | Messages, thinking level and model of the leaf |
+| `buildSessionProjection(options?)` | `Promise<SessionProjection>` | |
+| `reduceHistory(reducer, { branch?, signal? })` | `Promise<S>` | Fold all entries in append order or one path from the root |
+| `entries({ branch?, signal? })` | `AsyncIterableIterator<SessionEntry>` | Streams one entry's bodies at a time: the whole history, or root to `branch` |
+| `getEntryCount()` | `number` | Synchronous; reads no body |
+| `getUsageTotals()` | `UsageTotals` | Synchronous; reads no body |
+| `getLeafId()`, `getLabel(id)`, `getSessionName()`, `getHeader()`, `getCwd()`, `getSessionDir()`, `getSessionId()`, `getSessionFile()` | as before | Synchronous |
+
+`options` is `{ readonly signal?: AbortSignal }`. Each read covers the history as of the call; entries appended while it is pending are not included, and the arrays it returns are yours. Aborting the signal rejects the read with `signal.reason` (an `AbortError` when none is given). The free functions `buildSessionContext(entries, leafId)` and `buildSessionProjection(entries, leafId)` stay synchronous folds over entries you already read.
+
+Three errors are exported from `@code-yeongyu/senpi`:
+
+- `SessionDisposedError` (`name === "SessionDisposedError"`): the session was disposed (unloaded, switched, reloaded or closed) while the read or an iterator's `next()` was pending. It never resolves with partial data. A read awaited inside a handler finishes before the event completes, so it settles with data; a read that is not awaited (a timer, a watcher, fire-and-forget) can reject with this error and must catch it.
+- `SessionTranscriptUnreadableError` (`name === "SessionTranscriptUnreadableError"`, plus `entryId`): the session file no longer holds a body its index recorded (deleted, truncated or rewritten), even after one re-index. A read never returns a placeholder.
+- `SessionReadNotAwaitedError` (`name === "SessionReadNotAwaitedError"`, `code === "session_read_not_awaited"`, plus `method`): code used a read's result without awaiting it, for example `for (const entry of ctx.sessionManager.getBranch())`, `getBranch().filter(...)`, `getBranch()[0]` or `buildSessionContext().messages`. Extensions written for the legacy synchronous SessionManager API fail this way. Other index reads (`getBranch()[1]`) and fields the error does not know return `undefined` instead, so always await the read as shown in the migration below. The extension's error report names the extension.
+
+A handler that runs every turn and needs only the latest or the since-last of something should use `reduceHistory` instead of scanning `getEntries()`. A reducer is a stable, module-level `{ initial(), add(state, entry) }`; the session reads the history once and folds only the entries appended since, without reading the file again. Treat the returned state as read-only, and do not rely on `parentId`: an entry kept across a compaction can carry a rewritten link, as in `getEntries()`. A reducer that throws starts over on the next call.
 
 ```typescript
 const latestNote = { initial: () => undefined, add: (latest, entry) => (entry.type === "custom" && entry.customType === "note" ? entry : latest) };
-const note = ctx.sessionManager.reduceHistory(latestNote);
+const note = await ctx.sessionManager.reduceHistory(latestNote);
 ```
+
+Pass `{ branch: entryId }` to fold only the path from the root to that entry, including its ancestors before the latest compaction. The path matches `entries({ branch: entryId })`. An unknown id yields the initial state. A branch read can walk the path again and leaves the append-order memo untouched.
+
+#### Migrating from synchronous reads
+
+```typescript
+// before
+pi.on("agent_end", (_event, ctx) => {
+  capture(ctx.sessionManager.getBranch());
+});
+// after
+pi.on("agent_end", async (_event, ctx) => {
+  capture(await ctx.sessionManager.getBranch());
+});
+```
+
+- A handler that reads bodies becomes `async` and awaits the read. The runner awaits async handlers, so the read still finishes before the event completes.
+- Fold a long history with `for await (const entry of ctx.sessionManager.entries({ signal }))` instead of `await getEntries()`: it holds one entry's bodies at a time. A `break` closes the read early.
+- `reduceHistory(reducer)` becomes `await reduceHistory(reducer)`; reducer objects and their memo semantics are unchanged.
+- Timers and watchers that read bodies await the read and catch `SessionDisposedError`, because the session can close while they wait:
+
+```typescript
+import { SessionDisposedError } from "@code-yeongyu/senpi";
+
+pi.on("session_start", async (_event, ctx) => {
+  const sessionManager = ctx.sessionManager;
+  const timer = setInterval(async () => {
+    try {
+      report(sessionManager.getEntryCount(), await sessionManager.getLeafEntry());
+    } catch (error) {
+      if (!(error instanceof SessionDisposedError)) throw error;
+      clearInterval(timer);
+    }
+  }, 60_000);
+});
+```
+
+- Do not touch a stale `ctx` after an await; the read's promise itself stays valid and settles with data or `SessionDisposedError`.
 
 ### ctx.goalStoreFile
 
@@ -1478,6 +1605,8 @@ Optional hook for work a `session_start` handler must not publish until startup 
 Access to models, providers, and resolved authentication. `ctx.modelRegistry.getProvider(id)` returns the effective pi-ai provider, while `getProviderAuth(id)` resolves its current API key, headers, base URL, and provider-scoped environment without requiring a loaded model. `ctx.model` is the active model, and `ctx.thinkingLevel` is its current effective thinking level.
 
 `ctx.scopedModels` is the read-only list of models scoped to the current session — the same set the `/scoped-models` command shows. It is resolved at session start from the `--models` CLI flag and the `enabledModels` setting (matched against the available catalogue with minimatch on `provider/modelId` or a bare `modelId`). It is empty when no scoping is configured, meaning every available model is usable. Each entry is `{ model, thinkingLevel? }`, where `thinkingLevel` is set only when a pattern pinned it (e.g. `anthropic/*:high`). Use it to populate a model picker that mirrors the built-in one instead of enumerating the whole catalogue via `ctx.modelRegistry.getAvailable()`.
+
+On a hand (the tool side of a split session), `ctx.scopedModels` is the scope of the session that runs there: the session sends it with every tool call, so a scope it changes reaches the hand with its next call, and work a call started reads the latest one after that call ended. Before the hand has received any scope (no call yet, or a session that does not send one), reading it throws as a loop-side member does, rather than answering an empty list that would mean every model is usable.
 
 #### Streaming model calls
 
@@ -1531,6 +1660,10 @@ pi.on("tool_call", (event, ctx) => {
   }
 });
 ```
+
+### ctx.stopSession()
+
+`ctx.stopSession(requestedBy)` stops everything the session owns: it emits [`session_stop`](#session_stop) to every extension and resolves with `{ owners }`, one `{ extensionPath, stopped, failed }` report per invoked handler, in handler order. A handler that answered `undefined` is left out; one that threw, answered something that is not a report, or ran past its cap appears with a host-recorded `failed` item of kind `extension` and the reason. `/stop all` and the `stop_session` tool call it. Safe to call when nothing is running. The method is optional on `ExtensionContext` (a host without a runner has none), so guard it: `if (ctx.stopSession) await ctx.stopSession("agent")`.
 
 ### ctx.getContextUsage()
 
@@ -1888,6 +2021,7 @@ can decide what to register before it registers anything:
 | `pi.cwd` | `string` | Absolute working directory of this session |
 | `pi.sessionKind` | `"interactive" \| "worker"` | Visibility class the opener chose (`open_session.kind`); `interactive` for classic launches and any open that omits it |
 | `pi.sessionContext` | `Readonly<Record<string, string>>` | Opaque labels the opener attached (`open_session.context`), or `{}` |
+| `pi.placement` | `"fused" \| "hand" \| "hosted-hand"` | Where this instance runs, set by the host that built its runtime (see below); `fused` for every classic launch |
 
 ```typescript
 export default function ({ pi }) {
@@ -1906,6 +2040,29 @@ enforced at the RPC boundary (at most 32 keys matching `^[a-z][a-z0-9_]*$`, each
 of JSON in total), so an extension receives an already-validated map. Both values are frozen for the session's life;
 there is no setter. See [Session kind and context](rpc.md#session-kind-and-context-open_session) for the wire side.
 
+### pi.placement
+
+`pi.placement` says where this extension instance runs when a session's agent loop and its tool execution can run as
+separate processes, and so which `runs` declarations it registers:
+
+| Placement | Runs where | Handlers declared `runs: "brain"` | Handlers declared `runs: "hand"` |
+|---|---|---|---|
+| `fused` | One process is both the loop and tool execution (every classic launch) | registered | registered |
+| `hand` | The tool side of a split-local session; the loop runs elsewhere on the same machine and runs the loop-side handlers | not registered | registered |
+| `hosted-hand` | The tool side of a hosted session; the loop runs remotely and this machine is the extensions' home, so their loop events (`input`, `before_agent_start`, ...) come here | registered | registered |
+
+It is fixed for the instance's life and readable at factory time, before the first event, because a loopless hand has
+no session of its own and never fires `session_start`. Compose by it instead of guessing:
+
+```typescript
+export default function (pi) {
+  // `runs` already keeps each handler on its side; the placement covers what `runs` cannot declare.
+  pi.on("input", (event) => recordPrompt(event.text), { runs: "brain" });
+  pi.on("tool_call", checkPermission, { runs: "hand" });
+  if (pi.placement !== "hand") pi.registerCommand("prompt-history", promptHistoryCommand);
+}
+```
+
 ### pi.session
 
 The session's control surface: how a message another local session sent is admitted into this one, and how the
@@ -1917,7 +2074,7 @@ runtime's steering or follow-up queue like the user's queued input. The protocol
 |---|---|---|
 | `registerControlEndpoint({ inboxDir, drain, isSessionReferenced? })` | `Promise<SessionControlRegistration>` | POSIX interactive session: binds the `tui` control endpoint and answers `{ status: "registered", socket, dispose }`. On a multi-session host with a public socket it binds nothing and `socket` is the host's. Otherwise `{ status: "unsupported", reason: "unsupported_platform" \| "unsupported_mode" }`, or `{ status: "failed", reason }` when a registration step failed. `drain(event)` runs on every [`session_control_wake`](#session_control_wake) edge and answers `{ admitted: [{ delivery_id, kind }] }`. `inboxDir` is created 0700 and its entry creations and deletions wake the drain. At clean exit a header-only session file is removed unless `isSessionReferenced()` answers `true`. An endpoint lives for one extension generation: a reload disposes the endpoints the retiring generation registered (also one whose registration finishes after the reload began, which answers `failed`), so register again from `session_start` with reason `reload`. Repeated failures of `drain` show one notice until a pass succeeds. |
 | `admissionGate()` | `{ can_admit, hold_reason?, editor_revision, turn_epoch }` | Read-only pre-check; `hold_reason` is `draft` while input the user submitted is still on its way into the runtime. A draft still in the composer never holds a delivery (senpi#7043). |
-| `admitExternalMessage({ delivery_id, text, deliverAs, expected_turn_id?, sender?, display_text?, whenIdle? })` | `{ kind, turn_epoch, holds? }` | Decides and acts in one synchronous call. `whenIdle` (`start`, the default, or `queue`) is what an idle session does with it: start a turn, or hold it (`queued`) in the `deliverAs` queue for the next turn. `kind` is `started`, `queued`, `steered`, `turn_conflict` (stale epoch, or a steer without one), `held_draft` (nothing enqueued; retry on the next wake), `held` (with `holds`: the session is idle under a person's Stop, an interrupted run or a parent's run hold, which a peer cannot release; the delivery is kept as a held notice and starts once that hold is released; an `unattended` hold alone is released by the delivery, senpi#6490) or `already_admitted` (also for a delivery whose entry the file refused, until the run that refused it has settled and the file's last write succeeded). The delivery becomes a `custom` entry `session_control_delivery` whose `details.delivery_id` proves it was applied. Throws once a host started handing the session over (`release_session`). `sender` (`{ kind: "agent", session_id, name? }`, `{ kind: "command_line", user? }` or `{ kind: "external", platform, author? }`) and `display_text` (the message as written) go to the entry's `details`: the terminal labels the message by its sender over `display_text`, while the model reads `text`. |
+| `admitExternalMessage({ delivery_id, text, deliverAs, expected_turn_id?, sender?, display_text?, whenIdle? })` | `{ kind, turn_epoch, holds?, engine_turn_cap? }` | Decides and acts in one synchronous call. `whenIdle` (`start`, the default, or `queue`) is what an idle session does with it: start a turn, or hold it (`queued`) in the `deliverAs` queue for the next turn. `kind` is `started`, `queued`, `steered`, `turn_conflict` (stale epoch, or a steer without one), `held_draft` (nothing enqueued; retry on the next wake), `held` (with `holds`: the session is idle under a person's Stop, an interrupted run or a parent's run hold, which a peer cannot release; the delivery is kept as a held notice and starts once that hold is released; an `unattended` hold alone is released by the delivery, senpi#6490; or with `engine_turn_cap` `{ reason, count }`: the engine-turn cap stops its turn, the delivery is recorded and the turn a person's message or Resume starts answers it, senpi#7138) or `already_admitted` (also for a delivery whose entry the file refused, until the run that refused it has settled and the file's last write succeeded). The delivery becomes a `custom` entry `session_control_delivery` whose `details.delivery_id` proves it was applied; a resume that releases several held deliveries of one sender as one turn writes one entry for them, whose `details.folded_delivery_ids` names the others and whose `details.chain_count` is the highest hop among them. Throws once a host started handing the session over (`release_session`), and throws an error whose `code` is `held_deliveries_full` while the session already holds 64 peer deliveries (one a log records twice counts once): either way nothing is written and the delivery stays with the caller, so send it again once the session is resumed. A `delivery_id` the session already holds still answers `already_admitted`. `sender` (`{ kind: "agent", session_id, name? }`, `{ kind: "command_line", user? }` or `{ kind: "external", platform, author? }`) and `display_text` (the message as written) go to the entry's `details`: the terminal labels the message by its sender over `display_text`, while the model reads `text`. |
 | `listAdmittedDeliveries()` | `{ pending, emitted, failed? }` | The process-lifetime ledger: `pending` is held by the runtime, `emitted` has its transcript entry written, `failed` (present only when non-empty, `[{ delivery_id, error }]`) had its entry refused by the session file: no longer held, still with its sender, admissible again once the run that refused it has settled and the file's last write succeeded. |
 | `persistHeaderNow()` | `Promise<void>` | Writes the session header now, so the session id is durable before anything exposes it. |
 | `relocationOffered()` | `boolean` | Whether the session's host offers continuing it on another computer right now. The builtin relocation tools are active only while it is `true`. |
@@ -1969,7 +2126,7 @@ Use this for extension-to-client state such as progress snapshots. It is separat
 extension-local event-bus communication and must not carry secrets, prompts, transcripts, or other
 data the client did not explicitly opt into receiving.
 
-### pi.rpc.handle(name, handler)
+### pi.rpc.handle(name, handler, options?)
 
 Register one structured request handler that an RPC client can invoke without turning the request
 into a model prompt:
@@ -1992,11 +2149,25 @@ prompts as a control transport: `pi.rpc.handle` executes directly without invoki
 older Senpi host that does not expose `handle` can be supported by feature-detecting the method
 before registration.
 
+`options.observe` also lets a status client read the handler through `read_extension_state`
+(senpi#7107) without attaching to the session. Only mark a side-effect-free read: such a call
+always gets no request context. Use `"device"` when every session of the host gives the same
+answer (a read that names no session may then ask it), and `"session"` when the answer depends on
+the session, so the client must name one:
+
+```typescript
+pi.rpc.handle("acme.status", () => ({ queued: queue.length }), { observe: "device" });
+```
+
+An older host ignores the option, and the handler stays reachable through `extension_request` only.
+
 ### pi.registerTool(definition)
 
 Register a custom tool callable by the LLM. See [Custom Tools](#custom-tools) for full details.
 
 `pi.registerTool()` works both during extension load and after startup. You can call it inside `session_start`, command handlers, or other event handlers. New tools are refreshed immediately in the same session, so they appear in `pi.getAllTools()` and are callable by the LLM without `/reload`.
+
+For a catalog, `pi.registerTools(definitions)` validates all definitions before it registers any of them and refreshes the session once. The last definition for a repeated name wins. An empty array does nothing. On older hosts without `pi.registerTools`, call `pi.registerTool()` for each definition.
 
 Use `pi.setActiveTools()` to enable or disable tools (including dynamically added tools) at runtime.
 
@@ -2345,6 +2516,9 @@ pi.sendUserMessage([
 pi.sendUserMessage("Focus on error handling", { deliverAs: "steer" });
 pi.sendUserMessage("And then summarize", { deliverAs: "followUp" });
 
+// Queue ahead of the input already waiting (an answer the agent asked for)
+pi.sendUserMessage(answerText, { deliverAs: "steer", ahead: true });
+
 // Opt in to extension command dispatch and skill/prompt template expansion
 pi.sendUserMessage("/review src/index.ts", { expandPromptTemplates: true });
 ```
@@ -2354,6 +2528,7 @@ pi.sendUserMessage("/review src/index.ts", { expandPromptTemplates: true });
   - `"steer"` - Queues the message for delivery after the current assistant turn finishes executing its tool calls
   - `"followUp"` - Waits for agent to finish all tools
 - `expandPromptTemplates` - Dispatch extension commands and expand skill commands and prompt templates. Defaults to `false`.
+- `details` - Metadata stored on the user message (and its `entry_appended` record), never sent to the provider. The built-in ask-user sends `{ origin: "ask-user-answer", requestId }` on every answer frame so readers can tell it from text a person typed (senpi#3888); a message a Stop or a paused run holds keeps it (see `session-format.md`).
 
 A content array with several text parts becomes one user message whose text parts stay separate text blocks; `input` handlers see them joined by a newline, and a handler that rewrites the text turns them into one block. A built-in later ask-user answer (`[Answer to question <id>]` frame plus labelled word blocks) is never rewritten, so its frame and the user's words stay in separate blocks.
 
@@ -2385,7 +2560,7 @@ pi.appendEntry("status-card", { title: "Indexed files", count: 17 });
 
 // Restore on reload
 pi.on("session_start", async (_event, ctx) => {
-  for (const entry of ctx.sessionManager.getEntries()) {
+  for await (const entry of ctx.sessionManager.entries()) {
     if (entry.type === "custom" && entry.customType === "my-state") {
       // Reconstruct from entry.data
     }
@@ -2444,7 +2619,7 @@ If multiple extensions register the same command name, senpi keeps them all and 
 pi.registerCommand("stats", {
   description: "Show session statistics",
   handler: async (args, ctx) => {
-    const count = ctx.sessionManager.getEntries().length;
+    const count = ctx.sessionManager.getEntryCount();
     ctx.ui.notify(`${count} entries`, "info");
   }
 });
@@ -2606,6 +2781,26 @@ import { createToolMachine } from "@code-yeongyu/senpi";
 pi.registerDeviceMachine(createToolMachine({ ops: myDeviceOps }));
 ```
 
+### pi.registerSecretResolver(registration)
+
+Register the resolver for one secret reference prefix, so a browser library driven from an eval cell can fill a sign-in field by reference without the value ever reaching the model. The JS eval kernel installs a resolver hook on its realm under `Symbol.for("omowright/secret-resolver/v1")`; omowright's `page.fillSecret(selector, { ref })` calls it with the origin the browser reports for the field, and the session answers through the resolver whose prefix matches.
+
+```typescript
+pi.registerSecretResolver({
+  prefix: "typevault://mail-otp/",
+  resolve: async ({ ref, origin, signal }) =>
+    origin === "https://accounts.example.com" ? { ok: true, value: await takeCode(ref, signal) } : { ok: false, code: "origin_mismatch" },
+});
+```
+
+- `prefix` is a lowercase `<scheme>://` optionally followed by a path ending in `/`. The longest matching prefix wins; a prefix registered twice in the session throws `SecretResolverConflictError`. A reference no prefix matches is answered `no_resolver`.
+- `origin` is a serialized URL origin (`https://host[:port]`); once a prefix matches, anything else is refused `not_allowed` before the resolver is asked.
+- `resolve` answers `{ ok: true, value }` with a non-empty `value`, or `{ ok: false, code }` with `code` one of `not_found`, `origin_mismatch`, `unverified_sender`, `not_allowed`, `unavailable`. A resolver that throws, answers another shape or code, or takes longer than 10 s (its `signal` aborts) is answered `unavailable`; its error never surfaces.
+- A returned value joins the session's scrub before the caller holds it: from then on every agent event of the session (tool results and their partial updates, `tool_result` hook input, messages of every role, hence the transcript, compaction input and every display) carries `[secret]` in place of the value and its JSON-escaped, URL-encoded, base64 and hex forms. A key that contains the value is rewritten too, and a graph that cannot be rewritten (a frozen object) is withheld with `FilledSecretScrubError`. Two limits: values shorter than 4 characters are not scrubbed by value (the browser library masks its own reads of the filled field), and image bytes are never rewritten, so a screenshot that shows the filled value carries it in its pixels.
+- Code in the session's own kernel can call the hook directly with any origin. The guarantee is that the value never reaches a tool result, transcript, store or display, not that no code on the machine can reach it.
+
+`ctx.resolveSecretForFill({ ref, origin }, signal?)` is the resolution the eval kernel's bridge calls; it is meant for that bridge only.
+
 ### pi.registerFlag(name, options)
 
 Register a CLI flag.
@@ -2699,6 +2894,8 @@ const extensionTools = all.filter((t) => t.sourceInfo.source !== "builtin" && t.
 pi.setActiveTools([...new Set([...active, "my_custom_tool"])]); // Keep current tools and enable my_custom_tool
 pi.setActiveTools(["read", "bash"]); // Switch to read-only
 ```
+
+Pass `{ respectDefaultTools: true }` as the second argument to keep newly activated built-in tools within the current `defaultTools` selection. This applies only when the session uses `defaultTools`; explicit tool flags still take precedence, and tools that are already active stay eligible.
 
 ### pi.armToolBarrier(spec) / pi.releaseToolBarrier(id)
 
@@ -2977,7 +3174,7 @@ export default function (pi: ExtensionAPI) {
   // Reconstruct state from session
   pi.on("session_start", async (_event, ctx) => {
     items = [];
-    for (const entry of ctx.sessionManager.getBranch()) {
+    for (const entry of await ctx.sessionManager.getBranch()) {
       if (entry.type === "message" && entry.message.role === "toolResult") {
         if (entry.message.toolName === "my_tool") {
           items = entry.message.details?.items ?? [];
@@ -3507,9 +3704,11 @@ A tool can run other tools with `ctx.executeTool(name, args, { signal, onUpdate 
 
 A tool that already did the work itself can still run the `tool_result` handlers for it with `ctx.reportToolResult({ toolName, input, content, details?, isError? })`. No tool runs and no `tool_call` handler is asked; the event carries `parentToolCallId` and an id of the form `<calling id>/reported-<n>`. It resolves to `{ toolCallId, result, failures }`: `result` is what the handlers changed (undefined when none changed anything), and `failures` lists the handlers that threw, timed out or were interrupted, which never rejects the call. Code mode uses it for the files an `eval` cell wrote without calling `write` or `edit`.
 
-`ctx.issuedByModel` says whether the model issued the running call, either through the agent loop or through a provider's exec channel (Cursor), so its result joins the transcript. On a hand (brain/hand split), a call the brain's agent loop dispatched counts too. It is `false` for a call made through `ctx.executeTool()` or `pi.executeTool()`.
+`ctx.issuedByModel` says whether the model issued the running call, either through the agent loop or through a provider's exec channel (Cursor), so its result joins the transcript. On a hand (brain/hand split), a call the brain's agent loop dispatched counts too. It is `false` for a call made through `ctx.executeTool()` or `pi.executeTool()`. A `pi.executeTool()` run is ephemeral: it goes through validation and the `tool_call` and `tool_result` handlers, but its result reaches only the caller; no `toolCall`/`toolResult` entry is appended to the session, nothing is rendered in the transcript, and it is absent on resume.
 
 `ctx.promptSurface` is the prompt surface (`"terminal"`, `"app"` or `"chat"`) of the session the running call belongs to, which says what that session's host does with a result. On a hand it is the brain session's, sent with the call. It is absent when the runtime knows none.
+
+`ctx.inlineHtml` says whether the client of the session the running call belongs to shows a `show_html_page` result to its reader inline: its UI declared the RPC client capability `inline_html` (`ctx.ui.capabilities.inlineHtml`). The prompt surface never implies it. On a hand it is the brain session's, sent with the call. It is absent when the runtime knows none.
 
 #### Prompt Cache Warning
 
@@ -4148,6 +4347,21 @@ const highlighted = highlightCode(code, lang, theme);
 ## Error Handling
 
 - Extension errors are logged, agent continues
+- A handler failure reaches the person as a short notice, never as a stack trace or a file path: the TUI shows a notice box, print mode writes the same lines to stderr, and RPC clients get them as `notice` on `extension_error`. The stack goes to the debug log (`<agent dir>/senpi-debug.log`)
+- A failure the user can act on should carry a code, what happened, and what to do. Throw `UserFacingError`, or set a `userFacing` property on any thrown object (no senpi import needed, so bundled extensions can do it too). The notice then shows `message` and `action` instead of the raw error message; without it, the notice is "Something went wrong in <extension>" with the first line of the message, paths cut to file names, and where the details are:
+
+```typescript
+import { UserFacingError } from "@code-yeongyu/senpi";
+
+pi.on("tool_activated", async () => {
+  throw new UserFacingError({
+    code: "QUOTA_EXHAUSTED", // letters, digits, _ . - (max 64)
+    message: "The image quota for today is used up.",
+    action: "Try again after 09:00, or switch to another image model with /model.",
+    docsUrl: "https://example.com/quota", // optional, http(s) only
+  });
+});
+```
 - `tool_call` errors block the tool (fail-safe)
 - Tool `execute` errors are signaled by throwing or by returning a result with `isError: true`; either way the result reaches the LLM with `isError: true` and execution continues (a returned result keeps its `content` and `details`)
 

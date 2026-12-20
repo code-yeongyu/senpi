@@ -11,7 +11,7 @@ export interface RuntimeManifest {
 	readonly externals: readonly string[];
 }
 
-export class RuntimeSnapshotLayoutError extends Error {
+class RuntimeSnapshotLayoutError extends Error {
 	readonly packageName: string;
 
 	constructor(packageName: string) {
@@ -34,16 +34,20 @@ function moduleDirectoriesFrom(dir: string): string[] {
 	}
 }
 
-function packageRootFrom(dir: string, packageName: string): string | undefined {
-	for (const modules of moduleDirectoriesFrom(dir)) {
-		const root = join(modules, packageName);
-		if (existsSync(join(root, "package.json"))) return realpathSync(root);
+function findPackage(modules: readonly string[], packageName: string): string | undefined {
+	for (const directory of modules) {
+		const root = join(directory, packageName);
+		if (existsSync(join(root, "package.json"))) return root;
 	}
 	return undefined;
 }
 
-function dependencyNames(packageDir: string): string[] {
-	const manifest: unknown = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
+function packageRootFrom(modules: readonly string[], packageName: string): string | undefined {
+	const root = findPackage(modules, packageName);
+	return root === undefined ? undefined : realpathSync(root);
+}
+
+function dependencyNames(manifest: unknown): string[] {
 	if (typeof manifest !== "object" || manifest === null) return [];
 	const names = new Set<string>();
 	for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
@@ -53,16 +57,36 @@ function dependencyNames(packageDir: string): string[] {
 	return [...names];
 }
 
-function closureNames(packageDir: string, extra: readonly string[]): Set<string> {
+interface InstalledPackage {
+	readonly manifest: unknown;
+	readonly dependencies: ReadonlyMap<string, string | undefined>;
+}
+
+/** Resolve each package from its own directory. The same name can refer to different versions. */
+function readPackage(dir: string, search?: readonly string[]): InstalledPackage {
+	const manifest: unknown = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+	const dependencies = new Map<string, string | undefined>();
+	const names = dependencyNames(manifest);
+	if (names.length > 0) {
+		const modules = search ?? moduleDirectoriesFrom(dir);
+		for (const name of names) dependencies.set(name, packageRootFrom(modules, name));
+	}
+	return { manifest, dependencies };
+}
+
+function closureNames(
+	self: string,
+	extra: readonly string[],
+	installed: (dir: string) => InstalledPackage,
+): Set<string> {
 	const names = new Set(extra);
 	const visited = new Set<string>();
-	const pending = [realpathSync(packageDir)];
+	const pending = [self];
 	for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
 		if (visited.has(dir)) continue;
 		visited.add(dir);
-		for (const name of dependencyNames(dir)) {
+		for (const [name, root] of installed(dir).dependencies) {
 			names.add(name);
-			const root = packageRootFrom(dir, name);
 			if (root !== undefined && !visited.has(root)) pending.push(root);
 		}
 	}
@@ -76,17 +100,32 @@ function closureNames(packageDir: string, extra: readonly string[]): Set<string>
  * nearest copy, nested or hoisted); a package that needs another copy of a name gets it nested
  * under itself. Returns the snapshot path of each placed package and the install copy it holds.
  */
-function planModules(
+function planSnapshot(
 	packageDir: string,
 	snapshotRoot: string,
 	externals: readonly string[],
 	files: FilePairs,
 ): Map<string, string> {
 	const self = realpathSync(packageDir);
+	// Share discovery, filtering and placement only within this synchronous plan. Manifest-only
+	// externals can bring in additional packages that weren't reachable during discovery.
+	const modules = moduleDirectoriesFrom(packageDir);
+	const packages = new Map<string, InstalledPackage>();
+	const installed = (dir: string): InstalledPackage => {
+		let pkg = packages.get(dir);
+		if (!pkg) {
+			pkg = readPackage(dir, dir === packageDir ? modules : undefined);
+			packages.set(dir, pkg);
+		}
+		return pkg;
+	};
+	const root = installed(self);
+	planPackageRoot(self, snapshotRoot, files, root.manifest);
 	const placed = new Map<string, string>();
 	const pending: { readonly installDir: string; readonly snapshotDir: string }[] = [];
 	const place = (installDir: string, snapshotDir: string): void => {
-		planTree(installDir, snapshotDir, files, true, new Set(), dependencyFileExclusions(installDir));
+		const excluded = dependencyFileExclusions(installDir, installed(installDir).manifest);
+		planTree(installDir, snapshotDir, files, true, new Set(), excluded);
 		placed.set(snapshotDir, installDir);
 		pending.push({ installDir, snapshotDir });
 	};
@@ -99,13 +138,16 @@ function planModules(
 			if (dir === snapshotRoot || dirname(dir) === dir) return undefined;
 		}
 	};
-	for (const name of closureNames(packageDir, externals)) {
-		const source = packageRootFrom(packageDir, name);
+	// Top-level placement follows the path used to enter the install, which may be a symlink.
+	for (const name of closureNames(self, externals, installed)) {
+		const source =
+			packageDir === self && root.dependencies.has(name)
+				? root.dependencies.get(name)
+				: packageRootFrom(modules, name);
 		if (source !== undefined && source !== self) place(source, join(snapshotRoot, "node_modules", name));
 	}
 	for (let next = pending.shift(); next !== undefined; next = pending.shift()) {
-		for (const name of dependencyNames(next.installDir)) {
-			const expected = packageRootFrom(next.installDir, name);
+		for (const [name, expected] of installed(next.installDir).dependencies) {
 			if (expected === undefined || expected === self) continue;
 			if (resolvePlaced(next.snapshotDir, name) !== expected) {
 				place(expected, join(next.snapshotDir, "node_modules", name));
@@ -122,12 +164,13 @@ function verifyExternals(
 	externals: readonly string[],
 	placed: ReadonlyMap<string, string>,
 ): void {
+	// The asynchronous copy may have raced a reinstall. Observe both trees again.
+	const installModules = moduleDirectoriesFrom(packageDir);
+	const snapshotModules = moduleDirectoriesFrom(snapshotBundleDir);
 	for (const name of externals) {
-		const expected = packageRootFrom(packageDir, name);
+		const expected = packageRootFrom(installModules, name);
 		if (expected === undefined) continue;
-		const found = moduleDirectoriesFrom(snapshotBundleDir)
-			.map((modules) => join(modules, name))
-			.find((root) => existsSync(join(root, "package.json")));
+		const found = findPackage(snapshotModules, name);
 		if (found === undefined || placed.get(found) !== expected) throw new RuntimeSnapshotLayoutError(name);
 	}
 }
@@ -149,8 +192,7 @@ export async function materializeRuntimeSnapshot(
 	rmSync(staging, { recursive: true, force: true });
 	try {
 		const files: FilePairs = [];
-		planPackageRoot(packageDir, staging, files);
-		const placed = planModules(packageDir, staging, manifest.externals, files);
+		const placed = planSnapshot(packageDir, staging, manifest.externals, files);
 		await copyFiles(files, copier);
 		verifyExternals(packageDir, join(staging, "dist", "bundle", "chunks"), manifest.externals, placed);
 		const marker: RuntimeSnapshotMarker = { buildId: manifest.buildId, installPackageDir: realpathSync(packageDir) };

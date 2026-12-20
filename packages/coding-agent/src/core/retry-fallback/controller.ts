@@ -1,7 +1,7 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { type Api, clampThinkingLevel, type Model } from "@earendil-works/pi-ai";
 import { fastSiblingOption } from "../fast-model-pair.ts";
-import { firstUsableCandidate, type UsableCandidate } from "./candidates.ts";
+import { type CandidateFilters, firstUsableCandidate, type UsableCandidate } from "./candidates.ts";
 import {
 	baseSelector,
 	canonicalizeFallbackChains,
@@ -24,6 +24,7 @@ import type {
 import { releaseOnCredentialChange, releaseOnLimitReset } from "./credential-recovery.ts";
 import type { AccountLimits } from "../subscription-limits/limit-store.ts";
 import { pinAfterSwitch } from "./pin.ts";
+import type { FallbackRevertPolicy } from "./settings.ts";
 import { isPureNetworkTransient } from "./transient-network.ts";
 import { type UsageLimitScopeProbe, UnusableEntries } from "./unusable.ts";
 import { type UsageLimitScope, usageLimitScope } from "./usage-limit.ts";
@@ -39,6 +40,11 @@ export class RetryFallbackController {
 	private heldForNetworkBlip = false;
 	// The model a network blip just failed on: none of its rungs is tried in that walk (senpi#3344).
 	private blipModel: string | undefined;
+	/** Bases that failed on a pure network blip this turn; the blip leaves no hold to clear, so none of them has "recovered". */
+	private readonly turnBlips = new Set<string>();
+	// The model a configuration error just failed on: none of its rungs is tried in that walk, rescans included
+	// (senpi#8557). Another thinking level of a model the route does not serve fails the same way.
+	private configFailedModel: string | undefined;
 	// Entries this session itself saw fail out of a chain: only these (or an entry spent for everyone)
 	// may move the session off its model at a turn boundary (senpi#3467).
 	private readonly ownFailures = new Set<string>();
@@ -61,7 +67,7 @@ export class RetryFallbackController {
 	constructor(deps: RetryFallbackControllerDeps) {
 		this.deps = deps;
 		this.probes = new CircuitProbes(deps.circuits);
-		this.unusable = new UnusableEntries(deps.cooldowns);
+		this.unusable = new UnusableEntries(deps.cooldowns, deps.registry);
 	}
 
 	get activeState(): Readonly<ActiveFallbackState> | undefined {
@@ -70,6 +76,11 @@ export class RetryFallbackController {
 
 	get exhaustedChainKey(): string | undefined {
 		return this.lastExhaustedChainKey;
+	}
+
+	/** A usage limit ended a turn on a model no chain governs: an operator must hear it, not only a debug line (senpi#8758). */
+	noteUnavailable(selector: string): void {
+		this.deps.logger.warn("no_fallback_for_limit", { selector });
 	}
 
 	/** The weekly-limit family hold on `model`, while it lasts (senpi#5596). */
@@ -94,6 +105,16 @@ export class RetryFallbackController {
 		return this.unusable.accountError(provider);
 	}
 
+	/** Whether `model`'s account, or the upstream serving it, is held by a usage limit or billing failure. */
+	isSpent(model: Pick<Model<Api>, "provider" | "id">): boolean {
+		return this.unusable.isSpent(model);
+	}
+
+	/** The failure text of the hold that rules `model` out, if one does. */
+	spentError(model: Pick<Model<Api>, "provider" | "id">): string | undefined {
+		return this.unusable.spentError(model);
+	}
+
 	accountResetAt(provider: string): number | undefined {
 		return this.unusable.accountResetAt(provider);
 	}
@@ -112,6 +133,7 @@ export class RetryFallbackController {
 
 	resetTurn(): void {
 		this.triedSelectors.clear();
+		this.turnBlips.clear();
 		this.refusedProviders.clear();
 		this.refusals.length = 0;
 		this.lastExhaustedChainKey = undefined;
@@ -142,6 +164,22 @@ export class RetryFallbackController {
 	}
 
 	/**
+	 * Whether a model configuration error may hop: only with `retry.modelConfigFallback` on, and only onto a rung that
+	 * is another provider or another model id. The same model at another thinking level would fail the same way, so
+	 * this scans with the exclusion `tryFallback({ modelConfig: true })` applies to its whole walk.
+	 */
+	canHopModelConfigFailure(refusedProvider?: string): boolean {
+		const current = this.deps.getCurrentSelector();
+		if (!this.deps.getSettings().modelConfigFallback || !current) return false;
+		this.configFailedModel = formatSelector(current.model);
+		try {
+			return this.nextCandidate(false, false, refusedProvider) !== undefined;
+		} finally {
+			this.configFailedModel = undefined;
+		}
+	}
+
+	/**
 	 * Whether a chain exists for the current model at all, regardless of whether
 	 * a candidate is usable right now. `canTryFallback()` answers the latter and
 	 * goes false on cooldown or exhaustion, so it cannot tell a UI "you never
@@ -162,10 +200,12 @@ export class RetryFallbackController {
 	}
 
 	/**
-	 * Revert to the chain's original model at a turn boundary. Fires for unpinned
-	 * state under the cooldown-expiry policy once the original selector is no longer
-	 * suppressed and is still usable; pinned state and the "never" policy hold the
-	 * fallback model. One exception outranks both the cooldown and the policy: a
+	 * Revert to the chain's original model at a boundary. Under the default `turn` policy a
+	 * fallback ends with its turn: every turn boundary returns to the original whatever its
+	 * cooldown or hold, and a continuation inside the turn keeps the fallback (senpi#7989).
+	 * The staying policies: `cooldown-expiry` reverts unpinned state once the original selector
+	 * is no longer suppressed and is still usable; pinned state and `never` hold the fallback
+	 * model. One exception outranks both the cooldown and the policy: a
 	 * fallback that is itself known unusable (billing or an account limit) while the
 	 * original is not is never where the session rests (senpi#2376). An original that is
 	 * itself still held (an account usage limit with the reset it named, which can outlast
@@ -173,10 +213,8 @@ export class RetryFallbackController {
 	 * At a turn boundary, a changed credential on the original's provider first releases
 	 * its billing pin and parks (senpi#4099).
 	 */
-	async maybeRestorePrimary(
-		revertPolicy: "cooldown-expiry" | "never",
-		boundary: "turn" | "continuation" = "turn",
-	): Promise<boolean> {
+	async maybeRestorePrimary(boundary: "turn" | "continuation" = "turn"): Promise<boolean> {
+		const revertPolicy = this.deps.getSettings().revertPolicy;
 		const heldForNetworkBlip = this.heldForNetworkBlip && boundary === "continuation";
 		if (boundary === "turn") this.heldForNetworkBlip = false;
 		const state = this.state;
@@ -185,6 +223,10 @@ export class RetryFallbackController {
 		const selector = parseFallbackSelector(state.originalSelector, this.deps.registry);
 		const model = selector && this.deps.registry.find(selector.provider, selector.id);
 		if (!model) return false;
+		if (revertPolicy === "turn") {
+			if (boundary !== "turn" || !this.deps.isAuthAvailable(model.provider)) return false;
+			return await this.revertTo(model, state, current, false);
+		}
 		if (boundary === "turn") await releaseOnCredentialChange(state, model, this.deps, this.unusable);
 		releaseOnLimitReset(state, model, this.deps, this.unusable);
 		if (state.pinned || !this.deps.isAuthAvailable(model.provider)) return false;
@@ -194,6 +236,15 @@ export class RetryFallbackController {
 			(heldForNetworkBlip || this.unusable.isUnusable(model) || !this.originalRecovered(state, revertPolicy))
 		)
 			return false;
+		return await this.revertTo(model, state, current, stranded);
+	}
+
+	private async revertTo(
+		model: Model<Api>,
+		state: ActiveFallbackState,
+		current: { model: Model<Api>; thinkingLevel?: ThinkingLevel },
+		stranded: boolean,
+	): Promise<true> {
 		// User override wins: only restore the original thinking level when the
 		// current level still equals the level the fallback switch applied. A manual
 		// setThinkingLevel clears lastAppliedThinkingLevel (see noteManualThinkingLevel).
@@ -211,7 +262,7 @@ export class RetryFallbackController {
 		return true;
 	}
 
-	private originalRecovered(state: ActiveFallbackState, revertPolicy: "cooldown-expiry" | "never"): boolean {
+	private originalRecovered(state: ActiveFallbackState, revertPolicy: FallbackRevertPolicy): boolean {
 		if (revertPolicy !== "cooldown-expiry") return false;
 		const originalSelector = state.originalSelector;
 		// The original rung may be parked by its own hard error while the model as a whole is not.
@@ -238,30 +289,6 @@ export class RetryFallbackController {
 		if (this.state) this.state.lastAppliedThinkingLevel = undefined;
 	}
 
-	/**
-	 * A senpi-owned compaction successfully rewrote the conversation context, the
-	 * one safe moment to re-attempt a refusal-pinned fallback's original model:
-	 * the refusal assumption ("the same context refuses again") no longer holds.
-	 * Refusal contributions clear; billing contributions never release - retrying
-	 * the same account never recovers it. Returns true only when the overall pin
-	 * transitioned true -> false, i.e. the caller may now restore the primary via
-	 * the existing maybeRestorePrimary gate.
-	 */
-	notifyCompactionApplied(): boolean {
-		const state = this.state;
-		if (!state) return false;
-		state.pinnedByRefusal = false;
-		const wasPinned = state.pinned;
-		state.pinned = state.pinnedByBilling;
-		if (!wasPinned || state.pinned) return false;
-		this.deps.logger.info("refusal_pin_released", {
-			chainKey: state.chainKey,
-			originalSelector: state.originalSelector,
-			trigger: "compaction",
-		});
-		return true;
-	}
-
 	/** A user-driven model change abandons the fallback window entirely. */
 	clearForManualModelChange(model: Model<Api>): void {
 		if (this.state) {
@@ -284,7 +311,10 @@ export class RetryFallbackController {
 		this.unusable.clearProvider(provider, this.deps.registry.getAll());
 	}
 
-	/** A response this session got from `selector` succeeded: the entry serves it again (senpi#3467). */
+	/**
+	 * A response this session got from `selector` succeeded: the entry serves it again (senpi#3467),
+	 * and the usage-limit holds that response disproves are released (senpi#4577).
+	 */
 	noteServed(selector: string): void {
 		this.ownFailures.delete(selector);
 		this.probes.accept(selector);
@@ -324,14 +354,15 @@ export class RetryFallbackController {
 	 * for everyone, move to the next closed entry without spending a request on it. A
 	 * sibling's bare failure or Retry-After never moves this session (senpi#3467). With no
 	 * closed entry left the current one stays and probes, so the chain never refuses a
-	 * turn; a half-open current entry is claimed for this session.
+	 * turn; a half-open current entry is claimed for this session. Under the `turn` policy
+	 * a turn always starts on the chosen model, so the skip never moves it (senpi#7989).
 	 */
 	async rerouteAroundOpenCircuit(): Promise<boolean> {
 		const current = this.deps.getCurrentSelector();
 		if (!this.deps.circuits || !current) return false;
 		const currentBase = formatSelector(current.model);
 		// A half-open entry is still claimed as this session's single probe whoever opened it.
-		if (this.probes.admit(currentBase) !== "open") return false;
+		if (this.probes.admit(currentBase) !== "open" || this.deps.getSettings().revertPolicy === "turn") return false;
 		// Another session's bare failure says this entry was slow for that session, not that it is
 		// down for this one: a session that never failed on it keeps its model and finds out itself.
 		if (!this.ownFailures.has(currentBase) && !this.probes.isExhausted(currentBase)) return false;
@@ -344,17 +375,20 @@ export class RetryFallbackController {
 
 	async tryFallback(
 		reason: FallbackReason,
-		failure: { errorMessage?: string; retryAfterMs?: number; refusedProvider?: string },
+		failure: { errorMessage?: string; retryAfterMs?: number; refusedProvider?: string; modelConfig?: boolean },
 		failureObserved = true,
 	): Promise<boolean> {
 		if (failure.refusedProvider !== undefined) this.refusedProviders.add(failure.refusedProvider);
 		const current = this.deps.getCurrentSelector();
 		const blip = reason === "transient" && isPureNetworkTransient(failure.errorMessage);
 		this.blipModel = blip && current ? formatSelector(current.model) : undefined;
+		if (this.blipModel) this.turnBlips.add(this.blipModel);
+		this.configFailedModel = failure.modelConfig && current ? formatSelector(current.model) : undefined;
 		try {
 			return await this.walkFallback(reason, failure, failureObserved);
 		} finally {
 			this.blipModel = undefined;
+			this.configFailedModel = undefined;
 		}
 	}
 
@@ -375,7 +409,9 @@ export class RetryFallbackController {
 		if (failureObserved && current) this.emitScopeProbe(this.unusable.note(current.model, failure));
 		// A weekly limit that named no family held only the failing family (senpi#5596): report it as that model's
 		// limit, so the switch never claims the account's other models were skipped.
-		const scopeOfText = usageLimitScope(failure.errorMessage);
+		const scopeOfText = current
+			? this.unusable.scope(current.model, failure.errorMessage)
+			: usageLimitScope(failure.errorMessage);
 		const limit =
 			scopeOfText === "account" &&
 			current &&
@@ -440,17 +476,36 @@ export class RetryFallbackController {
 		reason: FallbackReason,
 		limit?: UsageLimitScope,
 	): Promise<void> {
+		const prior = this.state;
+		const holdPrimary = prior?.pinned === true || this.deps.getSettings().revertPolicy === "never";
+		if (
+			prior &&
+			!holdPrimary &&
+			baseSelector(candidate.selector) === prior.originalSelector &&
+			(candidate.selector.thinkingLevel === undefined ||
+				candidate.selector.thinkingLevel === prior.originalThinkingLevel)
+		) {
+			this.probes.admit(baseSelector(candidate.selector));
+			await this.revertTo(
+				candidate.model,
+				prior,
+				current,
+				this.unusable.isUnusable(current.model) && !this.unusable.isUnusable(candidate.model),
+			);
+			this.triedSelectors.add(rungSelector(candidate.selector));
+			return;
+		}
 		const thinking = this.selectThinking(candidate.selector, candidate.model, current.thinkingLevel);
 		this.probes.admit(baseSelector(candidate.selector));
 		await this.switchOrRelease(candidate.model, thinking, "fallback");
 		this.triedSelectors.add(rungSelector(candidate.selector));
 		const from = formatSelector(current.model);
 		const to = formatSelector(candidate.model);
-		const prior = this.state;
 		const recoveryRevision = prior
 			? prior.recoveryRevision
 			: await this.deps.recoveryRevision?.(current.model.provider);
-		const pin = pinAfterSwitch(prior, { from, fromProvider: current.model.provider, reason, limit });
+		const revertPolicy = this.deps.getSettings().revertPolicy;
+		const pin = pinAfterSwitch(prior, { from, fromProvider: current.model.provider, reason, limit, revertPolicy });
 		// A new billing pin from a usage limit lasts until the reset the limit stated, when it named one (senpi#4085).
 		const pinnedUntil =
 			pin.pinnedByBilling && prior?.pinnedByBilling !== true
@@ -464,9 +519,11 @@ export class RetryFallbackController {
 			...pin,
 			...(pinnedUntil === undefined ? {} : { pinnedUntil }),
 		};
-		const scope = limit === undefined ? {} : { limit };
-		this.deps.logger.info("fallback_applied", { from, to, chainKey: candidate.chainKey, reason, ...scope });
-		this.deps.emit({ type: "retry_fallback_applied", from, to, chainKey: candidate.chainKey, reason, ...scope });
+		const scope = revertPolicy === "turn" ? "turn" : "session";
+		const limited = limit === undefined ? {} : { limit };
+		const applied = { from, to, chainKey: candidate.chainKey, reason, scope, ...limited } as const;
+		this.deps.logger.info("fallback_applied", applied);
+		this.deps.emit({ type: "retry_fallback_applied", ...applied });
 	}
 
 	/**
@@ -503,17 +560,44 @@ export class RetryFallbackController {
 			if (logDecision) this.deps.logger.debug("no_chain", { selector: formatSelector(current.model) });
 			return undefined;
 		}
-		const candidate = firstUsableCandidate(entries, current, {
+		const state = this.state;
+		const holdPrimary = state?.pinned === true || this.deps.getSettings().revertPolicy === "never";
+		const original = state && parseFallbackSelector(state.originalSelector, this.deps.registry);
+		const originalRung = original && rungSelector({ ...original, thinkingLevel: state?.originalThinkingLevel });
+		const filters: CandidateFilters = {
 			registry: this.deps.registry,
 			tried: this.triedSelectors,
 			isSuppressed: (base) => this.deps.cooldowns.isSuppressed(base),
 			isAuthAvailable: (provider) => this.deps.isAuthAvailable(provider),
 			isCircuitOpen: (base) => this.deps.circuits?.isOpen(base) ?? false,
-			isProviderSpent: (provider) => this.unusable.isProviderSpent(provider),
+			isSpent: (selector) => this.unusable.isSpent(selector),
 			isProviderRefused: (provider) => provider === refusedProvider || this.refusedProviders.has(provider),
-			isModelSkipped: (base) => base === this.blipModel,
+			skippedModel: (base) =>
+				base === this.configFailedModel ? "model-config" : base === this.blipModel ? "network-blip" : undefined,
 			skip: (raw, skipReason) => this.skip(raw, skipReason),
-		});
+		};
+		let candidate = firstUsableCandidate(entries, current, filters);
+		// Only the original head may wrap, once per turn, and only once it has
+		// actually recovered: its circuit closed (or free for this session to
+		// claim as the half-open probe) and no session cooldown still holding it
+		// (Retry-After, a usage-limit reset window). A circuit still open does not
+		// wrap and never becomes an all-open probe; pins, deliberate "never"
+		// selections and spent heads never wrap (senpi#3302 review).
+		if (!candidate && state && !holdPrimary) {
+			const model = original && this.deps.registry.find(original.provider, original.id);
+			if (model && !this.unusable.isUnusable(model)) {
+				candidate = firstUsableCandidate([originalRung ?? state.originalSelector], current, {
+					...filters,
+					// An open circuit suppresses instead of probing: the breaker's own
+					// probe schedule, not this wrap, re-opens the road to that head.
+					// A head that blipped earlier this turn shows no recovery; wrapping
+					// to it would skip the outage backoff (senpi#3709).
+					isSuppressed: (base) =>
+						filters.isSuppressed(base) || this.probes.isOpen(base) || this.turnBlips.has(base),
+					isCircuitOpen: () => false,
+				});
+			}
+		}
 		if (candidate) {
 			if (reserve) this.triedSelectors.add(rungSelector(candidate.selector));
 			return { chainKey, ...candidate };

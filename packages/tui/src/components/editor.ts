@@ -254,6 +254,25 @@ interface EditorSnapshot {
 	attachmentState?: unknown;
 }
 
+/**
+ * Detached copy of an undo snapshot, equal to `structuredClone` for this shape: the lines, the registry maps and
+ * the id list hold only primitives, so copying their containers detaches them, and the owner's opaque attachment
+ * payload is still deep-cloned.
+ */
+function cloneEditorSnapshot(snapshot: EditorSnapshot): EditorSnapshot {
+	const { state, pasteState, imageState } = snapshot;
+	return {
+		state: { lines: state.lines.slice(), cursorLine: state.cursorLine, cursorCol: state.cursorCol },
+		pasteState: {
+			pastes: new Map(pasteState.pastes),
+			markers: pasteState.markers && new Map(pasteState.markers),
+			pasteCounter: pasteState.pasteCounter,
+		},
+		imageState: { ids: imageState.ids.slice(), imageCounter: imageState.imageCounter },
+		attachmentState: structuredClone(snapshot.attachmentState),
+	};
+}
+
 interface LayoutLine {
 	text: string;
 	hasCursor: boolean;
@@ -435,7 +454,7 @@ export class Editor implements Component, Focusable {
 	private snappedFromCursorCol: number | null = null;
 
 	// Undo support
-	private undoStack = new UndoStack<EditorSnapshot>();
+	private undoStack = new UndoStack<EditorSnapshot>(cloneEditorSnapshot);
 	private wrappedLineCache: CachedWrappedLine[] = [];
 
 	public onSubmit?: (text: string, details?: EditorSubmitDetails) => void;
@@ -964,6 +983,14 @@ export class Editor implements Component, Focusable {
 		if (kb.matches(data, "tui.editor.undo")) {
 			this.undo();
 			return;
+		}
+
+		if (
+			kb.matches(data, "tui.select.confirm") &&
+			this.autocompleteState === "regular" &&
+			this.isCursorPastAnyToken()
+		) {
+			this.cancelAutocomplete();
 		}
 
 		// Handle autocomplete mode
@@ -1601,9 +1628,19 @@ export class Editor implements Component, Focusable {
 					this.tryTriggerAutocomplete();
 				}
 			}
+		} else if (isWhitespaceChar(char) && this.isUnquotedPathPicker()) {
+			// The space ends the path; re-querying would find an empty token and list the working directory.
+			this.cancelAutocomplete();
 		} else {
 			this.updateAutocomplete();
 		}
+	}
+
+	/** An unquoted @ mention or a Tab path list; quoted paths may contain spaces. */
+	private isUnquotedPathPicker(): boolean {
+		const prefix = this.autocompletePrefix;
+		if (prefix.startsWith('"') || prefix.startsWith('@"')) return false;
+		return prefix.startsWith("@") || this.autocompleteState === "force";
 	}
 
 	private handlePaste(pastedText: string): void {
@@ -2724,7 +2761,9 @@ export class Editor implements Component, Focusable {
 
 		this.autocompleteAbort = undefined;
 
-		if (!suggestions || !Array.isArray(suggestions.items) || suggestions.items.length === 0) {
+		const unaskedListing =
+			!options.force && !options.explicitTab && suggestions?.prefix === "" && this.isCursorPastAnyToken();
+		if (!suggestions || !Array.isArray(suggestions.items) || suggestions.items.length === 0 || unaskedListing) {
 			this.cancelAutocomplete();
 			this.tui.requestRender();
 			return;
@@ -2854,6 +2893,16 @@ export class Editor implements Component, Focusable {
 
 	public isShowingAutocomplete(): boolean {
 		return this.autocompleteState !== null;
+	}
+
+	/**
+	 * True when the text before the cursor ends in whitespace outside a slash command: no token is left to complete. A
+	 * list typing opened (an `@`, `#` or `$` trigger) is then refreshed into an empty-prefix working-directory listing
+	 * nobody asked for, and Enter there means send, never pick (senpi#5249). Tab-opened lists are `force` and keep it.
+	 */
+	private isCursorPastAnyToken(): boolean {
+		const before = (this.state.lines[this.state.cursorLine] || "").slice(0, this.state.cursorCol);
+		return /\s$/u.test(before) && !this.isInSlashCommandContext(before);
 	}
 
 	private updateAutocomplete(): void {
