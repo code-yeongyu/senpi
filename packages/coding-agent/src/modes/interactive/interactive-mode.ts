@@ -10437,16 +10437,11 @@ export class InteractiveMode {
 	): Promise<void> {
 		// A replacement recorded by another login path must not be reported as this one's.
 		this.session.modelRegistry.authStorage.takeReplacement(providerId);
-		await this.session.modelRuntime.login(
-			providerId,
-			method,
-			{
-				signal: dialog.signal,
-				prompt: (prompt) => this.showAuthPrompt(dialog, prompt),
-				notify: (event) => this.notifyAuthDialog(dialog, event),
-			},
-			{ getDeviceId: () => this.settingsManager.getOrCreateDeviceId() },
-		);
+		await this.session.modelRuntime.login(providerId, method, {
+			signal: dialog.signal,
+			prompt: (prompt) => this.showAuthPrompt(dialog, prompt),
+			notify: (event) => this.notifyAuthDialog(dialog, event),
+		});
 		// A login of the other kind replaced the stored one: say where it went (senpi#3448).
 		const replacement = this.session.modelRegistry.authStorage.takeReplacement(providerId);
 		if (replacement) this.showWarning(describeCredentialReplacement(providerId, replacement));

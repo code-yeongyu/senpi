@@ -57,7 +57,8 @@ export async function runSessionWorker(options: {
 }): Promise<void> {
 	const context = BACKGROUND_CONTEXT;
 	const { cwd } = options;
-	const modelRuntime = await ModelRuntime.create();
+	const settings = SettingsManager.create(cwd);
+	const modelRuntime = await ModelRuntime.create({ settingsManager: settings });
 	const { model, thinkingLevel } = await findInitialModel({ scopedModels: [], isContinuing: false, modelRuntime });
 	if (!model) throw new Error("No model available. Configure credentials with `pi` first.");
 
@@ -80,10 +81,7 @@ export async function runSessionWorker(options: {
 	const connection = parentConnection();
 	const peer = createPeer(connection);
 
-	const settings = SettingsManager.create(cwd);
-	const models = new ModelsService(modelRuntime, (event) => peer.emit(Models, event), {
-		getDeviceId: () => settings.getOrCreateDeviceId(),
-	});
+	const models = new ModelsService(modelRuntime, (event) => peer.emit(Models, event));
 	const laneService = new LaneService({
 		lane,
 		models: modelRuntime,

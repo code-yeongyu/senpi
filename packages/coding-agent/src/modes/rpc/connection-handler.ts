@@ -1370,9 +1370,6 @@ export function createRpcConnectionHandler(
 				},
 				signal: controller.signal,
 			};
-			// Sign in with ChatGPT names the host it signs in: both logins carry this installation's device id,
-			// as the TUI's does (senpi#7127).
-			const getDeviceId = () => session.settingsManager.getOrCreateDeviceId();
 			if (slotId !== undefined) {
 				const reauthorize = selectedOAuthAccount(authStorage, provider, slotId);
 				await session.modelRuntime.login(
@@ -1407,10 +1404,12 @@ export function createRpcConnectionHandler(
 							}
 						},
 					},
-					{ reauthorize, reauthorizeSlot: slotId, getDeviceId },
+					{ reauthorize, reauthorizeSlot: slotId },
 				);
 				emitProviderAccountsChanged(provider);
 			} else {
+				// Fresh logins bypass ModelRuntime so extension-registered OAuth providers still resolve here.
+				const getDeviceId = () => session.settingsManager.getOrCreateDeviceId();
 				await authStorage.login(provider as OAuthProviderId, callbacks, { getDeviceId, appName: APP_NAME });
 			}
 			session.modelRegistry.refresh();

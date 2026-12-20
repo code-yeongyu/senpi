@@ -1538,11 +1538,18 @@ export class ModelRuntime implements Models {
 		return this.enqueueCredentialOperation(providerId, signal, async () => {
 			const store = this.credentials.backingStore;
 			const before = await store.read(providerId, { signal });
+			const settingsManager = this.settingsManager;
 			const credential = await this.models.login(
 				providerId,
 				type,
 				{ ...interaction, signal },
-				{ ...options, appName: options?.appName ?? APP_NAME },
+				{
+					...options,
+					appName: options?.appName ?? APP_NAME,
+					...(options?.getDeviceId === undefined && settingsManager !== undefined
+						? { getDeviceId: () => settingsManager.getOrCreateDeviceId() }
+						: {}),
+				},
 			);
 			if (this.poolStatePath !== undefined) {
 				const { retireLoginSlotHealth } = await import("./credential-pool/login-health.ts");
