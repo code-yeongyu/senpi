@@ -1,3 +1,21 @@
+## 2026-12-20 - TypeScript 7.1 toolchain refresh
+
+### What changed
+
+- `package.json`: upgraded the stable TypeScript compiler from 7.0.2 to 7.1.2, refreshed `knip` to the latest age-eligible 6.56.2 and `oxc-parser` to 0.163.0; retained the verified latest `@typescript/native` alias target `@typescript/native-preview@7.0.0-dev.20260707.2`.
+
+### Why
+
+- Keep the root compiler and static-analysis toolchain on the latest TypeScript 7.1-compatible releases while preserving the native-preview bin alias required by the repository's tsgo checks.
+
+### Why an extension could not handle it
+
+- Package-manager resolution and compiler selection happen before extensions load.
+
+### Expected merge conflict zones
+
+- HIGH: root `package.json` development dependency pins and generated lockfiles.
+
 # changes — senpi-monorepo root
 
 ## 2026-12-19 - Restore offline binary builds (senpi#9023)

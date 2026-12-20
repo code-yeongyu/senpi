@@ -16,7 +16,7 @@ bun test --check  /  bun build --check   # no tests run / nothing is written on 
 ```
 
 - **`bun check` runs the package.json `check` script when one exists** (senpi, omo and the desktop repo all have one), and `bun fmt` likewise runs a `fmt` script. Measured on 1.4.4: `bun check` in such a project printed the script's output and exited 0 with a type error present. `--no-script` reaches the builtin.
-- Port of typescript-go: same errors, same codes, same positions as `tsc` 7.0.2 (51,210/51,210 conformance baselines; 0 mismatches across 72 misconfigured OSS repos). A difference from `tsc` is a Bun bug.
+- Port of typescript-go: same errors, same codes, same positions as `tsc` 7.1.2 (51,210/51,210 conformance baselines; 0 mismatches across 72 misconfigured OSS repos). A difference from `tsc` is a Bun bug.
 - Type-check only: no emit, no `.d.ts`, no language server — LSP diagnostics still come from the editor's TypeScript.
 - Any compiler option works as a flag and overrides tsconfig: `bun check --noUncheckedIndexedAccess`.
 
