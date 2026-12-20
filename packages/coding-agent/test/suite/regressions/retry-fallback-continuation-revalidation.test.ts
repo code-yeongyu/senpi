@@ -145,5 +145,24 @@ describe("retry fallback continuation revalidation", () => {
 		expect(harness.session.getFollowUpMessages()).toEqual(["retain queued fallback continuation"]);
 		expect(harness.session.agent.hasQueuedMessages()).toBe(true);
 		expect(harness.faux.state.callCount).toBe(1);
+
+		// senpi#9233: a rejected admission ends this retry without spending the next turn's budget.
+		await harness.session.waitForSettledSessionWork();
+		expect.soft(harness.session.retryAttempt).toBe(0);
+		expect.soft(harness.session.retryWait).toBeUndefined();
+		expect
+			.soft(harness.eventsOfType("auto_retry_end"))
+			.toEqual([{ type: "auto_retry_end", success: false, attempt: 1, finalError: revalidationError.message }]);
+
+		revalidate.mockRestore();
+		harness.session.clearQueue();
+		harness.settingsManager.applyOverrides({ retry: { maxRetries: 1, fallbackChains: {} } });
+		harness.setResponses([
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
+			fauxAssistantMessage("recovered"),
+		]);
+		await harness.session.prompt("new turn");
+		expect(harness.eventsOfType("auto_retry_start").map((event) => event.attempt)).toEqual([1, 1]);
+		expect(harness.eventsOfType("auto_retry_end").map((event) => event.success)).toEqual([false, true]);
 	});
 });
