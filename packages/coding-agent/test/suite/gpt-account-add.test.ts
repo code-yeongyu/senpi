@@ -86,9 +86,7 @@ describe("/gpt-account add", () => {
 			const provider = chatgptSubscriptionProvider();
 			const settingsManager = SettingsManager.create(dir, dir);
 			const deviceId = settingsManager.getOrCreateDeviceId();
-			const login = vi.fn<OAuthAuth["login"]>(async (_interaction, options) => {
-				expect(options?.reauthorize).toEqual(selected);
-				expect(options?.getDeviceId?.()).toBe(deviceId);
+			const login = vi.fn<OAuthAuth["login"]>(async () => {
 				if (reject) throw new Error("ChatGPT reauthorization returned a different account");
 				return { ...selected, access: "synthetic-new" };
 			});
@@ -108,6 +106,10 @@ describe("/gpt-account add", () => {
 			const loginIdBefore = storage.get(provider.id)?.loginId;
 			await registeredGptCommand().handler("reauthorize default", ctx);
 			expect(login).toHaveBeenCalledOnce();
+			// senpi#9090: the command catches provider errors, so assert outside the callback.
+			const options = login.mock.calls[0]?.[1];
+			expect(options?.getDeviceId?.()).toBe(deviceId);
+			expect(options?.reauthorize).toEqual(selected);
 			expect(projectSlot(storage.get(provider.id), "default")).toMatchObject({
 				access: reject ? selected.access : "synthetic-new",
 			});
@@ -131,8 +133,7 @@ describe("/gpt-account add", () => {
 	it("passes the installation device id through the real add command", async () => {
 		const settingsManager = SettingsManager.create(dir, dir);
 		const deviceId = settingsManager.getOrCreateDeviceId();
-		const login = vi.fn<OAuthAuth["login"]>(async (_interaction, options) => {
-			expect(options?.getDeviceId?.()).toBe(deviceId);
+		const login = vi.fn<OAuthAuth["login"]>(async () => {
 			return {
 				type: "oauth",
 				route: "siwc",
@@ -162,6 +163,7 @@ describe("/gpt-account add", () => {
 		await registeredGptCommand().handler("add", ctx);
 
 		expect(login).toHaveBeenCalledOnce();
+		expect(login.mock.calls[0]?.[1]?.getDeviceId?.()).toBe(deviceId);
 		expect(notices.some((notice) => notice.type === "error")).toBe(false);
 		expect(notices.at(-1)).toMatchObject({
 			message: "ChatGPT Subscription OAuth account added.",
