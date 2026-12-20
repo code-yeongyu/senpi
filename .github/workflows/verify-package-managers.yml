@@ -15,12 +15,12 @@ concurrency:
   group: verify-package-managers
   cancel-in-progress: false
 
-# Runners (senpi#7894): InstaBox for this repository's own runs, GitHub-hosted Ubuntu for a fork pull request; Windows
+# Runners (senpi#9084): routine work runs on GitHub-hosted Ubuntu for every run, fork pull requests included; Windows
 # and macOS rows keep their own label (scripts/workflow-runner-policy.test.mjs).
 jobs:
   verify:
     name: npm, bun and pnpm install + build
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - name: Checkout

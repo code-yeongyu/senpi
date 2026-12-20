@@ -50,12 +50,12 @@ concurrency:
   group: session-worker-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Runners (senpi#7894): InstaBox for this repository's own runs, GitHub-hosted Ubuntu for a fork pull request; Windows
+# Runners (senpi#9084): routine work runs on GitHub-hosted Ubuntu for every run, fork pull requests included; Windows
 # and macOS rows keep their own label (scripts/workflow-runner-policy.test.mjs).
 jobs:
   platform-scope:
     name: Platform scope
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -83,7 +83,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.platform-scope.outputs.full == 'true' && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || matrix.os == 'macos-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) || matrix.os == 'windows-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) || matrix.os == 'windows-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7

@@ -8,11 +8,11 @@ on:
 permissions:
   contents: read
 
-# Runners (senpi#7894): InstaBox for this repository's own runs, GitHub-hosted Ubuntu for a fork pull request; Windows
+# Runners (senpi#9084): routine work runs on GitHub-hosted Ubuntu for every run, fork pull requests included; Windows
 # and macOS rows keep their own label (scripts/workflow-runner-policy.test.mjs).
 jobs:
   audit:
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-medium' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     # 30-39 s over its last 8 runs; npm audit queries the registry, so the cap leaves room for a slow one.
     timeout-minutes: 10
     steps:

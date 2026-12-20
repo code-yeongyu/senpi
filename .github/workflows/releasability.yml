@@ -11,12 +11,12 @@ env:
 permissions:
   contents: read
 
-# Runners (senpi#7894): InstaBox for this repository's own runs, GitHub-hosted Ubuntu for a fork pull request; Windows
+# Runners (senpi#9084): routine work runs on GitHub-hosted Ubuntu for every run, fork pull requests included; Windows
 # and macOS rows keep their own label (scripts/workflow-runner-policy.test.mjs).
 jobs:
   check-main:
     name: Check (main, no autofix)
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -60,7 +60,7 @@ jobs:
 
   model-catalog-regen:
     name: Model catalog regeneration
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     # Regen, the static checks, a workspace build and the ai + coding-agent suites run in one job so
     # every step sees the same regenerated catalog (a second regen could differ).
     timeout-minutes: 120
@@ -180,7 +180,7 @@ jobs:
 
   local-release-coherence:
     name: Local release coherence
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-medium' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -220,7 +220,7 @@ jobs:
   # unusable on anthropic-subscription. Nightly and advisory, so a new SDK never reds a PR base.
   claude-sdk-currency:
     name: Claude Agent SDK currency
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Checkout
@@ -238,7 +238,7 @@ jobs:
     name: Report failure
     needs: [check-main, model-catalog-regen, local-release-coherence, claude-sdk-currency]
     if: failure() && github.event_name == 'schedule'
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       issues: write
