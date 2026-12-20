@@ -15,6 +15,7 @@ import type { SessionContextOverlay } from "./session-context-patch.ts";
 import type { PublishedSessionContext } from "./session-status.ts";
 import type { SessionWorkerClient } from "./session-worker-client.ts";
 import type { SessionTelemetryState } from "./session-router-telemetry.ts";
+import type { SessionSpawnInventory } from "./session-spawn-inventory.ts";
 
 /** The immutable flags selected when a routing session is opened. */
 export interface RpcSessionLaunchProfile extends AgentSessionLaunchProfile {
@@ -40,6 +41,8 @@ export interface RpcSessionEntry {
 	worker?: SessionWorkerClient;
 	/** The in-process session's ordered acceptance lane, present only while the compact-updates flag is on. */
 	acceptance?: SessionAcceptanceLane;
+	/** Per-session subprocess inventory; never shared across openings or host generations. */
+	spawns?: SessionSpawnInventory;
 	/** Visibility class chosen by the open, frozen for the entry's life. */
 	readonly kind: SessionKind;
 	/** Frozen opaque labels the open attached; `{}` when it attached none. */

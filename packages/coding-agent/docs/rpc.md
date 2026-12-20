@@ -1770,6 +1770,39 @@ with large arguments and replies carried by acknowledged references). Both runti
 (`placement:offload`) and in the host process under `in-process`. A job worker cannot start worker threads of its
 own (`tool_child_nested_worker_refused`), so no launch escapes the barrier that way.
 
+### Session subprocesses (`session_spawns_v1`)
+
+On a shared socket host with both session and tool runtimes set to `in-process`, an attached client can send
+`list_session_spawns { sessionId, watch? }`. Use the routing handle returned by `open_session`. A delegated
+connection needs `device_admin`; `observe` alone is not enough. The host refuses an unattached connection
+(`session_not_attached`) even when the migration switch allows other unattached reads. Check `get_protocol_info`
+for `session_spawns_v1` first. A worker, a tool child or a stdio host does not offer this inventory.
+A session still routed to a predecessor generation returns `session_spawns_unsupported`. With `RpcClient`,
+register `onEvent` before calling `listSessionSpawns({ watch: true })` on the attached client.
+
+The response's `data` contains `hostInstanceId`, `hostGeneration` (a decimal string), `durableSessionId`,
+`streamId` (one opening of that session), `seq`, `active`, `exited`, `omittedActive` and `omittedExited`.
+`active` lists up to 256 outstanding launches in launch order. `exited` keeps the last 64 releases in release
+order. The omission counts tell you how many more rows are active or have already fallen out of history.
+Each row has `spawnId` (unique within this stream), `pid` and `attestation`. Only `"verified"` adds the kernel
+identity `startedAtMs`, `bootId` (nullable), `hostPid` and `hostStartedAtMs`. A new launch is `"pending"`;
+if the host cannot record its identity, it becomes `"unavailable"`. Neither a PID nor an inventory entry
+authorizes a signal.
+
+`watch: true` also subscribes this attachment to `session_spawn` records. They carry the four identity
+fields and `seq` above, plus `sessionId`, `phase` and `spawn` (one row). `launched` adds a pending row,
+`identified` updates its attestation, and `exited` moves it out of `active`. For a short command, identification
+can finish **after** exit: update the matching exited row, never put it back into `active`. Start at the
+snapshot's `seq`, apply later records in order and request a fresh snapshot on a gap. Do not combine streams
+or match launches by PID. Omit `watch` to leave delivery unchanged, or pass `false` to stop it. Losing the
+grant, releasing the last hold, disconnecting or replacing the session ends the watch. Attach again and take
+a new snapshot after a reconnect. A retained session keeps its inventory while detached, not its watches.
+
+This reports direct children that use the host's session spawn attestation, including the built-in local
+`bash` command. It does not enumerate descendants, arbitrary extension processes or earlier host generations.
+`exited` means that the launch owner released its receipt, not that every descendant has stopped. An empty
+snapshot is not proof that a session can safely be restarted. No command text, environment or output is sent.
+
 ### Session presence (headless engine)
 
 A headless host built with a presence binding (no CLI flag selects one yet; every other host is unchanged) adds

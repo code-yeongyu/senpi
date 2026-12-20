@@ -69,6 +69,7 @@ import type {
 	RpcProviderAccount,
 	RpcResponse,
 	RpcSessionModelEntry,
+	RpcSessionSpawnSnapshot,
 	RpcSessionState,
 	RpcSlashCommand,
 	RpcUnloadAnswer,
@@ -644,6 +645,20 @@ export class RpcClient {
 	async listSessions(options?: { observe?: boolean; include_workers?: boolean }): Promise<ListedSession[]> {
 		const response = await this.send({ type: "list_sessions", ...options }, false);
 		return this.getData<{ sessions: ListedSession[] }>(response).sessions;
+	}
+
+	/** Direct launches of this attachment. Subscribe to `session_spawn` via onEvent before requesting a watch. */
+	async listSessionSpawns(options?: { watch?: boolean }): Promise<RpcSessionSpawnSnapshot> {
+		const sessionId = this.sessionId;
+		if (!sessionId) {
+			throw new RpcCommandError("list_session_spawns needs an attached session", RPC_ERROR_SESSION_NOT_ATTACHED, {
+				reason: "this client has no attached session",
+				action: "attach with openSession first",
+			});
+		}
+		return this.getData<RpcSessionSpawnSnapshot>(
+			await this.send({ type: "list_session_spawns", sessionId, watch: options?.watch }, false),
+		);
 	}
 
 	/**
@@ -1476,6 +1491,7 @@ export class RpcClient {
 					event.type === "session_released" ||
 					event.type === "session_archived_changed" ||
 					event.type === "session_settled_changed" ||
+					event.type === "session_spawn" ||
 					event.type === "queued" ||
 					event.type === "socket_closing" ||
 					event.type === "message_tool_arguments_reset"

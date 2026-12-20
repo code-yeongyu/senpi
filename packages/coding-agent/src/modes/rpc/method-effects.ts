@@ -18,6 +18,7 @@ export const RPC_METHOD_EFFECT = {
 	get_protocol_info: "read",
 	get_subscription_limits: "read",
 	list_sessions: "read",
+	list_session_spawns: "read",
 	list_hands: "read",
 	get_state: "read",
 	get_snapshot: "read",

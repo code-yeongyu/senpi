@@ -43,6 +43,7 @@ export {
 export class RpcSessionRegistry {
 	readonly supportsCompact: (profile?: RpcSessionLaunchProfile) => boolean;
 	readonly supportsParkClaim = true;
+	readonly supportsSessionSpawns: boolean;
 	private readonly entries = new Map<string, RpcSessionEntry>();
 	private readonly reservations = new Set<string>();
 	private readonly pendingClaims: PendingClaims = new Map();
@@ -78,6 +79,7 @@ export class RpcSessionRegistry {
 							options.createRuntime({ ...runtimeOptions, mcpRegistry: options.mcpRegistry }),
 					};
 		this.supportsCompact = options.createRuntime.supportsCompact ?? (() => false);
+		this.supportsSessionSpawns = options.workerIsolate !== true;
 		this.now = options.now ?? Date.now;
 		this.closeGraceMs = options.closeGraceMs ?? 10_000;
 		this.teardownHost = {

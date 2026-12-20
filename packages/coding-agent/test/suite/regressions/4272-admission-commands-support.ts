@@ -133,6 +133,7 @@ export const admissionCommands = [
 	"detach_connection",
 	"get_subscription_limits",
 	"list_sessions",
+	"list_session_spawns",
 	"find_session",
 	"retire_session",
 	"list_hands",

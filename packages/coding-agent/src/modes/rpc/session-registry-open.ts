@@ -34,6 +34,7 @@ import {
 	type RpcSessionRegistryOptions,
 } from "./session-registry-types.ts";
 import { releaseWithinGrace, type SessionTeardownHost } from "./session-teardown.ts";
+import { SessionSpawnInventory } from "./session-spawn-inventory.ts";
 export interface RegistryOpenPort {
 	readonly entries: Map<string, RpcSessionEntry>;
 	readonly reservations: Set<string>;
@@ -165,6 +166,7 @@ export async function openRegistrySession(
 				assertDurableIdAvailable(host.entries.values(), durableSessionId, entry);
 			entry.durableSessionId = durableSessionId;
 		}
+		if (host.options.workerIsolate !== true) entry.spawns = new SessionSpawnInventory(entry, durableSessionId);
 		entry.runtime = await runWithProviderScope(entry.scope, () =>
 			createAgentSessionRuntime(host.options.createRuntime, {
 				cwd: manager.getCwd(),
@@ -206,6 +208,7 @@ export async function openRegistrySession(
 			// The original construction error remains the externally visible cause.
 		} finally {
 			try {
+				entry.spawns?.retire();
 				await entry.scope.close?.();
 			} finally {
 				host.entries.delete(handle);

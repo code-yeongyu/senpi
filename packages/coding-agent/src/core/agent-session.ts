@@ -16097,7 +16097,7 @@ export class AgentSession {
 					redactSecretsInOutput: this.settingsManager.getBashRedactSecretsInOutput(),
 					// The user's own command: no kill guard runtime layer, which judges only agent commands (senpi#5349).
 					// Operations an extension returns from `user_bash` keep receiving no env, as before this guard existed.
-					...(options?.operations === undefined ? { env: getUserShellEnv() } : {}),
+					...(options?.operations === undefined ? { env: getUserShellEnv(), sessionId: this.sessionId } : {}),
 				},
 			);
 
