@@ -149,9 +149,9 @@ test("mixed changes select MCP reconnect for service, lease and startup owners",
   });
 });
 
-// #9221: retry prediction, fallback selection and idle precedence have different owners.
+// #9221, #9237: prediction, fallback selection, visible waits and idle precedence have different owners.
 test("mixed changes select lifecycle retry without losing queue admission", () => {
-  const paths = ["agent-session", "retry-fallback/controller", "session-lifecycle-reducer"].map(
+  const paths = ["agent-session", "retry-fallback/controller", "retry-wait", "session-lifecycle-reducer"].map(
     (name) => `packages/coding-agent/src/core/${name}.ts`,
   );
   assert.deepEqual(reviewOwners(paths), {

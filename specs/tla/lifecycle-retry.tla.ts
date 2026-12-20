@@ -1,12 +1,15 @@
 // One prompt with no queued input, three short hints, then a fourth 429 (#8459).
-// No manual switch, primary restoration or competing prompt. Once scheduled,
-// the second admission check succeeds; the fallback response is terminal.
+// No manual switch, primary restoration or competing prompt. The final admission
+// check can reject a scheduled retry. A dispatched fallback response is terminal.
 type Candidate = "none" | "same" | "other"
 let phase = "request"
 let active = true
 let calls = 1
 let retries = 0
 let waits = 0
+let waiting = false
+let pendingResponse = false
+let rejected = false
 let attempt = 0
 let schedules = 0
 let interruption = "none"
@@ -38,6 +41,7 @@ function failedAttempt(child: boolean) {
 // auto_retry_start opens an abortable wait even when the switch delay is zero (#9230).
 function startWait() {
   waits++
+  waiting = true
   phase = "backoff"
 }
 
@@ -78,11 +82,17 @@ export function decide() {
   publish()
 }
 
+function stopWait() {
+  attempt = 0
+  waiting = false
+  pendingResponse = false
+  phase = "settled"
+}
+
 export function cancel() {
   if (phase !== "backoff") return
   interruption = "cancelled"
-  attempt = 0
-  phase = "settled"
+  stopWait()
 }
 
 export function elapsed() {
@@ -95,16 +105,27 @@ export function revalidate(blocked: boolean) {
   // A required compaction can still refuse the current context window.
   if (blocked) {
     interruption = "blocked"
-    attempt = 0
-    phase = "settled"
+    stopWait()
     return
   }
   schedules++
+  // Only this scheduled request may use the failed response for virtual routing.
+  pendingResponse = true
   phase = "scheduled"
+}
+
+// A scheduled continuation can still fail before agent_start (#9233).
+export function rejectAdmission() {
+  if (phase !== "scheduled") return
+  stopWait()
+  rejected = true
 }
 
 export function dispatch() {
   if (phase !== "scheduled") return
+  // agent_start clears the wait and prepareRequest consumes the failed response.
+  waiting = false
+  pendingResponse = false
   calls++
   if (parked) {
     successor = true
@@ -145,9 +166,12 @@ export const settledRunHasNoPhantomRetry = () => active || (!continuationQueued 
 export const terminalCause = () => active || children || (successor && cause === "clean") || (state === "failed" && cause === "provider-error")
 export const preserveChildren = () => active || !children || state === "waiting_children"
 export const interruptedWaitStops = () => interruption === "none" || (ended() && schedules === calls - 1 && waits === calls)
-export const scheduleBeforeDispatch = () => calls === 1 + schedules - (phase === "scheduled" ? 1 : 0)
+export const rejectionStopsDispatch = () => !rejected || (ended() && schedules === calls && !successor)
+export const scheduleBeforeDispatch = () => calls === 1 + schedules - (phase === "scheduled" || rejected ? 1 : 0)
 export const waitBeforeSchedule = () => waits === schedules + (phase === "backoff" || phase === "revalidate" || interruption !== "none" ? 1 : 0)
 export const retryBudget = () => attempt === (ended() ? 0 : parked ? 1 : waits)
+export const visibleWait = () => waiting === (phase === "backoff" || phase === "revalidate" || phase === "scheduled")
+export const responseOwnedBySchedule = () => pendingResponse === (phase === "scheduled")
 export const boundedAttempts = () => retries <= 3 && waits <= 4 && calls === 1 + retries + (successor ? 1 : 0)
 export const noSameModelAfterPark = () => !parked || candidate === "other" || (ended() && !successor && waits === 3)
 export const compactionBeforeFallback = () => !parked || summary
