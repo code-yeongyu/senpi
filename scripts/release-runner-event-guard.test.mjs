@@ -117,21 +117,24 @@ describe("release runner and event guard", () => {
 		}
 	});
 
-	// senpi#7894: every run of this repository (Release, Build Binaries, its own push or dispatch, a same-repository pull
-	// request) builds the Linux prebuilds on InstaBox; macOS and Windows rows keep their own runner.
-	it("routes the Linux native prebuilds of every trusted run to InstaBox", () => {
+	// senpi#9084: only a release path (Release or Build Binaries calling it, never on a pull request event) builds the Linux
+	// prebuilds on InstaBox; its own push, dispatch and every pull request use GitHub-hosted Ubuntu, and macOS and Windows
+	// rows keep their own runner.
+	it("routes the Linux native prebuilds to InstaBox only on a release path", () => {
+		const releaseCallers = new Set([release.name, workflow("build-binaries.yml").name]);
 		const targets = JSON.parse(readFileSync(new URL("./native-prebuild-targets.json", import.meta.url), "utf8"));
 		const callers = [release.name, workflow("build-binaries.yml").name, native.name];
 		for (const [label, context] of Object.entries(RUNNER_CONTEXTS)) {
 			const trusted = label !== "fork pull request";
 			for (const caller of callers) {
 				const github = { ...context, workflow: caller };
+				const onRelease = trusted && releaseCallers.has(caller) && context.event_name !== "pull_request";
 				for (const [name, job] of Object.entries(native.jobs)) {
 					if (name === "build") continue;
-					assert.equal(runnerFor(job, { github }), trusted ? "instabox-small" : "ubuntu-latest", `${name} ${label} ${caller}`);
+					assert.equal(runnerFor(job, { github }), onRelease ? "instabox-small" : "ubuntu-latest", `${name} ${label} ${caller}`);
 				}
 				for (const matrix of targets) {
-					const expected = !trusted ? "ubuntu-latest" : matrix.node_platform === "linux" ? "instabox-large" : matrix.runner;
+					const expected = !trusted ? "ubuntu-latest" : matrix.node_platform !== "linux" ? matrix.runner : onRelease ? "instabox-large" : "ubuntu-latest";
 					assert.equal(runnerFor(native.jobs.build, { github, matrix }), expected, `${matrix.artifact} ${label} ${caller}`);
 				}
 			}
