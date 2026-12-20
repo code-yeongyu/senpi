@@ -3442,8 +3442,8 @@ export abstract class TuiBase extends Container {
 			chmodDiagnosticLogBestEffort(logPath);
 		};
 
-		// First render - just output everything without clearing (assumes clean screen)
-		if (this.previousLines.length === 0 && !widthChanged && !heightChanged) {
+		// An empty frame still commits its size. Only an unpainted screen has zero dimensions.
+		if (this.previousWidth === 0 && this.previousHeight === 0) {
 			logRedraw("first render");
 			fullRender(false);
 			return;
