@@ -3967,7 +3967,7 @@ export abstract class TuiBase extends Container {
 		} else {
 			// Clamp cursor position to valid range
 			const targetRow = Math.max(0, Math.min(cursorPos.row, totalLines - 1));
-			const targetCol = Math.max(0, cursorPos.col);
+			const targetCol = Math.max(0, Math.min(cursorPos.col, this.terminal.columns - 1));
 
 			// Move cursor from current position to target
 			const rowDelta = targetRow - this.hardwareCursorRow;
