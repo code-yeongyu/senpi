@@ -6,11 +6,10 @@
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import type { UsageReading } from "./usage-endpoints.ts";
 import type { LimitWindow } from "./limit-windows.ts";
 
-export interface CachedReading {
-	readonly windows: readonly LimitWindow[];
-	readonly plan?: string;
+export interface CachedReading extends UsageReading {
 	readonly error?: string;
 	/** When the provider answered (or refused). */
 	readonly updatedAt: number;
@@ -156,6 +155,7 @@ function sanitize(value: unknown): UsageCacheFile {
 			nextAt,
 			...(plan === undefined ? {} : { plan }),
 			...(error === undefined ? {} : { error }),
+			...(reading?.codexPlanAllowed === true ? { codexPlanAllowed: true as const } : {}),
 			...(reading?.pending === true ? { pending: true as const } : {}),
 		};
 	}
