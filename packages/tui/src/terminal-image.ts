@@ -10,6 +10,8 @@ import {
 	type TerminalCapabilities,
 } from "./terminal-capabilities.ts";
 import { sanitizeTerminalLabel, shortenImagePath } from "./terminal-text.ts";
+import { decideTmuxImageCapability, parseTmuxKittyTerminalOverride } from "./tmux-image-capability.ts";
+import { probeTmuxImageState } from "./tmux-image-probe.ts";
 import { isOldWindowsWezTerm, WEZTERM_WINDOWS_IMAGES_HINT } from "./wezterm-windows-images.ts";
 
 export type { ImageProtocol, TerminalCapabilities } from "./terminal-capabilities.ts";
@@ -42,7 +44,20 @@ export interface ImageRenderOptions {
 	moveCursor?: boolean;
 }
 
-let cachedCapabilities: TerminalCapabilities | null = null;
+const cachedCapabilities: {
+	regularScreens: number;
+	detected?: TerminalCapabilities;
+	explicit?: TerminalCapabilities;
+} = { regularScreens: 0 };
+
+/** Tool renderers also consult capabilities outside a frame, while building their image components. */
+export function activateRegularImages(): () => void {
+	if (++cachedCapabilities.regularScreens === 1) cachedCapabilities.detected = undefined;
+	return () => {
+		if (--cachedCapabilities.regularScreens === 0) cachedCapabilities.detected = undefined;
+	};
+}
+
 let capabilityOverrides: Partial<TerminalCapabilities> = {};
 // Answer of the TUI's Kitty graphics probe, recorded once per process. It
 // outlives cachedCapabilities because focus events reset that cache and
@@ -76,7 +91,10 @@ function probeTmuxHyperlinks(): boolean {
 	}
 }
 
-function detectCapabilitiesFromEnvironment(tmuxForwardsHyperlink: () => boolean): TerminalCapabilities {
+function detectCapabilitiesFromEnvironment(
+	tmuxForwardsHyperlink: () => boolean,
+	allowPlaceholders: boolean,
+): TerminalCapabilities {
 	const termProgram = process.env.TERM_PROGRAM?.toLowerCase() || "";
 	const terminalEmulator = process.env.TERMINAL_EMULATOR?.toLowerCase() || "";
 	const term = process.env.TERM?.toLowerCase() || "";
@@ -84,9 +102,26 @@ function detectCapabilitiesFromEnvironment(tmuxForwardsHyperlink: () => boolean)
 	const hasTrueColorHint = colorTerm === "truecolor" || colorTerm === "24bit" || term.endsWith("-direct");
 	const isWindowsConsole = process.platform === "win32";
 
-	// Emit OSC 8 hyperlinks only when tmux confirms it forwards.
-	// Image protocols are unreliable under tmux, so leave `images: null`.
+	// Placeholder IDs are encoded in 24-bit foreground colors; a quantizing client loses the image.
 	if (process.env.TMUX || term.startsWith("tmux")) {
+		if (allowPlaceholders && process.env.TMUX) {
+			const state = probeTmuxImageState();
+			const decision = decideTmuxImageCapability(
+				state,
+				parseTmuxKittyTerminalOverride(process.env.PI_TUI_TMUX_KITTY_TERMINAL),
+			);
+			if (decision.enabled && decision.terminal === "kitty" && state.rgb) {
+				if (state.cellDimensions) setCellDimensions(state.cellDimensions);
+				return {
+					images: "kitty",
+					trueColor: hasTrueColorHint,
+					hyperlinks: state.hyperlinks,
+					tmuxPassthrough: true,
+					kittyUnicodePlaceholders: true,
+				};
+			}
+			return { images: null, trueColor: hasTrueColorHint, hyperlinks: state.hyperlinks };
+		}
 		return { images: null, trueColor: hasTrueColorHint, hyperlinks: tmuxForwardsHyperlink() };
 	}
 
@@ -96,6 +131,12 @@ function detectCapabilitiesFromEnvironment(tmuxForwardsHyperlink: () => boolean)
 	}
 
 	if (process.env.KITTY_WINDOW_ID || termProgram === "kitty") {
+		// Kitty added Unicode placeholders in 0.28. Most native sessions omit the version.
+		const version = /^0\.(\d+)/.exec(process.env.TERM_PROGRAM_VERSION ?? "");
+		const native = termProgram === "kitty" || (!termProgram && term === "xterm-kitty");
+		if (allowPlaceholders && native && (!version || Number(version[1]) >= 28)) {
+			return { images: "kitty", trueColor: true, hyperlinks: true, kittyUnicodePlaceholders: true };
+		}
 		return { images: "kitty", trueColor: true, hyperlinks: true };
 	}
 
@@ -169,7 +210,7 @@ function parseBooleanCapabilityOverride(value: string | undefined): boolean | un
 export function setProbedImageProtocol(protocol: ImageProtocol | undefined): void {
 	if (probedImageProtocol === protocol) return;
 	probedImageProtocol = protocol;
-	cachedCapabilities = null;
+	resetCapabilitiesCache();
 }
 
 // The hint explains why detection turned images off; an explicit image choice makes it wrong. The
@@ -185,9 +226,6 @@ export function detectCapabilities(
 ): DetectedTerminalCapabilities {
 	if (!tmuxForwardsHyperlink || !tmuxPassthroughState) {
 		const hyperlinks = parseBooleanCapabilityOverride(process.env.PI_HYPERLINKS);
-		const detected = detectCapabilitiesFromEnvironment(
-			hyperlinks === undefined ? probeTmuxHyperlinks : () => hyperlinks,
-		);
 		const imageProtocol = process.env.PI_IMAGE_PROTOCOL?.toLowerCase();
 		const images =
 			imageProtocol === "kitty" || imageProtocol === "iterm2"
@@ -195,6 +233,17 @@ export function detectCapabilities(
 				: imageProtocol === "none" || imageProtocol === "0"
 					? null
 					: undefined;
+		const requested = capabilityOverrides.images === undefined ? images : capabilityOverrides.images;
+		const allowPlaceholders =
+			cachedCapabilities.regularScreens > 0 &&
+			(requested === undefined || requested === "kitty") &&
+			!process.env.HERDR_ENV &&
+			!process.env.STY &&
+			!process.env.ZELLIJ;
+		const detected = detectCapabilitiesFromEnvironment(
+			hyperlinks === undefined ? probeTmuxHyperlinks : () => hyperlinks,
+			allowPlaceholders,
+		);
 		const trueColor = parseBooleanCapabilityOverride(process.env.PI_TRUE_COLOR);
 		return {
 			...(images !== undefined ? withoutImageHint(detected) : detected),
@@ -228,15 +277,16 @@ export function detectCapabilities(
 }
 
 export function getCapabilities(): TerminalCapabilities {
-	if (!cachedCapabilities) {
+	if (cachedCapabilities.explicit) return cachedCapabilities.explicit;
+	if (!cachedCapabilities.detected) {
 		const hyperlinks = capabilityOverrides.hyperlinks;
 		const detected = detectCapabilities(hyperlinks === undefined ? undefined : () => hyperlinks);
-		cachedCapabilities = {
+		cachedCapabilities.detected = {
 			...(capabilityOverrides.images !== undefined ? withoutImageHint(detected) : detected),
 			...capabilityOverrides,
 		};
 	}
-	return cachedCapabilities;
+	return cachedCapabilities.detected;
 }
 
 export function getTerminalColorMode(capabilities: TerminalCapabilities = getCapabilities()): TerminalColorMode {
@@ -244,7 +294,8 @@ export function getTerminalColorMode(capabilities: TerminalCapabilities = getCap
 }
 
 export function resetCapabilitiesCache(): void {
-	cachedCapabilities = null;
+	cachedCapabilities.detected = undefined;
+	cachedCapabilities.explicit = undefined;
 }
 
 /** Override selected auto-detected capabilities. */
@@ -258,12 +309,12 @@ export function setCapabilityOverrides(overrides: Partial<TerminalCapabilities>)
 		return;
 	}
 	capabilityOverrides = { ...overrides };
-	cachedCapabilities = null;
+	resetCapabilitiesCache();
 }
 
 /** Override the cached capabilities. Useful in tests to exercise both code paths. */
 export function setCapabilities(caps: TerminalCapabilities): void {
-	cachedCapabilities = caps;
+	cachedCapabilities.explicit = caps;
 }
 
 const KITTY_PREFIX = "\x1b_G";

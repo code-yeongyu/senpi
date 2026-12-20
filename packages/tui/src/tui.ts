@@ -26,6 +26,7 @@ import {
 	type TerminalColors,
 } from "./terminal-colors.ts";
 import {
+	activateRegularImages,
 	allocateImageId,
 	deleteKittyImage,
 	getCapabilities,
@@ -77,6 +78,8 @@ function parseKittyImageHeader(line: string): KittyImageHeader | undefined {
 	let rows = 1;
 	for (const param of line.slice(paramsStart, paramsEnd).split(",")) {
 		const [key, value] = param.split("=", 2);
+		// A virtual upload backs text cells, including cells already in scrollback. Never delete it.
+		if (key === "U" && value === "1") return undefined;
 		if (value === undefined) continue;
 		const numberValue = Number(value);
 		if (!Number.isInteger(numberValue) || numberValue <= 0 || numberValue > 0xffffffff) continue;
@@ -1215,6 +1218,7 @@ export abstract class TuiBase extends Container {
 	private pendingKittyGraphicsProbe?: { imageId: number; timer: ReturnType<typeof setTimeout> };
 	private terminalColorSchemeListeners = new Set<(scheme: TerminalColorScheme) => void>();
 	private terminalColorSchemeNotificationsEnabled = false;
+	private releaseRegularImages?: () => void;
 	private focusReporting = false;
 	protected exitScreen?: { mouse: string; leave: string };
 	#lastCursorVisibility: boolean | undefined;
@@ -1892,9 +1896,16 @@ export abstract class TuiBase extends Container {
 		if (this.terminalColorSchemeNotificationsEnabled) {
 			this.terminal.write("\x1b[?2031h");
 		}
-		this.queryCellSize();
-		this.probeKittyGraphics();
-		this.requestRender();
+		if (this.mode === "regular") this.releaseRegularImages ??= activateRegularImages();
+		try {
+			this.queryCellSize();
+			this.probeKittyGraphics();
+			this.requestRender();
+		} catch (error) {
+			this.releaseRegularImages?.();
+			this.releaseRegularImages = undefined;
+			throw error;
+		}
 	}
 
 	addInputListener(listener: TuiInputListener): () => void {
@@ -1967,6 +1978,8 @@ export abstract class TuiBase extends Container {
 	}
 
 	stop(options: TuiStopOptions = {}): void {
+		this.releaseRegularImages?.();
+		this.releaseRegularImages = undefined;
 		// No frame follows to carry a pending title, so it goes out first, where an immediate write would have been. Once
 		// stopped, another program may set the title, so the next one is written even if it repeats the last.
 		this.#writePendingTitle();
