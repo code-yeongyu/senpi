@@ -162,6 +162,16 @@
       "description": "Preserve pinned viewport and selection sources through reflow; replay history only on transcript exit"
     },
     {
+      "id": "socket-drain-handoff",
+      "spec": "specs/tla/socket-drain-handoff.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/rpc/socket-drain-stall.ts",
+        "packages/coding-agent/src/modes/rpc/socket-event-fanout.ts",
+        "packages/coding-agent/src/modes/rpc/socket-event-queue.ts"
+      ],
+      "description": "One socket drain preserves FIFO order and queued bytes across backpressure, finalization and close"
+    },
+    {
       "id": "tool-child-lifecycle",
       "spec": "specs/tla/tool-child-lifecycle.tla.ts",
       "watch": [
