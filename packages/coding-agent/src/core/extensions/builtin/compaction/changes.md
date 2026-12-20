@@ -1,3 +1,22 @@
+## 2026-12-20 - Do not claim no-text recovery when compaction is unavailable (senpi#9083)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/degradation-monitor.ts`: emit the post-compaction recovery notification only when the recovery compaction actually applies. An `unavailable` result (no summarizable prefix) now leaves the existing compaction failure surface as the only user-facing signal.
+- `packages/coding-agent/test/compaction/degradation-monitor.test.ts`: add a regression proving an unavailable recovery does not report a successful retry.
+
+### Why
+
+- Repeated empty assistant turns could trigger a recovery attempt that returned `unavailable`; the monitor then displayed “retried compaction recovery” even though no summary was applied, sending users into a misleading empty-response/compaction loop.
+
+### Why an extension could not handle it
+
+- The degradation monitor owns the post-compaction recovery result and notification pairing inside the builtin compaction policy.
+
+### Expected merge conflict zones
+
+- `degradation-monitor.ts` result handling and its compaction regression tests.
+
 ## 2026-12-18 - Use one branch read for warm summary admission (senpi#8985)
 
 ### What changed

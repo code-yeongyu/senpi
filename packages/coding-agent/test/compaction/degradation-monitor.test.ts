@@ -207,6 +207,23 @@ describe("post-compaction degradation monitor", () => {
 		});
 	});
 
+	describe("When recovery compaction has no summarizable content", () => {
+		it("Then it does not claim recovery was applied", async () => {
+			const registration = registerFauxProvider();
+			registrations.push(registration);
+			const state = createPostCompactionState({ noTextCounter: POST_COMPACTION_NO_TEXT_THRESHOLD - 1 });
+			const context = createMonitorContext();
+			context.applyCompaction = async (options) => {
+				context.compactCalls.push({ reason: "extension", customInstructions: options.customInstructions });
+				return { applied: false, reason: "unavailable" };
+			};
+
+			await applyMessageEnd(state, assistantMessageWithoutText(), context);
+
+			expect(context.notifications).not.toContain(RECOVERY_NOTIFICATION);
+		});
+	});
+
 	describe("Given recovery compaction also fails with 3 more no-text messages after recovery", () => {
 		describe("When the 6th no-text message arrives", () => {
 			it("Then no infinite recursion occurs because the recovery cap allows max 1 recovery per breaker cycle", async () => {

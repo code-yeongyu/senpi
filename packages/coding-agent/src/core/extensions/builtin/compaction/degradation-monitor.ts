@@ -122,7 +122,7 @@ export async function handleMessageEnd(
 	const result = await context.applyCompaction({ customInstructions: RECOVERY_INSTRUCTIONS });
 	// A "failed" result already surfaced its own compaction_end errorMessage;
 	// notifying again would stack a second surface on the same failure.
-	if (result.applied || result.reason !== "failed") {
+	if (result.applied) {
 		context.notify(RECOVERY_NOTIFICATION);
 	}
 }

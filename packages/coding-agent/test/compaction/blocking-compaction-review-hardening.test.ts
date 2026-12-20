@@ -182,12 +182,12 @@ describe("blocking compaction review hardening", () => {
 			expect(notifications).toHaveLength(0);
 		});
 
-		it("Then unavailable results keep notifying as before", async () => {
+		it("Then unavailable results do not claim recovery was applied", async () => {
 			// When
 			const notifications = await driveRecovery({ applied: false, reason: "unavailable" });
 
-			// Then
-			expect(notifications).toHaveLength(1);
+			// Then: unavailable means no summarizable prefix existed, so no success notification is valid.
+			expect(notifications).toHaveLength(0);
 		});
 	});
 });
