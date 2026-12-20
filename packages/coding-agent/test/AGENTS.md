@@ -49,7 +49,7 @@ Legacy root helpers: `test-harness.ts` (superseded), `utilities.ts`, `model-runt
 - Use `suite/regressions/<issue>-<slug>.test.ts` for issue regressions.
 - Do not extend the legacy `test-harness.ts` unless the preferred harness lacks a required capability.
 - Keep fixtures deterministic, local, and secret-free. Spawned process tests must clean up children, sockets, and temporary directories.
-- Tests involving PTY, MCP, RPC hosts, or other subprocess-heavy surfaces must remain reliable with `CI=1`, where Vitest uses one fork.
+- Keep PTY, MCP and RPC host tests independent. When `CI` or `GITHUB_ACTIONS` is set, `vitest.config.ts` caps Vitest at two fork workers. `HEAVY_RUN_WORKERS` can lower that cap, not raise it.
 
 ## QUARANTINE CONTRACT (load-bearing)
 
