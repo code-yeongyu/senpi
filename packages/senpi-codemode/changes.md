@@ -1,5 +1,23 @@
 # senpi-codemode fork changes
 
+## 2026-12-20 - Include standalone globals in kernel preludes
+
+### What changed
+
+- `packages/senpi-codemode/src/index.ts` accepts optional host binding methods. `packages/senpi-codemode/src/extension/kernel-preludes.ts` appends standalone bootstrap metadata to reachable tool contributions for prompts and cells.
+
+### Why
+
+- Standalone globals are available independently of tool activation and never appear in the tool catalog.
+
+### Why an extension could not handle it
+
+- Codemode itself owns the prompt and per-cell prelude projection.
+
+### Expected merge conflict zones
+
+- LOW: `activeKernelPreludes` in `kernel-preludes.ts`.
+
 ## 2026-12-19 - Deliver the compiled host's kill guard to a separate JS runtime (senpi#9043)
 
 ### What changed

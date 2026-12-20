@@ -1,14 +1,18 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.20-9] - 2026-12-20
 
 ### Breaking Changes
 
 ### Added
 
+- Extensions can register session-local eval bindings with `registerEvalBinding` without creating tools.
+
 ### Changed
 
 ### Fixed
+
+- Emergency compaction no longer rescans and copies long plain histories for each removed message ([#9089](https://github.com/code-yeongyu/senpi/pull/9089)).
 
 ### Removed
 

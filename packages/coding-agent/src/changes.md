@@ -1,3 +1,21 @@
+## 2026-12-20 - Export eval binding contracts
+
+### What changed
+
+- `packages/coding-agent/src/index.ts` exports the binding, bootstrap metadata, scope and typed error.
+
+### Why
+
+- Extension authors and host adapters need the same public dispatch contract.
+
+### Why an extension could not handle it
+
+- The engine owns its package exports.
+
+### Expected merge conflict zones
+
+- LOW: the export list next to eval handles in `index.ts`.
+
 ## 2026-12-20 - Export the session spawn wire types (senpi#3529)
 
 ### What changed
