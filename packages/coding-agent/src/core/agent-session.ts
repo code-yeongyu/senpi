@@ -697,12 +697,8 @@ type AgentMessageEndEvent = Extract<AgentEvent, { type: "message_end" }>;
 function withProviderFailure(
 	event: AgentSessionAgentEndEvent,
 	selected: SelectedModel | undefined,
-	declined?: AssistantMessage,
 ): AgentSessionAgentEndEvent {
-	const lastFailure = providerFailureOf(event.messages, selected);
-	const failure = declined && lastFailure && !event.willRetry && !event.aborted
-		? providerFailureOf([declined], selected)
-		: lastFailure;
+	const failure = providerFailureOf(event.messages, selected);
 	return failure === undefined ? event : { ...event, failure };
 }
 
@@ -897,7 +893,7 @@ export type AgentSessionEvent =
 			from: string;
 			to: string;
 			chainKey: string;
-			reason: FallbackRungFailure["reason"];
+			reason: "transient" | "hard-error" | "billing";
 			/** `turn`: the fallback ends with this turn; `session`: an opted-in revert policy keeps it (senpi#7989). */
 			scope: "turn" | "session";
 			/** Set when a usage limit caused the switch: `model` binds one model, `account` the whole provider. */
@@ -2132,7 +2128,6 @@ export class AgentSession {
 	private readonly _retryFallback: RetryFallbackController;
 	// Every rung that failed this turn, in order: the exhaustion event leads with the first (senpi#4084).
 	private _fallbackTurnFailures: FallbackRungFailure[] = [];
-	private _declinedAttempt?: AssistantMessage;
 	/** Models that already spent their one same-model retry on a proxy's empty credential pool this turn. */
 	private _modelPoolRetried = new Set<string>();
 	private readonly _modelConfigErrors: ModelConfigErrorReporter;
@@ -4644,7 +4639,6 @@ export class AgentSession {
 		const turnMaxRetries = this._resolveRetryProfile().turn.maxRetries;
 
 		const retryableError = this._isRetryableError(lastAssistant);
-		if (isClassifierRefusal(lastAssistant)) return this._isHardErrorFallbackEligible(lastAssistant);
 		if (
 			(retryableError || this._isHardErrorFallbackEligible(lastAssistant)) &&
 			this._manualSwitchAwaitingRequest
@@ -4708,7 +4702,6 @@ export class AgentSession {
 			this._overflowRecoveryRungs = 0;
 			this._retryFallback.resetTurn();
 			this._fallbackTurnFailures = [];
-			this._declinedAttempt = undefined;
 			this._modelPoolRetried.clear();
 			const messageText = userMessageText(event.message.content);
 			// Image-only input has no text to match: find it by the message the queue handed to the agent (#3592).
@@ -4770,7 +4763,6 @@ export class AgentSession {
 							...(abortCause === undefined ? {} : { abortCause }),
 						},
 						this._endSelectedModels.get(event),
-						this._declinedAttempt,
 					)
 				: event.type === "message_update"
 					? withResolvedToolName(event, (name) => this.resolveToolCallName(name))
@@ -4803,10 +4795,7 @@ export class AgentSession {
 					assistantMsg.stopReason !== "error" &&
 					assistantMsg.stopReason !== "aborted" &&
 					!isClassifierRefusal(assistantMsg);
-				if (succeeded) {
-					this._retryFallback.noteServed(`${assistantMsg.provider}/${assistantMsg.model}`);
-					this._declinedAttempt = undefined;
-				}
+				if (succeeded) this._retryFallback.noteServed(`${assistantMsg.provider}/${assistantMsg.model}`);
 				if (succeeded && assistantMsg.stopReason !== "length") {
 					this._overflowRecoveryRungs = 0;
 				}
@@ -4865,11 +4854,10 @@ export class AgentSession {
 			// The one gate for every model-side classifier below (senpi#3890): a failure the session's own bookkeeping
 			// raised (senpi#3866) carries an OS error whose text can read like any provider's wording.
 			const localFailure = this._isLocalFailure(msg);
-			const policyRefusal = isClassifierRefusal(msg);
 			endedInProviderError = msg.stopReason === "error" && !localFailure;
 			if (msg.stopReason !== "error") this._queuedDrainBackoffAttempt = 0;
 			if (msg.stopReason !== "error" && msg.stopReason !== "aborted") this._clearBlockedByHistory();
-			if (endedInProviderError && !policyRefusal) {
+			if (endedInProviderError) {
 				const resetAt = limitResetAt(msg, this._fallbackWallNow());
 				if (resetAt !== undefined) this._runLimitResets.push(resetAt);
 				this._runLimitFailure ||=
@@ -4884,7 +4872,6 @@ export class AgentSession {
 			// whether or not the chain has a candidate left.
 			if (
 				endedInProviderError &&
-				!policyRefusal &&
 				(isHealthExhaustionFailure(msg.errorMessage) || usageLimitScope(msg) === "account") &&
 				this.model
 			) {
@@ -4904,7 +4891,7 @@ export class AgentSession {
 			const retryAfterRequiredCompaction =
 				requiredAutoCompaction !== undefined && this._isRequiredCompactionError(msg);
 
-			const requestShape = localFailure || policyRefusal
+			const requestShape = localFailure
 				? "not-request-shape"
 				: this._requestShapeRecovery.decide(msg, this.model?.contextWindow ?? 0);
 			if (requestShape === "not-request-shape") this._requestShapeRecovery.endStreak();
@@ -4937,7 +4924,6 @@ export class AgentSession {
 			let compactedBeforeRetry = false;
 			if (
 				retryCanAdmitProvider &&
-				!policyRefusal && // Recheck the target window after the declined response is out of context.
 				requiredAutoCompaction &&
 				!(requiredAutoCompaction === "threshold" && this._hasPendingPostCompactionUsageExemption(msg))
 			) {
@@ -4951,9 +4937,7 @@ export class AgentSession {
 			const retryOwnedDeferredQueue = DEFERRED_RETRY_QUEUE_OWNERS.has(this);
 			DEFERRED_RETRY_QUEUE_OWNERS.delete(this);
 			if (!retryContinuationBlocked && !userAbortSuppressedQueuedContinuation) {
-				if (policyRefusal) {
-					if (hardErrorFallbackEligible) retryOutcome = await this._handleRetryableError(msg, { hardErrorFallback: true });
-				} else if (cursorZeroTokenRe) {
+				if (cursorZeroTokenRe) {
 					retryOutcome = await this._handleRetryableError(msg, { sameModelRemint: true });
 				} else if (cursorQuotaRe) {
 					// Mid-turn Cursor errors may retain unpaired tool calls. Remove the
@@ -4977,7 +4961,6 @@ export class AgentSession {
 			if (
 				retryOutcome === "not-handled" &&
 				endedInProviderError &&
-				!policyRefusal &&
 				!this._runFallbackExhausted &&
 				!this._retryFallback.hasConfiguredChain()
 			)
@@ -5033,15 +5016,11 @@ export class AgentSession {
 					msg.errorMessage = `${msg.errorMessage} (the rejected image from ${rejectedImages.join(", ")} is left out of later requests; send your next message to continue)`;
 				}
 			}
-			const declined = policyRefusal ? msg : endedInProviderError ? this._declinedAttempt : undefined;
-			if (retryOutcome === "not-handled" && !userAbortSuppressedQueuedContinuation && declined) {
-				this._notePolicyRefusal(declined, this.agent.state.messages);
-				// An intermediate refusal was already edited out. Include it only to locate the failed exchange.
-				const exchange = policyRefusal ? this.agent.state.messages : [...this.agent.state.messages, declined];
+			if (retryOutcome === "not-handled" && !userAbortSuppressedQueuedContinuation && isClassifierRefusal(msg)) {
+				this._notePolicyRefusal(msg, this.agent.state.messages);
 				await this._commitBoundaryDrafts(
-					refusedExchangeEdits(exchange, (message) => message === declined && !policyRefusal ? undefined : this._entryIdsByMessage.get(message)),
+					refusedExchangeEdits(this.agent.state.messages, (message) => this._entryIdsByMessage.get(message)),
 				);
-				this._declinedAttempt = undefined;
 			}
 			if (retryOutcome === "not-handled" && this._retryAttempt > 0 && msg.errorMessage) {
 				const attempt = this._retryAttempt;
@@ -15254,14 +15233,6 @@ export class AgentSession {
 
 	/** A model configuration error hops only when `retry.modelConfigFallback` allows it (senpi#4282, omo#10832). */
 	private _isHardErrorFallbackEligible(message: AssistantMessage): boolean {
-		// A client-aborted server substitution isn't a provider refusal. Never replay a tool invocation.
-		if (isClassifierRefusal(message)) {
-			return message.stopReason === "error" &&
-				!message.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) &&
-				!message.diagnostics?.some((entry) => entry.type === SERVER_FALLBACK_ABORTED_DIAGNOSTIC) &&
-				!message.content.some((content) => content.type === "toolCall") &&
-				(this._manualSwitchAwaitingRequest || this._retryFallback.canTryAfterRefusal());
-		}
 		return (
 			!message.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) &&
 			!this._isLocalFailure(message) &&
@@ -15275,6 +15246,7 @@ export class AgentSession {
 			this._requestShapeRecovery.decide(message, this.model?.contextWindow ?? 0) === "not-request-shape" &&
 			!this._isCursorPayloadOverflow(message) &&
 			!isCursorZeroTokenResourceExhausted(message) &&
+			!isClassifierRefusal(message) &&
 			!isToolCallRecoveryStreamFailure(message) &&
 			!message.content.some((content) => content.type === "toolCall") &&
 			this._retryFallback.canTryFallback(refusesProvider(message) ? message.provider : undefined)
@@ -15506,13 +15478,6 @@ export class AgentSession {
 			this._manualSwitchAwaitingRequest = false;
 			this._retryAttempt = 1;
 			this._resetHintTierState();
-		} else if (isClassifierRefusal(message)) {
-			switchedFallback = await tryFallback("refusal", {});
-			if (!switchedFallback) {
-				this._resolveRetry();
-				return "not-handled";
-			}
-			this._retryAttempt = 1;
 		} else if (message.errorCause?.type === "usage_limit" || usageLimitScope(errorMessage) === "account") {
 			switchedFallback = await tryFallback(isBillingErrorMessage(errorMessage) ? "billing" : "transient", {
 				errorMessage,
@@ -15875,17 +15840,9 @@ export class AgentSession {
 			errorMessage: retryErrorText,
 		});
 
-		// Hide only the declined attempt before projection can exclude the entire exchange (#9078).
-		// The input and any completed tools must survive compaction, retry and resume.
-		const refusal = isClassifierRefusal(message);
-		if (refusal) {
-			this._declinedAttempt ??= message;
-			const targetId = this._entryIdsByMessage.get(message);
-			if (targetId) await this._commitBoundaryDrafts([{ type: "context_edit", targetId, replacement: null }]);
-		}
 		// Remove error message from agent state (keep in session for history)
 		const messages = this.agent.state.messages;
-		if (messages.at(-1)?.role === "assistant" && (!refusal || messages.at(-1) === message)) {
+		if (messages.length > 0 && messages[messages.length - 1].role === "assistant") {
 			this.agent.state.messages = messages.slice(0, -1);
 			this._incrementMessageRevision();
 		}

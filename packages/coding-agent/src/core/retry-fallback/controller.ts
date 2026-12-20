@@ -35,8 +35,6 @@ export type { ActiveFallbackState, FallbackRungRefusal, RetryFallbackControllerD
 export class RetryFallbackController {
 	private readonly deps: RetryFallbackControllerDeps;
 	private readonly triedSelectors = new Set<string>();
-	/** Skip every thinking level of a model that declined this input, including on wrap. */
-	private readonly declinedModels = new Set<string>();
 	private state: ActiveFallbackState | undefined;
 	private lastExhaustedChainKey: string | undefined;
 	// A fallback forced by a network blip serves out its turn; only the next turn boundary reverts it.
@@ -143,7 +141,6 @@ export class RetryFallbackController {
 
 	resetTurn(): void {
 		this.triedSelectors.clear();
-		this.declinedModels.clear();
 		this.turnBlips.clear();
 		this.refusedProviders.clear();
 		this.refusals.length = 0;
@@ -172,16 +169,6 @@ export class RetryFallbackController {
 	 */
 	canTryFallback(refusedProvider?: string): boolean {
 		return this.nextCandidate(false, false, refusedProvider) !== undefined;
-	}
-
-	canTryAfterRefusal(): boolean {
-		// Explicit session filters allow only outage classes, never a policy decision.
-		if (this.deps.getSettings().retryReasons) return false;
-		const current = this.deps.getCurrentSelector();
-		return (
-			!!current &&
-			this.nextCandidate(false, false, undefined, undefined, formatSelector(current.model)) !== undefined
-		);
 	}
 
 	/** Before agent_end no hold has been recorded yet. Preview it rather than excluding the whole gateway. */
@@ -252,7 +239,6 @@ export class RetryFallbackController {
 		const state = this.state;
 		const current = this.deps.getCurrentSelector();
 		if (!state || !current) return false;
-		if (boundary === "continuation" && this.declinedModels.has(state.originalSelector)) return false;
 		const selector = parseFallbackSelector(state.originalSelector, this.deps.registry);
 		const model = selector && this.deps.registry.find(selector.provider, selector.id);
 		if (!model) return false;
@@ -420,13 +406,12 @@ export class RetryFallbackController {
 			return false;
 		if (failure.refusedProvider !== undefined) this.refusedProviders.add(failure.refusedProvider);
 		const current = this.deps.getCurrentSelector();
-		if (reason === "refusal" && current) this.declinedModels.add(formatSelector(current.model));
 		const blip = reason === "transient" && isPureNetworkTransient(failure.errorMessage);
 		this.blipModel = blip && current ? formatSelector(current.model) : undefined;
 		if (this.blipModel) this.turnBlips.add(this.blipModel);
 		this.configFailedModel = failure.modelConfig && current ? formatSelector(current.model) : undefined;
 		try {
-			return await this.walkFallback(reason, failure, failureObserved && reason !== "refusal");
+			return await this.walkFallback(reason, failure, failureObserved);
 		} finally {
 			this.blipModel = undefined;
 			this.configFailedModel = undefined;
@@ -448,12 +433,7 @@ export class RetryFallbackController {
 		if (failureObserved && current && reason === "transient")
 			this.noteHealthFailure(current.model, current.thinkingLevel, failure);
 		if (failureObserved && current) this.emitScopeProbe(this.unusable.note(current.model, failure));
-		const limit =
-			reason === "refusal"
-				? undefined
-				: current
-					? this.unusable.scope(current.model, failure)
-					: usageLimitScope(failure);
+		const limit = current ? this.unusable.scope(current.model, failure) : usageLimitScope(failure);
 		// A model-wide park (transient, billing) can rule out the current model's other rungs, so the
 		// walk re-scans after noting it; the first scan logs only when no re-scan follows.
 		const modelWidePark = !networkBlip && failureObserved && (reason === "transient" || reason === "billing");
@@ -586,7 +566,6 @@ export class RetryFallbackController {
 		logDecision = reserve,
 		refusedProvider?: string,
 		previewLimit?: CandidateFilters["isSpent"],
-		decliningModel?: string,
 	): ({ chainKey: string } & UsableCandidate) | undefined {
 		const current = this.deps.getCurrentSelector();
 		if (!this.deps.getSettings().modelFallback || !current) return undefined;
@@ -604,8 +583,7 @@ export class RetryFallbackController {
 		const filters: CandidateFilters = {
 			registry: this.deps.registry,
 			tried: this.triedSelectors,
-			isSuppressed: (base) =>
-				base === decliningModel || this.declinedModels.has(base) || this.deps.cooldowns.isSuppressed(base),
+			isSuppressed: (base) => this.deps.cooldowns.isSuppressed(base),
 			isAuthAvailable: (provider) => this.deps.isAuthAvailable(provider),
 			isCircuitOpen: (base) => this.deps.circuits?.isOpen(base) ?? false,
 			isSpent: (selector) => this.unusable.skipCandidate(selector) || previewLimit?.(selector) === true,
