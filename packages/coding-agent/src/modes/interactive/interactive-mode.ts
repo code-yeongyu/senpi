@@ -388,6 +388,7 @@ import { buildTmuxSetupWarning } from "./tmux-setup.ts";
 import { ToolArgsRevealController } from "./tool-args-reveal.ts";
 import { readToolProgress } from "./tool-progress.ts";
 import { ToolResultRevealController } from "./tool-result-reveal.ts";
+import { ownsForegroundTerminal } from "./terminal-foreground.ts";
 import { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
 import { reportUnknownCommand, submitsCommandAsText } from "./unknown-command-feedback.ts";
 import { formatDisplayVersion } from "./version-label.ts";
@@ -1434,6 +1435,13 @@ export class InteractiveMode {
 			showHardwareCursor: this.settingsManager.getShowHardwareCursor(),
 			logDirectory: getAgentDir(),
 			terminal: options.terminal,
+			jobControl: {
+				interrupt: () => {
+					killTrackedDetachedChildren();
+					void this.shutdown({ fromSignal: true, exitCode: 130 });
+				},
+				suspend: () => this.handleCtrlZ(),
+			},
 			onRightClickPaste: this.onRightClickPaste,
 			fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect?.() ?? true,
 			fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines?.() ?? "auto",
@@ -7605,7 +7613,7 @@ export class InteractiveMode {
 	 */
 	private isShuttingDown = false;
 
-	private async shutdown(options?: { fromSignal?: boolean }): Promise<void> {
+	private async shutdown(options?: { fromSignal?: boolean; exitCode?: number }): Promise<void> {
 		if (this.isShuttingDown) return;
 		this.isShuttingDown = true;
 		this.mcpMrtrPresentationLifetime?.abort();
@@ -7614,7 +7622,7 @@ export class InteractiveMode {
 		// dispatch and re-sends the signal if only its own listeners remain.
 
 		if (options?.fromSignal) {
-			// Signal-triggered shutdown (SIGTERM/SIGHUP). Emit extension cleanup
+			// Signal-triggered shutdown (SIGINT/SIGTERM/SIGHUP). Emit extension cleanup
 			// (session_shutdown) BEFORE touching the terminal. Extension teardown
 			// such as removing sockets does not write to the tty, so it must not be
 			// skipped if a later terminal-restore write fails on a dead or stalled
@@ -7626,7 +7634,7 @@ export class InteractiveMode {
 			this.themeController.disableAutoSync();
 			await this.ui.terminal.drainInput(1000);
 			this.stop();
-			process.exit(0);
+			process.exit(options.exitCode ?? 0);
 		}
 
 		// Interactive quit (Ctrl+D, Ctrl+C, /quit, extension shutdown()). Stop the
@@ -7844,6 +7852,7 @@ export class InteractiveMode {
 	}
 
 	private handleCtrlZ(): void {
+		if (this.isShuttingDown) return;
 		if (process.platform === "win32") {
 			this.showStatus("Suspend to background is not supported on Windows");
 			return;
@@ -7859,17 +7868,27 @@ export class InteractiveMode {
 		const ignoreSigint = () => {};
 		process.on("SIGINT", ignoreSigint);
 
-		// Set up handler to restore TUI when resumed
-		process.once("SIGCONT", () => {
+		const cleanup = () => {
 			clearInterval(suspendKeepAlive);
 			process.removeListener("SIGINT", ignoreSigint);
+			process.removeListener("SIGCONT", resume);
+		};
+		const resume = () => {
+			// A shell can continue a job without giving it the terminal (bg vs fg).
+			if (!ownsForegroundTerminal()) {
+				process.once("SIGCONT", resume);
+				process.kill(process.pid, "SIGTSTP");
+				return;
+			}
+			cleanup();
 			takeOverInteractiveStderr();
 			this.ui.start();
 			// Another program may have replaced the terminal's record while this one was stopped.
 			this.programResume?.sync(programResumeTarget(this.sessionManager), { refresh: true });
 			this.resumeQuestionMouseCapture();
 			if (this.ui.mode !== "fullscreen") this.ui.requestRender(true);
-		});
+		};
+		process.once("SIGCONT", resume);
 
 		try {
 			// Stop the TUI (restore terminal to normal mode)
@@ -7880,8 +7899,7 @@ export class InteractiveMode {
 			// Send SIGTSTP to process group (pid=0 means all processes in group)
 			process.kill(0, "SIGTSTP");
 		} catch (error) {
-			clearInterval(suspendKeepAlive);
-			process.removeListener("SIGINT", ignoreSigint);
+			cleanup();
 			throw error;
 		}
 	}
