@@ -63,13 +63,16 @@ export class Input implements Component, Focusable {
 		return this.value;
 	}
 
+	/** Continue typing at the end. Only ordinary inputs save the replaced value for undo. */
 	setValue(value: string): void {
 		if (this.secret && /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(value)) {
 			this.onInvalidInput?.();
 			return;
 		}
+		this.lastAction = null;
+		if (!this.secret && value !== this.value) this.pushUndo();
 		this.value = value;
-		this.cursor = Math.min(this.cursor, value.length);
+		this.cursor = value.length;
 	}
 
 	handleInput(data: string): void {
