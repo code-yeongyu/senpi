@@ -15,6 +15,7 @@ import { getCapabilities, hyperlink, isImageLine } from "../terminal-image.ts";
 import { type Component, nextRenderRevision } from "../tui.ts";
 import {
 	applyBackgroundToLine,
+	cjkPunctuationRegex,
 	flattenLines,
 	splitLinesWithAnsi,
 	stripTerminalSequences,
@@ -43,6 +44,15 @@ class MarkdownTokenizer extends Tokenizer {
 	// Each lexer hands the shared tokenizer its own options, so the flag belongs to the lex in progress.
 	override lheading(src: string): Tokens.Heading | undefined {
 		return (this.options as MarkdownLexOptions).setextUnderlinePossible === false ? undefined : super.lheading(src);
+	}
+
+	override url(src: string): Tokens.Link | undefined {
+		const token = super.url(src);
+		if (!token) return undefined;
+
+		// Re-lex the bare URL prefix so Marked still trims trailing ASCII punctuation.
+		const punctuation = token.raw.search(cjkPunctuationRegex);
+		return punctuation < 0 ? token : super.url(token.raw.slice(0, punctuation));
 	}
 
 	override del(src: string): Tokens.Del | undefined {
