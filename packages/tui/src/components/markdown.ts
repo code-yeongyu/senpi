@@ -640,6 +640,7 @@ interface InlineStyleContext {
 
 export class Markdown implements Component {
 	private text: string;
+	private readonly selectionIdentity = Symbol();
 	private paddingX: number; // Left/right padding
 	private paddingY: number; // Top/bottom padding
 	private defaultTextStyle?: DefaultTextStyle;
@@ -960,7 +961,7 @@ export class Markdown implements Component {
 		if (!mapping) return lines;
 		const original = mapping.find((line) => line)?.document;
 		if (!original) return lines;
-		const document = { ...original };
+		const document = { ...original, identity: this.selectionIdentity };
 		const result = [...lines];
 		setLineSources(
 			result,
