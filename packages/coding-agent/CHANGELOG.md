@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.20-3] - 2026-12-20
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Keep model-scoped Claude subscription limits in per-model state instead of poisoning the account-wide block ([#9060](https://github.com/code-yeongyu/senpi/pull/9061)).
 
 ### Removed
 
