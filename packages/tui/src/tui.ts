@@ -214,6 +214,9 @@ export interface Component {
 	 */
 	wantsKeyRelease?: boolean;
 
+	/** While focused, receive viewport navigation keys (including prompt jumps) instead of scrolling the transcript. */
+	capturesViewportInput?: boolean;
+
 	/**
 	 * Invalidate any cached rendering state.
 	 * Called when theme changes or when component needs to re-render from scratch.
