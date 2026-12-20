@@ -7873,7 +7873,7 @@ export class InteractiveMode {
 			// Stop the TUI (restore terminal to normal mode)
 			restoreInteractiveStderr();
 			this.pauseQuestionMouseCapture();
-			this.ui.stop();
+			this.ui.stop({ preserveScreen: this.ui.mode === "fullscreen" });
 
 			// Send SIGTSTP to process group (pid=0 means all processes in group)
 			process.kill(0, "SIGTSTP");
@@ -8099,7 +8099,7 @@ export class InteractiveMode {
 	 */
 	private async withTerminalHandedOver<T>(work: () => Promise<T>): Promise<T> {
 		this.pauseQuestionMouseCapture();
-		this.ui.stop();
+		this.ui.stop({ preserveScreen: this.ui.mode === "fullscreen" });
 		restoreInteractiveStderr();
 		try {
 			return await work();

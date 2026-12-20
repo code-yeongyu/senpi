@@ -131,7 +131,7 @@ export class ExtensionEditorComponent extends Container implements Focusable {
 
 	private async handleOpenExternalEditor(): Promise<void> {
 		const content = this.editor.getText();
-		this.tui.stop();
+		this.tui.stop({ preserveScreen: this.tui.mode === "fullscreen" });
 		// The editor draws on the real terminal: hand fd 1 and fd 2 back first, as the main editor path does.
 		restoreInteractiveStderr();
 		try {
