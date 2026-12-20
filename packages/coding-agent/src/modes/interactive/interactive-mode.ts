@@ -378,7 +378,6 @@ import {
 } from "./theme/theme.ts";
 import { InteractiveThemeController } from "./theme/theme-controller.ts";
 import { buildFavoriteCycleStatusMessage } from "./tips/favorite-messages.ts";
-import { recordTipShown } from "./tips/history-writer.ts";
 import { TIP_DEFINITIONS } from "./tips/registry.ts";
 import { appendStartupHeader } from "./tips/startup-header.ts";
 import { resolveStartupTips } from "./tips/startup-tips.ts";
@@ -1173,6 +1172,7 @@ export class InteractiveMode {
 	/** Reassigned only while a dormant transcript run replays in its sandbox (`replayInSandbox`). */
 	private continuityNotices = new ContinuityNoticeTracker();
 	private readonly turnWorkingTip = new WorkingTipCache();
+	private saveWorkingTip?: () => void;
 	private hookStatusContainer: Container;
 	private defaultEditor: CustomEditor;
 	private editor: ActiveEditor;
@@ -2547,8 +2547,13 @@ export class InteractiveMode {
 
 	private recordShownTip(tipId: string): void {
 		this.sessionShownTipIds.add(tipId);
-		const next = recordTipShown(this.settingsManager.getTipsHistory(), tipId, Date.now());
-		this.settingsManager.setTipShown(tipId, next[tipId] ?? Date.now());
+		// Exclude the tip immediately, but keep the synchronous state-file rename off the first answer path.
+		const settings = this.settingsManager;
+		const shownAt = Date.now();
+		this.saveWorkingTip = () => {
+			this.saveWorkingTip = undefined;
+			settings.setTipShown(tipId, shownAt);
+		};
 	}
 
 	/**
@@ -5657,6 +5662,7 @@ export class InteractiveMode {
 				this.clearActiveToolExecutionStatus();
 				this.clearToolHookStatuses();
 				// Turn boundary: pick a fresh working tip next time the indicator shows.
+				this.saveWorkingTip?.();
 				this.turnWorkingTip.resetForNewTurn();
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(true);
@@ -5989,6 +5995,7 @@ export class InteractiveMode {
 			}
 
 			case "agent_end":
+				this.saveWorkingTip?.();
 				this.programResume?.sync(programResumeTarget(this.sessionManager));
 				if (this.settingsManager.getShowTerminalProgress() && this.ui.terminal) {
 					this.ui.terminal.setProgress(false);
@@ -7622,6 +7629,7 @@ export class InteractiveMode {
 		// dispatch and re-sends the signal if only its own listeners remain.
 
 		if (options?.fromSignal) {
+			this.saveWorkingTip?.();
 			// Signal-triggered shutdown (SIGINT/SIGTERM/SIGHUP). Emit extension cleanup
 			// (session_shutdown) BEFORE touching the terminal. Extension teardown
 			// such as removing sockets does not write to the tty, so it must not be
@@ -11336,5 +11344,6 @@ export class InteractiveMode {
 			restoreInteractiveStderr();
 		}
 		this.unregisterSignalHandlers();
+		this.saveWorkingTip?.();
 	}
 }
