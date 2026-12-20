@@ -961,6 +961,11 @@ export class Container implements Component {
 		return undefined;
 	}
 
+	/** Child spans from the last paint, in output order, without rendering or reading selection sources. */
+	renderedChildren(width: number): Iterable<{ readonly component: Component; readonly height: number }> | undefined {
+		return this.mouseLayout?.width === width ? this.mouseLayout.children : undefined;
+	}
+
 	render(width: number): string[] {
 		const chunks: (readonly string[])[] = [];
 		this.renderLineChunks(width, claimFrameRow(this), chunks, false);
