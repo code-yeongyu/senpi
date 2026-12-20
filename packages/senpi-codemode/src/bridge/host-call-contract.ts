@@ -16,6 +16,8 @@ export interface BindingCell {
 	readonly scope: EvalBindingScope;
 	readonly host: BindingHost;
 	readonly token: string;
+	finish(reason: "cell_end" | "cell_error"): void;
+	resetKernel(): void;
 }
 
 class HostCallContractError extends Error {
@@ -36,39 +38,82 @@ class HostCallContractError extends Error {
 /** An epoch, not just a numeric turn: a later prompt can start at turn zero again. */
 export class BindingSession {
 	readonly #host: BindingHost;
+	#session = new AbortController();
+	#child = false;
 	#turn = new AbortController();
+	#context = new AbortController();
+	#kernels = { js: new AbortController(), py: new AbortController() };
 	#turnIndex = 0;
 	#generation = 0;
 	#sessionId = "";
 	constructor(host: BindingHost) {
 		this.#host = host;
 	}
-	start(sessionId: string, generation: number): void {
+	start(sessionId: string, generation: number, child = false): void {
+		this.close();
 		this.#sessionId = sessionId;
 		this.#generation = generation;
+		this.#child = child;
+		this.#session = new AbortController();
+		this.#context = new AbortController();
+		this.#kernels = { js: new AbortController(), py: new AbortController() };
 		this.beginTurn(0);
 	}
 	beginTurn(index: number): void {
 		if (!this.#sessionId) return;
-		this.#turn.abort(new HostCallContractError("host_call_stale_scope"));
-		this.#turn = new AbortController();
+		this.endTurn();
 		this.#turnIndex = index;
 	}
-	close(): void {
-		this.#sessionId = "";
-		this.#turn.abort(new HostCallContractError("host_call_stale_scope"));
+	endTurn(reason: "turn_end" | "interrupt" = "turn_end"): void {
+		const previous = this.#turn;
+		this.#turn = new AbortController();
+		previous.abort(reason);
 	}
-	bind(cellId: string, signal: AbortSignal): BindingCell {
+	compact(): void {
+		const previous = this.#context;
+		this.#context = new AbortController();
+		previous.abort("compaction");
+	}
+	close(): void {
+		if (!this.#sessionId) return;
+		this.#sessionId = "";
+		const reason = this.#child ? "subagent_end" : "session_end";
+		this.#turn.abort(reason);
+		this.#session.abort(reason);
+		this.#context.abort(reason);
+		for (const kernel of Object.values(this.#kernels)) kernel.abort(reason);
+	}
+	bind(cellId: string, signal: AbortSignal, language: "js" | "py" = "js"): BindingCell {
+		const terminal = new AbortController();
+		const turn = this.#turn.signal;
+		const session = this.#session.signal;
+		const kernels = this.#kernels;
+		const cell = AbortSignal.any([terminal.signal, turn]);
+		const interrupt = () => terminal.abort("interrupt");
+		if (signal.aborted) interrupt();
+		else signal.addEventListener("abort", interrupt, { once: true, signal: cell });
+		// Snapshot the current baseline at dispatch, not at admission to the kernel queue.
+		const context = () => this.#context.signal;
 		return {
 			host: this.#host,
 			token: randomUUID(),
+			finish: (reason) => terminal.abort(reason),
+			resetKernel() {
+				if (session.aborted) return;
+				const previous = kernels[language];
+				kernels[language] = new AbortController();
+				previous.abort("reset");
+			},
 			scope: {
 				sessionId: this.#sessionId,
 				generation: this.#generation,
 				cellId,
 				turnIndex: this.#turnIndex,
 				scopeId: randomUUID(),
-				signal: AbortSignal.any([this.#turn.signal, signal]),
+				signal: cell,
+				get lifecycle() {
+					return { cell, turn, session, context: context(), kernel: kernels[language].signal };
+				},
 			},
 		};
 	}
@@ -130,7 +175,9 @@ export async function dispatchBinding(
 		throw new HostCallContractError("host_call_stale_scope");
 	const { host, scope } = cell;
 	const parent = transport === undefined ? scope.signal : AbortSignal.any([scope.signal, transport]);
-	if (parent.aborted) throw cancellation(parent);
+	const cancelled = (signal: AbortSignal) =>
+		scope.lifecycle?.turn.aborted ? new HostCallContractError("host_call_stale_scope") : cancellation(signal);
+	if (parent.aborted) throw cancelled(parent);
 	if (
 		typeof args !== "object" ||
 		args === null ||
@@ -151,11 +198,11 @@ export async function dispatchBinding(
 		parent,
 		async (signal) => {
 			const stopped = Promise.withResolvers<never>();
-			const abort = () => stopped.reject(cancellation(signal));
+			const abort = () => stopped.reject(cancelled(signal));
 			signal.addEventListener("abort", abort, { once: true });
 			try {
 				const result = await Promise.race([dispatch(name, input, { ...scope, signal }), stopped.promise]);
-				if (signal.aborted) throw cancellation(signal);
+				if (signal.aborted) throw cancelled(signal);
 				return bounded(result);
 			} finally {
 				signal.removeEventListener("abort", abort);
