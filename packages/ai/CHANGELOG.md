@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.20-2] - 2026-12-20
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`github-copilot`, `google`, `google-vertex`, `groq`, `huggingface`, `nvidia`, `opencode`, `openrouter`, `radius`, `venice`, `vercel-ai-gateway`).
 
 ### Fixed
 
