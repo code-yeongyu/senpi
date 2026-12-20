@@ -1,0 +1,15 @@
+{
+  "upstream": {
+    "repo": "can1357/oh-my-pi"
+  },
+  "overlay": {
+    "dir": "native/shell/overlay",
+    "sha256": "518f25b4320741abf9c4659dbb74bf9bb6e48288f12fd59c6c09a263affa1006"
+  },
+  "published": null,
+  "candidate": {
+    "commit": "d2bc257862d32a378efb5d776714949235aa3153",
+    "tag": "v19.8.6",
+    "version": "1.0.0"
+  }
+}
