@@ -16,7 +16,12 @@ import { type EvalNotificationContent, EvalNotifier } from "./extension/eval-not
 import { EVAL_CELLS_STATUS_KEY } from "./extension/eval-status.ts";
 import { EvalStatusTicker } from "./extension/eval-status-ticker.ts";
 import { hostLine, modelIdFrom } from "./extension/host-facts.ts";
-import { activeKernelPreludes, evalDescriptionKey, promptKernelPreludes } from "./extension/kernel-preludes.ts";
+import {
+	activeKernelPreludes,
+	evalDescriptionKey,
+	promptKernelPreludes,
+	supportsEvalBindings,
+} from "./extension/kernel-preludes.ts";
 import { evalOnlyToolNames } from "./extension/reachable-tools.ts";
 import { registerRemovedToolHints } from "./extension/removed-tool-hints.ts";
 import {
@@ -123,7 +128,7 @@ function monitorIsRegistered(pi: CodemodeExtensionAPI): boolean {
 
 export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCodemodeOptions = {}): void {
 	const manager = new SessionManagerProxy();
-	const bindings = pi.dispatchEvalBinding ? new BindingSession(pi) : undefined;
+	const bindings = supportsEvalBindings(pi) ? new BindingSession(pi) : undefined;
 	const complete = options.complete ?? ((request, ctx) => createCompletionHandler()(ctx)(request));
 	const renderers = {
 		renderCall: renderEvalCall,
