@@ -1,0 +1,36 @@
+# Reproduce TLA-ts counterexamples
+
+From the repository root with Node.js 24 or later, use the checker version pinned in `.github/workflows/review-evidence.yml`:
+
+```sh
+tool=$(mktemp -d)
+npm --prefix "$tool" install --ignore-scripts --no-save tla@0.0.22
+export TLA_PACKAGE_PATH="$tool/node_modules/tla/dist/index.js"
+node scripts/check-tla-mutations.mjs
+```
+
+The command checks the unmodified graph first, then checks each fault independently with one worker. The current suite uses the compiler default `CHECK_DEADLOCK FALSE`; it does not establish deadlock freedom. Each fault changes a single transition in memory. Each line names the violated invariant and shows the actions that reach it. An unexpected property, a trace without the expected final action, a surviving fault or a checker error fails the command. No working tree files change.
+
+When registering a model, add at least one row to `faults` in the script: a unique transition fragment, its faulty replacement, the expected invariant and the action that exposes the violation. A missing, ambiguous or obsolete target fails the run. Do not mutate an invariant. To inspect the clean graphs separately, run `node scripts/ci/review-evidence.mjs --all`.
+
+## Model boundaries
+
+The checks establish that specific faults are observable, not that all invariants are live or that every run terminates. A stable or terminal state below need not be reached under every schedule.
+
+| Model | Bounded scenario and stopping point | Injected fault |
+| --- | --- | --- |
+| `prune-prefix` | Three old messages and one protected request, unit costs. Stop when the cut is published. | Cut the protected request at zero budget. |
+| `queue-admission` | One failed turn and at most one follow-up. Settle idle, or finish the scheduled turn after retry or admission. | Deliver one input twice. |
+| `eval-transfer-combined` | One interrupted cell, two waiters and one arrival. Close, remain unavailable after failure or drain on the new interpreter. Completion requires a separate action. | Requeue the interrupted cell. |
+| `monitor-restore-combined` | Two file watches and one buffered event source across at most one clean restart. The event source may exit; park and attach can repeat. | Register a muted file as listening. |
+| `mcp-reconnect-combined` | One breaker window, one manual reset and one delayed failure. Suspension stops automatic retries; disposal disables reconnects. | Allow a sixth attempt. |
+| `mcp-catalog-combined` | One name, two bindings, one reconnect and permanent removal. Shutdown ends registration; late lists can still finish. | Demote a promoted tool on refresh. |
+| `rpc-retirement` | Two successful callers with no reopen. Stop after both replies. | Write a marker even when one exists. |
+| `rpc-identity-queue` | Three clients, two files, one durable identity. Each request can attach, roll back or release. | Ignore a live identity conflict. |
+| `lifecycle-retry` | Three retry waits, threshold compaction and at most one fallback. At idle, children may still finish. | Retain a retry prediction after idle. |
+| `shell-resolve` | One machine setup and one of four callers. Resolution freezes the old and new answers. | Accept an unavailable bundle in explicit mode. |
+| `shell-pin-chain` | Two architectures and up to two tag moves. Release completes once; later moves cannot alter published artifacts. | Build from the movable tag. |
+| `bun-runtime-reexec` | One launcher configuration. Either stay in the current runtime or terminate the parent after one handoff. | Suppress eligible reexec, reject trusted old Bun, reject unknown pins, hand off on stay, omit parent exit or run the local CLI after handoff. |
+| `tui-lifecycle` | At most two acquisitions of a writable terminal. Release to the shell, suspend or exit. | Disable raw mode even when it was already set. |
+| `tui-frame` | Two rows with optional synchronization. A frame can be superseded, committed or stopped. | Address one column past the end of a frame. |
+| `tui-history` | One visible row, two selectable sources and one pending copy. Transcript exit replays history once. | Replay history on every exit. |
