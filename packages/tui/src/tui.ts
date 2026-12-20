@@ -34,6 +34,7 @@ import {
 	setProbedImageProtocol,
 } from "./terminal-image.ts";
 import { consumeTmuxFocusEvent, DISABLE_FOCUS_REPORTING, ENABLE_FOCUS_REPORTING } from "./tmux-focus.ts";
+import { liveStart, type TmuxReflow } from "./tmux-reflow.ts";
 import { extractSegments, normalizeTerminalOutput, sliceByColumn, sliceWithWidth, visibleWidth } from "./utils.ts";
 import { planViewportInsertScroll, type ViewportInsertScrollPlan } from "./viewport-insert-scroll.ts";
 import { insertedAboveViewport, movedAboveViewport } from "./viewport-shift.ts";
@@ -1175,6 +1176,9 @@ export abstract class TuiBase extends Container {
 	protected previousKittyImageIds = new Set<number>();
 	/** A multiplexer pane regained focus: the next frame repaints its viewport once (senpi#1704). */
 	#muxViewportRepaintPending = false;
+	#reflowPending?: Promise<TmuxReflow | undefined>;
+	#reflow?: TmuxReflow;
+	#muxLiveStart = 0;
 	protected previousWidth = 0;
 	protected previousHeight = 0;
 	private focusedComponent: Component | null = null;
@@ -1436,7 +1440,7 @@ export abstract class TuiBase extends Container {
 			anchor.kind === "viewport"
 				? this.previousViewportTop + screenRow - 1
 				: screenRow - 1 - (anchor.frameTopScreenRow ?? 0);
-		return line >= 0 && line < this.previousLines.length ? line : undefined;
+		return line >= this.#muxLiveStart && line < this.previousLines.length ? line : undefined;
 	}
 
 	protected resetRenderState(): void {}
@@ -2117,6 +2121,38 @@ export abstract class TuiBase extends Container {
 
 	/** One render: the frame, then a pending title the frame did not carry. */
 	#render(): void {
+		if (this.#reflowPending) return;
+		if (
+			this.mode === "regular" &&
+			this.previousWidth > 0 &&
+			this.previousWidth !== this.terminal.columns &&
+			this.previousLines.length >= this.previousHeight &&
+			this.shouldPreserveMuxScrollback() &&
+			!this.previousLinesHaveImage()
+		) {
+			const { columns, rows } = this.terminal;
+			const pending = this.terminal.queryTmuxReflow?.();
+			if (pending) {
+				this.#reflowPending = pending;
+				const resume = (snapshot: TmuxReflow | undefined) => {
+					if (this.#reflowPending !== pending || this.stopped) return;
+					this.#reflowPending = undefined;
+					if (columns !== this.terminal.columns || rows !== this.terminal.rows) {
+						this.requestRender();
+						return;
+					}
+					if (snapshot?.width === columns && snapshot.height === rows) this.#reflow = snapshot;
+					try {
+						this.doRender();
+						this.#writePendingTitle();
+					} finally {
+						this.#reflow = undefined;
+					}
+				};
+				void pending.then(resume, () => resume(undefined));
+				return;
+			}
+		}
 		this.doRender();
 		this.#writePendingTitle();
 	}
@@ -2680,6 +2716,8 @@ export abstract class TuiBase extends Container {
 
 	/** Releases this TUI's frame from the process total (stop/dispose resets the frame). */
 	private dropPreviousLines(): void {
+		this.#reflowPending = undefined;
+		this.#muxLiveStart = 0;
 		this.#frameStableRows = undefined;
 		this.#heldStableRows = undefined;
 		if (this.previousLines.length === 0 && this.previousRawLines.length === 0 && this.frameLineBytes === 0) return;
@@ -3183,10 +3221,26 @@ export abstract class TuiBase extends Container {
 			}
 		}
 
-		for (let row = 0; row < height; row++) {
-			if (row > 0) buffer += "\r\n";
+		// Grow by scrolling live rows into history. On contraction keep the space *above* the tail:
+		// otherwise a subsequent native reflow can commit the start of a paragraph above empty rows.
+		const start =
+			this.#reflow &&
+			liveStart(this.#reflow, this.previousLines, this.hardwareCursorRow, this.#muxLiveStart, newLines);
+		if (start !== undefined) this.#muxLiveStart = Math.max(start, viewportTop);
+		else if (this.#muxLiveStart > 0) {
+			// A replacement document does not inherit the previous transcript's committed rows.
+			for (let i = 0; i < this.#muxLiveStart; i++) {
+				if (this.previousLines[i] !== newLines[i]) {
+					this.#muxLiveStart = i;
+					break;
+				}
+			}
+		}
+		const first = Math.min(start ?? viewportTop, viewportTop);
+		for (let i = first; i < viewportTop + height; i++) {
+			if (i > first) buffer += "\r\n";
 			buffer += `\r\x1b[2K${TUI.SEGMENT_RESET}`;
-			buffer += newLines[viewportTop + row] ?? "";
+			if (i >= (start ?? this.#muxLiveStart)) buffer += newLines[i] ?? "";
 		}
 
 		const finalCursorRow = viewportTop + Math.max(0, height - 1);
@@ -3402,6 +3456,7 @@ export abstract class TuiBase extends Container {
 
 		// Helper to clear scrollback and viewport and render all new lines
 		const fullRender = (clear: boolean, clearScrollback = clear): void => {
+			this.#muxLiveStart = 0;
 			this.fullRedrawCount += 1;
 			let buffer = TUI.FRAME_BEGIN;
 			if (clear) {
@@ -3561,6 +3616,7 @@ export abstract class TuiBase extends Container {
 			firstChanged = expandedRange.firstChanged;
 			lastChanged = expandedRange.lastChanged;
 		}
+		if (firstChanged >= 0 && firstChanged < this.#muxLiveStart) this.#muxLiveStart = firstChanged;
 		// Lines before this index match the held frame; the viewport branch below may move firstChanged.
 		const unchangedPrefix =
 			normalizedLines.bounded && normalizedLines.firstRawChanged !== -1
