@@ -8,7 +8,10 @@
 //
 //   git diff --no-renames --name-only <base> <head> | node scripts/ci-prompt-eq-scope.mjs select
 //
-// writes `cases=` (nothing selected), `cases=*` (every case) or `cases=E27` to GITHUB_OUTPUT.
+// writes `cases=` (nothing selected), `cases=*` (every case) or `cases=E27` to GITHUB_OUTPUT, and beside it
+// `coding_agent=true` when the pull request changes a path under packages/coding-agent: such a pull request runs the
+// coding-agent shards and the workspace tests on its own CI instead of leaving them to the main run (senpi#9070, where
+// a new get_protocol_info capability merged green with its list test unchanged and turned main red).
 
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -59,6 +62,17 @@ export function selectPromptEqCases(paths) {
 	return [...selected].sort().join(",");
 }
 
+/** The coding-agent package: a pull request that changes anything under it runs the coding-agent shards (senpi#9070). */
+const CODING_AGENT_PREFIX = "packages/coding-agent/";
+
+/**
+ * @param {readonly string[]} paths  repo-relative paths a pull request changes
+ * @returns {boolean}  whether any of them is in the coding-agent package
+ */
+export function touchesCodingAgent(paths) {
+	return paths.some((path) => path.startsWith(CODING_AGENT_PREFIX));
+}
+
 function main(argv) {
 	const [command] = argv;
 	if (command !== "select") throw new Error(`unknown command: ${command}`);
@@ -68,7 +82,9 @@ function main(argv) {
 		.filter(Boolean);
 	const cases = selectPromptEqCases(paths);
 	console.log(`prompt EQ cases: ${cases === "" ? "none" : cases} (${paths.length} changed paths)`);
-	if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `cases=${cases}\n`);
+	const codingAgent = touchesCodingAgent(paths);
+	console.log(`coding-agent shards: ${codingAgent ? "run" : "left to the main run"}`);
+	if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `cases=${cases}\ncoding_agent=${codingAgent}\n`);
 	return 0;
 }
 
