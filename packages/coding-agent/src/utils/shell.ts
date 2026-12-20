@@ -122,7 +122,12 @@ export function getShellConfig(customShellPath?: string): ShellConfig {
 	}
 
 	if (process.platform === "win32") {
-		return resolveWindowsBashShell({ env: process.env, exists: existsSync, findOnPath: findExecutableOnPath });
+		// Keep both calls visible to the session-path audit.
+		return resolveWindowsBashShell({
+			env: process.env,
+			exists: (path) => existsSync(path),
+			findOnPath: (name) => findExecutableOnPath(name),
+		});
 	}
 
 	// Unix: try /bin/bash, then bash on PATH, then fallback to sh

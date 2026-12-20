@@ -1050,7 +1050,7 @@
 			"file": "src/utils/shell.ts",
 			"callee": "existsSync",
 			"symbol": "getShellConfig",
-			"count": 3
+			"count": 4
 		},
 		{
 			"file": "src/utils/shell.ts",
