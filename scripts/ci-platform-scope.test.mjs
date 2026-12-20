@@ -182,22 +182,6 @@ describe("Check and test fan-in", () => {
 		assert.equal(run("E27").status, 1);
 	});
 
-	// senpi#9070: a pull request that changes packages/coding-agent must run the shards and the workspaces beside them.
-	it("refuses skipped coding-agent shards once the pull request touched packages/coding-agent", () => {
-		const skipped = Object.fromEntries(HEAVY_JOBS.map((name) => [name, "skipped"]));
-		assert.deepEqual(verifyNeeds(needs(skipped), "false", "false", "", "false"), []);
-		assert.deepEqual(verifyNeeds(needs(skipped), "false", "false", "", "true"), [
-			"test-coding-agent finished with result 'skipped'",
-			"test-workspaces finished with result 'skipped'",
-		]);
-		const ran = { ...skipped, "test-coding-agent": "success", "test-workspaces": "success" };
-		assert.deepEqual(verifyNeeds(needs(ran), "false", "false", "", "true"), []);
-		const run = (touched) => spawnSync(process.execPath, [script, "verify", "--full", "false", "--heavy", "false", "--coding-agent", touched],
-			{ encoding: "utf8", env: { ...process.env, NEEDS_JSON: JSON.stringify(needs(skipped)) } });
-		assert.equal(run("false").status, 0);
-		assert.equal(run("true").status, 1);
-	});
-
 	it("rejects a skipped non-platform job and any failed or cancelled job", () => {
 		assert.deepEqual(verifyNeeds(needs({ check: "skipped" }), "false"), ["check finished with result 'skipped'"]);
 		for (const result of ["failure", "cancelled"]) {
@@ -243,9 +227,9 @@ describe("ci.yml wiring", () => {
 
 	it("runs the heavy Linux jobs on every event but a pull request, and on catalog refresh pull requests (senpi#7904, senpi#8035)", () => {
 		assert.equal(jobs["platform-scope"].outputs.heavy, "${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'automation/') }}");
-		assert.equal(jobs["codemode-tests"].if, "needs.platform-scope.outputs.heavy == 'true'");
-		assert.equal(jobs["build-coding-agent"].if, "needs.platform-scope.outputs.heavy == 'true' || needs.prompt-eq-scope.outputs.coding_agent == 'true'");
-		assert.deepEqual(jobs["build-coding-agent"].needs, ["platform-scope", "prompt-eq-scope"]);
+		for (const name of ["build-coding-agent", "codemode-tests"]) {
+			assert.equal(jobs[name].if, "needs.platform-scope.outputs.heavy == 'true'", name);
+		}
 		for (const name of ["test-coding-agent", "test-workspaces"]) assert.deepEqual([jobs[name].needs].flat(), ["build-coding-agent"], name);
 		for (const name of HEAVY_JOBS) assert.ok(jobs["check-and-test"].needs.includes(name), name);
 	});

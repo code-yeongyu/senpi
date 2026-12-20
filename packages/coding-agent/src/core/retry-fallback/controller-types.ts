@@ -40,7 +40,6 @@ export interface FallbackSettings {
 	revertPolicy: FallbackRevertPolicy;
 	/** `retry.modelConfigFallback`; absent means off. */
 	modelConfigFallback?: boolean;
-	retryReasons?: readonly import("./session-reasons.ts").SessionRetryReason[];
 }
 
 export interface RetryFallbackControllerDeps {

@@ -129,8 +129,7 @@ test("suite conditions survive earlier failures but refuse failed installs, snap
 		const script = gate.run
 			.replace(/\$\{\{\s*needs\.platform-scope\.outputs\.full\s*\}\}/, full)
 			.replace(/\$\{\{\s*needs\.platform-scope\.outputs\.heavy\s*\}\}/, "true")
-			.replace(/\$\{\{\s*needs\.prompt-eq-scope\.outputs\.cases\s*\}\}/, "")
-			.replace(/\$\{\{\s*needs\.prompt-eq-scope\.outputs\.coding_agent\s*\}\}/, "false");
+			.replace(/\$\{\{\s*needs\.prompt-eq-scope\.outputs\.cases\s*\}\}/, "");
 		const run = spawnSync("bash", ["-c", script], {
 			cwd: new URL("..", import.meta.url), encoding: "utf8", timeout: 5000,
 			env: { ...process.env, NEEDS_JSON: JSON.stringify(needs) },
