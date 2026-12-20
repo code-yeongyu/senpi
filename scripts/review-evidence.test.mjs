@@ -7,6 +7,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { evaluateModels } from "./ci/review-evidence.mjs";
+
 const runner = fileURLToPath(new URL("./ci/review-evidence.mjs", import.meta.url));
 
 function review(models, ...args) {
@@ -69,3 +71,26 @@ for (const models of [undefined, []]) {
     assert.match(card, /TLA-ts Formal Check \| FAIL/);
   });
 }
+
+// #9157: keep one compiler occupied while the other consumes the remaining work.
+test("push checks refill two slots without reordering or losing results", async () => {
+  const first = Promise.withResolvers();
+  const last = Promise.withResolvers();
+  const started = [];
+  const statuses = ["pass", "error", "violation", "skipped", "pass"];
+  const results = evaluateModels(statuses, async (status, index) => {
+    started.push(index);
+    if (index === 0) await first.promise;
+    if (index === statuses.length - 1) last.resolve();
+    return { index, status };
+  });
+
+  assert.deepEqual(started, [0, 1]);
+  await last.promise;
+  assert.deepEqual(started, [0, 1, 2, 3, 4]);
+  first.resolve();
+  assert.deepEqual(
+    await results,
+    statuses.map((status, index) => ({ index, status })),
+  );
+});
