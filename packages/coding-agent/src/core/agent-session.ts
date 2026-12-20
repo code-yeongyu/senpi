@@ -5218,6 +5218,7 @@ export class AgentSession {
 	private _takeRetryFailure(finalError: string): AgentSessionEvent {
 		const attempt = this._retryAttempt;
 		this._retryAttempt = 0;
+		this._failedResponse = undefined;
 		this._resetHintTierState();
 		return { type: "auto_retry_end", success: false, attempt, finalError };
 	}

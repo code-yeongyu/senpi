@@ -1,4 +1,4 @@
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { type AssistantMessage, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHarness, type Harness } from "../harness.ts";
 
@@ -11,6 +11,7 @@ type Deferred = {
 };
 
 type ContinuationInternals = {
+	readonly _failedResponse: AssistantMessage | undefined;
 	_isAgentRunActive: boolean;
 	_retryPromise: Promise<void> | undefined;
 	_revalidateScheduledContinuationAdmission(): Promise<void>;
@@ -150,6 +151,8 @@ describe("retry fallback continuation revalidation", () => {
 		await harness.session.waitForSettledSessionWork();
 		expect.soft(harness.session.retryAttempt).toBe(0);
 		expect.soft(harness.session.retryWait).toBeUndefined();
+		// A queued continuation can reach virtual model routing without a fresh prompt.
+		expect(internals._failedResponse).toBeUndefined();
 		expect
 			.soft(harness.eventsOfType("auto_retry_end"))
 			.toEqual([{ type: "auto_retry_end", success: false, attempt: 1, finalError: revalidationError.message }]);
