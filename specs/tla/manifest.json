@@ -35,6 +35,10 @@
         "packages/coding-agent/src/core/extensions/builtin/terminal/*-monitor-source.ts",
         "packages/coding-agent/src/core/extensions/builtin/terminal/file-monitor-record.ts",
         "packages/coding-agent/src/core/extensions/builtin/terminal/file-monitor-check.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/extension.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/extension-state.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/terminal-manifest.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/monitor-file-watch.ts",
         "packages/coding-agent/src/core/extensions/builtin/terminal/monitor-registry.ts"
       ],
       "description": "Persisted mute, first delivery and parked file checkpoints across monitor restarts"
