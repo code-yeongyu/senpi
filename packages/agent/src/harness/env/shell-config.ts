@@ -1,11 +1,24 @@
+import { constants } from "node:fs";
+import { access } from "node:fs/promises";
 import { ExecutionError, err, ok, type Result } from "../types.ts";
-import { pathExists as defaultPathExists, runCommand as defaultRunCommand } from "./nodejs.ts";
 import { gitBashCandidates } from "./windows-bash.ts";
 
-async function findBashOnPath(
-	pathExists: typeof defaultPathExists,
-	runCommand: typeof defaultRunCommand,
-): Promise<string | null> {
+type RunCommand = (
+	command: string,
+	args: string[],
+	timeoutMs: number,
+) => Promise<{ stdout: string; status: number | null }>;
+
+async function defaultPathExists(path: string): Promise<boolean> {
+	try {
+		await access(path, constants.F_OK);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function findBashOnPath(pathExists: typeof defaultPathExists, runCommand: RunCommand): Promise<string | null> {
 	const result =
 		process.platform === "win32"
 			? await runCommand("where", ["bash.exe"], 5000)
@@ -31,9 +44,9 @@ function getBashShellConfig(shell: string): ShellConfig {
 }
 
 export async function getShellConfig(
+	runCommand: RunCommand,
 	customShellPath?: string,
 	pathExists = defaultPathExists,
-	runCommand = defaultRunCommand,
 ): Promise<Result<ShellConfig, ExecutionError>> {
 	if (customShellPath) {
 		if (await pathExists(customShellPath)) {

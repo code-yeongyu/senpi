@@ -136,16 +136,7 @@ function abortResult<TValue>(signal: AbortSignal | undefined, path?: string): Re
 	return signal?.aborted ? err(new FileError("aborted", "aborted", path)) : undefined;
 }
 
-export async function pathExists(path: string): Promise<boolean> {
-	try {
-		await access(path, constants.F_OK);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
-export async function runCommand(
+async function runCommand(
 	command: string,
 	args: string[],
 	timeoutMs: number,
@@ -477,7 +468,7 @@ export class NodeExecutionEnv implements ExecutionEnv {
 		const timeoutMs = timeoutMsResult.value;
 
 		const cwd = options?.cwd ? resolvePath(this.cwd, options.cwd) : this.cwd;
-		const shellConfig = await getShellConfig(this.shellPath);
+		const shellConfig = await getShellConfig(runCommand, this.shellPath);
 		if (!shellConfig.ok) return shellConfig;
 		try {
 			await access(cwd, constants.F_OK);
