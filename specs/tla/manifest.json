@@ -167,6 +167,14 @@
       "description": "Preserve pinned viewport and selection sources through reflow; replay history only on transcript exit"
     },
     {
+      "id": "file-mutation-queue",
+      "spec": "specs/tla/file-mutation-queue.tla.ts",
+      "watch": [
+        "packages/machine-ops/src/files/mutation-queue.ts"
+      ],
+      "description": "Keep same-file slots in FIFO order through abort, stuck rejection and holder release"
+    },
+    {
       "id": "watcher-reload",
       "spec": "specs/tla/watcher-reload.tla.ts",
       "watch": [
