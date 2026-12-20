@@ -33,13 +33,13 @@ const fixtureTool: ExtensionFactory = (pi) => {
 	});
 };
 
-async function createCodemodeHarness(): Promise<Harness> {
+async function createCodemodeHarness(extra: ExtensionFactory[] = []): Promise<Harness> {
 	const tempDir = mkdtempSync(join(tmpdir(), "senpi-codemode-prelude-"));
 	const loader = new DefaultResourceLoader({
 		cwd: tempDir,
 		agentDir: join(tempDir, "agent"),
 		settingsManager: SettingsManager.inMemory({}),
-		extensionFactories: [fixtureTool],
+		extensionFactories: [fixtureTool, ...extra],
 		noSkills: true,
 		noPromptTemplates: true,
 		noThemes: true,
@@ -89,4 +89,36 @@ describe("bundled codemode consumes ToolDefinition.kernelPrelude", () => {
 			harness.cleanup();
 		}
 	});
+});
+
+it("installs a standalone binding in the first cell without registering a searchable or callable tool", async () => {
+	const harness = await createCodemodeHarness([
+		(api) => {
+			api.registerEvalBinding({
+				name: "zetaProbe",
+				documentation: "zetaProbe() returns the fixture value",
+				javascript: "globalThis.zetaProbe = () => 73",
+				python: "def zetaProbe(): return 73",
+				dispatch: async () => {
+					throw new Error("bootstrap must not call the host");
+				},
+			});
+		},
+	]);
+	try {
+		const result = await runJsCell(
+			harness,
+			'print(JSON.stringify([zetaProbe(), (await tool_schema()).tools.includes("zetaProbe")]))',
+		);
+		expect(result).toContain("[73,false]");
+		const tools = harness.session.getAllTools();
+		expect(tools.find((tool) => tool.name === "eval")?.description).toContain("zetaProbe()");
+		expect(tools.some((tool) => tool.name === "zetaProbe")).toBe(false);
+		const search = await harness.session.executeTool("tool_search", { query: "zetaProbe" });
+		expect(search.details).toMatchObject({ matched: [] });
+		expect(search.details).not.toHaveProperty("evalOnly");
+		await expect(harness.session.executeTool("zetaProbe", {})).rejects.toThrow(/Unknown tool zetaProbe/);
+	} finally {
+		harness.cleanup();
+	}
 });

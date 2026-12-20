@@ -1,4 +1,4 @@
-import type { ExtensionContext } from "@code-yeongyu/senpi";
+import type { ExtensionAPI, ExtensionContext } from "@code-yeongyu/senpi";
 import type { AgentExecuteTool } from "./bridges/agent-bridge.ts";
 import type { EvalSchemaToolInfo } from "./bridges/schema-bridge.ts";
 import { type CompletionRequest, type CompletionResult, createCompletionHandler } from "./completion/handler.ts";
@@ -57,7 +57,7 @@ type CodemodeEvent =
 	| "tool_call_ready"
 	| "tool_execution_end";
 
-export interface CodemodeExtensionAPI {
+export interface CodemodeExtensionAPI extends Partial<Pick<ExtensionAPI, "getEvalBindings" | "dispatchEvalBinding">> {
 	registerTool(tool: ReturnType<typeof createEvalTool>): void;
 	registerRemovedToolHint(name: string, hint: string): void;
 	on(event: CodemodeEvent | "resources_discover", handler: (event: unknown, ctx: ExtensionContext) => unknown): void;

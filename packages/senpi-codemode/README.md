@@ -407,6 +407,11 @@ into the cell carries the tool's expected parameters, so the cell can correct th
 arguments and retry instead of falling back to one-at-a-time tool calls.
 `tool_schema()` exposes the same catalog up front.
 
+Extensions can register standalone JavaScript and Python globals with
+`registerEvalBinding`. Their bootstrap snippets and documentation are available
+from the first cell, independently of tool activation. These globals have no
+`tool_schema()` entry and cannot be called through `tool.<name>()`.
+
 A tool may also contribute globals of its own through `ToolDefinition.kernelPrelude`
 (JavaScript and Python snippets that call the ordinary `tool.<name>()`, one
 documentation line, and the exported names). While the tool is active, each
