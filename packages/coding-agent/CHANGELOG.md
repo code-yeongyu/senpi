@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.20-5] - 2026-12-20
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Continue on a different vendor behind the same gateway when one vendor reaches an unnamed usage limit, without retrying that vendor or a known shared limit ([#9071](https://github.com/code-yeongyu/senpi/pull/9071)).
 
 ### Removed
 
