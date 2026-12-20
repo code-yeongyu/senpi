@@ -7,9 +7,17 @@ prescriptive rules here are load-bearing for agents running in Actions.
 ## STRUCTURE
 
 ```text
-workflows/     13 workflows (CI, build-binaries, native-prebuilds, publish-npm,
-               publish-model-catalog, changelog-gate, releasability, npm-audit,
-               perf-trend, issue-analysis, issue-triage-labels, remove-inprogress-on-close)
+workflows/     24 workflows, grouped by purpose:
+               ci.yml + ci-pr.yml + ci-checkpoint.yml (required CI and pull-request wrapper),
+               build-binaries.yml + native-prebuilds.yml + pty-prebuild-refresh.yml +
+               session-worker-compile.yml + read-summary-binary-parity.yml (native/runtime),
+               publish-npm.yml + npm-dist-tag.yml + publish-model-catalog.yml +
+               model-catalog-refresh.yml + opengateway-catalog-refresh.yml +
+               registry-packages-published.yml + releasability.yml (release/catalog),
+               changelog-gate.yml + verify-package-managers.yml + npm-audit.yml (gates),
+               review-evidence.yml + perf-trend.yml (review/measurement),
+               issue-analysis.yml + issue-triage-labels.yml + remove-inprogress-on-close.yml +
+               auto-revert.yml (issue and recovery automation)
 agent/         Merge/release agent drivers, /cl command, committed skills
 ISSUE_TEMPLATE/ bug.yml, contribution.yml, package-report.yml
 upstream.json  Accepted upstream baseline recorded by merges (read by scripts)
@@ -19,10 +27,10 @@ upstream.json  Accepted upstream baseline recorded by merges (read by scripts)
 
 | Task | Path |
 |---|---|
-| CI parity for local checks | `workflows/ci.yml` (Node 24, `npm ci --ignore-scripts`, bun 1.5.0 pinned through `oven-sh/setup-bun` in the jobs that run bun, fan-in job named exactly `Check and test`) |
+| CI parity for local checks | `workflows/ci.yml` and `workflows/ci-pr.yml` (Node 24, `npm ci --ignore-scripts`, Bun 1.5.0 in Bun jobs, fan-in job named exactly `Check and test`) |
 | npm publish path | `workflows/publish-npm.yml` (the ONLY publisher; triggered after release tag) |
 | Roll back or move an npm dist-tag | `workflows/npm-dist-tag.yml` (`scripts/npm-dist-tag.mjs`; `latest` needs confirm, reason, main, admin/maintain; writes use the `NPM_TOKEN` secret) |
-| Binary/native builds | `workflows/build-binaries.yml`, `workflows/native-prebuilds.yml` |
+| Binary/native builds | `workflows/build-binaries.yml`, `workflows/native-prebuilds.yml`, `workflows/pty-prebuild-refresh.yml`, `workflows/session-worker-compile.yml`, `workflows/read-summary-binary-parity.yml` |
 | PR changelog gate | `workflows/changelog-gate.yml` (drives `scripts/check-pr-changelog.mjs`) |
 | macOS/Windows coverage | The CI event decides the set (`scripts/ci-platform-scope.mjs`): a pull request runs the light Linux checks; a push to `main`, a release call or a dispatch runs the full set with the macOS/Windows legs. No label changes it. A newer push replaces a main run still queued (senpi#7910), so a red run covers every commit since the last green one. |
 | Red `main` after a merge | `workflows/auto-revert.yml` (`scripts/auto-revert.mjs`): a failed `CI` push run on `main` opens one revert PR of the culprit merge (the only PR merge since the last green run, else the newest), comments on the original PR and auto-merges the revert when its CI is green. It never reverts a revert and never opens a second revert for the same merge. |
@@ -32,8 +40,8 @@ upstream.json  Accepted upstream baseline recorded by merges (read by scripts)
 
 ## CONVENTIONS
 
-- GitHub Actions are pinned by full commit SHA (e.g. `actions/checkout@df4cb1c0...`); never reference floating tags.
-- Workflows install with `npm ci --ignore-scripts` and run the root scripts through npm (`npm run check`, `npm run build`, `npm run test:scripts`); `test-scripts` also runs `bun run test:scripts` under pinned bun 1.5.0 to prove the bun path of the root scripts; the `test-workspaces` matrix runs the workspace suites through `scripts/run-workspaces.mjs`, one group per runner, and `scripts/ci-workspace-coverage.test.mjs` checks every workspace `test` script runs in exactly one job; the Windows-only suites run on two shared-setup runners, `windows-combined` (no build) and `windows-combined-build` (after `npm run build`), each former job keeping its own temp snapshot/check pair.
+- GitHub Actions are pinned by full commit SHA (for example, `actions/checkout@3d3c42e5...`); never reference floating tags. `session-worker-compile.yml` must follow this rule for checkout, Node, and Bun setup.
+- Workflows generally install with `npm ci --ignore-scripts` and run root scripts through npm (`npm run check`, `npm run build`, `npm run test:scripts`); the static-check job also runs `bun run test:scripts` under Bun 1.5.0, and workspace suites run through `scripts/run-workspaces.mjs`. `read-summary-binary-parity.yml` and selected package jobs invoke Bun directly. `issue-analysis.yml` is an intentional compatibility exception: its isolated analysis checkout uses Node 22 and npm only. Do not generalize the Node 24/Bun 1.5.0 CI statement to every workflow.
 - The release driver emits a final stdout status line: `RELEASE_DECISION: RELEASE | SKIP | FAILED`.
   The merge agent emits `MERGE_RESULT: CLEAN_PR_READY | NO_RELEASE_NEEDED | CONFLICTS | QA_FAILED | AGENT_FAILED`.
 - Release runs only after the upstream PR is merge-committed into `main`, a fresh `/cl`
@@ -82,4 +90,4 @@ branch cancels the older one (senpi#8348).
 - Credentials stay local to the runner; never copy them into reports, PRs, or committed files.
 
 ---
-Generated: 2026-08-24 | Commit `baf15a54d`
+Reviewed: 2026-12-20 | Commit `d8a610b243`
