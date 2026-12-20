@@ -162,6 +162,17 @@
       "description": "Preserve pinned viewport and selection sources through reflow; replay history only on transcript exit"
     },
     {
+      "id": "tool-child-lifecycle",
+      "spec": "specs/tla/tool-child-lifecycle.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/rpc/tool-child/client.ts",
+        "packages/coding-agent/src/modes/rpc/tool-child/entry.ts",
+        "packages/coding-agent/src/modes/rpc/tool-child/job-policy.ts",
+        "packages/coding-agent/src/modes/rpc/tool-child/job-supervisor.ts"
+      ],
+      "description": "Tool child readiness, caller settlement and cancellation timers across deadlines, acknowledgement and exit"
+    },
+    {
       "id": "bun-runtime-reexec",
       "spec": "specs/tla/bun-runtime-reexec.tla.ts",
       "watch": [
