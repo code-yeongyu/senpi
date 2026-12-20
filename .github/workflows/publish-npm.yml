@@ -443,7 +443,7 @@ jobs:
   verify-npm-readback:
     needs: release
     if: ${{ inputs.publish-only == true && inputs.dry_run != true && needs.release.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: instabox-small
     permissions:
       contents: read
     timeout-minutes: 50
