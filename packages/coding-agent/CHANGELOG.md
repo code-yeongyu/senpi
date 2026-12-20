@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.20] - 2026-12-20
 
 ### Breaking Changes
 
@@ -9,6 +9,9 @@
 ### Changed
 
 ### Fixed
+
+- A native grep addon with a mismatched ABI no longer fails every grep call: in auto mode senpi warns with the addon path and expected and actual ABI, then falls back to ripgrep ([#8988](https://github.com/code-yeongyu/senpi/pull/8988)).
+- Retired extension runners no longer report stale-context failures from non-boundary event handlers; genuine, cleanup and command failures remain visible ([#3149](https://github.com/code-yeongyu/senpi/issues/3149)).
 
 ### Removed
 

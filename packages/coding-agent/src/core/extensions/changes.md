@@ -1,3 +1,25 @@
+## 2026-12-18 - Drop retired-runner stale-context handler reports (senpi#3149)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `reportHandlerFailure` drops a `StaleExtensionContextError` thrown while the runner is retired, and every handler-dispatch catch block reports through it.
+- `packages/coding-agent/src/core/extensions/context-dispatch.ts`: context-hook catch blocks report through a `reportHandlerFailure` callback that carries the thrown value.
+
+### Why
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: non-boundary handlers on a retired runner logged its stale-context leftovers as genuine extension failures.
+- `packages/coding-agent/src/core/extensions/context-dispatch.ts`: a formatted error message cannot tell a stale-context exception from an ordinary error with the same text.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: the host owns runner retirement and error publication.
+- `packages/coding-agent/src/core/extensions/context-dispatch.ts`: the shared dispatcher catches handler failures before any extension can see them.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `reportHandlerFailure` and the catch blocks of the dedicated emit helpers.
+- `packages/coding-agent/src/core/extensions/context-dispatch.ts`: the dispatch input contract and both context-hook catch blocks.
+
 ## 2026-12-18 - Associate the continuation decision with its original turn (senpi#3900)
 
 ### What changed

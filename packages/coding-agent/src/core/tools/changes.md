@@ -1,5 +1,24 @@
 # core/tools changes
 
+## 2026-12-18 - Native grep ABI mismatch falls back to rg in auto mode (senpi#3532)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/grep/select-engine.ts`: in `auto` mode, a `NativeGrepSentinelMismatchError` from the native loader logs one warning (addon path, expected and actual ABI, remedy) and falls back to the rg engine. `SENPI_GREP_ENGINE=native` still rejects with the error.
+- `packages/coding-agent/src/core/tools/grep/native-loader.ts`: `NativeGrepSentinelMismatchError` records the value the addon actually reported (`actual`) and includes it in its message.
+
+### Why
+
+- A stale or corrupt native grep addon made every grep call fail instead of degrading to rg, even though rg was available.
+
+### Why an extension could not handle it
+
+- Grep engine selection is internal to the core grep tool; an extension cannot intercept the loader's error.
+
+### Expected merge conflict zones
+
+- LOW: the `catch` branch of `selectEngine()` and `assertNativeGrepBinding()`.
+
 ## 2026-12-19 - Select a contiguous tool output tail (senpi#9002)
 
 ### What changed
