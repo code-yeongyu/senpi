@@ -170,3 +170,8 @@ it("does not call canStart when a size check fails", () => {
 	});
 	expect(result.kind).toBe("invalid");
 });
+it("explains an unavailable bundled shell without suggesting a reinstall when nothing was searched", () => {
+	const message = noBashShellMessage({ gitBashSearched: [], bundled: { kind: "missing", searched: [] } });
+	expect(message).toContain("Bundled shell is not available for this build or host.");
+	expect(message).not.toMatch(/searched ;|optional dependencies|reinstall/i);
+});

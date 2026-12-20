@@ -87,16 +87,21 @@ export function noBashShellMessage({
 	gitBashSearched: readonly string[];
 	bundled: Failure;
 }): string {
+	const options =
+		`No bash shell found. Options:\n` +
+		`  1. Install Git for Windows: https://git-scm.com/download/win\n` +
+		`  2. Add your bash to PATH (Cygwin, MSYS2, etc.)\n` +
+		"  3. Set shellPath in settings.json\n\n" +
+		`Searched Git Bash in:\n${gitBashSearched.map((p) => `  ${p}`).join("\n")}\n`;
+	if (bundled.kind === "missing" && bundled.searched.length === 0) {
+		return `${options}Bundled shell is not available for this build or host.`;
+	}
 	const detail =
 		bundled.kind === "missing"
 			? `missing (searched ${bundled.searched.join(", ")}; omitting optional dependencies leaves it out)`
 			: `invalid at ${bundled.dir}: ${bundled.reason}`;
 	return (
-		`No bash shell found. Options:\n` +
-		`  1. Install Git for Windows: https://git-scm.com/download/win\n` +
-		`  2. Add your bash to PATH (Cygwin, MSYS2, etc.)\n` +
-		"  3. Set shellPath in settings.json\n\n" +
-		`Searched Git Bash in:\n${gitBashSearched.map((p) => `  ${p}`).join("\n")}\n` +
+		options +
 		`Bundled shell ${detail}; reinstall with optional dependencies to restore it.` +
 		(bundled.kind === "invalid" && bundled.blocked
 			? `\n${bundledShellBlockedHint(join(bundled.dir, "bash.exe"))}`
