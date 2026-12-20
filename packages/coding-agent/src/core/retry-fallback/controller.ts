@@ -25,6 +25,7 @@ import { releaseOnCredentialChange, releaseOnLimitReset } from "./credential-rec
 import type { AccountLimits } from "../subscription-limits/limit-store.ts";
 import { pinAfterSwitch } from "./pin.ts";
 import type { FallbackRevertPolicy } from "./settings.ts";
+import { permitsSessionFallback } from "./session-reasons.ts";
 import { isPureNetworkTransient } from "./transient-network.ts";
 import { type UsageLimitScopeProbe, UnusableEntries } from "./unusable.ts";
 import { type UsageLimitScope, usageLimitScope } from "./usage-limit.ts";
@@ -376,6 +377,7 @@ export class RetryFallbackController {
 	 * a turn always starts on the chosen model, so the skip never moves it (senpi#7989).
 	 */
 	async rerouteAroundOpenCircuit(): Promise<boolean> {
+		if (this.deps.getSettings().retryReasons) return false;
 		const current = this.deps.getCurrentSelector();
 		if (!this.deps.circuits || !current) return false;
 		const currentBase = formatSelector(current.model);
@@ -396,6 +398,12 @@ export class RetryFallbackController {
 		failure: CircuitFailure & { refusedProvider?: string; modelConfig?: boolean },
 		failureObserved = true,
 	): Promise<boolean> {
+		const reasons = this.deps.getSettings().retryReasons;
+		if (
+			reasons &&
+			(reason === "billing" || failure.modelConfig || !permitsSessionFallback(reasons, failure.errorMessage))
+		)
+			return false;
 		if (failure.refusedProvider !== undefined) this.refusedProviders.add(failure.refusedProvider);
 		const current = this.deps.getCurrentSelector();
 		const blip = reason === "transient" && isPureNetworkTransient(failure.errorMessage);
