@@ -178,6 +178,15 @@
       "description": "Preserve pinned viewport and selection sources through reflow; replay history only on transcript exit"
     },
     {
+      "id": "watcher-reload",
+      "spec": "specs/tla/watcher-reload.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/config-reload/reload-queue.ts",
+        "packages/coding-agent/src/core/extensions/builtin/config-reload/index.ts"
+      ],
+      "description": "Watcher slot ownership across reload timeouts, late settlement, busy deferral and shutdown"
+    },
+    {
       "id": "socket-drain-handoff",
       "spec": "specs/tla/socket-drain-handoff.tla.ts",
       "watch": [
@@ -208,6 +217,15 @@
         "packages/coding-agent/src/modes/interactive/interactive-mode.ts"
       ],
       "description": "Show the first answer grapheme without advancing pacing or overwriting the buffered head"
+    },
+    {
+      "id": "session-reload",
+      "spec": "specs/tla/session-reload.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/reload-veto.ts"
+      ],
+      "description": "Busy checks, extension veto and serialized runner replacement on one session"
     },
     {
       "id": "bun-runtime-reexec",
