@@ -1,5 +1,5 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { type Api, clampThinkingLevel, type Model } from "@earendil-works/pi-ai";
+import { type Api, type AssistantMessage, clampThinkingLevel, type Model } from "@earendil-works/pi-ai";
 import { fastSiblingOption } from "../fast-model-pair.ts";
 import { type CandidateFilters, firstUsableCandidate, type UsableCandidate } from "./candidates.ts";
 import {
@@ -67,7 +67,14 @@ export class RetryFallbackController {
 	constructor(deps: RetryFallbackControllerDeps) {
 		this.deps = deps;
 		this.probes = new CircuitProbes(deps.circuits);
-		this.unusable = new UnusableEntries(deps.cooldowns, deps.registry);
+		this.unusable = new UnusableEntries(deps.cooldowns, deps.registry, () => {
+			const current = deps.getCurrentSelector();
+			const key = current && this.managedChainKey(current);
+			if (!key) return [];
+			return [key, ...(this.canonicalChains()[key] ?? [])]
+				.map((raw) => parseFallbackSelector(raw, deps.registry))
+				.filter((entry) => entry !== undefined);
+		});
 	}
 
 	get activeState(): Readonly<ActiveFallbackState> | undefined {
@@ -161,6 +168,17 @@ export class RetryFallbackController {
 	 */
 	canTryFallback(refusedProvider?: string): boolean {
 		return this.nextCandidate(false, false, refusedProvider) !== undefined;
+	}
+
+	/** Before agent_end no hold has been recorded yet. Preview it rather than excluding the whole gateway. */
+	canTryAfterLimit(message: AssistantMessage): boolean {
+		const failed = { provider: message.provider, id: message.model };
+		const preview = this.unusable.previewLimit(failed, message);
+		return this.nextCandidate(false, false, undefined, preview) !== undefined;
+	}
+
+	limitScope(message: AssistantMessage): UsageLimitScope | undefined {
+		return this.unusable.scope({ provider: message.provider, id: message.model }, message);
 	}
 
 	/**
@@ -375,7 +393,7 @@ export class RetryFallbackController {
 
 	async tryFallback(
 		reason: FallbackReason,
-		failure: { errorMessage?: string; retryAfterMs?: number; refusedProvider?: string; modelConfig?: boolean },
+		failure: CircuitFailure & { refusedProvider?: string; modelConfig?: boolean },
 		failureObserved = true,
 	): Promise<boolean> {
 		if (failure.refusedProvider !== undefined) this.refusedProviders.add(failure.refusedProvider);
@@ -394,7 +412,7 @@ export class RetryFallbackController {
 
 	private async walkFallback(
 		reason: FallbackReason,
-		failure: { errorMessage?: string; retryAfterMs?: number },
+		failure: CircuitFailure,
 		failureObserved: boolean,
 	): Promise<boolean> {
 		const current = this.deps.getCurrentSelector();
@@ -407,18 +425,7 @@ export class RetryFallbackController {
 		if (failureObserved && current && reason === "transient")
 			this.noteHealthFailure(current.model, current.thinkingLevel, failure);
 		if (failureObserved && current) this.emitScopeProbe(this.unusable.note(current.model, failure));
-		// A weekly limit that named no family held only the failing family (senpi#5596): report it as that model's
-		// limit, so the switch never claims the account's other models were skipped.
-		const scopeOfText = current
-			? this.unusable.scope(current.model, failure.errorMessage)
-			: usageLimitScope(failure.errorMessage);
-		const limit =
-			scopeOfText === "account" &&
-			current &&
-			!this.unusable.isProviderSpent(current.model.provider) &&
-			this.unusable.heldFamily(current.model)
-				? "model"
-				: scopeOfText;
+		const limit = current ? this.unusable.scope(current.model, failure) : usageLimitScope(failure);
 		// A model-wide park (transient, billing) can rule out the current model's other rungs, so the
 		// walk re-scans after noting it; the first scan logs only when no re-scan follows.
 		const modelWidePark = !networkBlip && failureObserved && (reason === "transient" || reason === "billing");
@@ -550,6 +557,7 @@ export class RetryFallbackController {
 		reserve = true,
 		logDecision = reserve,
 		refusedProvider?: string,
+		previewLimit?: CandidateFilters["isSpent"],
 	): ({ chainKey: string } & UsableCandidate) | undefined {
 		const current = this.deps.getCurrentSelector();
 		if (!this.deps.getSettings().modelFallback || !current) return undefined;
@@ -570,7 +578,7 @@ export class RetryFallbackController {
 			isSuppressed: (base) => this.deps.cooldowns.isSuppressed(base),
 			isAuthAvailable: (provider) => this.deps.isAuthAvailable(provider),
 			isCircuitOpen: (base) => this.deps.circuits?.isOpen(base) ?? false,
-			isSpent: (selector) => this.unusable.isSpent(selector),
+			isSpent: (selector) => this.unusable.skipCandidate(selector) || previewLimit?.(selector) === true,
 			isProviderRefused: (provider) => provider === refusedProvider || this.refusedProviders.has(provider),
 			skippedModel: (base) =>
 				base === this.configFailedModel ? "model-config" : base === this.blipModel ? "network-blip" : undefined,
