@@ -119,6 +119,40 @@
         ".github/workflows/shell-prebuild.yml"
       ],
       "description": "Bundled shell artifacts of both Windows arches come from the pinned commit and pass conformance before a release"
+    },
+    {
+      "id": "tui-lifecycle",
+      "spec": "specs/tla/tui-lifecycle.tla.ts",
+      "watch": [
+        "packages/tui/src/tui.ts",
+        "packages/tui/src/tui-alt-screen.ts",
+        "packages/tui/src/terminal.ts",
+        "packages/coding-agent/src/modes/interactive/interactive-mode.ts",
+        "packages/coding-agent/src/modes/interactive/run-attached-tui.ts"
+      ],
+      "description": "Restore owned terminal modes on stop, exit and suspend; pop Kitty on its original screen"
+    },
+    {
+      "id": "tui-frame",
+      "spec": "specs/tla/tui-frame.tla.ts",
+      "watch": [
+        "packages/tui/src/tui.ts",
+        "packages/tui/src/tui-alt-screen.ts",
+        "packages/tui/src/tui-main-screen.ts"
+      ],
+      "description": "Coalesce resizes, erase removed rows and publish synchronized frames with in-bounds cursor requests"
+    },
+    {
+      "id": "tui-history",
+      "spec": "specs/tla/tui-history.tla.ts",
+      "watch": [
+        "packages/tui/src/tui-alt-screen.ts",
+        "packages/tui/src/components/scroll-view.ts",
+        "packages/tui/src/selection-source.ts",
+        "packages/coding-agent/src/modes/interactive/interactive-mode.ts",
+        "packages/coding-agent/src/modes/interactive/tui-renderer.ts"
+      ],
+      "description": "Preserve pinned viewport and selection sources through reflow; replay history only on transcript exit"
     }
   ]
 }
