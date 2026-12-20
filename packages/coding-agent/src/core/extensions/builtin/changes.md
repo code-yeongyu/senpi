@@ -1,3 +1,183 @@
+## 2026-12-18 - Keep resume state across the compaction boundary (senpi#8934)
+
+### What changed
+
+- `handoff-hint/index.ts` obtains the first prompt usage, last reply time and dismissal on the selected branch.
+- `prompt-url-widget.ts` restores the last matching prompt URL across all branches and `repository-identity.ts` folds the latest valid repository record.
+
+### Why
+
+- Restoring these facts used to materialize the full conversation or walk every line.
+
+### Why an extension could not handle it
+
+- These builtin extensions own their restore rules. A separate extension cannot replace their startup handlers.
+
+### Expected merge conflict zones
+
+- Resume and session-start hooks in the three builtins.
+
+## 2026-12-18 - A recurring schedule waits for a usage-limit reset (senpi#8793)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/schedule/delivery-contract.ts`: a failed `DeliveryResult` may carry `usageLimitResetsAt`.
+- `packages/coding-agent/src/core/extensions/builtin/schedule/runner.ts`: a recurring occurrence that failed with a later `usageLimitResetsAt` re-arms the job at the reset; the `fired` event carries it.
+
+### Why
+
+- Every interval fired one more provider request into a usage limit whose reset was known.
+
+### Why an extension could not handle it
+
+- This is the schedule builtin's own runner.
+
+### Expected merge conflict zones
+
+- LOW: `deliverClaimed` in `runner.ts` and the failure variant of `DeliveryResult`.
+
+## 2026-12-18 - Log sinks say paused, not disabled; MCP notes an outage once (senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/log.ts`: `ConfigReloadLogStatus.disabled` is renamed `paused`.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/log.ts`: the file sink's failure note reads "paused after write failure; retrying" and is pushed once per outage.
+
+### Why
+
+- Since senpi#2977 a failed sink retries after `LOG_SINK_RETRY_MS`, so "disabled" was wrong, and the MCP ring filled with one note per retry window.
+
+### Why an extension could not handle it
+
+- These are the builtins' own log sinks.
+
+### Expected merge conflict zones
+
+- LOW: the status type in `config-reload/log.ts` and the catch branch in `FileMcpLogger`.
+
+## 2026-12-18 - moved-path-guard keeps the breadcrumb binding off the synchronous session path (senpi#8886)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts`: `FolderReply` gains `bound`; `trustedFolder` compares the breadcrumb identity only for a bound reply and keeps one `ignoreBreadcrumb` call site; `fileIdentitySync` is removed.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve.ts`: the synchronous folder step answers with its baselined `stat`/`lstat` and `bound: false`.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: the async folder step reports `bound: true`; its step answerer is exported for the regression test.
+
+### Why
+
+- senpi#8880 added synchronous fs work and a new sync caller to the RPC session path through the synchronous resolver, which the frozen no-sync baselines forbid; main failed both guards.
+
+### Why an extension could not handle it
+
+- This is the moved-path-guard builtin's own resolver.
+
+### Expected merge conflict zones
+
+- LOW: `trustedFolder` and the folder step answers in both resolvers.
+
+## 2026-12-18 - moved-path-guard trusts a breadcrumb only from the folder that passed the check (senpi#2934)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts`: trusted JSON reads return their file identity; `trustedFolder` requires the breadcrumb in the checked folder's realpath to be that file.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve.ts`, `resolve-async.ts`: the `folder` step lstats the spelled folder, then examines its realpath and the breadcrumb there.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/walk.ts`: passes the read's identity to `trustedFolder`.
+
+### Why
+
+- A symlink above the folder could be repointed between the breadcrumb read and the folder check, pairing one folder's content with another folder's trust.
+
+### Why an extension could not handle it
+
+- This is the moved-path-guard builtin's own trust decision.
+
+### Expected merge conflict zones
+
+- LOW: the `folder` step answers in both resolvers and `trustedFolder`.
+
+## 2026-12-17 - Native read_video results (#8834)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/video-in/index.ts` emits a video block.
+
+### Why
+
+- A video attachment must bypass image processing.
+
+### Why an extension could not handle it
+
+- The existing builtin constructs the result.
+
+### Expected merge conflict zones
+
+- Video attachment return type.
+
+## 2026-12-17 - Media in hooks (#8834)
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts` and `packages/coding-agent/src/core/extensions/builtin/ask-user/user-words.ts` read text from mixed content.
+- `packages/coding-agent/src/core/extensions/builtin/hooks/tool-adapter.ts` and `packages/coding-agent/src/core/extensions/builtin/look-at/tool-result-images.ts` preserve media.
+### Why
+- Image descriptions must not replace video.
+### Why an extension could not handle it
+- The builtins themselves transform results.
+### Expected merge conflict zones
+- Hook validation and image selection.
+
+## 2026-12-14 - moved-path-guard imports the shared networkRoot (senpi#6509)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve.ts`, `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: import `networkRoot()` from `src/utils/network-root.ts` instead of defining it locally; behavior unchanged.
+
+### Why
+
+- The permission system now judges network roots by text too (senpi#6509), so both guards share one classifier.
+
+### Why an extension could not handle it
+
+- Both are builtins sharing an internal helper.
+
+### Expected merge conflict zones
+
+- LOW: the import blocks of both files.
+
+## 2026-11-27 - moved-path-guard log redacts resolved reference values (senpi#6337, senpi#7551)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/guard-log.ts`: `logGuardEvent` runs every detail value through `redactLogText` before the JSON line is queued; the once-per-reason key is still computed from the details as given.
+
+### Why
+
+- The guard log wrote its JSON details (`file`, `reason`, ...) with no redaction at all, so a resolved reference value inside a path or reason reached `moved-path-guard.log`.
+
+### Why an extension could not handle it
+
+- The guard log is the builtin's own diagnostic sink; nothing else sees its lines before they are written.
+
+### Expected merge conflict zones
+
+- LOW: the import block and the line building `line` in `logGuardEvent`.
+
+## 2026-12-14 - Keep generated question timeout notices in English (senpi#8697)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts` uses one English timeout sentence for optional and required questions. The two actions on no answer remain distinct.
+
+### Why
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts` appended a Korean translation that could look like a language switch when a resumed question delivered the timeout as a user message.
+
+### Why an extension could not handle it
+
+- The ask-user builtin owns both delivery paths in `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts`. Filtering the resulting message elsewhere could also strip a real answer.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts`, the timeout branches of `formatGatedNoAnswer` and `formatBody`.
+
 ## 2026-12-12 - The hooks trust store releases its lock only while its owner token is its own (senpi#6431)
 
 ### What changed

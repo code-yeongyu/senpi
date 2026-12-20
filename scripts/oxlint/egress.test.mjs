@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const code = "senpi-egress(no-module-state)";
-const oxlint = join(root, "node_modules", "oxlint", "bin", "oxlint");
 
 const lint = (relativePath, source) => {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "senpi-egress-rule-")));
@@ -19,7 +18,7 @@ const lint = (relativePath, source) => {
 		const file = join(dir, relativePath);
 		mkdirSync(join(file, ".."), { recursive: true });
 		writeFileSync(file, source);
-		const result = spawnSync(process.execPath, [oxlint, "-c", ".oxlintrc.json", "-f", "json", file], {
+		const result = spawnSync("bun", ["lint", "--no-script", "-c", ".oxlintrc.json", "-f", "json", file], {
 			cwd: dir,
 			encoding: "utf8",
 		});
@@ -151,7 +150,7 @@ describe("senpi-egress/no-module-state (r11.1 R8)", () => {
 	});
 
 	it("passes the shipped egress sources", () => {
-		const result = spawnSync(process.execPath, [oxlint, "-c", ".oxlintrc.json", "-f", "json", "packages/coding-agent/src/core/egress"], {
+		const result = spawnSync("bun", ["lint", "--no-script", "-c", ".oxlintrc.json", "-f", "json", "packages/coding-agent/src/core/egress"], {
 			cwd: root,
 			encoding: "utf8",
 		});

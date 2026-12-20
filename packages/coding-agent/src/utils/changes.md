@@ -1,5 +1,83 @@
 # changes
 
+## 2026-12-19 - Clear the extra CA path in empty-generation Bun shims (senpi#9036)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-bun-shim.ts` clears the inherited extra path for an empty generation in both POSIX and Windows command shims. The closure and the once-per-generation notice are unchanged.
+
+### Why
+
+- Both shim formats used to send a metadata-only file to Bun as an extra CA bundle.
+
+### Why an extension could not handle it
+
+- Senpi generates these launchers for the agent shell before running user commands.
+
+### Expected merge conflict zones
+
+- The POSIX and Windows shim writers.
+
+## 2026-12-17 - Image normalization (#8834)
+### What changed
+- `packages/coding-agent/src/utils/tool-result-images.ts` preserves audio and video during image resizing.
+### Why
+- Mixed results may include several media types.
+### Why an extension could not handle it
+- Normalization runs after hooks.
+### Expected merge conflict zones
+- Tool result content.
+
+## 2026-12-15 - Image sniff open is bounded by the filesystem answer deadline (senpi#6736)
+
+### What changed
+- `packages/coding-agent/src/utils/mime.ts`: `detectSupportedImageMimeTypeFromFile` opens through the machine-ops `openAnswered`. An open the filesystem does not answer within 5 s fails with `FilesystemNotAnsweringError`, and a handle that arrives late is closed.
+
+### Why
+- The read tool sniffs every file for an image type. An open the OS held (a macOS privacy-protected screenshot folder) kept the read pending until the OS answered (#6736).
+
+### Why an extension could not handle it
+- It is the read tool's own image detection.
+
+### Expected merge conflict zones
+- LOW: the open in `detectSupportedImageMimeTypeFromFile`.
+
+## 2026-12-15 - The open-free walk asks its I/O for the automount check and can answer a walk from a memo (senpi#8710)
+
+### What changed
+
+- `packages/coding-agent/src/utils/realpath-without-open.ts`: `OpenFreeWalkIo` gains `refuseUnmountedAutomountPath(path)`, which the walk calls before probing each component instead of calling the module function directly, and an optional `remember(absolutePath, walk)` that may answer a walk from an earlier one. `realpathWithoutOpen` and `realpathWithoutOpenStrict` pass the module's `refuseUnmountedAutomountPath`, so they behave as before. `OpenFreeResolution` is exported, and the walk body moves into `walkWithoutOpen`.
+
+### Why
+
+- A permission decision walks the same paths in every fact round. These two calls let it answer the automount check and a repeated walk from what the decision already worked out; see the `packages/coding-agent/src/core/extensions/builtin/permission-system/changes.md` entry of the same date.
+
+### Why an extension could not handle it
+
+- The walk is a core path utility that the permission system calls directly.
+
+### Expected merge conflict zones
+
+- LOW: the `OpenFreeWalkIo` interface, `resolveWithoutOpen` and the two default I/O objects in `realpath-without-open.ts`.
+
+## 2026-12-14 - networkRoot moves to a shared module (senpi#6509)
+
+### What changed
+
+- `packages/coding-agent/src/utils/network-root.ts` (new): `networkRoot()`, moved unchanged from the moved-path guard (senpi#3404).
+
+### Why
+
+- The moved-path guard and the permission system both classify Windows network roots by text without probing them.
+
+### Why an extension could not handle it
+
+- It is an internal helper shared by two builtins.
+
+### Expected merge conflict zones
+
+- LOW: none; new file.
+
 ## 2026-12-13 - Read the macOS daemon owner from the kernel (#8593)
 
 ### What changed

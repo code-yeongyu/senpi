@@ -12,6 +12,755 @@
 
 ### Removed
 
+## [2026.12.19-12] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-11] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-10] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-9] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-8] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Updated the file matching and schema dependencies ([#9020](https://github.com/code-yeongyu/senpi/pull/9020))
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-7] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-6] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-5] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-4] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-3] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-2] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-12] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-11] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-10] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-9] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-8] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-7] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-6] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-5] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-4] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-3] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-2] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-11] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-10] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-9] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-8] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-7] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-6] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-5] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-4] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+- Agent thinking selections can carry `persistent` ([#8840](https://github.com/code-yeongyu/senpi/pull/8840)).
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-3] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Tool results carry audio and video through execution and hooks ([#8835](https://github.com/code-yeongyu/senpi/pull/8835)).
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-2] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-10] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-9] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-8] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-7] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-6] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-5] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+- `Agent.abandonRun(reason)` force-settles a run whose abort could not end it; late events from the abandoned loop are dropped ([#8808](https://github.com/code-yeongyu/senpi/pull/8808))
+- `Agent.abandonRun(reason)` force-settles a run whose abort could not end it; late events from the abandoned loop are dropped (re-landed after #8809) ([#8811](https://github.com/code-yeongyu/senpi/pull/8811))
+
+### Changed
+
+- Reverted the force-settle of runs whose abort cannot end ([#8809](https://github.com/code-yeongyu/senpi/pull/8809)).
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-4] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-3] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-2] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-7] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-6] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-5] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.15-4] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A hand tool call fenced between two steps of its ledger walk is no longer cancelled: the scope's current owner re-issuing it at the new epoch runs it exactly once, also after a hand restart, and the old owner's call still never dispatches ([#8431](https://github.com/code-yeongyu/senpi/issues/8431))
+
+### Removed
+
+## [2026.12.15-2] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Harness skill walks stop when a linked directory points at its own ancestor; each skill loads once instead of once per recursion level ([#7253](https://github.com/code-yeongyu/senpi/pull/7253)).
+
+### Removed
+
+## [2026.12.15] - 2026-12-15
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-5] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-4] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-3] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14-2] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.14] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-7] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-6] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+- A remote invoke carries the issuing session's model scope (`RemoteInvoke.scopedModels`, `RemoteScopedModel`), read by the remote ToolHost for each batch ([#8625](https://github.com/code-yeongyu/senpi/pull/8625))
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-5] - 2026-12-14
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-4] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.13-3] - 2026-12-13
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.13-2] - 2026-12-13
 
 ### Breaking Changes

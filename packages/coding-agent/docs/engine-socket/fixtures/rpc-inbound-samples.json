@@ -1,9 +1,9 @@
 {
 	"methodClassesVersion": 1,
-	"methodClassesDigest": "f277c98063a8749d039ea2a94d881ca2b57b6acd8f41ab714e687b8ac3837c7f",
+	"methodClassesDigest": "28cb7c915edb654e82710ceca0eed27bc0b2eee6271e3ea9cf4227338da77573",
 	"sampleId": "00000000-0000-7000-8000-000000000000",
 	"samplePathRoot": "/nonexistent/senpi-rpc-inbound-sample",
-	"methodCount": 142,
+	"methodCount": 144,
 	"methods": [
 		{
 			"method": "abort",
@@ -171,6 +171,21 @@
 			"sample": {
 				"type": "cancel_attempt",
 				"admissionId": "00000000-0000-7000-8000-000000000000"
+			}
+		},
+		{
+			"method": "cancel_for_run",
+			"class": "drive",
+			"sampleClass": "drive",
+			"connectionLocal": false,
+			"sample": {
+				"type": "cancel_for_run",
+				"parentSessionId": "00000000-0000-7000-8000-000000000000",
+				"parentPauseSeq": 1,
+				"runRef": {
+					"kind": "task",
+					"id": "00000000-0000-7000-8000-000000000000"
+				}
 			}
 		},
 		{
@@ -930,6 +945,18 @@
 			"sample": {
 				"type": "read_user_skill_file",
 				"skill": "sample-skill"
+			}
+		},
+		{
+			"method": "realtime",
+			"class": "drive",
+			"sampleClass": "drive",
+			"connectionLocal": false,
+			"sample": {
+				"type": "realtime",
+				"input": {
+					"type": "close"
+				}
 			}
 		},
 		{

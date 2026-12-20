@@ -1,3 +1,103 @@
+## 2026-12-18 - Describe the host handoff without concealment instructions (senpi#8932)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/tools.ts` gives a factual denial reason and bumps the host tool policy fingerprint to v5.
+
+### Why
+
+- The old reason asked the model to ignore the SDK label and hide the message. The new reason explains where the host runs the tool and when the result arrives.
+
+### Why an extension could not handle it
+
+- The built-in provider sets both the SDK hook reason and the policy fingerprint that determines when to reuse a session.
+
+### Expected merge conflict zones
+
+- LOW around `HOST_TOOL_POLICY_FINGERPRINT` and `TOOL_EXECUTION_DENIED_MESSAGE` in `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/tools.ts`.
+
+## 2026-12-18 - Surface when a Claude sign-in ends and warn before it (senpi#5350)
+
+### What changed
+
+- `claude-cli-account-dir.ts`: `parseClaudeCliLogin` keeps Claude Code's `refreshTokenExpiresAt` as `signInEndsAt` on live and stale logins (file store and Keychain).
+- `claude-cli-linked-login.ts`: `prepareClaudeLogin` returns it; `readClaudeSignInEnd` reads it without refreshing.
+- `sign-in-end.ts` (new), `auth-lane.ts`, `account-events.ts`: a turn within three days of the end emits `sign_in_ending` once per account and end time.
+- `account-list.ts`, `account-command.ts`: `/claude-account` shows "sign-in valid until", "sign-in ends ...; run /login ... before then", or "sign-in ended".
+
+### Why
+
+- A Claude sign-in lasts 18-29 days and nothing said when it would end; every session on the account stopped until a manual /login.
+
+### Why an extension could not handle it
+
+- The end is read from the account's own credential store, which only this extension reads, and the warning rides the provider's account events.
+
+### Expected merge conflict zones
+
+- LOW: `account-list.ts` `slotStatus`; `auth-lane.ts` `prepareClaudeCliSlot`.
+
+## 2026-12-18 - An account switch keeps its cause in session.log and in the notice (senpi#8570)
+
+### What changed
+
+- `failover.ts`: every switch to another account writes one `account_failover` line to session.log (seat digests, the classified kind, the first 200 characters of the error), including the switch away from a login this process could not read, which logged nothing before.
+- `account-failover-notice.ts`: every error kind has its own text; none falls through to "it failed".
+- `account-events.ts`, `auth-lane.ts`, RPC `account_failover`: a switch on a request without a session carries `background: true`, and the notice reads "A background request switched ...".
+
+### Why
+
+- A turn-end background request switched accounts with "it failed" four times in one session and left no error anywhere. Only the `login_unreadable` branch can switch without an `account_blocked` line, so the cause was untraceable.
+
+### Why an extension could not handle it
+
+- The switch happens inside the provider's own failover loop and the notice is built from the engine's account event; an extension sees neither the error nor whether the request had a session.
+
+### Expected merge conflict zones
+
+- LOW: `failover.ts`, two `logAccountFailover` calls next to the existing `onFailover` calls.
+
+## 2026-12-17 - Background sessions leave no Claude Code session records (senpi#8850)
+
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/options.ts`: a stream marked `ephemeralSession` builds its query with `persistSession: false`.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/stream.ts`: an ephemeral session never takes the resident lane and never writes a frames seed transcript; each turn is one flattened, non-persisted query.
+
+### Why
+Background memory jobs (facts extraction, recall judge, reflection) run as in-memory senpi sessions, but every run still left a `~/.claude/projects/<run-dir>` session record and a folder-trust decision, cluttering Claude Code history.
+
+### Why an extension could not handle it
+This is the provider extension itself; the signal must come from the session's stream options.
+
+### Expected merge conflict zones
+Low: two guarded lines in `options.ts`, the `useResidentSession` / `historyTranscript` conditions in `stream.ts`.
+
+## 2026-12-14 - Seeded Claude Code requests stay within four cache breakpoints (senpi#8628)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/history-transcript.ts`: a seed's tail breakpoint is written only on the closing text of a final assistant turn. A history ending on a user turn or tool results gets none.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-stream.ts`: a resident seed carries no senpi breakpoint.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/stream.ts`: only a one-shot attempt pins the prompt-cache lifetime, as before senpi#1977.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/prompt-cache-ttl.ts`: `pinnedPromptCacheTtl` is removed; the resident seed was its only reader.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/cold-seed-frames.ts`: `withFlatFallbackOnce` becomes `withRejectionFallbackOnce`. Besides a refused frames seed, it now takes the API's refusal of a request's cache breakpoints (`A maximum of 4 blocks with cache_control`, `a ttl='1h' cache_control block must not come after a ttl='5m'`) on any attempt, before anything visible streamed, and hands the fallback a `SeedRejection` (`kind: "frames" | "cache_breakpoint"`). Still once per turn.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-stream.ts`: on a refused breakpoint the resident lane closes the session, forgets the binding and re-seeds the history once, as native frames (flat when the refused request was itself a seed). New continuity reason `cache_breakpoint_rejected`. `onFramesSeedRejected` / `flatReplayReason` become `onSeedRejected` / `reseed`.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/stream.ts`: the one-shot lane sends a request refused for its breakpoints once more without senpi's breakpoint, and records a `claude_sdk_oauth_cache_breakpoint_rejected` diagnostic.
+
+### Why
+
+- Claude Code fills the limit of four itself: two system markers, the last message and, behind a per-account flag, the last markable message before it. It sends a `cache_control` from a resumed transcript uncounted. A seed ending on a user turn put a fifth marker on first turns, and a resident seed's marker stayed in the transcript for every later turn (400 `A maximum of 4 blocks with cache_control may be provided. Found 5`).
+- A resident session seeded by v2026.12.8-v2026.12.12 keeps that marker in its stored transcript after the upgrade, and its binding survives restarts, so every resumed turn was refused: five markers with the account flag on, or, with the resident lifetime pin gone, the stored 1-hour marker after Claude Code's 5-minute ones. Re-seeding on the refusal heals any such lineage, wherever the marker came from, without rewriting a transcript Claude Code owns. The same fallback covers a later Claude Code that places its markers differently from the one-shot breakpoint's assumption.
+
+### Why an extension could not handle it
+
+- The seed transcript is built inside this builtin, and Claude Code assembles the final request in its own process.
+
+### Expected merge conflict zones
+
+- LOW: `withTailBreakpoint` in `history-transcript.ts`, the frames seed options in `session-stream.ts`, and the lifetime pin in `stream.ts` `buildOptions`.
+- MEDIUM: the fallback in `residentSessionMessages` (`session-stream.ts`) and the one-shot `withRejectionFallbackOnce` call in `stream.ts`.
+
 ## 2026-12-13 - Stop duplicate cleanup when the store cannot be rechecked (senpi#8610)
 
 ### What changed

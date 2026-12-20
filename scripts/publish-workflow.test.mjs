@@ -69,15 +69,19 @@ describe("publish-only workflow", () => {
 	});
 
 	it("reuses the release validation instead of rerunning the full suite", () => {
-		const publishStep = workflow.match(/- name: Publish prepared version[\s\S]*?(?=\n      - name: Workflow summary)/)?.[0];
-		assert.ok(publishStep, "expected publish-only step");
-		assert.match(publishStep, /node scripts\/publish\.mjs/);
+		// senpi#7894: the pack job validates and packs; the release job only publishes the verified tarballs.
+		const publishStep = workflowJob(workflow, "pack").match(/- name: Pack prepared version[\s\S]*?(?=\n      - name: )/)?.[0];
+		assert.ok(publishStep, "expected the pack step");
+		assert.match(publishStep, /node scripts\/publish\.mjs --pack-dir=/);
 		// Every non-best-effort PTY target is required; win32-arm64 stays best-effort for the PTY (pipe fallback).
 		assert.match(publishStep, /--require-native-prebuilds=darwin-arm64,darwin-x64,linux-x64,linux-arm64,win32-x64(?=\s)/);
 		assert.doesNotMatch(publishStep, /--require-native-prebuilds=[^\s]*win32-arm64/);
 		// The socket-secret bridge has no fallback (sisyphuslabs/omo-desktop-app#4199): both Windows targets are required.
 		assert.match(publishStep, /--require-socket-secret-bridge=win32-x64,win32-arm64/);
 		assert.doesNotMatch(publishStep, /npm run check|npm test/);
+		const releaseStep = workflowJob(workflow, "release").match(/- name: Publish prepared version[\s\S]*?(?=\n      - name: )/)?.[0];
+		assert.match(releaseStep, /MANIFEST_SHA256: \$\{\{ needs\.pack\.outputs\.manifest_sha256 \}\}/);
+		assert.match(releaseStep, /node scripts\/publish-tarballs\.mjs "\$\{ARGS\[@\]\}"/);
 	});
 
 	it("resets only tracked files, so the reset step cannot fail on a removed or untracked path", () => {
@@ -172,7 +176,7 @@ describe("publish-only native addons and inputs", () => {
 	it("reports the published commit in the run summary for publish-only, and the dispatch commit otherwise", () => {
 		const head = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
 		const render = (publishOnly) => {
-			const step = workflowJob(workflow, publishOnly ? "release" : "stamp").match(/- name: Workflow summary\n[\s\S]*?run: \|\n([\s\S]*?)(?=\n\n|\n      - name: |$)/)?.[1];
+			const step = workflowJob(workflow, publishOnly ? "pack" : "stamp").match(/- name: Workflow summary\n[\s\S]*?run: \|\n([\s\S]*?)(?=\n\n|\n      - name: |$)/)?.[1];
 			assert.ok(step, "expected the Workflow summary script");
 			const script = step
 				.replace(/^ {10}/gm, "")
@@ -189,5 +193,7 @@ describe("publish-only native addons and inputs", () => {
 		};
 		assert.equal(render(true), head);
 		assert.equal(render(false), "DISPATCHSHA");
+		// The publishing job has no full checkout: it reports the commit the pack job verified against the tag.
+		assert.match(workflowJob(workflow, "release"), /\n          commit="\$\{\{ needs\.pack\.outputs\.commit \|\| 'unknown' \}\}"\n/);
 	});
 });

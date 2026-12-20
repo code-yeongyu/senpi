@@ -1,3 +1,139 @@
+## 2026-12-18 - Use one branch read for warm summary admission (senpi#8985)
+
+### What changed
+
+- Store the original warm anchor on the job and assess validity and fit together. Ineligible turns avoid the read.
+- Preserve exact projection for edits, refusals and recovery. Keep the complete branch when the provider's byte budget needs earlier reply-language evidence or a host lacks range reads.
+
+### Why
+
+- Separate reads for admission and validity loaded the same bodies twice. A summary finishing during validation also needs a consistent snapshot of its job state.
+
+### Why an extension could not handle it
+
+- The built-in compaction extension owns job selection and admission. Its host must select the retained range before resolving the bodies.
+
+### Expected merge conflict zones
+
+- `index.ts` idle decisions, `speculative-job.ts`, `warm-candidate.ts` and `rejected-recovery.ts`.
+
+## 2026-12-18 - Apply a warm summary once when the session settles (senpi#5510)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-job.ts` tracks whether the job has an idle apply in progress. `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts` reserves it before calling the host and releases it in `finally`.
+
+### Why
+
+- Both generation and settlement can offer the same summary before the host returns. A refused or failed offer must leave the summary available for the next prompt.
+
+### Why an extension could not handle it
+
+- These two triggers share the builtin's private warm job. Other extensions cannot coordinate them.
+
+### Expected merge conflict zones
+
+- The guards in `tryIdleApply` and initialization in `trackSpeculativeJob`. Preserve the existing warm hold on refusal.
+
+## 2026-11-26 - Forward the session ID during compaction (senpi#3406)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts`: Pass the active session ID to the summarization stream when it is available.
+
+### Why
+
+Compaction requests to OpenCode Go need the session ID for the `x-opencode-session` routing header.
+
+### Why an extension could not handle it
+
+The built-in compaction path creates the summarization stream and its request options internally.
+
+### Expected merge conflict zones
+
+- LOW: The summarization stream options in `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts`.
+
+## 2026-12-17 - Preserve media during text truncation (#8834)
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction.ts` and `packages/coding-agent/src/core/extensions/builtin/compaction/tool-truncation.ts` retain attachments. `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-convert.ts` omits unsupported media from summary requests.
+### Why
+- Truncating text should not silently discard media from history.
+### Why an extension could not handle it
+- These transforms rebuild the message.
+### Expected merge conflict zones
+- Summary and reduction passes.
+
+## 2026-12-09 - Compaction requests name their model to before_provider_request (senpi#8465)
+
+### What changed
+
+- `openai-remote.ts`, `openai-remote-responses-v2.ts` and `speculative-summary.ts` pass the compaction request's model to `transformPayload`, so a `before_provider_request` policy judges compaction calls like any other request and can refuse them.
+
+### Why
+
+- See "A before_provider_request handler can refuse the request" in `src/core/extensions/changes.md`.
+
+### Why an extension could not handle it
+
+- These are the builtin's own requests.
+
+### Expected merge conflict zones
+
+- LOW: the `transformPayload` calls.
+
+## 2026-11-27 - compaction log redacts resolved reference values (senpi#6337, senpi#7551)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/log.ts`: `safeValueOf` runs every string leaf through `redactLogText`, so `origin`, `reason`, `route` and `variant` are redacted in `compaction.log`, the `sink` and the `COMPACTION_DEBUG` stderr mirror.
+
+### Why
+
+- The compaction log wrote its string fields with no redaction, so a resolved reference value quoted in a failure reason reached the file and the mirror.
+
+### Why an extension could not handle it
+
+- The log is the compaction builtin's own sink.
+
+### Expected merge conflict zones
+
+- LOW: the import block and the first lines of `safeValueOf`.
+
+## 2026-12-14 - Measure summary waits on the extension route (#8704)
+
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts` measures waits for an existing warm job.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-timeout.ts` times remote attempts.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts` measures local attempts.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative.ts` observes retry waits.
+
+### Why
+Waiting for earlier work differs from starting a new summary.
+
+### Why an extension could not handle it
+Only the built-in owner sees these internal waits and fallback attempts.
+
+### Expected merge conflict zones
+Warm job consumption and summary request loops.
+
+## 2026-12-14 - Carry requested effort with a deferred switch (senpi#8700)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/switch-admission.ts` keeps the optional requested effort with the target model.
+
+### Why
+
+The current model stays active until compaction makes room for the target.
+
+### Why an extension could not handle it
+
+The pending switch is internal to the session.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/switch-admission.ts` pending switch fields.
+
 ## 2026-12-12 - Keep tool calls and thinking from displacing compaction summaries
 
 ### What changed

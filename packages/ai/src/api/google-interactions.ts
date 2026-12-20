@@ -18,7 +18,6 @@ import type {
 	StreamFunction,
 	StreamOptions,
 	TextContent,
-	ThinkingLevel,
 	TranscriptContext,
 } from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
@@ -28,7 +27,7 @@ import { parseStreamingJson } from "../utils/json-parse.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
-import { getSystemMessageText } from "../utils/text.ts";
+import { getSystemMessageText, textOrImage } from "../utils/text.ts";
 import {
 	collapseSystemMessages,
 	getCurrentTools,
@@ -40,11 +39,12 @@ import {
 	classifyGoogleInteractionsError,
 	classifyGoogleInteractionsStreamError,
 } from "./google-interactions-errors.ts";
+import { type ResolvedGoogleThinkingLevel, resolveGoogleThinkingLevel } from "./google-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 import { transformMessages } from "./transform-messages.ts";
 
 /** Thinking levels the Interactions API accepts in `generation_config.thinking_level`. */
-export type GoogleInteractionsThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh";
+export type GoogleInteractionsThinkingLevel = ResolvedGoogleThinkingLevel;
 
 export interface GoogleInteractionsOptions extends StreamOptions {
 	toolChoice?: "auto" | "none" | "any";
@@ -236,27 +236,10 @@ export const streamSimple: StreamFunction<"google-interactions", SimpleStreamOpt
 		...buildBaseOptions(model, context, options),
 		...(options?.toolChoice && { toolChoice: options.toolChoice }),
 	};
-	if (!options?.reasoning || !model.reasoning) return stream(model, context, base);
-	const level = clampThinkingLevel(model, options.reasoning);
-	const thinkingLevel = resolveThinkingLevel(model, level);
-	return stream(model, context, thinkingLevel ? { ...base, thinkingLevel } : base);
+	const level = clampThinkingLevel(model, options?.reasoning ?? "off");
+	if (level === "off") return stream(model, context, base);
+	return stream(model, context, { ...base, thinkingLevel: resolveGoogleThinkingLevel(model, level) });
 };
-
-function resolveThinkingLevel(
-	model: Model<"google-interactions">,
-	level: ThinkingLevel | "off",
-): GoogleInteractionsThinkingLevel | undefined {
-	if (level === "off") return undefined;
-	const mapped = model.thinkingLevelMap?.[level];
-	const resolved = typeof mapped === "string" ? mapped.toLowerCase() : level;
-	return resolved === "minimal" ||
-		resolved === "low" ||
-		resolved === "medium" ||
-		resolved === "high" ||
-		resolved === "xhigh"
-		? resolved
-		: undefined;
-}
 
 function buildRequest(
 	model: Model<"google-interactions">,
@@ -307,7 +290,7 @@ function convertMessages(model: Model<"google-interactions">, context: Transcrip
 			const content =
 				typeof message.content === "string"
 					? [{ type: "text" as const, text: sanitizeSurrogates(message.content) }]
-					: message.content.map(convertContent);
+					: message.content.map((block) => convertContent(textOrImage(block)));
 			if (content.length > 0) steps.push({ type: "user_input", content });
 		} else if (message.role === "assistant") {
 			let signed = false;

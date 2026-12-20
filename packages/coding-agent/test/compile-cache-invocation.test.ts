@@ -45,7 +45,7 @@ describe("startup compile cache invocation decision", () => {
 	)("does not enable or publish a cache for print-then-exit argv $args", async ({ args }) => {
 		process.argv = ["node", "cli.ts", ...args];
 
-		await enableStartupCompileCache();
+		expect(await enableStartupCompileCache()).toBe(false);
 
 		expect(enableCompileCache).not.toHaveBeenCalled();
 		expect(process.env.NODE_COMPILE_CACHE).toBeUndefined();
@@ -62,7 +62,7 @@ describe("startup compile cache invocation decision", () => {
 	)("skips caching when the deferred package command is %s", async (command, rest) => {
 		process.argv = ["node", "cli.ts", command, ...rest];
 
-		await enableStartupCompileCache();
+		expect(await enableStartupCompileCache()).toBe(false);
 
 		expect(enableCompileCache).not.toHaveBeenCalled();
 		expect(process.env.NODE_COMPILE_CACHE).toBeUndefined();
@@ -90,7 +90,7 @@ describe("startup compile cache invocation decision", () => {
 	)("enables and publishes a cache for session argv $args", async ({ args }) => {
 		process.argv = ["node", "cli.ts", ...args];
 
-		await enableStartupCompileCache();
+		expect(await enableStartupCompileCache()).toBe(true);
 
 		expect(enableCompileCache).toHaveBeenCalledOnce();
 		expect(process.env.NODE_COMPILE_CACHE).toBe("/compile-cache");

@@ -1,3 +1,304 @@
+## 2026-12-19 - Resolve installer dependencies from published manifests (senpi#9052)
+
+### What changed
+
+- `scripts/generate-coding-agent-install-lock.mjs` walks public dependencies in release mode. `scripts/release-install-manifest.mjs` applies the registry names and shares the vendoring rules in `scripts/prepare-senpi-publish-manifest.mjs`.
+
+### Why
+
+- `scripts/generate-coding-agent-install-lock.mjs` previously used workspace names for npm tarballs. `scripts/release-install-manifest.mjs` and `scripts/prepare-senpi-publish-manifest.mjs` keep the release graph aligned with npm while preserving the source lock.
+
+### Why an extension could not handle it
+
+- `scripts/generate-coding-agent-install-lock.mjs`, `scripts/release-install-manifest.mjs` and `scripts/prepare-senpi-publish-manifest.mjs` run before the consumer installs the CLI.
+
+### Expected merge conflict zones
+
+- `scripts/generate-coding-agent-install-lock.mjs`: internal dependency traversal. `scripts/release-install-manifest.mjs` and `scripts/prepare-senpi-publish-manifest.mjs`: public aliases and vendoring.
+
+## 2026-12-19 - Ship the existing kill guard with the JavaScript process kernel (senpi#9043)
+
+### What changed
+
+- `scripts/prepare-codemode-judge.mjs` bundles the existing judge as a single ES module. `scripts/copy-codemode-sidecar.mjs` stages it for standalone binaries, `scripts/publish.mjs` stages it for npm, and `scripts/senpi-publish-pack-checks.mjs` requires it in the packed extension.
+
+### Why
+
+- Child processes cannot import the parent's embedded entry. `scripts/prepare-codemode-judge.mjs` avoids the host bundle's separate chunks. Both `scripts/copy-codemode-sidecar.mjs` and `scripts/publish.mjs` deliver process assets, and `scripts/senpi-publish-pack-checks.mjs` catches a missing file before publication.
+
+### Why an extension could not handle it
+
+- Only the build has the judge source. `scripts/prepare-codemode-judge.mjs`, `scripts/copy-codemode-sidecar.mjs`, `scripts/publish.mjs` and `scripts/senpi-publish-pack-checks.mjs` run before the extension is installed.
+
+### Expected merge conflict zones
+
+- Keep the entry and output in `scripts/prepare-codemode-judge.mjs` aligned with `scripts/copy-codemode-sidecar.mjs`, the temporary staging step in `scripts/publish.mjs`, and the required file list in `scripts/senpi-publish-pack-checks.mjs`.
+
+## 2026-12-19 - Build, lint and release with Bun 1.5.0 (senpi#9022)
+
+### What changed
+
+- `scripts/assert-bun-toolchain.sh`, `scripts/lint-ratchet.mjs`, `scripts/lint-ratchet.oxlintrc.json`, `scripts/oxlint-biome-parity.mjs`, `scripts/oxlint/require-suppression-reason.mjs`, `scripts/regenerate-bun-lock-isolated.mjs`: run lint through the Bun toolchain, keep the custom rules and require Bun 1.5.x to regenerate the lock.
+
+### Why
+
+- The CI and release toolchains should use the same runtime and lint rules as local development, without a second linter installation.
+
+### Why an extension could not handle it
+
+- These checks run before any extension loads.
+
+### Expected merge conflict zones
+
+- Concurrent workflow pin or lint configuration updates.
+
+## 2026-12-19 - Preserve the entry export probe on Knip 6.56 (senpi#9020)
+
+### What changed
+
+- `scripts/oxlint-biome-parity.mjs`, `scripts/oxlint-biome-parity.test.mjs`: compare Bun lint against the historical verdicts without downloading a second linter, and reject attempts to rewrite the fixtures.
+- `scripts/knip-entry-table.test-support.mjs` observes `recordEntryPath` and separates resolved inputs from glob matches using each workspace's resolution phase.
+
+### Why
+
+- Knip no longer calls `addEntryPaths` for configured entries. Relying on the old hooks produced an empty probe table.
+
+### Why an extension could not handle it
+
+- CI probes the dependency graph before running the CLI.
+
+### Expected merge conflict zones
+
+- Knip upgrades that change the workspace entry discovery order.
+
+## 2026-12-18 - Classify the derived trust reader table (senpi#8990)
+
+### What changed
+
+- `scripts/realm-census.json` classifies `lastDecoded` as per-copy-safe.
+
+### Why
+
+- Each copy validates its own input and can independently recompute the table.
+
+### Why an extension could not handle it
+
+- The realm census tracks engine module state at build time.
+
+### Expected merge conflict zones
+
+- The trust store entries in the realm census.
+
+## 2026-12-18 - Prepare portable Codemode output during package staging (senpi#8977)
+
+### What changed
+
+- `scripts/publish.mjs` passes the staged Codemode package to `scripts/prepare-codemode-transforms.mjs`, which compares the pinned compiler’s output at two locations and archives the identical results.
+- `scripts/senpi-publish-pack-checks.mjs` verifies that the Codemode tarball includes the archive.
+
+### Why
+
+- The published TypeScript sources are shared by Node, Bun and editor tooling. Preparing only path-independent code lets Node avoid repeated compilation while retaining those sources.
+
+### Why an extension could not handle it
+
+- Package staging happens before publication, outside of extension loading.
+
+### Expected merge conflict zones
+
+- Staged files, the Codemode manifest and package validation.
+
+## 2026-12-18 - Register the move id validation reducer (senpi#8938)
+
+### What changed
+
+- `scripts/realm-census.json` classifies the immutable reducer definition.
+
+### Why
+
+- The validation flag belongs to the loaded history of each session.
+
+### Why an extension could not handle it
+
+- The repository audit checks every module binding before extensions run.
+
+### Expected merge conflict zones
+
+- Census entries for session-move.
+
+## 2026-12-18 - Classify immutable resume reducer definitions (senpi#8934)
+
+### What changed
+
+- `realm-census.json` records the five new reducer definitions. All history state stays with the session.
+
+### Why
+
+- The census checks that each module-level binding has an explicit ownership classification.
+
+### Why an extension could not handle it
+
+- The repository checker reads this manifest before any extension runs.
+
+### Expected merge conflict zones
+
+- Realm census entries for the affected modules.
+
+## 2026-12-18 - Tighten the stdio lane lint allowance (senpi#8918)
+
+### What changed
+
+- `scripts/lint-ratchet.baseline.json` drops the assertion allowance for the lane writer.
+
+### Why
+
+- Taking the head of a nonempty FIFO no longer needs a non-null assertion.
+
+### Why an extension could not handle it
+
+- The repository owns the lint budget.
+
+### Expected merge conflict zones
+
+- LOW near the RPC entries in the lint baseline.
+
+## 2026-12-18 - prompt-cache-ttl entry budget 4 (senpi#2928)
+
+### What changed
+
+- `scripts/check-entry-graphs.mjs`: `./utils/prompt-cache-ttl` gets a per-export override of 4 files for `utils/claude-sampling.ts`; every other `./utils/*` entry stays at 3.
+
+### Why
+
+- The compat detection imports the shared Claude sampling predicate.
+
+### Why an extension could not handle it
+
+- Repository tooling.
+
+### Expected merge conflict zones
+
+- LOW: the `./utils/*` overrides map.
+
+## 2026-12-15 - Preserve co-authorship on automated release commits (senpi#8733)
+
+### What changed
+
+- `scripts/release-commands.mjs` includes the maintainer trailer on the bot's release, next-cycle and main reconciliation commits.
+
+### Why
+
+- Both immediate merges and explicit commits can be created while stamping.
+
+### Why an extension could not handle it
+
+- The release driver runs outside a session.
+
+### Expected merge conflict zones
+
+- Release Git command execution.
+
+## 2026-12-14 - Classify the new memory module state (senpi#8633)
+
+### What changed
+
+- `scripts/realm-census.json` classifies the new module bindings of the shared cache budget, the tool card caches, the memory report regions and the transcript entry-id side table.
+
+### Why
+
+The census requires every module-scope binding in an engine-realm root to be classified.
+
+### Why an extension could not handle it
+
+The repository's static check reads the census before runtime.
+
+### Expected merge conflict zones
+
+Census entries next to `markdown.ts`, `utils.ts`, `tool-execution-cache.ts` and `interactive-mode.ts`.
+
+## 2026-12-14 - Classify the custom model estimate marker (senpi#8700)
+
+### What changed
+
+- `scripts/realm-census.json` records the immutable symbol used for estimated context windows.
+
+### Why
+
+The census tracks module-level symbols.
+
+### Why an extension could not handle it
+
+The check runs against the source tree before runtime.
+
+### Expected merge conflict zones
+
+- `scripts/realm-census.json` core model entries.
+
+## 2026-12-15 - Release finalize waits for every smoke row (senpi#8691)
+
+### What changed
+- `scripts/release-finalize.mjs`: reads the smoke matrix (`smokeState`), waits while a row runs, publishes the draft only when staging, every smoke row and npm succeeded, and keeps the draft private when a row was cancelled. `scripts/release-draft-cleanup.sh` takes `SMOKE_RESULT` and prints re-run advice instead of publish advice when the smoke did not pass.
+
+### Why
+- Staging no longer waits for the smoke, so the finalize step is now the only gate between an unproven draft and a public release (senpi#3457).
+
+### Why an extension could not handle it
+- The release scripts are repository tooling.
+
+### Expected merge conflict zones
+- LOW: `finalizeDecision` and `main` in `scripts/release-finalize.mjs`; `print_publish_or_restage` in `scripts/release-draft-cleanup.sh`.
+
+## 2026-12-14 - Pack the npm set once, publish the verified tarballs (senpi#8668)
+
+### What changed
+- `scripts/publish.mjs`: `--pack-dir=<dir>` validates exactly like a publish, then writes every tarball and `manifest.json` (publish order and each tarball's sha256) instead of publishing.
+- `scripts/publish-tarballs.mjs`: verifies the manifest and every tarball's sha256, then publishes the tarballs in order with provenance, skipping versions npm already has; `--dry-run` publishes nothing.
+
+### Why
+- The npm OIDC publish job had to build the release itself; with the tarballs packed elsewhere it only verifies and publishes them (senpi#7894).
+
+### Why an extension could not handle it
+- Release publication is repository tooling, not agent runtime.
+
+### Expected merge conflict zones
+- LOW: the argument parsing and the end of `scripts/publish.mjs`.
+
+## 2026-12-13 - Move the version probe's census entry (senpi#8616)
+
+### What changed
+
+- `scripts/realm-census.json` points the `execFileAsync` entry at `version-probe.ts`.
+
+### Why
+
+The census identifies module bindings by source path.
+
+### Why an extension could not handle it
+
+The repository's static check reads the census before runtime.
+
+### Expected merge conflict zones
+
+- LOW: the codemode entries of the realm census.
+
+## 2026-12-13 - Track MCP list kinds with the cache hints (senpi#8612)
+
+### What changed
+
+- `scripts/realm-census.json` points the existing constant classification for `MCP_LIST_KINDS` at `list-cache-hints.ts`.
+
+### Why
+
+The census identifies module bindings by source path and name.
+
+### Why an extension could not handle it
+
+The repository's static check reads the census before runtime.
+
+### Expected merge conflict zones
+
+The MCP constant entry in the realm census.
+
 ## 2026-12-13 - Defer release pushes until checks finish (senpi#8596)
 
 ### What changed

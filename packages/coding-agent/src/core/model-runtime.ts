@@ -869,6 +869,10 @@ export class ModelRuntime implements Models {
 		}
 	}
 
+	signOutSignal(providerId: string, slotName: string | undefined): AbortSignal | undefined {
+		return this.models.signOutSignal(providerId, slotName);
+	}
+
 	getAuth(providerId: string, overrides?: ModelRuntimeAuthOverrides): Promise<AuthResult | undefined>;
 	getAuth(model: AnyModel, overrides?: ModelRuntimeAuthOverrides): Promise<AuthResult | undefined>;
 	async getAuth(
@@ -1109,10 +1113,13 @@ export class ModelRuntime implements Models {
 		const provider = this.models.getProvider(model.provider);
 		if (!provider) throw new ModelsError("provider", `Unknown provider: ${model.provider}`);
 		const slotName = slotAuth?.slotName ?? options?.slotName;
+		// A sign-out covering this request's account aborts it before the token is revoked (senpi#8391).
+		const signOut = this.models.signOutSignal(model.provider, slotName);
+		const signal = signOut && options?.signal ? AbortSignal.any([signOut, options.signal]) : (signOut ?? options?.signal);
 		const resolution = await this.getAuth(model, {
 			apiKey: slotAuth?.apiKey ?? options?.apiKey,
 			env: options?.env,
-			signal: options?.signal,
+			signal,
 			...(slotName === undefined ? {} : { slotName }),
 			...(slotAuth?.rejectedAccess === undefined ? {} : { rejectedAccess: slotAuth.rejectedAccess }),
 		});
@@ -1165,6 +1172,7 @@ export class ModelRuntime implements Models {
 				headers,
 				extraBody,
 				env,
+				...(signal === undefined ? {} : { signal }),
 			} as Omit<TOptions, "transformHeaders"> & ProviderRequestOptions<TModel>,
 		};
 	}
@@ -1348,7 +1356,14 @@ export class ModelRuntime implements Models {
 			const inner = await this.providerSemaphores.bracket(prepared.model.provider, prepared.options.signal, () =>
 				send(capturing),
 			);
-			const stream = wrapStreamWithModelRecovery(inner, model, getCurrentTools(transcript.messages));
+			const declared = getCurrentTools(transcript.messages);
+			const active = transcript.activeToolNames;
+			const stream = wrapStreamWithModelRecovery(
+				inner,
+				model,
+				active ? declared.filter((tool) => active.includes(tool.name)) : declared,
+				transcript.messages,
+			);
 			this.servedCredentials.observe(stream.result(), {
 				provider: prepared.model.provider,
 				baseUrl: prepared.model.baseUrl,

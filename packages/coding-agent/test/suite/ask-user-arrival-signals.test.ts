@@ -19,9 +19,10 @@ afterEach(() => {
 });
 function signalHost(bell = true) {
 	const fake = createFakeInteractiveMode();
-	const terminal = { write: vi.fn(), setTitle: vi.fn(), rows: 36, columns: 120 };
+	const terminal = { write: vi.fn(), rows: 36, columns: 120 };
+	const setTitle = vi.fn();
 	const emitExtensionEvent = vi.fn();
-	Object.assign(fake.ui, { terminal });
+	Object.assign(fake.ui, { terminal, setTitle });
 	Object.assign(fake.session, {
 		emitExtensionEvent,
 		settingsManager: SettingsManager.inMemory({ askUser: { ...{ bell } } }),
@@ -37,7 +38,7 @@ function signalHost(bell = true) {
 			{ id: "auth", header: "Auth", question: "Which flow?", options: [{ label: "OAuth" }], multiSelect: false },
 		],
 	};
-	return { fake, terminal, emitExtensionEvent, request, controller };
+	return { fake, terminal, setTitle, emitExtensionEvent, request, controller };
 }
 
 describe("ask-user arrival signals", () => {
@@ -50,10 +51,10 @@ describe("ask-user arrival signals", () => {
 	it("layers the pending header into the title and restores the normal title", async () => {
 		const h = signalHost();
 		const pending = h.fake.createExtensionUIContext().question!(h.request, { signal: h.controller.signal });
-		expect(h.terminal.setTitle).toHaveBeenLastCalledWith("? Auth");
+		expect(h.setTitle).toHaveBeenLastCalledWith("? Auth");
 		h.controller.abort();
 		await pending;
-		expect(h.terminal.setTitle).toHaveBeenLastCalledWith("normal-title");
+		expect(h.setTitle).toHaveBeenLastCalledWith("normal-title");
 	});
 	it.each([true, false])("writes one bell per fresh arrival when enabled=%s", async (bell) => {
 		const h = signalHost(bell);

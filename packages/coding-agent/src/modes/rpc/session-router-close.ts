@@ -165,6 +165,7 @@ export async function finalizeClose(
 	const finalization = host.finalizations.get(sessionId) ?? createFinalization();
 	host.finalizations.set(sessionId, finalization);
 	try {
+		const workerExit = host.registry.peek(sessionId)?.worker?.exited;
 		try {
 			await disposeWithinGrace(binding, host.registry.closeGraceMs, sessionId);
 		} catch (cause) {
@@ -180,6 +181,10 @@ export async function finalizeClose(
 		// terminal records must still observe the exit callback's registry removal.
 		await host.registry.peek(sessionId)?.closeCompletion;
 		terminal?.();
+		// After a grace timeout the registry releases closeCompletion before the worker
+		// publishes its pending failure. Keep the seal until that last producer is done.
+		if (workerExit) await workerExit;
+		host.writer.forgetSession(sessionId);
 	} finally {
 		finalization.resolve();
 		host.finalizations.delete(sessionId);
@@ -239,7 +244,6 @@ export async function tearDownReleased(host: RouterContext, sessionId: string, s
 		if (host.handoverParkedDir !== undefined) await clearRetainedRecord(host, host.registry.peek(sessionId));
 		await finalizeClose(host, sessionId, binding, () => host.writer.releaseSession(sessionId, sessionPath));
 	} else await host.finalizations.get(sessionId)?.promise;
-	host.writer.forgetSession(sessionId);
 	return true;
 }
 
@@ -259,7 +263,6 @@ export async function tearDownUnloaded(host: RouterContext, sessionId: string, s
 	if (claim.finalizer)
 		await finalizeClose(host, sessionId, binding, () => host.writer.parkSession(sessionId, sessionPath, "unloaded"));
 	else await host.finalizations.get(sessionId)?.promise;
-	host.writer.forgetSession(sessionId);
 	return true;
 }
 
@@ -284,6 +287,7 @@ export async function dispose(host: RouterContext): Promise<void> {
 			const claim = tryClaimClose(host, sessionId, { drainAttachments: true });
 			if (!claim) return;
 			if (claim.finalizer) {
+				if (entry) entry.closeCause = { kind: "host_shutdown" };
 				await abortForHostShutdownWithin(sessionId, entry);
 				if (entry !== undefined && parkedPath !== undefined)
 					await recordRetainedSession(host, entry, parkedPath, false, true).catch((cause: unknown) => {
@@ -299,9 +303,11 @@ export async function dispose(host: RouterContext): Promise<void> {
 							),
 				);
 			} else await host.finalizations.get(sessionId)?.promise;
-			host.writer.forgetSession(sessionId);
 		}),
 	);
+	// Retirement can catch a handoff after finalizeClose removed its binding but before closeMarked
+	// finished. Join those finalizers too, so shutdown cannot flush and detach before their terminal records (#8634).
+	await Promise.all([...host.finalizations.values()].map(({ promise }) => promise));
 	host.bindings.clear();
 	host.uninstallEffectSink?.();
 	host.uninstallEffectSink = undefined;

@@ -70,20 +70,22 @@ export class SessionFilePages implements SessionEntryPager {
 		return this.pagingOn;
 	}
 
-	page(entry: FileEntry, offset: number, length: number): FileEntry {
+	page(entry: FileEntry, offset: number, length: number, line: string): FileEntry {
 		if (entry.type === "session") {
 			this.pagingOn = (entry.version ?? 1) >= this.currentVersion;
 			return entry;
 		}
 		if (!this.pagingOn || typeof entry !== "object" || entry === null || typeof entry.id !== "string") return entry;
 		if (this.keep?.has(entry.id)) return entry;
-		this.folds?.add(entry);
 		const index = this.record(offset, length);
 		const parentId = this.previousId;
 		this.previousId = entry.id;
-		return this.form === "stub"
-			? historyStub(entry, this.token, index, parentId)
-			: entrySkeleton(entry, this.token, index, parentId);
+		const reference =
+			this.form === "stub"
+				? historyStub(entry, this.token, index, parentId)
+				: entrySkeleton(entry, this.token, index, parentId);
+		this.folds?.add(entry, reference, line);
+		return reference;
 	}
 
 	/** Line `index` as recorded now, for the entry `id` (a length of 0 marks a line the file no longer holds). */
@@ -93,8 +95,11 @@ export class SessionFilePages implements SessionEntryPager {
 	}
 
 	/** One read session over the file: a handle, a reused buffer, and at most one re-index. */
-	async open(): Promise<SessionPageFile> {
-		return new SessionPageFile(this, new SessionPageReader(await open(this.filePath, "r")));
+	async open(sequential = false): Promise<SessionPageFile> {
+		// Read ahead at most to the end of this index, even if the file has grown since it was loaded.
+		const last = this.size - 1;
+		const through = sequential ? (this.offsets[last] ?? 0) + (this.lengths[last] ?? 0) : 0;
+		return new SessionPageFile(this, new SessionPageReader(await open(this.filePath, "r"), through));
 	}
 
 	/** Records the listed lines' ranges again; a line whose entry the file no longer holds exactly once stops resolving. */

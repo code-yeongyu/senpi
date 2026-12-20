@@ -1,3 +1,130 @@
+## 2026-12-19 - Keep subscription catalog verification intact (senpi#9030)
+
+### What changed
+
+- `packages/coding-agent/package.json` and the Bun, npm and CLI installer locks retain the last verifiable agent SDK and matching platform binaries.
+
+### Why
+
+- The newer SDK no longer exposes the rows used by the independent long-context catalog check.
+
+### Why an extension could not handle it
+
+- The CLI resolves its installed SDK before loading user extensions.
+
+### Expected merge conflict zones
+
+- SDK entries and their platform dependencies in the three lockfiles.
+
+## 2026-12-19 - Align coding-agent pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `packages/coding-agent/package.json`: refresh installer overrides, the agent and MCP SDKs, HTTP client, text rendering and test tools.
+- `packages/coding-agent/install-lock/package.json`: regenerate the CLI installer manifest with the matching overrides.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `packages/coding-agent/package.json`.
+
+## 2026-12-19 - Document overlapping opens during restore (senpi#9005)
+
+### What changed
+
+- `packages/coding-agent/docs/rpc.md` explains the local wait and the fresh marker check for each open.
+
+### Why
+
+- Clients may encounter a session that is already listed but still completing its restore.
+
+### Why an extension could not handle it
+
+- The RPC host owns the admission policy described in `packages/coding-agent/docs/rpc.md`.
+
+### Expected merge conflict zones
+
+- Retain the distinction between a local wait and a live filesystem owner in `packages/coding-agent/docs/rpc.md`.
+
+## 2026-12-18 - Document durable session ID reuse (senpi#8975)
+
+### What changed
+
+- `packages/coding-agent/docs/rpc.md` describes ID conflicts on create and resume, reuse after close and path selection for parked files.
+
+### Why
+
+- Clients need a way to choose between files that have the same header ID.
+
+### Why an extension could not handle it
+
+- The RPC guide describes a host protocol guarantee.
+
+### Expected merge conflict zones
+
+- LOW near the open options in `packages/coding-agent/docs/rpc.md`.
+
+## 2026-12-14 - Update CLI tooling and the sandbox example (senpi#8674)
+
+### What changed
+
+- `packages/coding-agent/package.json` pins minimatch 11.0.7. `packages/coding-agent/examples/extensions/sandbox/package.json` uses sandbox-runtime 0.0.83 with Zod 4.6.7.
+
+### Why
+
+- The sandbox runtime imports the Zod v3 compatibility entry point but still declares a 3.x dependency. The standalone example needs the same override as the workspace.
+
+### Why an extension could not handle it
+
+- This changes the example's own installation and the CLI development dependencies.
+
+### Expected merge conflict zones
+
+- LOW: the minimatch pin and the sandbox example manifest.
+
+## 2026-12-15 - The tracked launcher build carries the prepare-child step (senpi#8711)
+
+### What changed
+
+- `packages/coding-agent/dist/cli.js`: carries the `packages/coding-agent/src/cli.ts` change. It imports `privateTablePresent` and `prepareInChild`, keeps the result of `enableStartupCompileCache()`, adds `mayPrepareInChild()`, and passes `prepareInChild(args)` to `prepareRuntimeSnapshot` when that allows it.
+
+### Why
+
+- A launch from the tracked build would otherwise skip the prepare child; see the `packages/coding-agent/src/changes.md` entry of the same date.
+
+### Why an extension could not handle it
+
+- The launcher runs before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the import list, `mayPrepareInChild` after `requiresIsolatedProcess`, and the `prepareRuntimeSnapshot` call in `dist/cli.js`.
+
+## 2026-12-14 - Heap snapshot analyzer script (senpi#8633)
+
+### What changed
+
+- `packages/coding-agent/scripts/heap-snapshot-analyze.ts` prints per-constructor counts, self and retained sizes (Cooper-Harvey-Kennedy dominators), the largest retainers with their path from the GC root, and per-constructor deltas between two V8 snapshots.
+
+### Why
+
+Memory reports can write heap snapshots, but nothing in the repository could read them.
+
+### Why an extension could not handle it
+
+It is a developer script, not runtime behavior.
+
+### Expected merge conflict zones
+
+None; the script is new.
+
 ## 2026-12-10 - The install lock's protobufjs override matches the root pin (senpi#8492)
 
 ### What changed

@@ -56,6 +56,7 @@ describe("multi-session RPC protocol info", () => {
 					"tool_barrier",
 					"user_activity",
 					"session_model_scope", // senpi#5933: set_model honours scope "session".
+					"session_model_apply_v1",
 					"session_held",
 					"session_row_hold", // senpi#7583: a listed session row carries its engine hold.
 					"external_admission_position", // senpi#7590: an admission receipt names its own pending position.
@@ -78,6 +79,7 @@ describe("multi-session RPC protocol info", () => {
 					"peer_agent_role_v1",
 					"same_account_delegation_v1",
 					"machine_op_v1", // senpi#6752: the local relay host's device ops run in the engine.
+					"machine_op_identity_guard_v1", // senpi#7528: this engine's file effects refuse protected identities.
 					"unload_session",
 					"unload_refuse_deliveries", // senpi#7004: an unload can refuse to drop a busy session's unwritten deliveries.
 					"unload_graceful", // oh-my-openagent#14313: unload_session { graceful, waitMs } drains the turn.

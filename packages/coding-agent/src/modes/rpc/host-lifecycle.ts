@@ -120,8 +120,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	const settings = await readSettingsFile(paths.settingsFile);
 	const policy = resolveHostPolicy(settings, process.env);
 	const publicSocket = launch.socket;
-	const publicEndpoint =
-		process.platform === "win32" ? undefined : new RpcPublicEndpoint(launch.agentDir ?? getAgentDir(), publicSocket);
+	const publicEndpoint = new RpcPublicEndpoint(launch.agentDir ?? getAgentDir(), publicSocket);
 	// A successor generation binds its own name and adopts the public one by rename; an ordinary
 	// start binds the public name directly. Everything downstream - the child's environment, the
 	// ownership token, the teardown - is expressed in terms of the PUBLIC path either way.
@@ -239,6 +238,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	const admission = new HostAdmission(
 		{ protocolVersion: 1, serverVersion: VERSION, capabilities: [], instanceId },
 		(request) => activity.listSessions(request),
+		() => owner.reclaimable(activity),
 	);
 	const drain = new SupervisorDrain(
 		child,
@@ -253,7 +253,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 		internalSocket,
 		...hop.transport,
 		...(publicSecret ? { publicSecret } : {}),
-		...(publicEndpoint ? { publicEndpoint } : {}),
+		publicEndpoint,
 		clients: activity.clients,
 		admission,
 		onDetach: () => activity.refresh(),
@@ -287,7 +287,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 		drain,
 		admission,
 		state,
-		...(publicEndpoint ? { publicEndpoint } : {}),
+		publicEndpoint,
 		stopWatchers: () => {
 			for (const stop of watchers.splice(0)) stop();
 		},

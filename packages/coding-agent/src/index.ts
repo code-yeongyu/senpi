@@ -10,7 +10,7 @@ export type {
 	PresenterAttestationResult,
 } from "./modes/rpc/mcp-presenter-account.ts";
 
-export { sanitizeTerminalLabel, visibleWidth } from "@earendil-works/pi-tui";
+export { sanitizeTerminalLabel, TICKER_GRID_MS, type Ticker, tickerClock, visibleWidth } from "@earendil-works/pi-tui";
 export { type Args, parseArgs } from "./cli/args.ts";
 // The shared-daemon command surface: one JSON line, one exit code, for launchers without a shell
 export { runHostCommand } from "./cli/host-command.ts";
@@ -310,9 +310,12 @@ export {
 	isGrepToolResult,
 	isLsToolResult,
 	isPowerShellToolResult,
+	isProviderRequestRefusal,
 	isReadToolResult,
 	isToolCallEventType,
 	isWriteToolResult,
+	PROVIDER_REQUEST_REFUSAL_CAPABILITY,
+	ProviderRequestRefusedError,
 	UserFacingError,
 	type UserFacingErrorInfo,
 	userFacingErrorOf,
@@ -445,6 +448,7 @@ export type {
 	SpawnedBy,
 	WorkObligations,
 } from "./core/session-lifecycle-types.ts";
+export type { QuiescenceBlocker, SessionQuiescence } from "./core/session-quiescence.ts";
 export {
 	type BranchSummaryEntry,
 	buildContextEntries,
@@ -468,6 +472,7 @@ export {
 	type SessionEntry,
 	type SessionEntryBase,
 	type SessionHeader,
+	SessionHeaderError,
 	type SessionInfo,
 	type SessionInfoEntry,
 	SessionManager,

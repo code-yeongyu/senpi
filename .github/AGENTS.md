@@ -19,7 +19,7 @@ upstream.json  Accepted upstream baseline recorded by merges (read by scripts)
 
 | Task | Path |
 |---|---|
-| CI parity for local checks | `workflows/ci.yml` (Node 24, `npm ci --ignore-scripts`, bun 1.4.4 pinned through `oven-sh/setup-bun` in the jobs that run bun, fan-in job named exactly `Check and test`) |
+| CI parity for local checks | `workflows/ci.yml` (Node 24, `npm ci --ignore-scripts`, bun 1.5.0 pinned through `oven-sh/setup-bun` in the jobs that run bun, fan-in job named exactly `Check and test`) |
 | npm publish path | `workflows/publish-npm.yml` (the ONLY publisher; triggered after release tag) |
 | Roll back or move an npm dist-tag | `workflows/npm-dist-tag.yml` (`scripts/npm-dist-tag.mjs`; `latest` needs confirm, reason, main, admin/maintain; writes use the `NPM_TOKEN` secret) |
 | Binary/native builds | `workflows/build-binaries.yml`, `workflows/native-prebuilds.yml` |
@@ -33,7 +33,7 @@ upstream.json  Accepted upstream baseline recorded by merges (read by scripts)
 ## CONVENTIONS
 
 - GitHub Actions are pinned by full commit SHA (e.g. `actions/checkout@df4cb1c0...`); never reference floating tags.
-- Workflows install with `npm ci --ignore-scripts` and run the root scripts through npm (`npm run check`, `npm run build`, `npm run test:scripts`); `test-scripts` also runs `bun run test:scripts` under pinned bun 1.4.4 to prove the bun path of the root scripts; the `test-workspaces` matrix runs the workspace suites through `scripts/run-workspaces.mjs`, one group per runner, and `scripts/ci-workspace-coverage.test.mjs` checks every workspace `test` script runs in exactly one job; the Windows-only suites run on two shared-setup runners, `windows-combined` (no build) and `windows-combined-build` (after `npm run build`), each former job keeping its own temp snapshot/check pair.
+- Workflows install with `npm ci --ignore-scripts` and run the root scripts through npm (`npm run check`, `npm run build`, `npm run test:scripts`); `test-scripts` also runs `bun run test:scripts` under pinned bun 1.5.0 to prove the bun path of the root scripts; the `test-workspaces` matrix runs the workspace suites through `scripts/run-workspaces.mjs`, one group per runner, and `scripts/ci-workspace-coverage.test.mjs` checks every workspace `test` script runs in exactly one job; the Windows-only suites run on two shared-setup runners, `windows-combined` (no build) and `windows-combined-build` (after `npm run build`), each former job keeping its own temp snapshot/check pair.
 - The release driver emits a final stdout status line: `RELEASE_DECISION: RELEASE | SKIP | FAILED`.
   The merge agent emits `MERGE_RESULT: CLEAN_PR_READY | NO_RELEASE_NEEDED | CONFLICTS | QA_FAILED | AGENT_FAILED`.
 - Release runs only after the upstream PR is merge-committed into `main`, a fresh `/cl`
@@ -59,7 +59,7 @@ off the hosted pool:
   ```
 
   Every further Linux leg is one more `--shard <name>=<command>` carrying that `ci.yml` job's own commands; the box
-  runs `bun install --frozen-lockfile` before each shard (its bun may be newer than CI's pinned 1.4.4). Exit 0 means
+  runs `bun install --frozen-lockfile` before each shard (its bun may be newer than CI's pinned 1.5.0). Exit 0 means
   every shard passed; 1 a shard failed; 78 the run was refused before any box started (read its line).
   The same EQ command runs on any Linux machine of your own; the harness builds its own sandbox and fake model server
   (`.agents/skills/senpi-qa`).

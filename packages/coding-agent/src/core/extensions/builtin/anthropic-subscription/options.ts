@@ -105,6 +105,7 @@ function mapThinkingLevelToEffort(model: Model<Api>, level: ThinkingLevel): Effo
 		case "medium":
 			return "medium";
 		case "high":
+		case "persistent":
 			return "high";
 		case "xhigh":
 			return supportsNativeXhighEffort(model) ? "xhigh" : "max";
@@ -114,7 +115,7 @@ function mapThinkingLevelToEffort(model: Model<Api>, level: ThinkingLevel): Effo
 }
 
 function mapThinkingTokens(reasoning: ThinkingLevel, thinkingBudgets: ThinkingBudgets | undefined): number {
-	const budgetLevel = reasoning === "xhigh" ? "high" : reasoning;
+	const budgetLevel = reasoning === "xhigh" || reasoning === "persistent" ? "high" : reasoning;
 	const customBudget = thinkingBudgets?.[budgetLevel];
 	return typeof customBudget === "number" && Number.isFinite(customBudget) && customBudget > 0
 		? customBudget
@@ -181,6 +182,8 @@ export function buildAnthropicSubscriptionQueryOptions(input: AnthropicSubscript
 		undefined,
 		claudeAiConnectorsEnabled,
 	);
+	// A session that keeps no transcript leaves no Claude Code session record either (senpi#8850).
+	if (input.streamOptions?.ephemeralSession === true) queryOptions.persistSession = false;
 	if (input.pathToClaudeCodeExecutable) queryOptions.pathToClaudeCodeExecutable = input.pathToClaudeCodeExecutable;
 	if (toolLessRequest) queryOptions.maxTurns = 1;
 	if (strictMcpConfig) queryOptions.extraArgs = { "strict-mcp-config": null };

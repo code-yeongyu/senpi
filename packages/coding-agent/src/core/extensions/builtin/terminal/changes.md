@@ -1,3 +1,75 @@
+## 2026-12-19 - Restore each watch with its saved mute (senpi#9010)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/durable-command.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/durable-file.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/durable-rpc.ts` pass the saved mute into registration.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/command-monitor-source.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/file-monitor-record.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/rpc-monitor-source.ts` initialize the live record with that state.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/restore-handlers.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/restore.ts` no longer share a file runtime ID or apply a late pause.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/monitor-registry.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/file-monitor-source.ts` defer a muted file notice and its checkpoint until delivery.
+
+### Why
+
+Concurrent file registrations could pause the wrong watch. A command or RPC watch could emit before the restore handler paused it. Recording an undelivered file change as seen lost the notice on another restart.
+
+### Why an extension could not handle it
+
+Only the terminal registry controls its first published snapshot, buffered output and the checkpoint paired with a file notice.
+
+### Expected merge conflict zones
+
+Watch registration, the first RPC comparison, command output replay, and the immediate file check on resume.
+
+## 2026-12-18 - Default missing bash pagers to cat (senpi#8946)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/bash.ts` defaults each absent `PAGER` and `GIT_PAGER` to `cat` for both foreground and background PTYs.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/shared.ts` stops overriding explicit pager choices on foreground launches.
+
+### Why
+
+- An interactive pager could keep an unattended background session waiting for input. Foreground commands also ignored explicit pager settings.
+
+### Why an extension could not handle it
+
+- The terminal builtin assembles the final environment for both bash launch modes.
+
+### Expected merge conflict zones
+
+- Low risk in the bash session environment and foreground overrides.
+
+## 2026-12-15 - The rpc monitor observer proves a Windows pipe host's launch (senpi#7571)
+
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/terminal/rpc-monitor-observer.ts`: a host endpoint is reached through the launch-key challenge on every platform; only a terminal control socket is still sent its secret first.
+
+### Why
+- The observer wrote a Windows pipe's secret before the host proved its launch (senpi#7571).
+
+### Why an extension could not handle it
+- The observer is this builtin's own transport.
+
+### Expected merge conflict zones
+- LOW: the connection setup at the top of `openRpcObserver`.
+
+## 2026-12-14 - Release settled terminal restore decisions (senpi#8644)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/restore-session.ts` removes a decision on settlement, replacement, reload or shutdown. A retired generation cannot complete the next generation's wait.
+
+### Why
+
+- A long-lived host kept one session key, promise and resolver for each closed session.
+
+### Why an extension could not handle it
+
+- The terminal builtin owns the restore decision and its lease lifecycle.
+
+### Expected merge conflict zones
+
+- Low: terminal restore startup and teardown.
+
 ## 2026-11-20 - A bash command starts only after its session-spawn record exists (#7128, senpi#7061)
 
 ### What changed

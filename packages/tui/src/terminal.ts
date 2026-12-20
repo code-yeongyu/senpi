@@ -223,6 +223,14 @@ function unsubscribeFromStdinErrors(subscriber: (err: Error) => void): void {
 }
 
 /**
+ * OSC 0 that sets the terminal window title. Control characters are stripped so a title cannot terminate the OSC
+ * early and leak the rest onto the screen.
+ */
+export function terminalTitleSequence(title: string): string {
+	return `\x1b]0;${title.replace(/[\u0000-\u001f\u007f-\u009f]/g, "")}\x07`;
+}
+
+/**
  * Minimal terminal interface for TUI
  */
 export interface Terminal {
@@ -952,11 +960,7 @@ export class ProcessTerminal implements Terminal {
 	}
 
 	setTitle(title: string): void {
-		// OSC 0;title BEL - set terminal window title. Control characters are
-		// stripped so a title cannot terminate the OSC early and leak the rest
-		// onto the screen.
-		const sanitizedTitle = title.replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
-		this.rawWrite(`\x1b]0;${sanitizedTitle}\x07`);
+		this.rawWrite(terminalTitleSequence(title));
 	}
 
 	setProgress(active: boolean): void {

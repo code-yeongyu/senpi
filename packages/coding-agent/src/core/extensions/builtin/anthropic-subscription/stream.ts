@@ -16,8 +16,9 @@ import {
 	buildColdSeedFrames,
 	type ColdSeedFrames,
 	framesApply,
+	type SeedRejection,
 	seedSessionStore,
-	withFlatFallbackOnce,
+	withRejectionFallbackOnce,
 } from "./cold-seed-frames.ts";
 import { CLAUDE_CODE_DEFAULT_CONTEXT_WINDOW } from "./context-window.ts";
 import { buildCustomToolServers } from "./custom-tools.ts";
@@ -101,6 +102,12 @@ export function streamAnthropicSubscription(
 		let nativeCompactionStopped = false;
 
 		try {
+			// The lane sends through the Claude Code subprocess, not an HTTP payload, so the request hook sees the turn's
+			// context (read-only) before anything starts and can refuse it (senpi#8465).
+			await options?.onPayload?.(
+				{ model: model.id, systemPrompt: context.systemPrompt, messages: context.messages },
+				model,
+			);
 			const cwd = requireAnthropicSubscriptionCwd(options?.cwd);
 			// Resident before the synchronous SDK member below (getSdkBoundary().query)
 			// reads it - see sdk-boundary.lazy.ts.
@@ -126,6 +133,9 @@ export function streamAnthropicSubscription(
 			// One-shot native-frame seed (senpi#1977), rebuilt per attempt for the lane it resolved; cleared by the fallback.
 			let oneShotFrames: ColdSeedFrames | undefined;
 			let oneShotFramesEnabled = true;
+			// senpi's one-shot breakpoint lands where Claude Code puts its own gated marker today; a request the API refuses
+			// for its breakpoints is sent again once without it (senpi#8628).
+			let oneShotBreakpointEnabled = true;
 			const buildOptions = (authLane: Parameters<typeof buildAnthropicSubscriptionQueryOptions>[0]["authLane"]) => {
 				const queryOptions = buildAnthropicSubscriptionQueryOptions({
 					model,
@@ -145,11 +155,9 @@ export function streamAnthropicSubscription(
 					},
 				});
 				if (mcpServers) queryOptions.mcpServers = mcpServers;
-				// The one-shot prompt is built after this, for the lane this attempt resolved (senpi#2982). A resident
-				// lane that may seed native frames pins the same lifetime, so the seed's breakpoint matches every
-				// process that later resumes it.
-				if (!useResidentSession || coldSeedReplay === "frames") {
-					const ttl = pinOneShotPromptCacheTtl(
+				// The one-shot prompt is built after this, for the lane this attempt resolved (senpi#2982).
+				if (!useResidentSession) {
+					oneShotCacheTtl = pinOneShotPromptCacheTtl(
 						queryOptions,
 						authLane ?? providerSettings.tokenInjection ?? "ambient",
 						{ ...process.env, ...options?.env },
@@ -159,7 +167,6 @@ export function streamAnthropicSubscription(
 							? settingsEnv
 							: undefined,
 					);
-					if (!useResidentSession) oneShotCacheTtl = ttl;
 				}
 				oneShotFrames =
 					!useResidentSession && oneShotFramesEnabled && historyTranscript
@@ -169,7 +176,9 @@ export function streamAnthropicSubscription(
 								model,
 								customToolNameToSdk: resolvedTools.customToolNameToSdk,
 								...(toolWatchNote === undefined ? {} : { toolWatchNote }),
-								...(oneShotCacheTtl === undefined ? {} : { cacheTtl: oneShotCacheTtl }),
+								...(oneShotCacheTtl === undefined || !oneShotBreakpointEnabled
+									? {}
+									: { cacheTtl: oneShotCacheTtl }),
 							})
 						: undefined;
 				if (oneShotFrames) {
@@ -203,8 +212,14 @@ export function streamAnthropicSubscription(
 					},
 				];
 			};
+			// A session that keeps no transcript has no lineage to resume: it never holds a resident SDK session and
+			// sends each turn as one flattened, non-persisted query (senpi#8850).
+			const ephemeralSession = options?.ephemeralSession === true;
 			const useResidentSession =
-				options?.streamKind === "main" && providerSettings.resumeMode !== "off" && options.sessionId !== undefined;
+				!ephemeralSession &&
+				options?.streamKind === "main" &&
+				providerSettings.resumeMode !== "off" &&
+				options.sessionId !== undefined;
 			const contextTokens = () =>
 				estimateLongContextFallbackTokens(
 					context,
@@ -213,13 +228,18 @@ export function streamAnthropicSubscription(
 				);
 			const outputReserveTokens = options?.maxTokens;
 			const historyTranscript =
-				!useResidentSession && coldSeedReplay === "frames" && framesApply(context)
+				!useResidentSession && !ephemeralSession && coldSeedReplay === "frames" && framesApply(context)
 					? await loadHistoryTranscript()
 					: undefined;
-			const onFramesSeedRejected = (error: unknown): void => {
+			const onSeedRejected = (rejection: SeedRejection): void => {
 				output.diagnostics = [
 					...(output.diagnostics ?? []),
-					createAssistantMessageDiagnostic("claude_sdk_oauth_frames_seed_rejected", error),
+					createAssistantMessageDiagnostic(
+						rejection.kind === "frames"
+							? "claude_sdk_oauth_frames_seed_rejected"
+							: "claude_sdk_oauth_cache_breakpoint_rejected",
+						rejection.error,
+					),
 				];
 			};
 			const oneShotMessages = (): AsyncIterable<SDKMessage> =>
@@ -232,7 +252,9 @@ export function streamAnthropicSubscription(
 									context,
 									resolvedTools.customToolNameToSdk,
 									toolWatchNote,
-									oneShotCacheTtl === undefined ? {} : { cacheBreakpoint: oneShotCacheTtl },
+									oneShotCacheTtl === undefined || !oneShotBreakpointEnabled
+										? {}
+										: { cacheBreakpoint: oneShotCacheTtl },
 								),
 							).blocks,
 					),
@@ -306,7 +328,7 @@ export function streamAnthropicSubscription(
 							coldSeedAttempt = coldSeed;
 							coldSeedEstimate = estimatedTokens;
 						},
-						onFramesSeedRejected,
+						onSeedRejected,
 						onResumeFallback: (error) => {
 							output.diagnostics = [
 								...(output.diagnostics ?? []),
@@ -314,12 +336,13 @@ export function streamAnthropicSubscription(
 							];
 						},
 					})
-				: withFlatFallbackOnce(
+				: withRejectionFallbackOnce(
 						oneShotMessages(),
 						() => oneShotFrames !== undefined,
 						(rejection) => {
-							onFramesSeedRejected(rejection);
-							oneShotFramesEnabled = false;
+							onSeedRejected(rejection);
+							if (rejection.kind === "frames") oneShotFramesEnabled = false;
+							else oneShotBreakpointEnabled = false;
 							return oneShotMessages();
 						},
 					);

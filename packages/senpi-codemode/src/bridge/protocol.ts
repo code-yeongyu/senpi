@@ -56,6 +56,13 @@ const hostToKernelMessageSchema = Type.Union([
 	}),
 	Type.Object({
 		type: Type.Literal("run"),
+		modelEnv: Type.Optional(
+			Type.Object({
+				PI_PROVIDER: Type.Optional(Type.String()),
+				PI_MODEL: Type.Optional(Type.String()),
+				PI_REASONING_LEVEL: Type.Optional(Type.String()),
+			}),
+		),
 		cellId: Type.String({ minLength: 1 }),
 		code: Type.String(),
 		timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -192,6 +199,7 @@ export type EvalStatusEvent = { op: string } & Record<string, unknown>;
 export type BridgeError = Static<typeof bridgeErrorSchema>;
 export type BridgeConnectionConfig = Static<typeof connectionConfigSchema>;
 export type HostToKernelMessage = Static<typeof hostToKernelMessageSchema>;
+export type ModelEnvironment = NonNullable<Extract<HostToKernelMessage, { type: "run" }>["modelEnv"]>;
 type KernelToHostMessageSchema = Static<typeof kernelToHostMessageSchema>;
 type BridgeMessageSchema = Static<typeof bridgeMessageSchema>;
 export type KernelToHostMessage =

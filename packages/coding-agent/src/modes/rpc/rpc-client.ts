@@ -8,6 +8,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import type { Socket } from "node:net";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { PromptMedia } from "../../core/tools/media-file.ts";
 import type { PromptDisposition, QueuedInputDisposition, SessionStats } from "../../core/agent-session.ts";
 import type { SessionRetryFallbackProfile } from "../../core/agent-session-runtime.ts";
 import type { BashResult } from "../../core/bash-executor.ts";
@@ -22,6 +23,8 @@ import { signalSpawnedChild } from "../../utils/child-signal.ts";
 import { DETACH_CONNECTION_CAPABILITY } from "./custom-capability.ts";
 import { ORIGIN_HOST_INSTANCE_FIELD, originHostInstance } from "./host-observe-request.ts";
 import { RpcCommandError } from "./rpc-command-error.ts";
+import type { RpcRunCancellation } from "./rpc-pause-response-types.ts";
+import { type RpcWhenIdle, SESSION_MODEL_APPLY_CAPABILITY } from "./rpc-session-command-types.ts";
 import { handleRpcReply, UnawaitedReplies } from "./rpc-client-replies.ts";
 import {
 	RpcClientAdmissions,
@@ -56,6 +59,7 @@ import type {
 	EditAssistantMessageResult,
 	EditUserMessageResult,
 	RpcCommand,
+	RpcEffectAnswer,
 	RpcBackgroundSet,
 	RpcDetachDeferredReason,
 	RpcEvalCell,
@@ -123,6 +127,7 @@ export interface ModelInfo {
 }
 
 type PromptOptions = ClientMessageIdentity & {
+	content?: PromptMedia[];
 	images?: ImageContent[];
 	streamingBehavior?: "steer" | "followUp";
 	thinkingLevel?: ThinkingLevel;
@@ -489,6 +494,12 @@ export class RpcClient {
 		return this.getData<{ held: true; childSeq: number }>(await this.send({ ...command, type: "pause_for_run" }));
 	}
 
+	async cancelForRun(
+		command: Omit<Extract<RpcCommand, { type: "cancel_for_run" }>, "type" | "id">,
+	): Promise<RpcRunCancellation> {
+		return this.getData<RpcRunCancellation>(await this.send({ ...command, type: "cancel_for_run" }));
+	}
+
 	async resumeForRun(command: Omit<Extract<RpcCommand, { type: "resume_for_run" }>, "type" | "id">): Promise<{
 		released: boolean;
 		reason?: "stale" | "not_held";
@@ -658,6 +669,7 @@ export class RpcClient {
 				message,
 				...clientMessageIdentity(options),
 				...(options.images ? { images: options.images } : {}),
+				...(options.content ? { content: options.content } : {}),
 				...(options.streamingBehavior ? { streamingBehavior: options.streamingBehavior } : {}),
 				...(options.thinkingLevel ? { thinkingLevel: options.thinkingLevel } : {}),
 				...(options.sessionTitlePrompt !== undefined ? { sessionTitlePrompt: options.sessionTitlePrompt } : {}),
@@ -719,18 +731,20 @@ export class RpcClient {
 	}
 
 	/**
-	 * Queue a steering message to interrupt the agent mid-run.
+	 * Queue a steering message to interrupt the agent mid-run. With `whenIdle: "start"` a session that runs no turn
+	 * starts one with it instead of parking it for the next turn.
 	 */
 	async steer(
 		message: string,
 		images?: ImageContent[],
-		recovery?: ClientMessageIdentity & { enqueueOrder?: number },
+		recovery?: ClientMessageIdentity & { enqueueOrder?: number; whenIdle?: RpcWhenIdle },
 	): Promise<QueuedInputDisposition> {
 		const response = await this.send({
 			type: "steer",
 			message,
 			images,
 			enqueueOrder: recovery?.enqueueOrder,
+			...(recovery?.whenIdle === undefined ? {} : { whenIdle: recovery.whenIdle }),
 			...clientMessageIdentity(recovery),
 		});
 		// Older hosts omit the disposition; degrade like prompt() so clients render only canonical events.
@@ -887,6 +901,23 @@ export class RpcClient {
 		return this.getData(response);
 	}
 
+	async supportsSessionModelApply(): Promise<boolean> {
+		const info = this.getData<{ capabilities?: unknown }>(await this.send({ type: "get_protocol_info" }, false));
+		return Array.isArray(info.capabilities) && info.capabilities.includes(SESSION_MODEL_APPLY_CAPABILITY);
+	}
+
+	async applySessionModel(request: {
+		readonly provider: string;
+		readonly modelId: string;
+		readonly effectId: string;
+		readonly settingsRevision: string;
+		readonly expectedDurableSessionId: string;
+	}): Promise<RpcEffectAnswer> {
+		if (!(await this.supportsSessionModelApply()))
+			throw new RpcCommandError("Tracked model selection requires an engine update", "update_required", undefined);
+		return this.getData(await this.send({ ...request, type: "set_model", scope: "session" }));
+	}
+
 	/**
 	 * Cycle to next model.
 	 */
@@ -1018,6 +1049,11 @@ export class RpcClient {
 	 */
 	async abortRetry(): Promise<void> {
 		await this.send({ type: "abort_retry" });
+	}
+
+	/** Single-session stdio. Subscribe with onEvent before starting to receive realtime_event frames. */
+	async realtime(input: Extract<RpcCommand, { type: "realtime" }>["input"]): Promise<void> {
+		this.getData(await this.send({ type: "realtime", input }));
 	}
 
 	/**
@@ -1428,6 +1464,7 @@ export class RpcClient {
 			const unsubscribe = this.onEvent((event) => {
 				if (
 					isProviderAccountEvent(event) ||
+					event.type === "realtime_event" ||
 					event.type === "extension_event" ||
 					event.type === "bash_start" ||
 					event.type === "bash_end" ||

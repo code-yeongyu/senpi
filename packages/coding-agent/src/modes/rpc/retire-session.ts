@@ -3,7 +3,7 @@
  * opening it, so a controller on another device can retire a thread nothing runs. A session an engine of this host holds
  * is refused `session_live`: the caller closes it with `close_session { retire: true }`, which drains its turn first.
  */
-import { readSessionRetirement, recordRetirement, RetirementFault } from "../../core/session-retirement.ts";
+import { recordRetirementWithStatus, RetirementFault } from "../../core/session-retirement.ts";
 import { FindSessionTooManyError, findSessionFile, type FindSessionPort } from "./find-session.ts";
 import type { RpcResponse } from "./rpc-types.ts";
 
@@ -41,8 +41,7 @@ export async function retireSessionById(
 		if ("unknown" in held)
 			return refusal(command.id, "session_not_found", { detail: "No session file of this host carries that id." });
 		if (held.found.open) return live(command.id);
-		const previous = await readSessionRetirement(agentDir, durableSessionId);
-		const retirement = await recordRetirement(agentDir, durableSessionId, "requested");
+		const data = await recordRetirementWithStatus(agentDir, durableSessionId, "requested");
 		// An open admitted before the mark holds the identity lock until it is resident; it is live now, not file-only.
 		if (port.hosted().some((row) => row.durableSessionId === durableSessionId)) return live(command.id);
 		return {
@@ -50,7 +49,7 @@ export async function retireSessionById(
 			type: "response",
 			command: "retire_session",
 			success: true,
-			data: { retirement, alreadyRetired: previous !== undefined },
+			data,
 		};
 	} catch (cause) {
 		if (cause instanceof RetirementFault) return refusal(command.id, cause.code, cause.detail);

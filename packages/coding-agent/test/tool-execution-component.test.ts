@@ -4,6 +4,7 @@ import {
 	resetCapabilitiesCache,
 	setCapabilities,
 	Text,
+	TICKER_GRID_MS,
 	type TUI,
 	type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
@@ -74,6 +75,11 @@ function createFakeTuiWithRenderSpy(requestRender: () => void): TUI {
 	return {
 		requestRender,
 	} as TUI;
+}
+
+/** Time for exactly one more step of a card animation: its period, plus the shared ticker clock's grid delay. */
+function oneStep(periodMs: number): number {
+	return periodMs + TICKER_GRID_MS - 1;
 }
 
 function createCompletedTodoResult(isError = false): Parameters<ToolExecutionComponent["updateResult"]>[0] {
@@ -307,6 +313,7 @@ describe("ToolExecutionComponent parity", () => {
 
 	test("advances pending render frames for self-rendered write calls while args stream", () => {
 		vi.useFakeTimers();
+		let component: ToolExecutionComponent | undefined;
 		try {
 			const requestRender = vi.fn();
 			const toolDefinition: ToolDefinition = {
@@ -318,7 +325,7 @@ describe("ToolExecutionComponent parity", () => {
 				},
 			};
 
-			const component = new ToolExecutionComponent(
+			component = new ToolExecutionComponent(
 				"write",
 				"tool-pending-write-frame",
 				{ path: "notes.txt", content: "partial" },
@@ -330,7 +337,7 @@ describe("ToolExecutionComponent parity", () => {
 
 			expect(stripAnsi(component.render(120).join("\n"))).toContain("waiting frame:none");
 
-			vi.advanceTimersByTime(90);
+			vi.advanceTimersByTime(oneStep(80));
 
 			expect(requestRender).toHaveBeenCalled();
 			expect(stripAnsi(component.render(120).join("\n"))).toContain("waiting frame:0");
@@ -341,6 +348,7 @@ describe("ToolExecutionComponent parity", () => {
 
 			expect(requestRender).not.toHaveBeenCalled();
 		} finally {
+			component?.dispose();
 			vi.useRealTimers();
 		}
 	});
@@ -792,10 +800,15 @@ describe("ToolExecutionComponent parity", () => {
 			createFakeTui(),
 			process.cwd(),
 		);
-		const rendered = stripAnsi(component.render(120).join("\n"));
-		expect(rendered).toContain("one");
-		expect(rendered).toContain("two");
-		expect(rendered).not.toContain("two\n\n");
+		// #8941: this preview still owns a spinner because its arguments are streaming.
+		try {
+			const rendered = stripAnsi(component.render(120).join("\n"));
+			expect(rendered).toContain("one");
+			expect(rendered).toContain("two");
+			expect(rendered).not.toContain("two\n\n");
+		} finally {
+			component.dispose();
+		}
 	});
 
 	test("renders shared tool diffs with apply_patch-style highlighted rows", () => {
@@ -1149,9 +1162,10 @@ describe("ToolExecutionComponent parity", () => {
 
 	test("animates completed todo tasks through the strike reveal and settles", () => {
 		vi.useFakeTimers();
+		let component: ToolExecutionComponent | undefined;
 		try {
 			const requestRender = vi.fn();
-			const component = new ToolExecutionComponent(
+			component = new ToolExecutionComponent(
 				"todo",
 				"tool-todo-strike-happy",
 				{},
@@ -1164,7 +1178,7 @@ describe("ToolExecutionComponent parity", () => {
 			component.updateResult(createCompletedTodoResult(), false);
 
 			const rendersBeforeFrame = requestRender.mock.calls.length;
-			vi.advanceTimersByTime(TODO_STRIKE_FRAME_INTERVAL_MS);
+			vi.advanceTimersByTime(oneStep(TODO_STRIKE_FRAME_INTERVAL_MS));
 			expect(requestRender.mock.calls.length).toBeGreaterThan(rendersBeforeFrame);
 
 			vi.advanceTimersByTime(TODO_STRIKE_FRAME_INTERVAL_MS * (TODO_STRIKE_TOTAL_FRAMES + 1));
@@ -1172,7 +1186,10 @@ describe("ToolExecutionComponent parity", () => {
 			vi.advanceTimersByTime(2_000);
 			expect(requestRender.mock.calls.length).toBe(rendersAfterCompletion);
 			expect(getSpinnerFrame(component)).toBeUndefined();
+			// #8941: a settled strike must leave the shared clock idle, including after a write preview.
+			expect(vi.getTimerCount()).toBe(0);
 		} finally {
+			component?.dispose();
 			vi.useRealTimers();
 		}
 	});
@@ -1347,13 +1364,14 @@ describe("ToolExecutionComponent parity", () => {
 
 	test("invalidates memoized todo output for each strike animation frame", () => {
 		vi.useFakeTimers();
+		let component: ToolExecutionComponent | undefined;
 		try {
 			const toolDefinition: ToolDefinition = {
 				...createBaseToolDefinition("todo"),
 				renderResult: (_result, _options, _theme, context) =>
 					new Text(`frame:${String(context.spinnerFrame)}`, 0, 0),
 			};
-			const component = new ToolExecutionComponent(
+			component = new ToolExecutionComponent(
 				"todo",
 				"tool-todo-strike-memo",
 				{},
@@ -1365,12 +1383,13 @@ describe("ToolExecutionComponent parity", () => {
 			component.markExecutionStarted();
 			component.updateResult(createCompletedTodoResult(), false);
 			const firstFrame = component.render(120).join("\n");
-			vi.advanceTimersByTime(TODO_STRIKE_FRAME_INTERVAL_MS);
+			vi.advanceTimersByTime(oneStep(TODO_STRIKE_FRAME_INTERVAL_MS));
 			const secondFrame = component.render(120).join("\n");
 			expect(secondFrame).not.toBe(firstFrame);
 		} finally {
-			vi.useRealTimers();
+			component?.dispose();
 		}
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });
 

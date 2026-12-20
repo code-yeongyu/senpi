@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { beginDeliveryOperation } from "../../../delivery-timing.ts";
 import {
 	type Api,
 	type AssistantMessage,
@@ -263,6 +264,7 @@ export async function generateSummaryMessage(options: {
 		if (options.signal.aborted) onCallerAbort();
 		else options.signal.addEventListener("abort", onCallerAbort, { once: true });
 	}
+	const finish = beginDeliveryOperation("summary_extension");
 	try {
 		const requestMessages: AgentMessage[] = [
 			...options.messages,
@@ -293,13 +295,15 @@ export async function generateSummaryMessage(options: {
 		const headers = providerRequest
 			? await providerRequest.transformHeaders(options.auth.headers ?? {})
 			: options.auth.headers;
+		const sessionId = options.context.sessionManager?.getSessionId();
 		const responseStream = summarizationStream(options.context, model, requestContext, {
+			...(sessionId !== undefined ? { sessionId } : {}),
 			apiKey: options.auth.apiKey,
 			headers,
 			extraBody: options.auth.extraBody,
 			onPayload: async (payload, model) => {
 				const sanitized = model.api === "anthropic-messages" ? sanitizeAnthropicPayload(payload) : payload;
-				return providerRequest ? await providerRequest.transformPayload(sanitized) : sanitized;
+				return providerRequest ? await providerRequest.transformPayload(sanitized, model) : sanitized;
 			},
 			maxTokens,
 			...summaryThinkingOptions(model, maxTokens),
@@ -323,6 +327,7 @@ export async function generateSummaryMessage(options: {
 			settle: async (): Promise<Message | undefined> => await responseStream.result(),
 		});
 	} finally {
+		finish?.();
 		if (options.signal) options.signal.removeEventListener("abort", onCallerAbort);
 	}
 }

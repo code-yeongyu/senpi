@@ -3,6 +3,13 @@ from __future__ import annotations
 # noqa: SIZE_OK — this dependency-free subprocess prelude must ship as one file.
 import sys
 
+# senpi#8868: the permission layer needs 3.10+ stdlib internals; refuse before anything else runs.
+if sys.version_info < (3, 10):
+    sys.exit(
+        f"the Python kernel needs Python 3.10 or newer; {sys.executable} is Python {sys.version.split()[0]}. "
+        "Install a newer Python or set languages.pyInterpreter."
+    )
+
 # Emit before importing the stdlib graph: a cold interpreter can still be making
 # progress after the former five-second total startup deadline.
 sys.__stdout__.write('{"type":"status","event":{"op":"kernel-startup","stage":"stdlib-imports"}}\n')
@@ -2504,6 +2511,13 @@ def _handle_message(message: dict[str, Any]) -> bool:
         emit({"type": "ready"})
         return True
     if message_type == "run":
+        if "modelEnv" in message:
+            for key in ("PI_MODEL", "PI_PROVIDER", "PI_REASONING_LEVEL"):
+                value = message["modelEnv"].get(key)
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
         env_root = message.get("envRoot")
         source_file = message.get("sourceFile")
         token = message.get("bridgeCellToken")

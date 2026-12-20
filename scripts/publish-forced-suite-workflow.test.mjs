@@ -18,7 +18,7 @@ const SHARED_SETUP = [
 	"Check out the tested commit",
 	"Setup Node.js",
 	"Setup Bun",
-	"Assert bun 1.4 toolchain",
+	"Assert bun 1.5 toolchain",
 	"Install dependencies",
 	"Provision ripgrep and fd",
 	"Build all workspaces (so husky pre-commit type check resolves)",
@@ -153,9 +153,11 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 	it("keeps the publishing release job and its identity in publish-npm.yml", () => {
 		assert.match(workflow, /^name: Release\n/);
 		const publisher = workflowJob(workflow, "release");
-		assert.match(publisher, /node scripts\/publish\.mjs/);
+		assert.match(publisher, /node scripts\/publish-tarballs\.mjs/);
 		assert.doesNotMatch(publisher, /\n    environment:/, "the release job gained an environment trusted publishing does not expect");
-		for (const name of [...MATRIX_JOBS, "stamp"]) assert.doesNotMatch(workflowJob(workflow, name), /scripts\/publish\.mjs|npm publish/);
+		for (const name of [...MATRIX_JOBS, "push-release"]) assert.doesNotMatch(workflowJob(workflow, name), /scripts\/publish(-tarballs)?\.mjs|npm publish/);
+		// The stamp job only packs and dry-runs (senpi#7894); it never publishes.
+		assert.doesNotMatch(workflowJob(workflow, "stamp"), /npm publish|\n *node scripts\/publish\.mjs(?! --pack-dir=)|\n *node scripts\/publish-tarballs\.mjs(?![^\n]* --dry-run\n)/);
 	});
 
 	it("gives the matrix jobs and require-version read-only contents permission and no secrets", () => {
@@ -166,11 +168,13 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 		}
 	});
 
-	it("gives the preflight read-only permissions and only whether the push token is set, never its value", () => {
+	it("gives the preflight read-only permissions and no secrets; only the credential job sees whether the push token is set, never its value", () => {
 		const job = workflowJob(workflow, "preflight");
 		assert.match(job, /\n    permissions:\n      actions: read\n      checks: read\n      contents: read\n      pull-requests: read\n(?! {6}\S)/);
-		assert.doesNotMatch(job, /id-token|: write/);
-		assert.deepEqual(job.match(/secrets\.[^}]*/g), ["secrets.UPSTREAM_AUTOMATION_TOKEN != '' "]);
+		assert.doesNotMatch(job, /id-token|: write|secrets\./);
+		const credential = workflowJob(workflow, "push-credential");
+		assert.match(credential, /\n    permissions: \{\}\n/);
+		assert.deepEqual(credential.match(/secrets\.[^}]*/g), ["secrets.UPSTREAM_AUTOMATION_TOKEN != '' "]);
 	});
 
 	it("runs every shard to the end (fail-fast false), at about 40 min each and 110 min end to end", () => {
@@ -181,7 +185,7 @@ describe("forced-suite matrix jobs (senpi#6642)", () => {
 		}
 		const release = workflowJob(workflow, "stamp");
 		const releaseMinutes = (inputs) => {
-			const job = inputs["publish-only"] ? workflowJob(workflow, "release") : release;
+			const job = inputs["publish-only"] ? workflowJob(workflow, "pack") : release;
 			return evaluateExpression(jobExpression(job, "timeout-minutes"), { inputs });
 		};
 		assert.equal(releaseMinutes({ force_tests: false, "publish-only": false }), 60, "the default release timeout changed");

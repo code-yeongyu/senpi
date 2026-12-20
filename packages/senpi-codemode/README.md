@@ -77,9 +77,8 @@ names the crash. Without a setting, the default follows the host's executable:
   `SIGBUS` or `SIGTRAP` (open upstream class; the symptom behind omo#12369),
   and a kernel in its own process cannot.
 - A Node.js host and a compiled binary (the desktop engine) default to
-  `"worker"`. A compiled executable cannot run the kernel child itself, so
-  process mode there needs a `bun` or `node` on `PATH`, which only an explicit
-  setting asks for.
+  `"worker"`. An engine that withholds engine-only environment variables
+  always uses `"process"`, regardless of the setting.
 - A Windows bun host also defaults to `"worker"`: the crash evidence is
   macOS, and the process kernel's Windows channel is not covered by CI, so
   there the mode stays opt-in.
@@ -107,9 +106,9 @@ debugger access while debugging the kernel.
 
 How it works:
 
-- **Runtime.** The child runs on the host's own runtime: bun when senpi runs on
-  Bun, node otherwise. A compiled binary whose executable is neither falls back to
-  `bun` or `node` on `PATH`, preferring the host's kind. The badge names the
+- **Runtime.** Standalone Bun and Node.js hosts run the child with their own
+  executable. A compiled Bun host tries `bun` and then `node` on `PATH`. If
+  neither is installed, it runs the child with its embedded Bun. The badge names the
   runtime that actually runs the child, for example `js (bun 1.4.x, process)`.
 - **Frames.** The host writes a random token as the child's first line on fd 0,
   and every frame the child sends carries it. The host parses only lines that
@@ -163,17 +162,17 @@ language.
 
 ### Session environment
 
-Every kernel starts with the active session's `PI_*` environment — `PI_SESSION_ID`,
-`PI_SESSION_FILE` (when the session is persistent), `PI_SESSION_CWD` (the session's
-working directory), `PI_GOAL_STORE_FILE` (the authoritative goal-store path, when the
-host provides it), `PI_PROVIDER`, `PI_MODEL`, and `PI_REASONING_LEVEL` (when set) — resolved at session start, mirroring the bash tool's
-session environment contract. The values are visible to `env()`/`process.env`/`os.environ`
-inside cells and are inherited by every child process a cell spawns
-(`Bun.$`, `Bun.spawn`, `child_process`, `subprocess`, ...). Inherited `PI_*` values from
-the launching environment are dropped first, so a child spawned from a cell sees exactly
-what a child spawned from the bash tool sees. The values snapshot at kernel start, so a
-mid-session model switch updates the bash tool's next command but not already-running
-kernels; a new session starts fresh kernels with fresh values.
+Kernels and their child processes receive the same session variables as the bash tool.
+These include `PI_SESSION_ID`, `PI_SESSION_CWD`, `PI_SESSION_FILE` for persistent sessions,
+and `PI_GOAL_STORE_FILE` when the host provides it. The kernel clears inherited values
+for these keys before applying the session's values.
+
+A kernel started after a model switch sees the current model and provider at startup.
+Each cell captures `PI_MODEL`, `PI_PROVIDER`, and `PI_REASONING_LEVEL` (when set) at
+submission and applies them when its turn starts. A switch preserves kernel bindings
+and leaves running cells alone. Read these values with `env()`, `process.env`, or
+`os.environ`. Children launched through `Bun.$`, `Bun.spawn`, `child_process`, and
+`subprocess` inherit the cell's values.
 
 ### Working directory
 

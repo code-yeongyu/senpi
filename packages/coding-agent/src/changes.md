@@ -1,3 +1,342 @@
+## 2026-12-19 - Keep an empty trust generation out of the native CA reader (senpi#9036)
+
+### What changed
+
+- `packages/coding-agent/src/engine-trust/empty-generation.ts` recognizes the canonical empty v1 generation. `packages/coding-agent/src/engine-trust/launch-environment.ts` omits the extra CA path only for that generation and recognizes the corresponding arrival. `packages/coding-agent/src/engine-trust/hand-off.ts` accepts an inherited environment for host children.
+
+### Why
+
+- A header-only file is valid metadata for verification and leases, but Bun warns when asked to parse it as PEM. Fallback alone does not imply emptiness: a user or server can supply additional certificates.
+
+### Why an extension could not handle it
+
+- Native CA inputs are fixed at process launch, before extension discovery.
+
+### Expected merge conflict zones
+
+- The v1 launch builder and classifier must agree on the file omission.
+
+## 2026-12-19 - Retain private Windows pipe pairs under Bun 1.5.0 (senpi#9022)
+
+### What changed
+
+- `packages/coding-agent/src/private-fds.ts` records Bun 1.5.0 alongside 1.4.4 and 1.4.5 after the compiled hop and old-parser control passed in Windows job 155711751694.
+
+### Why
+
+- The runtime update otherwise makes a valid Windows pair unavailable to the engine.
+
+### Why an extension could not handle it
+
+- Descriptor adoption precedes extension loading.
+
+### Expected merge conflict zones
+
+- Later exact-version proofs in `packages/coding-agent/src/private-fds.ts`.
+
+## 2026-12-19 - Give the #5374 flag-off sessions distinct durable IDs (senpi#8997)
+
+### What changed
+
+- `packages/coding-agent/test/suite/regressions/5374-call-key-fixture-support.ts` accepts an optional session ID.
+- `packages/coding-agent/test/suite/regressions/5374-flag-off-call-key-bytes.test.ts` writes its two session files with distinct durable IDs.
+
+### Why
+
+- The test kept two live sessions with one durable ID, which #8975 correctly refuses.
+
+### Why an extension could not handle it
+
+- Test-only change.
+
+### Expected merge conflict zones
+
+- None.
+
+## 2026-12-18 - Share resolved package metadata while planning a runtime snapshot (senpi#8968)
+
+### What changed
+
+- `packages/coding-agent/src/runtime-snapshot/layout.ts` reuses each installed manifest and dependency resolution only while planning. It verifies the install and snapshot again after the copy.
+- `packages/coding-agent/src/runtime-snapshot/dependency-files.ts` and `packages/coding-agent/src/runtime-snapshot/package-files.ts` use the plan’s manifest for file selection.
+- `packages/coding-agent/src/runtime-snapshot/tree.ts` descends ordinary directories from canonical parents and resolves links explicitly.
+
+### Why
+
+- First startup read the same package manifests and searched the same dependency directories several times.
+
+### Why an extension could not handle it
+
+- Snapshot creation runs before the CLI loads extensions.
+
+### Expected merge conflict zones
+
+- Dependency placement and external verification in layout, shipped-package selection and directory traversal.
+
+## 2026-12-18 - Export the session quiescence types (senpi#8930)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts` exports `SessionQuiescence` and `QuiescenceBlocker`.
+
+### Why
+
+- Typed clients can share the engine's vocabulary for quiet sessions and outstanding work.
+
+### Why an extension could not handle it
+
+- The package entry point defines the types a client can import.
+
+### Expected merge conflict zones
+
+- LOW near the session type exports in `packages/coding-agent/src/index.ts`.
+
+## 2026-12-18 - Print mode and the schedule delivery child report a usage-limit reset (senpi#8793)
+
+### What changed
+
+- `packages/coding-agent/src/core/usage-limit-reset-marker.ts`: new; reads a future reset from a `quota` provider diagnostic and formats/parses one stderr marker line.
+- `packages/coding-agent/src/modes/print-mode.ts`: a failed turn with such a reset writes the marker to stderr.
+- `packages/coding-agent/src/cli/schedule-delivery.ts`: `runDeliveryProcess` parses the marker into `usageLimitResetsAt` and strips it from the error text.
+
+### Why
+
+- The out-of-process schedule runner only sees its delivery child's exit code and stderr, so the structured reset had to cross the process boundary.
+
+### Why an extension could not handle it
+
+- The print-mode exit path and the CLI delivery process are core.
+
+### Expected merge conflict zones
+
+- LOW: the failed-turn branch of `print-mode.ts` and the close handler of `runDeliveryProcess`.
+
+## 2026-12-17 - <ENV_PREFIX>_HOME relocates the brand home (senpi#8853)
+
+### What changed
+
+- `packages/coding-agent/src/config.ts`: adds `ENV_HOME` (`<ENV_PREFIX>_HOME`, `OMO_HOME` for OmO), `getBrandHomeDir()` and `hasRelocatedBrandHome()`; `resolveAgentDir` defaults to `<brand home>/agent` (the brand home itself for a flat layout) instead of `<home>/<configDir>`.
+
+### Why
+
+- An app that bundles a brand must run its engine without reading or writing the user's own `~/<configDir>` (oh-my-openagent#17049). The engine joined the config dir onto the user's home in several places, so one setting now names that directory and every home default resolves through it.
+
+### Why an extension could not handle it
+
+- The agent-dir default is resolved by `config.ts` before any extension loads; no extension hook can move it.
+
+### Expected merge conflict zones
+
+- LOW: `resolveAgentDir`'s two home defaults and the new exports after `ENV_SESSION_DIR` in `config.ts`.
+
+## 2026-12-17 - Startup media and reasoning labels (#8841)
+### What changed
+- `packages/coding-agent/src/main.ts` and `packages/coding-agent/src/modes/print-mode.ts` pass startup attachments into the first prompt.
+- `packages/coding-agent/src/experimental/services/slash-commands-provider.ts` describes the persistent level added in #8840.
+### Why
+Print and interactive sessions need the same initial attachments and reasoning vocabulary.
+### Why an extension could not handle it
+Startup and menu construction are host responsibilities.
+### Expected merge conflict zones
+Startup options, slash command descriptions.
+
+## 2026-12-17 - Micro transport (#8834)
+### What changed
+- `packages/coding-agent/src/experimental/micro/tools.ts` projects tool results to text and images.
+### Why
+- Pico accepts only those blocks.
+### Why an extension could not handle it
+- Micro owns the adapter.
+### Expected merge conflict zones
+- Tool conversion.
+
+## 2026-12-09 - The package exports the provider request refusal (senpi#8465)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports `ProviderRequestRefusedError`, `isProviderRequestRefusal` and `PROVIDER_REQUEST_REFUSAL_CAPABILITY`.
+
+### Why
+
+- See "A before_provider_request handler can refuse the request" in `src/core/extensions/changes.md`.
+
+### Why an extension could not handle it
+
+- An extension imports the class from the package root.
+
+### Expected merge conflict zones
+
+- LOW: the extensions export list.
+
+## 2026-10-11 - A session path that names no file is reported, not opened as a new session (senpi#2889)
+
+### What changed
+
+- `packages/coding-agent/src/main.ts`: `resolveSessionPath` resolves a path-shaped `--session`, `--fork` or `--rebind` argument to `not_found`, carrying the resolved path, when no file exists there. `createSessionManager` reports that case as `No session file at <path>` and exits 1, the way an unknown id or prefix already exits with `No session found matching '<arg>'`. An existing path opens unchanged.
+
+### Why
+
+- `SessionManager.open` accepts a path that does not exist and starts a fresh session at it, so a mistyped session path in print, RPC or interactive mode silently began a new conversation instead of failing like the id form. `--fork` already failed, but with a different message.
+
+### Why an extension could not handle it
+
+- The CLI resolves session arguments and creates the session manager before any extension loads.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/main.ts`: the `ResolvedSession` type, the path branch of `resolveSessionPath`, the `sessionNotFoundMessage` helper after it, and the three `not_found` reports in `createSessionManager` (`--fork`, `--rebind`, `--session`).
+
+## 2026-12-15 - Print mode reports a usage limit no fallback chain covers (senpi#8758)
+
+### What changed
+
+- `packages/coding-agent/src/modes/print-mode.ts` prints `Model fallback unavailable: <model> ...` on `retry_fallback_unavailable`.
+
+### Why
+
+- A one-shot run on a spent account otherwise ends with only the provider error and no hint that no fallback exists.
+
+### Why an extension could not handle it
+
+- Print mode's stderr notices are written by the mode itself.
+
+### Expected merge conflict zones
+
+- The fallback branch of the `session.subscribe` handler in `runPrintMode`.
+
+## 2026-12-15 - The package exports the shared ticker clock (senpi#8713)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: re-exports `TICKER_GRID_MS`, `Ticker` and `tickerClock` from `@earendil-works/pi-tui`.
+
+### Why
+
+- The codemode eval row repaints on the host's ticker clock, so its repaints land in the same frames as the working row and the tool cards (see the `packages/tui/src/changes.md` entry of the same date). Extensions import the host through `@code-yeongyu/senpi`, which the extension loader maps to the running host's modules; codemode does not depend on `@earendil-works/pi-tui`.
+
+### Why an extension could not handle it
+
+- An extension cannot add exports to the package it imports.
+
+### Expected merge conflict zones
+
+- LOW: the `@earendil-works/pi-tui` re-export line near the top of `index.ts`.
+
+## 2026-12-15 - The first launch of a build prepares in a child and starts warm (senpi#8711)
+
+### What changed
+
+- `packages/coding-agent/src/runtime-snapshot/prepare-child.ts` (new): `runPrepareChild()` runs the snapshot's CLI entry once as a prepare child (`SENPI_RUNTIME_PREPARE_CHILD=1`, `PI_OFFLINE=1`, every stdio slot on the null device, no OSC 7577 token, no coordinated-start hand-off) and settles on `prepared`, `failed` or `timed-out`; it never rejects. It kills the child after `PREPARE_CHILD_TIMEOUT_MS` (30 s). While it waits, SIGINT, SIGTERM and SIGHUP kill the child first and are re-raised when nothing else listens, so the launch ends of them exactly as it did without a child. `prepareInChild()` returns that step, or undefined inside a prepare child, so no child starts another.
+- `packages/coding-agent/src/runtime-snapshot/enter.ts`: `prepareRuntimeSnapshot()` takes an optional `prepareBuilt` step and runs it with the snapshot's entry only when this call materialized the snapshot, before it releases the build lock. A launch that finds the snapshot built, or runs from inside it, never runs the step; whatever the step's outcome, the launch claims and hands off as before.
+- `packages/coding-agent/src/cli.ts`: the launcher passes the step when the launch caches compiled code (`enableStartupCompileCache()` resolved true), carries no launcher descriptor (no private-fd table, nothing `reexecStdio()` would carry) and has no Inspector option.
+- `packages/coding-agent/src/compile-cache.ts`: `enableStartupCompileCache()` resolves whether this process caches compiled code; every metadata exemption resolves false.
+- `packages/coding-agent/src/main.ts`: a prepare child's `main()` builds the launch's services through the CLI runtime factory's `prepare` (the host `warm` path, senpi#2314), imports the mode module the launch loads before its first paint (RPC or interactive) and exits 0 before any other branch runs: no session or session file, no migration, no launch key, no stdout takeover. An unref'd deadline of its own exits 1 if the launch waiting for it dies first.
+- `scripts/realm-census.json`: classifies `cli.ts#compileCacheEnabled` and `prepare-child.ts#ENDING_SIGNALS` as constants.
+
+### Why
+
+- The first launch of a build and agent directory built the snapshot and then loaded the engine from the new snapshot paths in the same process. The compile cache keys entries by absolute path, so every module missed and its transpiled text stayed in memory until exit, and the prepared-source cache missed for every extension file (246 for codemode). A fresh agent directory idled 34.2 MiB above a reused one (158.2 against 124.0 MiB), with first paint at 1.5-1.7 s against 0.6 s. The prepare child pays the cold load and exits, which persists the compile cache; the launch then imports the snapshot warm. Later launches of the build never take this path.
+
+### Why an extension could not handle it
+
+- It runs in the launcher, before the engine or any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the `prepareRuntimeSnapshot` call and `mayPrepareInChild` beside `requiresIsolatedProcess` in `cli.ts`, the prepare branch at the top of `main()`, and the return statements of `enableStartupCompileCache`.
+
+## 2026-12-15 - The entry points await the dispatcher step, so Bun loads undici only when it is used (senpi#8711)
+
+### What changed
+
+- `packages/coding-agent/src/cli-main.ts` and `packages/coding-agent/src/rpc-entry.ts` await `prepareHttpDispatcher()` from `packages/coding-agent/src/core/undici.lazy.ts` where they called `configureHttpDispatcher()`. `packages/coding-agent/src/experimental/cli.ts` awaits `setupCli()`, which now does the same.
+- `packages/coding-agent/src/main.ts`: both dispatcher calls in `main()`, after the bootstrap proxy settings and after the services load with the configured idle timeout, await `prepareHttpDispatcher`. A proxy the settings just applied must still fail at that step under Bun, and an SDK caller of `main()` under Node may not have run an entry point's step.
+- `packages/coding-agent/src/experimental/radius-relay.ts`: without a caller's own WebSocket factory, the relay host and the client transport build the default factory from `loadUndici()` when they connect, instead of a static `undici` import.
+
+### Why
+
+- Under Bun the CLI keeps Bun's native fetch, so undici serves only the webfetch tool and the experimental Radius relay, yet every start loaded it through static imports. See the `packages/coding-agent/src/core/changes.md` entry of the same date.
+
+### Why an extension could not handle it
+
+- The entry points run before any extension loads, and the relay transport is a core module.
+
+### Expected merge conflict zones
+
+- LOW: the dispatcher import and call in `cli-main.ts`, `rpc-entry.ts` and `experimental/cli.ts`; the two `prepareHttpDispatcher` calls and the import list in `main.ts`; `loadDefaultWebSocketFactory` and its two call sites in `radius-relay.ts`.
+
+## 2026-12-15 - Keep the Bun 1.4.4 Windows descriptor proof beside 1.4.5
+
+### What changed
+
+- `packages/coding-agent/src/private-fds.ts`: the Windows pair proof is a list of proven Bun versions, 1.4.4 (run 41147881849) and 1.4.5 (run 49411095155), instead of only the newest one.
+
+### Why
+
+- Replacing the 1.4.4 proof refused the private channel pair on every host still running Bun 1.4.4, such as an embedder that pins its own runtime; a proof stays valid for the Bun it ran on.
+
+### Why an extension could not handle it
+
+- The process captures descriptors before extensions start.
+
+### Expected merge conflict zones
+
+- The recorded versions and the matching release proof tests.
+
+## 2026-12-14 - Match the Windows descriptor proof to Bun 1.4.5 (senpi#7161)
+
+### What changed
+
+- `packages/coding-agent/src/private-fds.ts`: record Bun 1.4.5 from the compiled Windows pair and old-parser control in run 49411095155 job 152086537941.
+
+### Why
+
+- Windows accepts paired descriptors only on the exact runtime version covered by the proof.
+
+### Why an extension could not handle it
+
+- The process captures descriptors before extensions start.
+
+### Expected merge conflict zones
+
+- The recorded version and the matching release proof tests.
+
+## 2026-12-14 - Keep provider imports out of metadata commands (senpi#8669)
+
+### What changed
+
+- `packages/coding-agent/src/cli-main.ts` loads extension error handling and HTTP setup after metadata dispatch, before starting the agent.
+
+### Why
+
+- A directory query used to load the provider graph through the extension crash logger even to report invalid arguments. That work was unnecessary and made the direct entry miss its Windows startup deadline.
+
+### Why an extension could not handle it
+
+- The query exits before extension loading.
+
+### Expected merge conflict zones
+
+- LOW near startup imports.
+
+## 2026-12-14 - Export SessionHeaderError (senpi#8483)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts` exports `SessionHeaderError`.
+
+### Why
+
+- `packages/coding-agent/src/index.ts` lets callers identify a rejected transcript without parsing the error text.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/index.ts` defines the public API.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/index.ts`: session exports.
+
 ## 2026-12-07 - The CLI relaunch forwards the host's internal key descriptor (senpi#4839)
 
 ### What changed

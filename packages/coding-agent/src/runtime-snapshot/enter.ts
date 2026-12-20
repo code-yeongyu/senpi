@@ -41,11 +41,14 @@ function readRuntimeManifest(bundleDir: string): RuntimeManifest | undefined {
  * lazy import (#2358). The launch instead runs from `<agentDir>/runtime/<build>-<install>`, a
  * snapshot taken once per build and install, and claims it so it outlives later upgrades.
  * A launch already running from a snapshot only claims it. Any failure keeps the old behavior.
+ * The launch that builds the snapshot runs `prepareBuilt` with the snapshot's entry before it releases the build
+ * lock, so it and every launch waiting for that lock start on what the step prepared.
  */
 export async function prepareRuntimeSnapshot(
 	entryPath: string,
 	packageDir: string,
 	agentDir: string,
+	prepareBuilt?: (snapshotEntryPath: string) => Promise<unknown>,
 ): Promise<RuntimeSnapshotDecision> {
 	const bundleDir = dirname(entryPath);
 	const runtimeRoot = join(agentDir, "runtime");
@@ -59,6 +62,7 @@ export async function prepareRuntimeSnapshot(
 		const installId = createHash("sha256").update(realpathSync(packageDir)).digest("hex").slice(0, 12);
 		const snapshotId = `${manifest.buildId}-${installId}`;
 		const snapshotDir = join(runtimeRoot, snapshotId);
+		const snapshotEntryPath = join(snapshotDir, "dist", "bundle", basename(entryPath));
 		const isBuilt = () => readRuntimeSnapshotMarker(snapshotDir)?.buildId === manifest.buildId;
 		const claim = () =>
 			withRuntimeLock(runtimeRoot, () => {
@@ -70,14 +74,15 @@ export async function prepareRuntimeSnapshot(
 		let claimed = claim();
 		if (claimed === false) {
 			const built = await withBuildLock(runtimeRoot, snapshotId, async () => {
-				if (!isBuilt()) await materializeRuntimeSnapshot(packageDir, snapshotDir, manifest);
+				if (isBuilt()) return true;
+				await materializeRuntimeSnapshot(packageDir, snapshotDir, manifest);
+				await prepareBuilt?.(snapshotEntryPath);
 				return true;
 			});
 			if (built) claimed = claim();
 		}
 		if (claimed !== true) return { kind: "run-here" };
-		const entryUrl = pathToFileURL(join(snapshotDir, "dist", "bundle", basename(entryPath))).href;
-		return { kind: "hand-off", entryUrl, snapshotDir };
+		return { kind: "hand-off", entryUrl: pathToFileURL(snapshotEntryPath).href, snapshotDir };
 	} catch {
 		// no-excuse-ok: catch - the snapshot only adds upgrade resilience; startup must never fail
 		// because of it (read-only agent dir, exotic layout). Running in place is the old behavior,

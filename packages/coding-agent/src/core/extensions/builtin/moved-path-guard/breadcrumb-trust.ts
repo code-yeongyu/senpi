@@ -59,8 +59,16 @@ function remembered(file: string, stamp: string, read: () => Buffer): unknown {
 	return value;
 }
 
+/** A trusted file's parsed JSON and which file it was (`dev:ino`), so a later step can require the same file. */
+export interface TrustedJson {
+	readonly value: unknown;
+	readonly identity: string;
+}
+
+const fileIdentity = (stats: Stats): string => `${stats.dev}:${stats.ino}`;
+
 /** One small JSON file the guard may trust, re-read only when it changed; `undefined` when absent, unreadable or untrusted. */
-export function readJsonFileSync(file: string): unknown {
+export function readJsonFileSync(file: string): TrustedJson | undefined {
 	let fd: number;
 	try {
 		if (NEEDS_LSTAT_FIRST && !lstatSync(file).isFile()) return undefined;
@@ -72,16 +80,17 @@ export function readJsonFileSync(file: string): unknown {
 		const stats = fstatSync(fd);
 		const stamp = trustStamp(stats);
 		if (stamp === undefined) return undefined;
-		return remembered(file, stamp, () => {
+		const value = remembered(file, stamp, () => {
 			const buffer = Buffer.alloc(stats.size);
 			return buffer.subarray(0, readSync(fd, buffer, 0, stats.size, 0));
 		});
+		return { value, identity: fileIdentity(stats) };
 	} finally {
 		closeSync(fd);
 	}
 }
 
-export async function readJsonFileAsync(file: string): Promise<unknown> {
+export async function readJsonFileAsync(file: string): Promise<TrustedJson | undefined> {
 	if (
 		NEEDS_LSTAT_FIRST &&
 		!(await lstat(file).then(
@@ -96,11 +105,12 @@ export async function readJsonFileAsync(file: string): Promise<unknown> {
 		const stats = await handle.stat();
 		const stamp = trustStamp(stats);
 		if (stamp === undefined) return undefined;
+		const identity = fileIdentity(stats);
 		const cached = jsonByFile.get(file);
-		if (cached?.stamp === stamp) return cached.value;
+		if (cached?.stamp === stamp) return { value: cached.value, identity };
 		const buffer = Buffer.alloc(stats.size);
 		const { bytesRead } = await handle.read(buffer, 0, stats.size, 0);
-		return remembered(file, stamp, () => buffer.subarray(0, bytesRead));
+		return { value: remembered(file, stamp, () => buffer.subarray(0, bytesRead)), identity };
 	} finally {
 		await handle.close();
 	}
@@ -132,6 +142,29 @@ export function movedToInHome(
 	return false;
 }
 
+/** `dev:ino` of the file at `file`, opened without following a link; `undefined` when it cannot be opened. */
+export async function fileIdentityAsync(file: string): Promise<string | undefined> {
+	const handle = await open(file, OPEN_FLAGS).catch(() => undefined);
+	if (!handle) return undefined;
+	try {
+		return fileIdentity(await handle.stat());
+	} finally {
+		await handle.close();
+	}
+}
+
+/**
+ * The `folder` step's answer. The async probe (every tool call) examines the walked folder at its realpath and reports
+ * the identity of the breadcrumb found there (`bound`). The synchronous resolver serves only synchronous callers on
+ * the session path, which may not take on new synchronous work, so it answers with the folder's own stats and leaves
+ * the read unbound (senpi#2934).
+ */
+export interface FolderReply {
+	readonly stats: Stats;
+	readonly bound: boolean;
+	readonly breadcrumbIdentity?: string | undefined;
+}
+
 /**
  * Whether the folder holding a matched breadcrumb may hold one (sixth review LOW-1): on POSIX a directory this user owns
  * that nobody else can write, so a breadcrumb linked or written into a shared folder such as `/tmp` is ignored, while
@@ -142,11 +175,21 @@ export function movedToInHome(
  * link's own `lstat`, so a symlink is refused: another user could repoint it between the breadcrumb read and this
  * check. A folder that could not be examined is untrusted. Windows has no uid/mode to check.
  */
-export function trustedFolder(dir: string, stats: Stats | undefined): boolean {
-	if (stats === undefined) return false;
+export function trustedFolder(dir: string, folder: FolderReply | undefined, read: TrustedJson | undefined): boolean {
+	if (folder === undefined || read === undefined) return false;
 	if (process.platform === "win32") return true;
-	if (stats.isDirectory() && stats.uid === process.getuid?.() && (stats.mode & 0o022) === 0) return true;
-	ignoreBreadcrumb(breadcrumbFile(dir), "its folder is shared or not the user's");
+	const { stats } = folder;
+	const owned = stats.isDirectory() && stats.uid === process.getuid?.() && (stats.mode & 0o022) === 0;
+	// senpi#2934: where the resolver bound the read to the folder that passed, the breadcrumb there must be the file
+	// that was read, so a link above the folder repointed between the read and this check cannot pair the two.
+	const sameFile = !folder.bound || folder.breadcrumbIdentity === read.identity;
+	if (owned && sameFile) return true;
+	ignoreBreadcrumb(
+		breadcrumbFile(dir),
+		owned
+			? "the breadcrumb read is not the one in the folder that was checked"
+			: "its folder is shared or not the user's",
+	);
 	return false;
 }
 

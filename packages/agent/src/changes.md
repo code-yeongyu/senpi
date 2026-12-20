@@ -1,3 +1,118 @@
+## 2026-12-17 - Persistent selection (#8840)
+### What changed
+- `packages/agent/src/types.ts` accepts persistent thinking.
+### Why
+The agent carries the selection into streaming.
+### Why an extension could not handle it
+The agent owns the public union.
+### Expected merge conflict zones
+ThinkingLevel.
+
+## 2026-12-17 - Tool media (#8834)
+### What changed
+- `packages/agent/src/types.ts`, `packages/agent/src/execution/remote-protocol.ts` and `packages/agent/src/harness/compaction/utils.ts` use the shared input union.
+### Why
+- Results must survive execution before reaching a provider.
+### Why an extension could not handle it
+- The core owns execution types.
+### Expected merge conflict zones
+- Result and summary contracts.
+
+## 2026-12-16 - Re-land: a run its abort cannot end can be force-settled (senpi#8804)
+
+### What changed
+
+- `packages/agent/src/agent.ts`: re-lands #8808 after its revert in #8809. `Agent.abandonRun(reason)` terminalizes the active run when its abort could not end it: it aborts the run, releases its held listeners, emits the aborted terminal events under a fresh run context and frees the agent. Loop events reach listeners through `emitRunEvent`, which drops events from a run that is no longer active. `runWithLifecycle` no longer drains, fails or finishes a run that was already abandoned.
+
+### Why
+
+- A run blocked in work that ignores its abort signal (a hung next-turn preparation, an in-turn step waiting on a background child) never settled, so the agent stayed busy and every later input queued behind it.
+
+### Why an extension could not handle it
+
+- Run lifecycle and listener dispatch are owned by the agent core.
+
+### Expected merge conflict zones
+
+- MEDIUM: `runWithLifecycle`, the executor callbacks of `runPromptMessages`, `runQueuedMessages`, `runContinuation` and `runQueuedMessagesAfterAgentEnd`, and `abandonRun` / `emitRunEvent` in `agent.ts`.
+
+## 2026-12-16 - Revert force-settle of unsettled runs (senpi#8804)
+
+### What changed
+
+- `packages/agent/src/agent.ts` returns to its pre-#8808/#6320 state.
+- Reverted senpi#8808 (deadline-stop force-settle, compaction rerun, stopped TUI state); #8804 is reopened to reland with asynchronous deadline paths.
+
+### Why
+
+- Main CI run 49751874904 failed its RPC session-path sync guards (no-sync-in-session-path, no-sync-callers-in-session-path) and lint:ratchet; making the new paths asynchronous is a redesign, so the change was reverted to unblock the release.
+
+### Why an extension could not handle it
+
+- This reverts core code that has no extension hook.
+
+### Expected merge conflict zones
+
+- `packages/agent/src/agent.ts` run settle path.
+
+## 2026-12-16 - A run its abort cannot end can be force-settled (senpi#8804)
+
+### What changed
+
+- `packages/agent/src/agent.ts`: `Agent.abandonRun(reason)` terminalizes the active run when its abort could not end it. It aborts the run, releases its held listeners, emits the aborted terminal events (`message_start`/`message_end`/`turn_end`/`agent_end`) under a fresh run context, and frees the agent. Loop events now reach listeners through `emitRunEvent`, which drops any event whose run is no longer the active one, so a late event from the abandoned loop is discarded. `runWithLifecycle` no longer drains, fails or finishes a run that was already abandoned.
+
+### Why
+
+- A run blocked in work that ignores its abort signal (a hung next-turn preparation, an in-turn step waiting on a background child) never settled, so the agent stayed busy forever and every later input queued behind it.
+
+### Why an extension could not handle it
+
+- Run lifecycle and listener dispatch are owned by the agent core.
+
+### Expected merge conflict zones
+
+- MEDIUM: `runWithLifecycle`, the executor callbacks of `runPromptMessages`, `runQueuedMessages`, `runContinuation` and `runQueuedMessagesAfterAgentEnd`, and the new `abandonRun` / `emitRunEvent` in `agent.ts`.
+
+## 2026-12-15 - A fenced walk leaves its record resumable for the current owner's re-issue (senpi#8431)
+
+### What changed
+
+- `packages/agent/src/execution/remote-hand-ledger.ts`: the sender's epoch guard runs only in the sender's steps of the walk (admission, `release`, `dispatch`); the hand's own preparation (`prepare`, `effect`, `freeze`) is never fenced. A fenced walk no longer cancels the record it wrote: it is refused `epoch_fenced` and the record stays `prepared` or `released`, never dispatched.
+- `packages/agent/src/execution/testing/epoch-cases.ts`: EPOCH-03 expects the old owner's fenced record to stay `prepared`.
+
+### Why
+
+- A floor raised between two steps of the walk cancelled the call's record. The execution ID is the call's across owners (senpi#6032), so the current owner's same-id re-issue at the new epoch (senpi#6034) was answered terminal `cancelled` and never ran, live or after a restart.
+
+### Why an extension could not handle it
+
+- The hand's call record and its epoch fence are internal to the remote executor; no extension sees the ledger walk.
+
+### Expected merge conflict zones
+
+- LOW: the `fromStart` step list and `fenced` in `remote-hand-ledger.ts`.
+
+## 2026-12-13 - A hand call carries the session's model scope (senpi#8625)
+
+### What changed
+
+- `packages/agent/src/index.ts`: exports `RemoteScopedModel`, the type of `RemoteInvoke.scopedModels`.
+- `packages/agent/src/execution/remote-protocol.ts`: `RemoteInvoke.scopedModels` carries the issuing session's model scope; the decoder refuses a scope that is not a list of entries whose model has a provider and an ID.
+- `packages/agent/src/execution/remote-tool-host.ts`: the `scopedModels` option is read for each batch and sent with every call of it, as `promptSurface` and `inlineHtml` are.
+- `packages/agent/src/execution/remote-executor.ts`: `HandCall.scopedModels` hands the received scope to the scope's `run`.
+
+### Why
+
+A hand never knew the brain session's model scope, so `ctx.scopedModels` there was refused as loop-side and codemode's `completion()` `smol`/`slow` tiers failed on every hand, scoped session or not (senpi#8624).
+
+### Why an extension could not handle it
+
+The remote invoke is the only message from the brain to the hand's runtime; an extension on either side cannot add fields to it.
+
+### Expected merge conflict zones
+
+- LOW: the `remote-protocol.ts` invoke decoder and the `RemoteInvoke` / `HandCall` field lists next to `inlineHtml`.
+
 ## 2026-12-12 - Tool bodies run through one implementation; the prepared path adopts the loop's update cutoff
 
 ### What changed

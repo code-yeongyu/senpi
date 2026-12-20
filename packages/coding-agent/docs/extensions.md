@@ -742,6 +742,13 @@ pi.on("session_tree", async (event, ctx) => {
 });
 ```
 
+#### session_abort
+
+An interruption between turns, such as cancelling manual compaction or queued work, can fire `session_abort`.
+A user abort has no `abortSource`. When the RPC host stops, the event carries `abortSource: "system"` and
+`abortCause: { kind: "host_shutdown" }`. Check the source before marking work as interrupted by the user.
+An idle session with no work emits no abort. A running turn reports its interruption through `agent_end`.
+
 #### session_shutdown
 
 Fired before a started session runtime is torn down. Use this to clean up resources opened from `session_start` or other session-scoped hooks.
@@ -907,6 +914,8 @@ pi.on("agent_end", async (event, ctx) => {
 
 pi.on("agent_settled", async (event, ctx) => {
   // ctx.isIdle() is true here unless another extension started a new run.
+  // Local observers can chain work that may reload the runner onto event.deliveryDone.
+  // Never await deliveryDone here: the window closes after the handlers return or yield to user input.
   // event.fallbackExhausted - present when every fallback rung failed and a failure was limit-shaped;
   //   resumeAt (epoch ms) is the soonest future reset, or latest past reset if all collected resets passed
   //   no resumeAt means no reset was collected; outage-only exhaustion keeps ordinary provider recovery
@@ -1126,6 +1135,18 @@ pi.on("before_provider_request", (event, ctx) => {
 ```
 
 This is mainly useful for debugging provider serialization and cache behavior.
+
+`event.model` is the model the request goes to. The event fires for the session's own turns and fallback, core compaction and branch summaries, probe-back, title generation, and the auxiliary calls made through `ctx.prepareProviderRequest` (extension compaction, cache keepalive, `look_at`, `/btw`, job-widget authoring, codemode `completion()`). The Claude subscription and Devin lanes, which do not send an HTTP payload, fire it with a read-only view of the request. Image generation does not fire it yet. An extension that relies on refusal checks that the package root exports `PROVIDER_REQUEST_REFUSAL_CAPABILITY` when it registers, and refuses to start its policy without it: an older engine reports a refusal and sends the request. A handler that must hold every provider call to a policy can refuse one by throwing a `ProviderRequestRefusedError`: the request is not sent and the call fails with that error. Any other throw is reported as an extension error and the request is sent as if the handler had returned nothing.
+
+```typescript
+import { ProviderRequestRefusedError } from "@code-yeongyu/senpi";
+
+pi.on("before_provider_request", (event) => {
+  if (event.model?.provider === "blocked-provider") {
+    throw new ProviderRequestRefusedError("blocked-provider is not allowed here");
+  }
+});
+```
 
 `before_provider_request`, `provider_stream_event` and `after_provider_response` handlers can declare the providers whose requests or streams they read or change:
 
@@ -1500,7 +1521,7 @@ An opened session keeps entry bodies (message text, tool results, summaries) in 
 | `buildContextEntries(options?)` | `Promise<SessionEntry[]>` | Active branch entries with compaction applied |
 | `buildSessionContext(options?)` | `Promise<SessionContext>` | Messages, thinking level and model of the leaf |
 | `buildSessionProjection(options?)` | `Promise<SessionProjection>` | |
-| `reduceHistory(reducer, options?)` | `Promise<S>` | Fold every entry without holding the history; see below |
+| `reduceHistory(reducer, { branch?, signal? })` | `Promise<S>` | Fold all entries in append order or one path from the root |
 | `entries({ branch?, signal? })` | `AsyncIterableIterator<SessionEntry>` | Streams one entry's bodies at a time: the whole history, or root to `branch` |
 | `getEntryCount()` | `number` | Synchronous; reads no body |
 | `getUsageTotals()` | `UsageTotals` | Synchronous; reads no body |
@@ -1520,6 +1541,8 @@ A handler that runs every turn and needs only the latest or the since-last of so
 const latestNote = { initial: () => undefined, add: (latest, entry) => (entry.type === "custom" && entry.customType === "note" ? entry : latest) };
 const note = await ctx.sessionManager.reduceHistory(latestNote);
 ```
+
+Pass `{ branch: entryId }` to fold only the path from the root to that entry, including its ancestors before the latest compaction. The path matches `entries({ branch: entryId })`. An unknown id yields the initial state. A branch read can walk the path again and leaves the append-order memo untouched.
 
 #### Migrating from synchronous reads
 
@@ -1582,6 +1605,8 @@ Optional hook for work a `session_start` handler must not publish until startup 
 Access to models, providers, and resolved authentication. `ctx.modelRegistry.getProvider(id)` returns the effective pi-ai provider, while `getProviderAuth(id)` resolves its current API key, headers, base URL, and provider-scoped environment without requiring a loaded model. `ctx.model` is the active model, and `ctx.thinkingLevel` is its current effective thinking level.
 
 `ctx.scopedModels` is the read-only list of models scoped to the current session — the same set the `/scoped-models` command shows. It is resolved at session start from the `--models` CLI flag and the `enabledModels` setting (matched against the available catalogue with minimatch on `provider/modelId` or a bare `modelId`). It is empty when no scoping is configured, meaning every available model is usable. Each entry is `{ model, thinkingLevel? }`, where `thinkingLevel` is set only when a pattern pinned it (e.g. `anthropic/*:high`). Use it to populate a model picker that mirrors the built-in one instead of enumerating the whole catalogue via `ctx.modelRegistry.getAvailable()`.
+
+On a hand (the tool side of a split session), `ctx.scopedModels` is the scope of the session that runs there: the session sends it with every tool call, so a scope it changes reaches the hand with its next call, and work a call started reads the latest one after that call ended. Before the hand has received any scope (no call yet, or a session that does not send one), reading it throws as a loop-side member does, rather than answering an empty list that would mean every model is usable.
 
 #### Streaming model calls
 
@@ -2141,6 +2166,8 @@ An older host ignores the option, and the handler stays reachable through `exten
 Register a custom tool callable by the LLM. See [Custom Tools](#custom-tools) for full details.
 
 `pi.registerTool()` works both during extension load and after startup. You can call it inside `session_start`, command handlers, or other event handlers. New tools are refreshed immediately in the same session, so they appear in `pi.getAllTools()` and are callable by the LLM without `/reload`.
+
+For a catalog, `pi.registerTools(definitions)` validates all definitions before it registers any of them and refreshes the session once. The last definition for a repeated name wins. An empty array does nothing. On older hosts without `pi.registerTools`, call `pi.registerTool()` for each definition.
 
 Use `pi.setActiveTools()` to enable or disable tools (including dynamically added tools) at runtime.
 
@@ -3709,7 +3736,7 @@ A tool can run other tools with `ctx.executeTool(name, args, { signal, onUpdate 
 
 A tool that already did the work itself can still run the `tool_result` handlers for it with `ctx.reportToolResult({ toolName, input, content, details?, isError? })`. No tool runs and no `tool_call` handler is asked; the event carries `parentToolCallId` and an id of the form `<calling id>/reported-<n>`. It resolves to `{ toolCallId, result, failures }`: `result` is what the handlers changed (undefined when none changed anything), and `failures` lists the handlers that threw, timed out or were interrupted, which never rejects the call. Code mode uses it for the files an `eval` cell wrote without calling `write` or `edit`.
 
-`ctx.issuedByModel` says whether the model issued the running call, either through the agent loop or through a provider's exec channel (Cursor), so its result joins the transcript. On a hand (brain/hand split), a call the brain's agent loop dispatched counts too. It is `false` for a call made through `ctx.executeTool()` or `pi.executeTool()`.
+`ctx.issuedByModel` says whether the model issued the running call, either through the agent loop or through a provider's exec channel (Cursor), so its result joins the transcript. On a hand (brain/hand split), a call the brain's agent loop dispatched counts too. It is `false` for a call made through `ctx.executeTool()` or `pi.executeTool()`. A `pi.executeTool()` run is ephemeral: it goes through validation and the `tool_call` and `tool_result` handlers, but its result reaches only the caller; no `toolCall`/`toolResult` entry is appended to the session, nothing is rendered in the transcript, and it is absent on resume.
 
 `ctx.promptSurface` is the prompt surface (`"terminal"`, `"app"` or `"chat"`) of the session the running call belongs to, which says what that session's host does with a result. On a hand it is the brain session's, sent with the call. It is absent when the runtime knows none.
 

@@ -121,18 +121,30 @@ export function gate(outcome: "resolve" | "reject" = "resolve") {
 	return { hook, entered, open };
 }
 
-/** Resolves once `path` exists: subscribes to its directory first, then checks, so no event is missed. */
-export async function fileAppears(path: string, timeoutMs = 60_000): Promise<void> {
+/**
+ * Resolves once `path` exists: subscribes to its directory first, then checks, so no event is missed. A number is a
+ * wall-clock limit; `{ before }` has no clock of its own and fails only if that operation settles first, so the
+ * operation's own deadlines bound the wait (senpi#2876).
+ */
+export async function fileAppears(
+	path: string,
+	limit: number | { readonly before: Promise<unknown> } = 60_000,
+): Promise<void> {
 	const watcher = watch(dirname(path));
+	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
-		const appeared = new Promise<void>((resolveAppeared, reject) => {
-			const timer = setTimeout(() => reject(new Error(`${path} did not appear in ${timeoutMs}ms`)), timeoutMs);
+		await new Promise<void>((resolveAppeared, reject) => {
+			if (typeof limit === "number") {
+				timer = setTimeout(() => reject(new Error(`${path} did not appear in ${limit}ms`)), limit);
+			} else {
+				limit.before.then(
+					() => reject(new Error(`the operation settled before ${path} appeared`)),
+					(cause: unknown) => reject(new Error(`the operation failed before ${path} appeared`, { cause })),
+				);
+			}
 			const check = (): void => {
 				stat(path).then(
-					() => {
-						clearTimeout(timer);
-						resolveAppeared();
-					},
+					() => resolveAppeared(),
 					() => undefined,
 				);
 			};
@@ -141,8 +153,8 @@ export async function fileAppears(path: string, timeoutMs = 60_000): Promise<voi
 			});
 			check();
 		});
-		await appeared;
 	} finally {
+		clearTimeout(timer);
 		watcher.close();
 	}
 }

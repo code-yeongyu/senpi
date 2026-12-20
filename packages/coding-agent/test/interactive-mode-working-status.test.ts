@@ -9,6 +9,8 @@ import {
 	formatWorkingStatusMessage,
 	formatWorkingStatusMessageFrame,
 	largeSessionWorkingStatusInterval,
+	WorkingStatusShimmer,
+	type WorkingStatusShimmerTheme,
 } from "../src/modes/interactive/working-status.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
@@ -78,6 +80,83 @@ describe("blendWorkingStatusShimmerRgbColor", () => {
 		expect(blendWorkingStatusShimmerRgbColor(highlight, base, 0)).toEqual(base);
 		expect(blendWorkingStatusShimmerRgbColor(highlight, base, 0.25)).toEqual({ r: 35, g: 45, b: 55 });
 		expect(blendWorkingStatusShimmerRgbColor(highlight, base, 1)).toEqual(highlight);
+	});
+});
+
+describe("WorkingStatusShimmer", () => {
+	type ThemeState = { name?: string; mode: string; ansi: Record<"dim" | "text", string> };
+
+	const shimmerTheme = (state: ThemeState): WorkingStatusShimmerTheme => ({
+		get name() {
+			return state.name;
+		},
+		getColorMode: () => state.mode,
+		getFgAnsi: (color) => state.ansi[color],
+		fg: (color, text) => `${state.ansi[color]}${text}\x1b[39m`,
+		bold: (text) => `\x1b[1m${text}\x1b[22m`,
+	});
+	const style = {
+		base: (text: string) => `base(${text})`,
+		glow: (text: string) => `glow(${text})`,
+		highlight: (text: string) => `highlight(${text})`,
+		suffix: (text: string) => `suffix(${text})`,
+	};
+
+	test("formats every frame like a theme read per character while the theme changes and time advances", () => {
+		const state: ThemeState = {
+			name: "dark",
+			mode: "truecolor",
+			ansi: { dim: "\x1b[38;2;102;102;102m", text: "\x1b[38;2;229;229;231m" },
+		};
+		const theme = shimmerTheme(state);
+		const reused = new WorkingStatusShimmer(theme);
+		const frames = (shimmer: () => (text: string, intensity: number) => string) =>
+			[0, 250, 1_000, 1_999, 4_321].map((elapsedMs) =>
+				formatWorkingStatusMessageFrame("Running read: src/index.ts", 12, "esc", elapsedMs, {
+					...style,
+					shimmer: shimmer(),
+				}),
+			);
+		const themeChanges: Array<[string, () => void]> = [
+			["dim color", () => Object.assign(state, { ansi: { ...state.ansi, dim: "\x1b[38;2;80;90;100m" } })],
+			["text color", () => Object.assign(state, { ansi: { ...state.ansi, text: "\x1b[38;2;17;17;17m" } })],
+			[
+				"light theme without RGB escapes",
+				() =>
+					Object.assign(state, {
+						name: "solarized-light",
+						ansi: { dim: "\x1b[38;5;242m", text: "\x1b[38;5;252m" },
+					}),
+			],
+			["theme name alone", () => Object.assign(state, { name: "solarized-dark" })],
+			["256-color mode", () => Object.assign(state, { mode: "256color" })],
+			["truecolor mode again", () => Object.assign(state, { mode: "truecolor" })],
+		];
+
+		let previous = frames(() => reused.frameShimmer());
+		for (const [name, change] of themeChanges) {
+			change();
+			const current = frames(() => reused.frameShimmer());
+
+			expect(current, name).not.toEqual(previous);
+			expect(current, name).toEqual(
+				frames(() => (text, intensity) => new WorkingStatusShimmer(theme).frameShimmer()(text, intensity)),
+			);
+			previous = current;
+		}
+	});
+
+	test("colors a truecolor cell bold in the blend of the theme's dim and text colors", () => {
+		const shimmer = new WorkingStatusShimmer(
+			shimmerTheme({
+				name: "dark",
+				mode: "truecolor",
+				ansi: { dim: "\x1b[38;2;110;120;130m", text: "\x1b[38;2;10;20;30m" },
+			}),
+		).frameShimmer();
+
+		expect(shimmer("x", 0)).toBe("\x1b[1m\x1b[38;2;10;20;30mx\x1b[39m\x1b[22m");
+		expect(shimmer("x", 1)).toBe("\x1b[1m\x1b[38;2;100;110;120mx\x1b[39m\x1b[22m");
 	});
 });
 

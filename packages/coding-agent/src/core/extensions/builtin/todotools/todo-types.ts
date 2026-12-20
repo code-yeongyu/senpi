@@ -35,6 +35,7 @@ export type TodoState = {
 };
 
 export type TodoToolDetails = {
+	todoReceipt?: import("../../../todo-model-result.ts").TodoReceipt;
 	op?: TodoOperation;
 	phases: TodoPhase[];
 	storage: "session" | "memory";

@@ -1,5 +1,133 @@
 # changes — senpi-monorepo root
 
+## 2026-12-19 - Restore offline binary builds (senpi#9023)
+
+### What changed
+
+- `package.json` validates the bundled model data before running the workspace build for `build:offline`.
+
+### Why
+
+- The release script's `--offline-model-data` path stopped at a missing root script before compiling the executable.
+
+### Why an extension could not handle it
+
+- The release build runs before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: root build scripts in `package.json`.
+
+## 2026-12-19 - Build, lint and release with Bun 1.5.0 (senpi#9022)
+
+### What changed
+
+- `.oxlintrc.json`, `package.json`: run lint through the Bun toolchain, keep the custom rules and require Bun 1.5.x to regenerate the lock.
+
+### Why
+
+- The CI and release toolchains should use the same runtime and lint rules as local development, without a second linter installation.
+
+### Why an extension could not handle it
+
+- These checks run before any extension loads.
+
+### Expected merge conflict zones
+
+- Concurrent workflow pin or lint configuration updates.
+
+## 2026-12-19 - Align workspace pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `pnpm-workspace.yaml`: remove obsolete release age exemptions for Biome.
+- `knip.jsonc`: check the conformance archive script’s exports explicitly.
+- `package.json`: refresh development tools and align compatible dependency overrides.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `package.json`.
+
+## 2026-12-18 - Check the static Jiti loader used for package staging (senpi#8977)
+
+### What changed
+
+- `knip.jsonc` removes the obsolete file exclusion for `jiti-static-loader.ts`.
+
+### Why
+
+- The packer now imports the previously unused workspace entry for the pinned compiler.
+
+### Why an extension could not handle it
+
+- The workspace owns the static analysis configuration.
+
+### Expected merge conflict zones
+
+- Knip exclusions for the coding-agent workspace.
+
+## 2026-12-14 - Keep the npm and Bun toolchain resolutions aligned (senpi#8674)
+
+### What changed
+
+- `package.json` pins shell-quote 1.11.0, cross-spawn 6.0.8 for execa, Vite 8.2.4 and Zod 4.6.7 for the sandbox runtime. `bun.lock` and `package-lock.json` resolve proxy-addr 2.0.8 and source-map-js 1.3.0.
+
+### Why
+
+- Both package managers must install the patched releases. The existing MCP and source map consumers already allow the new resolutions.
+
+### Why an extension could not handle it
+
+- Extensions cannot select the dependencies that install the workspace.
+
+### Expected merge conflict zones
+
+- LOW: pins and overrides in `package.json`; regenerate both locks after concurrent changes.
+
+## 2026-12-15 - Automount trigger checks skip paths outside autofs mounts and re-read only a stale view (senpi#8710)
+
+### What changed
+
+- `packages/machine-ops/src/files/automount-trigger.ts`: `unmountedAutomount` returns early when no autofs entry of the mount view contains the path, before it looks for the path's deepest owner among all mounts. The lookup also reports whether its view is `stale()`, and `automountTriggerPathSync` starts a background re-read only then, where it started an asynchronous lookup of the root on every call. `automountTriggerPathSync` takes an optional `answers` map (`AutomountTriggerAnswers`) in which a caller keeps answers per view and absolute path.
+
+### Why
+
+- The host thread's synchronous probes check every path component against the mount table, and a permission decision checks the same paths in every round. Outside an autofs mount no owner can be an autofs trigger, so the answer is unchanged, and a fresh view needs no re-read.
+
+### Why an extension could not handle it
+
+- The check is part of the shared machine-ops file layer that the agent's synchronous path probes call.
+
+### Expected merge conflict zones
+
+- LOW: the top of `unmountedAutomount`; `createAutomountTriggerLookup` and the new `triggerLookup`; the `ActiveTriggers` fields and `automountTriggerPathSync`.
+
+## 2026-12-14 - Refresh native crate pins (senpi#7161)
+
+### What changed
+
+- `Cargo.toml`: update the N-API build stack, ignore, globset and regex-syntax. `Cargo.lock` records their resolved versions.
+
+### Why
+
+- Build the native workspace with the updated, exact crate versions without moving JavaScript dependencies.
+
+### Why an extension could not handle it
+
+- Cargo resolves these dependencies before compilation.
+
+### Expected merge conflict zones
+
+- The workspace dependency table and its lockfile.
+
 ## 2026-12-10 - The protobufjs override moves to 7.6.6 (senpi#8492)
 
 ### What changed

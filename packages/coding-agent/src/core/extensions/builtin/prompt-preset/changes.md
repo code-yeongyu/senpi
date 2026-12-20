@@ -1,3 +1,21 @@
+## 2026-11-23 - Use the compact GPT-6 prompt core for Astra
+
+### What changed
+
+- GPT-6 Astra keeps its preset name and renders the existing GPT-6.2 read-first core without a separate todo block. GPT-6 Sol, GPT-6.1 Sol, and GPT-6 Luna keep their original core and handoff behavior.
+
+### Why
+
+- A single core keeps the two GPT-6 presets aligned and lets Astra spend less context on repeated instructions. The model reads and reasons first while honoring user- and workflow-requested delegation.
+
+### Why an extension could not handle it
+
+- This is the built-in preset's renderer and todo-ownership contract; an extra extension would inject another layer of instructions.
+
+### Expected merge conflict zones
+
+- LOW: GPT-6 Astra preset selection and `contract.ts`.
+
 ## 2026-12-08 - GPT presets read a file wide once and state eval batching as a rule (senpi#5161, senpi#5162)
 
 ### What changed

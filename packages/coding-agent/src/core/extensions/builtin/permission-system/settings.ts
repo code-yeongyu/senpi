@@ -143,10 +143,8 @@ export function resolvePermissionPreset(
 	settingsManager: SettingsManager,
 	cliPresetOverride?: PermissionPresetName,
 ): PermissionPresetName {
-	const globalSettings = settingsManager.getGlobalSettings() as Settings & PermissionSettings;
-	const projectSettings = settingsManager.getProjectSettings() as Settings & PermissionSettings;
-	const projectPreset = parseSettingsPreset(projectSettings.permissionPreset, "project");
-	const globalPreset = parseSettingsPreset(globalSettings.permissionPreset, "global");
+	const projectPreset = parseSettingsPreset(settingsManager.getRawPermissionPreset("project"), "project");
+	const globalPreset = parseSettingsPreset(settingsManager.getRawPermissionPreset("global"), "global");
 	return pickPermissionPreset(
 		cliPresetOverride,
 		honouredProjectPreset(settingsManager.isProjectTrusted(), projectPreset, globalPreset).preset,

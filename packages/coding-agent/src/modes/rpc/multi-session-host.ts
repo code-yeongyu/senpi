@@ -183,6 +183,7 @@ export function createHostCore(
 		publicSocket: hostContext?.host_socket,
 		onFailure: hostLog,
 	});
+	const mcpRegistry = options.workerConfiguration ? undefined : new HostMcpRegistry();
 	const registry = options.workerConfiguration
 		? new WorkerSessionRegistry({
 				configuration: options.workerConfiguration,
@@ -193,7 +194,7 @@ export function createHostCore(
 		: new RpcSessionRegistry({
 				agentDir: options.agentDir,
 				createRuntime: options.createRuntime,
-				mcpRegistry: new HostMcpRegistry(),
+				mcpRegistry,
 				now: policy.now,
 				closeGraceMs: idle.closeGraceMs ?? parseIdleExitMs(process.env[RPC_CLOSE_GRACE_MS_ENV]) ?? 10_000,
 				// Two generations of this daemon can be alive at once during a handoff; the claims
@@ -293,7 +294,7 @@ export function createHostCore(
 		// omo-relay-daemon#307: a host-mode delegated line runs under one authority snapshot, its forwarder's `relayExec`
 		// taken out of the record before anything else reads it.
 		const delegation = writer.connectionContext.delegation;
-		if (delegation?.mode !== "host") return handleParsed(connection, parsed);
+		if (delegation?.mode !== "host") return declaringHost(connection, parsed) ?? handleParsed(connection, parsed);
 		const exec = takeRelayExec(parsed);
 		if (exec === "malformed") {
 			await writer.enqueueControl(relayExecRefusal(parsed));
@@ -302,6 +303,20 @@ export function createHostCore(
 		return commandAuthority.run(new CommandAuthority(connection, delegation, exec), () =>
 			handleParsed(connection, parsed),
 		);
+	};
+	/**
+	 * senpi#8874: the declaration that makes a connection role-bound arrives before the connection has a host descriptor,
+	 * so it ran outside any CommandAuthority and its reply carried no receipt. A forwarder that numbered it with
+	 * `relayExec` keys the forward by that exec and could not settle it. Take the exec first and answer under the
+	 * descriptor the declaration itself creates (read once its own reply is queued, as every later command does).
+	 */
+	const declaringHost = (connection: string | undefined, parsed: unknown): Promise<void> | undefined => {
+		if (connection === undefined || authRecord(parsed)?.type !== "declare_delegation") return undefined;
+		if (!Object.hasOwn(parsed as object, "relayExec")) return undefined;
+		const exec = takeRelayExec(parsed);
+		if (exec === "malformed") return writer.enqueueControl(relayExecRefusal(parsed));
+		const authority = new CommandAuthority(connection, () => writer.delegations.descriptorOf(connection), exec);
+		return commandAuthority.run(authority, () => handleParsed(connection, parsed));
 	};
 	const handleParsed = async (connection: string | undefined, parsed: unknown): Promise<void> => {
 		if (connection?.startsWith("generation-route-") && !router.admitsRoutedRecord(connection, parsed)) {
@@ -377,6 +392,15 @@ export function createHostCore(
 	return {
 		router,
 		handle,
+		mcpRegistry,
+		/** Only host shutdown drains idle transports. A session close releases just its leases. */
+		async disposeSessions() {
+			try {
+				await router.dispose();
+			} finally {
+				await mcpRegistry?.dispose("exit");
+			}
+		},
 		/** senpi#6752: the host's `machine_op` handler; its terminals end at host shutdown. */
 		machineOps,
 		handover: gate.handover,
@@ -402,7 +426,7 @@ async function runStdioHost(options: MultiSessionHostOptions): Promise<never> {
 	// forever: exit through the normal shutdown path once the window elapses.
 	const runtimeBuildId = await startupRuntimeBuildId();
 	const trim = createZeroSessionTrim(writer, () => router.sessionCount);
-	const { router, handle, warm, machineOps } = createHostCore(
+	const { router, handle, warm, machineOps, disposeSessions } = createHostCore(
 		options,
 		writer,
 		undefined,
@@ -421,7 +445,7 @@ async function runStdioHost(options: MultiSessionHostOptions): Promise<never> {
 		shuttingDown = true;
 		observers.stop();
 		detach();
-		await router.dispose();
+		await disposeSessions();
 		await machineOps.dispose();
 		await writer.flush();
 		await flushRawStdout();
@@ -471,7 +495,7 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 	}
 	const canHandOver = runtimeBuildId !== undefined && process.platform !== "win32";
 	const trim = createZeroSessionTrim(writer, () => router.sessionCount);
-	const { router, handle, handoverAnswered, connectionClosed, warm, machineOps } = createHostCore(
+	const { router, handle, handoverAnswered, connectionClosed, warm, machineOps, disposeSessions } = createHostCore(
 		options,
 		writer,
 		[
@@ -649,14 +673,14 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 				}
 				// Do not serialize awaited commands: extension_ui_response and other
 				// re-entrant frames must be able to resolve a command already awaiting them.
-				occupancyWatch.begin(id);
+				const endActivity = occupancyWatch.begin(id, line);
 				replies.track(
 					writer
 						.withConnection(id, () => handle(line))
 						.catch((cause) => {
 							process.stderr.write(`senpi rpc connection ${id} failed: ${errorMessage(cause)}\n`);
 						})
-						.finally(() => occupancyWatch.end(id)),
+						.finally(endActivity),
 				);
 			},
 			{
@@ -692,20 +716,23 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 				process.stderr.write(`senpi rpc connection ${id} release failed: ${errorMessage(cause)}\n`);
 			});
 		};
-		// An announced close half-closes so `socket_closing` is flushed first (SOCKET_CUT_GRACE_MS bounds it).
-		// A successor's route is closed the ordered way whatever ends it (handoff or the shutdown after the drain), and
-		// once: a shutdown that meets a handoff close still settling waits for it instead of cutting it (senpi#8043).
-		let routeClose: Promise<void> | undefined;
-		const close = (code: SocketClosingCode) =>
-			routed
-				? (routeClose ??= closeRouteForHandoff({
+		// An empty actor can still have a small park record buffered in the hop. Half-close even legacy handoffs,
+		// and never let the shutdown following a handoff cut it or a successor route short (#8634, #8043).
+		let closing: Promise<void> | undefined;
+		const close = (code: SocketClosingCode) => {
+			closing ??= routed
+				? closeRouteForHandoff({
 						stopReading: detachReader,
 						answered: () => replies.settled(),
 						flush: () => writer.flushConnection(id),
 						writeRaw: (chunk) => sink.writeRaw(chunk),
 						halfClose: () => sink.close?.(),
-					}))
-				: writer.closeConnection(id, code, (announced) => (announced ? sink.close?.() : socket.destroy()));
+					})
+				: writer.closeConnection(id, code, (announced) =>
+						announced || code === "host_handoff" ? sink.close?.() : socket.destroy(),
+					);
+			return closing;
+		};
 		connections.set(id, { id, sink, socket, detach, close });
 		socket.once("close", detach);
 		socket.once("error", () => detach());
@@ -758,8 +785,8 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 			// Dispose while connections are still registered so `session_closed`
 			// `{ reason: "host_shutdown" }` reaches clients before the sockets die.
 			await (process.platform === "win32"
-				? Promise.race([router.dispose(), delay(WINDOWS_SHUTDOWN_DISPOSE_BOUND_MS)])
-				: router.dispose());
+				? Promise.race([disposeSessions(), delay(WINDOWS_SHUTDOWN_DISPOSE_BOUND_MS)])
+				: disposeSessions());
 			await machineOps.dispose();
 			const open = [...connections.values()];
 			const cancelForce = await closeHostConnections(open, (id) => writer.flushConnection(id), startedAt, hostLog);

@@ -372,7 +372,9 @@ export class SessionLifecycleController {
 				.reduce((sum, record) => sum + (record.activeCount ?? 1), 0),
 		);
 		const input = this.liveness;
-		let continuationQueued = input?.willRetry === true || input?.continuationQueued !== undefined;
+		// The run owns its retry wait. A prediction from agent_end expires when that run reaches idle.
+		let continuationQueued =
+			(this.ledger.runActive && input?.willRetry === true) || input?.continuationQueued !== undefined;
 		let questionToUser = false;
 		for (const expectation of input ? effectiveWakes(input) : []) {
 			switch (expectation.kind) {
