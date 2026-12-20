@@ -63,7 +63,7 @@ export function selectPromptEqCases(paths) {
 }
 
 /** The coding-agent package: a pull request that changes anything under it runs the coding-agent shards (senpi#9070). */
-export const CODING_AGENT_PREFIX = "packages/coding-agent/";
+const CODING_AGENT_PREFIX = "packages/coding-agent/";
 
 /**
  * @param {readonly string[]} paths  repo-relative paths a pull request changes

@@ -28,7 +28,7 @@ export const HEAVY_JOBS = ["codemode-tests", "test-coding-agent", "fused-equival
 
 // The heavy jobs a pull request still runs when it changes packages/coding-agent (senpi#9070): both follow
 // build-coding-agent.
-export const CODING_AGENT_JOBS = ["test-coding-agent", "test-workspaces"];
+const CODING_AGENT_JOBS = ["test-coding-agent", "test-workspaces"];
 
 const PULL_REQUEST_EVENTS = new Set(["pull_request", "pull_request_target", "merge_group"]);
 
