@@ -62,11 +62,11 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 
 const flag: SelectItem = { value: "bundle-smoke", label: "Registered by an external TypeScript extension" };
-const snapshots = join(process.env.SENPI_CODING_AGENT_DIR ?? "", "runtime");
-const running = existsSync(snapshots)
-	? readdirSync(snapshots).map((name) => join(snapshots, name, "dist", "bundle")).filter((dir) => existsSync(dir))
-	: [];
-const bundle = running.length === 1 ? running[0] : ${JSON.stringify(join(repo, "packages/coding-agent/dist/bundle"))};
+const roots = [join(process.env.SENPI_CODING_AGENT_DIR ?? "", "runtime")];
+if (process.getuid) roots.push(join(${JSON.stringify(join(repo, "packages"))}, ".senpi-runtime-" + process.getuid(), "snapshots"));
+const running = roots.filter(existsSync).flatMap((root) => readdirSync(root).map((name) => join(root, name)))
+	.find((dir) => existsSync(join(dir, "claims", String(process.pid))));
+const bundle = running ? join(running, "dist", "bundle") : ${JSON.stringify(join(repo, "packages/coding-agent/dist/bundle"))};
 const nativeRequire = createRequire(join(bundle, "cli.js"));
 
 export default function bundleSmokeExtension(pi: ExtensionAPI): void {
