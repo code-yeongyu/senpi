@@ -36,7 +36,8 @@ function textLength(line: string): number {
 }
 
 function capture(root: Component, lines: readonly string[], width: number, row: number): Anchor | undefined {
-	if (row >= lines.length) return undefined;
+	const current = lines[row];
+	if (current === undefined) return undefined;
 	const path: Anchor["path"] = [];
 	let span: Span = { component: root, top: 0, height: lines.length };
 	while (span.component instanceof Container) {
@@ -55,11 +56,13 @@ function capture(root: Component, lines: readonly string[], width: number, row: 
 	let textBefore = 0;
 	let blanks = 0;
 	for (let index = span.top; index < row; index++) {
-		const length = textLength(lines[index]!);
+		const line = lines[index];
+		if (line === undefined) return undefined;
+		const length = textLength(line);
 		textBefore += length;
 		blanks = length === 0 ? blanks + 1 : 0;
 	}
-	return { path, textBefore, blankIndex: textLength(lines[row]!) === 0 ? blanks : undefined };
+	return { path, textBefore, blankIndex: textLength(current) === 0 ? blanks : undefined };
 }
 
 function locate(anchor: Anchor, root: Component, lines: readonly string[], width: number): number | undefined {
@@ -73,7 +76,9 @@ function locate(anchor: Anchor, root: Component, lines: readonly string[], width
 	let blanks = anchor.blankIndex;
 	const end = span.top + span.height;
 	for (let row = span.top; row < end; row++) {
-		const length = textLength(lines[row]!);
+		const line = lines[row];
+		if (line === undefined) return undefined;
+		const length = textLength(line);
 		if (offset <= 0 && blanks !== undefined) {
 			if (length > 0 || blanks === 0) return row;
 			blanks--;
