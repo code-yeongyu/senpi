@@ -2515,7 +2515,7 @@
 		"src/utils/photon.ts loadPhoton <- src/utils/image-convert.ts convertImageBytesToPng": 1,
 		"src/utils/photon.ts loadPhoton <- src/utils/image-resize-core.ts resizeImageInProcess": 1,
 		"src/utils/photon.ts patchPhotonWasmRead <- src/utils/photon.ts loadPhoton": 1,
-		"src/utils/shell.ts findExecutableOnPath <- src/utils/shell.ts getShellConfig": 2,
+		"src/utils/shell.ts findExecutableOnPath <- src/utils/shell.ts getShellConfig": 1,
 		"src/utils/shell.ts getShellConfig <- src/core/resolve-config-command.ts executeWithConfiguredShell": 1,
 		"src/utils/shell.ts getShellConfig <- src/core/tools/bash.ts resolveShell": 1,
 		"src/utils/shell.ts getShellEnv <- src/core/tool-dispatch/child-bash-operations.ts exec": 1,
