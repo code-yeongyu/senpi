@@ -293,8 +293,8 @@ export function isImageLine(line: string): boolean {
  * (e.g., main app vs extensions).
  */
 export function allocateImageId(): number {
-	// Use random ID in range [1, 0xffffffff] to avoid collisions
-	return Math.floor(Math.random() * 0xfffffffe) + 1;
+	// Konsole parses Kitty IDs as signed 32-bit integers and treats overflow as zero.
+	return Math.floor(Math.random() * 0x7fffffff) + 1;
 }
 
 export function encodeKitty(
