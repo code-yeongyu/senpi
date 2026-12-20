@@ -98,7 +98,10 @@
       "id": "lifecycle-retry",
       "spec": "specs/tla/lifecycle-retry.tla.ts",
       "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
         "packages/coding-agent/src/core/lifecycle-session-binding.ts",
+        "packages/coding-agent/src/core/retry-fallback/controller.ts",
+        "packages/coding-agent/src/core/session-lifecycle-reducer.ts",
         "packages/coding-agent/src/core/session-lifecycle.ts",
         "packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness.ts"
       ],
