@@ -1,3 +1,58 @@
+## 2026-12-20 - Restore the terminal on interrupt and resume only in foreground (senpi#9202, senpi#2492)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/tui-renderer.ts`, `packages/coding-agent/src/modes/interactive/terminal-foreground.ts`: Bind interrupt and suspend handlers to acquisition of the default POSIX terminal. Restore through the existing shutdown and suspend paths. Check the foreground process group before restarting input on continue. If neither procfs nor `ps` can determine ownership, resume rather than stopping again on every `fg`.
+- Initial suspend sends `SIGTSTP` to the process group. After a confirmed background `SIGCONT`, the TUI intentionally sends `SIGTSTP` only to `process.pid`. This keeps the TUI off the shell’s terminal while allowing children continued by `bg` to keep running until `fg`.
+
+### Why
+
+- External interrupt and suspend bypassed terminal release. Continue unconditionally reclaimed input even if the shell still owned the terminal.
+
+### Why an extension could not handle it
+
+- The interactive host owns shutdown and transfer of terminal control to a foreground job.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/tui-renderer.ts`, `packages/coding-agent/src/modes/interactive/terminal-foreground.ts`: interactive signal registration and cleanup.
+
+## 2026-12-20 - Show the first answer glyph before the smoothing reserve fills (senpi#9209)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/streaming-reveal.ts`: Display the prefix through the first non-whitespace answer grapheme on the existing delta frame. Keep the 80 ms reserve, pacing credit, timer and single writer unchanged. Visible reasoning stays ahead of the answer.
+
+### Why
+
+- The first delta already requested a render, but the display slice stayed empty until the pacing clock advanced.
+
+### Why an extension could not handle it
+
+- The interactive controller owns the paced message slice. Another writer could overwrite that slice.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/streaming-reveal.ts`: display units for the initial answer.
+
+## 2026-12-20 - Avoid clearing the resumed fullscreen frame twice (senpi#9194)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/extension-editor.ts`, `packages/coding-agent/examples/extensions/interactive-shell.ts`: Keep the frame painted on fullscreen restart after a suspend, external editor, extension editor or interactive shell. Keep regular redraws and explicit forced refreshes.
+
+### Why
+
+- The host requested a second full redraw immediately after fullscreen startup had already painted the restored viewport.
+
+### Why an extension could not handle it
+
+- Only the interactive host knows when it restarts a renderer.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/extension-editor.ts`, `packages/coding-agent/examples/extensions/interactive-shell.ts`: resume after handoff or suspend.
+
 ## 2026-12-20 - Route paging keys to focused lists before the transcript (senpi#9129)
 
 ### What changed

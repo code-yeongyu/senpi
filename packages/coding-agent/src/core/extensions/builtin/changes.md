@@ -1,3 +1,21 @@
+## 2026-12-20 - Complete goal-wake registration (senpi#9225)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/command-names.ts`: Include goal-wake in the public list of reserved commands.
+
+### Why
+
+- The registered command could be shadowed because embedders did not see its name.
+
+### Why an extension could not handle it
+
+- The builtin owns its registration before external extensions run.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/builtin/command-names.ts`: builtin name inventory.
+
 ## 2026-12-18 - Keep resume state across the compaction boundary (senpi#8934)
 
 ### What changed

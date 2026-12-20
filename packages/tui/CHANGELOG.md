@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.20-12] - 2026-12-20
 
 ### Breaking Changes
 
@@ -9,6 +9,11 @@
 ### Changed
 
 ### Fixed
+
+- Fullscreen opens directly on the first frame and accepts Ctrl+D as soon as the prompt appears. ([#9200](https://github.com/code-yeongyu/senpi/pull/9200))
+- Generated Kitty image IDs now fit the signed range used by Konsole. ([#9205](https://github.com/code-yeongyu/senpi/pull/9205))
+- Panels now cover images with visible anchors without hiding adjacent images. ([#9218](https://github.com/code-yeongyu/senpi/pull/9218))
+- Panel text stays readable over partially scrolled Kitty images without erasing images from regular scrollback. In tmux, senpi identifies Kitty by client name, not version. If your client lacks Unicode placeholder support, set `PI_IMAGE_PROTOCOL=none` for text fallback. ([#9238](https://github.com/code-yeongyu/senpi/pull/9238))
 
 ### Removed
 

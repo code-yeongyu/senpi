@@ -1,5 +1,23 @@
 # changes — senpi-monorepo root
 
+## 2026-12-20 - Compile the Windows timeout job configuration (senpi#9246)
+
+### What changed
+
+- `native/shell/overlay/senpi-timeout/main.rs` names the source pointer type before casting to the Win32 void pointer. `native/shell/pin.json` records the new overlay digest.
+
+### Why
+
+- Rust could not infer the pointee in `SetInformationJobObject` on either Windows architecture, blocking both shell artifacts.
+
+### Why an extension could not handle it
+
+- The native helper must compile before packaging or extension loading.
+
+### Expected merge conflict zones
+
+- LOW: the timeout job configuration and the overlay digest shared by native shell edits.
+
 ## 2026-12-20 - TypeScript 7.1 toolchain refresh (senpi#9189)
 
 ### What changed

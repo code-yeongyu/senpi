@@ -1,3 +1,22 @@
+## 2026-12-20 - Isolate Node shell selection and share Windows discovery (senpi#9098)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts` checks the host, manifest and pinned executable sizes before an optional start probe. `packages/agent/src/node.ts` exports the helpers.
+- `packages/agent/src/harness/env/nodejs.ts` delegates shell selection to `packages/agent/src/harness/env/shell-config.ts` without activating the bundled shell.
+
+### Why
+
+- Share Windows discovery while preserving the harness error shape and WSL stdin transport.
+
+### Why an extension could not handle it
+
+- The Node execution environment selects a shell below the extension layer.
+
+### Expected merge conflict zones
+
+- LOW: Node exports and harness shell lookup.
+
 ## 2026-12-17 - Persistent selection (#8840)
 ### What changed
 - `packages/agent/src/types.ts` accepts persistent thinking.

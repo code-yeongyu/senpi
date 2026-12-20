@@ -1,10 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.20-12] - 2026-12-20
 
 ### Breaking Changes
 
 ### Added
+
+- The Node entry exports Windows Bash discovery helpers and diagnostics for missing or blocked bundled shells ([#9188](https://github.com/code-yeongyu/senpi/pull/9188))
 
 ### Changed
 

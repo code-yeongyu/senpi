@@ -1,3 +1,75 @@
+## 2026-12-20 - Keep Kitty images in history when a panel covers their visible tail (senpi#9211)
+
+### What changed
+
+- `packages/tui/src/terminal-image.ts`, `packages/tui/src/components/image.ts`, `packages/tui/src/tmux-image-probe.ts`, `packages/tui/src/tui.ts`: Use Unicode placeholders for regular-screen images on Kitty and eligible RGB tmux clients. Clip the text cells and keep the backing upload out of physical placement cleanup. Refresh cached rows when terminal capabilities change.
+
+### Why
+
+- A physical placement starting above the viewport could cover panel text. Deleting it would erase the part already in scrollback.
+
+### Why an extension could not handle it
+
+- The renderer owns the image upload, terminal detection and overlay diff.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/terminal-image.ts`, `packages/tui/src/components/image.ts`, `packages/tui/src/tmux-image-probe.ts`, `packages/tui/src/tui.ts`: regular image capabilities, cached rows and virtual uploads.
+
+## 2026-12-20 - Keep overlays visible across terminal images (senpi#9203)
+
+### What changed
+
+- `packages/tui/src/tui.ts`, `packages/tui/src/terminal-image.ts`, `packages/tui/src/overlay-images.ts`: Suppress intersecting physical placements before diffing. For adjacent images on the same row, compose text first and restore the placement at its display column. Keep multiplexed uploads and deletes wrapped.
+
+### Why
+
+- An image command could bypass the overlay on its anchor row or remain visible through a panel on a lower row.
+
+### Why an extension could not handle it
+
+- Only the compositor sees both panel bounds and the terminal image footprint.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui.ts`, `packages/tui/src/terminal-image.ts`, `packages/tui/src/overlay-images.ts`: overlay composition and physical image placement.
+
+## 2026-12-20 - Generate Kitty image IDs in the positive signed range (senpi#9204)
+
+### What changed
+
+- `packages/tui/src/terminal-image.ts`: Limit generated IDs to 1 through 2147483647 without rewriting IDs supplied by callers.
+
+### Why
+
+- The upper half of the generated range overflowed terminals that parse Kitty IDs as signed 32-bit integers.
+
+### Why an extension could not handle it
+
+- The shared allocator chooses protocol identifiers before any terminal writes.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/terminal-image.ts`: allocateImageId.
+
+## 2026-12-20 - Present the fullscreen switch and first frame together (senpi#9125)
+
+### What changed
+
+- `packages/tui/src/tui-alt-screen.ts`, `packages/tui/src/tui.ts`, `packages/tui/src/terminal.ts`: Prepare the first layout before switching buffers. Acquire raw input before writing the switch and frame in one synchronized update. Preserve the inherited input mode through restart and restore it on stop.
+
+### Why
+
+- Entering fullscreen separately exposed an empty screen before the prompt. Painting before raw input was active could also swallow the first Ctrl+D as terminal EOF.
+
+### Why an extension could not handle it
+
+- The screen and terminal owners control input acquisition and the first buffer switch.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui-alt-screen.ts`, `packages/tui/src/tui.ts`, `packages/tui/src/terminal.ts`: fullscreen startup and raw mode ownership.
+
 ## 2026-12-20 - Anchor regular resize to live tmux rows (senpi#9137)
 
 ### What changed

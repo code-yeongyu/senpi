@@ -1,3 +1,21 @@
+## 2026-12-20 - Account for the two extracted harness modules (senpi#9098)
+
+### What changed
+
+- `scripts/check-entry-graphs.mjs` raises the Node harness file budget from six to eight without changing forbidden imports.
+
+### Why
+
+- Shell selection and Windows discovery now live in separate files.
+
+### Why an extension could not handle it
+
+- The repository checks the entry graph at build time.
+
+### Expected merge conflict zones
+
+- LOW: Node harness graph budget.
+
 ## 2026-12-20 - Check shell build ordering and crate credits (senpi#9172)
 
 ### What changed

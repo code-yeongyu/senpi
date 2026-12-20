@@ -1,3 +1,21 @@
+## 2026-12-20 - End a retry rejected before dispatch (senpi#9233)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: when scheduled admission fails, end the matching retry and reset its attempt and hint budget before reporting the continuation error.
+
+### Why
+
+- Resolving the retry promise alone left a wait visible after settlement and could cost the next prompt its only retry.
+
+### Why an extension could not handle it
+
+- The session owns admission and the retry counter. An extension cannot end the matching wait or restore the next turn's budget.
+
+### Expected merge conflict zones
+
+- LOW: `AgentSession` retry termination and scheduled continuation error handling.
+
 ## 2026-12-20 - Let a fresh ChatGPT plan reading release a remembered limit (senpi#9180)
 
 ### What changed

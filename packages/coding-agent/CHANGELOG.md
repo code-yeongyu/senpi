@@ -1,14 +1,24 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.20-12] - 2026-12-20
 
 ### Breaking Changes
 
 ### Added
 
+- Use `/goal-wake lanes` to wait for child results without periodic Goal checks in this session. `/goal-wake default` restores the configured timing ([#8687](https://github.com/code-yeongyu/senpi/pull/8687)).
+
 ### Changed
 
+- Isolated Windows Bash selection without changing shell precedence or WSL command transport ([#9188](https://github.com/code-yeongyu/senpi/pull/9188))
+
 ### Fixed
+
+- Returning to fullscreen from a shell, editor or suspended job no longer clears the newly drawn screen again. ([#9214](https://github.com/code-yeongyu/senpi/pull/9214))
+- Streamed answers show their first glyph without waiting for the smoothing buffer. ([#9227](https://github.com/code-yeongyu/senpi/pull/9227))
+- Reserved the built-in `/goal-wake` command for embedders and avoided rereading compacted history to restore its setting. ([#9229](https://github.com/code-yeongyu/senpi/pull/9229))
+- A retry rejected before the provider runs no longer leaves a stale wait or spends the next prompt's retry budget ([#9239](https://github.com/code-yeongyu/senpi/pull/9239))
+- Interrupt and suspend now restore the terminal. A confirmed background job leaves shell input and Kitty keyboard reporting alone. If foreground detection is unavailable, `fg` still resumes the TUI. ([#9242](https://github.com/code-yeongyu/senpi/pull/9242))
 
 ### Removed
 

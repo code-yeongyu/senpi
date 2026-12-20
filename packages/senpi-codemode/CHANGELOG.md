@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.20-12] - 2026-12-20
 
 ### Breaking Changes
 
@@ -9,6 +9,9 @@
 ### Changed
 
 ### Fixed
+
+- Omit standalone eval globals and their prompt documentation when the host lacks binding dispatch.
+- Disposing an agent session after a JavaScript or Python eval no longer keeps Node running when the final wake notification fails.
 
 ### Removed
 
