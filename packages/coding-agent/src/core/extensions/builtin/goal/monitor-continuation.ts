@@ -22,7 +22,7 @@ import {
 } from "./cache-warm.ts";
 import { subscribeGoalChannelState } from "./channel-state-subscriptions.ts";
 import { type GoalContinuationFireNowResult, publishGoalContinuationEvent } from "./rpc-wait-surface.ts";
-import type { GoalWakeMode, GoalWakeState } from "./goal-wake.ts";
+import { type GoalWakeMode, type GoalWakeState, normalizeGoalWakeBackstopSeconds } from "./goal-wake.ts";
 
 export {
 	GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS,
@@ -158,6 +158,7 @@ export class MonitorAwareGoalContinuation {
 	#limitWakes = 0;
 	#limitParked = false;
 	#goalWakeMode: GoalWakeMode = "default";
+	#goalWakeBackstopSeconds: number | undefined;
 	#suppressedMonitorWait = false;
 
 	constructor(
@@ -219,6 +220,7 @@ export class MonitorAwareGoalContinuation {
 		this.#cancelTimer();
 		this.#ctx = ctx;
 		this.#goalWakeMode = "default";
+		this.#goalWakeBackstopSeconds = undefined;
 		this.#suppressedMonitorWait = false;
 		if (this.#hasStarted) this.#clearWakeSources();
 		else this.#hasStarted = true;
@@ -474,6 +476,30 @@ export class MonitorAwareGoalContinuation {
 		this.#notifyWakeState();
 	}
 
+	/** The user's per-session `/goal-wake <minutes>` backstop; an armed monitor wait re-arms at once. */
+	setGoalWakeBackstopSeconds(seconds: number | undefined): void {
+		const normalized = seconds === undefined ? undefined : normalizeGoalWakeBackstopSeconds(seconds);
+		if (this.#goalWakeBackstopSeconds === normalized) return;
+		this.#goalWakeBackstopSeconds = normalized;
+		if (this.#policySuppressesMonitor()) {
+			this.#notifyWakeState();
+			return;
+		}
+		const goal = this.#goal;
+		if (
+			this.#scheduledContinuationKind === "monitor" &&
+			!this.#suppressedMonitorWait &&
+			this.#timer !== undefined &&
+			!this.#armedDrainFire &&
+			goal?.status === "active" &&
+			!this.#stopHeld()
+		) {
+			this.#cancelTimer();
+			this.#schedule(goal, "monitor", true);
+		}
+		this.#notifyWakeState();
+	}
+
 	/** The user's per-session `/goal-wake` mode; restoring it parks or releases the monitor immediately. */
 	setGoalWakeMode(mode: GoalWakeMode): void {
 		if (this.#goalWakeMode === mode) return;
@@ -513,6 +539,8 @@ export class MonitorAwareGoalContinuation {
 			scheduled,
 			effective: this.#policySuppressesMonitor() && this.#goal?.status === "active",
 			parked: this.#scheduledContinuationKind === "monitor" && this.#suppressedMonitorWait,
+			backstopSeconds: Math.round(this.#resolveMonitorBackstopDelayMs() / 1000),
+			backstopSource: this.#goalWakeBackstopSeconds !== undefined ? "session" : "configured/default",
 		};
 	}
 
@@ -558,6 +586,17 @@ export class MonitorAwareGoalContinuation {
 			if (isStaleExtensionContextError(error)) return undefined;
 			throw error;
 		}
+	}
+
+	/** Session override wins over the configured/best-effort backstop; the shared clamp still applies. */
+	#resolveMonitorBackstopDelayMs(): number {
+		const backstopSeconds =
+			this.#goalWakeBackstopSeconds ??
+			resolveGoalBackstopMaxSecondsForCache(
+				this.#ctx?.getPromptCacheGoalBackstopMaxSeconds?.(),
+				resolveGoalPromptCacheLifetime(this.#ctx?.model, process.env),
+			);
+		return resolveGoalMonitorContinuationDelayMs(backstopSeconds);
 	}
 
 	/** Temporarily prevents a scheduled continuation from racing unresolved direct-input admission. */
@@ -647,14 +686,7 @@ export class MonitorAwareGoalContinuation {
 		const askUserWaitMs = kind === "monitor" ? this.#askUserWaitMs() : undefined;
 		const delayMs =
 			kind === "monitor"
-				? (parked?.delayMs ??
-					askUserWaitMs ??
-					resolveGoalMonitorContinuationDelayMs(
-						resolveGoalBackstopMaxSecondsForCache(
-							this.#ctx?.getPromptCacheGoalBackstopMaxSeconds?.(),
-							resolveGoalPromptCacheLifetime(this.#ctx?.model, process.env),
-						),
-					))
+				? (parked?.delayMs ?? askUserWaitMs ?? this.#resolveMonitorBackstopDelayMs())
 				: kind === "providerRetry"
 					? (this.#providerRetryDelayMs ?? PROVIDER_RETRY_BASE_MS)
 					: GOAL_USER_GRACE_DELAY_MS;

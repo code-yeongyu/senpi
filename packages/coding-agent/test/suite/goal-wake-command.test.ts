@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	GOAL_WAKE_MODE_ENTRY_TYPE,
+	GOAL_WAKE_USAGE,
+	parseGoalWakeCommand,
+	readGoalWakePreference,
+} from "../../src/core/extensions/builtin/goal/goal-wake.ts";
 import { readGoal } from "../../src/core/extensions/builtin/goal/store.ts";
+import type { SessionEntry } from "../../src/core/session-manager.ts";
 import { runGoalHandlers } from "./goal-monitor-test-harness.ts";
 import {
 	cleanupGoalWakeTempDirs,
@@ -325,5 +332,319 @@ describe("/goal-wake command (#8684)", () => {
 		});
 		await runGoalHandlers(harness.handlers, "session_start", { type: "session_start", reason: "new" }, nextCtx);
 		expect(nextStatuses.filter((update) => update.key === "goal-wake")).toEqual([]);
+	});
+});
+
+function goalWakeEntry(id: string, data: unknown): SessionEntry {
+	return {
+		type: "custom",
+		id,
+		parentId: null,
+		timestamp: new Date(0).toISOString(),
+		customType: GOAL_WAKE_MODE_ENTRY_TYPE,
+		data,
+	} as SessionEntry;
+}
+
+describe("/goal-wake interval and timing parser (#9259)", () => {
+	it("parses both interval forms, mode forms, reset and show", () => {
+		expect(parseGoalWakeCommand("")).toEqual({ kind: "show" });
+		expect(parseGoalWakeCommand("status")).toEqual({ kind: "show" });
+		expect(parseGoalWakeCommand("timing")).toEqual({ kind: "show" });
+		expect(parseGoalWakeCommand("15")).toEqual({ kind: "set", minutes: 15 });
+		expect(parseGoalWakeCommand("15m")).toEqual({ kind: "set", minutes: 15 });
+		expect(parseGoalWakeCommand("timing 15")).toEqual({ kind: "set", minutes: 15 });
+		expect(parseGoalWakeCommand("timing 15m")).toEqual({ kind: "set", minutes: 15 });
+		expect(parseGoalWakeCommand("1")).toEqual({ kind: "set", minutes: 1 });
+		expect(parseGoalWakeCommand("60m")).toEqual({ kind: "set", minutes: 60 });
+		expect(parseGoalWakeCommand("lanes")).toEqual({ kind: "set", mode: "lanes" });
+		expect(parseGoalWakeCommand("default")).toEqual({ kind: "set", mode: "default" });
+		expect(parseGoalWakeCommand("lanes 5")).toEqual({ kind: "set", mode: "lanes", minutes: 5 });
+		expect(parseGoalWakeCommand("lanes 5m")).toEqual({ kind: "set", mode: "lanes", minutes: 5 });
+		expect(parseGoalWakeCommand("default 60m")).toEqual({ kind: "set", mode: "default", minutes: 60 });
+		expect(parseGoalWakeCommand("reset")).toEqual({ kind: "reset" });
+	});
+
+	it("rejects out-of-range, decimal and extra-word arguments with usage help", () => {
+		for (const args of [
+			"0",
+			"0m",
+			"61",
+			"61m",
+			"1.5",
+			"1.5m",
+			"5min",
+			"5 m",
+			"lanes 0",
+			"lanes 61",
+			"lanes 1.5",
+			"lanes 5 extra",
+			"default 0",
+			"default 61m",
+			"default 5 extra",
+			"timing 0",
+			"timing 61",
+			"timing 1.5",
+			"timing abc",
+			"timing 5 extra",
+			"reset 5",
+			"status foo",
+			"not-a-mode",
+		]) {
+			expect(parseGoalWakeCommand(args), args).toEqual({ kind: "help" });
+		}
+	});
+
+	it("shows both interval forms and reset in the usage string", () => {
+		expect(GOAL_WAKE_USAGE).toContain("/goal-wake <minutes>");
+		expect(GOAL_WAKE_USAGE).toContain("/goal-wake timing <minutes>");
+		expect(GOAL_WAKE_USAGE).toContain("lanes");
+		expect(GOAL_WAKE_USAGE).toContain("default");
+		expect(GOAL_WAKE_USAGE).toContain("reset");
+	});
+});
+
+describe("/goal-wake interval persistence and status (#9259)", () => {
+	afterEach(async () => {
+		vi.useRealTimers();
+		await cleanupGoalWakeTempDirs();
+	});
+
+	it("rejects invalid interval and timing arguments without mutating entries, preference or goal", async () => {
+		const harness = createGoalWakeHarness();
+		const notices: string[] = [];
+		const ctx = await makeGoalWakeContext({
+			threadId: "thread-goal-wake-invalid-interval",
+			branch: harness.sessionBranch,
+			notices,
+		});
+		await runGoalHandlers(harness.handlers, "session_start", { type: "session_start", reason: "startup" }, ctx);
+		const goal = await writeActiveGoal(ctx, "goal-invalid-interval");
+		await runGoalWakeCommand(harness, "lanes 15", ctx);
+		const entriesBefore = harness.entries.length;
+		const branchBefore = harness.sessionBranch.length;
+		const preferenceBefore = await readGoalWakePreference(ctx.sessionManager);
+
+		for (const args of [
+			"0",
+			"61",
+			"1.5",
+			"5 extra",
+			"timing 0",
+			"timing 61",
+			"timing 1.5",
+			"timing abc",
+			"timing 5 extra",
+			"reset 5",
+		]) {
+			notices.length = 0;
+			await runGoalWakeCommand(harness, args, ctx);
+			expect(statusText(notices), args).toMatch(/usage/i);
+		}
+
+		expect(harness.entries.length).toBe(entriesBefore);
+		expect(harness.sessionBranch.length).toBe(branchBefore);
+		expect(await readGoalWakePreference(ctx.sessionManager)).toEqual(preferenceBefore);
+		expect(await readGoal(goalRef(ctx))).toEqual(goal);
+	});
+
+	it("persists timing <minutes> as interval-only and bare timing as status", async () => {
+		const harness = createGoalWakeHarness();
+		const notices: string[] = [];
+		const statuses: { key: string; text: string | undefined }[] = [];
+		const ctx = await makeGoalWakeContext({
+			threadId: "thread-goal-wake-timing",
+			branch: harness.sessionBranch,
+			notices,
+			statuses,
+		});
+		await runGoalHandlers(harness.handlers, "session_start", { type: "session_start", reason: "startup" }, ctx);
+		await runGoalWakeCommand(harness, "lanes", ctx);
+		await runGoalWakeCommand(harness, "timing 15", ctx);
+
+		expect(harness.entries.at(-1)).toMatchObject({
+			customType: GOAL_WAKE_MODE_ENTRY_TYPE,
+			data: { version: 1, mode: "lanes", sessionId: "thread-goal-wake-timing", backstopSeconds: 900 },
+		});
+		const entriesAfterSet = harness.entries.length;
+		notices.length = 0;
+		statuses.length = 0;
+		await runGoalWakeCommand(harness, "timing", ctx);
+		const text = statusText(notices, statuses);
+		expect(text).toMatch(/Goal wake mode: lanes/i);
+		expect(text).toMatch(/Backstop interval: 15m \(session\)/i);
+		expect(harness.entries.length).toBe(entriesAfterSet);
+	});
+
+	it("reloads the session interval while forks and new sessions stay on configured/default timing", async () => {
+		const first = createGoalWakeHarness();
+		const firstCtx = await makeGoalWakeContext({
+			threadId: "thread-goal-wake-interval-parent",
+			branch: first.sessionBranch,
+			notices: [],
+		});
+		await runGoalHandlers(first.handlers, "session_start", { type: "session_start", reason: "startup" }, firstCtx);
+		await runGoalWakeCommand(first, "lanes", firstCtx);
+		await runGoalWakeCommand(first, "timing 15", firstCtx);
+
+		for (const reason of ["reload", "resume"] as const) {
+			const next = createGoalWakeHarness();
+			const notices: string[] = [];
+			const statuses: { key: string; text: string | undefined }[] = [];
+			const ctx = await makeGoalWakeContext({
+				threadId: "thread-goal-wake-interval-parent",
+				sessionDir: firstCtx.cwd,
+				branch: [...first.sessionBranch],
+				notices,
+				statuses,
+			});
+			await runGoalHandlers(next.handlers, "session_start", { type: "session_start", reason }, ctx);
+			await runGoalWakeCommand(next, "", ctx);
+			const text = statusText(notices, statuses);
+			expect(text, reason).toMatch(/Goal wake mode: lanes/i);
+			expect(text, reason).toMatch(/Backstop interval: 15m \(session\)/i);
+		}
+
+		const fork = createGoalWakeHarness();
+		const forkNotices: string[] = [];
+		const forkStatuses: { key: string; text: string | undefined }[] = [];
+		const forkCtx = await makeGoalWakeContext({
+			threadId: "thread-goal-wake-interval-fork",
+			branch: [...first.sessionBranch],
+			notices: forkNotices,
+			statuses: forkStatuses,
+		});
+		await runGoalHandlers(fork.handlers, "session_start", { type: "session_start", reason: "startup" }, forkCtx);
+		await runGoalWakeCommand(fork, "", forkCtx);
+		const forkText = statusText(forkNotices, forkStatuses);
+		expect(forkText).toMatch(/Goal wake mode: default/i);
+		expect(forkText).toMatch(/\(configured\/default\)/i);
+		expect(forkText).not.toMatch(/\(session\)/i);
+
+		const fresh = createGoalWakeHarness();
+		const freshNotices: string[] = [];
+		const freshStatuses: { key: string; text: string | undefined }[] = [];
+		const freshCtx = await makeGoalWakeContext({
+			threadId: "thread-goal-wake-interval-new",
+			branch: fresh.sessionBranch,
+			notices: freshNotices,
+			statuses: freshStatuses,
+		});
+		await runGoalHandlers(fresh.handlers, "session_start", { type: "session_start", reason: "startup" }, freshCtx);
+		await runGoalWakeCommand(fresh, "", freshCtx);
+		const freshText = statusText(freshNotices, freshStatuses);
+		expect(freshText).toMatch(/Goal wake mode: default/i);
+		expect(freshText).toMatch(/Backstop interval: .*\(configured\/default\)/i);
+	});
+
+	it("keeps mode and interval independent across mode-only updates and reset", async () => {
+		const harness = createGoalWakeHarness();
+		const notices: string[] = [];
+		const statuses: { key: string; text: string | undefined }[] = [];
+		const ctx = await makeGoalWakeContext({
+			threadId: "thread-goal-wake-independent",
+			branch: harness.sessionBranch,
+			notices,
+			statuses,
+		});
+		await runGoalHandlers(harness.handlers, "session_start", { type: "session_start", reason: "startup" }, ctx);
+
+		await runGoalWakeCommand(harness, "15", ctx);
+		expect(await readGoalWakePreference(ctx.sessionManager)).toEqual({ mode: "default", backstopSeconds: 900 });
+
+		await runGoalWakeCommand(harness, "lanes", ctx);
+		expect(await readGoalWakePreference(ctx.sessionManager)).toEqual({ mode: "lanes", backstopSeconds: 900 });
+
+		await runGoalWakeCommand(harness, "default", ctx);
+		expect(await readGoalWakePreference(ctx.sessionManager)).toEqual({ mode: "default", backstopSeconds: 900 });
+
+		await runGoalWakeCommand(harness, "reset", ctx);
+		expect(await readGoalWakePreference(ctx.sessionManager)).toEqual({ mode: "default", backstopSeconds: undefined });
+
+		await runGoalWakeCommand(harness, "default 10m", ctx);
+		expect(await readGoalWakePreference(ctx.sessionManager)).toEqual({ mode: "default", backstopSeconds: 600 });
+
+		await runGoalWakeCommand(harness, "lanes", ctx);
+		notices.length = 0;
+		statuses.length = 0;
+		await runGoalWakeCommand(harness, "status", ctx);
+		const text = statusText(notices, statuses);
+		expect(text).toMatch(/Goal wake mode: lanes/i);
+		expect(text).toMatch(/Backstop interval: 10m \(session\)/i);
+	});
+
+	it("folds each owning session's last mode and interval independently and ignores invalid legacy values", async () => {
+		const branch: SessionEntry[] = [
+			goalWakeEntry("e1", { version: 1, mode: "lanes", sessionId: "session-a", backstopSeconds: 30 }),
+			goalWakeEntry("e2", { version: 1, mode: "default", sessionId: "session-b", backstopSeconds: 900 }),
+			goalWakeEntry("e3", { version: 1, mode: "lanes", sessionId: "session-a" }),
+			goalWakeEntry("e4", { version: 1, mode: "lanes", sessionId: "session-a", backstopSeconds: "bad" }),
+			goalWakeEntry("e5", { version: 1, mode: "default", sessionId: "session-a", backstopSeconds: 7200 }),
+			goalWakeEntry("e6", { version: 1, mode: "lanes", sessionId: "session-b", backstopSeconds: 0 }),
+			goalWakeEntry("e7", { version: 1, mode: "default", sessionId: "session-a", backstopSeconds: null }),
+			goalWakeEntry("e8", { version: 1, mode: "lanes", sessionId: "session-b" }),
+			goalWakeEntry("e9", { version: 1, mode: "lanes", sessionId: "session-c", backstopSeconds: "oops" }),
+			goalWakeEntry("e10", { version: 1, mode: "default", sessionId: "session-d" }),
+			goalWakeEntry("e11", { version: 1, mode: "lanes", sessionId: "session-e", backstopSeconds: 30 }),
+			goalWakeEntry("e12", { version: 1, mode: "default", sessionId: "session-f", backstopSeconds: 7200 }),
+		];
+		const preferenceFor = async (threadId: string) => {
+			const ctx = await makeGoalWakeContext({ threadId, branch, notices: [] });
+			return readGoalWakePreference(ctx.sessionManager);
+		};
+
+		expect(await preferenceFor("session-a")).toEqual({ mode: "default", backstopSeconds: undefined });
+		expect(await preferenceFor("session-b")).toEqual({ mode: "lanes", backstopSeconds: 900 });
+		expect(await preferenceFor("session-c")).toEqual({ mode: "lanes", backstopSeconds: undefined });
+		expect(await preferenceFor("session-d")).toEqual({ mode: "default", backstopSeconds: undefined });
+		expect(await preferenceFor("session-e")).toEqual({ mode: "lanes", backstopSeconds: 60 });
+		expect(await preferenceFor("session-f")).toEqual({ mode: "default", backstopSeconds: 3600 });
+	});
+
+	it("reports the effective backstop source and warns when a new interval exceeds the prompt-cache safe wait", async () => {
+		const harness = createGoalWakeHarness();
+		const notices: string[] = [];
+		const statuses: { key: string; text: string | undefined }[] = [];
+		const ctx = await makeGoalWakeContext({
+			threadId: "thread-goal-wake-status-source",
+			branch: harness.sessionBranch,
+			notices,
+			statuses,
+		});
+		await runGoalHandlers(harness.handlers, "session_start", { type: "session_start", reason: "startup" }, ctx);
+
+		await runGoalWakeCommand(harness, "status", ctx);
+		let text = statusText(notices, statuses);
+		expect(text).toMatch(/Backstop interval: .*\(configured\/default\)/i);
+
+		notices.length = 0;
+		statuses.length = 0;
+		await runGoalWakeCommand(harness, "10", ctx);
+		expect(notices.at(-1)).toMatch(/Backstop interval set to 10m \(this session\)/i);
+		expect(notices.at(-1)).toMatch(/prompt cache may expire/i);
+
+		notices.length = 0;
+		statuses.length = 0;
+		await runGoalWakeCommand(harness, "status", ctx);
+		text = statusText(notices, statuses);
+		expect(text).toMatch(/Backstop interval: 10m \(session\)/i);
+
+		notices.length = 0;
+		await runGoalWakeCommand(harness, "timing 5", ctx);
+		expect(notices.at(-1)).toMatch(/Backstop interval set to 5m \(this session\)/i);
+		expect(notices.at(-1)).not.toMatch(/prompt cache may expire/i);
+
+		await runGoalWakeCommand(harness, "lanes", ctx);
+		notices.length = 0;
+		statuses.length = 0;
+		await runGoalWakeCommand(harness, "reset", ctx);
+		expect(notices.at(-1)).toMatch(/backstop interval reset/i);
+		expect(notices.at(-1)).toMatch(/Mode remains lanes/i);
+		notices.length = 0;
+		statuses.length = 0;
+		await runGoalWakeCommand(harness, "status", ctx);
+		text = statusText(notices, statuses);
+		expect(text).toMatch(/Goal wake mode: lanes/i);
+		expect(text).toMatch(/Backstop interval: .*\(configured\/default\)/i);
 	});
 });

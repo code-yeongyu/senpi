@@ -8,6 +8,7 @@ import {
 } from "../../src/core/extensions/builtin/goal/continuation.ts";
 import { admitAndQueueGoalContinuation } from "../../src/core/extensions/builtin/goal/lifecycle-helpers.ts";
 import {
+	GOAL_CONTINUATION_SCHEDULED_EVENT,
 	GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS,
 	MonitorAwareGoalContinuation,
 } from "../../src/core/extensions/builtin/goal/monitor-continuation.ts";
@@ -1182,5 +1183,74 @@ describe("goal continuation while a monitor is active", () => {
 		expect(queued).toBe(false);
 		expect(continuationMarked).toBe(false);
 		expect((await readGoal(goalStoreRef(ctx)))?.consecutiveContinuations ?? 0).toBe(0);
+	});
+});
+
+describe("session goal-wake interval override (#9259)", () => {
+	afterEach(async () => {
+		vi.useRealTimers();
+		await cleanupGoalMonitorTempDirs();
+	});
+
+	it("uses the session backstop override ahead of the configured global backstop under fake timers", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+		const notices: string[] = [];
+		const ctx = await makeGoalContext(notices, "thread-session-backstop-override", {
+			pendingMessages: false,
+			cacheSafeWaitSeconds: 270,
+			goalBackstopMaxSeconds: 900,
+		});
+		const goal = activeGoal("goal-session-backstop-override");
+		await writeGoal(goalStoreRef(ctx), goal);
+		const { monitor, events, harness } = createDirectMonitorHarness();
+		monitor.start(ctx);
+		monitor.setGoalWakeMode("default");
+		monitor.setGoalWakeBackstopSeconds(600);
+		events.emit(WAKE_SOURCE_STATE_EVENT, { source: "terminal-background-sessions", activeCount: 1 });
+		await events.flush();
+		await monitor.afterAgentEnd({ ctx, goal, messages: [cleanAssistantStop()] });
+
+		expect(
+			events.emitted
+				.filter((event) => event.channel === GOAL_CONTINUATION_SCHEDULED_EVENT)
+				.map((event) => event.data),
+		).toEqual([expect.objectContaining({ delayMs: 600_000 })]);
+		await vi.advanceTimersByTimeAsync(599_999);
+		expect(harness.sent).toHaveLength(0);
+		const delivered = waitForSentCount(harness, 1);
+		await vi.advanceTimersByTimeAsync(1);
+		await delivered;
+		expect(harness.sent).toHaveLength(1);
+	});
+
+	it("clamps the override through the shared monitor bounds", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+		for (const [requested, expected] of [
+			[30, 60_000],
+			[9999, 3_600_000],
+		] as const) {
+			const notices: string[] = [];
+			const ctx = await makeGoalContext(notices, `thread-session-backstop-clamp-${requested}`, {
+				pendingMessages: false,
+				cacheSafeWaitSeconds: 270,
+				goalBackstopMaxSeconds: 900,
+			});
+			const goal = activeGoal(`goal-session-backstop-clamp-${requested}`);
+			await writeGoal(goalStoreRef(ctx), goal);
+			const { monitor, events } = createDirectMonitorHarness();
+			monitor.start(ctx);
+			monitor.setGoalWakeBackstopSeconds(requested);
+			events.emit(WAKE_SOURCE_STATE_EVENT, { source: "terminal-background-sessions", activeCount: 1 });
+			await events.flush();
+			await monitor.afterAgentEnd({ ctx, goal, messages: [cleanAssistantStop()] });
+			expect(
+				events.emitted
+					.filter((event) => event.channel === GOAL_CONTINUATION_SCHEDULED_EVENT)
+					.map((event) => event.data),
+			).toEqual([expect.objectContaining({ delayMs: expected })]);
+			monitor.dispose();
+		}
 	});
 });

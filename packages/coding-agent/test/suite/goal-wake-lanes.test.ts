@@ -825,3 +825,94 @@ describe("/goal-wake lanes (#8684)", () => {
 		expect(next.sent).toHaveLength(0);
 	});
 });
+
+describe("/goal-wake interval override and lanes parking (#9259)", () => {
+	afterEach(async () => {
+		vi.useRealTimers();
+		await cleanupGoalWakeTempDirs();
+	});
+
+	it("uses the session interval override for the default-mode backstop and re-arms an armed wait", async () => {
+		const { harness, ctx } = await setup({
+			threadId: "goal-wake-interval-default",
+			lanes: false,
+			sources: [["terminal-monitors", 1]],
+		});
+		await endGoalTurn(harness, ctx);
+		await vi.advanceTimersByTimeAsync(100_000);
+		expect(harness.sent).toHaveLength(0);
+
+		await runGoalWakeCommand(harness, "timing 10", ctx);
+		const delivered = waitForSentCount(harness, 1);
+		await vi.advanceTimersByTimeAsync(600_000 - 1);
+		expect(harness.sent).toHaveLength(0);
+		await vi.advanceTimersByTimeAsync(1);
+		await delivered;
+		expect(harness.sent).toHaveLength(1);
+	});
+
+	it("applies a bare <minutes> override to the backstop in default mode", async () => {
+		const { harness, ctx } = await setup({
+			threadId: "goal-wake-interval-bare",
+			lanes: false,
+			sources: [["terminal-monitors", 1]],
+		});
+		await runGoalWakeCommand(harness, "5m", ctx);
+		await endGoalTurn(harness, ctx);
+
+		const delivered = waitForSentCount(harness, 1);
+		await vi.advanceTimersByTimeAsync(299_999);
+		expect(harness.sent).toHaveLength(0);
+		await vi.advanceTimersByTimeAsync(1);
+		await delivered;
+		expect(harness.sent).toHaveLength(1);
+	});
+
+	it("keeps lanes parking while a child is live and applies the interval override after park release", async () => {
+		const { harness, ctx } = await setup({
+			threadId: "goal-wake-interval-lanes-release",
+			lanes: true,
+			sources: [
+				["senpi-task", 1],
+				["terminal-monitors", 1],
+			],
+		});
+		await runGoalWakeCommand(harness, "timing 10", ctx);
+		await endGoalTurn(harness, ctx);
+
+		await vi.advanceTimersByTimeAsync(HOUR_MS);
+		expect(harness.sent).toHaveLength(0);
+
+		emitWakeSource(harness, "senpi-task", 0, { kind: "children" });
+		await harness.events.flush();
+		await vi.advanceTimersByTimeAsync(600_000 - 1);
+		expect(harness.sent).toHaveLength(0);
+		const delivered = waitForSentCount(harness, 1);
+		await vi.advanceTimersByTimeAsync(1);
+		await delivered;
+		expect(harness.sent).toHaveLength(1);
+	});
+
+	it("keeps the pending question deadline ahead of the session interval override while lanes are live", async () => {
+		const { harness, ctx } = await setup({
+			threadId: "goal-wake-interval-question",
+			lanes: true,
+			sources: [["senpi-task", 1]],
+		});
+		await runGoalWakeCommand(harness, "timing 1", ctx);
+		harness.events.emit("wake_source_state", {
+			source: "ask-user",
+			activeCount: 1,
+			items: [{ id: "question-1", deadlineAtMs: ASK_USER_TIMEOUT_MS }],
+		});
+		await harness.events.flush();
+		await endGoalTurn(harness, ctx);
+
+		await vi.advanceTimersByTimeAsync(ASK_USER_TIMEOUT_MS - 1);
+		expect(harness.sent).toHaveLength(0);
+		const delivered = waitForSentCount(harness, 1);
+		await vi.advanceTimersByTimeAsync(1);
+		await delivered;
+		expect(harness.sent).toHaveLength(1);
+	});
+});
