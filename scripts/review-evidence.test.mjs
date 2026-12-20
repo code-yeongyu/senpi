@@ -136,3 +136,15 @@ test("mixed changes select monitor restore for every park and checkpoint owner",
     "monitor-restore-combined": paths,
   });
 });
+
+// #9161: replacing the transport affects reconnect even when catalog checks also run.
+test("mixed changes select MCP reconnect for service, lease and startup owners", () => {
+  const paths = ["service", "shared-lease", "startup-race"].map(
+    (name) => `packages/coding-agent/src/core/extensions/builtin/mcp/${name}.ts`,
+  );
+  assert.deepEqual(reviewOwners(paths), {
+    "prune-prefix": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],
+    "mcp-reconnect-combined": paths,
+    "mcp-catalog-combined": [paths[0], paths[2]],
+  });
+});

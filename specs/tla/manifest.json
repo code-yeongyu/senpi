@@ -52,6 +52,9 @@
         "packages/coding-agent/src/core/extensions/builtin/mcp/health.ts",
         "packages/coding-agent/src/core/extensions/builtin/mcp/diagnose.ts",
         "packages/coding-agent/src/core/extensions/builtin/mcp/shared-connection.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/service.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/shared-lease.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/startup-race.ts",
         "packages/coding-agent/src/core/extensions/builtin/mcp/service-connection.ts"
       ],
       "description": "Reconnect timers, breaker limits and failure ownership across transport replacement"
