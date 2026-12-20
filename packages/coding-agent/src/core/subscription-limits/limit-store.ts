@@ -6,13 +6,13 @@
  */
 import type { StreamOptions } from "@earendil-works/pi-ai";
 import type { LimitWindow } from "./limit-windows.ts";
-import { claudeWindowsFromHeaders, codexWindowsFromHeaders } from "./limit-windows.ts";
+import { claudeWindowsFromHeaders, codexWindowsFromHeaders, isAccountWindow } from "./limit-windows.ts";
 
 export interface AccountLimits {
 	readonly provider: string;
 	readonly account: string;
 	readonly windows: readonly LimitWindow[];
-	/** ISO time of the response that reported them. */
+	/** ISO time of the last account reading, or of the model reading when there is no account window. */
 	readonly reportedAt: string;
 	/** The plan the provider's usage endpoint names (`pro`, `max`, ...), when it names one. */
 	readonly plan?: string;
@@ -58,13 +58,22 @@ export class SubscriptionLimitStore {
 		const previous = this.#accounts.get(key);
 		const merged = new Map((previous?.windows ?? []).map((window) => [window.id, window]));
 		for (const window of windows) merged.set(window.id, window);
-		this.#write(key, previous, {
-			provider,
-			account,
-			windows: [...merged.values()],
-			reportedAt: now.toISOString(),
-			...(previous?.plan === undefined ? {} : { plan: previous.plan }),
-		});
+		// Mirror the delta at its own time without making a cached account reading fresh (senpi#9060).
+		const changedAt = now.toISOString();
+		const modelOnly = !windows.some(isAccountWindow);
+		this.#write(
+			key,
+			previous,
+			{
+				provider,
+				account,
+				windows: [...merged.values()],
+				reportedAt: modelOnly && previous?.windows.some(isAccountWindow) ? previous.reportedAt : changedAt,
+				...(modelOnly && previous?.error !== undefined ? { error: previous.error } : {}),
+				...(previous?.plan === undefined ? {} : { plan: previous.plan }),
+			},
+			changedAt,
+		);
 	}
 
 	/**

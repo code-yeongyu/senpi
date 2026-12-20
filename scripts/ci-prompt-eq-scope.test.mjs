@@ -157,14 +157,22 @@ describe("coding-agent shard selection (senpi#9070)", () => {
 			"packages/coding-agent/docs/rpc.md",
 		]) {
 			assert.equal(touchesCodingAgent([path]), true, path);
-			assert.equal(selectOutputs(`${path}\n`), "cases=\ncoding_agent=true\n", path);
+			assert.equal(selectOutputs(`${path}\n`), "cases=\ncoding_agent=true\nfull_ci=false\n", path);
 		}
 	});
 
 	it("leaves the shards to the main run for a pull request outside packages/coding-agent", () => {
 		assert.equal(touchesCodingAgent(["packages/ai/src/index.ts", "packages/coding-agent-extras/a.ts", "scripts/x.mjs"]), false);
-		assert.equal(selectOutputs("packages/ai/src/index.ts\n"), "cases=\ncoding_agent=false\n");
-		assert.equal(selectOutputs(""), "cases=\ncoding_agent=false\n");
+		assert.equal(selectOutputs("packages/ai/src/index.ts\n"), "cases=\ncoding_agent=false\nfull_ci=false\n");
+		assert.equal(selectOutputs(""), "cases=\ncoding_agent=false\nfull_ci=false\n");
+	});
+
+	it("requires the full matrix for workflow or scope changes, including mixed and unusual paths", () => {
+		for (const path of [".github/workflows/ci.yml", ".github/workflows/sub/한글\nfile", "scripts/ci-platform-scope.mjs", "scripts/ci-new-scope.mjs"]) {
+			assert.equal(selectOutputs(`packages/coding-agent/docs/rpc.md\0${path}\0`), "cases=\ncoding_agent=true\nfull_ci=true\n");
+		}
+		assert.match(selectOutputs(".github/workflows-old/a.yml\nscripts/ci-new-scope.test.mjs\n"), /full_ci=false\n$/);
+		assert.equal(jobs["prompt-eq-scope"].outputs.full_ci, "${{ steps.select.outputs.full_ci }}");
 	});
 
 	it("runs the shard build on such a pull request and makes the fan-in refuse skipped shards", () => {
@@ -181,7 +189,7 @@ describe("ci.yml wiring of the prompt EQ cases", () => {
 		const checkout = scope.steps.find((step) => String(step.uses).startsWith("actions/checkout@"));
 		assert.equal(checkout.with["fetch-depth"], 2);
 		const step = scope.steps.find((candidate) => candidate.id === "select");
-		assert.match(step.run, /git diff --no-renames --name-only HEAD\^1 HEAD \| node scripts\/ci-prompt-eq-scope\.mjs select/);
+		assert.match(step.run, /git diff --no-renames --name-only -z HEAD\^1 HEAD \| node scripts\/ci-prompt-eq-scope\.mjs select/);
 	});
 
 	it("runs the selected cases on a pull request and every case on a heavy run", () => {

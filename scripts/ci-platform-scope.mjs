@@ -4,7 +4,7 @@
 // `Check and test` fan-in against that decision.
 //
 // Hosted macOS and Windows runners have little concurrency, and release runs queue behind pull requests for them, so
-// a pull request runs Linux only; nothing in its diff or labels turns the platform set on. Every other event (the push
+// the default PR classification is Linux only. CI expands it for workflow and scope changes. Every other event (the push
 // to main after the merge, a manual dispatch, a release calling the workflow) always runs the full set, and
 // auto-revert.yml reverts the culprit merge when that main run is red (senpi#7969).
 
@@ -24,11 +24,8 @@ export const PLATFORM_JOBS = [
 // Heavy Linux jobs a pull request skips (ci.yml platform-scope `heavy`, senpi#7904): the whole suite is the lane's own run
 // before merge plus the main push run after it. test-coding-agent and test-workspaces skip with their build, which a
 // pull request that changes packages/coding-agent runs all the same (CODING_AGENT_JOBS).
-export const HEAVY_JOBS = ["codemode-tests", "test-coding-agent", "fused-equivalence", "test-workspaces"];
-
-// The heavy jobs a pull request still runs when it changes packages/coding-agent (senpi#9070): both follow
-// build-coding-agent.
-const CODING_AGENT_JOBS = ["test-coding-agent", "test-workspaces"];
+const CODING_AGENT_JOBS = ["build-coding-agent", "test-coding-agent", "test-workspaces"];
+export const HEAVY_JOBS = ["codemode-tests", ...CODING_AGENT_JOBS, "fused-equivalence"];
 
 const PULL_REQUEST_EVENTS = new Set(["pull_request", "pull_request_target", "merge_group"]);
 
@@ -52,11 +49,15 @@ export function classify({ event }) {
  * @returns {string[]} one error per job that blocks the gate
  */
 export function verifyNeeds(needs, full, heavy = "true", eqCases = "", codingAgent = "false") {
-	const skippable = new Set([...(full === "false" ? PLATFORM_JOBS : []), ...(heavy === "false" ? HEAVY_JOBS : [])]);
-	if (eqCases !== "") skippable.delete("fused-equivalence");
-	if (codingAgent === "true") for (const name of CODING_AGENT_JOBS) skippable.delete(name);
+	// An unknown job is required. Only an explicit scope exclusion permits a skip.
+	const excluded = new Set(full === "false" ? PLATFORM_JOBS : []);
+	if (heavy === "false") {
+		excluded.add("codemode-tests");
+		if (eqCases === "") excluded.add("fused-equivalence");
+		if (codingAgent === "false") for (const name of CODING_AGENT_JOBS) excluded.add(name);
+	}
 	return Object.entries(needs)
-		.filter(([name, { result }]) => result !== "success" && !(result === "skipped" && skippable.has(name)))
+		.filter(([name, { result }]) => result !== "success" && !(result === "skipped" && excluded.has(name)))
 		.map(([name, { result }]) => `${name} finished with result '${result}'`);
 }
 

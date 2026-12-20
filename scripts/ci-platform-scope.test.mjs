@@ -187,15 +187,17 @@ describe("Check and test fan-in", () => {
 		const skipped = Object.fromEntries(HEAVY_JOBS.map((name) => [name, "skipped"]));
 		assert.deepEqual(verifyNeeds(needs(skipped), "false", "false", "", "false"), []);
 		assert.deepEqual(verifyNeeds(needs(skipped), "false", "false", "", "true"), [
+			"build-coding-agent finished with result 'skipped'",
 			"test-coding-agent finished with result 'skipped'",
 			"test-workspaces finished with result 'skipped'",
 		]);
-		const ran = { ...skipped, "test-coding-agent": "success", "test-workspaces": "success" };
+		const ran = { ...skipped, "build-coding-agent": "success", "test-coding-agent": "success", "test-workspaces": "success" };
 		assert.deepEqual(verifyNeeds(needs(ran), "false", "false", "", "true"), []);
 		const run = (touched) => spawnSync(process.execPath, [script, "verify", "--full", "false", "--heavy", "false", "--coding-agent", touched],
 			{ encoding: "utf8", env: { ...process.env, NEEDS_JSON: JSON.stringify(needs(skipped)) } });
 		assert.equal(run("false").status, 0);
 		assert.equal(run("true").status, 1);
+		assert.equal(run("").status, 1);
 	});
 
 	it("rejects a skipped non-platform job and any failed or cancelled job", () => {
@@ -242,12 +244,24 @@ describe("ci.yml wiring", () => {
 	});
 
 	it("runs the heavy Linux jobs on every event but a pull request, and on catalog refresh pull requests (senpi#7904, senpi#8035)", () => {
-		assert.equal(jobs["platform-scope"].outputs.heavy, "${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'automation/') }}");
+		const scope = jobs["platform-scope"];
+		assert.equal(scope.needs, "prompt-eq-scope");
+		assert.equal(scope.outputs.full, "${{ steps.classify.outputs.full != 'false' || needs.prompt-eq-scope.outputs.full_ci != 'false' }}");
+		assert.equal(scope.outputs.heavy, "${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'automation/') || needs.prompt-eq-scope.outputs.full_ci != 'false' }}");
 		assert.equal(jobs["codemode-tests"].if, "needs.platform-scope.outputs.heavy == 'true'");
 		assert.equal(jobs["build-coding-agent"].if, "needs.platform-scope.outputs.heavy == 'true' || needs.prompt-eq-scope.outputs.coding_agent == 'true'");
 		assert.deepEqual(jobs["build-coding-agent"].needs, ["platform-scope", "prompt-eq-scope"]);
 		for (const name of ["test-coding-agent", "test-workspaces"]) assert.deepEqual([jobs[name].needs].flat(), ["build-coding-agent"], name);
 		for (const name of HEAVY_JOBS) assert.ok(jobs["check-and-test"].needs.includes(name), name);
+	});
+
+	it("includes every job directly in the fan-in and refuses each skipped job on full CI", () => {
+		const names = Object.keys(jobs).filter((name) => name !== "check-and-test");
+		assert.deepEqual(jobs["check-and-test"].needs.toSorted(), names.toSorted());
+		for (const skipped of names) {
+			const needs = Object.fromEntries(names.map((name) => [name, { result: name === skipped ? "skipped" : "success" }]));
+			assert.deepEqual(verifyNeeds(needs, "true", "true"), [`${skipped} finished with result 'skipped'`]);
+		}
 	});
 
 	it("still runs on main pushes and through the pull request workflow", () => {

@@ -76,15 +76,15 @@ export function touchesCodingAgent(paths) {
 function main(argv) {
 	const [command] = argv;
 	if (command !== "select") throw new Error(`unknown command: ${command}`);
-	const paths = readFileSync(0, "utf8")
-		.split("\n")
-		.map((line) => line.trim())
-		.filter(Boolean);
+	// Git's -z format preserves tabs, newlines and non-ASCII paths. Keep newline input for the standalone CLI.
+	const input = readFileSync(0, "utf8");
+	const paths = input.split(input.includes("\0") ? "\0" : "\n").filter(Boolean);
+	const fullCi = paths.some((path) => path.startsWith(".github/workflows/") || /^scripts\/ci-[^/]*-scope\.mjs$/.test(path));
 	const cases = selectPromptEqCases(paths);
 	console.log(`prompt EQ cases: ${cases === "" ? "none" : cases} (${paths.length} changed paths)`);
 	const codingAgent = touchesCodingAgent(paths);
-	console.log(`coding-agent shards: ${codingAgent ? "run" : "left to the main run"}`);
-	if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `cases=${cases}\ncoding_agent=${codingAgent}\n`);
+	console.log(`diff scope: full_ci=${fullCi} coding_agent=${codingAgent}`);
+	if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `cases=${cases}\ncoding_agent=${codingAgent}\nfull_ci=${fullCi}\n`);
 	return 0;
 }
 
