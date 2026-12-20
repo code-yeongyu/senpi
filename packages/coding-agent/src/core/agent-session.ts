@@ -5024,7 +5024,7 @@ export class AgentSession {
 			}
 			if (retryOutcome === "not-handled" && this._retryAttempt > 0 && msg.errorMessage) {
 				// A user abort cancelled the pending retry, as an abort during backoff does.
-				this._endFailedRetry(userAbortSuppressedQueuedContinuation ? "Retry cancelled" : msg.errorMessage);
+				this._emit(this._takeRetryFailure(userAbortSuppressedQueuedContinuation ? "Retry cancelled" : msg.errorMessage));
 			}
 			this._resolveRetry();
 			retryContinuationBlocked ||= retryOutcome === "blocked";
@@ -5215,11 +5215,11 @@ export class AgentSession {
 		// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
 	}
 
-	private _endFailedRetry(finalError: string): void {
+	private _takeRetryFailure(finalError: string): AgentSessionEvent {
 		const attempt = this._retryAttempt;
 		this._retryAttempt = 0;
 		this._resetHintTierState();
-		this._emit({ type: "auto_retry_end", success: false, attempt, finalError });
+		return { type: "auto_retry_end", success: false, attempt, finalError };
 	}
 
 	/** Resolve the pending retry promise */
@@ -13882,7 +13882,7 @@ export class AgentSession {
 				if (retryContinuation) {
 					DEFERRED_RETRY_QUEUE_OWNERS.delete(this);
 					// Admission failed before agent_start. A takeover or a newer wait owns its own retry end.
-					if (scheduledWait && this._retryWait === scheduledWait) this._endFailedRetry(message);
+					if (scheduledWait && this._retryWait === scheduledWait) this._emit(this._takeRetryFailure(message));
 				}
 				this._emit({
 					type: "continuation_error",
@@ -15912,7 +15912,7 @@ export class AgentSession {
 				!this._isCompactionDelegated() &&
 				!this._hasSupersedingCompactionClaim()
 			) {
-				this._endFailedRetry(new RequiredCompactionError().message);
+				this._emit(this._takeRetryFailure(new RequiredCompactionError().message));
 				this._resolveRetry();
 				return "blocked";
 			}

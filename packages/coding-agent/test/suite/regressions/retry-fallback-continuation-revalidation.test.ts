@@ -154,6 +154,11 @@ describe("retry fallback continuation revalidation", () => {
 			.soft(harness.eventsOfType("auto_retry_end"))
 			.toEqual([{ type: "auto_retry_end", success: false, attempt: 1, finalError: revalidationError.message }]);
 
+		const terminalEvents = harness.events
+			.map((event) => event.type)
+			.filter((type) => type === "auto_retry_end" || type === "continuation_error" || type === "agent_settled");
+		expect(terminalEvents).toEqual(["auto_retry_end", "continuation_error", "agent_settled"]);
+
 		revalidate.mockRestore();
 		harness.session.clearQueue();
 		harness.settingsManager.applyOverrides({ retry: { maxRetries: 1, fallbackChains: {} } });
