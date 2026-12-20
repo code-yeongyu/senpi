@@ -2,8 +2,7 @@ import { isQuotaExhaustionMessage } from "@earendil-works/pi-ai";
 import { isBillingErrorMessage } from "./billing.ts";
 import { fallbackClassificationText } from "./classification-text.ts";
 
-export const SESSION_RETRY_REASONS = ["rate_limit", "overloaded", "server_error"] as const;
-export type SessionRetryReason = (typeof SESSION_RETRY_REASONS)[number];
+export type SessionRetryReason = "rate_limit" | "overloaded" | "server_error";
 
 /** Restrict a switch the retry planner already proposed. Never turn a refusal into a retry. */
 export function permitsSessionFallback(reasons: readonly SessionRetryReason[], message: string | undefined): boolean {
