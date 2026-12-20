@@ -7868,7 +7868,7 @@ export class InteractiveMode {
 			// Another program may have replaced the terminal's record while this one was stopped.
 			this.programResume?.sync(programResumeTarget(this.sessionManager), { refresh: true });
 			this.resumeQuestionMouseCapture();
-			this.ui.requestRender(true);
+			if (this.ui.mode !== "fullscreen") this.ui.requestRender(true);
 		});
 
 		try {
@@ -8109,7 +8109,7 @@ export class InteractiveMode {
 			takeOverInteractiveStderr();
 			this.ui.start();
 			this.resumeQuestionMouseCapture();
-			this.ui.requestRender(true);
+			if (this.ui.mode !== "fullscreen") this.ui.requestRender(true);
 		}
 	}
 
