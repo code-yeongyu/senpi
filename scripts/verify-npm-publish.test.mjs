@@ -55,16 +55,21 @@ describe("npm publish registry readback", () => {
 		});
 	});
 
-	it("wires the gate before finalization and makes finalization require release success", () => {
+	it("wires readback as a separate fail-closed job before finalization", () => {
 		const workflow = readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8");
-		const publish = workflow.indexOf("- name: Publish prepared version");
-		const gate = workflow.indexOf("- name: Verify npm registry readback");
-		const finalize = workflow.indexOf("finalize-github-release:");
-		assert.ok(publish >= 0 && gate > publish && finalize > gate, "registry gate must follow publish and precede finalization");
+		const releaseJob = workflow.match(/  release:[\s\S]*?(?=\n  [a-z-]+:)/)?.[0];
+		const readbackJob = workflow.match(/  verify-npm-readback:[\s\S]*?(?=\n  [a-z-]+:)/)?.[0];
 		const finalizeJob = workflow.match(/  finalize-github-release:[\s\S]*?(?=\n  [a-z-]+:)/)?.[0];
-		assert.ok(finalizeJob, "expected finalize-github-release job");
-		assert.match(finalizeJob, /needs: release/);
-		assert.match(finalizeJob, /needs\.release\.result == 'success'/);
-		assert.match(workflow.slice(gate, finalize), /node scripts\/verify-npm-publish\.mjs/);
+		assert.ok(releaseJob && readbackJob && finalizeJob, "expected release, readback, and finalize jobs");
+		assert.doesNotMatch(releaseJob, /- name: Verify npm registry readback/);
+		assert.match(readbackJob, /needs: release/);
+		assert.match(readbackJob, /node scripts\/verify-npm-publish\.mjs/);
+		const timeoutMinutes = Number(readbackJob.match(/timeout-minutes: (\d+)/)?.[1]);
+		const deadlineMs = Number(readbackJob.match(/NPM_PUBLISH_READBACK_DEADLINE_MS:.*?(\d+)/)?.[1]);
+		assert.equal(timeoutMinutes, 50);
+		assert.equal(deadlineMs, 2_700_000);
+		assert.ok(timeoutMinutes * 60_000 > deadlineMs, "job timeout must exceed the default readback deadline");
+		assert.match(finalizeJob, /needs: \[release, verify-npm-readback\]/);
+		assert.match(finalizeJob, /needs\.verify-npm-readback\.result == 'success'/);
 	});
 });
