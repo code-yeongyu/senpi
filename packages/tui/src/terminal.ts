@@ -8,6 +8,7 @@ import { observeProcessStderrWrites } from "./stderr-observer.ts";
 import { StdinBuffer } from "./stdin-buffer.ts";
 import { queryTmuxCursorPosition } from "./tmux-cursor-query.ts";
 import type { TmuxExecFile } from "./tmux-image-probe.ts";
+import { readTmuxReflow, type TmuxReflow } from "./tmux-reflow.ts";
 import { isWslSession } from "./wsl-session.ts";
 
 const TERMINAL_PROGRESS_KEEPALIVE_MS = 1000;
@@ -253,6 +254,7 @@ export interface Terminal {
 
 	/** Optional for virtual/custom terminals that cannot answer private DECXCPR. */
 	queryCursorPosition?(): Promise<CursorPosition | undefined>;
+	queryTmuxReflow?(): Promise<TmuxReflow | undefined> | undefined;
 	/** Observe external writes without changing their output policy. */
 	observeExternalWrites?(listener: () => void): () => void;
 
@@ -405,6 +407,11 @@ export class ProcessTerminal implements Terminal {
 
 	get kittyProtocolActive(): boolean {
 		return this._kittyProtocolActive;
+	}
+
+	queryTmuxReflow(): Promise<TmuxReflow | undefined> | undefined {
+		const pane = process.env.TMUX_PANE;
+		return pane && /^%\d+$/.test(pane) ? readTmuxReflow(pane) : undefined;
 	}
 
 	queryCursorPosition(): Promise<CursorPosition | undefined> {
