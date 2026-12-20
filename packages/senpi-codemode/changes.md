@@ -1,5 +1,23 @@
 # senpi-codemode fork changes
 
+## 2026-12-20 - Signal eval binding cleanup and observation invalidation
+
+### What changed
+
+- `packages/senpi-codemode/src/bridge/host-call-contract.ts` provides one-shot signals for cell, turn, kernel, context and session resources. `packages/senpi-codemode/src/tool/run-eval-cell.ts` reports kernel resets and cell outcomes. `packages/senpi-codemode/src/index.ts` forwards turn boundaries, stops, accepted compactions and session shutdown, including child sessions.
+
+### Why
+
+- A completed cell must not keep sending input or prematurely release the turn's handles. A compacted transcript may no longer contain the baseline for a delta.
+
+### Why an extension could not handle it
+
+- Only the eval runtime sees both the submitting cell and its actual kernel outcome, including after detachment.
+
+### Expected merge conflict zones
+
+- Session event handlers in `index.ts`, reset and result handling in `run-eval-cell.ts`, and binding scope construction in `host-call-contract.ts`.
+
 ## 2026-12-20 - Dispatch standalone bindings from JavaScript and Python
 
 ### What changed

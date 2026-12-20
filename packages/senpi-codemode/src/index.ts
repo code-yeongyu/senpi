@@ -237,9 +237,13 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		statusTicker.stop();
 		// Fail every saved handle closed before the kernels go: a late wait() must never reach a successor generation.
 		handles?.dispose();
-		await cells?.dispose();
-		activeContext = undefined;
-		await manager.dispose();
+		try {
+			await cells?.dispose();
+		} finally {
+			// Bare session disposal can invalidate the host before cells publish their last wake state.
+			activeContext = undefined;
+			await manager.dispose();
+		}
 	};
 	const startupExecuteTool = createExecuteTool(pi);
 	pi.registerTool(
