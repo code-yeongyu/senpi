@@ -45,3 +45,11 @@ jobs:
 
       - name: Every publish-set package is known to the npm registry
         run: node scripts/npm-registry.mjs
+
+      - name: Report runner and result
+        if: always()
+        shell: bash
+        env:
+          RESULT: ${{ job.status }}
+        run: |
+          printf '### %s\nRunner: %s / %s  \nResult: %s\n' "$GITHUB_JOB" "$RUNNER_OS" "$RUNNER_ARCH" "$RESULT" >> "$GITHUB_STEP_SUMMARY"

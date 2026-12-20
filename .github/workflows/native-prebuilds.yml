@@ -660,3 +660,11 @@ jobs:
             test "${BUILD_RESULT}" = success || { echo "::error::build did not succeed"; exit 1; }
           fi
           echo "ready=true" >> "${GITHUB_OUTPUT}"
+
+      - name: Report runner and result
+        if: always()
+        shell: bash
+        env:
+          RESULT: ${{ job.status }}
+        run: |
+          printf '### %s\nRunner: %s / %s  \nResult: %s\n' "$GITHUB_JOB" "$RUNNER_OS" "$RUNNER_ARCH" "$RESULT" >> "$GITHUB_STEP_SUMMARY"
