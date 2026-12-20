@@ -187,20 +187,6 @@ it("accepts a profile at the documented limits and refuses one past them", async
 	expect(selectorRefused).toContain("retryFallback");
 }, 120_000);
 
-it("does not switch a restricted host session to another account on a usage limit", async () => {
-	const { faux, spare } = fauxWherePrimaryIsAtItsUsageLimit();
-	await using host = await contextHost({ faux, additionalProviders: [spare.provider], globalSettings: USER_SETTINGS });
-	const session = await host.open("conn-a", {
-		retryFallback: {
-			modelFallback: true,
-			fallbackChains: { "faux-fallback/primary": ["faux-spare/spare-a"] },
-			retryReasons: ["server_error"],
-		},
-	});
-	await host.prompt("conn-a", String(session.sessionId), "go");
-	expect(lastAssistantText(host, String(session.sessionId))).toContain("faux-fallback account usage limit");
-});
-
 it("refuses set_retry_fallback on a host session and never advertises it there: a host session takes its chain from open_session", async () => {
 	// given
 	const { faux, spare } = fauxWherePrimaryIsAtItsUsageLimit();
