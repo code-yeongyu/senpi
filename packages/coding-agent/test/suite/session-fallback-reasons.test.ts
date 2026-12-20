@@ -16,6 +16,27 @@ it("rejects unknown fallback reasons instead of widening a session policy", () =
 	expect(sessionRetryFallbackError({ ...profile, retryReasons: ["anything"] })).toBeDefined();
 });
 
+// senpi#9078: promising a retry the session filter will reject strands a waiting client.
+it("reports a policy refusal as terminal under an outage-only session profile", async () => {
+	const harness = await createHarness({ models: [{ id: "faux-1" }, { id: "faux-2" }] });
+	try {
+		registerFallbackModels(harness, "other-faux", ["faux-2"]);
+		applyRetryFallbackProfile(harness.session.settingsManager, profile);
+		harness.setResponses([
+			fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: "Claude refused this request (reasoning_extraction)",
+			}),
+		]);
+		await harness.session.prompt("hello");
+		expect(harness.eventsOfType("agent_end")).toMatchObject([
+			{ willRetry: false, failure: { category: "policy_refusal" } },
+		]);
+	} finally {
+		harness.cleanup();
+	}
+});
+
 it.each([
 	["billing error: insufficient_quota", false],
 	["429 insufficient_quota", false],

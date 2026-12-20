@@ -6,14 +6,17 @@ import { SessionManager } from "../../../src/core/session-manager.ts";
 import { createHarness, getAssistantTexts, getMessageText, type Harness, type HarnessOptions } from "../harness.ts";
 
 // senpi#7989, LEAD acceptance: "one refused turn never blocks the next message in the same session."
-// A policy refusal never falls back and its turn leaves the model context of every later request (also when an
+// A terminal refusal leaves the model context of every later request (also when an
 // earlier engine recorded the file); every outage fallback ends with its turn unless a staying policy is opted into.
 const primary = "faux/faux-1";
 const fallback = "other-faux/faux-2";
+const switched = expect.stringMatching(/^user:\[model fallback\]/);
+const reverted = expect.stringMatching(/^user:\[model fallback ended\]/);
 
 const POLICY_REFUSALS = [
 	["a typed refusal stop", { errorMessage: "The model refused", stopDetails: { type: "refusal" as const } }],
 	["an untyped safeguards error", { errorMessage: "Cyber safeguards flagged this message. (invalid_request)" }],
+	["an SDK block", { errorMessage: "Claude refused this request (reasoning_extraction): blocked" }],
 ] as const;
 
 function failure(errorMessage: string) {
@@ -61,9 +64,37 @@ suite("senpi#7989 policy refusals and turn-scoped fallback", () => {
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 	});
 
+	// senpi#9078: only a terminal refusal excludes the input from later context.
 	for (const [label, refusal] of POLICY_REFUSALS) {
-		it(`one refused turn never blocks the next message in the same session (${label})`, async () => {
-			const harness = await harnessWithChain(undefined, 3);
+		it(`tries a different model immediately and keeps the recovered exchange (${label})`, async () => {
+			const harness = await harnessWithChain("cooldown-expiry", 3);
+			harnesses.push(harness);
+			harness.setResponses([
+				fauxAssistantMessage("discard partial", { stopReason: "error", ...refusal }),
+				fauxAssistantMessage("answer"),
+				fauxAssistantMessage("next"),
+			]);
+			await harness.session.prompt("question");
+			await harness.session.prompt("follow up");
+			expect(requests(harness)).toEqual([
+				{ model: "faux-1", messages: ["user:question"] },
+				{ model: "faux-2", messages: ["user:question", switched] },
+				{ model: "faux-1", messages: ["user:question", switched, "assistant:answer", reverted, "user:follow up"] },
+			]);
+			expect(harness.eventsOfType("auto_retry_start")).toMatchObject([{ delayMs: 0 }]);
+			expect(harness.eventsOfType("retry_fallback_applied")).toMatchObject([{ reason: "refusal" }]);
+			expect(
+				(await harness.sessionManager.buildSessionProjection()).messages
+					.filter((m) => m.role !== "custom")
+					.map(describe),
+			).toEqual(["user:question", "assistant:answer", "user:follow up", "assistant:next"]);
+		});
+
+		it(`one refused turn without a chain never blocks the next message (${label})`, async () => {
+			const harness = await createHarness({
+				models: [{ id: "faux-1" }, { id: "faux-2" }],
+				settings: { retry: { enabled: true, maxRetries: 3, fallbackChains: {} } },
+			});
 			harnesses.push(harness);
 			harness.setResponses([
 				fauxAssistantMessage("", { stopReason: "error", ...refusal }),
@@ -102,6 +133,27 @@ suite("senpi#7989 policy refusals and turn-scoped fallback", () => {
 			});
 		});
 	}
+
+	it.each(["Cyber safeguards flagged this message.", "400 invalid_request_error: unsupported option"])(
+		"does not wrap to a refused primary after exhaustion: %s (senpi#9078)",
+		async (lastError) => {
+			const harness = await harnessWithChain();
+			harnesses.push(harness);
+			harness.setResponses([
+				failure("Claude refused this request (reasoning_extraction): blocked"),
+				failure(lastError),
+				fauxAssistantMessage("next"),
+			]);
+			await harness.session.prompt("question");
+			expect(harness.eventsOfType("agent_end").at(-1)?.failure?.category).toBe("policy_refusal");
+			await harness.session.prompt("hello");
+			expect(requests(harness)).toEqual([
+				{ model: "faux-1", messages: ["user:question"] },
+				{ model: "faux-2", messages: ["user:question", switched] },
+				{ model: "faux-1", messages: [switched, reverted, "user:hello"] },
+			]);
+		},
+	);
 
 	it("recovers a session file an earlier engine left stuck on a refusal: same model, refused turns out of context", async () => {
 		const writer = await createHarness({ models: [{ id: "faux-1" }, { id: "faux-2" }], persistSession: true });
