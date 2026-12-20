@@ -42,7 +42,7 @@ const KITTY_SEQUENCE_PREFIX = "\x1b_G";
 const MAX_RENDER_WRITE_CHARS = 1024 * 1024;
 
 function writeBounded(terminal: Terminal, data: string): void {
-	for (let offset = 0; offset < data.length; offset += MAX_RENDER_WRITE_CHARS) {
+	for (let offset = 0; offset < data.length;) {
 		let end = Math.min(data.length, offset + MAX_RENDER_WRITE_CHARS);
 		if (
 			end < data.length &&
@@ -52,8 +52,8 @@ function writeBounded(terminal: Terminal, data: string): void {
 			data.charCodeAt(end) <= 0xdfff
 		)
 			end--;
-		if (end === offset) end++;
 		terminal.write(data.slice(offset, end));
+		offset = end;
 	}
 }
 
