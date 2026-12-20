@@ -6,4 +6,5 @@ export declare function verifyNeeds(
 	full: string,
 	heavy?: string,
 	eqCases?: string,
+	codingAgent?: string,
 ): string[];
