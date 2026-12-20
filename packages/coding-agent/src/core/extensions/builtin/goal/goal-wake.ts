@@ -1,4 +1,4 @@
-import type { HistoryReducer } from "../../../session-history-reduce.ts";
+import { foldAtLoad, type HistoryReducer } from "../../../session-history-reduce.ts";
 import type { ReadonlySessionManager, SessionEntry } from "../../../session-manager.ts";
 import type { DelayedContinuationKind } from "./monitor-continuation-types.ts";
 
@@ -60,6 +60,8 @@ const goalWakeModes: HistoryReducer<Map<string, GoalWakeMode>> = {
 		return modes;
 	},
 };
+
+foldAtLoad(goalWakeModes);
 
 export async function readGoalWakeMode(sessionManager: ReadonlySessionManager): Promise<GoalWakeMode> {
 	const sessionId = sessionManager.getSessionId();
