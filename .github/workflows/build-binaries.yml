@@ -47,6 +47,8 @@ jobs:
     uses: ./.github/workflows/native-prebuilds.yml
     with:
       ref: ${{ github.event.inputs.source_ref || github.event.inputs.tag || github.ref_name }}
+      macos_runner: ${{ github.event.inputs.macos_runner }}
+      windows_runner: ${{ github.event.inputs.windows_runner }}
 
   # Keep the public GitHub Release publication last. Binary assets are staged in
   # a draft release first; cleanup removes the draft if later publishing fails.

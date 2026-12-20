@@ -12,22 +12,22 @@ on:
         required: false
         type: string
         default: ''
+      macos_runner:
+        description: 'macOS runner a release picked for this run (empty: the SENPI_MACOS_RUNNER repository variable, else macos-latest); read on a release path only'
+        required: false
+        type: string
+        default: ''
+      windows_runner:
+        description: 'Windows runner a release picked for this run (empty: the SENPI_WINDOWS_RUNNER repository variable, else windows-latest); read on a release path only'
+        required: false
+        type: string
+        default: ''
     outputs:
       ready:
         description: "'true' when every target's prebuild was reused or built in this run (see job ready)"
         value: ${{ jobs.ready.outputs.ready }}
   workflow_dispatch:
     inputs:
-      macos_runner:
-        description: 'macOS runner for this run only (empty: the SENPI_MACOS_RUNNER repository variable, else macos-latest)'
-        required: false
-        type: string
-        default: ''
-      windows_runner:
-        description: 'Windows runner for this run only (empty: the SENPI_WINDOWS_RUNNER repository variable, else windows-latest)'
-        required: false
-        type: string
-        default: ''
       native_package_dir:
         description: 'Directory containing the native package Cargo.toml and package.json'
         required: false
@@ -92,10 +92,11 @@ jobs:
   # branch's, so a pull request (including a fork) can never write an entry a release on main reads.
   plan:
     name: Plan native prebuilds
-    # A reusable workflow inherits the caller's event and name. Only a release path (this repository's Release or Build
-    # Binaries calling this workflow, never on a pull request event) uses InstaBox; every other run, a fork or same-repository
-    # pull request, a push, a dispatch or anything unrecognised, uses GitHub-hosted Ubuntu (senpi#9084).
-    runs-on: ${{ github.repository == 'code-yeongyu/senpi' && github.event_name != 'pull_request' && (github.workflow == 'Release' || github.workflow == 'Build Binaries') && 'instabox-small' || 'ubuntu-latest' }}
+    # A reusable workflow sees its caller's github context. Only a release path uses InstaBox: a workflow_dispatch of
+    # this repository's publish-npm.yml or build-binaries.yml, or build-binaries.yml on a v* tag push, matched by the
+    # caller's workflow_ref and event. Every other run (any pull request, a push, a dispatch of this workflow, an
+    # unrecognised event) uses GitHub-hosted Ubuntu (senpi#9084).
+    runs-on: ${{ (github.repository == 'code-yeongyu/senpi' && (github.event_name == 'workflow_dispatch' && (startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/publish-npm.yml@') || startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@')) || github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@'))) && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 15
     defaults:
       run:
@@ -266,17 +267,16 @@ jobs:
     name: Build ${{ matrix.artifact }}
     needs: plan
     if: ${{ needs.plan.outputs.missing_count != '0' }}
-    # PRs only build Linux. A fork pull request's runner never depends on matrix data from its checkout: it is always
-    # GitHub-hosted Ubuntu. A release path (see plan) builds the Linux rows on InstaBox; every other run builds them on
-    # GitHub-hosted Ubuntu (senpi#9084). macOS and Windows rows keep their row's runner.
+    # PRs only build Linux. On a release path (see plan) the Linux rows build on InstaBox and macOS/Windows follow the
+    # SENPI_MACOS_RUNNER / SENPI_WINDOWS_RUNNER switch (or the runner the calling release passed in). Everything else resolves to one of
+    # the three GitHub-hosted labels: matrix data comes from the checkout, so it can never name another runner (senpi#9084).
     runs-on: >-
-      ${{ (github.event.pull_request.head.repo.full_name || github.repository) != github.repository && 'ubuntu-latest' ||
-          matrix.linux && github.repository == 'code-yeongyu/senpi' && github.event_name != 'pull_request' &&
-            (github.workflow == 'Release' || github.workflow == 'Build Binaries') && 'instabox-large' ||
-          matrix.linux && 'ubuntu-latest' ||
-          matrix.runner == 'macos-latest' && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) ||
-          matrix.runner == 'windows-latest' && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) ||
-          matrix.runner }}
+      ${{ matrix.linux && (github.repository == 'code-yeongyu/senpi' && (github.event_name == 'workflow_dispatch' && (startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/publish-npm.yml@') || startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@')) || github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@'))) && 'instabox-large' ||
+          matrix.runner == 'macos-latest' && (github.repository == 'code-yeongyu/senpi' && (github.event_name == 'workflow_dispatch' && (startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/publish-npm.yml@') || startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@')) || github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@'))) && (inputs.macos_runner || vars.SENPI_MACOS_RUNNER) ||
+          matrix.runner == 'windows-latest' && (github.repository == 'code-yeongyu/senpi' && (github.event_name == 'workflow_dispatch' && (startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/publish-npm.yml@') || startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@')) || github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@'))) && (inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) ||
+          !matrix.linux && matrix.runner == 'macos-latest' && 'macos-latest' ||
+          !matrix.linux && matrix.runner == 'windows-latest' && 'windows-latest' ||
+          'ubuntu-latest' }}
     continue-on-error: ${{ matrix.best_effort }}
     timeout-minutes: 75
     strategy:
@@ -556,7 +556,7 @@ jobs:
     # not built has no artifact and is skipped.
     if: ${{ !cancelled() && needs.plan.outputs.missing_count != '0' && needs.build.result != 'skipped' }}
     # Same release-path rule as plan (senpi#9084).
-    runs-on: ${{ github.repository == 'code-yeongyu/senpi' && github.event_name != 'pull_request' && (github.workflow == 'Release' || github.workflow == 'Build Binaries') && 'instabox-small' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.repository == 'code-yeongyu/senpi' && (github.event_name == 'workflow_dispatch' && (startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/publish-npm.yml@') || startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@')) || github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@'))) && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 15
     defaults:
       run:
@@ -638,7 +638,7 @@ jobs:
     needs: [plan, build]
     if: ${{ always() }}
     # Same release-path rule as plan (senpi#9084).
-    runs-on: ${{ github.repository == 'code-yeongyu/senpi' && github.event_name != 'pull_request' && (github.workflow == 'Release' || github.workflow == 'Build Binaries') && 'instabox-small' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.repository == 'code-yeongyu/senpi' && (github.event_name == 'workflow_dispatch' && (startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/publish-npm.yml@') || startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@')) || github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@'))) && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       ready: ${{ steps.result.outputs.ready }}
