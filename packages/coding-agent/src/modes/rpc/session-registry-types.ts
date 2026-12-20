@@ -238,6 +238,9 @@ export function frozenProfile(profile: RpcSessionLaunchProfile): Readonly<RpcSes
 			? {
 					retryFallback: Object.freeze({
 						modelFallback: profile.retryFallback.modelFallback,
+						...(profile.retryFallback.retryReasons
+							? { retryReasons: Object.freeze([...profile.retryFallback.retryReasons]) }
+							: {}),
 						fallbackChains: Object.freeze(
 							Object.fromEntries(
 								Object.entries(profile.retryFallback.fallbackChains).map(([key, entries]) => [
