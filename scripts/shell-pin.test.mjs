@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 const root = join(import.meta.dirname, '..');
 const script = join(root, 'scripts/shell-pin.mjs');
 const pinPath = join(root, 'native/shell/pin.json');
@@ -24,3 +25,14 @@ test('published artifacts require both arches and all overlay files', () => { co
 test('assert-checkout reports both expected and actual commits', () => { const dir = copyRepo(); const result = spawnSync(process.execPath, [script, '--assert-checkout', dir], { encoding: 'utf8' }); assert.equal(result.status, 1); assert.match(result.stderr, /checkout [0-9a-f]{40} does not match [0-9a-f]{40}/); });
 
 test('assert-checkout rejects a different commit', () => { const result = spawnSync(process.execPath, [script, '--assert-checkout', root], { encoding: 'utf8' }); assert.equal(result.status, 1); assert.match(result.stderr, /checkout .* does not match/); });
+
+test('pin CLI resolves the checkout path from a file URL with spaces and a native drive prefix', t => {
+	const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'shell pin '));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const cli = join(dir, 'scripts/shell-pin.mjs');
+	cpSync(script, cli);
+	cpSync(pinPath, join(dir, 'native/shell/pin.json'));
+	const pin = JSON.parse(readFileSync(pinPath));
+	const actual = execFileSync(process.execPath, [cli, '--build-target'], { encoding: 'utf8' });
+	assert.equal(actual.trim(), (pin.candidate ?? pin.published).commit);
+});

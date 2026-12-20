@@ -2,8 +2,9 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join, relative, resolve } from 'node:path';
-const root=resolve(new URL('..',import.meta.url).pathname); const pinPath=join(root,'native/shell/pin.json');
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const root=fileURLToPath(new URL('..', import.meta.url)); const pinPath=join(root,'native/shell/pin.json');
 const pin=JSON.parse(readFileSync(pinPath,'utf8')); const hex=/^[0-9a-f]{40}$/; const ver=/^\d+\.\d+\.\d+$/; const arches=['win32-x64','win32-arm64']; const files=['bash.exe','sh.exe','tools/timeout.exe'];
 function fail(message){console.error(message);process.exitCode=1;throw new Error(message)}
 function overlayDigest(){const dir=join(root,pin.overlay.dir); const rows=[]; function walk(d){for(const n of readdirSync(d).sort()){const p=join(d,n); if(statSync(p).isDirectory())walk(p); else rows.push(`${relative(root,p).replaceAll('\\','/')}\t${createHash('sha256').update(readFileSync(p)).digest('hex')}\n`)}} walk(dir); return createHash('sha256').update(rows.join('')).digest('hex')}
