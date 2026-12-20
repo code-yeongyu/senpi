@@ -55,7 +55,7 @@ describe("build-binaries.yml release recovery wiring (senpi#4173, senpi#6851)", 
 	it("the publish run's finalize-github-release runs after its release job, only for a Build Binaries publish-only run", () => {
 		const job = publishWorkflow.jobs["finalize-github-release"];
 		assert.equal(job.needs, "release");
-		assert.equal(bare(job.if), "always() && inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id != ''");
+		assert.equal(bare(job.if), "inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id != '' && needs.release.result == 'success'");
 		const step = finalizeStep(job);
 		assert.equal(step.env.BUILD_RUN_ID, "${{ inputs.build_run_id }}");
 		assert.equal(step.env.PUBLISH_RUN_ID, "${{ github.run_id }}");

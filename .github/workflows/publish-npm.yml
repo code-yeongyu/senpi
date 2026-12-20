@@ -390,6 +390,7 @@ jobs:
             scripts/release-ref-guard.mjs
             scripts/npm-registry.mjs
             scripts/registry-packages.mjs
+            scripts/verify-npm-publish.mjs
           sparse-checkout-cone-mode: false
 
       - name: Setup Node.js
@@ -418,6 +419,15 @@ jobs:
             ARGS+=(--dry-run)
           fi
           node scripts/publish-tarballs.mjs "${ARGS[@]}"
+
+      - name: Verify npm registry readback
+        if: inputs.publish-only == true && inputs.dry_run != true
+        env:
+          NPM_PUBLISH_VERSION: ${{ inputs.version }}
+          NPM_PUBLISH_TAG: latest
+          NPM_PUBLISH_READBACK_DEADLINE_MS: ${{ vars.NPM_PUBLISH_READBACK_DEADLINE_MS || '1200000' }}
+          NPM_PUBLISH_READBACK_POLL_INTERVAL_MS: ${{ vars.NPM_PUBLISH_READBACK_POLL_INTERVAL_MS || '10000' }}
+        run: node scripts/verify-npm-publish.mjs
 
       - name: Workflow summary
         if: always()
@@ -799,7 +809,7 @@ jobs:
   # otherwise Build Binaries' finalize-release job does that when they finish. It never gets id-token or the push token.
   finalize-github-release:
     needs: release
-    if: ${{ always() && inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id != '' }}
+    if: ${{ inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id != '' && needs.release.result == 'success' }}
     runs-on: instabox-small
     concurrency:
       group: release-finalize-v${{ inputs.version }}
