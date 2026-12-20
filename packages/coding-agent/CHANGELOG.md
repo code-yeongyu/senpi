@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.20-13] - 2026-12-20
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Showing a working tip no longer makes the first answer wait for the tip history file to be saved. ([#9255](https://github.com/code-yeongyu/senpi/pull/9255))
 
 ### Removed
 
