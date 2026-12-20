@@ -20,6 +20,7 @@ import { StaleExtensionContextError } from "../../src/core/extensions/stale-cont
 import type { Extension, ExtensionToolContext } from "../../src/core/extensions/types.ts";
 import { createRuntimeFixture } from "../suite/agent-session-runtime-support.ts";
 import { type CapturingPi, capturingPi, registeredTool, testContext, textContent } from "./fixtures/register-call.ts";
+import { sharingHttpFixture } from "./fixtures/sharing-http.ts";
 import {
 	awaitMcpConnected,
 	cleanupRoots,
@@ -126,6 +127,69 @@ it("refuses a reused project server to a peer from another project once the open
 	await expect(callProjectTool(stranger.pi, "elsewhere")).rejects.toThrow("the project is not trusted");
 });
 
+it("never re-keys a connection as a session released while its queued credential re-key waited", async () => {
+	const fixture = await sharingHttpFixture();
+	try {
+		setConfig(root, {
+			fx: {
+				type: "http",
+				url: fixture.url,
+				auth: "bearer",
+				bearerTokenEnv: "MCP_DEMO_ACCOUNT",
+				exposure: "search",
+				requestTimeoutMs: 2000,
+			},
+		});
+		const service = getMcpService();
+		const env = { MCP_DEMO_ACCOUNT: "account-a" };
+		const declarer = retirableContext(root.cwd);
+		const declarerPi = capturingPi();
+		await service.attachSession({ type: "session_start", reason: "startup" }, declarer.ctx, declarerPi, {
+			agentDir: root.agentDir,
+			env,
+		});
+		expect(await service.whenAttachSettled(WAIT_MS)).toBe("settled");
+		// A peer's attach holds the queue: it reads its session history, which waits for the gate.
+		const historyRead = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		const peerPi = capturingPi();
+		const history = {
+			getEntries: async () => {
+				historyRead.resolve();
+				await gate.promise;
+				return [];
+			},
+		};
+		const peerAttach = service.attachSession(
+			{ type: "session_start", reason: "new" },
+			{ cwd: root.cwd, isProjectTrusted: () => true, sessionManager: history },
+			peerPi,
+			{ agentDir: root.agentDir, env: { MCP_DEMO_ACCOUNT: "account-a" } },
+		);
+		await historyRead.promise;
+		// The declarer's account changes, so this reconnect queues a credential re-key behind the peer's attach.
+		env.MCP_DEMO_ACCOUNT = "account-b";
+		const reconnect = service.reconnectServer("fx");
+		// Both sessions go (/new), and the declarer retires before the queued re-key runs.
+		await service.releaseSession(declarerPi);
+		declarer.retire();
+		await service.releaseSession(peerPi);
+		gate.resolve();
+		await peerAttach;
+		const outcome = await reconnect.then(
+			() => "reconnected",
+			(error: unknown) => error,
+		);
+		expect(declarer.staleReads()).toBe(0);
+		expect(outcome).toBe("reconnected");
+		// With no live session the re-key waits for the next attach; the connection stays for it.
+		expect(service.getSnapshot().connectionCount).toBe(1);
+	} finally {
+		await getMcpService().dispose("quit");
+		await fixture.close();
+	}
+});
+
 function configureServer(extraArgs: readonly string[] = [], overrides: Record<string, unknown> = {}): void {
 	setConfig(root, {
 		fx: { ...stdioServer(["--tools", "1", ...extraArgs]), exposure: "direct", lifecycle: "eager", ...overrides },
@@ -229,16 +293,22 @@ async function attachPeer(cwd: string) {
 	return { ...peer, pi };
 }
 
-/** A session context whose trust getters throw once retired, as a retired extension generation's do. */
+/** A session context whose getters throw once retired, as a retired extension generation's do, counting each read. */
 function retirableContext(cwd: string) {
 	let retired = false;
 	let trusted = true;
+	let staleReads = 0;
 	const live = () => {
-		if (retired) throw new StaleExtensionContextError("retired session context");
+		if (!retired) return;
+		staleReads += 1;
+		throw new StaleExtensionContextError("retired session context");
 	};
 	return {
 		ctx: {
-			cwd,
+			get cwd() {
+				live();
+				return cwd;
+			},
 			isProjectTrusted: () => {
 				live();
 				return trusted;
@@ -254,6 +324,7 @@ function retirableContext(cwd: string) {
 		distrust: () => {
 			trusted = false;
 		},
+		staleReads: () => staleReads,
 	};
 }
 

@@ -494,10 +494,11 @@ export class McpService {
 	 * caller awaits it only when no sync of any kind is pending, because a hung attach must not hold a quit. It counts as
 	 * a pending sync like an attach, so a release that empties the service defers its dispose until the re-sync settles
 	 * instead of disposing under it. A credential change passes `rekey` and re-syncs the current config instead, so it
-	 * re-keys that connection and stops nothing; with no live session it syncs as `rekey.owner`, the connection's
-	 * declarer while one can act for it (an unbound attach's), and with none it leaves the re-key to the next attach.
+	 * re-keys that connection and stops nothing; with no live session it syncs as `rekey.owner()`, read when the queued
+	 * sync runs, so a session released while it waited never acts here: the connection's declarer while one can act for
+	 * it (an unbound attach's), and with none it leaves the re-key to the next attach.
 	 */
-	async #resyncToLiveSessions(rekey?: { readonly owner: McpConfigOwner | undefined }): Promise<void> {
+	async #resyncToLiveSessions(rekey?: { readonly owner: () => McpConfigOwner | undefined }): Promise<void> {
 		const awaited = this.#pendingSyncs === 0;
 		const settled = this.#queueSync(async () => {
 			if (this.#disposed) return;
@@ -506,7 +507,7 @@ export class McpService {
 			// for a reload still declares its servers in it until its next attach, which keeps them running.
 			const config =
 				rekey === undefined && latest !== undefined ? this.#effectiveConfig(latest.config) : this.#config;
-			const owner = latest ?? rekey?.owner;
+			const owner = latest ?? rekey?.owner();
 			if (config === null || owner === undefined) return;
 			// Compared by entry, not key: a connection re-created under its old key retires the offers made against it too.
 			const before = new Set(this.#connections.values());
@@ -1073,7 +1074,7 @@ export class McpService {
 			// may have replaced `#config` since, and an OAuth token refresh still has to reach this connection.
 			onCredentialsChanged: async () => {
 				if (this.#disposed || this.#entryForName(name) !== entry) return;
-				await this.#resyncToLiveSessions({ owner: declarer() });
+				await this.#resyncToLiveSessions({ owner: declarer });
 			},
 			session: plan.declarer.options,
 			admit:
