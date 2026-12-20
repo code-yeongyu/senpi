@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { Message, Tool, TranscriptContext } from "../src/types.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../src/utils/text.ts";
 import {
@@ -112,6 +112,20 @@ describe("system message replay", () => {
 		expect(declarationsEqual(executable, tool("a"))).toBe(true);
 		expect(declarationsEqual(tool("a"), tool("a", "changed"))).toBe(false);
 		expect(declarationsEqual(tool("a"), { ...tool("a"), constrainedSampling: false })).toBe(false);
+	});
+
+	test("memoizes declaration normalization within one reconciliation checkpoint", () => {
+		const tools = Array.from({ length: 100 }, (_, index) => tool(`tool-${index}`));
+		const stringify = vi.spyOn(JSON, "stringify");
+		const parse = vi.spyOn(JSON, "parse");
+		try {
+			expect(getToolStateChanges(tools, tools)).toEqual({ toolsAdded: [], toolsRemoved: [] });
+			expect(stringify.mock.calls.length).toBeLessThanOrEqual(tools.length);
+			expect(parse.mock.calls.length).toBeLessThanOrEqual(tools.length);
+		} finally {
+			stringify.mockRestore();
+			parse.mockRestore();
+		}
 	});
 
 	test("tool state changes treat changed definitions as removal plus addition", () => {

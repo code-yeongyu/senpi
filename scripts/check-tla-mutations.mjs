@@ -117,6 +117,9 @@ const faults = {
 		['  tail = "ready"', '  tail = loadFailed ? "rejected" : "ready"', "tailAcceptsNext", "finish"],
 		["work++", "", "barrierCoversTail", "admit"],
 	],
+	"tool-declaration-reconcile": [
+		["if (cached === 0) serializations++", "serializations++", "checkpointBound", "reverse"],
+	],
 	"bun-runtime-reexec": [
 		['  decideReexec()', '  stay("bun-not-found")', "eligibleNodeReexecs", "decide"],
 		['!trusted && bun !== "current"', 'bun !== "current"', "eligibleNodeReexecs", "decide"],
