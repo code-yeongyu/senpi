@@ -13,6 +13,7 @@ function verifyBuild(text) {
 		["windows-11-arm", "aarch64-pc-windows-msvc", "win32-arm64", "ARM64", "senpi-shell-win32-arm64"],
 	]);
 	const { steps } = build;
+	assert.match(steps.find(step => step.run?.includes("Enter-VsDevShell")).run, /TARGET.*aarch64.*arm64/s);
 	for (const item of [build, ...rows, ...steps]) {
 		assert.equal(item["continue-on-error"] ?? false, false, "both architectures must be required");
 	}
