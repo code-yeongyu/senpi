@@ -6,8 +6,7 @@ on:
     # publish.
     branches: [main, 'hotfix/v*']
   # Pull requests run this workflow through ci-pr.yml, whose `ci` job calls it, so the required check keeps its name
-  # `ci / Check and test` (senpi#7969). The event decides the set: a pull request runs the light checks, every other
-  # event the full set.
+  # `ci / Check and test` (senpi#7969). Workflow and scope changes exercise the same jobs as main.
   workflow_call:
   # Checkpoint run (senpi#7914): ci-checkpoint.yml dispatches this workflow on main every 30 minutes, in its own group
   # that main pushes never replace, so a stream of merges cannot keep every main commit from reaching a settled
@@ -56,21 +55,20 @@ env:
 # the switch.
 jobs:
   # Measured 2026-11-21 over 51 CI runs: tuned job caps are ceil(2 × runner-duration p95), with a 5-minute floor.
-  # Hosted macOS and Windows runners are scarce, so a pull request never runs the jobs that need one
-  # (scripts/ci-platform-scope.mjs, senpi#6834). A push to main always runs the full set, and auto-revert.yml opens a
+  # Ordinary PRs conserve macOS and Windows runners. CI changes must exercise the gates they change.
+  # A push to main always runs the full set, and auto-revert.yml opens a
   # revert of the culprit merge when that run is red (senpi#7969).
   platform-scope:
     name: Platform scope
+    needs: prompt-eq-scope
     runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
     outputs:
-      full: ${{ steps.classify.outputs.full }}
-      # A pull request runs the light checks only: the whole suite is the lane's own run before merge and the main push
-      # run after it (senpi#7904). The heavy Linux jobs below run on every other event, and on the catalog refresh pull
-      # requests (automation/* branches): those auto-merge with no lane run, so their PR CI must run the catalog tests.
-      heavy: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'automation/') }}
+      # Missing diff output must never select the light matrix.
+      full: ${{ steps.classify.outputs.full != 'false' || needs.prompt-eq-scope.outputs.full_ci != 'false' }}
+      heavy: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'automation/') || needs.prompt-eq-scope.outputs.full_ci != 'false' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -86,8 +84,7 @@ jobs:
         run: node scripts/ci-platform-scope.mjs classify --event "$EVENT_NAME"
 
   # Prompt-sensitive EQ cases (senpi#8311): a pull request that changes prompt text an EQ golden captures runs those
-  # cases in fused-equivalence even though the run is light. Kept out of platform-scope, which decides from the event
-  # alone. Every other event runs every case already, so it selects nothing.
+  # cases in fused-equivalence even when the run is light. Share the same diff with the matrix decision.
   prompt-eq-scope:
     name: Prompt EQ scope
     runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
@@ -96,6 +93,10 @@ jobs:
       contents: read
     outputs:
       cases: ${{ steps.select.outputs.cases }}
+      full_ci: ${{ steps.select.outputs.full_ci }}
+      # senpi#9070: "true" when the pull request changes a path under packages/coding-agent; the coding-agent shards
+      # and the workspace tests then run on the pull request instead of only on the main push after the merge.
+      coding_agent: ${{ steps.select.outputs.coding_agent }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -117,7 +118,7 @@ jobs:
             exit 0
           fi
           git rev-parse --verify --quiet 'HEAD^2' > /dev/null || { echo "::error::expected the pull request merge commit"; exit 1; }
-          git diff --no-renames --name-only HEAD^1 HEAD | node scripts/ci-prompt-eq-scope.mjs select
+          git diff --no-renames --name-only -z HEAD^1 HEAD | node scripts/ci-prompt-eq-scope.mjs select
 
   codemode-gate:
     name: codemode-gate
@@ -398,8 +399,8 @@ jobs:
   # building so that it contains only npm ci output, never generated files from a different revision.
   build-coding-agent:
     name: Build (coding-agent shards)
-    needs: platform-scope
-    if: needs.platform-scope.outputs.heavy == 'true'
+    needs: [platform-scope, prompt-eq-scope]
+    if: needs.platform-scope.outputs.heavy == 'true' || needs.prompt-eq-scope.outputs.coding_agent == 'true'
     runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
@@ -1910,6 +1911,7 @@ jobs:
         check,
         codemode-gate,
         codemode-tests,
+        build-coding-agent,
         test-coding-agent,
         fused-equivalence,
         macos-combined,
@@ -1964,7 +1966,7 @@ jobs:
         shell: bash
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-        run: node scripts/ci-platform-scope.mjs verify --full "${{ needs.platform-scope.outputs.full }}" --heavy "${{ needs.platform-scope.outputs.heavy }}" --eq-cases "${{ needs.prompt-eq-scope.outputs.cases }}"
+        run: node scripts/ci-platform-scope.mjs verify --full "${{ needs.platform-scope.outputs.full }}" --heavy "${{ needs.platform-scope.outputs.heavy }}" --eq-cases "${{ needs.prompt-eq-scope.outputs.cases }}" --coding-agent "${{ needs.prompt-eq-scope.outputs.coding_agent }}"
 
       # Default-branch caches are available to PR runs. Save only after all gates succeed, never from a PR.
       - name: Save verified coding-agent timings
