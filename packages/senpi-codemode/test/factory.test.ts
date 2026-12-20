@@ -36,6 +36,8 @@ describe("senpi-codemode extension factory", () => {
 			"turn_start",
 			"session_start",
 			"session_shutdown",
+			"turn_end",
+			"session_compact",
 			"session_stop",
 			"model_select",
 			"turn_start",

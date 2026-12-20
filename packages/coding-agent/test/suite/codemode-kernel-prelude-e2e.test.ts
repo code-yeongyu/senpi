@@ -7,6 +7,7 @@ import { fauxAssistantMessage, fauxToolCall, type JsonValue } from "@earendil-wo
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
+import { SessionManager } from "../../src/core/session-manager.ts";
 import { SettingsManager } from "../../src/core/settings-manager.ts";
 import type { EvalBindingScope, ExtensionFactory } from "../../src/index.ts";
 import { createHarness, getAssistantTexts, getMessageText, type Harness } from "./harness.ts";
@@ -35,7 +36,10 @@ const fixtureTool: ExtensionFactory = (pi) => {
 	});
 };
 
-async function createCodemodeHarness(extra: ExtensionFactory[] = []): Promise<Harness> {
+async function createCodemodeHarness(
+	extra: ExtensionFactory[] = [],
+	sessionManager?: SessionManager,
+): Promise<Harness> {
 	const tempDir = mkdtempSync(join(tmpdir(), "senpi-codemode-prelude-"));
 	const loader = new DefaultResourceLoader({
 		cwd: tempDir,
@@ -48,7 +52,11 @@ async function createCodemodeHarness(extra: ExtensionFactory[] = []): Promise<Ha
 		noContextFiles: true,
 	});
 	await loader.reload();
-	const harness = await createHarness({ resourceLoader: loader });
+	const harness = await createHarness({
+		resourceLoader: loader,
+		sessionManager,
+		settings: { compaction: { keepRecentTokens: 1 } },
+	});
 	await harness.session.bindExtensions({});
 	return {
 		...harness,
@@ -215,10 +223,14 @@ for value,name in [(1,"missing"),("large","hostProbe")]:
 				]);
 				expect(scopes[3].cellId !== scopes[0].cellId && scopes[3].scopeId !== scopes[0].scopeId).toBe(true);
 				expect(scopes[3].signal.aborted).toBe(false);
+				const cancellations: string[] = [];
+				const cell = scopes[3].lifecycle?.cell;
+				cell?.addEventListener("abort", () => cancellations.push(cell.reason));
 				cancel.abort();
 				expect(scopes[3].signal.aborted).toBe(true);
 				release.resolve();
 				expect(await pending).not.toContain("late-result");
+				expect(cancellations).toEqual(["interrupt"]);
 				// A second loop turn must reach the host as turn 1, not the initial or caller-supplied index.
 				const code = language === "js" ? "print((await hostProbe(91)).answer)" : 'print(hostProbe(91)["answer"])';
 				harness.setResponses([
@@ -234,6 +246,8 @@ for value,name in [(1,"missing"),("large","hostProbe")]:
 				const next = getAssistantTexts(harness).at(-1) ?? "";
 				expect(scopes[4]?.turnIndex).toBe(1);
 				expect(next).toContain("91");
+				expect(scopes[4].lifecycle?.turn.reason).toBe("turn_end");
+				expect(cancellations).toEqual(["interrupt"]);
 				expect(next).not.toContain("late-result");
 			} finally {
 				cancel.abort();
@@ -243,3 +257,134 @@ for value,name in [(1,"missing"),("large","hostProbe")]:
 		},
 	);
 }
+
+it("reuses a turn handle across kernels and returns full state when compaction drops the baseline", async () => {
+	const handles = new WeakMap<AbortSignal, number>();
+	const lifetimes: NonNullable<EvalBindingScope["lifecycle"]>[] = [];
+	let next = 0;
+	let baseline: AbortSignal | undefined;
+	let reject = true;
+	const harness = await createCodemodeHarness([
+		(api) => {
+			api.on("session_before_compact", async ({ preparation: { firstKeptEntryId, tokensBefore } }) =>
+				reject ? { cancel: true } : { compaction: { summary: "short summary", firstKeptEntryId, tokensBefore } },
+			);
+			api.registerEvalBinding({
+				name: "observeProbe",
+				documentation: "observeProbe() returns a fixture observation",
+				javascript: `globalThis.observeProbe = () => tool.__eval_binding__({name:"observeProbe", input:null})`,
+				python: `def observeProbe(): return tool["__eval_binding__"](name="observeProbe",input=None)`,
+				dispatch: async (_, { lifecycle }) => {
+					if (!lifecycle) throw new Error("missing lifecycle");
+					lifetimes.push(lifecycle);
+					if (!handles.has(lifecycle.turn)) handles.set(lifecycle.turn, ++next);
+					const mode = baseline && !baseline.aborted ? "delta" : "full-state";
+					baseline = lifecycle.context;
+					return `${mode}:${handles.get(lifecycle.turn)}`;
+				},
+			});
+		},
+	]);
+	const js = "print(await observeProbe())";
+	const run = async (code: string, reset = false) =>
+		getMessageText(await harness.session.executeTool("eval", { language: "js", code, reset, summary: "observe" }));
+	try {
+		const observe = () => fauxToolCall("eval", { language: "js", code: js, summary: "observe" });
+		harness.setResponses([
+			fauxAssistantMessage([observe(), observe()], { stopReason: "toolUse" }),
+			echoLastToolResult,
+		]);
+		await harness.session.prompt("observe twice");
+		const visible = () => harness.session.messages.some((m) => getMessageText(m).includes("full-state:1"));
+		expect(visible()).toBe(true);
+		expect(getAssistantTexts(harness).at(-1)).toContain("delta:1");
+		expect(lifetimes[0].cell.reason).toBe("cell_end");
+		expect(lifetimes[0].turn.reason).toBe("turn_end");
+		expect(await runJsCell(harness, js)).toContain("delta:2");
+		await expect(harness.session.compact()).rejects.toThrow(/compaction cancelled/i);
+		expect(await run(js)).toContain("delta:3");
+		reject = false;
+		await harness.session.compact();
+		expect(visible()).toBe(false);
+		expect(await run(js)).toContain("full-state:3");
+		if (hasPython)
+			expect(
+				getMessageText(
+					await harness.session.executeTool("eval", {
+						language: "py",
+						code: "print(observeProbe())",
+						summary: "observe",
+					}),
+				),
+			).toContain("delta:3");
+		await run(`${js}; throw new Error('fixture failure')`);
+		expect(lifetimes.at(-1)?.cell.reason).toBe("cell_error");
+		expect(await run(js, true)).toContain("delta:3");
+		expect(lifetimes[0].kernel.reason).toBe("reset");
+		expect(lifetimes.at(-1)?.kernel.aborted).toBe(false);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+it("releases a child session's lease once when shutdown races an outstanding call", async () => {
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const cancellations: string[] = [];
+	const leases: string[] = [];
+	const sessions: string[] = [];
+	const child = SessionManager.inMemory(process.cwd(), {
+		spawnedBy: { parentSessionId: "parent", rootSessionId: "parent", taskId: "task" },
+	});
+	const harness = await createCodemodeHarness(
+		[
+			(api) => {
+				api.registerEvalBinding({
+					name: "leaseProbe",
+					documentation: "leaseProbe() waits for release",
+					javascript: `globalThis.leaseProbe = () => tool.__eval_binding__({name:"leaseProbe", input:null})`,
+					python: `def leaseProbe(): return tool["__eval_binding__"](name="leaseProbe",input=None)`,
+					dispatch: async (_, { lifecycle }) => {
+						if (!lifecycle) throw new Error("missing lifecycle");
+						const { cell, turn, session } = lifecycle;
+						cell.addEventListener("abort", () => cancellations.push(cell.reason));
+						turn.addEventListener("abort", () => leases.push(turn.reason));
+						session.addEventListener("abort", () => sessions.push(session.reason));
+						entered.resolve();
+						await release.promise;
+						return "late-result";
+					},
+				});
+			},
+		],
+		child,
+	);
+	const caller = new AbortController();
+	const pending = harness.session
+		.executeTool(
+			"eval",
+			{ language: "js", code: "print(await leaseProbe())", summary: "hold lease" },
+			{ signal: caller.signal },
+		)
+		.then(getMessageText, String);
+	try {
+		await Promise.race([
+			entered.promise,
+			pending.then(() => {
+				throw new Error("missing child dispatch");
+			}),
+		]);
+		harness.session.dispose();
+		await harness.session.whenToolChildClosed();
+		caller.abort();
+		release.resolve();
+		expect(await pending).not.toContain("late-result");
+		expect(sessions).toEqual(["subagent_end"]);
+		expect(leases).toEqual(["subagent_end"]);
+		expect(cancellations).toEqual(["subagent_end"]);
+	} finally {
+		caller.abort();
+		release.resolve();
+		harness.cleanup();
+	}
+});
