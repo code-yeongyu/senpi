@@ -1,3 +1,22 @@
+## 2026-12-20 - Session-local eval binding registry
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` declares registration, metadata lookup and scoped dispatch. `packages/coding-agent/src/core/extensions/eval-bindings.ts` validates names and tracks owners, sharing the reserved helper check in `packages/coding-agent/src/core/extensions/kernel-prelude.ts`.
+- `packages/coding-agent/src/core/extensions/loader.ts` stages bindings until factory success and cancels dispatch on invalidation. `packages/coding-agent/src/core/extensions/runner.ts` selects the final owners.
+
+### Why
+
+- A standalone kernel global needs neither an executable tool nor a searchable schema. A failed or filtered extension must not publish a callback.
+
+### Why an extension could not handle it
+
+- Only the loader and runner know the committed factory set, session identity and retirement boundary shared by extensions.
+
+### Expected merge conflict zones
+
+- MEDIUM: tool registration in `types.ts` and `loader.ts`, runtime invalidation and the runner constructor. LOW: the reserved helper predicate in `kernel-prelude.ts` and the new registry.
+
 ## 2026-12-18 - Drop retired-runner stale-context handler reports (senpi#3149)
 
 ### What changed

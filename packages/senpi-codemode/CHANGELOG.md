@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2026.12.20-9] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+- Eval includes standalone binding documentation and JavaScript and Python bootstraps alongside active tool preludes.
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.20-7] - 2026-12-20
 
 ### Breaking Changes
