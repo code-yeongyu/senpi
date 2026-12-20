@@ -1,21 +1,3 @@
-## 2026-12-20 - TypeScript 7.1 toolchain refresh
-
-### What changed
-
-- `packages/coding-agent/package.json`: upgraded the workspace TypeScript devDependency from 7.0.2 to 7.1.2.
-
-### Why
-
-- Keep the CLI workspace aligned with the root TypeScript 7.1 compiler.
-
-### Why an extension could not handle it
-
-- Workspace dependency resolution occurs before runtime extensions load.
-
-### Expected merge conflict zones
-
-- MEDIUM: `packages/coding-agent/package.json` development dependency pins.
-
 ## 2026-12-20 - Include the subprocess watch in the socket examples (senpi#3529)
 
 ### What changed

@@ -1,21 +1,3 @@
-## 2026-12-20 - TypeScript 7.1 toolchain refresh
-
-### What changed
-
-- `packages/agent/package.json`: upgraded the workspace TypeScript devDependency from 7.0.2 to 7.1.2.
-
-### Why
-
-- Keep the agent workspace aligned with the root TypeScript 7.1 compiler.
-
-### Why an extension could not handle it
-
-- Workspace dependency resolution occurs before runtime extensions load.
-
-### Expected merge conflict zones
-
-- MEDIUM: `packages/agent/package.json` development dependency pins.
-
 ## 2026-12-19 - Align agent pins with Bun 1.5 (senpi#9020)
 
 ### What changed
