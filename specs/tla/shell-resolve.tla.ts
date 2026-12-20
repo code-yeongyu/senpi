@@ -1,0 +1,103 @@
+// Shell resolution on one machine, per caller. legacy() is senpi origin/main ad32ae6c40:
+// tool = packages/coding-agent/src/utils/shell.ts getShellConfig, harness = packages/agent/src/harness/env/nodejs.ts,
+// kernel = packages/senpi-codemode/src/extension/kernel-path-env.ts resolveKernelBash,
+// config = packages/coding-agent/src/core/resolve-config-command.ts executeCommandOnce.
+// next() adds the bundled shell. One setup step picks every fact about the machine, one resolve step runs both.
+type Caller = "tool" | "harness" | "kernel" | "config"
+type Platform = "win32" | "posix"
+type PathState = "unset" | "ok" | "missing"
+type Flag = "yes" | "no"
+type PathBash = "none" | "real" | "wsl"
+type Bundled = "absent" | "ok" | "corrupt"
+type Mode = "auto" | "bundled"
+
+let phase = 0
+let caller = "tool"
+let platform = "posix"
+let custom = "unset"
+let override = "unset"
+let gitBash = "no"
+let pathBash = "none"
+let bundled = "absent"
+let mode = "auto"
+let was = "pending"
+let now = "pending"
+
+// What each caller does when it has no shell: the tool and the harness report an error, the kernel names
+// nothing, a config command runs through the platform shell.
+function nothing() {
+  if (caller === "kernel") return "none"
+  if (caller === "config") return "platform"
+  return "error"
+}
+
+// The explicit path a caller honours: the kernel reads shellPath or else the override as one configured path,
+// the harness reads only shellPath, a config command reads only the override.
+function explicit() {
+  if (caller === "kernel") return custom !== "unset" ? custom : override
+  if (caller === "harness") return custom
+  if (caller === "config") return override
+  return custom !== "unset" ? custom : override
+}
+
+function explicitName() {
+  if (caller === "kernel") return "configured"
+  if (caller === "tool" && custom === "unset") return "override"
+  if (caller === "config") return "override"
+  return "custom"
+}
+
+function installed(withBundled: boolean) {
+  if (gitBash === "yes") return "git-bash"
+  if (pathBash === "real") return "path-bash"
+  if (pathBash === "wsl" && caller !== "kernel") return "wsl-bash"
+  if (withBundled && bundled === "ok") return "bundled"
+  return nothing()
+}
+
+function legacy() {
+  const path = explicit()
+  if (path === "ok") return explicitName()
+  if (path === "missing") return nothing()
+  if (platform === "posix") return caller === "kernel" ? "none" : caller === "config" ? "platform" : "system"
+  return installed(false)
+}
+
+function next() {
+  const path = explicit()
+  if (path === "ok") return explicitName()
+  if (path === "missing") return nothing()
+  if (platform === "posix") return caller === "kernel" ? "none" : caller === "config" ? "platform" : "system"
+  if (mode === "bundled") return bundled === "ok" ? "bundled" : "error"
+  return installed(caller !== "config")
+}
+
+export function setup(who: Caller, p: Platform, c: PathState, o: PathState, g: Flag, b: PathBash, e: Bundled, m: Mode) {
+  if (phase !== 0) return
+  caller = who; platform = p; custom = c; override = o; gitBash = g; pathBash = b; bundled = e; mode = m
+  phase = 1
+}
+
+export function resolve() {
+  if (phase !== 1) return
+  was = legacy()
+  now = next()
+  phase = 2
+}
+
+const done = () => phase === 2
+const broken = (answer: string) => answer === "error" || answer === "none"
+// A caller that gets a usable answer today gets the same one unless the user asked for the bundled shell.
+export const workingSetupsUnchanged = () => !done() || mode !== "auto" || broken(was) || now === was
+// A config command that runs through the platform shell today is never moved to bash on its own.
+export const configNeverMovesOnItsOwn = () => !done() || caller !== "config" || mode !== "auto" || now === was
+// The bundled shell is a Windows-only answer.
+export const bundledOnlyOnWindows = () => !done() || now !== "bundled" || platform === "win32"
+// A damaged or missing artifact never runs.
+export const onlyVerifiedArtifactRuns = () => !done() || now !== "bundled" || bundled === "ok"
+// An explicit path wins or fails the way it does today; it never falls through to another shell.
+export const explicitPathKeepsItsMeaning = () => !done() || explicit() === "unset" || now === was
+// Asking for the bundled shell gives it or an error for every caller; never a different shell, never silence.
+export const explicitModeIsHonest = () => !done() || mode !== "bundled" || explicit() !== "unset" || platform !== "win32" || now === (bundled === "ok" ? "bundled" : "error")
+// In auto mode the tool and the harness report an error only when the machine has no shell at all.
+export const errorOnlyWithoutAnyShell = () => !done() || mode !== "auto" || explicit() !== "unset" || now !== "error" || (platform === "win32" && gitBash === "no" && pathBash === "none" && bundled !== "ok")
