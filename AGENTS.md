@@ -38,7 +38,7 @@ Senpi is an extension-first coding-agent monorepo. Keep changes scoped, preserve
 | `packages/agent/` | Browser-safe agent loop plus optional Node harness |
 | `packages/coding-agent/` | `senpi` CLI, sessions, extensions, RPC, interactive mode |
 | `packages/tui/` | Differential terminal renderer and editor primitives |
-| `packages/protocol/`, `packages/server/`, `packages/client/` | Framed-CBOR wire protocol plus its server and client for remote sessions |
+| [packages/chord/](packages/chord/AGENTS.md), `packages/protocol/`, `packages/server/`, `packages/client/` | Chord composes facets and services. The server and client exchange service payloads through framed CBOR envelopes. |
 | `packages/telemetry/` | Vendor-neutral telemetry contracts and typed schema utilities |
 | `packages/realm-registry/` | Zero-dependency helper: one pinned, versioned registry per JavaScript realm for state several engine copies share |
 | `packages/session-backends/` | Session backend adapters; `sqlite-node/` Node sqlite session store |
@@ -66,7 +66,7 @@ Senpi is an extension-first coding-agent monorepo. Keep changes scoped, preserve
 | Change PTY behavior | `packages/pty/` and, for native behavior, `crates/senpi-pty/` |
 | Change model/provider runtime or docs | `packages/ai/src/{models.ts,auth,providers}`, `packages/coding-agent/docs/providers.md` |
 | Change compaction | mechanics in `packages/coding-agent/src/core/compaction/`; policy in `packages/coding-agent/src/core/extensions/builtin/compaction/` |
-| Change wire protocol or remote sessions | `packages/protocol/`, then consumers `packages/server/` and `packages/client/` |
+| Change wire protocol or remote sessions | Chord service payloads in `packages/chord/src/services/`; framing and envelopes in [packages/protocol/](packages/protocol/AGENTS.md); consumers in `packages/server/` and [packages/client/](packages/client/AGENTS.md) |
 | Change eval prompt/rendering | `packages/senpi-codemode/src/{prompt,tool,kernels}/` |
 | Audit changelogs or prepare a release | `.github/agent/commands/cl.md`, `scripts/release.mjs`, `scripts/release-packages.mjs` |
 
