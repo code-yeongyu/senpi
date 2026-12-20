@@ -50,6 +50,17 @@ const faults = {
 	"tui-lifecycle": [["raw = savedRaw", "raw = false", "shellRestored", "emergency"]],
 	"tui-frame": [["col = boundary < frameWidth ? boundary + 1 : frameWidth", "col = boundary + 1", "cupInBounds", "positionCursor"]],
 	"tui-history": [["if (transcript) nativeReplays++", "nativeReplays++", "historyOnce", "exit"]],
+	"watcher-reload": [
+		['if (owner !== "none") return', "", "slotMatchesLiveTask", "take"],
+		['if (owner === id) owner = "none"', 'owner = "none"', "slotMatchesLiveTask", "settle"],
+		["warnings++", "warnings++; return", "slotMatchesLiveTask", "timeout"],
+		["warnings++", "warnings++; active[id] = false", "startedTasksAccountedFor", "timeout"],
+		["warnings++", "", "logEachOverrun", "timeout"],
+		["if (closed) return", "", "closedNeverStarts", "take"],
+		["if (busy) deferred = true", "if (false) deferred = true", "busyNeverStarts", "take"],
+		["if (deferred) retryQueued = true", "", "preserveChange", "idle"],
+		['if (next === "c")', 'if (next === "c" && !retryQueued)', "retryFollowsC", "take"],
+	],
 	"socket-drain-handoff": [
 		["if (!closed && queuedA)", "if (!closed && queuedA && !queuedB)", "fifo", "resume"],
 		["bytes -= 2", "bytes--", "chargedOnlyWhileQueued", "resume"],

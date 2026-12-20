@@ -167,6 +167,15 @@
       "description": "Preserve pinned viewport and selection sources through reflow; replay history only on transcript exit"
     },
     {
+      "id": "watcher-reload",
+      "spec": "specs/tla/watcher-reload.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/config-reload/reload-queue.ts",
+        "packages/coding-agent/src/core/extensions/builtin/config-reload/index.ts"
+      ],
+      "description": "Watcher slot ownership across reload timeouts, late settlement, busy deferral and shutdown"
+    },
+    {
       "id": "socket-drain-handoff",
       "spec": "specs/tla/socket-drain-handoff.tla.ts",
       "watch": [
