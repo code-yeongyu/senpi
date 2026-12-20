@@ -101,11 +101,12 @@
         "packages/coding-agent/src/core/agent-session.ts",
         "packages/coding-agent/src/core/lifecycle-session-binding.ts",
         "packages/coding-agent/src/core/retry-fallback/controller.ts",
+        "packages/coding-agent/src/core/retry-wait.ts",
         "packages/coding-agent/src/core/session-lifecycle-reducer.ts",
         "packages/coding-agent/src/core/session-lifecycle.ts",
         "packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness.ts"
       ],
-      "description": "Retry prediction expires at idle after threshold compaction and fallback selection"
+      "description": "Retry waits end on dispatch or rejection, and predictions expire at idle after threshold compaction and fallback selection"
     },
     {
       "id": "shell-resolve",
