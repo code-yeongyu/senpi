@@ -8683,6 +8683,14 @@
 			],
 			"reason": "The extension creates a binding session and the first kernel shares its dispatch contract. The contract uses node:buffer to count JSON bytes and decode images. Five tests cover stale scopes, disconnects, the deadline and invalid or oversized images.",
 			"changes": []
+		},
+		"senpi#9193": {
+			"additions": [
+				"legacyContracts/test/eval-prelude-contribution.test.ts/kernel prelude contribution in the js kernel omits standalone bindings without dispatch and never registers a substitute tool",
+				"legacyContracts/test/eval-prelude-contribution.test.ts/kernel prelude contribution in the py kernel omits standalone bindings without dispatch and never registers a substitute tool"
+			],
+			"reason": "The JavaScript and Python kernels omit standalone bindings and their documentation when the host cannot dispatch them. Neither registers a substitute tool.",
+			"changes": []
 		}
 	}
 }
