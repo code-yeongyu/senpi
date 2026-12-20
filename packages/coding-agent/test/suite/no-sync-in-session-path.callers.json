@@ -1836,6 +1836,7 @@
 		"src/core/settings-manager.ts fromStorage <- src/core/settings-manager.ts inMemory": 1,
 		"src/core/settings-manager.ts getInstructionScope <- src/core/agent-session.ts getInstructionScope": 1,
 		"src/core/settings-manager.ts getOrCreateDeviceId <- src/modes/rpc/connection-handler.ts getDeviceId": 1,
+		"src/core/settings-manager.ts getOrCreateDeviceId <- src/core/model-runtime.ts getDeviceId": 1,
 		"src/core/settings-manager.ts getProjectTrustBasis <- src/modes/rpc/project-workspace-commands.ts readProjectTrust": 1,
 		"src/core/settings-manager.ts getProjectTrustBasis <- src/modes/rpc/project-write-gate.ts writableWithoutDecision": 1,
 		"src/core/settings-manager.ts getProjectTrustBasis <- src/modes/rpc/rpc-session-state.ts buildRpcSessionState": 1,
