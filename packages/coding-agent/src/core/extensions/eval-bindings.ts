@@ -12,6 +12,22 @@ export interface EvalBindingScope {
 	readonly turnIndex: number;
 	readonly scopeId: string;
 	readonly signal: AbortSignal;
+	/**
+	 * Host-owned resource keys, stable until aborted. Older hosts may omit these.
+	 * Subscribe once per resource, not per call. Use signal above for in-flight calls.
+	 */
+	readonly lifecycle?: {
+		/** Cancel leftover input on cell_end, cell_error, interrupt or enclosing turn/session end. */
+		readonly cell: AbortSignal;
+		/** Share handles and release leases once at turn_end, interrupt or session shutdown. */
+		readonly turn: AbortSignal;
+		/** Invalidated on reset of this language's kernel. */
+		readonly kernel: AbortSignal;
+		/** Discard observation baselines on compaction, even within a turn. */
+		readonly context: AbortSignal;
+		/** Ends with session_end or subagent_end. */
+		readonly session: AbortSignal;
+	};
 }
 
 export interface EvalBindingInfo extends Omit<KernelPreludeContribution, "exports"> {

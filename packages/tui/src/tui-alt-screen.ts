@@ -394,6 +394,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			term.startsWith("screen")
 				? ENABLE_BUTTON_MOTION_MOUSE
 				: ENABLE_ALL_MOTION_MOUSE;
+		const disableMouse =
+			mouseSequence === ENABLE_ALL_MOTION_MOUSE ? DISABLE_MOUSE : DISABLE_MOUSE.replace("\x1b[?1003l", "");
+		this.exitScreen = { mouse: this.mouseEnabled ? disableMouse : "", leave: EXIT_ALT_SCREEN };
 		this.terminal.write(
 			`${ENTER_ALT_SCREEN}${DISABLE_AUTOWRAP}${this.mouseEnabled ? mouseSequence : ""}\x1b[2J\x1b[H\x1b[?25l`,
 		);
@@ -411,6 +414,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.terminal.write(
 			`${BEGIN_SYNCHRONIZED_OUTPUT}${this.deleteAltScreenKittyImages()}${this.mouseEnabled ? DISABLE_MOUSE : ""}${ENABLE_AUTOWRAP}${END_SYNCHRONIZED_OUTPUT}`,
 		);
+		if (this.exitScreen) this.exitScreen.mouse = "";
 		this.uploadedKittyImages.clear();
 	}
 
@@ -1756,7 +1760,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		// Anything written above moved the cursor; with nothing written it is still where the last frame put it.
 		const wroteCells = buffer.length > 0;
 		if (cursorPos) {
-			const position = `\x1b[${cursorPos.row + 1};${Math.min(width, cursorPos.col) + 1}H`;
+			const position = `\x1b[${cursorPos.row + 1};${Math.min(width - 1, cursorPos.col) + 1}H`;
 			if (wroteCells || this.#cursorPosition !== position) buffer += position;
 			this.#cursorPosition = position;
 		} else if (wroteCells) {

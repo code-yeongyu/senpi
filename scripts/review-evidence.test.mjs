@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -93,4 +93,58 @@ test("push checks refill two slots without reordering or losing results", async 
     await results,
     statuses.map((status, index) => ({ index, status })),
   );
+});
+
+// A second match prevents the all-model fallback from hiding a missing owner.
+function reviewOwners(paths) {
+  const cwd = mkdtempSync(join(tmpdir(), "review-owners-"));
+  const git = (...args) => execFileSync("git", args, { cwd });
+  const commit = () =>
+    git(
+      "-c", "user.name=Fixture", "-c", "user.email=test@example.org",
+      "commit", "--no-gpg-sign", "--allow-empty", "-qm", "fixture",
+    );
+  try {
+    git("init", "-q");
+    commit();
+    for (const path of ["packages/coding-agent/src/core/compaction/overflow-retry.ts", ...paths]) {
+      const file = join(cwd, path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "changed");
+    }
+    git("add", ".");
+    commit();
+    const manifest = new URL("../specs/tla/manifest.json", import.meta.url);
+    const { models } = JSON.parse(readFileSync(manifest, "utf8"));
+    const { report } = review(models, "--cwd", cwd, "--base", "HEAD^", "--head", "HEAD");
+    assert.equal(report.tla.scope, "changed");
+    return Object.fromEntries(
+      report.tla.models.filter((model) => model.drift).map((model) => [model.id, model.matchedFiles]),
+    );
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+// #9160: park/resume and file checkpoints are part of restore, not just registry changes.
+test("mixed changes select monitor restore for every park and checkpoint owner", () => {
+  const paths = ["extension-state", "extension", "monitor-file-watch", "terminal-manifest"].map(
+    (name) => `packages/coding-agent/src/core/extensions/builtin/terminal/${name}.ts`,
+  );
+  assert.deepEqual(reviewOwners(paths), {
+    "prune-prefix": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],
+    "monitor-restore-combined": paths,
+  });
+});
+
+// #9161: replacing the transport affects reconnect even when catalog checks also run.
+test("mixed changes select MCP reconnect for service, lease and startup owners", () => {
+  const paths = ["service", "shared-lease", "startup-race"].map(
+    (name) => `packages/coding-agent/src/core/extensions/builtin/mcp/${name}.ts`,
+  );
+  assert.deepEqual(reviewOwners(paths), {
+    "prune-prefix": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],
+    "mcp-reconnect-combined": paths,
+    "mcp-catalog-combined": [paths[0], paths[2]],
+  });
 });
