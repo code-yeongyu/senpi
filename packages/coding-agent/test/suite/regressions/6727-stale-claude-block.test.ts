@@ -73,6 +73,18 @@ describe("person-started stale Claude block rechecks (senpi#6727)", () => {
 		expect(attempts).toEqual(["unreadable-free"]);
 	});
 
+	it("rechecks an account when the only newer reading is for Fable (#9060)", async () => {
+		subscriptionLimits.report("anthropic-subscription", "only-model", {
+			windows: [
+				{ id: "claude:7d_fable", label: "7d fable", usedPercent: 100, resetsAt: new Date(RESET).toISOString() },
+			],
+			reportedAt: new Date(NOW),
+		});
+		const { harness, attempts } = await setup([blocked("only-model")]);
+		await harness.session.prompt("try now");
+		expect(attempts).toEqual(["only-model"]);
+	});
+
 	it("reblocks a spent account with its fresh reset and grants only the next person's turn another check", async () => {
 		const { harness, attempts } = await setup(
 			[blocked("still-spent")],
