@@ -14,7 +14,9 @@
     {
       "id": "prune-prefix",
       "spec": "specs/tla/prune-prefix.tla.ts",
-      "watch": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],
+      "watch": [
+        "packages/coding-agent/src/core/compaction/overflow-retry.ts"
+      ],
       "description": "Minimal prefix removal preserves the latest request even below its cost"
     },
     {
@@ -251,6 +253,18 @@
         "packages/agent/src/agent-loop.ts"
       ],
       "description": "One reconciliation checkpoint fingerprints each tool declaration once and reuses it in both comparison directions"
+    },
+    {
+      "id": "tui-control-retirement",
+      "spec": "specs/tla/tui-control-retirement.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/session-control-actions.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-host.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-lifecycle.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-endpoint.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-attach.ts"
+      ],
+      "description": "Record subscription ownership across control endpoint replacement, late registration and failed teardown"
     }
   ]
 }
