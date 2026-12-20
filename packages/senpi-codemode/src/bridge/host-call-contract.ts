@@ -18,7 +18,7 @@ export interface BindingCell {
 	readonly token: string;
 }
 
-export class HostCallContractError extends Error {
+class HostCallContractError extends Error {
 	readonly code:
 		| "host_call_unknown"
 		| "host_call_stale_scope"

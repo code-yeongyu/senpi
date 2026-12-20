@@ -8669,6 +8669,20 @@
 			],
 			"reason": "Run a real compiled host with and without a user Bun. The process kernel runs a cell without leaking the Bun launch flag into the cell or its child.",
 			"changes": []
+		},
+		"senpi#9093": {
+			"additions": [
+				"imports/extension/node:buffer",
+				"imports/extension/packages/senpi-codemode/src/bridge/host-call-contract.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/bridge/host-call-contract.ts",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime rejects another cell's token, a repeated turn index and a replaced session before dispatch",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime stops waiting for an uncooperative binding when the transport closes",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime limits binding time independently of the input",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime rejects invalid or oversized image 0",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime rejects invalid or oversized image 1"
+			],
+			"reason": "The extension creates a binding session and the first kernel shares its dispatch contract. The contract uses node:buffer to count JSON bytes and decode images. Five tests cover stale scopes, disconnects, the deadline and invalid or oversized images.",
+			"changes": []
 		}
 	}
 }
