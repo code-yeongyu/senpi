@@ -31,6 +31,14 @@ const faults = {
 		["replySeen = true", "replySeen = true; pending = true", "singleSettlement", "reply"],
 		["if (pending) settle()", "if (pending && expired) settle()", "pendingUntilTerminal", "exit"],
 	],
+	"streaming-reveal": [
+		["shown = paced < preview ? preview : paced", "shown = paced", "firstAnswer", "begin"],
+		["target(shared ? 0 : units)", "if (!shared) target(units)", "firstAnswer", "append"],
+		['if (phase !== "streaming") shown = total', "shown = total", "boundedPreview", "append"],
+		['if (!timer || buffer === "waiting") return', "if (!timer) return", "reserveHeld", "tick"],
+		["timer = paced < total", "timer = shown < total", "timerTracksBacklog", "append"],
+		['if (boundary === "end") syncTrailingText()', 'if (boundary === "end") return', "completeAtBoundary", "flush"],
+	],
 	"bun-runtime-reexec": [
 		['  decideReexec()', '  stay("bun-not-found")', "eligibleNodeReexecs", "decide"],
 		['!trusted && bun !== "current"', 'bun !== "current"', "eligibleNodeReexecs", "decide"],

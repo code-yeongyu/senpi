@@ -35,3 +35,4 @@ The checks establish that specific faults are observable, not that all invariant
 | `tui-lifecycle` | At most two acquisitions of a writable terminal. Release to the shell, suspend or exit. | Disable raw mode even when it was already set. |
 | `tui-frame` | Two rows with optional synchronization. A frame can be superseded, committed or stopped. | Address one column past the end of a frame. |
 | `tui-history` | One visible row, two selectable sources and one pending copy. Transcript exit replays history once. | Replay history on every exit. |
+| `streaming-reveal` | One append-only head at a time, up to four visible graphemes, with optional leading space, hidden or visible thinking. A tick grants one unit, not wall time. Stop and restart, or flush on a tool, smoothing off or message end. | Drop the preview, miss a shared update, overwrite the paced head, spend the reserve early, stop the timer on preview or skip the final paint. |
