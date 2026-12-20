@@ -7,7 +7,17 @@ import { pathToFileURL } from "node:url";
 // #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
 const faults = {
 	"prune-prefix": [["cut < 3", "cut < 4", "keepRequest", "advance"]],
-	"queue-admission": [["deliveries++", "deliveries += 2", "neverDuplicateDispatch", "dispatch"]],
+	"queue-admission": [
+		["deliveries++", "deliveries += 2", "neverDuplicateDispatch", "dispatch"],
+		["deliveries++", "", "dispatchConsumesInput", "dispatch"],
+		["settlements === 0 || !released", "!released", "keptInputGetsOwnTurn", "releaseKeptInput"],
+		["settlements === 0 || !released", "settlements === 0", "keptInputGetsOwnTurn", "admit"],
+		["admissionHeld = true", "admissionHeld = false", "heldUntilRelease", "admit"],
+		['automatic = "parked"', "", "automaticStaysHeld", "releaseKeptInput"],
+		['if (input !== "withdrawn")', "if (true)", "withdrawalWins", "releaseKeptInput"],
+		["released = true", "released = true; return", "keptInputStarts", "releaseKeptInput"],
+		["admissionHeld = true", "admissionHeld = true; return", "keptInputStarts", "admit"],
+	],
 	"eval-transfer-combined": [['x = "interrupted"', 'x = "queued"', "noReplay", "death"]],
 	"monitor-restore-combined": [["pausedA = userMute", "pausedA = false", "firstSnapshotIsAccurate", "registerA"]],
 	"mcp-reconnect-combined": [["attempts === 5", "attempts === 6", "breakerBound", "automatic"]],

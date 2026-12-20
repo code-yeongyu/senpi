@@ -160,3 +160,12 @@ test("mixed changes select lifecycle retry without losing queue admission", () =
     "lifecycle-retry": paths,
   });
 });
+
+// #9222: both RPC Stop paths reserve and release the person's queued input.
+test("mixed changes select queue admission for RPC Stop", () => {
+  const rpc = "packages/coding-agent/src/modes/rpc/connection-handler.ts";
+  assert.deepEqual(reviewOwners([rpc]), {
+    "prune-prefix": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],
+    "queue-admission": [rpc],
+  });
+});

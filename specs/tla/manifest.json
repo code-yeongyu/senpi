@@ -13,6 +13,7 @@
       "watch": [
         "packages/coding-agent/src/core/agent-session.ts",
         "packages/coding-agent/src/core/stop-kept-person-input.ts",
+        "packages/coding-agent/src/modes/rpc/connection-handler.ts",
         "packages/coding-agent/src/core/extensions/builtin/goal/**/*.ts"
       ],
       "description": "Retry cancellation, stop and kept-input admission without duplicate dispatch"
