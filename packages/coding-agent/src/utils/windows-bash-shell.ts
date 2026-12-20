@@ -12,15 +12,11 @@ export function getBashShellConfig(shell: string): ShellConfig {
 		: { shell, args: ["-c"], kind: "bash" };
 }
 
-export function resolveWindowsBashShell({
-	env,
-	exists,
-	findOnPath,
-}: {
-	env: NodeJS.ProcessEnv;
-	exists: (path: string) => boolean;
-	findOnPath: (name: string) => string | null;
-}): ShellConfig {
+export function resolveWindowsBashShell(
+	env: NodeJS.ProcessEnv,
+	exists: (path: string) => boolean,
+	findOnPath: (name: string) => string | null,
+): ShellConfig {
 	const paths = gitBashCandidates(env);
 	for (const path of paths) {
 		if (exists(path)) {
