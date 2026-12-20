@@ -65,7 +65,7 @@ fn run_with_deadline(options: Options) -> i32 {
         if job.is_null() { let _ = child.kill(); return 125; }
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION { BasicLimitInformation: std::mem::zeroed(), IoInfo: std::mem::zeroed(), ProcessMemoryLimit: 0, JobMemoryLimit: 0, PeakProcessMemoryUsed: 0, PeakJobMemoryUsed: 0 };
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let configured = SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&info as *const _).cast(), std::mem::size_of_val(&info) as u32);
+        let configured = SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), std::mem::size_of_val(&info) as u32);
         let assigned = AssignProcessToJobObject(job, child.as_raw_handle() as _);
         if configured == 0 || assigned == 0 { let _ = child.kill(); let _ = CloseHandle(job); return 125; }
         let (sender, receiver) = mpsc::channel();
