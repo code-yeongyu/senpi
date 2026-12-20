@@ -1,0 +1,92 @@
+import { dirname, join } from "node:path";
+
+export const WINDOWS_SHELL_MODE_ENV = "SENPI_WINDOWS_SHELL";
+export function readWindowsShellMode(env: NodeJS.ProcessEnv): "auto" | "bundled" {
+	const mode = env[WINDOWS_SHELL_MODE_ENV];
+	if (!mode || mode === "auto") return "auto";
+	if (mode === "bundled") return mode;
+	throw new Error(`${WINDOWS_SHELL_MODE_ENV} must be auto or bundled`);
+}
+
+export function gitBashCandidates(env: NodeJS.ProcessEnv): string[] {
+	const paths: string[] = [];
+	for (const root of [env.ProgramFiles, env["ProgramFiles(x86)"]]) {
+		if (root) paths.push(`${root}\\Git\\bin\\bash.exe`);
+	}
+	return paths;
+}
+
+type Host = "win32-x64" | "win32-arm64";
+export function bundledShellHost(platform: string, arch: string): Host | undefined {
+	if (platform !== "win32" || (arch !== "x64" && arch !== "arm64")) return undefined;
+	return `win32-${arch}`;
+}
+
+const executables = ["bash.exe", "sh.exe", "tools/timeout.exe"] as const;
+type Files = Record<(typeof executables)[number], { size: number; sha256?: string }>;
+interface Options {
+	platform: string;
+	arch: string;
+	execPath: string;
+	packageDir?: (name: string) => string | undefined;
+	readText: (path: string) => string | undefined;
+	/** Return stat.size for existing paths (including directories), undefined for missing paths. */
+	fileSize: (path: string) => number | undefined;
+	expected?: { version: string; artifacts: Partial<Record<Host, { files: Files }>> };
+}
+type Failure = { kind: "missing"; searched: string[] } | { kind: "invalid"; dir: string; reason: string };
+type Manifest = { target: Host; files: Files };
+type Result = Failure | { kind: "found"; dir: string; bash: string; sh: string; manifest: Manifest };
+
+function inspect(dir: string, host: Host, { readText, fileSize, expected }: Options): Result {
+	const invalid = (reason: string): Failure => ({ kind: "invalid", dir, reason });
+	let manifest: Manifest;
+	try {
+		manifest = JSON.parse(readText(join(dir, "manifest.json")) ?? "");
+	} catch {
+		return invalid("Missing, unreadable or malformed manifest.json");
+	}
+	if (manifest?.target !== host) return invalid(`manifest.json target ${manifest?.target} does not match ${host}`);
+	for (const name of executables) {
+		const actual = fileSize(join(dir, name));
+		if (actual === undefined) return invalid(`Missing ${name}`);
+		const recorded = manifest.files?.[name]?.size;
+		if (actual !== recorded) return invalid(`${name}: ${actual} bytes, manifest.json expects ${recorded}`);
+		const pinned = expected?.artifacts[host]?.files[name]?.size;
+		if (expected && actual !== pinned)
+			return invalid(`${name}: ${actual} bytes, pin ${expected.version} expects ${pinned}`);
+	}
+	return { kind: "found", dir, bash: join(dir, "bash.exe"), sh: join(dir, "sh.exe"), manifest };
+}
+
+export function locateBundledShell(options: Options): Result {
+	const host = bundledShellHost(options.platform, options.arch);
+	if (!host) return { kind: "missing", searched: [] };
+	const beside = join(dirname(options.execPath), "native", "shell", host);
+	if (options.fileSize(beside) !== undefined) return inspect(beside, host, options);
+	const name = `@code-yeongyu/senpi-shell-${host}`;
+	const pkg = options.packageDir?.(name);
+	if (pkg && options.fileSize(pkg) !== undefined) return inspect(pkg, host, options);
+	return { kind: "missing", searched: [beside, pkg ?? name] };
+}
+
+export function noBashShellMessage({
+	gitBashSearched,
+	bundled,
+}: {
+	gitBashSearched: readonly string[];
+	bundled: Failure;
+}): string {
+	const detail =
+		bundled.kind === "missing"
+			? `missing (searched ${bundled.searched.join(", ")}; omitting optional dependencies leaves it out)`
+			: `invalid at ${bundled.dir}: ${bundled.reason}`;
+	return (
+		`No bash shell found. Options:\n` +
+		`  1. Install Git for Windows: https://git-scm.com/download/win\n` +
+		`  2. Add your bash to PATH (Cygwin, MSYS2, etc.)\n` +
+		"  3. Set shellPath in settings.json\n\n" +
+		`Searched Git Bash in:\n${gitBashSearched.map((p) => `  ${p}`).join("\n")}\n` +
+		`Bundled shell ${detail}; reinstall with optional dependencies to restore it.`
+	);
+}
