@@ -121,6 +121,8 @@ describe("RPC method classes (senpi#4319)", () => {
 		expect({
 			new_session: classifyRpcMethod({ type: "new_session" }),
 			list_sessions: classifyRpcMethod({ type: "list_sessions" }),
+			// senpi#3529: a process identity is not an ordinary observing read.
+			list_session_spawns: classifyRpcMethod({ type: "list_session_spawns", sessionId: "s", watch: true }),
 			open_session: classifyRpcMethod({ type: "open_session", sessionId: "s" }),
 			get_state: classifyRpcMethod({ type: "get_state" }),
 			get_effect_status: classifyRpcMethod({ type: "get_effect_status", sessionId: "s", effectId: "e" }),
@@ -130,6 +132,7 @@ describe("RPC method classes (senpi#4319)", () => {
 		}).toEqual({
 			new_session: "thread",
 			list_sessions: "observe",
+			list_session_spawns: "device_admin",
 			open_session: "thread",
 			get_state: "observe",
 			get_effect_status: "observe",

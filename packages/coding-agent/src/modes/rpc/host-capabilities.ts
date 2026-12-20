@@ -122,6 +122,7 @@ export const SET_PERMISSION_PRESET_CAPABILITY = "set_permission_preset_v1";
 export function multiSessionHostCapabilities(options: {
 	readonly warm: boolean;
 	readonly parkClaim?: boolean;
+	readonly sessionSpawns?: boolean;
 	readonly toolRuntime: ToolRuntimeKind;
 	readonly negotiated: readonly string[];
 	readonly mcpPresenters?: boolean;
@@ -129,6 +130,7 @@ export function multiSessionHostCapabilities(options: {
 	return [
 		...new Set([
 			"multi_session",
+			...(options.sessionSpawns ? ["session_spawns_v1"] : []),
 			"snapshot_cursor",
 			"ui_answer_ledger",
 			"secret_input_v1",

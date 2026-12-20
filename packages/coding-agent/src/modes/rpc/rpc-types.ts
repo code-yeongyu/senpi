@@ -75,6 +75,7 @@ export {
 } from "./rpc-error-types.ts";
 export type { RpcCommand, RpcInboundRecord } from "./rpc-host-command-types.ts";
 export type { RpcDetachDeferredReason } from "./rpc-host-response-types.ts";
+export type { RpcSessionSpawn, RpcSessionSpawnEvent, RpcSessionSpawnSnapshot } from "./session-spawn-inventory.ts";
 export type { RpcHostRequest, RpcHostResponse, RpcRelocationDueEvent } from "./rpc-relocation-types.ts";
 export type {
 	RpcHostKernelMemory,

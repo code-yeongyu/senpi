@@ -309,6 +309,14 @@ type RpcCommandBody =
 	  }
 	| {
 			id?: string;
+			/** Snapshot and optional per-connection stream of subprocesses owned by one attached in-process session. */
+			type: "list_session_spawns";
+			sessionId: string;
+			/** Subscribe this connection to launch/identified/exit events; false removes its watch. */
+			watch?: boolean;
+	  }
+	| {
+			id?: string;
 			/** The hands a headless engine can run a session's tools on (R4); capability `hand_selection`. */
 			type: "list_hands";
 			/** Also answer this session's recorded hand as `selected` (`null` = local). */
