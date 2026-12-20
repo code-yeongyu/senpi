@@ -11,16 +11,13 @@ const tui =
 		? new TuiMainScreen(terminal)
 		: new TuiAltScreen(terminal, false, undefined, { mouse: action !== "minimal" });
 if (action === "partial") {
-	// Fullscreen owns the screen, but ProcessTerminal hasn't acquired stdin or pushed any protocols yet.
+	// Fullscreen owns the screen and raw input, but hasn't enabled paste or pushed keyboard flags yet.
 	terminal.start = () => process.exit(0);
 }
-if (tui instanceof TuiAltScreen && action === "replay") {
-	tui.setLayoutRoot({ render: () => process.exit(0), invalidate() {} });
-}
-
 const wasRaw = process.stdin.isRaw;
 tui.start();
-if (action === "replay") {
+if (tui instanceof TuiAltScreen && action === "replay") {
+	tui.setLayoutRoot({ render: () => process.exit(0), invalidate() {} });
 	tui.stop();
 	assert.fail("expected exit while rendering the transcript");
 }

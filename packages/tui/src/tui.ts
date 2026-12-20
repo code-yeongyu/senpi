@@ -1863,7 +1863,16 @@ export abstract class TuiBase extends Container {
 		this.inputRenderPending = false;
 		this.#lastCursorVisibility = undefined;
 		this.#hardwareCursorCol = undefined;
-		this.beforeTerminalStart();
+		try {
+			this.beforeTerminalStart();
+		} catch (error) {
+			// A failed layout acquired nothing. A failed terminal write may still need the exit restore.
+			if (!this.exitScreen) {
+				this.stopped = true;
+				process.off("exit", this.restoreOnExit);
+			}
+			throw error;
+		}
 		this.terminal.start(
 			(data) => this.handleTerminalInput(data),
 			() => this.requestRender(),
@@ -1873,7 +1882,7 @@ export abstract class TuiBase extends Container {
 			this.terminal.write(ENABLE_FOCUS_REPORTING);
 			this.focusReporting = true;
 		}
-		this.#setCursorVisibility(false);
+		if (this.mode === "regular") this.#setCursorVisibility(false);
 		if (this.terminalColorSchemeNotificationsEnabled) {
 			this.terminal.write("\x1b[?2031h");
 		}

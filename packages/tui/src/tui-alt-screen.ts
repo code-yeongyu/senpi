@@ -361,15 +361,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.stopScrollbarHover();
 		this.stopScrollbarDrag();
 		this.flashes.dispose();
-		this.altScreenActive = true;
 		const capabilities = getCapabilities();
 		this.imageProtocol = capabilities.images;
 		this.uploadedKittyImages.clear();
-		if (capabilities.images === "iterm2") {
-			this.savedCapabilities = capabilities;
-			setCapabilities({ ...capabilities, images: null });
-			this.invalidate();
-		}
 		this.lastDocument = [];
 		this.reflowedSelection = undefined;
 		this.selectionAnchor = undefined;
@@ -395,10 +389,19 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				: ENABLE_ALL_MOTION_MOUSE;
 		const disableMouse =
 			mouseSequence === ENABLE_ALL_MOTION_MOUSE ? DISABLE_MOUSE : DISABLE_MOUSE.replace("\x1b[?1003l", "");
-		this.exitScreen = { mouse: this.mouseEnabled ? disableMouse : "", leave: EXIT_ALT_SCREEN };
-		this.terminal.write(
-			`${ENTER_ALT_SCREEN}${DISABLE_AUTOWRAP}${this.mouseEnabled ? mouseSequence : ""}\x1b[2J\x1b[H\x1b[?25l`,
-		);
+		// Kitty's keyboard stack belongs to the current screen. Present before terminal.start()
+		// pushes it, without keeping synchronized output open until a scheduled render.
+		try {
+			if (capabilities.images === "iterm2") {
+				this.savedCapabilities = capabilities;
+				setCapabilities({ ...capabilities, images: null });
+				this.invalidate();
+			}
+			this.paintScreen({ mouseSequence, disableMouse });
+		} catch (error) {
+			this.restoreCapabilities();
+			throw error;
+		}
 	}
 
 	protected override beforeTerminalStop(_options: TuiStopOptions): void {
@@ -436,12 +439,15 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			}
 			output = `${buffer}\x1b[0m${ENABLE_AUTOWRAP}\r\n\x1b[?25h${END_SYNCHRONIZED_OUTPUT}`;
 		} finally {
-			if (this.savedCapabilities) {
-				setCapabilities(this.savedCapabilities);
-				this.savedCapabilities = undefined;
-			}
+			this.restoreCapabilities();
 			this.terminal.write(output);
 		}
+	}
+
+	private restoreCapabilities(): void {
+		if (!this.savedCapabilities) return;
+		setCapabilities(this.savedCapabilities);
+		this.savedCapabilities = undefined;
 	}
 
 	private deleteAltScreenKittyImages(): string {
@@ -1673,6 +1679,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	protected override doRender(): void {
 		if (this.stopped || !this.altScreenActive) return;
+		this.paintScreen();
+	}
+
+	private paintScreen(entry?: { mouseSequence: string; disableMouse: string }): void {
 		const width = Math.max(1, this.terminal.columns);
 		const height = Math.max(1, this.terminal.rows);
 		const root = this.layoutRoot ?? this.implicitScrollView;
@@ -1759,6 +1769,13 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (this.#cursorVisible !== cursorVisible) {
 			buffer += cursorVisible ? "\x1b[?25h" : "\x1b[?25l";
 			this.#cursorVisible = cursorVisible;
+		}
+		if (entry) {
+			// In canonical mode Ctrl+D would be consumed as EOF as soon as the prompt is visible.
+			this.terminal.enableRawInput?.();
+			this.exitScreen = { mouse: this.mouseEnabled ? entry.disableMouse : "", leave: EXIT_ALT_SCREEN };
+			this.altScreenActive = true;
+			buffer = ENTER_ALT_SCREEN + DISABLE_AUTOWRAP + (this.mouseEnabled ? entry.mouseSequence : "") + buffer;
 		}
 		// A frame that changes no cell, cursor position or visibility writes nothing: terminals present every
 		// synchronized update, even an empty one. A written frame also carries a pending window title.
