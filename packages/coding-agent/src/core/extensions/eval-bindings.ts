@@ -134,7 +134,13 @@ export class EvalBindingRegistry {
 		) {
 			throw new EvalBindingError(name, "invalid");
 		}
-		if (isKernelGlobalReserved(name) || additionalGlobals.includes(name) || keywords.includes(name))
+		// The JavaScript bootstrap skips existing globals; check presence without invoking getters.
+		if (
+			name in globalThis ||
+			isKernelGlobalReserved(name) ||
+			additionalGlobals.includes(name) ||
+			keywords.includes(name)
+		)
 			throw new EvalBindingError(name, "reserved");
 		const builtinTools: ReadonlySet<string> = allToolNames;
 		if (builtinTools.has(name)) throw new EvalBindingError(name, "tool_collision");

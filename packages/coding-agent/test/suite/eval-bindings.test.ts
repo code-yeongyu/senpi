@@ -39,12 +39,15 @@ const legacy: ExtensionFactory = (api) =>
 	});
 
 describe("standalone eval bindings", () => {
-	it.each(["display", "__internal", "wait", "class"])("reserves kernel global %s", async (name) => {
-		await expect(loader()((api) => api.registerEvalBinding({ ...fixture, name }))).rejects.toMatchObject({
-			code: "reserved",
-			bindingName: name,
-		});
-	});
+	it.each(["display", "__internal", "wait", "class", "JSON", "undefined", "constructor"])(
+		"reserves kernel global %s",
+		async (name) => {
+			await expect(loader()((api) => api.registerEvalBinding({ ...fixture, name }))).rejects.toMatchObject({
+				code: "reserved",
+				bindingName: name,
+			});
+		},
+	);
 
 	it.each([
 		["bash", "tool_collision"],
