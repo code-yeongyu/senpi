@@ -51,12 +51,12 @@ async function runGate(run: string, needs: Record<string, { result: string }>, o
 // A main push run: the platform and heavy sets are on, and prompt-eq-scope selects no cases (senpi#8311).
 const fullRun: Outputs = {
 	"platform-scope": { full: "true", heavy: "true" },
-	"prompt-eq-scope": { cases: "" },
+	"prompt-eq-scope": { cases: "", coding_agent: "false" },
 };
 // A pull request run: the light set (senpi#7904), with or without prompt EQ cases selected.
 const lightRun = (cases: string): Outputs => ({
 	"platform-scope": { full: "false", heavy: "false" },
-	"prompt-eq-scope": { cases },
+	"prompt-eq-scope": { cases, coding_agent: "false" },
 });
 const lightSkips = new Set<string>([...HEAVY_JOBS, ...PLATFORM_JOBS]);
 
