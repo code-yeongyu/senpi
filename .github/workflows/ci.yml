@@ -96,6 +96,9 @@ jobs:
       contents: read
     outputs:
       cases: ${{ steps.select.outputs.cases }}
+      # senpi#9070: "true" when the pull request changes a path under packages/coding-agent; the coding-agent shards
+      # and the workspace tests then run on the pull request instead of only on the main push after the merge.
+      coding_agent: ${{ steps.select.outputs.coding_agent }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -398,8 +401,8 @@ jobs:
   # building so that it contains only npm ci output, never generated files from a different revision.
   build-coding-agent:
     name: Build (coding-agent shards)
-    needs: platform-scope
-    if: needs.platform-scope.outputs.heavy == 'true'
+    needs: [platform-scope, prompt-eq-scope]
+    if: needs.platform-scope.outputs.heavy == 'true' || needs.prompt-eq-scope.outputs.coding_agent == 'true'
     runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
@@ -1964,7 +1967,7 @@ jobs:
         shell: bash
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-        run: node scripts/ci-platform-scope.mjs verify --full "${{ needs.platform-scope.outputs.full }}" --heavy "${{ needs.platform-scope.outputs.heavy }}" --eq-cases "${{ needs.prompt-eq-scope.outputs.cases }}"
+        run: node scripts/ci-platform-scope.mjs verify --full "${{ needs.platform-scope.outputs.full }}" --heavy "${{ needs.platform-scope.outputs.heavy }}" --eq-cases "${{ needs.prompt-eq-scope.outputs.cases }}" --coding-agent "${{ needs.prompt-eq-scope.outputs.coding_agent }}"
 
       # Default-branch caches are available to PR runs. Save only after all gates succeed, never from a PR.
       - name: Save verified coding-agent timings

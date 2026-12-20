@@ -68,6 +68,7 @@ interface OpenFields {
 		modelFallback: boolean;
 		fallbackChains: Record<string, string[]>;
 		modelConfigFallback?: boolean;
+		retryReasons?: readonly import("../../src/core/retry-fallback/session-reasons.ts").SessionRetryReason[];
 	};
 	readonly env?: Record<string, string>;
 	readonly spawnedBy?: { parentSessionId: string; rootSessionId: string; taskId: string };

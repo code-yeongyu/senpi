@@ -22,8 +22,13 @@ export const PLATFORM_JOBS = [
 ];
 
 // Heavy Linux jobs a pull request skips (ci.yml platform-scope `heavy`, senpi#7904): the whole suite is the lane's own run
-// before merge plus the main push run after it. test-coding-agent and test-workspaces skip with their build.
+// before merge plus the main push run after it. test-coding-agent and test-workspaces skip with their build, which a
+// pull request that changes packages/coding-agent runs all the same (CODING_AGENT_JOBS).
 export const HEAVY_JOBS = ["codemode-tests", "test-coding-agent", "fused-equivalence", "test-workspaces"];
+
+// The heavy jobs a pull request still runs when it changes packages/coding-agent (senpi#9070): both follow
+// build-coding-agent.
+const CODING_AGENT_JOBS = ["test-coding-agent", "test-workspaces"];
 
 const PULL_REQUEST_EVENTS = new Set(["pull_request", "pull_request_target", "merge_group"]);
 
@@ -42,11 +47,14 @@ export function classify({ event }) {
  * @param {string} [heavy]  platform-scope's `heavy` output; anything but "false" requires the heavy Linux jobs
  * @param {string} [eqCases]  prompt-eq-scope's `cases` output (ci-prompt-eq-scope.mjs); any selected case requires the
  *   fused-equivalence run on a light run too (senpi#8311)
+ * @param {string} [codingAgent]  prompt-eq-scope's `coding_agent` output; "true" requires the coding-agent shards and
+ *   the workspace tests on a light run too (senpi#9070)
  * @returns {string[]} one error per job that blocks the gate
  */
-export function verifyNeeds(needs, full, heavy = "true", eqCases = "") {
+export function verifyNeeds(needs, full, heavy = "true", eqCases = "", codingAgent = "false") {
 	const skippable = new Set([...(full === "false" ? PLATFORM_JOBS : []), ...(heavy === "false" ? HEAVY_JOBS : [])]);
 	if (eqCases !== "") skippable.delete("fused-equivalence");
+	if (codingAgent === "true") for (const name of CODING_AGENT_JOBS) skippable.delete(name);
 	return Object.entries(needs)
 		.filter(([name, { result }]) => result !== "success" && !(result === "skipped" && skippable.has(name)))
 		.map(([name, { result }]) => `${name} finished with result '${result}'`);
@@ -72,7 +80,8 @@ function main(argv) {
 		const heavy = rest.includes("--heavy") ? argument(rest, "heavy") : "true";
 		const eqCases = rest.includes("--eq-cases") ? argument(rest, "eq-cases") : "";
 		for (const [name, { result }] of Object.entries(needs)) console.log(`${name}: ${result}`);
-		const errors = verifyNeeds(needs, full, heavy, eqCases);
+		const codingAgent = rest.includes("--coding-agent") ? argument(rest, "coding-agent") : "false";
+		const errors = verifyNeeds(needs, full, heavy, eqCases, codingAgent);
 		for (const error of errors) console.log(`::error::a required CI job ${error}`);
 		return errors.length === 0 ? 0 : 1;
 	}
