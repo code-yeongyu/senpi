@@ -1692,6 +1692,11 @@ export class AgentSession {
 	 * them, without persisting them again.
 	 */
 	private readonly _messageEndsPersistedAtExit = new WeakSet<AgentMessage>();
+	/**
+	 * Custom messages whose message_end persistence was promoted synchronously
+	 * to preserve order before a later ticketed delivery is consumed.
+	 */
+	private readonly _messageEndsPersistedSynchronously = new WeakSet<AgentMessage>();
 	/** Settles once the queued message_end processing (persistence included) of that exact message has run. */
 	private readonly _messageEndPersistence = new WeakMap<AgentMessage, Promise<void>>();
 	private _isAgentRunActive = false;
@@ -4265,6 +4270,12 @@ export class AgentSession {
 			this._lifecycleBinding.controller.observeActivity(event);
 			if (event.type === "message_start") {
 				try {
+					// Ticketed deliveries must not overtake an earlier hidden/custom
+					// message whose message_end is still queued on _agentEventQueue.
+					// Persist that prefix now, before consuming the ticket's durable
+					// custody record, so replay keeps the provider-visible order.
+					if (event.message.role === "custom" && messageTicket(event.message) !== undefined)
+						this._persistPendingCustomMessageEndsBeforeTicket();
 					const entryId = this._lifecycleBinding.consume(event.message);
 					if (entryId) this._emitEntryAppended(entryId);
 				} catch (error) {
@@ -4783,7 +4794,11 @@ export class AgentSession {
 		if (event.type === "message_end") {
 			this._observeEngineTurnMessage(event.message);
 			// A quit that outlived its budget already persisted it (persistPendingMessageEnds).
-			if (!this._messageEndsPersistedAtExit.has(event.message)) this._persistMessageEnd(event, consumedEntry);
+			if (
+				!this._messageEndsPersistedAtExit.has(event.message) &&
+				!this._messageEndsPersistedSynchronously.has(event.message)
+			)
+				this._persistMessageEnd(event, consumedEntry);
 
 			// Track assistant message for auto-compaction (checked on agent_end)
 			if (event.message.role === "assistant") {
@@ -5160,6 +5175,20 @@ export class AgentSession {
 		} catch (error) {
 			this._transcriptWriteFailures.record(message, error);
 			return undefined;
+		}
+	}
+
+	/**
+	 * A ticketed delivery is consumed synchronously at message_start for crash
+	 * safety. Flush earlier custom message_end events first so that synchronous
+	 * durability cannot reorder the transcript relative to the provider request.
+	 */
+	private _persistPendingCustomMessageEndsBeforeTicket(): void {
+		for (const [message, event] of this._messageEndsAwaitingPersistence) {
+			if (message.role !== "custom") continue;
+			this._messageEndsAwaitingPersistence.delete(message);
+			this._messageEndsPersistedSynchronously.add(message);
+			this._persistMessageEnd(event, this._lifecycleEntryOf(message));
 		}
 	}
 

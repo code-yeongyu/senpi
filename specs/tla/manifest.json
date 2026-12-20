@@ -2,6 +2,16 @@
   "version": 1,
   "models": [
     {
+      "id": "session-order",
+      "spec": "specs/tla/session-order.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/lifecycle-delivery.ts",
+        "packages/coding-agent/src/core/lifecycle-session-binding.ts"
+      ],
+      "description": "Provider-visible order matches persisted replay when a ticket is consumed"
+    },
+    {
       "id": "prune-prefix",
       "spec": "specs/tla/prune-prefix.tla.ts",
       "watch": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],

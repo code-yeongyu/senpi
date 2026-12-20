@@ -105,6 +105,7 @@ const faults = {
 		["timer = paced < total", "timer = shown < total", "timerTracksBacklog", "append"],
 		['if (boundary === "end") syncTrailingText()', 'if (boundary === "end") return', "completeAtBoundary", "flush"],
 	],
+	"session-order": [["persisted.push(...pending);", 'persisted.push("ticket");', "providerOrderMatchesReplay", "consumeTicket"]],
 	"session-reload": [
 		["if (!busy)", "if (true)", "busySkipsVeto", "request"],
 		["gate = busy || cancelled", "gate = cancelled", "everyRequestAccountedFor", "afterVeto"],
