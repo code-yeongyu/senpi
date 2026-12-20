@@ -17,7 +17,7 @@ now = time.monotonic_ns
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def measure(runtime, mode, smooth, count):
+def measure(runtime, mode, smooth, count, *, check_tips=False):
     with tempfile.TemporaryDirectory() as tmp:
         master, slave = pty.openpty()
         termios.tcsetwinsize(slave, (30, 100))
@@ -39,8 +39,12 @@ def measure(runtime, mode, smooth, count):
             SENPI_OMO_LOCAL_UPDATE="0",
         )
         Path(tmp + "/agent").mkdir()
-        if not smooth:
-            Path(tmp + "/agent/settings.json").write_text('{"smoothStreaming":false}')
+        settings = {} if smooth else {"smoothStreaming": False}
+        if check_tips:
+            # The startup header otherwise records a different tip asynchronously.
+            settings["quietStartup"] = True
+        if settings:
+            Path(tmp + "/agent/settings.json").write_text(json.dumps(settings))
         fixture = Path(tmp + "/fixture.ts")
         # The second chunk cannot flush the answer early. Release it only once the first
         # complete synchronized answer frame arrived. The timing signal never hits the tty.
@@ -132,6 +136,10 @@ export default function (pi) {
             assert f.count(start) == 1
             return f.split(start)[1]
 
+        def tips():
+            state = Path(tmp, "agent", "state.json")
+            return json.loads(state.read_text()).get("tipsHistory", {}) if state.exists() else {}
+
         samples = []
         try:
             while b"pty-script" not in frame():
@@ -160,6 +168,9 @@ export default function (pi) {
                         assert released_at is not None
                         delta = (at - released_at) / 1e6
                         enter = (at - sent) / 1e6
+                        # #9250: hold the primer open. Saving the working tip must not gate the first glyph.
+                        if check_tips:
+                            assert not tips(), "working tip persisted before the first answer acknowledgement"
                         os.write(go, b"!")
                     seen.append(1 + len(part))
                     if glyph + part == answer:
@@ -178,6 +189,8 @@ export default function (pi) {
                 if select.select([master], [], [], 0.1)[0]:
                     os.read(master, 65536)
             assert child.returncode == 0 and termios.tcgetattr(slave) == before
+            if check_tips:
+                assert len(tips()) == 1, "working tip history was lost"
             return samples
         finally:
             if child.poll() is None:
@@ -195,6 +208,8 @@ if __name__ == "__main__":
     failures = []
     for runtime in ("node", "bun"):
         for mode in ("regular", "fullscreen"):
+            for smooth in (False, True):
+                measure(runtime, mode, smooth, 0, check_tips=True)
             control = measure(runtime, mode, False, 40)
             default = measure(runtime, mode, True, 40)
             delta = p95(default) - p95(control)
