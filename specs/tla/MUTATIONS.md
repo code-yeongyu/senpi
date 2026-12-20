@@ -20,7 +20,7 @@ The checks establish that specific faults are observable, not that all invariant
 | Model | Bounded scenario and stopping point | Injected fault |
 | --- | --- | --- |
 | `prune-prefix` | Three old messages and one protected request, unit costs. Stop when the cut is published. | Cut the protected request at zero budget. |
-| `queue-admission` | One failed turn and at most one follow-up. Settle idle, or finish the scheduled turn after retry or admission. | Deliver one input twice. |
+| `queue-admission` | One retry wait, one person input and an automatic peer under Stop. Abort with keepQueued resumes at idle. Stop also needs RPC release, in either order. End idle after withdrawal or finish the admitted turn, without lifting Stop. | Deliver twice or not at all, skip either gate, omit the admission hold or parking, or start after withdrawal. |
 | `eval-transfer-combined` | One interrupted cell, two waiters and one arrival. Close, remain unavailable after failure or drain on the new interpreter. Completion requires a separate action. | Requeue the interrupted cell. |
 | `monitor-restore-combined` | Two file watches and one buffered event source across at most one clean restart. The event source may exit; park and attach can repeat. | Register a muted file as listening. |
 | `mcp-reconnect-combined` | One breaker window, one manual reset and one delayed failure. Suspension stops automatic retries; disposal disables reconnects. | Allow a sixth attempt. |
