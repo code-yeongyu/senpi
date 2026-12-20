@@ -1,3 +1,4 @@
+- `.github/workflows/ci.yml`: prune Rust build intermediates and caches before `Test (scripts)` to prevent ephemeral `instabox-large` ENOSPC failures (common-infra#776).
 ## 2026-12-20 - Build the pinned Windows shell on both architectures (senpi#9172)
 
 ### What changed
