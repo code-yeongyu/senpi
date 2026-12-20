@@ -153,6 +153,15 @@
         "packages/coding-agent/src/modes/interactive/tui-renderer.ts"
       ],
       "description": "Preserve pinned viewport and selection sources through reflow; replay history only on transcript exit"
+    },
+    {
+      "id": "bun-runtime-reexec",
+      "spec": "specs/tla/bun-runtime-reexec.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/bun-runtime.ts",
+        "packages/coding-agent/src/cli.ts"
+      ],
+      "description": "Bun launch selection, fallback guards and one-way CLI handoff"
     }
   ]
 }
