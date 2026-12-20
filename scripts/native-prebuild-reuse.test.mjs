@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { parse } from "yaml";
 import { loadTargets } from "./native-prebuild-key.mjs";
 import { recordFileName, writeRecord } from "./native-prebuild-record.mjs";
 
@@ -187,9 +188,10 @@ describe("native-prebuilds.yml reuse wiring", () => {
 	});
 
 	it("reports ready only when plan succeeded and build ran exactly when targets were missing", () => {
-		const ready = job("ready");
-		assert.match(ready, /if: \$\{\{ always\(\) \}\}/);
-		const script = ready.match(/run: \|\n([\s\S]*)/)?.[1].replace(/^ {10}/gm, "") ?? assert.fail("ready script");
+		const ready = parse(workflow).jobs.ready;
+		assert.equal(ready.if, "${{ always() }}");
+		assert.equal(ready.outputs.ready, "${{ steps.result.outputs.ready }}");
+		const script = ready.steps.find((step) => step.id === "result")?.run ?? assert.fail("ready script");
 		const readyFor = (plan, build, missing) => {
 			const outputFile = join(scratch(), "github-output");
 			const result = spawnSync("bash", ["-c", script], {
