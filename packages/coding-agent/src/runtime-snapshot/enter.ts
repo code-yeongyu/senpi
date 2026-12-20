@@ -63,7 +63,8 @@ export async function prepareRuntimeSnapshot(
 		const runtimeRoot = runtimeRegistry(install, agentDir);
 		const key = createHash("sha256").update(install);
 		// A registry beside the install serves multiple agent homes. Each must prepare independently.
-		if (runtimeRoot !== join(agentDir, "runtime")) key.update("\0").update(realpathSync(agentDir));
+		const sharedHome = runtimeRoot === join(agentDir, "runtime") ? undefined : realpathSync(agentDir);
+		if (sharedHome) key.update("\0").update(sharedHome);
 		const installId = key.digest("hex").slice(0, 12);
 		const snapshotId = `${manifest.buildId}-${installId}`;
 		const snapshotDir = join(runtimeRoot, snapshotId);
@@ -73,14 +74,14 @@ export async function prepareRuntimeSnapshot(
 			withRuntimeLock(runtimeRoot, () => {
 				if (!isBuilt()) return false;
 				claimRuntimeSnapshot(snapshotDir, process.pid);
-				pruneRuntimeSnapshots(runtimeRoot, snapshotId, Date.now());
+				pruneRuntimeSnapshots(runtimeRoot, snapshotId, Date.now(), undefined, sharedHome);
 				return true;
 			});
 		let claimed = claim();
 		if (claimed === false) {
 			const built = await withBuildLock(runtimeRoot, snapshotId, async () => {
 				if (isBuilt()) return true;
-				await materializeRuntimeSnapshot(packageDir, snapshotDir, manifest);
+				await materializeRuntimeSnapshot(packageDir, snapshotDir, manifest, undefined, sharedHome);
 				await prepareBuilt?.(snapshotEntryPath);
 				return true;
 			});
