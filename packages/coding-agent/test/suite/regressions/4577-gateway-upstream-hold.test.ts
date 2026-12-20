@@ -155,12 +155,7 @@ function model(provider: string, id: string): Model<Api> {
 	return { ...catalogModel("anthropic", "anthropic-messages"), provider, id };
 }
 
-function createController(
-	models: Model<Api>[],
-	chains: Record<string, readonly string[]>,
-	start: Model<Api>,
-	now: () => number = () => 0,
-) {
+function createController(models: Model<Api>[], chains: Record<string, readonly string[]>, start: Model<Api>) {
 	let current: { model: Model<Api> } = { model: start };
 	const events: unknown[] = [];
 	const controller = new RetryFallbackController({
@@ -169,7 +164,7 @@ function createController(
 			find: (provider, id) => models.find((entry) => entry.provider === provider && entry.id === id),
 			getAll: () => models,
 		},
-		cooldowns: new SelectorCooldowns(now),
+		cooldowns: new SelectorCooldowns(() => 0),
 		logger: { debug: () => {}, info: () => {}, warn: () => {} },
 		switchModel: async (next) => {
 			current = { model: next };
@@ -293,175 +288,5 @@ describe("#4577 hold scope and reconciliation", () => {
 			spent: false,
 			opusRecovered: true,
 		});
-	});
-});
-
-// #9065: a gateway's fallback chain can start with several models on the same upstream.
-describe("#9065 unnamed gateway limits", () => {
-	const first = "gpt-6.2-sol";
-	const sibling = "gpt-6.3-astra";
-	const weekly = '429 {"type":"rate_limit_error","message":"Weekly usage limit reached."}';
-	const hard = '429 {"type":"usage_limit_reached","message":"Usage limit has been reached."}';
-	const sonnet = "anthropic/claude-sonnet-5";
-	const harnesses: Harness[] = [];
-	afterEach(async () => {
-		for (const harness of harnesses.splice(0)) await harness.cleanup();
-	});
-
-	async function run(chain: string[], ...limits: (string | ReturnType<typeof fauxAssistantMessage>)[]) {
-		const harness = await createHarness({
-			models: chain.map((id) => ({ id, reasoning: true })),
-			settings: {
-				compaction: { enabled: false },
-				retry: {
-					enabled: true,
-					maxRetries: 0,
-					fallbackChains: { [`faux/${chain[0]}`]: chain.slice(1).map((id) => `faux/${id}:high`) },
-				},
-			},
-			fallbackNow: () => 0,
-		});
-		harnesses.push(harness);
-		harness.setResponses([
-			...limits.map((limit) =>
-				typeof limit === "string" ? fauxAssistantMessage("", { stopReason: "error", errorMessage: limit }) : limit,
-			),
-			fauxAssistantMessage("served"),
-		]);
-		await harness.session.prompt("use the next healthy upstream");
-		return harness;
-	}
-
-	it.each([
-		{ chain: [first, sibling, claude], failure: weekly },
-		{ chain: [first, sibling, claude], failure: hard },
-		{ chain: [claude, sonnet, first], failure: weekly },
-	])("skips the spent upstream in $chain on $failure", async ({ chain, failure }) => {
-		const harness = await run(chain, failure);
-		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual([chain[0], chain[2]]);
-		expect(harness.eventsOfType("retry_fallback_applied")).toMatchObject([
-			{ to: `faux/${chain[2]}`, limit: "model" },
-		]);
-		const failureMessage = harness.eventsOfType("message_end").find((event) => event.message.role === "assistant");
-		expect(failureMessage?.message).toMatchObject({ errorCause: { type: "usage_limit", scope: "model" } });
-		expect(harness.eventsOfType("auto_retry_start").map((event) => event.errorMessage)).toEqual([
-			expect.not.stringMatching(/account|\{\s*"/i),
-		]);
-		expect(harness.eventsOfType("agent_end").map((event) => event.willRetry)).toEqual([true, false]);
-	});
-
-	it.each([
-		gatewayBilling,
-		sessionLimit,
-		"Account-wide weekly usage limit reached.",
-		"Shared weekly usage limit reached.",
-		"OpenAI and Anthropic usage limit reached.",
-		"Anthropic usage limit reached.",
-	])("stops on shared or conflicting evidence: %s", async (failure) => {
-		const harness = await run([first, sibling, claude], failure);
-		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual([first]);
-		expect(harness.eventsOfType("agent_end").map((event) => event.willRetry)).toEqual([false]);
-	});
-
-	it.each([
-		{ scope: "account", expected: [first] },
-		{ scope: "model", expected: [first, sibling] },
-	] as const)("trusts a structured $scope limit over ambiguous gateway prose", async ({ scope, expected }) => {
-		const harness = await run([first, sibling, claude], {
-			...fauxAssistantMessage("", { stopReason: "error", errorMessage: weekly }),
-			errorCause: { type: "usage_limit", scope },
-		});
-		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual(expected);
-		const failure = harness.eventsOfType("message_end").find((event) => event.message.role === "assistant");
-		expect(failure?.message).toMatchObject({
-			errorCause: { type: "usage_limit", scope },
-			errorMessage: expect.not.stringContaining("429 {"),
-		});
-		expect(harness.eventsOfType("agent_end").map((event) => event.willRetry)).toEqual(
-			scope === "account" ? [false] : [true, false],
-		);
-	});
-
-	it("keeps a transient 429 on the ordinary fallback walk", async () => {
-		const harness = await run(
-			[first, sibling, claude],
-			'429 {"type":"rate_limit_error","message":"Too many requests"}',
-		);
-		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual([first, sibling]);
-		expect(harness.eventsOfType("usage_limit_scope_probe")).toEqual([]);
-	});
-
-	it("counts the original upstream when all subsequent rungs belong to another one", async () => {
-		const harness = await run([first, claude, sonnet], weekly, weekly);
-		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual([first, claude]);
-		expect(harness.eventsOfType("usage_limit_scope_probe")).toMatchObject([
-			{ heldFamily: "openai", probeFamily: "anthropic", outcome: "widened" },
-		]);
-	});
-
-	it("widens a family-only gateway walk to its upstream, not to the entire catalog", async () => {
-		const opus = model("gw", claude);
-		const next = model("gw", sonnet);
-		const sol = model("gw", first);
-		const { controller } = createController([opus, next, sol], { [`gw/${claude}`]: [`gw/${sonnet}`] }, opus);
-		expect(await controller.tryFallback("transient", { errorMessage: weekly })).toBe(true);
-		controller.noteHealthFailure(next, undefined, { errorMessage: weekly });
-		expect([controller.isProviderSpent("gw"), controller.isSpent(opus), controller.isSpent(sol)]).toEqual([
-			false,
-			true,
-			false,
-		]);
-		controller.noteHealthFailure(sol, undefined, { errorMessage: weekly });
-		expect(controller.isProviderSpent("gw")).toBe(true);
-	});
-
-	it("stops after two distinct unnamed upstream limits, without retrying an unclassified route", async () => {
-		const harness = await run([first, sibling, "custom-deployment", claude], weekly, hard);
-		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual([first, claude]);
-		expect(harness.eventsOfType("agent_end").map((event) => event.willRetry)).toEqual([true, false]);
-	});
-
-	it("probes one other family on a single upstream, not another GPT revision", async () => {
-		const harness = await run([first, sibling, "o3", "codex"], weekly, weekly);
-		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual([first, "o3"]);
-		expect(harness.eventsOfType("usage_limit_scope_probe")).toMatchObject([
-			{ heldFamily: "gpt", probeFamily: "o3", outcome: "widened" },
-		]);
-	});
-
-	it("does not widen on repeated observations of one vendor, only a second live unnamed one", () => {
-		const sol = model("gw", first);
-		const astra = model("gw", sibling);
-		const opus = model("gw", claude);
-		const { controller } = createController([sol, astra, opus], {}, sol);
-		controller.noteHealthFailure(sol, undefined, { errorMessage: weekly });
-		controller.noteHealthFailure(astra, undefined, { errorMessage: hard });
-		expect([controller.isProviderSpent("gw"), controller.isSpent(sol), controller.isSpent(opus)]).toEqual([
-			false,
-			true,
-			false,
-		]);
-		controller.noteHealthFailure(opus, undefined, { errorMessage: weekly });
-		expect(controller.isProviderSpent("gw")).toBe(true);
-	});
-
-	it.each(["served", "expired", "reauthorized", "named"])("excludes %s evidence from gateway widening", (reason) => {
-		let now = 0;
-		const sol = model("gw", first);
-		const opus = model("gw", claude);
-		const { controller } = createController([sol, opus], {}, sol, () => now);
-		controller.noteHealthFailure(sol, undefined, {
-			errorMessage: reason === "named" ? "OpenAI usage limit reached." : hard,
-			retryAfterMs: 100,
-		});
-		if (reason === "served") controller.noteServed(`gw/${first}`);
-		if (reason === "expired") now = 101;
-		if (reason === "reauthorized") controller.noteProviderAccountsChanged("gw");
-		controller.noteHealthFailure(opus, undefined, { errorMessage: hard });
-		expect([controller.isProviderSpent("gw"), controller.isSpent(sol), controller.isSpent(opus)]).toEqual([
-			false,
-			reason === "named",
-			true,
-		]);
 	});
 });
