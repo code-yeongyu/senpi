@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.20-6] - 2026-12-20
 
 ### Breaking Changes
 

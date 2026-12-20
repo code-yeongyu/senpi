@@ -1,3 +1,21 @@
+## 2026-12-20 - Run the coding-agent shards on coding-agent pull requests (senpi#9073)
+
+### What changed
+
+- `.github/workflows/ci-pr.yml` calls `.github/workflows/ci.yml`, which selects all jobs for workflow and scope changes and includes the shard build directly in `Check and test`.
+
+### Why
+
+- The shards must run before package changes merge. Changes to CI itself must exercise the full matrix, including the codemode tests that execute the gate command.
+
+### Why an extension could not handle it
+
+- Workflow wiring is outside the runtime.
+
+### Expected merge conflict zones
+
+- LOW: the `build-coding-agent` condition and the fan-in verify step.
+
 ## 2026-12-19 - Package the public installer lock (senpi#9052)
 
 ### What changed

@@ -1,14 +1,18 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.20-6] - 2026-12-20
 
 ### Breaking Changes
 
 ### Added
 
+- RPC callers can restrict session model switches with `retryFallback.retryReasons` ([#9073](https://github.com/code-yeongyu/senpi/pull/9073)).
+
 ### Changed
 
 ### Fixed
+
+- Keep a model-specific Claude limit from blocking other models on the same account, without clearing a separate account limit ([#9074](https://github.com/code-yeongyu/senpi/pull/9074)).
 
 ### Removed
 

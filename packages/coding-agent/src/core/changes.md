@@ -1,3 +1,41 @@
+## 2026-12-20 - Keep the account observation time on a model-only update (senpi#9060)
+
+### What changed
+
+- `packages/coding-agent/src/core/subscription-limits/limit-windows.ts` distinguishes weekly model windows in Claude readings. `packages/coding-agent/src/core/subscription-limits/limit-store.ts` mirrors model updates without refreshing cached account evidence or clearing its error. `packages/coding-agent/src/core/subscription-limits/usage-capacity.ts` requires a newer, successful account reading to show capacity.
+
+### Why
+
+- Receiving a new model reading does not establish that an older account limit has lifted.
+
+### Why an extension could not handle it
+
+- The shared store merges partial observations before the retry and credential consumers see the snapshot. Those consumers cannot reconstruct a timestamp lost during the merge.
+
+### Expected merge conflict zones
+
+- MEDIUM: subscription window parsing, snapshot merging and account capacity checks.
+
+## 2026-12-20 - Limit session fallback by failure reason (senpi#9073)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session-runtime.ts` copies the reason filter into the session override and clears it when a replacement profile omits the filter.
+- `packages/coding-agent/src/core/retry-fallback/controller.ts` restricts switches to the requested rate limits, overloads or server errors. Omitting the list keeps existing behavior.
+- `packages/coding-agent/src/core/retry-fallback/settings.ts`, `packages/coding-agent/src/core/retry-fallback/controller-types.ts`, `packages/coding-agent/src/core/settings-misplaced-keys.ts` and `packages/coding-agent/src/core/retry-fallback/session-reasons.ts` keep the filter session-scoped.
+
+### Why
+
+- A caller may permit switching providers during an outage but not when its account runs out of credits.
+
+### Why an extension could not handle it
+
+- The retry controller chooses a candidate before any extension can reject a particular switch.
+
+### Expected merge conflict zones
+
+- LOW: session retry settings and the controller's candidate walk.
+
 ## 2026-12-20 - Preserve healthy upstreams on a gateway usage limit (senpi#9065)
 
 ### What changed

@@ -1,3 +1,22 @@
+## 2026-12-20 - Negotiate session fallback reasons (senpi#9073)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-capabilities.ts`, `packages/coding-agent/src/modes/rpc/custom-capability.ts` and `packages/coding-agent/src/modes/rpc/connection-handler.ts` advertise `retry_fallback_reasons`.
+- `packages/coding-agent/src/modes/rpc/method-classes-schema-fields.ts`, `packages/coding-agent/src/modes/rpc/rpc-input-validation.ts` and `packages/coding-agent/src/modes/rpc/session-registry-types.ts` validate and copy `retryReasons`.
+
+### Why
+
+- A client needs to know whether an older host will ignore the filter.
+
+### Why an extension could not handle it
+
+- The RPC connection advertises capabilities and copies launch profiles before extension dispatch.
+
+### Expected merge conflict zones
+
+- LOW: RPC profile validation and capability lists.
+
 ## 2026-12-19 - Apply trust removals to the supervisor's inherited environment (senpi#6325)
 
 ### What changed

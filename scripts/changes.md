@@ -1,3 +1,22 @@
+## 2026-12-20 - Select the coding-agent shards from a pull request's diff (senpi#9073)
+
+### What changed
+
+- `scripts/ci-prompt-eq-scope.mjs` selects `coding_agent` for package changes and `full_ci` for workflow and CI scope changes.
+- `scripts/ci-platform-scope.mjs` and `scripts/ci-platform-scope.d.mts` let the fan-in accept only skips explicitly excluded by the selected scope.
+
+### Why
+
+- A pull request ran the light checks only, so a capability added with its list test unchanged merged green and failed on main.
+
+### Why an extension could not handle it
+
+- CI scope selection runs before any senpi process exists.
+
+### Expected merge conflict zones
+
+- LOW: the `select` output and `verifyNeeds` arguments.
+
 ## 2026-12-19 - Resolve installer dependencies from published manifests (senpi#9052)
 
 ### What changed
