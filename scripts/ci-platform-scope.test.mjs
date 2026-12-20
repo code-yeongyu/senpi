@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { classify, HEAVY_JOBS, PLATFORM_JOBS, verifyNeeds } from "./ci-platform-scope.mjs";
-import { alwaysLinux, RUNNER_CONTEXTS, runnerFor, switchExpression } from "./workflow-text.test-support.mjs";
+import { alwaysLinux, RUNNER_CONTEXTS, runnerFor } from "./workflow-text.test-support.mjs";
 
 const workflowDir = new URL("../.github/workflows/", import.meta.url);
 const workflow = (file) => parse(readFileSync(new URL(file, workflowDir), "utf8"));
@@ -25,15 +25,14 @@ const PLATFORM_WORKFLOWS = {
 	"session-worker-compile.yml": "Compiled session worker",
 };
 const LINUX_MATRIX = (job) => Array.isArray(job.strategy?.matrix?.os) && job.strategy.matrix.os.every((label) => /^ubuntu-/.test(label));
-// A matrix leg's runner: the row's own label, or outside a fork pull request InstaBox for an Ubuntu row and the
-// macOS/Windows switch for those rows (senpi#3457).
-const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const TRUSTED = "(github.event.pull_request.head.repo.full_name || github.repository) == github.repository";
-const MATRIX_OS = new RegExp(
-	`^\\$\\{\\{ (${escape(`matrix.os == 'ubuntu-latest' && ${TRUSTED} && `)}'instabox-(small|medium|large)' \\|\\| )?` +
-		`(${escape(`matrix.os == 'macos-latest' && ${TRUSTED} && ${switchExpression("macos-latest")} || `)})?` +
-		`(${escape(`matrix.os == 'windows-latest' && ${TRUSTED} && ${switchExpression("windows-latest")} || `)})?matrix\\.os \\}\\}$`,
-);
+// A matrix leg whose runs-on reads only matrix.os and, with no variable set, resolves every row to the row's own label
+// (the macOS/Windows switch is checked in workflow-runner-policy.test.mjs, senpi#9084).
+const MATRIX_OS = (job) => {
+	const runsOn = String(job["runs-on"]);
+	if (!/\bmatrix\.os\b/.test(runsOn) || /\bmatrix\.(?!os\b)\w+/.test(runsOn)) return false;
+	return ["ubuntu-latest", "macos-latest", "windows-latest"].every((os) =>
+		Object.values(RUNNER_CONTEXTS).every((github) => runnerFor(job, { github, matrix: { os } }) === os));
+};
 
 // Runs a workflow's own classify step (its run text and env expressions) the way the runner would, for one event.
 function decide(file, jobName, { event }) {
@@ -91,7 +90,10 @@ describe("pull request runners across every workflow (senpi#6834)", () => {
 	const LINUX = /^ubuntu-/;
 
 	it("PLATFORM_WORKFLOWS names exactly the pull request workflows that can reach a macOS/Windows runner", () => {
-		const platform = reachable.filter((file) => Object.values(workflow(file).jobs).some((job) => !job.uses && !alwaysLinux(job) && !LINUX_MATRIX(job)));
+		// A matrix job is probed with a macOS row too: its rows, not an empty matrix, decide the platform.
+		const MACOS_ROW = { os: "macos-latest", runner: "macos-latest" };
+		const platform = reachable.filter((file) => Object.values(workflow(file).jobs).some((job) =>
+			!job.uses && !LINUX_MATRIX(job) && (!alwaysLinux(job) || !alwaysLinux(job, MACOS_ROW))));
 		assert.deepEqual(platform, Object.keys(PLATFORM_WORKFLOWS).sort());
 		for (const [file, name] of Object.entries(PLATFORM_WORKFLOWS)) assert.equal(workflow(file).name, name, file);
 	});
@@ -104,16 +106,18 @@ describe("pull request runners across every workflow (senpi#6834)", () => {
 				const runsOn = String(job["runs-on"]);
 				const native = file === "native-prebuilds.yml";
 				if (native) {
-					// A fork pull request stays on GitHub-hosted Ubuntu; a same-repository one uses InstaBox (senpi#7894).
-					const github = { ...RUNNER_CONTEXTS["fork pull request"], workflow: PLATFORM_WORKFLOWS[file] };
-					assert.equal(runnerFor(job, { github }), "ubuntu-latest", name);
+					// Every pull request, fork or not, plans and builds on GitHub-hosted Ubuntu (senpi#9084).
+					for (const label of ["fork pull request", "same-repository pull request"]) {
+						const github = { ...RUNNER_CONTEXTS[label], workflow: PLATFORM_WORKFLOWS[file] };
+						assert.equal(runnerFor(job, { github, matrix: { linux: true, runner: "ubuntu-latest" } }), "ubuntu-latest", `${name} ${label}`);
+					}
 					if (name !== "build") continue;
 				} else if (alwaysLinux(job)) continue;
 				const where = `${file}: ${name} (runs-on ${runsOn})`;
 				if (!native && !runsOn.includes("matrix.") && /macos|windows/.test(runsOn)) {
 					assert.equal(job.if, FULL_IF, where);
 					assert.ok([job.needs].flat().includes("platform-scope"), where);
-				} else if (MATRIX_OS.test(runsOn)) {
+				} else if (MATRIX_OS(job)) {
 					const os = job.strategy.matrix.os;
 					if (Array.isArray(os)) assert.ok(os.every((label) => LINUX.test(label)), where);
 					else {

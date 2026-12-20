@@ -37,7 +37,7 @@ export function jobExpression(job, key) {
 	return match[1];
 }
 
-const TOKEN = /\s*(\(|\)|&&|\|\||==|!=|!|'(?:[^']|'')*'|-?\d+(?:\.\d+)?|[A-Za-z_][\w.-]*\(\)|[A-Za-z_][\w.-]*)/y;
+const TOKEN = /\s*(\(|\)|,|&&|\|\||==|!=|!|'(?:[^']|'')*'|-?\d+(?:\.\d+)?|[A-Za-z_][\w.-]*\(\)|[A-Za-z_][\w.-]*)/y;
 
 function tokenize(source) {
 	const tokens = [];
@@ -63,9 +63,23 @@ function looseEqual(left, right) {
 	return toNumber(left) === toNumber(right);
 }
 
+/** GitHub's expression functions a runner choice uses; string matching is case-insensitive, as GitHub's is. */
+function callFunction(name, args) {
+	const text = (value) => (value === null ? "" : String(value));
+	if (name === "startsWith") return text(args[0]).toLowerCase().startsWith(text(args[1]).toLowerCase());
+	if (name === "contains") {
+		return Array.isArray(args[0])
+			? args[0].some((item) => looseEqual(item, args[1]))
+			: text(args[0]).toLowerCase().includes(text(args[1]).toLowerCase());
+	}
+	if (name === "fromJSON") return JSON.parse(text(args[0]));
+	throw new Error(`unsupported function ${name}()`);
+}
+
 /**
  * Evaluate a GitHub Actions expression over `context` (`{inputs, needs, ...}`); a missing property reads as null.
- * Supports what job conditions use: `&&`, `||`, `!`, `==`, `!=`, parentheses, literals, `always()`.
+ * Supports what job conditions and runner choices use: `&&`, `||`, `!`, `==`, `!=`, parentheses, literals, `always()`,
+ * and GitHub's `startsWith`, `contains` and `fromJSON`.
  */
 export function evaluateExpression(source, context) {
 	const tokens = tokenize(source);
@@ -81,6 +95,17 @@ export function evaluateExpression(source, context) {
 		}
 		if (token === "always()") return true;
 		if (token.endsWith("()")) throw new Error(`unsupported function ${token}`);
+		if (peek() === "(" && /^[A-Za-z_]\w*$/.test(token)) {
+			take();
+			const args = [];
+			while (peek() !== ")") {
+				args.push(or());
+				if (peek() === ",") take();
+				else if (peek() !== ")") throw new Error(`expected , or ) in ${source}`);
+			}
+			take();
+			return callFunction(token, args);
+		}
 		if (token.startsWith("'")) return token.slice(1, -1).replaceAll("''", "'");
 		if (/^-?\d/.test(token)) return Number(token);
 		if (token === "true" || token === "false") return token === "true";
@@ -128,33 +153,34 @@ export function runnerFor(job, context) {
 	return expression ? evaluateExpression(expression[1], context) : runner;
 }
 
+export const REPOSITORY = "code-yeongyu/senpi";
+/** The `github.workflow_ref` of a run of `file` (a called workflow sees its caller's). */
+export const workflowRef = (file, ref = "refs/heads/main") => `${REPOSITORY}/.github/workflows/${file}@${ref}`;
+/** A pull_request event from `headRepo` (null: the payload carries no head) opened by `author`. */
+export const pullRequestEvent = (headRepo, author) => ({
+	pull_request: { head: headRepo ? { repo: { full_name: headRepo, fork: headRepo !== REPOSITORY } } : {}, user: { login: author } },
+});
+
 /**
  * The runner contexts a job's `runs-on` is resolved in: this repository's push, dispatch and schedule runs, a pull
- * request from a branch of this repository, and a pull request from a fork. Only the fork pull request is untrusted;
- * routine jobs run GitHub-hosted in all five, and only release jobs use a dedicated runner (senpi#9084).
+ * request from a branch of this repository, and a pull request from a fork. None of them is a release path, and
+ * without SENPI_TEAM_PR_RUNNER_AUTHORS none may leave GitHub-hosted runners (senpi#9084).
  */
-export const REPOSITORY = "code-yeongyu/senpi";
 export const RUNNER_CONTEXTS = {
-	push: { event_name: "push", repository: REPOSITORY, event: {} },
-	workflow_dispatch: { event_name: "workflow_dispatch", repository: REPOSITORY, event: { inputs: {} } },
-	schedule: { event_name: "schedule", repository: REPOSITORY, event: {} },
-	"same-repository pull request": {
-		event_name: "pull_request",
-		repository: REPOSITORY,
-		event: { pull_request: { head: { repo: { full_name: REPOSITORY, fork: false } } } },
-	},
-	"fork pull request": {
-		event_name: "pull_request",
-		repository: REPOSITORY,
-		event: { pull_request: { head: { repo: { full_name: "someone/senpi", fork: true } } } },
-	},
+	push: { event_name: "push", repository: REPOSITORY, ref: "refs/heads/main", event: {} },
+	workflow_dispatch: { event_name: "workflow_dispatch", repository: REPOSITORY, ref: "refs/heads/main", event: { inputs: {} } },
+	schedule: { event_name: "schedule", repository: REPOSITORY, ref: "refs/heads/main", event: {} },
+	"same-repository pull request": { event_name: "pull_request", repository: REPOSITORY, event: pullRequestEvent(REPOSITORY, "a-member") },
+	"fork pull request": { event_name: "pull_request", repository: REPOSITORY, event: pullRequestEvent("someone/senpi", "someone") },
 };
 
 /**
- * The macOS and Windows runner switch (senpi#3457): a job that needs macOS or Windows runs on macos-latest /
- * windows-latest unless the repository variable (or the run's dispatch input) names another pool, and only for a
- * trusted run; a fork pull request always stays GitHub-hosted. Each list is the labels the variable may hold.
+ * The macOS and Windows runner switch (senpi#3457, senpi#9084): a job that needs macOS or Windows runs on macos-latest /
+ * windows-latest unless the repository variable names another pool, and only on a release path (where the release's
+ * dispatch input may pick it too) or for a pull request from an author listed in SENPI_TEAM_PR_RUNNER_AUTHORS. Each
+ * list is the labels the variable may hold.
  */
+export const TEAM_AUTHORS_VARIABLE = "SENPI_TEAM_PR_RUNNER_AUTHORS";
 export const PLATFORM_SWITCHES = {
 	"macos-latest": {
 		variable: "SENPI_MACOS_RUNNER",
@@ -167,10 +193,6 @@ export const PLATFORM_SWITCHES = {
 		labels: ["blacksmith-4vcpu-windows-2025", "blacksmith-8vcpu-windows-2025"],
 	},
 };
-
-/** The expression a job's runs-on uses to read the switch for `hosted` (`macos-latest` or `windows-latest`). */
-export const switchExpression = (hosted) =>
-	`(github.event.inputs.${PLATFORM_SWITCHES[hosted].input} || vars.${PLATFORM_SWITCHES[hosted].variable})`;
 
 /** The InstaBox CI labels (https://instabox.sh/docs/use-cases/ci): Linux sizes. */
 const INSTABOX_LINUX = /^instabox-(small|medium|large)$/;
