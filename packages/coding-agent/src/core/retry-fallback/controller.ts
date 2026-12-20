@@ -175,6 +175,8 @@ export class RetryFallbackController {
 	}
 
 	canTryAfterRefusal(): boolean {
+		// Explicit session filters allow only outage classes, never a policy decision.
+		if (this.deps.getSettings().retryReasons) return false;
 		const current = this.deps.getCurrentSelector();
 		return (
 			!!current &&

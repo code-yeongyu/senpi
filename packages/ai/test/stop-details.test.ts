@@ -123,6 +123,17 @@ describe("classifier stop details", () => {
 		expect(isClassifierRefusal(toolUseRefusal)).toBe(true);
 		expect(isClassifierRefusal(nonError)).toBe(false);
 		expect(isClassifierRefusal(absent)).toBe(false);
+		expect(isClassifierRefusal({ ...absent, rawStopReason: "refusal" })).toBe(true);
+		expect(
+			isClassifierRefusal({
+				...absent,
+				providerDiagnostic: {
+					category: "invalid_request",
+					code: "content_policy_violation",
+					evidence: "structured_code",
+				},
+			}),
+		).toBe(true);
 	});
 
 	it("recognizes the legacy Anthropic policy block when typed details are absent", () => {

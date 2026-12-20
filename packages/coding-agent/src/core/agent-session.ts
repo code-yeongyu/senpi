@@ -4803,8 +4803,10 @@ export class AgentSession {
 					assistantMsg.stopReason !== "error" &&
 					assistantMsg.stopReason !== "aborted" &&
 					!isClassifierRefusal(assistantMsg);
-				if (succeeded) this._retryFallback.noteServed(`${assistantMsg.provider}/${assistantMsg.model}`);
-				if (succeeded) this._declinedAttempt = undefined;
+				if (succeeded) {
+					this._retryFallback.noteServed(`${assistantMsg.provider}/${assistantMsg.model}`);
+					this._declinedAttempt = undefined;
+				}
 				if (succeeded && assistantMsg.stopReason !== "length") {
 					this._overflowRecoveryRungs = 0;
 				}
@@ -4935,6 +4937,7 @@ export class AgentSession {
 			let compactedBeforeRetry = false;
 			if (
 				retryCanAdmitProvider &&
+				!policyRefusal && // Recheck the target window after the declined response is out of context.
 				requiredAutoCompaction &&
 				!(requiredAutoCompaction === "threshold" && this._hasPendingPostCompactionUsageExemption(msg))
 			) {
@@ -15874,14 +15877,15 @@ export class AgentSession {
 
 		// Hide only the declined attempt before projection can exclude the entire exchange (#9078).
 		// The input and any completed tools must survive compaction, retry and resume.
-		if (isClassifierRefusal(message)) {
+		const refusal = isClassifierRefusal(message);
+		if (refusal) {
 			this._declinedAttempt ??= message;
 			const targetId = this._entryIdsByMessage.get(message);
 			if (targetId) await this._commitBoundaryDrafts([{ type: "context_edit", targetId, replacement: null }]);
 		}
 		// Remove error message from agent state (keep in session for history)
 		const messages = this.agent.state.messages;
-		if (messages.at(-1) === message) {
+		if (messages.at(-1)?.role === "assistant" && (!refusal || messages.at(-1) === message)) {
 			this.agent.state.messages = messages.slice(0, -1);
 			this._incrementMessageRevision();
 		}
