@@ -1,3 +1,5 @@
+# changes — senpi-monorepo root
+
 ## 2026-12-19 - Restore offline binary builds (senpi#9023)
 
 ### What changed
