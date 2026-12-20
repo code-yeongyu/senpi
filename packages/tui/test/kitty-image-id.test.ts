@@ -27,10 +27,10 @@ for (const Screen of [TuiMainScreen, TuiAltScreen]) {
 			tui.addChild(header);
 			tui.addChild(image);
 			try {
-				tui.start();
 				const original = Math.random;
 				try {
 					Math.random = () => random;
+					tui.start();
 					tui.renderNow();
 				} finally {
 					Math.random = original;
