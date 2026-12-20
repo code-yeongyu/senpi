@@ -1876,6 +1876,18 @@ jobs:
           node_file=$(ls senpi_grep.*.node)
           echo "SENPI_GREP_NATIVE_PATH=$PWD/$node_file" >> "$GITHUB_ENV"
 
+      # The ephemeral instabox-large image has a smaller root disk than hosted Ubuntu.  Keep the
+      # release addon, but discard Rust debug/intermediate outputs and package-manager caches before
+      # the script suite starts (common-infra#776).
+      - name: Prune native build intermediates
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf target/debug crates/*/target/debug
+          rm -rf "$HOME/.npm/_cacache" "$HOME/.cache"
+          cargo clean --release --manifest-path crates/senpi-grep/Cargo.toml || true
+          df -h /
+
       - name: Script tests
         run: npm run test:scripts
 
