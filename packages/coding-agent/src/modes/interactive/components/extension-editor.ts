@@ -145,7 +145,7 @@ export class ExtensionEditorComponent extends Container implements Focusable {
 		} finally {
 			takeOverInteractiveStderr();
 			this.tui.start();
-			this.tui.requestRender(true);
+			if (this.tui.mode !== "fullscreen") this.tui.requestRender(true);
 		}
 	}
 }

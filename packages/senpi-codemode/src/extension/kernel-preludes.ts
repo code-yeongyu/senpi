@@ -2,7 +2,15 @@ import type { KernelPreludeContribution } from "@code-yeongyu/senpi";
 import type { CodemodeExtensionAPI } from "../index.ts";
 import { reachableToolNames } from "./reachable-tools.ts";
 
-type ToolRegistry = Pick<CodemodeExtensionAPI, "getActiveTools" | "getAllTools" | "getEvalBindings">;
+type ToolRegistry = Pick<
+	CodemodeExtensionAPI,
+	"getActiveTools" | "getAllTools" | "getEvalBindings" | "dispatchEvalBinding"
+>;
+
+/** Older hosts may expose only metadata. Never install a global without its transport. */
+export function supportsEvalBindings(pi: ToolRegistry): pi is Required<ToolRegistry> {
+	return typeof pi.getEvalBindings === "function" && typeof pi.dispatchEvalBinding === "function";
+}
 
 /**
  * Standalone bindings plus globals from reachable tools (active or eval-exposed).
@@ -14,7 +22,7 @@ export function activeKernelPreludes(pi: ToolRegistry): readonly KernelPreludeCo
 	const preludes = pi
 		.getAllTools()
 		.flatMap((tool) => (tool.kernelPrelude && active.has(tool.name) ? [tool.kernelPrelude] : []));
-	for (const { name, javascript, python, documentation } of pi.getEvalBindings?.() ?? []) {
+	for (const { name, javascript, python, documentation } of supportsEvalBindings(pi) ? pi.getEvalBindings() : []) {
 		preludes.push({ exports: [name], javascript, python, documentation });
 	}
 	return preludes;

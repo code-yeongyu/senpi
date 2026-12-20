@@ -4,7 +4,7 @@
   },
   "overlay": {
     "dir": "native/shell/overlay",
-    "sha256": "518f25b4320741abf9c4659dbb74bf9bb6e48288f12fd59c6c09a263affa1006"
+    "sha256": "b7eb0657ee3280b1b4cfc5107f47052ff22b3cbf0cf850e6196d66d20e0d8824"
   },
   "published": null,
   "candidate": {

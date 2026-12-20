@@ -2181,6 +2181,8 @@ For a standalone global, call `registerEvalBinding({ name, documentation, javasc
 
 `getEvalBindings()` returns bootstrap metadata without callbacks. A trusted host adapter can call `dispatchEvalBinding(name, input, scope)` with JSON input and an `EvalBindingScope` from the live cell. The adapter owns cell, generation, turn and scope validation; never accept scope fields from cell arguments. The host checks session identity and combines the cell signal with runtime retirement. The callback receives `(input, scope)` and returns a promise of JSON or image content. Registration alone does not install a kernel-to-host transport.
 
+Use matching Senpi and `@code-yeongyu/senpi-codemode` releases. On older hosts, check that `registerEvalBinding`, `getEvalBindings`, and `dispatchEvalBinding` are functions before registering. If any is missing, leave the feature disabled. Never substitute a tool, even an eval-only tool. Codemode needs both listing and dispatch to advertise or install standalone globals. If your binding requires resource lifetimes, reject calls without `scope.lifecycle` before acquiring resources; `scope.signal` covers only the current call.
+
 Use `permissionParser` to classify your tool's calls for the permission system. It receives the call input and the working directory and returns requests (`permission`, `patterns`, `always`), so a rule like `my_tool:read=allow` can grant one tier while another stays gated. Without it, every call is one request named after the tool. A built-in parser for the same tool name always wins.
 
 ```typescript

@@ -98,7 +98,10 @@
       "id": "lifecycle-retry",
       "spec": "specs/tla/lifecycle-retry.tla.ts",
       "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
         "packages/coding-agent/src/core/lifecycle-session-binding.ts",
+        "packages/coding-agent/src/core/retry-fallback/controller.ts",
+        "packages/coding-agent/src/core/session-lifecycle-reducer.ts",
         "packages/coding-agent/src/core/session-lifecycle.ts",
         "packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness.ts"
       ],
@@ -160,6 +163,16 @@
         "packages/coding-agent/src/modes/interactive/tui-renderer.ts"
       ],
       "description": "Preserve pinned viewport and selection sources through reflow; replay history only on transcript exit"
+    },
+    {
+      "id": "socket-drain-handoff",
+      "spec": "specs/tla/socket-drain-handoff.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/rpc/socket-drain-stall.ts",
+        "packages/coding-agent/src/modes/rpc/socket-event-fanout.ts",
+        "packages/coding-agent/src/modes/rpc/socket-event-queue.ts"
+      ],
+      "description": "One socket drain preserves FIFO order and queued bytes across backpressure, finalization and close"
     },
     {
       "id": "tool-child-lifecycle",
