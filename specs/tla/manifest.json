@@ -197,6 +197,15 @@
       "description": "Show the first answer grapheme without advancing pacing or overwriting the buffered head"
     },
     {
+      "id": "session-reload",
+      "spec": "specs/tla/session-reload.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/reload-veto.ts"
+      ],
+      "description": "Busy checks, extension veto and serialized runner replacement on one session"
+    },
+    {
       "id": "bun-runtime-reexec",
       "spec": "specs/tla/bun-runtime-reexec.tla.ts",
       "watch": [

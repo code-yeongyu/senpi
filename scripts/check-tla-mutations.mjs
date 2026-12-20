@@ -62,6 +62,18 @@ const faults = {
 		["timer = paced < total", "timer = shown < total", "timerTracksBacklog", "append"],
 		['if (boundary === "end") syncTrailingText()', 'if (boundary === "end") return', "completeAtBoundary", "flush"],
 	],
+	"session-reload": [
+		["if (!busy)", "if (true)", "busySkipsVeto", "request"],
+		["gate = busy || cancelled", "gate = cancelled", "everyRequestAccountedFor", "afterVeto"],
+		["gate = busy || cancelled", "gate = busy", "everyRequestAccountedFor", "afterVeto"],
+		["if (busy) return", "", "everyRequestAccountedFor", "admit"],
+		[" || running !== 0", "", "serialRebuild", "begin"],
+		["if (disposedAt >= 0)", "if (false)", "noStartAfterDisposal", "begin"],
+		["captured = current", "captured = 1", "retireCurrent", "finish"],
+		["recovered++", "", "restartOnLoadFailure", "finish"],
+		['  tail = "ready"', '  tail = loadFailed ? "rejected" : "ready"', "tailAcceptsNext", "finish"],
+		["work++", "", "barrierCoversTail", "admit"],
+	],
 	"bun-runtime-reexec": [
 		['  decideReexec()', '  stay("bun-not-found")', "eligibleNodeReexecs", "decide"],
 		['!trusted && bun !== "current"', 'bun !== "current"', "eligibleNodeReexecs", "decide"],
