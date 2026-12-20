@@ -235,6 +235,9 @@ export function terminalTitleSequence(title: string): string {
  * Minimal terminal interface for TUI
  */
 export interface Terminal {
+	/** Accept keystrokes before the first fullscreen write. Screen-local protocols still belong to start(). */
+	enableRawInput?(): void;
+
 	// Start the terminal with input and resize handlers
 	start(onInput: (data: string) => void, onResize: () => void): void;
 
@@ -542,6 +545,13 @@ export class ProcessTerminal implements Terminal {
 		return this._modifyOtherKeysActive;
 	}
 
+	enableRawInput(): void {
+		if (this.wasRaw !== undefined || !process.stdin.setRawMode) return;
+		const wasRaw = process.stdin.isRaw || false;
+		process.stdin.setRawMode(true);
+		this.wasRaw = wasRaw;
+	}
+
 	start(onInput: (data: string) => void, onResize: () => void): void {
 		this.installExternalStdoutGuard();
 		this.installExternalStderrObserver();
@@ -551,11 +561,7 @@ export class ProcessTerminal implements Terminal {
 		this.inputHandler = onInput;
 		this.resizeHandler = onResize;
 
-		// Save previous state and enable raw mode
-		if (process.stdin.setRawMode) {
-			this.wasRaw = process.stdin.isRaw || false;
-			process.stdin.setRawMode(true);
-		}
+		this.enableRawInput();
 		process.stdin.resume();
 
 		// stdin carries the same hazard as stdout: when the controlling PTY
@@ -911,10 +917,10 @@ export class ProcessTerminal implements Terminal {
 		if (this.wasRaw !== undefined && process.stdin.setRawMode) {
 			try {
 				process.stdin.setRawMode(this.wasRaw);
-				this.wasRaw = undefined;
 			} catch (error) {
 				if (!isDeadTerminalError(error)) throw error;
 			}
+			this.wasRaw = undefined;
 		}
 
 		this.removeExternalStdoutGuard();

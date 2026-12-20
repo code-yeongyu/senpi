@@ -28,7 +28,9 @@ for (const Renderer of [TuiMainScreen, TuiAltScreen]) {
 		}
 
 		const blank = ["", "", ""];
-		const first = await paint(blank);
+		// Fullscreen presents inside start(); paint() would discard that first write.
+		const first = ui.mode === "fullscreen" ? terminal.getWrites() : await paint(blank);
+		assert.deepEqual(await terminal.flushAndGetViewport(), blank);
 		assert.ok(first.startsWith(FRAME_BEGIN));
 		assert.ok(first.includes(ROW_CLEAR));
 		assert.ok(first.endsWith(FRAME_END));

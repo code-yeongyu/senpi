@@ -20,6 +20,17 @@ const faults = {
 	"tui-lifecycle": [["raw = savedRaw", "raw = false", "shellRestored", "emergency"]],
 	"tui-frame": [["col = boundary < frameWidth ? boundary + 1 : frameWidth", "col = boundary + 1", "cupInBounds", "positionCursor"]],
 	"tui-history": [["if (transcript) nativeReplays++", "nativeReplays++", "historyOnce", "exit"]],
+	"tool-child-lifecycle": [
+		['outcome === "compatible"', 'outcome === "compatible" || outcome === "stale"', "startupResolves", "ready"],
+		[" || alreadyAborted", "", "dispatchExactlyWhenReady", "run"],
+		["owned = true", "owned = pending", "timersStayReachable", "deadline"],
+		["if (cancels !== 0) return", "if (cancels > 1) return", "oneCancel", "deadline"],
+		["expired = true", "expired = true; stopTimers()", "unacknowledgedEscalates", "deadline"],
+		["acknowledged = true", "acknowledged = true; return", "cancellationStops", "cancelAck"],
+		["termSent = true", "killSent = true; stopTimers(); return", "orderedSignals", "termDue"],
+		["replySeen = true", "replySeen = true; pending = true", "singleSettlement", "reply"],
+		["if (pending) settle()", "if (pending && expired) settle()", "pendingUntilTerminal", "exit"],
+	],
 	"bun-runtime-reexec": [
 		['  decideReexec()', '  stay("bun-not-found")', "eligibleNodeReexecs", "decide"],
 		['!trusted && bun !== "current"', 'bun !== "current"', "eligibleNodeReexecs", "decide"],
