@@ -890,6 +890,7 @@ export class InMemorySettingsStorage implements SettingsStorage {
 }
 
 export class SettingsManager {
+	readonly getInstallationDeviceId = (): string => this.getOrCreateDeviceId();
 	private storage: SettingsStorage;
 	private globalSettings: Settings;
 	private projectSettings: Settings;
@@ -3083,8 +3084,4 @@ export class SettingsManager {
 		this.markModified("warnings");
 		this.save();
 	}
-}
-
-export function installationDeviceIdCallback(settings: SettingsManager): () => string {
-	return () => settings.getOrCreateDeviceId();
 }

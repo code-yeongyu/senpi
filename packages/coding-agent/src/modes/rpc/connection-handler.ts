@@ -41,7 +41,6 @@ import { basename, dirname, extname } from "node:path";
 import { type ImageContent, ModelsError, type OAuthLoginCallbacks } from "@earendil-works/pi-ai";
 import type { OAuthProviderId } from "@earendil-works/pi-ai/compat";
 import { APP_NAME, VERSION } from "../../config.ts";
-import { installationDeviceIdCallback } from "../../core/settings-manager.ts";
 import type { AgentAbortSource } from "../../core/agent-abort-provenance.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import type { KeptPersonInput } from "../../core/stop-kept-person-input.ts";
@@ -1411,7 +1410,7 @@ export function createRpcConnectionHandler(
 			} else {
 				// Fresh logins bypass ModelRuntime so extension-registered OAuth providers still resolve here.
 				await authStorage.login(provider as OAuthProviderId, callbacks, {
-					getDeviceId: installationDeviceIdCallback(session.settingsManager),
+					getDeviceId: session.settingsManager.getInstallationDeviceId,
 					appName: APP_NAME,
 				});
 			}
