@@ -17,10 +17,8 @@
  * - Notification: `ctx.notify(message)` instead of omo's
  *   `client.tui.showToast(...)`.
  *
- * Recovery cap: 1 per compaction cycle (gate via recoveryTriggeredThisCycle).
- * MAX_RECOVERY_ATTEMPTS = 3 is exported for future iteration but the v1 cycle
- * gate keeps the effective cap at 1 — recoveryAttempts is incremented only on
- * successful trigger, so once it hits 1 the cycle gate also fires regardless.
+ * Charge every attempt before dispatch, including unavailable recovery:
+ * one per accepted compaction cycle and at most three per session.
  */
 
 const POST_COMPACTION_MONITOR_COUNT = 5;
@@ -50,6 +48,7 @@ interface MonitoredMessageContentPart {
 interface MonitoredMessageEvent {
 	message: {
 		role: string;
+		stopReason?: string;
 		content: MonitoredMessageContentPart[];
 	};
 }
@@ -75,16 +74,14 @@ export function resetOnSessionCompact(state: DegradationMonitorState): void {
 	state.recoveryTriggeredThisCycle = false;
 }
 
-function assistantMessageHasText(event: MonitoredMessageEvent): boolean {
-	if (event.message.role !== "assistant") {
-		return true;
-	}
-	for (const part of event.message.content) {
-		if (part.type === "text" && typeof part.text === "string" && part.text.length > 0) {
-			return true;
-		}
-	}
-	return false;
+function isEmptyCompletion({ message }: MonitoredMessageEvent): boolean {
+	// Native tool turns are progress. Errors, truncation and cancellation have
+	// their own recovery owners and must not trigger a competing compaction.
+	return (
+		message.role === "assistant" &&
+		(message.stopReason === undefined || message.stopReason === "stop") &&
+		!message.content.some((part) => part.type === "text" && part.text?.length)
+	);
 }
 
 export async function handleMessageEnd(
@@ -96,7 +93,7 @@ export async function handleMessageEnd(
 		return;
 	}
 
-	if (assistantMessageHasText(event)) {
+	if (!isEmptyCompletion(event)) {
 		state.noTextCounter = 0;
 		return;
 	}
@@ -120,10 +117,12 @@ export async function handleMessageEnd(
 	state.noTextCounter = 0;
 
 	const result = await context.applyCompaction({ customInstructions: RECOVERY_INSTRUCTIONS });
-	// A "failed" result already surfaced its own compaction_end errorMessage;
-	// notifying again would stack a second surface on the same failure.
-	if (result.applied || result.reason !== "failed") {
+	if (result.applied) {
 		context.notify(RECOVERY_NOTIFICATION);
+	} else if (result.reason === "unavailable") {
+		context.notify(
+			"Compaction unavailable after three empty replies. Check the tool results before trying /compact or switching models.",
+		);
 	}
 }
 
