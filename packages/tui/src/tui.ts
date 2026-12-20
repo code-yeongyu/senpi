@@ -1044,6 +1044,12 @@ function concatLines(chunks: readonly (readonly string[])[]): string[] {
  */
 const SEGMENT_RESET = "\x1b[0m\x1b]8;;\x07";
 
+function normalizeTextRow(line: string): string {
+	// Cursor extraction consumes only the winning marker. Others can remain even in scrollback.
+	const text = line.includes(CURSOR_MARKER) ? line.replaceAll(CURSOR_MARKER, "") : line;
+	return normalizeTerminalOutput(text) + SEGMENT_RESET;
+}
+
 /** Whether `text` holds only printable characters and complete SGR sequences: no other escape, no C1 control. */
 function isSgrOnly(text: string): boolean {
 	for (let i = 0; i < text.length; i++) {
@@ -2653,7 +2659,7 @@ export abstract class TuiBase extends Container {
 		if (cached !== undefined) {
 			return { line: cached, normalized: false };
 		}
-		const normalized = normalizeTerminalOutput(line) + TUI.SEGMENT_RESET;
+		const normalized = normalizeTextRow(line);
 		// The windowed path only ever adds: a long run of distinct lines (spinners, streamed text)
 		// grew the memo without bound. Past a bound the oldest half goes; full passes rebuild it.
 		if (this.normalizeMemo.size >= Math.max(TUI.NORMALIZE_MEMO_MIN, this.previousRawLines.length * 2)) {
@@ -2686,7 +2692,7 @@ export abstract class TuiBase extends Container {
 			}
 			let normalized = nextMemo.get(line) ?? previousMemo.get(line);
 			if (normalized === undefined) {
-				normalized = normalizeTerminalOutput(line) + TUI.SEGMENT_RESET;
+				normalized = normalizeTextRow(line);
 				normalizedCount += 1;
 			}
 			nextMemo.set(line, normalized);
@@ -2811,7 +2817,7 @@ export abstract class TuiBase extends Container {
 			}
 			let normalized = this.normalizeMemo.get(line);
 			if (normalized === undefined) {
-				normalized = normalizeTerminalOutput(line) + TUI.SEGMENT_RESET;
+				normalized = normalizeTextRow(line);
 				normalizedCount += 1;
 			}
 			lines.push(normalized);
