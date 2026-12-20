@@ -1756,7 +1756,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		// Anything written above moved the cursor; with nothing written it is still where the last frame put it.
 		const wroteCells = buffer.length > 0;
 		if (cursorPos) {
-			const position = `\x1b[${cursorPos.row + 1};${Math.min(width, cursorPos.col) + 1}H`;
+			const position = `\x1b[${cursorPos.row + 1};${Math.min(width - 1, cursorPos.col) + 1}H`;
 			if (wroteCells || this.#cursorPosition !== position) buffer += position;
 			this.#cursorPosition = position;
 		} else if (wroteCells) {
