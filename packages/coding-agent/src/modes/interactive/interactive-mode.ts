@@ -466,6 +466,27 @@ function embedStatusIndicatorInEditor(
 	return true;
 }
 
+// An embedded spinner lives in the editor border, leaving only the tip in the status row.
+function renderStatusRow(
+	container: Container,
+	spinner: StatusIndicator | undefined,
+	tip: WorkingTipLine | undefined,
+): void {
+	container.clear();
+	if (!spinner) {
+		if (tip) appendTipLine(container, theme.fg("dim", tip.line));
+		return;
+	}
+	if (!tip) {
+		container.addChild(spinner);
+		return;
+	}
+	const wrapper = new Container();
+	wrapper.addChild(spinner);
+	appendTipLine(wrapper, theme.fg("dim", tip.line));
+	container.addChild(wrapper);
+}
+
 function isBareSkillNamespace(text: string): boolean {
 	return text === "/skill" || text === "/skill:";
 }
@@ -1164,6 +1185,7 @@ export class InteractiveMode {
 	private pendingMessagesContainer: Container;
 	private statusContainer: Container;
 	private readonly sessionShownTipIds = new Set<string>();
+	private setStartupTipVisible?: (visible: boolean) => void;
 	private shortcutOverlay: ShortcutOverlay | undefined;
 	private lastEditorText = "";
 	private startupProviderGuidanceShown = false;
@@ -2029,7 +2051,7 @@ export class InteractiveMode {
 				0,
 			);
 
-			appendStartupHeader(this.headerContainer, this.builtInHeader, tipLine);
+			this.setStartupTipVisible = appendStartupHeader(this.headerContainer, this.builtInHeader, tipLine);
 		} else {
 			// Minimal header when silenced
 			this.builtInHeader = new Text("", 0, 0);
@@ -3687,33 +3709,21 @@ export class InteractiveMode {
 		}
 		this.activeStatusIndicator?.dispose();
 		this.activeStatusIndicator = indicator;
-		this.statusContainer.clear();
 		const embedded = embedStatusIndicatorInEditor(this.defaultEditor, this.editor, indicator);
 		this.activeWorkingIndicatorEmbedded = embedded;
 
-		// The spinner lives in the editor border when the editor opts in; the status row
-		// then only carries the optional working tip instead of a second spinner line.
 		const workingTip = indicator.kind === "working" ? this.resolveTurnWorkingTip() : undefined;
-		if (embedded) {
-			if (workingTip) appendTipLine(this.statusContainer, theme.fg("dim", workingTip.line));
-			return;
-		}
-		if (!workingTip) {
-			this.statusContainer.addChild(indicator);
-			return;
-		}
-
-		const wrapper = new Container();
-		wrapper.addChild(indicator);
-		appendTipLine(wrapper, theme.fg("dim", workingTip.line));
-		this.statusContainer.addChild(wrapper);
+		renderStatusRow(this.statusContainer, embedded ? undefined : indicator, workingTip);
 	}
 
 	private resolveTurnWorkingTip(): WorkingTipLine | undefined {
+		// Hiding tips mid-turn must neither expose a cached tip nor cache a disabled result.
+		const tipsEnabled = this.settingsManager.getTipsEnabled();
+		if (!tipsEnabled) return undefined;
 		return this.turnWorkingTip.resolve(
 			() =>
 				resolveWorkingTipLine({
-					tipsEnabled: this.settingsManager.getTipsEnabled(),
+					tipsEnabled,
 					history: this.settingsManager.getTipsHistory(),
 					sessionShownTipIds: this.sessionShownTipIds,
 					now: Date.now(),
@@ -8682,6 +8692,7 @@ export class InteractiveMode {
 					outputPad: this.settingsManager.getOutputPad(),
 					autocompleteMaxVisible: this.settingsManager.getAutocompleteMaxVisible(),
 					quietStartup: this.settingsManager.getQuietStartup(),
+					tipsEnabled: this.settingsManager.getTipsEnabled(),
 					clearOnShrink: this.settingsManager.getClearOnShrink(),
 					showTerminalProgress: this.settingsManager.getShowTerminalProgress(),
 					tuiMode: this.ui.mode,
@@ -8809,6 +8820,15 @@ export class InteractiveMode {
 					},
 					onQuietStartupChange: (quiet) => {
 						this.settingsManager.setQuietStartup(quiet);
+					},
+					onTipsEnabledChange: (enabled) => {
+						this.settingsManager.setTipsEnabled(enabled);
+						this.setStartupTipVisible?.(this.settingsManager.getTipsEnabled());
+						if (this.activeStatusIndicator?.kind === "working") {
+							const spinner = this.activeWorkingIndicatorEmbedded ? undefined : this.activeStatusIndicator;
+							renderStatusRow(this.statusContainer, spinner, this.resolveTurnWorkingTip());
+						}
+						this.ui.requestRender();
 					},
 					onDefaultProjectTrustChange: (defaultProjectTrust) => {
 						this.settingsManager.setDefaultProjectTrust(defaultProjectTrust);
