@@ -55,6 +55,8 @@ export async function routeBridgeToolCall(
 	}
 	const taskTools = options.settings.taskTools ?? defaultCodemodeSettings.taskTools;
 	return await runReservedTool(request.toolName, {
+		bindingCell: toolUpdates?.bindingCell,
+		cellToken: request.cellToken,
 		callId: request.callId,
 		args: request.args,
 		executeTool,

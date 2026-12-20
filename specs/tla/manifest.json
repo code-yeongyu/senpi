@@ -96,6 +96,29 @@
         "packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness.ts"
       ],
       "description": "Retry prediction expires at idle after threshold compaction and fallback selection"
+    },
+    {
+      "id": "shell-resolve",
+      "spec": "specs/tla/shell-resolve.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/utils/shell.ts",
+        "packages/coding-agent/src/utils/windows-bash-shell.ts",
+        "packages/coding-agent/src/core/resolve-config-command.ts",
+        "packages/agent/src/harness/env/windows-bash.ts",
+        "packages/agent/src/harness/env/shell-config.ts",
+        "packages/senpi-codemode/src/extension/kernel-path-env.ts"
+      ],
+      "description": "Windows shell resolution per caller keeps working setups unchanged and adds the bundled shell last"
+    },
+    {
+      "id": "shell-pin-chain",
+      "spec": "specs/tla/shell-pin-chain.tla.ts",
+      "watch": [
+        "native/shell/pin.json",
+        "scripts/shell-pin.mjs",
+        ".github/workflows/shell-prebuild.yml"
+      ],
+      "description": "Bundled shell artifacts of both Windows arches come from the pinned commit and pass conformance before a release"
     }
   ]
 }
