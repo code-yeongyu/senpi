@@ -65,9 +65,7 @@ export function createSnapshotFileCopier(
 			case "link":
 				return operations.link(source, target);
 			case "copy":
-				// Staging paths are new. Without EXCL, Node truncates even fresh files,
-				// which can force ext4 to write their contents back on close (#9254).
-				return operations.copyFile(source, target, constants.COPYFILE_EXCL);
+				return operations.copyFile(source, target, 0);
 		}
 	};
 	return {

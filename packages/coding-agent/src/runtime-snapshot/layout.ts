@@ -187,7 +187,6 @@ export async function materializeRuntimeSnapshot(
 	target: string,
 	manifest: RuntimeManifest,
 	copier: SnapshotFileCopier = createSnapshotFileCopier(),
-	sharedHome?: string,
 ): Promise<void> {
 	const staging = join(dirname(target), `${STAGING_PREFIX}${basename(target)}-${process.pid}`);
 	rmSync(staging, { recursive: true, force: true });
@@ -196,11 +195,7 @@ export async function materializeRuntimeSnapshot(
 		const placed = planSnapshot(packageDir, staging, manifest.externals, files);
 		await copyFiles(files, copier);
 		verifyExternals(packageDir, join(staging, "dist", "bundle", "chunks"), manifest.externals, placed);
-		const marker: RuntimeSnapshotMarker = {
-			buildId: manifest.buildId,
-			installPackageDir: realpathSync(packageDir),
-			sharedHome,
-		};
+		const marker: RuntimeSnapshotMarker = { buildId: manifest.buildId, installPackageDir: realpathSync(packageDir) };
 		writeFileSync(join(staging, RUNTIME_SNAPSHOT_MARKER), `${JSON.stringify(marker)}\n`);
 		rmSync(target, { recursive: true, force: true });
 		renameSync(staging, target);

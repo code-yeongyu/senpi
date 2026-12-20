@@ -3,7 +3,6 @@ import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { materializeRuntimeSnapshot, type RuntimeManifest } from "./layout.ts";
-import { runtimeRegistry } from "./location.ts";
 import { readRuntimeSnapshotMarker } from "./marker.ts";
 import { claimRuntimeSnapshot, pruneRuntimeSnapshots, withBuildLock, withRuntimeLock } from "./registry.ts";
 
@@ -39,8 +38,8 @@ function readRuntimeManifest(bundleDir: string): RuntimeManifest | undefined {
 /**
  * Decides where a bundled CLI launch runs. A package manager deletes and rewrites the installed
  * package on every upgrade, so a process that keeps importing chunks from it dies at its next
- * lazy import (#2358). The launch instead runs from a private snapshot per build, install and agent
- * directory, claiming it so it outlives later upgrades.
+ * lazy import (#2358). The launch instead runs from `<agentDir>/runtime/<build>-<install>`, a
+ * snapshot taken once per build and install, and claims it so it outlives later upgrades.
  * A launch already running from a snapshot only claims it. Any failure keeps the old behavior.
  * The launch that builds the snapshot runs `prepareBuilt` with the snapshot's entry before it releases the build
  * lock, so it and every launch waiting for that lock start on what the step prepared.
@@ -52,20 +51,15 @@ export async function prepareRuntimeSnapshot(
 	prepareBuilt?: (snapshotEntryPath: string) => Promise<unknown>,
 ): Promise<RuntimeSnapshotDecision> {
 	const bundleDir = dirname(entryPath);
+	const runtimeRoot = join(agentDir, "runtime");
 	try {
 		if (readRuntimeSnapshotMarker(packageDir)) {
-			withRuntimeLock(dirname(packageDir), () => claimRuntimeSnapshot(packageDir, process.pid));
+			withRuntimeLock(runtimeRoot, () => claimRuntimeSnapshot(packageDir, process.pid));
 			return { kind: "run-here" };
 		}
 		const manifest = readRuntimeManifest(bundleDir);
 		if (!manifest || relative(packageDir, bundleDir) !== join("dist", "bundle")) return { kind: "run-here" };
-		const install = realpathSync(packageDir);
-		const runtimeRoot = runtimeRegistry(install, agentDir);
-		const key = createHash("sha256").update(install);
-		// A registry beside the install serves multiple agent homes. Each must prepare independently.
-		const sharedHome = runtimeRoot === join(agentDir, "runtime") ? undefined : realpathSync(agentDir);
-		if (sharedHome) key.update("\0").update(sharedHome);
-		const installId = key.digest("hex").slice(0, 12);
+		const installId = createHash("sha256").update(realpathSync(packageDir)).digest("hex").slice(0, 12);
 		const snapshotId = `${manifest.buildId}-${installId}`;
 		const snapshotDir = join(runtimeRoot, snapshotId);
 		const snapshotEntryPath = join(snapshotDir, "dist", "bundle", basename(entryPath));
@@ -74,14 +68,14 @@ export async function prepareRuntimeSnapshot(
 			withRuntimeLock(runtimeRoot, () => {
 				if (!isBuilt()) return false;
 				claimRuntimeSnapshot(snapshotDir, process.pid);
-				pruneRuntimeSnapshots(runtimeRoot, snapshotId, Date.now(), undefined, sharedHome);
+				pruneRuntimeSnapshots(runtimeRoot, snapshotId, Date.now());
 				return true;
 			});
 		let claimed = claim();
 		if (claimed === false) {
 			const built = await withBuildLock(runtimeRoot, snapshotId, async () => {
 				if (isBuilt()) return true;
-				await materializeRuntimeSnapshot(packageDir, snapshotDir, manifest, undefined, sharedHome);
+				await materializeRuntimeSnapshot(packageDir, snapshotDir, manifest);
 				await prepareBuilt?.(snapshotEntryPath);
 				return true;
 			});
