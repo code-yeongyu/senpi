@@ -440,7 +440,8 @@ export function deleteAllKittyImages(): string {
 
 /** Delete all visible Kitty placements while retaining their uploaded image data. */
 export function deleteAllKittyPlacements(): string {
-	return "\x1b_Ga=d,d=a,q=2\x1b\\";
+	const sequence = "\x1b_Ga=d,d=a,q=2\x1b\\";
+	return getCapabilities().tmuxPassthrough ? wrapTmuxPassthrough(sequence) : sequence;
 }
 
 export function encodeITerm2(
@@ -547,38 +548,46 @@ const KITTY_PLACEMENT_CONTROL_KEYS = new Set([
 	"V",
 ]);
 
+/** A transfer can span several APCs, each in its own tmux passthrough envelope. */
+export function getKittyTransmission(line: string) {
+	const match = /(\x1bPtmux;\x1b)?\x1b_G([^;\x1b]*);/.exec(line);
+	if (!match) return undefined;
+	const wrapped = Boolean(match[1]);
+	const prefix = (match[1] ?? "") + KITTY_PREFIX;
+	const terminator = wrapped ? "\x1b\x1b\\\x1b\\" : "\x1b\\";
+	let controls = match[2];
+	let offset = match.index + match[0].length;
+	while (true) {
+		const stop = line.indexOf(terminator, offset);
+		if (stop === -1) return undefined;
+		const end = stop + terminator.length;
+		if (!/(?:^|,)m=1(?:,|$)/.test(controls)) return { start: match.index, end, controls: match[2], wrapped };
+		if (!line.startsWith(prefix, end)) return undefined;
+		const controlsEnd = line.indexOf(";", end + prefix.length);
+		if (controlsEnd === -1) return undefined;
+		controls = line.slice(end + prefix.length, controlsEnd);
+		offset = controlsEnd + 1;
+	}
+}
+
 /** Build a placement-only command for an image line emitted by {@link renderImage}. */
 export function getKittyImagePlacement(line: string): KittyImagePlacement | undefined {
-	const match = /\x1b_G([^;]*);/.exec(line);
 	const metadata = getRegisteredKittyImageMetadata(line);
-	if (!match || !metadata) return undefined;
-
-	let commandStart = match.index;
-	let commandControls = match[1];
-	let transmissionEnd: number;
-	while (true) {
-		const terminator = line.indexOf("\x1b\\", commandStart + KITTY_PREFIX.length);
-		if (terminator === -1) return undefined;
-		transmissionEnd = terminator + 2;
-		if (!/(?:^|,)m=1(?:,|$)/.test(commandControls)) break;
-		commandStart = transmissionEnd;
-		if (!line.startsWith(KITTY_PREFIX, commandStart)) return undefined;
-		const controlsEnd = line.indexOf(";", commandStart + KITTY_PREFIX.length);
-		if (controlsEnd === -1) return undefined;
-		commandControls = line.slice(commandStart + KITTY_PREFIX.length, controlsEnd);
-	}
-
-	const controls = match[1]
+	if (!metadata) return undefined;
+	const transfer = getKittyTransmission(line);
+	if (!transfer) return undefined;
+	const controls = transfer.controls
 		.split(",")
 		.filter((control) => KITTY_PLACEMENT_CONTROL_KEYS.has(control.split("=", 1)[0] ?? ""));
-	const sequence = `\x1b_Ga=p,q=2,${controls.join(",")}\x1b\\`;
+	const command = `\x1b_Ga=p,q=2,${controls.join(",")}\x1b\\`;
+	const sequence = transfer.wrapped ? wrapTmuxPassthrough(command) : command;
 	return {
 		imageId: metadata.imageId,
 		transmissionGeneration: metadata.transmissionGeneration,
-		transmissionBytes: transmissionEnd - match.index,
+		transmissionBytes: transfer.end - transfer.start,
 		estimatedDecodedBytes: metadata.widthPx * metadata.heightPx * 4,
 		sequence,
-		replacementLine: `${line.slice(0, match.index)}${sequence}${line.slice(transmissionEnd)}`,
+		replacementLine: `${line.slice(0, transfer.start)}${sequence}${line.slice(transfer.end)}`,
 	};
 }
 

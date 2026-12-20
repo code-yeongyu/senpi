@@ -12,6 +12,29 @@
 
 ### Removed
 
+## [2026.12.20-11] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+- Eval binding handlers can use `scope.lifecycle` to associate resources with a cell, turn, kernel, observation context or session.
+
+### Changed
+
+### Fixed
+
+- After compaction, tool calls and provider errors no longer count as empty replies. If recovery is unavailable, the warning now suggests a next step ([#9085](https://github.com/code-yeongyu/senpi/pull/9085)).
+- Switching between conversations in the terminal no longer keeps a chain of previous sessions alive through project trust dialogs.
+- Typing in the session rename prompt now appends to the existing name. ([#9156](https://github.com/code-yeongyu/senpi/pull/9156))
+- The first resized fullscreen frame now keeps the current message visible in long transcripts. ([#9170](https://github.com/code-yeongyu/senpi/pull/9170))
+- Suspending fullscreen or opening an external editor no longer duplicates the transcript in shell history. ([#9175](https://github.com/code-yeongyu/senpi/pull/9175))
+- Session and tree selectors now keep page keys while browsing in fullscreen. ([#9185](https://github.com/code-yeongyu/senpi/pull/9185))
+- ChatGPT sign-in no longer waits for a full plan window to reset when a fresh usage check shows credits can cover the next request ([#9180](https://github.com/code-yeongyu/senpi/issues/9180))
+- A tool child that acknowledges cancellation after a deadline can keep serving later jobs. An earlier unacknowledged cancellation still escalates on schedule ([#9201](https://github.com/code-yeongyu/senpi/pull/9201)).
+
+### Removed
+
 ## [2026.12.20-10] - 2026-12-20
 
 ### Breaking Changes

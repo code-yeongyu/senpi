@@ -1,3 +1,21 @@
+## 2026-12-20 - Build the pinned Windows shell on both architectures (senpi#9172)
+
+### What changed
+
+- `.github/workflows/shell-prebuild.yml` builds, inspects, smoke-tests and scans x64 and arm64 shell artifacts before upload.
+
+### Why
+
+- Both targets need the same source, static runtime and scan gates without starting Windows jobs on pull requests.
+
+### Why an extension could not handle it
+
+- Extensions cannot define the repository's hosted build matrix or artifact gates.
+
+### Expected merge conflict zones
+
+- LOW: the new prebuild workflow.
+
 ## 2026-12-20 - Run shell conformance on Windows (senpi#9097)
 
 ### What changed

@@ -15,6 +15,7 @@ export const BUILTIN_EXTENSION_COMMAND_NAMES: readonly string[] = [
 	"fast",
 	"files",
 	"goal",
+	"goal-wake",
 	"gpt-account",
 	"handoff",
 	"help",

@@ -14,6 +14,7 @@ import {
 	parseKittyGraphicsProbeResponse,
 } from "./kitty-graphics-probe.ts";
 import { isMultiplexerSession, useLegacyMuxRender, viewportRenderEnabled } from "./mux.ts";
+import { prepareOverlayImages } from "./overlay-images.ts";
 import { encodeProgramStatus, type ProgramStatus } from "./program-status.ts";
 import { deferLineSources } from "./selection-source.ts";
 import { type Terminal, terminalTitleSequence } from "./terminal.ts";
@@ -28,6 +29,7 @@ import {
 	allocateImageId,
 	deleteKittyImage,
 	getCapabilities,
+	getKittyTransmission,
 	isImageLine,
 	resetCapabilitiesCache,
 	setCellDimensions,
@@ -1104,12 +1106,12 @@ export function compositeTuiLine(
 	totalWidth: number,
 ): string {
 	if (isImageLine(baseLine) && visibleWidth(baseLine) === 0) return baseLine;
-	const placeholderIndex = baseLine.indexOf("\u{10eeee}");
-	const protocolEnd = placeholderIndex === -1 ? -1 : baseLine.lastIndexOf("\x1b\\", placeholderIndex);
-	const protocolPrefix = protocolEnd === -1 ? "" : baseLine.slice(0, protocolEnd + 2);
-
+	// Virtual placements need one upload even when the overlay replaces the first placeholder.
+	const transfer = baseLine.includes("\u{10eeee}") ? getKittyTransmission(baseLine) : undefined;
+	const protocolPrefix = transfer ? baseLine.slice(transfer.start, transfer.end) : "";
+	const text = transfer ? baseLine.slice(0, transfer.start) + baseLine.slice(transfer.end) : baseLine;
 	const afterStart = startCol + overlayWidth;
-	const base = extractSegments(baseLine, startCol, afterStart, totalWidth - afterStart, true);
+	const base = extractSegments(text, startCol, afterStart, totalWidth - afterStart, true);
 	const overlay = sliceWithWidth(overlayLine, 0, overlayWidth, true);
 	const beforePad = Math.max(0, startCol - base.beforeWidth);
 	const overlayPad = Math.max(0, overlayWidth - overlay.width);
@@ -2653,7 +2655,9 @@ export abstract class TuiBase extends Container {
 		const viewportStart = Math.max(0, workingHeight - termHeight);
 
 		// Composite each overlay
-		for (const { overlayLines, row, col, w } of rendered) {
+		const adjacentImages = new Map<number, string>();
+		for (const [layer, { overlayLines, row, col, w }] of rendered.entries()) {
+			prepareOverlayImages(result, viewportStart, this.renderedOverlayLayouts, layer, adjacentImages);
 			for (let i = 0; i < overlayLines.length; i++) {
 				const idx = viewportStart + row + i;
 				if (idx >= 0 && idx < result.length) {
@@ -2666,6 +2670,7 @@ export abstract class TuiBase extends Container {
 			}
 		}
 
+		for (const [index, command] of adjacentImages) result[index] += command;
 		return result;
 	}
 
@@ -3259,59 +3264,7 @@ export abstract class TuiBase extends Container {
 		return true;
 	}
 
-	/** Splice overlay content into a base line at a specific column. Single-pass optimized. */
-	private compositeLineAt(
-		baseLine: string,
-		overlayLine: string,
-		startCol: number,
-		overlayWidth: number,
-		totalWidth: number,
-	): string {
-		if (isImageLine(baseLine) && visibleWidth(baseLine) === 0) return baseLine;
-		const placeholderIndex = baseLine.indexOf("\u{10eeee}");
-		const protocolEnd = placeholderIndex === -1 ? -1 : baseLine.lastIndexOf("\x1b\\", placeholderIndex);
-		const protocolPrefix = protocolEnd === -1 ? "" : baseLine.slice(0, protocolEnd + 2);
-
-		// Single pass through baseLine extracts both before and after segments
-		const afterStart = startCol + overlayWidth;
-		const base = extractSegments(baseLine, startCol, afterStart, totalWidth - afterStart, true);
-
-		// Extract overlay with width tracking (strict=true to exclude wide chars at boundary)
-		const overlay = sliceWithWidth(overlayLine, 0, overlayWidth, true);
-
-		// Pad segments to target widths
-		const beforePad = Math.max(0, startCol - base.beforeWidth);
-		const overlayPad = Math.max(0, overlayWidth - overlay.width);
-		const actualBeforeWidth = Math.max(startCol, base.beforeWidth);
-		const actualOverlayWidth = Math.max(overlayWidth, overlay.width);
-		const afterTarget = Math.max(0, totalWidth - actualBeforeWidth - actualOverlayWidth);
-		const afterPad = Math.max(0, afterTarget - base.afterWidth);
-
-		// Compose result
-		const r = TUI.SEGMENT_RESET;
-		const result =
-			base.before +
-			" ".repeat(beforePad) +
-			r +
-			overlay.text +
-			" ".repeat(overlayPad) +
-			r +
-			base.after +
-			" ".repeat(afterPad);
-
-		// CRITICAL: Always verify and truncate to terminal width.
-		// This is the final safeguard against width overflow which would crash the TUI.
-		// Width tracking can drift from actual visible width due to:
-		// - Complex ANSI/OSC sequences (hyperlinks, colors)
-		// - Wide characters at segment boundaries
-		// - Edge cases in segment extraction
-		const resultWidth = visibleWidth(result);
-		if (resultWidth <= totalWidth) {
-			return protocolPrefix + result;
-		}
-		// Truncate with strict=true to ensure we don't exceed totalWidth
-		return protocolPrefix + sliceByColumn(result, 0, totalWidth, true);
-	}
+	private readonly compositeLineAt = compositeTuiLine;
 
 	/**
 	 * Find and extract cursor position from rendered lines.

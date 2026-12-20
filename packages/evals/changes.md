@@ -1,5 +1,23 @@
 # changes — evals
 
+## 2026-12-20 - TypeScript 7.1 toolchain refresh (senpi#9189)
+
+### What changed
+
+- `packages/evals/package.json`: upgraded the workspace TypeScript devDependency from 7.0.2 to 7.1.2.
+
+### Why
+
+- Keep the eval workspace aligned with the root TypeScript 7.1 compiler.
+
+### Why an extension could not handle it
+
+- Workspace dependency resolution occurs before runtime extensions load.
+
+### Expected merge conflict zones
+
+- MEDIUM: `packages/evals/package.json` development dependency pins.
+
 ## 2026-12-19 - Align evals pins with Bun 1.5 (senpi#9020)
 
 ### What changed

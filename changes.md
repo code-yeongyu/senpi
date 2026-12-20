@@ -1,5 +1,41 @@
 # changes — senpi-monorepo root
 
+## 2026-12-20 - TypeScript 7.1 toolchain refresh (senpi#9189)
+
+### What changed
+
+- `package.json`: upgraded the stable TypeScript compiler from 7.0.2 to 7.1.2, refreshed `oxc-parser` to 0.163.0 and kept `knip` at the latest age-eligible 6.56.2; retained the verified latest `@typescript/native` alias target `@typescript/native-preview@7.0.0-dev.20260707.2`.
+
+### Why
+
+- Keep the root compiler and static-analysis toolchain on the latest TypeScript 7.1-compatible releases while preserving the native-preview bin alias required by the repository's tsgo checks.
+
+### Why an extension could not handle it
+
+- Package-manager resolution and compiler selection happen before extensions load.
+
+### Expected merge conflict zones
+
+- HIGH: root `package.json` development dependency pins and generated lockfiles.
+
+## 2026-12-20 - Document native shell builds and render crate licenses (senpi#9172)
+
+### What changed
+
+- `native/shell/README.md` describes the Windows build path. `native/shell/notices.hbs` renders crate names, versions and license texts.
+
+### Why
+
+- Each shell artifact needs its own auditable notices alongside the executable manifest.
+
+### Why an extension could not handle it
+
+- The native build consumes the template before the shell is installed.
+
+### Expected merge conflict zones
+
+- LOW: the shell documentation and template.
+
 ## 2026-12-20 - Model Windows shell selection and release gates (senpi#9106)
 
 ### What changed

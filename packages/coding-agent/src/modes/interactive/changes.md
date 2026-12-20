@@ -1,3 +1,93 @@
+## 2026-12-20 - Route paging keys to focused lists before the transcript (senpi#9129)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/custom-editor.ts`, `packages/coding-agent/src/modes/interactive/components/session-selector.ts`, `packages/coding-agent/src/modes/interactive/components/tree-selector.ts`: Give session and tree lists page navigation while active. Prioritize remapped completion paging.
+
+### Why
+
+- The viewport intercepted selector keys and application shortcuts could preempt autocomplete.
+
+### Why an extension could not handle it
+
+- Keyboard interception precedes component dispatch inside the built-in viewport.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/components/custom-editor.ts`, `packages/coding-agent/src/modes/interactive/components/session-selector.ts`, `packages/coding-agent/src/modes/interactive/components/tree-selector.ts`: page routing and active list state.
+
+## 2026-12-20 - Publish the fullscreen transcript only at final exit (senpi#9124)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/extension-editor.ts`: Preserve the screen on temporary fullscreen stops for suspend, the main external editor and the extension editor. Keep regular cursor advance and the final exit policy unchanged.
+
+### Why
+
+- Temporary handoffs used the final stop path, copying the transcript into shell history on every restart.
+
+### Why an extension could not handle it
+
+- The interactive host owns both the editor and suspend lifecycle.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/extension-editor.ts`: temporary stop calls.
+
+## 2026-12-20 - Keep fullscreen readers on the same message across reflow (senpi#9110)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts`, `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: Retain the projected child and the new viewport height during reflow.
+
+### Why
+
+- Retention used the old row window and left placeholders visible in the first resized frame.
+
+### Why an extension could not handle it
+
+- Only the layout and retention owners can address the previous painted child before it reflows.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts`, `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: scroll layout preparation, measured child spans and reading address.
+
+## 2026-12-20 - Continue typing after prefilled single-line input (senpi#9131)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/extension-input.ts`: Correct the explanation of initial input filtering.
+
+### Why
+
+- The shared input now places the cursor after a prefill. Extension prompts still use typed input to filter control characters.
+
+### Why an extension could not handle it
+
+- The built-in prompt sets up input before extension code receives the response.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/components/extension-input.ts`: ExtensionInputComponent initialValue handling.
+
+## 2026-12-20 - Separate TUI callbacks from retired conversations
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: bind private answers to the owning session without capturing it in project trust dialogs, isolate themed status callbacks from prior rows, and consume startup credential notices outside the input loop.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: retaining an old session in a trust callback could keep every preceding session reachable. Startup notices and status rows could also hold on to providers and replay segments.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the host constructs the trust UI, owns authenticated presentation, and manages the lifetime of transcript rows.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, startup warnings, status rows and presenter registration.
+
 ## 2026-12-19 - Preserve the active terminal report when changing renderers (senpi#9046)
 
 ### What changed

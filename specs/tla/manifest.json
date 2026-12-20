@@ -183,6 +183,17 @@
       "description": "Tool child readiness, caller settlement and cancellation timers across deadlines, acknowledgement and exit"
     },
     {
+      "id": "streaming-reveal",
+      "spec": "specs/tla/streaming-reveal.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/interactive/streaming-reveal.ts",
+        "packages/coding-agent/src/modes/interactive/streaming-reveal-content.ts",
+        "packages/coding-agent/src/modes/interactive/streaming-reveal-pacing.ts",
+        "packages/coding-agent/src/modes/interactive/interactive-mode.ts"
+      ],
+      "description": "Show the first answer grapheme without advancing pacing or overwriting the buffered head"
+    },
+    {
       "id": "bun-runtime-reexec",
       "spec": "specs/tla/bun-runtime-reexec.tla.ts",
       "watch": [
