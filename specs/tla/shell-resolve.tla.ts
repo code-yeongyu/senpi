@@ -2,7 +2,7 @@
 // tool = packages/coding-agent/src/utils/shell.ts getShellConfig, harness = packages/agent/src/harness/env/nodejs.ts,
 // kernel = packages/senpi-codemode/src/extension/kernel-path-env.ts resolveKernelBash,
 // config = packages/coding-agent/src/core/resolve-config-command.ts executeCommandOnce.
-// next() adds the bundled shell. One setup step picks every fact about the machine, one resolve step runs both.
+// next() adds the bundled shell. Each setup step chooses a group of machine facts; resolve runs both.
 type Caller = "tool" | "harness" | "kernel" | "config"
 type Platform = "win32" | "posix"
 type PathState = "unset" | "ok" | "missing"
@@ -72,10 +72,22 @@ function next() {
   return installed(caller !== "config")
 }
 
-export function setup(who: Caller, p: Platform, c: PathState, o: PathState, g: Flag, b: PathBash, e: Bundled, m: Mode) {
+// Choose independent facts separately so the checker need not try the entire Cartesian product
+// at every state. The initial values are valid choices, so any setup can resolve immediately.
+export function setup(who: Caller, p: Platform, m: Mode) {
   if (phase !== 0) return
-  caller = who; platform = p; custom = c; override = o; gitBash = g; pathBash = b; bundled = e; mode = m
+  caller = who; platform = p; mode = m
   phase = 1
+}
+
+export function paths(c: PathState, o: PathState) {
+  if (phase !== 1 || custom !== "unset" || override !== "unset") return
+  custom = c; override = o
+}
+
+export function shells(g: Flag, b: PathBash, e: Bundled) {
+  if (phase !== 1 || gitBash !== "no" || pathBash !== "none" || bundled !== "absent") return
+  gitBash = g; pathBash = b; bundled = e
 }
 
 export function resolve() {
