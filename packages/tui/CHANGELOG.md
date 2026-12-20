@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.20-11] - 2026-12-20
 
 ### Breaking Changes
 
@@ -9,6 +9,23 @@
 ### Changed
 
 ### Fixed
+
+- Emoji no longer turn into replacement characters at write boundaries in long regular-mode frames. ([#9152](https://github.com/code-yeongyu/senpi/pull/9152))
+- Fullscreen now returns to the shell if rendering the exit transcript fails. ([#9153](https://github.com/code-yeongyu/senpi/pull/9153))
+- Very long wrapped links display their text without repeating oversized clickable destinations. ([#9154](https://github.com/code-yeongyu/senpi/pull/9154))
+- Bare URLs stop before CJK punctuation so following text keeps its Markdown formatting. ([#9155](https://github.com/code-yeongyu/senpi/pull/9155))
+- Typing continues at the end of a prefilled input, and ordinary replacements form separate undo steps. ([#9156](https://github.com/code-yeongyu/senpi/pull/9156))
+- Fullscreen keeps the reading position in a surviving message when the terminal width changes. ([#9170](https://github.com/code-yeongyu/senpi/pull/9170))
+- Direct process exit now releases active terminal modes and returns from fullscreen without replaying the transcript. ([#9171](https://github.com/code-yeongyu/senpi/pull/9171))
+- Cursor moves at the right edge stay in bounds, including after narrow resizes. ([#9173](https://github.com/code-yeongyu/senpi/pull/9173))
+- Inactive cursor markers no longer leak into terminal text or fullscreen exit output. ([#9174](https://github.com/code-yeongyu/senpi/pull/9174))
+- Shifted typing and deletion work consistently in single-line inputs and the editor. ([#9176](https://github.com/code-yeongyu/senpi/pull/9176))
+- An idle empty main screen no longer sends a synchronized clear each frame. ([#9182](https://github.com/code-yeongyu/senpi/pull/9182))
+- Relative Markdown destinations remain visible when there is no base URL. ([#9183](https://github.com/code-yeongyu/senpi/pull/9183))
+- Fullscreen selections follow the selected text through wrapping and transcript movement. ([#9184](https://github.com/code-yeongyu/senpi/pull/9184))
+- Focused lists and autocomplete receive page keys before the transcript scrolls. ([#9185](https://github.com/code-yeongyu/senpi/pull/9185))
+- Regular mode recovers from diagnostic output without a separate visible scroll or a stale replay. ([#9191](https://github.com/code-yeongyu/senpi/pull/9191))
+- Regular mode keeps the transcript in order when a tmux pane narrows and widens. ([#9199](https://github.com/code-yeongyu/senpi/pull/9199))
 
 ### Removed
 

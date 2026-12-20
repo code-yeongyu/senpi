@@ -1,10 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.20-11] - 2026-12-20
 
 ### Breaking Changes
 
 ### Added
+
+- JavaScript and Python bindings receive one-shot cleanup signals and can discard cached observations after accepted compaction without losing turn handles.
 
 ### Changed
 

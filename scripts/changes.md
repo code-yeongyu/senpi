@@ -1,3 +1,21 @@
+## 2026-12-20 - Check shell build ordering and crate credits (senpi#9172)
+
+### What changed
+
+- `scripts/shell-notices-check.mjs` checks normal and build dependencies against generated credits. The pin CLI resolves native filesystem paths. Workflow tests cover both required runners and scan ordering.
+
+### Why
+
+- Windows drive paths must resolve correctly, and missing dependency credits must prevent upload.
+
+### Why an extension could not handle it
+
+- These checks run before distribution, outside the agent process.
+
+### Expected merge conflict zones
+
+- LOW: runner policy entries and the shell pin CLI.
+
 ## 2026-12-20 - Share the scope observer across engine copies (senpi#3529)
 
 ### What changed

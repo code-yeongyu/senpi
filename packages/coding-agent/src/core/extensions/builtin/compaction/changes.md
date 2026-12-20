@@ -1,3 +1,21 @@
+## 2026-12-20 - Distinguish unavailable recovery from applied compaction (senpi#9083)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/degradation-monitor.ts` counts empty completions, not tool work or terminal failures. Unavailable recovery suggests checking tool results before trying manual compaction or another model.
+
+### Why
+
+- A provider error after two empty replies triggered unnecessary compaction. Missing summaries also produced the same notice as applied summaries.
+
+### Why an extension could not handle it
+
+- The builtin alone owns the consecutive reply counter and receives the blocking recovery result.
+
+### Expected merge conflict zones
+
+- LOW: the message classifier and recovery notification in `degradation-monitor.ts`.
+
 ## 2026-12-18 - Use one branch read for warm summary admission (senpi#8985)
 
 ### What changed
