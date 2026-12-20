@@ -41,6 +41,7 @@ import { basename, dirname, extname } from "node:path";
 import { type ImageContent, ModelsError, type OAuthLoginCallbacks } from "@earendil-works/pi-ai";
 import type { OAuthProviderId } from "@earendil-works/pi-ai/compat";
 import { APP_NAME, VERSION } from "../../config.ts";
+import { installationDeviceIdCallback } from "../../core/settings-manager.ts";
 import type { AgentAbortSource } from "../../core/agent-abort-provenance.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import type { KeptPersonInput } from "../../core/stop-kept-person-input.ts";
@@ -1409,8 +1410,10 @@ export function createRpcConnectionHandler(
 				emitProviderAccountsChanged(provider);
 			} else {
 				// Fresh logins bypass ModelRuntime so extension-registered OAuth providers still resolve here.
-				const getDeviceId = () => session.settingsManager.getOrCreateDeviceId();
-				await authStorage.login(provider as OAuthProviderId, callbacks, { getDeviceId, appName: APP_NAME });
+				await authStorage.login(provider as OAuthProviderId, callbacks, {
+					getDeviceId: installationDeviceIdCallback(session.settingsManager),
+					appName: APP_NAME,
+				});
 			}
 			session.modelRegistry.refresh();
 			emitProviderAccountsChanged(provider, "login");

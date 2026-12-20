@@ -108,7 +108,7 @@ import { type ProviderOrigin, providerOriginOf } from "./provider-origin.ts";
 import { remoteCatalogServesProvider, withRemoteCatalog } from "./remote-catalog-provider.ts";
 import { RuntimeCredentials } from "./runtime-credentials.ts";
 import { ServedCredentials } from "./served-credentials.ts";
-import type { SettingsManager } from "./settings-manager.ts";
+import { installationDeviceIdCallback, type SettingsManager } from "./settings-manager.ts";
 import { limitAccountOf, subscriptionLimits, withLimitCapture } from "./subscription-limits/limit-store.ts";
 import {
 	createVirtualModel,
@@ -282,6 +282,7 @@ function withPayloadRequestMetadata(options: StreamOptions, model: Model<Api>): 
 /** Configured pi-ai Models collection used by coding-agent and SDK consumers. */
 export class ModelRuntime implements Models {
 	private settingsManager: SettingsManager | undefined;
+	private installationDeviceId: (() => string) | undefined;
 	private unsubscribeProviderSettings: (() => void) | undefined;
 	private readonly providerSemaphores = createProviderSemaphores(
 		(providerId) => this.settingsManager?.getProviderConcurrencyLimit(providerId) ?? Infinity,
@@ -291,6 +292,7 @@ export class ModelRuntime implements Models {
 		if (this.settingsManager === settingsManager) return;
 		this.unsubscribeProviderSettings?.();
 		this.settingsManager = settingsManager;
+		this.installationDeviceId = installationDeviceIdCallback(settingsManager);
 		const resize = () => {
 			for (const provider of this.getProviders()) {
 				this.providerSemaphores.resize(provider.id, settingsManager.getProviderConcurrencyLimit(provider.id));
@@ -1538,7 +1540,6 @@ export class ModelRuntime implements Models {
 		return this.enqueueCredentialOperation(providerId, signal, async () => {
 			const store = this.credentials.backingStore;
 			const before = await store.read(providerId, { signal });
-			const settingsManager = this.settingsManager;
 			const credential = await this.models.login(
 				providerId,
 				type,
@@ -1546,8 +1547,8 @@ export class ModelRuntime implements Models {
 				{
 					...options,
 					appName: options?.appName ?? APP_NAME,
-					...(options?.getDeviceId === undefined && settingsManager !== undefined
-						? { getDeviceId: () => settingsManager.getOrCreateDeviceId() }
+					...(options?.getDeviceId === undefined && this.installationDeviceId !== undefined
+						? { getDeviceId: this.installationDeviceId }
 						: {}),
 				},
 			);

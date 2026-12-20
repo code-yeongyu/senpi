@@ -3084,3 +3084,7 @@ export class SettingsManager {
 		this.save();
 	}
 }
+
+export function installationDeviceIdCallback(settings: SettingsManager): () => string {
+	return () => settings.getOrCreateDeviceId();
+}
