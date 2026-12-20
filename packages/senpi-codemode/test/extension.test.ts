@@ -524,13 +524,14 @@ describe("senpi-codemode extension factory", () => {
 			const { stdout } = await promisify(execFile)(process.execPath, [fixture, ...languages], {
 				cwd,
 				env: { ...process.env, PI_OFFLINE: "1", SENPI_CODING_AGENT_DIR: join(cwd, "agent") },
-				timeout: 45_000,
+				// Reap a leaking child before Vitest's default deadline so cleanup can finish.
+				timeout: 25_000,
 			});
 			expect(stdout).toContain(`natural exit: ${languages.join(",")}`);
 		} finally {
 			await rm(cwd, { recursive: true, force: true });
 		}
-	}, 60_000);
+	});
 
 	it("disposes a delayed startup manager instead of publishing it after shutdown", async () => {
 		// Given
