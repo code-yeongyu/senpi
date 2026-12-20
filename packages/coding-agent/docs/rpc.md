@@ -3846,13 +3846,7 @@ field and persists the session.
 
 #### Fallback chain per session (`retry_fallback_profile`)
 
-Check for `retry_fallback_reasons` before relying on the filter. Older hosts can ignore unknown fields.
-`retryFallback.retryReasons` optionally restricts model switches to `rate_limit`, `overloaded`,
-or `server_error` (HTTP 5xx). The list only narrows existing fallback decisions. It does not enable
-fallback or change retries on the same model. An empty list blocks switching. Omit the list on
-`open_session` or `set_retry_fallback` for the usual policy, including billing fallback.
-
-`open_session.retryFallback: { modelFallback: boolean, fallbackChains: Record<string, string[]>, modelConfigFallback?: boolean, retryReasons?: string[] }` is the fallback
+`open_session.retryFallback: { modelFallback: boolean, fallbackChains: Record<string, string[]>, modelConfigFallback?: boolean }` is the fallback
 policy THIS session runs with, e.g. a task child's own chain. It overrides that session's `retry.modelFallback` and
 `retry.fallbackChains` in memory only: it is never written to a settings file, and no other session on the host sees
 it. A session opened without the field keeps the host's settings. It is applied when the open creates the session; an

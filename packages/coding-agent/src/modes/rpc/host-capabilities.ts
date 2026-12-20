@@ -45,7 +45,6 @@ import {
 	GUARDED_RESUME_CAPABILITY,
 	RETAIN_ON_DISCONNECT_CAPABILITY,
 	RETRY_FALLBACK_PROFILE_CAPABILITY,
-	RETRY_FALLBACK_REASONS_CAPABILITY,
 	SESSION_CONTEXT_CAPABILITY,
 	SESSION_GRANTS_CAPABILITY,
 	SESSION_PERSONA_CAPABILITY,
@@ -262,7 +261,6 @@ export function multiSessionHostCapabilities(options: {
 			SESSION_ENV_CAPABILITY,
 			// Each session's fallback chain is its own in-memory settings override, never the host's file.
 			RETRY_FALLBACK_PROFILE_CAPABILITY,
-			RETRY_FALLBACK_REASONS_CAPABILITY,
 			// Each session's instructions and tool policy narrow its own runtime, held on its launch profile (omo#13057).
 			SESSION_PERSONA_CAPABILITY,
 			// The persona is recorded in the session file and every reopen runs under it (senpi#7979).

@@ -1,5 +1,4 @@
 import type { FallbackChains } from "./chains.ts";
-import type { SessionRetryReason } from "./session-reasons.ts";
 
 export interface ProviderRetrySettings {
 	timeoutMs?: number;
@@ -36,7 +35,6 @@ export interface RetrySettings {
 	 * ends (senpi#4282). A caller that designates every rung itself, such as a task child, turns it on (omo#10832).
 	 */
 	modelConfigFallback?: boolean;
-	retryReasons?: readonly SessionRetryReason[] | null;
 	abortServerSideFallback?: boolean;
 	hintedWaitCapMs?: number;
 	probeBackMaxMs?: number;
@@ -47,7 +45,6 @@ export interface ResolvedRetryFallbackSettings {
 	chains: FallbackChains;
 	revertPolicy: FallbackRevertPolicy;
 	modelConfigFallback: boolean;
-	retryReasons?: readonly SessionRetryReason[];
 }
 
 /**
@@ -140,7 +137,6 @@ export function resolveRetryFallbackSettings(
 				? settings.fallbackRevertPolicy
 				: "turn",
 		modelConfigFallback: settings?.modelConfigFallback === true,
-		...(options.sessionPolicy && settings?.retryReasons ? { retryReasons: settings.retryReasons } : {}),
 	};
 }
 

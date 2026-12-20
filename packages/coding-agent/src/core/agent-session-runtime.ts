@@ -128,8 +128,6 @@ export interface SessionRetryFallbackProfile {
 	readonly fallbackChains: Readonly<Record<string, readonly string[]>>;
 	/** `retry.modelConfigFallback` for this session; omitted keeps the settings value. */
 	readonly modelConfigFallback?: boolean;
-	/** Omitted allows the usual fallback policy. An empty list disallows all switches. */
-	readonly retryReasons?: readonly import("./retry-fallback/session-reasons.ts").SessionRetryReason[];
 }
 
 /** Overlays a session's fallback policy on its settings in memory: never saved, never shared. */
@@ -140,7 +138,6 @@ export function applyRetryFallbackProfile(
 	settingsManager.applyOverrides({
 		retry: {
 			modelFallback: profile.modelFallback,
-			retryReasons: profile.retryReasons ? [...profile.retryReasons] : null,
 			fallbackChains: Object.fromEntries(
 				Object.entries(profile.fallbackChains).map(([key, entries]) => [key, [...entries]]),
 			),
@@ -406,7 +403,6 @@ export class AgentSessionRuntime {
 	setRetryFallback(profile: SessionRetryFallbackProfile): void {
 		const retryFallback = Object.freeze({
 			modelFallback: profile.modelFallback,
-			...(profile.retryReasons ? { retryReasons: Object.freeze([...profile.retryReasons]) } : {}),
 			fallbackChains: Object.freeze(
 				Object.fromEntries(
 					Object.entries(profile.fallbackChains).map(([key, entries]) => [key, Object.freeze([...entries])]),
