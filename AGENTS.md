@@ -41,7 +41,7 @@ Senpi is an extension-first coding-agent monorepo. Keep changes scoped, preserve
 | `packages/protocol/`, `packages/server/`, `packages/client/` | Framed-CBOR wire protocol plus its server and client for remote sessions |
 | `packages/telemetry/` | Vendor-neutral telemetry contracts and typed schema utilities |
 | `packages/realm-registry/` | Zero-dependency helper: one pinned, versioned registry per JavaScript realm for state several engine copies share |
-| `packages/session-backends/` | Session backend adapters; `sqlite-node/` Node sqlite session store |
+| `packages/session-backends/` | [Node session repository](packages/session-backends/sqlite-node/AGENTS.md) (Vitest) and [Bun durable store](packages/session-backends/sqlite-bun/AGENTS.md) (`bun test --isolate`) |
 | `packages/evals/` | Model-backed eval suites over real `AgentSession`; spends tokens by design |
 | `packages/pty/` | TypeScript PTY loader, sessions, registry, vendored prebuilds, pipe fallback |
 | `packages/senpi-codemode/` | Source-only persistent-kernel `eval` extension (js/py/rb/jl kernels) |
