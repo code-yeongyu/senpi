@@ -20,8 +20,8 @@ export function bindBridgeCell(
 	kernelTools: KernelToolsCapability | undefined,
 	toolUpdates: CellToolUpdateSink,
 ): BridgeCellBinding {
-	if (language === "js") return { token: undefined, release: () => undefined };
-	const token = randomUUID();
+	if (language === "js") return { token: toolUpdates.bindingCell?.token, release: () => undefined };
+	const token = toolUpdates.bindingCell?.token ?? randomUUID();
 	const releaseKernelTools = kernelTools === undefined ? undefined : manager.bindCellKernelTools?.(token, kernelTools);
 	const releaseToolUpdates = manager.bindCellToolUpdates?.(token, toolUpdates);
 	return {

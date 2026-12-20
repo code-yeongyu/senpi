@@ -219,6 +219,11 @@ async function executeCell(
 		void pending.catch((error: unknown) => execution.cancel(error));
 	};
 	let releaseCellKernelTools: (() => void) | undefined;
+	const bindingCell =
+		invocation.input.language === "js" || invocation.input.language === "py"
+			? options.bindings?.bind(invocation.cellId, state.signal)
+			: undefined;
+	const bindingOptions = bindingCell === undefined ? {} : { bindingCell };
 	const mayWrite = cellMayWrite(invocation.input.language, invocation.input.code, invocation.input.isolate === true);
 	const written = options.writtenFiles?.open(invocation.ctx, { mayWrite });
 	try {
@@ -231,6 +236,7 @@ async function executeCell(
 		// Worker messages later restore that snapshot before calling host tools (#1754, #2512).
 		const kernelTools = kernelToolsFor(kernel);
 		const bridgeCell = bindBridgeCell(options.kernelManager, invocation.input.language, kernelTools, {
+			...bindingOptions,
 			executeTool: options.executeTool,
 			nestedToolUpdate: (callId, partial) => handler?.toolUpdates.nestedToolUpdate(callId, partial),
 			nestedToolSettled: (callId) => handler?.toolUpdates.nestedToolSettled(callId),
@@ -241,6 +247,7 @@ async function executeCell(
 			const queue = kernel.queueSnapshot();
 			state.queuedBehind = [...(queue.activeCellId === null ? [] : [queue.activeCellId]), ...queue.queuedCellIds];
 			const activeHandler = new CellHandler(kernel, state, {
+				...bindingOptions,
 				executeTool: options.executeTool,
 				...(options.listTools === undefined ? {} : { listTools: options.listTools }),
 				settings: options.settings ?? defaultCodemodeSettings,
