@@ -36,6 +36,13 @@ const faults = {
 	"tui-lifecycle": [["raw = savedRaw", "raw = false", "shellRestored", "emergency"]],
 	"tui-frame": [["col = boundary < frameWidth ? boundary + 1 : frameWidth", "col = boundary + 1", "cupInBounds", "positionCursor"]],
 	"tui-history": [["if (transcript) nativeReplays++", "nativeReplays++", "historyOnce", "exit"]],
+	"socket-drain-handoff": [
+		["if (!closed && queuedA)", "if (!closed && queuedA && !queuedB)", "fifo", "resume"],
+		["bytes -= 2", "bytes--", "chargedOnlyWhileQueued", "resume"],
+		["if (drains === 0) start()", "start()", "singleDrain", "enqueue"],
+		["closed = true", "closed = false", "noWritesAfterClose", "enqueue"],
+		["if (!closed && (queuedA || queuedB)) start()", "", "noStrandedRecord", "finalize"],
+	],
 	"tool-child-lifecycle": [
 		['outcome === "compatible"', 'outcome === "compatible" || outcome === "stale"', "startupResolves", "ready"],
 		[" || alreadyAborted", "", "dispatchExactlyWhenReady", "run"],
