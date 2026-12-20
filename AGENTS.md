@@ -72,16 +72,16 @@ Senpi is an extension-first coding-agent monorepo. Keep changes scoped, preserve
 
 ## CODE MAP
 
-Runtime flow: `ai` (models/auth -> providers -> api) feeds `agent/src/agent-loop.ts`, driven by `coding-agent/src/core` into interactive | print | RPC; `tui` renders, `pty` -> `crates/senpi-pty` runs terminals, `protocol` (framed CBOR) links `server` and `client`.
+Runtime flow: `packages/ai` (models/auth -> providers -> API) feeds `packages/agent/src/agent-loop.ts`, driven by `packages/coding-agent/src/core` into interactive | print | RPC; `packages/tui` renders, `packages/pty` -> `crates/senpi-pty` runs terminals, and `packages/protocol` (framed CBOR) links `packages/server` and `packages/client`.
 
 | Symbol / file | Role | Notes |
 |---|---|---|
-| `coding-agent/src/core/agent-session.ts` | Session runtime core | 8k LOC; highest-risk file in the repo |
-| `coding-agent/src/modes/interactive/interactive-mode.ts` | Interactive loop | 8.5k LOC; components under `interactive/components/` |
-| `agent/src/agent-loop.ts` | Browser-safe agent loop | Reached via `coding-agent/src/core/sdk.ts` |
-| `coding-agent/src/core/extensions/builtin/index.ts` | `builtinExtensions` order | 39 entries, `mcp` last; the only authority on numbering |
-| `ai/src/api/cursor-agent/gen/agent_pb.ts` | Generated protobuf-es | 19.6k LOC; regenerate, never hand-edit |
-| `tui/src/index.ts` | Renderer barrel | Consumer coupling point for coding-agent and senpi-codemode |
+| `packages/coding-agent/src/core/agent-session.ts` | Session runtime core | Highest-risk file in the repo |
+| `packages/coding-agent/src/modes/interactive/interactive-mode.ts` | Interactive loop | Components under `packages/coding-agent/src/modes/interactive/components/` |
+| `packages/agent/src/agent-loop.ts` | Browser-safe agent loop | Reached via `packages/coding-agent/src/core/sdk.ts` |
+| `packages/coding-agent/src/core/extensions/builtin/index.ts` | `builtinExtensions` order | The only authority on registration order; do not copy a number from prose |
+| `packages/ai/src/api/cursor-agent/gen/agent_pb.ts` | Generated protobuf-es | Regenerate, never hand-edit |
+| `packages/tui/src/index.ts` | Renderer barrel | Consumer coupling point for coding-agent and senpi-codemode |
 
 ## COMMANDS
 
@@ -163,7 +163,7 @@ Method source: openclaw test-audit skill.
 
 - Deep guidance lives in ~60 nested `AGENTS.md` files holding the file-level maps this root omits; read the nearest one before editing. `packages/coding-agent` is by far the largest package (~105k LOC with tests).
 - `packages/ai` tests alias `@earendil-works/pi-telemetry` to telemetry source, so telemetry breakage fails AI tests. Node floors differ: packages require >=22.19.0, root and CI use Node 24.
-- `packages/tui` uses tabs in source and its own `node --test` runner — do not apply coding-agent test habits there. `packages/coding-agent/bin/senpi` is only a symlink to built output; launcher logic lives in `src/cli.ts` / `src/bun-runtime.ts`.
+- `packages/tui` uses tabs in source and its own `node --test` runner — do not apply coding-agent test habits there. `packages/coding-agent/bin/senpi` is only a symlink to built output; launcher logic lives in `packages/coding-agent/src/cli.ts` / `packages/coding-agent/src/bun-runtime.ts`.
 
 ## MERGE RULE
 
