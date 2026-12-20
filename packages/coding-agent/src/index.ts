@@ -113,6 +113,12 @@ export {
 // Job widgets: hosts register background jobs and their widget-author model route
 export * from "./core/extensions/builtin/job-widgets/public.ts";
 export {
+	type EvalBinding,
+	EvalBindingError,
+	type EvalBindingInfo,
+	type EvalBindingScope,
+} from "./core/extensions/eval-bindings.ts";
+export {
 	type CancelReceipt,
 	EVAL_HANDLE_ERROR_CODES,
 	EvalHandleError,

@@ -1,0 +1,167 @@
+import { Type } from "typebox";
+import { describe, expect, it, vi } from "vitest";
+import { createEventBus } from "../../src/core/event-bus.ts";
+import { createExtensionRuntime, loadExtensionFromFactory } from "../../src/core/extensions/loader.ts";
+import { StaleExtensionContextError } from "../../src/core/extensions/stale-context-error.ts";
+import {
+	type EvalBinding,
+	EvalBindingError,
+	type EvalBindingScope,
+	type ExtensionAPI,
+	type ExtensionFactory,
+} from "../../src/index.ts";
+import { createTestExtensionsResult, createTestResourceLoader } from "../utilities.ts";
+import { createHarness } from "./harness.ts";
+
+const fixture: EvalBinding = {
+	name: "sample",
+	documentation: "sample() returns a value",
+	javascript: "globalThis.sample = () => 1",
+	python: "def sample(): return 1",
+	dispatch: async (input) => input,
+};
+
+function loader() {
+	const runtime = createExtensionRuntime();
+	const bus = createEventBus();
+	return (factory: ExtensionFactory) => loadExtensionFromFactory(factory, process.cwd(), bus, runtime);
+}
+
+const register: ExtensionFactory = (api) => api.registerEvalBinding(fixture);
+const legacy: ExtensionFactory = (api) =>
+	api.registerTool({
+		name: "legacy",
+		label: "Legacy",
+		description: "Legacy tool",
+		parameters: Type.Object({}),
+		kernelPrelude: { ...fixture, exports: ["sample"] },
+		execute: async () => ({ content: [], details: {} }),
+	});
+
+describe("standalone eval bindings", () => {
+	it.each(["display", "__internal", "wait", "class"])("reserves kernel global %s", async (name) => {
+		await expect(loader()((api) => api.registerEvalBinding({ ...fixture, name }))).rejects.toMatchObject({
+			code: "reserved",
+			bindingName: name,
+		});
+	});
+
+	it.each([
+		["bash", "tool_collision"],
+		["a.b", "invalid"],
+	])("rejects unusable binding %s", async (name, code) => {
+		await expect(loader()((api) => api.registerEvalBinding({ ...fixture, name }))).rejects.toMatchObject({
+			code,
+			bindingName: name,
+		});
+	});
+
+	it("rolls back duplicate registrations and never replaces the committed owner", async () => {
+		const load = loader();
+		await expect(
+			load((api) => {
+				register(api);
+				register(api);
+			}),
+		).rejects.toBeInstanceOf(EvalBindingError);
+		await load(register);
+		await expect(load(register)).rejects.toMatchObject({ code: "duplicate", bindingName: "sample" });
+		await load((api) => {
+			expect(api.getEvalBindings()).toEqual([
+				{
+					name: "sample",
+					javascript: fixture.javascript,
+					python: fixture.python,
+					documentation: fixture.documentation,
+				},
+			]);
+		});
+	});
+
+	it("rejects tool prelude collisions in either order, even when the tool name differs", async () => {
+		for (const [first, second] of [
+			[register, legacy],
+			[legacy, register],
+		] as const) {
+			const load = loader();
+			await load(first);
+			await expect(load(second)).rejects.toMatchObject({ code: "tool_collision", bindingName: "sample" });
+		}
+	});
+
+	it("rechecks staged names when a competing factory commits first", async () => {
+		const load = loader();
+		await expect(
+			load(async (api) => {
+				api.registerEvalBinding(fixture);
+				await load(register);
+			}),
+		).rejects.toMatchObject({ code: "duplicate" });
+	});
+
+	it("drops a loaded binding when its owner is excluded from the runner", async () => {
+		const visible: string[] = [];
+		const loaded = await createTestExtensionsResult([
+			register,
+			(api) => {
+				api.on("session_start", () => {
+					visible.push(...api.getEvalBindings().map((binding) => binding.name));
+				});
+				api.registerEvalBinding({ ...fixture, name: "kept" });
+			},
+		]);
+		const resourceLoader = createTestResourceLoader({
+			extensionsResult: { ...loaded, extensions: loaded.extensions.slice(1) },
+		});
+		const harness = await createHarness({ resourceLoader });
+		try {
+			await harness.session.bindExtensions({});
+			expect(visible).toEqual(["kept"]);
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	it("dispatches only within the owning session and fences pending and captured calls on retirement", async () => {
+		const pending = Promise.withResolvers<string>();
+		const dispatch = vi.fn<EvalBinding["dispatch"]>(async (input, scope) =>
+			input === "hold" ? pending.promise : scope.cellId,
+		);
+		let host: ExtensionAPI;
+		const harness = await createHarness({
+			extensionFactories: [
+				(api) => {
+					host = api;
+				},
+				(api) => api.registerEvalBinding({ ...fixture, dispatch }),
+			],
+		});
+		try {
+			const scope: EvalBindingScope = {
+				sessionId: harness.sessionManager.getSessionId(),
+				generation: 1,
+				cellId: "cell",
+				turnIndex: 0,
+				scopeId: "scope",
+				signal: new AbortController().signal,
+			};
+			const call = (input: string, context = scope, name = "sample") =>
+				host.dispatchEvalBinding(name, input, context);
+			await expect(call("read", { ...scope, sessionId: "other" })).rejects.toMatchObject({ code: "wrong_session" });
+			await expect(call("read", scope, "missing")).rejects.toMatchObject({ code: "unknown" });
+			await expect(call("read", { ...scope, signal: AbortSignal.abort() })).rejects.toMatchObject({
+				name: "AbortError",
+			});
+			expect(dispatch).not.toHaveBeenCalled();
+			await expect(call("read")).resolves.toBe("cell");
+			const held = call("hold");
+			harness.getExtensionRunner().invalidate();
+			expect(dispatch.mock.calls.at(-1)?.[1].signal.aborted).toBe(true);
+			pending.resolve("late");
+			await expect(held).rejects.toMatchObject({ name: "AbortError" });
+			await expect(call("read")).rejects.toBeInstanceOf(StaleExtensionContextError);
+		} finally {
+			harness.cleanup();
+		}
+	});
+});
