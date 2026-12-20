@@ -114,6 +114,25 @@ describe("system message replay", () => {
 		expect(declarationsEqual(tool("a"), { ...tool("a"), constrainedSampling: false })).toBe(false);
 	});
 
+	test("preserves constrained sampling while ignoring executable and freeform fields", () => {
+		const constrained: Tool = {
+			...tool("a"),
+			constrainedSampling: { type: "json_schema", strict: "require" },
+		};
+		const sameDeclaration = {
+			...constrained,
+			freeform: { type: "grammar", syntax: "lark", definition: "start: /x/" },
+			execute: () => {},
+		} as Tool;
+		expect(declarationsEqual(constrained, sameDeclaration)).toBe(true);
+		expect(
+			declarationsEqual(constrained, {
+				...constrained,
+				constrainedSampling: { type: "json_schema", strict: "prefer" },
+			}),
+		).toBe(false);
+	});
+
 	test("memoizes declaration normalization within one reconciliation checkpoint", () => {
 		const tools = Array.from({ length: 100 }, (_, index) => tool(`tool-${index}`));
 		const stringify = vi.spyOn(JSON, "stringify");
