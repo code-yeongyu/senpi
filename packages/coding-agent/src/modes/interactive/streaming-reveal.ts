@@ -1,4 +1,5 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { graphemeSegments } from "@earendil-works/pi-tui";
 import type { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { BlockUnitCounter, buildDisplayMessage, countVisibleUnits } from "./streaming-reveal-content.ts";
 import {
@@ -152,10 +153,36 @@ export class StreamingRevealController {
 		return countVisibleUnits(message, this.#hideThinkingBlock, this.#countOf);
 	}
 
+	// Show the first answer glyph on arrival without spending the burst reserve. Markdown trims leading
+	// whitespace, so keep the prefix through that glyph until the pacing clock catches up.
+	#displayUnits(message: AssistantMessage): number {
+		let units = 0;
+		for (let index = 0; index < message.content.length; index++) {
+			const block = message.content[index];
+			if (block?.type === "thinking" && !this.#hideThinkingBlock && block.thinking) break;
+			if (block?.type !== "text" || !block.text) continue;
+			const start = block.text.search(/\S/u);
+			if (start < 0) {
+				units += this.#countOf(index, block.text);
+				continue;
+			}
+			// A UTF-16 offset bounds the number of preceding graphemes, so skip segmentation once paced.
+			if (this.#revealed > units + start) break;
+			if (start === block.text.length - 1 && /\p{Surrogate}$/u.test(block.text)) break;
+			if (start === 0) return units + 1;
+			for (const segment of graphemeSegments(block.text)) {
+				units++;
+				if (segment.trim()) return Math.max(this.#revealed, units);
+			}
+		}
+		return this.#revealed;
+	}
+
 	#renderCurrent(): void {
 		if (!this.#target || !this.#component) return;
+		const units = this.#displayUnits(this.#target);
 		this.#component.updateContent(
-			buildDisplayMessage(this.#target, this.#revealed, this.#hideThinkingBlock, this.#countOf, this.#sliceOf),
+			buildDisplayMessage(this.#target, units, this.#hideThinkingBlock, this.#countOf, this.#sliceOf),
 		);
 	}
 
