@@ -855,6 +855,8 @@
       "includeEntryExports": true,
     },
     "packages/tui": {
+      // test/kitty-overlay-history.ts drives a real Kitty window and captures pixels with ImageMagick.
+      "ignoreBinaries": ["import", "kitty", "xdotool"],
       // Benchmarks run by path (run-pr530-benchmarks.mjs, perf-trend-local.sh).
       // Run by path from package.json scripts or CI workflow `run:` lines (scripts/knip-entry-exports.test.mjs fails when one is missing).
       "entry": ["bench/*.ts", "native/win32/build.mjs", "test/tui-main-screen-mouse.test.ts", "test/setup-multiplexer-env.mjs"],
