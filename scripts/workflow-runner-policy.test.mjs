@@ -6,7 +6,7 @@
 //   push, recognised by the run's workflow_ref (a called workflow sees its caller's) and event. Only the jobs in
 //   RELEASE_RUNNERS use InstaBox there; macOS/Windows rows follow the SENPI_MACOS_RUNNER / SENPI_WINDOWS_RUNNER switch;
 // - optionally, a pull request from a branch of this repository whose author is listed in
-//   SENPI_TEAM_PR_RUNNER_AUTHORS (a JSON array of logins): its macOS/Windows jobs follow the switch, and nothing else
+//   SENPI_TEAM_PR_RUNNER_AUTHORS (a comma-separated list of logins): its macOS/Windows jobs follow the switch, and nothing else
 //   moves (its Linux jobs stay hosted).
 // Every other run (a fork, a pull request without a head, an unlisted author, a push, a schedule, a dispatch of a
 // routine workflow, an issue event, an unrecognised event) resolves to a GitHub-hosted label whatever the variables
@@ -37,7 +37,7 @@ const SWITCH_LABELS = Object.values(PLATFORM_SWITCHES).flatMap(({ labels }) => l
 const NON_HOSTED = (label) => /^instabox-(small|medium|large|macos)$/.test(label) || SWITCH_LABELS.includes(label);
 
 const TEAM_AUTHOR = "team-member";
-const TEAM = { [TEAM_AUTHORS_VARIABLE]: JSON.stringify([TEAM_AUTHOR]) };
+const TEAM = { [TEAM_AUTHORS_VARIABLE]: `other,${TEAM_AUTHOR},last` };
 const SWITCHES = (index = 0) =>
 	Object.fromEntries(Object.values(PLATFORM_SWITCHES).map(({ variable, labels }) => [variable, labels[index % labels.length]]));
 // The variable states a run can see: none, each switch label alone, each with the team list, and the team list alone.
@@ -141,8 +141,8 @@ function isReleasePath(github) {
 /** The independent oracle for an eligible team pull request. */
 function isTeamPullRequest(github, vars) {
 	const pr = github.event?.pull_request;
-	const listed = vars[TEAM_AUTHORS_VARIABLE] ? JSON.parse(vars[TEAM_AUTHORS_VARIABLE]) : [];
-	return github.event_name === "pull_request" && pr?.head?.repo?.full_name === REPOSITORY && listed.includes(pr?.user?.login);
+	const listed = vars[TEAM_AUTHORS_VARIABLE] ? vars[TEAM_AUTHORS_VARIABLE].split(",") : [];
+	return github.repository === REPOSITORY && github.event_name === "pull_request" && pr?.head?.repo?.full_name === REPOSITORY && listed.includes(pr?.user?.login);
 }
 
 /** The matrix rows a job's runs-on can see: `[row label, matrix]`, or one empty row when runs-on reads no matrix. */
@@ -298,6 +298,11 @@ describe("workflow runner policy (senpi#9084)", () => {
 
 		it("a team pull request reaches only the switched pool, only when listed and only when the switch is set", () => {
 			const listed = pullRequest(REPOSITORY, TEAM_AUTHOR);
+			for (const names of ["[broken", "other-team-member", "team-member-extra"]) {
+				assert.equal(resolve("ci.yml", "macos-combined", listed, { ...SWITCHES(), [TEAM_AUTHORS_VARIABLE]: names }), "macos-latest");
+			}
+			assert.equal(resolve("ci.yml", "macos-combined", listed, { ...TEAM, SENPI_MACOS_RUNNER: "unknown-pool" }), "macos-latest");
+			assert.equal(resolve("ci.yml", "windows-combined", listed, { ...TEAM, SENPI_WINDOWS_RUNNER: "unknown-pool" }), "windows-latest");
 			const unlisted = pullRequest(REPOSITORY, "outsider");
 			const mac = PLATFORM_SWITCHES["macos-latest"].labels[0];
 			const win = PLATFORM_SWITCHES["windows-latest"].labels[0];
@@ -305,7 +310,7 @@ describe("workflow runner policy (senpi#9084)", () => {
 			assert.equal(resolve("ci.yml", "windows-combined", listed, { ...SWITCHES(), ...TEAM }), win, "eligible");
 			assert.equal(resolve("ci.yml", "macos-combined", listed, TEAM), "macos-latest", "capped: no pool named");
 			assert.equal(resolve("ci.yml", "macos-combined", listed, SWITCHES()), "macos-latest", "capped: no team list");
-			assert.equal(resolve("ci.yml", "macos-combined", listed, { ...SWITCHES(), [TEAM_AUTHORS_VARIABLE]: "[]" }), "macos-latest", "capped: empty list");
+			assert.equal(resolve("ci.yml", "macos-combined", listed, { ...SWITCHES(), [TEAM_AUTHORS_VARIABLE]: "" }), "macos-latest", "capped: empty list");
 			assert.equal(resolve("ci.yml", "macos-combined", unlisted, allVars), "macos-latest", "unlisted author");
 			// The team opt-in never moves a Linux job.
 			for (const entry of prJobs) {

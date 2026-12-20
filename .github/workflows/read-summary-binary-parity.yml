@@ -59,7 +59,7 @@ jobs:
   parity:
     needs: platform-scope
     name: Read binary parity (${{ matrix.os }})
-    runs-on: ${{ matrix.os == 'macos-latest' && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'code-yeongyu/senpi' && contains(fromJSON(vars.SENPI_TEAM_PR_RUNNER_AUTHORS || '[]'), github.event.pull_request.user.login)) && vars.SENPI_MACOS_RUNNER || matrix.os == 'windows-latest' && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'code-yeongyu/senpi' && contains(fromJSON(vars.SENPI_TEAM_PR_RUNNER_AUTHORS || '[]'), github.event.pull_request.user.login)) && vars.SENPI_WINDOWS_RUNNER || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && github.event_name == 'pull_request' && github.repository == 'code-yeongyu/senpi' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login && contains(format(',{0},', vars.SENPI_TEAM_PR_RUNNER_AUTHORS), format(',{0},', github.event.pull_request.user.login)) && contains(fromJSON('["instabox-macos","blacksmith-6vcpu-macos-15","blacksmith-6vcpu-macos-26"]'), vars.SENPI_MACOS_RUNNER) && vars.SENPI_MACOS_RUNNER || matrix.os == 'windows-latest' && github.event_name == 'pull_request' && github.repository == 'code-yeongyu/senpi' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login && contains(format(',{0},', vars.SENPI_TEAM_PR_RUNNER_AUTHORS), format(',{0},', github.event.pull_request.user.login)) && contains(fromJSON('["blacksmith-4vcpu-windows-2025","blacksmith-8vcpu-windows-2025"]'), vars.SENPI_WINDOWS_RUNNER) && vars.SENPI_WINDOWS_RUNNER || matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false

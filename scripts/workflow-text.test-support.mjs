@@ -72,6 +72,7 @@ function callFunction(name, args) {
 			? args[0].some((item) => looseEqual(item, args[1]))
 			: text(args[0]).toLowerCase().includes(text(args[1]).toLowerCase());
 	}
+	if (name === "format") return text(args[0]).replace(/\{(\d+)\}/g, (_, index) => text(args[Number(index) + 1]));
 	if (name === "fromJSON") return JSON.parse(text(args[0]));
 	throw new Error(`unsupported function ${name}()`);
 }
@@ -79,7 +80,7 @@ function callFunction(name, args) {
 /**
  * Evaluate a GitHub Actions expression over `context` (`{inputs, needs, ...}`); a missing property reads as null.
  * Supports what job conditions and runner choices use: `&&`, `||`, `!`, `==`, `!=`, parentheses, literals, `always()`,
- * and GitHub's `startsWith`, `contains` and `fromJSON`.
+ * and GitHub's `startsWith`, `contains`, `format` and `fromJSON`.
  */
 export function evaluateExpression(source, context) {
 	const tokens = tokenize(source);
