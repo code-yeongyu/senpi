@@ -2402,9 +2402,6 @@
   "packages/coding-agent/test/session-selector-path-delete.test.ts": {
     "typescript/no-non-null-assertion": 5
   },
-  "packages/coding-agent/test/session-selector-rename.test.ts": {
-    "typescript/no-non-null-assertion": 1
-  },
   "packages/coding-agent/test/settings-lock-cpu-spin.test.ts": {
     "senpi-testing/no-module-mock": 1
   },

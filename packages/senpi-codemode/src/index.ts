@@ -55,6 +55,8 @@ type CodemodeEvent =
 	| "session_stop"
 	| "model_select"
 	| "turn_start"
+	| "turn_end"
+	| "session_compact"
 	| "tool_call_ready"
 	| "tool_execution_end";
 
@@ -298,7 +300,11 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 			handles.dispose();
 			return;
 		}
-		bindings?.start(ctx.sessionManager.getSessionId(), generation);
+		bindings?.start(
+			ctx.sessionManager.getSessionId(),
+			generation,
+			ctx.sessionManager.getHeader?.()?.spawnedBy !== undefined,
+		);
 		notifier.reset();
 		activeContext = ctx;
 		const cellManager = new EvalDetachedCellManager({
@@ -328,9 +334,15 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		else recovery.sessionEnded();
 		await dropRuntime();
 	});
+	pi.on("turn_end", () => bindings?.endTurn());
+	pi.on("session_compact", (event) => {
+		if (typeof event === "object" && event !== null && "accepted" in event && event.accepted === true)
+			bindings?.compact();
+	});
 	// A full stop (oh-my-openagent#14390) ends every detached cell, so no background cell keeps spawning children or
 	// wakes the stopped session with its completion notice. The kernels stay: they hold state, not running work.
 	pi.on("session_stop", async () => {
+		bindings?.endTurn("interrupt");
 		const outcomes =
 			(await activeCells?.stopAllDetached("Session stopped; detached eval cell cancelled", { notice: "none" })) ??
 			[];

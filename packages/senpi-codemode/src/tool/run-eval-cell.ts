@@ -221,7 +221,7 @@ async function executeCell(
 	let releaseCellKernelTools: (() => void) | undefined;
 	const bindingCell =
 		invocation.input.language === "js" || invocation.input.language === "py"
-			? options.bindings?.bind(invocation.cellId, state.signal)
+			? options.bindings?.bind(invocation.cellId, state.signal, invocation.input.language)
 			: undefined;
 	const bindingOptions = bindingCell === undefined ? {} : { bindingCell };
 	const mayWrite = cellMayWrite(invocation.input.language, invocation.input.code, invocation.input.isolate === true);
@@ -282,7 +282,10 @@ async function executeCell(
 			if ("setContext" in options.kernelManager && typeof options.kernelManager.setContext === "function") {
 				options.kernelManager.setContext(bridgeContext);
 			}
-			if (invocation.input.reset) await execution.wait(kernel.reset());
+			if (invocation.input.reset) {
+				await execution.wait(kernel.reset());
+				bindingCell?.resetKernel();
+			}
 			execution.setKernel(kernel);
 			const magic = planMagicCell(
 				invocation.input.language,
@@ -356,6 +359,7 @@ async function executeCell(
 			);
 			if (result.ok && state.pendingBridgeCalls.length > 0)
 				await execution.wait(Promise.all(state.pendingBridgeCalls));
+			bindingCell?.finish(result.ok ? "cell_end" : "cell_error");
 			const finished = await handler.finalize(
 				!result.ok &&
 					result.error.code === "js_cell_parse_error" &&
@@ -385,6 +389,7 @@ async function executeCell(
 		};
 		return kernelTools ? await kernelToolsStorage.run(kernelTools, runBound) : await runBound();
 	} catch (error) {
+		bindingCell?.finish("cell_error");
 		if (error instanceof EvalBackgroundCapacityError) {
 			const final = handler
 				? await handler.finalizeCancellation(error)

@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { pathToFileURL } from "node:url";
 import * as NodeUtil from "node:util";
 
 const execFileAsync = NodeUtil.promisify(NodeChildProcess.execFile);
@@ -329,6 +330,20 @@ async function evaluateModelEntry({ entry, specChanged, matchedFiles }, params, 
   }
 }
 
+export async function evaluateModels(models, evaluate) {
+  // Each selected model starts a Node compiler. Refill a free slot as soon as it finishes.
+  const pending = models.entries();
+  const outcomes = new Array(models.length);
+  async function runWorker() {
+    for (const [index, model] of pending) {
+      outcomes[index] = await evaluate(model, index);
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(2, models.length) }, runWorker));
+  return outcomes;
+}
+
 async function runTlaVerification(params) {
   const absManifest = NodePath.resolve(params.cwd, params.manifestPath);
   if (!NodeFS.existsSync(absManifest)) {
@@ -357,7 +372,7 @@ async function runTlaVerification(params) {
   // Select a real suite even for changes outside every watch list.
   const runAll = params.runAll || !matches.some((m) => m.specChanged || m.matchedFiles.length > 0);
   const evaluate = (match) => evaluateModelEntry(match, { cwd: params.cwd, runAll }, tlaMod);
-  const outcomes = await Promise.all(matches.map(evaluate));
+  const outcomes = await evaluateModels(matches, evaluate);
 
   return {
     manifestPath: params.manifestPath,
@@ -689,8 +704,9 @@ async function main() {
   const opts = parseCliArgs(process.argv.slice(2));
   try {
     const { report, exitCode } = await runReviewEvidence(opts);
+    const { errors, violations, skipped } = report.tla;
     console.log(
-      `review-evidence: status=${report.overallStatus} tla=${report.tla.passed}/${report.tla.totalModels} drift=${report.tla.driftCount}`,
+      `review-evidence: status=${report.overallStatus} tla=${report.tla.passed}/${report.tla.totalModels} drift=${report.tla.driftCount} errors=${errors} violations=${violations} skipped=${skipped}`,
     );
     process.exitCode = exitCode;
   } catch (err) {
@@ -699,4 +715,6 @@ async function main() {
   }
 }
 
-void main();
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  void main();
+}
