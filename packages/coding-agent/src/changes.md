@@ -1,3 +1,21 @@
+## 2026-12-20 - Export the session spawn wire types (senpi#3529)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts` and `packages/coding-agent/src/modes/index.ts` export the snapshot, receipt and event types alongside the RPC client.
+
+### Why
+
+- Callers need to distinguish pending, unavailable and verified identities without copying the wire schema.
+
+### Why an extension could not handle it
+
+- These are public package exports, not session tools.
+
+### Expected merge conflict zones
+
+- Re-exports of RPC types in the two entry points.
+
 ## 2026-12-19 - Keep an empty trust generation out of the native CA reader (senpi#9036)
 
 ### What changed

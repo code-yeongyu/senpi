@@ -1,3 +1,22 @@
+## 2026-12-20 - Attribute local launches to the opening that owns them (senpi#3529)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` and `packages/coding-agent/src/core/bash-executor.ts` pass the durable session ID to the built-in local shell, not to extension operations.
+- `packages/coding-agent/src/core/session-spawn-attestation.ts` and `packages/coding-agent/src/core/session-spawn-observer.ts` bind each launch, kernel identity result and release to the original opening's provider scope.
+
+### Why
+
+- A PID file disappears on release, and a short command can finish before the kernel identity read completes. Neither the PID nor a reused session ID can identify one launch.
+
+### Why an extension could not handle it
+
+- The engine owns the local shell and the attestation callbacks. An extension cannot reliably reconstruct them from a transcript.
+
+### Expected merge conflict zones
+
+- The local bash operations options and the lifecycle of a pending spawn record.
+
 ## 2026-12-20 - Keep the account observation time on a model-only update (senpi#9060)
 
 ### What changed

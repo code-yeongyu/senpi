@@ -1,3 +1,21 @@
+## 2026-12-20 - Share the scope observer across engine copies (senpi#3529)
+
+### What changed
+
+- `scripts/realm-census.json` records the session spawn observer registry.
+
+### Why
+
+- A bundled tool and the socket host can load separate copies of the engine in one realm but must resolve the same opening.
+
+### Why an extension could not handle it
+
+- The registry belongs to the engine; a per-extension table would lose launches from the other copy.
+
+### Expected merge conflict zones
+
+- The realm registry census.
+
 ## 2026-12-20 - Select the coding-agent shards from a pull request's diff (senpi#9073)
 
 ### What changed

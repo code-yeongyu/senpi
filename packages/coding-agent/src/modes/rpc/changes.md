@@ -1,3 +1,26 @@
+## 2026-12-20 - Expose launch receipts only to an attached socket (senpi#3529)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-capabilities.ts` and `packages/coding-agent/src/modes/rpc/session-router-host-reads.ts` advertise the capability only where the host can supply it.
+- `packages/coding-agent/src/modes/rpc/method-classes-schema-host.ts`, `packages/coding-agent/src/modes/rpc/method-classes.ts` and `packages/coding-agent/src/modes/rpc/method-effects.ts` classify the request as a device-admin read.
+- `packages/coding-agent/src/modes/rpc/rpc-client.ts`, `packages/coding-agent/src/modes/rpc/rpc-client-events.ts`, `packages/coding-agent/src/modes/rpc/rpc-host-command-types.ts`, `packages/coding-agent/src/modes/rpc/rpc-host-response-types.ts` and `packages/coding-agent/src/modes/rpc/rpc-types.ts` carry the snapshot and opt-in updates.
+- `packages/coding-agent/src/modes/rpc/session-spawn-command.ts`, `packages/coding-agent/src/modes/rpc/session-spawn-inventory.ts`, `packages/coding-agent/src/modes/rpc/session-router-context.ts` and `packages/coding-agent/src/modes/rpc/session-router-routing.ts` serve bounded snapshots and ordered updates.
+- `packages/coding-agent/src/modes/rpc/session-registry.ts`, `packages/coding-agent/src/modes/rpc/session-registry-types.ts`, `packages/coding-agent/src/modes/rpc/session-registry-open.ts`, `packages/coding-agent/src/modes/rpc/session-registry-claims.ts` and `packages/coding-agent/src/modes/rpc/session-teardown.ts` create and retire streams with the opening.
+- `packages/coding-agent/src/modes/rpc/session-router-attachments.ts`, `packages/coding-agent/src/modes/rpc/session-attachment-gate.ts`, `packages/coding-agent/src/modes/rpc/predecessor-routes.ts` and `packages/coding-agent/src/modes/rpc/session-event-writer.ts` prevent forwarding or delivering updates after the reader loses its grant or attachment.
+
+### Why
+
+- A settled conversation may still have a live shell. Its launch history must not follow a reused routing handle, a released connection or a queue whose reader lost access.
+
+### Why an extension could not handle it
+
+- Only the socket host knows the current attachment, delegated grant, writer queue and opening lifetime. A watch cannot be reconstructed from public session events.
+
+### Expected merge conflict zones
+
+- RPC method declarations, session replacement and teardown, and per-attachment delivery under backpressure.
+
 ## 2026-12-20 - Negotiate session fallback reasons (senpi#9073)
 
 ### What changed

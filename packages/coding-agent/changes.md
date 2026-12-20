@@ -1,3 +1,21 @@
+## 2026-12-20 - Include the subprocess watch in the socket examples (senpi#3529)
+
+### What changed
+
+- `packages/coding-agent/scripts/rpc-inbound-samples.ts` supplies a watch request for the generated socket fixture.
+
+### Why
+
+- The request needs an attached session and an optional boolean, not a process ID.
+
+### Why an extension could not handle it
+
+- Protocol fixtures are compiled from the engine's method table before any extension runs.
+
+### Expected merge conflict zones
+
+- The host request samples and generated socket corpus.
+
 ## 2026-12-19 - Keep subscription catalog verification intact (senpi#9030)
 
 ### What changed

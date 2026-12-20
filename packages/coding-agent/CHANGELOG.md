@@ -1,10 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.20-7] - 2026-12-20
 
 ### Breaking Changes
 
 ### Added
+
+- Attached clients on an in-process RPC socket host can list and watch direct subprocesses recorded for their own session, without receiving command text or environment values ([#9068](https://github.com/code-yeongyu/senpi/pull/9068)).
 
 ### Changed
 
