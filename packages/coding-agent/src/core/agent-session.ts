@@ -3548,7 +3548,7 @@ export class AgentSession {
 			this._runLimitFailure = true;
 		}
 		if (event.type === "entry_appended") {
-			event = { ...event, entry: describeUsageLimitEntry(event.entry, this._retryFallback) };
+			event = { ...event, entry: describeUsageLimitEntry(event.entry) };
 		}
 		if (event.type === "retry_fallback_exhausted" && event.refusals === undefined) {
 			const refusals = this._retryFallback.turnRefusals;
@@ -3561,7 +3561,7 @@ export class AgentSession {
 			event = {
 				...event,
 				messages: event.messages.map((message) =>
-					message.role === "assistant" ? describeUsageLimitMessage(message, this._retryFallback) : message,
+					message.role === "assistant" ? describeUsageLimitMessage(message) : message,
 				),
 			};
 		}
@@ -3571,7 +3571,7 @@ export class AgentSession {
 			(event.type === "message_end" || event.type === "message_start" || event.type === "message_update") &&
 			event.message.role === "assistant"
 		) {
-			const message = describeUsageLimitMessage(event.message, this._retryFallback);
+			const message = describeUsageLimitMessage(event.message);
 			event =
 				event.type === "message_update"
 					? {
@@ -4645,13 +4645,14 @@ export class AgentSession {
 		) {
 			return true;
 		}
-		// Match the walk's hold before it is recorded: a false retry strands an RPC client (omo#9711),
-		// but an early terminal end loses the serving rung of a gateway (#9065).
+		// The retry handler answers an account limit only with the fallback walk, and that walk skips
+		// every rung on the spent provider. Announcing a retry it will not start leaves an RPC client
+		// waiting for a terminal agent_end until the account resets (omo#9711).
 		if (
 			(retryableError || this._isHardErrorFallbackEligible(lastAssistant)) &&
-			(lastAssistant.errorCause?.type === "usage_limit" || usageLimitScope(lastAssistant.errorMessage) === "account")
+			usageLimitScope(lastAssistant.errorMessage) === "account"
 		) {
-			return this._retryFallback.canTryAfterLimit(lastAssistant);
+			return this._retryFallback.canTryFallback(lastAssistant.provider);
 		}
 		if (isCursorZeroTokenResourceExhausted(lastAssistant)) {
 			return true;
@@ -4872,7 +4873,7 @@ export class AgentSession {
 			// whether or not the chain has a candidate left.
 			if (
 				endedInProviderError &&
-				(isHealthExhaustionFailure(msg.errorMessage) || usageLimitScope(msg) === "account") &&
+				(isHealthExhaustionFailure(msg.errorMessage) || usageLimitScope(msg.errorMessage) === "account") &&
 				this.model
 			) {
 				// The failure is the model's that produced it, not a model the user picked after it was sent (senpi#6893).
@@ -4882,7 +4883,6 @@ export class AgentSession {
 				if (failedModel) {
 					this._retryFallback.noteHealthFailure(failedModel, abandoned ? undefined : this.thinkingLevel, {
 						errorMessage: msg.errorMessage,
-						errorCause: msg.errorCause,
 						retryAfterMs: msg.errorMessage ? this._getProviderRetryDelayMs(msg.errorMessage) : undefined,
 					});
 				}
@@ -4978,10 +4978,7 @@ export class AgentSession {
 				this._isRetryableError(msg) &&
 				this._isCircuitProbeOnCurrentModel()
 			) {
-				this._retryFallback.noteHealthFailure(this.model, this.thinkingLevel, {
-					errorMessage: msg.errorMessage,
-					errorCause: msg.errorCause,
-				});
+				this._retryFallback.noteHealthFailure(this.model, this.thinkingLevel, { errorMessage: msg.errorMessage });
 			}
 			this._retryFallback.probes.release();
 			// Provider-timeout retries deliberately skip their first queue poll so
@@ -15465,7 +15462,7 @@ export class AgentSession {
 				error: errorMessage,
 			});
 			try {
-				return await this._retryFallback.tryFallback(reason, { ...failure, errorCause: message.errorCause });
+				return await this._retryFallback.tryFallback(reason, failure);
 			} catch (error) {
 				if (error instanceof ModelUsabilityBudgetError) {
 					this._resolveRetry();
@@ -15478,7 +15475,7 @@ export class AgentSession {
 			this._manualSwitchAwaitingRequest = false;
 			this._retryAttempt = 1;
 			this._resetHintTierState();
-		} else if (message.errorCause?.type === "usage_limit" || usageLimitScope(errorMessage) === "account") {
+		} else if (usageLimitScope(errorMessage) === "account") {
 			switchedFallback = await tryFallback(isBillingErrorMessage(errorMessage) ? "billing" : "transient", {
 				errorMessage,
 				retryAfterMs: this._getProviderRetryDelayMs(errorMessage),
@@ -15830,7 +15827,10 @@ export class AgentSession {
 		const delayMs = Math.min(plannedDelayMs, agentCeilingMs ?? Number.MAX_SAFE_INTEGER);
 		// Prepare before auto_retry_start so an immediate Esc can cancel the retry sleep.
 		this._retryAbortController = new AbortController();
-		const retryErrorText = describeUsageLimitMessage(message, this._retryFallback).errorMessage ?? errorMessage;
+		const retryErrorText =
+			usageLimitScope(errorMessage) === "account"
+				? new AccountUsageLimitError(message.provider, errorMessage).message
+				: errorMessage;
 
 		this._emit({
 			type: "auto_retry_start",

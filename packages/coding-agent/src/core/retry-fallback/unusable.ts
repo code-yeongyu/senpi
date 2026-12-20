@@ -3,7 +3,7 @@ import type { CandidateRegistry } from "./candidates.ts";
 import { isHealthExhaustionFailure } from "./circuit-probes.ts";
 import type { CircuitFailure } from "./controller-types.ts";
 import type { SelectorCooldowns } from "./cooldown.ts";
-import { fallbackClassificationText } from "./classification-text.ts";
+import { rateLimitModelFamily } from "../credential-pool/model-scope.ts";
 import { isBillingErrorMessage } from "./billing.ts";
 import { failureUpstream, modelUpstream } from "./upstream.ts";
 import { type UsageLimitScope, usageLimitScope } from "./usage-limit.ts";
@@ -14,20 +14,11 @@ type ModelRef = Pick<Model<Api>, "provider" | "id">;
 
 // A weekly window binds the account (seven_day) or one family (seven_day_opus/...); the text alone cannot tell.
 const WEEKLY_LIMIT = /\bweekly\b[^.]*\blimit\b/i;
-const MODEL_FAMILY = /(?:^|[^a-z])(opus|sonnet|haiku|fable|mythos|gpt|chatgpt|codex|o\d)(?:[^a-z]|$)/i;
-// A session window or a shared wallet is not an ambiguous limit, even on a gateway (#3131, #4577).
-const SHARED_LIMIT =
-	/\b(?:account|shared|global|session|organization|workspace|service-wide|credit[- ]balance|purchase credits)\b/i;
-
-type NarrowHold =
-	| { kind: "family"; name: string; inferred: true; gatewayUpstream?: string }
-	| { kind: "upstream"; name: string; inferred: boolean };
-type LimitHold = NarrowHold | { kind: "account"; widened?: UsageLimitScopeProbe };
+const MODEL_FAMILY = /(?:^|[^a-z])(opus|sonnet|haiku|fable|mythos)(?:[^a-z]|$)/i;
 
 /** The model family a model id belongs to, when it names one. */
 function modelFamilyOf(modelId: string): string | undefined {
-	const family = MODEL_FAMILY.exec(modelId)?.[1]?.toLowerCase();
-	return family === "chatgpt" ? "gpt" : family;
+	return MODEL_FAMILY.exec(modelId)?.[1]?.toLowerCase();
 }
 
 /** A once-per-provider check of a limit that named no family (senpi#5596). */
@@ -45,92 +36,104 @@ export type UsageLimitScopeProbe = {
  * out). Backed by the session's selector cooldowns under namespaced keys, so it is
  * runtime-only and expires on the same injected clock as every other suppression.
  *
- * A gateway may serve several upstreams. A named upstream holds only its own
- * routes (#4577); an unnamed limit can be narrowed using the registry until
- * a distinct upstream confirms it (#9065). A response the provider serves is
- * proof against the holds it contradicts, so `noteServed` releases them.
+ * An account-scoped failure that names an upstream vendor, on a provider whose
+ * models come from several vendors (a gateway), holds only that provider's models
+ * of that vendor (senpi#4577). A response the provider serves is proof against the
+ * holds it contradicts, so `noteServed` releases them.
  */
 export class UnusableEntries {
 	private readonly cooldowns: SelectorCooldowns;
 	private readonly registry: CandidateRegistry;
-	private readonly chain: () => readonly ModelRef[];
 	private readonly accountErrors = new Map<string, string>();
 	/** Wall-clock time each provider's account hold began: only usage reported after it can lift it (senpi#6536). */
 	private readonly accountHeldSince = new Map<string, number>();
-	/** An inferred hold, awaiting one request on another family or upstream. */
-	private readonly pendingProbes = new Map<string, NarrowHold>();
+	/** Providers whose limit named no family: the family it hit, awaiting one request on another family. */
+	private readonly pendingProbes = new Map<string, string>();
 	private readonly widenedFamilies = new Map<string, readonly string[]>();
 	private readonly familyErrors = new Map<string, string>();
 	/** The failure text behind each gateway upstream hold (senpi#4577). */
 	private readonly upstreamErrors = new Map<string, string>();
 
-	constructor(cooldowns: SelectorCooldowns, registry: CandidateRegistry, chain: () => readonly ModelRef[]) {
+	constructor(cooldowns: SelectorCooldowns, registry: CandidateRegistry) {
 		this.cooldowns = cooldowns;
 		this.registry = registry;
-		this.chain = chain;
 	}
 
-	/** Predict the same exclusion the eventual walk records, without spending the probe early (#9065). */
-	previewLimit(model: ModelRef, failure: CircuitFailure): (candidate: ModelRef) => boolean {
-		if (usageLimitScope(failure) === "model")
-			return (candidate) => candidate.provider === model.provider && candidate.id === model.id;
-		const hold = this.limitHold(model, failure);
-		return (candidate) =>
-			candidate.provider === model.provider && (hold.kind === "account" || matchesHold(hold, candidate));
-	}
-
-	/** A family probe must not be spent on another version of that family or on an unidentified route. */
-	skipCandidate(model: ModelRef): boolean {
-		if (this.isSpent(model) || this.heldFamily(model)) return true;
-		const pending = this.pendingProbe(model.provider);
-		return pending !== undefined && matchesHold(pending, model);
-	}
-
-	scope(model: ModelRef, failure: CircuitFailure): UsageLimitScope | undefined {
-		const scope = usageLimitScope(failure);
-		return scope === "account" && this.limitHold(model, failure).kind !== "account" ? "model" : scope;
+	/**
+	 * Who `errorMessage` binds on `model`: `model` for a model-scoped limit and for an upstream hold on a gateway (its
+	 * other upstreams still serve), `account` for a provider-wide hold, undefined when it is no usage limit.
+	 */
+	scope(model: ModelRef, errorMessage: string | undefined): UsageLimitScope | undefined {
+		const scope = usageLimitScope(errorMessage);
+		return scope === "account" && this.upstreamOf(model, errorMessage) !== undefined ? "model" : scope;
 	}
 
 	note(model: Model<Api>, failure: CircuitFailure): UsageLimitScopeProbe | undefined {
-		const scope = usageLimitScope(failure);
-		if (scope === "account") {
-			const hold = this.limitHold(model, failure);
-			const errorMessage = failure.errorMessage ?? "usage limit reached";
-			if (hold.kind === "account") {
-				this.pendingProbes.delete(model.provider);
-				if (!this.isProviderSpent(model.provider)) this.widenedFamilies.delete(model.provider);
-				if (hold.widened)
-					this.widenedFamilies.set(model.provider, [hold.widened.heldFamily, hold.widened.probeFamily]);
-				this.noteAccount(model.provider, failure);
-				this.accountErrors.set(model.provider, errorMessage);
-				return hold.widened;
+		const scope = usageLimitScope(failure.errorMessage);
+		const family = modelFamilyOf(model.id);
+		// A subscription limit that names no family may bind only this family: hold it and let one request on
+		// another family decide, instead of marking every model of the account spent (senpi#5596).
+		if (
+			scope === "account" &&
+			family !== undefined &&
+			failure.errorMessage !== undefined &&
+			WEEKLY_LIMIT.test(failure.errorMessage) &&
+			!isBillingErrorMessage(failure.errorMessage) &&
+			rateLimitModelFamily(failure.errorMessage) === undefined
+		) {
+			const held = this.pendingProbes.get(model.provider);
+			if (held === undefined || held === family) {
+				this.pendingProbes.set(model.provider, family);
+				this.cooldowns.note(familyKey(model.provider, family), failure);
+				this.familyErrors.set(familyKey(model.provider, family), failure.errorMessage);
+				return undefined;
 			}
-			if (hold.inferred) this.pendingProbes.set(model.provider, hold);
-			else this.pendingProbes.delete(model.provider);
-			const key = holdKey(model.provider, hold);
-			this.cooldowns.note(key, failure);
-			const errors = hold.kind === "family" ? this.familyErrors : this.upstreamErrors;
-			errors.set(key, errorMessage);
+			this.pendingProbes.delete(model.provider);
+			this.widenedFamilies.set(model.provider, [held, family]);
+			this.noteAccount(model.provider, failure);
+			this.accountErrors.set(model.provider, failure.errorMessage);
+			return { provider: model.provider, heldFamily: held, probeFamily: family, outcome: "widened" };
+		}
+		if (scope === "account") {
+			const upstream = this.upstreamOf(model, failure.errorMessage);
+			if (upstream !== undefined) {
+				const key = upstreamKey(model.provider, upstream);
+				this.cooldowns.note(key, failure);
+				if (failure.errorMessage) this.upstreamErrors.set(key, failure.errorMessage);
+				return undefined;
+			}
+			this.noteAccount(model.provider, failure);
+			if (failure.errorMessage) this.accountErrors.set(model.provider, failure.errorMessage);
 		} else if (scope === "model" || isHealthExhaustionFailure(failure.errorMessage)) {
 			this.cooldowns.note(entryKey(model), failure);
 		}
 		return undefined;
 	}
 
-	/** Resolve a live probe and release only the account, upstream, family and entry the response disproves. */
+	/**
+	 * A response served on `model` disproves its account hold, its upstream's hold, its family's hold and its own
+	 * exhaustion mark (senpi#4577); holds on other providers and on the provider's other upstreams, families and models
+	 * stay. A pending family probe on another family resolves as served (senpi#5596); one on the served family itself is
+	 * retired, since that family's hold is released.
+	 */
 	noteServed(model: ModelRef): UsageLimitScopeProbe | undefined {
-		const held = this.pendingProbe(model.provider);
+		const held = this.pendingProbes.get(model.provider);
 		const family = modelFamilyOf(model.id);
-		const served = held?.kind === "upstream" ? modelUpstream(model.id) : family;
-		this.releaseServed(model, family);
-		if (held === undefined || served === undefined) return undefined;
+		if (held === undefined || family === undefined) {
+			this.releaseServed(model, family);
+			return undefined;
+		}
 		this.pendingProbes.delete(model.provider);
-		if (held.name === served) return undefined;
-		return { provider: model.provider, heldFamily: held.name, probeFamily: served, outcome: "served" };
+		const probe =
+			family === held
+				? undefined
+				: ({ provider: model.provider, heldFamily: held, probeFamily: family, outcome: "served" } as const);
+		this.releaseServed(model, family);
+		return probe;
 	}
 
 	/** The weekly-limit family hold on `model`, while it lasts (senpi#5596). */
-	heldFamily(model: ModelRef): { readonly family: string; readonly errorMessage: string } | undefined {
+	heldFamily(model: Model<Api>): { readonly family: string; readonly errorMessage: string } | undefined {
 		const family = modelFamilyOf(model.id);
 		if (family === undefined) return undefined;
 		const key = familyKey(model.provider, family);
@@ -233,7 +236,6 @@ export class UnusableEntries {
 		this.cooldowns.clear(accountKey(provider));
 		this.accountErrors.delete(provider);
 		this.accountHeldSince.delete(provider);
-		this.widenedFamilies.delete(provider);
 	}
 
 	private releaseServed(model: ModelRef, family: string | undefined): void {
@@ -259,57 +261,17 @@ export class UnusableEntries {
 		return this.cooldowns.isSuppressed(key) ? key : undefined;
 	}
 
-	private pendingProbe(provider: string): NarrowHold | undefined {
-		const held = this.pendingProbes.get(provider);
-		return held && this.cooldowns.isSuppressed(holdKey(provider, held)) ? held : undefined;
-	}
-
-	/** One observation may reach the controller multiple times. Only a different live group confirms it. */
-	private limitHold(model: ModelRef, failure: CircuitFailure): LimitHold {
-		const { provider } = model;
-		// This path handles only account-looking failures. Never narrow an explicit account verdict.
-		if (failure.errorCause?.type === "usage_limit" || this.isProviderSpent(provider)) return { kind: "account" };
-		const hold = this.narrowHold(model, fallbackClassificationText(failure.errorMessage) ?? "");
-		if (!hold) return { kind: "account" };
-		const held = this.pendingProbe(provider);
-		if (!hold.inferred || !held || (held.kind === hold.kind && held.name === hold.name)) return hold;
-		// Two families of a single registered gateway vendor prove only that vendor is spent.
-		const heldFamily = held.kind === "family" ? (held.gatewayUpstream ?? held.name) : held.name;
-		const probeFamily = hold.kind === "family" ? (hold.gatewayUpstream ?? hold.name) : hold.name;
-		if (heldFamily === probeFamily) return { kind: "upstream", name: heldFamily, inferred: true };
-		return {
-			kind: "account",
-			widened: { provider, heldFamily, probeFamily, outcome: "widened" },
-		};
-	}
-
-	private narrowHold(model: ModelRef, text: string): NarrowHold | undefined {
-		const upstream = modelUpstream(model.id);
-		const named = failureUpstream(text);
-		if (!upstream || (named !== undefined && named !== upstream)) return undefined;
-		const gateway = this.registry.getAll().some((entry) => {
+	/** The upstream an account-scoped failure binds on a multi-upstream provider, or undefined for the whole account. */
+	private upstreamOf(model: ModelRef, errorMessage: string | undefined): string | undefined {
+		const named = errorMessage === undefined ? undefined : failureUpstream(errorMessage);
+		if (named === undefined || modelUpstream(model.id) !== named) return undefined;
+		// Only a model positively identified as another vendor's proves a gateway; an unrecognized id may share the account.
+		const served = this.registry.getAll().some((entry) => {
 			if (entry.provider !== model.provider) return false;
-			const other = modelUpstream(entry.id);
-			return other !== undefined && other !== upstream;
+			const upstream = modelUpstream(entry.id);
+			return upstream !== undefined && upstream !== named;
 		});
-		if (named) return gateway ? { kind: "upstream", name: named, inferred: false } : undefined;
-		if (SHARED_LIMIT.test(text)) return undefined;
-		const family = modelFamilyOf(model.id);
-		if (family && WEEKLY_LIMIT.test(text) && !isBillingErrorMessage(text)) {
-			// A gateway catalog alone does not turn a configured family-only walk into a vendor probe (#4577).
-			const siblings = gateway ? this.chain().filter((entry) => entry.provider === model.provider) : [];
-			if (
-				!gateway ||
-				(siblings.some((entry) => {
-					const other = modelFamilyOf(entry.id);
-					return other !== undefined && other !== family;
-				}) &&
-					siblings.every((entry) => modelUpstream(entry.id) === upstream))
-			) {
-				return { kind: "family", name: family, inferred: true, gatewayUpstream: gateway ? upstream : undefined };
-			}
-		}
-		return gateway ? { kind: "upstream", name: upstream, inferred: true } : undefined;
+		return served ? named : undefined;
 	}
 
 	private clearUpstreamHolds(provider: string): void {
@@ -335,18 +297,10 @@ export class UnusableEntries {
 }
 
 function accountKey(provider: string): string {
-	// This is a provider-name approximation. Pooled slots can reset earlier than the last surfaced account error;
+	// This is a provider-name approximation, not resolved credential/account identity: a failure that names no upstream
+	// holds every model behind the provider name. Pooled slots can reset earlier than the last surfaced account error;
 	// a response the provider serves, or an explicit /model selection, releases it.
 	return `account:${provider}`;
-}
-
-function matchesHold(hold: NarrowHold, model: ModelRef): boolean {
-	const name = hold.kind === "family" ? modelFamilyOf(model.id) : modelUpstream(model.id);
-	return name === hold.name || (hold.inferred && name === undefined);
-}
-
-function holdKey(provider: string, hold: NarrowHold): string {
-	return hold.kind === "family" ? familyKey(provider, hold.name) : upstreamKey(provider, hold.name);
 }
 
 function upstreamKey(provider: string, upstream: string): string {
