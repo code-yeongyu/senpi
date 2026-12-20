@@ -1,0 +1,120 @@
+export type ConformanceLeg = "oracle" | "git-free";
+export type CaseTransport = "argv" | "stdin" | "file";
+export type ConformanceCase = {
+	id: string;
+	script: string;
+	transport: CaseTransport;
+	expect: { stdout: string; exit: number };
+	legs: readonly ConformanceLeg[];
+	oracle: boolean;
+	platform?: "win32";
+};
+
+const both = ["oracle", "git-free"] as const;
+const win = ["git-free"] as const;
+const row = (
+	id: string,
+	script: string,
+	stdout: string,
+	legs: readonly ConformanceLeg[] = both,
+	oracle = true,
+): ConformanceCase => ({
+	id,
+	script,
+	transport: "argv",
+	expect: { stdout, exit: 0 },
+	legs,
+	oracle,
+});
+
+const windows = (id: string, script: string, stdout: string, compare = false): ConformanceCase => ({
+	...row(id, script, stdout, compare ? both : win, compare),
+	platform: "win32",
+});
+const exchange = "echo ready; read l; echo got:$l";
+export const conformanceCases: readonly ConformanceCase[] = [
+	row("C01", "false; echo $?; (exit 7); echo $?", "1\n7\n"),
+	{ ...row("C02", "echo stdin-$((1+2))", "stdin-3\n"), transport: "stdin" },
+	row("C03", "printf 'b\\na\\n' > input; sort < input 2>/dev/null | head -1", "a\n"),
+	row("C04", 'v=$(cat <<EOF\nhello $((2+3))\nEOF\n); echo "$v"', "hello 5\n"),
+	row(
+		"C05",
+		`a=(zero one); declare -A m=([x]=ok); declare -n ref=a; [[ name42 =~ ([0-9]+) ]] && echo "\${ref[1]}-\${m[x]}-\${BASH_REMATCH[1]}"`,
+		"one-ok-42\n",
+	),
+	row("C06", "trap 'echo exit-trap' EXIT; f(){ echo function; }; f", "function\nexit-trap\n"),
+	row("C07", "(while :; do :; done) & p=$!; kill $p; wait $p; echo $?", "143\n"),
+	{
+		...row("C08", "set -o pipefail; false | true; echo pipe=$?; set -e; false; echo survived", "pipe=1\n"),
+		expect: { stdout: "pipe=1\n", exit: 1 },
+	},
+	row(
+		"C09",
+		`set -eo pipefail
+printf 'b:2\\na:1\\na:1\\n' > data
+sort data | uniq | cut -d: -f1 | tr a-z A-Z | sed s/B/C/ | awk '{print NR,$1}' | grep '^2 '
+find . -name data | xargs cat | head -2 | tail -1
+wc -l < data`,
+		"2 C\na:1\n3\n",
+	),
+	{ ...row("C10", "printf 'crlf\\n' # CRLF", "crlf\n"), transport: "file" },
+	row("C11", "from_env", "sourced\n"),
+	row("C12", "printf 'héllo Ω\\n' > 한글.txt; cat 한글.txt", "héllo Ω\n"),
+	row("C13", "seq 1 200000 | wc -l", "200000\n"),
+	row("C14", `set -- 'a b' "c'd" 'e"f' '$g'; printf '%s\\n' "$@"`, `a b\nc'd\ne"f\n$g\n`),
+	{ ...windows("W01", `echo "\${BASH_VERSINFO[0]}.\${BASH_VERSINFO[1]}"`, "5.3\n"), legs: both },
+	windows(
+		"W02",
+		"type cat ls grep sed awk find xargs env sort head tail wc tr cut jq rg fd tar perl rsync sleep mkdir rm mv cp touch date uname basename dirname tee diff >/dev/null",
+		"",
+	),
+	windows(
+		"W03",
+		`set -eo pipefail
+printf 'b\\na\\n' | sort | head -1
+touch x.txt; find . -maxdepth 1 -name x.txt
+printf '1\\n2\\n3\\n' > three-lines.txt; find /c /v "" < three-lines.txt`,
+		"a\n./x.txt\n3\n",
+	),
+	windows("W04", `cmd.exe /c echo hi && ./args.cmd 'two words' 'a"b'`, 'hi\ntwo words\na"b\n', true),
+	// Todo 10 freezes the Windows path spellings from the first artifact run.
+	windows(
+		"W05",
+		`set -e; cd "C:/Program Files" && pwd; cd ~ && pwd; echo x > /dev/null; cmd.exe /c dir 'C:\\Windows' > /dev/null`,
+		"C:/Program Files\nC:/Windows\n",
+	),
+	windows("W06", "echo x >nul 2>nul; ls", "", true),
+	windows("W07", `set -e; FOO=1 cmd.exe /c echo %FOO%; cd ~ && pwd; mktemp`, "1\nC:/Windows\n"),
+	windows("W08", "cmd.exe /c ping -n 300 127.0.0.1 > NUL & cmd.exe /c ping -n 300 127.0.0.1 > NUL & wait", ""),
+	windows("W09", exchange, "ready\ngot:x\n"),
+	windows("W10", "ping -n 300 127.0.0.1", ""),
+	windows("W11", `${exchange}; read again`, "ready\ngot:x\n"),
+	windows("W12", "echo $$", ""),
+	windows(
+		"W13",
+		`timeout 1 ping -n 30 127.0.0.1 >/dev/null; echo $?
+timeout 5 cmd /c echo x; echo $?
+timeout 5 sleep 0; echo $?
+timeout 5 no-such-program; echo $?
+timeout /t 1 /nobreak >/dev/null; echo $?
+nohup echo x; echo $?
+setsid echo x; echo $?`,
+		"124\nx\n0\n0\n127\n0\n127\n127\n",
+	),
+	windows(
+		"W14",
+		`set -eo pipefail; printf 'needle\\n' > hit.txt; echo other > miss.txt
+rg -n --glob '*.txt' needle .; rg -l needle .; fd -t f -e txt | sort`,
+		"./hit.txt:1:needle\n./hit.txt\nhit.txt\nmiss.txt\n",
+	),
+	windows(
+		"W15",
+		`set -e; bash s.sh; bash "$ABS_SCRIPT"; bash via-path.sh; ./x.sh; mv crlf.sh x.sh; ./x.sh`,
+		"script\nscript\npath\nlf\ncrlf\n",
+	),
+	windows(
+		"W16",
+		`set -eo pipefail; bash -c "echo a"; sh -c "echo b"; env bash -c "echo c"; echo d | xargs sh -c "echo e"; sh -c "set -o | grep posix" | awk '{print $1,$2}'`,
+		"a\nb\nc\ne\nposix on\n",
+	),
+];
