@@ -12,6 +12,34 @@
 
 ### Removed
 
+## [2026.12.20-10] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+- Standalone JavaScript and Python bindings can call the host with `tool.__eval_binding__({name, input})` and `tool["__eval_binding__"](name=name, input=value)` respectively. Calls accept JSON and return JSON (1 MiB) or a validated image (4 MiB encoded), with a 55-second deadline.
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-9] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+- Eval includes standalone binding documentation and JavaScript and Python bootstraps alongside active tool preludes.
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.20-7] - 2026-12-20
 
 ### Breaking Changes

@@ -862,10 +862,10 @@ export function renderImage(
  * and only the plain text is displayed.
  *
  * @param text - The visible text to display
- * @param url - The URL to link to
+ * @param url - Oversized targets stay unlinked because wrapping repeats the URL on every row.
  */
 export function hyperlink(text: string, url: string): string {
-	return `\x1b]8;;${url}\x1b\\${text}\x1b]8;;\x1b\\`;
+	return url.length > 8192 ? text : `\x1b]8;;${url}\x1b\\${text}\x1b]8;;\x1b\\`;
 }
 
 export function imageFallback(mimeType: string, dimensions?: ImageDimensions, filename?: string): string {

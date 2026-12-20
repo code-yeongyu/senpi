@@ -42,7 +42,7 @@ const KITTY_SEQUENCE_PREFIX = "\x1b_G";
 const MAX_RENDER_WRITE_CHARS = 1024 * 1024;
 
 function writeBounded(terminal: Terminal, data: string): void {
-	for (let offset = 0; offset < data.length; offset += MAX_RENDER_WRITE_CHARS) {
+	for (let offset = 0; offset < data.length;) {
 		let end = Math.min(data.length, offset + MAX_RENDER_WRITE_CHARS);
 		if (
 			end < data.length &&
@@ -52,8 +52,8 @@ function writeBounded(terminal: Terminal, data: string): void {
 			data.charCodeAt(end) <= 0xdfff
 		)
 			end--;
-		if (end === offset) end++;
 		terminal.write(data.slice(offset, end));
+		offset = end;
 	}
 }
 
@@ -213,6 +213,9 @@ export interface Component {
 	 * Default is false - release events are filtered out.
 	 */
 	wantsKeyRelease?: boolean;
+
+	/** While focused, receive viewport navigation keys (including prompt jumps) instead of scrolling the transcript. */
+	capturesViewportInput?: boolean;
 
 	/**
 	 * Invalidate any cached rendering state.
@@ -961,6 +964,11 @@ export class Container implements Component {
 		return undefined;
 	}
 
+	/** Child spans from the last paint, in output order, without rendering or reading selection sources. */
+	renderedChildren(width: number): Iterable<{ readonly component: Component; readonly height: number }> | undefined {
+		return this.mouseLayout?.width === width ? this.mouseLayout.children : undefined;
+	}
+
 	render(width: number): string[] {
 		const chunks: (readonly string[])[] = [];
 		this.renderLineChunks(width, claimFrameRow(this), chunks, false);
@@ -1043,6 +1051,12 @@ function concatLines(chunks: readonly (readonly string[])[]): string[] {
  * TUI - Main class for managing terminal UI with differential rendering
  */
 const SEGMENT_RESET = "\x1b[0m\x1b]8;;\x07";
+
+function normalizeTextRow(line: string): string {
+	// Cursor extraction consumes only the winning marker. Others can remain even in scrollback.
+	const text = line.includes(CURSOR_MARKER) ? line.replaceAll(CURSOR_MARKER, "") : line;
+	return normalizeTerminalOutput(text) + SEGMENT_RESET;
+}
 
 /** Whether `text` holds only printable characters and complete SGR sequences: no other escape, no C1 control. */
 function isSgrOnly(text: string): boolean {
@@ -1195,6 +1209,8 @@ export abstract class TuiBase extends Container {
 	private pendingKittyGraphicsProbe?: { imageId: number; timer: ReturnType<typeof setTimeout> };
 	private terminalColorSchemeListeners = new Set<(scheme: TerminalColorScheme) => void>();
 	private terminalColorSchemeNotificationsEnabled = false;
+	private focusReporting = false;
+	protected exitScreen?: { mouse: string; leave: string };
 	#lastCursorVisibility: boolean | undefined;
 	/** Column the cursor sequence last moved the terminal cursor to; undefined once anything else may have moved it. */
 	#hardwareCursorCol: number | undefined;
@@ -1822,8 +1838,27 @@ export abstract class TuiBase extends Container {
 		for (const overlay of this.overlayStack) overlay.component.invalidate();
 	}
 
+	private readonly restoreOnExit = (): void => {
+		const screen = this.exitScreen;
+		const ownsFrame = screen !== undefined || this.#lastCursorVisibility !== undefined;
+		let before = ownsFrame ? "\x1b[?2026l\x1b[?7h" : "";
+		if (screen) before += screen.mouse;
+		else if (this.mode === "regular" && this.mouseCaptureState() === "armed") before += "\x1b[?1000l\x1b[?1006l";
+		if (this.focusReporting && !screen?.mouse) before += DISABLE_FOCUS_REPORTING;
+		if (this.terminalColorSchemeNotificationsEnabled && !this.stopped) before += "\x1b[?2031l";
+		try {
+			this.terminal.restoreOnExit?.(before, ownsFrame ? `${screen?.leave ?? ""}\x1b[?25h` : "");
+		} catch {
+			// A detached terminal must not replace the original process exit status.
+		}
+	};
+
 	start(): void {
 		this.stopped = false;
+		if (this.terminal.restoreOnExit) {
+			process.off("exit", this.restoreOnExit);
+			process.once("exit", this.restoreOnExit);
+		}
 		this.renderRequested = false;
 		this.inputRenderPending = false;
 		this.#lastCursorVisibility = undefined;
@@ -1834,7 +1869,10 @@ export abstract class TuiBase extends Container {
 			() => this.requestRender(),
 		);
 		this.afterTerminalStart();
-		if (process.env.TMUX) this.terminal.write(ENABLE_FOCUS_REPORTING);
+		if (process.env.TMUX) {
+			this.terminal.write(ENABLE_FOCUS_REPORTING);
+			this.focusReporting = true;
+		}
 		this.#setCursorVisibility(false);
 		if (this.terminalColorSchemeNotificationsEnabled) {
 			this.terminal.write("\x1b[?2031h");
@@ -1956,9 +1994,18 @@ export abstract class TuiBase extends Container {
 
 		this.#lastCursorVisibility = undefined;
 		this.#setCursorVisibility(true);
-		if (process.env.TMUX) this.terminal.write(DISABLE_FOCUS_REPORTING);
+		if (this.focusReporting) {
+			this.terminal.write(DISABLE_FOCUS_REPORTING);
+			this.focusReporting = false;
+		}
 		this.terminal.stop();
-		this.afterTerminalStop(options);
+		// Transcript rendering can itself call process.exit() before the alternate screen has been released.
+		try {
+			this.afterTerminalStop(options);
+		} finally {
+			this.exitScreen = undefined;
+			process.off("exit", this.restoreOnExit);
+		}
 		this.resetRenderState();
 		this.#lastCursorVisibility = undefined;
 		this.dropPreviousLines();
@@ -2653,7 +2700,7 @@ export abstract class TuiBase extends Container {
 		if (cached !== undefined) {
 			return { line: cached, normalized: false };
 		}
-		const normalized = normalizeTerminalOutput(line) + TUI.SEGMENT_RESET;
+		const normalized = normalizeTextRow(line);
 		// The windowed path only ever adds: a long run of distinct lines (spinners, streamed text)
 		// grew the memo without bound. Past a bound the oldest half goes; full passes rebuild it.
 		if (this.normalizeMemo.size >= Math.max(TUI.NORMALIZE_MEMO_MIN, this.previousRawLines.length * 2)) {
@@ -2686,7 +2733,7 @@ export abstract class TuiBase extends Container {
 			}
 			let normalized = nextMemo.get(line) ?? previousMemo.get(line);
 			if (normalized === undefined) {
-				normalized = normalizeTerminalOutput(line) + TUI.SEGMENT_RESET;
+				normalized = normalizeTextRow(line);
 				normalizedCount += 1;
 			}
 			nextMemo.set(line, normalized);
@@ -2811,7 +2858,7 @@ export abstract class TuiBase extends Container {
 			}
 			let normalized = this.normalizeMemo.get(line);
 			if (normalized === undefined) {
-				normalized = normalizeTerminalOutput(line) + TUI.SEGMENT_RESET;
+				normalized = normalizeTextRow(line);
 				normalizedCount += 1;
 			}
 			lines.push(normalized);
@@ -3245,7 +3292,7 @@ export abstract class TuiBase extends Container {
 		return null;
 	}
 
-	protected doRender(): void {
+	protected doRender(appendAfterExternalWrite = false): void {
 		if (this.stopped) return;
 		const width = this.terminal.columns;
 		const height = this.terminal.rows;
@@ -3320,6 +3367,11 @@ export abstract class TuiBase extends Container {
 		newLines = normalizedLines.lines;
 		const preserveMuxScrollback = this.shouldPreserveMuxScrollback();
 
+		if (appendAfterExternalWrite) {
+			// The fresh frame supersedes the displaced one. Replaying it would erase the diagnostic.
+			this.#scrollbackCatchUpPending = false;
+			this.#scrollbackStale = false;
+		}
 		if (this.#scrollbackCatchUpPending) {
 			this.#scrollbackCatchUpPending = false;
 			if (!preserveMuxScrollback && !widthChanged && !heightChanged) {
@@ -3351,6 +3403,7 @@ export abstract class TuiBase extends Container {
 					buffer += "\x1b[3J";
 				}
 			} else {
+				if (appendAfterExternalWrite) buffer += "\r\n";
 				buffer += `\r\x1b[2K${TUI.SEGMENT_RESET}`;
 			}
 			for (let i = 0; i < newLines.length; i++) {
@@ -3386,6 +3439,7 @@ export abstract class TuiBase extends Container {
 			this.previousKittyImageIds = this.collectKittyImageIds();
 			this.previousWidth = width;
 			this.previousHeight = height;
+			if (appendAfterExternalWrite) this.mouseExternalWritePending = false;
 			this.noteFullRender(clear);
 		};
 
@@ -3398,8 +3452,8 @@ export abstract class TuiBase extends Container {
 			chmodDiagnosticLogBestEffort(logPath);
 		};
 
-		// First render - just output everything without clearing (assumes clean screen)
-		if (this.previousLines.length === 0 && !widthChanged && !heightChanged) {
+		// An empty frame still commits its size. Only an unpainted screen has zero dimensions.
+		if (this.previousWidth === 0 && this.previousHeight === 0) {
 			logRedraw("first render");
 			fullRender(false);
 			return;
@@ -3967,7 +4021,7 @@ export abstract class TuiBase extends Container {
 		} else {
 			// Clamp cursor position to valid range
 			const targetRow = Math.max(0, Math.min(cursorPos.row, totalLines - 1));
-			const targetCol = Math.max(0, cursorPos.col);
+			const targetCol = Math.max(0, Math.min(cursorPos.col, this.terminal.columns - 1));
 
 			// Move cursor from current position to target
 			const rowDelta = targetRow - this.hardwareCursorRow;

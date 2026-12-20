@@ -534,6 +534,14 @@ type RenderSessionItem =
 /** Status rows held while a finished turn settles; see `InteractiveMode.turnSettleNotices`. */
 type TurnSettleNotices = { held: boolean; spacers: Spacer[]; texts: ThemedText[] };
 
+// A status row can outlive the transcript it followed. Its theme callback must
+// not share showStatus's closure over the previous row and its replay segment.
+function statusText(message: string, held: TurnSettleNotices | undefined): ThemedText {
+	const text = new ThemedText(() => (held?.held ? "" : theme.fg("dim", message)), 1, 0);
+	held?.texts.push(text);
+	return text;
+}
+
 /** Gives held status rows their height; returns whether any row was held. */
 function releaseTurnSettleNotices(notices: TurnSettleNotices | undefined): boolean {
 	if (notices === undefined) return false;
@@ -2167,7 +2175,6 @@ export class InteractiveMode {
 			migratedProviders,
 			legacyPiEditNotice,
 			startupDiagnostics,
-			authNotices,
 			modelFallbackMessage,
 			initialMessage,
 			initialImages,
@@ -2186,15 +2193,7 @@ export class InteractiveMode {
 			if (diagnostic.type === "warning") this.showWarning(diagnostic.message);
 			else if (diagnostic.type === "error") this.showError(diagnostic.message);
 		}
-		if (authNotices && authNotices.messages.length > 0) {
-			for (const message of authNotices.messages) this.showWarning(message);
-			// Seen only once a frame holding the notices was written; a failed record is shown as well (senpi#3499).
-			this.chatContainer.addChild(
-				afterFirstRender(() => {
-					for (const failure of authNotices.markSeen()) this.showWarning(failure);
-				}),
-			);
-		}
+		InteractiveMode.showStartupAuthNotices(this);
 
 		const modelsJsonError = this.session.modelRuntime.getError();
 		if (modelsJsonError) {
@@ -2284,6 +2283,21 @@ export class InteractiveMode {
 				userInput.ticket?.release();
 			}
 		}
+	}
+
+	private static showStartupAuthNotices(mode: InteractiveMode): void {
+		// Only the first frame needs markSeen, which owns the opener's auth
+		// storage and registered providers. Don't keep it in the input loop.
+		const { authNotices } = mode.options;
+		mode.options.authNotices = undefined;
+		if (!authNotices?.messages.length) return;
+		for (const message of authNotices.messages) mode.showWarning(message);
+		// Seen only once a frame holding the notices was written; a failed record is shown as well (senpi#3499).
+		mode.chatContainer.addChild(
+			afterFirstRender(() => {
+				for (const failure of authNotices.markSeen()) mode.showWarning(failure);
+			}),
+		);
 	}
 
 	private async checkForPackageUpdates(): Promise<string[]> {
@@ -4179,6 +4193,8 @@ export class InteractiveMode {
 			getToolsExpanded: () => this.toolOutputExpanded,
 			setToolsExpanded: (expanded) => this.setToolsExpanded(expanded),
 		};
+		// Trust dialogs use these UI methods across a session switch. Bind
+		// only the private presenter to its owner, not the shared UI closures.
 		const presenterSession = this.session;
 		const privateForms =
 			this.options?.mcpPresenterEnforcement === true
@@ -4186,7 +4202,7 @@ export class InteractiveMode {
 						context,
 						presenterSession.sessionId,
 						this.mcpMrtrPresentationLifetime.signal,
-						() => presenterSession.admitHumanAnswer(),
+						presenterSession.admitHumanAnswer.bind(presenterSession),
 					))
 				: undefined;
 		return registerMcpMrtrPresentation(context, this.mcpMrtrPresentationLifetime.signal, undefined, privateForms);
@@ -6543,15 +6559,9 @@ export class InteractiveMode {
 		const notices = this.turnSettleNotices;
 		// Each row owns its content, even if its first render or a theme invalidation happens after another notice. A held
 		// row renders nothing until its notices are released (see `turnSettleNotices`).
-		const statusText = (held: TurnSettleNotices | undefined) => {
-			const text = new ThemedText(() => (held?.held ? "" : theme.fg("dim", message)), 1, 0);
-			held?.texts.push(text);
-			return text;
-		};
-
 		if (last && secondLast && last === this.lastStatusText && secondLast === this.lastStatusSpacer) {
 			// Rewritten in place the row keeps its height, so it stays held or shown like the row it replaces.
-			const text = statusText(notices?.texts.some((held) => held === last) ? notices : undefined);
+			const text = statusText(message, notices?.texts.some((held) => held === last) ? notices : undefined);
 			children[end - 1] = text;
 			this.lastStatusText = text;
 			this.ui.requestRender();
@@ -6559,7 +6569,7 @@ export class InteractiveMode {
 		}
 
 		const held = this.activeStatusIndicator?.kind === "working" ? notices : undefined;
-		const text = statusText(held);
+		const text = statusText(message, held);
 		const spacer = new Spacer(held ? 0 : 1);
 		held?.spacers.push(spacer);
 		if (streamingIndex >= 0) {
@@ -7296,11 +7306,13 @@ export class InteractiveMode {
 		const view = this.transcriptScrollView;
 		if (!(renderer instanceof TuiAltScreen) || view === undefined || view.viewportHeight <= 0) return undefined;
 		const keep = renderer.contentRowsInUse(view);
+		const anchor = view.reflowChild(this.transcript);
 		return {
 			scrollTop: view.scrollTop,
 			height: view.viewportHeight,
 			followingEnd: view.isFollowingEnd,
 			...(keep === undefined ? {} : { keep }),
+			...(anchor === undefined ? {} : { anchor }),
 		};
 	}
 
@@ -7863,7 +7875,7 @@ export class InteractiveMode {
 			// Stop the TUI (restore terminal to normal mode)
 			restoreInteractiveStderr();
 			this.pauseQuestionMouseCapture();
-			this.ui.stop();
+			this.ui.stop({ preserveScreen: this.ui.mode === "fullscreen" });
 
 			// Send SIGTSTP to process group (pid=0 means all processes in group)
 			process.kill(0, "SIGTSTP");
@@ -8089,7 +8101,7 @@ export class InteractiveMode {
 	 */
 	private async withTerminalHandedOver<T>(work: () => Promise<T>): Promise<T> {
 		this.pauseQuestionMouseCapture();
-		this.ui.stop();
+		this.ui.stop({ preserveScreen: this.ui.mode === "fullscreen" });
 		restoreInteractiveStderr();
 		try {
 			return await work();

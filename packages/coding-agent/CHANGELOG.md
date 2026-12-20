@@ -12,6 +12,37 @@
 
 ### Removed
 
+## [2026.12.20-10] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+- Pinned bundled shell overlay entry points and release metadata for Windows installs ([#9107](https://github.com/code-yeongyu/senpi/pull/9107)).
+- A reusable Windows bundled-shell conformance workflow and bounded shell test suite ([#9119](https://github.com/code-yeongyu/senpi/pull/9119)).
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-9] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+- Extensions can register session-local eval bindings with `registerEvalBinding` without creating tools.
+
+### Changed
+
+### Fixed
+
+- Emergency compaction no longer rescans and copies long plain histories for each removed message ([#9089](https://github.com/code-yeongyu/senpi/pull/9089)).
+
+### Removed
+
 ## [2026.12.20-7] - 2026-12-20
 
 ### Breaking Changes

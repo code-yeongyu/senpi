@@ -1,0 +1,75 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import { pathToFileURL } from "node:url";
+
+// #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
+const faults = {
+	"prune-prefix": [["cut < 3", "cut < 4", "keepRequest", "advance"]],
+	"queue-admission": [["deliveries++", "deliveries += 2", "neverDuplicateDispatch", "dispatch"]],
+	"eval-transfer-combined": [['x = "interrupted"', 'x = "queued"', "noReplay", "death"]],
+	"monitor-restore-combined": [["pausedA = userMute", "pausedA = false", "firstSnapshotIsAccurate", "registerA"]],
+	"mcp-reconnect-combined": [["attempts === 5", "attempts === 6", "breakerBound", "automatic"]],
+	"mcp-catalog-combined": [['promoted ? "active" : "stub"', '"stub"', "promotionSurvivesRefresh", "finishList"]],
+	"rpc-retirement": [["if (!marked)", "if (true)", "oneMarker", "lockedRecord"]],
+	"rpc-identity-queue": [["failed || conflict", "failed", "oneLiveFile", "resolvePath"]],
+	"lifecycle-retry": [["active && predicted", "predicted", "settledRunHasNoPhantomRetry", "idle"]],
+	"shell-resolve": [['return bundled === "ok" ? "bundled" : "error"', 'return "bundled"', "onlyVerifiedArtifactRuns", "resolve"]],
+	"shell-pin-chain": [["built[arch] = pinned", "built[arch] = tagAt", "publishedMatchesPin", "publish"]],
+	"tui-lifecycle": [["raw = savedRaw", "raw = false", "shellRestored", "emergency"]],
+	"tui-frame": [["col = boundary < frameWidth ? boundary + 1 : frameWidth", "col = boundary + 1", "cupInBounds", "positionCursor"]],
+	"tui-history": [["if (transcript) nativeReplays++", "nativeReplays++", "historyOnce", "exit"]],
+	"bun-runtime-reexec": [
+		['  decideReexec()', '  stay("bun-not-found")', "eligibleNodeReexecs", "decide"],
+		['!trusted && bun !== "current"', 'bun !== "current"', "eligibleNodeReexecs", "decide"],
+		['if (bun === "missing")', 'if (bun === "missing" || pin === "unknown")', "eligibleNodeReexecs", "decide"],
+		[' || decision !== "reexec" || terminated', " || terminated", "stayNeverHandsOff", "handoff"],
+		["terminated = true", "terminated = false", "reexecTerminates", "handoff"],
+		[
+			'if (phase !== "decided" || decision !== "stay")',
+			'if (phase !== "terminated" && (phase !== "decided" || decision !== "stay"))',
+			"exclusiveExecution",
+			"runLocal",
+		],
+	],
+};
+
+const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
+assert.ok(models.length > 0, "No models registered");
+assert.deepEqual(
+	models.map(({ id }) => id).sort(),
+	Object.keys(faults).sort(),
+	"Expected controls for every registered model and no extras",
+);
+
+const modulePath = process.env.TLA_PACKAGE_PATH ?? "tla";
+const tla = await import(isAbsolute(modulePath) ? pathToFileURL(modulePath).href : modulePath);
+
+async function check(source, fileName, checkDeadlock) {
+	const compiled = await tla.compile({ source, fileName });
+	const options = { ...compiled, workers: 1 };
+	if (checkDeadlock === true) {
+		options.config = { ...tla.parseConfig(compiled.config), checkDeadlock: true };
+	}
+	return tla.check(options);
+}
+
+for (const { id, spec, checkDeadlock } of models) {
+	assert.ok(faults[id].length > 0, `${id}: no mutations`);
+	const source = readFileSync(spec, "utf8");
+	const baseline = await check(source, spec, checkDeadlock);
+	assert.equal(baseline.status, "success", `${id}: baseline failed: ${baseline.failure?.message ?? baseline.status}`);
+	for (const [before, after, property, action] of faults[id]) {
+		const label = `${id}: ${before} -> ${after}`;
+		const parts = source.split(before);
+		assert.equal(parts.length, 2, `${label}: expected exactly one mutation target`);
+		const result = await check(parts.join(after), spec, checkDeadlock);
+		assert.equal(result.status, "invariant-violation", `${label}: expected ${property}, got ${result.status}`);
+		const { name, trace } = result.violation;
+		assert.equal(name, property, `${label}: unexpected invariant`);
+		const actions = trace.slice(1).map((step) => step.action);
+		assert.equal(actions.at(-1), action, `${label}: unexpected counterexample`);
+		console.log(`${label}: ${name} via ${actions.join(" -> ")}`);
+	}
+}

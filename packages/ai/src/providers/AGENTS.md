@@ -2,7 +2,7 @@
 
 Generated: 2026-08-24. Commit `baf15a54d`.
 
-This directory owns provider factories, catalogs, provider metadata, and the faux test provider. API wire implementations, option translation, and message transforms live in sibling `../api/`. 41 provider factories, 41 matching `*.models.ts` catalogs, 41 `data/` JSONs — the three counts move together or generation is broken.
+This directory owns provider factories, catalogs, provider metadata, and the faux test provider. API wire implementations, option translation, and message transforms live in sibling `../api/`. Use `data/.manifest.json` for the generated inventory. Dynamic providers and fork-owned shards mean factory and file counts need not match.
 
 ## FILE MAP
 
@@ -12,12 +12,12 @@ all.ts                   Builtin provider/model aggregation: builtinProviders, b
                          builtinImagesProviders, builtinImagesModels, getBuiltinProvider(s)/Model(s);
                          also re-exports the data/.manifest.json generation timestamp
 faux.ts                  Deterministic public test provider
-*-models.ts              Provider model/catalog helpers where present
+*.models.ts              Provider catalog shards (see ownership rules below)
 images/register-builtins.ts  Image API registration; holds its own lazy module promises per images
                          provider and returns a lazy-load-error AssistantImages instead of throwing
 radius.ts                Dynamic Radius provider with persisted model refresh
 radius-config.ts         Radius gateway/model catalog loading
-data/                    41 provider JSONs + .manifest.json (schemaVersion 3, sha256 per file +
+data/                    Provider JSONs + .manifest.json (sha256 per file +
                          structureHash) — committed generated artifacts, never hand-edited
 ollama.ts                Dynamic provider, no .models.ts; runtime catalog via /api/tags
 cloudflare-auth.ts       Cloudflare auth split out of the two Cloudflare providers
@@ -25,8 +25,6 @@ cloudflare-stream.ts     Shared Cloudflare stream plumbing
 google-shared.ts         Shared google/google-vertex catalog logic
 openai-responses-shared.ts Shared openai/azure Responses catalog logic
 ```
-
-Newer providers on disk (each `<name>.ts` + `<name>.models.ts`): ant-ling, kimi-coding, opencode, opencode-go, vercel-ai-gateway, xiaomi + xiaomi-token-plan-{ams,cn,sgp}, zai, zai-coding-cn.
 
 ## ADD OR CHANGE A PROVIDER
 
@@ -48,7 +46,7 @@ Newer providers on disk (each `<name>.ts` + `<name>.models.ts`): ant-ling, kimi-
 - Default tests run with zero credentials. Use the faux provider for deterministic event sequences.
 - Keep image providers structurally separate under `images/`.
 - `data/` is committed generated source; never hand-edit. Regenerate with `bun run hydrate-model-data`, validate with `bun run check:model-data` (contract in `packages/ai/scripts/AGENTS.md`).
-- Every `*.models.ts` opens with "Do not edit manually - run `bun run generate-models` to update" and flattens its JSON through `../model-catalog.ts`.
+- Generated `*.models.ts` files flatten their JSON through `../model-catalog.ts`. Regenerate them with `bun run generate-models` from the package root. Check `../../scripts/model-shards.ts` before pruning: fork-owned and still-imported shards are protected.
 
 ## ANTI-PATTERNS
 

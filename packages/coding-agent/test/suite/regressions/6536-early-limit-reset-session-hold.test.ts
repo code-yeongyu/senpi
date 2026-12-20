@@ -2,6 +2,7 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PromptOptions } from "../../../src/core/agent-session.ts";
 import { subscriptionLimits } from "../../../src/core/subscription-limits/limit-store.ts";
+import { codexUsage } from "../../../src/core/subscription-limits/usage-endpoints.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
 // senpi#6536: a Claude subscription limit states its reset ("resets in 2 hours"), so the session holds the provider
@@ -79,4 +80,59 @@ describe("a held Claude subscription serves again once its usage shows the limit
 		await expect(refusal).rejects.toMatchObject({ name: "AccountUsageLimitError" });
 		expect(harness.faux.getCallLog()).toHaveLength(1);
 	});
+});
+
+// #9180: a new poll can show funded overage even though the plan percentage never drops.
+it("admits the next ChatGPT turn only after fresh evidence of usable plan credits", async () => {
+	const provider = "chatgpt-subscription";
+	let now = Date.now();
+	const harness = await createHarness({
+		provider,
+		fallbackNow: () => now,
+		fallbackWallNow: () => now,
+		settings: { retry: { enabled: true, maxRetries: 0 }, compaction: { enabled: false } },
+	});
+	try {
+		const report = (credits: object, spend_control?: object) => {
+			const usage = codexUsage({
+				rate_limit: {
+					limit_reached: true,
+					allowed: false,
+					primary_window: { used_percent: 100, reset_at: (now + HOUR) / 1000 },
+				},
+				credits,
+				spend_control,
+			});
+			subscriptionLimits.report(provider, "default", { ...usage, reportedAt: new Date(now) });
+		};
+		report({ has_credits: true });
+		now += 1000;
+		harness.setResponses([
+			fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: "You have hit your ChatGPT usage limit. Try again in ~60 min.",
+			}),
+		]);
+		await harness.session.prompt("first");
+		const held = async () =>
+			expect(harness.session.prompt("continue")).rejects.toMatchObject({ name: "AccountUsageLimitError" });
+		await held();
+		now += 60_000;
+		report({ balance: "80" });
+		await held();
+		now += 60_000;
+		report({ has_credits: true, overage_limit_reached: true });
+		await held();
+		now += 60_000;
+		report({ has_credits: true }, { individual_limit: { remaining: 0 } });
+		await held();
+		now += 60_000;
+		report({ unlimited: true });
+		harness.setResponses([fauxAssistantMessage("served")]);
+		await harness.session.prompt("continue");
+		expect(harness.faux.getCallLog()).toHaveLength(2);
+		expect(harness.session.messages.at(-1)).toMatchObject({ content: [expect.objectContaining({ text: "served" })] });
+	} finally {
+		await harness.cleanup();
+	}
 });

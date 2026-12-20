@@ -110,6 +110,7 @@ export class UsagePoller {
 					? { error: reading.error, reportedAt }
 					: {
 							windows: reading.windows,
+							...(reading.codexPlanAllowed ? { codexPlanAllowed: true as const } : {}),
 							...(reading.plan === undefined ? {} : { plan: reading.plan }),
 							reportedAt,
 						},

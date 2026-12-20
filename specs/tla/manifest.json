@@ -2,6 +2,12 @@
   "version": 1,
   "models": [
     {
+      "id": "prune-prefix",
+      "spec": "specs/tla/prune-prefix.tla.ts",
+      "watch": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],
+      "description": "Minimal prefix removal preserves the latest request even below its cost"
+    },
+    {
       "id": "queue-admission",
       "spec": "specs/tla/queue-admission.tla.ts",
       "watch": [
@@ -29,6 +35,10 @@
         "packages/coding-agent/src/core/extensions/builtin/terminal/*-monitor-source.ts",
         "packages/coding-agent/src/core/extensions/builtin/terminal/file-monitor-record.ts",
         "packages/coding-agent/src/core/extensions/builtin/terminal/file-monitor-check.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/extension.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/extension-state.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/terminal-manifest.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/monitor-file-watch.ts",
         "packages/coding-agent/src/core/extensions/builtin/terminal/monitor-registry.ts"
       ],
       "description": "Persisted mute, first delivery and parked file checkpoints across monitor restarts"
@@ -42,6 +52,9 @@
         "packages/coding-agent/src/core/extensions/builtin/mcp/health.ts",
         "packages/coding-agent/src/core/extensions/builtin/mcp/diagnose.ts",
         "packages/coding-agent/src/core/extensions/builtin/mcp/shared-connection.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/service.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/shared-lease.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/startup-race.ts",
         "packages/coding-agent/src/core/extensions/builtin/mcp/service-connection.ts"
       ],
       "description": "Reconnect timers, breaker limits and failure ownership across transport replacement"
@@ -90,6 +103,72 @@
         "packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness.ts"
       ],
       "description": "Retry prediction expires at idle after threshold compaction and fallback selection"
+    },
+    {
+      "id": "shell-resolve",
+      "spec": "specs/tla/shell-resolve.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/utils/shell.ts",
+        "packages/coding-agent/src/utils/windows-bash-shell.ts",
+        "packages/coding-agent/src/core/resolve-config-command.ts",
+        "packages/agent/src/harness/env/windows-bash.ts",
+        "packages/agent/src/harness/env/shell-config.ts",
+        "packages/senpi-codemode/src/extension/kernel-path-env.ts"
+      ],
+      "description": "Windows shell resolution per caller keeps working setups unchanged and adds the bundled shell last"
+    },
+    {
+      "id": "shell-pin-chain",
+      "spec": "specs/tla/shell-pin-chain.tla.ts",
+      "watch": [
+        "native/shell/pin.json",
+        "scripts/shell-pin.mjs",
+        ".github/workflows/shell-prebuild.yml"
+      ],
+      "description": "Bundled shell artifacts of both Windows arches come from the pinned commit and pass conformance before a release"
+    },
+    {
+      "id": "tui-lifecycle",
+      "spec": "specs/tla/tui-lifecycle.tla.ts",
+      "watch": [
+        "packages/tui/src/tui.ts",
+        "packages/tui/src/tui-alt-screen.ts",
+        "packages/tui/src/terminal.ts",
+        "packages/coding-agent/src/modes/interactive/interactive-mode.ts",
+        "packages/coding-agent/src/modes/interactive/run-attached-tui.ts"
+      ],
+      "description": "Restore owned terminal modes on stop, exit and suspend; pop Kitty on its original screen"
+    },
+    {
+      "id": "tui-frame",
+      "spec": "specs/tla/tui-frame.tla.ts",
+      "watch": [
+        "packages/tui/src/tui.ts",
+        "packages/tui/src/tui-alt-screen.ts",
+        "packages/tui/src/tui-main-screen.ts"
+      ],
+      "description": "Coalesce resizes, erase removed rows and publish synchronized frames with in-bounds cursor requests"
+    },
+    {
+      "id": "tui-history",
+      "spec": "specs/tla/tui-history.tla.ts",
+      "watch": [
+        "packages/tui/src/tui-alt-screen.ts",
+        "packages/tui/src/components/scroll-view.ts",
+        "packages/tui/src/selection-source.ts",
+        "packages/coding-agent/src/modes/interactive/interactive-mode.ts",
+        "packages/coding-agent/src/modes/interactive/tui-renderer.ts"
+      ],
+      "description": "Preserve pinned viewport and selection sources through reflow; replay history only on transcript exit"
+    },
+    {
+      "id": "bun-runtime-reexec",
+      "spec": "specs/tla/bun-runtime-reexec.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/bun-runtime.ts",
+        "packages/coding-agent/src/cli.ts"
+      ],
+      "description": "Bun launch selection, fallback guards and one-way CLI handoff"
     }
   ]
 }

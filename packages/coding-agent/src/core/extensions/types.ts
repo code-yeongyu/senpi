@@ -134,6 +134,7 @@ import type { RpcRemoteSource } from "./builtin/terminal/rpc-remote-source.ts";
 import type { McpServerRegistry } from "./mcp-server-registry.ts";
 import type { ReportedToolResult, ReportedToolResultOutcome } from "./reported-tool-result.ts";
 import type { PermissionPresetName } from "./builtin/permission-system/types.ts";
+import type { EvalBinding, EvalBindingInfo, EvalBindingRegistry, EvalBindingScope } from "./eval-bindings.ts";
 import type { EvalHandleHost } from "./eval-handle-host.ts";
 import type { ExtensionKernelTools } from "./kernel-tools-context.ts";
 import type {
@@ -3327,6 +3328,13 @@ export interface ExtensionAPI {
 	// Tool Registration
 	// =========================================================================
 
+	/** Register one standalone kernel global during factory load, without publishing a tool. */
+	registerEvalBinding(binding: EvalBinding): void;
+	/** Bootstrap metadata only; dispatch callbacks never enter the kernel. */
+	getEvalBindings(): readonly EvalBindingInfo[];
+	/** Host bridge only: supply a live, host-validated cell scope. */
+	dispatchEvalBinding(name: string, input: JsonValue, scope: EvalBindingScope): Promise<JsonValue | ImageContent>;
+
 	/** Register a tool that the LLM can call. */
 	registerTool<TParams extends TSchema = TSchema, TDetails = unknown, TState = any>(
 		tool: ToolDefinition<TParams, TDetails, TState>,
@@ -4222,6 +4230,7 @@ export interface ExtensionRuntimeState {
 	pendingVirtualModelRegistrations: Array<{ definition: VirtualModelDefinition; extensionPath: string }>;
 	/** Servers registered with `pi.registerMcpServer()`. */
 	mcpServers: McpServerRegistry;
+	evalBindings: EvalBindingRegistry;
 	/** Create an extension context. Throws before the runner binds. */
 	createContext: () => ExtensionContext;
 	/** Throws when this extension instance is stale after runtime replacement. */
@@ -4457,6 +4466,7 @@ export interface Extension {
 	/** Only tool hooks with explicit name declarations have entries. */
 	handlerTools?: WeakMap<HandlerFn, ReadonlySet<string>>;
 	tools: Map<string, RegisteredTool>;
+	evalBindings?: Map<string, EvalBinding>;
 	/** Optional for compatibility with extension records created before child modules. */
 	childModules?: Map<string, RegisteredChildModule>;
 	/** Optional for compatibility with extension records created before this additive registry. */

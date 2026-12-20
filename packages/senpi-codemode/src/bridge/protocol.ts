@@ -152,6 +152,7 @@ const kernelToHostMessageSchema = Type.Union([
 	}),
 	Type.Object({
 		type: Type.Literal("tool-call"),
+		cellToken: Type.Optional(Type.String({ minLength: 1 })),
 		callId: Type.String({ minLength: 1 }),
 		toolName: Type.String({ minLength: 1 }),
 		args: Type.Unknown(),

@@ -1,3 +1,21 @@
+## 2026-12-20 - Remove plain history in one pass (senpi#9089)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/overflow-retry.ts`: once no old tool groups remain, subtract message costs up to the last request and copy the retained suffix once.
+
+### Why
+
+- Repeatedly searching and copying the remaining history made emergency pruning quadratic even without tools.
+
+### Why an extension could not handle it
+
+- The shared core budget helper owns the removal order for live context and summaries. Extensions cannot change its internal scans.
+
+### Expected merge conflict zones
+
+- LOW: the plain-message branch of `pruneOldMessagesToBudget` in `packages/coding-agent/src/core/compaction/overflow-retry.ts`.
+
 ## 2026-12-18 - Avoid cache validation for constant-time base estimates (senpi#8980)
 
 ### What changed

@@ -2,7 +2,7 @@
  * Whether usage the provider reported AFTER a limit hold began shows the account can serve again (senpi#6536).
  * A provider can lift a limit before the reset it stated (a usage reset the user redeemed); the stated reset is
  * then only a ceiling. Only a reading newer than the hold counts, every account window must be under its
- * limit (or already past its reset), and a reading with no windows or an error says nothing.
+ * limit, past its reset, or covered by the Codex plan verdict. Empty or failed readings say nothing.
  */
 import type { AccountLimits } from "./limit-store.ts";
 import { isAccountWindow, type LimitWindow } from "./limit-windows.ts";
@@ -19,6 +19,12 @@ export function usageShowsCapacity(limits: AccountLimits, since: number, now: nu
 		windows.length > 0 &&
 		windows.every((window) => {
 			if (window.usedPercent < 100) return true;
+			if (
+				limits.provider === "chatgpt-subscription" &&
+				limits.codexPlanAllowed === true &&
+				(window.id === "codex:primary" || window.id === "codex:secondary")
+			)
+				return true;
 			const resetsAt = window.resetsAt === undefined ? Number.NaN : Date.parse(window.resetsAt);
 			return Number.isFinite(resetsAt) && resetsAt <= now;
 		})

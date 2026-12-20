@@ -1,3 +1,22 @@
+## 2026-12-20 - Add bundled shell conformance workflow (senpi#9097)
+
+### What changed
+
+- `packages/coding-agent/test/shell-conformance/`: adds a bounded, explicit executable conformance suite covering neutral shell behavior and Windows-specific cases.
+- `packages/coding-agent/vitest.config.ts` excludes the suite unless invoked by path.
+
+### Why
+
+- The bundled Windows shell needs a repeatable gate that compares neutral behavior with Git Bash and proves the git-free path without weakening existing shell resolution.
+
+### Why an extension could not handle it
+
+- The suite must control the runner, registry state, executable artifact, native PTY addon and workflow environment before the shell starts.
+
+### Expected merge conflict zones
+
+- LOW: the new conformance test directory and workflow file are isolated from existing shell resolution code.
+
 ## 2026-12-20 - Include the subprocess watch in the socket examples (senpi#3529)
 
 ### What changed

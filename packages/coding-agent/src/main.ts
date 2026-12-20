@@ -1917,7 +1917,9 @@ export async function main(args: string[], options?: MainOptions) {
 		}
 
 		printTimings();
-		await interactiveMode.run();
+		// Hand off the promise: suspending this startup frame for the input loop's
+		// lifetime would keep the initial session and its services after /resume.
+		return interactiveMode.run();
 	} else {
 		printTimings();
 		const exitCode = await runPrintMode(runtime, {
