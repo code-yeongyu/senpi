@@ -1195,6 +1195,8 @@ export abstract class TuiBase extends Container {
 	private pendingKittyGraphicsProbe?: { imageId: number; timer: ReturnType<typeof setTimeout> };
 	private terminalColorSchemeListeners = new Set<(scheme: TerminalColorScheme) => void>();
 	private terminalColorSchemeNotificationsEnabled = false;
+	private focusReporting = false;
+	protected exitScreen?: { mouse: string; leave: string };
 	#lastCursorVisibility: boolean | undefined;
 	/** Column the cursor sequence last moved the terminal cursor to; undefined once anything else may have moved it. */
 	#hardwareCursorCol: number | undefined;
@@ -1822,8 +1824,27 @@ export abstract class TuiBase extends Container {
 		for (const overlay of this.overlayStack) overlay.component.invalidate();
 	}
 
+	private readonly restoreOnExit = (): void => {
+		const screen = this.exitScreen;
+		const ownsFrame = screen !== undefined || this.#lastCursorVisibility !== undefined;
+		let before = ownsFrame ? "\x1b[?2026l\x1b[?7h" : "";
+		if (screen) before += screen.mouse;
+		else if (this.mode === "regular" && this.mouseCaptureState() === "armed") before += "\x1b[?1000l\x1b[?1006l";
+		if (this.focusReporting && !screen?.mouse) before += DISABLE_FOCUS_REPORTING;
+		if (this.terminalColorSchemeNotificationsEnabled && !this.stopped) before += "\x1b[?2031l";
+		try {
+			this.terminal.restoreOnExit?.(before, ownsFrame ? `${screen?.leave ?? ""}\x1b[?25h` : "");
+		} catch {
+			// A detached terminal must not replace the original process exit status.
+		}
+	};
+
 	start(): void {
 		this.stopped = false;
+		if (this.terminal.restoreOnExit) {
+			process.off("exit", this.restoreOnExit);
+			process.once("exit", this.restoreOnExit);
+		}
 		this.renderRequested = false;
 		this.inputRenderPending = false;
 		this.#lastCursorVisibility = undefined;
@@ -1834,7 +1855,10 @@ export abstract class TuiBase extends Container {
 			() => this.requestRender(),
 		);
 		this.afterTerminalStart();
-		if (process.env.TMUX) this.terminal.write(ENABLE_FOCUS_REPORTING);
+		if (process.env.TMUX) {
+			this.terminal.write(ENABLE_FOCUS_REPORTING);
+			this.focusReporting = true;
+		}
 		this.#setCursorVisibility(false);
 		if (this.terminalColorSchemeNotificationsEnabled) {
 			this.terminal.write("\x1b[?2031h");
@@ -1956,9 +1980,18 @@ export abstract class TuiBase extends Container {
 
 		this.#lastCursorVisibility = undefined;
 		this.#setCursorVisibility(true);
-		if (process.env.TMUX) this.terminal.write(DISABLE_FOCUS_REPORTING);
+		if (this.focusReporting) {
+			this.terminal.write(DISABLE_FOCUS_REPORTING);
+			this.focusReporting = false;
+		}
 		this.terminal.stop();
-		this.afterTerminalStop(options);
+		// Transcript rendering can itself call process.exit() before the alternate screen has been released.
+		try {
+			this.afterTerminalStop(options);
+		} finally {
+			this.exitScreen = undefined;
+			process.off("exit", this.restoreOnExit);
+		}
 		this.resetRenderState();
 		this.#lastCursorVisibility = undefined;
 		this.dropPreviousLines();

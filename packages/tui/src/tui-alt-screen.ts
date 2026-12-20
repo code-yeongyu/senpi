@@ -394,6 +394,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			term.startsWith("screen")
 				? ENABLE_BUTTON_MOTION_MOUSE
 				: ENABLE_ALL_MOTION_MOUSE;
+		const disableMouse =
+			mouseSequence === ENABLE_ALL_MOTION_MOUSE ? DISABLE_MOUSE : DISABLE_MOUSE.replace("\x1b[?1003l", "");
+		this.exitScreen = { mouse: this.mouseEnabled ? disableMouse : "", leave: EXIT_ALT_SCREEN };
 		this.terminal.write(
 			`${ENTER_ALT_SCREEN}${DISABLE_AUTOWRAP}${this.mouseEnabled ? mouseSequence : ""}\x1b[2J\x1b[H\x1b[?25l`,
 		);
@@ -411,6 +414,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.terminal.write(
 			`${BEGIN_SYNCHRONIZED_OUTPUT}${this.deleteAltScreenKittyImages()}${this.mouseEnabled ? DISABLE_MOUSE : ""}${ENABLE_AUTOWRAP}${END_SYNCHRONIZED_OUTPUT}`,
 		);
+		if (this.exitScreen) this.exitScreen.mouse = "";
 		this.uploadedKittyImages.clear();
 	}
 
