@@ -333,7 +333,6 @@
       // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
       "packages/coding-agent/examples/extensions/input-transform.ts": ["default"],
       // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
-      "packages/coding-agent/examples/extensions/interactive-shell.ts": ["default"],
       // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
       "packages/coding-agent/examples/extensions/mac-system-theme.ts": ["default"],
       // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
