@@ -2,7 +2,7 @@
 
 Generated: 2026-08-24. Commit `baf15a54d`.
 
-`@earendil-works/pi-ai` is the provider-neutral streaming, model, auth, tool-call, and image API used across the monorepo. Its root surface must remain browser-safe. ESM, Node `>=24`, built with `tsc -p tsconfig.build.json` (`src/**/*.ts` -> `dist`).
+`@earendil-works/pi-ai` is the provider-neutral streaming, model, auth, tool-call, and image API used across the monorepo. Its root surface must remain browser-safe. ESM, Node `>=24`, ordinary build with `tsgo -p tsconfig.build.json` (`src/**/*.ts` -> `dist`).
 
 ## STRUCTURE
 
@@ -32,23 +32,22 @@ src/context-provenance.ts       Context provenance tracking
 src/legacy-api-aliases.ts       Old API-id aliases
 src/compat/                     extension-oauth-types.ts
 src/models.ts                   Models/provider/auth/refresh runtime (owns provider registration, auth resolution, dynamic catalog refresh, stream delegation)
-src/models.generated.ts         Generated static catalog
-src/image-models.ts             Image model surface (+ image-models.generated.ts)
-src/images.ts                   Image generation API (+ images-api-registry.ts, images-models.ts)
+src/models.generated.ts         Generated chat, image and classifier catalogs
+src/image-models.ts             Image model lookup over IMAGE_MODELS in models.generated.ts
+src/images.ts                   Image generation API (+ images-api-registry.ts)
 src/env-api-keys.ts             Browser-safe credential detection boundary
 src/wire-identity.ts            Product token/originator carried on outbound requests
 src/tool-call-middleware/       Text-encoded tool protocols
-src/utils/                      ~33 files; key: retry.ts, provider-retry.ts, retry-hint.ts, prompt-cache-ttl.ts, stop-details.ts, tool-call-id.ts, tool-schema-compat.ts
-scripts/generate-models.ts      Model catalog source of truth
-scripts/generate-image-models.ts Image catalog source of truth
+src/utils/                      Key helpers: retry.ts, provider-retry.ts, retry-hint.ts, prompt-cache-ttl.ts, stop-details.ts, tool-call-id.ts, tool-schema-compat.ts
+scripts/generate-models.ts      Generates provider JSON, catalog shards and models.generated.ts
 test/                           Faux-first + opt-in live tests, ~53k LOC flat (own AGENTS.md; ditto test/tool-call-middleware/)
 bench/                          event-stream + model-registry micro-benchmarks
 ```
 
 ## MODEL DATA GENERATION
 
-- `src/providers/data/` is committed generated source: 41 provider JSONs plus `.manifest.json` (schemaVersion 3, sha256 map per file + structureHash). Never hand-edit.
-- Ordinary build copies `data/` into `dist` (`build:offline` runs `check:model-data` first, then `shx cp -r src/providers/data dist/providers/data`). No network.
+- `src/providers/data/` is committed generated source: provider JSON files plus `.manifest.json` (schema in `scripts/model-data.ts`). Never hand-edit.
+- `build` and `build:offline` copy committed data into `dist/providers/data` without regeneration. The offline build validates with `check:model-data` before compiling with `tsc`. Watch scripts also use `tsc`; `prepublishOnly` runs the generator before `tsc`.
 - Networked regeneration is explicit: `bun run generate-models` (full) or `bun run hydrate-model-data` (`--data-only`).
 - Validators: `scripts/model-data.ts` (shared schema/load) and `scripts/check-model-data.ts` (`bun run check:model-data`).
 

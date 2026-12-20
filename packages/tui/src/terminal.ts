@@ -8,6 +8,7 @@ import { observeProcessStderrWrites } from "./stderr-observer.ts";
 import { StdinBuffer } from "./stdin-buffer.ts";
 import { queryTmuxCursorPosition } from "./tmux-cursor-query.ts";
 import type { TmuxExecFile } from "./tmux-image-probe.ts";
+import { readTmuxReflow, type TmuxReflow } from "./tmux-reflow.ts";
 import { isWslSession } from "./wsl-session.ts";
 
 const TERMINAL_PROGRESS_KEEPALIVE_MS = 1000;
@@ -234,11 +235,17 @@ export function terminalTitleSequence(title: string): string {
  * Minimal terminal interface for TUI
  */
 export interface Terminal {
+	/** Accept keystrokes before the first fullscreen write. Screen-local protocols still belong to start(). */
+	enableRawInput?(): void;
+
 	// Start the terminal with input and resize handlers
 	start(onInput: (data: string) => void, onResize: () => void): void;
 
 	// Stop the terminal and restore state
 	stop(): void;
+
+	/** Synchronously restore owned protocols on process exit. Kitty must pop before the TUI leaves its screen. */
+	restoreOnExit?(before: string, after: string): void;
 
 	/**
 	 * Drain stdin before exiting to prevent Kitty key release events from
@@ -250,6 +257,7 @@ export interface Terminal {
 
 	/** Optional for virtual/custom terminals that cannot answer private DECXCPR. */
 	queryCursorPosition?(): Promise<CursorPosition | undefined>;
+	queryTmuxReflow?(): Promise<TmuxReflow | undefined> | undefined;
 	/** Observe external writes without changing their output policy. */
 	observeExternalWrites?(listener: () => void): () => void;
 
@@ -344,7 +352,8 @@ export function resolveBurstWindowMs(env: NodeJS.ProcessEnv = process.env): numb
  * Real terminal using process.stdin/stdout
  */
 export class ProcessTerminal implements Terminal {
-	private wasRaw = false;
+	private wasRaw?: boolean;
+	private pasteActive = false;
 	private readonly tmuxExecFile?: TmuxExecFile;
 	private onExternalStdoutWrite?: (text: string) => void;
 	private originalStdoutWrite?: typeof process.stdout.write;
@@ -401,6 +410,11 @@ export class ProcessTerminal implements Terminal {
 
 	get kittyProtocolActive(): boolean {
 		return this._kittyProtocolActive;
+	}
+
+	queryTmuxReflow(): Promise<TmuxReflow | undefined> | undefined {
+		const pane = process.env.TMUX_PANE;
+		return pane && /^%\d+$/.test(pane) ? readTmuxReflow(pane) : undefined;
 	}
 
 	queryCursorPosition(): Promise<CursorPosition | undefined> {
@@ -531,6 +545,13 @@ export class ProcessTerminal implements Terminal {
 		return this._modifyOtherKeysActive;
 	}
 
+	enableRawInput(): void {
+		if (this.wasRaw !== undefined || !process.stdin.setRawMode) return;
+		const wasRaw = process.stdin.isRaw || false;
+		process.stdin.setRawMode(true);
+		this.wasRaw = wasRaw;
+	}
+
 	start(onInput: (data: string) => void, onResize: () => void): void {
 		this.installExternalStdoutGuard();
 		this.installExternalStderrObserver();
@@ -540,11 +561,7 @@ export class ProcessTerminal implements Terminal {
 		this.inputHandler = onInput;
 		this.resizeHandler = onResize;
 
-		// Save previous state and enable raw mode
-		this.wasRaw = process.stdin.isRaw || false;
-		if (process.stdin.setRawMode) {
-			process.stdin.setRawMode(true);
-		}
+		this.enableRawInput();
 		process.stdin.resume();
 
 		// stdin carries the same hazard as stdout: when the controlling PTY
@@ -565,6 +582,7 @@ export class ProcessTerminal implements Terminal {
 
 		// Enable bracketed paste mode - terminal will wrap pastes in \x1b[200~ ... \x1b[201~
 		this.rawWrite("\x1b[?2004h");
+		this.pasteActive = true;
 
 		// Set up resize handler immediately
 		process.stdout.on("resize", this.resizeHandler);
@@ -835,6 +853,20 @@ export class ProcessTerminal implements Terminal {
 		}
 	}
 
+	restoreOnExit(before: string, after: string): void {
+		let output = before;
+		if (this.progressInterval) output += TERMINAL_PROGRESS_CLEAR_SEQUENCE;
+		if (this.pasteActive) output += "\x1b[?2004l";
+		if (this.keyboardProtocolPushed) output += "\x1b[<u";
+		if (this._modifyOtherKeysActive) output += "\x1b[>4;0m";
+		try {
+			// Neither the stdout guard nor queued stream writes can deliver an exit handler's output reliably.
+			fs.writeSync(process.stdout.fd, output + after);
+		} finally {
+			if (this.wasRaw !== undefined) process.stdin.setRawMode(this.wasRaw);
+		}
+	}
+
 	stop(): void {
 		this.settleCursorQuery(undefined);
 		this.stopExternalStderrObservation?.();
@@ -845,6 +877,7 @@ export class ProcessTerminal implements Terminal {
 
 		// Disable bracketed paste mode
 		this.rawWrite("\x1b[?2004l");
+		this.pasteActive = false;
 
 		const shouldDisableKittyProtocol = this.keyboardProtocolPushed || this._kittyProtocolActive;
 		this.clearKeyboardProtocolNegotiationBuffer();
@@ -881,12 +914,13 @@ export class ProcessTerminal implements Terminal {
 		process.stdin.pause();
 
 		// Restore raw mode state
-		if (process.stdin.setRawMode) {
+		if (this.wasRaw !== undefined && process.stdin.setRawMode) {
 			try {
 				process.stdin.setRawMode(this.wasRaw);
 			} catch (error) {
 				if (!isDeadTerminalError(error)) throw error;
 			}
+			this.wasRaw = undefined;
 		}
 
 		this.removeExternalStdoutGuard();

@@ -1,3 +1,21 @@
+## 2026-12-20 - Release CLI startup state during interactive input
+
+### What changed
+
+- `packages/coding-agent/src/main.ts`: return the interactive loop's promise directly instead of suspending the startup frame for the loop's lifetime.
+
+### Why
+
+- `packages/coding-agent/src/main.ts`: the suspended frame retained the initial session and its services after the user switched conversations.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/main.ts`: only the CLI owns the launch frame and the handoff to interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/main.ts`, interactive dispatch after startup timing.
+
 ## 2026-12-20 - Export eval binding contracts
 
 ### What changed

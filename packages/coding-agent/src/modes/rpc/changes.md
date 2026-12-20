@@ -1,3 +1,21 @@
+## 2026-12-20 - Tool child cancellation survives caller deadlines (senpi#9196)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/tool-child/job-supervisor.ts`: keep cancellation timers separate from pending callers. A deadline neither restarts nor drops an earlier cancellation.
+
+### Why
+
+- The client settles the caller during deadline rejection. That left a new cancellation beyond the reach of acknowledgements and shutdown, or stopped an existing cancellation before the child acknowledged it.
+
+### Why an extension could not handle it
+
+- The RPC supervisor owns the timers and receives the child's acknowledgements.
+
+### Expected merge conflict zones
+
+- LOW: the fork-only tool child supervisor.
+
 ## 2026-12-20 - Expose launch receipts only to an attached socket (senpi#3529)
 
 ### What changed

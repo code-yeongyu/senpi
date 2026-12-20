@@ -7306,11 +7306,13 @@ export class InteractiveMode {
 		const view = this.transcriptScrollView;
 		if (!(renderer instanceof TuiAltScreen) || view === undefined || view.viewportHeight <= 0) return undefined;
 		const keep = renderer.contentRowsInUse(view);
+		const anchor = view.reflowChild(this.transcript);
 		return {
 			scrollTop: view.scrollTop,
 			height: view.viewportHeight,
 			followingEnd: view.isFollowingEnd,
 			...(keep === undefined ? {} : { keep }),
+			...(anchor === undefined ? {} : { anchor }),
 		};
 	}
 
@@ -7873,7 +7875,7 @@ export class InteractiveMode {
 			// Stop the TUI (restore terminal to normal mode)
 			restoreInteractiveStderr();
 			this.pauseQuestionMouseCapture();
-			this.ui.stop();
+			this.ui.stop({ preserveScreen: this.ui.mode === "fullscreen" });
 
 			// Send SIGTSTP to process group (pid=0 means all processes in group)
 			process.kill(0, "SIGTSTP");
@@ -8099,7 +8101,7 @@ export class InteractiveMode {
 	 */
 	private async withTerminalHandedOver<T>(work: () => Promise<T>): Promise<T> {
 		this.pauseQuestionMouseCapture();
-		this.ui.stop();
+		this.ui.stop({ preserveScreen: this.ui.mode === "fullscreen" });
 		restoreInteractiveStderr();
 		try {
 			return await work();

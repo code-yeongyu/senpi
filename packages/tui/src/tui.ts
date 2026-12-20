@@ -14,6 +14,7 @@ import {
 	parseKittyGraphicsProbeResponse,
 } from "./kitty-graphics-probe.ts";
 import { isMultiplexerSession, useLegacyMuxRender, viewportRenderEnabled } from "./mux.ts";
+import { prepareOverlayImages } from "./overlay-images.ts";
 import { encodeProgramStatus, type ProgramStatus } from "./program-status.ts";
 import { deferLineSources } from "./selection-source.ts";
 import { type Terminal, terminalTitleSequence } from "./terminal.ts";
@@ -28,12 +29,14 @@ import {
 	allocateImageId,
 	deleteKittyImage,
 	getCapabilities,
+	getKittyTransmission,
 	isImageLine,
 	resetCapabilitiesCache,
 	setCellDimensions,
 	setProbedImageProtocol,
 } from "./terminal-image.ts";
 import { consumeTmuxFocusEvent, DISABLE_FOCUS_REPORTING, ENABLE_FOCUS_REPORTING } from "./tmux-focus.ts";
+import { liveStart, type TmuxReflow } from "./tmux-reflow.ts";
 import { extractSegments, normalizeTerminalOutput, sliceByColumn, sliceWithWidth, visibleWidth } from "./utils.ts";
 import { planViewportInsertScroll, type ViewportInsertScrollPlan } from "./viewport-insert-scroll.ts";
 import { insertedAboveViewport, movedAboveViewport } from "./viewport-shift.ts";
@@ -213,6 +216,9 @@ export interface Component {
 	 * Default is false - release events are filtered out.
 	 */
 	wantsKeyRelease?: boolean;
+
+	/** While focused, receive viewport navigation keys (including prompt jumps) instead of scrolling the transcript. */
+	capturesViewportInput?: boolean;
 
 	/**
 	 * Invalidate any cached rendering state.
@@ -961,6 +967,11 @@ export class Container implements Component {
 		return undefined;
 	}
 
+	/** Child spans from the last paint, in output order, without rendering or reading selection sources. */
+	renderedChildren(width: number): Iterable<{ readonly component: Component; readonly height: number }> | undefined {
+		return this.mouseLayout?.width === width ? this.mouseLayout.children : undefined;
+	}
+
 	render(width: number): string[] {
 		const chunks: (readonly string[])[] = [];
 		this.renderLineChunks(width, claimFrameRow(this), chunks, false);
@@ -1044,6 +1055,12 @@ function concatLines(chunks: readonly (readonly string[])[]): string[] {
  */
 const SEGMENT_RESET = "\x1b[0m\x1b]8;;\x07";
 
+function normalizeTextRow(line: string): string {
+	// Cursor extraction consumes only the winning marker. Others can remain even in scrollback.
+	const text = line.includes(CURSOR_MARKER) ? line.replaceAll(CURSOR_MARKER, "") : line;
+	return normalizeTerminalOutput(text) + SEGMENT_RESET;
+}
+
 /** Whether `text` holds only printable characters and complete SGR sequences: no other escape, no C1 control. */
 function isSgrOnly(text: string): boolean {
 	for (let i = 0; i < text.length; i++) {
@@ -1089,12 +1106,12 @@ export function compositeTuiLine(
 	totalWidth: number,
 ): string {
 	if (isImageLine(baseLine) && visibleWidth(baseLine) === 0) return baseLine;
-	const placeholderIndex = baseLine.indexOf("\u{10eeee}");
-	const protocolEnd = placeholderIndex === -1 ? -1 : baseLine.lastIndexOf("\x1b\\", placeholderIndex);
-	const protocolPrefix = protocolEnd === -1 ? "" : baseLine.slice(0, protocolEnd + 2);
-
+	// Virtual placements need one upload even when the overlay replaces the first placeholder.
+	const transfer = baseLine.includes("\u{10eeee}") ? getKittyTransmission(baseLine) : undefined;
+	const protocolPrefix = transfer ? baseLine.slice(transfer.start, transfer.end) : "";
+	const text = transfer ? baseLine.slice(0, transfer.start) + baseLine.slice(transfer.end) : baseLine;
 	const afterStart = startCol + overlayWidth;
-	const base = extractSegments(baseLine, startCol, afterStart, totalWidth - afterStart, true);
+	const base = extractSegments(text, startCol, afterStart, totalWidth - afterStart, true);
 	const overlay = sliceWithWidth(overlayLine, 0, overlayWidth, true);
 	const beforePad = Math.max(0, startCol - base.beforeWidth);
 	const overlayPad = Math.max(0, overlayWidth - overlay.width);
@@ -1161,6 +1178,9 @@ export abstract class TuiBase extends Container {
 	protected previousKittyImageIds = new Set<number>();
 	/** A multiplexer pane regained focus: the next frame repaints its viewport once (senpi#1704). */
 	#muxViewportRepaintPending = false;
+	#reflowPending?: Promise<TmuxReflow | undefined>;
+	#reflow?: TmuxReflow;
+	#muxLiveStart = 0;
 	protected previousWidth = 0;
 	protected previousHeight = 0;
 	private focusedComponent: Component | null = null;
@@ -1195,6 +1215,8 @@ export abstract class TuiBase extends Container {
 	private pendingKittyGraphicsProbe?: { imageId: number; timer: ReturnType<typeof setTimeout> };
 	private terminalColorSchemeListeners = new Set<(scheme: TerminalColorScheme) => void>();
 	private terminalColorSchemeNotificationsEnabled = false;
+	private focusReporting = false;
+	protected exitScreen?: { mouse: string; leave: string };
 	#lastCursorVisibility: boolean | undefined;
 	/** Column the cursor sequence last moved the terminal cursor to; undefined once anything else may have moved it. */
 	#hardwareCursorCol: number | undefined;
@@ -1420,7 +1442,7 @@ export abstract class TuiBase extends Container {
 			anchor.kind === "viewport"
 				? this.previousViewportTop + screenRow - 1
 				: screenRow - 1 - (anchor.frameTopScreenRow ?? 0);
-		return line >= 0 && line < this.previousLines.length ? line : undefined;
+		return line >= this.#muxLiveStart && line < this.previousLines.length ? line : undefined;
 	}
 
 	protected resetRenderState(): void {}
@@ -1822,20 +1844,51 @@ export abstract class TuiBase extends Container {
 		for (const overlay of this.overlayStack) overlay.component.invalidate();
 	}
 
+	private readonly restoreOnExit = (): void => {
+		const screen = this.exitScreen;
+		const ownsFrame = screen !== undefined || this.#lastCursorVisibility !== undefined;
+		let before = ownsFrame ? "\x1b[?2026l\x1b[?7h" : "";
+		if (screen) before += screen.mouse;
+		else if (this.mode === "regular" && this.mouseCaptureState() === "armed") before += "\x1b[?1000l\x1b[?1006l";
+		if (this.focusReporting && !screen?.mouse) before += DISABLE_FOCUS_REPORTING;
+		if (this.terminalColorSchemeNotificationsEnabled && !this.stopped) before += "\x1b[?2031l";
+		try {
+			this.terminal.restoreOnExit?.(before, ownsFrame ? `${screen?.leave ?? ""}\x1b[?25h` : "");
+		} catch {
+			// A detached terminal must not replace the original process exit status.
+		}
+	};
+
 	start(): void {
 		this.stopped = false;
+		if (this.terminal.restoreOnExit) {
+			process.off("exit", this.restoreOnExit);
+			process.once("exit", this.restoreOnExit);
+		}
 		this.renderRequested = false;
 		this.inputRenderPending = false;
 		this.#lastCursorVisibility = undefined;
 		this.#hardwareCursorCol = undefined;
-		this.beforeTerminalStart();
+		try {
+			this.beforeTerminalStart();
+		} catch (error) {
+			// A failed layout acquired nothing. A failed terminal write may still need the exit restore.
+			if (!this.exitScreen) {
+				this.stopped = true;
+				process.off("exit", this.restoreOnExit);
+			}
+			throw error;
+		}
 		this.terminal.start(
 			(data) => this.handleTerminalInput(data),
 			() => this.requestRender(),
 		);
 		this.afterTerminalStart();
-		if (process.env.TMUX) this.terminal.write(ENABLE_FOCUS_REPORTING);
-		this.#setCursorVisibility(false);
+		if (process.env.TMUX) {
+			this.terminal.write(ENABLE_FOCUS_REPORTING);
+			this.focusReporting = true;
+		}
+		if (this.mode === "regular") this.#setCursorVisibility(false);
 		if (this.terminalColorSchemeNotificationsEnabled) {
 			this.terminal.write("\x1b[?2031h");
 		}
@@ -1956,9 +2009,18 @@ export abstract class TuiBase extends Container {
 
 		this.#lastCursorVisibility = undefined;
 		this.#setCursorVisibility(true);
-		if (process.env.TMUX) this.terminal.write(DISABLE_FOCUS_REPORTING);
+		if (this.focusReporting) {
+			this.terminal.write(DISABLE_FOCUS_REPORTING);
+			this.focusReporting = false;
+		}
 		this.terminal.stop();
-		this.afterTerminalStop(options);
+		// Transcript rendering can itself call process.exit() before the alternate screen has been released.
+		try {
+			this.afterTerminalStop(options);
+		} finally {
+			this.exitScreen = undefined;
+			process.off("exit", this.restoreOnExit);
+		}
 		this.resetRenderState();
 		this.#lastCursorVisibility = undefined;
 		this.dropPreviousLines();
@@ -2061,6 +2123,38 @@ export abstract class TuiBase extends Container {
 
 	/** One render: the frame, then a pending title the frame did not carry. */
 	#render(): void {
+		if (this.#reflowPending) return;
+		if (
+			this.mode === "regular" &&
+			this.previousWidth > 0 &&
+			this.previousWidth !== this.terminal.columns &&
+			this.previousLines.length >= this.previousHeight &&
+			this.shouldPreserveMuxScrollback() &&
+			!this.previousLinesHaveImage()
+		) {
+			const { columns, rows } = this.terminal;
+			const pending = this.terminal.queryTmuxReflow?.();
+			if (pending) {
+				this.#reflowPending = pending;
+				const resume = (snapshot: TmuxReflow | undefined) => {
+					if (this.#reflowPending !== pending || this.stopped) return;
+					this.#reflowPending = undefined;
+					if (columns !== this.terminal.columns || rows !== this.terminal.rows) {
+						this.requestRender();
+						return;
+					}
+					if (snapshot?.width === columns && snapshot.height === rows) this.#reflow = snapshot;
+					try {
+						this.doRender();
+						this.#writePendingTitle();
+					} finally {
+						this.#reflow = undefined;
+					}
+				};
+				void pending.then(resume, () => resume(undefined));
+				return;
+			}
+		}
 		this.doRender();
 		this.#writePendingTitle();
 	}
@@ -2561,7 +2655,9 @@ export abstract class TuiBase extends Container {
 		const viewportStart = Math.max(0, workingHeight - termHeight);
 
 		// Composite each overlay
-		for (const { overlayLines, row, col, w } of rendered) {
+		const adjacentImages = new Map<number, string>();
+		for (const [layer, { overlayLines, row, col, w }] of rendered.entries()) {
+			prepareOverlayImages(result, viewportStart, this.renderedOverlayLayouts, layer, adjacentImages);
 			for (let i = 0; i < overlayLines.length; i++) {
 				const idx = viewportStart + row + i;
 				if (idx >= 0 && idx < result.length) {
@@ -2574,6 +2670,7 @@ export abstract class TuiBase extends Container {
 			}
 		}
 
+		for (const [index, command] of adjacentImages) result[index] += command;
 		return result;
 	}
 
@@ -2624,6 +2721,8 @@ export abstract class TuiBase extends Container {
 
 	/** Releases this TUI's frame from the process total (stop/dispose resets the frame). */
 	private dropPreviousLines(): void {
+		this.#reflowPending = undefined;
+		this.#muxLiveStart = 0;
 		this.#frameStableRows = undefined;
 		this.#heldStableRows = undefined;
 		if (this.previousLines.length === 0 && this.previousRawLines.length === 0 && this.frameLineBytes === 0) return;
@@ -2653,7 +2752,7 @@ export abstract class TuiBase extends Container {
 		if (cached !== undefined) {
 			return { line: cached, normalized: false };
 		}
-		const normalized = normalizeTerminalOutput(line) + TUI.SEGMENT_RESET;
+		const normalized = normalizeTextRow(line);
 		// The windowed path only ever adds: a long run of distinct lines (spinners, streamed text)
 		// grew the memo without bound. Past a bound the oldest half goes; full passes rebuild it.
 		if (this.normalizeMemo.size >= Math.max(TUI.NORMALIZE_MEMO_MIN, this.previousRawLines.length * 2)) {
@@ -2686,7 +2785,7 @@ export abstract class TuiBase extends Container {
 			}
 			let normalized = nextMemo.get(line) ?? previousMemo.get(line);
 			if (normalized === undefined) {
-				normalized = normalizeTerminalOutput(line) + TUI.SEGMENT_RESET;
+				normalized = normalizeTextRow(line);
 				normalizedCount += 1;
 			}
 			nextMemo.set(line, normalized);
@@ -2811,7 +2910,7 @@ export abstract class TuiBase extends Container {
 			}
 			let normalized = this.normalizeMemo.get(line);
 			if (normalized === undefined) {
-				normalized = normalizeTerminalOutput(line) + TUI.SEGMENT_RESET;
+				normalized = normalizeTextRow(line);
 				normalizedCount += 1;
 			}
 			lines.push(normalized);
@@ -3127,10 +3226,26 @@ export abstract class TuiBase extends Container {
 			}
 		}
 
-		for (let row = 0; row < height; row++) {
-			if (row > 0) buffer += "\r\n";
+		// Grow by scrolling live rows into history. On contraction keep the space *above* the tail:
+		// otherwise a subsequent native reflow can commit the start of a paragraph above empty rows.
+		const start =
+			this.#reflow &&
+			liveStart(this.#reflow, this.previousLines, this.hardwareCursorRow, this.#muxLiveStart, newLines);
+		if (start !== undefined) this.#muxLiveStart = Math.max(start, viewportTop);
+		else if (this.#muxLiveStart > 0) {
+			// A replacement document does not inherit the previous transcript's committed rows.
+			for (let i = 0; i < this.#muxLiveStart; i++) {
+				if (this.previousLines[i] !== newLines[i]) {
+					this.#muxLiveStart = i;
+					break;
+				}
+			}
+		}
+		const first = Math.min(start ?? viewportTop, viewportTop);
+		for (let i = first; i < viewportTop + height; i++) {
+			if (i > first) buffer += "\r\n";
 			buffer += `\r\x1b[2K${TUI.SEGMENT_RESET}`;
-			buffer += newLines[viewportTop + row] ?? "";
+			if (i >= (start ?? this.#muxLiveStart)) buffer += newLines[i] ?? "";
 		}
 
 		const finalCursorRow = viewportTop + Math.max(0, height - 1);
@@ -3149,59 +3264,7 @@ export abstract class TuiBase extends Container {
 		return true;
 	}
 
-	/** Splice overlay content into a base line at a specific column. Single-pass optimized. */
-	private compositeLineAt(
-		baseLine: string,
-		overlayLine: string,
-		startCol: number,
-		overlayWidth: number,
-		totalWidth: number,
-	): string {
-		if (isImageLine(baseLine) && visibleWidth(baseLine) === 0) return baseLine;
-		const placeholderIndex = baseLine.indexOf("\u{10eeee}");
-		const protocolEnd = placeholderIndex === -1 ? -1 : baseLine.lastIndexOf("\x1b\\", placeholderIndex);
-		const protocolPrefix = protocolEnd === -1 ? "" : baseLine.slice(0, protocolEnd + 2);
-
-		// Single pass through baseLine extracts both before and after segments
-		const afterStart = startCol + overlayWidth;
-		const base = extractSegments(baseLine, startCol, afterStart, totalWidth - afterStart, true);
-
-		// Extract overlay with width tracking (strict=true to exclude wide chars at boundary)
-		const overlay = sliceWithWidth(overlayLine, 0, overlayWidth, true);
-
-		// Pad segments to target widths
-		const beforePad = Math.max(0, startCol - base.beforeWidth);
-		const overlayPad = Math.max(0, overlayWidth - overlay.width);
-		const actualBeforeWidth = Math.max(startCol, base.beforeWidth);
-		const actualOverlayWidth = Math.max(overlayWidth, overlay.width);
-		const afterTarget = Math.max(0, totalWidth - actualBeforeWidth - actualOverlayWidth);
-		const afterPad = Math.max(0, afterTarget - base.afterWidth);
-
-		// Compose result
-		const r = TUI.SEGMENT_RESET;
-		const result =
-			base.before +
-			" ".repeat(beforePad) +
-			r +
-			overlay.text +
-			" ".repeat(overlayPad) +
-			r +
-			base.after +
-			" ".repeat(afterPad);
-
-		// CRITICAL: Always verify and truncate to terminal width.
-		// This is the final safeguard against width overflow which would crash the TUI.
-		// Width tracking can drift from actual visible width due to:
-		// - Complex ANSI/OSC sequences (hyperlinks, colors)
-		// - Wide characters at segment boundaries
-		// - Edge cases in segment extraction
-		const resultWidth = visibleWidth(result);
-		if (resultWidth <= totalWidth) {
-			return protocolPrefix + result;
-		}
-		// Truncate with strict=true to ensure we don't exceed totalWidth
-		return protocolPrefix + sliceByColumn(result, 0, totalWidth, true);
-	}
+	private readonly compositeLineAt = compositeTuiLine;
 
 	/**
 	 * Find and extract cursor position from rendered lines.
@@ -3245,7 +3308,7 @@ export abstract class TuiBase extends Container {
 		return null;
 	}
 
-	protected doRender(): void {
+	protected doRender(appendAfterExternalWrite = false): void {
 		if (this.stopped) return;
 		const width = this.terminal.columns;
 		const height = this.terminal.rows;
@@ -3320,6 +3383,11 @@ export abstract class TuiBase extends Container {
 		newLines = normalizedLines.lines;
 		const preserveMuxScrollback = this.shouldPreserveMuxScrollback();
 
+		if (appendAfterExternalWrite) {
+			// The fresh frame supersedes the displaced one. Replaying it would erase the diagnostic.
+			this.#scrollbackCatchUpPending = false;
+			this.#scrollbackStale = false;
+		}
 		if (this.#scrollbackCatchUpPending) {
 			this.#scrollbackCatchUpPending = false;
 			if (!preserveMuxScrollback && !widthChanged && !heightChanged) {
@@ -3341,6 +3409,7 @@ export abstract class TuiBase extends Container {
 
 		// Helper to clear scrollback and viewport and render all new lines
 		const fullRender = (clear: boolean, clearScrollback = clear): void => {
+			this.#muxLiveStart = 0;
 			this.fullRedrawCount += 1;
 			let buffer = TUI.FRAME_BEGIN;
 			if (clear) {
@@ -3351,6 +3420,7 @@ export abstract class TuiBase extends Container {
 					buffer += "\x1b[3J";
 				}
 			} else {
+				if (appendAfterExternalWrite) buffer += "\r\n";
 				buffer += `\r\x1b[2K${TUI.SEGMENT_RESET}`;
 			}
 			for (let i = 0; i < newLines.length; i++) {
@@ -3386,6 +3456,7 @@ export abstract class TuiBase extends Container {
 			this.previousKittyImageIds = this.collectKittyImageIds();
 			this.previousWidth = width;
 			this.previousHeight = height;
+			if (appendAfterExternalWrite) this.mouseExternalWritePending = false;
 			this.noteFullRender(clear);
 		};
 
@@ -3398,8 +3469,8 @@ export abstract class TuiBase extends Container {
 			chmodDiagnosticLogBestEffort(logPath);
 		};
 
-		// First render - just output everything without clearing (assumes clean screen)
-		if (this.previousLines.length === 0 && !widthChanged && !heightChanged) {
+		// An empty frame still commits its size. Only an unpainted screen has zero dimensions.
+		if (this.previousWidth === 0 && this.previousHeight === 0) {
 			logRedraw("first render");
 			fullRender(false);
 			return;
@@ -3498,6 +3569,7 @@ export abstract class TuiBase extends Container {
 			firstChanged = expandedRange.firstChanged;
 			lastChanged = expandedRange.lastChanged;
 		}
+		if (firstChanged >= 0 && firstChanged < this.#muxLiveStart) this.#muxLiveStart = firstChanged;
 		// Lines before this index match the held frame; the viewport branch below may move firstChanged.
 		const unchangedPrefix =
 			normalizedLines.bounded && normalizedLines.firstRawChanged !== -1
@@ -3967,7 +4039,7 @@ export abstract class TuiBase extends Container {
 		} else {
 			// Clamp cursor position to valid range
 			const targetRow = Math.max(0, Math.min(cursorPos.row, totalLines - 1));
-			const targetCol = Math.max(0, cursorPos.col);
+			const targetCol = Math.max(0, Math.min(cursorPos.col, this.terminal.columns - 1));
 
 			// Move cursor from current position to target
 			const rowDelta = targetRow - this.hardwareCursorRow;

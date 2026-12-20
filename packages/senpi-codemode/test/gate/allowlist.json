@@ -1,6 +1,14 @@
 {
 	"version": 1,
 	"nodes": {
+		"bare-session-dispose": {
+			"additions": [
+				"legacyContracts/test/extension.test.ts/senpi-codemode extension factory disposes the manager once even when the final wake notification throws",
+				"legacyContracts/test/extension.test.ts/senpi-codemode extension factory lets Node exit after bare AgentSession disposal with live eval kernels"
+			],
+			"reason": "Check that failed wake publication preserves the original error and still disposes once, and that a real Node host exits after bare disposal with JavaScript and, when available, Python.",
+			"changes": []
+		},
 		"1": {
 			"additions": [],
 			"reason": "The initial harness preserves the merge-base surfaces without additive production changes."

@@ -20,6 +20,25 @@ const faults = {
 	"tui-lifecycle": [["raw = savedRaw", "raw = false", "shellRestored", "emergency"]],
 	"tui-frame": [["col = boundary < frameWidth ? boundary + 1 : frameWidth", "col = boundary + 1", "cupInBounds", "positionCursor"]],
 	"tui-history": [["if (transcript) nativeReplays++", "nativeReplays++", "historyOnce", "exit"]],
+	"tool-child-lifecycle": [
+		['outcome === "compatible"', 'outcome === "compatible" || outcome === "stale"', "startupResolves", "ready"],
+		[" || alreadyAborted", "", "dispatchExactlyWhenReady", "run"],
+		["owned = true", "owned = pending", "timersStayReachable", "deadline"],
+		["if (cancels !== 0) return", "if (cancels > 1) return", "oneCancel", "deadline"],
+		["expired = true", "expired = true; stopTimers()", "unacknowledgedEscalates", "deadline"],
+		["acknowledged = true", "acknowledged = true; return", "cancellationStops", "cancelAck"],
+		["termSent = true", "killSent = true; stopTimers(); return", "orderedSignals", "termDue"],
+		["replySeen = true", "replySeen = true; pending = true", "singleSettlement", "reply"],
+		["if (pending) settle()", "if (pending && expired) settle()", "pendingUntilTerminal", "exit"],
+	],
+	"streaming-reveal": [
+		["shown = paced < preview ? preview : paced", "shown = paced", "firstAnswer", "begin"],
+		["target(shared ? 0 : units)", "if (!shared) target(units)", "firstAnswer", "append"],
+		['if (phase !== "streaming") shown = total', "shown = total", "boundedPreview", "append"],
+		['if (!timer || buffer === "waiting") return', "if (!timer) return", "reserveHeld", "tick"],
+		["timer = paced < total", "timer = shown < total", "timerTracksBacklog", "append"],
+		['if (boundary === "end") syncTrailingText()', 'if (boundary === "end") return', "completeAtBoundary", "flush"],
+	],
 	"bun-runtime-reexec": [
 		['  decideReexec()', '  stay("bun-not-found")', "eligibleNodeReexecs", "decide"],
 		['!trusted && bun !== "current"', 'bun !== "current"', "eligibleNodeReexecs", "decide"],
@@ -49,7 +68,9 @@ const tla = await import(isAbsolute(modulePath) ? pathToFileURL(modulePath).href
 async function check(source, fileName, checkDeadlock) {
 	const compiled = await tla.compile({ source, fileName });
 	const options = { ...compiled, workers: 1 };
-	if (checkDeadlock === true) options.checkDeadlock = true;
+	if (checkDeadlock === true) {
+		options.config = { ...tla.parseConfig(compiled.config), checkDeadlock: true };
+	}
 	return tla.check(options);
 }
 

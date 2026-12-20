@@ -68,6 +68,8 @@ const HOSTED_ALLOWED = {
 	"build-binaries.yml#smoke-test-binaries@macos-latest": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
 	"native-prebuilds.yml#build@macos-latest": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
 	"pty-prebuild-refresh.yml#build": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
+	"shell-prebuild.yml#build@windows-latest": "Windows shell build: hosted until SENPI_WINDOWS_RUNNER names another pool (senpi#3457)",
+	"shell-prebuild.yml#build@windows-11-arm": "Windows arm64 shell build: hosted arm image required",
 };
 
 // Key jobs that still break a rule, each with the pull request that removes the exception.
@@ -114,6 +116,7 @@ function matrixRows(file, name, job) {
 	const key = runsOn.match(/matrix\.(\w+)/)?.[1];
 	if (!key) return [[null, {}]];
 	if (file === "native-prebuilds.yml" && name === "build") return nativeTargets.map((row) => [row.runner, row]);
+	if (file === "shell-prebuild.yml" && name === "build") return job.strategy.matrix.include.map((row) => [row.runner, row]);
 	const values = job.strategy?.matrix?.[key];
 	const labels = Array.isArray(values) ? values : String(values ?? "").match(/(ubuntu|macos|windows)-[\w.]+/g);
 	assert.ok(labels?.length, `${file}: ${name}: cannot list matrix.${key}`);

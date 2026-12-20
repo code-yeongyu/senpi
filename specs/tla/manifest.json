@@ -52,6 +52,9 @@
         "packages/coding-agent/src/core/extensions/builtin/mcp/health.ts",
         "packages/coding-agent/src/core/extensions/builtin/mcp/diagnose.ts",
         "packages/coding-agent/src/core/extensions/builtin/mcp/shared-connection.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/service.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/shared-lease.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/startup-race.ts",
         "packages/coding-agent/src/core/extensions/builtin/mcp/service-connection.ts"
       ],
       "description": "Reconnect timers, breaker limits and failure ownership across transport replacement"
@@ -157,6 +160,28 @@
         "packages/coding-agent/src/modes/interactive/tui-renderer.ts"
       ],
       "description": "Preserve pinned viewport and selection sources through reflow; replay history only on transcript exit"
+    },
+    {
+      "id": "tool-child-lifecycle",
+      "spec": "specs/tla/tool-child-lifecycle.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/rpc/tool-child/client.ts",
+        "packages/coding-agent/src/modes/rpc/tool-child/entry.ts",
+        "packages/coding-agent/src/modes/rpc/tool-child/job-policy.ts",
+        "packages/coding-agent/src/modes/rpc/tool-child/job-supervisor.ts"
+      ],
+      "description": "Tool child readiness, caller settlement and cancellation timers across deadlines, acknowledgement and exit"
+    },
+    {
+      "id": "streaming-reveal",
+      "spec": "specs/tla/streaming-reveal.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/interactive/streaming-reveal.ts",
+        "packages/coding-agent/src/modes/interactive/streaming-reveal-content.ts",
+        "packages/coding-agent/src/modes/interactive/streaming-reveal-pacing.ts",
+        "packages/coding-agent/src/modes/interactive/interactive-mode.ts"
+      ],
+      "description": "Show the first answer grapheme without advancing pacing or overwriting the buffered head"
     },
     {
       "id": "bun-runtime-reexec",

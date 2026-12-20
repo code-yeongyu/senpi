@@ -7,7 +7,9 @@
 ```text
 src/cli.ts, cli-main.ts, main.ts   Bootstrap, args, mode dispatch
 src/bun-runtime.ts              Bun-vs-Node runtime selection for bun-installed CLI (`SENPI_RUNTIME` pin)
-src/bun/cli.ts, src/bun/register-cursor-agent.ts   Bun-binary entry; static cursor-agent module install
+src/bun/cli.ts                     Handle `__kill-guard`, `config agent-dir` and `session-of-pid` before loading runtime setup, then cli-main.ts
+src/bun/runtime-setup.ts           Set process identity and call registerBunRuntimeModules()
+src/bun/runtime-modules.ts         Register bundled providers and OAuth flows once per Bun isolate
 src/package-manager-cli.ts         install/update/config subcommands (incl. `senpi update --models`)
 src/core/agent-session.ts          Session lifecycle and runtime
 src/core/cursor-exec-bridge.ts     Maps Cursor exec frames to session tools (cursorExecHandlers wiring)

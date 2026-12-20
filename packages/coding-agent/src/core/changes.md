@@ -1,3 +1,42 @@
+## 2026-12-20 - Let a fresh ChatGPT plan reading release a remembered limit (senpi#9180)
+
+### What changed
+
+- `packages/coding-agent/src/core/subscription-limits/usage-endpoints.ts` derives a positive plan verdict from explicit allowance or funded overage without a binding spend cap. `packages/coding-agent/src/core/subscription-limits/usage-cache.ts`, `packages/coding-agent/src/core/subscription-limits/usage-poller.ts` and `packages/coding-agent/src/core/subscription-limits/limit-store.ts` carry that verdict with its reading, not with subsequent turn headers.
+- `packages/coding-agent/src/core/subscription-limits/usage-capacity.ts` accepts that evidence for Codex primary and secondary windows only. The usage percentages and live refusals stay intact.
+
+### Why
+
+- The plan can remain at 100% while credits cover additional requests. The session and credential pool were both waiting for the plan reset.
+
+### Why an extension could not handle it
+
+- The pool and session check holds in core before a provider request runs. The shared poll cache previously discarded the evidence they need.
+
+### Expected merge conflict zones
+
+- Low: the subscription usage parser, cache sanitizer, poll adoption, concurrent limit records and account-window predicate.
+
+## 2026-12-20 - Pin the bundled shell source and add overlay programs (senpi#9107)
+
+### What changed
+
+- `native/shell/pin.json`: pin the upstream shell commit and overlay digest.
+- `native/shell/overlay/`: add the bundled bash, sh, and timeout entry points.
+- `scripts/shell-pin.mjs`: validate pin metadata and generate build manifests.
+
+### Why
+
+- Windows installs need a reviewed, reproducible shell source and the small overlay programs required by the bundled runtime.
+
+### Why an extension could not handle it
+
+- The release pin and native overlay sources are part of the senpi distribution and must be validated by the repository build workflow.
+
+### Expected merge conflict zones
+
+- LOW: native shell pin metadata and the unreleased change fragment.
+
 ## 2026-12-20 - Attribute local launches to the opening that owns them (senpi#3529)
 
 ### What changed

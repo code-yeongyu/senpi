@@ -1,3 +1,21 @@
+## 2026-12-20 - Expose resource lifetimes to eval bindings
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/eval-bindings.ts` adds optional lifecycle signals to the host-issued scope. The dispatch signal still governs one call.
+
+### Why
+
+- Bindings need to distinguish work owned by a cell from handles shared across calls and cells in the same turn.
+
+### Why an extension could not handle it
+
+- Extensions consume the public dispatch scope and cannot define the host's lifetime contract.
+
+### Expected merge conflict zones
+
+- LOW: `EvalBindingScope` in `packages/coding-agent/src/core/extensions/eval-bindings.ts`.
+
 ## 2026-12-20 - Session-local eval binding registry
 
 ### What changed

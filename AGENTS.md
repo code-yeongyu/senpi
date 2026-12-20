@@ -38,10 +38,10 @@ Senpi is an extension-first coding-agent monorepo. Keep changes scoped, preserve
 | `packages/agent/` | Browser-safe agent loop plus optional Node harness |
 | `packages/coding-agent/` | `senpi` CLI, sessions, extensions, RPC, interactive mode |
 | `packages/tui/` | Differential terminal renderer and editor primitives |
-| `packages/protocol/`, `packages/server/`, `packages/client/` | Framed-CBOR wire protocol plus its server and client for remote sessions |
+| [packages/chord/](packages/chord/AGENTS.md), `packages/protocol/`, `packages/server/`, `packages/client/` | Chord composes facets and services. The server and client exchange service payloads through framed CBOR envelopes. |
 | `packages/telemetry/` | Vendor-neutral telemetry contracts and typed schema utilities |
 | `packages/realm-registry/` | Zero-dependency helper: one pinned, versioned registry per JavaScript realm for state several engine copies share |
-| `packages/session-backends/` | Session backend adapters; `sqlite-node/` Node sqlite session store |
+| `packages/session-backends/` | [Node session repository](packages/session-backends/sqlite-node/AGENTS.md) (Vitest) and [Bun durable store](packages/session-backends/sqlite-bun/AGENTS.md) (`bun test --isolate`) |
 | `packages/evals/` | Model-backed eval suites over real `AgentSession`; spends tokens by design |
 | `packages/pty/` | TypeScript PTY loader, sessions, registry, vendored prebuilds, pipe fallback |
 | `packages/senpi-codemode/` | Source-only persistent-kernel `eval` extension (js/py/rb/jl kernels) |
@@ -66,7 +66,7 @@ Senpi is an extension-first coding-agent monorepo. Keep changes scoped, preserve
 | Change PTY behavior | `packages/pty/` and, for native behavior, `crates/senpi-pty/` |
 | Change model/provider runtime or docs | `packages/ai/src/{models.ts,auth,providers}`, `packages/coding-agent/docs/providers.md` |
 | Change compaction | mechanics in `packages/coding-agent/src/core/compaction/`; policy in `packages/coding-agent/src/core/extensions/builtin/compaction/` |
-| Change wire protocol or remote sessions | `packages/protocol/`, then consumers `packages/server/` and `packages/client/` |
+| Change wire protocol or remote sessions | Chord service payloads in `packages/chord/src/services/`; framing and envelopes in [packages/protocol/](packages/protocol/AGENTS.md); consumers in `packages/server/` and [packages/client/](packages/client/AGENTS.md) |
 | Change eval prompt/rendering | `packages/senpi-codemode/src/{prompt,tool,kernels}/` |
 | Audit changelogs or prepare a release | `.github/agent/commands/cl.md`, `scripts/release.mjs`, `scripts/release-packages.mjs` |
 
@@ -97,7 +97,7 @@ Runtime flow: `packages/ai` (models/auth -> providers -> API) feeds `packages/ag
 - TypeScript under `packages/*/src`, `packages/*/test`, and `packages/coding-agent/examples` must use erasable syntax. Avoid `any` and verify external types in `node_modules`.
 - Imports are top-level by default. Inline or dynamic imports are forbidden except existing documented lazy/browser-safe boundaries such as `packages/ai/src/api/*.lazy.ts` and credential probes.
 - Do not hardcode TUI keys; add defaults to `packages/tui/src/keybindings.ts` or `packages/coding-agent/src/core/keybindings.ts`.
-- Never hand-edit generated sources: `packages/ai/src/{models,image-models}.generated.ts` and `src/providers/data/*.json` (regenerate via `packages/ai/scripts/generate-models.ts`), `packages/ai/src/api/cursor-agent/gen/agent_pb.ts` (`buf generate` + `scripts/transform-cursor-agent-proto.mjs`), `crates/senpi-pty/index.{js,d.ts}` (napi-rs), and `packages/coding-agent/install-lock/*`. Builtin extension registration order is authoritative only in `builtin/index.ts` — never quote a registration number from prose.
+- Never hand-edit generated sources: `packages/ai/src/models.generated.ts`, generated provider shards and `packages/ai/src/providers/data/*.json` (regenerate via `packages/ai/scripts/generate-models.ts`), `packages/ai/src/api/cursor-agent/gen/agent_pb.ts` (`buf generate` + `scripts/transform-cursor-agent-proto.mjs`), `crates/senpi-pty/index.{js,d.ts}` (napi-rs), and `packages/coding-agent/install-lock/*`. Builtin extension registration order is authoritative only in `builtin/index.ts` — never quote a registration number from prose.
 - Root `package.json` scripts reach workspaces only through `node scripts/run-workspaces.mjs`; never `npm run --workspaces`, `npm --workspace=<name> run`, `npm --prefix <dir> run`, or `cd <dir> && npm run` (`scripts/root-workspace-scripts.test.mjs` fails the manifest). Those shapes hardcode npm, and under bun the flag-after-name form re-entered the root script forever.
 - Ask before removing intentional functionality; backward compatibility is opt-in, not automatic.
 - Changing fork-specific source behavior means reading the nearest `changes.md` first and writing its entry in the same verified increment, not in a follow-up. Merges resolve tracker files to `ours`, so a stale entry misleads the next upstream sync.
