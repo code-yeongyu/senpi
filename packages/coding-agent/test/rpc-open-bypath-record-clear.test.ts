@@ -42,7 +42,7 @@ function sessionEntry(sessionFile: string | undefined, cwd: string) {
 		favoriteModels: [],
 		scopedModels: [],
 		messages: [],
-		agent: { state: { providerDiagnostic: undefined } },
+		agent: { state: { providerDiagnostic: undefined, messages: [] } },
 		sessionManager,
 		isFastModeActive: () => false,
 		getSteeringMessages: () => [],
