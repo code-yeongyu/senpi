@@ -303,6 +303,7 @@ import {
 	type TreePreparation,
 	type TurnStartEvent,
 } from "./extensions/index.ts";
+import { TTSR_INJECTION_CUSTOM_TYPE } from "./extensions/builtin/ttsr/types.ts";
 import { emitSessionShutdownEvent } from "./extensions/runner.ts";
 import { combinedToolCallSignal } from "./extensions/tool-call-signal.ts";
 import type {
@@ -8959,10 +8960,12 @@ export class AgentSession {
 				if (!releasedWake) this._recordWithoutTurn(appMessage);
 			} else if (options?.triggerTurn) {
 				finishSessionWork ??= this._sessionWorkBarrier.begin();
-				const wakeTurnClaim: { phase: "starting" | "running"; started?: boolean; joined?: boolean } = {
-					phase: "starting",
-				};
-				this._activeWakeTurnClaim = wakeTurnClaim;
+				const inputOrigin = customTurnOrigin(message.customType);
+				const wakeTurnClaim: { phase: "starting" | "running"; started?: boolean; joined?: boolean } | undefined =
+					inputOrigin === "engine" && message.customType !== TTSR_INJECTION_CUSTOM_TYPE
+						? { phase: "starting" }
+						: undefined;
+				if (wakeTurnClaim !== undefined) this._activeWakeTurnClaim = wakeTurnClaim;
 				try {
 					const environmentContext = this._pendingEnvironmentContextMessage();
 					// The wakes a peer's message released ride ahead of it, as they ride ahead of a person's message.
@@ -9052,28 +9055,32 @@ export class AgentSession {
 						if (options.ticket && this._isEngineDelivery(options.ticket)) this._retireLifecycleDelivery(options.ticket, false);
 						return;
 					}
-					const inputOrigin = customTurnOrigin(message.customType);
 					if (inputOrigin === "engine") this._recordEngineTurnStart(message.customType);
 					await this._promptAgent(messages, {
 						inputOrigin,
 						deferredTurnClaim,
 						onTurnAdmitted: () => {
-							wakeTurnClaim.started = true;
-							if (this._activeWakeTurnClaim === wakeTurnClaim) wakeTurnClaim.phase = "running";
+							if (wakeTurnClaim !== undefined) {
+								wakeTurnClaim.started = true;
+								if (this._activeWakeTurnClaim === wakeTurnClaim) wakeTurnClaim.phase = "running";
+							}
 							if (releasedByPeer) this._engineTurnInput.admit(false, (wake) => this.agent.steer(wake));
 						},
 					});
 				} finally {
-					const admitted = wakeTurnClaim.started === true;
-					if (!admitted) wakeTurnClaim.started = false;
-					if (this._activeWakeTurnClaim === wakeTurnClaim) {
-						this._activeWakeTurnClaim = undefined;
-						this._notifyAdmissionIdle();
-					}
-					const shouldDrain = wakeTurnClaim.joined === true && (!admitted ? !this.isStreaming : this._canRunKeptQueue());
-					if (shouldDrain) {
-						this._flushPostCompactionDeferredMessages();
-						this._drainJoinedInput();
+					if (wakeTurnClaim !== undefined) {
+						const admitted = wakeTurnClaim.started === true;
+						if (!admitted) wakeTurnClaim.started = false;
+						if (this._activeWakeTurnClaim === wakeTurnClaim) {
+							this._activeWakeTurnClaim = undefined;
+							this._notifyAdmissionIdle();
+						}
+						const shouldDrain =
+							wakeTurnClaim.joined === true && (!admitted ? !this.isStreaming : this._canRunKeptQueue());
+						if (shouldDrain) {
+							this._flushPostCompactionDeferredMessages();
+							this._drainJoinedInput();
+						}
 					}
 				}
 			} else if (this.isStreaming) {
