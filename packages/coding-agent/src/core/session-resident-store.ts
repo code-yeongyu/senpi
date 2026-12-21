@@ -176,6 +176,11 @@ export class ResidentStringStore {
 		return spill;
 	}
 
+	/** Spills every string currently held in memory to disk blobs without blocking (senpi#9309). */
+	spillAllResidentAsync(): Promise<void> {
+		return this.spillResidentAsync(new Set(this.strings.keys()));
+	}
+
 	private async _spill(ids: ReadonlySet<string>): Promise<void> {
 		const dir = this.blobsDir?.();
 		if (!dir || ids.size === 0) return;
