@@ -3070,9 +3070,7 @@
           "path": "out/w5.txt",
           "text": "<id:10>\n",
           "barrier": "wave-w5"
-         },
-         "partialArgs": "{\"path\":\"out/w5.txt\",\"text\":\"<id:10>\\n\",\"barrier\":\"wave-w5\"}",
-         "streamIndex": 4
+         }
         }
        ],
        "api": "openai-completions",

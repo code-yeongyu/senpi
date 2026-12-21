@@ -2634,9 +2634,7 @@
          "name": "eq_lazy",
          "arguments": {
           "value": "on"
-         },
-         "partialArgs": "{\"value\":\"on\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",

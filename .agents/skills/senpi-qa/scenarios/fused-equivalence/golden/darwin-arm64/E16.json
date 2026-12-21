@@ -3739,9 +3739,7 @@
                     "language": "js",
                     "summary": "start the background waiter",
                     "code": "const started = await tool.bash({ command: \"curl -s \\\"$EQ_BARRIER_ORIGIN/__barrier/wake-1\\\" && echo X6_WAKE_TAIL\", run_in_background: true });\nprint(started.text);"
-                  },
-                  "partialArgs": "{\"language\":\"js\",\"summary\":\"start the background waiter\",\"code\":\"const started = await tool.bash({ command: \\\"curl -s \\\\\\\"$EQ_BARRIER_ORIGIN/__barrier/wake-1\\\\\\\" && echo X6_WAKE_TAIL\\\", run_in_background: true });\\nprint(started.text);\"}",
-                  "streamIndex": 0
+                  }
                 }
               ],
               "api": "openai-completions",
