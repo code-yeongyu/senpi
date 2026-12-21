@@ -666,10 +666,6 @@
         "test/harness/fixtures/read-summary/reference.ts": ["unlisted"],
         // pre-existing at origin main aceb1cc1d9: imports of undeclared packages zod
         "test/harness/fixtures/read-summary/tokenizer-identity.ts": ["unlisted"],
-        // Generated Node-only compatibility shims mirror the TypeScript chunk sources for strict child-process fixtures.
-        "src/harness/compaction/chunks/chunk-core.js": ["exports"],
-        "src/harness/compaction/chunks/chunk-log.js": ["exports"],
-        "src/harness/compaction/chunks/chunk-schema.js": ["exports"],
       },
     },
     "packages/ai": {
