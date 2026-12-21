@@ -37,4 +37,3 @@ if (import.meta.url === `file://${process.argv[1]}`) {
  if (!values.metadata || !values.notices) throw new Error("Expected --metadata <file> --notices <file>");
  console.log(`NOTICE_AUGMENT crates=${augment(values.metadata, values.notices)}`);
 }
-export { augment };
