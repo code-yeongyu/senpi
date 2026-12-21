@@ -287,10 +287,18 @@ function contextProvenanceForInput(message: unknown, seal: boolean | undefined):
 function withContextProvenance<T extends object>(item: T, message: unknown, seal: boolean | undefined): T {
 	const provenance = contextProvenanceForInput(message, seal);
 	if (provenance) {
-		Object.defineProperty(item, CONTEXT_PROVENANCE_FIELD, {
+		const descriptor = Object.getOwnPropertyDescriptor(item, CONTEXT_PROVENANCE_FIELD);
+		const target =
+			!Object.isExtensible(item) || (descriptor !== undefined && !descriptor.configurable && !descriptor.writable)
+				? { ...item }
+				: item;
+		Object.defineProperty(target, CONTEXT_PROVENANCE_FIELD, {
 			value: provenance,
 			enumerable: false,
+			writable: true,
+			configurable: true,
 		});
+		return target;
 	}
 	return item;
 }
@@ -543,7 +551,8 @@ export function convertResponsesMessages<TApi extends Api>(
 						"status" in raw &&
 						(raw.status === "completed" || raw.status === "failed")
 					) {
-						output.push(raw as ResponseFunctionWebSearch);
+						// Copy before provenance/wire decoration so shared transcript blocks are never mutated in place.
+						output.push({ ...(raw as ResponseFunctionWebSearch) });
 					}
 				} else if (block.type === "text") {
 					const textBlock = block as TextContent;
