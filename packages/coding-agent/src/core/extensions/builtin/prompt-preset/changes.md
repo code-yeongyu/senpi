@@ -1,3 +1,22 @@
+## 2026-12-21 - Honor empty --system-prompt overrides in prompt-preset (senpi#9381)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/active-preset.ts`: export `hasUserSystemPrompt` checking `options?.customPrompt !== undefined` and use it inside `resolveActivePresetName` instead of truthiness (`if (ctx.getSystemPromptOptions?.()?.customPrompt)`).
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/index.ts`: reuse `hasUserSystemPrompt` from `./active-preset.ts` for `before_agent_start` and `model_select`, removing the duplicate `Boolean(options?.customPrompt)` helper.
+
+### Why
+
+- A zero-byte `--system-prompt` file resolves to `""` in `DefaultResourceLoader`, which `buildDynamicSystemPromptParts` already treats as an explicit custom override (`customPrompt !== undefined`). Truthiness checks in `prompt-preset` treated `""` as omitted and unexpectedly restored the model preset on startup, first turn, and model switches (senpi#9381).
+
+### Why an extension could not handle it
+
+- `prompt-preset` is the builtin extension that owns preset resolution and override precedence.
+
+### Expected merge conflict zones
+
+- LOW: `hasUserSystemPrompt` and `resolveActivePresetName` in `active-preset.ts` and the import in `index.ts` (fork-only files).
+
 ## 2026-12-21 - Align todo-fresh rule in gpt-6.2, gpt-6.3 and deepseek-v4-1-flash with batching (senpi#9355)
 
 ### What changed

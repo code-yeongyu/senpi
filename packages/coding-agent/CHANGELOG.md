@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.21-11] - 2026-12-21
 
 ### Breaking Changes
 
@@ -9,6 +9,9 @@
 ### Changed
 
 ### Fixed
+
+- Flush inherited Bun compile caches through one shared pre-output/exit boundary (`flushStartupCompileCache`) so `senpi host session open` and other one-shot CLI commands exit immediately after publishing stdout (senpi#9252, senpi#9380).
+- A zero-byte `--system-prompt` file now suppresses model prompt presets on startup, first turn, and model selection instead of restoring the preset ([#9381](https://github.com/code-yeongyu/senpi/issues/9381), [#9382](https://github.com/code-yeongyu/senpi/pull/9382))
 
 ### Removed
 
