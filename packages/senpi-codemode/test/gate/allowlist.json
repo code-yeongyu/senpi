@@ -8712,15 +8712,19 @@
 		},
 		"senpi#9318": {
 			"additions": [
+				"imports/extension/node:string_decoder",
 				"imports/extension/packages/senpi-codemode/src/kernels/py/stdout-line-buffer.ts",
+				"imports/firstKernel/node:string_decoder",
 				"imports/firstKernel/packages/senpi-codemode/src/kernels/py/stdout-line-buffer.ts",
 				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer preserves frame parity for single chunk",
 				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer preserves frame parity for split chunks",
 				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer preserves frame parity for multiple frames per chunk",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer emits an empty line for the caller to reject",
 				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer preserves a frame when UTF-8 bytes split inside a code point and CRLF is present",
-				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer discards a partial trailing frame on reset and accepts the next frame"
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer discards a partial trailing frame on reset and accepts the next frame",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer scans each incoming character once regardless of chunk size"
 			],
-			"reason": "senpi#9318 (fixes #9292): Python transport stdout framing moves to a zero-dependency incremental chunk queue (kernels/py/stdout-line-buffer.ts) so multi-MiB frames scan linearly (452x faster at 8 MiB / 4 KiB). No external or host runtime module enters extension or firstKernel scopes, and the five contract tests pin framing, UTF-8/CRLF split parity, and reset behavior.",
+			"reason": "senpi#9318 (fixes #9292): Python transport stdout framing moves to an incremental chunk queue (kernels/py/stdout-line-buffer.ts) that imports only the Node builtin node:string_decoder in both the extension and firstKernel scopes, so multi-MiB frames scan linearly (452x faster at 8 MiB / 4 KiB). No external or host runtime module enters either scope, and the seven contract tests pin framing, UTF-8/CRLF split parity, empty-line handling, linear scanning, and reset behavior.",
 			"changes": []
 		}
 	}
