@@ -219,6 +219,7 @@ export function getSessionContextEntryId(message: AgentMessage): string | undefi
  * the clone path — the source is only read, never written (senpi#2525).
  */
 export function inheritSessionContextEntryId<T extends AgentMessage>(derived: T, source: AgentMessage): T {
+	if (derived === source) return derived;
 	const fromProperty = Object.getOwnPropertyDescriptor(source, SESSION_CONTEXT_ENTRY_ID)?.value;
 	const entryId = getSessionContextEntryId(source) ?? (typeof fromProperty === "string" ? fromProperty : undefined);
 	if (entryId === undefined) return derived;
