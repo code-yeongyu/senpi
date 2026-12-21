@@ -1415,6 +1415,7 @@ async function* parseWebSocket(
 	socket: WebSocketLike,
 	signal?: AbortSignal,
 	idleTimeoutMs?: number,
+	onTransportActivity?: () => void,
 ): AsyncGenerator<Record<string, unknown>> {
 	const queue: Record<string, unknown>[] = [];
 	let pending: (() => void) | null = null;
@@ -1429,15 +1430,21 @@ async function* parseWebSocket(
 		resolve();
 	};
 
-	const liveness = startWebSocketLiveness(socket, (error) => {
-		failed = error;
-		done = true;
-		closeWebSocketSilently(socket, 1000, "liveness_timeout");
-		wake();
-	});
+	const liveness = startWebSocketLiveness(
+		socket,
+		(error) => {
+			failed = error;
+			done = true;
+			closeWebSocketSilently(socket, 1000, "liveness_timeout");
+			wake();
+		},
+		undefined,
+		onTransportActivity,
+	);
 
 	const onMessage: WebSocketListener = (event) => {
 		liveness.noteActivity();
+		onTransportActivity?.();
 		void (async () => {
 			let text: string | null = null;
 			try {
@@ -1671,7 +1678,7 @@ async function processWebSocketStream(
 				await processResponsesStream(
 					startWebSocketOutputOnFirstEvent(
 						mapCodexEvents(
-							parseWebSocket(socket, options?.signal, idleTimeoutMs),
+							parseWebSocket(socket, options?.signal, idleTimeoutMs, options?.onTransportActivity),
 							output,
 							model,
 							options?.onProviderStreamEvent,
