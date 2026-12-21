@@ -5,7 +5,12 @@ import { createRegistryWarm, type HostWarm, waitForWarms } from "./host-warm.ts"
 import { refreshesSessionActivity } from "./session-command-activity.ts";
 import { publishedSessionContext } from "./session-context-patch.ts";
 import { attachLiveSession, markPathAttached } from "./session-live-attachment.ts";
-import { beginPendingClaim, type PendingClaims, syncRuntimeMetadata } from "./session-registry-claims.ts";
+import {
+	beginPendingClaim,
+	type PendingClaims,
+	type SessionFileKeyResolution,
+	syncRuntimeMetadata,
+} from "./session-registry-claims.ts";
 import { openRegistrySession } from "./session-registry-open.ts";
 import { sessionRowStatusFields } from "./session-status-source.ts";
 
@@ -38,6 +43,7 @@ export {
 export class RpcSessionRegistry {
 	readonly supportsCompact: (profile?: RpcSessionLaunchProfile) => boolean;
 	readonly supportsParkClaim = true;
+	readonly supportsSessionSpawns: boolean;
 	private readonly entries = new Map<string, RpcSessionEntry>();
 	private readonly reservations = new Set<string>();
 	private readonly pendingClaims: PendingClaims = new Map();
@@ -73,6 +79,7 @@ export class RpcSessionRegistry {
 							options.createRuntime({ ...runtimeOptions, mcpRegistry: options.mcpRegistry }),
 					};
 		this.supportsCompact = options.createRuntime.supportsCompact ?? (() => false);
+		this.supportsSessionSpawns = options.workerIsolate !== true;
 		this.now = options.now ?? Date.now;
 		this.closeGraceMs = options.closeGraceMs ?? 10_000;
 		this.teardownHost = {
@@ -228,7 +235,8 @@ export class RpcSessionRegistry {
 	}
 
 	list(): RpcSessionRow[] {
-		this.syncRuntimeMetadata();
+		// A listing decides no reservation: each file spelling's key is resolved once, and every open re-resolves them.
+		this.syncRuntimeMetadata("known");
 		const now = this.now();
 		return [...this.entries]
 			.filter(([, entry]) => !entry.speculative)
@@ -250,8 +258,8 @@ export class RpcSessionRegistry {
 			}));
 	}
 
-	private syncRuntimeMetadata(): void {
-		syncRuntimeMetadata(this.entries.values(), this.reservations, this.options.pathReservations);
+	private syncRuntimeMetadata(resolution?: SessionFileKeyResolution): void {
+		syncRuntimeMetadata(this.entries.values(), this.reservations, this.options.pathReservations, resolution);
 	}
 
 	private validateProfile(profile: RpcSessionLaunchProfile): void {

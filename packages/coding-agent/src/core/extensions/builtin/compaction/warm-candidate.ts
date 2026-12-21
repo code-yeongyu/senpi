@@ -1,14 +1,33 @@
 import type { Model } from "@earendil-works/pi-ai";
 import type { CompactionPreparation, CompactionResult } from "../../../compaction/index.ts";
-import type { SessionEntry } from "../../../session-manager.ts";
+import { isWarmSummaryAnchorValid, type WarmAnchorSnapshot } from "../../../compaction/warm-anchor.ts";
+import { type ReadonlySessionManager, type SessionEntry, SessionManager } from "../../../session-manager.ts";
 import { resolveCompactionGeometry } from "./orchestration.ts";
 import type { CompactionYield } from "./policy.ts";
-import { projectCompactedContextTokens } from "./rejected-recovery.ts";
+import { projectCompactedContextTokens, usesCursorHistoryAdmission } from "./rejected-recovery.ts";
 
 export interface WarmCandidateFit {
 	fits: boolean;
 	projectedTokens: number;
 	budgetTokens: number;
+}
+
+/**
+ * Only the summary and the retained suffix contribute tokens. Cursor also measures serialized
+ * bytes, including a reply-language note derived from the earlier turns, so it needs the full path.
+ */
+export async function readWarmCandidateBranch(
+	session: Pick<ReadonlySessionManager, "getBranch">,
+	anchor: WarmAnchorSnapshot,
+	model: Model<string>,
+): Promise<SessionEntry[] | undefined> {
+	// Older hosts can ignore an option they don't recognize. Only the native reader guarantees validation.
+	if (session instanceof SessionManager && !usesCursorHistoryAdmission(model)) {
+		const retained = await session.getBranch(undefined, { warmAnchor: anchor });
+		return retained.length > 0 ? retained : undefined;
+	}
+	const branch = await session.getBranch();
+	return isWarmSummaryAnchorValid(anchor, branch) ? branch : undefined;
 }
 
 /**

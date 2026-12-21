@@ -102,6 +102,12 @@ export function streamAnthropicSubscription(
 		let nativeCompactionStopped = false;
 
 		try {
+			// The lane sends through the Claude Code subprocess, not an HTTP payload, so the request hook sees the turn's
+			// context (read-only) before anything starts and can refuse it (senpi#8465).
+			await options?.onPayload?.(
+				{ model: model.id, systemPrompt: context.systemPrompt, messages: context.messages },
+				model,
+			);
 			const cwd = requireAnthropicSubscriptionCwd(options?.cwd);
 			// Resident before the synchronous SDK member below (getSdkBoundary().query)
 			// reads it - see sdk-boundary.lazy.ts.
@@ -206,8 +212,14 @@ export function streamAnthropicSubscription(
 					},
 				];
 			};
+			// A session that keeps no transcript has no lineage to resume: it never holds a resident SDK session and
+			// sends each turn as one flattened, non-persisted query (senpi#8850).
+			const ephemeralSession = options?.ephemeralSession === true;
 			const useResidentSession =
-				options?.streamKind === "main" && providerSettings.resumeMode !== "off" && options.sessionId !== undefined;
+				!ephemeralSession &&
+				options?.streamKind === "main" &&
+				providerSettings.resumeMode !== "off" &&
+				options.sessionId !== undefined;
 			const contextTokens = () =>
 				estimateLongContextFallbackTokens(
 					context,
@@ -216,7 +228,7 @@ export function streamAnthropicSubscription(
 				);
 			const outputReserveTokens = options?.maxTokens;
 			const historyTranscript =
-				!useResidentSession && coldSeedReplay === "frames" && framesApply(context)
+				!useResidentSession && !ephemeralSession && coldSeedReplay === "frames" && framesApply(context)
 					? await loadHistoryTranscript()
 					: undefined;
 			const onSeedRejected = (rejection: SeedRejection): void => {

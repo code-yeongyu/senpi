@@ -78,7 +78,7 @@ export const ThreadSettledBy = Type.Union([
 	Type.Object({ kind: Type.Literal("inactivity"), days: Num }),
 ]);
 
-export const ThinkingLevel = literals("off", "minimal", "low", "medium", "high", "xhigh", "max");
+export const ThinkingLevel = literals("off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent");
 export const SessionKind = literals("interactive", "worker");
 export const SessionContext = Type.Record(Id, Str, { maxProperties: SESSION_CONTEXT_LIMITS.keys });
 export const SessionEnv = Type.Record(
@@ -102,6 +102,7 @@ export const RetryFallback = Type.Object({
 	modelFallback: Bool,
 	fallbackChains: Type.Record(Id, Type.Immutable(Strings), { maxProperties: RPC_INBOUND_LIMITS.recordKeys }),
 	modelConfigFallback: OptBool,
+	retryReasons: Opt(Type.Immutable(Type.Array(literals("rate_limit", "overloaded", "server_error"), { maxItems: 3 }))),
 });
 /** `open_session.persona`; `sessionPersonaError` (`core/session-persona.ts`) holds the prompt and list caps. */
 export const SessionPersona = Type.Object(

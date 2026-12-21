@@ -1,3 +1,319 @@
+## 2026-12-21 - Harden the Windows bundled shell resolver (senpi#9271)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts` keeps the bundled-shell fallback result type mutable and build-safe while preserving deterministic shell resolution.
+
+### Why
+
+- The resolver must compile cleanly and retain the verified bundled shell behavior on non-Windows hosts.
+
+### Why an extension could not handle it
+
+- The bash tool resolves its process shell before extension code can run.
+
+### Expected merge conflict zones
+
+- LOW: Windows shell resolution in `packages/coding-agent/src/utils/windows-bash-shell.ts`.
+
+## 2026-12-21 - Add bundled Windows shell fallback (senpi#9105)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts` supports forced bundled mode and bundled fallback after Git Bash and `bash.exe` on PATH, with deterministic diagnostics for missing or invalid bundles.
+
+### Why
+
+- Windows installations without Git Bash should still have a verified shell while preserving existing resolver precedence.
+
+### Why an extension could not handle it
+
+- The bash tool resolves its process shell before extension code can run.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/utils/windows-bash-shell.ts` Windows resolver.
+
+## 2026-12-21 - Export bundled Windows shell discovery for eval kernels (senpi#9104)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: re-exports the shared Windows shell discovery helpers and generated bundled-shell pin through the public `@code-yeongyu/senpi` package used by `senpi-codemode`.
+
+### Why
+
+- The eval extension must consume the same validated shell locator and release pin as the host and bash tool instead of maintaining a second implementation.
+
+### Why an extension could not handle it
+
+- The public package export is the only supported dependency boundary for the source-only eval extension to share the host's shell resolver.
+
+### Expected merge conflict zones
+
+- LOW: the public export list in `packages/coding-agent/src/index.ts`.
+
+## 2026-12-20 - Keep cold snapshots on the install volume (senpi#9254)
+
+### What changed
+
+- `packages/coding-agent/src/runtime-snapshot/enter.ts` and `location.ts`: keep the existing registry when the install and agent home share a volume. Otherwise prefer a private registry outside the installed dependency tree, keyed by install and agent home. Keep full preparation on the launch path.
+- `packages/coding-agent/src/runtime-snapshot/file-copier.ts`: create new fallback copies exclusively.
+- `packages/coding-agent/src/runtime-snapshot/registry.ts`: keep idle snapshots of other existing agent homes. Record the canonical home in shared snapshot markers before publication.
+
+### Why
+
+- Cross-device clones and hardlinks fell back to copying hundreds of megabytes before the first prompt. Unwritable or shared prefixes still use the complete agent-local copy.
+
+### Why an extension could not handle it
+
+- Snapshot selection and copying happen before the extension loader runs.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/runtime-snapshot/enter.ts`: registry selection and claims.
+
+## 2026-12-20 - Release CLI startup state during interactive input
+
+### What changed
+
+- `packages/coding-agent/src/main.ts`: return the interactive loop's promise directly instead of suspending the startup frame for the loop's lifetime.
+
+### Why
+
+- `packages/coding-agent/src/main.ts`: the suspended frame retained the initial session and its services after the user switched conversations.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/main.ts`: only the CLI owns the launch frame and the handoff to interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/main.ts`, interactive dispatch after startup timing.
+
+## 2026-12-20 - Export eval binding contracts
+
+### What changed
+
+- `packages/coding-agent/src/index.ts` exports the binding, bootstrap metadata, scope and typed error.
+
+### Why
+
+- Extension authors and host adapters need the same public dispatch contract.
+
+### Why an extension could not handle it
+
+- The engine owns its package exports.
+
+### Expected merge conflict zones
+
+- LOW: the export list next to eval handles in `index.ts`.
+
+## 2026-12-20 - Export the session spawn wire types (senpi#3529)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts` and `packages/coding-agent/src/modes/index.ts` export the snapshot, receipt and event types alongside the RPC client.
+
+### Why
+
+- Callers need to distinguish pending, unavailable and verified identities without copying the wire schema.
+
+### Why an extension could not handle it
+
+- These are public package exports, not session tools.
+
+### Expected merge conflict zones
+
+- Re-exports of RPC types in the two entry points.
+
+## 2026-12-19 - Keep an empty trust generation out of the native CA reader (senpi#9036)
+
+### What changed
+
+- `packages/coding-agent/src/engine-trust/empty-generation.ts` recognizes the canonical empty v1 generation. `packages/coding-agent/src/engine-trust/launch-environment.ts` omits the extra CA path only for that generation and recognizes the corresponding arrival. `packages/coding-agent/src/engine-trust/hand-off.ts` accepts an inherited environment for host children.
+
+### Why
+
+- A header-only file is valid metadata for verification and leases, but Bun warns when asked to parse it as PEM. Fallback alone does not imply emptiness: a user or server can supply additional certificates.
+
+### Why an extension could not handle it
+
+- Native CA inputs are fixed at process launch, before extension discovery.
+
+### Expected merge conflict zones
+
+- The v1 launch builder and classifier must agree on the file omission.
+
+## 2026-12-19 - Retain private Windows pipe pairs under Bun 1.5.0 (senpi#9022)
+
+### What changed
+
+- `packages/coding-agent/src/private-fds.ts` records Bun 1.5.0 alongside 1.4.4 and 1.4.5 after the compiled hop and old-parser control passed in Windows job 155711751694.
+
+### Why
+
+- The runtime update otherwise makes a valid Windows pair unavailable to the engine.
+
+### Why an extension could not handle it
+
+- Descriptor adoption precedes extension loading.
+
+### Expected merge conflict zones
+
+- Later exact-version proofs in `packages/coding-agent/src/private-fds.ts`.
+
+## 2026-12-19 - Give the #5374 flag-off sessions distinct durable IDs (senpi#8997)
+
+### What changed
+
+- `packages/coding-agent/test/suite/regressions/5374-call-key-fixture-support.ts` accepts an optional session ID.
+- `packages/coding-agent/test/suite/regressions/5374-flag-off-call-key-bytes.test.ts` writes its two session files with distinct durable IDs.
+
+### Why
+
+- The test kept two live sessions with one durable ID, which #8975 correctly refuses.
+
+### Why an extension could not handle it
+
+- Test-only change.
+
+### Expected merge conflict zones
+
+- None.
+
+## 2026-12-18 - Share resolved package metadata while planning a runtime snapshot (senpi#8968)
+
+### What changed
+
+- `packages/coding-agent/src/runtime-snapshot/layout.ts` reuses each installed manifest and dependency resolution only while planning. It verifies the install and snapshot again after the copy.
+- `packages/coding-agent/src/runtime-snapshot/dependency-files.ts` and `packages/coding-agent/src/runtime-snapshot/package-files.ts` use the plan’s manifest for file selection.
+- `packages/coding-agent/src/runtime-snapshot/tree.ts` descends ordinary directories from canonical parents and resolves links explicitly.
+
+### Why
+
+- First startup read the same package manifests and searched the same dependency directories several times.
+
+### Why an extension could not handle it
+
+- Snapshot creation runs before the CLI loads extensions.
+
+### Expected merge conflict zones
+
+- Dependency placement and external verification in layout, shipped-package selection and directory traversal.
+
+## 2026-12-18 - Export the session quiescence types (senpi#8930)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts` exports `SessionQuiescence` and `QuiescenceBlocker`.
+
+### Why
+
+- Typed clients can share the engine's vocabulary for quiet sessions and outstanding work.
+
+### Why an extension could not handle it
+
+- The package entry point defines the types a client can import.
+
+### Expected merge conflict zones
+
+- LOW near the session type exports in `packages/coding-agent/src/index.ts`.
+
+## 2026-12-18 - Print mode and the schedule delivery child report a usage-limit reset (senpi#8793)
+
+### What changed
+
+- `packages/coding-agent/src/core/usage-limit-reset-marker.ts`: new; reads a future reset from a `quota` provider diagnostic and formats/parses one stderr marker line.
+- `packages/coding-agent/src/modes/print-mode.ts`: a failed turn with such a reset writes the marker to stderr.
+- `packages/coding-agent/src/cli/schedule-delivery.ts`: `runDeliveryProcess` parses the marker into `usageLimitResetsAt` and strips it from the error text.
+
+### Why
+
+- The out-of-process schedule runner only sees its delivery child's exit code and stderr, so the structured reset had to cross the process boundary.
+
+### Why an extension could not handle it
+
+- The print-mode exit path and the CLI delivery process are core.
+
+### Expected merge conflict zones
+
+- LOW: the failed-turn branch of `print-mode.ts` and the close handler of `runDeliveryProcess`.
+
+## 2026-12-17 - <ENV_PREFIX>_HOME relocates the brand home (senpi#8853)
+
+### What changed
+
+- `packages/coding-agent/src/config.ts`: adds `ENV_HOME` (`<ENV_PREFIX>_HOME`, `OMO_HOME` for OmO), `getBrandHomeDir()` and `hasRelocatedBrandHome()`; `resolveAgentDir` defaults to `<brand home>/agent` (the brand home itself for a flat layout) instead of `<home>/<configDir>`.
+
+### Why
+
+- An app that bundles a brand must run its engine without reading or writing the user's own `~/<configDir>` (oh-my-openagent#17049). The engine joined the config dir onto the user's home in several places, so one setting now names that directory and every home default resolves through it.
+
+### Why an extension could not handle it
+
+- The agent-dir default is resolved by `config.ts` before any extension loads; no extension hook can move it.
+
+### Expected merge conflict zones
+
+- LOW: `resolveAgentDir`'s two home defaults and the new exports after `ENV_SESSION_DIR` in `config.ts`.
+
+## 2026-12-17 - Startup media and reasoning labels (#8841)
+### What changed
+- `packages/coding-agent/src/main.ts` and `packages/coding-agent/src/modes/print-mode.ts` pass startup attachments into the first prompt.
+- `packages/coding-agent/src/experimental/services/slash-commands-provider.ts` describes the persistent level added in #8840.
+### Why
+Print and interactive sessions need the same initial attachments and reasoning vocabulary.
+### Why an extension could not handle it
+Startup and menu construction are host responsibilities.
+### Expected merge conflict zones
+Startup options, slash command descriptions.
+
+## 2026-12-17 - Micro transport (#8834)
+### What changed
+- `packages/coding-agent/src/experimental/micro/tools.ts` projects tool results to text and images.
+### Why
+- Pico accepts only those blocks.
+### Why an extension could not handle it
+- Micro owns the adapter.
+### Expected merge conflict zones
+- Tool conversion.
+
+## 2026-12-09 - The package exports the provider request refusal (senpi#8465)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports `ProviderRequestRefusedError`, `isProviderRequestRefusal` and `PROVIDER_REQUEST_REFUSAL_CAPABILITY`.
+
+### Why
+
+- See "A before_provider_request handler can refuse the request" in `src/core/extensions/changes.md`.
+
+### Why an extension could not handle it
+
+- An extension imports the class from the package root.
+
+### Expected merge conflict zones
+
+- LOW: the extensions export list.
+
+## 2026-10-11 - A session path that names no file is reported, not opened as a new session (senpi#2889)
+
+### What changed
+
+- `packages/coding-agent/src/main.ts`: `resolveSessionPath` resolves a path-shaped `--session`, `--fork` or `--rebind` argument to `not_found`, carrying the resolved path, when no file exists there. `createSessionManager` reports that case as `No session file at <path>` and exits 1, the way an unknown id or prefix already exits with `No session found matching '<arg>'`. An existing path opens unchanged.
+
+### Why
+
+- `SessionManager.open` accepts a path that does not exist and starts a fresh session at it, so a mistyped session path in print, RPC or interactive mode silently began a new conversation instead of failing like the id form. `--fork` already failed, but with a different message.
+
+### Why an extension could not handle it
+
+- The CLI resolves session arguments and creates the session manager before any extension loads.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/main.ts`: the `ResolvedSession` type, the path branch of `resolveSessionPath`, the `sessionNotFoundMessage` helper after it, and the three `not_found` reports in `createSessionManager` (`--fork`, `--rebind`, `--session`).
+
 ## 2026-12-15 - Print mode reports a usage limit no fallback chain covers (senpi#8758)
 
 ### What changed

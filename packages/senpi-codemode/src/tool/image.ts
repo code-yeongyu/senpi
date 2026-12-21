@@ -41,7 +41,7 @@ const IMAGE_SIGNATURES: ReadonlyArray<readonly [string, RegExp]> = [
 
 // Providers reject the whole request on a bad image, and a kept image block is resent on every later turn,
 // so invalid data is dropped with a reason instead. The detected type wins over the declared one.
-function validateDisplayImage(dataBase64: string): { data: string; mimeType: string } | { reason: string } {
+export function validateDisplayImage(dataBase64: string): { data: string; mimeType: string } | { reason: string } {
 	const data = dataBase64.replace(/\s+/g, "");
 	if (data.length === 0 || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
 		return { reason: "the image data is not valid base64 (truncated or corrupted?)" };

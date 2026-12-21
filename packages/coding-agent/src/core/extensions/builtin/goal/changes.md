@@ -1,3 +1,78 @@
+## 2026-12-20 - Complete goal-wake registration (senpi#9225)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/goal-wake.ts`: Register the existing wake mode reducer for the initial session load.
+
+### Why
+
+- Reading the mode at startup replayed discarded conversation entries.
+
+### Why an extension could not handle it
+
+- The builtin owns its registration before external extensions run.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/goal-wake.ts`: goalWakeModes registration.
+
+## 2026-12-14 - Wait for child deliveries without periodic Goal turns (senpi#8687)
+
+### What changed
+
+- The Goal extension registers `/goal-wake lanes`, `/goal-wake default` and `/goal-wake status`. A versioned session entry stores the preference without changing the objective or passing it on to forks.
+- The monitor scheduler parks periodic checks while a child is live. A pending question keeps its deadline. Deliveries, the final silent drain, manual checks and provider recovery use the existing paths.
+
+### Why
+
+- A long-running task already reports completion. A user who trusts that delivery can avoid periodic model turns for this session without changing every other session's backstop or enabling extra cache requests.
+
+### Why an extension could not handle it
+
+- This is implemented in the built-in Goal extension. A separate extension cannot selectively park the private monitor timer while preserving Goal's own admission and recovery checks.
+
+### Expected merge conflict zones
+
+- MEDIUM: `monitor-continuation.ts` timer and wake-source transitions.
+- LOW: Goal command registration, status UI, session documentation and the reducer classification in `scripts/realm-census.json`.
+
+## 2026-12-18 - Report a queue wake only for admitted work (senpi#3900)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/index.ts` waits for the host decision when a verdict depends on a retry or queued input. It publishes once for that end.
+- `packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness-report.ts` considers a queue wake only for input that can run. `packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness.ts` identifies a required compaction that blocked the input.
+
+### Why
+
+- This supersedes the retained-input rule from #3903 while keeping its stop precedence. `packages/coding-agent/src/core/extensions/builtin/goal/index.ts` reported before the host decided. `packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness-report.ts` counted retained input as a wake and `packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness.ts` lacked a hold for rejected compaction.
+
+### Why an extension could not handle it
+
+- The builtin in `packages/coding-agent/src/core/extensions/builtin/goal/index.ts` owns publication. It needs the host result for the shared collector in `packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness-report.ts` and the verdict in `packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness.ts`. A second extension cannot retract a false report.
+
+### Expected merge conflict zones
+
+- Keep the start and settlement handlers in `packages/coding-agent/src/core/extensions/builtin/goal/index.ts` paired with the original end. Preserve independent child wakes in `packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness-report.ts` and stop precedence in `packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness.ts`.
+
+## 2026-12-18 - Preserve the goal across a host stop between turns (senpi#8978)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/index.ts` skips the user interruption handler on system aborts.
+
+### Why
+
+- A host stopping during manual compaction could persist a false user interruption and block the goal.
+
+### Why an extension could not handle it
+
+- The goal builtin owns the durable transition to blocked.
+
+### Expected merge conflict zones
+
+- LOW in the `session_abort` handler in `packages/coding-agent/src/core/extensions/builtin/goal/index.ts`.
+
 ## 2026-12-13 - Pause a goal waiting on an unanswered question (senpi#5160)
 
 ### What changed

@@ -62,9 +62,7 @@ function prepareVendoredPublishManifest(manifest) {
 // tarball are the unpublished client/protocol/machine-ops workspaces, vendored under `vendor/` by
 // prepare-senpi-bundled-workspaces.mjs. Platform binaries stay optional edges of the
 // packages that own them, which resolve the installing machine's native package.
-export function stagePublishManifest(repoRoot) {
-	const manifestPath = join(repoRoot, "packages/coding-agent/package.json");
-	const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+export function prepareSenpiPublishManifest(manifest) {
 	prepareVendoredPublishManifest(manifest);
 	for (const field of runtimeDependencyFields) {
 		for (const [name, spec] of Object.entries(manifest[field] ?? {})) {
@@ -85,7 +83,12 @@ export function stagePublishManifest(repoRoot) {
 	}
 	delete manifest.bundleDependencies;
 	delete manifest.bundledDependencies;
-	rewriteOwnedRegistryAliases(manifest);
+	return rewriteOwnedRegistryAliases(manifest);
+}
+
+export function stagePublishManifest(repoRoot) {
+	const manifestPath = join(repoRoot, "packages/coding-agent/package.json");
+	const manifest = prepareSenpiPublishManifest(JSON.parse(readFileSync(manifestPath, "utf8")));
 	writeFileSync(manifestPath, `${JSON.stringify(manifest, null, "\t")}\n`);
 	return manifest;
 }

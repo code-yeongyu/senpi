@@ -8,7 +8,10 @@
 //
 //   git diff --no-renames --name-only <base> <head> | node scripts/ci-prompt-eq-scope.mjs select
 //
-// writes `cases=` (nothing selected), `cases=*` (every case) or `cases=E27` to GITHUB_OUTPUT.
+// writes `cases=` (nothing selected), `cases=*` (every case) or `cases=E27` to GITHUB_OUTPUT, and beside it
+// `coding_agent=true` when the pull request changes a path under packages/coding-agent: such a pull request runs the
+// coding-agent shards and the workspace tests on its own CI instead of leaving them to the main run (senpi#9070, where
+// a new get_protocol_info capability merged green with its list test unchanged and turned main red).
 
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -39,6 +42,16 @@ export const PROMPT_EQ_SOURCES = [
 	{ prefix: "packages/coding-agent/src/core/extensions/builtin/websearch/", cases: ALL_EQ_CASES },
 ];
 
+/**
+ * Bundled skills: every system prompt lists each one with its SKILL.md frontmatter name and description, so every
+ * golden captures them (senpi#9283, where a reworded bun skill description merged with no EQ run and failed 24 of 26
+ * cases on main). The rest of a skill's files reach no prompt.
+ */
+export const PROMPT_EQ_SKILL_FILES = [
+	"packages/coding-agent/src/core/extensions/builtin/imagegen/skill/SKILL.md",
+	"packages/senpi-codemode/src/skill/bun/SKILL.md",
+];
+
 const PROMPT_SOURCE_FILE = /\.(?:ts|mts|js|mjs)$/;
 const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]s$/;
 
@@ -49,6 +62,7 @@ const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]s$/;
 export function selectPromptEqCases(paths) {
 	const selected = new Set();
 	for (const path of paths) {
+		if (PROMPT_EQ_SKILL_FILES.includes(path)) return ALL_EQ_CASES;
 		if (!PROMPT_SOURCE_FILE.test(path) || TEST_FILE.test(path)) continue;
 		for (const { prefix, cases } of PROMPT_EQ_SOURCES) {
 			if (!path.startsWith(prefix)) continue;
@@ -59,16 +73,29 @@ export function selectPromptEqCases(paths) {
 	return [...selected].sort().join(",");
 }
 
+/** The coding-agent package: a pull request that changes anything under it runs the coding-agent shards (senpi#9070). */
+const CODING_AGENT_PREFIX = "packages/coding-agent/";
+
+/**
+ * @param {readonly string[]} paths  repo-relative paths a pull request changes
+ * @returns {boolean}  whether any of them is in the coding-agent package
+ */
+export function touchesCodingAgent(paths) {
+	return paths.some((path) => path.startsWith(CODING_AGENT_PREFIX));
+}
+
 function main(argv) {
 	const [command] = argv;
 	if (command !== "select") throw new Error(`unknown command: ${command}`);
-	const paths = readFileSync(0, "utf8")
-		.split("\n")
-		.map((line) => line.trim())
-		.filter(Boolean);
+	// Git's -z format preserves tabs, newlines and non-ASCII paths. Keep newline input for the standalone CLI.
+	const input = readFileSync(0, "utf8");
+	const paths = input.split(input.includes("\0") ? "\0" : "\n").filter(Boolean);
+	const fullCi = paths.some((path) => path.startsWith(".github/workflows/") || /^scripts\/ci-[^/]*-scope\.mjs$/.test(path));
 	const cases = selectPromptEqCases(paths);
 	console.log(`prompt EQ cases: ${cases === "" ? "none" : cases} (${paths.length} changed paths)`);
-	if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `cases=${cases}\n`);
+	const codingAgent = touchesCodingAgent(paths);
+	console.log(`diff scope: full_ci=${fullCi} coding_agent=${codingAgent}`);
+	if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `cases=${cases}\ncoding_agent=${codingAgent}\nfull_ci=${fullCi}\n`);
 	return 0;
 }
 

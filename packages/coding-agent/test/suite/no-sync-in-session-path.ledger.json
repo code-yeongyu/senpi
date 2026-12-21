@@ -242,13 +242,6 @@
 			"note": "trust store JSON (KB-scale)"
 		},
 		{
-			"file": "src/core/trust-manager.ts",
-			"api": "writeFileSync",
-			"symbol": "writeTrustFile",
-			"count": 1,
-			"note": "trust store JSON (KB-scale)"
-		},
-		{
 			"file": "src/modes/interactive/theme/theme.ts",
 			"api": "fs.readFileSync",
 			"symbol": "getBuiltinThemes",

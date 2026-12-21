@@ -1,3 +1,151 @@
+## 2026-12-20 - Accept native completion after confirmed delivery (#9080)
+
+### What changed
+
+- `packages/agent/src/empty-assistant-recovery.ts` accepts an empty Anthropic `end_turn` immediately after a successful `send_message` result with a completed send receipt.
+
+### Why
+
+- Retrying a turn whose answer was already delivered could produce a false empty-response error. A pending receipt does not confirm delivery.
+
+### Why an extension could not handle it
+
+- The agent retries inside the stream wrapper before subscribers see the terminal event.
+
+### Expected merge conflict zones
+
+- The empty-stop predicate and per-request policy in `packages/agent/src/empty-assistant-recovery.ts`.
+
+## 2026-12-21 - Complete Windows bundled shell resolution in the Node harness (senpi#9271)
+
+### What changed
+
+- `packages/agent/src/harness/env/shell-config.ts` and `packages/agent/src/harness/env/windows-bash.ts` now resolve the verified bundled shell with deterministic precedence and diagnostics.
+
+### Why
+
+- Node harness callers need the bundled shell fallback to behave consistently with the bash tool.
+
+### Why an extension could not handle it
+
+- Shell selection occurs inside the Node execution environment before extension code can run.
+
+### Expected merge conflict zones
+
+- LOW: Windows shell resolution in `harness/env/shell-config.ts` and `harness/env/windows-bash.ts`.
+
+## 2026-12-21 - Resolve Windows bundled shells in the Node harness (senpi#9105)
+
+### What changed
+
+- `packages/agent/src/harness/env/shell-config.ts` now honors `SENPI_WINDOWS_SHELL=bundled`, resolves the verified bundled shell after Git Bash and PATH, and reports searched paths when resolution fails.
+
+### Why
+
+- Node harness callers need the same deterministic Windows shell precedence as the bash tool.
+
+### Why an extension could not handle it
+
+- Shell selection occurs inside the Node execution environment before extensions run.
+
+### Expected merge conflict zones
+
+- LOW: Windows shell resolution in `harness/env/shell-config.ts`.
+
+## 2026-12-20 - Isolate Node shell selection and share Windows discovery (senpi#9098)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts` checks the host, manifest and pinned executable sizes before an optional start probe. `packages/agent/src/node.ts` exports the helpers.
+- `packages/agent/src/harness/env/nodejs.ts` delegates shell selection to `packages/agent/src/harness/env/shell-config.ts` without activating the bundled shell.
+
+### Why
+
+- Share Windows discovery while preserving the harness error shape and WSL stdin transport.
+
+### Why an extension could not handle it
+
+- The Node execution environment selects a shell below the extension layer.
+
+### Expected merge conflict zones
+
+- LOW: Node exports and harness shell lookup.
+
+## 2026-12-17 - Persistent selection (#8840)
+### What changed
+- `packages/agent/src/types.ts` accepts persistent thinking.
+### Why
+The agent carries the selection into streaming.
+### Why an extension could not handle it
+The agent owns the public union.
+### Expected merge conflict zones
+ThinkingLevel.
+
+## 2026-12-17 - Tool media (#8834)
+### What changed
+- `packages/agent/src/types.ts`, `packages/agent/src/execution/remote-protocol.ts` and `packages/agent/src/harness/compaction/utils.ts` use the shared input union.
+### Why
+- Results must survive execution before reaching a provider.
+### Why an extension could not handle it
+- The core owns execution types.
+### Expected merge conflict zones
+- Result and summary contracts.
+
+## 2026-12-16 - Re-land: a run its abort cannot end can be force-settled (senpi#8804)
+
+### What changed
+
+- `packages/agent/src/agent.ts`: re-lands #8808 after its revert in #8809. `Agent.abandonRun(reason)` terminalizes the active run when its abort could not end it: it aborts the run, releases its held listeners, emits the aborted terminal events under a fresh run context and frees the agent. Loop events reach listeners through `emitRunEvent`, which drops events from a run that is no longer active. `runWithLifecycle` no longer drains, fails or finishes a run that was already abandoned.
+
+### Why
+
+- A run blocked in work that ignores its abort signal (a hung next-turn preparation, an in-turn step waiting on a background child) never settled, so the agent stayed busy and every later input queued behind it.
+
+### Why an extension could not handle it
+
+- Run lifecycle and listener dispatch are owned by the agent core.
+
+### Expected merge conflict zones
+
+- MEDIUM: `runWithLifecycle`, the executor callbacks of `runPromptMessages`, `runQueuedMessages`, `runContinuation` and `runQueuedMessagesAfterAgentEnd`, and `abandonRun` / `emitRunEvent` in `agent.ts`.
+
+## 2026-12-16 - Revert force-settle of unsettled runs (senpi#8804)
+
+### What changed
+
+- `packages/agent/src/agent.ts` returns to its pre-#8808/#6320 state.
+- Reverted senpi#8808 (deadline-stop force-settle, compaction rerun, stopped TUI state); #8804 is reopened to reland with asynchronous deadline paths.
+
+### Why
+
+- Main CI run 49751874904 failed its RPC session-path sync guards (no-sync-in-session-path, no-sync-callers-in-session-path) and lint:ratchet; making the new paths asynchronous is a redesign, so the change was reverted to unblock the release.
+
+### Why an extension could not handle it
+
+- This reverts core code that has no extension hook.
+
+### Expected merge conflict zones
+
+- `packages/agent/src/agent.ts` run settle path.
+
+## 2026-12-16 - A run its abort cannot end can be force-settled (senpi#8804)
+
+### What changed
+
+- `packages/agent/src/agent.ts`: `Agent.abandonRun(reason)` terminalizes the active run when its abort could not end it. It aborts the run, releases its held listeners, emits the aborted terminal events (`message_start`/`message_end`/`turn_end`/`agent_end`) under a fresh run context, and frees the agent. Loop events now reach listeners through `emitRunEvent`, which drops any event whose run is no longer the active one, so a late event from the abandoned loop is discarded. `runWithLifecycle` no longer drains, fails or finishes a run that was already abandoned.
+
+### Why
+
+- A run blocked in work that ignores its abort signal (a hung next-turn preparation, an in-turn step waiting on a background child) never settled, so the agent stayed busy forever and every later input queued behind it.
+
+### Why an extension could not handle it
+
+- Run lifecycle and listener dispatch are owned by the agent core.
+
+### Expected merge conflict zones
+
+- MEDIUM: `runWithLifecycle`, the executor callbacks of `runPromptMessages`, `runQueuedMessages`, `runContinuation` and `runQueuedMessagesAfterAgentEnd`, and the new `abandonRun` / `emitRunEvent` in `agent.ts`.
+
 ## 2026-12-15 - A fenced walk leaves its record resumable for the current owner's re-issue (senpi#8431)
 
 ### What changed

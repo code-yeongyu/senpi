@@ -287,6 +287,7 @@ export async function dispose(host: RouterContext): Promise<void> {
 			const claim = tryClaimClose(host, sessionId, { drainAttachments: true });
 			if (!claim) return;
 			if (claim.finalizer) {
+				if (entry) entry.closeCause = { kind: "host_shutdown" };
 				await abortForHostShutdownWithin(sessionId, entry);
 				if (entry !== undefined && parkedPath !== undefined)
 					await recordRetainedSession(host, entry, parkedPath, false, true).catch((cause: unknown) => {

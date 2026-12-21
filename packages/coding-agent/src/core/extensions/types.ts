@@ -42,6 +42,7 @@ import type {
 	FreeformToolFormat,
 	ImageApi,
 	ImageContent,
+	InputContent,
 	JsonValue,
 	Message,
 	Model,
@@ -133,6 +134,7 @@ import type { RpcRemoteSource } from "./builtin/terminal/rpc-remote-source.ts";
 import type { McpServerRegistry } from "./mcp-server-registry.ts";
 import type { ReportedToolResult, ReportedToolResultOutcome } from "./reported-tool-result.ts";
 import type { PermissionPresetName } from "./builtin/permission-system/types.ts";
+import type { EvalBinding, EvalBindingInfo, EvalBindingRegistry, EvalBindingScope } from "./eval-bindings.ts";
 import type { EvalHandleHost } from "./eval-handle-host.ts";
 import type { ExtensionKernelTools } from "./kernel-tools-context.ts";
 import type {
@@ -949,7 +951,8 @@ export type PromptCachePrefixResult =
 /** Request-local transformations shared by normal and compaction provider calls. */
 export interface ProviderRequestPreparation {
 	messages: AgentMessage[];
-	transformPayload(payload: unknown): Promise<unknown>;
+	/** `model` is the request's model, so a `before_provider_request` policy can judge an auxiliary call too. */
+	transformPayload(payload: unknown, model?: Model<Api>): Promise<unknown>;
 	transformHeaders(headers: ProviderHeaders): Promise<ProviderHeaders>;
 }
 
@@ -1789,9 +1792,14 @@ export interface SessionShutdownEvent {
 	signal?: AbortSignal;
 }
 
-/** Fired when the user aborts the session outside an active agent run (retry backoff, compaction, or queued continuation), stopping in-flight work without an agent_end that carries abortSource. Extensions that track run-progress state (e.g. goal) use this to mark their state as user-interrupted. */
+export type HostShutdownCause = { readonly kind: "host_shutdown" };
+
+/** An abort outside a running turn, such as during compaction or with queued input. */
 export interface SessionAbortEvent {
 	type: "session_abort";
+	/** Absent for a user abort. */
+	abortSource?: "system";
+	abortCause?: HostShutdownCause;
 }
 
 /**
@@ -1952,7 +1960,10 @@ export interface ContextWithSystemEvent {
 	messages: AgentMessage[];
 }
 
-/** Fired before a provider request is sent. Can replace the payload. */
+/**
+ * Fired before a provider request is sent. Can replace the payload, or refuse the request by throwing a
+ * `ProviderRequestRefusedError`: the request is not sent and the call fails with that error.
+ */
 export interface BeforeProviderRequestEvent {
 	type: "before_provider_request";
 	payload: unknown;
@@ -2106,6 +2117,11 @@ export interface AgentEndEvent {
 	aborted?: boolean;
 	/** Whether the session will automatically retry or fall back after this end event. */
 	willRetry?: boolean;
+	/**
+	 * Filled on this local event before the next agent_start or agent_settled. A queued turn can
+	 * start in this run or be reserved by an explicit keep. Retained input alone does neither.
+	 */
+	continuation?: "retry" | "queued" | "settled" | "required-compaction";
 	/** Present when the host can attribute the abort to a user action or internal operation. */
 	abortSource?: "user" | "system" | "provider";
 	/**
@@ -2189,6 +2205,25 @@ export interface AgentSettledEvent {
 	 * It is absent only when no reset was collected. Outage-only exhaustion keeps provider recovery.
 	 */
 	fallbackExhausted?: { resumeAt?: number };
+}
+
+/**
+ * The run waits before it tries the provider again (senpi#8791): how long, which attempt, and whether the provider
+ * named a rate or usage limit (`rate_limit`) or another failure (`retry`). Never the provider's words.
+ */
+export interface AutoRetryStartEvent {
+	type: "auto_retry_start";
+	attempt: number;
+	maxAttempts: number;
+	delayMs: number;
+	kind: "rate_limit" | "retry";
+}
+
+/** The wait an `auto_retry_start` announced is over: the retry ran (`success`) or was given up. */
+export interface AutoRetryEndEvent {
+	type: "auto_retry_end";
+	success: boolean;
+	attempt: number;
 }
 
 export type UIPromptKind = "select" | "confirm" | "input" | "editor" | "custom" | "question";
@@ -2516,7 +2551,7 @@ interface ToolResultEventBase {
 	/** Set when another tool (for example a codemode script) issued this call. */
 	parentToolCallId?: string;
 	input: Record<string, unknown>;
-	content: (TextContent | ImageContent)[];
+	content: InputContent[];
 	/**
 	 * Machine-readable result for tools that declare an `outputSchema`. Handlers that redact
 	 * `content` should also replace this; replacing `content` alone drops it.
@@ -2665,6 +2700,8 @@ export type ExtensionEvent =
 	| AgentEndEvent
 	| AgentBeforeSettleEvent
 	| AgentSettledEvent
+	| AutoRetryStartEvent
+	| AutoRetryEndEvent
 	| SessionControlWakeEvent
 	| ExternalMessageAdmittedEvent
 	| UIPromptStartEvent
@@ -2732,7 +2769,7 @@ export type UserBashEventResult =
  * longer match. Return it along with `content` to keep it.
  */
 export interface ToolResultEventResult {
-	content?: (TextContent | ImageContent)[];
+	content?: InputContent[];
 	details?: unknown;
 	structuredContent?: JsonValue;
 	isError?: boolean;
@@ -3156,6 +3193,16 @@ export interface ExtensionAPI {
 	): () => void;
 	on(event: "agent_end", handler: ExtensionHandler<AgentEndEvent>, options?: HandlerRegistrationOptions): () => void;
 	on(
+		event: "auto_retry_start",
+		handler: ExtensionHandler<AutoRetryStartEvent>,
+		options?: HandlerRegistrationOptions,
+	): () => void;
+	on(
+		event: "auto_retry_end",
+		handler: ExtensionHandler<AutoRetryEndEvent>,
+		options?: HandlerRegistrationOptions,
+	): () => void;
+	on(
 		event: "agent_before_settle",
 		handler: ExtensionHandler<AgentBeforeSettleEvent, AgentBeforeSettleEventResult>,
 		options?: HandlerRegistrationOptions,
@@ -3280,6 +3327,13 @@ export interface ExtensionAPI {
 	// =========================================================================
 	// Tool Registration
 	// =========================================================================
+
+	/** Register one standalone kernel global during factory load, without publishing a tool. */
+	registerEvalBinding(binding: EvalBinding): void;
+	/** Bootstrap metadata only; dispatch callbacks never enter the kernel. */
+	getEvalBindings(): readonly EvalBindingInfo[];
+	/** Host bridge only: supply a live, host-validated cell scope. */
+	dispatchEvalBinding(name: string, input: JsonValue, scope: EvalBindingScope): Promise<JsonValue | ImageContent>;
 
 	/** Register a tool that the LLM can call. */
 	registerTool<TParams extends TSchema = TSchema, TDetails = unknown, TState = any>(
@@ -3525,7 +3579,9 @@ export interface ExtensionAPI {
 
 	/**
 	 * Execute an active tool through the same validation, tool_call, permission, and
-	 * tool_result pipeline used by model-dispatched tool calls.
+	 * tool_result pipeline used by model-dispatched tool calls. The run is ephemeral:
+	 * the result goes only to the caller; no toolCall/toolResult entry is appended to
+	 * the session and no transcript row is rendered, so it is absent on resume (senpi#1565).
 	 */
 	executeTool<TDetails = unknown>(
 		toolName: string,
@@ -3850,7 +3906,7 @@ interface ProviderModelConfigBase {
 	/** API endpoint URL override for this model. */
 	baseUrl?: string;
 	/** Supported input types (`"video"` only for chat models that declare it). */
-	input: ("text" | "image" | "video")[];
+	input: Model<Api>["input"];
 	/** Provider input limits and cache-safe image preprocessing metadata. */
 	inputLimits?: AnyModel["inputLimits"];
 	/** Per-million-token cost rates and optional request-wide input pricing tiers. */
@@ -4174,6 +4230,7 @@ export interface ExtensionRuntimeState {
 	pendingVirtualModelRegistrations: Array<{ definition: VirtualModelDefinition; extensionPath: string }>;
 	/** Servers registered with `pi.registerMcpServer()`. */
 	mcpServers: McpServerRegistry;
+	evalBindings: EvalBindingRegistry;
 	/** Create an extension context. Throws before the runner binds. */
 	createContext: () => ExtensionContext;
 	/** Throws when this extension instance is stale after runtime replacement. */
@@ -4409,6 +4466,7 @@ export interface Extension {
 	/** Only tool hooks with explicit name declarations have entries. */
 	handlerTools?: WeakMap<HandlerFn, ReadonlySet<string>>;
 	tools: Map<string, RegisteredTool>;
+	evalBindings?: Map<string, EvalBinding>;
 	/** Optional for compatibility with extension records created before child modules. */
 	childModules?: Map<string, RegisteredChildModule>;
 	/** Optional for compatibility with extension records created before this additive registry. */

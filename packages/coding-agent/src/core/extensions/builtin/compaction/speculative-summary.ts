@@ -295,13 +295,15 @@ export async function generateSummaryMessage(options: {
 		const headers = providerRequest
 			? await providerRequest.transformHeaders(options.auth.headers ?? {})
 			: options.auth.headers;
+		const sessionId = options.context.sessionManager?.getSessionId();
 		const responseStream = summarizationStream(options.context, model, requestContext, {
+			...(sessionId !== undefined ? { sessionId } : {}),
 			apiKey: options.auth.apiKey,
 			headers,
 			extraBody: options.auth.extraBody,
 			onPayload: async (payload, model) => {
 				const sanitized = model.api === "anthropic-messages" ? sanitizeAnthropicPayload(payload) : payload;
-				return providerRequest ? await providerRequest.transformPayload(sanitized) : sanitized;
+				return providerRequest ? await providerRequest.transformPayload(sanitized, model) : sanitized;
 			},
 			maxTokens,
 			...summaryThinkingOptions(model, maxTokens),

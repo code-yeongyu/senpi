@@ -742,6 +742,13 @@ pi.on("session_tree", async (event, ctx) => {
 });
 ```
 
+#### session_abort
+
+An interruption between turns, such as cancelling manual compaction or queued work, can fire `session_abort`.
+A user abort has no `abortSource`. When the RPC host stops, the event carries `abortSource: "system"` and
+`abortCause: { kind: "host_shutdown" }`. Check the source before marking work as interrupted by the user.
+An idle session with no work emits no abort. A running turn reports its interruption through `agent_end`.
+
 #### session_shutdown
 
 Fired before a started session runtime is torn down. Use this to clean up resources opened from `session_start` or other session-scoped hooks.
@@ -1129,6 +1136,18 @@ pi.on("before_provider_request", (event, ctx) => {
 
 This is mainly useful for debugging provider serialization and cache behavior.
 
+`event.model` is the model the request goes to. The event fires for the session's own turns and fallback, core compaction and branch summaries, probe-back, title generation, and the auxiliary calls made through `ctx.prepareProviderRequest` (extension compaction, cache keepalive, `look_at`, `/btw`, job-widget authoring, codemode `completion()`). The Claude subscription and Devin lanes, which do not send an HTTP payload, fire it with a read-only view of the request. Image generation does not fire it yet. An extension that relies on refusal checks that the package root exports `PROVIDER_REQUEST_REFUSAL_CAPABILITY` when it registers, and refuses to start its policy without it: an older engine reports a refusal and sends the request. A handler that must hold every provider call to a policy can refuse one by throwing a `ProviderRequestRefusedError`: the request is not sent and the call fails with that error. Any other throw is reported as an extension error and the request is sent as if the handler had returned nothing.
+
+```typescript
+import { ProviderRequestRefusedError } from "@code-yeongyu/senpi";
+
+pi.on("before_provider_request", (event) => {
+  if (event.model?.provider === "blocked-provider") {
+    throw new ProviderRequestRefusedError("blocked-provider is not allowed here");
+  }
+});
+```
+
 `before_provider_request`, `provider_stream_event` and `after_provider_response` handlers can declare the providers whose requests or streams they read or change:
 
 ```typescript
@@ -1502,7 +1521,7 @@ An opened session keeps entry bodies (message text, tool results, summaries) in 
 | `buildContextEntries(options?)` | `Promise<SessionEntry[]>` | Active branch entries with compaction applied |
 | `buildSessionContext(options?)` | `Promise<SessionContext>` | Messages, thinking level and model of the leaf |
 | `buildSessionProjection(options?)` | `Promise<SessionProjection>` | |
-| `reduceHistory(reducer, options?)` | `Promise<S>` | Fold every entry without holding the history; see below |
+| `reduceHistory(reducer, { branch?, signal? })` | `Promise<S>` | Fold all entries in append order or one path from the root |
 | `entries({ branch?, signal? })` | `AsyncIterableIterator<SessionEntry>` | Streams one entry's bodies at a time: the whole history, or root to `branch` |
 | `getEntryCount()` | `number` | Synchronous; reads no body |
 | `getUsageTotals()` | `UsageTotals` | Synchronous; reads no body |
@@ -1522,6 +1541,8 @@ A handler that runs every turn and needs only the latest or the since-last of so
 const latestNote = { initial: () => undefined, add: (latest, entry) => (entry.type === "custom" && entry.customType === "note" ? entry : latest) };
 const note = await ctx.sessionManager.reduceHistory(latestNote);
 ```
+
+Pass `{ branch: entryId }` to fold only the path from the root to that entry, including its ancestors before the latest compaction. The path matches `entries({ branch: entryId })`. An unknown id yields the initial state. A branch read can walk the path again and leaves the append-order memo untouched.
 
 #### Migrating from synchronous reads
 
@@ -2155,6 +2176,12 @@ Use `promptSnippet` to opt a custom tool into a one-line entry in `Available too
 **Important:** `promptGuidelines` bullets are appended flat to the `Guidelines` section with no tool name prefix. Each guideline must name the tool it refers to — avoid "Use this tool when..." because the LLM cannot tell which tool "this" means. Write "Use my_tool when..." instead.
 
 Use `kernelPrelude` to give the `eval` kernels globals that call your tool while it is active. It takes `javascript` and `python` statements, one `documentation` line for the eval prompt's helper list, and the `exports` those statements define. Each snippet runs before a cell only when one of its exports is missing, and a deactivated tool's exports are removed before the next cell. Exports must not shadow built-in kernel helpers such as `display` or `tool`.
+
+For a standalone global, call `registerEvalBinding({ name, documentation, javascript, python, dispatch })` during extension load. Both snippets must define the same `name`. The host rejects duplicate names, reserved helpers, and collisions with extension tools or their declared exports. Unlike `kernelPrelude`, the binding lasts for the extension runtime and has no tool schema, search entry, or `executeTool` route.
+
+`getEvalBindings()` returns bootstrap metadata without callbacks. A trusted host adapter can call `dispatchEvalBinding(name, input, scope)` with JSON input and an `EvalBindingScope` from the live cell. The adapter owns cell, generation, turn and scope validation; never accept scope fields from cell arguments. The host checks session identity and combines the cell signal with runtime retirement. The callback receives `(input, scope)` and returns a promise of JSON or image content. Registration alone does not install a kernel-to-host transport.
+
+Use matching Senpi and `@code-yeongyu/senpi-codemode` releases. On older hosts, check that `registerEvalBinding`, `getEvalBindings`, and `dispatchEvalBinding` are functions before registering. If any is missing, leave the feature disabled. Never substitute a tool, even an eval-only tool. Codemode needs both listing and dispatch to advertise or install standalone globals. If your binding requires resource lifetimes, reject calls without `scope.lifecycle` before acquiring resources; `scope.signal` covers only the current call.
 
 Use `permissionParser` to classify your tool's calls for the permission system. It receives the call input and the working directory and returns requests (`permission`, `patterns`, `always`), so a rule like `my_tool:read=allow` can grant one tier while another stays gated. Without it, every call is one request named after the tool. A built-in parser for the same tool name always wins.
 
@@ -3683,7 +3710,7 @@ A tool can run other tools with `ctx.executeTool(name, args, { signal, onUpdate 
 
 A tool that already did the work itself can still run the `tool_result` handlers for it with `ctx.reportToolResult({ toolName, input, content, details?, isError? })`. No tool runs and no `tool_call` handler is asked; the event carries `parentToolCallId` and an id of the form `<calling id>/reported-<n>`. It resolves to `{ toolCallId, result, failures }`: `result` is what the handlers changed (undefined when none changed anything), and `failures` lists the handlers that threw, timed out or were interrupted, which never rejects the call. Code mode uses it for the files an `eval` cell wrote without calling `write` or `edit`.
 
-`ctx.issuedByModel` says whether the model issued the running call, either through the agent loop or through a provider's exec channel (Cursor), so its result joins the transcript. On a hand (brain/hand split), a call the brain's agent loop dispatched counts too. It is `false` for a call made through `ctx.executeTool()` or `pi.executeTool()`.
+`ctx.issuedByModel` says whether the model issued the running call, either through the agent loop or through a provider's exec channel (Cursor), so its result joins the transcript. On a hand (brain/hand split), a call the brain's agent loop dispatched counts too. It is `false` for a call made through `ctx.executeTool()` or `pi.executeTool()`. A `pi.executeTool()` run is ephemeral: it goes through validation and the `tool_call` and `tool_result` handlers, but its result reaches only the caller; no `toolCall`/`toolResult` entry is appended to the session, nothing is rendered in the transcript, and it is absent on resume.
 
 `ctx.promptSurface` is the prompt surface (`"terminal"`, `"app"` or `"chat"`) of the session the running call belongs to, which says what that session's host does with a result. On a hand it is the brain session's, sent with the call. It is absent when the runtime knows none.
 

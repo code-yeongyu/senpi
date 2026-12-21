@@ -1,3 +1,122 @@
+## 2026-12-21 - Bound Responses function-call prefix parsing (senpi#9147)
+
+### What changed
+
+- `packages/ai/src/utils/json-parse.ts`: add a narrow incremental accumulator that preserves partial-json semantics and falls back to the existing parser for unsupported syntax.
+
+### Why
+
+- The shared Responses adapter repeatedly parsed growing argument strings for each streamed fragment.
+
+### Why an extension could not handle it
+
+- The parser is a provider-neutral runtime helper called from the built-in Responses implementation.
+
+### Expected merge conflict zones
+
+- LOW: streaming JSON helper exports and partial parsing behavior.
+
+## 2026-12-20 - Memoize unchanged tool declaration reconciliation (senpi#9151)
+
+### What changed
+
+- `packages/ai/src/utils/transcript.ts`: reuse one model-visible declaration fingerprint per tool during a reconciliation checkpoint instead of repeating JSON normalization in both comparison directions.
+- `packages/ai/test/system-message-replay.test.ts`: add work-count and constrained-sampling regression coverage.
+
+### Why
+
+- Agent turns repeatedly compared unchanged tool declarations, performing redundant serialization and parsing work before each provider request.
+
+### Why an extension could not handle it
+
+- Tool-state reconciliation runs inside the core transcript utility before provider adapters and extensions receive the request.
+
+### Expected merge conflict zones
+
+- LOW: declaration comparison helpers and system-message replay tests.
+
+## 2026-12-20 - Retry transient provider-busy API errors (senpi#9062)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts`: classify temporarily-busy provider `api_error` responses as bounded retryable failures while preserving quota and billing refusals as terminal.
+
+### Why
+
+- Anthropic-compatible providers can return a transient 503 `api_error` with “Service is temporarily busy”; treating it as unknown ended the turn without invoking the existing retry policy.
+
+### Why an extension could not handle it
+
+- Error classification is performed by the shared AI retry helper before provider-specific extensions or session fallback logic run.
+
+### Expected merge conflict zones
+
+- LOW: retry classification patterns and their focused tests.
+
+## 2026-12-19 - Honor native XHIGH on unversioned Google models (senpi#9025)
+
+### What changed
+
+- `packages/ai/src/utils/google-thinking-level.ts` recognizes an explicit native XHIGH mapping on unversioned models. Numbered budget models still use token limits.
+
+### Why
+
+- The catalog added an unversioned model that accepts discrete levels. The generation check alone selected a dynamic token budget even for an explicit XHIGH request.
+
+### Why an extension could not handle it
+
+- The shared selector chooses the request field inside both built-in adapters after the requested level is resolved.
+
+### Expected merge conflict zones
+
+- LOW: the wire-format predicate in `usesGoogleThinkingLevel`.
+
+## 2026-12-18 - Anthropic unified-status rejected is a usage limit (senpi#8792)
+
+### What changed
+
+- `packages/ai/src/utils/provider-diagnostic-sources.ts`: `anthropicProviderDiagnosticFromError` classifies a 429 with `anthropic-ratelimit-unified-status: rejected` as `quota` (the usage-limit token) and adds a future `anthropic-ratelimit-unified-reset` to `resetsAt`.
+
+### Why
+
+- That 429 is the subscription usage limit; classifying it `rate_limit` retried the same account into the limit, and its reset was never carried as a structured fact.
+
+### Why an extension could not handle it
+
+- The adapter mints the provider diagnostic from the transport error before anything else sees it.
+
+### Expected merge conflict zones
+
+- LOW: the header block of `anthropicProviderDiagnosticFromError`.
+
+## 2026-12-18 - The proxy's "unknown provider for model" marks poolEmpty (senpi#8865)
+
+### What changed
+
+- `packages/ai/src/utils/provider-error.ts`: `sanitizeProviderErrorMessage` adds `poolEmpty: true` to the `model_config` cause when the raw body says `unknown provider for model`. Every other model configuration wording keeps the plain cause.
+
+### Why
+
+- That wording is CLIProxyAPI's empty-pool answer, which clears on its own within seconds; other wordings mean the route really does not serve the model (omo#17080).
+
+### Why an extension could not handle it
+
+- Classification happens on the raw body, which only this choke point sees before redaction.
+
+### Expected merge conflict zones
+
+- LOW: the `errorCause` assignment in `sanitizeProviderErrorMessage`.
+
+## 2026-12-17 - Media estimates (#8834)
+### What changed
+- `packages/ai/src/utils/estimate.ts` counts media and `packages/ai/src/utils/text.ts` projects input for image-only adapters.
+### Why
+- Binary payloads are not prompt text.
+### Why an extension could not handle it
+- Providers share these helpers.
+### Expected merge conflict zones
+- Content unions.
+
 ## 2026-12-15 - Share the replay header grammar with quotation checks (senpi#8682)
 
 ### What changed

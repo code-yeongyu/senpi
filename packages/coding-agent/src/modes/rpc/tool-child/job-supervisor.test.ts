@@ -46,7 +46,10 @@ function rig() {
 	const rejected: Array<{ jobId: string; code: unknown }> = [];
 	const track = (jobId: string, extra: { backstopMs?: number; signal?: AbortSignal } = {}) =>
 		supervisor.track(jobId, {
-			reject: (error) => rejected.push({ jobId, code: Reflect.get(error, "code") }),
+			reject: (error) => {
+				supervisor.settle(jobId);
+				rejected.push({ jobId, code: Reflect.get(error, "code") });
+			},
 			backstopMs: extra.backstopMs,
 			userText: "The search took too long and was stopped.",
 			...(extra.signal === undefined ? {} : { signal: extra.signal }),
@@ -105,6 +108,35 @@ describe("JobSupervisor", () => {
 		expect(rejected).toEqual([{ jobId: "j1", code: "tool_child_deadline" }]);
 		expect(events.filter((event) => event.includes("cancel"))).toEqual(["120000:cancel:j1"]);
 		supervisor.end();
+	});
+
+	// senpi#9196: client.ts settles the caller synchronously, before the child answers the cancel.
+	it.each([
+		{ event: "ack", after: 0, signals: [] },
+		{ event: "shutdown", after: 0, signals: [] },
+		{ event: "ack", after: 6_000, signals: ["5100:SIGTERM"] },
+		{ event: "no ack", after: 0, signals: ["5100:SIGTERM", "7100:SIGKILL"] },
+	])("handles $event at +$after ms after the deadline rejects the caller", ({ event, after, signals }) => {
+		const { clock, events, rejected, track, supervisor } = rig();
+		track("j1", { backstopMs: 100 });
+		clock.advance(100);
+		expect(rejected).toEqual([{ jobId: "j1", code: "tool_child_deadline" }]);
+		clock.advance(after);
+		if (event === "ack") supervisor.cancelAcked("j1");
+		if (event === "shutdown") supervisor.end();
+		clock.advance(8_000);
+		expect(events).toEqual(["100:cancel:j1", ...signals]);
+		expect(rejected).toHaveLength(1);
+	});
+
+	it("keeps an unacknowledged abort on its original schedule across deadline rejection", () => {
+		const { clock, events, rejected, track } = rig();
+		const abort = new AbortController();
+		track("j1", { backstopMs: 100, signal: abort.signal });
+		abort.abort();
+		clock.advance(8_000);
+		expect(rejected).toEqual([{ jobId: "j1", code: "tool_child_deadline" }]);
+		expect(events).toEqual(["0:cancel:j1", "5000:SIGTERM", "7000:SIGKILL"]);
 	});
 
 	it("pings every 5 s while a job is pending and ends the child after three missed pongs", () => {

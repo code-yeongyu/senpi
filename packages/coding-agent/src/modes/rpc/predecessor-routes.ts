@@ -129,6 +129,9 @@ export class PredecessorRoutes {
 		const route = "sessionId" in command && command.sessionId ? this.table.byId.get(command.sessionId) : undefined;
 		const caller = this.host.writer.currentConnection();
 		if (!route || !caller) return undefined;
+		// The predecessor does not own this socket's attachment or dequeue-time grant.
+		if (command.type === "list_session_spawns")
+			return Promise.resolve(error(command.id, command.type, "session_spawns_unsupported"));
 		if (command.type === "set_client_info") {
 			const declared = declareSocketClient(this.host, command);
 			if (!declared.success) return Promise.resolve(declared);

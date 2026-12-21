@@ -36,7 +36,6 @@ class JobSupervisorError extends Error {
 interface TrackedJob {
 	readonly reject: (error: Error) => void;
 	readonly cancelTimers: Array<() => void>;
-	readonly ladderTimers: Array<() => void>;
 	laddered: boolean;
 }
 
@@ -44,6 +43,7 @@ export class JobSupervisor {
 	readonly #child: SupervisedChild;
 	readonly #timers: SupervisorTimers;
 	readonly #jobs = new Map<string, TrackedJob>();
+	readonly #ladders = new Map<string, Array<() => void>>();
 	readonly #liveness = new Liveness();
 	#nextPing = 0;
 	#stopPings: (() => void) | undefined;
@@ -64,11 +64,13 @@ export class JobSupervisor {
 			readonly signal?: AbortSignal;
 		},
 	): void {
-		const job: TrackedJob = { reject: options.reject, cancelTimers: [], ladderTimers: [], laddered: false };
+		const job: TrackedJob = { reject: options.reject, cancelTimers: [], laddered: false };
 		this.#jobs.set(jobId, job);
 		if (options.backstopMs !== undefined) {
 			job.cancelTimers.push(
 				this.#timers.set(() => {
+					// Rejection synchronously calls settle, but only the caller has finished, not the child.
+					this.#untrack(jobId, job);
 					job.reject(new JobSupervisorError("tool_child_deadline", options.userText));
 					this.#cancel(jobId, job);
 				}, options.backstopMs),
@@ -83,16 +85,22 @@ export class JobSupervisor {
 	settle(jobId: string): void {
 		const job = this.#jobs.get(jobId);
 		if (job === undefined) return;
+		this.#untrack(jobId, job);
+		this.cancelAcked(jobId);
+	}
+
+	#untrack(jobId: string, job: TrackedJob): void {
 		this.#jobs.delete(jobId);
-		for (const cancel of [...job.cancelTimers, ...job.ladderTimers]) cancel();
+		for (const cancel of job.cancelTimers) cancel();
 		if (this.#jobs.size === 0) this.#stopPinging();
 	}
 
 	/** The child acted on the cancel: the ladder stops; the job settles on its own, still under its backstop. */
 	cancelAcked(jobId: string): void {
-		const job = this.#jobs.get(jobId);
-		if (job === undefined) return;
-		for (const cancel of job.ladderTimers.splice(0)) cancel();
+		const timers = this.#ladders.get(jobId);
+		if (timers === undefined) return;
+		this.#ladders.delete(jobId);
+		for (const cancel of timers) cancel();
 	}
 
 	pongReceived(): void {
@@ -103,18 +111,22 @@ export class JobSupervisor {
 	end(): void {
 		this.#ended = true;
 		this.#stopPinging();
-		for (const job of this.#jobs.values()) for (const cancel of [...job.cancelTimers, ...job.ladderTimers]) cancel();
+		for (const job of this.#jobs.values()) for (const cancel of job.cancelTimers) cancel();
+		for (const jobId of this.#ladders.keys()) this.cancelAcked(jobId);
 		this.#jobs.clear();
 	}
 
 	#cancel(jobId: string, job: TrackedJob): void {
 		if (job.laddered || this.#ended) return;
 		job.laddered = true;
+		const timers = CANCEL_LADDER.map((rung) =>
+			this.#timers.set(() => {
+				if (rung.step === "kill") this.#ladders.delete(jobId);
+				this.#child.signal(rung.step === "term" ? "SIGTERM" : "SIGKILL");
+			}, rung.atMs),
+		);
+		this.#ladders.set(jobId, timers);
 		this.#child.sendCancel(jobId);
-		for (const rung of CANCEL_LADDER)
-			job.ladderTimers.push(
-				this.#timers.set(() => this.#child.signal(rung.step === "term" ? "SIGTERM" : "SIGKILL"), rung.atMs),
-			);
 	}
 
 	#ensurePinging(): void {

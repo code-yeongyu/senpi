@@ -2,7 +2,12 @@ import { Container, Spacer, type TUI } from "@earendil-works/pi-tui";
 import { isModelOnlyText } from "../../../core/tools/model-only-text.ts";
 import { GrokToolRow } from "../grok/tool-row.ts";
 import { createBoundedRenderSignature } from "./render-signature.ts";
-import { ToolExecutionAnimation, toolCardSpins, toolCardStrikes } from "./tool-execution-animation.ts";
+import {
+	streamsEditLikeArgs,
+	ToolExecutionAnimation,
+	toolCardSpins,
+	toolCardStrikes,
+} from "./tool-execution-animation.ts";
 import { serializedToolResultBytes, ToolExecutionRenderCache } from "./tool-execution-cache.ts";
 import { collapseFallbackResult } from "./tool-execution-fallback-preview.ts";
 import { ToolExecutionImages } from "./tool-execution-images.ts";
@@ -49,6 +54,7 @@ export class ToolExecutionComponent extends Container {
 			this.updateDisplay();
 			this.ui.requestRender();
 		},
+		drawsSpinnerFrame: () => this.drawsSpinnerFrame(),
 	});
 
 	constructor(
@@ -294,9 +300,21 @@ export class ToolExecutionComponent extends Container {
 		};
 	}
 
+	/**
+	 * An edit-like card spins while its arguments stream, but its frame is a render input only when the last build
+	 * read it; task and progress cards keep stepping, since their renderers may show elapsed time.
+	 */
+	private drawsSpinnerFrame(): boolean {
+		return (
+			this.renderer?.readSpinnerFrame !== false || !streamsEditLikeArgs(this.identity.toolName, this.argsComplete)
+		);
+	}
+
 	private createRenderSignature(): string {
+		const state = this.createRenderState();
 		return createBoundedRenderSignature({
-			...this.createRenderState(),
+			...state,
+			spinnerFrame: this.drawsSpinnerFrame() ? state.spinnerFrame : undefined,
 			imageWidthCells: this.imageWidthCells,
 			toolCallId: this.identity.toolCallId,
 			toolName: this.identity.toolName,

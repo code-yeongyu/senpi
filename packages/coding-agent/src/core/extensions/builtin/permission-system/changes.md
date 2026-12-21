@@ -1,5 +1,61 @@
 # Permission System Builtin Extension
 
+## 2026-12-18 - Resolve preset names without copying rule tables (senpi#8991)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/settings.ts` uses the individual project and global values for preset resolution. Keep validation order, CLI precedence and the untrusted project clamp intact.
+
+### Why
+
+- A state request needs the preset names even when the settings contain thousands of unrelated rules.
+
+### Why an extension could not handle it
+
+- The built-in permission extension owns preset validation and selection for RPC callers.
+
+### Expected merge conflict zones
+
+- Preset resolution in settings.ts and permission projection tests.
+
+## 2026-10-16 - Normalize domain-grant schemes and padded ports (senpi#3458)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/always-scope.ts`: the strict URL prefix accepts case-insensitive HTTP(S) schemes, and the port is normalized numerically before comparing it with the scheme's default. Non-default ports remain in the literal origin.
+- `packages/coding-agent/test/permission/tool-scope-allow-always.test.ts`: the existing origin-grant owner covers uppercase schemes, padded HTTP/HTTPS default ports and a padded non-default port, including permission matching in both directions.
+
+### Why
+
+An uppercase scheme offered no domain option, and a padded default port disagreed with WHATWG's empty default port. Both URLs identify the same origin as their normalized spellings.
+
+### Why an extension could not handle it
+
+`packages/coding-agent/src/core/extensions/builtin/permission-system/always-scope.ts` is the permission builtin's shared normalizer for offering and matching domain grants; an external extension cannot repair that decision.
+
+### Expected merge conflict zones
+
+`packages/coding-agent/src/core/extensions/builtin/permission-system/always-scope.ts`: the strict URL prefix and port normalization in `canonicalUrlOrigin`.
+
+## 2026-11-27 - Permission rules fail closed when a settings file does not load (senpi#6556, senpi#2624)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/settings-load-guard.ts` (new): `assertPermissionSettingsLoaded` drains the load errors of the permission system's own `SettingsManager` and throws one error per failed file, naming the scope, `path:line:column` (for a syntax error), the cause, that the file's permission rules (deny rules included) cannot be applied, and how to fix it (fix or move the file aside, then `/reload` or restart).
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/index.ts`: `loadPermissionRules` calls the guard before deriving rules. The throw lands in the existing setup-error path (#2617), so every tool call in that session is refused with `Permission setup failed: ...` until the file loads. Carried from #2953 (MoerAI), extended with the position and the fix instruction.
+
+### Why
+
+- `SettingsManager` reads a file that fails to parse as `{}` and only records the error. The permission system never read that error, so one typo turned off every rule in the file, deny rules included, while the session still looked normal (the CLI printed only a generic settings warning). Owner decision for #6556: fail closed, never warn-only.
+
+### Why an extension could not handle it
+
+- The permission system is the builtin that owns rule loading and tool admission; an extension cannot add rules or block tool calls ahead of it once it has derived an allow-all ruleset.
+
+### Expected merge conflict zones
+
+- LOW: `permission-system/index.ts` imports and the `loadPermissionRules` line just before `loadPermissionSettings(...)`.
+
 ## 2026-12-15 - A permission decision reuses its path walks and automount answers across fact rounds (senpi#8710)
 
 ### What changed

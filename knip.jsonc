@@ -5,7 +5,7 @@
   // These executables are supplied by the OS, a language toolchain, or a test that expects a missing command;
   // session-of-pid is a senpi subcommand a test runs as `bun <cli> session-of-pid`, which knip reads as a binary.
   "ignoreBinaries": [
-    "cc", "hdiutil", "julia", "mkfifo", "mount", "ollama", "openssl", "perl", "pgrep", "rg", "ruby", "script",
+    "cc", "hdiutil", "julia", "mkfifo", "mount", "ollama", "openssl", "perl", "pgrep", "python3.9", "rg", "ruby", "script",
     "senpi-deliberately-missing-probe-command", "session-of-pid", "systemd-run", "taskkill.exe", "tasklist", "trash", "vmmap", "where",
     "xclip",
   ],
@@ -333,7 +333,6 @@
       // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
       "packages/coding-agent/examples/extensions/input-transform.ts": ["default"],
       // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
-      "packages/coding-agent/examples/extensions/interactive-shell.ts": ["default"],
       // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
       "packages/coding-agent/examples/extensions/mac-system-theme.ts": ["default"],
       // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
@@ -565,8 +564,6 @@
       "packages/tui/src/terminal.ts": ["parseKeyboardProtocolNegotiationSequence"],
       // pre-existing at origin main aceb1cc1d9: unused exports canReceiveKeys, visibleWidth, __viewportRenderStats
       "packages/tui/src/tui.ts": ["__viewportRenderStats", "canReceiveKeys", "visibleWidth"],
-      // pre-existing at origin main aceb1cc1d9: unused exports cjkPunctuationRegex
-      "packages/tui/src/utils.ts": ["cjkPunctuationRegex"],
       // pre-existing at origin main aceb1cc1d9: unused export agent (run-by-path entry, newly export-checked)
       "scripts/agent-treeshake-smoke-entry.ts": ["agent"],
       // pre-existing at origin main aceb1cc1d9: unused export collectExternalPackages (run-by-path entry, newly export-checked)
@@ -593,10 +590,12 @@
       "scripts/qa/read-summary-parity.mjs": ["frozenReadFiles"],
     },
   },
+  "ignore": ["specs/tla/**"],
   "workspaces": {
     ".": {
       "project": ["scripts/**/*.{js,mjs,cjs,ts,mts}"],
       "entry": [
+        "scripts/ci/review-evidence.mjs",
         // Root scripts are run by path (package.json scripts, CI workflows, release docs).
         "scripts/*.{js,mjs,ts}",
         "scripts/qa/*.{mjs,ts}",
@@ -642,6 +641,7 @@
         "benchmark/session/allocation-profile.ts",
         "benchmark/session/loaded-footprint.ts",
         "scripts/generate-telemetry-docs.ts",
+        "scripts/pack-conformance-archive.ts",
       ],
       "includeEntryExports": true,
       "ignoreDependencies": [
@@ -756,8 +756,6 @@
         // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
         "src/core/extensions/jiti-loader.ts",
         // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
-        "src/core/extensions/jiti-static-loader.ts",
-        // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
         "src/core/extensions/virtual-modules.ts",
         // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
         "src/experimental/mini/server/entry.ts",
@@ -856,6 +854,8 @@
       "includeEntryExports": true,
     },
     "packages/tui": {
+      // test/kitty-overlay-history.ts drives a real Kitty window and captures pixels with ImageMagick.
+      "ignoreBinaries": ["import", "kitty", "xdotool"],
       // Benchmarks run by path (run-pr530-benchmarks.mjs, perf-trend-local.sh).
       // Run by path from package.json scripts or CI workflow `run:` lines (scripts/knip-entry-exports.test.mjs fails when one is missing).
       "entry": ["bench/*.ts", "native/win32/build.mjs", "test/tui-main-screen-mouse.test.ts", "test/setup-multiplexer-env.mjs"],

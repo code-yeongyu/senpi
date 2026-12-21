@@ -6,8 +6,8 @@
  * definition, so the tool's public shape is unchanged.
  */
 
-import { Box, Container, Spacer, Text } from "@earendil-works/pi-tui";
-import type { Theme } from "../../../modes/interactive/theme/theme.ts";
+import { Box, type Component, Container, Spacer, Text } from "@earendil-works/pi-tui";
+import { getActiveTheme, type Theme } from "../../../modes/interactive/theme/theme.ts";
 import type { ToolDefinition } from "../../extensions/types.ts";
 import { countDiffChanges, renderToolDiff } from "../diff-render.ts";
 import type { EditToolDetails } from "../edit.ts";
@@ -30,11 +30,18 @@ type EditToolResultLike = {
 	content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
 	details?: EditToolDetails;
 };
+/** The diff body keeps its text and wrapped lines across a rebuild that leaves the text unchanged. */
 type EditCallRenderComponent = Box & {
 	preview?: EditPreview;
 	previewArgsKey?: string;
 	previewPending?: boolean;
 	settledError?: boolean;
+	header: Text;
+	bodySpacer: Spacer;
+	body: Text;
+	bodyText: string;
+	/** What `bodyText` rendered from: the same diff, path, theme and active theme render to the same text. */
+	bodyInputs?: readonly [diff: string, filePath: string | undefined, theme: Theme, activeTheme: Theme | undefined];
 };
 function createEditCallRenderComponent(): EditCallRenderComponent {
 	return Object.assign(new Box(1, 1, (text: string) => text), {
@@ -42,6 +49,10 @@ function createEditCallRenderComponent(): EditCallRenderComponent {
 		previewArgsKey: undefined as string | undefined,
 		previewPending: false,
 		settledError: false,
+		header: new Text("", 0, 0),
+		bodySpacer: new Spacer(1),
+		body: new Text("", 0, 0),
+		bodyText: "",
 	});
 }
 function getEditCallRenderComponent(state: EditRenderState, lastComponent: unknown): EditCallRenderComponent {
@@ -131,6 +142,11 @@ function getEditHeaderBg(
 	}
 	return (text: string) => theme.bg("toolPendingBg", text);
 }
+function showChildren(component: Box, children: readonly Component[]): void {
+	if (children.length === component.children.length && children.every((c, i) => c === component.children[i])) return;
+	component.detachAll();
+	for (const child of children) component.addChild(child);
+}
 function buildEditCallComponent(
 	component: EditCallRenderComponent,
 	args: RenderableEditArgs | undefined,
@@ -138,33 +154,31 @@ function buildEditCallComponent(
 	cwd: string,
 ): EditCallRenderComponent {
 	component.setBgFn(getEditHeaderBg(component.preview, component.settledError, theme));
-	component.detachAll();
-	component.addChild(
-		new Text(
-			formatEditCall(
-				args,
-				theme,
-				cwd,
-				component.preview && !("error" in component.preview) ? component.preview.diff : undefined,
-			),
-			0,
-			0,
-		),
+	const preview = component.preview;
+	component.header.setText(
+		formatEditCall(args, theme, cwd, preview && !("error" in preview) ? preview.diff : undefined),
 	);
 
-	if (!component.preview) {
+	if (!preview) {
+		showChildren(component, [component.header]);
 		return component;
 	}
 
-	const body =
-		"error" in component.preview
-			? theme.fg("error", component.preview.error)
-			: renderToolDiff(component.preview.diff, {
-					filePath: str(args?.file_path ?? args?.path) ?? undefined,
-					theme,
-				});
-	component.addChild(new Spacer(1));
-	component.addChild(new Text(body, 0, 0));
+	let bodyText = component.bodyText;
+	if ("error" in preview) {
+		component.bodyInputs = undefined;
+		bodyText = theme.fg("error", preview.error);
+	} else {
+		const filePath = str(args?.file_path ?? args?.path) ?? undefined;
+		const inputs = [preview.diff, filePath, theme, getActiveTheme()] as const;
+		if (!inputs.every((input, index) => input === component.bodyInputs?.[index])) {
+			component.bodyInputs = inputs;
+			bodyText = renderToolDiff(preview.diff, { filePath, theme });
+		}
+	}
+	component.bodyText = bodyText;
+	component.body.setText(bodyText);
+	showChildren(component, [component.header, component.bodySpacer, component.body]);
 	return component;
 }
 function setEditPreview(

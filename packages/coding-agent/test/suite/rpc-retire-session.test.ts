@@ -6,7 +6,8 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import * as locks from "../../src/core/lock-owner.ts";
 import { readSessionRetirement } from "../../src/core/session-retirement.ts";
 import { getDefaultSessionDir } from "../../src/core/session-manager.ts";
 import type { RpcCommand } from "../../src/modes/rpc/rpc-types.ts";
@@ -67,6 +68,26 @@ describe("retire_session retires a file-only session by its durable id (oh-my-op
 		expect(await send(host, { type: "open_session", sessionPath: file, cwd: fixture.repoA })).toMatchObject({
 			errorCode: "session_retired",
 		});
+	});
+
+	it("reports only one first retirement when two requests overlap", async () => {
+		const fixture = await devices();
+		await using host = createInProcessRig(fixture.agentA);
+		writeSessionFile(getDefaultSessionDir(fixture.repoA, fixture.agentA), ID);
+		const command = { type: "retire_session", durableSessionId: ID };
+
+		// Let a second request finish just before the first takes the identity lock.
+		const { takeLock } = locks;
+		let winner: Record<string, unknown> | undefined;
+		using _pause = vi.spyOn(locks, "takeLock").mockImplementationOnce(async (path) => {
+			winner = await send(host, { ...command, id: "second" });
+			return takeLock(path);
+		});
+		const repeat = await send(host, command);
+
+		const retirement = await readSessionRetirement(fixture.agentA, ID);
+		expect(winner).toMatchObject({ success: true, data: { retirement, alreadyRetired: false } });
+		expect(repeat).toMatchObject({ success: true, data: { retirement, alreadyRetired: true } });
 	});
 
 	it("#given a session this host has open #then retire_session refuses session_live and records nothing", async () => {

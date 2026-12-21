@@ -42,7 +42,11 @@ Earned by score 15 — contract layer and fixture hub (95 code files, ~12k LOC).
 
 ## COMMANDS
 
+The full suite loads `packages/coding-agent/dist/bundle/index.js` for the hooked roundtrip benchmark. On a fresh checkout, run `bun run build:offline` at the repository root first.
+
+Run these from the package root. Keep the wrapper so even a single file gets its own temporary directory:
+
 ```bash
-bun run test                                                              # whole suite, from package root
-bunx tsx ../../node_modules/vitest/dist/cli.js --run test/eval-render.test.ts  # one file
+bun run test  # whole suite
+node ../../scripts/run-tests.mjs vitest run test/eval-render.test.ts
 ```

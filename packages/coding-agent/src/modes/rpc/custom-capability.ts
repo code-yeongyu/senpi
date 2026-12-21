@@ -216,6 +216,8 @@ export const SESSION_ENV_CAPABILITY = "session_env";
  * never written to a settings file and never seen by another session on the host.
  */
 export const RETRY_FALLBACK_PROFILE_CAPABILITY = "retry_fallback_profile";
+/** This host or command validates and enforces retryFallback.retryReasons. */
+export const RETRY_FALLBACK_REASONS_CAPABILITY = "retry_fallback_reasons";
 
 /**
  * HOST capability: this host honors `open_session.persona` (`{ appendSystemPrompt?, tools?, excludeTools? }`). The

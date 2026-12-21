@@ -1,5 +1,189 @@
 # changes — senpi-monorepo root
 
+## 2026-12-21 - Record bundled shell conformance limitations (senpi#9095)
+
+### What changed
+
+- `native/shell/README.md` documents the intentional absence of `nohup` and `setsid` and links upstream issue #23715.
+
+### Why
+
+- The conformance gate must record every settled artifact difference and its follow-up.
+
+### Why an extension could not handle it
+
+- This is release documentation for native shell artifacts and cannot be supplied by an extension.
+
+### Expected merge conflict zones
+
+- LOW: the native shell README.
+
+## 2026-12-20 - Compile the Windows timeout job configuration (senpi#9246)
+
+### What changed
+
+- `native/shell/overlay/senpi-timeout/main.rs` names the source pointer type before casting to the Win32 void pointer. `native/shell/pin.json` records the new overlay digest.
+
+### Why
+
+- Rust could not infer the pointee in `SetInformationJobObject` on either Windows architecture, blocking both shell artifacts.
+
+### Why an extension could not handle it
+
+- The native helper must compile before packaging or extension loading.
+
+### Expected merge conflict zones
+
+- LOW: the timeout job configuration and the overlay digest shared by native shell edits.
+
+## 2026-12-20 - TypeScript 7.1 toolchain refresh (senpi#9189)
+
+### What changed
+
+- `package.json`: upgraded the stable TypeScript compiler from 7.0.2 to 7.1.2, refreshed `oxc-parser` to 0.163.0 and kept `knip` at the latest age-eligible 6.56.2; retained the verified latest `@typescript/native` alias target `@typescript/native-preview@7.0.0-dev.20260707.2`.
+
+### Why
+
+- Keep the root compiler and static-analysis toolchain on the latest TypeScript 7.1-compatible releases while preserving the native-preview bin alias required by the repository's tsgo checks.
+
+### Why an extension could not handle it
+
+- Package-manager resolution and compiler selection happen before extensions load.
+
+### Expected merge conflict zones
+
+- HIGH: root `package.json` development dependency pins and generated lockfiles.
+
+## 2026-12-20 - Document native shell builds and render crate licenses (senpi#9172)
+
+### What changed
+
+- `native/shell/README.md` describes the Windows build path. `native/shell/notices.hbs` renders crate names, versions and license texts.
+
+### Why
+
+- Each shell artifact needs its own auditable notices alongside the executable manifest.
+
+### Why an extension could not handle it
+
+- The native build consumes the template before the shell is installed.
+
+### Expected merge conflict zones
+
+- LOW: the shell documentation and template.
+
+## 2026-12-20 - Model Windows shell selection and release gates (senpi#9106)
+
+### What changed
+
+- `specs/tla/shell-resolve.tla.ts` compares current and proposed shell choices for four callers.
+- `specs/tla/shell-pin-chain.tla.ts` checks that both Windows builds match the pinned commit and pass conformance before release.
+- `specs/tla/manifest.json` maps each model to the files that trigger its review checks.
+
+### Why
+
+- A fallback must preserve working shell choices, and a moved tag must not change what ships.
+
+### Why an extension could not handle it
+
+- Review CI selects models from the repository manifest without loading extensions.
+
+### Expected merge conflict zones
+
+- LOW: other entries appended to `specs/tla/manifest.json`.
+
+## 2026-12-19 - Restore offline binary builds (senpi#9023)
+
+### What changed
+
+- `package.json` validates the bundled model data before running the workspace build for `build:offline`.
+
+### Why
+
+- The release script's `--offline-model-data` path stopped at a missing root script before compiling the executable.
+
+### Why an extension could not handle it
+
+- The release build runs before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: root build scripts in `package.json`.
+
+## 2026-12-19 - Build, lint and release with Bun 1.5.0 (senpi#9022)
+
+### What changed
+
+- `.oxlintrc.json`, `package.json`: run lint through the Bun toolchain, keep the custom rules and require Bun 1.5.x to regenerate the lock.
+
+### Why
+
+- The CI and release toolchains should use the same runtime and lint rules as local development, without a second linter installation.
+
+### Why an extension could not handle it
+
+- These checks run before any extension loads.
+
+### Expected merge conflict zones
+
+- Concurrent workflow pin or lint configuration updates.
+
+## 2026-12-19 - Align workspace pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `pnpm-workspace.yaml`: remove obsolete release age exemptions for Biome.
+- `knip.jsonc`: check the conformance archive script’s exports explicitly.
+- `package.json`: refresh development tools and align compatible dependency overrides.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `package.json`.
+
+## 2026-12-18 - Check the static Jiti loader used for package staging (senpi#8977)
+
+### What changed
+
+- `knip.jsonc` removes the obsolete file exclusion for `jiti-static-loader.ts`.
+
+### Why
+
+- The packer now imports the previously unused workspace entry for the pinned compiler.
+
+### Why an extension could not handle it
+
+- The workspace owns the static analysis configuration.
+
+### Expected merge conflict zones
+
+- Knip exclusions for the coding-agent workspace.
+
+## 2026-12-14 - Keep the npm and Bun toolchain resolutions aligned (senpi#8674)
+
+### What changed
+
+- `package.json` pins shell-quote 1.11.0, cross-spawn 6.0.8 for execa, Vite 8.2.4 and Zod 4.6.7 for the sandbox runtime. `bun.lock` and `package-lock.json` resolve proxy-addr 2.0.8 and source-map-js 1.3.0.
+
+### Why
+
+- Both package managers must install the patched releases. The existing MCP and source map consumers already allow the new resolutions.
+
+### Why an extension could not handle it
+
+- Extensions cannot select the dependencies that install the workspace.
+
+### Expected merge conflict zones
+
+- LOW: pins and overrides in `package.json`; regenerate both locks after concurrent changes.
+
 ## 2026-12-15 - Automount trigger checks skip paths outside autofs mounts and re-read only a stale view (senpi#8710)
 
 ### What changed

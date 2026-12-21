@@ -4,6 +4,7 @@ import { accountLimitsFor } from "../../../subscription-limits/limit-summary.ts"
 import { type AccountListEntry, describeBlockStatus, formatWhen, renderAccountList } from "../account-list-view.ts";
 import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID, timedBlock } from "./account-management.ts";
 import type { AccountSlot } from "./accounts.ts";
+import { signInEndsSoon } from "./sign-in-end.ts";
 
 export type ClaudePinSource = "CLI" | "settings" | "stored";
 
@@ -14,6 +15,8 @@ export interface ClaudeAccountListInput {
 	readonly affinityPick: string | undefined;
 	readonly affinityError: string | undefined;
 	readonly now: number;
+	/** When each account's sign-in ends, where its store says (senpi#5350). */
+	readonly signInEnds?: ReadonlyMap<string, number>;
 }
 
 const PIN_TAG: Record<ClaudePinSource, string> = {
@@ -24,7 +27,15 @@ const PIN_TAG: Record<ClaudePinSource, string> = {
 
 const MANAGE_HINT = "Manage: /claude-account add | pin <id> | unpin | unblock <id> | remove <id>";
 
-function slotStatus(slot: AccountSlot, now: number): string[] {
+function signInEndStatus(endsAt: number | undefined, now: number): string[] {
+	if (endsAt === undefined) return [];
+	if (endsAt <= now) return ["sign-in ended; run /login anthropic-subscription"];
+	return signInEndsSoon(endsAt, now)
+		? [`sign-in ends ${formatWhen(endsAt, now)}; run /login anthropic-subscription before then`]
+		: [`sign-in valid until ${new Date(endsAt).toISOString().slice(0, 10)}`];
+}
+
+function slotStatus(slot: AccountSlot, now: number, signInEnd: number | undefined): string[] {
 	// The cadence block of an expired login is the self-heal re-probe, not something the user waits out (senpi#5350).
 	const block = timedBlock(slot, now);
 	const account =
@@ -36,13 +47,15 @@ function slotStatus(slot: AccountSlot, now: number): string[] {
 	const models = Object.entries(pruneModelBlocks(slot.modelBlocks, now) ?? {}).map(
 		([model, { blockedUntil }]) => `${model} blocked, retry ${formatWhen(blockedUntil, now)}`,
 	);
+	const expiry =
+		slot.store === "claude-cli" && slot.signInRequired === "login_expired" ? [] : signInEndStatus(signInEnd, now);
 	const states = [...account, ...models];
-	return states.length === 0 ? ["available"] : states;
+	return [...(states.length === 0 ? ["available"] : states), ...expiry];
 }
 
 /** The `/claude-account` list (senpi#6288): one readable block per account, pin and next turn as tags. */
 export function formatClaudeAccountList(input: ClaudeAccountListInput): string {
-	const { accounts, pinned, pinSource, affinityPick, affinityError, now } = input;
+	const { accounts, pinned, pinSource, affinityPick, affinityError, now, signInEnds } = input;
 	const entries = accounts.map((account): AccountListEntry => ({
 		label: accountLabel(account),
 		tags: [
@@ -50,7 +63,7 @@ export function formatClaudeAccountList(input: ClaudeAccountListInput): string {
 			...(account.name === affinityPick ? ["next turn"] : []),
 			...(account.source === "env" ? ["from environment"] : []),
 		],
-		status: slotStatus(account, now),
+		status: slotStatus(account, now, signInEnds?.get(account.name)),
 		limits: accountLimitsFor(ANTHROPIC_SUBSCRIPTION_PROVIDER_ID, account.name),
 	}));
 	const missingPin =

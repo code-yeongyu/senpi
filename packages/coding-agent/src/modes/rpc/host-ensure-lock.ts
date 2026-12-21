@@ -16,7 +16,7 @@ import { canonicalEndpointPath } from "./host-daemon-paths.ts";
 import { acquireOwnershipSafeLock } from "./ownership-safe-lock.ts";
 import { resolveSocketTransportAddress } from "./socket-transport.ts";
 
-/** Each SQLite busy wait stays short: it blocks the event loop, so a same-process holder could never finish. */
+/** Per-connection acquisition budget. Each busy retry yields to the event loop. */
 const LOCK_BUSY_WAIT_MS = 100;
 
 /**

@@ -289,8 +289,9 @@ describe("StreamingRevealController", () => {
 	test("#given deep-copied heads #when the stream grows #then each frame reveals the recorded units", () => {
 		const { units, renders } = revealedUnitsPerFrame(false);
 
+		// #9209: frames 7–9 display the first glyph before pacing catches up at frame 10.
 		expect(units).toEqual([
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 4, 8, 12, 16, 19, 24, 29, 33, 38, 42, 45, 49, 52, 55, 58, 60, 62, 65, 66, 67,
+			0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 3, 4, 8, 12, 16, 19, 24, 29, 33, 38, 42, 45, 49, 52, 55, 58, 60, 62, 65, 66, 67,
 			67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67,
 			67,
 		]);

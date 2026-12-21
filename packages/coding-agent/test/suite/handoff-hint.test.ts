@@ -16,7 +16,9 @@ import {
 } from "../../src/core/extensions/builtin/handoff-hint/index.ts";
 import { StaleExtensionContextError } from "../../src/core/extensions/stale-context-error.ts";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "../../src/core/extensions/types.ts";
+import type { HistoryReducer } from "../../src/core/session-history-reduce.ts";
 import type { SessionEntry } from "../../src/core/session-manager.ts";
+import { reduceEntries } from "../helpers/reduce-entries.ts";
 
 const opus: Model<"anthropic-messages"> = {
 	id: "claude-opus-5-5",
@@ -143,6 +145,8 @@ function harness(
 			getSessionFile: () => "/sessions/s1.jsonl",
 			getSessionDir: () => "/sessions",
 			getFullBranch: () => entries,
+			getLeafId: () => entries.at(-1)?.id ?? null,
+			reduceHistory: async (reducer: HistoryReducer<unknown>) => reduceEntries(entries, reducer),
 		},
 		ui: {
 			setWidget: (key: string, lines: string[] | undefined, opts: unknown) =>
@@ -205,6 +209,38 @@ function harness(
 describe("handoff hint", () => {
 	beforeEach(() => vi.useFakeTimers());
 	afterEach(() => vi.useRealTimers());
+
+	it.each(["agent_settled", "model_select", "session_start"])(
+		"does not restart a retired session's cache timer when %s arrives late",
+		async (event) => {
+			const h = harness();
+			await h.fire("session_start");
+			await h.humanTurn();
+			expect(vi.getTimerCount()).toBe(1);
+			await h.fire("session_shutdown", { type: "session_shutdown", reason: "resume" });
+			expect(vi.getTimerCount()).toBe(0);
+			// Other shutdown handlers can still be draining when this turn finishes.
+			await h.fire("agent_end", { type: "agent_end", messages: [] });
+			await h.fire(event);
+			expect(vi.getTimerCount()).toBe(0);
+			await h.advance(TTL_MS);
+			expect(h.visible()).toBe(false);
+			expect(h.events).toEqual([]);
+		},
+	);
+
+	it("re-arms after a failed reload restores the same extension instance", async () => {
+		const h = harness();
+		await h.fire("session_start");
+		await h.humanTurn();
+		await h.fire("session_shutdown", { type: "session_shutdown", reason: "reload" });
+		await h.fire("agent_settled");
+		expect(vi.getTimerCount()).toBe(0);
+		await h.fire("session_start", { type: "session_start", reason: "reload" });
+		await h.humanTurn();
+		await h.advance(TTL_MS);
+		expect(h.visible()).toBe(true);
+	});
 
 	it("shows one line with both choices only after the cache has expired", async () => {
 		const h = harness();

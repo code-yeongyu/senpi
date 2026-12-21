@@ -1941,6 +1941,8 @@ describe("openai-completions tool_choice", () => {
 				...model.compat,
 				supportsStore: false,
 				supportsDeveloperRole: false,
+				omitEmptyTools: false,
+				supportsSamplingParams: true,
 				supportsReasoningEffort: true,
 				supportsUsageInStreaming: true,
 				supportsFinishReason: true,

@@ -35,12 +35,12 @@
 		"node": ">=22.19.0"
 	},
 	"dependencies": {
-		"@earendil-works/pi-ai": "^2026.12.15-7",
-		"@earendil-works/pi-agent-core": "^2026.12.15-7"
+		"@earendil-works/pi-ai": "^2026.12.21-3",
+		"@earendil-works/pi-agent-core": "^2026.12.21-3"
 	},
 	"devDependencies": {
-		"@vitest/coverage-v8": "5.0.1",
-		"vitest": "5.0.1"
+		"@vitest/coverage-v8": "5.1.2",
+		"vitest": "5.1.2"
 	},
 	"private": true
 }

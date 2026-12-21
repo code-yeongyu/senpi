@@ -28,8 +28,8 @@ const lint = (filename, source, sourceDir = join("packages", "coding-agent", "sr
 		mkdirSync(join(file, ".."), { recursive: true });
 		writeFileSync(file, source);
 		const result = spawnSync(
-			process.execPath,
-			[join(root, "node_modules", "oxlint", "bin", "oxlint"), "-c", ".oxlintrc.json", "-f", "json", file],
+			"bun",
+			["lint", "--no-script", "-c", ".oxlintrc.json", "-f", "json", file],
 			{ cwd: dir, encoding: "utf8" },
 		);
 		assert.ok(result.status === 0 || result.status === 1, result.stderr);

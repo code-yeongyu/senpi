@@ -175,7 +175,7 @@ export class FileMonitorSource {
 			},
 		});
 		this.#files.set(id, record);
-		if (this.#parked) record.watch.pause();
+		if (this.#parked || record.paused) record.watch.pause();
 		finishRegistration();
 		this.#guard.finish(pending, true);
 		if (registrationError || this.#disposed || lifecycle !== this.#lifecycle) {
@@ -233,6 +233,12 @@ export class FileMonitorSource {
 	async #checkFile(id: string): Promise<void> {
 		const record = this.#files.get(id);
 		if (!record || record.settled || record.paused || this.#parked) return;
+		if (record.deferredRestore) {
+			const deliver = record.deferredRestore;
+			delete record.deferredRestore;
+			deliver();
+			if (record.settled || record.paused || this.#parked) return;
+		}
 		if (record.checking) {
 			record.dirty = true;
 			return;

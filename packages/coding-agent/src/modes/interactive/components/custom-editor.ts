@@ -141,6 +141,15 @@ export class CustomEditor extends Editor {
 			return;
 		}
 
+		// A remapped completion page key takes precedence over app actions while the menu is open.
+		if (
+			this.isShowingAutocomplete() &&
+			(this.keybindings.matches(data, "tui.select.pageUp") || this.keybindings.matches(data, "tui.select.pageDown"))
+		) {
+			super.handleInput(data);
+			return;
+		}
+
 		// Warp and Windows Terminal on WSL send an empty bracketed paste for a clipboard bitmap.
 		if (
 			this.keybindings.matches(data, "app.clipboard.pasteImage") ||

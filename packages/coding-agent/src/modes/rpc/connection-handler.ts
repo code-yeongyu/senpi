@@ -137,6 +137,7 @@ import {
 	RESUME_SESSION_CAPABILITY,
 	GUARDED_RESUME_CAPABILITY,
 	RETRY_FALLBACK_COMMAND_CAPABILITY,
+	RETRY_FALLBACK_REASONS_CAPABILITY,
 	SESSION_HELD_CAPABILITY,
 	STREAM_START_TIMEOUT_STATE_CAPABILITY,
 	TOOL_BARRIER_CAPABILITY,
@@ -170,6 +171,7 @@ import { getProjectMcpServers, setProjectMcpServers } from "./project-mcp-comman
 import { readProjectSkillFile, writeProjectSkillFile } from "./project-skill-commands.ts";
 import { readUserSkillFile, writeUserSkillFile } from "./user-skill-commands.ts";
 import { protocolIdentity } from "./protocol-identity.ts";
+import { RpcRealtime } from "./realtime.ts";
 import { loadedSurfacesFingerprint } from "./loaded-surfaces-fingerprint.ts";
 import { buildRpcCommandsForSession, createCommandsChangedEvent, rpcCommandListDigest } from "./rpc-command-surface.ts";
 import {
@@ -207,7 +209,7 @@ import {
 	USER_ACTIVITY_CAPABILITY,
 } from "./rpc-types.ts";
 import { SESSION_MODEL_APPLY_CAPABILITY, SESSION_MODEL_SCOPE_CAPABILITY } from "./rpc-session-command-types.ts";
-import { runPauseForRun, runResumeForRun } from "./run-hold-commands.ts";
+import { runCancelForRun, runPauseForRun, runResumeForRun } from "./run-hold-commands.ts";
 import { interruptRunningTurn } from "./session-control-actions-data.ts";
 import { backgroundSetEvent, subscribeBackgroundSet } from "./background-set-events.ts";
 import {
@@ -251,6 +253,8 @@ export interface RpcConnectionOptions {
 	 * session connection leaves it off; a host session takes its chain from `open_session.retryFallback`.
 	 */
 	retryFallbackCommand?: boolean;
+	/** Only the dedicated stdio process has a private event sink. */
+	realtimeAudio?: boolean;
 	/** A single-session `--mode rpc` process advertises its `--tool-runtime` as `tool_runtime:<value>`. */
 	toolRuntime?: ToolRuntimeKind;
 	/**
@@ -473,6 +477,7 @@ export function createRpcConnectionHandler(
 	const turnOrigin = (): ConnectionOrigin =>
 		connectionOrigin() === "delegated" && !connectionRoles.sameAccount(currentConnectionId()) ? "delegated" : "local";
 	const routingSessionId = options.sessionId;
+	const realtime = options.realtimeAudio && routingSessionId === undefined ? new RpcRealtime() : undefined;
 	// True only while THIS connection's own command drives a replacement; the issuer
 	// already learns the new identity from its command response.
 	let replacementIssuedHere = false;
@@ -595,12 +600,22 @@ export function createRpcConnectionHandler(
 			outputEvent({ type: "auth_accounts_changed", provider: event.provider });
 			return;
 		}
+		if (event.type === "sign_in_ending") {
+			outputEvent({
+				type: "account_sign_in_ending",
+				provider: event.provider,
+				account: event.account,
+				ends_at: new Date(event.endsAt).toISOString(),
+			});
+			return;
+		}
 		outputEvent({
 			type: "account_failover",
 			provider: event.provider,
 			from: event.from,
 			to: event.to,
 			reason: event.reason,
+			...(event.background === true ? { background: true } : {}),
 		});
 	});
 
@@ -1107,6 +1122,7 @@ export function createRpcConnectionHandler(
 		// session's manager and starts the new session in it before this rebind, so the outgoing AgentSession
 		// already reads the replacement's id and file here.
 		const replaced = session !== runtimeHost.session ? boundIdentity : undefined;
+		if (replaced) realtime?.close();
 		session = runtimeHost.session;
 		boundIdentity = { sessionId: session.sessionId, sessionFile: session.sessionFile };
 		unregisterDialogBinding?.();
@@ -1132,9 +1148,12 @@ export function createRpcConnectionHandler(
 		sessionQuestionBridges.set(session, questions);
 		// Installed before the bind below: extensions register their control endpoint on session_start.
 		sessionControl?.dispose();
+		// A memory-only controller must never acquire an inbox. A speculative session also starts
+		// without a file, but keeps this binding when a caller claims it.
+		const profile = runtimeHost.launchProfile;
 		sessionControl = new HostSessionControl(
 			session,
-			runtimeHost.launchProfile?.sessionContext?.host_socket,
+			profile?.persistence === "none" ? undefined : profile?.sessionContext?.host_socket,
 			(line) => void process.stderr.write(`senpi rpc session ${routingSessionId ?? "classic"}: ${line}\n`),
 		);
 		session.setControlEndpointHost?.(sessionControl);
@@ -1486,7 +1505,10 @@ export function createRpcConnectionHandler(
 								ENTRIES_TAIL_CAPABILITY,
 								SET_PERMISSION_PRESET_CAPABILITY,
 								DELIVERY_NOTICE_CAPABILITY,
-								...(options.retryFallbackCommand ? [RETRY_FALLBACK_COMMAND_CAPABILITY] : []),
+								...(options.retryFallbackCommand
+									? [RETRY_FALLBACK_COMMAND_CAPABILITY, RETRY_FALLBACK_REASONS_CAPABILITY]
+									: []),
+								...(realtime ? ["realtime_audio"] : []),
 								...(options.toolRuntime ? toolRuntimeCapabilities(options.toolRuntime) : []),
 								// Client flags cannot advertise a host guard this classic binding does not run, nor a tool runtime.
 								...advertisedCompactCapabilities(options.capabilities ?? [], false).filter(
@@ -1708,6 +1730,11 @@ export function createRpcConnectionHandler(
 			case "pause_for_run": {
 				const answer = await runPauseForRun(session, command, hasRole(TASK_PARENT_CAPABILITY));
 				return answer.ok ? success(id, "pause_for_run", answer.data) : error(id, "pause_for_run", answer.error);
+			}
+
+			case "cancel_for_run": {
+				const answer = await runCancelForRun(session, command, hasRole(TASK_PARENT_CAPABILITY));
+				return answer.ok ? success(id, "cancel_for_run", answer.data) : error(id, "cancel_for_run", answer.error);
 			}
 
 			case "resume_for_run": {
@@ -2004,6 +2031,10 @@ export function createRpcConnectionHandler(
 				return success(id, "abort_retry");
 			}
 
+			case "realtime":
+				if (!realtime) return error(id, "realtime", "Realtime audio requires single-session stdio RPC.");
+				await realtime.handle(session, command, (event) => outputEvent({ type: "realtime_event", event }));
+				return success(id, "realtime");
 			case "set_retry_fallback": {
 				if (!options.retryFallbackCommand) {
 					return error(
@@ -2890,6 +2921,7 @@ export function createRpcConnectionHandler(
 			? subscriptionLimits.subscribe((limits) => outputEvent({ type: "subscription_limits", ...limits }))
 			: () => {};
 	const dispose = async (disposeOptions: { readonly processExit?: boolean } = {}): Promise<void> => {
+		realtime?.close();
 		unbindMcpForms?.();
 		grantPresentationAbort.abort();
 		detachGrantPresentation?.();

@@ -42,13 +42,10 @@ type DecoderState = "open" | "ended" | "failed";
 
 /** Incrementally splits arbitrary byte chunks into length-prefixed payloads. */
 export class FrameDecoder {
-	private readonly header = new Uint8Array(FRAME_HEADER_LENGTH);
-	private headerLength = 0;
 	private readonly maxFrameLength: number;
-	private payloadBlocks: Uint8Array[] = [];
-	private currentPayloadBlock: Uint8Array | undefined;
-	private currentPayloadBlockLength = 0;
-	private expectedPayloadLength: number | undefined;
+	private headerLength = 0;
+	private frameLength = 0;
+	private readonly payloadBlocks: Uint8Array[] = [];
 	private payloadLength = 0;
 	private state: DecoderState = "open";
 
@@ -62,69 +59,29 @@ export class FrameDecoder {
 		if (!(chunk instanceof Uint8Array)) throw new TypeError("Frame chunk must be a Uint8Array");
 
 		const frames: Uint8Array[] = [];
-		let chunkOffset = 0;
-		while (chunkOffset < chunk.byteLength) {
-			if (this.expectedPayloadLength === undefined) {
-				const headerBytes = Math.min(FRAME_HEADER_LENGTH - this.headerLength, chunk.byteLength - chunkOffset);
-				this.header.set(chunk.subarray(chunkOffset, chunkOffset + headerBytes), this.headerLength);
-				this.headerLength += headerBytes;
-				chunkOffset += headerBytes;
-				if (this.headerLength < FRAME_HEADER_LENGTH) continue;
-
-				const frameLength =
-					this.header[0]! * 0x1_000_000 + this.header[1]! * 0x1_0000 + this.header[2]! * 0x100 + this.header[3]!;
-				this.headerLength = 0;
-				if (frameLength > this.maxFrameLength) {
-					this.fail(`Frame length ${frameLength} exceeds configured limit of ${this.maxFrameLength}`);
+		let offset = 0;
+		while (offset < chunk.byteLength) {
+			if (this.headerLength < FRAME_HEADER_LENGTH) {
+				while (this.headerLength < FRAME_HEADER_LENGTH && offset < chunk.byteLength) {
+					// Multiplication keeps the high bit of the unsigned length positive.
+					this.frameLength = this.frameLength * 256 + chunk[offset++]!;
+					this.headerLength++;
 				}
-				if (frameLength === 0) {
-					frames.push(new Uint8Array());
-					continue;
+				if (this.headerLength < FRAME_HEADER_LENGTH) break;
+				if (this.frameLength > this.maxFrameLength) {
+					this.fail(`Frame length ${this.frameLength} exceeds configured limit of ${this.maxFrameLength}`);
 				}
-				this.expectedPayloadLength = frameLength;
-				this.payloadBlocks = [];
-				this.currentPayloadBlock = undefined;
-				this.currentPayloadBlockLength = 0;
-				this.payloadLength = 0;
 			}
 
-			const expectedPayloadLength = this.expectedPayloadLength;
-			if (expectedPayloadLength === undefined) continue;
-			while (chunkOffset < chunk.byteLength && this.payloadLength < expectedPayloadLength) {
-				let block = this.currentPayloadBlock;
-				if (!block || this.currentPayloadBlockLength === block.byteLength) {
-					block = new Uint8Array(Math.min(PAYLOAD_BLOCK_SIZE, expectedPayloadLength - this.payloadLength));
-					this.payloadBlocks.push(block);
-					this.currentPayloadBlock = block;
-					this.currentPayloadBlockLength = 0;
-				}
-				const payloadBytes = Math.min(
-					block.byteLength - this.currentPayloadBlockLength,
-					chunk.byteLength - chunkOffset,
-				);
-				block.set(chunk.subarray(chunkOffset, chunkOffset + payloadBytes), this.currentPayloadBlockLength);
-				this.currentPayloadBlockLength += payloadBytes;
-				this.payloadLength += payloadBytes;
-				chunkOffset += payloadBytes;
+			const end = offset + (this.frameLength - this.payloadLength);
+			if (end > chunk.byteLength) {
+				this.bufferPartialPayload(chunk, offset);
+				break;
 			}
-			if (this.payloadLength === expectedPayloadLength) {
-				if (this.payloadBlocks.length === 1) {
-					frames.push(this.payloadBlocks[0]!);
-				} else {
-					const payload = new Uint8Array(expectedPayloadLength);
-					let offset = 0;
-					for (const payloadBlock of this.payloadBlocks) {
-						payload.set(payloadBlock, offset);
-						offset += payloadBlock.byteLength;
-					}
-					frames.push(payload);
-				}
-				this.payloadBlocks = [];
-				this.currentPayloadBlock = undefined;
-				this.currentPayloadBlockLength = 0;
-				this.expectedPayloadLength = undefined;
-				this.payloadLength = 0;
-			}
+			const tail = offset === 0 && end === chunk.byteLength ? chunk : chunk.subarray(offset, end);
+			frames.push(this.completePayload(tail));
+			this.resetFrame();
+			offset = end;
 		}
 		return frames;
 	}
@@ -132,20 +89,56 @@ export class FrameDecoder {
 	end(): void {
 		if (this.state === "ended") throw new FrameError("Frame decoder has ended");
 		if (this.state === "failed") throw new FrameError("Frame decoder has failed");
-		if (this.headerLength !== 0 || this.expectedPayloadLength !== undefined) {
-			this.fail("Truncated frame at end of stream");
-		}
+		if (this.headerLength !== 0) this.fail("Truncated frame at end of stream");
 		this.state = "ended";
+	}
+
+	/** Allocate only as bytes arrive. A length prefix alone must not reserve the declared payload. */
+	private bufferPartialPayload(chunk: Uint8Array, offset: number): void {
+		while (offset < chunk.byteLength) {
+			const used = this.payloadLength % PAYLOAD_BLOCK_SIZE;
+			if (used === 0) {
+				this.payloadBlocks.push(
+					new Uint8Array(Math.min(PAYLOAD_BLOCK_SIZE, this.frameLength - this.payloadLength)),
+				);
+			}
+			const block = this.payloadBlocks[this.payloadBlocks.length - 1]!;
+			const count = Math.min(block.byteLength - used, chunk.byteLength - offset);
+			block.set(offset === 0 && count === chunk.byteLength ? chunk : chunk.subarray(offset, offset + count), used);
+			this.payloadLength += count;
+			offset += count;
+		}
+	}
+
+	private completePayload(tail: Uint8Array): Uint8Array {
+		// A transport may reuse its input, and Buffer.slice would alias it.
+		if (this.payloadLength === 0) return new Uint8Array(tail);
+
+		const first = this.payloadBlocks[0]!;
+		const payload = first.byteLength === this.frameLength ? first : new Uint8Array(this.frameLength);
+		if (payload !== first) {
+			let offset = 0;
+			for (const block of this.payloadBlocks) {
+				payload.set(block, offset);
+				offset += block.byteLength;
+			}
+		}
+		payload.set(tail, this.payloadLength);
+		return payload;
+	}
+
+	private resetFrame(): void {
+		this.headerLength = 0;
+		this.frameLength = 0;
+		if (this.payloadLength !== 0) {
+			this.payloadBlocks.length = 0;
+			this.payloadLength = 0;
+		}
 	}
 
 	private fail(message: string): never {
 		this.state = "failed";
-		this.headerLength = 0;
-		this.payloadBlocks = [];
-		this.currentPayloadBlock = undefined;
-		this.currentPayloadBlockLength = 0;
-		this.expectedPayloadLength = undefined;
-		this.payloadLength = 0;
+		this.resetFrame();
 		throw new FrameError(message);
 	}
 }

@@ -71,7 +71,9 @@ const BUDGETS = {
 			// provider-error.ts and the three redactor modules (secret-redaction, secret-classifier, secret-lexer).
 			// S02c adds the two capture leaves described above. Measured: event-stream 8 files,
 			// provider-error 4; every other ./utils/* entry stays at 3.
-			overrides: { "./utils/event-stream": 8, "./utils/provider-error": 4 },
+			// senpi#2928: prompt-cache-ttl 4 adds utils/claude-sampling.ts, the one Claude sampling-rejection predicate the
+			// generator and the openai-completions compat detection share.
+			overrides: { "./utils/event-stream": 8, "./utils/provider-error": 4, "./utils/prompt-cache-ttl": 4 },
 			forbid: ["providers/", "api/", "index.ts"],
 		},
 	},
@@ -81,7 +83,8 @@ const BUDGETS = {
 		"./read-folders": { maxFiles: 10, forbid: ["packages/ai/", "agent-loop.ts", "harness/runtime/", "harness/env/"] },
 		"./harness/context": { maxFiles: 6, forbid: ["harness/runtime/", "harness/execution/", "packages/ai/"] },
 		// 6: windows-process-tree.ts, the leaf that plans Windows tree kills by creation time (senpi#2999).
-		"./harness/env/nodejs": { maxFiles: 6, forbid: ["packages/ai/", "harness/runtime/"] },
+		// 8: windows-bash.ts and shell-config.ts split Windows bash discovery and shell resolution (senpi#9098).
+		"./harness/env/nodejs": { maxFiles: 8, forbid: ["packages/ai/", "harness/runtime/"] },
 		"./harness/session": { maxFiles: 25, forbid: ["harness/runtime/", "harness/execution/", "packages/ai/src/index.ts"] },
 	},
 };

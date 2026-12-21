@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 const INERT_TREE = /^(?:tests?|__tests__|__fixtures__|fixtures|docs?|examples?|bench(?:marks?)?)$/;
@@ -13,8 +13,7 @@ const LICENSE = /^licen[cs]e(?:\.[^/]*)?$/i;
  * This is deliberately not a runtime-path allowlist: a sampled run cannot prove an unvisited
  * provider or dynamic extension will never need a package (#2408).
  */
-export function dependencyFileExclusions(packageDir: string): (path: string) => boolean {
-	const manifest: unknown = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
+export function dependencyFileExclusions(packageDir: string, manifest: unknown): (path: string) => boolean {
 	if (typeof manifest !== "object" || manifest === null) return () => false;
 	const entryRoots = new Set<string>();
 	let built = false;

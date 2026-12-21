@@ -120,7 +120,8 @@ export function attachmentGate(host: RouterContext, command: RpcCommand): RpcRes
 	// senpi#6305: the forwarder's peer lane delivers an agent's message without ever attaching; only its admit passes.
 	if (command.type === "admit_external_message" && host.connectionRoles.grantedByForwarder(owner, "peer_agent"))
 		return undefined;
-	if (host.allowUnattached !== true)
+	// The migration flag predates subprocess observation; it never grants access to a process inventory.
+	if (host.allowUnattached !== true || command.type === "list_session_spawns")
 		return error(command.id, command.type, "session_not_attached", {
 			reason: "this connection is not attached to that session",
 			action: "attach first with attach_session { sessionId, durableSessionId } or open_session { sessionPath }",

@@ -22,9 +22,12 @@ import type {
 	WriteRequest,
 	WriteResult,
 } from "../types.ts";
-import { filesystemAnswer, openAnswered } from "./filesystem-answer.ts";
+import { filesystemAnswer } from "./filesystem-answer.ts";
 import { type FdResolver, localGlob } from "./glob.ts";
 import { localGrep } from "./grep.ts";
+import { checkIdentityAccess, openToolFile } from "./identity-access.ts";
+import { identityWalk } from "./identity-walk.ts";
+import { canonicalizeFilesystemPath } from "../policy/filesystem.ts";
 import { acquireFileMutationLock } from "./mutation-queue.ts";
 import { privacyProtectedDirs } from "./privacy-protected.ts";
 
@@ -62,14 +65,17 @@ async function withPathLock<T>(path: string, ctx: OpContext, fn: () => Promise<T
 	}
 }
 
-/** Run `use` on `path` opened with `flags`; the open is bounded by the filesystem answer deadline, the use by nothing. */
+/**
+ * Run `use` on `path` opened with `flags` once the identity guard authorizes the descriptor; the open is bounded by the
+ * filesystem answer deadline, the use by nothing.
+ */
 async function withOpenFile<T>(
 	path: string,
-	flags: string | number,
+	flags: number,
 	signal: AbortSignal,
 	use: (handle: FileHandle) => Promise<T>,
 ): Promise<T> {
-	const handle = await openAnswered(path, flags, 0o666, signal);
+	const handle = await openToolFile(path, flags, signal);
 	try {
 		return await use(handle);
 	} finally {
@@ -78,7 +84,7 @@ async function withOpenFile<T>(
 }
 
 function readWithinLimit(path: string, limit: number, signal: AbortSignal): Promise<Buffer> {
-	return withOpenFile(path, "r", signal, async (handle) => {
+	return withOpenFile(path, constants.O_RDONLY, signal, async (handle) => {
 		// An unbounded limit (the tool path) reads the whole file, with no extra stat.
 		if (Number.isFinite(limit)) {
 			const info = await handle.stat();
@@ -89,8 +95,9 @@ function readWithinLimit(path: string, limit: number, signal: AbortSignal): Prom
 }
 
 /**
- * Replace the file's contents with `bytes`, like `fs.writeFile`. The open does not truncate: a write whose open the
- * filesystem answers only after the call gave up must not empty the file then, so truncation waits for the handle.
+ * Replace the file's contents with `bytes`, like `fs.writeFile`. The open does not truncate: the descriptor must be
+ * authorized before even a destructive write, and a write whose open the filesystem answers only after the call gave up
+ * must not empty the file then, so truncation waits for the handle.
  */
 function writeWhole(path: string, bytes: Uint8Array, signal: AbortSignal): Promise<void> {
 	return withOpenFile(path, constants.O_WRONLY | constants.O_CREAT, signal, async (handle) => {
@@ -100,7 +107,7 @@ function writeWhole(path: string, bytes: Uint8Array, signal: AbortSignal): Promi
 }
 
 async function readRange(path: string, req: ReadRequest, limit: number, signal: AbortSignal): Promise<ReadResult> {
-	const handle = await openAnswered(path, "r", undefined, signal);
+	const handle = await openToolFile(path, constants.O_RDONLY, signal);
 	try {
 		const info: Stats = await handle.stat();
 		const offset = req.offset ?? 0;
@@ -120,7 +127,7 @@ async function writeRange(path: string, req: WriteRequest, signal: AbortSignal):
 	if (req.total !== undefined && req.total < offset + req.bytes.byteLength) {
 		throw new MachineOpError("invalid_argument", "total must cover offset + bytes");
 	}
-	const handle = await openAnswered(path, constants.O_RDWR | constants.O_CREAT, 0o666, signal);
+	const handle = await openToolFile(path, constants.O_RDWR | constants.O_CREAT, signal);
 	try {
 		await handle.write(req.bytes, 0, req.bytes.byteLength, offset);
 		if (req.total !== undefined) await handle.truncate(req.total);
@@ -194,20 +201,33 @@ export function createLocalFileOps(options: { resolveFd?: FdResolver }): FileOps
 		async glob(req: GlobRequest, ctx: OpContext): Promise<GlobResult> {
 			let cwd = resolveOpPath(req.cwd ?? ".", ctx);
 			let pattern = req.pattern;
-			if (ctx.scope.root !== undefined && (isAbsolute(pattern) || pattern.split(/[\\/]/).includes(".."))) {
-				// An absolute or ".." pattern is judged by where its fixed part resolves, like every other path: the
-				// check below allows it inside the scope root and refuses it outside.
+			if (isAbsolute(pattern) || pattern.split(/[\\/]/).includes("..")) {
+				// An absolute or ".." pattern walks from where its fixed part resolves, scoped or not: from cwd, a base
+				// outside it is never found and a base under it costs a walk of all of cwd. Under a scope root the
+				// check below allows that base inside the root and refuses it outside.
 				const split = splitGlobBase(pattern, cwd);
-				if (split === undefined) {
+				if (split !== undefined) {
+					cwd = split.base;
+					pattern = split.rest;
+				} else if (ctx.scope.root !== undefined) {
 					throw new MachineOpError("policy_denied", "a glob pattern may not use '..' after a wildcard");
 				}
-				cwd = split.base;
-				pattern = split.rest;
 			}
 			await checkPath(cwd, "enumerate", "files.glob", ctx);
-			return gated("files.glob", req, ctx, () =>
-				localGlob(pattern, cwd, req.limit, ctx.signal, options.resolveFd, privacyProtectedDirs()),
-			);
+			return gated("files.glob", req, ctx, async () => {
+				await checkIdentityAccess(cwd);
+				const result = await localGlob(
+					pattern,
+					cwd,
+					req.limit,
+					ctx.signal,
+					options.resolveFd,
+					privacyProtectedDirs(),
+					req.order,
+				);
+				for (const entry of result.entries) await checkIdentityAccess(resolve(cwd, entry.path));
+				return result;
+			});
 		},
 
 		async grep(req: GrepRequest, ctx: OpContext): Promise<GrepResult> {
@@ -222,10 +242,18 @@ export function createLocalFileOps(options: { resolveFd?: FdResolver }): FileOps
 			const path = resolveOpPath(req.path, ctx);
 			await checkPath(path, "read", "files.stat", ctx);
 			return gated("files.stat", req, ctx, async () => {
+				await checkIdentityAccess(path);
 				if (req.access !== undefined)
 					await filesystemAnswer(access(path, ACCESS_MODES[req.access]), path, ctx.signal);
-				const info = await filesystemAnswer(stat(path), path, ctx.signal);
-				return { path, type: entryType(info), size: info.size, mtimeMs: info.mtimeMs, mode: info.mode };
+				const info = await filesystemAnswer(stat(path, { bigint: true }), path, ctx.signal);
+				await checkIdentityAccess(path, info);
+				return {
+					path,
+					type: entryType(info),
+					size: Number(info.size),
+					mtimeMs: Number(info.mtimeNs / 1_000_000n) + Number(info.mtimeNs % 1_000_000n) / 1e6,
+					mode: Number(info.mode),
+				};
 			});
 		},
 
@@ -233,8 +261,17 @@ export function createLocalFileOps(options: { resolveFd?: FdResolver }): FileOps
 			const path = resolveOpPath(req.path, ctx);
 			await checkPath(path, "enumerate", "files.list", ctx);
 			return gated("files.list", req, ctx, async () => {
-				const dirents = await filesystemAnswer(readdir(path, { withFileTypes: true }), path, ctx.signal);
-				return { path, entries: dirents.map((dirent) => ({ name: dirent.name, type: entryType(dirent) })) };
+				await checkIdentityAccess(path);
+				const walk = await identityWalk(path);
+				const entries = [];
+				for (const entry of await filesystemAnswer(readdir(path, { withFileTypes: true }), path, ctx.signal)) {
+					const file = resolve(walk.start, entry.name);
+					if (walk.hidden(file) || (entry.isSymbolicLink() && walk.hidden(await canonicalizeFilesystemPath(file))))
+						continue;
+					await checkIdentityAccess(file);
+					entries.push({ name: entry.name, type: entryType(entry) });
+				}
+				return { path, entries };
 			});
 		},
 	};

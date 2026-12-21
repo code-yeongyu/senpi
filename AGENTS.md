@@ -38,10 +38,10 @@ Senpi is an extension-first coding-agent monorepo. Keep changes scoped, preserve
 | `packages/agent/` | Browser-safe agent loop plus optional Node harness |
 | `packages/coding-agent/` | `senpi` CLI, sessions, extensions, RPC, interactive mode |
 | `packages/tui/` | Differential terminal renderer and editor primitives |
-| `packages/protocol/`, `packages/server/`, `packages/client/` | Framed-CBOR wire protocol plus its server and client for remote sessions |
+| [packages/chord/](packages/chord/AGENTS.md), `packages/protocol/`, `packages/server/`, `packages/client/` | Chord composes facets and services. The server and client exchange service payloads through framed CBOR envelopes. |
 | `packages/telemetry/` | Vendor-neutral telemetry contracts and typed schema utilities |
 | `packages/realm-registry/` | Zero-dependency helper: one pinned, versioned registry per JavaScript realm for state several engine copies share |
-| `packages/session-backends/` | Session backend adapters; `sqlite-node/` Node sqlite session store |
+| `packages/session-backends/` | [Node session repository](packages/session-backends/sqlite-node/AGENTS.md) (Vitest) and [Bun durable store](packages/session-backends/sqlite-bun/AGENTS.md) (`bun test --isolate`) |
 | `packages/evals/` | Model-backed eval suites over real `AgentSession`; spends tokens by design |
 | `packages/pty/` | TypeScript PTY loader, sessions, registry, vendored prebuilds, pipe fallback |
 | `packages/senpi-codemode/` | Source-only persistent-kernel `eval` extension (js/py/rb/jl kernels) |
@@ -65,29 +65,29 @@ Senpi is an extension-first coding-agent monorepo. Keep changes scoped, preserve
 | Add or change coding-agent tests or examples | `packages/coding-agent/test/`, `packages/coding-agent/examples/` |
 | Change PTY behavior | `packages/pty/` and, for native behavior, `crates/senpi-pty/` |
 | Change model/provider runtime or docs | `packages/ai/src/{models.ts,auth,providers}`, `packages/coding-agent/docs/providers.md` |
-| Change compaction | mechanics in `packages/coding-agent/src/core/compaction/`; policy in `.../extensions/builtin/compaction/` |
-| Change wire protocol or remote sessions | `packages/protocol/`, then consumers `packages/server/` and `packages/client/` |
+| Change compaction | mechanics in `packages/coding-agent/src/core/compaction/`; policy in `packages/coding-agent/src/core/extensions/builtin/compaction/` |
+| Change wire protocol or remote sessions | Chord service payloads in `packages/chord/src/services/`; framing and envelopes in [packages/protocol/](packages/protocol/AGENTS.md); consumers in `packages/server/` and [packages/client/](packages/client/AGENTS.md) |
 | Change eval prompt/rendering | `packages/senpi-codemode/src/{prompt,tool,kernels}/` |
 | Audit changelogs or prepare a release | `.github/agent/commands/cl.md`, `scripts/release.mjs`, `scripts/release-packages.mjs` |
 
 ## CODE MAP
 
-Runtime flow: `ai` (models/auth -> providers -> api) feeds `agent/src/agent-loop.ts`, driven by `coding-agent/src/core` into interactive | print | RPC; `tui` renders, `pty` -> `crates/senpi-pty` runs terminals, `protocol` (framed CBOR) links `server` and `client`.
+Runtime flow: `packages/ai` (models/auth -> providers -> API) feeds `packages/agent/src/agent-loop.ts`, driven by `packages/coding-agent/src/core` into interactive | print | RPC; `packages/tui` renders, `packages/pty` -> `crates/senpi-pty` runs terminals, and `packages/protocol` (framed CBOR) links `packages/server` and `packages/client`.
 
 | Symbol / file | Role | Notes |
 |---|---|---|
-| `coding-agent/src/core/agent-session.ts` | Session runtime core | 8k LOC; highest-risk file in the repo |
-| `coding-agent/src/modes/interactive/interactive-mode.ts` | Interactive loop | 8.5k LOC; components under `interactive/components/` |
-| `agent/src/agent-loop.ts` | Browser-safe agent loop | Reached via `coding-agent/src/core/sdk.ts` |
-| `coding-agent/src/core/extensions/builtin/index.ts` | `builtinExtensions` order | 39 entries, `mcp` last; the only authority on numbering |
-| `ai/src/api/cursor-agent/gen/agent_pb.ts` | Generated protobuf-es | 19.6k LOC; regenerate, never hand-edit |
-| `tui/src/index.ts` | Renderer barrel | Consumer coupling point for coding-agent and senpi-codemode |
+| `packages/coding-agent/src/core/agent-session.ts` | Session runtime core | Highest-risk file in the repo |
+| `packages/coding-agent/src/modes/interactive/interactive-mode.ts` | Interactive loop | Components under `packages/coding-agent/src/modes/interactive/components/` |
+| `packages/agent/src/agent-loop.ts` | Browser-safe agent loop | Reached via `packages/coding-agent/src/core/sdk.ts` |
+| `packages/coding-agent/src/core/extensions/builtin/index.ts` | `builtinExtensions` order | The only authority on registration order; do not copy a number from prose |
+| `packages/ai/src/api/cursor-agent/gen/agent_pb.ts` | Generated protobuf-es | Regenerate, never hand-edit |
+| `packages/tui/src/index.ts` | Renderer barrel | Consumer coupling point for coding-agent and senpi-codemode |
 
 ## COMMANDS
 
 - Install dependencies: `bun install --ignore-scripts`. After an approved dependency change, `bun run refresh-lock` (lockfile + registry metadata + install-lock).
 - Full static validation after code changes: `bun run check` (oxlint, `bun fmt` with `.oxfmtrc.json`, the lint ratchet, pinned-deps/ts-imports/install-lock checks, `check:claude-sdk-platform-lock`, `bun check` (the pinned Bun type checker), browser-smoke). It runs no tests; CI runs the same commands, so keep them in sync. Broad validation: `bun run test` runs `test:scripts`, then `scripts/run-workspaces.mjs` runs every workspace `test` script with the package manager you invoked, so `bun run test`, `npm run test`, and `pnpm run test` run the same suites the same way. `packages/coding-agent` runs alongside the other workspaces (which keep path order, one at a time) when `os.availableParallelism()` is at least 8 (`RUN_WORKSPACES_PARALLELISM` overrides the count); below that the run is fully sequential. `bun run test:serial` is the same suite strictly sequential in path order, the reference a concurrent run must match test for test.
-- Narrow tests run from the package root using that package's test command (`bun run --cwd packages/<pkg> test -- <args>`), or from the repository root through the runner (`bun run test --workspace packages/<pkg> -- <args>`, which runs the scripts tests first). Runners differ: Vitest for `ai`, `coding-agent`, `senpi-codemode`, `server`, `session-backends`, `telemetry`; `node --test --import tsx` for `tui`; `node --test` for `scripts/` (`bun run test:scripts`) and `.agents/skills/senpi-qa/scripts/lib/`.
+- Narrow tests run from the package root using that package's test command (`bun run --cwd packages/<pkg> test -- <args>`), or from the repository root through the runner (`bun run test --workspace packages/<pkg> -- <args>`, which runs the scripts tests first). Runners differ: Vitest for `ai`, `coding-agent`, `senpi-codemode`, `session-backends/sqlite-node`; `bun test --isolate` for `server`, `telemetry`, `session-backends/sqlite-bun`; `node --test --import tsx` for `tui`; `node --test` for `scripts/` (`bun run test:scripts`) and `.agents/skills/senpi-qa/scripts/lib/`.
 - Model catalog data: `bun run hydrate:model-data`, verified by `check:model-data`, from the repository root.
 - Never run `bun run dev` in this repository.
 
@@ -97,7 +97,7 @@ Runtime flow: `ai` (models/auth -> providers -> api) feeds `agent/src/agent-loop
 - TypeScript under `packages/*/src`, `packages/*/test`, and `packages/coding-agent/examples` must use erasable syntax. Avoid `any` and verify external types in `node_modules`.
 - Imports are top-level by default. Inline or dynamic imports are forbidden except existing documented lazy/browser-safe boundaries such as `packages/ai/src/api/*.lazy.ts` and credential probes.
 - Do not hardcode TUI keys; add defaults to `packages/tui/src/keybindings.ts` or `packages/coding-agent/src/core/keybindings.ts`.
-- Never hand-edit generated sources: `packages/ai/src/{models,image-models}.generated.ts` and `src/providers/data/*.json` (regenerate via `packages/ai/scripts/generate-models.ts`), `packages/ai/src/api/cursor-agent/gen/agent_pb.ts` (`buf generate` + `scripts/transform-cursor-agent-proto.mjs`), `crates/senpi-pty/index.{js,d.ts}` (napi-rs), and `packages/coding-agent/install-lock/*`. Builtin extension registration order is authoritative only in `builtin/index.ts` — never quote a registration number from prose.
+- Never hand-edit generated sources: `packages/ai/src/models.generated.ts`, generated provider shards and `packages/ai/src/providers/data/*.json` (regenerate via `packages/ai/scripts/generate-models.ts`), `packages/ai/src/api/cursor-agent/gen/agent_pb.ts` (`buf generate` + `scripts/transform-cursor-agent-proto.mjs`), `crates/senpi-pty/index.{js,d.ts}` (napi-rs), and `packages/coding-agent/install-lock/*`. Builtin extension registration order is authoritative only in `builtin/index.ts` — never quote a registration number from prose.
 - Root `package.json` scripts reach workspaces only through `node scripts/run-workspaces.mjs`; never `npm run --workspaces`, `npm --workspace=<name> run`, `npm --prefix <dir> run`, or `cd <dir> && npm run` (`scripts/root-workspace-scripts.test.mjs` fails the manifest). Those shapes hardcode npm, and under bun the flag-after-name form re-entered the root script forever.
 - Ask before removing intentional functionality; backward compatibility is opt-in, not automatic.
 - Changing fork-specific source behavior means reading the nearest `changes.md` first and writing its entry in the same verified increment, not in a follow-up. Merges resolve tracker files to `ours`, so a stale entry misleads the next upstream sync.
@@ -163,7 +163,7 @@ Method source: openclaw test-audit skill.
 
 - Deep guidance lives in ~60 nested `AGENTS.md` files holding the file-level maps this root omits; read the nearest one before editing. `packages/coding-agent` is by far the largest package (~105k LOC with tests).
 - `packages/ai` tests alias `@earendil-works/pi-telemetry` to telemetry source, so telemetry breakage fails AI tests. Node floors differ: packages require >=22.19.0, root and CI use Node 24.
-- `packages/tui` uses tabs in source and its own `node --test` runner — do not apply coding-agent test habits there. `packages/coding-agent/bin/senpi` is only a symlink to built output; launcher logic lives in `src/cli.ts` / `src/bun-runtime.ts`.
+- `packages/tui` uses tabs in source and its own `node --test` runner — do not apply coding-agent test habits there. `packages/coding-agent/bin/senpi` is only a symlink to built output; launcher logic lives in `packages/coding-agent/src/cli.ts` / `packages/coding-agent/src/bun-runtime.ts`.
 
 ## MERGE RULE
 

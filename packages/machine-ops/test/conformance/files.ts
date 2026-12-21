@@ -228,6 +228,17 @@ export function defineFileCases(runner: ConformanceRunner, target: ConformanceTa
 			}),
 		);
 		it(
+			"with no scope root, an absolute pattern outside cwd walks from its fixed base and finds its files",
+			withFixture(target, async ({ ops, ctx, root, outside }) => {
+				const unrooted = { ...ctx(), scope: { id: "conformance-unrooted" } } as ReturnType<typeof ctx>;
+				const result = await ops.files.glob({ pattern: join(outside, "*.txt"), cwd: root }, unrooted);
+				assert.deepEqual(
+					result.entries.map((entry) => entry.path),
+					[join(outside, "secret.txt")],
+				);
+			}),
+		);
+		it(
 			"a '..' pattern that resolves inside root finds matching files",
 			withFixture(target, async ({ ops, ctx, root }) => {
 				const result = await ops.files.glob({ pattern: "../dir/*.ts", cwd: "dir" }, ctx());

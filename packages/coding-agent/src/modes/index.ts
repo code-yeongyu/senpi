@@ -113,5 +113,8 @@ export type {
 	RpcExtensionUIRequest,
 	RpcExtensionUIResponse,
 	RpcResponse,
+	RpcSessionSpawn,
+	RpcSessionSpawnEvent,
+	RpcSessionSpawnSnapshot,
 	RpcSessionState,
 } from "./rpc/rpc-types.ts";

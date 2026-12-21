@@ -13,6 +13,7 @@
 
 import { create } from "@bufbuild/protobuf";
 import type { Message, Model, Tool, TranscriptContext } from "../../types.ts";
+import { textOrImage } from "../../utils/text.ts";
 import { normalizeToolParametersForObjectRoot } from "../../utils/tool-schema-compat.ts";
 import { getCurrentSystemPrompt, getCurrentTools } from "../../utils/transcript.ts";
 import { deterministicUuid } from "../cursor-agent/deterministic-id.ts";
@@ -140,7 +141,7 @@ function mapHistory(messages: readonly Message[], cascadeId: string, model: Mode
 }
 
 function userPrompt(message: UserMessage, messageId: string): ChatMessagePrompt {
-	const { text, images } = splitContent(typeof message.content === "string" ? [] : message.content);
+	const { text, images } = splitContent(typeof message.content === "string" ? [] : message.content.map(textOrImage));
 	return create(ChatMessagePromptSchema, {
 		messageId,
 		source: ChatMessageSource.USER,
@@ -187,7 +188,7 @@ function assistantPrompt(
 }
 
 function toolResultPrompt(message: ToolResultMessage, messageId: string): ChatMessagePrompt {
-	const { text, images } = splitContent(message.content);
+	const { text, images } = splitContent(message.content.map(textOrImage));
 	return create(ChatMessagePromptSchema, {
 		messageId,
 		source: ChatMessageSource.TOOL,

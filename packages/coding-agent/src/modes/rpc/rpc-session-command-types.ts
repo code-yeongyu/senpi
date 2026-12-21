@@ -1,11 +1,14 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { RealtimeInput } from "@earendil-works/pi-ai/api/openai-realtime";
+import type { PromptMedia } from "../../core/tools/media-file.ts";
 
 import type { SessionRetryFallbackProfile } from "../../core/agent-session-runtime.ts";
 import type { BashResult } from "../../core/bash-executor.ts";
 
 import type { ClientMessageIdentity } from "../../core/client-message-identity.ts";
 
+import type { RunHoldOwner } from "../../core/run-holds.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import type { ThreadSettledBy } from "../../core/session-settled.ts";
 import type { ToolBarrierSpec } from "../../core/tool-barrier.ts";
@@ -28,6 +31,7 @@ export type RpcSessionCommand =
 			id?: string;
 			type: "prompt";
 			message: string;
+			content?: PromptMedia[];
 			images?: ImageContent[];
 			streamingBehavior?: "steer" | "followUp";
 			thinkingLevel?: ThinkingLevel;
@@ -147,14 +151,9 @@ export type RpcSessionCommand =
 			origin?: "human";
 	  }
 	| { id?: string; type: "withdraw_held_input"; inputId: string }
-	/** Task-parent connections only: pause or resume this child for its parent's run (senpi#3811). */
-	| {
-			id?: string;
-			type: "pause_for_run";
-			parentSessionId: string;
-			parentPauseSeq: number;
-			runRef: { kind: "dag" | "task" | "workpool" | "team"; id: string };
-	  }
+	/** Task-parent connections only: pause, cancel or resume this child for its parent's run. */
+	| ({ id?: string; type: "pause_for_run" } & RunHoldOwner)
+	| ({ id?: string; type: "cancel_for_run" } & RunHoldOwner)
 	| {
 			id?: string;
 			type: "resume_for_run";
@@ -250,6 +249,21 @@ export type RpcSessionCommand =
 	| { id?: string; type: "set_auto_retry"; enabled: boolean }
 	| { id?: string; type: "abort_retry" }
 	| { id?: string; type: "set_retry_fallback"; retryFallback: SessionRetryFallbackProfile }
+	| {
+			id?: string;
+			type: "realtime";
+			input:
+				| {
+						type: "start";
+						model?: string;
+						instructions?: string;
+						voice?: string;
+						manualTurn?: boolean;
+						transcriptionModel?: string;
+				  }
+				| RealtimeInput
+				| { type: "close" };
+	  }
 
 	// Bash
 	| {

@@ -43,6 +43,7 @@ export const REVIEWED_FIELDS = {
 			"chainCount",
 			"clientMessageId",
 			"clientTurnId",
+			"content",
 			"expandPromptTemplates",
 			"expectedLeafId",
 			"expectedTurnId",
@@ -177,7 +178,11 @@ export const REVIEWED_FIELDS = {
 	},
 	set_auto_compaction: { fields: ["admissionId", "enabled", "id", "sessionId", "type"] },
 	set_retry_fallback: { fields: ["admissionId", "id", "retryFallback", "sessionId", "type"] },
+	realtime: { fields: ["admissionId", "id", "input", "sessionId", "type"] },
 	pause_for_run: { fields: ["admissionId", "id", "parentPauseSeq", "parentSessionId", "runRef", "sessionId", "type"] },
+	cancel_for_run: {
+		fields: ["admissionId", "id", "parentPauseSeq", "parentSessionId", "runRef", "sessionId", "type"],
+	},
 	resume_for_run: {
 		fields: [
 			"admissionId",

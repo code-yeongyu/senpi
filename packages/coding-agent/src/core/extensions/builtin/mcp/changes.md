@@ -1,3 +1,96 @@
+## 2026-12-20 - Release retired MCP owners (senpi#9235)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/index.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/service-scopes.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/startup-race.ts`: Avoid retaining the declaring session and resolve the current owner inside the attach queue.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/project-skill-policy.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/project-trust-admission.ts`: Check the live peer's scope and trust.
+
+### Why
+
+- Shared connections can outlive the session that created them.
+
+### Why an extension could not handle it
+
+- Only the built-in MCP service controls connection ownership and credential changes.
+
+### Expected merge conflict zones
+
+- MCP attach, admission and credential rekey.
+
+## 2026-12-19 - Keep retries with the connection that failed (senpi#9017)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/connection.ts` tracks the generation of a failed attempt and checks it again after diagnostics.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/reconnect.ts` retires backoff timers when a connection leaves the degraded state and ignores failures from replaced connections.
+
+### Why
+
+A second failed send could lose the only retry. A pending timer could also reconnect a suspended server, and a late error could degrade a replacement connection.
+
+### Why an extension could not handle it
+
+The built-in MCP connection owns transport replacement, the failure notification and the scheduler that retries it.
+
+### Expected merge conflict zones
+
+The pending connect promise, handshake diagnostics and reconnect state listener.
+
+## 2026-12-18 - A failed catalog cache write no longer blocks list_changed registration (senpi#2875)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service-tools-changed.ts`: in `refreshMcpToolsOnListChanged`, a failed `writeMcpCachedServer` is held; registration, tombstones, `knownToolNames` and the delta proceed from the live catalog, then the failure is thrown to the list-changed error sink with the cause.
+
+### Why
+
+- A cache directory that could not be written made the private refresh throw before registering, so newly listed tools never appeared although the live catalog was collected.
+
+### Why an extension could not handle it
+
+- This is the MCP builtin's own refresh path.
+
+### Expected merge conflict zones
+
+- LOW: the stale-target block of `refreshMcpToolsOnListChanged`.
+
+## 2026-12-16 - Revert paused MCP sink wording (senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/log.ts` returns to its pre-#8808/#6320 state.
+- Reverted senpi#6320 (rotation-lock owners, paused-sink wording); #2981 is reopened to reland without synchronous lock reads on the session path.
+
+### Why
+
+- Main CI run 49751874904 failed its RPC session-path sync guards (no-sync-in-session-path, no-sync-callers-in-session-path) and lint:ratchet; making the new paths asynchronous is a redesign, so the change was reverted to unblock the release.
+
+### Why an extension could not handle it
+
+- This reverts core code that has no extension hook.
+
+### Expected merge conflict zones
+
+- `mcp/log.ts`.
+
+## 2026-11-10 - A paused MCP file sink is noted once per outage, not once per retry window (senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/log.ts`: the ring-buffer note after a file-sink write failure now reads "file sink paused after write failure; retrying" and is pushed once per outage (cleared on the next successful write) instead of once per retry window.
+
+### Why
+
+- The sink only pauses for `LOG_SINK_RETRY_MS`, so "disabled" misstated its state, and with an unwritable directory the line repeated about every 5 s, bounded only by the ring size (senpi#2981 item 3).
+
+### Why an extension could not handle it
+
+- The MCP file sink and its ring buffer live in this builtin's logger; no extension API observes or rewrites its write-failure path.
+
+### Expected merge conflict zones
+
+- LOW: the `catch` in `#writeFile` only; the redaction and rotation paths are unchanged.
+
 ## 2026-12-10 - Reland legacy discovery errors carried in SSE (senpi#6883)
 
 ### What changed

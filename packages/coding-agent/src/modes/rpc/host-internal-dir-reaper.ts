@@ -10,11 +10,13 @@
 import { lstat, readdir, readFile, readlink, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { ProcessIdentityUnreadableError, processMatchesPidFile } from "../../utils/process-identity.ts";
-import { INTERNAL_HOST_DIR_PREFIX, internalHostDirRoots } from "./host-lifecycle-scratch.ts";
+import { hostScratchNames } from "./host-scratch-scan.ts";
+import { internalHostDirRoots } from "./host-lifecycle-scratch.ts";
 import { ALIAS_LINK, ALIAS_PREFIX } from "./host-socket-bind.ts";
 
 export async function reapOrphanedInternalHostDirs(hostDirs: readonly string[] = []): Promise<void> {
-	const served = await listeningUnixSocketPaths();
+	let paths: Promise<readonly string[]> | undefined;
+	const served = () => (paths ??= listeningUnixSocketPaths());
 	await Promise.all(
 		[...hostDirs, ...internalHostDirRoots()].map((root) => reapOrphanedInternalHostDirsIn(root, served)),
 	);
@@ -55,41 +57,40 @@ async function throughBindAlias(path: string): Promise<string> {
 	);
 }
 
-async function reapOrphanedInternalHostDirsIn(root: string, served: readonly string[]): Promise<void> {
+async function reapOrphanedInternalHostDirsIn(root: string, served: () => Promise<readonly string[]>): Promise<void> {
 	try {
-		const entries = await readdir(root, { withFileTypes: true });
+		const { internal } = await hostScratchNames(root);
 		await Promise.all(
-			entries
-				.filter((entry) => entry.isDirectory() && entry.name.startsWith(INTERNAL_HOST_DIR_PREFIX))
-				.map(async (entry) => {
-					try {
-						const dir = join(root, entry.name);
-						const uid = process.getuid?.();
-						if (uid !== undefined && (await lstat(dir)).uid !== uid) return;
-						if (served.some((path) => path.startsWith(`${dir}/`))) return;
-						const owner = JSON.parse(await readFile(join(dir, ".owner"), "utf8")) as {
-							pid?: unknown;
-							processStartTime?: unknown;
-							createdAt?: unknown;
-						};
-						if (
-							typeof owner.pid === "number" &&
-							typeof owner.processStartTime === "string" &&
-							typeof owner.createdAt === "number" &&
-							owner.processStartTime.length > 0 &&
-							owner.createdAt < Date.now() - 60_000 &&
-							(await readdir(dir)).length === 1 &&
-							!(await processMatchesPidFile({ pid: owner.pid, processStartTime: owner.processStartTime }).catch(
-								(error: unknown) => {
-									// Unreadable but live: assume the owner is alive rather than steal its lock.
-									if (error instanceof ProcessIdentityUnreadableError) return true;
-									throw error;
-								},
-							))
-						)
-							await rm(dir, { recursive: true, force: true });
-					} catch {}
-				}),
+			internal.map(async (name) => {
+				try {
+					const dir = join(root, name);
+					const entry = await lstat(dir);
+					const uid = process.getuid?.();
+					if (!entry.isDirectory() || (uid !== undefined && entry.uid !== uid)) return;
+					const owner = JSON.parse(await readFile(join(dir, ".owner"), "utf8")) as {
+						pid?: unknown;
+						processStartTime?: unknown;
+						createdAt?: unknown;
+					};
+					if (
+						typeof owner.pid === "number" &&
+						typeof owner.processStartTime === "string" &&
+						typeof owner.createdAt === "number" &&
+						owner.processStartTime.length > 0 &&
+						owner.createdAt < Date.now() - 60_000 &&
+						(await readdir(dir)).length === 1 &&
+						!(await processMatchesPidFile({ pid: owner.pid, processStartTime: owner.processStartTime }).catch(
+							(error: unknown) => {
+								// Unreadable but live: assume the owner is alive rather than steal its lock.
+								if (error instanceof ProcessIdentityUnreadableError) return true;
+								throw error;
+							},
+						)) &&
+						!(await served()).some((path) => path.startsWith(`${dir}/`))
+					)
+						await rm(dir, { recursive: true, force: true });
+				} catch {}
+			}),
 		);
 	} catch {}
 }

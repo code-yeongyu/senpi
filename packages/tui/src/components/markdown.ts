@@ -15,6 +15,7 @@ import { getCapabilities, hyperlink, isImageLine } from "../terminal-image.ts";
 import { type Component, nextRenderRevision } from "../tui.ts";
 import {
 	applyBackgroundToLine,
+	cjkPunctuationRegex,
 	flattenLines,
 	splitLinesWithAnsi,
 	stripTerminalSequences,
@@ -43,6 +44,15 @@ class MarkdownTokenizer extends Tokenizer {
 	// Each lexer hands the shared tokenizer its own options, so the flag belongs to the lex in progress.
 	override lheading(src: string): Tokens.Heading | undefined {
 		return (this.options as MarkdownLexOptions).setextUnderlinePossible === false ? undefined : super.lheading(src);
+	}
+
+	override url(src: string): Tokens.Link | undefined {
+		const token = super.url(src);
+		if (!token) return undefined;
+
+		// Re-lex the bare URL prefix so Marked still trims trailing ASCII punctuation.
+		const punctuation = token.raw.search(cjkPunctuationRegex);
+		return punctuation < 0 ? token : super.url(token.raw.slice(0, punctuation));
 	}
 
 	override del(src: string): Tokens.Del | undefined {
@@ -630,6 +640,7 @@ interface InlineStyleContext {
 
 export class Markdown implements Component {
 	private text: string;
+	private readonly selectionIdentity = Symbol();
 	private paddingX: number; // Left/right padding
 	private paddingY: number; // Top/bottom padding
 	private defaultTextStyle?: DefaultTextStyle;
@@ -950,7 +961,7 @@ export class Markdown implements Component {
 		if (!mapping) return lines;
 		const original = mapping.find((line) => line)?.document;
 		if (!original) return lines;
-		const document = { ...original };
+		const document = { ...original, identity: this.selectionIdentity };
 		const result = [...lines];
 		setLineSources(
 			result,
@@ -1545,9 +1556,9 @@ export class Markdown implements Component {
 						token.autolink ? undefined : childRanges,
 					);
 					const styledLink = this.theme.link(this.theme.underline(linkText));
-					if (getCapabilities().hyperlinks) {
-						// OSC 8: render as a clickable hyperlink. The URL is not printed inline,
-						// so we always show only the link text regardless of whether it matches href.
+					// The host resolves known paths to file: URLs. OSC 8 has no base for the rest,
+					// and URL.canParse alone mistakes a Windows drive letter for a scheme.
+					if (getCapabilities().hyperlinks && URL.canParse(token.href) && !/^[A-Za-z]:[\\/]/.test(token.href)) {
 						result += hyperlink(styledLink, token.href) + stylePrefix;
 					} else {
 						// Fallback: print URL in parentheses when text differs from href.
