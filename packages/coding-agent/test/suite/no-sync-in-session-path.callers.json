@@ -65,7 +65,8 @@
 		"src/core/session-write-fence.ts assertOwned <- src/core/session-manager.ts beforeWrite": "oh-my-openagent#17070 adds the second: the deferred-append drain's beforeWrite hook runs the same write-fence ownership check _persist runs before every append, inside the asynchronous drain.",
 		"src/core/session-manager.ts _deferAppend <- src/core/session-manager.ts _persist": "oh-my-openagent#17070: when this process's own asynchronous transcript writer holds the lock, _persist hands the entry to _deferAppend instead of failing the turn with ELOCKED. _deferAppend only serializes the entry and queues it in memory; the write runs asynchronously under withTranscriptLock, so no new synchronous I/O reaches the session path.",
 		"src/core/session-manager.ts _transcriptEntryBytes <- src/core/session-manager.ts _deferAppend": "oh-my-openagent#17070: the same pure entry serialization _persist already runs for an append, moved into _deferAppend for a deferred entry; no I/O.",
-		"src/core/session-manager.ts _releaseBlobsDirUnlessShared <- src/core/session-manager.ts dispose": "The second (senpi#8910) is the same not-shared check and removal, run once the store's in-flight spills settle after dispose, so a spill that recreated the blob directory cannot leave it behind; it runs off the dispose call in a promise continuation, never on a turn."
+		"src/core/session-manager.ts _releaseBlobsDirUnlessShared <- src/core/session-manager.ts dispose": "The second (senpi#8910) is the same not-shared check and removal, run once the store's in-flight spills settle after dispose, so a spill that recreated the blob directory cannot leave it behind; it runs off the dispose call in a promise continuation, never on a turn.",
+		"src/core/agent-session.ts persistPendingMessageEnds <- src/core/agent-session.ts _handleAgentEvent": "senpi#9257: an active unconsumed ticket consumes custody synchronously at message_start, so the session reuses the existing emission-order pending message_end flush before that delivery; this runs only at the ticket boundary and adds no new synchronous I/O primitive."
 	},
 	"edges": {
 		"src/config.ts assetDirIn <- src/config.ts resolveShippedAssetDir": 2,
@@ -266,6 +267,7 @@
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts _executeCompaction": 1,
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts _expandSkillTokens": 1,
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts _handleAgentEvent": 1,
+		"src/core/agent-session.ts persistPendingMessageEnds <- src/core/agent-session.ts _handleAgentEvent": 1,
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts _handleRequestShapeRejection": 1,
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts _handleRetryableError": 11,
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts _noticeProviderRequired": 1,

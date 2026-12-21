@@ -4274,8 +4274,14 @@ export class AgentSession {
 					// message whose message_end is still queued on _agentEventQueue.
 					// Persist that prefix now, before consuming the ticket's durable
 					// custody record, so replay keeps the provider-visible order.
-					if (event.message.role === "custom" && messageTicket(event.message) !== undefined)
-						this._persistPendingCustomMessageEndsBeforeTicket();
+					const ticket = event.message.role === "custom" ? messageTicket(event.message) : undefined;
+					if (
+						ticket !== undefined &&
+						this.workObligations.active.some(
+							(record) => record.ticketId === ticket && record.state !== "consumed",
+						)
+					)
+						this.persistPendingMessageEnds("ticket");
 					const entryId = this._lifecycleBinding.consume(event.message);
 					if (entryId) this._emitEntryAppended(entryId);
 				} catch (error) {
@@ -5178,20 +5184,6 @@ export class AgentSession {
 		}
 	}
 
-	/**
-	 * A ticketed delivery is consumed synchronously at message_start for crash
-	 * safety. Flush earlier custom message_end events first so that synchronous
-	 * durability cannot reorder the transcript relative to the provider request.
-	 */
-	private _persistPendingCustomMessageEndsBeforeTicket(): void {
-		for (const [message, event] of this._messageEndsAwaitingPersistence) {
-			if (message.role !== "custom") continue;
-			this._messageEndsAwaitingPersistence.delete(message);
-			this._messageEndsPersistedSynchronously.add(message);
-			this._persistMessageEnd(event, this._lifecycleEntryOf(message));
-		}
-	}
-
 	/** Persists one ended message: from its queued processing, or before a quit exits (`persistPendingMessageEnds`). */
 	private _persistMessageEnd(event: AgentMessageEndEvent, consumedEntry: string | undefined): void {
 		let entryId: string | undefined;
@@ -5667,16 +5659,18 @@ export class AgentSession {
 	}
 
 	/**
-	 * @internal For a quit that exits the process after its abort outlived the quit budget (senpi#3711): an extension
-	 * still holds an event queued ahead of these message ends, so their queued processing would persist them only after
-	 * the session manager closed, if ever. Persists them now, in emission order, through that same persistence, each after
-	 * the bridge-call observation its processing runs first (the held event and those queued up to it); the queued
-	 * processing still delivers each one without observing or persisting it again.
+	 * @internal For a quit that exits the process after its abort outlived the quit budget (senpi#3711), or for a
+	 * ticketed delivery's synchronous custody boundary: an extension still holds an event queued ahead of these message
+	 * ends, so their queued processing would persist them only after the session manager closed, if ever. Persists them
+	 * now, in emission order, through that same persistence, each after the bridge-call observation its processing runs
+	 * first (the held event and those queued up to it); the queued processing still delivers each one without observing
+	 * or persisting it again. The ticket path uses this same emission-order flush for every message role.
 	 */
-	persistPendingMessageEnds(): void {
+	persistPendingMessageEnds(mode: "exit" | "ticket" = "exit"): void {
 		for (const [message, event] of this._messageEndsAwaitingPersistence) {
 			this._messageEndsAwaitingPersistence.delete(message);
-			this._messageEndsPersistedAtExit.add(message);
+			if (mode === "exit") this._messageEndsPersistedAtExit.add(message);
+			else this._messageEndsPersistedSynchronously.add(message);
 			this._observeBridgedCallsThrough(event);
 			this._persistMessageEnd(event, this._lifecycleEntryOf(message));
 		}
