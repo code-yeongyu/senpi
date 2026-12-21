@@ -1,3 +1,22 @@
+## 2026-12-21 - Treat finalized runtime snapshots as stat-identity settled on first launch (senpi#9368)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/extension-source-identity.ts`: add `isInFinalizedRuntimeSnapshot()` (memoized ancestor check for a valid `runtime-snapshot.json` marker outside `.tmp-*` staging directories) so freshly materialized files inside a finalized immutable runtime snapshot settle immediately for stat-identity caching while preserving `RACY_TIMESTAMP_MS` (2,000 ms) for user-edited and staging files.
+- `scripts/realm-census.json`: classify `extension-source-identity.ts#finalizedSnapshotDir` as `per-copy-safe`.
+
+### Why
+
+- Once cold Bun startup completes in under 2 seconds, newly materialized snapshot files were still within `RACY_TIMESTAMP_MS`, causing all 250 `cache/extension-modules/*.json` entries to omit `identity` on cold launch and be re-hashed and rewritten on Warm #1 (+39.9 ms). Finalized snapshots are atomically renamed and immutable, so settling their stat identity immediately eliminates all 250 Warm #1 cache rewrites without weakening staleness detection for user-edited files (#9215).
+
+### Why an extension could not handle it
+
+- `extension-source-identity.ts` runs inside the extension loader's prepared-source cache before extension factories execute.
+
+### Expected merge conflict zones
+
+- LOW: `sourceIdentityOf()` and `forgetVerifiedSources()` in `extension-source-identity.ts`, plus one entry in `scripts/realm-census.json`.
+
 ## 2026-12-21 - Reserve Python builtins and scope in eval bindings (senpi#9357)
 
 ### What changed

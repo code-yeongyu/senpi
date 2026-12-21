@@ -1,3 +1,42 @@
+## 2026-12-21 - Bind runtime-snapshot prepare-child lifetime to parent launch (senpi#9254)
+
+### What changed
+
+- `packages/coding-agent/src/runtime-snapshot/prepare-child.ts`: pass an inherited lifetime pipe on fd 3 (`stdio: ["ignore", "ignore", "ignore", "pipe"]`) and `SENPI_RUNTIME_PREPARE_PARENT_PID`, add `bindPrepareChildToParentLifetime()` (Linux/Bun `prctl(PR_SET_PDEATHSIG, SIGKILL)` + immediate `ppid` re-check + cross-platform unref'd fd-3 EOF socket watcher), and wait for child exit before re-raising catchable `SIGINT`/`SIGTERM`/`SIGHUP`.
+- `packages/coding-agent/src/cli.ts`: call `bindPrepareChildToParentLifetime()` at startup before `ensureAgentDir()` so a killed CLI cannot leave an orphan preparation child writing into the agent or temp directory.
+
+### Why
+
+- Under uncatchable parent `SIGKILL` or fast catchable termination, a runtime-snapshot preparation child could outlive the parent CLI and race temporary-directory cleanup (`ENOTEMPTY`).
+
+### Why an extension could not handle it
+
+- Runtime-snapshot preparation runs in the CLI launcher before the engine or any extension is loaded.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/runtime-snapshot/prepare-child.ts`, `packages/coding-agent/src/cli.ts`.
+
+## 2026-12-21 - Skip serialized Bun prepare child and flush compile cache before mode startup (senpi#9368)
+
+### What changed
+
+- `packages/coding-agent/src/compile-cache.ts`: add `preparesCompileCacheInChild()` (true on Node, false on Bun) and `flushStartupCompileCache()` (explicitly flushes Bun's compile cache before mode startup and reclaims transient native serialization buffers via `Bun.gc(true)` + `Bun.shrink()` when a cold flush grows RSS by >4 MiB).
+- `packages/coding-agent/src/runtime-snapshot/prepare-child.ts`: return `undefined` from `prepareInChild()` when `!preparesCompileCacheInChild(versions)`, preserving Node's child-preparation path unchanged.
+- `packages/coding-agent/src/main.ts`: call `flushStartupCompileCache()` before starting RPC, interactive, and print modes so Bun's cold compile-cache flush does not shift into process exit.
+
+### Why
+
+- Under Bun, `node:module` compile-cache entries persist only on explicit flush or process exit, so spawning a synchronous prepare child serialized a full second engine load plus exit flush in front of the first usable prompt (#9215). Flushing in-process before mode startup with cold-only GC/shrink reclamation cuts cold wall time (-321.8 ms p50, -749.1 ms p95), cold CPU (-449.8 ms), cold exit time (-25.1 ms), and peak process-tree RSS (-46.9 MiB) while keeping Node launches unchanged.
+
+### Why an extension could not handle it
+
+- Snapshot preparation and startup compile-cache flushing run in the CLI launcher and `main()` before extensions or session modes start.
+
+### Expected merge conflict zones
+
+- LOW: `prepareInChild()` in `prepare-child.ts`, the helper additions in `compile-cache.ts`, and the three `flushStartupCompileCache()` calls in `main.ts`.
+
 ## 2026-12-21 - Harden the Windows bundled shell resolver (senpi#9271)
 
 ### What changed

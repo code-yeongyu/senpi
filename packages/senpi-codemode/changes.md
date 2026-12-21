@@ -1,5 +1,25 @@
 # senpi-codemode fork changes
 
+## 2026-12-21 - Settle closed codemode kernel runs (senpi#9291)
+
+### What changed
+
+- `packages/senpi-codemode/src/kernels/shared/subprocess-kernel.ts` returns a rejected Promise when a closed subprocess kernel receives a run.
+- `packages/senpi-codemode/src/extension/idle-parking-kernel.ts` protects in-flight accounting and waiting-cell settlement from synchronous throws and asynchronous rejections.
+- Deterministic regression tests and `specs/tla/codemode-idle-park-closed.tla.ts` cover the closed-run, idle-parking, and waiting-cell invariants.
+
+### Why
+
+- A synchronous closed-kernel throw bypassed `finally`, leaked `#inFlight`, prevented idle parking, and left queued cells unsettled.
+
+### Why an extension could not handle it
+
+- The Promise contract and kernel settlement boundaries are owned by the codemode kernel implementation.
+
+### Expected merge conflict zones
+
+- LOW: codemode kernel lifecycle sources and their focused tests.
+
 ## 2026-12-21 - Invalidate eval binding kernel lifecycle on kernel replacement (senpi#9358)
 
 ### What changed
