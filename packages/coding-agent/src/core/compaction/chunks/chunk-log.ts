@@ -15,8 +15,8 @@ export interface ChunkLog {
 	readonly chunks: readonly ChunkRecord[];
 	readonly evicted: readonly string[];
 }
-export const hashText = (text: string): string => createHash("sha256").update(text).digest("hex");
-export const renderChunk = (chunk: Chunk): string => {
+const hashText = (text: string): string => createHash("sha256").update(text).digest("hex");
+const renderChunk = (chunk: Chunk): string => {
 	const lines: string[] = [];
 	if (chunk.anchor) lines.push(`<original-request>\n${chunk.anchor}\n</original-request>`);
 	if (chunk.goal.length) lines.push(`## Goal\n${chunk.goal.map((x) => `- ${x.text}`).join("\n")}`);
@@ -50,16 +50,6 @@ export const adoptLegacySummary = (summary: string): ChunkLog => {
 	return {
 		schema: "senpi.compaction.chunk-log.v1",
 		nextSeq: 2,
-		chunks: [{ ...chunk, text, offset: 0, length: utf8ByteLength(text), sha256: hashText(text) }],
-		evicted: [],
-	};
-};
-export const createChunkLog = (slots: Slots, anchor: string, seq = 1): ChunkLog => {
-	const chunk = buildChunk(seq, slots, anchor);
-	const text = renderChunk(chunk);
-	return {
-		schema: "senpi.compaction.chunk-log.v1",
-		nextSeq: seq + 1,
 		chunks: [{ ...chunk, text, offset: 0, length: utf8ByteLength(text), sha256: hashText(text) }],
 		evicted: [],
 	};

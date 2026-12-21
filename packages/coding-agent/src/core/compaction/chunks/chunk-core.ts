@@ -158,7 +158,7 @@ const reconcile = (done: readonly WorkItem[], todo: readonly WorkItem[]): { done
 };
 
 /** Merge consecutive chunks without a model call. Lossless for Goal, Facts, Forbidden and opaque text. */
-export const rollup = (batch: readonly Chunk[]): Chunk => {
+const rollup = (batch: readonly Chunk[]): Chunk => {
 	const first = batch[0];
 	const last = batch[batch.length - 1];
 	if (first === undefined || last === undefined) throw new Error("rollup needs at least one chunk");

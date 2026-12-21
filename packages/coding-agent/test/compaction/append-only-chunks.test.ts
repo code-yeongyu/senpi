@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
 	buildChunk,
+	decisionFor,
 	enforce,
+	resolveWork,
 	truncateUtf8,
 	type BudgetConfig,
 	type Slots,
@@ -81,5 +83,11 @@ describe("append-only compaction chunks", () => {
 		const result = parseChunkAnswer(answer, "ERR_X", 1, ["known"]);
 		expect(result.slots).toBeUndefined();
 		expect(result.errors.join(" ")).toContain("unknown done id");
+	});
+	it("keeps model queries coupled to the runtime chunk core", () => {
+		const first = buildChunk(1, slots({ decisions: [{ key: "mode", decision: "old" }], todo: ["t1"] }), "request");
+		const second = buildChunk(2, slots({ decisions: [{ key: "mode", decision: "new" }], done: ["t1"] }), "");
+		expect(decisionFor([first, second], "mode")?.decision).toBe("new");
+		expect(resolveWork([first, second]).todo).toHaveLength(0);
 	});
 });

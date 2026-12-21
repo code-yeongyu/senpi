@@ -594,6 +594,9 @@
   "workspaces": {
     ".": {
       "project": ["scripts/**/*.{js,mjs,cjs,ts,mts}"],
+      // tla-ts is invoked by the checked-in spec/compaction/models/run-models.ts driver via bunx.
+      // It is intentionally not imported by the root scripts project.
+      "ignoreDependencies": ["tla"],
       "entry": [
         "scripts/ci/review-evidence.mjs",
         // Root scripts are run by path (package.json scripts, CI workflows, release docs).
