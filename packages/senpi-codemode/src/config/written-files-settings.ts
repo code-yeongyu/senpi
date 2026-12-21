@@ -3,7 +3,7 @@ import { Type } from "typebox";
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
-export const WRITTEN_FILES_SCAN_ENV = "SENPI_CODEMODE_WRITTEN_FILES_SCAN";
+const WRITTEN_FILES_SCAN_ENV = "SENPI_CODEMODE_WRITTEN_FILES_SCAN";
 
 export const writtenFilesSettingsSchema = Type.Object(
 	{
