@@ -42,8 +42,11 @@ function names(): string[] {
 	];
 }
 
+/** Directories that hold nothing but identity state, refused as whole subtrees. The shared `$HOME/.omo` parent is not
+ * one: its ordinary descendants stay walkable and only its identity files are protected (senpi#9375). */
 export function identityDirectories(): string[] {
-	return [...new Set(names().map((name) => resolve(dirname(name))))];
+	const shared = resolve(process.env.HOME || homedir(), ".omo");
+	return [...new Set(names().map((name) => resolve(dirname(name))))].filter((dir) => dir !== shared);
 }
 
 function variant(name: string, base: string): boolean {
