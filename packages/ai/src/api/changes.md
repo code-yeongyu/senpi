@@ -1,3 +1,21 @@
+## 2026-12-21 - Stream tool-call arguments incrementally across providers (senpi#9314)
+
+### What changed
+
+- packages/ai/src/api/anthropic-messages.ts, packages/ai/src/api/bedrock-converse-stream.ts, and packages/ai/src/api/cursor-agent.ts: reuse the shared incremental JSON accumulator for streamed tool-call argument deltas instead of reparsing the full growing buffer.
+
+### Why
+
+- Long streamed tool-call arguments performed quadratic parse work and increased producer CPU and visible turn latency.
+
+### Why an extension could not handle it
+
+- Provider delta decoding and argument accumulation occur inside the built-in adapters before extension consumers receive tool-call events.
+
+### Expected merge conflict zones
+
+- LOW: streamed tool-call block creation, argument-delta handling, and terminal finalization in the three provider adapters.
+
 ## 2026-12-21 - Compose Anthropic replay repairs (senpi#9298)
 
 ### What changed
