@@ -1,3 +1,21 @@
+## 2026-12-21 - Compose Anthropic replay repairs (senpi#9298)
+
+### What changed
+
+- `packages/ai/src/api/anthropic-messages.ts` checks every pre-stream rebuild for a new repair. A refused binding control is removed together with its beta while managed effort stays active.
+
+### Why
+
+- A gateway can reject binding controls first and a replayed thinking block second. Direct retries let the second 400 escape and strand the session.
+
+### Why an extension could not handle it
+
+- The provider owns the outgoing request, session replay decisions and pre-stream transport errors.
+
+### Expected merge conflict zones
+
+- MEDIUM: Anthropic request creation, managed effort and beta selection.
+
 ## 2026-12-21 - Bound Responses function-call prefix parsing (senpi#9147)
 
 ### What changed

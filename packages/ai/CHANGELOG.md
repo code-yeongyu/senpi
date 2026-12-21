@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.21-4] - 2026-12-21
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Resumed Claude sessions recover when a gateway rejects both the thinking binding control and an earlier thinking block ([#9299](https://github.com/code-yeongyu/senpi/pull/9299))
 
 ### Removed
 

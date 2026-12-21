@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.21-4] - 2026-12-21
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- The bundled `bun` skill covers Bun 1.5 (`bun compile`, `bun lint`, Vitest files under `bun test`, `Bun.diff`, zip archives, `bun build --dts`, the production defaults of `Bun.serve()` and `bun build`), drops traps that no longer reproduce, and is 10% smaller to read ([#9294](https://github.com/code-yeongyu/senpi/pull/9294))
 
 ### Fixed
 
