@@ -104,13 +104,17 @@ function waitForIdle(
 		}
 	});
 	ledger.waitingModel = supersede;
-	// Compaction or pre-prompt admission can settle back to idle without emitting agent_idle (senpi#3931).
-	if (!session.isStreaming) {
-		void session.waitForIdle().then(
+	// Compaction settling without an active streaming turn does not emit agent_idle (senpi#3931).
+	if (!session.isStreaming && session.isCompacting) {
+		void session.waitForSessionWork().then(
 			() => {
 				if (ledger.waitingModel === supersede) wake();
 			},
-			() => {},
+			() => {
+				if (ledger.waitingModel !== supersede) return;
+				clear();
+				if (current()) cancel({ kind: "error" });
+			},
 		);
 	}
 }
