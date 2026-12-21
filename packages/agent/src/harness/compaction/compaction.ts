@@ -19,6 +19,11 @@ import { buildContextEntries, sessionEntryToContextMessages } from "../session/c
 import type { CompactionEntry, Entry, JsonValue } from "../session/types.ts";
 import { CompactionError, err, ok, type Result } from "../types.ts";
 import { addUsage } from "../utils/usage.ts";
+import { findSessionBrief, sameMessage } from "./session-brief.ts";
+import { adoptLegacySummary, appendChunkLog, readChunkLog, renderLog, type ChunkLog } from "./chunks/chunk-log.ts";
+import { truncateUtf8 } from "./chunks/chunk-core.ts";
+import { parseChunkAnswer } from "./chunks/chunk-schema.ts";
+import type { BudgetConfig, Slots } from "./chunks/chunk-core.ts";
 import {
 	computeFileLists,
 	contentTextForSummary,
@@ -30,11 +35,12 @@ import {
 } from "./utils.ts";
 
 /** File-operation details stored on generated compaction entries. */
-export interface CompactionDetails extends Record<string, JsonValue> {
+export interface CompactionDetails {
 	/** Files read in the compacted history. */
 	readFiles: string[];
 	/** Files modified in the compacted history. */
 	modifiedFiles: string[];
+	chunkLog?: JsonValue;
 }
 function safeJsonStringify(value: unknown): string {
 	try {
@@ -155,6 +161,10 @@ export interface CompactionSettings {
 	reserveTokens: number;
 	/** Approximate recent-context tokens to keep after compaction. */
 	keepRecentTokens: number;
+	strategy?: "rewrite" | "append-only";
+	summaryCapRatio?: number;
+	idleCompactionAfterMs?: number;
+	idleCompactionMinTokens?: number;
 }
 
 /** Default compaction settings used by the harness. */
@@ -162,6 +172,10 @@ export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
 	enabled: true,
 	reserveTokens: 16384,
 	keepRecentTokens: 20000,
+	strategy: "rewrite",
+	summaryCapRatio: 0.6,
+	idleCompactionAfterMs: 300000,
+	idleCompactionMinTokens: 200000,
 };
 
 /** Calculate total context tokens from provider usage. */
@@ -651,12 +665,16 @@ export interface CompactionPreparation {
 	turnPrefixMessages: AgentMessage[];
 	/** Recent messages retained after compaction and stored on the compaction entry. */
 	retainedTail: AgentMessage[];
+	/** The session's first user message, pinned on the entry when it lies before the retained tail (senpi#8307). */
+	firstUserMessage?: AgentMessage;
 	/** Whether compaction splits a turn. */
 	isSplitTurn: boolean;
 	/** Estimated context tokens before compaction. */
 	tokensBefore: number;
 	/** Previous compaction summary used for iterative updates. */
 	previousSummary?: string;
+	/** Structured log from the newest compaction, if valid. */
+	previousChunkLog?: ChunkLog;
 	/** File operations extracted from summarized history. */
 	fileOps: FileOperations;
 	/** Settings used to prepare compaction. */
@@ -681,10 +699,17 @@ export function prepareCompaction(
 	}
 
 	let previousSummary: string | undefined;
+	let previousChunkLog: ChunkLog | undefined;
 	let compactableEntries = pathEntries;
 	if (prevCompactionIndex >= 0) {
 		const prevCompaction = pathEntries[prevCompactionIndex] as CompactionEntry;
 		previousSummary = prevCompaction.summary;
+		if (prevCompaction.details && typeof prevCompaction.details === "object")
+			previousChunkLog = readChunkLog(
+				(prevCompaction.details as unknown as CompactionDetails).chunkLog,
+				previousSummary,
+			);
+		if (!previousChunkLog && previousSummary) previousChunkLog = adoptLegacySummary(previousSummary);
 		const virtualRetainedEntries: Entry[] = prevCompaction.retainedTail.map((message, index) => ({
 			type: "message",
 			id: `${prevCompaction.id}:retained:${index}`,
@@ -699,7 +724,24 @@ export function prepareCompaction(
 
 	const tokensBefore = estimateCompactionPathTokens(pathEntries);
 
-	const cutPoint = findCutPoint(compactableEntries, 0, boundaryEnd, settings.keepRecentTokens);
+	const brief = findSessionBrief(pathEntries);
+	const pinnedEarlier =
+		prevCompactionIndex >= 0 && (pathEntries[prevCompactionIndex] as CompactionEntry).firstUserMessage !== undefined;
+	const briefIndex =
+		brief === undefined || pinnedEarlier
+			? -1
+			: compactableEntries.findIndex((entry) => entry.type === "message" && sameMessage(entry.message, brief));
+	let cutPoint = findCutPoint(compactableEntries, 0, boundaryEnd, settings.keepRecentTokens);
+	// A brief that alone fills the kept window is pinned instead, so the window moves past it (senpi#8307).
+	if (
+		brief !== undefined &&
+		briefIndex >= cutPoint.firstKeptEntryIndex &&
+		briefIndex + 1 < boundaryEnd &&
+		estimateTokens(brief) >= settings.keepRecentTokens
+	) {
+		cutPoint = findCutPoint(compactableEntries, briefIndex + 1, boundaryEnd, settings.keepRecentTokens);
+	}
+	const firstUserMessage = brief !== undefined && briefIndex < cutPoint.firstKeptEntryIndex ? brief : undefined;
 	const historyEnd = cutPoint.isSplitTurn ? cutPoint.turnStartIndex : cutPoint.firstKeptEntryIndex;
 	const messagesToSummarize: AgentMessage[] = [];
 	for (let i = 0; i < historyEnd; i++) {
@@ -729,9 +771,11 @@ export function prepareCompaction(
 		messagesToSummarize,
 		turnPrefixMessages,
 		retainedTail,
+		...(firstUserMessage === undefined ? {} : { firstUserMessage }),
 		isSplitTurn: cutPoint.isSplitTurn,
 		tokensBefore,
 		previousSummary,
+		previousChunkLog,
 		fileOps,
 		settings,
 	});
@@ -777,6 +821,19 @@ Be concise. Focus on what's needed to understand the kept suffix.`;
 
 export { serializeConversation } from "./utils.ts";
 
+function findAnchor(messages: AgentMessage[]): string {
+	const first = messages.find((message) => message.role === "user");
+	if (!first) return "";
+	const text =
+		typeof first.content === "string"
+			? first.content
+			: first.content
+					.filter((part) => part.type === "text")
+					.map((part) => part.text)
+					.join("");
+	return truncateUtf8(text);
+}
+
 /** Generate compaction summary data from prepared session history. */
 export function compact(
 	preparation: CompactionPreparation,
@@ -818,14 +875,94 @@ export async function compactWithRequest(
 		isSplitTurn,
 		tokensBefore,
 		previousSummary,
+		previousChunkLog,
 		fileOps,
 		settings,
 	} = preparation;
 
 	let summary: string;
 	let summaryUsage: Usage;
+	let chunkLog: ChunkLog | undefined;
 
-	if (isSplitTurn && turnPrefixMessages.length > 0) {
+	if (settings.strategy === "append-only") {
+		const sourceText = serializeConversation(convertToLlm(messagesToSummarize));
+		const result = await generateSummaryWithRequest(
+			messagesToSummarize,
+			{
+				model,
+				reserveTokens: settings.reserveTokens,
+				customInstructions,
+				previousSummary: undefined,
+				thinkingLevel,
+			},
+			request,
+			context,
+		);
+		if (!result.ok) return err(result.error);
+		let answer = result.value.text;
+		let parsed = parseChunkAnswer(
+			answer,
+			sourceText,
+			previousChunkLog?.nextSeq ?? 1,
+			previousChunkLog?.chunks.flatMap((chunk) => chunk.todo.map((item) => item.id)) ?? [],
+		);
+		if (!parsed.slots) {
+			const retryResult = await generateSummaryWithRequest(
+				messagesToSummarize,
+				{
+					model,
+					reserveTokens: settings.reserveTokens,
+					customInstructions: `${customInstructions ?? ""}\nPrevious validation errors: ${parsed.errors.join("; ")}`,
+					previousSummary: undefined,
+					thinkingLevel,
+				},
+				request,
+				context,
+			);
+			if (retryResult.ok) {
+				answer = retryResult.value.text;
+				parsed = parseChunkAnswer(
+					answer,
+					sourceText,
+					previousChunkLog?.nextSeq ?? 1,
+					previousChunkLog?.chunks.flatMap((chunk) => chunk.todo.map((item) => item.id)) ?? [],
+				);
+				summaryUsage = addUsage(result.value.usage, retryResult.value.usage);
+			} else summaryUsage = result.value.usage;
+		} else summaryUsage = result.value.usage;
+		const slots: Slots = parsed.slots ?? {
+			goal: [],
+			decisions: [],
+			facts: [],
+			done: [],
+			todo: [],
+			forbidden: [],
+			opaque: [answer],
+		};
+
+		const previous = previousChunkLog;
+		const budget: BudgetConfig = {
+			maxLive: 8,
+			batch: 5,
+			cap: Math.max(1, Math.floor((settings.summaryCapRatio ?? 0.6) * Math.max(1, model.contextWindow))),
+			lowWater: Math.max(1, Math.floor((settings.summaryCapRatio ?? 0.6) * 0.75 * Math.max(1, model.contextWindow))),
+		};
+		chunkLog = appendChunkLog(
+			previous,
+			slots,
+			findAnchor(messagesToSummarize),
+			budget,
+			(chunk) =>
+				chunk.anchor.length +
+				chunk.goal.length * 4 +
+				chunk.facts.length * 4 +
+				chunk.todo.length * 3 +
+				chunk.forbidden.length * 4 +
+				chunk.opaque.length * 8 +
+				1,
+		);
+		summary = renderLog(chunkLog);
+	} else if (isSplitTurn && turnPrefixMessages.length > 0) {
 		let historyText = "No prior history.";
 		let historyUsage: Usage | undefined;
 		if (messagesToSummarize.length > 0) {
@@ -864,9 +1001,19 @@ export async function compactWithRequest(
 
 	const { readFiles, modifiedFiles } = computeFileLists(fileOps);
 	summary += formatFileOperations(readFiles, modifiedFiles);
-	const details: CompactionDetails = { readFiles, modifiedFiles };
+	const details: CompactionDetails = {
+		readFiles,
+		modifiedFiles,
+		...(chunkLog ? { chunkLog: JSON.parse(JSON.stringify(chunkLog)) as JsonValue } : {}),
+	};
 
-	return ok({ summary, tokensBefore, usage: summaryUsage, retainedTail, details });
+	return ok({
+		summary,
+		tokensBefore,
+		usage: summaryUsage,
+		retainedTail,
+		details: JSON.parse(JSON.stringify(details)) as JsonValue,
+	});
 }
 async function generateTurnPrefixSummary(
 	messages: AgentMessage[],

@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { settledLogRotations } from "../../src/core/log-file-rotation.ts";
 import { createConfigReloadLogger } from "../../src/core/extensions/builtin/config-reload/log.ts";
 
 const tempDirs: string[] = [];
@@ -34,7 +35,7 @@ describe("config reload logger", () => {
 			message: "watcher closed",
 		});
 
-		expect(status).toEqual({ written: true, disabled: false });
+		expect(status).toEqual({ written: true, paused: false });
 		const entries = readFileSync(join(agentDir, "logs", "config-reload.log"), "utf8")
 			.trim()
 			.split("\n")
@@ -57,28 +58,32 @@ describe("config reload logger", () => {
 		for (const entry of entries) expect(entry.ts).toEqual(expect.any(String));
 	});
 
-	it("rotates to .1 when the next line exceeds the injected size cap", () => {
+	it("rotates to .1 after the line that exceeds the injected size cap", async () => {
 		const agentDir = createTempDir();
 		const logger = createConfigReloadLogger(agentDir, { maxBytes: 130 });
 
 		logger.info("registration_added", { id: "first-registration" });
 		logger.info("registration_added", { id: "second-registration" });
+		// The crossing line is appended first and rotated with its file (senpi#2981); the next line starts the fresh one.
+		await settledLogRotations();
+		logger.info("registration_added", { id: "third-registration" });
 
 		const logPath = join(agentDir, "logs", "config-reload.log");
 		expect(existsSync(`${logPath}.1`)).toBe(true);
 		expect(readFileSync(`${logPath}.1`, "utf8")).toContain('"id":"first-registration"');
-		expect(readFileSync(logPath, "utf8")).toContain('"id":"second-registration"');
+		expect(readFileSync(`${logPath}.1`, "utf8")).toContain('"id":"second-registration"');
+		expect(readFileSync(logPath, "utf8")).toContain('"id":"third-registration"');
 	});
 
-	it("disables silently and returns status when its log directory is unwritable", () => {
+	it("pauses silently and returns status when its log directory is unwritable", () => {
 		const agentDir = createTempDir();
 		const logsDir = join(agentDir, "logs");
 		mkdirSync(logsDir);
 		chmodSync(logsDir, 0o500);
 		const logger = createConfigReloadLogger(agentDir);
 
-		expect(logger.warn("watcher_started", { targetCount: 1 })).toEqual({ written: false, disabled: true });
-		expect(logger.warn("watcher_started", { targetCount: 2 })).toEqual({ written: false, disabled: true });
+		expect(logger.warn("watcher_started", { targetCount: 1 })).toEqual({ written: false, paused: true });
+		expect(logger.warn("watcher_started", { targetCount: 2 })).toEqual({ written: false, paused: true });
 		expect(existsSync(join(logsDir, "config-reload.log"))).toBe(false);
 	});
 });

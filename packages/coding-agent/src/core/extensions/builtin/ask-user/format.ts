@@ -1,4 +1,4 @@
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { InputContent, TextContent } from "@earendil-works/pi-ai";
 import { type ToolResultUserWord, userWordBlocks } from "../../../tool-result-user-words.ts";
 import {
 	type AskUserVariant,
@@ -6,6 +6,7 @@ import {
 	type QuestionRequest,
 	type QuestionResponse,
 } from "./schema.ts";
+import { TYPED_MESSAGE } from "./typed-message.ts";
 import {
 	INLINE_WORDS,
 	readUserWordBlocks,
@@ -113,6 +114,12 @@ function selectedBlock(prefix: string, selected: readonly string[]): string[] {
 
 const GATED_NO_ANSWER = "No answer: do not take the action it gates. Keep that action pending and end the turn.";
 
+// A deferred notice also reaches the model as a user message, not a language choice.
+function timeoutNotice(response: QuestionResponse): string {
+	const minutes = Math.round((response.autoResolvedAfterMs ?? DEFAULT_ASK_USER_TIMEOUT_MS) / 60_000);
+	return `The user did not answer within ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`;
+}
+
 /** A required question gates an action, so every settlement without an answer refuses that action (senpi#2949). */
 function formatGatedNoAnswer(
 	response: QuestionResponse,
@@ -123,7 +130,7 @@ function formatGatedNoAnswer(
 	const reason =
 		cancellationReason ??
 		(response.status === "timed_out"
-			? `The user did not answer within ${Math.round((response.autoResolvedAfterMs ?? DEFAULT_ASK_USER_TIMEOUT_MS) / 60_000)} minutes. (사용자가 답변을 안하고 timeout 으로 종료됨)`
+			? timeoutNotice(response)
 			: response.status === "cancelled"
 				? "The user dismissed the question."
 				: response.status === "orphaned-after-restart"
@@ -159,18 +166,17 @@ function formatBody(response: QuestionResponse, questions: Questions, words: Wor
 			return [...answeredLines(response, questions, words), ...unansweredLine(response, questions)].join("\n");
 		case "comment-submitted": {
 			const comment = response.comment?.trim() ?? "";
+			// A typed message answers the whole question, so no part of it reads as unanswered.
+			const typed = response.resolvedBy === TYPED_MESSAGE;
 			const lines = [
-				`The user responded: ${comment.length > 0 ? words.comment(comment) : ""}`,
+				`${typed ? "The user answered with a message" : "The user responded"}: ${comment.length > 0 ? words.comment(comment) : ""}`,
 				...answeredLines(response, questions, words),
-				...unansweredLine(response, questions),
+				...(typed ? [] : unansweredLine(response, questions)),
 			];
 			return lines.join("\n");
 		}
 		case "timed_out": {
-			const minutes = Math.round((response.autoResolvedAfterMs ?? DEFAULT_ASK_USER_TIMEOUT_MS) / 60_000);
-			const lines = [
-				`The user did not answer within ${minutes} minutes. (사용자가 답변을 안하고 timeout 으로 종료됨)`,
-			];
+			const lines = [timeoutNotice(response)];
 			const selected = answeredLines(response, questions, words);
 			if (selected.length > 0) {
 				lines.push(
@@ -228,6 +234,14 @@ export function formatModelAnswer(
  * structure, then each of the user's words after its own label block. An answer with no typed
  * words stays the single framed string it always was.
  */
+/**
+ * The marker on every engine-sent ask-user answer frame (senpi#3888): it tells the stored message and the RPC entry
+ * apart from identical text a person typed. One definition for every sender, the builtin and `/answer skip`.
+ */
+export function askUserAnswerDetails(requestId: string): { origin: "ask-user-answer"; requestId: string } {
+	return { origin: "ask-user-answer", requestId };
+}
+
 export function formatUserMessage(
 	response: QuestionResponse,
 	requestId: string,
@@ -241,7 +255,7 @@ export function formatUserMessage(
 }
 
 /** Display text of a framed answer whose words travel as labelled blocks; undefined otherwise. */
-export function askUserAnswerDisplayText(content: string | (TextContent | ImageContent)[]): string | undefined {
+export function askUserAnswerDisplayText(content: string | InputContent[]): string | undefined {
 	if (typeof content === "string") return undefined;
 	const [first, ...rest] = content;
 	if (first?.type !== "text" || rest.length === 0 || !parseAskUserAnswerFrame(first.text)) return undefined;

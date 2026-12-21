@@ -18,6 +18,16 @@ on:
         value: ${{ jobs.ready.outputs.ready }}
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: 'macOS runner for this run only (empty: the SENPI_MACOS_RUNNER repository variable, else macos-latest)'
+        required: false
+        type: string
+        default: ''
+      windows_runner:
+        description: 'Windows runner for this run only (empty: the SENPI_WINDOWS_RUNNER repository variable, else windows-latest)'
+        required: false
+        type: string
+        default: ''
       native_package_dir:
         description: 'Directory containing the native package Cargo.toml and package.json'
         required: false
@@ -74,7 +84,7 @@ env:
 
 jobs:
   # senpi#6622: each target's prebuild is keyed by every input that shapes it
-  # (scripts/native-prebuild-key.mjs). This ubuntu job restores the targets whose key already has a
+  # (scripts/native-prebuild-key.mjs). This Linux job restores the targets whose key already has a
   # prebuild in the Actions cache, verifies each file's sha256 against the record the build job wrote,
   # and re-uploads it under the artifact name the build job would have used. Only the remaining
   # targets reach the build matrix, so a release whose inputs main already built starts no macOS job.
@@ -82,7 +92,9 @@ jobs:
   # branch's, so a pull request (including a fork) can never write an entry a release on main reads.
   plan:
     name: Plan native prebuilds
-    runs-on: ubuntu-latest
+    # A reusable workflow inherits the caller's event. Every run of this repository (a push, a dispatch, a release caller,
+    # a same-repository pull request) uses InstaBox; a fork pull request uses GitHub-hosted Ubuntu (senpi#7894).
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 15
     defaults:
       run:
@@ -253,7 +265,14 @@ jobs:
     name: Build ${{ matrix.artifact }}
     needs: plan
     if: ${{ needs.plan.outputs.missing_count != '0' }}
-    runs-on: ${{ matrix.runner }}
+    # PRs only build Linux. A fork pull request's runner never depends on matrix data from its checkout: it is always
+    # GitHub-hosted Ubuntu. Every other run builds the Linux rows on InstaBox and the others on their row's runner.
+    runs-on: >-
+      ${{ (github.event.pull_request.head.repo.full_name || github.repository) != github.repository && 'ubuntu-latest' ||
+          matrix.linux && 'instabox-large' ||
+          matrix.runner == 'macos-latest' && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) ||
+          matrix.runner == 'windows-latest' && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) ||
+          matrix.runner }}
     continue-on-error: ${{ matrix.best_effort }}
     timeout-minutes: 75
     strategy:
@@ -298,6 +317,12 @@ jobs:
         run: |
           set -euo pipefail
 
+          # senpi#3457: GitHub's images ship rustup; a runner without it (InstaBox macOS) installs it for this job.
+          if ! command -v rustup > /dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add "${RUST_TARGET}"
@@ -469,10 +494,11 @@ jobs:
             exit 1
           fi
 
-          # The PTY addon lands at the loader-relative path the publish-only job stages
-          # straight into packages/pty; the grep addon stays flat for its own consumers.
+          # Both addons land at their loader-relative paths, renamed from the napi tag (linux-x64-gnu)
+          # to <platform>-<arch>; the publish-only job stages the PTY addon into packages/pty and the
+          # grep addon into packages/coding-agent (senpi#3513).
           cp "${pty_file}" "${prebuild_dir}/senpi_pty.${host}.node"
-          cp "${grep_file}" "${artifact_dir}/"
+          cp "${grep_file}" "${prebuild_dir}/senpi_grep.${host}.node"
           secret_line=""
           if [[ "${NODE_PLATFORM}" == "win32" ]]; then
             secret_file=""
@@ -525,7 +551,7 @@ jobs:
     # Runs after a partly failed build too, so the rows that did build are saved; a target that was
     # not built has no artifact and is skipped.
     if: ${{ !cancelled() && needs.plan.outputs.missing_count != '0' && needs.build.result != 'skipped' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 15
     defaults:
       run:
@@ -606,7 +632,7 @@ jobs:
     name: Native prebuilds ready
     needs: [plan, build]
     if: ${{ always() }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       ready: ${{ steps.result.outputs.ready }}

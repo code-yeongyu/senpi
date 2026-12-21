@@ -5,6 +5,7 @@
  * clients switch on, and `errorData { reason, action }` says in plain words what went wrong and what the
  * caller should send instead.
  */
+import type { SessionMovedAwayError } from "../../core/session-move/ownership.ts";
 import { hostGeneration, hostInstanceId } from "./protocol-identity.ts";
 import type { RpcCommand, RpcResponse } from "./rpc-types.ts";
 import {
@@ -40,18 +41,34 @@ export function refusal(
 	};
 }
 
+/**
+ * The `session_moved_away` input refusal (senpi#5889, senpi#6074): the same fields the RPC host's failed input
+ * answer carries, so a client branches on one code and `errorData.state` whichever surface it talks to.
+ */
+export function movedAwayRefusal(id: string | undefined, command: string, error: SessionMovedAwayError): RpcResponse {
+	return {
+		id,
+		type: "response",
+		command,
+		success: false,
+		error: error.message,
+		errorCode: error.code,
+		errorData: { state: error.ownership.state },
+	};
+}
+
 type SubscribeAnswer = {
 	readonly answer: RpcResponse;
 	/** Minted subscription id to activate once the answer is on the connection's actor; absent on a refusal. */
 	readonly activate?: string;
 };
 
-export function answerSubscribeSessions(
+export async function answerSubscribeSessions(
 	command: Command<"subscribe_sessions">,
 	connectionId: string | undefined,
 	stream: SessionStatusStream,
 	snapshotSink?: (rows: () => Iterable<SessionStatusRecord>, subscriptionId: string) => void,
-): SubscribeAnswer {
+): Promise<SubscribeAnswer> {
 	if (connectionId === undefined)
 		return {
 			answer: refusal(command.id, command.type, RPC_ERROR_UNSUPPORTED_TRANSPORT, {
@@ -59,17 +76,20 @@ export function answerSubscribeSessions(
 				action: "connect to the host socket (senpi --mode rpc --listen) and subscribe there",
 			}),
 		};
-	if (stream.connectionSize(connectionId) >= MAX_SUBSCRIPTIONS_PER_CONNECTION)
-		return {
-			answer: refusal(command.id, command.type, RPC_ERROR_SUBSCRIPTION_LIMIT, {
-				reason: `this connection already holds ${MAX_SUBSCRIPTIONS_PER_CONNECTION} subscriptions`,
-				action: "unsubscribe_sessions the ones you no longer read, then subscribe again",
-			}),
-		};
+	const full = () => stream.connectionSize(connectionId) >= MAX_SUBSCRIPTIONS_PER_CONNECTION;
+	const limit = (): SubscribeAnswer => ({
+		answer: refusal(command.id, command.type, RPC_ERROR_SUBSCRIPTION_LIMIT, {
+			reason: `this connection already holds ${MAX_SUBSCRIPTIONS_PER_CONNECTION} subscriptions`,
+			action: "unsubscribe_sessions the ones you no longer read, then subscribe again",
+		}),
+	});
+	if (full()) return limit();
 	const parsed = parseSubscription(command);
 	if ("refusal" in parsed)
 		return { answer: refusal(command.id, command.type, RPC_ERROR_INVALID_SUBSCRIPTION, parsed.refusal) };
 	const options = snapshotSink ? { ...parsed.options, admissionId: command.admissionId } : parsed.options;
+	await stream.prepareSnapshot(options);
+	if (full()) return limit();
 	const subscribed = stream.subscribe(connectionId, options, snapshotSink);
 	// The response must reach the connection's writer actor before the subscription goes live: a delta
 	// published while this dispatch was awaiting the route then queues behind it, and `seq 0` (the

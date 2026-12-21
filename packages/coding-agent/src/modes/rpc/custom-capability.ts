@@ -40,6 +40,8 @@ export const STOP_KEEP_PERSON_QUEUED_CAPABILITY = "stop_keep_person_queued";
 export const SESSION_HELD_CAPABILITY = "session_held";
 /** Host supports explicit held-wake release; its command reply acknowledges admission. */
 export const RESUME_SESSION_CAPABILITY = "resume_session";
+/** Peer resume checks the observed pause and Stop/parent holds through final turn admission (senpi#7104). */
+export const GUARDED_RESUME_CAPABILITY = "resume_session_guarded_admission_v1";
 /** Host honors open_session.attended:false instead of silently starting unattended work. */
 export const ATTENDED_CAPABILITY = "attended";
 /**
@@ -214,6 +216,8 @@ export const SESSION_ENV_CAPABILITY = "session_env";
  * never written to a settings file and never seen by another session on the host.
  */
 export const RETRY_FALLBACK_PROFILE_CAPABILITY = "retry_fallback_profile";
+/** This host or command validates and enforces retryFallback.retryReasons. */
+export const RETRY_FALLBACK_REASONS_CAPABILITY = "retry_fallback_reasons";
 
 /**
  * HOST capability: this host honors `open_session.persona` (`{ appendSystemPrompt?, tools?, excludeTools? }`). The
@@ -237,6 +241,11 @@ export const SESSION_PERSONA_DURABLE_CAPABILITY = "session_persona_durable";
  * caller that needs a policy fails closed without it.
  */
 export const SESSION_GRANTS_CAPABILITY = "session_grants";
+/**
+ * HOST capability: `admit_external_message` takes `deliverAs: "notice"` (senpi#7964), a delivery that never starts a
+ * turn and never adds one. A caller that must not wake a session sends a notice only to a host that names this.
+ */
+export const DELIVERY_NOTICE_CAPABILITY = "delivery_notice";
 export const SESSION_RETIREMENT_CAPABILITY = "session_retirement";
 /** `retire_session`: retire a session this host holds only as a file, by its durable id (oh-my-openagent#15268). */
 export const RETIRE_SESSION_CAPABILITY = "retire_session";
@@ -274,6 +283,13 @@ export const RETRY_FALLBACK_COMMAND_CAPABILITY = "retry_fallback_command";
  * so a gateway sends `chat` only after seeing this and otherwise falls back to `app`.
  */
 export const PROMPT_SURFACE_CHAT_CAPABILITY = "prompt_surface_chat";
+
+/**
+ * Client opt-in (senpi#6346): this client shows a completed `show_html_page` call to its reader inline. A session whose
+ * extension UI is bound to such a connection tells the model the page was shown; any other session, whatever its
+ * prompt surface, is told the page was only written to a file.
+ */
+export const INLINE_HTML_CAPABILITY = "inline_html";
 
 /**
  * Env var carrying client capabilities to a single-connection stdio RPC host

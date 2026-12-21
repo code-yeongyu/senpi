@@ -2,6 +2,7 @@ import { dirname } from "node:path";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { resolveServerAuth } from "./auth/context.ts";
 import type { McpOAuthProvider } from "./auth/oauth-provider.ts";
+import { admitEveryRequest } from "./request-admission.ts";
 import type {
 	ServerConnectionListener,
 	ServerConnectionOptions,
@@ -47,6 +48,9 @@ export class ServerConnection {
 	readonly #elicitationEnabled: ServerConnectionOptions["elicitationEnabled"];
 	readonly #resolveConfig: ServerConnectionOptions["resolveConfig"];
 	readonly #projectPolicy: ServerConnectionOptions["projectPolicy"];
+	readonly #admit: ServerConnectionOptions["admit"];
+	/** Not a `#` field: a stand-in built from the prototype (tests) holds none and admits every request. */
+	private readonly requestAdmission: ServerConnectionOptions["admit"];
 	#policyAbort: AbortController | undefined;
 	#requestLifetime = new AbortController();
 	get requestLifetimeSignal(): AbortSignal {
@@ -58,6 +62,7 @@ export class ServerConnection {
 	#connection: McpTransportConnection | undefined;
 	#pendingConnection: McpTransportConnection | undefined;
 	#pendingConnect: Promise<Client> | undefined;
+	readonly #failedConnectGenerations = new WeakMap<Error, number>();
 	#renegotiatingForms: Promise<Client> | undefined;
 	#stopFormReadiness: (() => void) | undefined;
 	#lastError: Error | undefined;
@@ -78,6 +83,8 @@ export class ServerConnection {
 		this.#elicitationEnabled = options.elicitationEnabled;
 		this.#resolveConfig = options.resolveConfig;
 		this.#projectPolicy = options.projectPolicy;
+		this.#admit = options.admit;
+		this.requestAdmission = options.admit ?? options.projectPolicy?.admit;
 		this.#startedGrantNames = options.projectPolicy?.initial.grantedNames ?? [];
 		this.#state = options.config.enabled ? "idle" : "disabled";
 	}
@@ -90,6 +97,14 @@ export class ServerConnection {
 	}
 	get projectPolicy(): ServerConnectionOptions["projectPolicy"] {
 		return this.#projectPolicy;
+	}
+	/**
+	 * Awaited before every request that crosses the transport in either direction, whatever its method
+	 * (`admitEveryRequest`), and before an operation starts (a tool call, a resource read, a prompt): a project server
+	 * whose trust was withdrawn after it connected is asked and answered nothing more, though its transport stays open.
+	 */
+	async admitRequest(): Promise<void> {
+		await this.requestAdmission?.();
 	}
 	get startedGrantNames(): readonly string[] {
 		return this.#startedGrantNames;
@@ -126,6 +141,12 @@ export class ServerConnection {
 	}
 	get generation(): number {
 		return this.#generation;
+	}
+
+	// A state listener can renew between a transport failure and its caller's catch.
+	isSupersededConnectFailure(error: unknown): boolean {
+		const generation = error instanceof Error ? this.#failedConnectGenerations.get(error) : undefined;
+		return generation !== undefined && generation !== this.#generation;
 	}
 
 	refreshCapturedDiagnostics(): void {
@@ -178,6 +199,7 @@ export class ServerConnection {
 				this.#renegotiatingForms = undefined;
 			});
 		void this.#renegotiatingForms.catch((error: unknown) => {
+			if (this.isSupersededConnectFailure(error)) return;
 			this.markDegraded(error instanceof Error ? error : new Error(String(error)));
 		});
 	}
@@ -194,16 +216,24 @@ export class ServerConnection {
 		const generation = this.#generation;
 		let attempt: Promise<Client>;
 		if (this.#projectPolicy !== undefined) attempt = this.#openProjectConnection(generation);
-		else {
+		else if (this.#admit !== undefined) {
+			const admit = this.#admit;
+			attempt = admit().then(() => this.#openConnection(this.#createTransportConnection(), generation));
+		} else {
 			try {
 				attempt = this.#openConnection(this.#createTransportConnection(), generation);
 			} catch (error) {
 				return Promise.reject(error);
 			}
 		}
-		this.#pendingConnect = attempt.finally(() => {
-			if (this.#pendingConnect !== undefined && generation === this.#generation) this.#pendingConnect = undefined;
-		});
+		this.#pendingConnect = attempt
+			.catch((error: unknown) => {
+				if (error instanceof Error) this.#failedConnectGenerations.set(error, generation);
+				throw error;
+			})
+			.finally(() => {
+				if (this.#pendingConnect !== undefined && generation === this.#generation) this.#pendingConnect = undefined;
+			});
 		// Emit "connecting" only after the single-flight promise is published, so a listener that calls
 		// connect() joins this attempt instead of starting a second one.
 		if (generation === this.#generation) this.#setState("connecting");
@@ -388,6 +418,7 @@ export class ServerConnection {
 	async #connectTransport(connection: McpTransportConnection, generation: number): Promise<Client> {
 		try {
 			await connection.materialize();
+			if (this.requestAdmission !== undefined) admitEveryRequest(connection.transport, () => this.admitRequest());
 			this.#trackTransport(connection, generation);
 			await connectMcpTransport(connection);
 		} catch (error) {
@@ -412,6 +443,9 @@ export class ServerConnection {
 				logger: this.#logger,
 				serverName: this.serverName,
 			});
+			if (generation !== this.#generation) {
+				throw this.#connectError(`MCP server ${this.serverName} connect was superseded`, "connect", true);
+			}
 			this.markDegraded(connectError);
 			throw connectError;
 		}

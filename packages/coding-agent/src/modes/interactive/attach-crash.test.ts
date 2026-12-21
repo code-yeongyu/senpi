@@ -3,8 +3,8 @@
  * runs the real presentation in a child Bun process on a real terminal (script(1)), so the exit code
  * and the restore sequence are observed, not mocked.
  */
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,10 +15,22 @@ const endpointModule = fileURLToPath(new URL("../../../test/helpers/attach-endpo
 const runModule = fileURLToPath(new URL("./run-attached-tui.ts", import.meta.url));
 const BRACKETED_PASTE_ON = "\x1b[?2004h";
 const BRACKETED_PASTE_OFF = "\x1b[?2004l";
+// Keep Unix domain socket paths safely below the 104-byte macOS / 108-byte Linux sun_path limit.
+const MAX_UNIX_SOCKET_PATH_BYTES = 96;
 const dirs: string[] = [];
 afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
+
+function allocateEndpointDir(): string {
+	const preferred = tmpdir();
+	const probe = join(preferred, "attach-000000", "t-0123456789abcdef.sock");
+	const parent =
+		process.platform === "win32" || Buffer.byteLength(probe, "utf8") <= MAX_UNIX_SOCKET_PATH_BYTES
+			? preferred
+			: "/tmp";
+	return mkdtempSync(join(parent, "attach-"));
+}
 
 /**
  * Runs the attached TUI against a scripted endpoint, then `action` once `trigger` reached the endpoint.
@@ -28,13 +40,16 @@ afterEach(() => {
 function attachOnTerminal(options: { hold?: string[]; trigger: string; action: string[] }) {
 	const dir = mkdtempSync(join(tmpdir(), "senpi-attach-crash-"));
 	dirs.push(dir);
+	// #8597: the surviving parent allocates and owns the endpoint directory so abnormal child exits never leak /tmp/attach-*.
+	const endpointDir = allocateEndpointDir();
+	dirs.push(endpointDir);
 	const fixture = join(dir, "fixture.ts");
 	writeFileSync(
 		fixture,
 		[
 			`import { endpoint } from ${JSON.stringify(endpointModule)};`,
 			`import { runAttachedTui } from ${JSON.stringify(runModule)};`,
-			`const host = await endpoint({ hold: ${JSON.stringify(options.hold ?? [])} });`,
+			`const host = await endpoint({ directory: ${JSON.stringify(endpointDir)}, hold: ${JSON.stringify(options.hold ?? [])} });`,
 			'const run = runAttachedTui({ address: host.path, session: "durable" });',
 			`await host.command(${JSON.stringify(options.trigger)});`,
 			...options.action,
@@ -56,13 +71,18 @@ function attachOnTerminal(options: { hold?: string[]; trigger: string; action: s
 			"process.stdout.write(JSON.stringify({ status, output }));",
 		].join("\n"),
 	);
-	const result = spawnSync("bun", [driver], {
-		env: { ...process.env, [ENV_AGENT_DIR]: dir },
-		encoding: "utf8",
-		timeout: 60_000,
-	});
+	let result: SpawnSyncReturns<string>;
+	try {
+		result = spawnSync("bun", [driver], {
+			env: { ...process.env, [ENV_AGENT_DIR]: dir },
+			encoding: "utf8",
+			timeout: 60_000,
+		});
+	} finally {
+		rmSync(endpointDir, { recursive: true, force: true });
+	}
 	expect(result.status, result.stderr).toBe(0);
-	return JSON.parse(result.stdout) as { status: number; output: string };
+	return { ...(JSON.parse(result.stdout) as { status: number; output: string }), endpointDir };
 }
 
 function expectRestored(output: string): void {
@@ -130,5 +150,18 @@ describe.skipIf(process.platform === "win32")("attached TUI crash safety", { tim
 		expect(Number(returned?.[1])).toBeLessThan(5_000);
 		expect(result.status).toBe(0);
 		expectRestored(result.output);
+	});
+
+	it("leaves zero new /tmp/attach-* directories after an abnormal child crash (#8597)", () => {
+		const listTmpAttach = () => new Set(readdirSync("/tmp").filter((name) => name.startsWith("attach-")));
+		const before = listTmpAttach();
+		const result = attachOnTerminal({
+			trigger: "get_entries",
+			action: ['setTimeout(() => { throw new Error("attach-leak-probe"); }, 0);', "await run;"],
+		});
+		expect(result.status).not.toBe(0);
+		expect(existsSync(result.endpointDir)).toBe(false);
+		const leaked = [...listTmpAttach()].filter((name) => !before.has(name));
+		expect(leaked).toEqual([]);
 	});
 });

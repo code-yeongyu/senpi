@@ -5,17 +5,20 @@
  * for a single credential - never by key material. Nothing reported yet means the account is absent.
  */
 import type { StreamOptions } from "@earendil-works/pi-ai";
+import type { UsageReading } from "./usage-endpoints.ts";
 import type { LimitWindow } from "./limit-windows.ts";
-import { claudeWindowsFromHeaders, codexWindowsFromHeaders } from "./limit-windows.ts";
+import { claudeWindowsFromHeaders, codexWindowsFromHeaders, isAccountWindow } from "./limit-windows.ts";
 
 export interface AccountLimits {
 	readonly provider: string;
 	readonly account: string;
 	readonly windows: readonly LimitWindow[];
-	/** ISO time of the response that reported them. */
+	/** ISO time of the last account reading, or of the model reading when there is no account window. */
 	readonly reportedAt: string;
 	/** The plan the provider's usage endpoint names (`pro`, `max`, ...), when it names one. */
 	readonly plan?: string;
+	/** Only the usage poll can attest to plan capacity; a turn header must not refresh it. */
+	readonly codexPlanAllowed?: true;
 	/**
 	 * Why the last usage poll for this account failed (`sign-in needed`, `rate limited`, ...). The windows
 	 * beside it are the last ones reported; the next successful report clears it (senpi#3684).
@@ -40,7 +43,7 @@ export interface MirroredLimits extends AccountLimits {
 
 /** What one usage-endpoint poll learned about an account: its full window set, or why it could not ask. */
 export type PollReport =
-	| { readonly windows: readonly LimitWindow[]; readonly plan?: string; readonly reportedAt: Date }
+	| (UsageReading & { readonly reportedAt: Date })
 	| { readonly error: string; readonly reportedAt: Date };
 
 type Listener = (limits: AccountLimits) => void;
@@ -58,13 +61,22 @@ export class SubscriptionLimitStore {
 		const previous = this.#accounts.get(key);
 		const merged = new Map((previous?.windows ?? []).map((window) => [window.id, window]));
 		for (const window of windows) merged.set(window.id, window);
-		this.#write(key, previous, {
-			provider,
-			account,
-			windows: [...merged.values()],
-			reportedAt: now.toISOString(),
-			...(previous?.plan === undefined ? {} : { plan: previous.plan }),
-		});
+		// Mirror the delta at its own time without making a cached account reading fresh (senpi#9060).
+		const changedAt = now.toISOString();
+		const modelOnly = !windows.some(isAccountWindow);
+		this.#write(
+			key,
+			previous,
+			{
+				provider,
+				account,
+				windows: [...merged.values()],
+				reportedAt: modelOnly && previous?.windows.some(isAccountWindow) ? previous.reportedAt : changedAt,
+				...(modelOnly && previous?.error !== undefined ? { error: previous.error } : {}),
+				...(previous?.plan === undefined ? {} : { plan: previous.plan }),
+			},
+			changedAt,
+		);
 	}
 
 	/**
@@ -99,6 +111,7 @@ export class SubscriptionLimitStore {
 			provider,
 			account,
 			windows: [...report.windows],
+			...(report.codexPlanAllowed ? { codexPlanAllowed: true as const } : {}),
 			reportedAt,
 			...(report.plan === undefined ? {} : { plan: report.plan }),
 		});
@@ -229,11 +242,25 @@ function combineConcurrent(a: MirroredLimits, b: MirroredLimits): MirroredLimits
 		x === undefined ? y : y === undefined ? x : canonical(x) >= canonical(y) ? x : y;
 	if (a.reportedAt !== b.reportedAt) {
 		const newer = a.reportedAt < b.reportedAt ? b : a;
-		return concurrentRecord(a, newer.windows, newer.plan, later(a.error, b.error), newer.reportedAt);
+		return concurrentRecord(
+			a,
+			newer.windows,
+			newer.plan,
+			later(a.error, b.error),
+			newer.reportedAt,
+			newer.codexPlanAllowed,
+		);
 	}
 	const windows = new Map(a.windows.map((window) => [window.id, window]));
 	for (const window of b.windows) windows.set(window.id, later(windows.get(window.id), window) ?? window);
-	return concurrentRecord(a, [...windows.values()], later(a.plan, b.plan), later(a.error, b.error), a.reportedAt);
+	return concurrentRecord(
+		a,
+		[...windows.values()],
+		later(a.plan, b.plan),
+		later(a.error, b.error),
+		a.reportedAt,
+		a.codexPlanAllowed && b.codexPlanAllowed,
+	);
 }
 
 /** The combined record at `a`'s stamp (both sides share it), reported at the later `reportedAt` of the two. */
@@ -243,6 +270,7 @@ function concurrentRecord(
 	plan: string | undefined,
 	error: string | undefined,
 	reportedAt: string,
+	codexPlanAllowed?: true,
 ): MirroredLimits {
 	const updatedAt = changedAtOf(a);
 	return {
@@ -250,6 +278,7 @@ function concurrentRecord(
 		account: a.account,
 		windows: [...windows].sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0)),
 		reportedAt,
+		...(codexPlanAllowed ? { codexPlanAllowed: true as const } : {}),
 		...(plan === undefined ? {} : { plan }),
 		...(error === undefined ? {} : { error }),
 		...(updatedAt === reportedAt ? {} : { updatedAt }),
@@ -273,9 +302,15 @@ function canonical(value: unknown): string {
 /** The process's store. */
 export const subscriptionLimits = new SubscriptionLimitStore();
 
-/** The account a request ran under, as the store names it. */
-export function limitAccountOf(slotAuth: { apiKey?: string; slotName?: string } | undefined): string {
+/**
+ * The account a request ran under, as the store names it: a stored slot by its name, an environment slot by its own
+ * slot name (`env`, `env-2`, ...), so each slot's readings stay its own.
+ */
+export function limitAccountOf(
+	slotAuth: { apiKey?: string; slotName?: string; envSlotName?: string } | undefined,
+): string {
 	if (slotAuth?.slotName !== undefined) return slotAuth.slotName;
+	if (slotAuth?.envSlotName !== undefined) return slotAuth.envSlotName;
 	return slotAuth?.apiKey !== undefined ? "env" : "default";
 }
 

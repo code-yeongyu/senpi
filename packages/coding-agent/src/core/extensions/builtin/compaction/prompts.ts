@@ -1,4 +1,4 @@
-export type MergedCompactionPromptVariant = "default" | "update" | "branch" | "turn_prefix";
+export type MergedCompactionPromptVariant = "default" | "update" | "branch" | "turn_prefix" | "append-only";
 
 export type BuildMergedCompactionPromptOptions = {
 	variant: MergedCompactionPromptVariant;
@@ -18,15 +18,19 @@ Write one <task-intent> block with ORIGINAL_REQUEST, TASK_TYPE, MUST_PRESERVE, a
 
 const TASK_INTENT_UPDATE_ACQUIRE_GPT = `Write one <task-intent> block with ORIGINAL_REQUEST, TASK_TYPE, MUST_PRESERVE, and MUST_NOT_LOSE before <summary>.`;
 
-const TASK_INTENT_UPDATE_ANCHOR_CLAUDE = `<task-intent>
-{{taskIntent}}
-Immutable provenance of the original task. Do not rewrite it. Newer explicit user steering overrides it.
+const TASK_INTENT_UPDATE_ANCHOR_SUFFIX = `Immutable provenance of the original task. Do not rewrite it. Newer explicit user steering overrides it.
 </task-intent>`;
 
-const TASK_INTENT_UPDATE_ANCHOR_GPT = `<task-intent>
-{{taskIntent}}
-Immutable provenance of the original task. Do not rewrite it. Newer explicit user steering overrides it.
-</task-intent>`;
+const APPEND_ONLY_COMPACTION_PROMPT = `[USER]
+[INTERNAL APPEND-ONLY COMPACTION INSTRUCTION: NOT CONVERSATION HISTORY]
+Summarize only the messages in this request. Earlier summary chunks are already sealed and are not included.
+Return exactly one JSON object with these keys and no others:
+{"goal":["string"],"decisions":[{"key":"topic","decision":"choice","why":"reason"}],"facts":["verbatim fact with literals in backticks"],"done":[{"id":"todo-id"}],"todo":["open work"],"forbidden":["verbatim user constraint"]}
+Rules:
+- Preserve exact paths, identifiers, errors, hashes, and user constraints from the messages.
+- Facts must quote every literal in backticks exactly as it appears in the messages.
+- Use only todo ids supplied in the messages; code assigns ids when absent.
+- Do not include markdown fences or explanatory text.`;
 
 const MERGED_COMPACTION_PROMPT_SYSTEM = `[SYSTEM DIRECTIVE: OH-MY-OPENCODE - COMPACTION CONTEXT]
 
@@ -231,23 +235,19 @@ function buildUserPrompt(options: BuildMergedCompactionPromptOptions): string {
 				MERGED_COMPACTION_PROMPT_USER,
 				promptFamilyText(options.promptFamily, TASK_INTENT_ACQUISITION_CLAUDE, TASK_INTENT_ACQUISITION_GPT),
 			);
-		case "update":
-			if (options.taskIntent) {
-				return MERGED_COMPACTION_PROMPT_UPDATE.replace(
-					"{{taskIntentInstruction}}",
-					promptFamilyText(
-						options.promptFamily,
-						TASK_INTENT_UPDATE_ANCHOR_CLAUDE,
-						TASK_INTENT_UPDATE_ANCHOR_GPT,
-					).replace("{{taskIntent}}", sanitizeTaskIntent(options.taskIntent)),
-				).replace("{{previousSummary}}", sanitizePreviousSummary(options.previousSummary));
-			}
-			return MERGED_COMPACTION_PROMPT_UPDATE.replace(
-				"{{taskIntentInstruction}}",
-				promptFamilyText(options.promptFamily, TASK_INTENT_UPDATE_ACQUIRE_CLAUDE, TASK_INTENT_UPDATE_ACQUIRE_GPT),
-			).replace("{{previousSummary}}", sanitizePreviousSummary(options.previousSummary));
+		case "update": {
+			const taskIntentInstruction = options.taskIntent
+				? buildTaskIntentUpdateAnchor(options.taskIntent)
+				: promptFamilyText(options.promptFamily, TASK_INTENT_UPDATE_ACQUIRE_CLAUDE, TASK_INTENT_UPDATE_ACQUIRE_GPT);
+			return replaceUpdatePlaceholders(MERGED_COMPACTION_PROMPT_UPDATE, {
+				"{{previousSummary}}": sanitizePreviousSummary(options.previousSummary),
+				"{{taskIntentInstruction}}": taskIntentInstruction,
+			});
+		}
 		case "branch":
 			return MERGED_COMPACTION_PROMPT_BRANCH;
+		case "append-only":
+			return APPEND_ONLY_COMPACTION_PROMPT;
 		case "turn_prefix":
 			return options.taskIntent
 				? MERGED_COMPACTION_PROMPT_TURN_PREFIX
@@ -260,8 +260,23 @@ function buildUserPrompt(options: BuildMergedCompactionPromptOptions): string {
 	return exhaustiveCheck;
 }
 
+type UpdatePromptPlaceholder = "{{previousSummary}}" | "{{taskIntentInstruction}}";
+
+function buildTaskIntentUpdateAnchor(taskIntent: string): string {
+	return `<task-intent>\n${sanitizeTaskIntent(taskIntent)}\n${TASK_INTENT_UPDATE_ANCHOR_SUFFIX}`;
+}
+
+function replaceUpdatePlaceholders(
+	template: string,
+	values: Readonly<Record<UpdatePromptPlaceholder, string>>,
+): string {
+	return template.replace(/\{\{(?:previousSummary|taskIntentInstruction)\}\}/g, (token) =>
+		token === "{{previousSummary}}" ? values["{{previousSummary}}"] : values["{{taskIntentInstruction}}"],
+	);
+}
+
 function mergeTaskIntent(prompt: string, instruction: string): string {
-	return prompt.replace(TASK_INTENT_ACQUISITION_CLAUDE, instruction);
+	return prompt.replace(TASK_INTENT_ACQUISITION_CLAUDE, () => instruction);
 }
 
 function promptFamilyText(promptFamily: "claude" | "gpt" | undefined, claudeText: string, gptText: string): string {

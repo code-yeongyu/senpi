@@ -1,3 +1,804 @@
+## 2026-12-21 - Entry-graph budgets cover the new pi-ai leaf subpath (senpi#9150)
+
+### What changed
+
+- `scripts/check-entry-graphs.mjs`: add the `packages/ai` `./legacy-provider-ids` budget (`maxFiles: 1`) beside the existing `./models` and `./utils/*` budgets.
+
+### Why
+
+- The new public subpath must fail the entry-graph check if a future edit makes it reach the root index or provider/API graph again.
+
+### Why an extension could not handle it
+
+- Entry-point budgets are enforced by the repository's workspace check script, not by extensions.
+
+### Expected merge conflict zones
+
+- LOW: the `BUDGETS["packages/ai"]` object in `scripts/check-entry-graphs.mjs`.
+
+## 2026-12-21 - Make CI equivalence and release publication fail closed (senpi#9344)
+
+### What changed
+
+- `scripts/ci-prompt-eq-scope.mjs`: select fused equivalence by deny-list, running all EQ cases unless every changed path is proven unable to affect an observation.
+- `scripts/release-resync.mjs`: rerun `syncPinnedReleaseIntoMain` in the push-release job right after it fetches main, so main advancing between the stamp and the push is merged in instead of rejecting the push.
+- `.github/workflows/publish-npm.yml`: push-release fetches main, resyncs and pushes main and the tag with one `git push --atomic` (one retry); publish-only publishes live only on `refs/tags/v<version>`; the readback checks every package's provenance `gitCommit` against the tag commit.
+- `.github/workflows/build-binaries.yml`: dispatch publish-only with `--ref` set to the release tag.
+- `scripts/release-ref-guard.mjs`: `assertLiveRunOnMain` takes the one ref a live run may use (main by default).
+- `scripts/publish-tarballs.mjs`: a live npm publish runs only on its release tag ref.
+- `scripts/verify-npm-publish.mjs`: fail when a published version's SLSA provenance names a commit other than the release tag's.
+- `.github/workflows/auto-revert.yml`: also act on failed checkpoint-dispatched main CI runs.
+
+### Why
+
+- Session, RPC and work-custody changes were outside the prompt-only allow-list, allowing a PR to merge with EQ skipped before main failed.
+- A release could fail after main advanced between stamping and pushing (v2026.12.21-7), and a separate branch/tag push could leave partial release refs.
+- publish-only ran on main, so npm provenance attested main's head instead of the tagged commit (v2026.12.21-6 and -7).
+- Failed checkpoint-dispatched main CI did not trigger auto-revert because the workflow only accepted push events.
+
+### Why an extension could not handle it
+
+- These are repository CI, release, and publication workflow contracts.
+
+### Expected merge conflict zones
+
+- LOW: `scripts/ci-prompt-eq-scope.mjs`, `scripts/verify-npm-publish.mjs`, and the publish-npm.yml publish-only ref guards and push-release step.
+
+## 2026-12-20 - Check import edit cursor mutations (senpi#9247)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs` checks that the extension import model rejects swapped source and replacement widths.
+
+### Why
+
+- A length-changing replacement must not shift the source cursor or misplace the next output span.
+
+### Why an extension could not handle it
+
+- The repository mutation runner owns the finite model checks.
+
+### Expected merge conflict zones
+
+- LOW: the shared mutation registry. Retain both cursor cases alongside new entries.
+
+## 2026-12-21 - Register long-session compaction/retry/RPC TLA-ts mutation checks (senpi#9320)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: register 6 mutation counterexample checks for `specs/tla/longsession-compaction-retry-rpc.tla.ts`.
+
+### Why
+
+- Ensures the new formal model stays guarded against vacuous invariants in CI.
+
+### Why an extension could not handle it
+
+- `scripts/check-tla-mutations.mjs` is a repository CI verification script.
+
+### Expected merge conflict zones
+
+- LOW: `faults` table in `scripts/check-tla-mutations.mjs`.
+
+## 2026-12-20 - npm publish waits for registry readback before release finalization (senpi#9258)
+
+### What changed
+
+- `.github/workflows/publish-npm.yml`: verify every published package/version is served by the npm registry and has the requested dist-tag before `finalize-github-release` can run.
+- `scripts/verify-npm-publish.mjs`: add a cache-busted, configurable, fail-closed registry readback poller.
+- `scripts/verify-npm-publish.test.mjs`: cover timeout failure, delayed success, and workflow ordering against a real local HTTP server.
+
+### Why
+
+- npm can report a successful publish while registry propagation still serves 404 or a stale `latest`, causing a public GitHub Release to finish before consumers can install the version.
+
+### Why an extension could not handle it
+
+- This is release workflow orchestration and npm registry verification, which must run in the GitHub Actions publisher itself.
+
+### Expected merge conflict zones
+
+- LOW: `.github/workflows/publish-npm.yml` release job and `scripts/verify-npm-publish.mjs`; future release-gate changes may touch the same sections.
+
+## 2026-12-20 - Account for the two extracted harness modules (senpi#9098)
+
+### What changed
+
+- `scripts/check-entry-graphs.mjs` raises the Node harness file budget from six to eight without changing forbidden imports.
+
+### Why
+
+- Shell selection and Windows discovery now live in separate files.
+
+### Why an extension could not handle it
+
+- The repository checks the entry graph at build time.
+
+### Expected merge conflict zones
+
+- LOW: Node harness graph budget.
+
+## 2026-12-20 - Check shell build ordering and crate credits (senpi#9172)
+
+### What changed
+
+- `scripts/shell-notices-check.mjs` checks normal and build dependencies against generated credits. The pin CLI resolves native filesystem paths. Workflow tests cover both required runners and scan ordering.
+
+### Why
+
+- Windows drive paths must resolve correctly, and missing dependency credits must prevent upload.
+
+### Why an extension could not handle it
+
+- These checks run before distribution, outside the agent process.
+
+### Expected merge conflict zones
+
+- LOW: runner policy entries and the shell pin CLI.
+
+## 2026-12-20 - Share the scope observer across engine copies (senpi#3529)
+
+### What changed
+
+- `scripts/realm-census.json` records the session spawn observer registry.
+
+### Why
+
+- A bundled tool and the socket host can load separate copies of the engine in one realm but must resolve the same opening.
+
+### Why an extension could not handle it
+
+- The registry belongs to the engine; a per-extension table would lose launches from the other copy.
+
+### Expected merge conflict zones
+
+- The realm registry census.
+
+## 2026-12-20 - Select the coding-agent shards from a pull request's diff (senpi#9073)
+
+### What changed
+
+- `scripts/ci-prompt-eq-scope.mjs` selects `coding_agent` for package changes and `full_ci` for workflow and CI scope changes.
+- `scripts/ci-platform-scope.mjs` and `scripts/ci-platform-scope.d.mts` let the fan-in accept only skips explicitly excluded by the selected scope.
+
+### Why
+
+- A pull request ran the light checks only, so a capability added with its list test unchanged merged green and failed on main.
+
+### Why an extension could not handle it
+
+- CI scope selection runs before any senpi process exists.
+
+### Expected merge conflict zones
+
+- LOW: the `select` output and `verifyNeeds` arguments.
+
+## 2026-12-19 - Resolve installer dependencies from published manifests (senpi#9052)
+
+### What changed
+
+- `scripts/generate-coding-agent-install-lock.mjs` walks public dependencies in release mode. `scripts/release-install-manifest.mjs` applies the registry names and shares the vendoring rules in `scripts/prepare-senpi-publish-manifest.mjs`.
+
+### Why
+
+- `scripts/generate-coding-agent-install-lock.mjs` previously used workspace names for npm tarballs. `scripts/release-install-manifest.mjs` and `scripts/prepare-senpi-publish-manifest.mjs` keep the release graph aligned with npm while preserving the source lock.
+
+### Why an extension could not handle it
+
+- `scripts/generate-coding-agent-install-lock.mjs`, `scripts/release-install-manifest.mjs` and `scripts/prepare-senpi-publish-manifest.mjs` run before the consumer installs the CLI.
+
+### Expected merge conflict zones
+
+- `scripts/generate-coding-agent-install-lock.mjs`: internal dependency traversal. `scripts/release-install-manifest.mjs` and `scripts/prepare-senpi-publish-manifest.mjs`: public aliases and vendoring.
+
+## 2026-12-19 - Ship the existing kill guard with the JavaScript process kernel (senpi#9043)
+
+### What changed
+
+- `scripts/prepare-codemode-judge.mjs` bundles the existing judge as a single ES module. `scripts/copy-codemode-sidecar.mjs` stages it for standalone binaries, `scripts/publish.mjs` stages it for npm, and `scripts/senpi-publish-pack-checks.mjs` requires it in the packed extension.
+
+### Why
+
+- Child processes cannot import the parent's embedded entry. `scripts/prepare-codemode-judge.mjs` avoids the host bundle's separate chunks. Both `scripts/copy-codemode-sidecar.mjs` and `scripts/publish.mjs` deliver process assets, and `scripts/senpi-publish-pack-checks.mjs` catches a missing file before publication.
+
+### Why an extension could not handle it
+
+- Only the build has the judge source. `scripts/prepare-codemode-judge.mjs`, `scripts/copy-codemode-sidecar.mjs`, `scripts/publish.mjs` and `scripts/senpi-publish-pack-checks.mjs` run before the extension is installed.
+
+### Expected merge conflict zones
+
+- Keep the entry and output in `scripts/prepare-codemode-judge.mjs` aligned with `scripts/copy-codemode-sidecar.mjs`, the temporary staging step in `scripts/publish.mjs`, and the required file list in `scripts/senpi-publish-pack-checks.mjs`.
+
+## 2026-12-19 - Build, lint and release with Bun 1.5.0 (senpi#9022)
+
+### What changed
+
+- `scripts/assert-bun-toolchain.sh`, `scripts/lint-ratchet.mjs`, `scripts/lint-ratchet.oxlintrc.json`, `scripts/oxlint-biome-parity.mjs`, `scripts/oxlint/require-suppression-reason.mjs`, `scripts/regenerate-bun-lock-isolated.mjs`: run lint through the Bun toolchain, keep the custom rules and require Bun 1.5.x to regenerate the lock.
+
+### Why
+
+- The CI and release toolchains should use the same runtime and lint rules as local development, without a second linter installation.
+
+### Why an extension could not handle it
+
+- These checks run before any extension loads.
+
+### Expected merge conflict zones
+
+- Concurrent workflow pin or lint configuration updates.
+
+## 2026-12-19 - Preserve the entry export probe on Knip 6.56 (senpi#9020)
+
+### What changed
+
+- `scripts/oxlint-biome-parity.mjs`, `scripts/oxlint-biome-parity.test.mjs`: compare Bun lint against the historical verdicts without downloading a second linter, and reject attempts to rewrite the fixtures.
+- `scripts/knip-entry-table.test-support.mjs` observes `recordEntryPath` and separates resolved inputs from glob matches using each workspace's resolution phase.
+
+### Why
+
+- Knip no longer calls `addEntryPaths` for configured entries. Relying on the old hooks produced an empty probe table.
+
+### Why an extension could not handle it
+
+- CI probes the dependency graph before running the CLI.
+
+### Expected merge conflict zones
+
+- Knip upgrades that change the workspace entry discovery order.
+
+## 2026-12-18 - Classify the derived trust reader table (senpi#8990)
+
+### What changed
+
+- `scripts/realm-census.json` classifies `lastDecoded` as per-copy-safe.
+
+### Why
+
+- Each copy validates its own input and can independently recompute the table.
+
+### Why an extension could not handle it
+
+- The realm census tracks engine module state at build time.
+
+### Expected merge conflict zones
+
+- The trust store entries in the realm census.
+
+## 2026-12-18 - Prepare portable Codemode output during package staging (senpi#8977)
+
+### What changed
+
+- `scripts/publish.mjs` passes the staged Codemode package to `scripts/prepare-codemode-transforms.mjs`, which compares the pinned compiler’s output at two locations and archives the identical results.
+- `scripts/senpi-publish-pack-checks.mjs` verifies that the Codemode tarball includes the archive.
+
+### Why
+
+- The published TypeScript sources are shared by Node, Bun and editor tooling. Preparing only path-independent code lets Node avoid repeated compilation while retaining those sources.
+
+### Why an extension could not handle it
+
+- Package staging happens before publication, outside of extension loading.
+
+### Expected merge conflict zones
+
+- Staged files, the Codemode manifest and package validation.
+
+## 2026-12-18 - Register the move id validation reducer (senpi#8938)
+
+### What changed
+
+- `scripts/realm-census.json` classifies the immutable reducer definition.
+
+### Why
+
+- The validation flag belongs to the loaded history of each session.
+
+### Why an extension could not handle it
+
+- The repository audit checks every module binding before extensions run.
+
+### Expected merge conflict zones
+
+- Census entries for session-move.
+
+## 2026-12-18 - Classify immutable resume reducer definitions (senpi#8934)
+
+### What changed
+
+- `realm-census.json` records the five new reducer definitions. All history state stays with the session.
+
+### Why
+
+- The census checks that each module-level binding has an explicit ownership classification.
+
+### Why an extension could not handle it
+
+- The repository checker reads this manifest before any extension runs.
+
+### Expected merge conflict zones
+
+- Realm census entries for the affected modules.
+
+## 2026-12-18 - Tighten the stdio lane lint allowance (senpi#8918)
+
+### What changed
+
+- `scripts/lint-ratchet.baseline.json` drops the assertion allowance for the lane writer.
+
+### Why
+
+- Taking the head of a nonempty FIFO no longer needs a non-null assertion.
+
+### Why an extension could not handle it
+
+- The repository owns the lint budget.
+
+### Expected merge conflict zones
+
+- LOW near the RPC entries in the lint baseline.
+
+## 2026-12-18 - prompt-cache-ttl entry budget 4 (senpi#2928)
+
+### What changed
+
+- `scripts/check-entry-graphs.mjs`: `./utils/prompt-cache-ttl` gets a per-export override of 4 files for `utils/claude-sampling.ts`; every other `./utils/*` entry stays at 3.
+
+### Why
+
+- The compat detection imports the shared Claude sampling predicate.
+
+### Why an extension could not handle it
+
+- Repository tooling.
+
+### Expected merge conflict zones
+
+- LOW: the `./utils/*` overrides map.
+
+## 2026-12-15 - Preserve co-authorship on automated release commits (senpi#8733)
+
+### What changed
+
+- `scripts/release-commands.mjs` includes the maintainer trailer on the bot's release, next-cycle and main reconciliation commits.
+
+### Why
+
+- Both immediate merges and explicit commits can be created while stamping.
+
+### Why an extension could not handle it
+
+- The release driver runs outside a session.
+
+### Expected merge conflict zones
+
+- Release Git command execution.
+
+## 2026-12-14 - Classify the new memory module state (senpi#8633)
+
+### What changed
+
+- `scripts/realm-census.json` classifies the new module bindings of the shared cache budget, the tool card caches, the memory report regions and the transcript entry-id side table.
+
+### Why
+
+The census requires every module-scope binding in an engine-realm root to be classified.
+
+### Why an extension could not handle it
+
+The repository's static check reads the census before runtime.
+
+### Expected merge conflict zones
+
+Census entries next to `markdown.ts`, `utils.ts`, `tool-execution-cache.ts` and `interactive-mode.ts`.
+
+## 2026-12-14 - Classify the custom model estimate marker (senpi#8700)
+
+### What changed
+
+- `scripts/realm-census.json` records the immutable symbol used for estimated context windows.
+
+### Why
+
+The census tracks module-level symbols.
+
+### Why an extension could not handle it
+
+The check runs against the source tree before runtime.
+
+### Expected merge conflict zones
+
+- `scripts/realm-census.json` core model entries.
+
+## 2026-12-15 - Release finalize waits for every smoke row (senpi#8691)
+
+### What changed
+- `scripts/release-finalize.mjs`: reads the smoke matrix (`smokeState`), waits while a row runs, publishes the draft only when staging, every smoke row and npm succeeded, and keeps the draft private when a row was cancelled. `scripts/release-draft-cleanup.sh` takes `SMOKE_RESULT` and prints re-run advice instead of publish advice when the smoke did not pass.
+
+### Why
+- Staging no longer waits for the smoke, so the finalize step is now the only gate between an unproven draft and a public release (senpi#3457).
+
+### Why an extension could not handle it
+- The release scripts are repository tooling.
+
+### Expected merge conflict zones
+- LOW: `finalizeDecision` and `main` in `scripts/release-finalize.mjs`; `print_publish_or_restage` in `scripts/release-draft-cleanup.sh`.
+
+## 2026-12-14 - Pack the npm set once, publish the verified tarballs (senpi#8668)
+
+### What changed
+- `scripts/publish.mjs`: `--pack-dir=<dir>` validates exactly like a publish, then writes every tarball and `manifest.json` (publish order and each tarball's sha256) instead of publishing.
+- `scripts/publish-tarballs.mjs`: verifies the manifest and every tarball's sha256, then publishes the tarballs in order with provenance, skipping versions npm already has; `--dry-run` publishes nothing.
+
+### Why
+- The npm OIDC publish job had to build the release itself; with the tarballs packed elsewhere it only verifies and publishes them (senpi#7894).
+
+### Why an extension could not handle it
+- Release publication is repository tooling, not agent runtime.
+
+### Expected merge conflict zones
+- LOW: the argument parsing and the end of `scripts/publish.mjs`.
+
+## 2026-12-13 - Move the version probe's census entry (senpi#8616)
+
+### What changed
+
+- `scripts/realm-census.json` points the `execFileAsync` entry at `version-probe.ts`.
+
+### Why
+
+The census identifies module bindings by source path.
+
+### Why an extension could not handle it
+
+The repository's static check reads the census before runtime.
+
+### Expected merge conflict zones
+
+- LOW: the codemode entries of the realm census.
+
+## 2026-12-13 - Track MCP list kinds with the cache hints (senpi#8612)
+
+### What changed
+
+- `scripts/realm-census.json` points the existing constant classification for `MCP_LIST_KINDS` at `list-cache-hints.ts`.
+
+### Why
+
+The census identifies module bindings by source path and name.
+
+### Why an extension could not handle it
+
+The repository's static check reads the census before runtime.
+
+### Expected merge conflict zones
+
+The MCP constant entry in the realm census.
+
+## 2026-12-13 - Defer release pushes until checks finish (senpi#8596)
+
+### What changed
+- `scripts/release-commands.mjs` passes the prepared branch and tag to the workflow's push step when requested. Local releases still push directly.
+- `scripts/release.mjs` reports when it has prepared a hotfix branch and tag.
+
+### Why
+Release checks and builds need no push token. The push step reads it from the environment without writing it to the Git remote.
+
+### Why an extension could not handle it
+The release scripts control when Git pushes the branch and tag.
+
+### Expected merge conflict zones
+The `gitPush` function in `scripts/release-commands.mjs` and hotfix reporting in `scripts/release.mjs`.
+
+## 2026-12-12 - Exempt .manifest.json SHA-256 digests in hotfix gitleaks scan (#8582)
+
+### What changed
+- `scripts/hotfix-gitleaks.toml`: add a scoped gitleaks config (`useDefault = true`) exempting only `^[0-9a-f]{64}$` secrets inside `packages/ai/src/providers/data/.manifest.json`.
+- `scripts/release-hotfix-run.mjs`: pass `--config scripts/hotfix-gitleaks.toml` to `gitleaks`.
+- `scripts/release-hotfix.mjs`: include `scripts/hotfix-gitleaks.toml` in `hotfixToolingPaths`.
+
+### Why
+Hotfix release run 48990085096 failed with 6 `generic-api-key` false positives on SHA-256 checksums inside `packages/ai/src/providers/data/.manifest.json` (#8581).
+
+### Why an extension could not handle it
+Hotfix release secret scanning runs inside the repository release scripts (`scripts/release-hotfix-run.mjs`), outside runtime extensions.
+
+### Expected merge conflict zones
+`scripts/release-hotfix-run.mjs` (`finishHotfix`) and `scripts/release-hotfix.mjs` (`hotfixToolingPaths`) when upstream release tooling changes.
+
+## 2026-12-12 - Restore missing [Unreleased] section before compiling fragments in hotfix mode (#8578)
+
+### What changed
+- `scripts/release.mjs`: in hotfix mode (`hotfix !== null`), call `ensureUnreleasedSections` from `scripts/release-changelog.mjs` before `compileFragments`.
+- `scripts/release-changelog.mjs`: export idempotent `ensureUnreleasedSections` reusing `extractUnreleasedSubsections`, `buildUnreleasedBlock`, and `insertUnreleasedBlock`.
+
+### Why
+Tagged release commits checked out by `prepareHotfixCheckout` have no `## [Unreleased]` heading because `reAddUnreleasedSections` runs only in the post-tag commit. Calling `compileFragments` directly on picked `changes/unreleased/*.md` fragments failed with `no ## [Unreleased] section` (#8577).
+
+### Why an extension could not handle it
+Release cutting and changelog compilation live in the repository's own release script (`scripts/release.mjs`), outside runtime extensions.
+
+### Expected merge conflict zones
+`scripts/release.mjs` near `compileFragments` and `scripts/release-changelog.mjs` exports when syncing upstream release script changes.
+
+## 2026-12-12 - Check EQ mutation patches on ordinary pull requests (senpi#8566)
+
+### What changed
+
+- `scripts/equivalence-mutation-patches.test.mjs` now owns the existing shipped-patch applicability contract, previously checked only by the heavy fused-equivalence harness. It checks every manifest patch independently.
+- Regenerated both O5 wrong-target patches against the shared `runBody` executor after the execution refactor in #8549.
+
+### Why
+
+- #8560 bisects to #8549's first execution-refactor commit: the old patch targets disappeared, but ordinary PR CI skipped the only job that checked them. The existing always-run scripts job now catches stale payloads before merge.
+
+### Why an extension could not handle it
+
+- This changes QA payloads and test placement; extensions do not own CI's shipped-artifact checks. Product execution code is unchanged.
+
+### Expected merge conflict zones
+
+- LOW: the two O5 patch files and the moved applicability test in the mutation-verdict suite.
+
+## 2026-12-11 - The test harness records the real account home (senpi#8527)
+
+### What changed
+
+- `scripts/test-agent-dir.mjs`: `quarantineAgentDirEnv` exports `SENPI_TEST_AGENT_DIR_GUARD_HOME`, read by `realAccountHome()`: Node's account lookup, and under Bun a child started without `HOME` and `USERPROFILE`.
+
+### Why
+
+- The guard in `packages/coding-agent/src/config.ts` cannot learn the real home inside a Bun process whose `HOME` a test redirected.
+
+### Why an extension could not handle it
+
+- It is test tooling of this repository.
+
+### Expected merge conflict zones
+
+- LOW: fork-only script.
+
+## 2026-12-10 - The install-lock install-script allowlist names protobufjs 7.6.6 (senpi#8492)
+
+### What changed
+
+- `scripts/generate-coding-agent-install-lock.mjs`: the reviewed install-script entry moves from `protobufjs@7.6.5` to `protobufjs@7.6.6`.
+
+### Why
+
+- The generator allowlists install scripts by exact version. 7.6.6's `scripts/postinstall.js` is byte-identical to 7.6.5's (it only warns about version scheme mismatches), so the reviewed reason still holds.
+
+### Why an extension could not handle it
+
+- Release tooling, not runtime behavior.
+
+### Expected merge conflict zones
+
+- LOW: one entry in `allowedInstallScriptPackages`.
+
+## 2026-12-09 - build-binaries.sh extracts the Windows zip without unzip (senpi#8474)
+
+### What changed
+
+- `scripts/build-binaries.sh`: the "Extracting archives for testing" loop extracts the Windows zip through a new `unzip_into_current_dir`, which uses Info-ZIP `unzip` where installed and otherwise `%SYSTEMROOT%\System32\tar.exe` (bsdtar), and stops with a clear error when neither exists. Linux and macOS keep `unzip -q`.
+
+### Why
+
+- `scripts/build-binaries.sh`: senpi#8474: the windows-latest image win25-vs2026/20261207.335 ships Git 2.56.1.windows.2, whose Git Bash no longer includes `unzip`, so `Windows combined (build)` failed with `unzip: command not found`. Git Bash's GNU tar cannot read zip; the bsdtar Windows ships can, the same fallback `zip_current_dir` uses for writing (senpi#7473).
+
+### Why an extension could not handle it
+
+- `scripts/build-binaries.sh` is the repository's binary build script, not runtime behavior.
+
+### Expected merge conflict zones
+
+- LOW: the helper functions above "# Create archives" and the Windows branch of the extraction loop in `scripts/build-binaries.sh`.
+
+## 2026-12-08 - `./models` entry budget for the sign-out and refused-refresh leaves (senpi#8390)
+
+### What changed
+
+- `scripts/check-entry-graphs.mjs`: the `packages/ai` `./models` budget rises from 37 to 39 files for `auth/sign-out-gate.ts` and `auth/refused-refresh.ts`. Measured: 39 files.
+
+### Why
+
+- `scripts/check-entry-graphs.mjs`: senpi#5107: both leaves are reached by `models.ts`; `sign-out-gate.ts` has no imports and `refused-refresh.ts` imports only modules already in this graph.
+
+### Why an extension could not handle it
+
+- `scripts/check-entry-graphs.mjs` is the repository's entry-point budget gate.
+
+### Expected merge conflict zones
+
+- LOW: the `./models` budget comment and `maxFiles` in `scripts/check-entry-graphs.mjs`.
+
+## 2026-12-08 - The pi-ai models entry graph gains the account-pool diagnostic leaf (senpi#8286)
+
+### What changed
+
+- `scripts/check-entry-graphs.mjs`: the `./models` budget of `packages/ai` goes from 36 to 37 files for `provider-diagnostic-account-pool.ts`, with a measured note.
+
+### Why
+
+- `provider-diagnostic.ts` validates an all-blocked pool's per-account list and next step with that new dependency-free leaf.
+
+### Why an extension could not handle it
+
+- The entry-graph budget is a repository gate, not runtime behaviour.
+
+### Expected merge conflict zones
+
+- LOW: the `./models` `maxFiles` note list in `check-entry-graphs.mjs`.
+
+## 2026-12-07 - Raw TLS guard catches the other global spellings and assignment aliases (senpi#3116)
+
+### What changed
+
+- `scripts/no-raw-tls-client.test-support.mjs`: `self`, `window` and `global` resolve to the global object like `globalThis`; a plain `=` assignment of a tracked value binds an alias in the same fixed point as declarations; the call-text normalizer strips whitespace after `{` so printed text is symmetric.
+- `scripts/no-raw-tls-client.test.mjs`: samples for each new shape; normalized-text expectations use the symmetric form.
+
+### Why
+
+- Follow-up hardening from the review of senpi#3106: these shapes reached `Bun.connect` without a hit, and the printed allowlist text was lopsided.
+
+### Why an extension could not handle it
+
+- This is a repository CI guard, not runtime behavior.
+
+### Expected merge conflict zones
+
+- LOW: the binding seed and alias fixed point in `findRawTlsClients`, and `normalized`; oh-my-openagent's `script/no-raw-tls-client.ts` port mirrors the same lines.
+
+## 2026-12-07 - The realm census classifies the kill-guard unrestored-directory set (senpi#8238)
+
+### What changed
+
+- `scripts/realm-census.json`: classifies the kill guard's once-per-directory `unrestored` warning set and its per-directory in-flight `restoring` map.
+
+### Why
+
+- The census must classify every module-level binding; both only dedupe per copy (#5364).
+
+### Why an extension could not handle it
+
+- The census is repository tooling.
+
+### Expected merge conflict zones
+
+- LOW: the kill-guard runtime entries in `realm-census.json`.
+
+## 2026-12-05 - Realm census: the imagegen native bypass is a per-session side table (senpi#5674)
+
+### What changed
+
+- `scripts/realm-census.json`: `imagegen/state.ts#nativeBypass` is replaced by `imagegen/state.ts#nativeBypassSessions`, classified `per-copy-safe` as a side table keyed by objects this copy creates and reads.
+
+### Why
+
+- senpi#5674: the bypass moved from a module-level flag to a `WeakSet` keyed by each session's `sessionManager`, and the census must name every module-scope binding.
+
+### Why an extension could not handle it
+
+- The census table is repository CI data, not runtime behaviour.
+
+### Expected merge conflict zones
+
+- LOW: the two imagegen `state.ts` rows in `scripts/realm-census.json`.
+
+## 2026-12-08 - ./models entry graph takes the OAuth refresh continuity leaf (senpi#3407)
+
+### What changed
+
+- `scripts/check-entry-graphs.mjs`: the `packages/ai` `./models` budget takes one more file for `auth/oauth-refresh-continuity.ts` (40 with senpi#5107's two auth leaves), with its justification line beside the earlier ones.
+
+### Why
+
+- `scripts/check-entry-graphs.mjs`: `auth/oauth-refresh.ts` binds a completed refresh to its tokens and compares the accounts of two credentials through that dependency-free leaf, which `./models` reaches through `auth/resolve.ts`.
+
+### Why an extension could not handle it
+
+- `scripts/check-entry-graphs.mjs`: the entry-point budget is a repository build gate, not an extension surface.
+
+### Expected merge conflict zones
+
+- `scripts/check-entry-graphs.mjs` (LOW): the `./models` comment block and `maxFiles`; another PR adding a `./models` file raises the same number.
+
+## 2026-11-13 - The Claude model support check refuses an empty catalog instead of passing vacuously (senpi#6586)
+
+### What changed
+
+- `scripts/check-claude-code-model-support.mjs`: `catalogClaudeIds` now reads the model id from each catalog row's `id` field and keeps only chat rows (rows with `type: "chat"` or a `chat:` key prefix), and the catalog/binary paths are overridable via `SENPI_CHECK_CATALOG_PATH` / `SENPI_CHECK_BINARY_PATH` test hooks.
+- `scripts/check-claude-code-model-support.mjs`: `checkCatalog()` prints a clear error and returns non-zero when `catalogClaudeIds` returns an empty list, so a future catalog key-format change fails loudly instead of printing "knows all 0 catalog Claude ids" and passing (senpi#6310 follow-up).
+- `scripts/check-claude-code-model-support.test.mjs`: new test — an empty `anthropic-messages` catalog plus a binary containing the control id exits 1 and names the empty catalog, in both `--strict` and report mode.
+
+### Why
+
+- The check still passed vacuously when it found no Claude ids at all: with the fixture hooks, an empty `anthropic-messages` catalog plus a binary containing the control id printed "knows all 0 catalog Claude ids" and exited 0. A future change to the key format would fail silently again instead of failing loudly.
+
+### Why an extension could not handle it
+
+- `scripts/check-claude-code-model-support.mjs`: release workflow tooling run by `.github/workflows/releasability.yml`.
+
+### Expected merge conflict zones
+
+- LOW: the `checkCatalog()` guard after `catalogClaudeIds` in `scripts/check-claude-code-model-support.mjs`, and the new test case in `scripts/check-claude-code-model-support.test.mjs`.
+
+## 2026-12-06 - Avoid hardcoded retired Anthropic model ID in treeshake smoke entry (senpi#8189)
+
+### What changed
+
+- `scripts/agent-treeshake-smoke-entry.ts`: select the first Anthropic model from the catalog (`models.getModels("anthropic")[0]`) instead of hardcoding `"claude-sonnet-4-5"`, so catalog refreshes that retire that ID pass static checks and browser smoke.
+
+### Why
+
+- Model catalog refresh (#7800) dropped `"claude-sonnet-4-5"`, breaking `ci / Static checks` and `check-browser-smoke.mjs`.
+
+### Why an extension could not handle it
+
+- `scripts/agent-treeshake-smoke-entry.ts` is a repo-level build/smoke verification entry point executed directly by `scripts/check-browser-smoke.mjs` during CI, outside the runtime extension surface.
+
+### Expected merge conflict zones
+
+- `scripts/agent-treeshake-smoke-entry.ts`
+
+## Release staging ships the imagegen skill beside the binary (2026-11-22)
+
+### What changed
+
+- `scripts/build-binaries.sh`: the per-platform staging block copies `dist/core/extensions/builtin/imagegen/skill/` to `skill/` beside each compiled binary, next to the theme and asset directories. `scripts/build-binaries-staging.test.mjs` runs the real staging block and asserts `skill/SKILL.md` lands in the archive.
+
+### Why
+
+- A compiled binary's embedded `type: "file"` import resolves to a Bun locator (`/$bunfs/…`, `B:\~BUN\…`) that no descriptor-based reader or external process can open (senpi#3799). The runtime resolves the skill from the shipped directory beside the executable, so the build must stage it there.
+
+### Why an extension could not handle it
+
+- Release staging is repository build tooling: it runs before any runtime extension loads, and an extension cannot add files to a compiled binary's archive.
+
+### Expected merge conflict zones
+
+- LOW: one staging line pair inside the `# Copy shared files` block, shared with any other lane adding staged assets.
+
+## 2026-12-03 - Standalone archives stage the native grep addon (senpi#3527)
+
+### What changed
+
+- `scripts/copy-native-pty-prebuilds.mjs`: new `--addon pty|grep` (default `pty`); `grep` stages and verifies `native/prebuilds/<target>/senpi_grep.<target>.node` from the merged artifact root under the same required/best-effort rules.
+- `scripts/build-binaries.sh`: each archive stages and, after extraction, verifies both the PTY and the grep addon.
+
+### Why
+
+- The archives carried no grep addon, so every standalone binary ran the rg fallback; the npm tarball was fixed by senpi#3513.
+
+### Why an extension could not handle it
+
+- Release packaging is repository build tooling.
+
+### Expected merge conflict zones
+
+- LOW: the PTY staging and `--verify` blocks of `build-binaries.sh`; argument parsing in `copy-native-pty-prebuilds.mjs`.
+
+## 2026-12-03 - Publish requires the native grep prebuilds in the senpi tarball (senpi#3513)
+
+### What changed
+
+- `.github/workflows/native-prebuilds.yml`: Stage artifact copies the grep addon to `native/prebuilds/<host>/senpi_grep.<host>.node` beside the PTY addon instead of leaving it flat at the artifact root under its napi tag name.
+- `.github/workflows/publish-npm.yml`: new publish-only step "Stage grep prebuilds into the coding-agent package" copies every downloaded target's grep addon into `packages/coding-agent/native/prebuilds/<target>/` and prints its sha256.
+- `scripts/senpi-publish-pack-checks.mjs`: `assertSenpiPackedWorkspaceFiles` takes `requiredNativePrebuildTargets` and throws, naming each missing `native/prebuilds/<target>/senpi_grep.<target>.node`; both pack checks share one supported-target validation.
+- `scripts/publish.mjs`: forwards `--require-native-prebuilds` to the senpi pack check too.
+- `scripts/native-prebuild-staging.test-support.mjs` (new): the workflow-step runner and fixtures shared by `native-prebuild-staging.test.mjs` and the new `native-grep-prebuild-staging.test.mjs`.
+
+### Why
+
+- The release built the grep addon for every target, but nothing staged it into the senpi package and no check required it, so every installed runtime ran the rg fallback and no release failed.
+
+### Why an extension could not handle it
+
+- Release packaging and its gates are repository build tooling.
+
+### Expected merge conflict zones
+
+- LOW: `NATIVE_PREBUILD_FILE_NAMES` and the end of `assertSenpiPackedWorkspaceFiles` in `senpi-publish-pack-checks.mjs`; `validatePack` in `publish.mjs`; the Stage artifact step and the publish-only staging steps in the two workflows.
+
 ## 2026-12-01 - Release without the platform-red gate or CI-basis receipt; auto-revert tooling (senpi#7969)
 
 ### What changed

@@ -1,5 +1,242 @@
 # core/tools changes
 
+## 2026-12-18 - Native grep ABI mismatch falls back to rg in auto mode (senpi#3532)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/grep/select-engine.ts`: in `auto` mode, a `NativeGrepSentinelMismatchError` from the native loader logs one warning (addon path, expected and actual ABI, remedy) and falls back to the rg engine. `SENPI_GREP_ENGINE=native` still rejects with the error.
+- `packages/coding-agent/src/core/tools/grep/native-loader.ts`: `NativeGrepSentinelMismatchError` records the value the addon actually reported (`actual`) and includes it in its message.
+
+### Why
+
+- A stale or corrupt native grep addon made every grep call fail instead of degrading to rg, even though rg was available.
+
+### Why an extension could not handle it
+
+- Grep engine selection is internal to the core grep tool; an extension cannot intercept the loader's error.
+
+### Expected merge conflict zones
+
+- LOW: the `catch` branch of `selectEngine()` and `assertNativeGrepBinding()`.
+
+## 2026-12-19 - Select a contiguous tool output tail (senpi#9002)
+
+### What changed
+
+- Share the line count across truncation modes and scan backwards to find the first retained row.
+- Copy the selected range to release discarded text. Encode only a bounded suffix when the last row exceeds the byte budget.
+
+### Why
+
+- Prepending each line shifted the retained rows repeatedly. Keeping a single sliced row could also retain the full transcript.
+
+### Why an extension could not handle it
+
+- The shared truncation helper selects rows before tool snapshots and terminal results reach extensions.
+
+### Expected merge conflict zones
+
+- Line counting, UTF-8 clipping and tail metadata in `truncate.ts`.
+
+## 2026-12-18 - Classify the bytes returned by the read machine (senpi#8983)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/read-core.ts` rejects special files from the checked access result and classifies the leading bytes of the payload used for the response.
+- `packages/coding-agent/src/core/tools/file-tool-host.ts` shares the refusal message with edit and write. `read.ts` no longer opens a local namesake for detection.
+- `packages/coding-agent/test/tools-core/read-input.test.ts` exercises worker operation counts, local and remote disagreement, denied reads, the detection window, explicit detectors and cancellation.
+
+### Why
+
+- A redundant stat and format probe repeated filesystem work. A remote machine could return text while an unrelated local file made the result look like an image.
+
+### Why an extension could not handle it
+
+- The built-in machine adapter performs these checks before the tool returns. A hook cannot remove an earlier machine request or correct a mismatched local probe.
+
+### Expected merge conflict zones
+
+- `read-core.ts` between the policy decision and payload dispatch, the `read.ts` adapter and the special-file check in `file-tool-host.ts`.
+
+## 2026-12-18 - Keep decoded text selections proportional to the requested range (senpi#8967)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/read-core.ts` passes the original file bytes to the text reader.
+- `packages/coding-agent/src/core/tools/read-text.ts` finds requested LF boundaries, keeps exact continuation counts and supplies only eligible text to summaries.
+- `packages/coding-agent/src/core/tools/truncate.ts` counts lines without allocating every row, bounds candidate selection and decodes clipped bytes independently of the large source.
+
+### Why
+
+- Reading one line used to decode and split every row. A small clipped result could also retain an entire decoded file.
+
+### Why an extension could not handle it
+
+- The read tool owns byte decoding and truncation before extensions receive the result.
+
+### Expected merge conflict zones
+
+- The read-core text handoff, read-text selection and notices, and truncateHead byte and complete-line accounting.
+
+## 2026-12-17 - Native read results (#8841)
+### What changed
+- `packages/coding-agent/src/core/tools/read-core.ts` uses `packages/coding-agent/src/core/tools/media-file.ts` for typed binary results.
+### Why
+Providers need original bytes for audio and hosted video.
+### Why an extension could not handle it
+The core owns file access checks and decoding.
+### Expected merge conflict zones
+Binary branches in read.
+
+## 2026-10-13 - edit, write and read refuse a non-regular target instead of blocking on it (senpi#2888)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/file-tool-host.ts`: `refuseSpecialFile` stats the target on the tool machine and throws `Could not <verb> file: <path>. It is a special file, not a regular file.` when `files.stat` reports it as `other`: neither a regular file, a directory nor a symlink, such as a FIFO, a device or a socket. A target the machine cannot stat passes, so the tool's own access check or open still reports it as before.
+- `packages/coding-agent/src/core/tools/edit-core.ts`: with the machine's operations, the edit core refuses a special-file target after its access check and before it reads the file.
+- `packages/coding-agent/src/core/tools/write-core.ts`: with the machine's operations, the write core refuses a special-file target before it reads the diff baseline and before it writes.
+- `packages/coding-agent/src/core/tools/read-core.ts`: with the machine's operations, the read core refuses a special-file target after its access check and before the image probe and the read.
+- The check runs on the tool's machine, so a configured remote machine classifies its own targets without consulting this host's filesystem. Explicit custom operations are unchanged: they own their filesystem.
+
+### Why
+
+- Opening a FIFO with no peer blocks until one appears, and a device can be read forever. The edit and write tools waited on that open and, because they deliberately keep the mutation queue locked until the in-flight call settles, never settled on abort either, so a model that named a pipe or a terminal device froze the turn (senpi#2888). This matches the upstream counterpart in oh-my-pi (`b84cfa9`).
+
+### Why an extension could not handle it
+
+- The blocking open happens inside the core tools' machine operations. A `tool_call` hook could stat the path first, but every other caller of the tools (SDK, RPC, hosts of the tools-core entry, other extensions) would still hang, so the refusal belongs where the file is opened.
+
+### Expected merge conflict zones
+
+- `edit-core.ts`: the lines between the access check and `ops.readFile`.
+- `write-core.ts`: the lines between the filesystem policy check and the baseline read.
+- `read-core.ts`: the lines between `ops.access` and the image probe.
+- `file-tool-host.ts`: `refuseSpecialFile` after `lexicalCanonicalPath`, and its type imports.
+
+## 2026-12-16 - Diff cards reuse highlighted line contents across rebuilds (senpi#8802)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/diff-render.ts`: `renderToolDiff` highlights line contents through one LRU cache (`tool-diff.highlight`, 8 MiB, 16,384 entries, charged to the shared TUI cache budget) keyed by the file's language (only when highlight.js supports it) and the tab-expanded content. The cache empties when another theme instance becomes active (`getActiveTheme()`), and nothing is cached before a theme is active. The language is resolved once per diff instead of once per line. The rendered text is unchanged.
+- `scripts/realm-census.json`: classifies the new module-level `highlightedContents` and `highlightedContentsTheme` of `diff-render.ts` as per-copy-safe derived-value caches.
+
+### Why
+
+- Every rebuild of an edit, write or apply_patch card (expand toggle, invalidation such as a tmux focus-in, execution start, result) highlighted every diff line again with highlight.js: 63.5% of the CPU of a tool-card profile. With 18 finished diff cards, one collapse toggle cost a median 134 ms CPU and one invalidation 135 ms, while writing 40 rows and 1 row. After this PR: 5.8 ms and 23.8 ms (33 interleaved rounds against main), with byte-identical frames.
+
+### Why an extension could not handle it
+
+- `renderToolDiff` is the core diff renderer shared by the edit, write and apply_patch cards, and the cost is inside it.
+
+### Expected merge conflict zones
+
+- LOW: the imports, `highlightDiffContent` (replaced by `highlightPlainContent` and `contentHighlighter`), the `renderToolDiffLine` parameter that took `filePath` and now takes the highlighter, and the first line of `renderToolDiff`.
+
+## 2026-11-26 - Guard reads used for edit baselines and output spill previews (senpi#7528)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/write.ts` and `packages/coding-agent/src/core/tools/output-accumulator.ts` read through the protected file handle rather than reopening a pathname.
+
+### Why
+
+- `packages/coding-agent/src/core/tools/write.ts` reads a baseline before writing; `packages/coding-agent/src/core/tools/output-accumulator.ts` reads preview bytes from a spill path. Both are file effects.
+
+### Why an extension could not handle it
+
+- Neither the open in `packages/coding-agent/src/core/tools/write.ts` nor the one in `packages/coding-agent/src/core/tools/output-accumulator.ts` is a separate tool invocation.
+
+### Expected merge conflict zones
+
+- Local baseline loading in `packages/coding-agent/src/core/tools/write.ts` and the tempfile reader in `packages/coding-agent/src/core/tools/output-accumulator.ts`.
+
+## 2026-12-15 - File-tool lookups fail at an answer deadline instead of waiting on the OS (senpi#6736)
+
+### What changed
+- `packages/coding-agent/src/core/tools/path-utils.ts`: `pathExists` bounds its `access` with the machine-ops `filesystemAnswer` (5 s answer deadline). A `FilesystemNotAnsweringError` propagates instead of reading as "absent", so the read variant probe stops instead of waiting again on four more spellings.
+- `packages/coding-agent/src/core/tools/ls.ts`: the default `exists` probe rethrows `FilesystemNotAnsweringError` instead of turning it into "Path not found".
+- `packages/coding-agent/src/core/tools/write.ts`: the local write baseline opens through `openAnswered` and reads on the handle. An unanswered open fails the write at once instead of reading as an unavailable baseline and then waiting again on the write.
+- `packages/coding-agent/src/core/tools/edit-preview.ts`: the preview's `access` and read are bounded the same way.
+- `packages/coding-agent/src/core/tools/read-core.ts`, `edit-core.ts`: an error named `FilesystemNotAnsweringError` propagates from the read variant probe and keeps its message in the edit access error. These worker-safe cores match by name because they cannot import the machine-ops runtime.
+
+### Why
+- A lookup the OS holds instead of answering (a macOS privacy prompt nobody answers, a stalled mount) never settled, so `read` stayed pending until the OS answered, about 30 minutes in the report, and the turn made no progress (#6736).
+
+### Why an extension could not handle it
+- The built-in tools' own filesystem calls are what waited; an extension cannot put a deadline around them.
+
+### Expected merge conflict zones
+- LOW: `pathExists` in `path-utils.ts`, `readLocalWriteBaseline` in `write.ts`, `machineLsOperations` in `ls.ts`, `computeEditsDiff` in `edit-preview.ts`.
+
+## 2026-12-08 - Reland the core Bash timeout description (senpi#5345)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/bash-schema.ts`, the bash-timeout and websearch builtins and the README tool descriptions: #7294 relanded unchanged after its #8231 revert (senpi#8230), with the E29 gondolin fused-equivalence golden re-recorded for the new `timeout` description and prompt line.
+
+### Why
+
+- The revert was only for the stale E29 golden. Without the change, the core Bash schema still promises "no default timeout" while the bash-timeout extension applies 1800 s.
+
+### Why an extension could not handle it
+
+- The `timeout` parameter description is part of the core tool schema.
+
+### Expected merge conflict zones
+
+- The core Bash timeout parameter and the bash-timeout builtin prompt guidance.
+
+## 2026-12-06 - Revert the core Bash timeout description change (senpi#8230)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/bash-schema.ts`, the bash-timeout and websearch builtins and the README tool descriptions: restored to their state before #7294 (`git revert -m 1 0e9ee7b68c`). The "Avoid a false core Bash default (senpi#5345)" entry is withdrawn until #5345 relands.
+
+### Why
+
+#7294 changed the bash `timeout` schema description and the system prompt text (+67 chars) without re-recording the E29 gondolin golden, so `E29 example extension gondolin, unmodified` failed on `main` (senpi#8230).
+
+### Why an extension could not handle it
+
+This is a revert of the core tool schema text.
+
+### Expected merge conflict zones
+
+The core Bash timeout parameter and the bash-timeout builtin prompt guidance.
+
+## 2026-11-22 - Windows bash redirects to nul reach /dev/null instead of creating a nul file (senpi#3765)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/bash.ts`: `createLocalBashOperations` passes every command through `commandForShell` (new fork-only `windows-nul-redirect.ts`), deciding by the platform of the machine that runs it (`machine.ops.info.host().os`), so a session's Windows device gets the mapping and a non-Windows device does not. The same helper runs in the terminal tools' `spawnCommandSession` (PTY `bash`, `monitor`, durable commands) and the tool child's `!` user command (`user-bash-job.ts`).
+- `commandForShell` changes the command only on Windows and only for a POSIX shell (`bash`, `sh`): cmd.exe and PowerShell keep `nul`, their own null device. `mapWindowsNulRedirects` rewrites an unquoted output-redirect target that is exactly `nul` to `/dev/null`, and returns the command unchanged when it holds syntax the scanner does not track (`$'...'`, `[[ ]]`, `(( ))`, `$[ ]`, `${...}`, a here-document, or a command substitution inside double quotes). A `#` after whitespace or `;`, `&`, `|`, `(`, `)` starts a comment. A rewrite is logged once at debug level (`windows_nul_redirect_rewritten`, with the shell kind and the count).
+
+### Why
+
+- Git Bash creates a literal `nul` file for a cmd.exe-style `2>nul`/`>nul`, which git cannot index, so later checkpoints failed on every turn.
+
+### Why an extension could not handle it
+
+- The local bash operations are built inside the core tool; a `spawnHook` is per-tool-instance user configuration and is not applied to `user_bash` or other callers of `createLocalBashOperations`.
+
+### Expected merge conflict zones
+
+- LOW: `createLocalBashOperations` in `bash.ts`; the fork-only callers (`terminal/tools/spawn.ts`, `tool-child/user-bash-job.ts`) take the command from the helper where they build the shell argv.
+
+## 2026-11-22 - Avoid a false core Bash default (senpi#5345)
+
+### What changed
+- `packages/coding-agent/src/core/tools/bash-schema.ts` describes an optional timeout without claiming the runtime applies no default.
+
+### Why
+- The timeout builtin supplies a configured deadline when the caller leaves the timeout out.
+
+### Why an extension could not handle it
+- The core definition supplies the schema text independently of the extension's prompt.
+
+### Expected merge conflict zones
+- The core Bash timeout parameter.
+
 ## 2026-11-27 - The read path variants take an injected existence check (senpi#4565, senpi#7574)
 
 ### What changed

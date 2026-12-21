@@ -158,9 +158,9 @@ describe("assertIslandIsClean", () => {
 });
 
 describe("assertSupportedBunVersion", () => {
-	it("accepts bun 1.4.x and rejects every other line", () => {
-		assert.equal(assertSupportedBunVersion("1.4.2\n"), true);
-		assert.throws(() => assertSupportedBunVersion("1.3.9"), /bun 1\.4\.x is required/);
+	it("accepts bun 1.5.x and rejects every other line", () => {
+		assert.equal(assertSupportedBunVersion("1.5.0\n"), true);
+		assert.throws(() => assertSupportedBunVersion("1.3.9"), /bun 1\.5\.x is required/);
 		assert.throws(() => assertSupportedBunVersion(""), /found <unknown>/);
 	});
 });
@@ -181,13 +181,13 @@ describe("regenerateBunLock", () => {
 			runBun: (islandRoot) => {
 				islandSeen = islandRoot;
 				writeFileSync(join(islandRoot, "bun.lock"), '{"lockfileVersion": 1, "workspaces": {"": {}}}\n');
-				return "1.4.2";
+				return "1.5.0";
 			},
 		});
 
 		// Then
 		assert.equal(result.changed, true);
-		assert.equal(result.bunVersion, "1.4.2");
+		assert.equal(result.bunVersion, "1.5.0");
 		assert.equal(readFileSync(join(repoRoot, "bun.lock"), "utf8"), '{"lockfileVersion": 1, "workspaces": {"": {}}}\n');
 		assert.equal(readFileSync(join(repoRoot, "package-lock.json"), "utf8"), rootLockBefore);
 		assert.equal(existsSync(join(repoRoot, "node_modules", "typebox", "package.json")), true);
@@ -208,14 +208,14 @@ describe("regenerateBunLock", () => {
 			check: true,
 			runBun: (islandRoot) => {
 				writeFileSync(join(islandRoot, "bun.lock"), '{"lockfileVersion": 1, "workspaces": {"": {}}}\n');
-				return "1.4.2";
+				return "1.5.0";
 			},
 		});
 		const stable = regenerateBunLock({
 			repoRoot,
 			islandParent: tempDir,
 			check: true,
-			runBun: () => "1.4.2",
+			runBun: () => "1.5.0",
 		});
 
 		// Then
@@ -243,7 +243,7 @@ describe("regenerateBunLock", () => {
 							trustedDependencies: ["esbuild"],
 						});
 						writeFileSync(join(islandRoot, "bun.lock"), "{}\n");
-						return "1.4.2";
+						return "1.5.0";
 					},
 				}),
 			/bun rewrote workspace manifests in the island: packages\/ai\/package\.json/,
@@ -265,7 +265,7 @@ describe("regenerateBunLock", () => {
 					islandParent: tempDir,
 					runBun: (islandRoot) => {
 						rmSync(join(islandRoot, "bun.lock"));
-						return "1.4.2";
+						return "1.5.0";
 					},
 				}),
 			/produced no bun\.lock in the island/,
@@ -285,14 +285,14 @@ describe("regenerateBunLock", () => {
 		write(join(repoRoot, "bun.lock"), STALE_RANGE_LOCK);
 		const seeds = [];
 
-		// When: a fake Bun that, like Bun 1.4.2, keeps whatever range the seed records.
+		// When: a fake Bun that, like Bun 1.5.0, keeps whatever range the seed records.
 		const result = regenerateBunLock({
 			repoRoot,
 			islandParent: tempDir,
 			check: true,
 			runBun: (islandRoot) => {
 				seeds.push(readFileSync(join(islandRoot, "bun.lock"), "utf8"));
-				return "1.4.2";
+				return "1.5.0";
 			},
 		});
 
@@ -323,7 +323,7 @@ describe("regenerateBunLock", () => {
 					runBun: (islandRoot) => {
 						pass += 1;
 						writeFileSync(join(islandRoot, "bun.lock"), `{"lockfileVersion": 1, "workspaces": {}, "pass": ${pass}}\n`);
-						return "1.4.2";
+						return "1.5.0";
 					},
 				}),
 			/did not reach a fixed point/,
@@ -345,7 +345,7 @@ describe("regenerateBunLock", () => {
 
 		// When / Then
 		assert.throws(
-			() => regenerateBunLock({ repoRoot, islandParent: tempDir, runBun: () => "1.4.2" }),
+			() => regenerateBunLock({ repoRoot, islandParent: tempDir, runBun: () => "1.5.0" }),
 			/workspaces\["packages\/agent"\]\.dependencies\.@earendil-works\/pi-ai: bun\.lock \^2026\.9\.11, package\.json \^0\.84\.4/,
 		);
 		assert.equal(readFileSync(join(repoRoot, "bun.lock"), "utf8"), STALE_RANGE_LOCK);
@@ -366,7 +366,7 @@ describe("regenerateBunLock", () => {
 					runBun: (islandRoot) => {
 						writeJson(join(islandRoot, "package-lock.json"), { lockfileVersion: 3 });
 						writeFileSync(join(islandRoot, "bun.lock"), "{}\n");
-						return "1.4.2";
+						return "1.5.0";
 					},
 				}),
 			/contaminated by npm-owned artifacts: package-lock\.json/,

@@ -52,7 +52,7 @@ test("the preprocessor drops only the listed (file, export) pairs", () => {
 const MIRROR_CASES = [
 	{ name: "mirror symbol used via its .mjs twin is dropped", decl: "x.d.mts", twin: ["x.mjs", "export function S() {}\n"], unusedInTwin: [], kept: [] },
 	{ name: "mirror symbol used via its .js twin is dropped", decl: "x.d.ts", twin: ["x.js", "const S = 1;\nexport { S };\n"], unusedInTwin: [], kept: [] },
-	{ name: "mirror symbol used via its .cjs twin is dropped", decl: "x.d.cts", twin: ["x.cjs", "export const S = 1;\n"], unusedInTwin: [], kept: [] },
+	{ name: "mirror symbol beside a CommonJS .cjs twin is kept", decl: "x.d.cts", twin: ["x.cjs", "exports.S = 1;\n"], unusedInTwin: [], kept: ["S"] },
 	{ name: "mirror symbol also unused in its twin is kept", decl: "x.d.mts", twin: ["x.mjs", "export function S() {}\n"], unusedInTwin: ["S"], kept: ["S"] },
 	{ name: "mirror symbol unused in its twin but listed there as pre-existing is kept", decl: "x.d.mts", twin: ["x.mjs", "export function S() {}\n"], unusedInTwin: ["S"], listTwin: true, kept: ["S"] },
 	{ name: "mirror with no twin is kept", decl: "x.d.mts", twin: undefined, unusedInTwin: [], kept: ["S"] },

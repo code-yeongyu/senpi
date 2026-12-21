@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { CONFIG_DIR_NAME, CONFIG_FLAT_LAYOUT, ENV_PREFIX, getAgentDir } from "../config.ts";
+import { CONFIG_FLAT_LAYOUT, ENV_PREFIX, getAgentDir, getBrandHomeDir } from "../config.ts";
 import { brandEnvNames } from "../core/brand.ts";
 import { type EngineResult, engineError, engineOk } from "./result.ts";
 
@@ -21,9 +21,7 @@ export function agentDirectory(): EngineResult<AgentDirectorySelection, "selecti
 		const dir = getAgentDir();
 		const selector = brandEnvNames("CODING_AGENT_DIR").find((name) => process.env[name] !== undefined);
 		const explicit = selector !== undefined && process.env[selector] ? selector : undefined;
-		const homeDefault = CONFIG_FLAT_LAYOUT
-			? join(homedir(), CONFIG_DIR_NAME)
-			: join(homedir(), CONFIG_DIR_NAME, "agent");
+		const homeDefault = CONFIG_FLAT_LAYOUT ? getBrandHomeDir(homedir()) : join(getBrandHomeDir(homedir()), "agent");
 		const rule = explicit !== undefined ? "environment" : dir === homeDefault ? "home-default" : "project-local";
 		return engineOk({
 			version: 1,

@@ -86,6 +86,8 @@ describe("ensureHost", () => {
 		await firstAcquired;
 		const second = ensureHost({
 			agentDir: secondAgentDir,
+			// The host proves its launch through the record under the agent dir that launched it (senpi#7571).
+			keyRoot: qa.agentDir,
 			socket: qa.socket,
 			_test: {
 				spawn: {
@@ -124,6 +126,8 @@ describe("ensureHost", () => {
 		await firstAcquired;
 		const second = ensureHost({
 			agentDir: secondAgentDir,
+			// The host proves its launch through the record under the agent dir that launched it (senpi#7571).
+			keyRoot: qa.agentDir,
 			socket: qa.socket,
 			_test: {
 				spawn: {
@@ -158,6 +162,7 @@ describe("ensureHost", () => {
 		const child = spawn(process.execPath, [fixture, qa.socket, VERSION, CAPABILITIES, "gated"], {
 			detached: true,
 			stdio: ["pipe", "pipe", "pipe"],
+			env: fixtureEnv(qa),
 		});
 		children.push(child);
 		await waitForProtocol(child);
@@ -279,7 +284,13 @@ describe("ensureHost", () => {
 			const failure = await ensureFixtureHost(qa).catch((error: unknown) => error);
 
 			expect(failure).toBeInstanceOf(HostEnsureRefusedError);
-			expect((failure as HostEnsureRefusedError).reason).toBe("endpoint_occupied");
+			const refused = failure as HostEnsureRefusedError;
+			expect(refused.reason).toBe("endpoint_occupied");
+			// oh-my-openagent#14251: the refusal names the process in the way and what to do about it.
+			expect(refused.detail).toContain(`held by pid ${listener.pid}`);
+			expect(refused.detail).toContain(process.execPath);
+			expect(refused.detail).toMatch(/running for \d+[smhd]/);
+			expect(refused.detail).toContain(`end pid ${listener.pid}`);
 			expect(processIsLive(listener.pid ?? 0)).toBe(true);
 			await expect(access(qa.socket)).resolves.toBeUndefined();
 			expect(await readHostRegistration(daemonPaths(qa))).toBeUndefined();
@@ -497,6 +508,8 @@ describe("ensureHost", () => {
 		await firstAcquired;
 		const second = ensureHost({
 			agentDir: secondAgentDir,
+			// The host proves its launch through the record under the agent dir that launched it (senpi#7571).
+			keyRoot: qa.agentDir,
 			socket: qa.socket,
 			_test: { readProcessStartTime: flakyProbe, spawn: spawnFixture },
 		});
@@ -1035,11 +1048,17 @@ async function ensureFixtureHost(qa: Qa, overrides: Overrides = {}) {
 	}
 }
 
+/** A fixture host's environment: on win32 it publishes its launch key record under the sandbox agent dir (senpi#7571). */
+function fixtureEnv(qa: Qa): NodeJS.ProcessEnv {
+	return { ...hostSpawnEnv(), SENPI_CODING_AGENT_DIR: qa.agentDir };
+}
+
 /** A fixture host nobody registers, answering on its sandbox socket. Returns its pid. */
 async function spawnFixture(qa: Qa): Promise<number> {
 	const child = spawn(process.execPath, [fixture, qa.socket, VERSION, CAPABILITIES, "gated"], {
 		detached: true,
 		stdio: ["pipe", "pipe", "pipe"],
+		env: fixtureEnv(qa),
 	});
 	children.push(child);
 	await waitForProtocol(child);
@@ -1066,7 +1085,7 @@ async function startManagedFixture(
 			"gated",
 			JSON.stringify(options.identity ?? {}),
 		],
-		{ detached: true, stdio: ["pipe", "pipe", "pipe"] },
+		{ detached: true, stdio: ["pipe", "pipe", "pipe"], env: fixtureEnv(qa) },
 	);
 	children.push(child);
 	await waitForProtocol(child);

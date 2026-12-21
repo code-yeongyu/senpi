@@ -1,3 +1,5 @@
+import { flushStartupCompileCache } from "../compile-cache.ts";
+import { startupPowerThrottlingRecorded } from "../windows-power-throttling-startup.ts";
 import { format } from "node:util";
 
 /** The longest a print-then-exit command waits for its reader before exiting anyway. */
@@ -65,7 +67,14 @@ function delivered(stream: NodeJS.WriteStream, text: string): Promise<void> {
 }
 
 export async function exitAfterOutput(output = "", code?: ExitCode): Promise<never> {
-	await Promise.all([delivered(process.stdout, output), delivered(process.stderr, "")]);
+	// Flush any inherited or programmatic Bun compile cache before writing stdout and exiting,
+	// so callers reading stdout never wait on a second post-output flush stage at process.exit (#9252).
+	flushStartupCompileCache();
+	await Promise.all([
+		delivered(process.stdout, output),
+		delivered(process.stderr, ""),
+		startupPowerThrottlingRecorded,
+	]);
 	process.exit(code);
 }
 

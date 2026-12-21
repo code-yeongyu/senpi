@@ -8,8 +8,11 @@ import { VirtualTerminal } from "./virtual-terminal.ts";
 // reported alongside the render cache so the memory report can attribute a long session's growth.
 
 class LinesComponent implements Component {
-	readonly #output: readonly string[];
+	#output: readonly string[];
 	constructor(output: readonly string[]) {
+		this.#output = output;
+	}
+	set(output: readonly string[]): void {
 		this.#output = output;
 	}
 	render(_width: number): string[] {
@@ -53,6 +56,53 @@ describe("frame line byte totals (#1960)", () => {
 			frameLineBytesTotals().previousLinesBytes,
 			before,
 			"stopping the TUI releases its frame from the process total",
+		);
+	});
+
+	it("keeps the exact global total through CJK tail replacements, growth, shrink, and stop", async () => {
+		const SEGMENT_RESET_SUFFIX = "\x1b[0m\x1b]8;;\x07";
+		const committedBytes = (frame: readonly string[]): number => {
+			const committed = frame.map((line) => line + SEGMENT_RESET_SUFFIX);
+			return committed.length * 8 + committed.join("").length * 2;
+		};
+		const terminal = new VirtualTerminal(40, 6);
+		const tui = new TUI(terminal);
+		const component = new LinesComponent(["한글 첫 줄", "漢字 둘째 줄"]);
+		tui.addChild(component);
+		const before = frameLineBytesTotals().previousLinesBytes;
+
+		const initial = terminal.waitForRender();
+		tui.start();
+		await initial;
+		assert.equal(
+			frameLineBytesTotals().previousLinesBytes,
+			before + committedBytes(["한글 첫 줄", "漢字 둘째 줄"]),
+			"initial CJK frame",
+		);
+
+		const frames: string[][] = [
+			["한글 첫 줄", "漢字 둘째 줄", "꼬리 가"],
+			["한글 첫 줄", "漢字 둘째 줄", "꼬리 나다라 漢"],
+			["한글 첫 줄", "漢字 둘째 줄", "꼬리 나다라 漢", "새 줄 🙂"],
+			["한글 첫 줄"],
+		];
+		for (const frame of frames) {
+			component.set(frame);
+			const settled = terminal.waitForRender();
+			tui.requestRender();
+			await settled;
+			assert.equal(
+				frameLineBytesTotals().previousLinesBytes,
+				before + committedBytes(frame),
+				`CJK frame ${JSON.stringify(frame)}`,
+			);
+		}
+
+		tui.stop();
+		assert.equal(
+			frameLineBytesTotals().previousLinesBytes,
+			before,
+			"stopping after CJK frames releases the frame from the process total",
 		);
 	});
 });

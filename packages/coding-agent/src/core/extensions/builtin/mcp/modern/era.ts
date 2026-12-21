@@ -114,19 +114,23 @@ function errorReply(value: unknown, id?: string | number): boolean {
 		.safeParse(value).success;
 }
 
-/** Preserve modern selection first; the SDK owns the implemented initialize-based versions. */
-async function mutualVersion(error: ModernError, options: ProbeOptions): Promise<string | undefined> {
+type MutualVersion = { readonly kind: "modern"; readonly version: string } | { readonly kind: "legacy" };
+
+/**
+ * Preserve modern selection first; the SDK owns the implemented initialize-based versions, so a legacy match only
+ * decides the fallback and never pins a version here (senpi#4376).
+ */
+async function mutualVersion(error: ModernError, options: ProbeOptions): Promise<MutualVersion | undefined> {
 	if (error.kind !== "UnsupportedProtocolVersionError" || !error.supportedVersions) return undefined;
 	const modern = error.supportedVersions
 		.filter((candidate) => options.supportedVersions.includes(candidate))
 		.sort()
 		.at(-1);
-	if (modern) return modern;
+	if (modern) return { kind: "modern", version: modern };
 	const { SUPPORTED_PROTOCOL_VERSIONS } = await loadMcpSdkTypes();
-	return error.supportedVersions
-		.filter((candidate) => SUPPORTED_PROTOCOL_VERSIONS.includes(candidate))
-		.sort()
-		.at(-1);
+	return error.supportedVersions.some((candidate) => SUPPORTED_PROTOCOL_VERSIONS.includes(candidate))
+		? { kind: "legacy" }
+		: undefined;
 }
 
 function noMutualVersion(error: ModernError): EraOutcome {
@@ -159,7 +163,7 @@ function parseJson(text: string): unknown {
 	}
 }
 
-async function body(response: Response): Promise<unknown> {
+async function body(response: Response, id: ProbeRequest["id"]): Promise<unknown> {
 	const text = await response.text();
 	if (!response.headers.get("Content-Type")?.includes("text/event-stream")) return parseJson(text);
 	// This consumes only the POST's response stream, never a standalone GET.
@@ -170,7 +174,7 @@ async function body(response: Response): Promise<unknown> {
 			.map((line) => line.slice(5).replace(/^ /, ""))
 			.join("\n");
 		const value = parseJson(data);
-		if (complete(value) || modernError(value)) return value;
+		if (complete(value, id) || modernError(value) || errorReply(value, id)) return value;
 	}
 	return undefined;
 }
@@ -191,7 +195,7 @@ export async function probeHttpEra(url: URL, fetch: ProbeFetch, options: ProbeOp
 				},
 				body: JSON.stringify(discoveryRequest),
 			});
-			value = await body(response);
+			value = await body(response, discoveryRequest.id);
 		} catch (cause) {
 			// An authorization failure already started the OAuth flow; let the connect path report needs_auth.
 			if (isMcpNeedsAuthError(cause)) throw cause;
@@ -216,8 +220,8 @@ export async function probeHttpEra(url: URL, fetch: ProbeFetch, options: ProbeOp
 			}
 			const mutual = await mutualVersion(error, options);
 			if (!mutual) return noMutualVersion(error);
-			if (!options.supportedVersions.includes(mutual)) return { kind: "legacy-fallback" };
-			version = mutual;
+			if (mutual.kind === "legacy") return { kind: "legacy-fallback" };
+			version = mutual.version;
 			continue;
 		}
 		// A generic JSON-RPC error (no modern code) means the server does not know discovery, whatever the status.
@@ -271,8 +275,8 @@ export async function probeStdioEra(send: ProbeSend, options: ProbeOptions): Pro
 		const mutual = attempt === 0 ? await mutualVersion(error, options) : undefined;
 		if (attempt === 0 && error.code === -32022 && !mutual) return noMutualVersion(error);
 		if (!mutual) return { kind, version, error };
-		if (!options.supportedVersions.includes(mutual)) return { kind: "legacy-fallback" };
-		version = mutual;
+		if (mutual.kind === "legacy") return { kind: "legacy-fallback" };
+		version = mutual.version;
 	}
 	return retryRejected();
 }

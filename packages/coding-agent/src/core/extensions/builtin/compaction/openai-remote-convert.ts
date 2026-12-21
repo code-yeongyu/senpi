@@ -3,6 +3,7 @@ import type {
 	Api,
 	AssistantMessage,
 	ImageContent,
+	InputContent,
 	Message,
 	Model,
 	TextContent,
@@ -63,10 +64,11 @@ function parseTextSignature(
 	return { id: signature };
 }
 
-function convertUserContent(content: string | (TextContent | ImageContent)[]): OpenAiInputContent[] {
+function convertUserContent(content: string | InputContent[]): OpenAiInputContent[] {
 	if (typeof content === "string") return [{ type: "input_text", text: content }];
 	return content.map((block): OpenAiInputContent => {
 		if (block.type === "text") return { type: "input_text", text: block.text };
+		if (block.type !== "image") return { type: "input_text", text: `(${block.type} omitted during compaction)` };
 		return {
 			type: "input_image",
 			detail: "auto",

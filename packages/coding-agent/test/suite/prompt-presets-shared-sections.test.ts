@@ -28,6 +28,7 @@ import { BASELINE_OPTIONS, BASELINE_SURFACES, WORKSTATION_FACTS } from "./prompt
 // and claim-audit sentences, so every hash is re-pinned to that rendering (the full/diet split is unchanged).
 // senpi#6681 named the `<device>/<session>` monitor target in the terminal prompt's rpc line;
 // every REQUEST_ROWS hash (both sources) is re-pinned; PRESET_ROWS are unchanged.
+// senpi#9355 updated Task_Management and the todo tool snippet/guidelines; REQUEST_ROWS re-pinned; PRESET_ROWS unchanged.
 
 vi.mock("../../src/core/dynamic-prompt/workstation.ts", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../../src/core/dynamic-prompt/workstation.ts")>();
@@ -193,12 +194,12 @@ const PRESET_ROWS: ReadonlyArray<{
 		preset: "gpt-6-astra",
 		source: "836fe1c75",
 		hashes: {
-			"terminal:0": "d552b2ae88130fb8fbdab9682839bb18b9860921f53001fad2900a50b6360dbb",
-			"terminal:1": "9267aa5449ade7b94d64db2adff4d00c687b92fd82f3b345ba7c9538900d29e5",
-			"app:0": "846f1fa7b391c2188272e59ceffb6d8a9684d5f78aa96132b7abce487b41366b",
-			"app:1": "714ca5680d1859ecaae7abf3bcb0ebe8645a6c5e863ed1fd187f6b8ee9abaae6",
-			"chat:0": "c5ad43bd2110cc51c5c6ec9037c9ce78d18bda2a466db593c1d217f2a0abe7a9",
-			"chat:1": "27c27ab3919c67124f33afced3271ee22d043a97b7659ff1617e8015f4e4abfa",
+			"terminal:0": "4267744f58bdea18dd9399f0a18287e7ff36187652fe734db62081335ea1342f",
+			"terminal:1": "323f5b7fbdd4b8c9a197ae4da076dcf6f2892dba12953afe61bf54e9e3fa987c",
+			"app:0": "fb5150a105c9942acd873883dca782f0b3f40b6b0977579392913c74e23b5e6b",
+			"app:1": "bbbcad6af7433f765450ed2ee973a2cc6d04aecdd795cbf01590ff8a7964542c",
+			"chat:0": "5424ea2d0bfbc87bbcc01d3b542515a6c18ed50399b76831ff06d762f76282dd",
+			"chat:1": "41266495a25e62bb67a5bd5c5bf68af43e98e79cad31cdaac17ed4a9acb0b321",
 		},
 	},
 	{
@@ -236,63 +237,64 @@ const REQUEST_ROWS: ReadonlyArray<{
 		modelId: "claude-opus-5.5",
 		source: "037918157",
 		hashes: {
-			"eval-false": "150cfe8d75514091a171f6fd5221e27cf9f8828fca3a6e28d7b29c383545e3ef",
-			"eval-true": "86ece19a19dc63a41bb1d7d0d25a14bb8a9388d4be951c3c2a181478ae76a1e8",
-			"app-eval-true": "37d74301f88730513290103f34189eb193165e88962c09e0255ca8e3b76cbb36",
-			"search-eval-true": "9f7939172a1b7b80f0d9ecdfdcd4bdc4aae84520e233553b2b40588ee414760d",
+			"eval-false": "b646dd7a375c395e97d6f95c5ff84f6e227fb16fef71f12e68b0e3a6c13bd4a4",
+			"eval-true": "3984a7846332b8d759f1709bed2dbbd30314afceeb6c665656839247d5e31768",
+			"app-eval-true": "29b6521d63b27b6810fcb68543d7e68fe3f537099aea79915c1c33628dc4eae2",
+			"search-eval-true": "67fea785d3aed12bae531257c8161d2035282176f4764ee7d9634ae684fc8d76",
 		},
 	},
 	{
 		modelId: "claude-fable-5.1",
 		source: "037918157",
 		hashes: {
-			"eval-false": "830592a53e04c62a340e3fabae0a1b34bc6a04bcf29ad3a5adf49fc4575b93e9",
-			"eval-true": "d19b75d54bbedeb66abde3350b5039faf9cb48a73b7304d47f8e8f4a5611ff20",
-			"app-eval-true": "9b15868cd25f25a0b7ee941ed30e08163541b929bb710d4cdb565d5b6769c52c",
-			"search-eval-true": "4ba07aaf5a1e2316d59e27a38cb91cd329b2c47f8c9fd5dabf543c04e9c447b3",
+			"eval-false": "86efb51c01076132ce24fd88989b43c6502e5f061b55c152e83255a05912767e",
+			"eval-true": "220c3d872d8f3fc41cfe8eb0cd140bff1dc55b263b6477f05fdc9baecb4fb896",
+			"app-eval-true": "78b003f75219f16b9bc708420d7edca2c8f74e8b478a399761a7c64a11966481",
+			"search-eval-true": "33148aae021176961170be980bb415d803f913c580b4e009c9d1885b28dd3bc4",
 		},
 	},
 	{
 		modelId: "claude-opus-4-7",
 		source: "037918157",
 		hashes: {
-			"eval-false": "8c53958bddf0649b00639de55b3f9e153b87eef9d2ebb3158cededb08f22e102",
-			"eval-true": "8aeed299a2eeedfbef84452919f80fbdcf2fa8d387520a8463c0158dc00fce67",
-			"app-eval-true": "a7b82e66cb3b3eeb518ca55d15be833fee5aafff60890bf9e06a1260b2137523",
-			"search-eval-true": "37adb3fcb1eb828fa9dd136bdb2d7735ded793e617dcab370a0aa5039b3af1fc",
+			"eval-false": "0d35560b41bcb1cd0e403b47e3200e54ba96657d7f31fce9c900eb59dd3f96af",
+			"eval-true": "7c94ac09817834a4ecbe1fa505423759b7ccb2d9bcbe446ffa1c11ec6c5cb0f1",
+			"app-eval-true": "eecf330717a4663bcdb407f9a8c205a37cfaf4f0ce652cf5602871f2b666adb1",
+			"search-eval-true": "562b3135544fe07c414edbe9384872014651255fdcd2bc827e663735a5685ebf",
 		},
 	},
 	{
 		modelId: "glm-5.3",
 		source: "836fe1c75",
 		hashes: {
-			"eval-false": "432b8496bcd913d4716f01ce68d5c567f7cc68ccf2aa3e96bc1388e56633b23d",
-			"eval-true": "03c66acdcca22692a36a2d2eb8e0f3e6a3d3bbaf464d04404d892147134a7bd0",
-			"app-eval-true": "0186d93627b9038b38e211daa3c03b0ce18b9830aa848aad872d4387f8761953",
-			"search-eval-true": "522ed1181f260b5ee8849e402a5f536a3ecf046c9f6f7fc95123a274c8183812",
+			"eval-false": "dc2c2ccb43f5e2878e6c5ea8c65e2a0d275f681be7de1ba90840fba7a0834aca",
+			"eval-true": "bc209a6a2fa543999a10360fdf73314b796717d5ec4cff259bfa7f78bfc02519",
+			"app-eval-true": "eea30f140e5b5e6b5741a0c4b671a9fc1e5cb5e127a1ab4111307674404ba3a0",
+			"search-eval-true": "62f7eefe3b51fd9f13360cc033d093c5fef250dfa0bf993967072282629abd00",
 		},
 	},
 	{
-		modelId: "gpt-6-astra",
+		// This is the GPT-6 family baseline, still shipped for Sol after Astra moved to the 6.2 core.
+		modelId: "gpt-6-sol",
 		source: "836fe1c75",
 		hashes: {
-			"eval-false": "cd0bf8ee355421933235ff9b63bb68259f72b6e0313ae148efdf296fc54d11ee",
-			"eval-true": "bfa832a2fd20275bafa0b3ea0894904ec31a28944e65c866292cc71b4ca39c3e",
-			"app-eval-true": "cfc0f4b5008b09f21d63fc4d991b929be773ed154af96b8cf1d11d8c024c700d",
-			"app-eval-false": "65590f489f8f2a931ae3a00a299c3626c17d20756e1bb4ccf5e1157380c5684a",
-			"search-eval-true": "17c35f8f0782de693851c0d3af18010e2ecd801ccaeaa6c334e26c794fa818df",
-			"nativebash-eval-false": "cd0bf8ee355421933235ff9b63bb68259f72b6e0313ae148efdf296fc54d11ee",
-			"nativebash-eval-true": "bfa832a2fd20275bafa0b3ea0894904ec31a28944e65c866292cc71b4ca39c3e",
+			"eval-false": "e3bb5762be9bcf77e31851391be3d0575d9b7f4fd43415f5fcdc05aeaea45a76",
+			"eval-true": "34899f01dac32ce761bbb336084e92b3c1502d32f235d195ff47aa7479ac7ab6",
+			"app-eval-true": "37bd09fe3eb75976d710d5545762ce47a21e3b314ad27febc4cd0d130ddf9bb8",
+			"app-eval-false": "12910a698c7a8268e7748fe559ad9119497ca4248ffa343d4ffe6ec84904b1b6",
+			"search-eval-true": "070cc3c957ed1d6ce661b0155b39e9cba49e1f756f999a7fad0e62bc0377ad34",
+			"nativebash-eval-false": "e3bb5762be9bcf77e31851391be3d0575d9b7f4fd43415f5fcdc05aeaea45a76",
+			"nativebash-eval-true": "34899f01dac32ce761bbb336084e92b3c1502d32f235d195ff47aa7479ac7ab6",
 		},
 	},
 	{
 		modelId: "test-default-model",
 		source: "836fe1c75",
 		hashes: {
-			"eval-false": "feb48678ca2d44bcf9ea5e7f140b3f5830e437974d2ca880364ccfdcf4040904",
-			"eval-true": "61eb53ff93fad4f4d4f8e0240e6dd41cb005c79e76ab201e2b7442a962148259",
-			"app-eval-true": "2343c7c6c8b52b2ad180638d78e2af4c1cd19ac5fad10c616d95b85f86a8a731",
-			"search-eval-true": "f3e84ac3c52dfa8057dcb525a0d28e89a1a00449c446fd211784a44b847edb07",
+			"eval-false": "c911f677e16c3bb97f46f17c00095c3f7455e2b0ff8239e93f341bb1368ad940",
+			"eval-true": "372e5c1a886185098ee566baa44c273748be9af3f45dbaf4a8fedf448dc3bb95",
+			"app-eval-true": "1eabad1158c16eb7064cd8d7ed7304a651bb2299cfa5c0ab2623943828aca136",
+			"search-eval-true": "4a17b3c5dee062a80f7622936a73f85dcb932da442f65a188b40f0167ccb2daf",
 		},
 	},
 ];
@@ -375,4 +377,14 @@ describe("shared sections per preset (senpi#5665)", () => {
 			expect(sha256(prompt)).toBe(expected);
 		});
 	});
+
+	it.each(Object.keys(VARIANTS) as VariantName[])(
+		"shares the assembled GPT-6.2 first-turn prompt with Astra: %s",
+		async (variantName) => {
+			const variant = VARIANTS[variantName];
+			const astra = await firstTurnPrompt("gpt-6-astra", variant);
+			const astra62 = await firstTurnPrompt("gpt-6.2-astra", variant);
+			expect(astra).toBe(astra62);
+		},
+	);
 });

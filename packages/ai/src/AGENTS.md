@@ -27,9 +27,9 @@ Entry-surface discipline and the API-provider scope model. Directory structure i
 ## CONVENTIONS
 
 - `KnownApi`/`Provider` ids are open string unions (`KnownApi | (string & {})`), not enums; `legacy-api-aliases.ts` carries the old ids — extend it when renaming an api.
-- `model-catalog.ts` `flattenModelCatalog` turns grouped JSON into the flat typed catalog every `*.models.ts` reuses; `models.generated.ts` / `image-models.generated.ts` are generated (never hand-edit — see `../scripts/AGENTS.md`).
+- Generated provider shards use `model-catalog.ts` to flatten chat, image and classifier records. `image-models.ts` reads `IMAGE_MODELS` from the shared `models.generated.ts`. Never hand-edit generated files (see `../scripts/AGENTS.md`).
 - `xml` is retained only as a deprecated alias of `morph-xml` in tool-call format strings.
-- `changes.md` (2.7k lines) is the design history for registry, catalog, OAuth, and Cursor invariants — read the relevant dated section before touching any of those.
+- `changes.md` is the design history for registry, catalog, OAuth, and Cursor invariants — read the relevant dated section before touching any of those.
 
 ## ANTI-PATTERNS
 

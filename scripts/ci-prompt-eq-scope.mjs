@@ -1,0 +1,93 @@
+#!/usr/bin/env node
+
+// Decides whether a pull request runs the fused-equivalence (EQ) job, and which other suites its diff reaches. A pull
+// request runs the light checks only (ci.yml platform-scope `heavy`), so EQ runs on it only when this script selects
+// it, and the `Check and test` fan-in refuses a skipped EQ run once it was selected (ci-platform-scope.mjs
+// `verifyNeeds`).
+//
+// The selection is a deny-list (senpi#9326): EQ runs every case unless every changed path is one a rule below proves
+// cannot change an EQ observation. The earlier allow-list named the prompt-text sources (senpi#8311, senpi#9283) and
+// so selected nothing for session, RPC and work-custody code, whose behaviour the goldens record just as closely
+// (O6 event stream, O7 transcript): #9311 dropped `payload` from consumed custody records, merged with EQ skipped, and
+// main then failed E08, E16 and E20. A path no rule covers runs EQ, so a new source, package or file kind fails closed.
+//
+//   git diff --no-renames --name-only <base> <head> | node scripts/ci-prompt-eq-scope.mjs select
+//
+// writes `cases=` (EQ skipped) or `cases=*` (every case) to GITHUB_OUTPUT, and beside it `coding_agent=true` when the
+// pull request changes a path under packages/coding-agent: such a pull request runs the coding-agent shards and the
+// workspace tests on its own CI instead of leaving them to the main run (senpi#9070, where a new get_protocol_info
+// capability merged green with its list test unchanged and turned main red).
+
+import { appendFileSync, readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+/** Every recorded case: fused-equivalence-qa.mjs runs them all when `--cases` is absent. */
+export const ALL_EQ_CASES = "*";
+
+/**
+ * Workspace packages outside the runtime dependency closure of packages/coding-agent, the CLI every EQ case runs; the
+ * EQ harness imports none of them either (ci-prompt-eq-scope.test.mjs derives the closure from the package manifests).
+ */
+export const EQ_UNREACHED_PACKAGES = ["packages/evals/", "packages/server/", "packages/session-backends/"];
+
+/** The EQ harness, its cases, fixtures and goldens: every path under it reaches EQ, test-shaped names included. */
+const EQ_HARNESS_PREFIX = ".agents/";
+
+const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+const PACKAGE_TEST_DIR = /^packages\/(?:[^/]+\/)+tests?\//;
+/** Context files a session loads into its system prompt; never skipped wherever they sit. */
+const CONTEXT_FILE = /(?:^|\/)(?:AGENTS|CLAUDE)\.md$/;
+
+/**
+ * Why a changed path cannot change an EQ observation, or null when it may.
+ * @param {string} path  repo-relative path a pull request changes
+ * @returns {string|null}
+ */
+export function eqSkipReason(path) {
+	if (path.startsWith(EQ_HARNESS_PREFIX)) return null;
+	if (path.startsWith("changes/") || /(?:^|\/)changes\.md$/.test(path)) return "change record";
+	if (!path.includes("/") && path.endsWith(".md") && !CONTEXT_FILE.test(path)) return "repository document";
+	if (path.startsWith("docs/") || path.startsWith("specs/")) return "repository document";
+	if (TEST_FILE.test(path) || PACKAGE_TEST_DIR.test(path)) return "test";
+	if (EQ_UNREACHED_PACKAGES.some((prefix) => path.startsWith(prefix))) return "package EQ does not load";
+	return null;
+}
+
+/**
+ * @param {readonly string[]} paths  repo-relative paths a pull request changes
+ * @returns {string}  "" when no path can change an EQ observation, else "*" (every case)
+ */
+export function selectEqCases(paths) {
+	return paths.every((path) => eqSkipReason(path) !== null) ? "" : ALL_EQ_CASES;
+}
+
+/** The coding-agent package: a pull request that changes anything under it runs the coding-agent shards (senpi#9070). */
+const CODING_AGENT_PREFIX = "packages/coding-agent/";
+
+/**
+ * @param {readonly string[]} paths  repo-relative paths a pull request changes
+ * @returns {boolean}  whether any of them is in the coding-agent package
+ */
+export function touchesCodingAgent(paths) {
+	return paths.some((path) => path.startsWith(CODING_AGENT_PREFIX));
+}
+
+function main(argv) {
+	const [command] = argv;
+	if (command !== "select") throw new Error(`unknown command: ${command}`);
+	// Git's -z format preserves tabs, newlines and non-ASCII paths. Keep newline input for the standalone CLI.
+	const input = readFileSync(0, "utf8");
+	const paths = input.split(input.includes("\0") ? "\0" : "\n").filter(Boolean);
+	const fullCi = paths.some((path) => path.startsWith(".github/workflows/") || /^scripts\/ci-[^/]*-scope\.mjs$/.test(path));
+	const cases = selectEqCases(paths);
+	const reaching = paths.find((path) => eqSkipReason(path) === null);
+	console.log(`EQ cases: ${cases === "" ? "none" : `${cases} (first path that reaches EQ: ${reaching})`} (${paths.length} changed paths)`);
+	const codingAgent = touchesCodingAgent(paths);
+	console.log(`diff scope: full_ci=${fullCi} coding_agent=${codingAgent}`);
+	if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `cases=${cases}\ncoding_agent=${codingAgent}\nfull_ci=${fullCi}\n`);
+	return 0;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+	process.exitCode = main(process.argv.slice(2));
+}

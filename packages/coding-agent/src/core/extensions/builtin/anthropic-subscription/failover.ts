@@ -8,11 +8,14 @@ import {
 	withModelBlock,
 } from "../../../credential-pool/model-scope.ts";
 import { usageLimitResetMs } from "../../../credential-pool/reset-time.ts";
-import type { AccountSlot, AnthropicSubscriptionCredential } from "./accounts.ts";
-import { logAccountBlocked } from "./account-block-log.ts";
+import { type AccountSlot, type AnthropicSubscriptionCredential, listAccounts } from "./accounts.ts";
+import { logAccountBlocked, logAccountFailover } from "./account-block-log.ts";
 import { AllAccountsBlockedError, clearExpiredBlocks } from "./affinity.ts";
+import type { LoginAfterRejection } from "./claude-cli-linked-login.ts";
+import { ColdSeedLimitError, forgetColdSeat, recordColdSeat, spentColdSeat } from "./cold-seat-budget.ts";
 import { recheckSelection, unverifiedLimitBlock } from "./limit-recheck.ts";
 import type { SdkErrorClassification } from "./errors.ts";
+import { isServableAccountSlot } from "./sign-in-again.ts";
 import { isConfirmedAccountUsageLimit, usageLimitBlockMs } from "./usage-limit-block.ts";
 
 export const MAX_RATE_LIMIT_BLOCK_MS = 48 * 60 * 60 * 1_000;
@@ -20,6 +23,8 @@ export const DEFAULT_RATE_LIMIT_BLOCK_MS = 60_000;
 /** Same-account retries per turn for a transient failure (overload, network, server error); it never rotates. */
 const TRANSIENT_RETRIES_PER_TURN = 2;
 const TRANSIENT_RETRY_DELAY_MS = 1_000;
+/** A transient same-account retry waits the server's `retry-after` only up to this long; a longer hint falls back to the doubling delay so a stalled turn fails and session-level retry takes over (senpi#2987). */
+const TRANSIENT_RETRY_AFTER_CAP_MS = 30_000;
 export const TURN_RETRY_SUPPRESSION_PREFIX = "senpi:no-turn-retry:";
 
 type RecordValue = Record<string, unknown>;
@@ -40,6 +45,8 @@ export type FailoverOptions<TEvent> = {
 	readonly accountFallback?: boolean;
 	selectFn: (accounts: readonly AccountSlot[]) => AccountSlot;
 	runAttempt: (slot: AccountSlot) => AsyncIterable<TEvent> | Promise<AsyncIterable<TEvent>>;
+	/** Whether the rejected login is still current, as far as this engine can tell. */
+	loginAfterRejection?: () => LoginAfterRejection | Promise<LoginAfterRejection>;
 	classify: (error: unknown) => SdkErrorClassification;
 	store: CredentialStore;
 	providerId: string;
@@ -58,6 +65,13 @@ export type FailoverOptions<TEvent> = {
 	/** The session this turn belongs to: blocks that bind only this session are remembered under it. */
 	sessionKey?: string;
 	/**
+	 * The account that holds this session's prompt cache. Every other account is cold: an attempt there
+	 * re-sends the whole conversation uncached, so a turn may try at most one of them (oh-my-openagent#10304).
+	 */
+	warmAccount?: string;
+	/** Identifies the turn across the session's own retries of it, so they share its one cold attempt. */
+	turnKey?: string;
+	/**
 	 * False for a probe (the account connection test): its outcome is reported to the caller and never written as
 	 * account state, so it neither stores nor clears a block (senpi#4436). A promise is awaited only when a block
 	 * would be stored or cleared, so a check behind it never delays the first attempt.
@@ -66,6 +80,8 @@ export type FailoverOptions<TEvent> = {
 };
 
 type BlockFields = Pick<AccountSlot, "blockedUntil" | "blockReason" | "blockedAt" | "modelBlocks">;
+type ModelBlock = { key: string; blockedUntil: number };
+type BlockUpdate = { blocked: AccountSlot; modelBlock?: ModelBlock };
 
 /**
  * Blocks that bind only the session that hit them, in memory for the process: a plain rate limit and a
@@ -94,15 +110,31 @@ function isSharedVerdict(classification: SdkErrorClassification, error: unknown)
 	);
 }
 
-function rememberSessionBlock(sessionKey: string | undefined, account: AccountSlot): void {
+/** The selected view mixes session and shared blocks. Only write this refusal to its own store. */
+function updatedFields(
+	current: BlockFields | undefined,
+	{ blocked, modelBlock }: BlockUpdate,
+	now: number,
+): BlockFields {
+	if (modelBlock !== undefined) {
+		return {
+			...current,
+			modelBlocks: withModelBlock(current?.modelBlocks, modelBlock.key, modelBlock.blockedUntil, now),
+		};
+	}
+	return {
+		blockedUntil: blocked.blockedUntil,
+		blockReason: blocked.blockReason,
+		blockedAt: blocked.blockedAt,
+		modelBlocks: pruneModelBlocks(current?.modelBlocks, now),
+	};
+}
+
+function rememberSessionBlock(sessionKey: string | undefined, update: BlockUpdate, now: number): void {
 	if (sessionKey === undefined) return;
 	const blocks = sessionBlocks.get(sessionKey) ?? new Map<string, BlockFields>();
-	blocks.set(account.name, {
-		blockedUntil: account.blockedUntil,
-		blockReason: account.blockReason,
-		blockedAt: account.blockedAt,
-		modelBlocks: account.modelBlocks,
-	});
+	const name = update.blocked.name;
+	blocks.set(name, updatedFields(blocks.get(name), update, now));
 	sessionBlocks.set(sessionKey, blocks);
 }
 
@@ -137,10 +169,27 @@ function withSessionBlocks(
 	});
 }
 
-function forgetSessionBlock(sessionKey: string | undefined, name: string): void {
+function forgetSessionBlock(
+	sessionKey: string | undefined,
+	name: string,
+	served?: { model?: string; startedAt: number; now: number },
+): void {
 	if (sessionKey === undefined) return;
 	const blocks = sessionBlocks.get(sessionKey);
-	if (!blocks?.delete(name)) return;
+	const current = blocks?.get(name);
+	if (!blocks || !current) return;
+	if (served !== undefined) {
+		const modelBlocks = pruneModelBlocks(current.modelBlocks, served.now, served.model);
+		if ((current.blockedAt ?? 0) > served.startedAt) {
+			blocks.set(name, { ...current, modelBlocks });
+			return;
+		}
+		if (modelBlocks !== undefined) {
+			blocks.set(name, { modelBlocks });
+			return;
+		}
+	}
+	blocks.delete(name);
 	if (blocks.size === 0) sessionBlocks.delete(sessionKey);
 }
 
@@ -225,7 +274,7 @@ function blockedAccount(
 	baseBlockMs: number,
 	error: unknown,
 	model: string | undefined,
-): AccountSlot {
+): BlockUpdate {
 	if (classification.kind === "auth_error") {
 		const blocked = {
 			...account,
@@ -238,22 +287,36 @@ function blockedAccount(
 				: {}),
 		};
 		// The verdict names the sign-in it is about, so a block another engine writes is told apart (senpi#5623).
-		return blocked.store === "claude-cli" ? { ...blocked, authVerdict: { dirId: blocked.dirId, at: now } } : blocked;
+		return {
+			blocked:
+				blocked.store === "claude-cli" ? { ...blocked, authVerdict: { dirId: blocked.dirId, at: now } } : blocked,
+		};
 	}
 	const fallback = Math.min(MAX_RATE_LIMIT_BLOCK_MS, baseBlockMs * 2 ** attempt);
-	if (classification.modelFamily !== undefined && model !== undefined) {
-		// A model-scoped limit lasts until its own reset, which Claude Code states in
-		// the text ("resets 8pm"); the account itself keeps serving other models.
+	if (classification.modelFamily !== undefined) {
+		// A named family is model-scoped even when the caller omitted the concrete id.
+		const key = model === undefined ? classification.modelFamily : modelBlockKey(classification.modelFamily, model);
 		const resetMs = retryAfterMs(error) ?? usageLimitResetMs(errorText(error), now);
 		const duration = Math.min(MAX_RATE_LIMIT_BLOCK_MS, resetMs !== undefined && resetMs > 0 ? resetMs : fallback);
-		const key = modelBlockKey(classification.modelFamily, model);
-		return { ...account, modelBlocks: withModelBlock(account.modelBlocks, key, now + duration, now) };
+		const {
+			blockedUntil: _blockedUntil,
+			blockReason: _blockReason,
+			blockedAt: _blockedAt,
+			...withoutAccountBlock
+		} = account;
+		return {
+			blocked: {
+				...withoutAccountBlock,
+				modelBlocks: withModelBlock(account.modelBlocks, key, now + duration, now),
+			},
+			modelBlock: { key, blockedUntil: now + duration },
+		};
 	}
 	// A spent account is out until its limit resets, capped at the limit's own window; a fixed
 	// short block sent a pinned account back to the same limit every minute (senpi#3462).
 	const hinted = retryAfterMs(error) ?? usageLimitBlockMs(errorText(error), account.name, now);
 	const duration = Math.min(MAX_RATE_LIMIT_BLOCK_MS, hinted ?? fallback);
-	return { ...account, blockedUntil: now + duration, blockReason: classification.kind, blockedAt: now };
+	return { blocked: { ...account, blockedUntil: now + duration, blockReason: classification.kind, blockedAt: now } };
 }
 
 /**
@@ -298,6 +361,13 @@ function isTransient(classification: SdkErrorClassification): boolean {
 	return classification.kind === "overloaded" || classification.kind === "other";
 }
 
+/** The in-place wait for a transient retry: the server's `retry-after` when present and within the cap, else the doubling backoff (senpi#2987). */
+function transientRetryDelayMs(error: unknown, transientRetriesUsed: number): number {
+	const hinted = retryAfterMs(error);
+	if (hinted !== undefined && hinted <= TRANSIENT_RETRY_AFTER_CAP_MS) return hinted;
+	return TRANSIENT_RETRY_DELAY_MS * 2 ** transientRetriesUsed;
+}
+
 function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
 	return new Promise((resolve, reject) => {
 		if (signal?.aborted) {
@@ -330,9 +400,10 @@ function replaceAccount(accounts: readonly AccountSlot[], replacement: AccountSl
 async function persistBlock(
 	store: CredentialStore,
 	providerId: string,
-	account: AccountSlot,
+	update: BlockUpdate,
 	now: number,
 ): Promise<AccountSlot | undefined> {
+	const { blocked: account, modelBlock } = update;
 	const signInMaterial = (slot: AccountSlot): string | undefined => slot.dirId;
 	let superseded: AccountSlot | undefined;
 	await store.modify(providerId, async (current) => {
@@ -343,48 +414,53 @@ async function persistBlock(
 				...credential,
 				slotState: {
 					...credential.slotState,
-					[account.name]: {
-						blockedUntil: account.blockedUntil,
-						blockReason: account.blockReason,
-						...(account.blockedAt === undefined ? {} : { blockedAt: account.blockedAt }),
-						// Union with what a concurrent request stored meanwhile, later expiry winning.
-						modelBlocks: mergeModelBlocks(
-							credential.slotState?.[account.name]?.modelBlocks,
-							account.modelBlocks,
-							now,
-						),
-					},
+					[account.name]: updatedFields(credential.slotState?.[account.name], update, now),
 				},
 			};
 		}
 		const stored = (credential.accounts ?? []).find((existing) => existing.name === account.name);
 		if (
-			account.blockReason === "auth_error" &&
+			(account.blockReason === "auth_error" || modelBlock !== undefined) &&
 			stored !== undefined &&
 			signInMaterial(stored) !== signInMaterial(account)
 		) {
-			superseded = stored;
+			if (account.blockReason === "auth_error") superseded = stored;
 			return current;
 		}
-		const accounts = (credential.accounts ?? []).map((existing) =>
-			existing.name === account.name
-				? {
-						...existing,
-						blockedUntil: account.blockedUntil,
-						blockReason: account.blockReason,
-						...(account.blockedAt === undefined ? {} : { blockedAt: account.blockedAt }),
-						...(account.store === "claude-cli" && account.signInRequired !== undefined
-							? { signInRequired: account.signInRequired }
-							: {}),
-						// Only this write's own auth verdict stays with the block (senpi#5623).
-						authVerdict: existing.store === "claude-cli" ? account.authVerdict : undefined,
-						modelBlocks: mergeModelBlocks(existing.modelBlocks, account.modelBlocks, now),
-					}
-				: existing,
-		);
+		const accounts = (credential.accounts ?? []).map((existing) => {
+			if (existing.name !== account.name) return existing;
+			const fields = updatedFields(existing, update, now);
+			if (modelBlock !== undefined) return { ...existing, ...fields };
+			return {
+				...existing,
+				...fields,
+				...(account.store === "claude-cli" && account.signInRequired !== undefined
+					? { signInRequired: account.signInRequired }
+					: {}),
+				// Only this write's own auth verdict stays with the block (senpi#5623).
+				authVerdict: existing.store === "claude-cli" ? account.authVerdict : undefined,
+			};
+		});
 		return { ...credential, accounts };
 	});
 	return superseded;
+}
+
+function dueBackAt(
+	accounts: readonly AccountSlot[],
+	names: readonly string[],
+	now: number,
+	model: string | undefined,
+): number | undefined {
+	const times = accounts
+		.filter((account) => names.includes(account.name))
+		.map((account) => {
+			const accountUntil = (account.blockedUntil ?? 0) > now ? account.blockedUntil : undefined;
+			const modelUntil = activeModelBlockUntil(account.modelBlocks, model, now);
+			return accountUntil === undefined ? modelUntil : Math.max(accountUntil, modelUntil ?? 0);
+		})
+		.filter((time): time is number => time !== undefined);
+	return times.length === 0 ? undefined : Math.min(...times);
 }
 
 function usable(account: AccountSlot, now: number, model: string | undefined): boolean {
@@ -420,6 +496,26 @@ export async function* runFailover<TEvent>(options: FailoverOptions<TEvent>): As
 	let transientRetriesUsed = 0;
 	let longContextRetried = false;
 	let retryAccountName: string | undefined;
+	// The one cold seat this turn may use (oh-my-openagent#10304). A warm account that left the pool names no seat.
+	const warm =
+		options.accountFallback === false || !options.accounts.some((slot) => slot.name === options.warmAccount)
+			? undefined
+			: options.warmAccount;
+	let coldSeat = warm === undefined ? undefined : spentColdSeat(options.sessionKey, options.turnKey, now());
+	// While the warm seat can still serve, a cold attempt (a pin) spends nothing: a failure there falls through to it.
+	const warmUsable = (): boolean => {
+		const slot = accounts.find((candidate) => candidate.name === warm);
+		return slot !== undefined && usable(slot, now(), options.model);
+	};
+	const coldSeedLimit = (cold: string) =>
+		new ColdSeedLimitError(
+			warm ?? cold,
+			cold,
+			// Goal recovery starts a new turn, which may use an untried seat immediately.
+			accounts.some((slot) => usable(slot, now(), options.model))
+				? undefined
+				: dueBackAt(accounts, [warm ?? cold, cold], now(), options.model),
+		);
 
 	for (let attempt = 0; attempt < attemptLimit; attempt++) {
 		// Each attempt gets its own copy: an attempt may record a profile on its slot, and a concurrent
@@ -431,6 +527,13 @@ export async function* runFailover<TEvent>(options: FailoverOptions<TEvent>): As
 		const held = accounts.find((slot) => slot.name === account.name);
 		const rechecking = held !== undefined && unverifiedLimitBlock(held, now()) && retrySlot === undefined;
 		options.recheckedAccounts?.add(account.name);
+		const cold = warm !== undefined && account.name !== warm;
+		if (cold && !warmUsable()) {
+			// The seat that already holds this turn's prefix may run it again; any other cold seat is refused.
+			if (coldSeat !== undefined && account.name !== coldSeat) throw coldSeedLimit(coldSeat);
+			coldSeat = account.name;
+			recordColdSeat(options.sessionKey, options.turnKey, account.name, now());
+		}
 		let visibleDeltaEmitted = false;
 		let completed = false;
 		const startedAt = now();
@@ -468,9 +571,11 @@ export async function* runFailover<TEvent>(options: FailoverOptions<TEvent>): As
 			// model fallback take over. It never blocks or rotates the account: moving to another
 			// account writes the whole conversation to a cold prompt cache, and a persisted block would
 			// move every other session off a healthy account too (senpi#2891, senpi#3466).
+			// The in-place wait honors the server's `retry-after` when it is present and within the
+			// cap, so a short server-directed pause is respected instead of the fixed backoff (senpi#2987).
 			if (isTransient(classification)) {
 				if (visibleDeltaEmitted || transientRetriesUsed >= TRANSIENT_RETRIES_PER_TURN) throw classified;
-				const delayMs = TRANSIENT_RETRY_DELAY_MS * 2 ** transientRetriesUsed;
+				const delayMs = transientRetryDelayMs(error, transientRetriesUsed);
 				transientRetriesUsed += 1;
 				try {
 					await (options.sleep ?? abortableSleep)(delayMs, options.signal);
@@ -500,6 +605,12 @@ export async function* runFailover<TEvent>(options: FailoverOptions<TEvent>): As
 					if (selectError instanceof AllAccountsBlockedError) throw classified;
 					throw selectError;
 				}
+				logAccountFailover({
+					from: account.name,
+					to: nextAccount.name,
+					reason: classification.kind,
+					detail: errorText(error),
+				});
 				await options.onFailover?.({
 					account: unreadable,
 					classification,
@@ -510,14 +621,44 @@ export async function* runFailover<TEvent>(options: FailoverOptions<TEvent>): As
 				continue;
 			}
 
-			const blocked = blockedAccount(account, classification, now(), attempt, baseBlockMs, error, options.model);
+			// Discarding the failed attempt closes its resident. A fresh CLI can read an opaque login
+			// even when we cannot see its rotation. Share one retry with observable login replacements.
+			if (classification.kind === "auth_error" && options.loginAfterRejection) {
+				const login = await options.loginAfterRejection();
+				const retried = retriedOnStoredMaterial.has(account.name);
+				const retryOpaque =
+					login === "opaque" &&
+					!retried &&
+					!classification.signInRequired &&
+					!/\binvalid_grant\b/i.test(errorText(error));
+				if (login === "replaced" || retryOpaque) {
+					if (visibleDeltaEmitted || rechecking || retried) throw classified;
+					if (retryOpaque) {
+						// A concurrent sign-in may also have moved the slot. Spend the single retry on its current directory.
+						const current = await options.store.read(options.providerId);
+						if (current?.type !== "oauth") throw classified;
+						const slots = listAccounts(current as AnthropicSubscriptionCredential);
+						const latest = clearExpiredBlocks(slots, now()).find((slot) => slot.name === account.name);
+						if (!latest || !isServableAccountSlot(latest) || !usable(latest, now(), options.model))
+							throw classified;
+						accounts = replaceAccount(accounts, latest);
+					}
+					retriedOnStoredMaterial.add(account.name);
+					retryAccountName = account.name;
+					attempt--;
+					continue;
+				}
+			}
+
+			const update = blockedAccount(account, classification, now(), attempt, baseBlockMs, error, options.model);
+			const { blocked } = update;
 			// With no session to hold it, a block is shared as before: dropping it would re-send every
 			// sessionless request to the spent account until its window resets.
 			const persists = (await options.persistBlocks) !== false;
 			const shared = isSharedVerdict(classification, error) || options.sessionKey === undefined;
-			if (persists && !shared) rememberSessionBlock(options.sessionKey, blocked);
+			if (persists && !shared) rememberSessionBlock(options.sessionKey, update, now());
 			const superseded =
-				persists && shared ? await persistBlock(options.store, options.providerId, blocked, now()) : undefined;
+				persists && shared ? await persistBlock(options.store, options.providerId, update, now()) : undefined;
 			if (
 				superseded &&
 				!rechecking &&
@@ -546,24 +687,35 @@ export async function* runFailover<TEvent>(options: FailoverOptions<TEvent>): As
 				attempt: attempt + 1,
 				visibleDeltaEmitted,
 			};
+			// The cold seat failed while the warm seat cannot serve: seeding a further seat would re-send the conversation again.
+			const stopCold = cold && !warmUsable();
 			let poolState: AllAccountsBlockedError | undefined;
 			try {
-				if (!visibleDeltaEmitted && attempt + 1 < attemptLimit) {
+				if (!visibleDeltaEmitted && !stopCold && attempt + 1 < attemptLimit) {
 					event.nextAccount = select();
 				}
 			} catch (selectError) {
 				if (!(selectError instanceof AllAccountsBlockedError)) throw selectError;
 				poolState = selectError;
 			} finally {
+				if (event.nextAccount !== undefined)
+					logAccountFailover({
+						from: account.name,
+						to: event.nextAccount.name,
+						reason: classification.kind,
+						detail: errorText(error),
+					});
 				await options.onFailover?.(event);
 			}
 			if (poolState !== undefined)
 				throw new ClassifiedSdkError(classification, error, visibleDeltaEmitted, poolState);
 			if (visibleDeltaEmitted) throw classified;
+			if (stopCold) throw coldSeedLimit(account.name);
 		}
 		if (completed) {
 			if ((await options.persistBlocks) === false) return;
-			forgetSessionBlock(options.sessionKey, account.name);
+			forgetSessionBlock(options.sessionKey, account.name, { model: options.model, startedAt, now: now() });
+			if (options.sessionKey !== undefined) forgetColdSeat(options.sessionKey);
 			// Outside the attempt's try: clearing is best-effort hygiene after a finished turn, so a store
 			// failure is logged and the block stays for the next success; it never fails or replays the turn.
 			await clearBlockAfterSuccess(options.store, options.providerId, account.name, startedAt).catch(

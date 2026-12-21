@@ -18,8 +18,9 @@
 import type { HostDaemonPaths } from "./host-daemon-paths.ts";
 import type { HostProtocolInfo } from "./host-decision.ts";
 import type { HandoffHostOptions, HandoffResult } from "./host-handoff.ts";
+import type { HeldAdmission } from "./host-handoff-admission-request.ts";
 import { busyLegacyHostDetail, describeSessions, provenLegacyOwner } from "./host-legacy.ts";
-import { holdSessionCount } from "./host-probe.ts";
+import { type HeldSessionCount, holdSessionCount } from "./host-probe.ts";
 import { startSuccessor } from "./host-successor.ts";
 
 /** One session count; an unregistered host is counted twice (before the swap and over the held connection after). */
@@ -29,6 +30,7 @@ export async function handoffUnregisteredHost(
 	options: HandoffHostOptions,
 	paths: HostDaemonPaths,
 	host: HostProtocolInfo,
+	admission?: HeldAdmission,
 ): Promise<HandoffResult> {
 	const counted = await holdSessionCount(options.socket, SESSION_COUNT_TIMEOUT_MS);
 	try {
@@ -55,13 +57,23 @@ export async function handoffUnregisteredHost(
 			paths,
 			host,
 			owner: legacy,
-			drainGate: async () => (await counted?.recount(SESSION_COUNT_TIMEOUT_MS)) === 0,
+			drainGate: idleRecountGate(counted),
+			admission,
 		});
 		if (result.action === "handoff" && legacy === undefined) warnUnsignalledPredecessor(options.socket, host);
 		return result;
 	} finally {
 		counted?.close();
 	}
+}
+
+/**
+ * The drain gate of an unregistered handoff: the proven predecessor is drained only when the recount over the
+ * connection held since the first count still finds no session (senpi#2856). A host that no longer answers is not
+ * proven idle, so it is not drained.
+ */
+export function idleRecountGate(counted: Pick<HeldSessionCount, "recount"> | undefined): () => Promise<boolean> {
+	return async () => (await counted?.recount(SESSION_COUNT_TIMEOUT_MS)) === 0;
 }
 
 /**

@@ -77,9 +77,8 @@ names the crash. Without a setting, the default follows the host's executable:
   `SIGBUS` or `SIGTRAP` (open upstream class; the symptom behind omo#12369),
   and a kernel in its own process cannot.
 - A Node.js host and a compiled binary (the desktop engine) default to
-  `"worker"`. A compiled executable cannot run the kernel child itself, so
-  process mode there needs a `bun` or `node` on `PATH`, which only an explicit
-  setting asks for.
+  `"worker"`. An engine that withholds engine-only environment variables
+  always uses `"process"`, regardless of the setting.
 - A Windows bun host also defaults to `"worker"`: the crash evidence is
   macOS, and the process kernel's Windows channel is not covered by CI, so
   there the mode stays opt-in.
@@ -107,9 +106,9 @@ debugger access while debugging the kernel.
 
 How it works:
 
-- **Runtime.** The child runs on the host's own runtime: bun when senpi runs on
-  Bun, node otherwise. A compiled binary whose executable is neither falls back to
-  `bun` or `node` on `PATH`, preferring the host's kind. The badge names the
+- **Runtime.** Standalone Bun and Node.js hosts run the child with their own
+  executable. A compiled Bun host tries `bun` and then `node` on `PATH`. If
+  neither is installed, it runs the child with its embedded Bun. The badge names the
   runtime that actually runs the child, for example `js (bun 1.4.x, process)`.
 - **Frames.** The host writes a random token as the child's first line on fd 0,
   and every frame the child sends carries it. The host parses only lines that
@@ -163,17 +162,17 @@ language.
 
 ### Session environment
 
-Every kernel starts with the active session's `PI_*` environment — `PI_SESSION_ID`,
-`PI_SESSION_FILE` (when the session is persistent), `PI_SESSION_CWD` (the session's
-working directory), `PI_GOAL_STORE_FILE` (the authoritative goal-store path, when the
-host provides it), `PI_PROVIDER`, `PI_MODEL`, and `PI_REASONING_LEVEL` (when set) — resolved at session start, mirroring the bash tool's
-session environment contract. The values are visible to `env()`/`process.env`/`os.environ`
-inside cells and are inherited by every child process a cell spawns
-(`Bun.$`, `Bun.spawn`, `child_process`, `subprocess`, ...). Inherited `PI_*` values from
-the launching environment are dropped first, so a child spawned from a cell sees exactly
-what a child spawned from the bash tool sees. The values snapshot at kernel start, so a
-mid-session model switch updates the bash tool's next command but not already-running
-kernels; a new session starts fresh kernels with fresh values.
+Kernels and their child processes receive the same session variables as the bash tool.
+These include `PI_SESSION_ID`, `PI_SESSION_CWD`, `PI_SESSION_FILE` for persistent sessions,
+and `PI_GOAL_STORE_FILE` when the host provides it. The kernel clears inherited values
+for these keys before applying the session's values.
+
+A kernel started after a model switch sees the current model and provider at startup.
+Each cell captures `PI_MODEL`, `PI_PROVIDER`, and `PI_REASONING_LEVEL` (when set) at
+submission and applies them when its turn starts. A switch preserves kernel bindings
+and leaves running cells alone. Read these values with `env()`, `process.env`, or
+`os.environ`. Children launched through `Bun.$`, `Bun.spawn`, `child_process`, and
+`subprocess` inherit the cell's values.
 
 ### Working directory
 
@@ -343,7 +342,7 @@ Configuration is loaded in this order:
 | `memory.ceilingMb` | a quarter of physical memory, 2048-8192 | Every kernel (JS heap and Python footprint after a collection; Ruby and Julia interpreter footprint read by the host after each result, without a globals list): when live memory reaches this size, the result says so and the kernel restarts once no cell is running or queued on it; the next result says it was restarted (`details.memory.recycled`). `0` disables. Env override: `SENPI_CODEMODE_MEMORY_CEILING_MB`. Non-zero memory thresholds must satisfy watermark <= notice <= ceiling, otherwise all three use their defaults. |
 | `memory.retainedResultsMb` | `32` | In-memory byte budget (MiB) for the settled cells kept for `peek`/`list`, on top of the 32-cell count cap; the oldest go first and the newest is always kept. `0` keeps only the count cap. Env override: `SENPI_CODEMODE_RETAINED_RESULTS_MB` (a non-negative integer). |
 | `memory.retainedImagesMb` | `256` | Disk budget (MiB) for settled-cell images. Images of settled cells (foreground and detached) are written as base64 files under `<session artifacts>/settled-images/` instead of staying in memory, and `peek` reads them back, so it returns the full result. Beyond the budget the oldest files are deleted first; an evicted cell's files are deleted with it; the directory is removed when the session ends. A `peek` whose image file is gone returns the text plus a one-line note. `0` keeps only the count cap. Env override: `SENPI_CODEMODE_RETAINED_IMAGES_MB` (a non-negative integer). |
-| `memory.idleParkMinutes` | unset | Minutes with no cell running or queued before a kernel gives its memory back; the next cell for that language starts a fresh kernel, and that cell's result says the kernel was restarted and every earlier global is lost. Unset: the JavaScript kernel retires after 30 idle minutes, but only when nothing a cell started is still alive in it (a server, a timer, a child process, a socket); otherwise it stays as it is and the 30 minutes start over. Python, Ruby and Julia kernels are never closed. `0`: no kernel is ever closed. A number greater than 0: that many minutes for every language; JavaScript still retires only when nothing is alive in it, while Python, Ruby and Julia kernels are closed whatever they hold. |
+| `memory.idleParkMinutes` | unset | Minutes with no cell running or queued before a kernel gives its memory back; the next cell for that language starts a fresh kernel, and that cell's result says the kernel was restarted and every earlier global is lost. Unset: the JavaScript kernel retires after 30 idle minutes when nothing a cell started is still alive in it (a server, a timer, a child process, a socket), and the Python kernel retires after 10 idle minutes when it holds zero user globals and nothing is alive in it (otherwise it stays alive, runs GC + trim, and starts the window over). Ruby and Julia kernels are never closed when unset. `0`: no kernel is ever closed. A number greater than 0: that many minutes for every language; JavaScript still retires only when nothing is alive in it, Python with user globals or live work only trims (`trim_idle`) and never retires even when `idleParkMinutes` is set, while Ruby and Julia kernels are closed unconditionally. |
 | `languages.pyInterpreter` | unset | Explicit Python interpreter path: the Python kernel runs exactly that executable (a path with spaces is fine). A path that does not answer `--version` makes Python unavailable for the session, with a warning naming the setting. Unset keeps `PATH` detection. |
 | `environments.managedRoot` | unset | Root directory for managed per-session environments; unset uses the session's default location. |
 | `environments.autoProvision` | `true` | Lets installs provision a managed environment. `false` makes installs refuse with `environment_installer_unavailable`. |
@@ -357,6 +356,10 @@ Configuration is loaded in this order:
 | `jsCells.typescript` | `false` | When `true`, a JS cell the engine rejects as JavaScript but that parses as TypeScript runs with its types erased in place (never type-checked; every token keeps its line and column, so errors and parse diagnostics point at the submitted text). Valid JavaScript is never reinterpreted. `enum`, `namespace`, constructor parameter properties, `import =` and `export =` are refused with their position. The eval description says so. |
 | `jsCells.scope` | `false` | When `true`, JS cells get the `scope()` helper below and a Bun kernel's eval description documents it with `using` / `await using`. |
 | `kernelTools.enabled` | `true` | Allows cells to define kernel tools. `false` makes JavaScript `tool(fn)` and Python `@tool` refuse with `tools_unavailable`, naming this setting. |
+| `writtenFiles.scan` | `true` | Enables workspace git/filesystem scanning before and after write-capable cells so files written outside `write`/`edit` still reach write hooks. Setting `false` disables workspace scanning (zero git processes, zero pre-run wait) while keeping write hooks for explicit prelude `write()` and `tool.write`/`tool.edit` calls. Env override: `SENPI_CODEMODE_WRITTEN_FILES_SCAN` (`0`/`false`/`off` or `1`/`true`/`on`). |
+| `writtenFiles.timeoutMs` | `500` | Combined wall-clock budget (ms) for one workspace scan and its changed-file sniff pass; exceeding it cancels the scan/sniff pass and counts toward disabling scanning for the session. |
+| `writtenFiles.pathLimit` | `5000` | Maximum changed or untracked candidate paths inspected in a single scan before treating the workspace as over budget. |
+| `writtenFiles.exclude` | `[]` | Workspace-relative directory or subtree prefixes (for example `["data", "vendor/large"]`) excluded from workspace scanning and passed to git as literal exclude pathspecs. |
 
 Every key in the table takes the effect its row describes.
 
@@ -398,7 +401,7 @@ options object and asynchronous helpers are `await`-able.
 | `handle(node \| ref \| {pool_id})` | Returns a rich view: the legacy record's fields plus a non-enumerable `control` (Python: attribute on a `dict` subclass; Ruby: singleton method) with `.status()`, `.output(format?, offset?, limit?)`, `.send(message)` (agent handles only), `.cancel()` (idempotent for that run epoch; never touches a successor run), and `.wait(timeout?)`. Every control call is fenced by owner, id, and `run_epoch` inside the task owner (`eval_handle_stale`, `eval_handle_forbidden`). `completion(prompt, handle: true)` returns such a view for a host completion. The `agent(..., handle: true)` record itself is unchanged. Details: `tool_schema("eval:helpers")`. |
 | `workpool(agent, name, mode?, tools?)` | Creates a thin adapter over the normal host `workpool` tool; exposes `pool_id`, `push(items)`, `close()`, `inspect()`, and `cancel()`. JS awaits creation and operations. `tools` is a list of kernel-tool names this cell defined; the pool's workers may call exactly those, the host refuses any name the caller doesn't hold, and a value that isn't a list of names raises `invalid_tools`. Ruby and Julia define no kernel tools, so they have nothing to grant. |
 | `output(ids, format?, offset?, limit?)` | Delegates transcript retrieval to the configured active `taskTools.output` tool. |
-| `parallel(thunks)` | Runs thunks through the configured bounded pool while preserving input order. |
+| `parallel(thunks)` | Runs thunks through the configured bounded pool while preserving input order. Every thunk settles; if any failed it throws one `ParallelError` listing each item's outcome in order, with the settled `{status, value|reason}` items on `error.results` (js, py). |
 | `scope()` | JS, with `jsCells.scope`: an `AsyncDisposableStack` for `await using s = scope()`. `s.serve(opts)`, `s.spawn(cmd, opts)` (Bun), `await s.tempDir(prefix?)` and `await s.monitor(args)` start a resource and register its teardown; everything closes in reverse order when the block exits, on throw too, and disposing twice is a no-op. `s.move()` hands the open resources to a new stack. A stopped or timed-out cell still loses them: cell ownership ends its servers and children, the release hook removes its temp dirs, and the host stops its scoped watches. `persistent: true` watches are refused; start those with `tool.monitor`. |
 | `pipeline(items, ...stages)` | Applies stages left to right with a barrier between stages. |
 | `log(message)` / `phase(title)` | Emits progress text and starts a status phase. |
@@ -407,6 +410,11 @@ When a `tool.<name>()` call fails argument validation, the error delivered back
 into the cell carries the tool's expected parameters, so the cell can correct the
 arguments and retry instead of falling back to one-at-a-time tool calls.
 `tool_schema()` exposes the same catalog up front.
+
+Extensions can register standalone JavaScript and Python globals with
+`registerEvalBinding`. Their bootstrap snippets and documentation are available
+from the first cell, independently of tool activation. These globals have no
+`tool_schema()` entry and cannot be called through `tool.<name>()`.
 
 A tool may also contribute globals of its own through `ToolDefinition.kernelPrelude`
 (JavaScript and Python snippets that call the ordinary `tool.<name>()`, one
@@ -476,6 +484,14 @@ collapsed block shows its first three lines. The schema requires all three
 for runs, including when `action` is omitted. Control actions (`peek`, `stop`,
 `list`) do not require run fields. Each action branch declares its own fields
 so providers can interpret it independently.
+
+A run that omits `language` still executes when the language is unambiguous:
+only one language is enabled, the code's markers decide between js and py, or
+the session has run exactly one of js and py so far and the code shows no sign
+of the other. Any other omitted language is refused. The result of such a run
+leads with one line naming the language it ran as and why, for example
+`**LANGUAGE OMITTED: RAN AS JS (SESSION). PASS LANGUAGE.**`. An empty `cell_id`
+on a run call is ignored; `peek` and `stop` require a non-empty one.
 
 ## Detached cells
 
@@ -590,13 +606,16 @@ A death is reported however the host first hears of it: a broken control pipe
 with the host's memory state when it can be read (macOS memory pressure level
 and swap in use; Linux available memory and swap in use) and, for Python, the
 kernel's last memory reading. The Python prelude's parent watch names itself
-instead when it stops the kernel. Python results report the user globals
+instead when it stops the kernel. Python and JavaScript results report the user globals
 defined so far (`globalNames`, at most 64, and `globalCount`); the notice lists
-the ones a dead kernel took with it (`Lost: helper, rows`). The session keeps
-that list in `<artifacts>/kernels/py-globals.json`, so the first result of a
+up to 50 of the ones a lost or restarted kernel took with it (`Lost: helper, rows`,
+plus the remaining and total count when more than 50 were defined), up to the 12
+most recent succeeded `%load` paths from that kernel generation (`Loaded: setup.js`),
+and records the lost globals in `details.kernel`. The session keeps that list in
+`<artifacts>/kernels/<language>-globals.json`, so the first result of a
 kernel started by a later generation of the same session (a reload, including
 the automatic config reload, a host restart, or a resume) says
-`[py kernel is new: ...; every global it held is gone. Lost: ...]`. A reset
+`[<language> kernel is new: ...; every global it held is gone. Lost: ...]`. A reset
 clears the list.
 
 Commands a cell runs through `Bun.$` never read the host's terminal: the worker
@@ -651,11 +670,7 @@ its completion notification.
   elsewhere it lists the workspace through an empty repository kept in the
   session artifacts, so the workspace's own ignore files still apply. It needs
   `git`; without it the first cell says the check is off.
-- **Cost**: one scan before the first live cell starts and one at each
-  settlement. A scan is one `git` process killed at 500 ms that may stat at most
-  5,000 changed or untracked paths, plus one more under the same deadline when
-  HEAD moved and one when earlier tracked files left `git status`. Three scans in a row that fail or run over
-  that budget turn the check off for the session, and the cell says so.
+- **Cost & configuration**: one scan before the first live write-capable cell starts (read-only cells skip scanning completely, with zero git processes and zero wait) and one at each settlement. A scan and its changed-file sniff pass share one combined deadline (default 500 ms, `writtenFiles.timeoutMs`) and inspect at most 5,000 changed or untracked paths (`writtenFiles.pathLimit`), plus one more git call under the same deadline when HEAD moved and one when earlier tracked files left `git status`. Three scans in a row that fail or run over that budget turn the check off for the session (and cache the over-budget verdict for the cwd), and the cell says so. On very large workspaces or slow filesystems, set `writtenFiles.exclude` to skip heavy subtrees, lower `writtenFiles.timeoutMs` / `writtenFiles.pathLimit`, or set `writtenFiles.scan: false` (`SENPI_CODEMODE_WRITTEN_FILES_SCAN=off`) to disable workspace scanning while still hooking explicit prelude `write()` and `tool.write`/`tool.edit` calls.
 - **Hooks**: only `tool_result` handlers run, with `toolName: "write"`,
   `input: { path, content }` (absolute path, the content on disk) and
   `parentToolCallId` set to the eval call. No tool runs, so nothing is written

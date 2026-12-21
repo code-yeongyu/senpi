@@ -38,6 +38,7 @@ interface Approval {
 
 interface DispatchRegistration {
 	readonly authorizer: DispatchAuthorizer;
+	readonly context: ExtensionContext | undefined;
 	readonly retired: AbortController;
 }
 
@@ -48,9 +49,13 @@ const authorizers = new WeakMap<object, DispatchRegistration>();
 const approvals = new WeakMap<object, Approval>();
 
 /** Retirement cannot remove the authorizer installed by a newer extension load. */
-export function registerDispatchAuthorizer(session: object, authorizer: DispatchAuthorizer): () => void {
+export function registerDispatchAuthorizer(
+	session: object,
+	authorizer: DispatchAuthorizer,
+	context?: ExtensionContext,
+): () => void {
 	const previous = authorizers.get(session);
-	const registration: DispatchRegistration = { authorizer, retired: new AbortController() };
+	const registration: DispatchRegistration = { authorizer, context, retired: new AbortController() };
 	authorizers.set(session, registration);
 	previous?.retired.abort(new Error("Permission authorizer was retired"));
 	return () => {
@@ -62,6 +67,22 @@ export function registerDispatchAuthorizer(session: object, authorizer: Dispatch
 
 export function hasDispatchAuthorizer(session: object): boolean {
 	return authorizers.has(session);
+}
+
+/**
+ * The decision a call would get now, without asking or recording an approval: the path facts are prepared first, as
+ * `authorizeToolDispatch` prepares them (senpi#4565). It refuses exactly where `authorizeToolDispatch` refuses before
+ * it asks: no authorizer, a retired one, or a policy that cannot decide.
+ */
+export async function decideDispatchPolicy(session: object, request: DispatchRequest): Promise<DispatchPolicy> {
+	const registration = authorizers.get(session);
+	const ctx = registration?.context;
+	if (!registration || !ctx) throw new Error("Permission authorizer is unavailable");
+	registration.retired.signal.throwIfAborted();
+	await registration.authorizer.prepare?.(request, ctx);
+	registration.retired.signal.throwIfAborted();
+	if (authorizers.get(session) !== registration) throw new Error("Permission authorizer was retired");
+	return registration.authorizer.policy(request, ctx);
 }
 
 /** Keep the policy and operation that were actually presented, not their post-reply replacements. */

@@ -44,7 +44,7 @@ export async function compactSubscribe(
 		const identity = { peer, socketEpoch, admissionId, fingerprint, retry: retry === true };
 		const answer = await host.admissions.run(identity, async () => {
 			let lease: EventLease | undefined;
-			const subscribed = answerSubscribeSessions(command, peer, host.writer.status, (rows, subscriptionId) => {
+			const subscribed = await answerSubscribeSessions(command, peer, host.writer.status, (rows, subscriptionId) => {
 				host.writer.registerSubscription(peer, admissionId, subscriptionId);
 				lease = statusSnapshot(events, socketEpoch, admissionId, subscriptionId, rows);
 			});

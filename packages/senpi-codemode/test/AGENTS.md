@@ -20,8 +20,9 @@ Earned by score 15 — contract layer and fixture hub (95 code files, ~12k LOC).
 ## CONVENTIONS
 
 - Import `describe`/`it`/`expect`/`vi` explicitly; no ambient globals.
-- Source imports are direct relative `.ts` paths; test-only fixtures live in
-  `test/eval/` and `eval-render-fixtures.ts`.
+- Source imports are direct relative `.ts` paths; test-only fakes live in
+  `test/eval/` and `eval-render-fixtures.ts`, and fixture modules shared across test
+  directories live under `test/fixtures/<name>/` (e.g. `task-fixture/`).
 - Async behavior is asserted via promise resolution/rejection and fake timers
   (`vi.useFakeTimers`, `advanceTimersByTime`); `setTimeout` appears only in
   intentional crash/deadline fixtures; `vi.waitFor` stays event/state based.
@@ -41,7 +42,11 @@ Earned by score 15 — contract layer and fixture hub (95 code files, ~12k LOC).
 
 ## COMMANDS
 
+The full suite loads `packages/coding-agent/dist/bundle/index.js` for the hooked roundtrip benchmark. On a fresh checkout, run `bun run build:offline` at the repository root first.
+
+Run these from the package root. Keep the wrapper so even a single file gets its own temporary directory:
+
 ```bash
-bun run test                                                              # whole suite, from package root
-bunx tsx ../../node_modules/vitest/dist/cli.js --run test/eval-render.test.ts  # one file
+bun run test  # whole suite
+node ../../scripts/run-tests.mjs vitest run test/eval-render.test.ts
 ```

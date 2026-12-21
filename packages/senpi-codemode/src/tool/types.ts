@@ -6,7 +6,8 @@ import type {
 } from "@code-yeongyu/senpi";
 import { type TSchema, type TUnsafe, Type } from "typebox";
 import type { KernelMemoryReport } from "../bridge/memory-protocol.ts";
-import type { HostToKernelMessage, KernelToHostMessage } from "../bridge/protocol.ts";
+import type { HostToKernelMessage, KernelToHostMessage, ModelEnvironment } from "../bridge/protocol.ts";
+import type { QueuedWait } from "./queued-wait.ts";
 import {
 	DEFAULT_FOREGROUND_WINDOW_SECONDS,
 	DEFAULT_HARD_LIMIT_SECONDS,
@@ -60,8 +61,8 @@ export interface EvalToolInput {
 	readonly reset?: boolean;
 	/** Run in a fresh sandbox VM instead of the persistent kernel; accepted only while `sandbox.enabled` is on. */
 	readonly isolate?: boolean;
-	/** Set when the call omitted language and it was filled (senpi#5154); the result then says so. */
-	readonly language_inferred?: "only-enabled-language" | "code-markers";
+	/** Set when the call omitted language and it was filled (senpi#5154, senpi#9338); the result then says so. */
+	readonly language_inferred?: "only-enabled-language" | "code-markers" | "session-language";
 }
 
 export interface EvalListInput {
@@ -182,6 +183,7 @@ export type HostCellExecutor = (context: {
 }) => Promise<HostCellOutcome>;
 
 export interface EvalKernelRunInput {
+	readonly modelEnv?: ModelEnvironment;
 	readonly cellId: string;
 	readonly code: string;
 	readonly host?: HostCellExecutor;
@@ -197,6 +199,8 @@ export interface EvalKernelRunInput {
 	readonly envRoot?: () => string;
 	/** The file a `%load` cell runs: tracebacks name it and its relative imports resolve from its directory. */
 	readonly sourceFile?: string;
+	/** User-facing `%load` path remembered for loss notices when the cell succeeds. */
+	readonly loadedPath?: string;
 	/**
 	 * JavaScript only: the session's managed package revision; bare imports that do not resolve from cwd fall back to
 	 * it. Read when the cell starts running (not when it was queued), so a cell queued behind `%bun add` resolves the
@@ -261,6 +265,8 @@ export interface EvalKernel {
 
 export interface EvalKernelManager {
 	getKernel(language: EvalLanguage, onMessage: (message: KernelToHostMessage) => void): Promise<EvalKernel>;
+	/** The languages a cell has asked a kernel for in this session; an ambiguous run falls back to the only one (senpi#9338). */
+	startedLanguages?(): readonly EvalLanguage[];
 	/**
 	 * Drops the per-cell listener `getKernel` registered for `language` once that cell settled.
 	 * Identity-checked, so releasing a superseded listener never unbinds a newer cell's listener.
@@ -321,6 +327,7 @@ export type EvalCellResult = {
 	readonly runtime?: EvalRuntimeInfo;
 	readonly status: "pending" | "queued" | "running" | "detached" | "complete" | "error" | "cancelled";
 	readonly queuedBehind?: readonly string[];
+	readonly waitingFor?: QueuedWait;
 	readonly exitCode?: number;
 	readonly durationMs?: number;
 	/** Epoch ms when the cell started; lets renderers tick elapsed time between update events. */
@@ -335,6 +342,7 @@ export interface EvalListedCell {
 	readonly state: "queued" | "running" | "detached" | "completed" | "failed" | "cancelled";
 	readonly startedAtMs: number;
 	readonly queuedBehind?: readonly string[];
+	readonly waitingFor?: QueuedWait;
 	readonly summary?: string;
 }
 
@@ -379,6 +387,12 @@ export interface EvalToolDetails {
 	readonly jsonOutputs?: readonly unknown[];
 	readonly notice?: string;
 	readonly meta?: TruncationMeta;
+	/** Optional observations: absence means the producer supplied no measurement, not zero. */
+	readonly host?: { readonly overheadMs: number };
+	readonly scan?: { readonly ran: boolean; readonly ms: number; readonly reason: string };
+	readonly admission?: { readonly waitedMs: number; readonly reason: string };
+	readonly truncation?: { readonly keptBytes: number; readonly totalBytes: number; readonly artifactPath?: string };
+	readonly kernel?: { readonly restarted: boolean; readonly lostGlobals: readonly string[] };
 	/** Kernel memory after the cell; its notice text is delivered as its own content part. */
 	readonly memory?: EvalMemoryDetails;
 	/** What a kernel death did to this cell's state, when one did. */

@@ -1,4 +1,5 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
+import { foldBranchAtLoad } from "../../../session-history-reduce.ts";
 import { createApplyPatchTool } from "./tool.ts";
 import type {
 	ApplyPatchExtensionAPI,
@@ -13,8 +14,21 @@ const APPLY_PATCH_FREEFORM_APIS = new Set<Api>([
 	"openai-codex-responses",
 ]);
 const APPLY_PATCH_JSON_APIS = new Set<Api>(["openai-completions"]);
-const EDIT_TOOL_NAMES = new Set(["write", "edit"]);
+const EDIT_TOOL_NAMES = new Set(["edit", "write"]);
 const APPLY_PATCH_NAME = "apply_patch";
+const EDIT_TOOL_SWAP_ENTRY = "gpt-apply-patch:edit-tool-swap";
+
+// An empty or malformed later swap clears the previous one, but a swap on a sibling has no effect.
+const swappedTools = foldBranchAtLoad<readonly string[], readonly string[]>({
+	initial: () => [],
+	project: (entry) => {
+		if (entry.type !== "custom" || entry.customType !== EDIT_TOOL_SWAP_ENTRY) return undefined;
+		return Array.isArray(entry.data)
+			? entry.data.filter((name): name is string => typeof name === "string" && EDIT_TOOL_NAMES.has(name))
+			: [];
+	},
+	apply: (_previous, names) => names,
+});
 
 function isGptId(model: Pick<Model<string>, "api" | "id"> | undefined): model is Pick<Model<string>, "api" | "id"> {
 	return model !== undefined && /(?:^|[/@:._-])gpt(?:[._-]|\d)/i.test(model.id);
@@ -31,23 +45,16 @@ export function isOpenAIGptModel(model: Pick<Model<string>, "api" | "id"> | unde
 	return getApplyPatchWireMode(model) === "freeform";
 }
 
-function hasEditTools(toolNames: string[]): boolean {
-	return toolNames.some((toolName) => EDIT_TOOL_NAMES.has(toolName));
-}
-
 function withoutApplyPatch(toolNames: string[]): string[] {
 	return toolNames.filter((toolName) => toolName !== APPLY_PATCH_NAME);
 }
 
 function replaceEditToolsWithApplyPatch(toolNames: string[]): string[] {
-	const hadApplyPatch = toolNames.includes(APPLY_PATCH_NAME);
 	const insertIndex = toolNames.findIndex(
 		(toolName) => EDIT_TOOL_NAMES.has(toolName) || toolName === APPLY_PATCH_NAME,
 	);
 	const filteredToolNames = withoutApplyPatch(toolNames).filter((toolName) => !EDIT_TOOL_NAMES.has(toolName));
-	if (!hasEditTools(toolNames) && !hadApplyPatch) return filteredToolNames;
-	const at = insertIndex === -1 ? filteredToolNames.length : Math.min(insertIndex, filteredToolNames.length);
-	return [...filteredToolNames.slice(0, at), APPLY_PATCH_NAME, ...filteredToolNames.slice(at)];
+	return [...filteredToolNames.slice(0, insertIndex), APPLY_PATCH_NAME, ...filteredToolNames.slice(insertIndex)];
 }
 
 function hasApplyPatchFailures(details: unknown): boolean {
@@ -69,26 +76,41 @@ function syncToolset(
 ): void {
 	const mode = getApplyPatchWireMode(model);
 	state.wireMode = mode;
-	const currentToolNames = pi.getActiveTools();
+	const replaced = state.removedEditToolNames;
 	if (mode !== "none") {
 		if (state.activeVariant !== mode) {
 			pi.registerTool(variants[mode]);
 			state.activeVariant = mode;
 		}
+		const currentToolNames = pi.getActiveTools();
 		const activeEdit = currentToolNames.filter((toolName) => EDIT_TOOL_NAMES.has(toolName));
-		if (activeEdit.length > 0) state.removedEditToolNames = activeEdit;
+		if (activeEdit.length === 0) return;
+		if (!currentToolNames.includes(APPLY_PATCH_NAME)) {
+			// Let the host apply its activation policy before removing any edit tools.
+			pi.setActiveTools([...currentToolNames, APPLY_PATCH_NAME], { respectDefaultTools: true });
+			if (!pi.getActiveTools().includes(APPLY_PATCH_NAME)) return;
+		}
 		pi.setActiveTools(replaceEditToolsWithApplyPatch(currentToolNames));
+		const removed = [...new Set([...replaced, ...activeEdit])];
+		if (removed.length > replaced.length) {
+			state.removedEditToolNames = removed;
+			pi.appendEntry(EDIT_TOOL_SWAP_ENTRY, removed, { startupBookkeeping: true });
+		}
 		return;
 	}
-	if (state.removedEditToolNames.length === 0) {
-		if (currentToolNames.includes(APPLY_PATCH_NAME)) pi.setActiveTools(withoutApplyPatch(currentToolNames));
-		return;
+	const currentToolNames = pi.getActiveTools();
+	if (currentToolNames.includes(APPLY_PATCH_NAME)) {
+		const registeredNames = new Set(pi.getAllTools().map((tool) => tool.name));
+		const restored = [
+			...withoutApplyPatch(currentToolNames),
+			...replaced.filter((name) => registeredNames.has(name)),
+		];
+		pi.setActiveTools([...new Set(restored)], { respectDefaultTools: true });
 	}
-	const registeredNames = new Set(pi.getAllTools().map((tool) => tool.name));
-	const restorable = state.removedEditToolNames.filter((toolName) => registeredNames.has(toolName));
-	const restored = [...withoutApplyPatch(currentToolNames), ...restorable];
-	state.removedEditToolNames = [];
-	pi.setActiveTools([...new Set(restored)]);
+	if (replaced.length > 0) {
+		state.removedEditToolNames = [];
+		pi.appendEntry(EDIT_TOOL_SWAP_ENTRY, [], { startupBookkeeping: true });
+	}
 }
 
 function registerApplyPatchLazyActivator(
@@ -99,8 +121,8 @@ function registerApplyPatchLazyActivator(
 		if (toolName !== APPLY_PATCH_NAME || state.wireMode === "none") return false;
 		const activeToolNames = pi.getActiveTools();
 		if (activeToolNames.includes(APPLY_PATCH_NAME)) return false;
-		pi.setActiveTools([...activeToolNames, APPLY_PATCH_NAME]);
-		return true;
+		pi.setActiveTools([...activeToolNames, APPLY_PATCH_NAME], { respectDefaultTools: true });
+		return pi.getActiveTools().includes(APPLY_PATCH_NAME);
 	});
 }
 
@@ -116,13 +138,20 @@ export function registerApplyPatchExtension(pi: ApplyPatchExtensionAPI): void {
 	state.activeVariant = "freeform";
 	pi.registerTool(variants.freeform);
 	registerApplyPatchLazyActivator(pi, state);
-	pi.on("tool_result", async (event) => {
-		if (event.toolName !== APPLY_PATCH_NAME || event.isError || !hasApplyPatchFailures(event.details)) {
-			return undefined;
-		}
-		return { isError: true };
-	});
+	pi.on(
+		"tool_result",
+		async (event) => {
+			if (event.toolName !== APPLY_PATCH_NAME || event.isError || !hasApplyPatchFailures(event.details)) {
+				return undefined;
+			}
+			return { isError: true };
+		},
+		{ tools: [APPLY_PATCH_NAME] },
+	);
 	pi.on("session_start", async (_event, ctx) => {
+		const branch = ctx.sessionManager.getLeafId();
+		state.removedEditToolNames =
+			branch === null ? [] : [...(await ctx.sessionManager.reduceHistory(swappedTools, { branch }))];
 		syncToolset(pi, ctx.model, state, variants);
 	});
 	pi.on("model_select", async (event) => {

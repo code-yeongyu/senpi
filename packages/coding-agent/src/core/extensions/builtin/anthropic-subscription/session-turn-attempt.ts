@@ -1,4 +1,5 @@
 import { BoundedAsyncQueue, SESSION_STREAM_QUEUE_CAPACITY } from "./bounded-queue.ts";
+import { type ContinuityTurnCost, continuityTurnCost } from "./continuity-turn-cost.ts";
 import { sdkResultFailure } from "./errors.ts";
 import type { SDKMessage, SDKUserMessage } from "./sdk-boundary.ts";
 import { logContinuityEvent } from "./session-observability.ts";
@@ -6,6 +7,7 @@ import {
 	bindingFromEntry,
 	type ContinuityBinding,
 	forgetBinding,
+	isEndedEntry,
 	keepBindingThenClose,
 	rememberBinding,
 } from "./session-reattach.ts";
@@ -23,7 +25,7 @@ import {
 } from "./session-registry-pump.ts";
 import { recordSyncedStream, sentHashPrefixDigest } from "./session-sync.ts";
 
-type StagedContinuityDecision = { emit(): void };
+type StagedContinuityDecision = { emit(cost?: ContinuityTurnCost): void };
 
 /** Pending while the attempt that submitted the entry's latest turn has not yet recorded what that turn sent. */
 const attemptBookkeeping = new WeakMap<AnthropicSubscriptionSessionEntry, Promise<void>>();
@@ -151,6 +153,7 @@ function publishBinding(
 	entry: AnthropicSubscriptionSessionEntry,
 	binding: Parameters<typeof rememberBinding>[0],
 ): void {
+	if (isEndedEntry(entry)) return;
 	rememberBinding({ ...binding, sdkSessionIdConfirmed: entry.sdkSessionIdConfirmed });
 }
 
@@ -175,6 +178,7 @@ function rememberUnansweredAttempt(
 	hashes: readonly string[],
 	servedLineage: ContinuityBinding | undefined,
 ): void {
+	if (isEndedEntry(entry)) return;
 	if (servedLineage !== undefined && servedLineage.accountName !== entry.accountName) rememberBinding(servedLineage);
 	else rememberRetryCheckpoint(entry, hashes);
 }
@@ -255,7 +259,7 @@ export function createSessionTurnAttempt(
 				// exactly one continuity observation - this retained attempt, or the
 				// single terminal observation residentSessionMessages emits when every
 				// attempt fails.
-				staged.emit();
+				staged.emit(continuityTurnCost(turn.messages));
 			} catch (error) {
 				// The queue failed (completion rejected: pump failure, query end,
 				// attribution error). The payload was still pushed, so the retry needs

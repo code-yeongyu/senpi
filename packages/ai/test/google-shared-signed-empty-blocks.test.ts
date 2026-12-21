@@ -56,19 +56,30 @@ function makeContext(
 }
 
 describe("google-shared convertMessages — signed empty blocks", () => {
-	it("keeps a signed empty thinking block so its signature is echoed back", () => {
+	// senpi#8812: foreign thinking must not become a visible reply, even with a valid-looking signature.
+	it.each(["google-generative-ai", "google-vertex"] as const)("keeps only the visible Claude reply on %s", (api) => {
+		const history = makeContext({ api: "anthropic-messages", provider: "anthropic", id: "claude" }, [
+			{ type: "thinking", thinking: "private plan", thinkingSignature: VALID_SIG },
+			{ type: "thinking", thinking: "unsigned plan" },
+			{ type: "text", text: "Answer", textSignature: VALID_SIG },
+		]);
+		const contents = convertMessages({ ...makeModel(), api }, normalizeContext(history));
+		expect(contents[1]).toEqual({ role: "model", parts: [{ text: "Answer" }] });
+	});
+
+	it.each([VALID_SIG, "-_8="])("echoes the same model's signed empty thinking block (%s)", (signature) => {
 		const model = makeModel();
 		const contents = convertMessages(
 			model,
 			normalizeContext(
 				makeContext(model, [
-					{ type: "thinking", thinking: "", thinkingSignature: VALID_SIG },
+					{ type: "thinking", thinking: "", thinkingSignature: signature },
 					{ type: "toolCall", id: "call_1", name: "bash", arguments: { command: "ls" } },
 				]),
 			),
 		);
 		const modelTurn = contents.find((c) => c.role === "model");
-		const signed = modelTurn?.parts?.filter((p) => p.thoughtSignature === VALID_SIG) ?? [];
+		const signed = modelTurn?.parts?.filter((p) => p.thoughtSignature === signature) ?? [];
 		expect(signed).toHaveLength(1);
 		expect(signed[0]?.thought).toBe(true);
 	});
@@ -105,7 +116,7 @@ describe("google-shared convertMessages — signed empty blocks", () => {
 		// The empty blocks drop; the unsigned tool call replays as text on Gemini 3+.
 		expect(modelTurn?.parts).toHaveLength(1);
 		expect(modelTurn?.parts?.[0]?.functionCall).toBeUndefined();
-		expect(modelTurn?.parts?.[0]?.text).toBe('[Tool Call: bash (id: call_1)]\nArguments: {\n  "command": "ls"\n}');
+		expect(modelTurn?.parts?.[0]?.text).toBe('Previously used bash (id: call_1) with input {"command":"ls"}.');
 	});
 
 	it("still drops signed empty blocks from a different provider/model (signature unusable)", () => {
@@ -123,7 +134,7 @@ describe("google-shared convertMessages — signed empty blocks", () => {
 		const modelTurn = contents.find((c) => c.role === "model");
 		expect(modelTurn?.parts).toHaveLength(1);
 		expect(modelTurn?.parts?.[0]?.functionCall).toBeUndefined();
-		expect(modelTurn?.parts?.[0]?.text).toBe('[Tool Call: bash (id: call_1)]\nArguments: {\n  "command": "ls"\n}');
+		expect(modelTurn?.parts?.[0]?.text).toBe('Previously used bash (id: call_1) with input {"command":"ls"}.');
 		expect(JSON.stringify(modelTurn)).not.toContain(VALID_SIG);
 	});
 });

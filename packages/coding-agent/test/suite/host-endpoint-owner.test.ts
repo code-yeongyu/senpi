@@ -12,12 +12,14 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type EngineBuildIdentity, engineBuildIdentityFrom } from "../../src/core/engine-build-identity.ts";
 import {
 	adoptEndpoint,
 	claimEndpoint,
 	closeShieldedEndpoint,
 	endpointOwnerToken,
 	readEndpointOwner,
+	retireEndpoint,
 	settleCandidateAdoption,
 	unlinkOwnedEndpoint,
 } from "../../src/modes/rpc/host-endpoint-owner.ts";
@@ -26,6 +28,8 @@ import { generationBindPath, type SocketFileIdentity } from "../../src/modes/rpc
 import { virtualClock } from "./host-startup-clock-support.ts";
 
 const describePosix = process.platform === "win32" ? describe.skip : describe;
+const ADMITTED = engineBuildIdentityFrom({ version: "2999.1.1" });
+const OTHER = engineBuildIdentityFrom({ version: "2000.1.1" });
 
 let dir: string;
 const servers: Server[] = [];
@@ -73,13 +77,21 @@ async function generations(): Promise<{
 	return { socket, bind, predecessor, successor };
 }
 
-function adopt(socket: string, bind: string, predecessor: SocketFileIdentity, hooks?: { onFenceBusy?: () => void }) {
+function adopt(
+	socket: string,
+	bind: string,
+	predecessor: SocketFileIdentity,
+	hooks?: { onFenceBusy?: () => void },
+	successor: { readonly engine?: EngineBuildIdentity; readonly now?: number } = {},
+) {
 	return adoptEndpoint({
 		bindSocket: bind,
 		publicSocket: socket,
 		expected: predecessor,
 		expectedOwner: "pred",
 		token: endpointOwnerToken(socket, "succ", 1),
+		successorEngine: async () => successor.engine ?? ADMITTED,
+		...(successor.now === undefined ? {} : { now: () => successor.now ?? 0 }),
 		...(hooks ? { hooks } : {}),
 	});
 }
@@ -190,10 +202,61 @@ describePosix("endpoint owner token and mutation fence (senpi#4602 / #2729)", ()
 				expected: predecessor,
 				expectedOwner: "pred",
 				token: endpointOwnerToken(socket, "succ", 1),
+				successorEngine: async () => ADMITTED,
 				granted: async () => granted,
 			}),
 		).rejects.toThrow(/grant/);
 		expect(await identityOf(socket)).toEqual(predecessor);
 		expect(await identityOf(bind)).toEqual(successor);
+	});
+});
+
+describePosix("what a retiring owner lets start after it (senpi#7044)", () => {
+	const admission = { id: "grant-1", until: 10_000, engine: ADMITTED };
+
+	it("refuses every successor after a drain no admission backs", async () => {
+		const { socket, bind, predecessor, successor } = await generations();
+		expect(await retireEndpoint(socket, "pred", {})).toBe(true);
+
+		await expect(adopt(socket, bind, predecessor)).rejects.toThrow(/without an admission/);
+		expect(await identityOf(socket)).toEqual(predecessor);
+		expect(await identityOf(bind)).toEqual(successor);
+	});
+
+	it("refuses a successor running another engine than the admitted one", async () => {
+		const { socket, bind, predecessor } = await generations();
+		await retireEndpoint(socket, "pred", { admission });
+
+		await expect(adopt(socket, bind, predecessor, undefined, { engine: OTHER, now: 5_000 })).rejects.toThrow(
+			/admitted engine/,
+		);
+		expect(await identityOf(socket)).toEqual(predecessor);
+	});
+
+	it("refuses the admitted successor once the admission expired", async () => {
+		const { socket, bind, predecessor } = await generations();
+		await retireEndpoint(socket, "pred", { admission });
+
+		await expect(adopt(socket, bind, predecessor, undefined, { now: 10_001 })).rejects.toThrow(/expired/);
+		expect(await identityOf(socket)).toEqual(predecessor);
+	});
+
+	it("lets the admitted successor adopt once, and its adoption replaces the retiring token", async () => {
+		const { socket, bind, predecessor, successor } = await generations();
+		await retireEndpoint(socket, "pred", { admission });
+
+		await adopt(socket, bind, predecessor, undefined, { now: 5_000 });
+		expect(await identityOf(socket)).toEqual(successor);
+		const owner = await readEndpointOwner(socket);
+		expect(owner?.instanceId).toBe("succ");
+		expect(owner?.retiring).toBeUndefined();
+	});
+
+	it("leaves the token alone when a successor already owns the name", async () => {
+		const { socket, bind, predecessor } = await generations();
+		await adopt(socket, bind, predecessor);
+
+		expect(await retireEndpoint(socket, "pred", {})).toBe(false);
+		expect((await readEndpointOwner(socket))?.retiring).toBeUndefined();
 	});
 });

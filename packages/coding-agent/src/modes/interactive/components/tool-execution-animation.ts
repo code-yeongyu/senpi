@@ -1,12 +1,18 @@
+import { type Ticker, tickerClock } from "@earendil-works/pi-tui";
 import { readToolProgress } from "../tool-progress.ts";
 import { hasCompletedTodoTasks, TODO_STRIKE_FRAME_INTERVAL_MS, TODO_STRIKE_TOTAL_FRAMES } from "./todo-strike.ts";
 import type { ToolExecutionRenderState } from "./tool-execution-types.ts";
 
 const PENDING_RENDER_FRAME_INTERVAL_MS = 80;
 
+/** Edit-like cards spin while their arguments stream in. */
+export function streamsEditLikeArgs(toolName: string, argsComplete: boolean): boolean {
+	return !argsComplete && ["edit", "write", "apply_patch"].includes(toolName);
+}
+
 /** A card spins while edit-like arguments stream in, or while a partial task or progress result is showing. */
 export function toolCardSpins(toolName: string, card: ToolExecutionRenderState): boolean {
-	const isStreamingArgs = !card.argsComplete && ["edit", "write", "apply_patch"].includes(toolName);
+	const isStreamingArgs = streamsEditLikeArgs(toolName, card.argsComplete);
 	const isPartialTask = card.isPartial && toolName === "task" && card.result !== undefined;
 	const isPartialProgress =
 		card.isPartial && card.result !== undefined && readToolProgress(card.result.details) !== undefined;
@@ -30,13 +36,15 @@ export interface ToolExecutionAnimationHost {
 	invalidate(): void;
 	/** Rebuild the card's display and ask the terminal for a frame. */
 	redraw(): void;
+	/** Whether the card draws the spinner frame: a step it does not draw changes nothing on screen. */
+	drawsSpinnerFrame(): boolean;
 }
 
-/** A tool card's spinner and todo-strike timers and the frame they advance. */
+/** A tool card's spinner and todo-strike tickers and the frame they advance. */
 export class ToolExecutionAnimation {
 	readonly #host: ToolExecutionAnimationHost;
-	#spinner: NodeJS.Timeout | undefined;
-	#strike: NodeJS.Timeout | undefined;
+	#spinner: Ticker | undefined;
+	#strike: Ticker | undefined;
 	#frame: number | undefined;
 
 	constructor(host: ToolExecutionAnimationHost) {
@@ -63,7 +71,7 @@ export class ToolExecutionAnimation {
 		}
 		if (this.#strike) return;
 		this.#frame = 0;
-		this.#strike = setInterval(() => {
+		this.#strike = tickerClock.every(TODO_STRIKE_FRAME_INTERVAL_MS, () => {
 			const next = (this.#frame ?? 0) + 1;
 			if (next > TODO_STRIKE_TOTAL_FRAMES) {
 				this.#stopStrike();
@@ -72,8 +80,7 @@ export class ToolExecutionAnimation {
 			this.#frame = next;
 			this.#host.invalidate();
 			this.#host.redraw();
-		}, TODO_STRIKE_FRAME_INTERVAL_MS);
-		this.#strike.unref?.();
+		});
 	}
 
 	stop(): void {
@@ -83,17 +90,17 @@ export class ToolExecutionAnimation {
 
 	#startSpinner(): void {
 		if (this.#spinner) return;
-		this.#spinner = setInterval(() => {
+		this.#spinner = tickerClock.every(PENDING_RENDER_FRAME_INTERVAL_MS, () => {
 			this.#frame = ((this.#frame ?? -1) + 1) % 10;
+			if (!this.#host.drawsSpinnerFrame()) return;
 			this.#host.invalidate();
 			this.#host.redraw();
-		}, PENDING_RENDER_FRAME_INTERVAL_MS);
-		this.#spinner.unref?.();
+		});
 	}
 
 	#stopSpinner(): void {
 		if (!this.#spinner) return;
-		clearInterval(this.#spinner);
+		this.#spinner.stop();
 		this.#spinner = undefined;
 		if (!this.#strike) this.#frame = undefined;
 		this.#host.invalidate();
@@ -101,7 +108,7 @@ export class ToolExecutionAnimation {
 
 	#stopStrike(): void {
 		if (this.#strike) {
-			clearInterval(this.#strike);
+			this.#strike.stop();
 			this.#strike = undefined;
 		}
 		if (!this.#spinner && this.#frame !== undefined) {

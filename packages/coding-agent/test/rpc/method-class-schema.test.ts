@@ -164,6 +164,35 @@ describe("inbound record bounds (senpi#4324)", () => {
 		expect(refused({ type: "get_state", note: 1n })).toBe("the record is not JSON-serializable.");
 	});
 
+	// senpi#5328: the failing path echoes caller-chosen property names, so it is capped like an unknown type.
+	it("caps the failing field path a refusal echoes", () => {
+		const name = "A".repeat(3000);
+
+		expect(refused({ type: "open_session", context: { [name]: 1 } })).toMatch(
+			/^open_session: does not match its schema at \/context\/A{55}\.\.\.: /,
+		);
+	});
+
+	// senpi#5328: a secret value carries a schema marker, so a logger reading the schema can withhold it.
+	it("marks every secret value the inbound schemas accept", () => {
+		type Field = { readonly secret?: unknown; readonly const?: unknown };
+		type ObjectSchema = { readonly properties: Readonly<Record<string, Field>> };
+		const plain = <T>(schema: unknown): T => JSON.parse(JSON.stringify(schema)) as T;
+		const uiArms = plain<{ readonly anyOf: readonly ObjectSchema[] }>(
+			RPC_INBOUND_SCHEMAS.extension_ui_response,
+		).anyOf;
+
+		expect(plain<ObjectSchema>(RPC_INBOUND_SCHEMAS.login_api_key).properties.key?.secret).toBe(true);
+		expect(plain<ObjectSchema>(RPC_INBOUND_SCHEMAS.verify_api_key).properties.key?.secret).toBe(true);
+		expect(
+			uiArms.filter((arm) => arm.properties.secret?.const === true).map((arm) => arm.properties.value?.secret),
+		).toEqual([true]);
+		expect(
+			validateRpcInboundRecord({ type: "extension_ui_response", id: "i", secret: true, value: "s3cret" }),
+		).toEqual(ACCEPTED);
+		expect(validateRpcInboundRecord({ type: "extension_ui_response", id: "i", value: "plain" })).toEqual(ACCEPTED);
+	});
+
 	it("refuses a type named after an Object.prototype key", () => {
 		for (const type of ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf", "__defineGetter__"])
 			expect(refused({ type })).toBe(`unknown record type: ${JSON.stringify(type)}.`);
@@ -228,7 +257,9 @@ describe("K8: every record local clients send today is accepted (X14 corpus)", (
 		expect([...Object.keys(TODAY), ...otherInboundRecords].sort()).toEqual(Object.keys(RPC_METHOD_CLASS).sort());
 		// senpi#6429 adds find_session and senpi#7446 set_telemetry_consent to the table, so the corpus runs two records more;
 		// oh-my-openagent#15268 adds retire_session, one more; senpi#7107 adds read_extension_state, one more; senpi#7862 list_background, one more.
-		expect(serial).toBe(138);
+		// senpi#8834 adds realtime and senpi#8949 adds cancel_for_run.
+		// senpi#3529 adds list_session_spawns (device_admin).
+		expect(serial).toBe(141);
 		// X14 probes set_retry_fallback with an empty profile only to reach the host's "single-session only" refusal;
 		// the one path that accepts the method refuses that profile with the same check (connection-handler.ts).
 		const emptyProfile = corpusRequest("set_retry_fallback", TODAY.set_retry_fallback, opened, tmp).record;
@@ -276,8 +307,8 @@ describe("K8: every record local clients send today is accepted (X14 corpus)", (
 				},
 			],
 		]);
-		// senpi#7862 adds list_background.
-		expect(Object.keys(outcomes)).toHaveLength(139);
+		// The corpus plus the initial open.
+		expect(Object.keys(outcomes)).toHaveLength(142);
 		const page = { type: "get_recovery_page", sessionId: NO_ID, token: "t", admissionId: "a", componentRef: "c" };
 		expect(validateRpcInboundRecord({ ...page, requestId: "r", cursor: "k" })).toEqual(ACCEPTED);
 		const wellFormed = { ...emptyProfile, retryFallback: { modelFallback: true, fallbackChains: { main: ["p/m"] } } };

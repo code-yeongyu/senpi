@@ -77,6 +77,20 @@ export type EffectBegin = { readonly replay: EffectStatus } | { readonly record:
  */
 export class EffectLedger {
 	private readonly records = new Map<string, RpcEffectRecord>();
+	private modelTail?: Promise<unknown>;
+	/** Cancels only a queued selection, never the turn it waits for. */
+	waitingModel?: () => void;
+
+	/** Serialize model admission and idle delivery across connections, not across durable sessions. */
+	async orderModel<T>(work: () => Promise<T>): Promise<T> {
+		const next = (this.modelTail ?? Promise.resolve()).then(work, work);
+		this.modelTail = next;
+		try {
+			return await next;
+		} finally {
+			if (this.modelTail === next) this.modelTail = undefined;
+		}
+	}
 	private readonly session: AgentSession;
 	private readonly admissions: ClientAdmissions;
 	private readonly durableSessionId: string;
@@ -100,11 +114,13 @@ export class EffectLedger {
 				if (record?.kind === "set_model" && !isTerminalEffectState(record.state))
 					this.transition(record.effectId, "failed", {
 						outcome:
-							event.reason === "context-budget"
-								? contextBudgetOutcome(event.detail ?? "the target model cannot hold the repaired context")
-								: event.reason === "error"
-									? modelSwitchErrorOutcome(event.detail ?? "the model switch failed")
-									: EFFECT_OUTCOMES.setModelSuperseded,
+							record.modelRequest && event.reason !== "superseded"
+								? { kind: event.reason === "context-budget" ? "context_budget" : "error" }
+								: event.reason === "context-budget"
+									? contextBudgetOutcome(event.detail ?? "the target model cannot hold the repaired context")
+									: event.reason === "error"
+										? modelSwitchErrorOutcome(event.detail ?? "the model switch failed")
+										: EFFECT_OUTCOMES.setModelSuperseded,
 					});
 			} else if (event.type === "agent_idle") {
 				for (const record of [...this.records.values()]) {
@@ -206,28 +222,50 @@ export class EffectLedger {
 	 * Same id + same semantic payload replays the stored status and the caller performs nothing; same id
 	 * + a different payload throws `EffectIdConflict`.
 	 */
-	async begin(command: EffectCommandKind, effectId: string, payload: object, by: EffectActor): Promise<EffectBegin> {
+	async begin(
+		command: EffectCommandKind,
+		effectId: string,
+		payload: object,
+		by: EffectActor,
+		modelRequest?: EffectStatus["modelRequest"],
+	): Promise<EffectBegin> {
 		await this.ready;
-		await this.session.sessionManager.persistHeaderNow();
-		const fingerprint = effectFingerprint(command, payload);
-		const existing = this.records.get(effectId);
-		if (existing) {
-			if (existing.fingerprint !== fingerprint) throw new EffectIdConflict(effectId);
-			return { replay: projectEffect(existing) };
+		if (modelRequest) {
+			if (this.session.sessionId !== this.durableSessionId)
+				throw new Error("Session changed before model admission");
+			const previous = this.recorded(command, effectId, payload);
+			if (previous !== undefined) return { replay: previous };
 		}
+		await this.session.sessionManager.persistHeaderNow();
+		if (modelRequest && this.session.sessionId !== this.durableSessionId)
+			throw new Error("Session changed during model admission");
+		const recorded = this.recorded(command, effectId, payload);
+		if (recorded !== undefined) return { replay: recorded };
 		const now = new Date().toISOString();
 		const record: RpcEffectRecord = {
 			effectId,
+			...(modelRequest === undefined ? {} : { modelRequest }),
 			kind: command,
 			state: "accepted",
 			by,
 			acceptedAt: now,
 			updatedAt: now,
 			durableSessionId: this.durableSessionId,
-			fingerprint,
+			fingerprint: effectFingerprint(command, payload),
 		};
 		this.append(record);
 		return { record };
+	}
+
+	/**
+	 * What `begin` answers for an id this ledger already holds, without recording anything: the stored status for the
+	 * same semantic payload, `EffectIdConflict` for a different one, nothing for an id it has not seen.
+	 */
+	recorded(command: EffectCommandKind, effectId: string, payload: object): EffectStatus | undefined {
+		const existing = this.records.get(effectId);
+		if (existing === undefined) return undefined;
+		if (existing.fingerprint !== effectFingerprint(command, payload)) throw new EffectIdConflict(effectId);
+		return projectEffect(existing);
 	}
 
 	transition(

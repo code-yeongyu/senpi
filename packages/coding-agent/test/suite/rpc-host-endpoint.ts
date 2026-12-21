@@ -8,7 +8,7 @@ const recordSchema = z
 		command: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
 		success: z.boolean().optional(),
 		error: z.string().optional(),
-		message: z.string().optional(),
+		message: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
 		sessionId: z.string().optional(),
 		data: z
 			.object({

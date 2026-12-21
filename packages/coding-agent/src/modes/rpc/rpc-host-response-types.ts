@@ -3,6 +3,7 @@ import type { RpcSubscriptionLimitsEvent } from "./rpc-host-lifecycle-types.ts";
 import type { RpcProtocolInfo } from "./rpc-protocol-info-types.ts";
 import type { RpcSessionState } from "./rpc-session-state-types.ts";
 import type { SessionStatusRecord } from "./session-status.ts";
+import type { RpcSessionSpawnSnapshot } from "./session-spawn-inventory.ts";
 
 /**
  * Whether the machines a session depends on are reachable (C2, K7; senpi#5652). Only a headless host built with a
@@ -16,6 +17,12 @@ export interface RpcSessionPresence {
 	readonly waitingOn: readonly { readonly machine: string; readonly role: "owner" | "hand" }[];
 	readonly held: number;
 }
+
+/**
+ * Why `detach_connection` still counts a session for the detaching connection (senpi#3283): `turn_running` releases
+ * when the session's running turn settles, `host_draining` when the drain releases it.
+ */
+export type RpcDetachDeferredReason = "turn_running" | "host_draining";
 
 export type RpcHostCommandResponse =
 	| {
@@ -107,7 +114,10 @@ export type RpcHostCommandResponse =
 			 */
 			data: {
 				released: true;
+				/** The file of the session that was sealed. */
 				session_path: string;
+				/** The durable id of the session that was sealed (the id its `session_released` entry records). */
+				session_id: string;
 				attachments: number;
 				dropped: { deliveries: readonly string[]; user_messages: readonly string[] };
 			};
@@ -147,8 +157,9 @@ export type RpcHostCommandResponse =
 			/**
 			 * Sessions that still count this connection: releasing it would end a turn still running (it
 			 * releases when the turn settles), or the host is draining. Empty when every attachment is gone.
+			 * `deferredReasons` names why each of them still counts it.
 			 */
-			data: { deferred: string[] };
+			data: { deferred: string[]; deferredReasons: Record<string, RpcDetachDeferredReason> };
 	  }
 	| {
 			id?: string;
@@ -172,6 +183,8 @@ export type RpcHostCommandResponse =
 					durableSessionId?: string;
 					sessionPath?: string;
 					cwd: string;
+					worktree?: string;
+					branch?: string;
 					name?: string;
 					status: "opening" | "open" | "closing" | "closed";
 					/** Live client attachments; `0` is a retained session with no client attached. */
@@ -191,6 +204,13 @@ export type RpcHostCommandResponse =
 				 */
 				handover?: { pending: number; predecessor_draining: boolean };
 			};
+	  }
+	| {
+			id?: string;
+			type: "response";
+			command: "list_session_spawns";
+			success: true;
+			data: RpcSessionSpawnSnapshot;
 	  }
 	| {
 			id?: string;

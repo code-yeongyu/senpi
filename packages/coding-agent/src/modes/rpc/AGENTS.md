@@ -38,6 +38,7 @@ host-daemon-paths.ts, host-daemon-state.ts, host-daemon-registration.ts
                           Per-socket daemon directory, pointer pidfile, generations (I3)
 host-pointer-election.ts  An absent pointer goes back to the ONE proven live generation (link, never replace; senpi#1911)
 host-unit-placement.ts    A generation's supervisor in its own `systemd-run --user --scope` unit (Linux, senpi#7099); the unit/cgroup status reports
+host-system-path.ts       darwin: path_helper's /etc/paths + /etc/paths.d entries appended to the host's PATH once at startup (senpi#8027)
 host-launch-spec.ts       `--launch-spec` parse + trust proof; host-daemon-env.ts = env allowlist
 host-runner.ts            The `senpi host` requests -> { payload, exitCode }
 host-session-runner.ts    Short-lived attached clients for `senpi host session`; host-session-ref.ts resolves a
@@ -98,6 +99,7 @@ changes.md                Fork-specific RPC behavior record
 - Pending work is rejected on disconnect or child exit; preserve request/response correlation.
 - Child stderr is emitted and embedded raw; treat diagnostics as secret-bearing.
 - Documented lazy boundaries (the root rule allows inline `import()` only at documented ones): `host-reservations.ts` (`claim()`, on the takeover of an unprovable claim) and `host-generations.ts` (the prune of an ended generation's unproven claims) load `core/session-write-fence.ts` on first use, so the lifecycle supervisor, which imports both modules, keeps the fence module and its synchronous read out of its startup graph (`test/supervisor-import-graph.test.ts`).
+- `host-lifecycle-drain.ts` `replacerDowngrade` loads `host-public-owner.ts` (the socket client and the protocol-info ordinal parser) only once the supervisor has lost its public entry to a replacer, to read that replacer's engine before draining into it (senpi#7044); like `host-supersession.ts`'s `probeAnsweringInstance`, it keeps the socket client out of the supervisor's startup graph (`test/supervisor-import-graph.test.ts`). For the same budget, `host-lifecycle-launch.ts` `reportEngineAndExit` loads `core/engine-build-identity.ts` only for the report-only argv `--report-engine`, and `host-lifecycle-startup.ts` loads it for `adoptEndpoint` only when the retiring predecessor's owner token admitted one particular engine.
 - `host-lifecycle-launch.ts` `loadHostChildTrustHandOff` loads `engine-trust/adopted.ts`, then `engine-trust/hand-off.ts` only after an adoption (senpi#6312). A static import of the hand-off measured 179 supervisor modules (95 of them zod) instead of 79; a static import of `host-spawn-environment.ts` reaches the forbidden `@earendil-works/pi-ai` barrel through `host-daemon-env.ts`.
 - `host-lifecycle-launch.ts` loads `mcp-presenter-bootstrap.ts` only when fd 4 is supplied. A static import measured 67 modules (56 after allowed leaves, versus the unchanged ceiling of 55) in `test/supervisor-import-graph.test.ts`. Preserve this opt-in lazy boundary and its terminal catch: bootstrap loss must close only the presenter channel, never the shared supervisor or slot-3 lifetime channel.
 

@@ -53,13 +53,17 @@ type McpPromptRegistry = Pick<McpService, "getMcpPromptServers" | "onMcpRegistra
 export function createMcpPromptCommandSync(
 	service: McpPromptRegistry,
 	pi: CommandRegistrar,
-): { register(): void; dispose(): void } {
+): { register(): void; list(): ReadonlyMap<string, string>; dispose(): void } {
 	const current: LiveCatalog = () => service.getMcpPromptServers(pi);
 	const register = (): void => {
 		registerMcpPromptCommands(pi, current(), current);
 	};
+	const list = (): ReadonlyMap<string, string> => {
+		for (const server of current()) noteMcpListAccess(server.connection, ["prompts"]);
+		return registeredMcpPromptCommands(pi);
+	};
 	const dispose = service.onMcpRegistrationChanged(register);
-	return { register, dispose };
+	return { register, list, dispose };
 }
 
 export function registerMcpPromptCommands(
@@ -74,7 +78,6 @@ export function registerMcpPromptCommands(
 	}
 	const added: string[] = [];
 	for (const server of servers) {
-		noteMcpListAccess(server.connection, ["prompts"]);
 		for (const prompt of server.prompts) {
 			const commandName = `mcp:${server.server}:${prompt.name}`;
 			if (registered.has(commandName)) continue;
@@ -118,6 +121,7 @@ export function registerMcpPromptCommands(
 						}
 						const collected = await collectPromptArguments(liveDeclared, given, ctx);
 						if (collected === undefined) return;
+						await live.server.connection.admitRequest();
 						if (live.server.requestOrigin) {
 							await ensureMcpToolCallConnection(live.server.connection, live.server.ensureFresh);
 						}
@@ -146,10 +150,12 @@ function livePrompt(
 	prompt: PromptEntry,
 	current: LiveCatalog | undefined,
 ): { server: McpPromptServer; prompt: PromptEntry } | undefined {
-	if (current === undefined) return { server, prompt };
-	const liveServer = current().find((candidate) => candidate.server === server.server);
-	const liveEntry = liveServer?.prompts.find((candidate) => candidate.name === prompt.name);
-	return liveServer && liveEntry ? { server: liveServer, prompt: liveEntry } : undefined;
+	const liveServer =
+		current === undefined ? server : current().find((candidate) => candidate.server === server.server);
+	if (!liveServer) return undefined;
+	noteMcpListAccess(liveServer.connection, ["prompts"]);
+	const liveEntry = liveServer.prompts.find((candidate) => candidate.name === prompt.name);
+	return liveEntry ? { server: liveServer, prompt: liveEntry } : undefined;
 }
 
 /**

@@ -5,15 +5,19 @@ import { createAntmlInvokeRecoveryStreamParser } from "./protocols/antml/recover
 import { type RecoveryContentKind, RecoveryContentLifecycle } from "./recovery-content-lifecycle.ts";
 import { RecoveryAssistantMessageEventStream } from "./recovery-event-stream.ts";
 import { RecoveryNativeProjection } from "./recovery-native-projection.ts";
-import { type RecoveryStreamFailure, terminateRecoveryStreamForFailure } from "./recovery-stream-failure.ts";
+import {
+	type RecoveryFailureEvent,
+	type RecoveryStreamFailure,
+	terminateRecoveryStreamForFailure,
+} from "./recovery-stream-failure.ts";
 import { RecoveryStreamTerminal } from "./recovery-stream-terminal.ts";
 import { RecoveryTextProjection } from "./recovery-text-projection.ts";
 import { StreamMessageProjection } from "./stream-wrapper-shared.ts";
-import type { ToolCallFormat } from "./types.ts";
+import type { RecoveryProtocol } from "./types.ts";
 
 export interface InvokeRecoveryOptions {
 	createParser?: (tools: readonly Tool[]) => RecoveryStreamParser;
-	protocol?: ToolCallFormat;
+	protocol?: RecoveryProtocol;
 }
 
 export function wrapStreamWithInvokeRecovery(
@@ -21,7 +25,7 @@ export function wrapStreamWithInvokeRecovery(
 	tools: readonly Tool[],
 	options: InvokeRecoveryOptions | ((tools: readonly Tool[]) => RecoveryStreamParser) = {},
 ): AssistantMessageEventStream {
-	const outerStream = new RecoveryAssistantMessageEventStream();
+	const outerStream = new RecoveryAssistantMessageEventStream(innerStream);
 	const resolvedOptions = typeof options === "function" ? { createParser: options } : options;
 	const createParser = resolvedOptions.createParser ?? createAntmlInvokeRecoveryStreamParser;
 	const protocol = resolvedOptions.protocol ?? "antml";
@@ -35,13 +39,15 @@ export function wrapStreamWithInvokeRecovery(
 		const innerIterator = assistantEvents(innerStream, (progress) => {
 			if (!cancellationRequested) nativeProjection?.relayProgress(progress);
 		})[Symbol.asyncIterator]();
-		const innerEvents: AsyncIterable<AssistantMessageEvent> = { [Symbol.asyncIterator]: () => innerIterator };
+		const innerEvents: AsyncIterable<AssistantMessageEvent> = {
+			[Symbol.asyncIterator]: () => innerIterator,
+		};
 		const contentLifecycle = new RecoveryContentLifecycle();
 		const terminal = new RecoveryStreamTerminal(outerStream);
 
-		const finishText = (): void => {
+		const finishText = (normalStop = false): void => {
 			if (!textProjection) return;
-			sawToolCall = textProjection.finish() || sawToolCall;
+			sawToolCall = textProjection.finish(normalStop) || sawToolCall;
 			textProjection = null;
 		};
 
@@ -58,11 +64,29 @@ export function wrapStreamWithInvokeRecovery(
 			}
 		});
 
-		const terminateForFailure = (source: AssistantMessage, failure: RecoveryStreamFailure): void => {
+		const terminateForFailure = (
+			source: AssistantMessage,
+			failure: RecoveryStreamFailure,
+			event?: RecoveryFailureEvent,
+		): void => {
 			if (!projection || !outerStream.markSourceClosed()) return;
 			finishText();
-			terminateRecoveryStreamForFailure(outerStream, projection, { source, failure, protocol });
+			terminateRecoveryStreamForFailure(outerStream, projection, {
+				source,
+				failure,
+				protocol,
+				event,
+			});
 		};
+
+		// The refused event with the validator's state: a provider that breaks the sequential protocol (a block
+		// started while another is open, an index that does not grow) is diagnosed from the message, not guessed.
+		const refusedEvent = (type: string, source: AssistantMessage, index: number): RecoveryFailureEvent => ({
+			type,
+			index,
+			blocks: source.content.length,
+			...contentLifecycle.snapshot(),
+		});
 
 		const prepareContentEvent = (source: AssistantMessage, contentIndex: number): boolean => {
 			if (!projection || !nativeProjection) return false;
@@ -78,13 +102,14 @@ export function wrapStreamWithInvokeRecovery(
 		};
 
 		const canStart = (
+			eventType: string,
 			source: AssistantMessage,
 			contentIndex: number,
 			kind: RecoveryContentKind,
 			failure: RecoveryStreamFailure = "invalid_content_event_order",
 		): boolean => {
 			if (!Number.isSafeInteger(contentIndex) || contentIndex < 0 || contentIndex >= source.content.length) {
-				terminateForFailure(source, failure);
+				terminateForFailure(source, failure, refusedEvent(eventType, source, contentIndex));
 				return false;
 			}
 			const block = source.content[contentIndex];
@@ -93,27 +118,30 @@ export function wrapStreamWithInvokeRecovery(
 				(kind === "thinking" && block?.type === "thinking") ||
 				(kind === "toolCall" && block?.type === "toolCall");
 			if (blockMatches && contentLifecycle.canStart(contentIndex, kind)) return true;
-			terminateForFailure(source, failure);
+			terminateForFailure(source, failure, refusedEvent(eventType, source, contentIndex));
 			return false;
 		};
 
 		const isActive = (
+			eventType: string,
 			source: AssistantMessage,
 			contentIndex: number,
 			kind: RecoveryContentKind,
 			failure: RecoveryStreamFailure = "invalid_content_event_order",
 		): boolean => {
 			if (contentLifecycle.isActive(contentIndex, kind)) return true;
-			terminateForFailure(source, failure);
+			terminateForFailure(source, failure, refusedEvent(eventType, source, contentIndex));
 			return false;
 		};
 
-		const synchronizeTerminal = (source: AssistantMessage): boolean => {
-			projection ??= new StreamMessageProjection(outerStream, source, { preserveSourceMetadata: true });
+		const synchronizeTerminal = (source: AssistantMessage, normalStop = false): boolean => {
+			projection ??= new StreamMessageProjection(outerStream, source, {
+				preserveSourceMetadata: true,
+			});
 			nativeProjection ??= new RecoveryNativeProjection(outerStream, projection.message, protocol);
 			projection.sync(source);
 			nativeProjection.reserveVisibleIds(source);
-			finishText();
+			finishText(normalStop && !sawToolCall && !source.content.some((block) => block.type === "toolCall"));
 			if (nativeProjection.synchronizeRemaining(source)) return true;
 			terminateForFailure(source, "collision");
 			return false;
@@ -122,6 +150,12 @@ export function wrapStreamWithInvokeRecovery(
 		try {
 			for await (const event of innerEvents) {
 				if (cancellationRequested) continue;
+				// A text_end can still be followed by a native call, an error, or a length stop.
+				if (
+					textProjection?.pendingReplay &&
+					(event.type === "toolcall_start" || event.type === "thinking_start" || event.type === "text_start")
+				)
+					finishText();
 				switch (event.type) {
 					case "start":
 						projection = new StreamMessageProjection(outerStream, event.partial, {
@@ -132,7 +166,7 @@ export function wrapStreamWithInvokeRecovery(
 						outerStream.push({ type: "start", partial: projection.message });
 						break;
 					case "text_start": {
-						if (!canStart(event.partial, event.contentIndex, "text")) return;
+						if (!canStart(event.type, event.partial, event.contentIndex, "text")) return;
 						if (!prepareContentEvent(event.partial, event.contentIndex) || !projection || !nativeProjection)
 							return;
 						const nextText = new RecoveryTextProjection(tools, projection, nativeProjection, event.contentIndex, {
@@ -148,18 +182,19 @@ export function wrapStreamWithInvokeRecovery(
 						break;
 					}
 					case "text_delta":
-						if (!isActive(event.partial, event.contentIndex, "text")) return;
+						if (!isActive(event.type, event.partial, event.contentIndex, "text")) return;
 						if (!prepareContentEvent(event.partial, event.contentIndex) || !textProjection) return;
 						sawToolCall = textProjection.feed(event.delta) || sawToolCall;
 						break;
 					case "text_end":
-						if (!isActive(event.partial, event.contentIndex, "text")) return;
-						if (!prepareContentEvent(event.partial, event.contentIndex)) return;
-						finishText();
+						if (!isActive(event.type, event.partial, event.contentIndex, "text")) return;
+						if (!prepareContentEvent(event.partial, event.contentIndex) || !textProjection) return;
+						sawToolCall = textProjection.complete(event.content, event.partial) || sawToolCall;
+						if (!textProjection.pendingReplay) finishText();
 						contentLifecycle.end(event.contentIndex, "text");
 						break;
 					case "done":
-						if (!synchronizeTerminal(event.message) || !projection) return;
+						if (!synchronizeTerminal(event.message, event.reason === "stop") || !projection) return;
 						if (!outerStream.markSourceClosed()) return;
 						if (event.reason === "deferred") {
 							outerStream.push(event);
@@ -177,10 +212,13 @@ export function wrapStreamWithInvokeRecovery(
 						}
 						if (!synchronizeTerminal(event.error)) return;
 						if (!outerStream.markSourceClosed()) return;
-						terminal.sourceError(projection, event.error, sawToolCall, event.reason);
+						terminal.sourceError(projection, event.error, sawToolCall, event.reason, nativeProjection);
 						return;
 					case "toolcall_start": {
-						if (!canStart(event.partial, event.contentIndex, "toolCall", "invalid_native_event_order")) return;
+						if (
+							!canStart(event.type, event.partial, event.contentIndex, "toolCall", "invalid_native_event_order")
+						)
+							return;
 						if (!prepareContentEvent(event.partial, event.contentIndex) || !nativeProjection) return;
 						const native = nativeProjection;
 						const status = outerStream.relaying(event, () =>
@@ -194,11 +232,15 @@ export function wrapStreamWithInvokeRecovery(
 							return;
 						}
 						contentLifecycle.start(event.contentIndex, "toolCall");
+						terminal.nativeStart();
 						sawToolCall = true;
 						break;
 					}
 					case "toolcall_delta": {
-						if (!isActive(event.partial, event.contentIndex, "toolCall", "invalid_native_event_order")) return;
+						if (
+							!isActive(event.type, event.partial, event.contentIndex, "toolCall", "invalid_native_event_order")
+						)
+							return;
 						if (!prepareContentEvent(event.partial, event.contentIndex) || !nativeProjection) return;
 						const native = nativeProjection;
 						if (
@@ -212,7 +254,10 @@ export function wrapStreamWithInvokeRecovery(
 						break;
 					}
 					case "toolcall_end": {
-						if (!isActive(event.partial, event.contentIndex, "toolCall", "invalid_native_event_order")) return;
+						if (
+							!isActive(event.type, event.partial, event.contentIndex, "toolCall", "invalid_native_event_order")
+						)
+							return;
 						if (!prepareContentEvent(event.partial, event.contentIndex) || !nativeProjection) return;
 						const native = nativeProjection;
 						if (!outerStream.relaying(event, () => native.projectNativeEnd(event.contentIndex, event.toolCall))) {
@@ -224,7 +269,7 @@ export function wrapStreamWithInvokeRecovery(
 						break;
 					}
 					case "thinking_start": {
-						if (!canStart(event.partial, event.contentIndex, "thinking")) return;
+						if (!canStart(event.type, event.partial, event.contentIndex, "thinking")) return;
 						if (!prepareContentEvent(event.partial, event.contentIndex) || !projection || !nativeProjection)
 							return;
 						const thinking = projection;
@@ -239,7 +284,7 @@ export function wrapStreamWithInvokeRecovery(
 						break;
 					}
 					case "thinking_delta": {
-						if (!isActive(event.partial, event.contentIndex, "thinking")) return;
+						if (!isActive(event.type, event.partial, event.contentIndex, "thinking")) return;
 						if (!prepareContentEvent(event.partial, event.contentIndex) || !projection) return;
 						const thinking = projection;
 						outerStream.relaying(event, () =>
@@ -248,7 +293,7 @@ export function wrapStreamWithInvokeRecovery(
 						break;
 					}
 					case "thinking_end": {
-						if (!isActive(event.partial, event.contentIndex, "thinking")) return;
+						if (!isActive(event.type, event.partial, event.contentIndex, "thinking")) return;
 						if (!prepareContentEvent(event.partial, event.contentIndex) || !projection) return;
 						const thinking = projection;
 						outerStream.relaying(event, () =>
@@ -261,6 +306,12 @@ export function wrapStreamWithInvokeRecovery(
 			}
 
 			if (cancellationRequested || !outerStream.markSourceClosed()) return;
+			// SDK providers can return a result without publishing any events. Only
+			// that contract is transparent; a half-stream still fails on exhaustion.
+			if (!projection && innerStream.endResult !== undefined) {
+				outerStream.end(innerStream.endResult);
+				return;
+			}
 			finishText();
 			terminal.exhausted(projection);
 		} catch (error) {

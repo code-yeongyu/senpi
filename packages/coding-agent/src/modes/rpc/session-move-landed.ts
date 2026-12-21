@@ -12,6 +12,7 @@ import { MoveFencedError, type MoveLedger } from "../../core/session-move/move-l
 import type { MoveId } from "../../core/session-move/ownership.ts";
 import { normalizePath, resolvePath } from "../../utils/paths.ts";
 import type { StatusNamedFile } from "./session-move-request.ts";
+import type { MoveAnswer } from "../../core/session-move/move-ledger.ts";
 import type { RpcMoveLanded, RpcMoveRecord } from "./session-move-wire.ts";
 
 function wireLanded(landed: LandedFile | undefined): RpcMoveLanded | undefined {
@@ -50,6 +51,11 @@ export function statusFile(named: StatusNamedFile | undefined, agentDir: string)
 	}
 }
 
+/** A record's answer as a client hears it: a `failed` one says it is final (`RpcMoveFailed`). */
+export function wireAnswer(answer: MoveAnswer): RpcMoveRecord {
+	return answer.state === "failed" ? { ...answer, final: true } : answer;
+}
+
 /** The `status` answer: the receiver's record, and beside `accepted` where the move landed. */
 export async function statusAnswer(
 	ledger: MoveLedger,
@@ -57,7 +63,7 @@ export async function statusAnswer(
 	asked: StatusFile | undefined,
 ): Promise<RpcMoveRecord> {
 	const { answer, landed } = await answerMoveStatusAndLanding(ledger, moveId, asked);
-	return answer.state === "accepted" ? { ...answer, ...wireLanded(landed) } : answer;
+	return answer.state === "accepted" ? { ...answer, ...wireLanded(landed) } : wireAnswer(answer);
 }
 
 /**

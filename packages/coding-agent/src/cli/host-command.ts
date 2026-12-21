@@ -20,7 +20,6 @@
  * (`host-launch-spec.ts`). The environment the daemon is spawned with is an allowlist of NAMES
  * (`host-daemon-env.ts`), never this process's whole environment.
  */
-import { writeSync } from "node:fs";
 import { APP_NAME } from "../config.ts";
 import { type HostOperation, runHostOperation } from "../engine/host.ts";
 import {
@@ -31,7 +30,7 @@ import {
 	HOST_EXIT_USAGE,
 } from "../modes/rpc/host-runner.ts";
 import { type ParsedHostArgs, parseHostArgs } from "./host-command-args.ts";
-import { emit } from "./host-emit.ts";
+import { emit, writeStdoutSync } from "./host-emit.ts";
 
 export { parseHostArgs } from "./host-command-args.ts";
 
@@ -41,6 +40,7 @@ const USAGE = `usage: ${APP_NAME} host <ensure|status|stop|handoff|shard-path|gc
   status      [--include-workers] [--all] [--socket <path>]   (--all: every endpoint, ignores --socket)
   stop        [--drain [--instance <id>] [--wait-ms <n>] [--if-idle]] [--force] [--expected-generation <json>] [--socket <path>]
               (--if-idle requires --drain and --instance; busy or attached generations refuse)
+  stop --all  [--force] [--immediate] [--socket <path>]   (every live generation of the endpoint, each named)
   handoff     [--launch-spec <file>] [--socket <path>] [--allow-downgrade]
               [--when idle --operation <id> --if-instance <id> --if-generation <n> --target-build <sha256:...>]
               (--when idle: the running host hands over to THIS runtime at its next safe idle point)
@@ -73,7 +73,7 @@ export async function runHostCommand(args: readonly string[]): Promise<number> {
 	const payload = result.kind === "ok" ? result.value.payload : result.error.details?.payload;
 	const line = typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : {};
 	if (parsed.subcommand === "shard-path" && !parsed.json && result.kind === "ok")
-		writeSync(1, `${String(line.socket)}\n`);
+		writeStdoutSync(`${String(line.socket)}\n`);
 	else emit(line);
 	return exitCode(result);
 }
@@ -105,6 +105,7 @@ function hostOperation(parsed: ParsedHostArgs): HostOperation {
 				operation: "stop",
 				drain: parsed.drain,
 				...(parsed.ifIdle && { if_idle: true }),
+				...(parsed.all && { all: true }),
 				force: parsed.force,
 				immediate: parsed.immediate,
 				...(parsed.expectedGeneration !== undefined && { expected_generation: parsed.expectedGeneration }),

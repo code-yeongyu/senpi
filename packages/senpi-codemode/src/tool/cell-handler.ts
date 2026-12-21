@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type AgentToolResult, type ExtensionContext, kernelToolsStorage } from "@code-yeongyu/senpi";
+import type { BindingCell } from "../bridge/host-call-contract.ts";
 import type { KernelToHostMessage } from "../bridge/protocol.ts";
 import { RESERVED_SCHEMA_TOOL } from "../bridge/reserved.ts";
 import type { AgentExecuteTool } from "../bridges/agent-bridge.ts";
@@ -33,6 +34,7 @@ import type { EvalKernel, EvalStatusEvent, EvalToolDetails } from "./types.ts";
 export type { CellState } from "./cell-runtime.ts";
 
 export interface CellBridgeRuntime {
+	readonly bindingCell?: BindingCell;
 	readonly executeTool: AgentExecuteTool;
 	readonly listTools?: () => readonly EvalSchemaToolInfo[];
 	readonly settings: ResolvedCodemodeSettings;
@@ -73,6 +75,7 @@ export class CellHandler {
 		this.#resultBuilder = new CellResultBuilder({
 			state,
 			headBytes: settings.headBytes,
+			tailBytes: settings.tailBytes,
 			maxColumns: settings.maxColumns,
 			model: runtime.ctx.model,
 			...(runtime.artifactPath === undefined ? {} : { artifactPath: runtime.artifactPath }),
@@ -244,7 +247,7 @@ export class CellHandler {
 			const errorMessage = error instanceof Error ? error.message : String(error);
 			// A blocked call (a permission denial or another hook's veto) is not an argument problem.
 			const text =
-				code === "blocked"
+				code === "blocked" || code === "nested_tool_timeout"
 					? errorMessage
 					: appendSchemaHint(errorMessage, message.toolName, this.#toolParameters(message.toolName));
 			recordToolCall(this.#state.toolCalls, false, capture, undefined, text);

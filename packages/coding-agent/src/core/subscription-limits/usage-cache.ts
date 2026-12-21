@@ -6,11 +6,10 @@
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import type { UsageReading } from "./usage-endpoints.ts";
 import type { LimitWindow } from "./limit-windows.ts";
 
-export interface CachedReading {
-	readonly windows: readonly LimitWindow[];
-	readonly plan?: string;
+export interface CachedReading extends UsageReading {
 	readonly error?: string;
 	/** When the provider answered (or refused). */
 	readonly updatedAt: number;
@@ -19,6 +18,8 @@ export interface CachedReading {
 	/**
 	 * No answer yet: there was nothing to ask with (a claude CLI account on macOS, an expired token). It only
 	 * schedules the next look and is never handed to the limit store, so it cannot blank windows a turn recorded.
+	 * Same-version scope (senpi#5768): a sibling from before this field rewrites the file without it, and a newer
+	 * process then reads that placeholder as a real empty reading until the next poll replaces it.
 	 */
 	readonly pending?: true;
 }
@@ -154,6 +155,7 @@ function sanitize(value: unknown): UsageCacheFile {
 			nextAt,
 			...(plan === undefined ? {} : { plan }),
 			...(error === undefined ? {} : { error }),
+			...(reading?.codexPlanAllowed === true ? { codexPlanAllowed: true as const } : {}),
 			...(reading?.pending === true ? { pending: true as const } : {}),
 		};
 	}

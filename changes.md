@@ -1,5 +1,455 @@
 # changes — senpi-monorepo root
 
+## 2026-12-21 - Allow safe walks below the shared identity home (senpi#9375)
+
+### What changed
+
+- `packages/machine-ops/src/files/identity-access.ts`: `identityDirectories()`
+  returns only dedicated identity state directories; the shared `$HOME/.omo`
+  parent of the device identity is no longer one of them.
+- `packages/machine-ops/src/files/identity-walk.ts`: dedicated directories stay
+  refused as whole subtrees; identity files and recognized variants below the
+  shared `$HOME/.omo` parent are pruned instead. Both sets are expanded into
+  their canonical and Linux bind-mount aliases (`identityWalkWithMounts`), a
+  walk rooted at an identity file is refused, and the walk returns the
+  protected `files` alongside `dirs`.
+- `packages/coding-agent/src/core/tools/grep/select-engine.ts`: native grep
+  prunes the protected identity files as well as the dedicated directories, so
+  a walk of `$HOME` or `$HOME/.omo` no longer aborts on
+  `.omo/device-identity.json`.
+- `packages/machine-ops/test/identity-boundary.test.ts`,
+  `packages/machine-ops/test/conformance/files.ts`,
+  `packages/coding-agent/test/grep/identity-access.test.ts`: cover walks of
+  `$HOME`, `$HOME/.omo` and `$HOME/.omo/memory/...` in machine-ops and both
+  grep engines, bind-mount aliases, a protected file root, symlink aliases and
+  hard links.
+
+### Why
+
+- The identity file's parent directory was treated as one wholly protected
+  subtree, so safe memory worktrees under `$HOME/.omo` (including a bind mount
+  of one, as a sandbox lays them out) were rejected before list, glob/find or
+  grep could inspect them. Identity files, rotations, symlinks and hard links
+  remain denied by the existing access checks.
+
+### Why an extension could not handle it
+
+- Directory traversal policy is enforced by the engine-free machine-ops layer
+  and the built-in grep engine selection before built-in tools or extensions
+  receive filesystem results.
+
+### Expected merge conflict zones
+
+- LOW: `identityWalk` root classification, the native grep exclusion list and
+  identity-boundary regression cases.
+
+## 2026-12-21 - Vitest source resolution covers the legacy-provider-ids pi-ai subpath (senpi#9150)
+
+### What changed
+
+- `vitest.base.ts`: add `aiLegacyProviderIds` (source `./packages/ai/src/legacy-provider-ids.ts`) and an exact `@earendil-works/pi-ai/legacy-provider-ids` alias beside the existing `compat`, `oauth` and `utils/*`/`api/*`/`providers/*`/`auth/*` source aliases.
+
+### Why
+
+- Vitest suites that load `@code-yeongyu/senpi` from source (`packages/senpi-codemode`'s Eval kernel WebView tests) run without a built `packages/ai/dist`. The new top-level subpath had no Vite alias there, so the import failed with ERR_MODULE_NOT_FOUND even though unbuilt-dist Bun resolves it through `tsconfig.json` paths and built `dist/cli/help-fast-path.js` resolves it through the package export.
+
+### Why an extension could not handle it
+
+- Vitest's source alias table is repository test infrastructure, not something an extension can extend.
+
+### Expected merge conflict zones
+
+- LOW: `aiLegacyProviderIds` and its alias entry in `vitest.base.ts`.
+
+## 2026-12-21 - Add append-only structured compaction chunks (senpi#9268)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/` and `packages/agent/src/harness/compaction/`: append-only six-slot chunk logs, code-only rollups, cap enforcement, validation retry and opaque fallback.
+- `spec/compaction/`: tla-ts data/control-plane models, seeded mutants, reachability witnesses and generated evidence (27 checks).
+- `packages/evals/evals/append-only-compaction.eval.ts`: deterministic six-segment rewrite-versus-append-only faux benchmark wired through `evalHarnessTable(...)`.
+- `package.json`, `package-lock.json`, `bun.lock` and `.npmrc`: pin the `tla` model-checking dependency, keep npm installs lockfile-complete, and allow the newly published pinned release through the repository age gate.
+- `tsconfig.json`: map the shared append-only chunk core so tla-ts models and runtime use the same source module.
+
+### Why
+
+- Prevent repeated model rewrites from changing prior summaries while preserving a bounded, auditable context summary.
+
+### Why an extension could not handle it
+
+- Chunk persistence, cut-point mechanics and cap enforcement run in core compaction before extension hooks receive the prepared context.
+
+### Expected merge conflict zones
+
+- MEDIUM: compaction preparation/execution and settings propagation in both runtime surfaces.
+
+## 2026-12-21 - Guarantee detached child cleanup when PTY shell stop rejects (senpi#9322)
+
+### What changed
+
+- `packages/pty/src/registry.ts`: wrapped shell stop/force-kill in `try/finally` inside `stopEntry` so `cleanupDetachedChildren` and `stopLeftover` always run even on rejection.
+- `specs/tla/pty-registry-lifecycle.tla.ts`: added `detachedCleaned` state, `stopFailFirst` transition, and `noRemoveBeforeDetachedCleanup` invariant.
+
+### Why
+
+- If `stopTerminalSession` or `forceKillEntry` rejected, detached process groups were skipped before entry removal.
+
+### Why an extension could not handle it
+
+- `SessionRegistry.stopEntry` owns the teardown cleanup ordering.
+
+### Expected merge conflict zones
+
+- LOW: `stopEntry` in `packages/pty/src/registry.ts`.
+
+## 2026-12-21 - Make PTY registry lifecycle concurrency safe (senpi#9307)
+
+### What changed
+
+- `packages/pty/src/registry.ts`: reserve capacity synchronously across concurrent creates and isolate teardown failures so every sibling reaches force-kill and removal.
+
+### Why
+
+- Concurrent session factories could exceed `maxSessions`, and one detached-child permission error could abort teardown before sibling cleanup.
+
+### Why an extension could not handle it
+
+- `SessionRegistry` owns PTY admission, stop escalation and entry removal.
+
+### Expected merge conflict zones
+
+- LOW: PTY registry lifecycle methods and their focused regression tests.
+
+## 2026-12-21 - Record bundled shell conformance limitations (senpi#9095)
+
+### What changed
+
+- `native/shell/README.md` documents the intentional absence of `nohup` and `setsid` and links upstream issue #23715.
+
+### Why
+
+- The conformance gate must record every settled artifact difference and its follow-up.
+
+### Why an extension could not handle it
+
+- This is release documentation for native shell artifacts and cannot be supplied by an extension.
+
+### Expected merge conflict zones
+
+- LOW: the native shell README.
+
+## 2026-12-20 - Compile the Windows timeout job configuration (senpi#9246)
+
+### What changed
+
+- `native/shell/overlay/senpi-timeout/main.rs` names the source pointer type before casting to the Win32 void pointer. `native/shell/pin.json` records the new overlay digest.
+
+### Why
+
+- Rust could not infer the pointee in `SetInformationJobObject` on either Windows architecture, blocking both shell artifacts.
+
+### Why an extension could not handle it
+
+- The native helper must compile before packaging or extension loading.
+
+### Expected merge conflict zones
+
+- LOW: the timeout job configuration and the overlay digest shared by native shell edits.
+
+## 2026-12-20 - TypeScript 7.1 toolchain refresh (senpi#9189)
+
+### What changed
+
+- `package.json`: upgraded the stable TypeScript compiler from 7.0.2 to 7.1.2, refreshed `oxc-parser` to 0.163.0 and kept `knip` at the latest age-eligible 6.56.2; retained the verified latest `@typescript/native` alias target `@typescript/native-preview@7.0.0-dev.20260707.2`.
+
+### Why
+
+- Keep the root compiler and static-analysis toolchain on the latest TypeScript 7.1-compatible releases while preserving the native-preview bin alias required by the repository's tsgo checks.
+
+### Why an extension could not handle it
+
+- Package-manager resolution and compiler selection happen before extensions load.
+
+### Expected merge conflict zones
+
+- HIGH: root `package.json` development dependency pins and generated lockfiles.
+
+## 2026-12-20 - Document native shell builds and render crate licenses (senpi#9172)
+
+### What changed
+
+- `native/shell/README.md` describes the Windows build path. `native/shell/notices.hbs` renders crate names, versions and license texts.
+
+### Why
+
+- Each shell artifact needs its own auditable notices alongside the executable manifest.
+
+### Why an extension could not handle it
+
+- The native build consumes the template before the shell is installed.
+
+### Expected merge conflict zones
+
+- LOW: the shell documentation and template.
+
+## 2026-12-20 - Model Windows shell selection and release gates (senpi#9106)
+
+### What changed
+
+- `specs/tla/shell-resolve.tla.ts` compares current and proposed shell choices for four callers.
+- `specs/tla/shell-pin-chain.tla.ts` checks that both Windows builds match the pinned commit and pass conformance before release.
+- `specs/tla/manifest.json` maps each model to the files that trigger its review checks.
+
+### Why
+
+- A fallback must preserve working shell choices, and a moved tag must not change what ships.
+
+### Why an extension could not handle it
+
+- Review CI selects models from the repository manifest without loading extensions.
+
+### Expected merge conflict zones
+
+- LOW: other entries appended to `specs/tla/manifest.json`.
+
+## 2026-12-19 - Restore offline binary builds (senpi#9023)
+
+### What changed
+
+- `package.json` validates the bundled model data before running the workspace build for `build:offline`.
+
+### Why
+
+- The release script's `--offline-model-data` path stopped at a missing root script before compiling the executable.
+
+### Why an extension could not handle it
+
+- The release build runs before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: root build scripts in `package.json`.
+
+## 2026-12-19 - Build, lint and release with Bun 1.5.0 (senpi#9022)
+
+### What changed
+
+- `.oxlintrc.json`, `package.json`: run lint through the Bun toolchain, keep the custom rules and require Bun 1.5.x to regenerate the lock.
+
+### Why
+
+- The CI and release toolchains should use the same runtime and lint rules as local development, without a second linter installation.
+
+### Why an extension could not handle it
+
+- These checks run before any extension loads.
+
+### Expected merge conflict zones
+
+- Concurrent workflow pin or lint configuration updates.
+
+## 2026-12-19 - Align workspace pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `pnpm-workspace.yaml`: remove obsolete release age exemptions for Biome.
+- `knip.jsonc`: check the conformance archive script’s exports explicitly.
+- `package.json`: refresh development tools and align compatible dependency overrides.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `package.json`.
+
+## 2026-12-18 - Check the static Jiti loader used for package staging (senpi#8977)
+
+### What changed
+
+- `knip.jsonc` removes the obsolete file exclusion for `jiti-static-loader.ts`.
+
+### Why
+
+- The packer now imports the previously unused workspace entry for the pinned compiler.
+
+### Why an extension could not handle it
+
+- The workspace owns the static analysis configuration.
+
+### Expected merge conflict zones
+
+- Knip exclusions for the coding-agent workspace.
+
+## 2026-12-14 - Keep the npm and Bun toolchain resolutions aligned (senpi#8674)
+
+### What changed
+
+- `package.json` pins shell-quote 1.11.0, cross-spawn 6.0.8 for execa, Vite 8.2.4 and Zod 4.6.7 for the sandbox runtime. `bun.lock` and `package-lock.json` resolve proxy-addr 2.0.8 and source-map-js 1.3.0.
+
+### Why
+
+- Both package managers must install the patched releases. The existing MCP and source map consumers already allow the new resolutions.
+
+### Why an extension could not handle it
+
+- Extensions cannot select the dependencies that install the workspace.
+
+### Expected merge conflict zones
+
+- LOW: pins and overrides in `package.json`; regenerate both locks after concurrent changes.
+
+## 2026-12-15 - Automount trigger checks skip paths outside autofs mounts and re-read only a stale view (senpi#8710)
+
+### What changed
+
+- `packages/machine-ops/src/files/automount-trigger.ts`: `unmountedAutomount` returns early when no autofs entry of the mount view contains the path, before it looks for the path's deepest owner among all mounts. The lookup also reports whether its view is `stale()`, and `automountTriggerPathSync` starts a background re-read only then, where it started an asynchronous lookup of the root on every call. `automountTriggerPathSync` takes an optional `answers` map (`AutomountTriggerAnswers`) in which a caller keeps answers per view and absolute path.
+
+### Why
+
+- The host thread's synchronous probes check every path component against the mount table, and a permission decision checks the same paths in every round. Outside an autofs mount no owner can be an autofs trigger, so the answer is unchanged, and a fresh view needs no re-read.
+
+### Why an extension could not handle it
+
+- The check is part of the shared machine-ops file layer that the agent's synchronous path probes call.
+
+### Expected merge conflict zones
+
+- LOW: the top of `unmountedAutomount`; `createAutomountTriggerLookup` and the new `triggerLookup`; the `ActiveTriggers` fields and `automountTriggerPathSync`.
+
+## 2026-12-14 - Refresh native crate pins (senpi#7161)
+
+### What changed
+
+- `Cargo.toml`: update the N-API build stack, ignore, globset and regex-syntax. `Cargo.lock` records their resolved versions.
+
+### Why
+
+- Build the native workspace with the updated, exact crate versions without moving JavaScript dependencies.
+
+### Why an extension could not handle it
+
+- Cargo resolves these dependencies before compilation.
+
+### Expected merge conflict zones
+
+- The workspace dependency table and its lockfile.
+
+## 2026-12-10 - The protobufjs override moves to 7.6.6 (senpi#8492)
+
+### What changed
+
+- `package.json`: the `protobufjs` override moves from 7.6.5 to 7.6.6. `package-lock.json` and `bun.lock` change only the protobufjs entry.
+
+### Why
+
+- protobufjs 7.6.5 is affected by GHSA-vr58-973w-rrxh and GHSA-85hq-9rm8-3w8q, published 2026-12-09, which turned the scheduled npm audit on `main` red (senpi#8491). 7.6.6 is the patched release, so no audit exception is needed.
+
+### Why an extension could not handle it
+
+- Dependency overrides and lockfiles are not extension surfaces.
+
+### Expected merge conflict zones
+
+- LOW: the `protobufjs` line in the root `overrides` block and its lockfile entries.
+
+## 2026-12-07 - EQ record guard counts a failed golden once and takes --leave-unrecorded rest (senpi#8235)
+
+### What changed
+
+- `.agents/skills/senpi-qa/scripts/lib/equivalence-deferred.mjs`: `summarizeRun` counts a golden left unrecorded because its own case failed as that one failure, and fails a run in which no selected case executed. `unrecordedGoldens` honours `LEAVE_UNSELECTED` (`--leave-unrecorded rest`), leaving every golden the run did not select.
+- `.agents/skills/senpi-qa/scripts/scenarios/fused-equivalence-qa.mjs`: the header documents `--leave-unrecorded rest`.
+
+### Why
+
+- The record-guard review found a double count in the summary line, a run with every case deferred or skipped passing, and a single-case re-record having to list every other golden (#5215).
+
+### Why an extension could not handle it
+
+- The fused-equivalence QA harness is repository tooling, not runtime behavior.
+
+### Expected merge conflict zones
+
+- LOW: `unrecordedGoldens` and `summarizeRun` in `equivalence-deferred.mjs`.
+
+## 2026-12-06 - Patch ws and node-forge overrides (senpi#8210)
+
+### What changed
+
+- `package.json`: pin the `ws` override to 8.23.1 and both scoped `node-forge` overrides to 1.4.4. Regenerate `package-lock.json`, `bun.lock`, and the coding-agent installer lock.
+
+### Why
+
+- `package.json`: the previous pins were affected by GHSA-37g9-w4hg-h9qr and GHSA-w73w-hhm4-q25p (senpi#8209). Both dependencies have published patches, so no audit exception is needed.
+
+### Why an extension could not handle it
+
+- `package.json`: the root manifest controls dependency resolution before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `package.json` `overrides`; regenerate the lockfiles after resolving any conflict.
+
+## 2026-12-01 - execa's cross-spawn copy moves past GHSA-ghv9-86vm-4v8m (senpi#7948)
+
+### What changed
+
+- `package.json` `overrides`: new scoped entry `execa > cross-spawn` 6.0.7. The lockfiles (`package-lock.json`, `bun.lock`) are regenerated to match.
+
+### Why
+
+- GHSA-ghv9-86vm-4v8m (critical): cross-spawn <6.0.7 and >=7.0.0 <7.1.0 allow command injection on Windows when spawning batch files. The dev-only `shelljs -> execa@1.0.0` chain requires `cross-spawn ^6.0.0` and resolved 6.0.6; no execa 1.x release moves it, so the override pins the patched 6.x release inside the range execa declares.
+
+### Why an extension could not handle it
+
+- Dependency resolution for the monorepo is set by the root manifest.
+
+### Expected merge conflict zones
+
+- LOW: the `execa` block in the root `overrides`; the lockfiles regenerate on any conflict.
+
+## 2026-12-06 - ws and node-forge overrides move to their patched releases (senpi#8209)
+
+### What changed
+
+- `package.json` `overrides`: `ws` 8.21.3 -> 8.23.1, and the scoped `node-forge` pins under `@anthropic-ai/sandbox-runtime` and `@earendil-works/gondolin` 1.4.3 -> 1.4.4. `package-lock.json`, `bun.lock` and `packages/coding-agent/install-lock/package-lock.json` are regenerated to match; only the `ws` and `node-forge` entries change.
+
+### Why
+
+- GHSA-37g9-w4hg-h9qr (high) covers ws `>=8.0.0 <8.23.0`, and the root override held the copy that `openai` and `@google/genai` resolve (`^8.18.0`) at 8.21.3. GHSA-w73w-hhm4-q25p covers node-forge `<=1.4.3`; it failed `scripts/npm-audit-gate.mjs` through the `@anthropic-ai/sandbox-runtime` finding, where only the zod advisory is excepted. Both have published fixes inside their dependents' ranges, so no audit exception is added.
+
+### Why an extension could not handle it
+
+- Dependency resolution for the monorepo is set by the root manifest.
+
+### Expected merge conflict zones
+
+- LOW: the `ws` line and the two `node-forge` lines in the root `overrides`; the lockfiles regenerate on any conflict.
+
+## 2026-11-22 - The root type check refuses an older Bun instead of recursing (senpi#4783)
+
+### What changed
+
+- `package.json`: the `check` script type-checks through `node scripts/bun-check.mjs` instead of bare `bun check --no-script`.
+- `scripts/bun-builtin.mjs`: one Bun >= 1.4.4 probe and runner for the `bun fmt` and `bun check` builtins; `scripts/bun-fmt.mjs` and the new `scripts/bun-check.mjs` wrap it.
+
+### Why
+
+- A Bun older than 1.4.4 resolves `bun check` to the package's own `check` script, which re-enters itself forever.
+
+### Why an extension could not handle it
+
+- Root package scripts and repository tooling are outside the extension surface.
+
+### Expected merge conflict zones
+
+- LOW: the root `check` script in `package.json`.
+
 ## 2026-12-01 - CI blocks a direct PostHog sink (senpi#7932)
 
 ### What changed

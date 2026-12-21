@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { constants } from "node:fs";
+import { mkdir, open, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { opErrorCode } from "../../src/errors.ts";
 import type { OpName } from "../../src/types.ts";
@@ -59,6 +61,34 @@ export function defineFileCases(runner: ConformanceRunner, target: ConformanceTa
 				await rejectsWith(ops.files.read({ path: "big.bin" }, ctx()), "limit_exceeded");
 			}),
 		);
+		if (process.platform !== "win32") {
+			// senpi#6736: the OS can hold an open instead of answering it (a privacy prompt, a stalled mount). A FIFO with no
+			// writer holds a real open(2) the same way; the call must end when it is aborted, not when the open returns.
+			it(
+				"a read whose open the filesystem has not answered rejects as aborted when its call aborts",
+				withFixture(target, async ({ ops, ctx, root }) => {
+					const fifo = join(root, "held.fifo");
+					execFileSync("mkfifo", [fifo]);
+					const controller = new AbortController();
+					// The effect starts as soon as beforeOp allows, so this abort lands while the open is in flight.
+					const beforeOp = async () => {
+						setImmediate(() => controller.abort());
+						return { allow: true as const };
+					};
+					const read = ops.files.read(
+						{ path: "held.fifo" },
+						ctx({ signal: controller.signal, policy: { beforeOp } }),
+					);
+					try {
+						await within(rejectsWith(read, "aborted"), 10_000, "the aborted read to settle");
+					} finally {
+						// Answer the held open so its pool thread returns: a writer end opens at once while a reader waits.
+						await (await open(fifo, constants.O_WRONLY | constants.O_NONBLOCK)).close();
+						await read.catch(() => undefined);
+					}
+				}),
+			);
+		}
 	});
 
 	describe("files.write", () => {
@@ -177,6 +207,47 @@ export function defineFileCases(runner: ConformanceRunner, target: ConformanceTa
 	});
 
 	describe("files.glob", () => {
+		if (target.inProcess) {
+			it(
+				"walks ordinary descendants below the shared identity home",
+				withFixture(target, async ({ ops, ctx, root }) => {
+					const previousHome = process.env.HOME;
+					const identityHome = join(root, ".omo");
+					const memoryRepo = join(identityHome, "memory", "agents", "a", "repo");
+					const note = join(memoryRepo, "notes.md");
+					await mkdir(memoryRepo, { recursive: true });
+					await writeFile(join(identityHome, "device-identity.json"), "synthetic-identity\n");
+					await writeFile(note, "ordinary-memory-note\n");
+					process.env.HOME = root;
+					try {
+						const listing = await ops.files.list({ path: memoryRepo }, ctx());
+						assert.deepEqual(
+							listing.entries.map((entry) => entry.name),
+							["notes.md"],
+						);
+						const glob = await ops.files.glob({ cwd: memoryRepo, pattern: "*" }, ctx());
+						assert.deepEqual(
+							glob.entries.map((entry) => entry.path),
+							[note],
+						);
+						const grep = await ops.files.grep({ path: memoryRepo, pattern: "ordinary-memory-note" }, ctx());
+						assert.deepEqual(
+							grep.matches.map((match) => match.path),
+							[note],
+						);
+						await writeFile(join(identityHome, "device-identity.json.rotated.1"), "ordinary-memory-note\n");
+						const shared = await ops.files.grep({ path: identityHome, pattern: "ordinary-memory-note" }, ctx());
+						assert.deepEqual(
+							shared.matches.map((match) => match.path),
+							[note],
+						);
+					} finally {
+						if (previousHome === undefined) delete process.env.HOME;
+						else process.env.HOME = previousHome;
+					}
+				}),
+			);
+		}
 		it(
 			"inside root finds matching files",
 			withFixture(target, async ({ ops, ctx, root }) => {
@@ -194,6 +265,17 @@ export function defineFileCases(runner: ConformanceRunner, target: ConformanceTa
 				assert.deepEqual(
 					result.entries.map((entry) => entry.path),
 					[join(root, "dir", "a.ts")],
+				);
+			}),
+		);
+		it(
+			"with no scope root, an absolute pattern outside cwd walks from its fixed base and finds its files",
+			withFixture(target, async ({ ops, ctx, root, outside }) => {
+				const unrooted = { ...ctx(), scope: { id: "conformance-unrooted" } } as ReturnType<typeof ctx>;
+				const result = await ops.files.glob({ pattern: join(outside, "*.txt"), cwd: root }, unrooted);
+				assert.deepEqual(
+					result.entries.map((entry) => entry.path),
+					[join(outside, "secret.txt")],
 				);
 			}),
 		);

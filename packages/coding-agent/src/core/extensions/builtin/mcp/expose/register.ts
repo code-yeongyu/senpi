@@ -86,7 +86,7 @@ export function buildMcpToolDefinitions(entries: readonly McpToolCatalogEntry[],
 	return mapMcpCatalogNames(entries, warn).map(({ entry, name }) => createMcpToolDefinition(entry, name));
 }
 
-function createMcpToolDefinition(entry: McpToolCatalogEntry, name: string): McpToolDefinition {
+export function createMcpToolDefinition(entry: McpToolCatalogEntry, name: string): McpToolDefinition {
 	const converted = convertJsonSchemaToTypeBox(entry.schema, entry.modern, (error) =>
 		entry.connection.reportSkippedTool(entry.tool, error),
 	);

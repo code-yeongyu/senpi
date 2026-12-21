@@ -156,7 +156,24 @@ export function toToolDeclaration(tool: Tool): Tool {
  * is exact. This avoids a deep-equal dependency in a browser-safe package.
  */
 export function declarationsEqual(left: Tool, right: Tool): boolean {
-	return JSON.stringify(toToolDeclaration(left)) === JSON.stringify(toToolDeclaration(right));
+	return toolDeclarationFingerprint(left) === toolDeclarationFingerprint(right);
+}
+
+/**
+ * Serialize only the model-visible declaration fields.
+ *
+ * JSON.stringify already applies the same symbol/undefined omission semantics as the
+ * JSON round-trip in {@link toToolDeclaration}; avoiding the intermediate parse means
+ * reconciliation does one serialization per distinct tool instead of serializing the
+ * normalized clone a second time.
+ */
+function toolDeclarationFingerprint(tool: Tool): string {
+	return JSON.stringify({
+		name: tool.name,
+		description: tool.description,
+		parameters: tool.parameters,
+		...(tool.constrainedSampling === undefined ? {} : { constrainedSampling: tool.constrainedSampling }),
+	});
 }
 
 export interface ToolStateChanges {
@@ -168,17 +185,29 @@ export interface ToolStateChanges {
 export function getToolStateChanges(previous: readonly Tool[], current: readonly Tool[]): ToolStateChanges {
 	const previousTools = new Map(previous.map((tool) => [tool.name, tool]));
 	const currentTools = new Map(current.map((tool) => [tool.name, tool]));
+	// A reconciliation checkpoint commonly compares the same declaration object in both
+	// directions. Keep the normalized wire fingerprint local to this checkpoint so we
+	// avoid repeating the JSON round-trip without retaining mutable tool state across turns.
+	const fingerprints = new WeakMap<object, string>();
+	const fingerprint = (tool: Tool): string => {
+		const cached = fingerprints.get(tool);
+		if (cached !== undefined) return cached;
+		const value = toolDeclarationFingerprint(tool);
+		fingerprints.set(tool, value);
+		return value;
+	};
+	const equal = (left: Tool, right: Tool): boolean => fingerprint(left) === fingerprint(right);
 	return {
 		toolsAdded: current
 			.filter((tool) => {
 				const previousTool = previousTools.get(tool.name);
-				return previousTool === undefined || !declarationsEqual(previousTool, tool);
+				return previousTool === undefined || !equal(previousTool, tool);
 			})
 			.map(toToolDeclaration),
 		toolsRemoved: previous
 			.filter((tool) => {
 				const currentTool = currentTools.get(tool.name);
-				return currentTool === undefined || !declarationsEqual(tool, currentTool);
+				return currentTool === undefined || !equal(tool, currentTool);
 			})
 			.map((tool) => ({ name: tool.name })),
 	};

@@ -87,28 +87,41 @@ export function usageLimitScope(
 	return MODEL_SCOPE_PATTERN.test(errorMessage) ? "model" : "account";
 }
 
-/** Project advice without mutating the diagnostic-bearing engine message. */
+interface LimitContext {
+	limitScope(message: AssistantMessage): UsageLimitScope | undefined;
+}
+
+// Replay has no live fallback chain. Keep both callbacks unary: Array.map supplies an index, not a controller.
 export function describeUsageLimitMessage(message: AssistantMessage): AssistantMessage {
-	const scope = usageLimitScope(message);
-	if (!scope || (message.errorCause?.type === "usage_limit" && message.errorCause.scope === scope)) return message;
+	return describeScopedMessage(message, undefined);
+}
+
+export function describeUsageLimitEntry(entry: SessionEntry): SessionEntry {
+	return describeScopedEntry(entry, undefined);
+}
+
+/** Project advice without mutating the diagnostic-bearing engine message. */
+export function describeScopedMessage(message: AssistantMessage, context: LimitContext | undefined): AssistantMessage {
+	// The structured scope wins, but a raw account-looking response still needs safe advice (#9065).
+	if (message.errorCause?.type === "usage_limit" && usageLimitScope(message.errorMessage) !== "account")
+		return message;
+	const scope = context ? context.limitScope(message) : usageLimitScope(message);
+	if (!scope) return message;
+	const projected = { ...message, errorCause: { type: "usage_limit", scope } as const };
+	if (scope === "model" && usageLimitScope(message.errorMessage) === "model") return projected;
+	const model = `${message.provider}/${message.model}`;
 	return {
-		...message,
-		errorCause: { type: "usage_limit", scope },
-		...(scope === "account"
-			? {
-					errorMessage: describeProviderFailureForUser(message.errorMessage, {
-						model: `${message.provider}/${message.model}`,
-						usageLimit: scope,
-					}),
-				}
-			: {}),
+		...projected,
+		errorMessage:
+			describeProviderFailureForUser(message.errorMessage, { model, usageLimit: scope }) ??
+			usageLimitCause(model, scope),
 	};
 }
 
 /** Project an assistant entry without mutating its persisted identity or payload. */
-export function describeUsageLimitEntry(entry: SessionEntry): SessionEntry {
+export function describeScopedEntry(entry: SessionEntry, context: LimitContext | undefined): SessionEntry {
 	if (entry.type !== "message" || entry.message.role !== "assistant") return entry;
-	const message = describeUsageLimitMessage(entry.message);
+	const message = describeScopedMessage(entry.message, context);
 	return message === entry.message ? entry : { ...entry, message };
 }
 

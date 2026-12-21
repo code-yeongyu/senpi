@@ -1,5 +1,124 @@
 # todotools Fork Tracker
 
+## 2026-12-21 - Compact todo schema, description and receipts, and hook-safe receipt projection (senpi#9355)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/todotools/tools/todo.ts`: `TODO_PARAMS_SCHEMA` declares no required field, uses `StringEnum` for `op`, accepts `string | string[]` for `task`, makes `phase` optional inside `list` entries, and keeps one short description per field at most (247 -> 143 tokens, o200k_base). `promptSnippet` is one line and `fullPromptGuidelines` is removed, since the description owns the rules. `computeTouchedPhases` handles array `task`.
+- `packages/coding-agent/src/core/extensions/builtin/todotools/prompt.ts` and `first-turn.ts`: `TODO_TOOL_DESCRIPTION` teaches three call forms (plan, bare/array `done`, `append`) and five behavior rules and is their one home (577 -> 313 tokens). `TASK_MANAGEMENT_SECTION` and `FULL_TASK_MANAGEMENT_SECTION` point at the tool instead of restating it, and `FIRST_TURN_REMINDER` keeps only the trigger: a question answered without changing anything gets no todo. Every request drops from 978 to 530 todo tokens.
+- `packages/coding-agent/src/core/extensions/builtin/todotools/todo-format.ts` and `packages/coding-agent/src/core/todo-model-result.ts`: routine mutating receipts emit 3 compact lines (`NOW`, `NEXT`, progress) and carry `Ask:` only at handoff moments (`list-created`, `phase-closed`, `all-closed`), `view`, and errors. `projectTodoResult` preserves trailing content blocks or suffixes appended by hooks (such as `goal`'s `<system-reminder>`) while keeping full-replacement precedence.
+- `packages/coding-agent/src/core/extensions/builtin/todotools/todo-call-targets.ts`, `specs/tla/todo-call-resolve.tla.ts`, `scripts/check-tla-mutations.mjs`: array `task` is canonical and carries no guess note; a new mutation proves the canonical branch emits none.
+
+### Why
+
+- After #9361 unified `todo` call resolution, the advertised schema, description, and receipts still taught the strict call shape and spent 448 extra todo tokens on every request (978 vs 530, o200k_base) plus ~50%+ extra tokens per routine receipt; additionally, `projectTodoResult` skipped projection whenever `goal` appended a second `<system-reminder>` block to `init`/`append`.
+
+### Why an extension could not handle it
+
+- Parameter schema, built-in description, first-turn reminder, receipt formatter, and `projectTodoResult` live in `todotools` and `coding-agent/src/core/`.
+
+### Expected merge conflict zones
+
+- LOW: `todotools/{tools/todo,prompt,first-turn,todo-format,todo-call-targets}.ts`, `todo-model-result.ts`.
+
+## 2026-12-21 - One pure todo call resolver with unambiguous repair, near-matching, and TLA-ts spec (senpi#9354)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/todotools/todo-call-{decode,decode-phases,read,targets,interpret,interpret-list,interpret-targets,apply,command,resolve}.ts` and `todo-near-match.ts` (new): replace the three scattered repair sites (`normalize.ts`, `todo-resolution.ts`, `fuzzy-match.ts`, `todo-operations.ts` removed) with one pure `read -> interpret -> apply` resolver.
+- `packages/coding-agent/src/core/extensions/builtin/todotools/tools/todo.ts`: register a pass-through argument validator via `registerToolArgumentValidator` so schema validation never rejects a `todo` call before the resolver sees it, and drop `prepareArguments` / `__todoPreparedCorrections`. Every repair and inference decision now runs at execution from the arguments that execute.
+- `packages/coding-agent/src/core/extensions/builtin/todotools/{commands,state,index,todo-types}.ts`: wire `/todo` commands and exports through `applyTodoCommand` and the resolver types.
+- `specs/tla/todo-call-resolve.tla.ts`, `specs/tla/manifest.json`, `specs/tla/MUTATIONS.md`, `scripts/check-tla-mutations.mjs`: add the TLA-ts decision model (`legacy()` vs `next()`) covering the seven invariants and 12 mutation faults.
+- `packages/coding-agent/test/suite/todo-*.test.ts`: add table tests binding the resolver to the TLA invariants, a synthetic labelled near-match table, and regression tests covering every shape (including the all-fields-serializer `init` shapes from #8631).
+
+### Why
+
+- Repairable `todo` calls (init with stray fields or a single task, `start` with redundant `phase`, `done`/`drop`/`rm` naming tasks in `items`/`list` or an array, `append` with `task` or already-existing items, near-match task text, JSON-encoded `op`, leaked call markup) were refused before or inside the tool, trapping weaker tool-calling models in retry loops.
+- Bare `done`/`drop` previously applied to every task though never used that way in recorded sessions; acting on the current task matches actual use safely, while `rm` keeps strict targeting and refuses single-blank targets (#514) and near-matched targets/phases.
+
+### Why an extension could not handle it
+
+- `todo` argument validation, normalization, target resolution, and `/todo` state transitions live inside the built-in `todotools` extension; an external extension cannot intercept schema rejection or replace the built-in resolver cleanly.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/builtin/todotools/` (fork-only refactored modules) and `scripts/check-tla-mutations.mjs` / `specs/tla/manifest.json` (append-only model entries).
+
+## 2026-12-15 - One first-turn reminder for every wire (oh-my-openagent#14017)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/todotools/first-turn.ts`: one `FIRST_TURN_REMINDER` carries the clarified text; `ANTHROPIC_FIRST_TURN_REMINDER` is removed.
+- `packages/coding-agent/src/core/extensions/builtin/todotools/index.ts`: the reminder no longer depends on `ctx.model.api`.
+
+### Why
+
+- Non-Anthropic wires (GLM, Kimi, DeepSeek, OpenAI-compatible providers) still received the older "Before continuing, call the todo tool" text, which a model can read as a gate on every other tool.
+
+### Why an extension could not handle it
+
+- The built-in extension owns the reminder.
+
+### Expected merge conflict zones
+
+- LOW: `FIRST_TURN_REMINDER` in `first-turn.ts` and its use in `before_agent_start`.
+
+## 2026-12-15 - First-turn tool availability (oh-my-openagent#14017)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/todotools/first-turn.ts` invites real work alongside planning.
+- `packages/coding-agent/src/core/extensions/builtin/todotools/index.ts` logs the schema count when the opening response ends in text alone.
+
+### Why
+
+- A mandatory planning preamble can be mistaken for a restriction even with automatic choice and multiple tools.
+
+### Why an extension could not handle it
+
+- The built-in extension owns the reminder and first response lifecycle.
+
+### Expected merge conflict zones
+
+- First-turn reminder and message end hooks.
+
+## 2026-12-15 - Preserve full todo results alongside progress summaries (senpi#8723)
+
+### What changed
+
+- The todo tool builds a summary from Ask, Now, Next, progress and active phase information. It carries corrections and handoff cues into the summary and retains the full result for display and storage.
+
+### Why
+
+- Each mutation printed the remaining tasks and then the entire checklist, even when only one status changed.
+
+### Why an extension could not handle it
+
+- The built-in formatter knows which lines describe progress and which enumerate tasks. Reconstructing that distinction from rendered text would depend on task labels and formatting.
+
+### Expected merge conflict zones
+
+- Low risk in `todo-format.ts`, `todo-types.ts` and `tools/todo.ts`.
+
+## 2026-11-22 - Todo labels are written in the user's language (senpi#4107)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/todotools/tools/todo.ts`: the `phase` and task-content parameter descriptions say the label is in the language the user writes in.
+- `packages/coding-agent/src/core/extensions/builtin/todotools/prompt.ts`: the Anatomy lines for task content and phase names say the same.
+
+### Why
+
+- After long English tool or skill output, Claude wrote todo labels in English while replying in the user's language; nothing in the todo tool named the label language, unlike the eval `summary` description.
+
+### Why an extension could not handle it
+
+- The todo tool's schema descriptions and prompt are defined by this builtin extension; another extension cannot rewrite them.
+
+### Expected merge conflict zones
+
+- LOW: the todo parameter schema descriptions and the prompt Anatomy section (fork-only extension).
+
 ## 2026-11-20 - The first-turn plan default follows the prompt preset (#7110, senpi#7101)
 
 ### What changed

@@ -11,12 +11,15 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import { type AddressInfo, createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type EngineBuildIdentity, engineBuildIdentity } from "../../src/core/engine-build-identity.ts";
+import { REPORT_ENGINE_FLAG } from "../../src/modes/rpc/host-lifecycle-launch.ts";
 import {
 	readSocketSecret,
 	resolveSocketTransportAddress,
 	sendSocketHandshake,
 	socketSecretPath,
 } from "../../src/modes/rpc/socket-transport.ts";
+import { connectAuthenticatedRpcSocket } from "../../src/modes/rpc/rpc-auth-client.ts";
 import { hermeticProviderEnv, MOCK_MODEL, MOCK_PROVIDER } from "./rpc-hermetic.ts";
 
 export { MOCK_MODEL, MOCK_PROVIDER } from "./rpc-hermetic.ts";
@@ -63,6 +66,35 @@ export function isSupervisorSpawn(args: readonly string[]): boolean {
 /** The launch seam both ensure and handoff take: supervisor argv in, spawnable command out. */
 export function supervisorLaunch(args: readonly string[]): { command: string; args: string[]; reportsStartup: true } {
 	return { command: process.execPath, args: [hostLifecycleEntry(), ...args], reportsStartup: true };
+}
+
+/**
+ * `supervisorLaunch` for a binary of ANOTHER build: asked which engine it runs (the report-only argv a handoff sends
+ * before it spawns anything, senpi#7044), it answers `engine`, or fails like a binary from before that argv when
+ * `engine` is undefined. Every other argv starts the real supervisor, which still runs this checkout's engine.
+ */
+export function reportingLaunch(
+	engine: EngineBuildIdentity | undefined,
+): (args: readonly string[]) => { command: string; args: string[]; reportsStartup: true } {
+	const report =
+		engine === undefined
+			? "process.exit(2)"
+			: `process.stdout.write(${JSON.stringify(`${JSON.stringify({ text: engine.text, ordinal: engine.ordinal })}\n`)})`;
+	return (args) =>
+		args.length === 1 && args[0] === REPORT_ENGINE_FLAG
+			? { command: process.execPath, args: ["-e", report], reportsStartup: true }
+			: supervisorLaunch(args);
+}
+
+/**
+ * The `node -e` source of a stand-in successor of THIS build: asked which engine it runs (the report-only argv a handoff
+ * sends first, senpi#7044), it answers this checkout's engine like the real binary; any other argv runs `behaviour`.
+ * Launch it as `["-e", source, "--"]`: node reads a flag after `-e` as its own option unless `--` ends them.
+ */
+export function standInThatReports(behaviour: string): string {
+	const { text, ordinal } = engineBuildIdentity();
+	const report = `${JSON.stringify({ text, ordinal })}\n`;
+	return `if (process.argv.includes(${JSON.stringify(REPORT_ENGINE_FLAG)})) process.stdout.write(${JSON.stringify(report)}); else { ${behaviour} }`;
 }
 
 export const GENERATION_HOST_ARGS = ["--provider", MOCK_PROVIDER, "--model", MOCK_MODEL] as const;
@@ -124,6 +156,12 @@ export class JsonlPeer {
 			socket.once("error", reject);
 		});
 		if (secret) sendSocketHandshake(socket, secret);
+		return new JsonlPeer(socket);
+	}
+
+	/** A connection that proved the endpoint's launch key, as delegated forwarders and machine ops require. */
+	static async connectProven(socketPath: string, keyRoot: string): Promise<JsonlPeer> {
+		const { socket } = await connectAuthenticatedRpcSocket(socketPath, undefined, { keyRoot });
 		return new JsonlPeer(socket);
 	}
 
@@ -195,30 +233,58 @@ export class JsonlPeer {
 	}
 }
 
+interface KeyedHold {
+	readonly arrived: PromiseWithResolvers<void>;
+	readonly released: PromiseWithResolvers<void>;
+}
+
 /**
  * Anthropic-Messages fake whose single answer is withheld until release(), holding a turn open. With `midStream` the
- * answer's first delta is already on the wire when the hold begins, so the turn is held while it streams.
+ * answer's first delta is already on the wire when the hold begins, so the turn is held while it streams. With `keyed`
+ * only a turn whose newest user text names a key (`[hold:<key>]`) is held, each until `release(key)`; every other turn
+ * is answered at once, so several turns can be held and ended one at a time.
  */
 export class HeldAnthropicModel {
 	private readonly server: Server;
 	private readonly releaseHolds: () => void;
+	private readonly holds: Map<string, KeyedHold>;
 	readonly requested: Promise<void>;
 
-	private constructor(server: Server, releaseHolds: () => void, requested: Promise<void>) {
+	private constructor(
+		server: Server,
+		releaseHolds: () => void,
+		requested: Promise<void>,
+		holds: Map<string, KeyedHold>,
+	) {
 		this.server = server;
 		this.releaseHolds = releaseHolds;
 		this.requested = requested;
+		this.holds = holds;
 	}
 
-	static async start(options: { readonly midStream?: boolean } = {}): Promise<HeldAnthropicModel> {
+	static async start(
+		options: { readonly midStream?: boolean; readonly keyed?: boolean } = {},
+	): Promise<HeldAnthropicModel> {
 		let releaseHolds: () => void = () => {};
+		const holds = new Map<string, KeyedHold>();
 		const held = new Promise<void>((resolve) => {
 			releaseHolds = resolve;
 		});
 		const requested = Promise.withResolvers<void>();
 		const server = createServer((req, res) => {
-			req.resume();
+			const chunks: Buffer[] = [];
+			req.on("data", (chunk: Buffer) => chunks.push(chunk));
 			req.on("end", () => {
+				if (options.keyed === true) {
+					const key = heldKey(Buffer.concat(chunks).toString("utf8"));
+					const hold = key === undefined ? undefined : keyedHold(holds, key);
+					hold?.arrived.resolve();
+					void (hold?.released.promise ?? Promise.resolve()).then(() => {
+						writeHeldAnswerHead(res, "held turn complete");
+						writeHeldAnswerTail(res);
+					});
+					return;
+				}
 				// Mid-stream, the answer is two deltas and only the first is on the wire during the hold; otherwise it is one.
 				if (options.midStream === true) writeHeldAnswerHead(res, "held turn ");
 				requested.resolve();
@@ -232,15 +298,26 @@ export class HeldAnthropicModel {
 			});
 		});
 		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-		return new HeldAnthropicModel(server, releaseHolds, requested.promise);
+		return new HeldAnthropicModel(server, releaseHolds, requested.promise, holds);
 	}
 
 	get origin(): string {
 		return `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
 	}
 
-	release(): void {
+	/** Keyed: resolves once the turn holding `key` reached the model. */
+	arrived(key: string): Promise<void> {
+		return keyedHold(this.holds, key).arrived.promise;
+	}
+
+	/** Ends the turn holding `key`, or every held turn when no key is named. */
+	release(key?: string): void {
+		if (key !== undefined) {
+			keyedHold(this.holds, key).released.resolve();
+			return;
+		}
 		this.releaseHolds();
+		for (const hold of this.holds.values()) hold.released.resolve();
 	}
 
 	close(): Promise<void> {
@@ -249,6 +326,30 @@ export class HeldAnthropicModel {
 		this.release();
 		return new Promise((resolve) => this.server.close(() => resolve()));
 	}
+}
+
+function keyedHold(holds: Map<string, KeyedHold>, key: string): KeyedHold {
+	let hold = holds.get(key);
+	if (hold === undefined) {
+		hold = { arrived: Promise.withResolvers<void>(), released: Promise.withResolvers<void>() };
+		holds.set(key, hold);
+	}
+	return hold;
+}
+
+/** The `[hold:<key>]` named by the newest user message of a Messages request, if any. */
+function heldKey(body: string): string | undefined {
+	const messages = (JSON.parse(body) as { messages?: Array<{ role: string; content: unknown }> }).messages ?? [];
+	const newest = messages.findLast((message) => message.role === "user");
+	const text =
+		typeof newest?.content === "string"
+			? newest.content
+			: Array.isArray(newest?.content)
+				? newest.content
+						.map((part: { text?: unknown }) => (typeof part.text === "string" ? part.text : ""))
+						.join("")
+				: "";
+	return /\[hold:([\w-]+)\]/u.exec(text)?.[1];
 }
 
 function sendHeldEvent(res: ServerResponse, event: string, data: Record<string, unknown>): void {

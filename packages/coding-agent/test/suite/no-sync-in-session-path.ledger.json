@@ -89,13 +89,6 @@
 		},
 		{
 			"file": "src/core/auth-storage.ts",
-			"api": "readFileSync",
-			"symbol": "withLockAsync",
-			"count": 1,
-			"note": "auth.json read+write inside the async lock (KB-scale)"
-		},
-		{
-			"file": "src/core/auth-storage.ts",
 			"api": "writeFileSync",
 			"symbol": "writeAuthFile",
 			"count": 1,
@@ -163,13 +156,6 @@
 			"symbol": "migrateModelsJsonProviderIds",
 			"count": 2,
 			"note": "one-shot legacy provider-id migration (senpi#2044): the backup copy and the temp file renamed over models.json (KB-scale each). Runs only while the file still carries a legacy id, so at most once per file"
-		},
-		{
-			"file": "src/core/session-file-replace.ts",
-			"api": "writeFileSync",
-			"symbol": "rewriteInPlace",
-			"count": 1,
-			"note": "DELIBERATE transcript path: the pre-atomic in-place whole-transcript rewrite (session-scale), taken only when the session directory refuses the temp file (EACCES/EPERM/EROFS)"
 		},
 		{
 			"file": "src/core/session-file-replace.ts",
@@ -256,13 +242,6 @@
 			"note": "trust store JSON (KB-scale)"
 		},
 		{
-			"file": "src/core/trust-manager.ts",
-			"api": "writeFileSync",
-			"symbol": "writeTrustFile",
-			"count": 1,
-			"note": "trust store JSON (KB-scale)"
-		},
-		{
 			"file": "src/modes/interactive/theme/theme.ts",
 			"api": "fs.readFileSync",
 			"symbol": "getBuiltinThemes",
@@ -298,18 +277,18 @@
 			"note": "whole file hashed for a content revision (file-scale)"
 		},
 		{
-			"file": "src/core/auth-storage.ts",
+			"file": "src/core/auth-notices.ts",
 			"api": "readFileSync",
-			"symbol": "seenNoticeIds",
+			"symbol": "readRecord",
 			"count": 1,
-			"note": "auth-notices-seen.json beside auth.json, read when credential notices are listed at startup (senpi#3486; a few hundred bytes)"
+			"note": "auth-notices-seen.json beside auth.json, read when credential notices are listed at startup (senpi#3486, #3499; a few hundred bytes)"
 		},
 		{
-			"file": "src/core/auth-storage.ts",
+			"file": "src/core/auth-notices.ts",
 			"api": "writeFileSync",
-			"symbol": "markNoticesSeen",
+			"symbol": "writeRecord",
 			"count": 1,
-			"note": "auth-notices-seen.json, written once when a credential notice is first shown at startup (senpi#3486; a few hundred bytes, 0600)"
+			"note": "auth-notices-seen.json, written when its salt is first needed and when the seen ids change (senpi#3486, #3499; a few hundred bytes, 0600)"
 		}
 	]
 }

@@ -1,3 +1,473 @@
+## 2026-12-21 - Cache validators for TypeBox Unsafe tool schemas across sessions (senpi#9350)
+
+### What changed
+
+- `packages/ai/src/utils/validation.ts`: `structuralSchemaKey()` now accepts the declarative `~unsafe` metadata marker when its value is `null` (matching `TypeBox.IsUnsafe`) and encodes it into the canonical key; `~refine`, `~codec`, `Transform`, non-null `~unsafe` values and unknown symbols/non-enumerable keys remain excluded.
+
+### Why
+
+- `Type.Unsafe()` adds non-enumerable `~unsafe: null` to otherwise ordinary schemas (the codemode `eval` schema clone and legacy MCP tool schemas). Rejecting that marker forced the validator cache to object identity, so every session compiled a fresh TypeBox validator and its `check_0` code/functions instead of sharing one; the structural cache now returns one validator per schema shape across sessions.
+
+### Why an extension could not handle it
+
+- Tool argument validation and the structural validator cache live in `@earendil-works/pi-ai` core.
+
+### Expected merge conflict zones
+
+- LOW: `SAFE_TYPEBOX_META_KEYS` and `structuralSchemaKey()` in `packages/ai/src/utils/validation.ts`.
+
+## 2026-12-21 - Encode safe TypeBox structural metadata in validator cache key (senpi#9342)
+
+### What changed
+
+- `packages/ai/src/utils/validation.ts`: allowlist and encode primitive declarative TypeBox metadata (`~kind`, `~optional`, `~readonly` and symbol equivalents) into `structuralSchemaKey()` while still excluding `~refine`, `~codec`, `Transform`, functions, and unknown symbols/non-enumerable keys.
+
+### Why
+
+- Restores structural validator cache hits for built-in TypeBox v1 tool schemas (`read`, `bash`, `edit`, `write`) whose nodes carry non-enumerable `~kind`/`~optional` properties while keeping `Type.Refine` and custom-symbol schemas collision-free.
+
+### Why an extension could not handle it
+
+- Tool argument validation lives in `@earendil-works/pi-ai` core.
+
+### Expected merge conflict zones
+
+- LOW: `structuralSchemaKey()` in `packages/ai/src/utils/validation.ts`.
+
+## 2026-12-21 - Harden structural TypeBox validator cache key against symbols, non-enumerable metadata, and key order (senpi#9339)
+
+### What changed
+
+- `packages/ai/src/utils/validation.ts`: replace plain `JSON.stringify` in `structuralSchemaKey()` with a recursive key-sorted encoder that returns `undefined` (falling back to `WeakMap` object identity) for any schema containing symbols, non-enumerable properties, `~`-prefixed TypeBox metadata (`~refine`, `~codec`), functions, non-plain objects, or cycles.
+
+### Why
+
+- `JSON.stringify` silently drops Symbol keys, non-enumerable properties (such as TypeBox v1 `~refine`), and functions, allowing two schemas with identical JSON output but different validation rules to collide in the structural cache.
+
+### Why an extension could not handle it
+
+- Tool argument validation lives in `@earendil-works/pi-ai` core.
+
+### Expected merge conflict zones
+
+- LOW: `structuralSchemaKey()` in `packages/ai/src/utils/validation.ts`.
+
+## 2026-12-21 - Deduplicate compiled TypeBox tool validators across sessions (senpi#9332)
+
+### What changed
+
+- `packages/ai/src/utils/validation.ts`: add a bounded 512-entry canonical-JSON `structuralValidatorCache` behind the object-identity `WeakMap` in `getValidator()`.
+
+### Why
+
+- Fresh tool schema object literals created on each session open missed the object-identity `WeakMap` and recompiled TypeBox `new Function("const check_0 = ...")` validators on every session open, accumulating `FunctionCodeBlock` memory across waves.
+
+### Why an extension could not handle it
+
+- Tool argument validation lives in `@earendil-works/pi-ai` core.
+
+### Expected merge conflict zones
+
+- LOW: `getValidator()` in `packages/ai/src/utils/validation.ts`.
+
+## 2026-12-21 - Make StreamingJsonAccumulator truly O(N) for general objects and escapes (senpi#9319)
+
+### What changed
+
+- `packages/ai/src/utils/json-parse.ts`: replaced the single-key unescaped fast path with a stack-based incremental streaming JSON parser for general objects, arrays, numbers/booleans/null, and cross-delta escapes.
+- `packages/ai/test/streaming-tool-argument-parsing.test.ts` & `streaming-json-accumulator.test.ts`: added non-vacuous parsed-character linearity gates across plain, escaped-code, and multi-key edit shapes.
+
+### Why
+
+- Tool calls with escapes (`\n` in code) or multiple keys (`edit`/`write` args) still fell back to O(N²) full-buffer reparsing per delta (~400–750 ms per 64 KiB payload).
+
+### Why an extension could not handle it
+
+- Streaming tool-call argument accumulation lives in `packages/ai/src/utils/json-parse.ts`.
+
+### Expected merge conflict zones
+
+- LOW: `StreamingJsonAccumulator` in `packages/ai/src/utils/json-parse.ts`.
+
+## 2026-12-21 - Bound Responses function-call prefix parsing (senpi#9147)
+
+### What changed
+
+- `packages/ai/src/utils/json-parse.ts`: add a narrow incremental accumulator that preserves partial-json semantics and falls back to the existing parser for unsupported syntax.
+
+### Why
+
+- The shared Responses adapter repeatedly parsed growing argument strings for each streamed fragment.
+
+### Why an extension could not handle it
+
+- The parser is a provider-neutral runtime helper called from the built-in Responses implementation.
+
+### Expected merge conflict zones
+
+- LOW: streaming JSON helper exports and partial parsing behavior.
+
+## 2026-12-20 - Memoize unchanged tool declaration reconciliation (senpi#9151)
+
+### What changed
+
+- `packages/ai/src/utils/transcript.ts`: reuse one model-visible declaration fingerprint per tool during a reconciliation checkpoint instead of repeating JSON normalization in both comparison directions.
+- `packages/ai/test/system-message-replay.test.ts`: add work-count and constrained-sampling regression coverage.
+
+### Why
+
+- Agent turns repeatedly compared unchanged tool declarations, performing redundant serialization and parsing work before each provider request.
+
+### Why an extension could not handle it
+
+- Tool-state reconciliation runs inside the core transcript utility before provider adapters and extensions receive the request.
+
+### Expected merge conflict zones
+
+- LOW: declaration comparison helpers and system-message replay tests.
+
+## 2026-12-20 - Retry transient provider-busy API errors (senpi#9062)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts`: classify temporarily-busy provider `api_error` responses as bounded retryable failures while preserving quota and billing refusals as terminal.
+
+### Why
+
+- Anthropic-compatible providers can return a transient 503 `api_error` with “Service is temporarily busy”; treating it as unknown ended the turn without invoking the existing retry policy.
+
+### Why an extension could not handle it
+
+- Error classification is performed by the shared AI retry helper before provider-specific extensions or session fallback logic run.
+
+### Expected merge conflict zones
+
+- LOW: retry classification patterns and their focused tests.
+
+## 2026-12-19 - Honor native XHIGH on unversioned Google models (senpi#9025)
+
+### What changed
+
+- `packages/ai/src/utils/google-thinking-level.ts` recognizes an explicit native XHIGH mapping on unversioned models. Numbered budget models still use token limits.
+
+### Why
+
+- The catalog added an unversioned model that accepts discrete levels. The generation check alone selected a dynamic token budget even for an explicit XHIGH request.
+
+### Why an extension could not handle it
+
+- The shared selector chooses the request field inside both built-in adapters after the requested level is resolved.
+
+### Expected merge conflict zones
+
+- LOW: the wire-format predicate in `usesGoogleThinkingLevel`.
+
+## 2026-12-18 - Anthropic unified-status rejected is a usage limit (senpi#8792)
+
+### What changed
+
+- `packages/ai/src/utils/provider-diagnostic-sources.ts`: `anthropicProviderDiagnosticFromError` classifies a 429 with `anthropic-ratelimit-unified-status: rejected` as `quota` (the usage-limit token) and adds a future `anthropic-ratelimit-unified-reset` to `resetsAt`.
+
+### Why
+
+- That 429 is the subscription usage limit; classifying it `rate_limit` retried the same account into the limit, and its reset was never carried as a structured fact.
+
+### Why an extension could not handle it
+
+- The adapter mints the provider diagnostic from the transport error before anything else sees it.
+
+### Expected merge conflict zones
+
+- LOW: the header block of `anthropicProviderDiagnosticFromError`.
+
+## 2026-12-18 - The proxy's "unknown provider for model" marks poolEmpty (senpi#8865)
+
+### What changed
+
+- `packages/ai/src/utils/provider-error.ts`: `sanitizeProviderErrorMessage` adds `poolEmpty: true` to the `model_config` cause when the raw body says `unknown provider for model`. Every other model configuration wording keeps the plain cause.
+
+### Why
+
+- That wording is CLIProxyAPI's empty-pool answer, which clears on its own within seconds; other wordings mean the route really does not serve the model (omo#17080).
+
+### Why an extension could not handle it
+
+- Classification happens on the raw body, which only this choke point sees before redaction.
+
+### Expected merge conflict zones
+
+- LOW: the `errorCause` assignment in `sanitizeProviderErrorMessage`.
+
+## 2026-12-17 - Media estimates (#8834)
+### What changed
+- `packages/ai/src/utils/estimate.ts` counts media and `packages/ai/src/utils/text.ts` projects input for image-only adapters.
+### Why
+- Binary payloads are not prompt text.
+### Why an extension could not handle it
+- Providers share these helpers.
+### Expected merge conflict zones
+- Content unions.
+
+## 2026-12-15 - Share the replay header grammar with quotation checks (senpi#8682)
+
+### What changed
+
+- `packages/ai/src/utils/replay-header.ts` builds `replayHeader` from a single name-and-id pattern and adds `replayCallKey` and `replayCallKeys`. These list every header a text mentions, at any position.
+
+### Why
+
+- Recovery must recognize a header the request already showed as text, using the same grammar it uses to parse candidates, so the two checks cannot drift.
+
+### Why an extension could not handle it
+
+- The grammar lives in the shared replay helper used by provider adapters and recovery.
+
+### Expected merge conflict zones
+
+- LOW: the pattern constants at the top of `replay-header.ts`.
+
+## 2026-12-15 - Recognize Google's structured invalid-key reason (#8753)
+
+### What changed
+
+- `packages/ai/src/utils/provider-diagnostic-sources.ts` reads the bounded ErrorInfo envelope. `packages/ai/src/utils/provider-diagnostic-vocabulary.ts` accepts `API_KEY_INVALID` with HTTP 400 as auth.
+
+### Why
+
+- `packages/ai/src/utils/provider-diagnostic-sources.ts` needs a precise reason because other HTTP 400 responses describe invalid requests. `packages/ai/src/utils/provider-diagnostic-vocabulary.ts` must preserve that distinction across serialization.
+
+### Why an extension could not handle it
+
+- Extensions cannot supply trusted evidence to `packages/ai/src/utils/provider-diagnostic-sources.ts` or change the validation rules in `packages/ai/src/utils/provider-diagnostic-vocabulary.ts`.
+
+### Expected merge conflict zones
+
+- `packages/ai/src/utils/provider-diagnostic-sources.ts`: envelope size bound and readers. `packages/ai/src/utils/provider-diagnostic-vocabulary.ts`: code and status switches.
+
+## 2026-12-15 - Streaming tool arguments skip parse attempts that cannot succeed, and consumed stream events are released at once (senpi#8709)
+
+### What changed
+
+- `packages/ai/src/utils/json-parse.ts`: `parseStreamingJson` scans the accumulated text first (`endsIncomplete`). When it ends inside a string or leaves an object or array open, it goes straight to the partial parser (`parsePartialJson`) instead of first calling `JSON.parse` and the repair pass, which both throw on such input. Other text takes the previous path.
+- `packages/ai/src/utils/event-stream.ts`: `EventStream` clears a queue slot when `#dequeue` takes its entry, and the `queue` getter skips cleared slots, so a consumed event is no longer referenced by the queue until the next compaction.
+
+### Why
+
+- Every tool-call argument delta re-parsed the whole accumulated JSON, threw and caught at least once, and ran the repair pass over the full text. Parsed results are identical for every prefix; parsing a 4 KB argument stream in 120 deltas costs about 60% less.
+- The queue compacts only after more than 1,024 entries were consumed, and until then it kept every consumed event reachable, with the partial message each delta event carries.
+
+### Why an extension could not handle it
+
+- Provider stream parsing and the event stream run inside `packages/ai` before any extension sees an event.
+
+### Expected merge conflict zones
+
+- LOW: `parseStreamingJson` and the helpers above it in `json-parse.ts`; the `#queue` declaration, the `queue` getter and `#dequeue` in `event-stream.ts`.
+
+## 2026-12-14 - The forced tool_choice fallback primes every forced response (senpi#8636)
+
+### What changed
+
+- `packages/ai/src/utils/tool-choice-fallback.ts`: `ForcedToolChoiceRequest` gains a required `prime(result)` step. `sendWithForcedToolChoiceFallback` applies it to an attempt that still forces a choice, inside the same `try`, so a refusal a stream raises in-band before any content is classified and retried exactly like the 400.
+
+### Why
+
+- The in-band read-ahead (senpi#2801) was wired into one adapter only, and the same one-adapter drift had already happened for the 400 path (senpi#2224). A required step makes every adapter state how it reads a forced response.
+
+### Why an extension could not handle it
+
+- The fallback runs inside the provider adapters' request path, below any extension hook.
+
+### Expected merge conflict zones
+
+- LOW: `ForcedToolChoiceRequest` and the `try` in `sendWithForcedToolChoiceFallback`.
+
+## 2026-12-15 - Keep incomplete assistant text from interrupting replay (senpi#8722)
+
+### What changed
+
+- `packages/ai/src/utils/replay-header.ts` checks for string text before scanning or rewriting an assistant block. It leaves incomplete entries in place and still rewrites valid saved headers.
+
+### Why
+
+- An incomplete block could throw during request conversion and prevent the next input from being submitted.
+
+### Why an extension could not handle it
+
+- The coding agent and provider adapters call the shared replay helper while preparing history.
+
+### Expected merge conflict zones
+
+- Low: the marker scan and block mapping in `describeReplayHistory`.
+
+## 2026-11-23 - Tool-search default: first-party Anthropic endpoint only, Mythos included (senpi#7257)
+
+### What changed
+
+- `packages/ai/src/utils/prompt-cache-ttl.ts`: the default `supportsToolReferences` gate also accepts versioned `claude-mythos-*` ids and the exact `claude-mythos-preview` alias, and now requires the first-party endpoint (`isAnthropicApiBaseUrl(model.baseUrl)`) as well as the `anthropic` provider id. Explicit compat overrides still win. Kept in lockstep with the coding-agent native tool-search gate.
+
+### Why
+
+- Anthropic lists tool search for the Mythos line, but the default matched only `opus|sonnet|fable`, so Mythos sessions ran without native tool search unless a compat override was set.
+- The provider id alone does not identify Anthropic's API: a gateway configured under the `anthropic` id kept the id and inherited the default, so it received tool-reference blocks it may reject. The base URL now decides, as it already does for web search and gzip bodies.
+
+### Why an extension could not handle it
+
+- This is the shared default that every caller reads; an extension can set a per-model override but cannot correct the default for all sessions.
+
+### Expected merge conflict zones
+
+- LOW: the first line and model-id match of `defaultSupportsToolReferences`.
+
+## 2026-12-14 - Share the legacy header grammar (senpi#8669)
+
+### What changed
+
+- `packages/ai/src/utils/replay-header.ts` defines the legacy action header and rewrites it on a copy of the request history, leaving code examples intact.
+- `packages/ai/src/utils/event-stream.ts` distinguishes a provider returning a result via `end(message)` from a stream that vanished without returning anything.
+
+### Why
+
+- Output recovery and history conversion need to recognize the same syntax without executing stored text.
+
+### Why an extension could not handle it
+
+- The provider adapters and the output parser both run below the extension layer.
+
+### Expected merge conflict zones
+
+- LOW in the new helper.
+
+## 2026-12-10 - Google per-user quota terminal errors (senpi#8487)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts`: "Monthly Google AI Ultra plan allowance reached" joins `QUOTA_EXHAUSTION_PATTERNS`, and "is not supported/available on the Google AI Ultra plan" joins `NON_QUOTA_NON_RETRYABLE_PATTERNS`. The new exported `GOOGLE_PLAN_RATE_LIMIT_MARKER` ("Per-minute limit on the Google AI Ultra plan") outranks both: `classifyErrorMessage` returns `retryable` and `isQuotaExhaustionMessage` returns false for a message that carries it.
+
+### Why
+
+- senpi#8485: the plan's monthly allowance is shared by all plan models and lasts until it resets, and a model or feature outside the plan is refused on every attempt, so retrying or falling back within the plan only burns the turn. Google words a per-minute burst limit as "Quota exceeded for quota metric ...PerMinute", which the generic `quota exceeded` pattern would treat as a spent account; the route's classifier marks that 429 so it stays retryable.
+
+### Why an extension could not handle it
+
+- The terminal-error classifier is the single shared retry authority in `packages/ai`.
+
+### Expected merge conflict zones
+
+- LOW: the ends of `QUOTA_EXHAUSTION_PATTERNS` and `NON_QUOTA_NON_RETRYABLE_PATTERNS` in `packages/ai/src/utils/retry.ts`.
+
+## 2026-12-08 - Typed refresh errors keep the endpoint response (senpi#8386)
+
+### What changed
+
+- `packages/ai/src/utils/oauth-refresh-error.ts`: `OAuthTokenEndpointError` accepts a `cause`; `OAuthReauthorizationRequiredError` and `OAuthClientConfigurationError` pass theirs.
+
+### Why
+
+- `packages/ai/src/utils/oauth-refresh-error.ts`: the endpoint's diagnostic text was lost from typed errors (senpi#5107, from #5033).
+
+### Why an extension could not handle it
+
+- `packages/ai/src/utils/oauth-refresh-error.ts` holds the shared refresh error types.
+
+### Expected merge conflict zones
+
+- LOW: the three constructors in `packages/ai/src/utils/oauth-refresh-error.ts`.
+
+## 2026-12-07 - Record each event's usage at push time (senpi#4054)
+
+### What changed
+
+- `packages/ai/src/utils/event-stream.ts`: `AssistantMessageEventStream.push` stores a clone of `partial.usage` per event (first push wins, so a wrapper that re-pushes an event cannot move it forward), read through the new `usageAtPush(event)`.
+
+### Why
+
+Providers mutate one shared partial and push events that reference it. A consumer that reads `event.partial.usage` after awaiting anything can see a later chunk's usage. The fused-equivalence goldens had recorded exactly that race (usage 2 on content events pushed before the usage chunk) and #4080's timing change surfaced it (senpi#8230).
+
+### Why an extension could not handle it
+
+The value has to be captured at the moment of the push, inside the stream primitive every provider uses.
+
+### Expected merge conflict zones
+
+`AssistantMessageEventStream.push` in `event-stream.ts`.
+
+## 2026-12-06 - Transport-silence stall wording (senpi#4608)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts`: `PROVIDER_STREAM_STALL_ERROR_PATTERN` and `PROVIDER_STALL_PHASES` recognise "Provider transport went silent and timed out after Nms", so the attempt is a retryable provider stall and `describeProviderStallForUser` words it ("sent no bytes at all (not even keep-alives)", setting `retry.provider.transportSilenceTimeoutMs`).
+- `packages/ai/src/utils/transport-keep-alive-routes.ts` (new): `sendsTransportKeepAlives(model)`: Anthropic Messages and OpenAI Codex Responses always; OpenAI Responses and Completions only on `api.openai.com` hosts.
+
+### Why
+
+- The new bound must go through the existing provider-timeout retry, which keeps queued steering deferred, and must be explained like the other stall bounds.
+
+### Why an extension could not handle it
+
+- Stall classification is the shared retry classifier every provider and the session retry use.
+
+### Expected merge conflict zones
+
+- LOW: the stall pattern alternation and the phase table in `retry.ts`.
+
+## 2026-11-19 - Root-combinator normalizer renamed for its second wire (senpi#7092)
+
+### What changed
+
+- `packages/ai/src/utils/tool-schema-compat.ts`: `normalizeToolParametersForBedrock` is now `normalizeToolParametersForObjectRoot`, and the doc names every wire that needs it (Bedrock #1947, Devin, OpenAI Responses #7092). Two root-branch rules change: a `true` branch becomes the empty object schema instead of being dropped, so it no longer turns the other branches' fields required, and a branch whose `type` list includes `"object"` (for example `["object", "null"]`) is kept instead of dropped as non-object.
+
+### Why
+
+- The OpenAI Responses path needs the same root-union merge, including the #5150 branch-required hints, and a Bedrock-named helper on the OpenAI path would mislead readers.
+- `true` accepts every input, so dropping it narrowed the merged schema (`anyOf: [{ required: ["code"] }, true]` made `code` required), and a type list that admits an object can match a tool call.
+
+### Why an extension could not handle it
+
+- This is the shared wire normalizer used by provider builders inside `packages/ai`.
+
+### Expected merge conflict zones
+
+- LOW: open branches that import `normalizeToolParametersForBedrock` (for example #5539) need the new name.
+
+## 2026-12-05 - Bedrock/Devin tool schemas drop non-object root branches (senpi#8104)
+
+### What changed
+
+- `packages/ai/src/utils/tool-schema-compat.ts`: `normalizeToolParametersForBedrock` drops root `anyOf`/`oneOf`/`allOf` branches that cannot describe a JSON object (non-object `type`, boolean schemas) before merging the root union, and removes a root combinator left with no branch (including an empty array). The OpenAI-compatible `ensureRootObjectSchema` path is unchanged.
+
+### Why
+
+- senpi#8103: Bedrock Converse (#1947) and Devin's Cascade (#3119) reject any root combinator. `mergeRootObjectUnion` refuses a union with a non-object branch or no branch, so a nullable root schema still reached the wire with its root `anyOf` and broke every request. Tool arguments are always a JSON object, so those branches never match a call.
+
+### Why an extension could not handle it
+
+- The normalizer runs inside the Bedrock and Devin request builders in `@earendil-works/pi-ai`, after extensions supply their tool definitions.
+
+### Expected merge conflict zones
+
+- LOW: the body of `normalizeToolParametersForBedrock` in `packages/ai/src/utils/tool-schema-compat.ts`.
+
+## 2026-12-05 - Non-recoverable fixed-overhead overflow guard, tool schema estimation, and Prompt is too long description (senpi#8093)
+
+### What changed
+
+- `packages/ai/src/utils/overflow.ts`: added `isNonRecoverableFixedOverheadOverflow` so callers can distinguish fixed-overhead overflows that compaction cannot shrink from recoverable conversation-history overflows.
+- `packages/ai/src/utils/estimate.ts`: `estimateContextTokens` includes `context.tools` and `context.systemPrompt` when estimating context without prior billed assistant usage and without explicit system-message tool declarations.
+- `packages/ai/src/utils/provider-failure-description.ts`: `describeProviderFailureForUser` surfaces fixed-overhead overflow messages verbatim and classifies `Prompt is too long` as a context-window overflow instead of falling back to generic unknown-reason copy.
+
+### Why
+
+- senpi#8071 / senpi#8072 (C9): prevents generic "returned an error without saying why" copy on `Prompt is too long`, counts tool schema tokens in pre-usage context estimates, and lets session orchestration avoid futile compaction retries when fixed request overhead alone exceeds the model context window.
+
+### Why an extension could not handle it
+
+- Overflow detection, context token estimation, and user-facing failure descriptions live in `@earendil-works/pi-ai` utilities shared across all providers and UI surfaces.
+
+### Expected merge conflict zones
+
+- LOW: additive helpers and regex branches in `packages/ai/src/utils/overflow.ts`, `packages/ai/src/utils/estimate.ts`, and `packages/ai/src/utils/provider-failure-description.ts`.
+
 ## 2026-11-30 - ModelsErrorCode linked_signin (senpi#7815)
 
 ### What changed

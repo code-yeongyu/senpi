@@ -21,6 +21,9 @@ assertWorkspaceBuildPrerequisite(import.meta.url);
 
 const repoRoot = new URL("../../..", import.meta.url).pathname;
 
+// Probed while the file is collected: the assertions read the recorded graph, never the probe's duration (senpi#4880).
+const startupGraph = await probeImportGraph(repoRoot, `${repoRoot}/packages/coding-agent/dist/main.js`);
+
 /**
  * Packages whose cost is paid on every start today and is wasted unless the
  * run actually reaches the owning feature. `pattern` matches the resolved URL
@@ -42,18 +45,34 @@ const DEFERRED_STARTUP_PACKAGES = [
 		pattern: /\/node_modules\/@anthropic-ai\/claude-agent-sdk\/sdk\.mjs$/u,
 		owner: "claude-sdk-oauth streaming lane (core/extensions/builtin/anthropic-subscription/sdk-boundary.lazy.ts)",
 	},
+	{
+		specifier: "undici",
+		pattern: /\/node_modules\/undici\//u,
+		owner: "HTTP dispatcher, webfetch and the Radius relay (core/undici.lazy.ts)",
+	},
 ] as const;
 
 describe("CLI startup import graph", () => {
-	it("does not statically reach deferred heavy packages from dist/main.js", () => {
-		const result = probeImportGraph(repoRoot, `${repoRoot}/packages/coding-agent/dist/main.js`);
+	it("keeps dist/modes/rpc/session-router-errors.js decoupled from session-registry.js (#9215)", async () => {
+		const routerErrorsGraph = await probeImportGraph(
+			repoRoot,
+			`${repoRoot}/packages/coding-agent/dist/modes/rpc/session-router-errors.js`,
+		);
+		const registryReached = routerErrorsGraph.entries.filter((entry) =>
+			/\/modes\/rpc\/session-registry\.js$/u.test(entry.url),
+		);
+		expect(registryReached.map((entry) => entry.url)).toEqual([]);
+	});
 
+	it("does not statically reach deferred heavy packages from dist/main.js", () => {
 		// Guards the probe itself: a graph this small means the walk failed, not
 		// that the CLI got lean, and every assertion below would pass vacuously.
-		expect(result.entries.length).toBeGreaterThan(500);
+		expect(startupGraph.entries.length).toBeGreaterThan(500);
 
 		for (const { specifier, pattern, owner } of DEFERRED_STARTUP_PACKAGES) {
-			const reached = result.entries.filter((entry) => entry.specifier === specifier || pattern.test(entry.url));
+			const reached = startupGraph.entries.filter(
+				(entry) => entry.specifier === specifier || pattern.test(entry.url),
+			);
 			expect(
 				reached.map((entry) => entry.url),
 				`${specifier} is statically reachable from dist/main.js; it must stay behind the lazy boundary owned by ${owner}`,

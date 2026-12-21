@@ -100,6 +100,7 @@ const EXPECTED_CONCERN: Record<Gpt6AstraRuleId, Gpt6AstraConcern> = {
 	"perceived-state-loop": "tool-orchestration",
 	"bun-runtime": "tool-orchestration",
 	"stay-direct-exceptions": "tool-orchestration",
+	"read-wide-once": "tool-orchestration",
 	"lsp-symbol-routing": "symbol-routing",
 	delegation: "delegation",
 	"legible-messages": "delegation",
@@ -132,6 +133,7 @@ const EXPECTED_SECTION: Record<Gpt6AstraRuleId, string> = {
 	"perceived-state-loop": "Working the Task",
 	"bun-runtime": "Working the Task",
 	"stay-direct-exceptions": "Working the Task",
+	"read-wide-once": "Working the Task",
 	"lsp-symbol-routing": "Working the Task",
 	delegation: "Working the Task",
 	"legible-messages": "Working the Task",
@@ -174,6 +176,11 @@ describe("GPT-6 Astra prompt preset", () => {
 		// then
 		expect(preset?.name).toBe("gpt-6-astra");
 		expect(preset?.prompt).toContain("## Intent Gate");
+		const compact = resolvePreset(createModel("gpt-6.2-astra"), settings);
+		expect(preset?.prompt).toBe(compact?.prompt);
+		expect(preset?.renderedRuleIds).toEqual(compact?.renderedRuleIds);
+		expect(preset?.renderedRuleIds).toContain("refusal-is-final");
+		expect(preset?.parts.some((part) => part.source === "prompt-preset:gpt-6-astra")).toBe(true);
 	});
 
 	it("resolves a display name carrying the model family when the id does not", () => {
@@ -186,6 +193,19 @@ describe("GPT-6 Astra prompt preset", () => {
 
 		// then
 		expect(name).toBe("gpt-6-astra");
+		expect(resolvePreset(model, settings)?.prompt).toBe(
+			resolvePreset(createModel("gpt-6.2-astra"), settings)?.prompt,
+		);
+	});
+
+	it("honors an explicit preset and does not let an Astra display name override a Sol id", () => {
+		const sol = createModel("gpt-6-sol");
+		const auto = { promptPreset: "auto" } as const;
+		expect(resolvePreset({ ...sol, name: "GPT-6 Astra" }, auto)?.prompt).toBe(resolvePreset(sol, auto)?.prompt);
+		const override = { promptPreset: "gpt-6.3" } as const;
+		expect(resolvePreset(createModel("gpt-6-astra"), override)?.prompt).toBe(
+			resolvePreset(createModel("gpt-6.3-astra"), auto)?.prompt,
+		);
 	});
 
 	it.each([
@@ -241,7 +261,7 @@ describe("GPT-6 Astra prompt preset", () => {
 	});
 });
 
-describe("GPT-6 Astra behavior contract", () => {
+describe("original gpt-6-astra core retained for Sol and Luna", () => {
 	it("models the Astra directives as parsed rule data instead of prompt snapshots", () => {
 		// given
 		const rulesById = new Map(GPT6_ASTRA_RULES.map((rule) => [rule.id, rule]));
@@ -276,7 +296,7 @@ describe("GPT-6 Astra behavior contract", () => {
 
 	it("routes user questions through request_user_input without adding rules or emphasis", () => {
 		const byId = new Map(GPT6_ASTRA_RULES.map((rule) => [rule.id, rule]));
-		const prompt = buildPrompt("gpt-6-astra", "gpt-6-astra");
+		const prompt = buildPrompt("gpt-6-astra", "gpt-6-sol");
 
 		expect(byId.get("ask-channel")?.directive).toContain("request_user_input");
 		expect(byId.get("pause-transparency")?.directive).toContain(
@@ -303,7 +323,7 @@ describe("GPT-6 Astra behavior contract", () => {
 
 	it("renders every directive exactly once, at its point of use in the core", () => {
 		// given
-		const prompt = buildPrompt("gpt-6-astra", "gpt-6-astra");
+		const prompt = buildPrompt("gpt-6-astra", "gpt-6-sol");
 		const sections = sectionsOf(prompt);
 
 		// then
@@ -318,7 +338,7 @@ describe("GPT-6 Astra behavior contract", () => {
 	it("keeps the fork routing line in the Intent Gate", () => {
 		// given: other suites and the README consume the "I read this as" sentinel, so
 		// scoping the line to a new request must not drop it from the rendered gate.
-		const sections = sectionsOf(buildPrompt("gpt-6-astra", "gpt-6-astra"));
+		const sections = sectionsOf(buildPrompt("gpt-6-astra", "gpt-6-sol"));
 
 		// then
 		expect(sections.get("Intent Gate")).toContain("I read this as");
@@ -327,7 +347,7 @@ describe("GPT-6 Astra behavior contract", () => {
 	it("names the eval-cell form of the monitor subscription in Asynchronous Work", () => {
 		// given: bash and monitor leave the direct tool list whenever eval exists, so
 		// the only callable form of a subscription is tool.monitor(...) inside a cell.
-		const sections = sectionsOf(buildPrompt("gpt-6-astra", "gpt-6-astra"));
+		const sections = sectionsOf(buildPrompt("gpt-6-astra", "gpt-6-sol"));
 
 		// then
 		expect(sections.get("Asynchronous Work")).toContain("tool.monitor(");
@@ -335,7 +355,7 @@ describe("GPT-6 Astra behavior contract", () => {
 
 	it("drops a tool-bound directive when the session has none of its tools", () => {
 		// given
-		const prompt = buildPrompt("gpt-6-astra", "gpt-6-astra", ["read", "bash", "apply_patch"]);
+		const prompt = buildPrompt("gpt-6-astra", "gpt-6-sol", ["read", "bash", "apply_patch"]);
 
 		// then
 		for (const rule of GPT6_ASTRA_RULES) {
@@ -348,7 +368,7 @@ describe("GPT-6 Astra behavior contract", () => {
 
 	it("names the ask tool and its wait parameter the way the session's schema spells them", () => {
 		// given
-		const prompt = buildPrompt("gpt-6-astra", "gpt-6-astra", ["read", "ask_user_question"]);
+		const prompt = buildPrompt("gpt-6-astra", "gpt-6-sol", ["read", "ask_user_question"]);
 
 		// then
 		expect(prompt).toContain("ask_user_question");
@@ -359,7 +379,7 @@ describe("GPT-6 Astra behavior contract", () => {
 
 	it("names no eval-cell form in a session without eval", () => {
 		// given
-		const prompt = buildPrompt("gpt-6-astra", "gpt-6-astra", ["read", "bash", "monitor"]);
+		const prompt = buildPrompt("gpt-6-astra", "gpt-6-sol", ["read", "bash", "monitor"]);
 
 		// then
 		expect(prompt).not.toContain("tool.monitor");
@@ -368,7 +388,7 @@ describe("GPT-6 Astra behavior contract", () => {
 
 	it("keeps tool guidelines and drops the Verification and file-operations blocks", () => {
 		// given
-		const sections = sectionsOf(buildPrompt("gpt-6-astra", "gpt-6-astra"));
+		const sections = sectionsOf(buildPrompt("gpt-6-astra", "gpt-6-sol"));
 
 		// then
 		expect([...sections.keys()]).toEqual([
@@ -390,7 +410,7 @@ describe("GPT-6 Astra behavior contract", () => {
 	it("renders no tool list even when a tool carries a snippet", () => {
 		// given
 		const settings: PromptPresetSettings = { promptPreset: "gpt-6-astra" };
-		const preset = resolvePreset(createModel("gpt-6-astra"), settings, {
+		const preset = resolvePreset(createModel("gpt-6-sol"), settings, {
 			cwd: "/repo",
 			selectedTools: ALL_TOOLS,
 			toolSnippets: { read: "READ_SNIPPET", eval: "EVAL_SNIPPET" },
@@ -408,7 +428,7 @@ describe("GPT-6 Astra behavior contract", () => {
 
 	it("contains no emoji anywhere in the rendered prompt", () => {
 		// given
-		const prompt = buildPrompt("gpt-6-astra", "gpt-6-astra");
+		const prompt = buildPrompt("gpt-6-astra", "gpt-6-sol");
 
 		// then
 		expect(prompt).not.toMatch(/\p{Extended_Pictographic}/u);
@@ -416,7 +436,7 @@ describe("GPT-6 Astra behavior contract", () => {
 
 	it("keeps the GPT-5.6 execution contract out of the Astra core", () => {
 		// given
-		const prompt = buildPrompt("gpt-6-astra", "gpt-6-astra");
+		const prompt = buildPrompt("gpt-6-astra", "gpt-6-sol");
 
 		// then
 		for (const rule of GPT56_EXECUTION_RULES) {

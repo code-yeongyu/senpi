@@ -22,7 +22,7 @@ const candidates = [
 	join(options.moduleDir, "../../../../native/prebuilds", host, file),
 	join(dirname(options.execPath), "native/prebuilds", host, file),
 ];
-const fakeBinding = () => ({ __senpiGrepAbi1: vi.fn(() => "1"), grep: vi.fn() });
+const fakeBinding = () => ({ __senpiGrepAbi2: vi.fn(() => "2"), grep: vi.fn() });
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -93,14 +93,14 @@ describe("native grep loader", () => {
 			diagnostic: null,
 		});
 		expect(requireBinding.mock.calls).toEqual([[candidates[0]], [candidates[1]]]);
-		expect(binding.__senpiGrepAbi1).toHaveBeenCalledOnce();
+		expect(binding.__senpiGrepAbi2).toHaveBeenCalledOnce();
 	});
 
 	it.each([
-		{ __senpiGrepAbi1: (): string => "0", grep: vi.fn() },
-		{ __senpiGrepAbi1: (): number => 1, grep: vi.fn() },
+		{ __senpiGrepAbi2: (): string => "0", grep: vi.fn() },
+		{ __senpiGrepAbi2: (): number => 1, grep: vi.fn() },
 		{ grep: vi.fn() },
-		{ __senpiGrepAbi1: (): string => "1" },
+		{ __senpiGrepAbi2: (): string => "2" },
 		null,
 	])("sentinel mismatch throws without falling through: %j", (binding) => {
 		const requireBinding = vi.fn(() => binding);
@@ -110,15 +110,30 @@ describe("native grep loader", () => {
 		expect(requireBinding).toHaveBeenCalledExactlyOnceWith(candidates[0]);
 	});
 
-	it.each(["native", "auto"])("%s selection does not swallow a sentinel mismatch", async (engine) => {
+	it("native selection does not swallow a sentinel mismatch", async () => {
 		await expect(
 			resolveGrepEngine({
 				...options,
-				env: { SENPI_GREP_ENGINE: engine },
-				requireBinding: () => ({ ...fakeBinding(), __senpiGrepAbi1: () => "0" }),
+				env: { SENPI_GREP_ENGINE: "native" },
+				requireBinding: () => ({ ...fakeBinding(), __senpiGrepAbi2: () => "0" }),
 				isQuarantined: () => false,
 			}),
 		).rejects.toMatchObject({ name: "NativeGrepSentinelMismatchError", modulePath: candidates[0] });
+	});
+
+	it("auto selection falls back to rg and warns on sentinel mismatch", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const engine = await resolveGrepEngine({
+			...options,
+			env: { SENPI_GREP_ENGINE: "auto" },
+			requireBinding: () => ({ ...fakeBinding(), __senpiGrepAbi2: () => "0" }),
+			isQuarantined: () => false,
+		});
+		expect(engine.name).toBe("rg");
+		expect(warn).toHaveBeenCalledOnce();
+		expect(warn.mock.calls[0][0]).toContain(candidates[0]);
+		expect(warn.mock.calls[0][0]).toContain("ABI mismatch");
+		expect(warn.mock.calls[0][0]).toContain('__senpiGrepAbi2() === "0"');
 	});
 
 	it("skips quarantined files before require, without clearing attributes", () => {

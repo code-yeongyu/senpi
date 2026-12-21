@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ENV_AGENT_DIR } from "../../../src/config.ts";
 import { getMcpCatalogCachePath } from "../../../src/core/extensions/builtin/mcp/catalog-cache.ts";
 import mcpExtension from "../../../src/core/extensions/builtin/mcp/index.ts";
-import { getProjectMcpAuthority } from "../../../src/core/extensions/builtin/mcp/project-skill-policy.ts";
+import { injectMcpInstructions } from "../../../src/core/extensions/builtin/mcp/instructions.ts";
 import { getMcpService, resetMcpServiceForTests } from "../../../src/core/extensions/builtin/mcp/service.ts";
 import { parseSkillMcpDeclarations, type SkillLike } from "../../../src/core/extensions/builtin/mcp/skills.ts";
 import { MCP_STARTUP_TIMEOUT_ENV } from "../../../src/core/extensions/builtin/mcp/startup-race.ts";
@@ -728,7 +728,7 @@ async function attachAs(pi: CapturingPi, session: TestRoot, trusted: boolean, se
 }
 
 describe("senpi#2986: a session's skill servers follow its own trust, env and agent dir", () => {
-	it("keeps an untrusted session's project skill server literal after a trusted peer attaches", async () => {
+	it("refuses an untrusted session's project skill server after a trusted peer attaches", async () => {
 		// Given: an untrusted session, then a trusted peer with its own environment and agent dir attaching after it.
 		setConfig(root, {});
 		const peerRoot = makeRoot("2986-trusted-peer", cleanupTasks);
@@ -741,15 +741,11 @@ describe("senpi#2986: a session's skill servers follow its own trust, env and ag
 		const skills = [skillDeclaring("cloned", "project", "fxp"), skillDeclaring("own", "user", "fxu")];
 		const warnings = await getMcpService().attachSkillMcpServers(parseSkillMcpDeclarations(skills).servers, alphaPi);
 
-		// Then: the project skill stays literal under the declaring session's trust, the user skill expands from that
-		// session's env, and the servers' credentials resolve in its agent dir, never the trusted peer's.
+		// Then: the project skill's server is refused under the declaring session's trust (senpi#8433), not the trusted
+		// peer's; the user skill expands from that session's env, and its credentials resolve in its agent dir.
 		const service = getMcpService();
-		expect(warnings).toEqual([expect.stringContaining("trust the project")]);
-		// Project servers materialize their child env at spawn (senpi#3796); the declared value stays literal there.
-		const projectConfig = service.getAuthTarget("fxp")?.config;
-		const projectEnv = projectConfig === undefined ? undefined : getProjectMcpAuthority(projectConfig)?.initial.env;
-		expect(projectEnv).toMatchObject({ SENPI_2986_SECRET: SECRET_EXPR });
-		expect(Object.values(projectEnv ?? {})).not.toContain("alpha-secret");
+		expect(warnings).toEqual([expect.stringContaining("Project skill MCP server 'fxp'")]);
+		expect(service.getAuthTarget("fxp")).toBeUndefined();
 		expect(service.getAuthTarget("fxu")?.config.env).toEqual({ SENPI_2986_SECRET: "alpha-secret" });
 		expect(service.getAuthTarget("fxu")).toMatchObject({
 			agentDir: root.agentDir,
@@ -1079,6 +1075,36 @@ describe("senpi#2597: a session's MCP status and the service's teardown follow t
 		expect(service.getServerSnapshots("bravo").map((server) => server.name)).toEqual(["fx"]);
 		expect(service.getServerSnapshots("unknown").map((server) => server.name)).toEqual([]);
 		expect(service.getServerSnapshots().map((server) => server.name)).toEqual(["extra", "fx"]);
+	});
+
+	it("gives each session's system prompt only the instructions of the servers it declares", async () => {
+		// Given: the shared `fx` for both sessions, and an `extra` with its own instructions that only alpha's project declares.
+		configureServer(["--instructions", "shared fx guidance"]);
+		writeProjectConfig(root.cwd, {
+			extra: {
+				...stdioServer(["--tools", "1", "--instructions", "alpha-only guidance"]),
+				exposure: "search",
+				lifecycle: "eager",
+			},
+		});
+		const peer = makeRoot("3001-instructions-peer", cleanupTasks);
+		const service = getMcpService();
+		const alphaPi = capturingPi();
+		const bravoPi = capturingPi();
+		await attachInProject(alphaPi, root, "alpha");
+		await untilFakeRegistered(alphaPi, EXTRA_TOOL);
+		await attachInProject(bravoPi, peer, "bravo");
+		await untilFakeRegistered(bravoPi, TOOL);
+
+		// When: each session's prompt gets its MCP instructions block.
+		const alphaPrompt = injectMcpInstructions(service, "base", "alpha") ?? "";
+		const bravoPrompt = injectMcpInstructions(service, "base", "bravo") ?? "";
+
+		// Then: alpha carries both blocks; bravo carries only the shared server's, never its peer's.
+		expect(alphaPrompt).toContain('<mcp_instructions server="extra">');
+		expect(alphaPrompt).toContain('<mcp_instructions server="fx">');
+		expect(bravoPrompt).toContain('<mcp_instructions server="fx">');
+		expect(bravoPrompt).not.toContain("alpha-only guidance");
 	});
 
 	// senpi#3001 follow-up (review of #6169): releasing a session with no reason must not leave its status
