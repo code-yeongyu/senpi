@@ -1,5 +1,26 @@
 # senpi-codemode fork changes
 
+## 2026-12-21 - Bound written-files settlement sniff, skip safe Python f-strings, and add scan controls (senpi#9384)
+
+### What changed
+
+- `packages/senpi-codemode/src/written-files/scan-budget.ts` (new), `tracker.ts`, `tracker-window.ts` (new), `tracker-diff.ts`, `recorded-writes.ts`, `write-hooks.ts`, `workspace-scan.ts`, `window.ts`, `scan-boundaries.ts`: share one `ScanDeadline` (default 500 ms) across `WorkspaceScanner.scan()`, `diffAndClaimScan()`, `selectWrittenFiles()` (`sourceFiles()`), and `settleRecordedWrites()`, so slow changed-file sniffing or diff statting aborts as `over_budget` and unblocks `WrittenFilesTracker.#queue` / follow-up `written.ready` waits instead of blocking for minutes; avoid re-running `#recordBaseline()` right after an `over_budget` skip, skip `#recordBaseline()` when no live cells remain, and unref timed-out git children after `SIGKILL`.
+- `packages/senpi-codemode/src/written-files/workspace-fs.ts`: add `ScanFs.beginScan()` to deduplicate `realpath` and case-alias lookups for `stat()` within a single scan pass while keeping `read()` uncached for TOCTOU symlink-swap safety.
+- `packages/senpi-codemode/src/written-files/py-fstring.ts` (new), `cell-may-write-py.ts`: inspect `{...}` interpolations in Python f-strings recursively with `pyMayWrite()` so trivial read-only f-string cells (`print(f"count: {n}")`) skip workspace scanning while unsafe f-string calls remain write-capable.
+- `packages/senpi-codemode/src/config/written-files-settings.ts` (new), `feature-settings.ts`, `packages/senpi-codemode/src/written-files/written-files.ts`, `cwd-verdict-cache.ts`, `source-file.ts`, `packages/senpi-codemode/src/extension/runtime-factory.ts`, `packages/senpi-codemode/README.md`: add `writtenFiles.{scan, timeoutMs, pathLimit, exclude}` settings and `SENPI_CODEMODE_WRITTEN_FILES_SCAN` env override, pass literal exclude pathspecs to git, key cwd verdicts by non-default scan config, and document the scan and controls.
+
+### Why
+
+- Fixes `code-yeongyu/oh-my-openagent#17583`: in large workspaces or slow filesystems, unbounded changed-file sniffing inside `WrittenFilesTracker.#queue` and blind Python f-string rejection stalled follow-up and detached eval cells on `"reading the workspace's files before the <lang> kernel runs it"` for minutes, with no user control to disable or scope the scan.
+
+### Why an extension could not handle it
+
+- `senpi-codemode` is the extension; this updates its own written-files subsystem and settings schema.
+
+### Expected merge conflict zones
+
+- LOW: `packages/senpi-codemode/src/written-files/`, `packages/senpi-codemode/src/config/feature-settings.ts`, `packages/senpi-codemode/src/extension/runtime-factory.ts`, `packages/senpi-codemode/README.md`.
+
 ## 2026-12-21 - Settle closed codemode kernel runs (senpi#9291)
 
 ### What changed

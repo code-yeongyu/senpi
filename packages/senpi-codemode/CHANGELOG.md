@@ -1,14 +1,18 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.21-12] - 2026-12-21
 
 ### Breaking Changes
 
 ### Added
 
+- Added `writtenFiles` settings (`scan`, `timeoutMs`, `pathLimit`, `exclude`) and `SENPI_CODEMODE_WRITTEN_FILES_SCAN` to disable or narrow written-files workspace scanning while keeping write hooks for explicit `write()` / `tool.write` / `tool.edit` calls ([#9384](https://github.com/code-yeongyu/senpi/pull/9384))
+
 ### Changed
 
 ### Fixed
+
+- Bounded written-files settlement diffing and source-file sniffing under the shared scan deadline so slow settlements cannot stall follow-up eval cells on `"reading the workspace's files"`, deduplicated per-scan `realpath` lookups, and allowed read-only Python f-string cells (`print(f"...")`) to skip workspace scanning ([#9384](https://github.com/code-yeongyu/senpi/pull/9384))
 
 ### Removed
 

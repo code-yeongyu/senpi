@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.21-12] - 2026-12-21
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- `ls`, `find` and `grep` (both engines) walk ordinary directories below `~/.omo`, including `~/.omo` and `$HOME` themselves and bind-mounted memory worktrees, while identity files, their variants and dedicated identity directories stay refused ([#9376](https://github.com/code-yeongyu/senpi/pull/9376))
 
 ### Removed
 

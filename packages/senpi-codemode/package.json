@@ -1,6 +1,6 @@
 {
 	"name": "@code-yeongyu/senpi-codemode",
-	"version": "2026.12.21-11",
+	"version": "2026.12.21-12",
 	"private": true,
 	"description": "Source-only senpi extension package for codemode evaluation tools",
 	"type": "module",
@@ -34,8 +34,8 @@
 	},
 	"dependencies": {
 		"@babel/parser": "8.1.8",
-		"@earendil-works/pi-ai": "^2026.12.21-11",
-		"@earendil-works/pi-realm-registry": "^2026.12.21-11",
+		"@earendil-works/pi-ai": "^2026.12.21-12",
+		"@earendil-works/pi-realm-registry": "^2026.12.21-12",
 		"quickjs-wasi": "3.6.2",
 		"typebox": "1.4.10"
 	},
@@ -43,7 +43,7 @@
 		"@code-yeongyu/senpi": "*"
 	},
 	"devDependencies": {
-		"@code-yeongyu/senpi": "2026.12.21-11"
+		"@code-yeongyu/senpi": "2026.12.21-12"
 	},
 	"keywords": [
 		"senpi",
