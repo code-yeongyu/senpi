@@ -69,10 +69,14 @@ export interface CredentialInfo {
 /** Optional cancellation for public auth and credential operations. */
 export interface AuthOperationOptions {
 	signal?: AbortSignal;
+	/** Delete the provider entry when the serialized mutation callback returns undefined. */
+	deleteIfUndefined?: boolean;
 }
 
 /** Secret-free outcome; callers can direct an unconfirmed user to ChatGPT Settings. */
-export type OAuthRevocationResult = { status: "revoked" | "remote_revocation_unconfirmed" };
+export type OAuthRevocationResult = {
+	status: "revoked" | "remote_revocation_unconfirmed";
+};
 
 export interface LogoutOptions extends AuthOperationOptions {
 	slotId?: string;
@@ -208,7 +212,11 @@ export type AuthType = "api_key" | "oauth";
 export type AuthPrompt = { signal?: AbortSignal } & (
 	| { type: "text"; message: string; placeholder?: string }
 	| { type: "secret"; message: string; placeholder?: string }
-	| { type: "select"; message: string; options: readonly { id: string; label: string; description?: string }[] }
+	| {
+			type: "select";
+			message: string;
+			options: readonly { id: string; label: string; description?: string }[];
+	  }
 	| { type: "manual_code"; message: string; placeholder?: string }
 );
 

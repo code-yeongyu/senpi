@@ -94,7 +94,10 @@ export type CredentialAccountSummary = {
 	/** Epoch ms of the account's last request the pool saw succeed; absent when none is recorded (senpi#4092). */
 	readonly lastSuccessAt?: number;
 	/** Usage limits binding one model (family) while the account serves the rest (senpi#2555). */
-	readonly blockedModels?: readonly { readonly model: string; readonly until: number }[];
+	readonly blockedModels?: readonly {
+		readonly model: string;
+		readonly until: number;
+	}[];
 	/** A slot of the other kind than the stored credential: kept, never used, cannot be pinned (senpi#3486). */
 	readonly unused?: true;
 	/** ChatGPT registration route; never inferred from token contents. */
@@ -241,11 +244,20 @@ function liveBlock(reason: string | undefined, blockedUntil: number | undefined,
 	const blockedReason = accountBlockedReason(reason);
 	if (blockedReason === "disabled") return { blocked: true, blockedReason };
 	if (blockedUntil === undefined || blockedUntil <= now) return UNBLOCKED;
-	return { blocked: true, ...(blockedReason === undefined ? {} : { blockedReason }), blockedUntil };
+	return {
+		blocked: true,
+		...(blockedReason === undefined ? {} : { blockedReason }),
+		blockedUntil,
+	};
 }
 
 function sidecarBlock(sidecar: CredentialSlotState | undefined, now: number): SlotBlock {
-	if (sidecar?.usageLimit) return { blocked: true, paused: true, usageUrl: "https://chatgpt.com/settings/usage" };
+	if (sidecar?.usageLimit)
+		return {
+			blocked: true,
+			paused: true,
+			usageUrl: "https://chatgpt.com/settings/usage",
+		};
 	if (sidecar === undefined || isAvailable(sidecar, now)) return UNBLOCKED;
 	if (sidecar.blockReason === "auth_error" && sidecar.blockedUntil === undefined)
 		return { blocked: true, blockedReason: "auth_error" };
@@ -328,7 +340,11 @@ function blockedModels(
 			until.set(model, Math.max(until.get(model) ?? 0, block.blockedUntil));
 		}
 	}
-	return until.size === 0 ? {} : { blockedModels: [...until].map(([model, at]) => ({ model, until: at })) };
+	return until.size === 0
+		? {}
+		: {
+				blockedModels: [...until].map(([model, at]) => ({ model, until: at })),
+			};
 }
 
 /**
@@ -511,7 +527,10 @@ export async function pinCredentialAccount(
 		}
 		if (name === null) {
 			if (pinnedName(current) === undefined) return current;
-			const { pinned: _pinned, ...unpinned } = { ...current, pinned: undefined };
+			const { pinned: _pinned, ...unpinned } = {
+				...current,
+				pinned: undefined,
+			};
 			return unpinned;
 		}
 		return pinSlot(current, name);
@@ -552,10 +571,14 @@ async function dropStoredSlot(
 	name: string,
 	repo: CredentialSlotRepository,
 ): Promise<void> {
-	const removed = removeSlot(await storage.read(provider), name);
-	const remaining = removed === undefined ? undefined : withoutOrderedAccount(removed, name);
-	if (remaining === undefined) await storage.delete(provider);
-	else await storage.modify(provider, async () => remaining);
+	await storage.modify(
+		provider,
+		async (current) => {
+			const removed = removeSlot(current, name);
+			return removed === undefined ? undefined : withoutOrderedAccount(removed, name);
+		},
+		{ deleteIfUndefined: true },
+	);
 	await repo.mutateSlotState(provider, "stored", name, () => undefined);
 }
 
@@ -679,7 +702,10 @@ async function signOutClaudeCliSlot(
 	}
 	let executable: string | undefined;
 	try {
-		executable = resolveClaudeCodeExecutable({ ...defaultExecutableDeps(), env: (key) => env[key] });
+		executable = resolveClaudeCodeExecutable({
+			...defaultExecutableDeps(),
+			env: (key) => env[key],
+		});
 	} catch {
 		executable = undefined;
 	}

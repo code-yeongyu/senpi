@@ -23,9 +23,7 @@
     {
       "id": "prune-prefix",
       "spec": "specs/tla/prune-prefix.tla.ts",
-      "watch": [
-        "packages/coding-agent/src/core/compaction/overflow-retry.ts"
-      ],
+      "watch": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],
       "description": "Minimal prefix removal preserves the latest request even below its cost"
     },
     {
@@ -190,9 +188,7 @@
     {
       "id": "file-mutation-queue",
       "spec": "specs/tla/file-mutation-queue.tla.ts",
-      "watch": [
-        "packages/machine-ops/src/files/mutation-queue.ts"
-      ],
+      "watch": ["packages/machine-ops/src/files/mutation-queue.ts"],
       "description": "Keep same-file slots in FIFO order through abort, stuck rejection and holder release"
     },
     {
@@ -283,6 +279,16 @@
         "packages/coding-agent/src/modes/interactive/session-control-attach.ts"
       ],
       "description": "Record subscription ownership across control endpoint replacement, late registration and failed teardown"
+    },
+    {
+      "id": "credential-account-remove",
+      "spec": "specs/tla/credential-account-remove.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/credential-accounts.ts",
+        "packages/coding-agent/src/core/auth-storage.ts",
+        "packages/ai/src/auth/oauth-refresh.ts"
+      ],
+      "description": "Credential account removal preserves a concurrent OAuth refresh or login from the lock-held snapshot"
     }
   ]
 }
