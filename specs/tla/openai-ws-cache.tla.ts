@@ -1,44 +1,45 @@
-type ConnId = 0 | 1 | 2;
-let cacheConn: ConnId = 1;
-let conn1Busy = false;
-let conn1Closed = false;
-let conn2Active = false;
-let conn2Busy = false;
-let conn2Closed = false;
-let leakedLiveConn = false;
-let closedBusyConn = false;
+// A cached stream may overlap a second acquisition. Codex uses a separate
+// socket on a busy hint mismatch; Responses may publish a replacement.
+let cache = 1;
+let busy = false;
+let open = true;
+let secondStarted = false;
+let replacementLive = false;
 
-export const startReq1OnCached = () => {
- if (cacheConn !== 1 || conn1Busy || conn1Closed) return;
- conn1Busy = true;
-};
+export function acquireFirst() {
+  if (cache !== 1 || !open || busy) return;
+  busy = true;
+}
 
-export const startReq2ReplacesCache = () => {
- if (!conn1Busy || conn2Active) return;
- conn2Active = true;
- conn2Busy = true;
- cacheConn = 2;
-};
+export function codexHintMismatch() {
+  if (cache !== 1 || secondStarted) return;
+  secondStarted = true;
+  if (!busy) {
+    open = false;
+    cache = 2;
+    replacementLive = true;
+  }
+}
 
-export const finishReq1WithIdentityGuard = () => {
- if (!conn1Busy) return;
- conn1Busy = false;
- // An old release may close its own socket, but it cannot delete conn2.
- if (cacheConn === 2 && conn2Active && !conn2Closed) leakedLiveConn = false;
-};
+export function responsesReplacement() {
+  if (!busy || secondStarted) return;
+  secondStarted = true;
+  cache = 2;
+  replacementLive = true;
+}
 
-export const codexRouteMismatchKeepsBusySocket = () => {
- if (cacheConn === 1 && conn1Busy && !conn1Closed) {
-  // Busy entries are left in place; the new hint gets a separate connection.
-  closedBusyConn = false;
- }
-};
+export function releaseFirst() {
+  if (!busy) return;
+  busy = false;
+  open = false;
+  if (cache === 1) cache = 0;
+}
 
-export const finishReq2 = () => {
- if (!conn2Busy) return;
- conn2Busy = false;
- if (cacheConn === 2) cacheConn = 0;
-};
+export function expireFirst() {
+  if (busy) return;
+  open = false;
+  if (cache === 1) cache = 0;
+}
 
-export const neverEvictNewerLiveConn = () => !leakedLiveConn;
-export const neverCloseBusySocket = () => !closedBusyConn;
+export const leasedSocketStaysOpen = () => !busy || open;
+export const replacementKeepsItsSlot = () => !replacementLive || cache === 2;
