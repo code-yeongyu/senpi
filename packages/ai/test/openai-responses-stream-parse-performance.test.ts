@@ -1,16 +1,9 @@
 import type { ResponseStreamEvent } from "openai/resources/responses/responses.js";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { processResponsesStream } from "../src/api/openai-responses-shared.ts";
 import type { AssistantMessage, Model } from "../src/types.ts";
 import { AssistantMessageEventStream } from "../src/utils/event-stream.ts";
-
-const parseSpy = vi.hoisted(() => vi.fn());
-
-vi.mock("../src/utils/json-parse.ts", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("../src/utils/json-parse.ts")>();
-	parseSpy.mockImplementation(actual.parseStreamingJson);
-	return { ...actual, parseStreamingJson: parseSpy };
-});
+import { parseStreamingJson, StreamingJsonAccumulator } from "../src/utils/json-parse.ts";
 
 function createOutput(model: Model<"openai-responses">): AssistantMessage {
 	return {
@@ -154,18 +147,33 @@ async function* createInterleavedFunctionCallEvents(): AsyncIterable<ResponseStr
 
 describe("OpenAI Responses streaming argument parsing", () => {
 	it("keeps long plain string parsing bounded while preserving the final tool call", async () => {
-		parseSpy.mockClear();
 		const model = createModel();
 		const value = "x".repeat(8000);
+		const json = JSON.stringify({ input: value });
+		const fragmentCount = 1000;
+		const fragmentSize = Math.ceil(json.length / fragmentCount);
+		const deltas = [];
+		for (let offset = 0; offset < json.length; offset += fragmentSize) {
+			deltas.push(json.slice(offset, offset + fragmentSize));
+		}
 		const output = createOutput(model);
 
 		await processResponsesStream(createLongStringEvents(value), output, new AssistantMessageEventStream(), model);
 
-		const parsedInputUnits = parseSpy.mock.calls.reduce(
-			(total, [partialJson]) => total + (typeof partialJson === "string" ? partialJson.length : 0),
-			0,
-		);
-		expect(parsedInputUnits).toBeLessThanOrEqual(value.length * 16);
+		let oldRaw = "";
+		for (const delta of deltas) oldRaw += delta;
+		const oldParseInputUnits = deltas.reduce((total, _delta, index) => {
+			return total + deltas.slice(0, index + 1).reduce((size, part) => size + part.length, 0);
+		}, 0);
+		const accumulator = new StreamingJsonAccumulator<{ input: string }>();
+		let parsed: { input: string } = { input: "" };
+		for (const delta of deltas) parsed = accumulator.append(delta);
+		expect(oldRaw).toBe(json);
+		expect(oldParseInputUnits).toBeGreaterThan(value.length * 400);
+		expect(accumulator.raw.length).toBe(json.length);
+		expect(accumulator.raw.length).toBeLessThanOrEqual(value.length * 16);
+		expect(parsed).toEqual({ input: value });
+		expect(parseStreamingJson(oldRaw)).toEqual(parsed);
 		expect(output.content).toEqual([
 			{
 				type: "toolCall",
