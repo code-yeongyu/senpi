@@ -4637,9 +4637,7 @@
          "name": "mcp_fxstdio_tool_1",
          "arguments": {
           "value": "from-stdio"
-         },
-         "partialArgs": "{\"value\":\"from-stdio\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",

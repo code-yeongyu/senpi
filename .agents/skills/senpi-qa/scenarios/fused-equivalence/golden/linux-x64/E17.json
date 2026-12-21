@@ -4266,9 +4266,7 @@
           "path": "out/client.txt",
           "text": "call_by_client\n",
           "barrier": "open-call_by_client"
-         },
-         "partialArgs": "{\"path\":\"out/client.txt\",\"text\":\"call_by_client\\n\",\"barrier\":\"open-call_by_client\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",
@@ -4311,9 +4309,7 @@
            "path": "out/client.txt",
            "text": "call_by_client\n",
            "barrier": "open-call_by_client"
-          },
-          "partialArgs": "{\"path\":\"out/client.txt\",\"text\":\"call_by_client\\n\",\"barrier\":\"open-call_by_client\"}",
-          "streamIndex": 0
+          }
          }
         ],
         "api": "openai-completions",
@@ -4349,9 +4345,7 @@
           "path": "out/client.txt",
           "text": "call_by_client\n",
           "barrier": "open-call_by_client"
-         },
-         "partialArgs": "{\"path\":\"out/client.txt\",\"text\":\"call_by_client\\n\",\"barrier\":\"open-call_by_client\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",
@@ -4395,9 +4389,7 @@
            "path": "out/client.txt",
            "text": "call_by_client\n",
            "barrier": "open-call_by_client"
-          },
-          "partialArgs": "{\"path\":\"out/client.txt\",\"text\":\"call_by_client\\n\",\"barrier\":\"open-call_by_client\"}",
-          "streamIndex": 0
+          }
          }
         ],
         "api": "openai-completions",
@@ -4434,9 +4426,7 @@
           "path": "out/client.txt",
           "text": "call_by_client\n",
           "barrier": "open-call_by_client"
-         },
-         "partialArgs": "{\"path\":\"out/client.txt\",\"text\":\"call_by_client\\n\",\"barrier\":\"open-call_by_client\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",
@@ -5518,9 +5508,7 @@
            "path": "out/other.txt",
            "text": "call_by_other\n",
            "barrier": "open-call_by_other"
-          },
-          "partialArgs": "{\"path\":\"out/other.txt\",\"text\":\"call_by_other\\n\",\"barrier\":\"open-call_by_other\"}",
-          "streamIndex": 0
+          }
          }
         ],
         "api": "openai-completions",
@@ -5556,9 +5544,7 @@
           "path": "out/other.txt",
           "text": "call_by_other\n",
           "barrier": "open-call_by_other"
-         },
-         "partialArgs": "{\"path\":\"out/other.txt\",\"text\":\"call_by_other\\n\",\"barrier\":\"open-call_by_other\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",
@@ -5602,9 +5588,7 @@
            "path": "out/other.txt",
            "text": "call_by_other\n",
            "barrier": "open-call_by_other"
-          },
-          "partialArgs": "{\"path\":\"out/other.txt\",\"text\":\"call_by_other\\n\",\"barrier\":\"open-call_by_other\"}",
-          "streamIndex": 0
+          }
          }
         ],
         "api": "openai-completions",
@@ -5641,9 +5625,7 @@
           "path": "out/other.txt",
           "text": "call_by_other\n",
           "barrier": "open-call_by_other"
-         },
-         "partialArgs": "{\"path\":\"out/other.txt\",\"text\":\"call_by_other\\n\",\"barrier\":\"open-call_by_other\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",
