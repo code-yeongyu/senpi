@@ -1,6 +1,7 @@
 {
 	"documentation": "Frozen, shrink-only ledger for test/suite/no-sync-callers-in-session-path.test.ts. Every call on the RPC session path into a function that runs synchronous fs, crypto or zlib work or a blocking primitive (itself or through what it calls), keyed `<callee file> <callee symbol> <- <caller file> <caller symbol>`, with the number of call sites. The call-site ledger and baseline cannot see a new caller of a function that already does sync work; this one can. A new key or a higher count fails (make the new call asynchronous, or pass in what it would read); a key that no longer occurs, or a lower count, fails until it is lowered or deleted here. An entry added after the freeze names its reason under `reasons`.",
 	"reasons": {
+		"src/core/auth-storage.ts read <- src/core/credential-accounts.ts dropStoredSlot": "senpi#9296: the Claude CLI signout path reads the current credential before inspecting its account directory; the actual slot removal now runs from one lock-held modify callback, so this existing read is not the stale writer.",
 		"src/core/settings-manager.ts save <- src/core/settings-manager.ts setTipsEnabled": "senpi#9232: the /settings tips toggle persists one user choice through the same save every other settings setter ledgers; it runs on that toggle, never per turn.",
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts continueAfterEvent": "senpi#9233: a scheduled retry rejected before agent_start publishes one auto_retry_end before continuation_error. This closes the pending wait for subscribers and extensions once per rejection, not per token.",
 		"src/core/agent-session.ts _admitQueuedInput <- src/core/agent-session.ts prompt": "senpi#8536: a person's input on a draining, settled session is journaled as queued input instead of starting a turn; the same admission _queueUserInput already makes, once per input.",
@@ -70,6 +71,7 @@
 		"src/core/agent-session.ts persistPendingMessageEnds <- src/core/agent-session.ts _handleAgentEvent": "senpi#9257: an active unconsumed ticket consumes custody synchronously at message_start, so the session reuses the existing emission-order pending message_end flush before that delivery; this runs only at the ticket boundary and adds no new synchronous I/O primitive."
 	},
 	"edges": {
+		"src/core/auth-storage.ts read <- src/core/credential-accounts.ts dropStoredSlot": 1,
 		"src/config.ts assetDirIn <- src/config.ts resolveShippedAssetDir": 2,
 		"src/config.ts findNodePackageDir <- src/config.ts getPackageDir": 1,
 		"src/config.ts findNodePackageDir <- src/config.ts resolveShippedAssetDir": 1,
@@ -796,7 +798,6 @@
 		"src/core/auth-storage.ts pendingNotices <- src/core/auth-storage.ts takePendingNotices": 1,
 		"src/core/auth-storage.ts read <- src/core/auth-storage.ts getApiKey": 1,
 		"src/core/auth-storage.ts read <- src/core/auth-storage.ts refreshOAuthCredential": 1,
-		"src/core/auth-storage.ts read <- src/core/credential-accounts.ts dropStoredSlot": 1,
 		"src/core/auth-storage.ts read <- src/core/credential-accounts.ts signOutAndDropSlot": 1,
 		"src/core/auth-storage.ts read <- src/core/credential-accounts.ts signOutClaudeCliSlotsForLogout": 1,
 		"src/core/auth-storage.ts readLatestData <- src/core/auth-storage.ts list": 1,
