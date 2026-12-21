@@ -399,6 +399,15 @@
         "packages/senpi-codemode/test/kernels/rb/subprocess-kernel.test.ts"
       ],
       "description": "Closed kernel runs reject asynchronously so in-flight accounting, idle parking, and waiting cells settle"
+    },
+    {
+      "id": "prepare-child-lifetime",
+      "spec": "specs/tla/prepare-child-lifetime.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/runtime-snapshot/prepare-child.ts",
+        "packages/coding-agent/src/cli.ts"
+      ],
+      "description": "Parent launch and prepare-child lifetime binding across catchable signals and uncatchable parent SIGKILL (#9254)"
     }
   ]
 }
