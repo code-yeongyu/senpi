@@ -8708,6 +8708,13 @@
 			],
 			"reason": "The Windows bundled-shell resolver adds four deterministic kernel environment contracts covering bundled selection, explicit bundled mode, System32 collision safety and the complete 1,296-state matrix.",
 			"changes": []
+		},
+		"senpi#9334": {
+			"additions": [
+				"legacyContracts/test/eval-argument-validator.test.ts/eval argument validator runs a call that carries an empty cell_id, dropping the field"
+			],
+			"reason": "senpi#9334 (fixes #9330): a run call that carries an empty cell_id validates with the field dropped, while peek and stop still refuse one. One new validator contract; no prompt cell or baseline entry moves.",
+			"changes": []
 		}
 	}
 }
