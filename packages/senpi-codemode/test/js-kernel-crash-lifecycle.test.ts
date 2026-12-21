@@ -21,12 +21,13 @@ afterEach(async () => {
 	entries.clear();
 });
 
-function createKernel(entry: CrashWorkerEntry): JavaScriptKernel {
+function createKernel(entry: CrashWorkerEntry, onKernelStarted?: () => void): JavaScriptKernel {
 	const kernel = new JavaScriptKernel({
 		sessionId: `crash-${crypto.randomUUID()}`,
 		cwd: process.cwd(),
 		parallelPoolWidth: 2,
 		workerEntryUrl: entry.url,
+		...(onKernelStarted === undefined ? {} : { onKernelStarted }),
 	});
 	kernels.add(kernel);
 	return kernel;
@@ -97,7 +98,10 @@ describe("JavaScriptKernel worker crash lifecycle", () => {
 
 	it("restarts after an active worker crash and resumes the queued run", async () => {
 		const entry = await createCrashWorkerEntry(0, 20);
-		const kernel = createKernel(entry);
+		let started = 0;
+		const kernel = createKernel(entry, () => {
+			started++;
+		});
 		const first = kernel.run({ cellId: "crash-first", code: "return 1", timeoutMs: 2_000 });
 		const queued = kernel.run({ cellId: "crash-queued", code: "return 40 + 2", timeoutMs: 2_000 });
 
@@ -105,6 +109,7 @@ describe("JavaScriptKernel worker crash lifecycle", () => {
 		// The replacement worker's start is the event this waits for, however long a loaded host takes to give it.
 		await expect(queued).resolves.toMatchObject({ ok: true, valueRepr: "42" });
 		expect(await spawnCount(entry)).toBe(2);
+		expect(started).toBe(2);
 	});
 
 	it("settles a memory query with the crash error when the worker dies answering it", async () => {

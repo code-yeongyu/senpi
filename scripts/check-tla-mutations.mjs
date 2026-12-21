@@ -6,6 +6,14 @@ import { pathToFileURL } from "node:url";
 
 // #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
 const faults = {
+	"eval-binding-lifecycle": [
+		[
+			"  kernelEpoch++\n  resetKernel()\n}\n\nexport function admitCell()",
+			"  kernelEpoch++\n}\n\nexport function admitCell()",
+			"dispatchedWithStaleKernel",
+			"runCellAndDispatch",
+		],
+	],
 	"log-rotation-lock": [["if (guard !== \"none\") return;", "if (false) return;", "atMostOneRotator", "procCAcquiresAfterCleanup"]],
 	"prune-prefix": [["cut < 3", "cut < 4", "keepRequest", "advance"]],
 	"responses-stream-parse": [["parsed = raw", "parsed = raw.slice(0, -1)", "parsedMatchesPrefix", "append"]],
@@ -155,9 +163,15 @@ const faults = {
 			"call",
 		],
 		[
-			'  } else if (shape === "doneItems" || shape === "doneTaskArray") {\n    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else { namedA = true; carriedA = true; a = "completed"; nextPromote() }',
-			'  } else if (shape === "doneItems" || shape === "doneTaskArray") {\n    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else { namedA = true; carriedA = true; a = "completed"; b = "completed"; nextPromote() }',
+			'  } else if (shape === "doneItems") {\n    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else { namedA = true; carriedA = true; a = "completed"; nextPromote() }',
+			'  } else if (shape === "doneItems") {\n    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else { namedA = true; carriedA = true; a = "completed"; b = "completed"; nextPromote() }',
 			"guessChangesOnlyNamed",
+			"call",
+		],
+		[
+			'  } else if (shape === "doneTaskArray") {',
+			'  } else if (shape === "doneTaskArray") {\n    noted = true',
+			"noteIffGuessed",
 			"call",
 		],
 		[

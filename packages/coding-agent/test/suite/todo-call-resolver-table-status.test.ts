@@ -102,11 +102,10 @@ const rows: readonly ResolverRow[] = [
 		args: { op: "done", task: ["Deploy API"] },
 		expect: "ran",
 		op: "done",
-		guessed: true,
-		inferred: true,
+		guessed: false,
+		inferred: false,
 		named: ["Deploy API"],
 		phases: afterDoneA,
-		noteIncludes: 'DECODED "task" ARRAY',
 	},
 	{
 		name: "drop names tasks through items",

@@ -1,0 +1,90 @@
+case: B8-manual-compaction-during-turn (mutant)
+command: bunx tla@0.0.24 compaction-lifecycle.tla.ts -noTE -workers 1
+seeded bug: A manual compaction may start and commit in the middle of an active turn below the ceiling.
+exit status: 13
+agrees with expectation: true
+
+TLC2 Version 0.0.24 (rev: tla-ts)
+Running breadth-first search Model-Checking with fp 98 and seed 1953815041437389619 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file ./compaction-lifecycle.tla.ts
+Starting... (2026-12-21 09:51:21)
+Implied-temporal checking--satisfiability problem has 2 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 09:51:21.
+Error: Action property triggerIsCacheSafe is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ chunks = <<>>
+/\ raw = 0
+/\ cache = "cold"
+/\ sinceTouch = 2
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 0
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+State 2: <beginTurn line 2080, col 14 to line 2080, col 55 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 0
+/\ cache = "warm"
+/\ sinceTouch = 0
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = TRUE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 0
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+State 3: <turnStep line 2088, col 13 to line 2088, col 54 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 1
+/\ cache = "warm"
+/\ sinceTouch = 0
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = TRUE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 1
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+State 4: <triggerManual line 2152, col 18 to line 2152, col 60 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 1
+/\ cache = "warm"
+/\ sinceTouch = 0
+/\ phase = "summarizing"
+/\ reason = "manual"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = TRUE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 1
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+11 states generated, 11 distinct states found, 6 states left on queue.
+The depth of the complete state graph search is 4.
+Finished in 00s at (2026-12-21 09:51:22)

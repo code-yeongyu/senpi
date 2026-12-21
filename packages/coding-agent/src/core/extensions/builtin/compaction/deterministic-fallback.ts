@@ -23,6 +23,8 @@ import { isSafeBoundedValue } from "./retained-message-projection.ts";
 import { hasUnsafeRetainedContent } from "./retained-message-safety.ts";
 import { SummaryGenerationError, SummaryRequestError } from "./speculative.ts";
 import { capUtf8Bytes } from "./task-intent.ts";
+import { appendChunkLog, renderLog, type ChunkLog } from "../../../compaction/chunks/chunk-log.ts";
+import type { BudgetConfig } from "../../../compaction/chunks/chunk-core.ts";
 
 export type RequiredCompactionFallbackFailure =
 	| "unsafe-retained-content"
@@ -64,6 +66,7 @@ interface DeterministicFallbackDetails {
 	retainedMessagePolicy: "omit-unsafe-v1";
 	taskIntent?: string;
 	retainedSuffix?: "prepared" | "latest-user-turn" | "earlier-safe-boundary" | "later-safe-boundary";
+	chunkLog?: ChunkLog;
 }
 
 export interface DeterministicFallbackDiagnostic {
@@ -289,6 +292,27 @@ export function createRequiredCompactionFallback(
 	const maxSummaryBytes = Math.max(1_024, Math.floor(contextWindow * 0.4));
 	const previousSummary = preparation.previousSummary?.trim();
 	let summary = metadata.summary ?? fixedText;
+	let appendOnlyChunkLog: ChunkLog | undefined;
+	if (preparation.settings.strategy === "append-only") {
+		const previousLog = preparation.previousChunkLog;
+		const budget: BudgetConfig = {
+			maxLive: 8,
+			batch: 5,
+			cap: Math.max(1, Math.floor((preparation.settings.summaryCapRatio ?? 0.6) * Math.max(1, contextWindow))),
+			lowWater: Math.max(
+				1,
+				Math.floor((preparation.settings.summaryCapRatio ?? 0.6) * 0.75 * Math.max(1, contextWindow)),
+			),
+		};
+		appendOnlyChunkLog = appendChunkLog(
+			previousLog,
+			{ goal: [], decisions: [], facts: [], done: [], todo: [], forbidden: [], opaque: [summary] },
+			preparation.anchor ?? "",
+			budget,
+			(chunk) => Math.ceil(Buffer.byteLength(JSON.stringify(chunk), "utf8") / 4),
+		);
+		summary = renderLog(appendOnlyChunkLog);
+	}
 	if (previousSummary && metadata.summary === undefined) {
 		const availableBytes = Math.max(0, maxSummaryBytes - Buffer.byteLength(`${fixedText}\n\nPrevious checkpoint:\n`));
 		const truncationMarker = "\n[Older checkpoint truncated]";
@@ -296,7 +320,7 @@ export function createRequiredCompactionFallback(
 			Buffer.byteLength(previousSummary) <= availableBytes
 				? previousSummary
 				: `${capUtf8Bytes(previousSummary, Math.max(0, availableBytes - Buffer.byteLength(truncationMarker)))}${truncationMarker}`;
-		summary = `${fixedText}\n\nPrevious checkpoint:\n${boundedPrevious}`;
+		if (!appendOnlyChunkLog) summary = `${fixedText}\n\nPrevious checkpoint:\n${boundedPrevious}`;
 	}
 
 	const baseDetails: DeterministicFallbackDetails = {
@@ -305,6 +329,7 @@ export function createRequiredCompactionFallback(
 		failureKind,
 		retainedMessagePolicy: "omit-unsafe-v1",
 		...(taskIntent ? { taskIntent } : {}),
+		...(appendOnlyChunkLog ? { chunkLog: appendOnlyChunkLog } : {}),
 	};
 	let candidateCount = 0;
 	let sawUnsafeRetainedContent = false;
