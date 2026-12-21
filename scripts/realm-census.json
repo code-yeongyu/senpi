@@ -13131,6 +13131,10 @@
     "packages/tui/src/wsl-session.ts#WSL_ENV_MARKERS": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
+    },
+    "packages/ai/src/utils/validation.ts#structuralValidatorCache": {
+      "class": "per-copy-safe",
+      "reason": "bounded structural cache of stateless compiled TypeBox validators (max 512 entries); duplicating per realm loses only warm-cache hits"
     }
   }
 }

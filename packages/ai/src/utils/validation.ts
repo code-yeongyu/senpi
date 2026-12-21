@@ -6,6 +6,9 @@ import { coercePrimitiveByType } from "./tool-argument-coercion.ts";
 export { registerToolArgumentValidator } from "./tool-argument-validator.ts";
 
 const validatorCache = new WeakMap<object, ReturnType<typeof Compile>>();
+const STRUCTURAL_VALIDATOR_CACHE_LIMIT = 512;
+const STRUCTURAL_SCHEMA_KEY_MAX_CHARS = 64 * 1024;
+const structuralValidatorCache = new Map<string, ReturnType<typeof Compile>>();
 const TYPEBOX_KIND = Symbol.for("TypeBox.Kind");
 
 interface JsonSchemaObject {
@@ -270,14 +273,39 @@ function decodeJsonEncodedStructures(value: unknown, schema: JsonSchemaObject): 
 	return value;
 }
 
+function structuralSchemaKey(schema: unknown): string | undefined {
+	try {
+		const key = JSON.stringify(schema);
+		if (typeof key !== "string" || key.length > STRUCTURAL_SCHEMA_KEY_MAX_CHARS) return undefined;
+		return key;
+	} catch {
+		return undefined;
+	}
+}
+
 function getValidator(schema: Tool["parameters"]): ReturnType<typeof Compile> {
 	const key = schema as object;
 	const cached = validatorCache.get(key);
 	if (cached) {
 		return cached;
 	}
+	const structuralKey = structuralSchemaKey(schema);
+	if (structuralKey !== undefined) {
+		const hit = structuralValidatorCache.get(structuralKey);
+		if (hit) {
+			validatorCache.set(key, hit);
+			return hit;
+		}
+	}
 	const validator = Compile(schema);
 	validatorCache.set(key, validator);
+	if (structuralKey !== undefined) {
+		if (structuralValidatorCache.size >= STRUCTURAL_VALIDATOR_CACHE_LIMIT) {
+			const oldest = structuralValidatorCache.keys().next().value;
+			if (oldest !== undefined) structuralValidatorCache.delete(oldest);
+		}
+		structuralValidatorCache.set(structuralKey, validator);
+	}
 	return validator;
 }
 
