@@ -28,6 +28,7 @@ export const BUILTIN_EXTENSION_COMMAND_NAMES: readonly string[] = [
 	"mcp",
 	"nested-agents",
 	"reasoning",
+	"redraw",
 	"reload-rules",
 	"rules",
 	"stop",
