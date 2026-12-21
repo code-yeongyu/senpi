@@ -3610,7 +3610,7 @@ export class AgentSession {
 		if (event.type === "compaction_start") {
 			const previousAttempt = this._activeCompactionLogAttempt;
 			if (previousAttempt) {
-				const tokensAfter = this._estimateCompactionLogTokens("persisted");
+				const afterEst = this._estimateCompactionLogTokensWithMeta("persisted");
 				this._sessionLogger.info("compaction_decision", {
 					attemptId: previousAttempt.id,
 					reason: previousAttempt.reason,
@@ -3622,14 +3622,16 @@ export class AgentSession {
 					aborted: true,
 					willRetry: false,
 					tokensBefore: previousAttempt.tokensBefore,
-					tokensAfter,
+					tokensAfter: afterEst.tokens,
+					...(afterEst.fallback ? { tokensFallback: afterEst.fallback } : {}),
 				});
 				this._supersededCompactionLogAttemptIds.add(previousAttempt.id);
 			}
+			const beforeEst = this._estimateCompactionLogTokensWithMeta("persisted");
 			const attempt = {
 				id: event.requestId ?? randomUUID(),
 				reason: event.reason,
-				tokensBefore: this._estimateCompactionLogTokens("persisted"),
+				tokensBefore: beforeEst.tokens,
 			};
 			this._activeCompactionLogAttempt = attempt;
 			this._sessionLogger.info("compaction_start", {
@@ -3638,6 +3640,7 @@ export class AgentSession {
 				mode: event.reason === "manual" ? "manual" : "auto",
 				action: "compact",
 				tokensBefore: attempt.tokensBefore,
+				...(beforeEst.fallback ? { tokensFallback: beforeEst.fallback } : {}),
 			});
 			return;
 		}
@@ -3660,7 +3663,7 @@ export class AgentSession {
 							: event.errorMessage
 								? "failed"
 								: "skipped";
-			const tokensAfter = this._estimateCompactionLogTokens(accepted ? "active" : "persisted");
+			const afterEst = this._estimateCompactionLogTokensWithMeta(accepted ? "active" : "persisted");
 			this._sessionLogger.info("compaction_decision", {
 				attemptId: attempt?.id ?? event.requestId,
 				reason: event.reason,
@@ -3673,8 +3676,9 @@ export class AgentSession {
 				willRetry: event.willRetry,
 				rejectionCause: event.rejectionCause,
 				error: event.errorMessage,
-				tokensBefore: attempt?.tokensBefore ?? tokensAfter,
-				tokensAfter,
+				tokensBefore: attempt?.tokensBefore ?? afterEst.tokens,
+				tokensAfter: afterEst.tokens,
+				...(afterEst.fallback ? { tokensFallback: afterEst.fallback } : {}),
 			});
 			if (attempt) this._activeCompactionLogAttempt = undefined;
 			return;
@@ -3697,18 +3701,31 @@ export class AgentSession {
 	}
 
 	private _estimateCompactionLogTokens(source: "active" | "persisted"): number | undefined {
+		return this._estimateCompactionLogTokensWithMeta(source).tokens;
+	}
+
+	private _estimateCompactionLogTokensWithMeta(
+		source: "active" | "persisted",
+	): { tokens: number | undefined; fallback?: "active" } {
 		try {
 			const store = this.sessionManager.getResidentStore();
 			const metrics = (text: string) => store.stringMetrics(text);
-			const messages =
-				source === "active" ? this.agent.state.messages : this._persistedContextEstimateMessages();
+			let messages: AgentMessage[];
+			let fallback: "active" | undefined;
+			if (source === "active") {
+				messages = this.agent.state.messages;
+			} else {
+				const projected = this._persistedContextEstimateMessages();
+				messages = projected.messages;
+				if (projected.fallbackToActive) fallback = "active";
+			}
 			let total = 0;
 			for (const message of filterContextExcludedMessages(messages)) {
 				total += estimateTokensWithMetrics(message, metrics);
 			}
-			return total;
+			return fallback ? { tokens: total, fallback } : { tokens: total };
 		} catch {
-			return undefined;
+			return { tokens: undefined };
 		}
 	}
 
@@ -3718,7 +3735,7 @@ export class AgentSession {
 	 * instead of `materializeString()`. Resident tokens keep their precomputed metrics (senpi#9309), so no spilled
 	 * blob is read back from disk and no runtime message is hydrated in place.
 	 */
-	private _persistedContextEstimateMessages(): AgentMessage[] {
+	private _persistedContextEstimateMessages(): { messages: AgentMessage[]; fallbackToActive: boolean } {
 		const holdsPageToken = (value: unknown, seen: WeakSet<object>): boolean => {
 			if (typeof value === "string") {
 				return (
@@ -3748,7 +3765,7 @@ export class AgentSession {
 			pageTokens.set(message, { entryId, position });
 			if (entryId !== undefined) pagedEntryIds.add(entryId);
 		}
-		if (pageTokens.size === 0) return projected;
+		if (pageTokens.size === 0) return { messages: projected, fallbackToActive: false };
 		const neededEntryCounts = new Map<string, number>();
 		for (const entryId of pagedEntryIds) {
 			const count = entryMessageCounts.get(entryId);
@@ -3778,8 +3795,8 @@ export class AgentSession {
 			return runtime ?? message;
 		});
 		return missing
-			? this.agent.state.messages.filter((message) => !this._messageEndsAwaitingPersistence.has(message))
-			: messages;
+			? { messages: this.agent.state.messages.filter((message) => !this._messageEndsAwaitingPersistence.has(message)), fallbackToActive: true }
+			: { messages, fallbackToActive: false };
 	}
 
 	private _createToolContext(signal: AbortSignal | undefined) {
