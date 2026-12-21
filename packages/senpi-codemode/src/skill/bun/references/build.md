@@ -1,46 +1,72 @@
-# bun build / Bun.build() in 1.4.x
+# bun compile, bun build and Bun.build()
+
+## bun compile — ahead-of-time native executable `[1.5]`
+
+Docs: <https://bun.com/docs/compiler/aot>, what differs from `bun run`: <https://bun.com/docs/compiler/compatibility>
+
+```bash
+bun compile ./server.ts                   # type-checks with bun check, then writes ./server (hello world: 70.6 MB)
+bun compile --trim ./cli.ts               # also drops the Bun and Node APIs the program never calls: 19.6 MB
+bun compile --no-compile-runtime ./a.ts   # writes only a.aot (0.6 MB); run it with: bun --aot-program-file ./a.aot
+bun compile ./main.ts --explain           # lists the slow paths, worst first, with a fix for each
+bun compile <package-name>                # compiles the CLI of an installed npm package
+```
+
+`Bun.build({ entrypoints, compile: { aot: true, outfile } })` is the API and `bun build --compile --aot` the long form; a `compile` script in package.json shadows the command unless you pass `--no-script`. No source is parsed and no JIT runs at startup, so cold starts and memory drop (Express: 78 → 22 ms, 88 → 53 MiB). Before you ship one:
+
+- A type error fails the build and no file is written; plain `bun build --compile` does not type-check. It builds only for the platform you are on.
+- It builds for production, and the executable reads no `.env` or `bunfig.toml`: `--compile-autoload-dotenv` / `--compile-autoload-bunfig` opt back in.
+- `import()` loads only code that was in the build (`--aot-allow-code-from-disk` lifts that); files read through `node:fs` or `Bun.file()` are not included — embed them with `--asset`.
+- Most builtin methods cannot be replaced and the module loader cannot be hooked: OpenTelemetry auto-instrumentation, macros and breakpoints do not work.
+- A trimmed API throws `ERR_FEATURE_REMOVED` with the way to keep it; `--explain=trim` shows what stayed and why.
+- A `.aot` file needs the same Bun version to build and to run, and it runs as the `bun` process: macOS permissions granted to `bun` still apply, where a standalone executable is a new path that has none (2026-12-19).
+- A warmed-up JIT still wins on untyped code, `eval` and `new Function` (compiled Express is 11% slower after warm-up, Fastify 20%): build with `--no-aot` to compare.
+- `bun test --aot`, `bun check --aot` and `bun run --aot` reuse the compiler; `--aot-order` lays the executable out from a recorded startup (Linux).
 
 ## Compiled-binary rules learned in production (omo ships one)
 
 - **`bun` inside a compiled binary can be the binary itself.** Bun Shell resolves `bun` to `process.execPath` when PATH has no bun; in a `--compile` app that re-runs the app's own entry (argv `["bun", "/$bunfs/root/..."]`), which booted a phantom agent turn (omo#9362). `BUN_BE_BUN=1` makes a compiled executable behave as plain bun, but it propagates to grandchildren; senpi appends a real bun shim to PATH instead. `Bun.spawn(["bun"])` does not fall back (ENOENT).
+- `child_process.fork("./worker.js")` in a compiled executable runs that file `[1.5]`; before 1.5 it started the program again. `fork(process.argv[1])` starts the program again on purpose.
 - Worker threads do not see main-thread `process.env` writes — env for a kernel worker must travel explicitly.
 - `bun:ffi` `cc()` cannot compile a `.c` file embedded in `$bunfs`; avoid runtime C compilation in shipped binaries (2026-10-26).
-- `--compile` binaries ignore `NODE_COMPILE_CACHE` [v1.4.1] and no longer auto-load `tsconfig.json`/`package.json` from the cwd (`--compile-autoload-tsconfig` / `--compile-autoload-package-json` opt back in); `.env` and `bunfig.toml` still auto-load.
+- `bun build --compile` binaries ignore `NODE_COMPILE_CACHE` and do not auto-load `tsconfig.json`/`package.json` from the cwd (`--compile-autoload-tsconfig` / `--compile-autoload-package-json` opt back in); they do still auto-load `.env` and `bunfig.toml`.
 - `--compile-exec-argv="--disallow-code-generation-from-strings=strict"` bakes runtime flags into the binary; `BUN_OPTIONS` at launch can raise but not lower them.
+- The same hello world is 161 MB with `bun build --compile` on 1.5.0; `--trim` there removes only the `bun` command line.
 
-## Built-in React Compiler [v1.4.0]
+## bun build builds for production `[1.5]`
 
-Blog: [#built-in-react-compiler](https://bun.com/blog/bun-v1.4#built-in-react-compiler)
+- `process.env.NODE_ENV` is inlined as `"production"` whatever the variable says, also under `--watch`; pass `--development` (`development: true`) for a development build. Minifying stays opt-in. `--react-fast-refresh` and `"jsx": "react-jsxdev"` need the development build.
+- `--env` inlines values from `.env.production` even with `NODE_ENV=test`: pick the file with `--env-file` and the mode with `--define`. A `--define` wins over a variable `--env` inlines.
+- `bun build` refuses to overwrite an input file without `--allow-overwrite`; bundle output is printed differently, so content hashes in file names change.
+- A bundled `import * as ns` object is read-only: assigning through it throws in strict mode (`--deprecated-namespace-object-setters` restores the old silence for now).
+- CSS targets Chrome 111, Firefox 114 and Safari 16.4; `--css-target chrome80,safari14` (`cssTarget`) for older browsers.
 
-```ts
-await Bun.build({ entrypoints: ["./src/index.tsx"], outdir: "./dist", reactCompiler: true });
-// or: bun build --react-compiler
+## Libraries: `--dts` and `--library` `[1.5]`
+
+```bash
+bun build ./src/index.ts --outdir ./dist --dts   # index.js, one .d.ts per source file the entry reaches, and index.aot.ts
+bun build --library                              # the same, plus dist/package.json with exports, types and files filled in
+cd dist && bun publish
 ```
 
-React's auto-memoization compiler runs inside Bun's parser — no Babel/SWC round-trip. On ~860 components: +71ms build cost, ~20x faster than the Babel plugin (9.15s); full `--compile` build 3.6x faster.
+`--dts` type-checks first (a type error fails the build), needs `--outdir` and cannot be combined with `--compile`; the declarations match `tsc --declaration` for the files the entry reaches. `--format=cjs` builds CommonJS; `Bun.build({ dts: true })`.
 
-## Barrel import optimization [v1.3.10]
+## Loaders, options and plugins `[1.5]`
 
-Blog: [#barrel-import-optimization](https://bun.com/blog/bun-v1.4#barrel-import-optimization)
+- `import font from "./font.woff2" with { type: "bytes" }` gives a `Uint8Array`. New loaders: `binary`, `base64`, `dataurl`, `copy`, `empty`, `local-css`, `global-css` (`--loader .svg:dataurl`).
+- Entry points can be globs: `bun build "./pages/**/*.ts" --outdir dist`. `import.meta.glob("./pages/*.ts")` works in `bun run`, `bun test`, `bun build` and the dev server.
+- `--drop-labels=DEV`, `--legal-comments`, `--keep-names` (kept when minifying too; bundles grow 11-12%), `--input-sourcemaps` (follow the maps of already-compiled inputs).
+- Plugins: `build.resolve()` calls Bun's resolver; `pluginData` travels from `onResolve` to `onLoad`; `resolveDir` lets a virtual module use relative imports; returning `errors` fails the build. `onResolve({ namespace })` matches the IMPORTER's namespace, as in esbuild: leave `namespace` out to see every import.
+- Macros run on their own thread and never see the program's globals, plugins or `process.env` changes: pass what they need as arguments.
 
-```ts
-await Bun.build({ entrypoints: ["./src/index.tsx"], optimizeImports: ["antd", "@mui/material"] });
-```
+## Smaller output
 
-`import { Button } from "antd"` skips the hundreds of files behind names you didn't import. Automatic for packages with `"sideEffects": false`; opt others in with `optimizeImports`.
+- `--splitting`: chunks that always load together are merged, `--min-chunk-size=16384` folds tiny ones, browser builds get `<link rel="modulepreload">` (`--no-module-preload`); with `--target bun` a `require()`d ES module becomes a lazy chunk (`--no-split-require`).
+- `optimizeImports: ["antd", "@mui/material"]` skips the files behind barrel names you did not import; automatic for packages with `"sideEffects": false`.
+- `[hash9]`…`[hash13]` in `naming` widens chunk hashes; `metafile.inputs[*].entryPoint` names the file behind a split `import()`.
+- `Bun.build({ check: true })` / `bun build --check` type-checks first and writes nothing on a type error.
 
-## Smaller output since 1.4.1
-
-- `export * as` groups (zod, Effect, fp-ts) tree-shake to the members you call: zod 4.5 375 KB → 77 KB minified. Namespace objects still accept assignment; `--no-deprecated-namespace-object-setters` makes them getter-only (future default).
-- Dynamic `import()` and `require()` of an ES module tree-shake unused exports when every use reads a named export (`const { z } = await import("zod")` bundles like a static import).
-- `--splitting`: fewer chunks (shared code stays in the entry), `--min-chunk-size=16384` folds tiny side-effect-free chunks, `<link rel="modulepreload">` + `__preload()` are emitted for browser builds (`--no-module-preload` to disable), bundle-wide names shrink minified output ~19%.
-- `--splitting --target bun`: `require()` of an ES module becomes a lazy chunk (startup 23 ms → 11 ms on a 400-module CLI); `--no-split-require` keeps the old inlining.
-- `[hash9]`…`[hash13]` in `naming` widens chunk hashes; two chunks can no longer collide on an 8-char hash [v1.4.3]. `metafile.inputs[*].entryPoint` names the file behind a split `import()` [v1.4.3].
-- `Bun.build({ check: true })` / `bun build --check` type-checks first and writes nothing on a type error [v1.4.3].
-
-## Compile-time feature flags: bun:bundle [v1.3.5]
-
-Blog: [#compile-time-feature-flags-with-bun-bundle](https://bun.com/blog/bun-v1.4#compile-time-feature-flags-with-bun-bundle)
+## Compile-time feature flags: bun:bundle
 
 ```ts
 import { feature } from "bun:bundle";
@@ -49,92 +75,28 @@ if (feature("SUPER_SECRET")) { console.log("enabled"); }
 // Bun.build({ features: ["SUPER_SECRET"] })
 ```
 
-Becomes `true`/`false` at build time; dead branch removed.
+Becomes `true`/`false` at build time; the dead branch is removed.
 
-## In-memory files [v1.3.6]
+## In-memory files
 
-Blog: [#in-memory-files-in-bun-build](https://bun.com/blog/bun-v1.4#in-memory-files-in-bun-build)
+`Bun.build({ entrypoints: ["/app/index.ts"], files: { "/app/index.ts": source, "/app/greet.ts": other } })` takes strings, Blobs or TypedArrays; virtual paths override disk. Use it for codegen and for stubbing modules in tests.
 
-```ts
-await Bun.build({
-  entrypoints: ["/app/index.ts"],
-  files: {
-    "/app/index.ts": `import { greet } from "./greet.ts"; console.log(greet("World"));`,
-    "/app/greet.ts": `export function greet(n: string) { return "Hello, " + n; }`,
-  },
-});
-```
-
-Strings, Blobs, or TypedArrays; virtual paths override disk. Ideal for codegen and stubbing modules in tests.
-
-## Single-file HTML [v1.3.10]
-
-Blog: [#single-file-html-with-compile-target-browser](https://bun.com/blog/bun-v1.4#single-file-html-with-compile-target-browser)
+## JIT executables: `--asset`, bytecode, single-file HTML
 
 ```bash
-bun build ./index.html --compile --target=browser --outdir=dist
-# → dist/index.html — every script/stylesheet/asset inlined, opens from file://
-```
-
-## --asset: embed files/dirs into executables [v1.4.0]
-
-Blog: [#asset](https://bun.com/blog/bun-v1.4#asset)
-
-```bash
-bun build ./build/index.js --compile \
-    --asset ./build/client --asset ./build/prerendered \
-    --outfile server
-./server   # every route + static asset served from the binary
-```
-
-Keeps original filenames; `path.join(import.meta.dir, ...)` works. `node:fs` treats `/$bunfs/` as a real tree (`existsSync`, `readdirSync` recursive/withFileTypes, ...), so static-file servers run unmodified inside the binary.
-
-## Bytecode for ES modules [v1.3.9], smaller and PGO-ordered [v1.4.1, v1.4.3]
-
-Blog: [#bytecode-compilation-for-es-modules](https://bun.com/blog/bun-v1.4#bytecode-compilation-for-es-modules), [1.4.3 #profile-guided-bytecode-layout](https://bun.com/blog/bun-v1.4.3)
-
-`--bytecode --format=esm` (requires `--compile`) enables top-level await, `import.meta`, dynamic imports, and code splitting in bytecode-compiled binaries (previously CJS-only). Bytecode is now ~3x the source size instead of 9x (Claude Code's install: 376 MB → 207 MB) and the cache format is identical on every platform, so cross-compiling with `--bytecode` works and builds are byte-identical [v1.4.1].
-
-```bash
+bun build ./build/index.js --compile --asset ./build/client --asset ./build/prerendered --outfile server
 bun build --compile --bytecode ./cli.ts --outfile myapp
 BUN_BYTECODE_ORDER_OUT=myapp.order ./myapp --help        # run it the way users do; the profile is written on exit
 bun build --compile --bytecode --bytecode-order=myapp.order ./cli.ts --outfile myapp   # cold start 1.01 s → 0.53 s on a large CLI
+bun build ./index.html --compile --target=browser --outdir=dist   # one index.html with every script, stylesheet and asset inlined
 ```
 
-- `--bytecode-depth=1` limits ahead-of-time bytecode to shallow functions (rest compile on first call); `--compile-jit-policy <n>` keeps run-once startup code in the interpreter, then `Bun.unsafe.setJITPolicy(1)` once interactive; `--no-optimize-bytecode` skips the optimizer. `bytecodeOrderStats()` from `bun:jsc` reports profile coverage.
-- Text imports (`with { type: "text" }`) are embedded once, pre-encoded: a 3 MB file adds 3 MB to the binary and ~1 MB of memory instead of 6 MB / 12.6 MB [v1.4.1].
+- `--asset` keeps original filenames and `path.join(import.meta.dir, ...)` works; `node:fs` treats `/$bunfs/` as a real tree (`existsSync`, recursive `readdirSync`), so a static-file server runs unmodified inside the binary.
+- `--bytecode --format=esm` (requires `--compile`) allows top-level await, `import.meta`, dynamic imports and code splitting; bytecode is about 3x the source size, identical on every platform, so cross-compiling with `--bytecode` works.
 
-## metafile: true and --metafile-md [v1.3.6 / v1.3.8]
+## Also
 
-Blog: [#metafile-true](https://bun.com/blog/bun-v1.4#metafile-true), [#metafile-md](https://bun.com/blog/bun-v1.4#metafile-md)
-
-```ts
-const result = await Bun.build({ entrypoints: ["./index.js"], metafile: true });
-result.metafile.inputs; result.metafile.outputs; // esbuild metafile format — works with esbuild.github.io/analyze
-```
-
-```bash
-bun build entry.js --metafile-md=analysis.md --outdir=dist   # Markdown bundle report: largest modules,
-                                                             # per-entry breakdowns, dependency chains — grep it or hand to an LLM
-```
-
-## Standard TC39 decorators [v1.3.10]
-
-Blog: [#standard-tc39-decorators](https://bun.com/blog/bun-v1.4#standard-tc39-decorators)
-
-```ts
-function logged(value, { kind, name }) {
-  if (kind === "method") return function (...args) { console.log(`calling ${name}`); return value.call(this, ...args); };
-}
-class C { @logged greet() {} }
-```
-
-Active when `experimentalDecorators` is off in tsconfig. Classes, methods, fields, accessors, private members; passes esbuild's decorator test suite.
-
-## Code splitting: 14x faster on huge graphs [v1.4.0]
-
-Reachability walk is now BFS O(V+E); a 20,000-module DAG links in 320ms (was 4.65s). Tree-shaking/TLA/CSS-order passes use explicit stacks, so linear chains of thousands of modules link without stack growth.
-
-## Memory and speed [v1.4.1, v1.4.3]
-
-Bundling three.js x100: 1.83 s → 1.12 s. 800 entry points with `--splitting`: peak RSS 2,121 MB → 276 MB [v1.4.3]. Nested classes and functions keep their names (`Model`, not `Model2`) [v1.4.1].
+- `metafile: true` returns `result.metafile.inputs/outputs` in esbuild's format; `--metafile-md=analysis.md` writes the bundle report as Markdown (largest modules, per-entry breakdowns, dependency chains).
+- `reactCompiler: true` / `--react-compiler` runs React's auto-memoization compiler inside Bun's parser, no Babel round-trip.
+- Standard TC39 decorators are active when `experimentalDecorators` is off in tsconfig.
+- JSX options passed in `bunfig.toml`, `--jsx-*` flags or `Bun.build()` override `tsconfig.json` `[1.5]`; before 1.5 tsconfig won.
