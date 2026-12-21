@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.20-15] - 2026-12-21
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Cold starts avoid copying the entire runtime across disks when the install has a private writable location for snapshots. ([#9260](https://github.com/code-yeongyu/senpi/pull/9260))
 
 ### Removed
 

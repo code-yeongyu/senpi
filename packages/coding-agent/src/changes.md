@@ -1,3 +1,23 @@
+## 2026-12-20 - Keep cold snapshots on the install volume (senpi#9254)
+
+### What changed
+
+- `packages/coding-agent/src/runtime-snapshot/enter.ts` and `location.ts`: keep the existing registry when the install and agent home share a volume. Otherwise prefer a private registry outside the installed dependency tree, keyed by install and agent home. Keep full preparation on the launch path.
+- `packages/coding-agent/src/runtime-snapshot/file-copier.ts`: create new fallback copies exclusively.
+- `packages/coding-agent/src/runtime-snapshot/registry.ts`: keep idle snapshots of other existing agent homes. Record the canonical home in shared snapshot markers before publication.
+
+### Why
+
+- Cross-device clones and hardlinks fell back to copying hundreds of megabytes before the first prompt. Unwritable or shared prefixes still use the complete agent-local copy.
+
+### Why an extension could not handle it
+
+- Snapshot selection and copying happen before the extension loader runs.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/runtime-snapshot/enter.ts`: registry selection and claims.
+
 ## 2026-12-20 - Release CLI startup state during interactive input
 
 ### What changed
