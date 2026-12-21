@@ -5,17 +5,20 @@ let pendingCreates = 0
 let createRejected = 0
 let teardown = false
 let detachedFailure = false
+let stopFailureFirst = false
 let stoppedFirst = false
 let stoppedSecond = false
 let killedFirst = false
 let killedSecond = false
+let detachedCleanedFirst = false
+let detachedCleanedSecond = false
 let removedFirst = false
 let removedSecond = false
 let teardownComplete = false
 let steps = 0
 
 function canStep() {
-  if (steps >= 10) return false
+  if (steps >= 12) return false
   steps++
   return true
 }
@@ -45,9 +48,16 @@ export function startTeardown() {
 // Detached cleanup may fail with EPERM, but the live shell still enters stop.
 export function stopFirst() {
   if (!canStep()) return
-  if (!teardown || stoppedFirst) return
+  if (!teardown || stoppedFirst || stopFailureFirst) return
   detachedFailure = true
   stoppedFirst = true
+}
+
+// Shell stop or force-kill may reject; finally still runs detached cleanup before removal.
+export function stopFailFirst() {
+  if (!canStep()) return
+  if (!teardown || stoppedFirst || stopFailureFirst) return
+  stopFailureFirst = true
 }
 
 export function stopSecond() {
@@ -68,18 +78,30 @@ export function forceKillSecond() {
   killedSecond = true
 }
 
+export function cleanDetachedFirst() {
+  if (!canStep()) return
+  if ((!killedFirst && !stopFailureFirst) || detachedCleanedFirst) return
+  detachedCleanedFirst = true
+}
+
+export function cleanDetachedSecond() {
+  if (!canStep()) return
+  if (!killedSecond || detachedCleanedSecond) return
+  detachedCleanedSecond = true
+}
+
 export function removeFirst() {
   if (!canStep()) return
-  if (!killedFirst || removedFirst) return
+  if (!detachedCleanedFirst || removedFirst) return
   removedFirst = true
   if (entries > 0) entries--
 }
 
 export function removeSecond() {
   if (!canStep()) return
-  if (!killedSecond || removedSecond) return
+  if (!detachedCleanedSecond || removedSecond) return
   removedSecond = true
-  entries--
+  if (entries > 0) entries--
 }
 
 export function finishTeardown() {
@@ -92,5 +114,9 @@ export const capacityNeverExceeded = () => entries + pendingCreates <= maxSessio
 export const reservationIsReleased = () => pendingCreates >= 0
 export const rejectedCreateDoesNotReserve = () => createRejected === 0 || pendingCreates <= maxSessions - entries
 export const detachedFailureStillStopsShell = () => !detachedFailure || stoppedFirst
-export const completedTeardownKilledEverySession = () => !teardownComplete || (killedFirst && killedSecond)
+export const noRemoveBeforeDetachedCleanup = () =>
+  (!removedFirst || detachedCleanedFirst) && (!removedSecond || detachedCleanedSecond)
+export const stopFailureStillCleansDetached = () => !teardownComplete || !stopFailureFirst || detachedCleanedFirst
+export const completedTeardownKilledOrFailedStop = () =>
+  !teardownComplete || ((killedFirst || stopFailureFirst) && killedSecond)
 export const completedTeardownRemovedEveryEntry = () => !teardownComplete || (removedFirst && removedSecond)
