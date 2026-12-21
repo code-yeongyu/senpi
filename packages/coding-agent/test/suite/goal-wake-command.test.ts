@@ -647,4 +647,71 @@ describe("/goal-wake interval persistence and status (#9259)", () => {
 		expect(text).toMatch(/Goal wake mode: lanes/i);
 		expect(text).toMatch(/Backstop interval: .*\(configured\/default\)/i);
 	});
+
+	it("warns in /goal-wake status when a non-parked backstop exceeds the prompt-cache safe wait", async () => {
+		const harness = createGoalWakeHarness();
+		const notices: string[] = [];
+		const statuses: { key: string; text: string | undefined }[] = [];
+		const ctx = await makeGoalWakeContext({
+			threadId: "thread-goal-wake-status-cache-warning",
+			branch: harness.sessionBranch,
+			notices,
+			statuses,
+		});
+		await runGoalHandlers(harness.handlers, "session_start", { type: "session_start", reason: "startup" }, ctx);
+		await writeActiveGoal(ctx, "goal-status-cache-warning");
+
+		await runGoalWakeCommand(harness, "10", ctx);
+		notices.length = 0;
+		statuses.length = 0;
+		await runGoalWakeCommand(harness, "status", ctx);
+		let text = statusText(notices, statuses);
+		expect(text).toMatch(/Backstop interval: 10m \(session\)/i);
+		expect(text).toMatch(/prompt cache may expire/i);
+
+		await runGoalWakeCommand(harness, "5", ctx);
+		notices.length = 0;
+		statuses.length = 0;
+		await runGoalWakeCommand(harness, "status", ctx);
+		text = statusText(notices, statuses);
+		expect(text).toMatch(/Backstop interval: 5m \(session\)/i);
+		expect(text).not.toMatch(/prompt cache may expire/i);
+
+		emitWakeSource(harness, "senpi-task", 1, { kind: "children" });
+		await harness.events.flush();
+		await runGoalWakeCommand(harness, "lanes 10", ctx);
+		notices.length = 0;
+		statuses.length = 0;
+		await runGoalWakeCommand(harness, "status", ctx);
+		text = statusText(notices, statuses);
+		expect(text).toMatch(/Effective: periodic Goal monitor turns paused/i);
+		expect(text.match(/prompt cache may expire/gi)).toHaveLength(1);
+	});
+
+	it("keeps the default-mode notice accurate when a session interval override is active", async () => {
+		const harness = createGoalWakeHarness();
+		const notices: string[] = [];
+		const ctx = await makeGoalWakeContext({
+			threadId: "thread-goal-wake-default-notice",
+			branch: harness.sessionBranch,
+			notices,
+		});
+		await runGoalHandlers(harness.handlers, "session_start", { type: "session_start", reason: "startup" }, ctx);
+
+		await runGoalWakeCommand(harness, "lanes", ctx);
+		await runGoalWakeCommand(harness, "10", ctx);
+		notices.length = 0;
+		await runGoalWakeCommand(harness, "default", ctx);
+		let notice = notices.at(-1) ?? "";
+		expect(notice).toMatch(/Goal wake mode: default \(this session\)/i);
+		expect(notice).toMatch(/session backstop again/i);
+		expect(notice).not.toMatch(/configured backstop/i);
+
+		await runGoalWakeCommand(harness, "lanes", ctx);
+		await runGoalWakeCommand(harness, "reset", ctx);
+		notices.length = 0;
+		await runGoalWakeCommand(harness, "default", ctx);
+		notice = notices.at(-1) ?? "";
+		expect(notice).toMatch(/configured backstop again/i);
+	});
 });

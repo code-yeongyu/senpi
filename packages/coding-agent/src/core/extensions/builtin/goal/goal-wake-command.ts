@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import {
+	exceedsPromptCacheSafeWait,
 	formatGoalWakeStatus,
 	GOAL_WAKE_USAGE,
 	type GoalWakeMode,
@@ -7,14 +8,15 @@ import {
 	type GoalWakeState,
 	type ParsedGoalWakeCommand,
 	parseGoalWakeCommand,
+	PROMPT_CACHE_EXPIRY_WARNING,
 } from "./goal-wake.ts";
 
 const LANES_ENABLED_NOTICE =
 	"Goal wake mode: lanes (this session). While child lanes are live, periodic Goal monitor turns are paused; lane deliveries still wake the goal. Prompt cache may expire, so the next resume can cost more.";
-const DEFAULT_ENABLED_NOTICE =
-	"Goal wake mode: default (this session). Periodic Goal monitor turns follow the configured backstop again.";
-const CACHE_EXPIRY_WARNING =
-	"Prompt cache may expire before the next periodic check, so the next resume can cost more.";
+
+function defaultEnabledNotice(hasSessionBackstop: boolean): string {
+	return `Goal wake mode: default (this session). Periodic Goal monitor turns follow the ${hasSessionBackstop ? "session" : "configured"} backstop again.`;
+}
 
 export interface GoalWakePreferenceUpdate {
 	readonly mode?: GoalWakeMode;
@@ -28,16 +30,6 @@ export type GoalWakeCommandDeps = {
 	readonly snapshot: (ctx: ExtensionContext) => Promise<GoalWakeState>;
 };
 
-function exceedsPromptCacheSafeWait(minutes: number, ctx: ExtensionContext): boolean {
-	const safeWaitSeconds = ctx.getPromptCacheSafeWaitSeconds?.();
-	return (
-		typeof safeWaitSeconds === "number" &&
-		Number.isFinite(safeWaitSeconds) &&
-		safeWaitSeconds > 0 &&
-		minutes * 60 > safeWaitSeconds
-	);
-}
-
 function buildSetNotice(
 	command: Extract<ParsedGoalWakeCommand, { kind: "set" }>,
 	modeChanged: boolean,
@@ -50,7 +42,7 @@ function buildSetNotice(
 			modeChanged
 				? command.mode === "lanes"
 					? "Goal wake mode: lanes (this session). While child lanes are live, periodic Goal monitor turns are paused; lane deliveries still wake the goal."
-					: "Goal wake mode: default (this session). Periodic Goal monitor turns follow the session backstop again."
+					: defaultEnabledNotice(true)
 				: `Goal wake mode remains ${command.mode} (this session).`,
 		);
 	}
@@ -64,12 +56,14 @@ function buildSetNotice(
 	let notice = parts.join(" ");
 	const warnsCache =
 		(command.mode === "lanes" && modeChanged) ||
-		(command.minutes !== undefined && intervalChanged && exceedsPromptCacheSafeWait(command.minutes, ctx));
+		(command.minutes !== undefined &&
+			intervalChanged &&
+			exceedsPromptCacheSafeWait(command.minutes * 60, ctx.getPromptCacheSafeWaitSeconds?.()));
 	if (warnsCache) {
 		notice +=
 			command.mode === "lanes" && modeChanged
 				? " Prompt cache may expire, so the next resume can cost more."
-				: ` ${CACHE_EXPIRY_WARNING}`;
+				: ` ${PROMPT_CACHE_EXPIRY_WARNING}`;
 	}
 	return notice;
 }
@@ -123,7 +117,12 @@ export function registerGoalWakeCommand(pi: ExtensionAPI, deps: GoalWakeCommandD
 						}
 						if (command.mode !== undefined && command.minutes === undefined) {
 							await deps.set(ctx, { mode: command.mode });
-							ctx.ui.notify(command.mode === "lanes" ? LANES_ENABLED_NOTICE : DEFAULT_ENABLED_NOTICE, "info");
+							ctx.ui.notify(
+								command.mode === "lanes"
+									? LANES_ENABLED_NOTICE
+									: defaultEnabledNotice(previous.backstopSeconds !== undefined),
+								"info",
+							);
 							return;
 						}
 						const update: GoalWakePreferenceUpdate = {

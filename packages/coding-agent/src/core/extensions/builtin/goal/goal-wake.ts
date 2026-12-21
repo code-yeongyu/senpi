@@ -8,6 +8,8 @@ export const GOAL_WAKE_USAGE =
 	"Usage: /goal-wake [status|timing] | /goal-wake lanes [minutes] | /goal-wake default [minutes] | /goal-wake <minutes> | /goal-wake timing <minutes> | /goal-wake reset (minutes: 1-60, optional m suffix)";
 const GOAL_WAKE_MIN_BACKSTOP_SECONDS = 60;
 const GOAL_WAKE_MAX_BACKSTOP_SECONDS = 3600;
+export const PROMPT_CACHE_EXPIRY_WARNING =
+	"Prompt cache may expire before the next periodic check, so the next resume can cost more.";
 
 /**
  * `lanes` parks the periodic Goal monitor while a notifying child lane is live. `default` keeps the
@@ -174,6 +176,18 @@ export interface GoalWakeState {
 	readonly backstopSeconds: number;
 	/** `session` when `/goal-wake <minutes>` overrides the configured/default cadence. */
 	readonly backstopSource: "session" | "configured/default";
+	/** Host prompt-cache safe wait in seconds, when the active model exposes one. */
+	readonly promptCacheSafeWaitSeconds: number | undefined;
+}
+
+/** True when a backstop interval outlasts the host's prompt-cache safe wait. */
+export function exceedsPromptCacheSafeWait(backstopSeconds: number, safeWaitSeconds: number | undefined): boolean {
+	return (
+		typeof safeWaitSeconds === "number" &&
+		Number.isFinite(safeWaitSeconds) &&
+		safeWaitSeconds > 0 &&
+		backstopSeconds > safeWaitSeconds
+	);
 }
 
 function laneCountLabel(count: number): string {
@@ -211,6 +225,8 @@ export function formatGoalWakeStatus(state: GoalWakeState): string {
 	lines.push(`Monitor timer: ${describeTimer(state)}.`);
 	if (state.effective) {
 		lines.push("Deliveries, questions, provider recovery, pause and Stop are unchanged; prompt cache may expire.");
+	} else if (exceedsPromptCacheSafeWait(state.backstopSeconds, state.promptCacheSafeWaitSeconds)) {
+		lines.push(`Warning: the backstop interval exceeds the prompt-cache safe wait. ${PROMPT_CACHE_EXPIRY_WARNING}`);
 	}
 	return lines.join("\n");
 }

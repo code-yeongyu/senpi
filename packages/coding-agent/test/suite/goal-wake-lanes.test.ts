@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS } from "../../src/core/extensions/builtin/goal/cache-warm.ts";
+import {
+	GOAL_CACHE_WARMUP_ENTRY_TYPE,
+	GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS,
+} from "../../src/core/extensions/builtin/goal/cache-warm.ts";
+import {
+	GOAL_CONTINUATION_SCHEDULED_EVENT,
+	GOAL_CONTINUATION_TIMER_STATE_EVENT,
+} from "../../src/core/extensions/builtin/goal/monitor-continuation.ts";
 import { GOAL_LIMIT_WAIT_WAKE_LIMIT } from "../../src/core/extensions/builtin/goal/provider-retry.ts";
 import { readGoal, updateGoal } from "../../src/core/extensions/builtin/goal/store.ts";
 import type { ExtensionContext } from "../../src/core/extensions/types.ts";
@@ -134,6 +141,31 @@ async function parkedLanes(threadId: string): Promise<{
 	await runGoalWakeCommand(harness, "status", ctx);
 	expect(notices.at(-1)).toMatch(/parked by \/goal-wake lanes/i);
 	return { harness, ctx, state, notices };
+}
+
+async function reloadGoalWake(
+	harness: GoalWakeHarness,
+	ctx: ExtensionContext,
+	source: readonly [string, number] = ["terminal-monitors", 1],
+): Promise<{ harness: GoalWakeHarness; ctx: ExtensionContext }> {
+	await runGoalHandlers(harness.handlers, "session_shutdown", { type: "session_shutdown", reason: "reload" }, ctx);
+	const next = createGoalWakeHarness();
+	const nextCtx = await makeGoalWakeContext({
+		threadId: ctx.sessionManager.getSessionId(),
+		sessionDir: ctx.cwd,
+		branch: [...harness.sessionBranch],
+	});
+	emitWakeSource(next, source[0], source[1], source[0] === "senpi-task" ? { kind: "children" } : {});
+	await next.events.flush();
+	await runGoalHandlers(next.handlers, "session_start", { type: "session_start", reason: "reload" }, nextCtx);
+	return { harness: next, ctx: nextCtx };
+}
+
+function lastScheduledEvent(harness: GoalWakeHarness): Record<string, unknown> | undefined {
+	return harness.events.emitted
+		.filter((event) => event.channel === GOAL_CONTINUATION_SCHEDULED_EVENT)
+		.map((event) => event.data as Record<string, unknown>)
+		.at(-1);
 }
 
 async function acceptUserInput(harness: GoalWakeHarness, ctx: ExtensionContext, inputId: string): Promise<void> {
@@ -914,5 +946,86 @@ describe("/goal-wake interval override and lanes parking (#9259)", () => {
 		await vi.advanceTimersByTimeAsync(1);
 		await delivered;
 		expect(harness.sent).toHaveLength(1);
+	});
+
+	it("applies /goal-wake lanes <minutes> in one park decision without a re-arm flicker", async () => {
+		const { harness, ctx } = await setup({
+			threadId: "goal-wake-interval-combined-park",
+			lanes: false,
+			sources: [["senpi-task", 1]],
+		});
+		await endGoalTurn(harness, ctx);
+		expect(
+			harness.events.emitted.filter((event) => event.channel === GOAL_CONTINUATION_SCHEDULED_EVENT),
+		).toHaveLength(1);
+		const warmupBefore = harness.entries.filter((entry) => entry.customType === GOAL_CACHE_WARMUP_ENTRY_TYPE).length;
+		const eventMark = harness.events.emitted.length;
+
+		await runGoalWakeCommand(harness, "lanes 10", ctx);
+
+		const after = harness.events.emitted.slice(eventMark);
+		expect(after.filter((event) => event.channel === GOAL_CONTINUATION_SCHEDULED_EVENT)).toEqual([]);
+		expect(
+			after.filter((event) => event.channel === GOAL_CONTINUATION_TIMER_STATE_EVENT).map((event) => event.data),
+		).toEqual([{ armed: false, kind: "monitor", reason: "goal-wake-lanes" }]);
+		expect(harness.entries.filter((entry) => entry.customType === GOAL_CACHE_WARMUP_ENTRY_TYPE)).toHaveLength(
+			warmupBefore,
+		);
+
+		await vi.advanceTimersByTimeAsync(HOUR_MS);
+		expect(harness.sent).toHaveLength(0);
+	});
+
+	it("persists an interval re-arm so a reload past the old deadline still waits the active interval", async () => {
+		const { harness, ctx } = await setup({
+			threadId: "goal-wake-interval-reload-extend",
+			lanes: false,
+			sources: [["terminal-monitors", 1]],
+		});
+		await endGoalTurn(harness, ctx);
+		await vi.advanceTimersByTimeAsync(100_000);
+		await runGoalWakeCommand(harness, "30", ctx);
+
+		await vi.advanceTimersByTimeAsync(200_000); // t=300s, past the old 270s deadline
+		const reloaded = await reloadGoalWake(harness, ctx);
+
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(reloaded.harness.sent).toHaveLength(0);
+		expect(lastScheduledEvent(reloaded.harness)).toEqual(
+			expect.objectContaining({ delayMs: 1_800_000, dueAtMs: 1_900_000, iteration: 1 }),
+		);
+		const delivered = waitForSentCount(reloaded.harness, 1);
+		await vi.advanceTimersByTimeAsync(1_599_000 - 1);
+		expect(reloaded.harness.sent).toHaveLength(0);
+		await vi.advanceTimersByTimeAsync(1);
+		await delivered;
+		expect(reloaded.harness.sent).toHaveLength(1);
+	});
+
+	it("persists a reset re-arm so a reload past the override deadline honors the configured default", async () => {
+		const { harness, ctx } = await setup({
+			threadId: "goal-wake-interval-reload-reset",
+			lanes: false,
+			sources: [["terminal-monitors", 1]],
+		});
+		await runGoalWakeCommand(harness, "1", ctx);
+		await endGoalTurn(harness, ctx);
+		await vi.advanceTimersByTimeAsync(10_000);
+		await runGoalWakeCommand(harness, "reset", ctx);
+
+		await vi.advanceTimersByTimeAsync(90_000); // t=100s, past the 60s override deadline
+		const reloaded = await reloadGoalWake(harness, ctx);
+
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(reloaded.harness.sent).toHaveLength(0);
+		expect(lastScheduledEvent(reloaded.harness)).toEqual(
+			expect.objectContaining({ delayMs: BACKSTOP_MS, dueAtMs: 280_000, iteration: 1 }),
+		);
+		const delivered = waitForSentCount(reloaded.harness, 1);
+		await vi.advanceTimersByTimeAsync(179_000 - 1);
+		expect(reloaded.harness.sent).toHaveLength(0);
+		await vi.advanceTimersByTimeAsync(1);
+		await delivered;
+		expect(reloaded.harness.sent).toHaveLength(1);
 	});
 });

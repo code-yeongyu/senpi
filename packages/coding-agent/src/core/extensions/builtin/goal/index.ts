@@ -164,7 +164,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		snapshot: async (commandCtx) => {
 			const goal = await readGoal(goalStoreRef(commandCtx));
 			monitorContinuation.syncGoal(goal);
-			return monitorContinuation.goalWakeState();
+			return monitorContinuation.goalWakeState(commandCtx.getPromptCacheSafeWaitSeconds?.());
 		},
 	});
 
@@ -533,8 +533,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 
 	async function syncGoalWakePreference(ctx: ExtensionContext): Promise<GoalWakePreference> {
 		const preference = await readGoalWakePreference(ctx.sessionManager);
-		monitorContinuation.setGoalWakeMode(preference.mode);
-		monitorContinuation.setGoalWakeBackstopSeconds(preference.backstopSeconds);
+		monitorContinuation.applyGoalWakePreference(preference.mode, preference.backstopSeconds);
 		renderGoalWakeUi(ctx);
 		return preference;
 	}
@@ -542,14 +541,13 @@ export default function goalExtension(pi: ExtensionAPI): void {
 	async function setGoalWakePreference(ctx: ExtensionContext, update: GoalWakePreferenceUpdate): Promise<void> {
 		const current = await readGoalWakePreference(ctx.sessionManager);
 		const mode = update.mode ?? current.mode;
+		const backstopSeconds =
+			update.backstopSeconds === undefined ? current.backstopSeconds : (update.backstopSeconds ?? undefined);
 		pi.appendEntry(
 			GOAL_WAKE_MODE_ENTRY_TYPE,
 			goalWakeModeEntryData(mode, ctx.sessionManager.getSessionId(), update.backstopSeconds),
 		);
-		if (update.backstopSeconds !== undefined) {
-			monitorContinuation.setGoalWakeBackstopSeconds(update.backstopSeconds ?? undefined);
-		}
-		if (update.mode !== undefined) monitorContinuation.setGoalWakeMode(update.mode);
+		monitorContinuation.applyGoalWakePreference(mode, backstopSeconds);
 		renderGoalWakeUi(ctx);
 	}
 
