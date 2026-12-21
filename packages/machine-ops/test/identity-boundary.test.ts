@@ -1,10 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { linkSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_LIMITS, IdentityOutputStream, redactIdentityText } from "../src/index.ts";
-import { mountedIdentityAliases } from "../src/files/identity-walk.ts";
+import { identityWalk, identityWalkWithMounts, mountedIdentityAliases } from "../src/files/identity-walk.ts";
 import { createLocalMachineOps } from "../src/local.ts";
 import { createInProcessHolderLink } from "../src/process/in-process-holder.ts";
 import type { OpContext } from "../src/types.ts";
@@ -90,6 +90,109 @@ describe("file effects refuse the identity before exposing bytes or metadata", (
 });
 
 describe("ordinary file operations keep their filesystem semantics", () => {
+	it("walks safe descendants of shared .omo while refusing identity material", async () => {
+		const root = join(home, ".omo/memory/agents/a/repo"),
+			notes = join(root, "notes/x.md");
+		mkdirSync(dirname(notes), { recursive: true });
+		writeFileSync(notes, "ordinary-memory-note");
+		const listing = await ops.files.list({ path: root }, ctx);
+		expect(listing.entries.map((entry) => entry.name)).toEqual(["notes"]);
+		const glob = await ops.files.glob({ cwd: root, pattern: "**/*" }, ctx);
+		expect(glob.entries.map((entry) => entry.path.replace(/[\\/]+$/, ""))).toEqual([join(root, "notes"), notes]);
+		const grep = await ops.files.grep({ path: root, pattern: "ordinary-memory-note" }, ctx);
+		expect(grep.matches.map((match) => match.path)).toEqual([notes]);
+	});
+
+	it("does not return a symlink to identity material from a shared .omo walk", async () => {
+		const root = join(home, ".omo/memory/agents/a/repo"),
+			notes = join(root, "notes.md"),
+			alias = join(root, "identity-link");
+		mkdirSync(root, { recursive: true });
+		writeFileSync(notes, "ordinary-memory-note");
+		symlinkSync(identity, alias);
+		const listing = await ops.files.list({ path: root }, ctx);
+		expect(listing.entries.map((entry) => entry.name)).toEqual(["notes.md"]);
+		const glob = await ops.files.glob({ cwd: root, pattern: "*" }, ctx);
+		expect(glob.entries.map((entry) => entry.path)).toEqual([notes]);
+		const grep = await ops.files.grep({ path: root, pattern: "fixture" }, ctx);
+		expect(grep.matches).toEqual([]);
+		await expect(ops.files.read({ path: alias }, ctx)).rejects.toThrow("IDENTITY_FILE_REFUSED");
+	});
+
+	it("fails closed when a shared .omo walk discovers a hard link to identity material", async () => {
+		const root = join(home, ".omo/memory/agents/a/repo"),
+			alias = join(root, "identity-hard-link");
+		mkdirSync(root, { recursive: true });
+		linkSync(identity, alias);
+		await expect(ops.files.grep({ path: root, pattern: "fixture" }, ctx)).rejects.toThrow("IDENTITY_FILE_REFUSED");
+		await expect(ops.files.read({ path: alias }, ctx)).rejects.toThrow("IDENTITY_FILE_REFUSED");
+	});
+
+	// senpi#9375: walking $HOME or the shared .omo parent omits identity files, rotations and dedicated roots.
+	it("walks $HOME and shared .omo while omitting every identity file and dedicated root", async () => {
+		rmSync(join(home, "link"));
+		rmSync(join(home, "hard"));
+		const notes = join(home, ".omo/memory/agents/a/repo/notes.md");
+		mkdirSync(dirname(notes), { recursive: true });
+		mkdirSync(join(home, ".omo/device-service"));
+		writeFileSync(notes, "fixture");
+		writeFileSync(join(home, ".omo/device-identity.json.rotated.1"), "fixture");
+		writeFileSync(join(home, ".omo/device-service/device-identity.json"), "fixture");
+		for (const root of [home, join(home, ".omo")]) {
+			const grep = await ops.files.grep({ path: root, pattern: "fixture" }, ctx);
+			expect(grep.matches.map((match) => match.path)).toEqual([notes]);
+			const glob = await ops.files.glob({ cwd: root, pattern: "**/*" }, ctx);
+			const paths = glob.entries.map((entry) => entry.path.replace(/[\\/]+$/, ""));
+			expect(paths).toContain(notes);
+			expect(paths.filter((path) => /device-identity|device-service/.test(path))).toEqual([]);
+		}
+		const listing = await ops.files.list({ path: join(home, ".omo") }, ctx);
+		expect(listing.entries.map((entry) => entry.name).sort()).toEqual(["memory", "sub"]);
+	});
+
+	it("refuses a walk rooted at the identity file itself", async () => {
+		await expect(identityWalk(identity)).rejects.toThrow("IDENTITY_FILE_REFUSED");
+	});
+
+	it("keeps a symlinked HOME walkable when service state resolves to shared .omo", async () => {
+		const aliasParent = mkdtempSync(join(tmpdir(), "identity-boundary-alias-"));
+		const aliasHome = join(aliasParent, "home");
+		try {
+			symlinkSync(home, aliasHome);
+			const note = join(home, ".omo/memory/note.md");
+			mkdirSync(dirname(note), { recursive: true });
+			writeFileSync(note, "ordinary-memory-note");
+			vi.stubEnv("HOME", aliasHome);
+			vi.stubEnv("OMO_DEVICE_SERVICE_STATE_DIR", join(home, ".omo"));
+			const grep = await ops.files.grep({ path: join(aliasHome, ".omo"), pattern: "ordinary-memory-note" }, ctx);
+			expect(grep.matches.map((match) => match.path)).toEqual([join(aliasHome, ".omo/memory/note.md")]);
+		} finally {
+			rmSync(aliasParent, { recursive: true, force: true });
+		}
+	});
+
+	// oh-my-openagent#17576 runs memory worktrees through a bind mount of a .omo descendant.
+	it.skipIf(process.platform === "win32")(
+		"bind mounts expose ordinary .omo descendants but never dedicated roots or identity files",
+		async () => {
+			const real = realpathSync(home);
+			const table = [
+				"1 0 8:1 / / rw - ext4 x rw",
+				`2 1 8:1 ${real} /alias-home rw - ext4 x rw`,
+				`3 1 8:1 ${real}/.omo/memory/agents/a/repo /worktree rw - ext4 x rw`,
+				`4 1 8:1 ${real}/.omo/device-service /service rw - ext4 x rw`,
+			].join("\n");
+			const worktree = await identityWalkWithMounts("/worktree", table);
+			expect(worktree.hidden("/worktree/notes.md")).toBe(false);
+			await expect(identityWalkWithMounts("/service", table)).rejects.toThrow("IDENTITY_FILE_REFUSED");
+			const aliasHome = await identityWalkWithMounts("/alias-home", table);
+			expect(aliasHome.hidden("/alias-home/.omo/memory/agents/a/repo/notes.md")).toBe(false);
+			expect(aliasHome.hidden("/alias-home/.omo/device-identity.json")).toBe(true);
+			expect(aliasHome.hidden("/alias-home/.omo/device-service")).toBe(true);
+			expect(aliasHome.globs).toContain("/.omo/device-identity.json");
+			expect(aliasHome.files).toContain("/alias-home/.omo/device-identity.json");
+		},
+	);
 	it.skipIf(process.platform !== "linux")(
 		"maps bind roots and submounts without excluding an unrelated sibling mount",
 		() => {

@@ -64,7 +64,8 @@ async function loadNativeEngine(options: GrepEngineSelectorOptions, env: NodeJS.
 			return guarded(
 				options,
 				await identityFilesForNativeSearch(),
-				[...new Set(policies.flatMap((p) => p.dirs))],
+				// Identity files under a walkable parent are pruned like dedicated roots; the walker prunes by path prefix.
+				[...new Set(policies.flatMap((p) => [...p.dirs, ...p.files]))],
 				signal,
 			);
 		},
