@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 export const CHANGELOGS = [
 	"packages/ai/CHANGELOG.md",
 	"packages/agent/CHANGELOG.md",
+	"packages/pty/CHANGELOG.md",
 	"packages/coding-agent/CHANGELOG.md",
 	"packages/senpi-codemode/CHANGELOG.md",
 	"packages/server/CHANGELOG.md",
