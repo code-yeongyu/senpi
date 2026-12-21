@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { SessionEntryPager } from "./session-entry-file.ts";
 import { transformJson } from "./session-resident-json.ts";
 import { ResidentSizeAccounting, type ResidentStoreSize } from "./session-resident-store-size.ts";
+import { measureResidentStringMetrics, type ResidentStringMetrics } from "./string-token-weight.ts";
 
 const RESIDENT_STRING_MIN_BYTES = 32 * 1024;
 const DEFAULT_RESIDENT_STRING_BUDGET_BYTES = 64 * 1024 * 1024;
@@ -96,6 +97,8 @@ export class ResidentStringStore {
 	// resolves to the same token and the same blob file, across store instances
 	// sharing a backing directory and across eviction/spill cycles.
 	private strings = new Map<string, string>();
+	/** Precomputed token-estimation metrics of each tokenized string for zero-IO estimation (senpi#9309). */
+	private readonly tokenMetrics = new Map<string, ResidentStringMetrics>();
 	private readonly accounting = new ResidentSizeAccounting();
 	private readonly maxBytes: number;
 	private blobsDir?: () => string | undefined;
@@ -136,6 +139,7 @@ export class ResidentStringStore {
 		this.generation++;
 		this.pages = undefined;
 		this.strings.clear();
+		this.tokenMetrics.clear();
 		this.accounting.reset();
 		const dir = this.blobsDir?.();
 		if (dir) {
@@ -174,6 +178,17 @@ export class ResidentStringStore {
 		const spill = this._spill(ids).finally(() => this.spills.delete(spill));
 		this.spills.add(spill);
 		return spill;
+	}
+
+	/** Spills every string currently held in memory to disk blobs without blocking (senpi#9309). */
+	spillAllResidentAsync(): Promise<void> {
+		return this.spillResidentAsync(new Set(this.strings.keys()));
+	}
+
+	/** Precomputed token metrics for a resident token, or undefined for plain/unknown strings (senpi#9309). */
+	stringMetrics(text: string): ResidentStringMetrics | undefined {
+		if (!text.startsWith(RESIDENT_STRING_PREFIX)) return undefined;
+		return this.tokenMetrics.get(text.slice(RESIDENT_STRING_PREFIX.length));
 	}
 
 	private async _spill(ids: ReadonlySet<string>): Promise<void> {
@@ -297,6 +312,7 @@ export class ResidentStringStore {
 		}
 
 		const id = createHash("sha256").update(text, "utf8").digest("hex");
+		if (!this.tokenMetrics.has(id)) this.tokenMetrics.set(id, measureResidentStringMetrics(text));
 		tokenIds?.add(id);
 		if (this.strings.has(id)) {
 			// Map insertion order is the eviction order; a re-externalize refreshes recency.

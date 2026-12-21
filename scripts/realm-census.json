@@ -3258,10 +3258,6 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
-		"packages/coding-agent/src/core/compaction/compaction.ts#BASE64_RUN_RE": {
-			"class": "per-copy-safe",
-			"reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
-		},
 		"packages/coding-agent/src/core/compaction/compaction.ts#SOURCE_CONTEXT_UPDATE_SUMMARIZATION_PROMPT": {
 			"class": "constant",
 			"reason": "value computed or aliased at load; never written after load"
@@ -8020,6 +8016,10 @@
 		"packages/coding-agent/src/core/startup-stall-notice.ts#realClock": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/core/string-token-weight.ts#BASE64_RUN_RE": {
+			"class": "per-copy-safe",
+			"reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
 		},
 		"packages/coding-agent/src/core/subscription-limits/limit-store.ts#subscriptionLimits": {
 			"class": "per-copy-safe",

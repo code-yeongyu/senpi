@@ -145,6 +145,7 @@ import {
 	estimateContextTokens,
 	estimateProjectedContextTokens,
 	estimateTokens,
+	estimateTokensWithMetrics,
 	generateBranchSummary,
 	prepareCompaction,
 	type RequestPrefix,
@@ -4034,6 +4035,8 @@ export class AgentSession {
 	 */
 	releaseSettledSessionMemory(): void {
 		if (this._isAgentRunActive || this._sessionWorkBarrier.hasActiveWork) return;
+		// Clear usage cache so a previously captured message array cannot pin released strings (senpi#9309).
+		this._contextUsageCache = undefined;
 		// A trimmed mirror bounds memory to the kept tail; a full-history view held across idle
 		// would pin every entry of the file again, so it goes at idle like the views below.
 		if (this.sessionManager.holdsMaterializedHistory()) this.sessionManager.dropMaterializedCaches();
@@ -4042,9 +4045,6 @@ export class AgentSession {
 		// back hold the only resident copies, so they go at idle like spilled ones.
 		if ((stats.pagedCount ?? 0) > 0) this.sessionManager.dropMaterializedCaches();
 		const store = this.sessionManager.getResidentStore();
-		// With a blob backing the strings a release tokenizes can leave memory: the store spills exactly those, off the
-		// session path, while every other resident string stays under its budget. Without one a tokenized string would
-		// only move into the store, so the runtime messages are tokenized only once it evicted, as before.
 		const blobBacked = store.resolvedBlobsDir() !== undefined;
 		if (!blobBacked && (stats.evictedCount ?? 0) === 0) return;
 		const tokenIds = new Set<string>();
@@ -4052,8 +4052,9 @@ export class AgentSession {
 			(value, minLength) => store.externalizeCopy(value, minLength, tokenIds),
 			blobBacked,
 		);
-		if (blobBacked) void store.spillResidentAsync(tokenIds);
-		if (!tokenized && (stats.evictedCount ?? 0) === 0) return;
+		// Spill all resident store entries (both newly tokenized and previously appended blobs) on idle settle (senpi#9309).
+		if (blobBacked) void store.spillAllResidentAsync();
+		if (!tokenized && (stats.evictedCount ?? 0) === 0 && stats.blobCount === 0) return;
 		this.sessionManager.dropMaterializedCaches();
 		// The next read re-materializes through _runtimeMessages(), and the next turn through the hooks above.
 		if (tokenized) this._runtimeMessagesTokenized = true;
@@ -4073,14 +4074,19 @@ export class AgentSession {
 		for (const [index, message] of messages.entries()) {
 			// Its entry is still to be written from these strings.
 			if (this._messageEndsAwaitingPersistence.has(message)) continue;
+			// Custom views hold a reference to the message object itself, so clone the message copy-on-write (senpi#9309).
+			const cloneOnWrite = message.role === "custom";
+			let target: AgentMessage = message;
 			for (const [key, release] of messageReleases(copy, message, index < residentFrom)) {
 				const current: unknown = Reflect.get(message, key);
 				const next = release(current);
 				if (next === current) continue;
 				this.sessionManager.adoptReleasedValue(message, key, current, next, release);
-				Reflect.set(message, key, next);
+				if (cloneOnWrite && target === message) target = { ...message };
+				Reflect.set(target, key, next);
 				released = true;
 			}
+			if (target !== message) messages[index] = target;
 		}
 		return released;
 	}
@@ -5694,6 +5700,7 @@ export class AgentSession {
 	 */
 	dispose(): void {
 		this._disposed = true;
+		this._contextUsageCache = undefined;
 		this._unregisterProjectTrust();
 		releaseDecisionPreset(this.sessionManager);
 		this._unsubscribeSecurityNotices?.();
@@ -7744,6 +7751,9 @@ export class AgentSession {
 		} finally {
 			// Resolved before the run starts below, so a joiner enqueues into this turn.
 			releaseStart(messages !== undefined);
+			if (messages === undefined && !this._isAgentRunActive && !this._sessionWorkBarrier.hasActiveWork) {
+				this.releaseSettledSessionMemory();
+			}
 		}
 
 		if (!messages) {
@@ -8950,6 +8960,9 @@ export class AgentSession {
 		} finally {
 			deferredTurnClaim?.resolve("finished-without-start");
 			finishSessionWork?.();
+			if (!this._isAgentRunActive && !this._sessionWorkBarrier.hasActiveWork) {
+				this.releaseSettledSessionMemory();
+			}
 			// A release no turn admitted gives the holds back; an admitted one settles here or when its run settles.
 			if (releasedByPeer)
 				this._settleInputRelease()?.catch((error: unknown) => {
@@ -14142,6 +14155,11 @@ export class AgentSession {
 				this._autoCompactionAbortController = undefined;
 			}
 			finishCompactionWork();
+			this._contextUsageCache = undefined;
+			// Failed pre-prompt/auto compaction never emits agent_idle; release materialized blobs on idle return (senpi#9309).
+			if (!this._isAgentRunActive && !this._sessionWorkBarrier.hasActiveWork) {
+				this.releaseSettledSessionMemory();
+			}
 		}
 	}
 
@@ -16725,9 +16743,9 @@ export class AgentSession {
 		) {
 			return cached.usage;
 		}
-		const key = keyOf(this.messages);
 		const usage = this._computeContextUsage(model);
-		this._contextUsageCache = { key, usage };
+		// Key against agent.state.messages directly so read-only usage probes never re-hydrate spilled blobs (senpi#9309).
+		this._contextUsageCache = { key: keyOf(this.agent.state.messages), usage };
 		return usage;
 	}
 
@@ -16761,18 +16779,16 @@ export class AgentSession {
 
 	/** The live context in tokens, and whether a provider reported it (otherwise it is a per-message estimate). */
 	private _measureContextTokens(): { readonly tokens: number; readonly reported: boolean } {
-		const messages = filterContextExcludedMessages(this.messages);
+		// Read agent.state.messages without hydrating spilled blobs or touching disk I/O (senpi#9309).
+		const rawMessages = filterContextExcludedMessages(this.agent.state.messages);
+		const store = this.sessionManager.getResidentStore();
+		const metrics = this._runtimeMessagesTokenized ? (text: string) => store.stringMetrics(text) : undefined;
+		const estimateAll = () => rawMessages.reduce((sum, message) => sum + estimateTokensWithMetrics(message, metrics), 0);
 
-		// After compaction, kept assistant usage reflects pre-compaction context size.
-		// If no assistant has responded after the boundary yet, fall back to content
-		// estimates so auto-compaction can still see current context pressure.
-		// Usage, stop reasons and the boundary are structural fields: the branch's structure answers without IO, and the
-		// live context's text is the runtime messages (senpi#3968).
 		const branchEntries = this.sessionManager.getBranchStructure();
 		const latestCompaction = getLatestCompactionEntry(branchEntries);
 
 		if (latestCompaction) {
-			// Check if there's a valid assistant usage after the compaction boundary
 			const compactionIndex = branchEntries.lastIndexOf(latestCompaction);
 			let hasPostCompactionUsage = false;
 			for (let i = branchEntries.length - 1; i > compactionIndex; i--) {
@@ -16790,27 +16806,29 @@ export class AgentSession {
 			}
 
 			if (!hasPostCompactionUsage) {
-				return { tokens: messages.reduce((sum, message) => sum + estimateTokens(message), 0), reported: false };
+				return { tokens: estimateAll(), reported: false };
 			}
 		}
 
-		// A context_edit omits or replaces what earlier provider usage measured, so that usage no longer
-		// describes the current context; estimate from the projection like the threshold check does.
-		const estimate = branchEntries.some((entry) => entry.type === "context_edit")
-			? estimateProjectedContextTokens(
-					{
-						...buildSessionProjection(branchEntries, this.sessionManager.getLeafId()),
-						messages,
-					},
-					branchEntries,
-				)
-			: estimateContextTokens(messages);
-		// A model switch after the last reported usage invalidates that usage: it was
-		// counted with the previous model's tokenizer, so showing it against the new
-		// model's window misstates the context (oh-my-openagent#11684). Fall back to
-		// the content estimate, like the compaction and context-edit paths above.
+		if (branchEntries.some((entry) => entry.type === "context_edit")) {
+			const estimate = estimateProjectedContextTokens(
+				{
+					...buildSessionProjection(branchEntries, this.sessionManager.getLeafId()),
+					messages: rawMessages,
+				},
+				branchEntries,
+				undefined,
+				metrics,
+			);
+			if (estimate.lastUsageIndex !== null && this._isUsageStaleAfterModelChange(branchEntries)) {
+				return { tokens: estimateAll(), reported: false };
+			}
+			return { tokens: estimate.tokens, reported: estimate.usageTokens > 0 };
+		}
+
+		const estimate = estimateContextTokens(rawMessages, metrics);
 		if (estimate.lastUsageIndex !== null && this._isUsageStaleAfterModelChange(branchEntries)) {
-			return { tokens: messages.reduce((sum, message) => sum + estimateTokens(message), 0), reported: false };
+			return { tokens: estimateAll(), reported: false };
 		}
 		return { tokens: estimate.tokens, reported: estimate.usageTokens > 0 };
 	}
@@ -17073,6 +17091,11 @@ function messageReleases(copy: ReleaseCopy, message: AgentMessage, olderTurn: bo
 			return [["output", copy]];
 		case "assistant":
 			return [["content", (value) => mapParts(value, (part) => releasedAssistantPart(copy, part))]];
+		case "custom":
+			return [
+				["content", copy],
+				["details", copy],
+			];
 		default:
 			return [];
 	}
