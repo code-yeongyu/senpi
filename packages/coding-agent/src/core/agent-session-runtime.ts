@@ -20,6 +20,7 @@ import { recordOpenerRefusal, refusesApprovals, replacementLaunchProfile } from 
 import {
 	applyClientPermissionMode,
 	clientNamedPreset,
+	clientPresetOriginOf,
 	markHostDefaultPresetFlag,
 	withClientPreset,
 } from "./permission-mode.ts";
@@ -235,7 +236,10 @@ export class AgentSessionRuntime {
 		this._telemetryCallers = openingCallersVerdict(launchProfile?.telemetryConsent);
 		applyTelemetryCallers(_session, this._telemetryCallers);
 		markHostDefaultPresetFlag(_session, launchProfile);
-		applyClientPermissionMode(_session, clientNamedPreset(launchProfile), { announce: false });
+		applyClientPermissionMode(_session, clientNamedPreset(launchProfile), {
+			announce: false,
+			origin: clientPresetOriginOf(_session),
+		});
 		// Taken by the async creator (the holder record needs the async boot instant); the constructor never touches it.
 		this._sessionHold = sessionHold;
 	}
@@ -310,7 +314,10 @@ export class AgentSessionRuntime {
 		// it before that one goes live. There is no flag to clear: the check is the session itself.
 		if (!this._retiredSessions.has(this._session)) {
 			this.syncFullAccessTrust(this._session, preset);
-			applyClientPermissionMode(this._session, preset, { announce: true });
+			applyClientPermissionMode(this._session, preset, {
+				announce: true,
+				origin: clientPresetOriginOf(this._session),
+			});
 		}
 	}
 
@@ -596,7 +603,10 @@ export class AgentSessionRuntime {
 		if (profile?.permissionPreset !== undefined)
 			this._session.extensionRunner.setFlagValue("permission-preset", profile.permissionPreset);
 		markHostDefaultPresetFlag(this._session, profile);
-		applyClientPermissionMode(this._session, clientNamedPreset(profile), { announce: false });
+		applyClientPermissionMode(this._session, clientNamedPreset(profile), {
+			announce: false,
+			origin: clientPresetOriginOf(this._session),
+		});
 		if (profile?.promptSurface !== undefined) this._session.setPromptSurface(profile.promptSurface);
 		if (profile?.browserEngine !== undefined) this._session.setBrowserEngine(profile.browserEngine);
 		applyTelemetryCallers(this._session, this._telemetryCallers);

@@ -7125,6 +7125,10 @@
 			"class": "per-copy-safe",
 			"reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
 		},
+		"packages/coding-agent/src/core/permission-mode.ts#clientPresetOrigins": {
+			"class": "per-copy-safe",
+			"reason": "side table keyed by objects this copy creates and reads, alongside clientPresets; a key from another copy is never presented to it"
+		},
 		"packages/coding-agent/src/core/permission-mode.ts#hostDefaultFlagSessions": {
 			"class": "per-copy-safe",
 			"reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
