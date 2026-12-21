@@ -1,5 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { estimateCacheKey, isTransientMessage, serializeForEstimate } from "./estimate-cache-key.ts";
+import type { AssistantMessage, SystemMessage } from "@earendil-works/pi-ai";
+import { isTransientMessage, markTransientMessage, serializeForEstimate } from "./estimate-cache-key.ts";
 // Through the barrel, like every caller before the move: tests inject the estimator at `compaction/index.ts`.
 import { estimateTokens } from "./index.ts";
 
@@ -63,36 +64,195 @@ export function cjkExtraChars(text: string): number {
 
 /**
  * Request-sizing estimate: the shared chars/4 estimate plus a CJK density
- * correction. JSON serialization carries every content field, so CJK runs are
- * counted wherever they appear (text, tool arguments, outputs, summaries).
+ * correction. The shared serializer carries every provider-visible field, so
+ * CJK runs are counted wherever they appear (text, tool arguments, outputs,
+ * summaries). Image blocks are a constant `ESTIMATED_IMAGE_CHARS` to the base
+ * estimate and base64 carries no text density, so the correction skips image
+ * `data` instead of walking tens of megabytes of base64.
  *
- * Cached per message object with the same JSON-text key as `estimateTokens`
- * (senpi#2525): the emergency-prune path estimates the whole context every turn,
- * and an unchanged message must not pay for another CJK scan. The key is the
- * serialization the scan needs anyway, so a miss costs nothing extra.
+ * Cached per message object by a structural snapshot of the provider-visible
+ * fields (senpi#9336): validating an unchanged message compares field shapes
+ * and primitive digests instead of re-serializing the message to JSON, and a
+ * first estimate never materializes the message's JSON (which would copy every
+ * image payload on the way to a cache key and a CJK scan). The snapshot keeps
+ * no message string references, so released resident strings stay collectable.
  */
 function estimateWireTokens(message: AgentMessage): number {
-	const serialized = serializeForEstimate(message);
-	if (serialized === undefined || isTransientMessage(message)) return computeWireTokens(message, serialized);
-	const key = estimateCacheKey(serialized);
-	const cached = wireEstimateCache.get(message);
-	if (cached !== undefined && cached.key === key) return cached.tokens;
-	const tokens = computeWireTokens(message, serialized);
-	wireEstimateCache.set(message, { key, tokens });
+	const transient = isTransientMessage(message);
+	const built = snapshotWirePayload(wirePayload(message));
+	if (built === undefined) return computeWireTokens(message, serializeForEstimate(message));
+	if (!transient) {
+		const cached = wireEstimateCache.get(message);
+		if (cached !== undefined && snapshotsEqual(cached.snapshot, built.snapshot)) return cached.tokens;
+	}
+	const tokens = baseWireTokens(message) + Math.ceil(snapshotStringsCjk(built.strings) / 4);
+	if (!transient) wireEstimateCache.set(message, { snapshot: built.snapshot, tokens });
 	return tokens;
 }
 
 interface WireEstimateCacheEntry {
-	readonly key: string;
+	readonly snapshot: readonly unknown[];
 	readonly tokens: number;
 }
 
 const wireEstimateCache = new WeakMap<AgentMessage, WireEstimateCacheEntry>();
 
+function baseWireTokens(message: AgentMessage): number {
+	if (isTransientMessage(message)) return estimateTokens(message);
+	// `estimateTokens` validates its per-message cache by serializing the whole message to
+	// JSON; this estimator already caches the wire total behind its structural snapshot, so
+	// take the base estimate through the transient path and skip that copy.
+	return estimateTokens(markTransientMessage({ ...message }));
+}
+
 function computeWireTokens(message: AgentMessage, serialized: string | undefined): number {
-	const base = estimateTokens(message);
+	const base = baseWireTokens(message);
 	if (serialized === undefined) return base;
 	return base + Math.ceil(cjkExtraChars(serialized) / 4);
+}
+
+const WIRE_SNAPSHOT_ARRAY = Symbol.for("senpi.wire-snapshot.array");
+const WIRE_SNAPSHOT_OBJECT = Symbol.for("senpi.wire-snapshot.object");
+const WIRE_SNAPSHOT_IMAGE_DATA = Symbol.for("senpi.wire-snapshot.image-data");
+
+/** The provider-visible payload `serializeForEstimate` hashes, built without serializing. */
+function wirePayload(message: AgentMessage): unknown {
+	switch (message.role) {
+		case "system": {
+			const system = message as SystemMessage;
+			return {
+				role: system.role,
+				content: system.content,
+				sections: system.sections,
+				toolsAdded: system.toolsAdded,
+			};
+		}
+		case "user":
+			return { role: message.role, content: message.content };
+		case "assistant": {
+			const assistant = message as AssistantMessage;
+			return { role: assistant.role, content: assistant.content };
+		}
+		case "toolResult":
+			return { role: message.role, toolName: message.toolName, content: message.content };
+		case "custom":
+			return { role: message.role, customType: message.customType, content: message.content };
+		case "bashExecution":
+			return { role: message.role, command: message.command, output: message.output };
+		case "branchSummary":
+		case "compactionSummary":
+			return { role: message.role, summary: message.summary };
+		case "configurationUpdate":
+			return { role: message.role };
+	}
+	return message;
+}
+
+interface WireSnapshot {
+	readonly snapshot: unknown[];
+	readonly strings: string[];
+}
+
+interface WireHash {
+	readonly xxHash3: (data: string) => bigint;
+	readonly xxHash64: (data: string) => bigint;
+}
+
+interface WireSnapshotState {
+	readonly snapshot: unknown[];
+	readonly strings: string[];
+	readonly seen: Set<object>;
+	readonly hash: WireHash | undefined;
+	readonly content: readonly unknown[] | undefined;
+}
+
+function bunStringHash(): WireHash | undefined {
+	const hashes = (
+		globalThis as {
+			Bun?: { hash?: { xxHash3?: (data: string) => bigint; xxHash64?: (data: string) => bigint } };
+		}
+	).Bun?.hash;
+	const xxHash3 = hashes?.xxHash3;
+	const xxHash64 = hashes?.xxHash64;
+	if (typeof xxHash3 !== "function" || typeof xxHash64 !== "function") return undefined;
+	return { xxHash3, xxHash64 };
+}
+
+function snapshotWirePayload(payload: unknown): WireSnapshot | undefined {
+	const content = (payload as { content?: unknown } | null)?.content;
+	const state: WireSnapshotState = {
+		snapshot: [],
+		strings: [],
+		seen: new Set(),
+		hash: bunStringHash(),
+		content: Array.isArray(content) ? content : undefined,
+	};
+	return buildWireSnapshot(payload, state, false) ? { snapshot: state.snapshot, strings: state.strings } : undefined;
+}
+
+/** JSON-shaped snapshot: primitives by value (128-bit digest under Bun), containers by shape. */
+function buildWireSnapshot(value: unknown, state: WireSnapshotState, contentBlock: boolean): boolean {
+	if (value === null || typeof value !== "object") {
+		if (typeof value === "bigint" || typeof value === "function" || typeof value === "symbol") return false;
+		if (typeof value === "string") {
+			if (state.hash !== undefined) {
+				// Bun's hashes encode UTF-16 as UTF-8 and map lone surrogates to U+FFFD;
+				// JSON escapes them, so let such messages take the exact serialized path.
+				if (!value.isWellFormed()) return false;
+				state.strings.push(value);
+				state.snapshot.push(value.length, (state.hash.xxHash3(value) << 64n) | state.hash.xxHash64(value));
+				return true;
+			}
+			state.strings.push(value);
+			state.snapshot.push(value);
+			return true;
+		}
+		state.snapshot.push(value);
+		return true;
+	}
+	if (state.seen.has(value) || typeof (value as { toJSON?: unknown }).toJSON === "function") return false;
+	state.seen.add(value);
+	let ok = true;
+	if (Array.isArray(value)) {
+		const elementsAreContent = state.content !== undefined && value === state.content;
+		state.snapshot.push(WIRE_SNAPSHOT_ARRAY, value.length);
+		for (let index = 0; ok && index < value.length; index++)
+			ok = buildWireSnapshot(value[index], state, elementsAreContent);
+	} else {
+		const record = value as Record<string, unknown>;
+		const keys = Object.keys(value);
+		const imageBlock = contentBlock && record.type === "image";
+		let serializedKeys = 0;
+		for (const key of keys) if (record[key] !== undefined) serializedKeys++;
+		state.snapshot.push(WIRE_SNAPSHOT_OBJECT, serializedKeys);
+		for (let index = 0; ok && index < keys.length; index++) {
+			const key = keys[index];
+			const property = record[key];
+			// JSON.stringify omits undefined-valued object properties.
+			if (property === undefined) continue;
+			state.snapshot.push(key);
+			state.strings.push(key);
+			if (imageBlock && key === "data" && typeof property === "string") {
+				state.snapshot.push(WIRE_SNAPSHOT_IMAGE_DATA);
+				continue;
+			}
+			ok = buildWireSnapshot(property, state, false);
+		}
+	}
+	state.seen.delete(value);
+	return ok;
+}
+
+function snapshotsEqual(cached: readonly unknown[], current: readonly unknown[]): boolean {
+	if (cached.length !== current.length) return false;
+	for (let index = 0; index < cached.length; index++) if (cached[index] !== current[index]) return false;
+	return true;
+}
+
+function snapshotStringsCjk(strings: readonly string[]): number {
+	let cjk = 0;
+	for (const text of strings) cjk += cjkExtraChars(text);
+	return cjk;
 }
 
 /**
@@ -132,11 +292,6 @@ export class SummarizationOverflowExhaustedError extends Error {
 	}
 }
 
-export interface PruneStep {
-	messages: AgentMessage[];
-	removedTokens: number;
-}
-
 export function estimateTotalTokens(messages: AgentMessage[]): number {
 	let total = 0;
 	for (const message of messages) total += estimateWireTokens(message);
@@ -160,52 +315,97 @@ function findLastUserLikeIndex(messages: AgentMessage[]): number {
 	return messages.length;
 }
 
-function removeAssistantToolPair(messages: AgentMessage[], assistantIndex: number): PruneStep {
-	const ids = getToolCallIds(messages[assistantIndex]);
-	let removedTokens = 0;
-	const pruned = messages.filter((message, index) => {
-		const remove = index === assistantIndex || (message.role === "toolResult" && ids.has(message.toolCallId));
-		if (remove) removedTokens += estimateWireTokens(message);
-		return !remove;
-	});
-	return { messages: pruned, removedTokens };
+function estimateAllWireTokens(messages: readonly AgentMessage[]): { tokens: number[]; total: number } {
+	const tokens = new Array<number>(messages.length);
+	let total = 0;
+	for (let index = 0; index < messages.length; index++) {
+		const tokensForMessage = estimateWireTokens(messages[index]);
+		tokens[index] = tokensForMessage;
+		total += tokensForMessage;
+	}
+	return { tokens, total };
 }
 
-function removeFirstOldToolPair(messages: AgentMessage[], boundaryIndex: number): PruneStep | undefined {
-	for (let index = 0; index < boundaryIndex; index++) {
+function indexToolResults(messages: readonly AgentMessage[]): Map<string, number[]> {
+	const resultsById = new Map<string, number[]>();
+	for (let index = 0; index < messages.length; index++) {
 		const message = messages[index];
-		if (!message) continue;
-		if (message.role === "assistant" && getToolCallIds(message).size > 0)
-			return removeAssistantToolPair(messages, index);
-		if (message.role === "toolResult") {
-			return {
-				messages: messages.filter((_message, candidateIndex) => candidateIndex !== index),
-				removedTokens: estimateWireTokens(message),
-			};
+		if (message.role !== "toolResult") continue;
+		const results = resultsById.get(message.toolCallId);
+		if (results) results.push(index);
+		else resultsById.set(message.toolCallId, [index]);
+	}
+	return resultsById;
+}
+
+/** Removes one assistant tool call and every matching tool result, returning its token cost. */
+function removeAssistantToolPair(
+	messages: readonly AgentMessage[],
+	tokens: readonly number[],
+	alive: Uint8Array,
+	assistantIndex: number,
+	resultsById: ReadonlyMap<string, readonly number[]>,
+): number {
+	alive[assistantIndex] = 0;
+	let removedTokens = tokens[assistantIndex];
+	for (const id of getToolCallIds(messages[assistantIndex])) {
+		const results = resultsById.get(id);
+		if (!results) continue;
+		for (const resultIndex of results) {
+			if (alive[resultIndex] === 0) continue;
+			alive[resultIndex] = 0;
+			removedTokens += tokens[resultIndex];
 		}
 	}
-	return undefined;
+	return removedTokens;
+}
+
+function collectAlive(messages: readonly AgentMessage[], alive: Uint8Array, skip = 0): AgentMessage[] {
+	const kept: AgentMessage[] = [];
+	let skipped = 0;
+	for (let index = 0; index < messages.length; index++) {
+		if (alive[index] === 0) continue;
+		if (skipped < skip) {
+			skipped++;
+			continue;
+		}
+		kept.push(messages[index]);
+	}
+	return kept;
 }
 
 export function pruneOldMessagesToBudget(messages: AgentMessage[], targetTokens: number): AgentMessage[] {
-	let pruned = messages;
-	let total = estimateTotalTokens(pruned);
-	while (total > targetTokens) {
-		const boundaryIndex = findLastUserLikeIndex(pruned);
-		const next = removeFirstOldToolPair(pruned, boundaryIndex);
-		if (!next) {
-			// No old tool groups remain. Removing a plain prefix cannot expose another group.
-			let cut = 0;
-			while (cut < boundaryIndex && total > targetTokens) {
-				total -= estimateWireTokens(pruned[cut]);
-				cut++;
-			}
-			return cut === 0 ? pruned : pruned.slice(cut);
+	const { tokens, total: initialTotal } = estimateAllWireTokens(messages);
+	if (initialTotal <= targetTokens) return messages;
+	let total = initialTotal;
+	const boundary = findLastUserLikeIndex(messages);
+	const alive = new Uint8Array(messages.length).fill(1);
+	const resultsById = indexToolResults(messages);
+	let removed = false;
+	// One forward pass removes the same oldest tool groups the restarting scan did, without recounting.
+	for (let index = 0; index < boundary && total > targetTokens; index++) {
+		if (alive[index] === 0) continue;
+		const message = messages[index];
+		if (message.role === "toolResult") {
+			alive[index] = 0;
+			removed = true;
+			total -= tokens[index];
+			continue;
 		}
-		pruned = next.messages;
-		total -= next.removedTokens;
+		if (message.role !== "assistant" || getToolCallIds(message).size === 0) continue;
+		total -= removeAssistantToolPair(messages, tokens, alive, index, resultsById);
+		removed = true;
 	}
-	return pruned;
+	if (total <= targetTokens) return removed ? collectAlive(messages, alive) : messages;
+	// No old tool groups remain. Removing a plain prefix cannot expose another group.
+	let cut = 0;
+	for (let index = 0; index < boundary && total > targetTokens; index++) {
+		if (alive[index] === 0) continue;
+		total -= tokens[index];
+		cut++;
+	}
+	if (cut === 0 && !removed) return messages;
+	return collectAlive(messages, alive, cut);
 }
 
 /** Estimated-token budget for the history portion of a summarization request. */
@@ -214,15 +414,6 @@ export function summarizationHistoryBudget(contextWindow: number, promptTokens: 
 		MIN_HISTORY_BUDGET_TOKENS,
 		Math.floor(contextWindow * SUMMARIZATION_INPUT_BUDGET_RATIO) - promptTokens,
 	);
-}
-
-function removeFirstToolPairAfter(messages: AgentMessage[], boundaryIndex: number): PruneStep | undefined {
-	for (let index = boundaryIndex + 1; index < messages.length; index++) {
-		const message = messages[index];
-		if (message?.role === "assistant" && getToolCallIds(message).size > 0)
-			return removeAssistantToolPair(messages, index);
-	}
-	return undefined;
 }
 
 /** Shortest request text a truncation keeps, so the summary still sees what was asked. */
@@ -297,15 +488,21 @@ function truncateRequestToBudget(messages: AgentMessage[], targetTokens: number)
  * pruning keeps using `pruneOldMessagesToBudget`, which never touches the last turn.
  */
 function pruneSummarizationInputToBudget(messages: AgentMessage[], targetTokens: number): AgentMessage[] {
-	let pruned = pruneOldMessagesToBudget(messages, targetTokens);
-	let total = estimateTotalTokens(pruned);
-	while (total > targetTokens) {
-		const next = removeFirstToolPairAfter(pruned, findLastUserLikeIndex(pruned));
-		if (!next) break;
-		pruned = next.messages;
-		total -= next.removedTokens;
+	const pruned = pruneOldMessagesToBudget(messages, targetTokens);
+	const { tokens, total: initialTotal } = estimateAllWireTokens(pruned);
+	if (initialTotal <= targetTokens) return pruned;
+	let total = initialTotal;
+	const boundary = findLastUserLikeIndex(pruned);
+	const alive = new Uint8Array(pruned.length).fill(1);
+	const resultsById = indexToolResults(pruned);
+	let removed = false;
+	for (let index = boundary + 1; index < pruned.length && total > targetTokens; index++) {
+		const message = pruned[index];
+		if (message.role !== "assistant" || getToolCallIds(message).size === 0) continue;
+		total -= removeAssistantToolPair(pruned, tokens, alive, index, resultsById);
+		removed = true;
 	}
-	return pruned;
+	return removed ? collectAlive(pruned, alive) : pruned;
 }
 
 /**
