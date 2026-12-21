@@ -105,7 +105,13 @@ export function createToolSearchTool(service: ToolSearchService): ToolSearchTool
 
 function prepareToolSearchArguments(args: unknown): Params {
 	if (!isRecord(args)) return args as Params;
-	const { server, ...rest } = args;
+	// Models that fill every optional parameter send "" for an unset filter; as a filter it matches no tool.
+	const present = Object.fromEntries(
+		Object.entries(args).filter(
+			([key, value]) => key === "query" || typeof value !== "string" || value.trim() !== "",
+		),
+	);
+	const { server, ...rest } = present;
 	return {
 		...rest,
 		...(rest.source === undefined && server === undefined ? {} : { source: rest.source ?? "mcp" }),
