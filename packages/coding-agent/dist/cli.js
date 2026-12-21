@@ -144,6 +144,7 @@ await dispatchSessionOfPidCommand(args);
 // Must run before cli-main is loaded, by either path: it caches the engine graph this process
 // imports on the fast path below, and it publishes NODE_COMPILE_CACHE so a spawned cli-main child
 // inherits this process's cache directory instead of resolving and re-filling its own.
+bindPrepareChildToParentLifetime();
 const compileCacheEnabled = await enableStartupCompileCache();
 process.title = APP_NAME;
 process.env.PI_CODING_AGENT = "true";
@@ -234,7 +235,6 @@ if (isRootCommand(args) && (args.includes("--version") || args.includes("-v"))) 
 }
 // Before the help fast path's trust lookup and the runtime snapshot, either of which may be the first to write under
 // the agent dir: it must never get the umask's group bits, or the RPC host refuses it as a key root (senpi#6560).
-bindPrepareChildToParentLifetime();
 ensureAgentDir(getAgentDir());
 // Help is static text plus the flags extensions registered, so a launch that already knows those
 // flags must not import the engine graph to print them. The import stays dynamic for the same

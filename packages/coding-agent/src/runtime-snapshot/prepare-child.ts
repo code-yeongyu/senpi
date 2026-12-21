@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { fstatSync } from "node:fs";
-import { Socket } from "node:net";
+import { Worker } from "node:worker_threads";
 import { takeProgramResumeToken } from "../core/program-resume-token.ts";
 import { HOST_STARTUP_EVENTS_ENV } from "../modes/rpc/host-identity-env.ts";
 import { isFifoMode } from "../utils/inherited-duplex.ts";
@@ -28,6 +28,15 @@ const ENDING_SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"
 
 const PARENT_LIFETIME_BOUND_SYM = Symbol.for("senpi.prepareChild.parentLifetimeBound");
 
+// Out-of-loop worker thread performing a blocking readSync on the inherited parent-death pipe fd.
+// Works identically on Node and Bun across Linux and macOS, and preempts synchronous main-thread work.
+const WATCHDOG_WORKER_SOURCE = `import { readSync } from "node:fs";
+import { workerData } from "node:worker_threads";
+const buf = Buffer.alloc(1);
+try { while (readSync(workerData.fd, buf, 0, 1, null) > 0) {} } catch {}
+try { process.kill(workerData.pid, "SIGKILL"); } catch {}
+process.exit(1);`;
+
 export function isRuntimePrepareChild(env: NodeJS.ProcessEnv = process.env): boolean {
 	return env[RUNTIME_PREPARE_CHILD_ENV] === "1";
 }
@@ -41,11 +50,11 @@ function killSelfUncatchably(): never {
 	process.exit(1);
 }
 
-function armLinuxParentDeathSignal(): void {
+function armLinuxParentDeathSignal(env: NodeJS.ProcessEnv): void {
 	if (process.platform !== "linux") return;
 	if (!("Bun" in globalThis)) return;
+	if (env.SENPI_PREPARE_SKIP_PDEATHSIG === "1") return;
 	try {
-		// Dynamic specifier keeps Node's static module loader from resolving bun:ffi.
 		const ffiSpecifier = "bun:ffi";
 		const req = (globalThis as { require?: (id: string) => unknown }).require;
 		if (typeof req !== "function") return;
@@ -64,7 +73,7 @@ function armLinuxParentDeathSignal(): void {
 		});
 		libc.symbols.prctl(PR_SET_PDEATHSIG, SIGKILL_NUMBER, 0, 0, 0);
 	} catch {
-		// no-excuse-ok: catch - non-glibc Linux falls back to the inherited parent-death pipe watchdog below.
+		// no-excuse-ok: catch - non-glibc Linux relies on the blocking worker_threads pipe watchdog below.
 	}
 }
 
@@ -78,12 +87,26 @@ function isReadableChannelFd(fd: number): boolean {
 	}
 }
 
+function startLifetimePipeWatchdog(lifetimeFd: number): void {
+	try {
+		const url = new URL(`data:text/javascript;base64,${Buffer.from(WATCHDOG_WORKER_SOURCE).toString("base64")}`);
+		const worker = new Worker(url, {
+			workerData: { fd: lifetimeFd, pid: process.pid },
+		});
+		worker.unref();
+	} catch {
+		// no-excuse-ok: catch - if worker spawn is unavailable, ppid check and Linux PDEATHSIG still guard exit.
+	}
+}
+
 /**
- * Binds a running prepare child to its parent launch's lifetime before any agent-dir or cache writes happen (#9254):
+ * Binds a running prepare child to its parent launch's lifetime before `enableStartupCompileCache()` or any
+ * agent-dir/cache writes happen (#9254):
  * - On Linux under Bun, arms `prctl(PR_SET_PDEATHSIG, SIGKILL)` and immediately re-checks `process.ppid` to close
  *   the spawn-to-prctl race.
- * - Cross-platform (Node and Bun), watches the inherited lifetime pipe descriptor for kernel EOF (which fires even
- *   when the parent is killed with SIGKILL) with an unref'd socket so normal prepare completion still exits cleanly.
+ * - Cross-platform (Node and Bun, Linux and macOS), spawns an unref'd `worker_threads` worker blocked in
+ *   `fs.readSync(fd, ...)` on the inherited lifetime pipe so kernel EOF preempts even synchronous main-thread work
+ *   with `SIGKILL`, while never keeping a normally finishing prepare child alive.
  */
 export function bindPrepareChildToParentLifetime(env: NodeJS.ProcessEnv = process.env): void {
 	const state = process as unknown as Record<symbol, boolean | undefined>;
@@ -93,7 +116,7 @@ export function bindPrepareChildToParentLifetime(env: NodeJS.ProcessEnv = proces
 	const expectedParentRaw = env[RUNTIME_PREPARE_PARENT_PID_ENV];
 	const expectedParentPid = expectedParentRaw !== undefined ? Number(expectedParentRaw) : 0;
 
-	armLinuxParentDeathSignal();
+	armLinuxParentDeathSignal(env);
 	if (Number.isInteger(expectedParentPid) && expectedParentPid > 0 && process.ppid !== expectedParentPid) {
 		killSelfUncatchably();
 	}
@@ -101,18 +124,10 @@ export function bindPrepareChildToParentLifetime(env: NodeJS.ProcessEnv = proces
 	const fdRaw = env[RUNTIME_PREPARE_LIFETIME_FD_ENV];
 	const lifetimeFd = fdRaw !== undefined ? Number(fdRaw) : NaN;
 	if (Number.isInteger(lifetimeFd) && lifetimeFd >= 3 && isReadableChannelFd(lifetimeFd)) {
-		const watch = new Socket({ fd: lifetimeFd, readable: true, writable: false });
-		const onParentGone = (): void => {
-			killSelfUncatchably();
-		};
-		watch.once("end", onParentGone);
-		watch.once("close", onParentGone);
-		watch.once("error", onParentGone);
-		watch.resume();
-		watch.unref();
+		startLifetimePipeWatchdog(lifetimeFd);
 	}
 
-	// Re-check once after arming the pipe watcher in case the parent died between spawn and listener registration.
+	// Re-check once after arming the watchdog in case the parent died during startup before arming completed.
 	if (Number.isInteger(expectedParentPid) && expectedParentPid > 0 && process.ppid !== expectedParentPid) {
 		killSelfUncatchably();
 	}
