@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -30,23 +30,24 @@ describe.skipIf(process.platform !== "linux" || !existsSync(BUNDLE_CLI))(
 			const compileCacheDir = join(dir, "node-cc");
 			mkdirSync(proj, { recursive: true });
 			mkdirSync(tmp, { recursive: true });
+			const env: NodeJS.ProcessEnv = {
+				...process.env,
+				HOME: join(dir, "home"),
+				PI_CODING_AGENT_DIR: join(dir, "agent"),
+				XDG_CONFIG_HOME: join(dir, "xdg-cfg"),
+				XDG_STATE_HOME: join(dir, "xdg-state"),
+				XDG_CACHE_HOME: join(dir, "xdg-cache"),
+				TMPDIR: tmp,
+				NODE_COMPILE_CACHE: compileCacheDir,
+				BUN_RUNTIME_TRANSPILER_CACHE_PATH: join(dir, "bun-tc"),
+			};
 			let hostPid: number | undefined;
 			try {
-				const env: NodeJS.ProcessEnv = {
-					...process.env,
-					HOME: join(dir, "home"),
-					PI_CODING_AGENT_DIR: join(dir, "agent"),
-					XDG_CONFIG_HOME: join(dir, "xdg-cfg"),
-					XDG_STATE_HOME: join(dir, "xdg-state"),
-					XDG_CACHE_HOME: join(dir, "xdg-cache"),
-					TMPDIR: tmp,
-					NODE_COMPILE_CACHE: compileCacheDir,
-					BUN_RUNTIME_TRANSPILER_CACHE_PATH: join(dir, "bun-tc"),
-				};
 				const child = spawn("bun", [BUNDLE_CLI, "host", "session", "open", "--cwd", proj], {
 					cwd: proj,
 					env,
 					stdio: ["ignore", "pipe", "pipe"],
+					signal: AbortSignal.timeout(30_000),
 				});
 				let stdout = "";
 				let stderr = "";
@@ -65,18 +66,8 @@ describe.skipIf(process.platform !== "linux" || !existsSync(BUNDLE_CLI))(
 				});
 
 				const exitCode = await new Promise<number | null>((resolveExit, rejectExit) => {
-					const timer = setTimeout(() => {
-						child.kill("SIGKILL");
-						rejectExit(new Error(`host session open timed out; stderr=${stderr}`));
-					}, 30_000);
-					child.once("error", (err) => {
-						clearTimeout(timer);
-						rejectExit(err);
-					});
-					child.once("exit", (code) => {
-						clearTimeout(timer);
-						resolveExit(code);
-					});
+					child.once("error", rejectExit);
+					child.once("exit", (code) => resolveExit(code));
 				});
 				const tExit = performance.now();
 
@@ -90,31 +81,23 @@ describe.skipIf(process.platform !== "linux" || !existsSync(BUNDLE_CLI))(
 				expect(payload.action).toBe("open");
 
 				const outputToExitMs = tExit - (tOut ?? tExit);
-				// Causal proof: inherited compile cache is already materialized on disk BEFORE stdout arrives,
-				// so process.exit() has nothing left to flush (pre-fix took ~2,400-3,700 ms after stdout).
 				expect(cacheFilesAtStdout).toBeGreaterThan(0);
 				expect(outputToExitMs).toBeLessThanOrEqual(400);
 			} finally {
 				if (hostPid !== undefined) {
-					try {
-						process.kill(hostPid, "SIGTERM");
-					} catch {}
-					const deadline = Date.now() + 3_000;
-					while (Date.now() < deadline) {
-						try {
-							process.kill(hostPid, 0);
-							await new Promise((r) => setTimeout(r, 50));
-						} catch {
-							break;
-						}
-					}
+					spawnSync("bun", [BUNDLE_CLI, "host", "stop", "--all", "--force", "--immediate"], {
+						cwd: proj,
+						env,
+						stdio: "ignore",
+						timeout: 10_000,
+					});
 					try {
 						process.kill(hostPid, "SIGKILL");
 					} catch {}
 				}
 				rmSync(dir, { recursive: true, force: true });
 			}
-		}, 45_000);
+		});
 
 		it("flushes inherited NODE_COMPILE_CACHE inside exitAfterOutput before delivering stdout", async () => {
 			const dir = mkdtempSync(join(tmpdir(), "senpi-9252-exit-after-output-"));
@@ -133,6 +116,7 @@ describe.skipIf(process.platform !== "linux" || !existsSync(BUNDLE_CLI))(
 						BUN_RUNTIME_TRANSPILER_CACHE_PATH: join(dir, "bun-tc"),
 					},
 					stdio: ["ignore", "pipe", "pipe"],
+					signal: AbortSignal.timeout(30_000),
 				});
 				let stdout = "";
 				let stderr = "";
@@ -151,18 +135,8 @@ describe.skipIf(process.platform !== "linux" || !existsSync(BUNDLE_CLI))(
 				});
 
 				const exitCode = await new Promise<number | null>((resolveExit, rejectExit) => {
-					const timer = setTimeout(() => {
-						child.kill("SIGKILL");
-						rejectExit(new Error(`exitAfterOutput child timed out; stderr=${stderr}`));
-					}, 30_000);
-					child.once("error", (err) => {
-						clearTimeout(timer);
-						rejectExit(err);
-					});
-					child.once("exit", (code) => {
-						clearTimeout(timer);
-						resolveExit(code);
-					});
+					child.once("error", rejectExit);
+					child.once("exit", (code) => resolveExit(code));
 				});
 				const tExit = performance.now();
 
@@ -173,6 +147,6 @@ describe.skipIf(process.platform !== "linux" || !existsSync(BUNDLE_CLI))(
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}
-		}, 45_000);
+		});
 	},
 );
