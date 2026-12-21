@@ -101,9 +101,7 @@ describe("SessionManager resident mirror", () => {
 			expect(session.getResidentStoreStats().blobBytes).toBeLessThanOrEqual(64 * 1024 * 1024);
 			const compactCache = (session as unknown as { compactEntriesCache: { entries: unknown[] } | null })
 				.compactEntriesCache;
-			if (compactCache !== null) {
-				expect(JSON.stringify(compactCache.entries)).not.toContain(LARGE_TEXT);
-			}
+			expect(compactCache).toBeNull();
 			const firstReadCount = loadCount;
 			await session.buildContextEntries();
 			expect(loadCount - firstReadCount).toBe(0);
