@@ -8726,6 +8726,40 @@
 			],
 			"reason": "senpi#9318 (fixes #9292): Python transport stdout framing moves to an incremental chunk queue (kernels/py/stdout-line-buffer.ts) that imports only the Node builtin node:string_decoder in both the extension and firstKernel scopes, so multi-MiB frames scan linearly (452x faster at 8 MiB / 4 KiB). No external or host runtime module enters either scope, and the seven contract tests pin framing, UTF-8/CRLF split parity, empty-line handling, linear scanning, and reset behavior.",
 			"changes": []
+		},
+		"senpi#9334": {
+			"additions": [
+				"legacyContracts/test/eval-argument-validator.test.ts/eval argument validator runs a call that carries an empty cell_id, dropping the field"
+			],
+			"reason": "senpi#9334 (fixes #9330): a run call that carries an empty cell_id validates with the field dropped, while peek and stop still refuse one. One new validator contract; no prompt cell or baseline entry moves.",
+			"changes": []
+		},
+		"senpi#9338": {
+			"additions": [
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage fills \"1 + 1\" as the session's only language, js",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage fills \"print(result)\" as the session's only language, py",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage fills \"total += 1;\" as the session's only language, js",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage leaves an ambiguous cell unfilled when no language has run yet",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage leaves an ambiguous cell unfilled when both languages have run",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage leaves an ambiguous cell unfilled when the code shows a Python sign in a js session",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage leaves an ambiguous cell unfilled when the code shows a JS sign in a py session",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage prefers the code markers over the session language",
+				"legacyContracts/test/eval-language-inference.test.ts/parseEvalRequest language inference fills an ambiguous cell with the session's only language and says so",
+				"legacyContracts/test/eval-language-inference.test.ts/parseEvalRequest language inference ignores an inference marker the caller sent",
+				"legacyContracts/test/eval-language-inference.test.ts/eval argument validation language inference accepts a run that omits the only enabled language and leaves the language to execution",
+				"legacyContracts/test/eval-language-inference.test.ts/eval argument validation language inference accepts \"from os import path\\npath.sep\", whose markers decide the language, and leaves the language to execution",
+				"legacyContracts/test/eval-language-inference.test.ts/eval argument validation language inference accepts \"const sep = '/'\\nsep\", whose markers decide the language, and leaves the language to execution",
+				"legacyContracts/test/eval-language-inference.test.ts/eval argument validation language inference accepts an ambiguous run only while the session has run one language",
+				"legacyContracts/test/eval-language-inference.test.ts/eval argument validation language inference never changes an explicit language",
+				"legacyContracts/test/eval-language-inference.test.ts/eval tool reports an inferred language leads the result with the inference line when the only enabled language was omitted",
+				"legacyContracts/test/eval-language-inference.test.ts/eval tool reports an inferred language leads the result with the inference line when the code markers decided the language",
+				"legacyContracts/test/eval-language-inference.test.ts/eval tool reports an inferred language runs an ambiguous cell in the session's only language and leads the result with the inference line",
+				"legacyContracts/test/eval-language-inference.test.ts/eval tool reports an inferred language adds no inference line when the caller sent its own inference marker",
+				"legacyContracts/test/session-manager-proxy.test.ts/session manager proxy teardown answers started languages from the current manager only",
+				"legacyContracts/test/session-manager.test.ts/codemode session manager kernel reuse reports the languages a cell has asked a kernel for"
+			],
+			"reason": "senpi#9338 and senpi#9333: an eval run that omits language is inferred at execution only, so the inference line survives the copy of the arguments that runs, and an ambiguous cell falls back to the only language the session has run. Contract tests for the session-language basis, the validator leaving an inferable language absent, the inference line on copied arguments, and the kernel manager and proxy reporting started languages. No prompt cell or baseline entry moves.",
+			"changes": []
 		}
 	}
 }

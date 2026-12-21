@@ -1,3 +1,22 @@
+## 2026-12-21 - Release tool card image conversions and payloads on dispose (senpi#9313)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts`: remove unbounded per-card `shownConversions` retention so PNG conversions obey the 8 MiB `convertedImages` `BoundedCache`, dispose child `Image` instances on `rebuild()`, and clear `result`, `requestedConversions`, and children on `dispose()`.
+- `packages/coding-agent/src/modes/interactive/components/tool-execution.ts`: clear `result` on `dispose()`.
+
+### Why
+
+- Per-card `shownConversions` bypassed the shared `BoundedCache` and kept both source and converted base64 image payloads alive for the life of every tool card.
+
+### Why an extension could not handle it
+
+- `ToolExecutionComponent` and `ToolExecutionImages` are built-in interactive transcript components.
+
+### Expected merge conflict zones
+
+- LOW: `ToolExecutionComponent.dispose()`, `ToolExecutionImages`.
+
 ## 2026-12-20 - Release replaced session controls (senpi#9235)
 
 ### What changed
