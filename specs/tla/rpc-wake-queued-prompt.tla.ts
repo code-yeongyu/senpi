@@ -46,6 +46,7 @@ export function admitWake() {
 
 export function finishWake() {
 	if (phase !== "wake-running") return;
+	if (plainQueued && !stdioAckDelivered) return;
 	phase = "done";
 	wakeClaim = false;
 	if (plainQueued) {

@@ -87,7 +87,9 @@ test("acknowledges a plain prompt while a triggerTurn wake is starting", async (
 			if (
 				event.type === "message_start" &&
 				event.message.role === "user" &&
-				(typeof event.message.content === "string" ? event.message.content : event.message.content.some((part) => part.type === "text" && part.text === "plain prompt"))
+				(typeof event.message.content === "string"
+					? event.message.content
+					: event.message.content.some((part) => part.type === "text" && part.text === "plain prompt"))
 			)
 				plainPromptExecutions++;
 		});
@@ -157,7 +159,10 @@ test("delivers the queued acknowledgement over stdio while a triggerTurn wake is
 		).resolves.toMatchObject({ type: "queued", for_request: "plain" });
 
 		await writeFile(join(gateDir, "release"), "release");
-		await timeout(host.wait((record) => record.type === "response" && record.id === "plain", 5_000), 5_000);
+		await timeout(
+			host.wait((record) => record.type === "response" && record.id === "plain", 5_000),
+			5_000,
+		);
 	} finally {
 		await host.dispose();
 		await rm(gateDir, { recursive: true, force: true });
