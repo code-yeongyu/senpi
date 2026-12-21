@@ -232,6 +232,15 @@
         "packages/coding-agent/src/cli.ts"
       ],
       "description": "Bun launch selection, fallback guards and one-way CLI handoff"
+    },
+    {
+      "id": "tool-declaration-reconcile",
+      "spec": "specs/tla/tool-declaration-reconcile.tla.ts",
+      "watch": [
+        "packages/ai/src/utils/transcript.ts",
+        "packages/agent/src/agent-loop.ts"
+      ],
+      "description": "One reconciliation checkpoint fingerprints each tool declaration once and reuses it in both comparison directions"
     }
   ]
 }
