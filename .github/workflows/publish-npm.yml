@@ -116,12 +116,13 @@ jobs:
       commit: ${{ steps.tagged.outputs.commit }}
       manifest_sha256: ${{ steps.pack.outputs.manifest_sha256 }}
     steps:
-      - name: Refuse a live release from any ref but main
-        if: github.ref != 'refs/heads/main' && (inputs.dry_run != true || inputs.publish-only == true)
+      - name: Refuse a live publish from any ref but its release tag
+        if: github.ref != format('refs/tags/v{0}', inputs.version) && (inputs.dry_run != true || github.ref != 'refs/heads/main')
         env:
           DISPATCHED_REF: ${{ github.ref }}
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          echo "::error::a release that is not a dry run must be dispatched on refs/heads/main, not ${DISPATCHED_REF}" >&2
+          echo "::error::a live publish-only run must be dispatched on its release tag refs/tags/v${RELEASE_VERSION} (npm provenance records the dispatched commit, senpi#9326), not ${DISPATCHED_REF}" >&2
           exit 1
 
       - name: Checkout
@@ -264,7 +265,7 @@ jobs:
       # npm OIDC and installs, builds and runs nothing. A tag cut before this split has no --pack-dir in its publish.mjs.
       - name: Pack prepared version
         id: pack
-        if: inputs.publish-only == true && (inputs.dry_run == true || github.ref == 'refs/heads/main')
+        if: inputs.publish-only == true && (inputs.dry_run == true || github.ref == format('refs/tags/v{0}', inputs.version))
         env:
           EXPECTED_VERSION: ${{ inputs.version }}
         run: |
@@ -371,15 +372,16 @@ jobs:
             exit 1
           fi
 
-      - name: Refuse a live release from any ref but main
-        if: github.ref != 'refs/heads/main' && (inputs.dry_run != true || inputs.publish-only == true)
+      - name: Refuse a live publish from any ref but its release tag
+        if: github.ref != format('refs/tags/v{0}', inputs.version) && (inputs.dry_run != true || github.ref != 'refs/heads/main')
         env:
           DISPATCHED_REF: ${{ github.ref }}
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          echo "::error::a release that is not a dry run must be dispatched on refs/heads/main, not ${DISPATCHED_REF}" >&2
+          echo "::error::a live publish-only run must be dispatched on its release tag refs/tags/v${RELEASE_VERSION} (npm provenance records the dispatched commit, senpi#9326), not ${DISPATCHED_REF}" >&2
           exit 1
 
-      # The publisher scripts come from the dispatched commit (main), never from the tag; nothing is installed.
+      # The publisher scripts come from the dispatched commit, the release tag itself (senpi#9326); nothing is installed.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -407,7 +409,7 @@ jobs:
           path: ${{ runner.temp }}/npm-tarballs
 
       - name: Publish prepared version
-        if: inputs.publish-only == true && (inputs.dry_run == true || github.ref == 'refs/heads/main')
+        if: inputs.publish-only == true && (inputs.dry_run == true || github.ref == format('refs/tags/v{0}', inputs.version))
         env:
           EXPECTED_VERSION: ${{ inputs.version }}
           MANIFEST_SHA256: ${{ needs.pack.outputs.manifest_sha256 }}
@@ -469,7 +471,11 @@ jobs:
           NPM_PUBLISH_TAG: latest
           NPM_PUBLISH_READBACK_DEADLINE_MS: ${{ vars.NPM_PUBLISH_READBACK_DEADLINE_MS || '2700000' }}
           NPM_PUBLISH_READBACK_POLL_INTERVAL_MS: ${{ vars.NPM_PUBLISH_READBACK_POLL_INTERVAL_MS || '10000' }}
-        run: node scripts/verify-npm-publish.mjs
+        # senpi#9326: this run is dispatched on refs/tags/v<version>, so the checkout holds the tag; every package's
+        # provenance must name the commit it points at.
+        run: |
+          set -euo pipefail
+          NPM_PUBLISH_GIT_COMMIT="$(git rev-parse --verify "refs/tags/v${NPM_PUBLISH_VERSION}^{commit}")" node scripts/verify-npm-publish.mjs
 
   # A fresh InstaBox VM per stamp, destroyed after the job. Keep caches restore-only and upload no artifact but the
   # release refs bundle.
@@ -788,6 +794,7 @@ jobs:
           TAG: ${{ needs.stamp.outputs.tag }}
           VERSION: ${{ needs.preflight.outputs.version }}
           HOTFIX: ${{ needs.preflight.outputs.hotfix_picks != '' }}
+          PINNED_SHA: ${{ inputs.sha }}
         run: |
           set +x
           set -euo pipefail
@@ -798,12 +805,32 @@ jobs:
           else
             test "$BRANCH" = main
           fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # senpi#9326: main can move between the stamp and this push. Merge the current main into the bundled release
+          # (release-pin.mjs syncPinnedReleaseIntoMain) right after fetching it, so the tag still names the pinned commit's
+          # child and main keeps everything merged meanwhile. The bundle fetch moved refs/heads/main without its working tree.
+          if [ "$BRANCH" = main ] && [ -n "$PINNED_SHA" ]; then
+            git checkout -q -f -B main refs/heads/main
+            git fetch origin main
+            node scripts/release-resync.mjs "$PINNED_SHA" "$VERSION"
+          fi
           # gh reads GH_TOKEN from the environment. Never embed it in argv or persist it in .git/config.
           push_ref() {
-            git -c credential.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' push origin "$1"
+            git -c credential.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' push --atomic origin "$@"
           }
-          push_ref "refs/heads/$BRANCH"
-          push_ref "refs/tags/$TAG"
+          for attempt in 1 2; do
+            if push_ref "refs/heads/$BRANCH" "refs/tags/$TAG"; then
+              exit 0
+            fi
+            if [ "$attempt" = 2 ]; then
+              exit 1
+            fi
+            git fetch origin main
+            if [ "$BRANCH" = main ] && [ -n "$PINNED_SHA" ]; then
+              node scripts/release-resync.mjs "$PINNED_SHA" "$VERSION"
+            fi
+          done
 
 
   # senpi#7894: the early check that the push token is set, on GitHub-hosted Ubuntu so the token never reaches an

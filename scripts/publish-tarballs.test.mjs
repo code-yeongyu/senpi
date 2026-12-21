@@ -7,7 +7,8 @@ import { describe, it } from "node:test";
 import { publishTarballs } from "./publish-tarballs.mjs";
 
 const VERSION = "2026.12.14";
-const LIVE_ENV = { GITHUB_ACTIONS: "true", GITHUB_REF: "refs/heads/main" };
+// senpi#9326: a live publish runs on its release tag, so npm provenance records the tag commit as gitCommit.
+const LIVE_ENV = { GITHUB_ACTIONS: "true", GITHUB_REF: `refs/tags/v${VERSION}` };
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 
 // A pack-dir as `publish.mjs --pack-dir` writes it: two tarballs and their manifest, in publish order.
@@ -85,9 +86,10 @@ describe("publish-tarballs (senpi#7894)", () => {
 		assert.throws(() => publishTarballs({ ...skew, version: VERSION, dryRun: false, env: LIVE_ENV, ...fakes(), log: () => {} }), /not the lockstep version/);
 	});
 
-	it("refuses a live publish off main and outside GitHub Actions", (t) => {
+	it("refuses a live publish off its release tag (main included, senpi#9326) and outside GitHub Actions", (t) => {
 		const { dir, manifestSha256 } = packDir(t);
-		for (const env of [{ GITHUB_ACTIONS: "true", GITHUB_REF: "refs/heads/topic" }, {}]) {
+		const actions = (ref) => ({ GITHUB_ACTIONS: "true", GITHUB_REF: ref });
+		for (const env of [actions("refs/heads/topic"), actions("refs/heads/main"), actions("refs/tags/v2026.12.13"), {}]) {
 			const { calls, npm, view } = fakes();
 			assert.throws(() => publishTarballs({ dir, version: VERSION, manifestSha256, dryRun: false, env, npm, view, log: () => {} }));
 			assert.deepEqual(calls, []);
