@@ -1,0 +1,21 @@
+case: chunk-log.pressure (baseline)
+command: bunx tla@0.0.24 chunk-log.tla.ts -noTE -workers 1
+profile: pressure
+exit status: 0
+agrees with expectation: true
+
+TLC2 Version 0.0.24 (rev: tla-ts)
+Running breadth-first search Model-Checking with fp 117 and seed -8129618623781394686 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file ./chunk-log.tla.ts
+Starting... (2026-12-21 06:40:47)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 06:40:47.
+Progress(4) at 2026-12-21 06:40:50: 259 states generated (259 s/min), 229 distinct states found (229 ds/min), 185 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 4.5E-13
+6451 states generated, 4693 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 6 and the 95th percentile is 5).
+Finished in 39s at (2026-12-21 06:41:26)

@@ -1,0 +1,144 @@
+case: B3-unbounded-validation-retries (mutant)
+command: bunx tla@0.0.24 compaction-lifecycle.tla.ts -noTE -workers 1
+seeded bug: Malformed output is retried without a bound.
+exit status: 12
+agrees with expectation: true
+
+TLC2 Version 0.0.24 (rev: tla-ts)
+Running breadth-first search Model-Checking with fp 125 and seed 3861992062313992395 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file ./compaction-lifecycle.tla.ts
+Starting... (2026-12-21 06:40:52)
+Implied-temporal checking--satisfiability problem has 2 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 06:40:52.
+Error: Invariant atMostTwoAnswers is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ chunks = <<>>
+/\ raw = 0
+/\ cache = "cold"
+/\ sinceTouch = 2
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 0
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+State 2: <beginTurn line 2082, col 14 to line 2082, col 55 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 0
+/\ cache = "warm"
+/\ sinceTouch = 0
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = TRUE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 0
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+State 3: <turnStep line 2090, col 13 to line 2090, col 54 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 1
+/\ cache = "warm"
+/\ sinceTouch = 0
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = TRUE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 1
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+State 4: <endTurn line 2098, col 12 to line 2098, col 53 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 1
+/\ cache = "warm"
+/\ sinceTouch = 0
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 1
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+State 5: <triggerManual line 2154, col 18 to line 2154, col 60 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 1
+/\ cache = "warm"
+/\ sinceTouch = 0
+/\ phase = "summarizing"
+/\ reason = "manual"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 1
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+State 6: <modelReply("malformed") line 2164, col 24 to line 2164, col 75 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 1
+/\ cache = "warm"
+/\ sinceTouch = 0
+/\ phase = "retrying"
+/\ reason = "manual"
+/\ answers = 1
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 1
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+State 7: <modelReply("malformed") line 2164, col 24 to line 2164, col 75 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 1
+/\ cache = "warm"
+/\ sinceTouch = 0
+/\ phase = "retrying"
+/\ reason = "manual"
+/\ answers = 2
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 1
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+179 states generated, 106 distinct states found, 58 states left on queue.
+The depth of the complete state graph search is 7.
+Finished in 00s at (2026-12-21 06:40:52)

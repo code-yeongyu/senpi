@@ -1,0 +1,140 @@
+case: A9-rollup-reuses-oldest-seq (mutant)
+command: bunx tla@0.0.24 chunk-log.tla.ts -noTE -workers 1
+profile: scaled
+seeded bug: A rollup takes the oldest merged sequence number instead of the newest.
+exit status: 12
+agrees with expectation: true
+
+TLC2 Version 0.0.24 (rev: tla-ts)
+Running breadth-first search Model-Checking with fp 75 and seed -5970700099744499279 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file ./chunk-log.tla.ts
+Starting... (2026-12-21 06:40:50)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 06:40:50.
+Error: Invariant seqMonotonic is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ log = <<>>
+/\ nextSeq = 1
+/\ ledger = <<>>
+/\ built = Null
+/\ everFacts = <<>>
+/\ everForbidden = <<>>
+/\ everOpaque = <<>>
+/\ lastDecision = Null
+/\ lastWork = Null
+
+State 2: <compact("raw") line 4331, col 16 to line 4331, col 53 of module ProgramCode>
+/\ log = << [ seq |-> 1,
+     kind |-> "plain",
+     lo |-> 1,
+     done |-> <<>>,
+     forbidden |-> <<>>,
+     goal |-> <<>>,
+     anchor |-> "A",
+     opaque |-> <<[seq |-> 1, text |-> "r1"]>>,
+     decisions |-> <<>>,
+     facts |-> <<>>,
+     todo |-> <<>>,
+     evicted |-> 0 ] >>
+/\ nextSeq = 2
+/\ ledger = <<>>
+/\ built = [ seq |-> 1,
+  kind |-> "plain",
+  lo |-> 1,
+  done |-> <<>>,
+  forbidden |-> <<>>,
+  goal |-> <<>>,
+  anchor |-> "A",
+  opaque |-> <<[seq |-> 1, text |-> "r1"]>>,
+  decisions |-> <<>>,
+  facts |-> <<>>,
+  todo |-> <<>>,
+  evicted |-> 0 ]
+/\ everFacts = <<>>
+/\ everForbidden = <<>>
+/\ everOpaque = <<"r1">>
+/\ lastDecision = Null
+/\ lastWork = Null
+
+State 3: <compact("raw") line 4331, col 16 to line 4331, col 53 of module ProgramCode>
+/\ log = << [ seq |-> 1,
+     kind |-> "plain",
+     lo |-> 1,
+     done |-> <<>>,
+     forbidden |-> <<>>,
+     goal |-> <<>>,
+     anchor |-> "A",
+     opaque |-> <<[seq |-> 1, text |-> "r1"]>>,
+     decisions |-> <<>>,
+     facts |-> <<>>,
+     todo |-> <<>>,
+     evicted |-> 0 ],
+   [ seq |-> 2,
+     kind |-> "plain",
+     lo |-> 2,
+     done |-> <<>>,
+     forbidden |-> <<>>,
+     goal |-> <<>>,
+     anchor |-> "",
+     opaque |-> <<[seq |-> 2, text |-> "r2"]>>,
+     decisions |-> <<>>,
+     facts |-> <<>>,
+     todo |-> <<>>,
+     evicted |-> 0 ] >>
+/\ nextSeq = 3
+/\ ledger = <<>>
+/\ built = [ seq |-> 2,
+  kind |-> "plain",
+  lo |-> 2,
+  done |-> <<>>,
+  forbidden |-> <<>>,
+  goal |-> <<>>,
+  anchor |-> "",
+  opaque |-> <<[seq |-> 2, text |-> "r2"]>>,
+  decisions |-> <<>>,
+  facts |-> <<>>,
+  todo |-> <<>>,
+  evicted |-> 0 ]
+/\ everFacts = <<>>
+/\ everForbidden = <<>>
+/\ everOpaque = <<"r1", "r2">>
+/\ lastDecision = Null
+/\ lastWork = Null
+
+State 4: <compact("raw") line 4331, col 16 to line 4331, col 53 of module ProgramCode>
+/\ log = << [ seq |-> 1,
+     kind |-> "rollup",
+     lo |-> 1,
+     done |-> <<>>,
+     forbidden |-> <<>>,
+     goal |-> <<>>,
+     anchor |-> "A",
+     opaque |-> <<[seq |-> 3, text |-> "r3"]>>,
+     decisions |-> <<>>,
+     facts |-> <<>>,
+     todo |-> <<>>,
+     evicted |-> 2 ] >>
+/\ nextSeq = 4
+/\ ledger = <<"opaque:r1@1", "opaque:r2@2">>
+/\ built = [ seq |-> 3,
+  kind |-> "plain",
+  lo |-> 3,
+  done |-> <<>>,
+  forbidden |-> <<>>,
+  goal |-> <<>>,
+  anchor |-> "",
+  opaque |-> <<[seq |-> 3, text |-> "r3"]>>,
+  decisions |-> <<>>,
+  facts |-> <<>>,
+  todo |-> <<>>,
+  evicted |-> 0 ]
+/\ everFacts = <<>>
+/\ everForbidden = <<>>
+/\ everOpaque = <<"r1", "r2", "r3">>
+/\ lastDecision = Null
+/\ lastWork = Null
+
+74 states generated, 74 distinct states found, 63 states left on queue.
+The depth of the complete state graph search is 4.
+Finished in 01s at (2026-12-21 06:40:51)

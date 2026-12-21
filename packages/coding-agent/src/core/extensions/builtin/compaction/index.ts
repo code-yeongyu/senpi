@@ -1106,7 +1106,26 @@ export default function compactionExtension(
 		} else if (
 			!breakerCoolingDown &&
 			usageWithPendingPrompt &&
-			policy.shouldTriggerCompaction(usageWithPendingPrompt, contextWindow, settings, state.lastYield ?? undefined)
+			(settings.strategy === "append-only"
+				? policy.shouldTriggerAppendOnly({
+						tokens: usageWithPendingPrompt.tokens,
+						pendingInputTokens: 0,
+						contextWindow,
+						reserveTokens,
+						cacheTtlMs: 0,
+						lastCacheTouchMs: undefined,
+						nowMs: Date.now(),
+						idleAfterMs: settings.idleCompactionAfterMs,
+						idleMinTokens: settings.idleCompactionMinTokens,
+						activeTurn: false,
+						manual: false,
+					}) === "ceiling"
+				: policy.shouldTriggerCompaction(
+						usageWithPendingPrompt,
+						contextWindow,
+						settings,
+						state.lastYield ?? undefined,
+					))
 		) {
 			getLogger(ctx).debug("threshold_trigger", {
 				contextWindow,

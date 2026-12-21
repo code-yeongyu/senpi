@@ -1,0 +1,174 @@
+case: A10-low-water-evicts-forbidden (mutant)
+command: bunx tla@0.0.24 chunk-log.tla.ts -noTE -workers 1
+profile: pressure
+seeded bug: Eviction down to the low-water mark is allowed to take Forbidden entries.
+exit status: 13
+agrees with expectation: true
+
+TLC2 Version 0.0.24 (rev: tla-ts)
+Running breadth-first search Model-Checking with fp 55 and seed 1318381186277272331 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file ./chunk-log.tla.ts
+Starting... (2026-12-21 06:40:51)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 06:40:51.
+Progress(5) at 2026-12-21 06:40:54: 307 states generated (307 s/min), 276 distinct states found (276 ds/min), 224 states left on queue.
+Error: Action property forbiddenEvictedLast is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ log = <<>>
+/\ nextSeq = 1
+/\ ledger = <<>>
+/\ built = Null
+/\ everFacts = <<>>
+/\ everForbidden = <<>>
+/\ everOpaque = <<>>
+/\ lastDecision = Null
+/\ lastWork = Null
+
+State 2: <compact("fact:f1") line 4331, col 16 to line 4331, col 53 of module ProgramCode>
+/\ log = << [ seq |-> 1,
+     kind |-> "model",
+     lo |-> 1,
+     done |-> <<>>,
+     forbidden |-> <<>>,
+     goal |-> <<>>,
+     anchor |-> "A",
+     opaque |-> <<>>,
+     decisions |-> <<>>,
+     facts |-> <<[seq |-> 1, text |-> "f1"]>>,
+     todo |-> <<>>,
+     evicted |-> 0 ] >>
+/\ nextSeq = 2
+/\ ledger = <<>>
+/\ built = [ seq |-> 1,
+  kind |-> "model",
+  lo |-> 1,
+  done |-> <<>>,
+  forbidden |-> <<>>,
+  goal |-> <<>>,
+  anchor |-> "A",
+  opaque |-> <<>>,
+  decisions |-> <<>>,
+  facts |-> <<[seq |-> 1, text |-> "f1"]>>,
+  todo |-> <<>>,
+  evicted |-> 0 ]
+/\ everFacts = <<"f1">>
+/\ everForbidden = <<>>
+/\ everOpaque = <<>>
+/\ lastDecision = Null
+/\ lastWork = Null
+
+State 3: <compact("forbid:x1") line 4331, col 16 to line 4331, col 53 of module ProgramCode>
+/\ log = << [ seq |-> 1,
+     kind |-> "model",
+     lo |-> 1,
+     done |-> <<>>,
+     forbidden |-> <<>>,
+     goal |-> <<>>,
+     anchor |-> "A",
+     opaque |-> <<>>,
+     decisions |-> <<>>,
+     facts |-> <<[seq |-> 1, text |-> "f1"]>>,
+     todo |-> <<>>,
+     evicted |-> 0 ],
+   [ seq |-> 2,
+     kind |-> "model",
+     lo |-> 2,
+     done |-> <<>>,
+     forbidden |-> <<[seq |-> 2, text |-> "x1"]>>,
+     goal |-> <<>>,
+     anchor |-> "",
+     opaque |-> <<>>,
+     decisions |-> <<>>,
+     facts |-> <<>>,
+     todo |-> <<>>,
+     evicted |-> 0 ] >>
+/\ nextSeq = 3
+/\ ledger = <<>>
+/\ built = [ seq |-> 2,
+  kind |-> "model",
+  lo |-> 2,
+  done |-> <<>>,
+  forbidden |-> <<[seq |-> 2, text |-> "x1"]>>,
+  goal |-> <<>>,
+  anchor |-> "",
+  opaque |-> <<>>,
+  decisions |-> <<>>,
+  facts |-> <<>>,
+  todo |-> <<>>,
+  evicted |-> 0 ]
+/\ everFacts = <<"f1">>
+/\ everForbidden = <<"x1">>
+/\ everOpaque = <<>>
+/\ lastDecision = Null
+/\ lastWork = Null
+
+State 4: <compact("forbid:x2") line 4331, col 16 to line 4331, col 53 of module ProgramCode>
+/\ log = << [ seq |-> 3,
+     kind |-> "rollup",
+     lo |-> 1,
+     done |-> <<>>,
+     forbidden |-> <<[seq |-> 2, text |-> "x1"], [seq |-> 3, text |-> "x2"]>>,
+     goal |-> <<>>,
+     anchor |-> "A",
+     opaque |-> <<>>,
+     decisions |-> <<>>,
+     facts |-> <<[seq |-> 1, text |-> "f1"]>>,
+     todo |-> <<>>,
+     evicted |-> 0 ] >>
+/\ nextSeq = 4
+/\ ledger = <<>>
+/\ built = [ seq |-> 3,
+  kind |-> "model",
+  lo |-> 3,
+  done |-> <<>>,
+  forbidden |-> <<[seq |-> 3, text |-> "x2"]>>,
+  goal |-> <<>>,
+  anchor |-> "",
+  opaque |-> <<>>,
+  decisions |-> <<>>,
+  facts |-> <<>>,
+  todo |-> <<>>,
+  evicted |-> 0 ]
+/\ everFacts = <<"f1">>
+/\ everForbidden = <<"x1", "x2">>
+/\ everOpaque = <<>>
+/\ lastDecision = Null
+/\ lastWork = Null
+
+State 5: <compact("forbid:x3") line 4331, col 16 to line 4331, col 53 of module ProgramCode>
+/\ log = << [ seq |-> 4,
+     kind |-> "rollup",
+     lo |-> 1,
+     done |-> <<>>,
+     forbidden |-> <<[seq |-> 4, text |-> "x3"]>>,
+     goal |-> <<>>,
+     anchor |-> "A",
+     opaque |-> <<>>,
+     decisions |-> <<>>,
+     facts |-> <<>>,
+     todo |-> <<>>,
+     evicted |-> 3 ] >>
+/\ nextSeq = 5
+/\ ledger = <<"facts:f1@1", "forbidden:x1@2", "forbidden:x2@3">>
+/\ built = [ seq |-> 4,
+  kind |-> "model",
+  lo |-> 4,
+  done |-> <<>>,
+  forbidden |-> <<[seq |-> 4, text |-> "x3"]>>,
+  goal |-> <<>>,
+  anchor |-> "",
+  opaque |-> <<>>,
+  decisions |-> <<>>,
+  facts |-> <<>>,
+  todo |-> <<>>,
+  evicted |-> 0 ]
+/\ everFacts = <<"f1">>
+/\ everForbidden = <<"x1", "x2", "x3">>
+/\ everOpaque = <<>>
+/\ lastDecision = Null
+/\ lastWork = Null
+
+311 states generated, 280 distinct states found, 227 states left on queue.
+The depth of the complete state graph search is 5.
+Finished in 03s at (2026-12-21 06:40:55)

@@ -1,0 +1,245 @@
+[
+  {
+    "name": "chunk-log.scaled",
+    "kind": "baseline",
+    "expected": "pass (exit 0)",
+    "observed": "pass (exit 0)",
+    "states": "18281 distinct states",
+    "seconds": 150,
+    "agrees": true
+  },
+  {
+    "name": "chunk-log.production",
+    "kind": "baseline",
+    "expected": "pass (exit 0)",
+    "observed": "pass (exit 0)",
+    "states": "16383 distinct states",
+    "seconds": 143,
+    "agrees": true
+  },
+  {
+    "name": "chunk-log.pressure",
+    "kind": "baseline",
+    "expected": "pass (exit 0)",
+    "observed": "pass (exit 0)",
+    "states": "4693 distinct states",
+    "seconds": 41,
+    "agrees": true
+  },
+  {
+    "name": "compaction-lifecycle",
+    "kind": "baseline",
+    "expected": "pass (exit 0)",
+    "observed": "pass (exit 0)",
+    "states": "57312 distinct states",
+    "seconds": 65,
+    "agrees": true
+  },
+  {
+    "name": "W1-cap-eviction-is-reachable",
+    "kind": "witness",
+    "expected": "witnessNoEviction fails (exit 12)",
+    "observed": "witnessNoEviction fails (exit 12)",
+    "states": "74 distinct states",
+    "seconds": 3,
+    "agrees": true
+  },
+  {
+    "name": "W2-forbidden-last-resort-is-reachable",
+    "kind": "witness",
+    "expected": "witnessForbiddenNeverEvicted fails (exit 12)",
+    "observed": "witnessForbiddenNeverEvicted fails (exit 12)",
+    "states": "280 distinct states",
+    "seconds": 5,
+    "agrees": true
+  },
+  {
+    "name": "W3-second-rollup-is-reachable",
+    "kind": "witness",
+    "expected": "witnessNoSecondRollup fails (exit 12)",
+    "observed": "witnessNoSecondRollup fails (exit 12)",
+    "states": "1028 distinct states",
+    "seconds": 15,
+    "agrees": true
+  },
+  {
+    "name": "W4-plain-text-fallback-is-reachable",
+    "kind": "witness",
+    "expected": "witnessNoPlainCommit fails (exit 13)",
+    "observed": "witnessNoPlainCommit fails (exit 13)",
+    "states": "243 distinct states",
+    "seconds": 2,
+    "agrees": true
+  },
+  {
+    "name": "W5-idle-compaction-is-reachable",
+    "kind": "witness",
+    "expected": "witnessNoIdleCommit fails (exit 13)",
+    "observed": "witnessNoIdleCommit fails (exit 13)",
+    "states": "747 distinct states",
+    "seconds": 3,
+    "agrees": true
+  },
+  {
+    "name": "A1-rewrite-every-compaction",
+    "kind": "mutant",
+    "expected": "prefixImmutable fails (exit 13)",
+    "observed": "prefixImmutable fails (exit 13)",
+    "states": "10 distinct states",
+    "seconds": 2,
+    "agrees": true
+  },
+  {
+    "name": "A2-rollup-keeps-only-newest-facts",
+    "kind": "mutant",
+    "expected": "noSilentLoss fails (exit 12)",
+    "observed": "noSilentLoss fails (exit 12)",
+    "states": "82 distinct states",
+    "seconds": 3,
+    "agrees": true
+  },
+  {
+    "name": "A3-eviction-without-ledger",
+    "kind": "mutant",
+    "expected": "noSilentLoss|tombstoneMatchesLedger fails (exit 12)",
+    "observed": "noSilentLoss fails (exit 12)",
+    "states": "74 distinct states",
+    "seconds": 3,
+    "agrees": true
+  },
+  {
+    "name": "A4-no-budget-cap",
+    "kind": "mutant",
+    "expected": "budgetCap fails (exit 12)",
+    "observed": "budgetCap fails (exit 12)",
+    "states": "74 distinct states",
+    "seconds": 3,
+    "agrees": true
+  },
+  {
+    "name": "A5-oldest-decision-wins",
+    "kind": "mutant",
+    "expected": "decisionNewestWins fails (exit 12)",
+    "observed": "decisionNewestWins fails (exit 12)",
+    "states": "46 distinct states",
+    "seconds": 3,
+    "agrees": true
+  },
+  {
+    "name": "A6-rollup-drops-anchor",
+    "kind": "mutant",
+    "expected": "anchorPreserved fails (exit 12)",
+    "observed": "anchorPreserved fails (exit 12)",
+    "states": "74 distinct states",
+    "seconds": 3,
+    "agrees": true
+  },
+  {
+    "name": "A7-todo-survives-done",
+    "kind": "mutant",
+    "expected": "doneRemovesTodo fails (exit 12)",
+    "observed": "doneRemovesTodo fails (exit 12)",
+    "states": "65 distinct states",
+    "seconds": 3,
+    "agrees": true
+  },
+  {
+    "name": "A8-forbidden-evicted-first",
+    "kind": "mutant",
+    "expected": "forbiddenEvictedLast fails (exit 13)",
+    "observed": "forbiddenEvictedLast fails (exit 13)",
+    "states": "280 distinct states",
+    "seconds": 5,
+    "agrees": true
+  },
+  {
+    "name": "A9-rollup-reuses-oldest-seq",
+    "kind": "mutant",
+    "expected": "seqMonotonic|itemsStayInsideTheirChunk fails (exit 12)",
+    "observed": "seqMonotonic fails (exit 12)",
+    "states": "74 distinct states",
+    "seconds": 3,
+    "agrees": true
+  },
+  {
+    "name": "A10-low-water-evicts-forbidden",
+    "kind": "mutant",
+    "expected": "forbiddenEvictedLast fails (exit 13)",
+    "observed": "forbiddenEvictedLast fails (exit 13)",
+    "states": "280 distinct states",
+    "seconds": 5,
+    "agrees": true
+  },
+  {
+    "name": "B1-idle-trigger-ignores-cache",
+    "kind": "mutant",
+    "expected": "triggerIsCacheSafe fails (exit 13)",
+    "observed": "triggerIsCacheSafe fails (exit 13)",
+    "states": "37 distinct states",
+    "seconds": 2,
+    "agrees": true
+  },
+  {
+    "name": "B2-idle-trigger-ignores-200k-floor",
+    "kind": "mutant",
+    "expected": "triggerIsCacheSafe fails (exit 13)",
+    "observed": "triggerIsCacheSafe fails (exit 13)",
+    "states": "3 distinct states",
+    "seconds": 1,
+    "agrees": true
+  },
+  {
+    "name": "B3-unbounded-validation-retries",
+    "kind": "mutant",
+    "expected": "atMostTwoAnswers fails (exit 12)",
+    "observed": "atMostTwoAnswers fails (exit 12)",
+    "states": "106 distinct states",
+    "seconds": 2,
+    "agrees": true
+  },
+  {
+    "name": "B4-no-plain-text-fallback",
+    "kind": "mutant",
+    "expected": "isAtCeiling fails (exit 13)",
+    "observed": "isAtCeiling fails (exit 13)",
+    "states": "2727 distinct states",
+    "seconds": 4,
+    "agrees": true
+  },
+  {
+    "name": "B5-stale-background-chunk-accepted",
+    "kind": "mutant",
+    "expected": "seqMonotonic fails (exit 12)",
+    "observed": "seqMonotonic fails (exit 12)",
+    "states": "3389 distinct states",
+    "seconds": 5,
+    "agrees": true
+  },
+  {
+    "name": "B6-idle-preempts-ceiling",
+    "kind": "mutant",
+    "expected": "isAtCeiling fails (exit 13)",
+    "observed": "isAtCeiling fails (exit 13)",
+    "states": "3055 distinct states",
+    "seconds": 4,
+    "agrees": true
+  },
+  {
+    "name": "B7-malformed-answer-discards-context",
+    "kind": "mutant",
+    "expected": "rawDropsOnlyOnCommit fails (exit 13)",
+    "observed": "rawDropsOnlyOnCommit fails (exit 13)",
+    "states": "106 distinct states",
+    "seconds": 2,
+    "agrees": true
+  },
+  {
+    "name": "B8-manual-compaction-during-turn",
+    "kind": "mutant",
+    "expected": "triggerIsCacheSafe|activeTurnKeepsRawContext fails (exit 13)",
+    "observed": "triggerIsCacheSafe fails (exit 13)",
+    "states": "11 distinct states",
+    "seconds": 1,
+    "agrees": true
+  }
+]

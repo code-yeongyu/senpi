@@ -13127,6 +13127,10 @@
 		"packages/coding-agent/src/utils/windows-bash-shell.ts#bundledShellAtStartup": {
 			"class": "constant",
 			"reason": "startup probe result computed once at load; never written after load"
+		},
+		"packages/coding-agent/src/core/compaction-settings-resolver.ts#DEFAULTS": {
+			"class": "constant",
+			"reason": "lookup data literal; never written after load"
 		}
 	}
 }

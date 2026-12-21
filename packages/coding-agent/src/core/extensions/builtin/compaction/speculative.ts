@@ -33,6 +33,10 @@ import {
 } from "../../../compaction/warm-anchor.ts";
 import { CredentialFailoverError, TURN_RETRY_SUPPRESSION_PREFIX } from "../../../credential-pool/failover.ts";
 import { convertToLlm } from "../../../messages.ts";
+import { appendChunkLog, renderLog } from "../../../compaction/chunks/chunk-log.ts";
+import { parseChunkAnswer } from "../../../compaction/chunks/chunk-schema.ts";
+import type { BudgetConfig, Chunk, Slots } from "../../../compaction/chunks/chunk-core.ts";
+import { serializeConversation } from "../../../compaction/utils.ts";
 import type { ModelRegistry, ResolvedRequestAuth } from "../../../model-registry.ts";
 import type { ReadonlySessionManager, SessionEntry } from "../../../session-manager.ts";
 import type { ApplyCompactionResult, ContextUsage, ProviderRequestPreparation } from "../../types.ts";
@@ -216,8 +220,9 @@ export class SummaryGenerationError extends Error {
 
 export function getPromptVariant(options: {
 	reason: string;
-	preparation: { previousSummary?: string; isSplitTurn: boolean };
+	preparation: { previousSummary?: string; isSplitTurn: boolean; settings?: { strategy?: string } };
 }): MergedCompactionPromptVariant {
+	if (options.preparation.settings?.strategy === "append-only") return "append-only";
 	if (options.reason === "branch") return "branch";
 	if (options.preparation.previousSummary) return "update";
 	if (options.preparation.isSplitTurn) return "turn_prefix";
@@ -310,8 +315,12 @@ export async function runExtensionCompaction(
 
 	const prompt = buildPrompt({
 		variant: requestSnapshot.promptVariant,
-		previousSummary: requestSnapshot.preparation.previousSummary,
-		taskIntent: resolveInheritedTaskIntent(requestSnapshot.branchEntries ?? []),
+		previousSummary:
+			requestSnapshot.promptVariant === "append-only" ? undefined : requestSnapshot.preparation.previousSummary,
+		taskIntent:
+			requestSnapshot.promptVariant === "append-only"
+				? undefined
+				: resolveInheritedTaskIntent(requestSnapshot.branchEntries ?? []),
 		customInstructions: requestSnapshot.customInstructions,
 	});
 	const promptTokens = approxTokens(prompt.user);
@@ -334,6 +343,7 @@ export async function runExtensionCompaction(
 	let overflowAttempts = 0;
 	const reasoningOverrideOffered = hasSummarizationReasoningOverride(requestSnapshot.model);
 	let reasoningOverrideRetrySpent = false;
+	let appendOnlyValidationRetrySpent = false;
 
 	while (true) {
 		if (signal?.aborted) return undefined;
@@ -441,7 +451,7 @@ export async function runExtensionCompaction(
 			);
 		}
 
-		const summary = getSummaryText(response);
+		let summary = getSummaryText(response);
 		if (!summary) {
 			const stopReason = isAssistantMessage(response) ? response.stopReason : "unknown";
 			// Some OpenAI-completions relays complete with a normal stop but zero
@@ -464,9 +474,102 @@ export async function runExtensionCompaction(
 			);
 		}
 
+		if (requestSnapshot.promptVariant === "append-only" && !appendOnlyValidationRetrySpent) {
+			const sourceText = serializeConversation(convertToLlm(sourceMessages));
+			const previousLog = requestSnapshot.preparation.previousChunkLog;
+			const parsed = parseChunkAnswer(
+				summary,
+				sourceText,
+				previousLog?.nextSeq ?? 1,
+				previousLog?.chunks.flatMap((chunk) => chunk.todo.map((item) => item.id)) ?? [],
+			);
+			if (!parsed.slots) {
+				appendOnlyValidationRetrySpent = true;
+				const retryAttempt = await generateSummaryMessage({
+					context,
+					maxDurationMs: deadline.attemptBudgetMs(attemptBudgetMs),
+					messages: currentMessages,
+					onProgress,
+					prompt: {
+						...prompt,
+						user: `${prompt.user}\nValidation errors from the previous answer: ${parsed.errors.join("; ")}\nReturn the corrected JSON object now.`,
+					},
+					signal,
+					snapshot: requestSnapshot,
+					auth: {
+						apiKey: auth.apiKey,
+						headers: auth.headers,
+						extraBody: auth.extraBody,
+					},
+					...(reasoningOverrideRetrySpent ? { omitReasoningOptions: true } : {}),
+				});
+				if (retryAttempt && isAssistantMessage(retryAttempt)) {
+					if (retryAttempt.stopReason === "aborted") return undefined;
+					const retrySummary = getSummaryText(retryAttempt);
+					if (retrySummary) summary = retrySummary;
+				}
+			}
+		}
+
 		// Informational only: the core rejects an applied compaction that would
 		// still overflow (_wouldCompactionOverflow). Rejecting here based on the
 		// size of the *discarded* input made large sessions uncompactable.
+		if (requestSnapshot.promptVariant === "append-only") {
+			const sourceText = serializeConversation(convertToLlm(sourceMessages));
+			const previousLog = requestSnapshot.preparation.previousChunkLog;
+			const nextSeq = previousLog?.nextSeq ?? 1;
+			const knownTodoIds = previousLog?.chunks.flatMap((chunk) => chunk.todo.map((item) => item.id)) ?? [];
+			const parsed = parseChunkAnswer(summary, sourceText, nextSeq, knownTodoIds);
+			const slots: Slots = parsed.slots ?? {
+				goal: [],
+				decisions: [],
+				facts: [],
+				done: [],
+				todo: [],
+				forbidden: [],
+				opaque: [summary],
+			};
+			const budget: BudgetConfig = {
+				maxLive: 8,
+				batch: 5,
+				cap: Math.max(
+					1,
+					Math.floor(
+						(requestSnapshot.preparation.settings.summaryCapRatio ?? 0.6) * requestSnapshot.contextWindow,
+					),
+				),
+				lowWater: Math.max(
+					1,
+					Math.floor(
+						(requestSnapshot.preparation.settings.summaryCapRatio ?? 0.6) * 0.75 * requestSnapshot.contextWindow,
+					),
+				),
+			};
+			const chunkLog = appendChunkLog(
+				previousLog,
+				slots,
+				requestSnapshot.preparation.anchor ?? "",
+				budget,
+				(chunk: Chunk) => Math.ceil(Buffer.byteLength(JSON.stringify(chunk), "utf8") / 4),
+			);
+			summary = renderLog(chunkLog);
+			const tokenEstimate = estimateContextTokens(convertToLlm(messages)).tokens + approxTokens(summary);
+			const taskIntent =
+				requestSnapshot.preparation.anchor ?? resolveInheritedTaskIntent(requestSnapshot.branchEntries ?? []);
+			return {
+				summary,
+				firstKeptEntryId: snapshot.preparation.firstKeptEntryId,
+				tokensBefore: snapshot.preparation.tokensBefore,
+				details: {
+					schema: SUMMARY_SCHEMA,
+					promptVariant: snapshot.promptVariant,
+					tokenEstimate,
+					chunkLog,
+					...(taskIntent ? { taskIntent } : {}),
+				},
+			};
+		}
+
 		const tokenEstimate = estimateContextTokens(convertToLlm(messages)).tokens + approxTokens(summary);
 		const parsedSummary = extractTaskIntent(summary);
 		const taskIntent = parsedSummary.taskIntent ?? resolveInheritedTaskIntent(snapshot.branchEntries ?? []);

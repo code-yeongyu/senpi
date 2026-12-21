@@ -1,0 +1,107 @@
+case: A7-todo-survives-done (mutant)
+command: bunx tla@0.0.24 chunk-log.tla.ts -noTE -workers 1
+profile: scaled
+seeded bug: A Todo stays open after a newer Done names it.
+exit status: 12
+agrees with expectation: true
+
+TLC2 Version 0.0.24 (rev: tla-ts)
+Running breadth-first search Model-Checking with fp 91 and seed 4081582210800939905 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file ./chunk-log.tla.ts
+Starting... (2026-12-21 06:40:50)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 06:40:50.
+Error: Invariant doneRemovesTodo is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ log = <<>>
+/\ nextSeq = 1
+/\ ledger = <<>>
+/\ built = Null
+/\ everFacts = <<>>
+/\ everForbidden = <<>>
+/\ everOpaque = <<>>
+/\ lastDecision = Null
+/\ lastWork = Null
+
+State 2: <compact("todo:t1") line 4330, col 16 to line 4330, col 53 of module ProgramCode>
+/\ log = << [ seq |-> 1,
+     kind |-> "model",
+     lo |-> 1,
+     done |-> <<>>,
+     forbidden |-> <<>>,
+     goal |-> <<>>,
+     anchor |-> "A",
+     opaque |-> <<>>,
+     decisions |-> <<>>,
+     facts |-> <<>>,
+     todo |-> <<[seq |-> 1, id |-> "t1"]>>,
+     evicted |-> 0 ] >>
+/\ nextSeq = 2
+/\ ledger = <<>>
+/\ built = [ seq |-> 1,
+  kind |-> "model",
+  lo |-> 1,
+  done |-> <<>>,
+  forbidden |-> <<>>,
+  goal |-> <<>>,
+  anchor |-> "A",
+  opaque |-> <<>>,
+  decisions |-> <<>>,
+  facts |-> <<>>,
+  todo |-> <<[seq |-> 1, id |-> "t1"]>>,
+  evicted |-> 0 ]
+/\ everFacts = <<>>
+/\ everForbidden = <<>>
+/\ everOpaque = <<>>
+/\ lastDecision = Null
+/\ lastWork = [seq |-> 1, state |-> "todo"]
+
+State 3: <compact("done:t1") line 4330, col 16 to line 4330, col 53 of module ProgramCode>
+/\ log = << [ seq |-> 1,
+     kind |-> "model",
+     lo |-> 1,
+     done |-> <<>>,
+     forbidden |-> <<>>,
+     goal |-> <<>>,
+     anchor |-> "A",
+     opaque |-> <<>>,
+     decisions |-> <<>>,
+     facts |-> <<>>,
+     todo |-> <<[seq |-> 1, id |-> "t1"]>>,
+     evicted |-> 0 ],
+   [ seq |-> 2,
+     kind |-> "model",
+     lo |-> 2,
+     done |-> <<[seq |-> 2, id |-> "t1"]>>,
+     forbidden |-> <<>>,
+     goal |-> <<>>,
+     anchor |-> "",
+     opaque |-> <<>>,
+     decisions |-> <<>>,
+     facts |-> <<>>,
+     todo |-> <<>>,
+     evicted |-> 0 ] >>
+/\ nextSeq = 3
+/\ ledger = <<>>
+/\ built = [ seq |-> 2,
+  kind |-> "model",
+  lo |-> 2,
+  done |-> <<[seq |-> 2, id |-> "t1"]>>,
+  forbidden |-> <<>>,
+  goal |-> <<>>,
+  anchor |-> "",
+  opaque |-> <<>>,
+  decisions |-> <<>>,
+  facts |-> <<>>,
+  todo |-> <<>>,
+  evicted |-> 0 ]
+/\ everFacts = <<>>
+/\ everForbidden = <<>>
+/\ everOpaque = <<>>
+/\ lastDecision = Null
+/\ lastWork = [seq |-> 2, state |-> "done"]
+
+65 states generated, 65 distinct states found, 56 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 01s at (2026-12-21 06:40:51)

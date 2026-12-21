@@ -53,6 +53,8 @@ import {
 import { findSessionBrief } from "../session-brief.ts";
 import type { CompactionSettings as BaseCompactionSettings } from "./compaction-settings.ts";
 import { estimateCacheKey, isTransientMessage, serializeForEstimate } from "./estimate-cache-key.ts";
+import { adoptLegacySummary, readChunkLog, type ChunkLog } from "./chunks/chunk-log.ts";
+import { truncateUtf8 } from "./chunks/chunk-core.ts";
 
 export type CompactionSettings = BaseCompactionSettings & {
 	/** Optional "provider/model" override for the compaction summarization model. */
@@ -104,6 +106,7 @@ function getAnthropicSummarizationFallback(model: Model<any>): readonly { model:
 export interface CompactionDetails {
 	readFiles: string[];
 	modifiedFiles: string[];
+	chunkLog?: ChunkLog;
 }
 
 /**
@@ -1224,6 +1227,10 @@ export interface CompactionPreparation {
 	tokensBefore: number;
 	/** Summary from previous compaction, for iterative update */
 	previousSummary?: string;
+	/** Structured log from the newest compaction, if valid. */
+	previousChunkLog?: ChunkLog;
+	/** Opening request anchor. */
+	anchor?: string;
 	/** File operations extracted from messagesToSummarize */
 	fileOps: FileOperations;
 	/** Compaction settions from settings.jsonl	*/
@@ -1378,9 +1385,15 @@ export function prepareCompaction(
 	);
 
 	let previousSummary: string | undefined;
+	let previousChunkLog: ChunkLog | undefined;
+	let anchor: string | undefined;
 	let boundaryStart = 0;
 	if (prevCompactionIndex >= 0) {
-		previousSummary = (projectedEntries[prevCompactionIndex].sourceEntry as CompactionEntry).summary;
+		const previousEntry = projectedEntries[prevCompactionIndex].sourceEntry as CompactionEntry;
+		previousSummary = previousEntry.summary;
+		if (previousEntry.details)
+			previousChunkLog = readChunkLog((previousEntry.details as CompactionDetails).chunkLog, previousSummary);
+		if (!previousChunkLog && previousSummary) previousChunkLog = adoptLegacySummary(previousSummary);
 		// The canonical projection has already selected the previous compaction's retained tail.
 		boundaryStart = prevCompactionIndex + 1;
 	}
@@ -1400,6 +1413,17 @@ export function prepareCompaction(
 		}
 	}
 
+	const locatedBrief = findSessionBrief(projectedEntries);
+	if (locatedBrief) {
+		const text =
+			typeof locatedBrief.brief.message.content === "string"
+				? locatedBrief.brief.message.content
+				: locatedBrief.brief.message.content
+						.filter((part) => part.type === "text")
+						.map((part) => part.text)
+						.join("");
+		anchor = truncateUtf8(text);
+	}
 	const firstKeptEntry = projectedEntries[cutPoint.firstKeptEntryIndex]?.sourceEntry;
 	if (!firstKeptEntry?.id) return undefined;
 	const firstKeptEntryId = firstKeptEntry.id;
@@ -1445,6 +1469,8 @@ export function prepareCompaction(
 		isSplitTurn: cutPoint.isSplitTurn,
 		tokensBefore,
 		previousSummary,
+		...(previousChunkLog ? { previousChunkLog } : {}),
+		...(anchor ? { anchor } : {}),
 		fileOps,
 		settings,
 	};

@@ -1,0 +1,112 @@
+case: A5-oldest-decision-wins (mutant)
+command: bunx tla@0.0.24 chunk-log.tla.ts -noTE -workers 1
+profile: scaled
+seeded bug: A rollup keeps the oldest decision per key instead of the newest.
+exit status: 12
+agrees with expectation: true
+
+TLC2 Version 0.0.24 (rev: tla-ts)
+Running breadth-first search Model-Checking with fp 15 and seed -7397353823672069420 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file ./chunk-log.tla.ts
+Starting... (2026-12-21 06:40:49)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 06:40:49.
+Error: Invariant decisionNewestWins is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ log = <<>>
+/\ nextSeq = 1
+/\ ledger = <<>>
+/\ built = Null
+/\ everFacts = <<>>
+/\ everForbidden = <<>>
+/\ everOpaque = <<>>
+/\ lastDecision = Null
+/\ lastWork = Null
+
+State 2: <compact("dec:k=a") line 4332, col 16 to line 4332, col 53 of module ProgramCode>
+/\ log = << [ seq |-> 1,
+     kind |-> "model",
+     lo |-> 1,
+     done |-> <<>>,
+     forbidden |-> <<>>,
+     goal |-> <<>>,
+     anchor |-> "A",
+     opaque |-> <<>>,
+     decisions |->
+         <<[seq |-> 1, key |-> "k", decision |-> "a", why |-> Undefined]>>,
+     facts |-> <<>>,
+     todo |-> <<>>,
+     evicted |-> 0 ] >>
+/\ nextSeq = 2
+/\ ledger = <<>>
+/\ built = [ seq |-> 1,
+  kind |-> "model",
+  lo |-> 1,
+  done |-> <<>>,
+  forbidden |-> <<>>,
+  goal |-> <<>>,
+  anchor |-> "A",
+  opaque |-> <<>>,
+  decisions |->
+      <<[seq |-> 1, key |-> "k", decision |-> "a", why |-> Undefined]>>,
+  facts |-> <<>>,
+  todo |-> <<>>,
+  evicted |-> 0 ]
+/\ everFacts = <<>>
+/\ everForbidden = <<>>
+/\ everOpaque = <<>>
+/\ lastDecision = [seq |-> 1, value |-> "a"]
+/\ lastWork = Null
+
+State 3: <compact("dec:k=a") line 4332, col 16 to line 4332, col 53 of module ProgramCode>
+/\ log = << [ seq |-> 1,
+     kind |-> "model",
+     lo |-> 1,
+     done |-> <<>>,
+     forbidden |-> <<>>,
+     goal |-> <<>>,
+     anchor |-> "A",
+     opaque |-> <<>>,
+     decisions |->
+         <<[seq |-> 1, key |-> "k", decision |-> "a", why |-> Undefined]>>,
+     facts |-> <<>>,
+     todo |-> <<>>,
+     evicted |-> 0 ],
+   [ seq |-> 2,
+     kind |-> "model",
+     lo |-> 2,
+     done |-> <<>>,
+     forbidden |-> <<>>,
+     goal |-> <<>>,
+     anchor |-> "",
+     opaque |-> <<>>,
+     decisions |->
+         <<[seq |-> 2, key |-> "k", decision |-> "a", why |-> Undefined]>>,
+     facts |-> <<>>,
+     todo |-> <<>>,
+     evicted |-> 0 ] >>
+/\ nextSeq = 3
+/\ ledger = <<>>
+/\ built = [ seq |-> 2,
+  kind |-> "model",
+  lo |-> 2,
+  done |-> <<>>,
+  forbidden |-> <<>>,
+  goal |-> <<>>,
+  anchor |-> "",
+  opaque |-> <<>>,
+  decisions |->
+      <<[seq |-> 2, key |-> "k", decision |-> "a", why |-> Undefined]>>,
+  facts |-> <<>>,
+  todo |-> <<>>,
+  evicted |-> 0 ]
+/\ everFacts = <<>>
+/\ everForbidden = <<>>
+/\ everOpaque = <<>>
+/\ lastDecision = [seq |-> 2, value |-> "a"]
+/\ lastWork = Null
+
+46 states generated, 46 distinct states found, 39 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 01s at (2026-12-21 06:40:50)
