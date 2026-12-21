@@ -273,14 +273,67 @@ function decodeJsonEncodedStructures(value: unknown, schema: JsonSchemaObject): 
 	return value;
 }
 
+const STRUCTURAL_SCHEMA_MAX_DEPTH = 32;
+
+/**
+ * Produces a key-order-independent JSON key for pure plain-JSON tool schemas.
+ * Returns undefined (falling back to WeakMap object identity) for any schema carrying
+ * symbols (e.g. TypeBox.Kind / Transform), TypeBox internal `~` metadata (e.g. `~refine`,
+ * `~codec`), functions, non-plain objects, cycles, or excessive depth/size (senpi#9332).
+ */
 function structuralSchemaKey(schema: unknown): string | undefined {
-	try {
-		const key = JSON.stringify(schema);
-		if (typeof key !== "string" || key.length > STRUCTURAL_SCHEMA_KEY_MAX_CHARS) return undefined;
-		return key;
-	} catch {
-		return undefined;
-	}
+	const seen = new Set<object>();
+	let budget = STRUCTURAL_SCHEMA_KEY_MAX_CHARS;
+	const write = (value: unknown, depth: number): string | undefined => {
+		if (depth > STRUCTURAL_SCHEMA_MAX_DEPTH || budget < 0) return undefined;
+		if (value === null) {
+			budget -= 4;
+			return "null";
+		}
+		const kind = typeof value;
+		if (kind === "string" || kind === "number" || kind === "boolean") {
+			const encoded = JSON.stringify(value);
+			budget -= encoded.length;
+			return budget >= 0 ? encoded : undefined;
+		}
+		if (kind !== "object") return undefined;
+		const obj = value as object;
+		if (seen.has(obj)) return undefined;
+		if (Object.getOwnPropertySymbols(obj).length > 0) return undefined;
+		seen.add(obj);
+		try {
+			if (Array.isArray(obj)) {
+				const parts: string[] = [];
+				for (let i = 0; i < obj.length; i++) {
+					const item = write(obj[i], depth + 1);
+					if (item === undefined) return undefined;
+					parts.push(item);
+				}
+				budget -= parts.length + 2;
+				return budget >= 0 ? `[${parts.join(",")}]` : undefined;
+			}
+			const proto = Object.getPrototypeOf(obj);
+			if (proto !== Object.prototype && proto !== null) return undefined;
+			const keys = Object.getOwnPropertyNames(obj).sort();
+			const parts: string[] = [];
+			for (const k of keys) {
+				if (k.startsWith("~") || !Object.prototype.propertyIsEnumerable.call(obj, k)) return undefined;
+				const v = (obj as Record<string, unknown>)[k];
+				if (v === undefined) continue;
+				const encodedVal = write(v, depth + 1);
+				if (encodedVal === undefined) return undefined;
+				const encodedKey = JSON.stringify(k);
+				budget -= encodedKey.length + 2;
+				if (budget < 0) return undefined;
+				parts.push(`${encodedKey}:${encodedVal}`);
+			}
+			budget -= 2;
+			return budget >= 0 ? `{${parts.join(",")}}` : undefined;
+		} finally {
+			seen.delete(obj);
+		}
+	};
+	return write(schema, 0);
 }
 
 function getValidator(schema: Tool["parameters"]): ReturnType<typeof Compile> {
