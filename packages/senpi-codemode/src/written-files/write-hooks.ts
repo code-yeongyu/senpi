@@ -1,6 +1,7 @@
 import type { ExtensionToolContext } from "@code-yeongyu/senpi";
 import { capCodePoints } from "../tool/call-capture.ts";
 import type { ScanFs } from "./workspace-fs.ts";
+import type { ScanDeadline } from "./scan-budget.ts";
 import { decodeSourceText, isSourceText, SOURCE_FILE_MAX_BYTES, SOURCE_FILE_SNIFF_BYTES } from "./source-file.ts";
 import {
 	type ChangedFile,
@@ -8,6 +9,7 @@ import {
 	type HookStart,
 	withoutCeded,
 	type WrittenFilesSelection,
+	type WrittenFilesSelectResult,
 } from "./window.ts";
 
 /** Files listed in a cell result and sent through the write hooks; the rest are counted. */
@@ -54,8 +56,10 @@ export async function selectWrittenFiles(
 	changed: readonly ChangedFile[],
 	fs: Pick<ScanFs, "read">,
 	hooks: boolean,
-): Promise<WrittenFilesSelection> {
-	const sources = await sourceFiles(changed, fs);
+	deadline?: ScanDeadline,
+): Promise<WrittenFilesSelectResult> {
+	const sources = await sourceFiles(changed, fs, deadline);
+	if (sources === undefined) return { kind: "over_budget" };
 	return { listed: sources.slice(0, WRITTEN_FILES_LIMIT), total: sources.length, hooks };
 }
 
@@ -139,11 +143,25 @@ export async function reportWrittenFiles(
 	return { files, total: reported.total, hooked, hookOutputs, hookFailures };
 }
 
-async function sourceFiles(changed: readonly ChangedFile[], fs: Pick<ScanFs, "read">): Promise<ChangedFile[]> {
+async function sourceFiles(
+	changed: readonly ChangedFile[],
+	fs: Pick<ScanFs, "read">,
+	deadline?: ScanDeadline,
+): Promise<ChangedFile[] | undefined> {
 	const sources: ChangedFile[] = [];
 	for (let start = 0; start < changed.length; start += SNIFF_BATCH) {
+		if (deadline?.expired()) return undefined;
 		const batch = changed.slice(start, start + SNIFF_BATCH);
-		const heads = await Promise.all(batch.map((file) => fs.read(file.absolutePath, SOURCE_FILE_SNIFF_BYTES)));
+		const work = Promise.all(batch.map((file) => fs.read(file.absolutePath, SOURCE_FILE_SNIFF_BYTES)));
+		const heads = deadline === undefined ? await work : await deadline.race(work);
+		if (!Array.isArray(heads)) {
+			if (heads.kind === "timeout") return undefined;
+			batch.forEach((file, index) => {
+				const head = heads.value[index];
+				if (head !== undefined && isSourceText(head)) sources.push(file);
+			});
+			continue;
+		}
 		batch.forEach((file, index) => {
 			const head = heads[index];
 			if (head !== undefined && isSourceText(head)) sources.push(file);
