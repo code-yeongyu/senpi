@@ -374,7 +374,7 @@ describe("todo extension", () => {
 
 		// Then the empty phase is dropped, the rest applies, and the correction is reported
 		expect(correctedResult.isError).not.toBe(true);
-		expect(getMessageText(correctedResult)).toContain('[auto-corrected] dropped 1 "list" entry with no tasks');
+		expect(getMessageText(correctedResult)).toContain('**DROPPED 1 EMPTY "list" PHASE.**');
 		expect(phasesFromResult(correctedResult)).toEqual([
 			{ name: "Filled", tasks: [{ content: "New task", status: "in_progress" }] },
 		]);

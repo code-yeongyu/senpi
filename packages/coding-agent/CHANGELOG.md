@@ -12,6 +12,45 @@
 
 ### Removed
 
+## [2026.12.21-7] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- An untrusted session sharing the MCP service no longer retires a trusted session's project MCP servers in the same folder, which made every later call fail with "MCP session or server configuration was replaced." ([#8856](https://github.com/code-yeongyu/senpi/pull/8856))
+- Stop duplicating delivery payloads across `work-custody` transitions and release `SessionWriteGuard` / `compactEntriesCache` references after compaction mirror trim ([#9311](https://github.com/code-yeongyu/senpi/pull/9311))
+- Release `custom` message payloads and resident-store blobs on idle settle, stop `getContextUsage()` from re-hydrating spilled blobs in place, and release memory after failed compaction ([#9312](https://github.com/code-yeongyu/senpi/pull/9312))
+- Stop bypassing the shared image conversion cache in `ToolExecutionImages` and release tool card image payloads on `dispose()` ([#9313](https://github.com/code-yeongyu/senpi/pull/9313))
+- Log rotation now serializes lock mutation and preserves fresh locks during stale cleanup ([#9315](https://github.com/code-yeongyu/senpi/pull/9315)).
+- Clear `isCompacting` before emitting failure `compaction_end` and defer RPC `set_model` cleanly across active compaction ([#9316](https://github.com/code-yeongyu/senpi/pull/9316))
+- Walk configured fallback models when compaction summarization hits provider outages (e.g. HTTP 503) instead of wedging subsequent prompts ([#9320](https://github.com/code-yeongyu/senpi/pull/9320))
+- Cap busy-host GC trim cooldown at 2 minutes and release settled session memory on host memory pressure and before GC trims ([#9321](https://github.com/code-yeongyu/senpi/pull/9321))
+- PTY teardown now guarantees detached child process groups are signalled in a `finally` block even when stopping or force-killing the shell rejects ([#9322](https://github.com/code-yeongyu/senpi/pull/9322)).
+- Prevent and sweep orphan `.jsonl.lock.*.tmp`/`.reclaim` files from interrupted or dead processes, and remove uncommitted `.torn-*` backups if truncation fails ([#9325](https://github.com/code-yeongyu/senpi/pull/9325))
+- Avoid V8 regex stack overflows on 10 MB+ base64 payloads during token weighting, preserve small resident entries under normal idle cap while spilling to 0 under host pressure, keep lock temp sweeping strictly async, and release memory after failed manual compaction ([#9327](https://github.com/code-yeongyu/senpi/pull/9327))
+- Isolate per-call `AbortController` in legacy MCP tool calls so unremoved SDK abort listeners cannot retain call closures and session contexts across multi-session runs ([#9332](https://github.com/code-yeongyu/senpi/pull/9332))
+
+### Removed
+
+## [2026.12.21-6] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Reserve PTY session registry capacity synchronously across concurrent creates and isolate per-session teardown errors so every sibling is cleaned up ([#9307](https://github.com/code-yeongyu/senpi/pull/9307)).
+
+### Removed
+
 ## [2026.12.21-5] - 2026-12-21
 
 ### Breaking Changes

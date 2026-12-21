@@ -12,6 +12,32 @@
 
 ### Removed
 
+## [2026.12.21-7] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Bound `Image` rendered escape-sequence lines in a shared 8 MiB `BoundedCache` and release cached entries and `base64Data` on `dispose()` ([#9313](https://github.com/code-yeongyu/senpi/pull/9313))
+
+### Removed
+
+## [2026.12.21-6] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.21-5] - 2026-12-21
 
 ### Breaking Changes

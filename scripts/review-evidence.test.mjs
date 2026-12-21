@@ -193,14 +193,36 @@ test("mixed changes select lifecycle retry without losing queue admission", () =
     "lifecycle-retry": paths,
     "session-order": [paths[0]],
     "longsession-compaction-retry-rpc": [paths[0], paths[1]],
+    "longsession-memory-and-rpc-liveness": [paths[0], paths[1]],
   });
 });
 
 // #9222: both RPC Stop paths reserve and release the person's queued input.
-test("mixed changes select queue admission for RPC Stop", () => {
+test("mixed changes select queue admission, long-session liveness and stdout ordering for the RPC handler", () => {
   const rpc = "packages/coding-agent/src/modes/rpc/connection-handler.ts";
   assert.deepEqual(reviewOwners([rpc]), {
     "prune-prefix": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],
     "queue-admission": [rpc],
+    "longsession-memory-and-rpc-liveness": [rpc],
+    "rpc-stdout-deltas": [rpc],
+  });
+});
+
+// #4999, #7966, #8168: long-session memory release, MCP AbortSignal isolation and zero-rehydration get_state share RPC owners.
+test("mixed changes select long-session memory and RPC liveness for memory, MCP and RPC owners", () => {
+  const paths = [
+    "packages/coding-agent/src/core/compaction/compaction.ts",
+    "packages/coding-agent/src/core/extensions/builtin/mcp/modern/request.ts",
+    "packages/coding-agent/src/core/extensions/builtin/mcp/request-origin.ts",
+    "packages/coding-agent/src/core/extensions/builtin/mcp/tool-client.ts",
+    "packages/coding-agent/src/core/session-resident-store.ts",
+    "packages/coding-agent/src/modes/rpc/host-observers.ts",
+    "packages/coding-agent/src/modes/rpc/rpc-session-state.ts",
+    "packages/coding-agent/src/modes/rpc/session-registry.ts",
+    "packages/coding-agent/src/modes/rpc/session-teardown.ts",
+  ];
+  assert.deepEqual(reviewOwners(paths), {
+    "prune-prefix": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],
+    "longsession-memory-and-rpc-liveness": paths,
   });
 });

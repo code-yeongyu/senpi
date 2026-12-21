@@ -1,3 +1,40 @@
+## 2026-12-21 - Deduplicate compiled TypeBox tool validators across sessions (senpi#9332)
+
+### What changed
+
+- `packages/ai/src/utils/validation.ts`: add a bounded 512-entry canonical-JSON `structuralValidatorCache` behind the object-identity `WeakMap` in `getValidator()`.
+
+### Why
+
+- Fresh tool schema object literals created on each session open missed the object-identity `WeakMap` and recompiled TypeBox `new Function("const check_0 = ...")` validators on every session open, accumulating `FunctionCodeBlock` memory across waves.
+
+### Why an extension could not handle it
+
+- Tool argument validation lives in `@earendil-works/pi-ai` core.
+
+### Expected merge conflict zones
+
+- LOW: `getValidator()` in `packages/ai/src/utils/validation.ts`.
+
+## 2026-12-21 - Make StreamingJsonAccumulator truly O(N) for general objects and escapes (senpi#9319)
+
+### What changed
+
+- `packages/ai/src/utils/json-parse.ts`: replaced the single-key unescaped fast path with a stack-based incremental streaming JSON parser for general objects, arrays, numbers/booleans/null, and cross-delta escapes.
+- `packages/ai/test/streaming-tool-argument-parsing.test.ts` & `streaming-json-accumulator.test.ts`: added non-vacuous parsed-character linearity gates across plain, escaped-code, and multi-key edit shapes.
+
+### Why
+
+- Tool calls with escapes (`\n` in code) or multiple keys (`edit`/`write` args) still fell back to O(N²) full-buffer reparsing per delta (~400–750 ms per 64 KiB payload).
+
+### Why an extension could not handle it
+
+- Streaming tool-call argument accumulation lives in `packages/ai/src/utils/json-parse.ts`.
+
+### Expected merge conflict zones
+
+- LOW: `StreamingJsonAccumulator` in `packages/ai/src/utils/json-parse.ts`.
+
 ## 2026-12-21 - Bound Responses function-call prefix parsing (senpi#9147)
 
 ### What changed

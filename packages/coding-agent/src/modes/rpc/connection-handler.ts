@@ -150,7 +150,7 @@ import { EFFECT_LEDGER_CAPABILITY } from "./effect-record.ts";
 import { handleModelCommand } from "./handlers-model.ts";
 import { SET_PERMISSION_PRESET_CAPABILITY } from "./host-capabilities.ts";
 import { runSetPermissionPreset } from "./permission-preset-command.ts";
-import { createRpcEventOutputBuffer } from "./event-output-buffer.ts";
+import { createRpcEventOutputBuffer, type RpcEventOutputBuffer } from "./event-output-buffer.ts";
 import { answeredUiRequestId, extensionUiProgressReply, refusedExtensionUiResponse } from "./extension-ui-response.ts";
 import { answerExtensionUiResponse } from "./handlers-answer.ts";
 import { SecretInputRequests, type SecretInputRoute } from "./secret-input-requests.ts";
@@ -297,6 +297,8 @@ export interface RpcConnectionOptions {
  */
 export interface RpcConnectionSink {
 	writeRaw(chunk: string): void;
+	/** A transport with its own wire projection can freeze events before JSONL buffering. */
+	createEventOutputBuffer?(scheduleFlush: RpcConnectionOptions["eventFlushScheduler"]): RpcEventOutputBuffer;
 	/** Shared bindings accept correlated records synchronously, before JSONL buffering. */
 	writeRecord?(record: object): void;
 	/** The internal structured lane (senpi#4272): seeded records and block controls, never a legacy destination. */
@@ -510,7 +512,8 @@ export function createRpcConnectionHandler(
 	let mcpStartupSettledPending = false;
 	const eventOutput = sink.writeRecord
 		? undefined
-		: createRpcEventOutputBuffer(sink.writeRaw, options.eventFlushScheduler);
+		: (sink.createEventOutputBuffer?.(options.eventFlushScheduler) ??
+			createRpcEventOutputBuffer(sink.writeRaw, options.eventFlushScheduler));
 
 	const effectContext = (): EffectCommandContext => ({
 		session,
@@ -2051,7 +2054,11 @@ export function createRpcConnectionHandler(
 				// any turn runs, or once the session holds turn history, so a chain never changes under a turn or a
 				// retry already in flight. Extension context messages (`custom`, e.g. one a component adds on
 				// session_start) are not a turn and do not count.
-				if (turnRequested || session.isStreaming || session.messages.some((message) => message.role !== "custom")) {
+				if (
+					turnRequested ||
+					session.isStreaming ||
+					session.agent.state.messages.some((message) => message.role !== "custom")
+				) {
 					return error(
 						id,
 						"set_retry_fallback",

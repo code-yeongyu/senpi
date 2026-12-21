@@ -1650,7 +1650,9 @@
           "path": "out/x3.txt",
           "text": "x3\n",
           "barrier": "veto-3"
-         }
+         },
+         "partialArgs": "{\"path\":\"out/x3.txt\",\"text\":\"x3\\n\",\"barrier\":\"veto-3\"}",
+         "streamIndex": 2
         }
        ],
        "api": "openai-completions",

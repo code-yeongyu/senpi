@@ -2,7 +2,7 @@ import { Type } from "typebox";
 import { Compile } from "typebox/compile";
 import { describe, expect, it } from "vitest";
 import type { JsonValue, Tool, ToolCall } from "../src/types.ts";
-import { validateToolArguments } from "../src/utils/validation.ts";
+import { structuralSchemaKey, validateToolArguments } from "../src/utils/validation.ts";
 
 function createToolCallWithPlainSchema(
 	schema: Tool["parameters"],
@@ -394,5 +394,86 @@ describe("validateToolArguments discriminated unions (#5141)", () => {
 			"  - b: must have required properties b",
 			"  - root: must match a schema in anyOf",
 		]);
+	});
+
+	it("never collides schemas with identical JSON output but different TypeBox Refine/Symbol/Transform metadata (senpi#9332 review)", () => {
+		const plain = Type.Object({ v: Type.String() });
+		const refined = Type.Object({ v: Type.Refine(Type.String(), (x) => x === "allowed-only") });
+		expect(JSON.stringify(plain)).toBe(JSON.stringify(refined));
+
+		const plainTool: Tool = { name: "t_plain", description: "plain", parameters: plain };
+		const refinedTool: Tool = { name: "t_refined", description: "refined", parameters: refined };
+
+		// Warm structural cache with plainTool (accepts any string)
+		expect(
+			validateToolArguments(plainTool, {
+				id: "1",
+				type: "toolCall",
+				name: "t_plain",
+				arguments: { v: "forbidden" },
+			}),
+		).toEqual({ v: "forbidden" });
+
+		// refinedTool MUST NOT reuse plainTool validator even though JSON.stringify is identical
+		expect(() =>
+			validateToolArguments(refinedTool, {
+				id: "2",
+				type: "toolCall",
+				name: "t_refined",
+				arguments: { v: "forbidden" },
+			}),
+		).toThrow();
+		expect(
+			validateToolArguments(refinedTool, {
+				id: "3",
+				type: "toolCall",
+				name: "t_refined",
+				arguments: { v: "allowed-only" },
+			}),
+		).toEqual({ v: "allowed-only" });
+
+		// Symbol-tagged schemas with identical JSON shape must also bypass the structural cache
+		const symSchema = Object.assign(
+			{ type: "object", properties: { v: { type: "string" } }, required: ["v"] },
+			{
+				[Symbol.for("TypeBox.Kind")]: "CustomKind",
+			},
+		);
+		const symTool: Tool = {
+			name: "t_sym",
+			description: "sym",
+			parameters: symSchema as unknown as Tool["parameters"],
+		};
+		expect(
+			validateToolArguments(symTool, { id: "4", type: "toolCall", name: "t_sym", arguments: { v: "ok" } }),
+		).toEqual({ v: "ok" });
+	});
+
+	it("produces identical structural keys for fresh TypeBox Object/Optional schemas and rejects Refine/Transform/unknown symbols (senpi#9339 follow-up)", () => {
+		const a = Type.Object({
+			path: Type.String(),
+			offset: Type.Optional(Type.Number()),
+			limit: Type.Optional(Type.Number()),
+		});
+		const b = Type.Object({
+			limit: Type.Optional(Type.Number()),
+			path: Type.String(),
+			offset: Type.Optional(Type.Number()),
+		});
+		const keyA = structuralSchemaKey(a);
+		const keyB = structuralSchemaKey(b);
+		expect(keyA).toBeDefined();
+		expect(keyA).toBe(keyB);
+
+		// Different TypeBox Kind must produce distinct keys
+		const strSchema = Type.Object({ v: Type.String() });
+		const numSchema = Type.Object({ v: Type.Number() });
+		expect(structuralSchemaKey(strSchema)).not.toBe(structuralSchemaKey(numSchema));
+
+		// Type.Refine and custom symbols MUST return undefined (bypass structural cache)
+		const refined = Type.Object({ v: Type.Refine(Type.String(), (x) => x === "ok") });
+		expect(structuralSchemaKey(refined)).toBeUndefined();
+		const customSym = Object.assign({ type: "string" }, { [Symbol.for("Custom.Tag")]: true });
+		expect(structuralSchemaKey(customSym)).toBeUndefined();
 	});
 });

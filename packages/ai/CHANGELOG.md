@@ -12,6 +12,35 @@
 
 ### Removed
 
+## [2026.12.21-7] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Streamed tool-call JSON argument accumulation now parses multi-key objects, nested values, and escaped strings incrementally in O(N) time instead of falling back to O(N²) full-buffer reparsing ([#9319](https://github.com/code-yeongyu/senpi/pull/9319)).
+- Deduplicate compiled TypeBox tool argument validators by canonical schema structure in a bounded cache so repeated session opens do not accumulate JIT validator functions ([#9332](https://github.com/code-yeongyu/senpi/pull/9332))
+
+### Removed
+
+## [2026.12.21-6] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Stream Anthropic, Bedrock, and Cursor tool-call arguments incrementally to avoid repeated full-buffer JSON reparses ([#9314](https://github.com/code-yeongyu/senpi/pull/9314))
+
+### Removed
+
 ## [2026.12.21-5] - 2026-12-21
 
 ### Breaking Changes

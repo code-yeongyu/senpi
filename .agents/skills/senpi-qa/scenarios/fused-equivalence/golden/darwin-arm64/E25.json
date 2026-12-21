@@ -10167,7 +10167,9 @@
          "name": "eq_ledger",
          "arguments": {
           "barrier": "kill-body"
-         }
+         },
+         "partialArgs": "{\"barrier\":\"kill-body\"}",
+         "streamIndex": 0
         }
        ],
        "api": "openai-completions",
