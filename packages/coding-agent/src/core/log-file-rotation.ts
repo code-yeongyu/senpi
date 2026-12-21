@@ -70,10 +70,10 @@ async function restoreTombstone(tombstone: string, lockPath: string): Promise<vo
 	try {
 		await link(tombstone, lockPath);
 	} catch (error) {
-		if (errorCode(error) === "EEXIST") return;
-		throw error;
+		if (errorCode(error) !== "EEXIST") throw error;
+	} finally {
+		await rm(tombstone, { force: true });
 	}
-	await rm(tombstone, { force: true });
 }
 
 /** Removes the exact quarantined lock, or restores it without overwriting a replacement. */
@@ -94,8 +94,16 @@ async function quarantineLock(lockPath: string, expected: string): Promise<boole
 	return true;
 }
 
+export interface RotateLogOptions {
+	/** Deterministic seam invoked right between stale-lock inspection and quarantine removal. */
+	readonly beforeQuarantine?: (lockPath: string) => Promise<void> | void;
+}
+
 /** Clears one stale lock while the caller holds the cross-process mutation guard. */
-async function clearStaleLock(lockPath: string): Promise<LockState> {
+async function clearStaleLock(
+	lockPath: string,
+	beforeQuarantine?: (lockPath: string) => Promise<void> | void,
+): Promise<LockState> {
 	let ageMs: number;
 	try {
 		ageMs = Date.now() - (await stat(lockPath)).mtimeMs;
@@ -107,6 +115,7 @@ async function clearStaleLock(lockPath: string): Promise<LockState> {
 	const contents = await readLock(lockPath);
 	const owner = contents === undefined ? undefined : parseLockOwner(contents);
 	if (owner !== undefined && ageMs <= ROTATION_LOCK_ABANDONED_MS && isProcessAlive(owner.pid)) return "present";
+	if (beforeQuarantine !== undefined) await beforeQuarantine(lockPath);
 	const removed = await quarantineLock(lockPath, contents ?? "");
 	return removed ? "cleared" : "present";
 }
@@ -158,10 +167,15 @@ async function withMutationGuard(lockPath: string, action: () => Promise<void>):
 	}
 }
 
-async function rotateLog(filePath: string, incomingBytes: number, maxBytes: number): Promise<void> {
+async function rotateLog(
+	filePath: string,
+	incomingBytes: number,
+	maxBytes: number,
+	options?: RotateLogOptions,
+): Promise<void> {
 	const lockPath = filePath + ".rotate-lock";
 	await withMutationGuard(lockPath, async () => {
-		if ((await clearStaleLock(lockPath)) !== "missing") return;
+		if ((await clearStaleLock(lockPath, options?.beforeQuarantine)) !== "missing") return;
 		const owner = process.pid + ":" + randomUUID();
 		if (!(await publishLock(lockPath, owner))) return;
 		try {
@@ -183,9 +197,14 @@ async function rotateLog(filePath: string, incomingBytes: number, maxBytes: numb
 /** Schedules rotation once appending incomingBytes would pass maxBytes. Appends stay synchronous and lock-free.
  * Acquire, stale-lock quarantine, rotation, and release all run under one exclusive mutation guard (senpi#9288).
  */
-export function rotateLogIfNeeded(filePath: string, incomingBytes: number, maxBytes: number): void {
+export function rotateLogIfNeeded(
+	filePath: string,
+	incomingBytes: number,
+	maxBytes: number,
+	options?: RotateLogOptions,
+): void {
 	if (rotations.has(filePath) || !exceedsCap(filePath, incomingBytes, maxBytes)) return;
-	const rotation = rotateLog(filePath, incomingBytes, maxBytes)
+	const rotation = rotateLog(filePath, incomingBytes, maxBytes, options)
 		.catch((error: unknown) => {
 			process.emitWarning(
 				"log rotation of " + filePath + " failed: " + (error instanceof Error ? error.message : String(error)),
