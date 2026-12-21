@@ -5067,9 +5067,7 @@
          "name": "eq_shim",
          "arguments": {
           "legacy": "42"
-         },
-         "partialArgs": "{\"legacy\":\"42\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",

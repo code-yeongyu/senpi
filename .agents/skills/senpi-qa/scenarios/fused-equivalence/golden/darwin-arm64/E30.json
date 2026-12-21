@@ -5523,9 +5523,7 @@
           "path": "out/a.txt",
           "text": "call_a\n",
           "barrier": "a-body"
-         },
-         "partialArgs": "{\"path\":\"out/a.txt\",\"text\":\"call_a\\n\",\"barrier\":\"a-body\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",
@@ -5568,9 +5566,7 @@
            "path": "out/a.txt",
            "text": "call_a\n",
            "barrier": "a-body"
-          },
-          "partialArgs": "{\"path\":\"out/a.txt\",\"text\":\"call_a\\n\",\"barrier\":\"a-body\"}",
-          "streamIndex": 0
+          }
          }
         ],
         "api": "openai-completions",
@@ -5606,9 +5602,7 @@
           "path": "out/a.txt",
           "text": "call_a\n",
           "barrier": "a-body"
-         },
-         "partialArgs": "{\"path\":\"out/a.txt\",\"text\":\"call_a\\n\",\"barrier\":\"a-body\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",
@@ -5652,9 +5646,7 @@
            "path": "out/a.txt",
            "text": "call_a\n",
            "barrier": "a-body"
-          },
-          "partialArgs": "{\"path\":\"out/a.txt\",\"text\":\"call_a\\n\",\"barrier\":\"a-body\"}",
-          "streamIndex": 0
+          }
          }
         ],
         "api": "openai-completions",
@@ -5691,9 +5683,7 @@
           "path": "out/a.txt",
           "text": "call_a\n",
           "barrier": "a-body"
-         },
-         "partialArgs": "{\"path\":\"out/a.txt\",\"text\":\"call_a\\n\",\"barrier\":\"a-body\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",
@@ -7879,9 +7869,7 @@
           "path": "out/b.txt",
           "text": "call_b\n",
           "barrier": "b-body"
-         },
-         "partialArgs": "{\"path\":\"out/b.txt\",\"text\":\"call_b\\n\",\"barrier\":\"b-body\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",
@@ -7924,9 +7912,7 @@
            "path": "out/b.txt",
            "text": "call_b\n",
            "barrier": "b-body"
-          },
-          "partialArgs": "{\"path\":\"out/b.txt\",\"text\":\"call_b\\n\",\"barrier\":\"b-body\"}",
-          "streamIndex": 0
+          }
          }
         ],
         "api": "openai-completions",
@@ -7962,9 +7948,7 @@
           "path": "out/b.txt",
           "text": "call_b\n",
           "barrier": "b-body"
-         },
-         "partialArgs": "{\"path\":\"out/b.txt\",\"text\":\"call_b\\n\",\"barrier\":\"b-body\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",
@@ -8008,9 +7992,7 @@
            "path": "out/b.txt",
            "text": "call_b\n",
            "barrier": "b-body"
-          },
-          "partialArgs": "{\"path\":\"out/b.txt\",\"text\":\"call_b\\n\",\"barrier\":\"b-body\"}",
-          "streamIndex": 0
+          }
          }
         ],
         "api": "openai-completions",
@@ -8047,9 +8029,7 @@
           "path": "out/b.txt",
           "text": "call_b\n",
           "barrier": "b-body"
-         },
-         "partialArgs": "{\"path\":\"out/b.txt\",\"text\":\"call_b\\n\",\"barrier\":\"b-body\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",

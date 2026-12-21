@@ -3739,9 +3739,7 @@
           "language": "js",
           "summary": "a cell that never finishes",
           "code": "await fetch(process.env.EQ_BARRIER_ORIGIN + \"/__barrier/never-released\").then((r) => r.text());\nprint(\"unreachable\");"
-         },
-         "partialArgs": "{\"language\":\"js\",\"summary\":\"a cell that never finishes\",\"code\":\"await fetch(process.env.EQ_BARRIER_ORIGIN + \\\"/__barrier/never-released\\\").then((r) => r.text());\\nprint(\\\"unreachable\\\");\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",

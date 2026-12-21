@@ -2661,9 +2661,7 @@
          "name": "qa",
          "arguments": {
           "legacy": "7"
-         },
-         "partialArgs": "{\"legacy\":\"7\"}",
-         "streamIndex": 1
+         }
         }
        ],
        "api": "openai-completions",

@@ -3263,9 +3263,7 @@
          "name": "read",
          "arguments": {
           "path": "a.txt"
-         },
-         "partialArgs": "{\"path\":\"a.txt\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",

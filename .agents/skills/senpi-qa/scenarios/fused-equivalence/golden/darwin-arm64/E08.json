@@ -5163,9 +5163,7 @@
           "summary": "start the js kernel",
           "code": "1",
           "on_timeout": "error"
-         },
-         "partialArgs": "{\"language\":\"js\",\"summary\":\"start the js kernel\",\"code\":\"1\",\"on_timeout\":\"error\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",

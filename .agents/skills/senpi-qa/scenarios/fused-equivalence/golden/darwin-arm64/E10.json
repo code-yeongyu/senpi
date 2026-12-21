@@ -5015,9 +5015,7 @@
          "type": "toolCall",
          "id": "<id:6>",
          "name": "parse_duration",
-         "arguments": {},
-         "partialArgs": "{\"duration\":\"2 days\"}",
-         "streamIndex": 0
+         "arguments": {}
         }
        ],
        "api": "openai-completions",
