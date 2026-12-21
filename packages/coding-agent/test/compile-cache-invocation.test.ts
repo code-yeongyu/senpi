@@ -26,7 +26,7 @@ describe("Bun startup prepare guard", () => {
 	});
 });
 
-const nodeOnlyDescribe = process.versions.bun ? describe.skip : describe;
+const nodeOnlyDescribe = typeof Bun !== "undefined" || process.versions.bun ? describe.skip : describe;
 nodeOnlyDescribe("startup compile cache invocation decision", () => {
 	test.each(
 		[

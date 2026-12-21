@@ -23,14 +23,14 @@ import {
 //
 // Resolves true when this process caches compiled code from here on: only such a launch prepares its first run of a
 // build in a child (runtime-snapshot/prepare-child.ts), so every exemption below never waits for one.
-export function skipsSerializedPrepare(runtimeVersion: string | undefined = process.versions.bun): boolean {
+export function skipsSerializedPrepare(runtimeVersion: string | undefined): boolean {
 	return typeof runtimeVersion === "string";
 }
 
 export async function enableStartupCompileCache(): Promise<boolean> {
 	// Bun has no compatible NODE_COMPILE_CACHE contract for the bundled graph; enabling it
 	// only triggers the serialized prepare child on cold launches without reducing compile work.
-	if (skipsSerializedPrepare()) return false;
+	if (skipsSerializedPrepare(process.versions.bun)) return false;
 	const enable = (nodeModule as Partial<typeof nodeModule>).enableCompileCache;
 	if (typeof enable !== "function") {
 		return false;
