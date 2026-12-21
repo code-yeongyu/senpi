@@ -788,6 +788,7 @@ jobs:
           TAG: ${{ needs.stamp.outputs.tag }}
           VERSION: ${{ needs.preflight.outputs.version }}
           HOTFIX: ${{ needs.preflight.outputs.hotfix_picks != '' }}
+          PINNED_SHA: ${{ inputs.sha }}
         run: |
           set +x
           set -euo pipefail
@@ -798,11 +799,28 @@ jobs:
           else
             test "$BRANCH" = main
           fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$BRANCH" = main ] && [ -n "$PINNED_SHA" ]; then
+            git fetch origin main
+            node scripts/release-resync.mjs "$PINNED_SHA" "$VERSION"
+          fi
           # gh reads GH_TOKEN from the environment. Never embed it in argv or persist it in .git/config.
           push_ref() {
             git -c credential.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' push --atomic origin "$@"
           }
-          push_ref "refs/heads/$BRANCH" "refs/tags/$TAG"
+          for attempt in 1 2; do
+            if push_ref "refs/heads/$BRANCH" "refs/tags/$TAG"; then
+              exit 0
+            fi
+            if [ "$attempt" = 2 ]; then
+              exit 1
+            fi
+            git fetch origin main
+            if [ "$BRANCH" = main ] && [ -n "$PINNED_SHA" ]; then
+              node scripts/release-resync.mjs "$PINNED_SHA" "$VERSION"
+            fi
+          done
 
 
   # senpi#7894: the early check that the push token is set, on GitHub-hosted Ubuntu so the token never reaches an

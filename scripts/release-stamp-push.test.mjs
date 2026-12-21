@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
+import { pushAtomicWithRetry } from "./release-commands.mjs";
 import { evaluateExpression, isTruthy } from "./workflow-text.test-support.mjs";
 
 const source = readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8");
@@ -18,6 +19,37 @@ const push = step(pusher, "Push release refs");
 const publish = step(release, "Publish prepared version");
 const main = "refs/heads/main";
 const marker = "test-only-push-marker";
+
+test("resyncs after main advances once between stamping and the atomic push", () => {
+	const source = readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8");
+	const pushStep = source.match(/- name: Push release refs[\s\S]*?(?=\n\n  #)/)?.[0];
+	assert.ok(pushStep);
+	assert.match(pushStep, /git fetch origin main[\s\S]*?node scripts\/release-resync\.mjs "\$PINNED_SHA" "\$VERSION"/);
+	assert.match(pushStep, /push --atomic origin/);
+	assert.match(pushStep, /for attempt in 1 2/);
+});
+
+test("retries the atomic push after one main-advance rejection and resyncs first", () => {
+	let mainAdvanced = true;
+	let resyncs = 0;
+	let pushes = 0;
+	pushAtomicWithRetry({
+		branch: "main",
+		tag: "v2026.12.21-7",
+		dryRun: false,
+		fetchAndResync: () => {
+			assert.equal(mainAdvanced, true);
+			mainAdvanced = false;
+			resyncs += 1;
+		},
+		push: () => {
+			pushes += 1;
+			if (mainAdvanced) throw new Error("non-fast-forward: main advanced after stamp");
+		},
+	});
+	assert.equal(pushes, 2);
+	assert.equal(resyncs, 1);
+});
 
 // senpi#6645: even a dispatch naming a main SHA must not write from another ref. senpi#7894: the token lives only in
 // the GitHub-hosted push-release job, which pushes the refs the InstaBox stamp job bundled after its checks.
@@ -177,7 +209,7 @@ for (const hotfix of [false, true]) {
 		const run = (overrides) => spawnSync("bash", ["-ex", "-c", push.run], {
 			cwd: pushing,
 			encoding: "utf8",
-			env: { ...env, GH_TOKEN: marker, BRANCH: outputs.branch, TAG: outputs.tag, GIT_TRACE: "1", ...overrides },
+			env: { ...env, GH_TOKEN: marker, PINNED_SHA: "", BRANCH: outputs.branch, TAG: outputs.tag, GIT_TRACE: "1", ...overrides },
 		});
 		for (const overrides of [{ GH_TOKEN: "" }, { HOTFIX: String(!hotfix) }, { VERSION: "2026.12.14" }]) {
 			assert.notEqual(run(overrides).status, 0);
