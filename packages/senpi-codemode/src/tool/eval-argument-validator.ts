@@ -1,6 +1,6 @@
 import { type JsonObject, registerToolArgumentValidator, validateToolArguments } from "@earendil-works/pi-ai";
 import type { TSchema } from "typebox";
-import { EVAL_LANGUAGE_INFERRED_KEY, inferEvalLanguage, markEvalLanguageFilled } from "./eval-language-inference.ts";
+import { inferEvalLanguage } from "./eval-language-inference.ts";
 import { type EvalRunField, evalRunFieldRequiredMessage, normalizeEvalSummary } from "./eval-request.ts";
 import type { EvalLanguage } from "./types.ts";
 
@@ -14,10 +14,14 @@ const RUN_FIELDS: readonly EvalRunField[] = ["language", "code", "summary"];
  * one teaching error per missing field, before the generic anyOf validation whose per-branch dump a model cannot act
  * on. Every other call goes through the generic validation and coercion unchanged: a failure there rethrows the generic
  * path's own error, so its message (and the `Received arguments` block) is byte-for-byte what an unregistered schema gets.
- * A run call is repaired first (an empty cell_id dropped, an unambiguous language filled); a repair stands only for a
- * call that validates.
+ * A run call is repaired first (an empty cell_id dropped, an inferable language assumed); a repair stands only for a
+ * call that validates. `startedLanguages` reads the languages the session has run so far, at each validation.
  */
-export function registerEvalArgumentValidator(schema: TSchema, languages: readonly EvalLanguage[]): void {
+export function registerEvalArgumentValidator(
+	schema: TSchema,
+	languages: readonly EvalLanguage[],
+	startedLanguages: () => readonly EvalLanguage[],
+): void {
 	// The same schema under another identity, so the generic path validates it instead of calling back here.
 	const generic: TSchema = Object.create(Object.getPrototypeOf(schema), Object.getOwnPropertyDescriptors(schema));
 	const genericValidate = (args: unknown): unknown =>
@@ -28,7 +32,7 @@ export function registerEvalArgumentValidator(schema: TSchema, languages: readon
 	const validate: EvalArgumentValidator = (value) => {
 		const callerArguments = structuredClone(value);
 		const droppedCellId = dropEmptyRunCellId(value);
-		const inferred = fillInferredLanguage(value, languages);
+		const inferred = assumeInferableLanguage(value, languages, startedLanguages());
 		const missing = missingRunFieldErrors(value, languages);
 		if (missing.length > 0) {
 			validate.errors = missing;
@@ -40,17 +44,16 @@ export function registerEvalArgumentValidator(schema: TSchema, languages: readon
 			coerced = genericValidate(value);
 		} catch (error) {
 			// A repair stands only for a call that validates; otherwise report what the caller sent.
-			if (droppedCellId || inferred !== undefined) genericValidate(callerArguments);
+			if (droppedCellId || inferred) genericValidate(callerArguments);
 			throw error;
 		}
 		// A registered validator's input is what the caller returns, so the generic coercion lands in place.
 		if (isRecord(value) && isRecord(coerced)) {
 			for (const key of Object.keys(value)) delete value[key];
 			Object.assign(value, coerced);
-			if (inferred !== undefined) {
-				value[EVAL_LANGUAGE_INFERRED_KEY] = inferred;
-				markEvalLanguageFilled(value);
-			}
+			// Execution infers the language itself and reports it; left here it would read as the caller's own choice in
+			// the copy of these arguments that runs (senpi#9333).
+			if (inferred) delete value.language;
 		}
 		validate.errors = null;
 		return true;
@@ -59,17 +62,19 @@ export function registerEvalArgumentValidator(schema: TSchema, languages: readon
 }
 
 /**
- * Fills an omitted run language when it is unambiguous (senpi#5154), before the missing-field check, and drops any
- * inference marker the caller sent so only this fill can set it. An explicit language is never changed.
+ * Assumes the language an omitted run language would be filled with (senpi#5154), so the missing-field check and the
+ * generic validation judge the call that will run. An explicit language is never changed.
  */
-function fillInferredLanguage(value: unknown, languages: readonly EvalLanguage[]): string | undefined {
-	if (!isRunCall(value)) return undefined;
-	delete value[EVAL_LANGUAGE_INFERRED_KEY];
-	if (!isMissing("language", value.language)) return undefined;
-	const inference = inferEvalLanguage(value.code, languages);
-	if (inference === undefined) return undefined;
+function assumeInferableLanguage(
+	value: unknown,
+	languages: readonly EvalLanguage[],
+	startedLanguages: readonly EvalLanguage[],
+): boolean {
+	if (!isRunCall(value) || !isMissing("language", value.language)) return false;
+	const inference = inferEvalLanguage(value.code, languages, startedLanguages);
+	if (inference === undefined) return false;
 	value.language = inference.language;
-	return inference.basis;
+	return true;
 }
 
 /**

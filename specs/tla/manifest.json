@@ -322,6 +322,27 @@
         "packages/ai/src/api/openai-codex-responses.ts"
       ],
       "description": "Busy streaming sockets survive routing-hint changes and stale releases cannot evict newer cached sockets"
+    },
+    {
+      "id": "longsession-memory-and-rpc-liveness",
+      "spec": "specs/tla/longsession-memory-and-rpc-liveness.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/compaction/compaction.ts",
+        "packages/coding-agent/src/core/session-resident-store.ts",
+        "packages/coding-agent/src/core/retry-fallback/controller.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/tool-client.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/modern/request.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/request-origin.ts",
+        "packages/coding-agent/src/modes/rpc/session-registry.ts",
+        "packages/coding-agent/src/modes/rpc/session-teardown.ts",
+        "packages/coding-agent/src/modes/rpc/rpc-session-state.ts",
+        "packages/coding-agent/src/modes/rpc/connection-handler.ts",
+        "packages/coding-agent/src/modes/rpc/handlers-model.ts",
+        "packages/coding-agent/src/modes/rpc/model-apply.ts",
+        "packages/coding-agent/src/modes/rpc/host-observers.ts"
+      ],
+      "description": "Multi-session open/close eviction, MCP AbortSignal isolation, idle and aggressive memory spill, zero-rehydration get_state probes, and compaction 503 fallback with set_model deferral"
     }
   ]
 }

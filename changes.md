@@ -1,5 +1,24 @@
 # changes — senpi-monorepo root
 
+## 2026-12-21 - Guarantee detached child cleanup when PTY shell stop rejects (senpi#9322)
+
+### What changed
+
+- `packages/pty/src/registry.ts`: wrapped shell stop/force-kill in `try/finally` inside `stopEntry` so `cleanupDetachedChildren` and `stopLeftover` always run even on rejection.
+- `specs/tla/pty-registry-lifecycle.tla.ts`: added `detachedCleaned` state, `stopFailFirst` transition, and `noRemoveBeforeDetachedCleanup` invariant.
+
+### Why
+
+- If `stopTerminalSession` or `forceKillEntry` rejected, detached process groups were skipped before entry removal.
+
+### Why an extension could not handle it
+
+- `SessionRegistry.stopEntry` owns the teardown cleanup ordering.
+
+### Expected merge conflict zones
+
+- LOW: `stopEntry` in `packages/pty/src/registry.ts`.
+
 ## 2026-12-21 - Make PTY registry lifecycle concurrency safe (senpi#9307)
 
 ### What changed

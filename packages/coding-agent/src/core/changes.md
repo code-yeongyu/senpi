@@ -1,3 +1,139 @@
+## 2026-12-21 - Fix weightedChars V8 regex stack overflow, bound idle resident spill, and keep lock readdir async (senpi#9327)
+
+### What changed
+
+- `packages/coding-agent/src/core/string-token-weight.ts`: replace `BASE64_RUN_RE` `matchAll()` in `weightedChars()` with an iterative `charCodeAt` scan so multi-megabyte base64 strings never overflow V8's stack.
+- `packages/coding-agent/src/core/session-resident-store.ts` and `packages/coding-agent/src/core/agent-session.ts`: cap normal idle `spillAllResidentAsync()` at 1 MiB (preserving small `#2561` resident entries) while spilling to 0 on `{ aggressive: true }` host pressure, and release settled session memory in manual `compact()`'s `finally` when compaction fails back to idle.
+- `packages/coding-agent/src/core/lock-steps.ts`: keep `readdir` asynchronous-only (no `fs.readdirSync` in `performSync`) to preserve `no-sync-in-session-path`.
+
+### Why
+
+- Fixes main CI regressions in `4272-*` shards (V8 RegExp stack overflow on 10 MB+ inputs), `issue-2561-memory-report.test.ts`, and `no-sync-in-session-path.test.ts`, and closes the manual failed-compaction retention leak observed on real 352.6 MB session replay.
+
+### Why an extension could not handle it
+
+- Token weighting, resident string spilling, compaction cleanup, and lock-step I/O are core session internals.
+
+### Expected merge conflict zones
+
+- LOW: `string-token-weight.ts`, `session-resident-store.ts`, `agent-session.ts`, `lock-steps.ts`.
+
+## 2026-12-21 - Prevent and sweep orphan lock temp/reclaim files and roll back uncommitted torn backups (senpi#9325)
+
+### What changed
+
+- `packages/coding-agent/src/core/lock-steps.ts`: add synchronous and asynchronous `readdir` steps for directory inspection.
+- `packages/coding-agent/src/core/lock-owner.ts`: guard `create(temp)` in `publish()` and `aside` handling in `reclaimFile()` with `try/finally` unlinks, and add `sweepOrphanLockTemps()` during `take()` to unlink sibling `<lock>.<pid>.<hex>.(tmp|reclaim)` files whose owner process is provably gone while preserving live-process temps.
+- `packages/coding-agent/src/core/session-write-recovery.ts`: remove the uncommitted `.torn-*` backup file if `ftruncateSync()` throws during `truncateToLastCompleteLine()`.
+
+### Why
+
+- Interrupted lock creation/reclaim and crashed lock contenders left accumulating `.jsonl.lock.<pid>.<hex>.tmp` files (39 files observed in long-session evidence), and a failed truncate after `backupTornBytes()` could strand an uncommitted `.torn-*` file.
+
+### Why an extension could not handle it
+
+- Transcript lock publishing, reclaim, and torn-tail recovery are core session storage internals.
+
+### Expected merge conflict zones
+
+- LOW: `lock-owner.ts` (`publish`, `reclaimFile`, `take`), `lock-steps.ts`, `session-write-recovery.ts`.
+
+## 2026-12-21 - Walk compaction fallback chain on 503 summarization failure and add TLA-ts spec (senpi#9320)
+
+### What changed
+
+- `packages/coding-agent/src/core/retry-fallback/controller.ts`: add read-only `compactionFallbackCandidates()` returning usable fallback models for the current model without mutating the active fallback episode.
+- `packages/coding-agent/src/core/agent-session.ts`: walk compaction fallback candidates in `_executeCompaction()` when primary summarization fails (e.g. 503), stopping immediately on abort or overflow exhaustion.
+
+### Why
+
+- Previously `_executeCompaction()` only retried the same failing model, wedging every subsequent prompt with `RequiredCompactionError` during primary provider outages even when a healthy fallback chain was configured.
+
+### Why an extension could not handle it
+
+- `AgentSession._executeCompaction()` and `RetryFallbackController` are core session retry/compaction internals.
+
+### Expected merge conflict zones
+
+- LOW: `AgentSession._executeCompaction()`, `RetryFallbackController.compactionFallbackCandidates()`.
+
+## 2026-12-21 - Clear isCompacting before emitting failure compaction_end (senpi#9316)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: clear `_compactionAbortController` / `_autoCompactionAbortController` before emitting failure `compaction_end` in `compact()` and `_runAutoCompaction()`.
+
+### Why
+
+- Emitting `compaction_end` while `isCompacting` was still true caused immediate retries and deferred model switches observing `compaction_end` to be refused as busy (senpi#3931).
+
+### Why an extension could not handle it
+
+- Compaction controller ownership and `compaction_end` event emission are core `AgentSession` internals.
+
+### Expected merge conflict zones
+
+- LOW: `AgentSession.compact()` catch block, `AgentSession._runAutoCompaction()` failure path.
+
+## 2026-12-21 - Serialize log-rotation lock mutation and stale cleanup (senpi#9288)
+
+### What changed
+
+- `packages/coding-agent/src/core/log-file-rotation.ts`: guard lock acquisition, stale-lock quarantine, rotation, and nonce-checked release with one cross-process mutation lock; publish owner metadata atomically and never restore a tombstone over a live lock.
+
+### Why
+
+- A stale-lock reaper could unlink a fresh lock acquired after its owner check, allowing a second rotation to overwrite the existing `.1` archive.
+
+### Why an extension could not handle it
+
+- The race is in the shared filesystem lock protocol used by every log sink and must be fixed at the core rotation boundary.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/log-file-rotation.ts` and its focused regression coverage.
+
+## 2026-12-21 - Release custom messages, spill resident store on idle, and avoid getContextUsage blob re-hydration (senpi#9312)
+
+### What changed
+
+- `packages/coding-agent/src/core/string-token-weight.ts`: extract shared `weightedChars()` and `ResidentStringMetrics` so `compaction.ts` and `ResidentStringStore` share one exact token-weight implementation.
+- `packages/coding-agent/src/core/session-resident-store.ts`: add `spillAllResidentAsync()` and O(1) `stringMetrics()` lookup without disk I/O.
+- `packages/coding-agent/src/core/agent-session.ts`: release `role: "custom"` messages copy-on-write in `releaseSettledSessionMemory()`, clear `_contextUsageCache` on release/compaction/dispose, read `agent.state.messages` without in-place re-hydration in `getContextUsage()` / `_measureContextTokens()`, and release settled memory after failed pre-prompt/auto compaction returns to idle.
+
+### Why
+
+- Idle sessions retained 100% of `custom` message payloads and up to 64 MB of resident store blobs, and read-only `get_state` / `getContextUsage()` calls re-hydrated spilled blobs back into `agent.state.messages` and pinned them in `_contextUsageCache`.
+
+### Why an extension could not handle it
+
+- `AgentSession` idle memory release, `_contextUsageCache`, and `ResidentStringStore` are core session lifecycle internals.
+
+### Expected merge conflict zones
+
+- LOW: `AgentSession.releaseSettledSessionMemory()`, `AgentSession.getContextUsage()`, `AgentSession._measureContextTokens()`.
+
+## 2026-12-21 - Deduplicate work-custody payloads and release trimmed mirror caches (senpi#9311)
+
+### What changed
+
+- `packages/coding-agent/src/core/work-custody-record.ts`: add `persistedCustody()` and `sameCustodyPayload()` so only `queued` and held external records carry `payload` in persisted custody entries.
+- `packages/coding-agent/src/core/work-obligations.ts`: avoid re-writing identical `queued` payloads in `queue()` and persist transitions through `persistedCustody()`.
+- `packages/coding-agent/src/core/session-move/write-guard.ts`: add `reset()` to drop the cached `source` entry-array reference.
+- `packages/coding-agent/src/core/session-manager.ts`: reset `writeGuard` and clear `compactEntriesCache` in `_trimMirrorAfterCompaction()`, `newSession()`, and `dispose()`.
+
+### Why
+
+- Long-running sessions wrote up to four full copies of each delivery payload into `work-custody` JSONL entries (over 138 MB in a multi-day session) and retained discarded pre-compaction `fileEntries` arrays via `SessionWriteGuard.source` and `compactEntriesCache` after mirror trim.
+
+### Why an extension could not handle it
+
+- `SessionManager`, `SessionWriteGuard`, and `SessionWorkObligations` are core session persistence and custody internals.
+
+### Expected merge conflict zones
+
+- LOW: `SessionManager._trimMirrorAfterCompaction()`, `SessionManager.dispose()`, `SessionManager.newSession()`.
+
 ## 2026-12-20 - Persist the tips preference from the TUI
 
 ### What changed

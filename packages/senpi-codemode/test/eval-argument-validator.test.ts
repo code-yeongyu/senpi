@@ -114,16 +114,8 @@ describe("eval argument validator", () => {
 			expect(validate(tool, { ...run, ...action, cell_id: "" })).toEqual({ ...run, ...action });
 		}
 		// The shape seen in the field: language omitted but inferable, every optional field filled, cell_id empty.
-		const inferred = validate(tool, {
-			code: 'JSON.parse("1")',
-			summary: run.summary,
-			timeout: 300,
-			on_timeout: "error",
-			reset: false,
-			cell_id: "",
-		});
-		expect(inferred).toMatchObject({ language: "js", code: 'JSON.parse("1")', timeout: 300 });
-		expect(inferred).not.toHaveProperty("cell_id");
+		const filled = { code: 'JSON.parse("1")', summary: run.summary, timeout: 300, on_timeout: "error", reset: false };
+		expect(validate(tool, { ...filled, cell_id: "" })).toEqual(filled);
 	});
 
 	it("keeps list, peek and stop validating without run fields", () => {
