@@ -13131,6 +13131,18 @@
     "packages/ai/src/utils/validation.ts#structuralValidatorCache": {
       "class": "per-copy-safe",
       "reason": "bounded structural cache of stateless compiled TypeBox validators (max 512 entries); duplicating per realm loses only warm-cache hits"
+    },
+    "packages/ai/src/utils/validation.ts#SAFE_TYPEBOX_META_KEYS": {
+      "class": "constant",
+      "reason": "immutable allowlist of declarative TypeBox metadata keys"
+    },
+    "packages/ai/src/utils/validation.ts#SAFE_TYPEBOX_SYMBOLS": {
+      "class": "constant",
+      "reason": "immutable allowlist of declarative TypeBox metadata symbols"
+    },
+    "packages/ai/src/utils/validation.ts#SAFE_TYPEBOX_SYMBOL_MAP": {
+      "class": "constant",
+      "reason": "immutable lookup table built from SAFE_TYPEBOX_SYMBOLS"
     }
   }
 }

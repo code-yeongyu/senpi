@@ -2,7 +2,7 @@ import { Type } from "typebox";
 import { Compile } from "typebox/compile";
 import { describe, expect, it } from "vitest";
 import type { JsonValue, Tool, ToolCall } from "../src/types.ts";
-import { validateToolArguments } from "../src/utils/validation.ts";
+import { structuralSchemaKey, validateToolArguments } from "../src/utils/validation.ts";
 
 function createToolCallWithPlainSchema(
 	schema: Tool["parameters"],
@@ -447,5 +447,33 @@ describe("validateToolArguments discriminated unions (#5141)", () => {
 		expect(
 			validateToolArguments(symTool, { id: "4", type: "toolCall", name: "t_sym", arguments: { v: "ok" } }),
 		).toEqual({ v: "ok" });
+	});
+
+	it("produces identical structural keys for fresh TypeBox Object/Optional schemas and rejects Refine/Transform/unknown symbols (senpi#9339 follow-up)", () => {
+		const a = Type.Object({
+			path: Type.String(),
+			offset: Type.Optional(Type.Number()),
+			limit: Type.Optional(Type.Number()),
+		});
+		const b = Type.Object({
+			limit: Type.Optional(Type.Number()),
+			path: Type.String(),
+			offset: Type.Optional(Type.Number()),
+		});
+		const keyA = structuralSchemaKey(a);
+		const keyB = structuralSchemaKey(b);
+		expect(keyA).toBeDefined();
+		expect(keyA).toBe(keyB);
+
+		// Different TypeBox Kind must produce distinct keys
+		const strSchema = Type.Object({ v: Type.String() });
+		const numSchema = Type.Object({ v: Type.Number() });
+		expect(structuralSchemaKey(strSchema)).not.toBe(structuralSchemaKey(numSchema));
+
+		// Type.Refine and custom symbols MUST return undefined (bypass structural cache)
+		const refined = Type.Object({ v: Type.Refine(Type.String(), (x) => x === "ok") });
+		expect(structuralSchemaKey(refined)).toBeUndefined();
+		const customSym = Object.assign({ type: "string" }, { [Symbol.for("Custom.Tag")]: true });
+		expect(structuralSchemaKey(customSym)).toBeUndefined();
 	});
 });
