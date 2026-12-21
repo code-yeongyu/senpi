@@ -1,3 +1,61 @@
+## 2026-12-21 - Pass aggressive spill flag on host memory pressure release (senpi#9327)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-registry.ts`: pass `{ aggressive: true }` to `releaseSettledSessionMemory()` when host pressure or pre-GC trim asks open sessions to shed resident memory.
+
+### Why
+
+- Ensures host memory pressure and pre-GC trim spill resident strings down to 0 bytes while normal idle settle keeps a 1 MiB hot cap.
+
+### Why an extension could not handle it
+
+- `RpcSessionRegistry.releaseSettledMemory()` is invoked directly by core RPC host observers.
+
+### Expected merge conflict zones
+
+- LOW: `RpcSessionRegistry.releaseSettledMemory()`.
+
+## 2026-12-21 - Cap busy-host GC trim cooldown and release settled session memory under pressure (senpi#9321)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-zero-session-trim.ts`: cap `busyIntervalElapsed()` at `MAX_BUSY_TRIM_INTERVAL_MS = 120_000` and add `onBeforeTrim` / `setBeforeTrim` hook invoked before full GC collection.
+- `packages/coding-agent/src/modes/rpc/session-registry.ts`: add `releaseSettledMemory()` iterating live `entries` directly without sync callers.
+- `packages/coding-agent/src/modes/rpc/session-command-router.ts` and `packages/coding-agent/src/modes/rpc/session-router-context.ts`: expose `releaseSettledMemory()` through the router context.
+- `packages/coding-agent/src/modes/rpc/host-observers.ts`: invoke `router.releaseSettledMemory()` on `HostMemorySampler` memory pressure and before `ZeroSessionTrimmer` full collections.
+
+### Why
+
+- A single multi-second GC pause could lock out `ZeroSessionTrimmer` for tens of minutes (`lastPauseMs * 200`), and `HostMemorySampler` pressure previously only toggled a flag without asking open sessions to release settled caches/resident blobs.
+
+### Why an extension could not handle it
+
+- `ZeroSessionTrimmer`, `HostMemorySampler`, and `RpcSessionRegistry` are core RPC host lifecycle internals.
+
+### Expected merge conflict zones
+
+- LOW: `ZeroSessionTrimmer.busyIntervalElapsed()`, `startHostObservers()`, `RpcSessionRegistry`.
+
+## 2026-12-21 - Defer RPC set_model during compaction and wake via waitForIdle (senpi#9316)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/handlers-model.ts`: defer `set_model` when `isStreaming || isCompacting` (never deferring on unrelated background work).
+- `packages/coding-agent/src/modes/rpc/model-apply.ts`: await `session.waitForIdle()` when deferred during compaction so deferred model switches resume once compaction settles or settle `failed` (`error`) if `waitForIdle()` rejects before disposal.
+
+### Why
+
+- RPC `set_model` requests sent during pre-prompt or manual compaction were immediately refused with `busy` instead of deferring cleanly until compaction settled.
+
+### Why an extension could not handle it
+
+- `handlers-model.ts` and `model-apply.ts` implement the RPC `set_model` effect admission and idle-delivery state machine.
+
+### Expected merge conflict zones
+
+- LOW: `runSetModel()` deferral check and `waitForIdle()`.
+
 ## 2026-12-20 - Tool child cancellation survives caller deadlines (senpi#9196)
 
 ### What changed
