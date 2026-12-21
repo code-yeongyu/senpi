@@ -2,6 +2,15 @@
   "version": 1,
   "models": [
     {
+      "id": "pty-registry-lifecycle",
+      "spec": "specs/tla/pty-registry-lifecycle.tla.ts",
+      "watch": [
+        "packages/pty/src/registry.ts",
+        "packages/pty/src/registry-detached.ts"
+      ],
+      "description": "Atomic PTY capacity reservations and failure-isolating teardown clean every session"
+    },
+    {
       "id": "session-order",
       "spec": "specs/tla/session-order.tla.ts",
       "watch": [
@@ -274,6 +283,14 @@
         "packages/coding-agent/src/modes/interactive/session-control-attach.ts"
       ],
       "description": "Record subscription ownership across control endpoint replacement, late registration and failed teardown"
+    },
+    {
+      "id": "log-rotation-lock",
+      "spec": "specs/tla/log-rotation-lock.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/log-file-rotation.ts"
+      ],
+      "description": "Mutation-guarded stale-lock quarantine prevents B/C double ownership and archive overwrite"
     },
     {
       "id": "longsession-compaction-retry-rpc",

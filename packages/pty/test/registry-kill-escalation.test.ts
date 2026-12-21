@@ -10,11 +10,20 @@ import { cleanupDetachedChildren } from "../src/registry-detached.ts";
 class IgnoresTermSession implements SessionRegistrySession {
 	readonly command = "bash";
 	readonly signals: TerminalSessionSignal[] = [];
+	private readonly detachedChildren: readonly TrackedDetachedChild[];
 	private exitedFlag = false;
 	private resolveExit: (() => void) | null = null;
 	private readonly exitPromise = new Promise<void>((resolve) => {
 		this.resolveExit = resolve;
 	});
+
+	constructor(detachedChildren: readonly TrackedDetachedChild[] = []) {
+		this.detachedChildren = detachedChildren;
+	}
+
+	getTrackedDetachedChildren(): readonly TrackedDetachedChild[] {
+		return this.detachedChildren;
+	}
 
 	get isExited(): boolean {
 		return this.exitedFlag;
@@ -70,6 +79,35 @@ describe("SessionRegistry stop escalation", () => {
 		await expect(torndown).resolves.toBeUndefined();
 		expect(session.signals).toEqual(["SIGTERM", "SIGKILL"]);
 		expect(registry.size).toBe(0);
+	});
+
+	it("teardown isolates detached cleanup failures across sessions", async () => {
+		vi.useFakeTimers();
+		const killed: string[] = [];
+		let first = true;
+		const registry = new SessionRegistry<IgnoresTermSession>({
+			stopExitGraceMs: 1000,
+			forcedExitGraceMs: 250,
+			detachedExitGraceMs: 0,
+			platform: "linux",
+			killProcess(target, signal) {
+				if (first && signal === "SIGTERM") {
+					first = false;
+					throw Object.assign(new Error("permission denied"), { code: "EPERM" });
+				}
+				killed.push(String(target) + ":" + signal);
+			},
+		});
+		const firstEntry = await registry.create({ session: new IgnoresTermSession([{ pid: 1, processGroupId: 1 }]) });
+		const secondEntry = await registry.create({ session: new IgnoresTermSession() });
+		const torndown = registry.teardown().catch((error: unknown) => error);
+		await vi.advanceTimersByTimeAsync(1000);
+
+		expect(await torndown).toBeInstanceOf(AggregateError);
+		expect(firstEntry.session.signals).toEqual(["SIGTERM", "SIGKILL"]);
+		expect(secondEntry.session.signals).toEqual(["SIGTERM", "SIGKILL"]);
+		expect(registry.size).toBe(0);
+		expect(firstEntry.id).not.toBe(secondEntry.id);
 	});
 });
 

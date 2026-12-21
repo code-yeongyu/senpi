@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
-import { chmod, open, readFile, rename, rm, stat } from "node:fs/promises";
+import { chmod, link, open, readFile, rename, rm, stat } from "node:fs/promises";
 
 /** A log sink that failed waits this long before it tries the file again, so it recovers instead of staying off. */
 export const LOG_SINK_RETRY_MS = 5_000;
@@ -8,8 +8,11 @@ export const LOG_SINK_RETRY_MS = 5_000;
 const ROTATION_LOCK_STALE_MS = 10_000;
 /** A lock this old is cleared even when its recorded pid is alive: that pid may have been reused. */
 const ROTATION_LOCK_ABANDONED_MS = 10 * 60_000;
+const ROTATION_MUTATION_GUARD_SUFFIX = ".rotate-mutation-guard";
 
 const rotations = new Map<string, Promise<void>>();
+
+type LockState = "missing" | "present" | "cleared";
 
 function errorCode(error: unknown): string | undefined {
 	return typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
@@ -40,10 +43,14 @@ interface LockOwner {
 	readonly nonce: string;
 }
 
-async function readLockOwner(lockPath: string): Promise<LockOwner | undefined> {
+function parseLockOwner(contents: string): LockOwner | undefined {
+	const match = /^(\d+):(\S+)$/.exec(contents);
+	return match === null ? undefined : { pid: Number(match[1]), nonce: match[2] };
+}
+
+async function readLock(lockPath: string): Promise<string | undefined> {
 	try {
-		const match = /^(\d+):(\S+)$/.exec((await readFile(lockPath, "utf8")).trim());
-		return match === null ? undefined : { pid: Number(match[1]), nonce: match[2] };
+		return (await readFile(lockPath, "utf8")).trim();
 	} catch (error) {
 		if (errorCode(error) === "ENOENT") return undefined;
 		throw error;
@@ -59,73 +66,129 @@ function isProcessAlive(pid: number): boolean {
 	}
 }
 
-/**
- * Clears a stale rotation lock only once its owner is gone (senpi#2981): a stale lock whose owner still runs belongs
- * to a paused holder, and clearing it would let two processes rotate together. The owner is read again before the
- * removal, so a fresh lock taken meanwhile survives. An ownerless lock (an older release) falls back to staleness.
- */
-async function clearStaleLock(lockPath: string): Promise<void> {
+async function restoreTombstone(tombstone: string, lockPath: string): Promise<void> {
+	try {
+		await link(tombstone, lockPath);
+	} catch (error) {
+		if (errorCode(error) === "EEXIST") return;
+		throw error;
+	}
+	await rm(tombstone, { force: true });
+}
+
+/** Removes the exact quarantined lock, or restores it without overwriting a replacement. */
+async function quarantineLock(lockPath: string, expected: string): Promise<boolean> {
+	const tombstone = lockPath + ".stale-" + process.pid + "-" + randomUUID();
+	try {
+		await rename(lockPath, tombstone);
+	} catch (error) {
+		if (errorCode(error) === "ENOENT") return false;
+		throw error;
+	}
+	const actual = await readLock(tombstone);
+	if (actual !== expected) {
+		await restoreTombstone(tombstone, lockPath);
+		return false;
+	}
+	await rm(tombstone, { force: true });
+	return true;
+}
+
+/** Clears one stale lock while the caller holds the cross-process mutation guard. */
+async function clearStaleLock(lockPath: string): Promise<LockState> {
 	let ageMs: number;
 	try {
 		ageMs = Date.now() - (await stat(lockPath)).mtimeMs;
 	} catch (error) {
-		if (errorCode(error) === "ENOENT") return;
+		if (errorCode(error) === "ENOENT") return "missing";
 		throw error;
 	}
-	if (ageMs <= ROTATION_LOCK_STALE_MS) return;
-	const owner = await readLockOwner(lockPath);
-	if (owner !== undefined) {
-		if (ageMs <= ROTATION_LOCK_ABANDONED_MS && isProcessAlive(owner.pid)) return;
-		const current = await readLockOwner(lockPath);
-		if (current?.pid !== owner.pid || current.nonce !== owner.nonce) return;
+	if (ageMs <= ROTATION_LOCK_STALE_MS) return "present";
+	const contents = await readLock(lockPath);
+	const owner = contents === undefined ? undefined : parseLockOwner(contents);
+	if (owner !== undefined && ageMs <= ROTATION_LOCK_ABANDONED_MS && isProcessAlive(owner.pid)) return "present";
+	const removed = await quarantineLock(lockPath, contents ?? "");
+	return removed ? "cleared" : "present";
+}
+
+async function publishLock(lockPath: string, owner: string): Promise<boolean> {
+	const temporary = lockPath + ".tmp-" + process.pid + "-" + randomUUID();
+	const file = await open(temporary, "wx", 0o600);
+	try {
+		await file.writeFile(owner);
+		await file.close();
+		try {
+			await link(temporary, lockPath);
+			return true;
+		} catch (error) {
+			if (errorCode(error) === "EEXIST") return false;
+			throw error;
+		}
+	} finally {
+		await file.close().catch(() => undefined);
+		await rm(temporary, { force: true });
 	}
-	await rm(lockPath, { force: true });
+}
+
+async function releaseLock(lockPath: string, owner: string): Promise<void> {
+	const current = await readLock(lockPath);
+	if (current === owner) await quarantineLock(lockPath, owner);
+}
+
+async function withMutationGuard(lockPath: string, action: () => Promise<void>): Promise<void> {
+	const guardPath = lockPath + ROTATION_MUTATION_GUARD_SUFFIX;
+	const owner = process.pid + ":" + randomUUID();
+	for (;;) {
+		let guard: Awaited<ReturnType<typeof open>>;
+		try {
+			guard = await open(guardPath, "wx", 0o600);
+		} catch (error) {
+			if (errorCode(error) !== "EEXIST") throw error;
+			if ((await clearStaleLock(guardPath)) === "cleared") continue;
+			return;
+		}
+		try {
+			await guard.writeFile(owner);
+			await action();
+		} finally {
+			await guard.close();
+			await releaseLock(guardPath, owner);
+		}
+		return;
+	}
 }
 
 async function rotateLog(filePath: string, incomingBytes: number, maxBytes: number): Promise<void> {
-	const lockPath = `${filePath}.rotate-lock`;
-	const nonce = randomUUID();
-	let lock: Awaited<ReturnType<typeof open>>;
-	try {
-		lock = await open(lockPath, "wx", 0o600);
-	} catch (error) {
-		if (errorCode(error) !== "EEXIST") throw error;
-		await clearStaleLock(lockPath);
-		return;
-	}
-	try {
-		await lock.writeFile(`${process.pid}:${nonce}`);
-		await lock.close();
-		const size = await sizeOf(filePath);
-		if (size === undefined || size + incomingBytes <= maxBytes) return;
+	const lockPath = filePath + ".rotate-lock";
+	await withMutationGuard(lockPath, async () => {
+		if ((await clearStaleLock(lockPath)) !== "missing") return;
+		const owner = process.pid + ":" + randomUUID();
+		if (!(await publishLock(lockPath, owner))) return;
 		try {
-			await rename(filePath, `${filePath}.1`);
-		} catch (error) {
-			if (errorCode(error) === "ENOENT") return;
-			throw error;
+			const size = await sizeOf(filePath);
+			if (size === undefined || size + incomingBytes <= maxBytes) return;
+			try {
+				await rename(filePath, filePath + ".1");
+			} catch (error) {
+				if (errorCode(error) === "ENOENT") return;
+				throw error;
+			}
+			await chmod(filePath + ".1", 0o600);
+		} finally {
+			await releaseLock(lockPath, owner);
 		}
-		await chmod(`${filePath}.1`, 0o600);
-	} finally {
-		await lock.close().catch(() => undefined);
-		// Only our own lock: another process may have taken a fresh one if ours was cleared while we held it.
-		if ((await readLockOwner(lockPath))?.nonce === nonce) await rm(lockPath, { force: true });
-	}
+	});
 }
 
-/**
- * Schedules a rotation of `filePath` to `filePath.1` once appending `incomingBytes` would pass `maxBytes`. The append
- * itself stays synchronous and lock-free: every append opens the file by path, so a line written while the rotation
- * renames lands in `.1` or in the fresh file, never lost (senpi#2981). Several processes append to one log (engine host,
- * CLI, desktop host), so the rotation takes an exclusive lock that records its owner (`<pid>:<nonce>`) and re-checks
- * the size while holding it (senpi#2976). One rotation per file runs at a time in a process; a failed one is reported
- * as a process warning and the next append over the cap tries again.
+/** Schedules rotation once appending incomingBytes would pass maxBytes. Appends stay synchronous and lock-free.
+ * Acquire, stale-lock quarantine, rotation, and release all run under one exclusive mutation guard (senpi#9288).
  */
 export function rotateLogIfNeeded(filePath: string, incomingBytes: number, maxBytes: number): void {
 	if (rotations.has(filePath) || !exceedsCap(filePath, incomingBytes, maxBytes)) return;
 	const rotation = rotateLog(filePath, incomingBytes, maxBytes)
 		.catch((error: unknown) => {
 			process.emitWarning(
-				`log rotation of ${filePath} failed: ${error instanceof Error ? error.message : String(error)}`,
+				"log rotation of " + filePath + " failed: " + (error instanceof Error ? error.message : String(error)),
 			);
 		})
 		.finally(() => rotations.delete(filePath));
