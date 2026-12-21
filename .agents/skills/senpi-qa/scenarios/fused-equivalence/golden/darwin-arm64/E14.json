@@ -2917,7 +2917,9 @@
           "path": "out/killed.txt",
           "text": "call_killed\n",
           "barrier": "kill-1"
-         }
+         },
+         "partialArgs": "{\"path\":\"out/killed.txt\",\"text\":\"call_killed\\n\",\"barrier\":\"kill-1\"}",
+         "streamIndex": 0
         }
        ],
        "api": "openai-completions",
