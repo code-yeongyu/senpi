@@ -648,6 +648,7 @@
         "src/harness/compaction/chunks/chunk-core.js",
         "src/harness/compaction/chunks/chunk-log.js",
         "src/harness/compaction/chunks/chunk-schema.js",
+        "src/harness/compaction/chunks/node-shims-consumer.mjs",
       ],
       "includeEntryExports": true,
       "ignoreDependencies": [
