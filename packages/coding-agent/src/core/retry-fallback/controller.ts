@@ -542,6 +542,34 @@ export class RetryFallbackController {
 	}
 
 	/**
+	 * Ordered usable fallback models for `current` when compaction summarization hits a provider outage (senpi#9308).
+	 * Read-only: never mutates the active fallback episode or session model.
+	 */
+	compactionFallbackCandidates(current: Model<Api>, thinkingLevel?: ThinkingLevel, maxCandidates = 4): Model<Api>[] {
+		const chainKey = this.managedChainKey({ model: current, thinkingLevel });
+		if (!chainKey) return [];
+		const entries = this.canonicalChains()[chainKey];
+		if (!entries) return [];
+		const currentBase = baseSelector(current);
+		const seen = new Set<string>([currentBase]);
+		const out: Model<Api>[] = [];
+		for (const entry of entries) {
+			const selector = parseFallbackSelector(entry, this.deps.registry);
+			if (!selector) continue;
+			const base = baseSelector(selector);
+			if (seen.has(base)) continue;
+			seen.add(base);
+			const model = this.deps.registry.find(selector.provider, selector.id);
+			if (!model) continue;
+			if (!this.deps.isAuthAvailable(model.provider)) continue;
+			if (this.unusable.isUnusable(model)) continue;
+			out.push(model);
+			if (out.length >= maxCandidates) break;
+		}
+		return out;
+	}
+
+	/**
 	 * The chain governing `current`, when fallback is enabled. An active episode's chain wins over the
 	 * rung's own chain, so the walk continues down the chain it started on: Opus 5.5 -> Fable 5.2 -> Kimi
 	 * never detours through Fable's own chain, and a Fable session that reached Opus 5.5 never takes

@@ -61,10 +61,24 @@ describe("release_session and gateway deliveries (real host)", () => {
 		});
 		expect(session.externalAdmission.list()).toEqual({ pending: [], emitted: [] });
 		const entries = await SessionManager.open(sessionPath).getEntries();
-		const custody = entries.filter((entry) => entry.type === "custom" && entry.customType === "work-custody");
-		expect(custody.findLast((entry) => JSON.stringify(entry).includes("DELIVERY q-1"))).toMatchObject({
+		const custody = entries.filter(
+			(entry): entry is Extract<(typeof entries)[number], { type: "custom" }> =>
+				entry.type === "custom" && entry.customType === "work-custody",
+		);
+		const latestQ1 = custody.findLast(
+			(entry) =>
+				typeof entry.data === "object" &&
+				entry.data !== null &&
+				Reflect.get(entry.data, "key") === "delivery:session_control_delivery:q-1",
+		);
+		expect(latestQ1).toMatchObject({
 			data: { key: "delivery:session_control_delivery:q-1", state: "cancelled" },
 		});
+		expect(
+			latestQ1 && typeof latestQ1.data === "object" && latestQ1.data !== null
+				? Reflect.get(latestQ1.data, "payload")
+				: undefined,
+		).toBeUndefined();
 		expect(
 			JSON.stringify(entries.filter((entry) => entry.type !== "custom" || entry.customType !== "work-custody")),
 		).not.toContain("DELIVERY q-1");

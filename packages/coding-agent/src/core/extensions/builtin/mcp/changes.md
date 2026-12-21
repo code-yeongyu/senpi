@@ -1,3 +1,22 @@
+## 2026-12-20 - Release retired MCP owners (senpi#9235)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/index.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/service-scopes.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/startup-race.ts`: Avoid retaining the declaring session and resolve the current owner inside the attach queue.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/project-skill-policy.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/project-trust-admission.ts`: Check the live peer's scope and trust.
+
+### Why
+
+- Shared connections can outlive the session that created them.
+
+### Why an extension could not handle it
+
+- Only the built-in MCP service controls connection ownership and credential changes.
+
+### Expected merge conflict zones
+
+- MCP attach, admission and credential rekey.
+
 ## 2026-12-19 - Keep retries with the connection that failed (senpi#9017)
 
 ### What changed

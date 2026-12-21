@@ -87,6 +87,7 @@ export class RouterContext {
 				| "attachSession"
 				| "agentDir"
 				| "reserveHandle"
+				| "releaseSettledMemory"
 			>
 		>;
 
@@ -207,6 +208,7 @@ export class RouterContext {
 					| "attachSession"
 					| "agentDir"
 					| "reserveHandle"
+					| "releaseSettledMemory"
 				>
 			>,
 		writer: SessionEventWriter,

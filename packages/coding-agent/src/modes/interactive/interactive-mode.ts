@@ -378,7 +378,6 @@ import {
 } from "./theme/theme.ts";
 import { InteractiveThemeController } from "./theme/theme-controller.ts";
 import { buildFavoriteCycleStatusMessage } from "./tips/favorite-messages.ts";
-import { recordTipShown } from "./tips/history-writer.ts";
 import { TIP_DEFINITIONS } from "./tips/registry.ts";
 import { appendStartupHeader } from "./tips/startup-header.ts";
 import { resolveStartupTips } from "./tips/startup-tips.ts";
@@ -465,6 +464,27 @@ function embedStatusIndicatorInEditor(
 	if (!editor || !isWorkingStatusEditor(editor)) return false;
 	editor.setWorkingStatusIndicator(indicator);
 	return true;
+}
+
+// An embedded spinner lives in the editor border, leaving only the tip in the status row.
+function renderStatusRow(
+	container: Container,
+	spinner: StatusIndicator | undefined,
+	tip: WorkingTipLine | undefined,
+): void {
+	container.clear();
+	if (!spinner) {
+		if (tip) appendTipLine(container, theme.fg("dim", tip.line));
+		return;
+	}
+	if (!tip) {
+		container.addChild(spinner);
+		return;
+	}
+	const wrapper = new Container();
+	wrapper.addChild(spinner);
+	appendTipLine(wrapper, theme.fg("dim", tip.line));
+	container.addChild(wrapper);
 }
 
 function isBareSkillNamespace(text: string): boolean {
@@ -1165,6 +1185,7 @@ export class InteractiveMode {
 	private pendingMessagesContainer: Container;
 	private statusContainer: Container;
 	private readonly sessionShownTipIds = new Set<string>();
+	private setStartupTipVisible?: (visible: boolean) => void;
 	private shortcutOverlay: ShortcutOverlay | undefined;
 	private lastEditorText = "";
 	private startupProviderGuidanceShown = false;
@@ -1173,6 +1194,7 @@ export class InteractiveMode {
 	/** Reassigned only while a dormant transcript run replays in its sandbox (`replayInSandbox`). */
 	private continuityNotices = new ContinuityNoticeTracker();
 	private readonly turnWorkingTip = new WorkingTipCache();
+	private saveWorkingTip?: () => void;
 	private hookStatusContainer: Container;
 	private defaultEditor: CustomEditor;
 	private editor: ActiveEditor;
@@ -2037,7 +2059,7 @@ export class InteractiveMode {
 				0,
 			);
 
-			appendStartupHeader(this.headerContainer, this.builtInHeader, tipLine);
+			this.setStartupTipVisible = appendStartupHeader(this.headerContainer, this.builtInHeader, tipLine);
 		} else {
 			// Minimal header when silenced
 			this.builtInHeader = new Text("", 0, 0);
@@ -2211,8 +2233,9 @@ export class InteractiveMode {
 		const modelRuntimeWarnings = this.session.modelRuntime.getWarnings();
 		// Fold repeated warnings only in quiet startup; a hand-built context without getQuietStartup
 		// is treated as not-quiet so full detail shows (the safe default, and what the old path did).
-		const getQuietStartup = this.settingsManager?.getQuietStartup?.bind(this.settingsManager);
-		const quietStartup = getQuietStartup ? getQuietStartup() : false;
+		// Call through the optional chain rather than binding: a bound callback in a local would sit in
+		// this suspended frame for the whole session and pin the startup settings manager after /new.
+		const quietStartup = this.settingsManager?.getQuietStartup?.() ?? false;
 		if (showsStartupDetails(this.options.verbose, quietStartup)) {
 			for (const warning of modelRuntimeWarnings) {
 				this.showWarning(warning);
@@ -2547,8 +2570,13 @@ export class InteractiveMode {
 
 	private recordShownTip(tipId: string): void {
 		this.sessionShownTipIds.add(tipId);
-		const next = recordTipShown(this.settingsManager.getTipsHistory(), tipId, Date.now());
-		this.settingsManager.setTipShown(tipId, next[tipId] ?? Date.now());
+		// Exclude the tip immediately, but keep the synchronous state-file rename off the first answer path.
+		const settings = this.settingsManager;
+		const shownAt = Date.now();
+		this.saveWorkingTip = () => {
+			this.saveWorkingTip = undefined;
+			settings.setTipShown(tipId, shownAt);
+		};
 	}
 
 	/**
@@ -3695,33 +3723,21 @@ export class InteractiveMode {
 		}
 		this.activeStatusIndicator?.dispose();
 		this.activeStatusIndicator = indicator;
-		this.statusContainer.clear();
 		const embedded = embedStatusIndicatorInEditor(this.defaultEditor, this.editor, indicator);
 		this.activeWorkingIndicatorEmbedded = embedded;
 
-		// The spinner lives in the editor border when the editor opts in; the status row
-		// then only carries the optional working tip instead of a second spinner line.
 		const workingTip = indicator.kind === "working" ? this.resolveTurnWorkingTip() : undefined;
-		if (embedded) {
-			if (workingTip) appendTipLine(this.statusContainer, theme.fg("dim", workingTip.line));
-			return;
-		}
-		if (!workingTip) {
-			this.statusContainer.addChild(indicator);
-			return;
-		}
-
-		const wrapper = new Container();
-		wrapper.addChild(indicator);
-		appendTipLine(wrapper, theme.fg("dim", workingTip.line));
-		this.statusContainer.addChild(wrapper);
+		renderStatusRow(this.statusContainer, embedded ? undefined : indicator, workingTip);
 	}
 
 	private resolveTurnWorkingTip(): WorkingTipLine | undefined {
+		// Hiding tips mid-turn must neither expose a cached tip nor cache a disabled result.
+		const tipsEnabled = this.settingsManager.getTipsEnabled();
+		if (!tipsEnabled) return undefined;
 		return this.turnWorkingTip.resolve(
 			() =>
 				resolveWorkingTipLine({
-					tipsEnabled: this.settingsManager.getTipsEnabled(),
+					tipsEnabled,
 					history: this.settingsManager.getTipsHistory(),
 					sessionShownTipIds: this.sessionShownTipIds,
 					now: Date.now(),
@@ -5657,6 +5673,7 @@ export class InteractiveMode {
 				this.clearActiveToolExecutionStatus();
 				this.clearToolHookStatuses();
 				// Turn boundary: pick a fresh working tip next time the indicator shows.
+				this.saveWorkingTip?.();
 				this.turnWorkingTip.resetForNewTurn();
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(true);
@@ -5989,6 +6006,7 @@ export class InteractiveMode {
 			}
 
 			case "agent_end":
+				this.saveWorkingTip?.();
 				this.programResume?.sync(programResumeTarget(this.sessionManager));
 				if (this.settingsManager.getShowTerminalProgress() && this.ui.terminal) {
 					this.ui.terminal.setProgress(false);
@@ -7622,6 +7640,7 @@ export class InteractiveMode {
 		// dispatch and re-sends the signal if only its own listeners remain.
 
 		if (options?.fromSignal) {
+			this.saveWorkingTip?.();
 			// Signal-triggered shutdown (SIGINT/SIGTERM/SIGHUP). Emit extension cleanup
 			// (session_shutdown) BEFORE touching the terminal. Extension teardown
 			// such as removing sockets does not write to the tty, so it must not be
@@ -8700,6 +8719,7 @@ export class InteractiveMode {
 					outputPad: this.settingsManager.getOutputPad(),
 					autocompleteMaxVisible: this.settingsManager.getAutocompleteMaxVisible(),
 					quietStartup: this.settingsManager.getQuietStartup(),
+					tipsEnabled: this.settingsManager.getTipsEnabled(),
 					clearOnShrink: this.settingsManager.getClearOnShrink(),
 					showTerminalProgress: this.settingsManager.getShowTerminalProgress(),
 					tuiMode: this.ui.mode,
@@ -8827,6 +8847,15 @@ export class InteractiveMode {
 					},
 					onQuietStartupChange: (quiet) => {
 						this.settingsManager.setQuietStartup(quiet);
+					},
+					onTipsEnabledChange: (enabled) => {
+						this.settingsManager.setTipsEnabled(enabled);
+						this.setStartupTipVisible?.(this.settingsManager.getTipsEnabled());
+						if (this.activeStatusIndicator?.kind === "working") {
+							const spinner = this.activeWorkingIndicatorEmbedded ? undefined : this.activeStatusIndicator;
+							renderStatusRow(this.statusContainer, spinner, this.resolveTurnWorkingTip());
+						}
+						this.ui.requestRender();
 					},
 					onDefaultProjectTrustChange: (defaultProjectTrust) => {
 						this.settingsManager.setDefaultProjectTrust(defaultProjectTrust);
@@ -11336,5 +11365,6 @@ export class InteractiveMode {
 			restoreInteractiveStderr();
 		}
 		this.unregisterSignalHandlers();
+		this.saveWorkingTip?.();
 	}
 }

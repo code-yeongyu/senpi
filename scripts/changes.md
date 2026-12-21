@@ -1,3 +1,41 @@
+## 2026-12-20 - npm publish waits for registry readback before release finalization (senpi#9258)
+
+### What changed
+
+- `.github/workflows/publish-npm.yml`: verify every published package/version is served by the npm registry and has the requested dist-tag before `finalize-github-release` can run.
+- `scripts/verify-npm-publish.mjs`: add a cache-busted, configurable, fail-closed registry readback poller.
+- `scripts/verify-npm-publish.test.mjs`: cover timeout failure, delayed success, and workflow ordering against a real local HTTP server.
+
+### Why
+
+- npm can report a successful publish while registry propagation still serves 404 or a stale `latest`, causing a public GitHub Release to finish before consumers can install the version.
+
+### Why an extension could not handle it
+
+- This is release workflow orchestration and npm registry verification, which must run in the GitHub Actions publisher itself.
+
+### Expected merge conflict zones
+
+- LOW: `.github/workflows/publish-npm.yml` release job and `scripts/verify-npm-publish.mjs`; future release-gate changes may touch the same sections.
+
+## 2026-12-20 - Account for the two extracted harness modules (senpi#9098)
+
+### What changed
+
+- `scripts/check-entry-graphs.mjs` raises the Node harness file budget from six to eight without changing forbidden imports.
+
+### Why
+
+- Shell selection and Windows discovery now live in separate files.
+
+### Why an extension could not handle it
+
+- The repository checks the entry graph at build time.
+
+### Expected merge conflict zones
+
+- LOW: Node harness graph budget.
+
 ## 2026-12-20 - Check shell build ordering and crate credits (senpi#9172)
 
 ### What changed

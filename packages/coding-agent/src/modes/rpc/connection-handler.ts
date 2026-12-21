@@ -2054,7 +2054,11 @@ export function createRpcConnectionHandler(
 				// any turn runs, or once the session holds turn history, so a chain never changes under a turn or a
 				// retry already in flight. Extension context messages (`custom`, e.g. one a component adds on
 				// session_start) are not a turn and do not count.
-				if (turnRequested || session.isStreaming || session.messages.some((message) => message.role !== "custom")) {
+				if (
+					turnRequested ||
+					session.isStreaming ||
+					(session.agent?.state?.messages ?? session.messages).some((message) => message.role !== "custom")
+				) {
 					return error(
 						id,
 						"set_retry_fallback",

@@ -4,7 +4,7 @@ From the repository root with Node.js 24 or later, use the checker version pinne
 
 ```sh
 tool=$(mktemp -d)
-npm --prefix "$tool" install --ignore-scripts --no-save tla@0.0.22
+npm --prefix "$tool" install --ignore-scripts --no-save tla@0.0.24
 export TLA_PACKAGE_PATH="$tool/node_modules/tla/dist/index.js"
 node scripts/check-tla-mutations.mjs
 ```
@@ -31,6 +31,7 @@ The checks establish that specific faults are observable, not that all invariant
 | `lifecycle-retry` | Three same-model waits and at most one zero-delay fallback wait after threshold compaction. Either wait can be cancelled or blocked before scheduling. Final admission can reject a scheduled retry before dispatch. Children may finish after idle. | Keep a stale prediction, count a call at selection, carry the old attempt across a switch, or schedule after cancellation or blocked compaction. On rejection, count a call, keep the attempt, leave the wait visible, or leak the failed response to the next request. |
 | `shell-resolve` | One machine setup and one of four callers. Resolution freezes the old and new answers. | Accept an unavailable bundle in explicit mode. |
 | `shell-pin-chain` | Two architectures and up to two tag moves. Release completes once; later moves cannot alter published artifacts. | Build from the movable tag. |
+| `file-mutation-queue` | One canonical key shared across callers. A holds the lock, B and C can register and abort. A refused slot passes on only after its predecessor finishes. Excludes path resolution, multi-key ordering and microtask timing. | Skip a predecessor, pass a refused slot early or never, admit a rejected caller, drop a newer tail, miss a queued or arriving waiter, free a stuck holder or let a stale release clear a later mark. |
 | `watcher-reload` | One change for A, B and C. B may close or defer to the back on its next idle edge. Each slot ends on settlement or timeout, even if the task never finishes. Excludes subsequent edits, vetoes and handoffs. | Overlap live slots, free a successor on late settlement, retain a timed-out slot, cancel its task or lose its warning, start B while busy or closed, lose the deferred change or retry before C. |
 | `socket-drain-handoff` | Two unkeyed records fit one socket's budget. A prior write can block the sink. Loop exit and finalization are separate. The drain can wait indefinitely for backpressure, become idle or close. Excludes stalls, overflow, barriers and recovery. | Reverse queued records, mischarge a shift, start a second drain, admit writes after close or omit the finalizer's rearm. |
 | `tool-child-lifecycle` | One bootstrap attempt, one advertised inline job with a deadline, responsive pings. A failed start ends the attempt; on a live child, settlement can precede timer cleanup or exit. Timer actions check order, not elapsed time. No respawn, process cleanup or payload transport. | Admit a stale hello or pre-aborted job, lose timer ownership, duplicate or drop an earlier cancel, ignore acknowledgement, kill before TERM, settle a late reply twice or omit exit rejection. |
@@ -40,3 +41,4 @@ The checks establish that specific faults are observable, not that all invariant
 | `tui-frame` | Two rows with optional synchronization. A frame can be superseded, committed or stopped. | Address one column past the end of a frame. |
 | `tui-history` | One visible row, two selectable sources and one pending copy. Transcript exit replays history once. | Replay history on every exit. |
 | `streaming-reveal` | One append-only head at a time, up to four visible graphemes, with optional leading space, hidden or visible thinking. A tick grants one unit, not wall time. Stop and restart, or flush on a tool, smoothing off or message end. | Drop the preview, miss a shared update, overwrite the paced head, spend the reserve early, stop the timer on preview or skip the final paint. |
+| `session-order` | Mixed user/assistant/toolResult/custom message ends, two ticket admissions, delayed asynchronous settlement after each synchronous emission-order flush, and a dedup set. A crash may occur before either boundary. | Skip the first full flush (partial-flush inversion) or bypass the dedup set (duplicate persisted message end). |

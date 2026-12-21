@@ -1,3 +1,58 @@
+## 2026-12-20 - Persist the tips preference from the TUI
+
+### What changed
+
+- `packages/coding-agent/src/core/settings-manager.ts` saves the existing `tips` boolean independently of `tipsHistory`.
+
+### Why
+
+- Users previously had to edit their settings file to disable tips.
+
+### Why an extension could not handle it
+
+- SettingsManager owns the merged settings and queued global writes.
+
+### Expected merge conflict zones
+
+- LOW: the accessors next to `getTipsEnabled`.
+
+## 2026-12-21 - Flush all pending message ends before ticketed delivery (senpi#9257)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts` now flushes every pending `message_end` in emission order before consuming a ticket with an active, unconsumed obligation. The synchronous path covers user, assistant, tool-result and custom messages, observes bridge calls, and reuses the quit-path persistence seam.
+- `packages/coding-agent/test/suite/regressions/9257-recovered-order.test.ts` asserts strict provider, transcript and reopened-session ordering across mixed message roles and two ticket admissions.
+
+### Why
+
+- A ticketed delivery could overtake pending user-visible messages when only custom message ends were promoted synchronously, producing a reordered provider context and recovery transcript.
+
+### Why an extension could not handle it
+
+- Ticket custody is consumed at the core `message_start` boundary before extension delivery. Only `AgentSession` can flush the pending persistence prefix atomically with that custody transition.
+
+### Expected merge conflict zones
+
+- LOW: `AgentSession` message-end persistence and the #9257 regression test.
+
+## 2026-12-20 - End a retry rejected before dispatch (senpi#9233)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: when scheduled admission fails, end the matching retry and reset its attempt and hint budget before reporting the continuation error.
+
+### Why
+
+- Resolving the retry promise alone left a wait visible after settlement and could cost the next prompt its only retry.
+
+### Why an extension could not handle it
+
+- The session owns admission and the retry counter. An extension cannot end the matching wait or restore the next turn's budget.
+
+### Expected merge conflict zones
+
+- LOW: `AgentSession` retry termination and scheduled continuation error handling.
+
 ## 2026-12-20 - Let a fresh ChatGPT plan reading release a remembered limit (senpi#9180)
 
 ### What changed

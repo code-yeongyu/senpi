@@ -1,3 +1,77 @@
+## 2026-12-21 - Harden the Windows bundled shell resolver (senpi#9271)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts` keeps the bundled-shell fallback result type mutable and build-safe while preserving deterministic shell resolution.
+
+### Why
+
+- The resolver must compile cleanly and retain the verified bundled shell behavior on non-Windows hosts.
+
+### Why an extension could not handle it
+
+- The bash tool resolves its process shell before extension code can run.
+
+### Expected merge conflict zones
+
+- LOW: Windows shell resolution in `packages/coding-agent/src/utils/windows-bash-shell.ts`.
+
+## 2026-12-21 - Add bundled Windows shell fallback (senpi#9105)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts` supports forced bundled mode and bundled fallback after Git Bash and `bash.exe` on PATH, with deterministic diagnostics for missing or invalid bundles.
+
+### Why
+
+- Windows installations without Git Bash should still have a verified shell while preserving existing resolver precedence.
+
+### Why an extension could not handle it
+
+- The bash tool resolves its process shell before extension code can run.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/utils/windows-bash-shell.ts` Windows resolver.
+
+## 2026-12-21 - Export bundled Windows shell discovery for eval kernels (senpi#9104)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: re-exports the shared Windows shell discovery helpers and generated bundled-shell pin through the public `@code-yeongyu/senpi` package used by `senpi-codemode`.
+
+### Why
+
+- The eval extension must consume the same validated shell locator and release pin as the host and bash tool instead of maintaining a second implementation.
+
+### Why an extension could not handle it
+
+- The public package export is the only supported dependency boundary for the source-only eval extension to share the host's shell resolver.
+
+### Expected merge conflict zones
+
+- LOW: the public export list in `packages/coding-agent/src/index.ts`.
+
+## 2026-12-20 - Keep cold snapshots on the install volume (senpi#9254)
+
+### What changed
+
+- `packages/coding-agent/src/runtime-snapshot/enter.ts` and `location.ts`: keep the existing registry when the install and agent home share a volume. Otherwise prefer a private registry outside the installed dependency tree, keyed by install and agent home. Keep full preparation on the launch path.
+- `packages/coding-agent/src/runtime-snapshot/file-copier.ts`: create new fallback copies exclusively.
+- `packages/coding-agent/src/runtime-snapshot/registry.ts`: keep idle snapshots of other existing agent homes. Record the canonical home in shared snapshot markers before publication.
+
+### Why
+
+- Cross-device clones and hardlinks fell back to copying hundreds of megabytes before the first prompt. Unwritable or shared prefixes still use the complete agent-local copy.
+
+### Why an extension could not handle it
+
+- Snapshot selection and copying happen before the extension loader runs.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/runtime-snapshot/enter.ts`: registry selection and claims.
+
 ## 2026-12-20 - Release CLI startup state during interactive input
 
 ### What changed

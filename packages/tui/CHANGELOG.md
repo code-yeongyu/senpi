@@ -12,6 +12,131 @@
 
 ### Removed
 
+## [2026.12.21-6] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-5] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-4] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-3] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-2] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-15] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-14] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-13] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-12] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Fullscreen opens directly on the first frame and accepts Ctrl+D as soon as the prompt appears. ([#9200](https://github.com/code-yeongyu/senpi/pull/9200))
+- Generated Kitty image IDs now fit the signed range used by Konsole. ([#9205](https://github.com/code-yeongyu/senpi/pull/9205))
+- Panels now cover images with visible anchors without hiding adjacent images. ([#9218](https://github.com/code-yeongyu/senpi/pull/9218))
+- Panel text stays readable over partially scrolled Kitty images without erasing images from regular scrollback. In tmux, senpi identifies Kitty by client name, not version. If your client lacks Unicode placeholder support, set `PI_IMAGE_PROTOCOL=none` for text fallback. ([#9238](https://github.com/code-yeongyu/senpi/pull/9238))
+
+### Removed
+
 ## [2026.12.20-11] - 2026-12-20
 
 ### Breaking Changes

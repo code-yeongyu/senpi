@@ -2,9 +2,30 @@
   "version": 1,
   "models": [
     {
+      "id": "pty-registry-lifecycle",
+      "spec": "specs/tla/pty-registry-lifecycle.tla.ts",
+      "watch": [
+        "packages/pty/src/registry.ts",
+        "packages/pty/src/registry-detached.ts"
+      ],
+      "description": "Atomic PTY capacity reservations and failure-isolating teardown clean every session"
+    },
+    {
+      "id": "session-order",
+      "spec": "specs/tla/session-order.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/lifecycle-delivery.ts",
+        "packages/coding-agent/src/core/lifecycle-session-binding.ts"
+      ],
+      "description": "Provider-visible order matches persisted replay when a ticket is consumed"
+    },
+    {
       "id": "prune-prefix",
       "spec": "specs/tla/prune-prefix.tla.ts",
-      "watch": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],
+      "watch": [
+        "packages/coding-agent/src/core/compaction/overflow-retry.ts"
+      ],
       "description": "Minimal prefix removal preserves the latest request even below its cost"
     },
     {
@@ -178,6 +199,14 @@
       "description": "Preserve pinned viewport and selection sources through reflow; replay history only on transcript exit"
     },
     {
+      "id": "file-mutation-queue",
+      "spec": "specs/tla/file-mutation-queue.tla.ts",
+      "watch": [
+        "packages/machine-ops/src/files/mutation-queue.ts"
+      ],
+      "description": "Keep same-file slots in FIFO order through abort, stuck rejection and holder release"
+    },
+    {
       "id": "watcher-reload",
       "spec": "specs/tla/watcher-reload.tla.ts",
       "watch": [
@@ -235,6 +264,65 @@
         "packages/coding-agent/src/cli.ts"
       ],
       "description": "Bun launch selection, fallback guards and one-way CLI handoff"
+    },
+    {
+      "id": "tool-declaration-reconcile",
+      "spec": "specs/tla/tool-declaration-reconcile.tla.ts",
+      "watch": [
+        "packages/ai/src/utils/transcript.ts",
+        "packages/agent/src/agent-loop.ts"
+      ],
+      "description": "One reconciliation checkpoint fingerprints each tool declaration once and reuses it in both comparison directions"
+    },
+    {
+      "id": "responses-stream-parse",
+      "spec": "specs/tla/responses-stream-parse.tla.ts",
+      "watch": [
+        "packages/ai/src/api/openai-responses-shared.ts",
+        "packages/ai/src/utils/json-parse.ts"
+      ],
+      "description": "Responses function-call prefixes stay synchronized with append-only deltas and terminal correction"
+    },
+    {
+      "id": "tui-control-retirement",
+      "spec": "specs/tla/tui-control-retirement.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/session-control-actions.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-host.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-lifecycle.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-endpoint.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-attach.ts"
+      ],
+      "description": "Record subscription ownership across control endpoint replacement, late registration and failed teardown"
+    },
+    {
+      "id": "log-rotation-lock",
+      "spec": "specs/tla/log-rotation-lock.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/log-file-rotation.ts"
+      ],
+      "description": "Mutation-guarded stale-lock quarantine prevents B/C double ownership and archive overwrite"
+    },
+    {
+      "id": "longsession-compaction-retry-rpc",
+      "spec": "specs/tla/longsession-compaction-retry-rpc.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/retry-fallback/controller.ts",
+        "packages/coding-agent/src/modes/rpc/handlers-model.ts",
+        "packages/coding-agent/src/modes/rpc/model-apply.ts",
+        "packages/coding-agent/src/modes/rpc/host-zero-session-trim.ts"
+      ],
+      "description": "Compaction 503 fallback, RPC set_model deferral across compaction, zero-rehydration probes, and bounded pressure release"
+    },
+    {
+      "id": "openai-ws-cache",
+      "spec": "specs/tla/openai-ws-cache.tla.ts",
+      "watch": [
+        "packages/ai/src/api/openai-responses.ts",
+        "packages/ai/src/api/openai-codex-responses.ts"
+      ],
+      "description": "Busy streaming sockets survive routing-hint changes and stale releases cannot evict newer cached sockets"
     }
   ]
 }

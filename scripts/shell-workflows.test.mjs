@@ -31,6 +31,26 @@ function verifyBuild(text) {
 	assert.equal(steps[upload].with.name, "${{ matrix.artifact }}");
 }
 
+function verifyConformanceGate(text) {
+	const { jobs } = parse(text);
+	const gate = jobs.conformance;
+	assert.ok(gate, "built artifacts must have a conformance gate");
+	assert.equal(gate.needs, "build");
+	assert.equal(gate.uses, "./.github/workflows/shell-conformance.yml");
+	assert.deepEqual(gate.strategy.matrix.include, [
+		{ runner: "windows-latest", host: "x64", artifact: "senpi-shell-win32-x64", leg: "oracle" },
+		{ runner: "windows-latest", host: "x64", artifact: "senpi-shell-win32-x64", leg: "git-free" },
+		{ runner: "windows-11-arm", host: "arm64", artifact: "senpi-shell-win32-arm64", leg: "oracle" },
+		{ runner: "windows-11-arm", host: "arm64", artifact: "senpi-shell-win32-arm64", leg: "git-free" },
+	]);
+	assert.deepEqual(gate.with, {
+		artifact: "${{ matrix.artifact }}",
+		runner: "${{ matrix.runner }}",
+		leg: "${{ matrix.leg }}",
+	});
+	assert.equal(gate.permissions.contents, "read");
+}
+
 test("prebuild only runs manually or on relevant pushes to main", () => {
 	const { on } = parse(source);
 	assert.deepEqual(Object.keys(on).sort(), ["push", "workflow_dispatch"]);
@@ -42,6 +62,7 @@ test("prebuild only runs manually or on relevant pushes to main", () => {
 });
 
 test("both Windows builds require checkout verification and Defender", () => verifyBuild(source));
+test("built x64 and arm64 artifacts run both conformance legs", () => verifyConformanceGate(source));
 
 test("rejects checkout verification moved after the build", () => {
 	const workflow = parse(source);

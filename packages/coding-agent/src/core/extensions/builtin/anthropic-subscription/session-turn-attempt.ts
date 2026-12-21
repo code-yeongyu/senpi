@@ -7,6 +7,7 @@ import {
 	bindingFromEntry,
 	type ContinuityBinding,
 	forgetBinding,
+	isEndedEntry,
 	keepBindingThenClose,
 	rememberBinding,
 } from "./session-reattach.ts";
@@ -152,6 +153,7 @@ function publishBinding(
 	entry: AnthropicSubscriptionSessionEntry,
 	binding: Parameters<typeof rememberBinding>[0],
 ): void {
+	if (isEndedEntry(entry)) return;
 	rememberBinding({ ...binding, sdkSessionIdConfirmed: entry.sdkSessionIdConfirmed });
 }
 
@@ -176,6 +178,7 @@ function rememberUnansweredAttempt(
 	hashes: readonly string[],
 	servedLineage: ContinuityBinding | undefined,
 ): void {
+	if (isEndedEntry(entry)) return;
 	if (servedLineage !== undefined && servedLineage.accountName !== entry.accountName) rememberBinding(servedLineage);
 	else rememberRetryCheckpoint(entry, hashes);
 }
