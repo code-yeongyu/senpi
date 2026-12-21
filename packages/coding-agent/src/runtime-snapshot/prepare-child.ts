@@ -30,12 +30,7 @@ const PARENT_LIFETIME_BOUND_SYM = Symbol.for("senpi.prepareChild.parentLifetimeB
 
 // Out-of-loop worker thread performing a blocking readSync on the inherited parent-death pipe fd.
 // Works identically on Node and Bun across Linux and macOS, and preempts synchronous main-thread work.
-const WATCHDOG_WORKER_SOURCE = `import { readSync } from "node:fs";
-import { workerData } from "node:worker_threads";
-const buf = Buffer.alloc(1);
-try { while (readSync(workerData.fd, buf, 0, 1, null) > 0) {} } catch {}
-try { process.kill(workerData.pid, "SIGKILL"); } catch {}
-process.exit(1);`;
+const WATCHDOG_WORKER_SOURCE = `import { createReadStream } from "node:fs";\nimport { Socket } from "node:net";\nimport { workerData } from "node:worker_threads";\nconst die = () => { try { process.kill(workerData.pid, "SIGKILL"); } catch {} process.exit(1); };\ntry {\n  const stream = process.versions.bun ? createReadStream("", { fd: workerData.fd, autoClose: true }) : new Socket({ fd: workerData.fd, readable: true, writable: false });\n  stream.once("end", die); stream.once("close", die); stream.once("error", die); stream.resume();\n} catch { die(); }`;
 
 export function isRuntimePrepareChild(env: NodeJS.ProcessEnv = process.env): boolean {
 	return env[RUNTIME_PREPARE_CHILD_ENV] === "1";
