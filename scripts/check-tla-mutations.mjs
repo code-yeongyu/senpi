@@ -20,6 +20,10 @@ const faults = {
 		["released = true", "released = true; return", "keptInputStarts", "releaseKeptInput"],
 		["admissionHeld = true", "admissionHeld = true; return", "keptInputStarts", "admit"],
 	],
+	"extension-import-edits": [
+		["cursor = end", "cursor = start + replacement", "originalCoordinates", "edit"],
+		["length += replacement", "length += width", "positionPreserved", "publish"],
+	],
 	"eval-transfer-combined": [['x = "interrupted"', 'x = "queued"', "noReplay", "death"]],
 	"monitor-restore-combined": [["pausedA = userMute", "pausedA = false", "firstSnapshotIsAccurate", "registerA"]],
 	"mcp-reconnect-combined": [["attempts === 5", "attempts === 6", "breakerBound", "automatic"]],
