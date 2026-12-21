@@ -52,6 +52,7 @@ export function skipPrepareOnBun() {
 export function handoff() {
   if (snapshot !== "claimed" || claimedBuildId === "") return
   if (runtime === "node" && prepare !== "finished") return
+  if (runtime === "bun" && prepare !== "skipped") return
   handoffs++
   snapshot = "handed-off"
 }
@@ -66,7 +67,7 @@ export const noHandoffBeforeMarker = () =>
 export const nodePreparesBeforeHandoff = () =>
   runtime !== "node" || snapshot !== "handed-off" || prepare === "finished"
 export const bunSkipsSerializedPrepare = () =>
-  runtime !== "bun" || prepare === "skipped" || snapshot !== "handed-off"
+  runtime !== "bun" || snapshot !== "handed-off" || prepare === "skipped"
 export const oneHandoff = () => handoffs <= 1
 // A handed-off launch may execute exactly once locally; the invariant guards
 // against duplicate execution rather than forbidding the legitimate run.
