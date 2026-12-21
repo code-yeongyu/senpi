@@ -12,8 +12,8 @@ import {
 import { isPrintableAsciiRange, isTrimWhitespaceRange } from "./wrap-ascii.ts";
 
 export const TOKEN_HAS_ANSI = 1;
-export const TOKEN_IS_ASCII_SPACE = 2;
-export const TOKEN_HAS_NON_WHITESPACE = 4;
+const TOKEN_IS_ASCII_SPACE = 2;
+const TOKEN_HAS_NON_WHITESPACE = 4;
 
 type TokenKind = 1 | 2;
 const SPACE_TOKEN: TokenKind = 1;
