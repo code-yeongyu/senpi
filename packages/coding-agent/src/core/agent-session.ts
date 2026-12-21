@@ -7399,17 +7399,12 @@ export class AgentSession {
 		};
 		// A joiner marks the claim it queued into; one that queues after that claim already failed (it awaited in
 		// between) drains its own input, since the claimer has nothing left to release.
+		const activeJoinedClaim = joinedWakeClaim ?? (ownsPromptStart ? undefined : joinedClaim);
 		const noteJoined = (): void => {
-			if (joinedWakeClaim !== undefined) {
-				if (joinedWakeClaim.started === false) {
-					if (!this.isStreaming) this._drainJoinedInput();
-				} else joinedWakeClaim.joined = true;
-				return;
-			}
-			if (ownsPromptStart || joinedClaim === undefined) return;
-			if (joinedClaim.started === false) {
+			if (activeJoinedClaim === undefined) return;
+			if (activeJoinedClaim.started === false) {
 				if (!this.isStreaming) this._drainJoinedInput();
-			} else joinedClaim.joined = true;
+			} else activeJoinedClaim.joined = true;
 		};
 		// Extension bindings deliberately fire-and-forget sendUserMessage(), so an
 		// extension callback cannot deadlock on this wait. The resulting provider
@@ -8968,22 +8963,6 @@ export class AgentSession {
 					phase: "starting",
 				};
 				this._activeWakeTurnClaim = wakeTurnClaim;
-				const releaseWakeTurnClaim = (started: boolean): void => {
-					if (wakeTurnClaim.started !== undefined) return;
-					wakeTurnClaim.started = started;
-					if (started) {
-						if (this._activeWakeTurnClaim === wakeTurnClaim) wakeTurnClaim.phase = "running";
-						return;
-					}
-					if (this._activeWakeTurnClaim === wakeTurnClaim) {
-						this._activeWakeTurnClaim = undefined;
-						this._notifyAdmissionIdle();
-					}
-					if (wakeTurnClaim.joined === true && !this.isStreaming) {
-						this._flushPostCompactionDeferredMessages();
-						this._drainJoinedInput();
-					}
-				};
 				try {
 					const environmentContext = this._pendingEnvironmentContextMessage();
 					// The wakes a peer's message released ride ahead of it, as they ride ahead of a person's message.
@@ -9079,17 +9058,20 @@ export class AgentSession {
 						inputOrigin,
 						deferredTurnClaim,
 						onTurnAdmitted: () => {
-							releaseWakeTurnClaim(true);
+							wakeTurnClaim.started = true;
+							if (this._activeWakeTurnClaim === wakeTurnClaim) wakeTurnClaim.phase = "running";
 							if (releasedByPeer) this._engineTurnInput.admit(false, (wake) => this.agent.steer(wake));
 						},
 					});
 				} finally {
-					releaseWakeTurnClaim(false);
+					const admitted = wakeTurnClaim.started === true;
+					if (!admitted) wakeTurnClaim.started = false;
 					if (this._activeWakeTurnClaim === wakeTurnClaim) {
 						this._activeWakeTurnClaim = undefined;
 						this._notifyAdmissionIdle();
 					}
-					if (wakeTurnClaim.started === true && wakeTurnClaim.joined === true && this._canRunKeptQueue()) {
+					const shouldDrain = wakeTurnClaim.joined === true && (!admitted ? !this.isStreaming : this._canRunKeptQueue());
+					if (shouldDrain) {
 						this._flushPostCompactionDeferredMessages();
 						this._drainJoinedInput();
 					}
