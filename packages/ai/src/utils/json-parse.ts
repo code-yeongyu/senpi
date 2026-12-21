@@ -175,6 +175,7 @@ type ObjectFrame = {
 	obj: Record<string, unknown>;
 	phase: "expectKeyOrClose" | "expectKey" | "afterKey" | "expectValue" | "afterValue";
 	key: string;
+	activeChildKey?: string;
 };
 
 type ArrayFrame = {
@@ -400,7 +401,9 @@ export class StreamingJsonAccumulator<T = Record<string, unknown>> {
 		}
 		if (top.kind === "object") {
 			if (top.phase !== "expectValue") return false;
-			setObjectProperty(top.obj, top.key, container);
+			const childKey = top.key;
+			setObjectProperty(top.obj, childKey, container);
+			top.activeChildKey = childKey;
 			top.key = "";
 			top.phase = "afterValue";
 			this.#stack.push(frame);
@@ -424,6 +427,10 @@ export class StreamingJsonAccumulator<T = Record<string, unknown>> {
 			if (top.phase !== "expectValueOrClose" && top.phase !== "afterValue") return false;
 		}
 		this.#stack.pop();
+		const parent = this.#stack[this.#stack.length - 1];
+		if (parent !== undefined && parent.kind === "object") {
+			parent.activeChildKey = undefined;
+		}
 		if (this.#stack.length === 0) {
 			this.#done = true;
 		}
@@ -754,10 +761,8 @@ export class StreamingJsonAccumulator<T = Record<string, unknown>> {
 			const parentClone = clones[depth - 1];
 			const childClone = clones[depth];
 			if (parentFrame.kind === "object" && !Array.isArray(parentClone)) {
-				const keys = Object.keys(parentFrame.obj);
-				const lastKey = keys[keys.length - 1];
-				if (lastKey !== undefined) {
-					setObjectProperty(parentClone, lastKey, childClone);
+				if (parentFrame.activeChildKey !== undefined) {
+					setObjectProperty(parentClone, parentFrame.activeChildKey, childClone);
 				}
 			} else if (parentFrame.kind === "array" && Array.isArray(parentClone) && parentClone.length > 0) {
 				parentClone[parentClone.length - 1] = childClone;

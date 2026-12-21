@@ -79,6 +79,29 @@ describe("StreamingJsonAccumulator", () => {
 		}
 	});
 
+	it("keeps nested snapshots accurate and immutable for integer-index and duplicate object keys", () => {
+		const idxAcc = new StreamingJsonAccumulator<Record<string, unknown>>();
+		const s1 = idxAcc.append('{"path":"a.ts","0":{"x":"hel');
+		expect(s1).toEqual({ path: "a.ts", "0": { x: "hel" } });
+		const s2 = idxAcc.append('lo"}}');
+		expect(s2).toEqual({ path: "a.ts", "0": { x: "hello" } });
+		expect(s1).toEqual({ path: "a.ts", "0": { x: "hel" } });
+
+		const numOrderAcc = new StreamingJsonAccumulator<Record<string, unknown>>();
+		const n1 = numOrderAcc.append('{"10":{"a":1},"2":{"b":"hi');
+		expect(n1).toEqual({ "10": { a: 1 }, "2": { b: "hi" } });
+		const n2 = numOrderAcc.append('!"}}');
+		expect(n2).toEqual({ "10": { a: 1 }, "2": { b: "hi!" } });
+		expect(n1).toEqual({ "10": { a: 1 }, "2": { b: "hi" } });
+
+		const dupAcc = new StreamingJsonAccumulator<Record<string, unknown>>();
+		const d1 = dupAcc.append('{"a":1,"b":2,"a":{"y":"hi');
+		expect(d1).toEqual({ a: { y: "hi" }, b: 2 });
+		const d2 = dupAcc.append(' there"}}');
+		expect(d2).toEqual({ a: { y: "hi there" }, b: 2 });
+		expect(d1).toEqual({ a: { y: "hi" }, b: 2 });
+	});
+
 	it("replaces terminal corrections and falls back cleanly on trailing malformed syntax", () => {
 		const accumulator = new StreamingJsonAccumulator<Record<string, unknown>>();
 		accumulator.append('{"input":"old"');
