@@ -159,6 +159,7 @@ test("mixed changes select lifecycle retry without losing queue admission", () =
     "queue-admission": [paths[0]],
     "session-reload": [paths[0]],
     "lifecycle-retry": paths,
+    "session-order": [paths[0]],
   });
 });
 
