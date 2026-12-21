@@ -126,13 +126,15 @@ it("keeps mixed pending message roles ordered across two live ticket admissions"
 		"assistant",
 	]);
 
-	const providerCalls = harness.faux.getCallLog().map((call) => call.context.messages.map((message) => {
-		if (message.role === "user") return `user:${getMessageText(message)}`;
-		if (message.role === "toolResult") return `toolResult:${getMessageText(message)}`;
-		if (message.role === "assistant") return "assistant";
-		if (message.role === "custom") return `custom:${message.customType}`;
-		return message.role;
-	}));
+	const providerCalls = harness.faux.getCallLog().map((call) =>
+		call.context.messages.map((message) => {
+			if (message.role === "user") return `user:${getMessageText(message)}`;
+			if (message.role === "toolResult") return `toolResult:${getMessageText(message)}`;
+			if (message.role === "assistant") return "assistant";
+			if (message.role === "custom") return `custom:${message.customType}`;
+			return message.role;
+		}),
+	);
 	expect(providerCalls).toEqual([
 		["user:user prompt"],
 		["user:user prompt", "assistant", "toolResult:tool-input", "user:first delivery"],
@@ -159,10 +161,5 @@ it("keeps mixed pending message roles ordered across two live ticket admissions"
 						? `toolResult:${getMessageText(message)}`
 						: `custom:${message.customType}`,
 			),
-	).toEqual([
-		"user:user prompt",
-		"toolResult:tool-input",
-		"custom:senpi-task.first",
-		"custom:senpi-task.second",
-	]);
+	).toEqual(["user:user prompt", "toolResult:tool-input", "custom:senpi-task.first", "custom:senpi-task.second"]);
 });
