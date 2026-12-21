@@ -1,5 +1,15 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	renameSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
+import { rotateLogIfNeeded, settledLogRotations } from "../../../src/core/log-file-rotation.ts";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,6 +60,38 @@ describe("senpi#9288 log rotation lock ownership", () => {
 
 		expect(readFileSync(logPath + ".1", "utf8")).toBe("sentinel");
 		expect(readFileSync(lockPath, "utf8")).toBe(freshOwner);
+		expect(statSync(logPath).size).toBe(100);
+		expect(readdirSync(directory).some((name) => name.includes(".stale-"))).toBe(false);
+	});
+
+	it("preserves a fresh lock inserted in the beforeQuarantine window and leaves .1 untouched", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "senpi-9288-race-"));
+		directories.push(directory);
+		const logPath = join(directory, "app.log");
+		const lockPath = logPath + ".rotate-lock";
+		const staleOwner = "999999:stale-" + randomUUID();
+		const freshOwner = process.pid + ":fresh-" + randomUUID();
+		writeFileSync(logPath, "x".repeat(100));
+		writeFileSync(logPath + ".1", "sentinel");
+		writeFileSync(lockPath, staleOwner, { mode: 0o600 });
+		const stale = new Date(Date.now() - 20_000);
+		utimesSync(lockPath, stale, stale);
+
+		let hookFired = false;
+		rotateLogIfNeeded(logPath, 50, 80, {
+			beforeQuarantine: (targetLockPath) => {
+				if (targetLockPath !== lockPath) return;
+				hookFired = true;
+				const replacement = targetLockPath + ".replacement-" + randomUUID();
+				writeFileSync(replacement, freshOwner, { mode: 0o600 });
+				renameSync(replacement, targetLockPath);
+			},
+		});
+		await settledLogRotations();
+
+		expect(hookFired).toBe(true);
+		expect(readFileSync(lockPath, "utf8")).toBe(freshOwner);
+		expect(readFileSync(logPath + ".1", "utf8")).toBe("sentinel");
 		expect(statSync(logPath).size).toBe(100);
 		expect(readdirSync(directory).some((name) => name.includes(".stale-"))).toBe(false);
 	});

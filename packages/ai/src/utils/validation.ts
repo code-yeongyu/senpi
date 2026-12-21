@@ -275,9 +275,10 @@ function decodeJsonEncodedStructures(value: unknown, schema: JsonSchemaObject): 
 
 const STRUCTURAL_SCHEMA_MAX_DEPTH = 32;
 // Pure declarative TypeBox structural metadata (TypeBox v1 non-enumerable `~` keys and v0.34 symbols)
-// that carry only primitive values and are safe to encode directly into the canonical key.
+// that carry only primitive values and are safe to encode directly into the canonical key. `~unsafe`
+// is the `null` marker Type.Unsafe adds to an ordinary schema; validation still reads the JSON shape.
 // Any other symbol or `~` key (such as `~refine`, `~codec`, `TypeBox.Transform`) returns undefined.
-const SAFE_TYPEBOX_META_KEYS = new Set(["~kind", "~optional", "~readonly"]);
+const SAFE_TYPEBOX_META_KEYS = new Set(["~kind", "~optional", "~readonly", "~unsafe"]);
 const SAFE_TYPEBOX_SYMBOLS: ReadonlyArray<readonly [symbol, string]> = [
 	[TYPEBOX_KIND, "$sym:Kind"],
 	[Symbol.for("TypeBox.Optional"), "$sym:Optional"],
@@ -287,10 +288,10 @@ const SAFE_TYPEBOX_SYMBOL_MAP = new Map<symbol, string>(SAFE_TYPEBOX_SYMBOLS);
 
 /**
  * Produces a key-order-independent canonical key for plain-JSON and declarative TypeBox tool schemas.
- * Encodes safe primitive TypeBox metadata (`~kind`, `~optional`, `~readonly` and their symbol equivalents)
- * while returning undefined (falling back to WeakMap object identity) for any schema carrying
- * `~refine` / `~codec` / `Transform`, unknown symbols or non-enumerable keys, functions,
- * non-plain objects, cycles, or excessive depth/size (senpi#9332, senpi#9339).
+ * Encodes safe primitive TypeBox metadata (`~kind`, `~optional`, `~readonly`, the `null` `~unsafe`
+ * marker and symbol equivalents) while returning undefined (falling back to WeakMap object identity)
+ * for any schema carrying `~refine` / `~codec` / `Transform`, unknown symbols or non-enumerable keys,
+ * functions, non-plain objects, cycles, or excessive depth/size (senpi#9332, senpi#9339).
  */
 export function structuralSchemaKey(schema: unknown): string | undefined {
 	const seen = new Set<object>();
@@ -341,7 +342,12 @@ export function structuralSchemaKey(schema: unknown): string | undefined {
 				if (k.startsWith("~") || !isEnum) {
 					if (!SAFE_TYPEBOX_META_KEYS.has(k)) return undefined;
 					const mv = (obj as Record<string, unknown>)[k];
-					if (typeof mv !== "string" && typeof mv !== "boolean" && typeof mv !== "number") return undefined;
+					const safeMetaValue =
+						typeof mv === "string" ||
+						typeof mv === "boolean" ||
+						typeof mv === "number" ||
+						(k === "~unsafe" && mv === null);
+					if (!safeMetaValue) return undefined;
 					const enc = `${JSON.stringify(k)}:${JSON.stringify(mv)}`;
 					budget -= enc.length + 1;
 					if (budget < 0) return undefined;

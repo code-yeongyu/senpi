@@ -12828,6 +12828,34 @@
       "class": "per-copy-safe",
       "reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
     },
+    "packages/tui/src/grapheme-width-cache.ts#astralCodePointWidths": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#cjkBreakAstralCodePoints": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#cjkBreakCodePoints": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#complexGraphemeWidths": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#joiningAstralCodePoints": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#joiningCodePoints": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#singleCodeUnitWidths": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
     "packages/tui/src/image-markers.ts#IMAGE_MARKER_REGEX": {
       "class": "per-copy-safe",
       "reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
@@ -13111,6 +13139,10 @@
     "packages/tui/src/utils.ts#THAI_LAO_AM_GLOBAL_REGEX": {
       "class": "per-copy-safe",
       "reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
+    },
+    "packages/tui/src/utils.ts#tokenizeDeps": {
+      "class": "constant",
+      "reason": "immutable dependency bundle referencing module functions and the shared segmenter; holds no mutable state"
     },
     "packages/tui/src/utils.ts#widthCacheBudget": {
       "class": "per-copy-safe",
