@@ -95,7 +95,7 @@ describe.skipIf(process.platform !== "linux" || !existsSync(BUNDLE_CLI))(
 						process.kill(hostPid, "SIGKILL");
 					} catch {}
 				}
-				rmSync(dir, { recursive: true, force: true });
+				rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 			}
 		});
 
@@ -145,7 +145,7 @@ describe.skipIf(process.platform !== "linux" || !existsSync(BUNDLE_CLI))(
 				expect(cacheFilesAtStdout).toBeGreaterThan(0);
 				expect(tExit - (tOut ?? tExit)).toBeLessThanOrEqual(400);
 			} finally {
-				rmSync(dir, { recursive: true, force: true });
+				rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 			}
 		});
 	},
