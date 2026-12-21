@@ -192,6 +192,7 @@ test("mixed changes select lifecycle retry without losing queue admission", () =
     "session-reload": [paths[0]],
     "lifecycle-retry": paths,
     "session-order": [paths[0]],
+    "longsession-compaction-retry-rpc": [paths[0], paths[1]],
   });
 });
 

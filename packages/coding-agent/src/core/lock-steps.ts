@@ -33,6 +33,7 @@ export type Step =
 	| { readonly kind: "link"; readonly from: string; readonly to: string }
 	| { readonly kind: "rmdir"; readonly path: string }
 	| { readonly kind: "unlink"; readonly path: string }
+	| { readonly kind: "readdir"; readonly path: string }
 	| { readonly kind: "start"; readonly pid: number }
 	| { readonly kind: "boot" };
 
@@ -130,6 +131,13 @@ function performSync(step: Step): unknown {
 			return fs.rmdirSync(step.path);
 		case "unlink":
 			return fs.rmSync(step.path, { force: true });
+		case "readdir":
+			try {
+				return fs.readdirSync(step.path);
+			} catch (error) {
+				if (missing(error)) return [];
+				throw error;
+			}
 		case "start":
 			return startSync(step.pid);
 		case "boot":
@@ -178,6 +186,11 @@ async function performAsync(step: Step): Promise<unknown> {
 			return fsp.rmdir(step.path);
 		case "unlink":
 			return fsp.rm(step.path, { force: true });
+		case "readdir":
+			return fsp.readdir(step.path).catch((error: unknown) => {
+				if (missing(error)) return [];
+				throw error;
+			});
 		case "start": {
 			const seen = await readProcessIdentity(step.pid);
 			if (seen.kind === "absent") return null;
