@@ -1492,7 +1492,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					anthropicProviderDiagnosticFromError(error),
 				);
 			// senpi#5587: rebuild once on the same model without the signed thinking the API bound elsewhere.
-			const recoverThinkingBinding = async (error: Error) => {
+			const rejectBoundThinking = (error: Error): void => {
 				const removed = thinkingRecovery.rejectReplayedThinking(normalizedContext.messages);
 				if (removed === 0) throw thinkingBindingFailure(error);
 				appendAssistantMessageDiagnostic(output, {
@@ -1504,60 +1504,46 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					},
 				});
 				logAnthropicRecovery(model, "thinking_binding_mismatch", { removedThinkingBlocks: removed });
-				try {
-					return await createRequest();
-				} catch (retryError) {
-					if (isThinkingBindingMismatchError(retryError)) throw thinkingBindingFailure(retryError);
-					throw retryError;
-				}
 			};
-			const createRequestDemotingExpiredSearches = async (): Promise<{
-				params: MessageCreateParamsStreaming;
-				response: Response;
-			}> => {
-				try {
-					return await createRequest();
-				} catch (error) {
-					if (markNewlyExpiredSearches(error)) return createRequestDemotingExpiredSearches();
-					throw error;
+			// A rebuild can expose a different rejection. Each pass must consume a new
+			// fallback or at least one previously unseen expired search ID.
+			const createWithReplayRecovery = async () => {
+				for (;;) {
+					try {
+						return await createRequest();
+					} catch (error) {
+						if (isThinkingBindingMismatchError(error)) {
+							rejectBoundThinking(error);
+						} else if (
+							thinkingRecovery.bindingAllowed &&
+							lastSentParams?.thinking &&
+							"block_binding" in lastSentParams.thinking &&
+							isThinkingBindingControlRefusedError(error)
+						) {
+							thinkingRecovery.refuseBinding();
+						} else if (unsignedThinkingReplay !== "text" && isInvalidUnsignedThinkingSignatureError(error)) {
+							unsignedThinkingReplay = "text";
+							if (fallbackKey) unsignedThinkingTextReplayFallbacks.add(fallbackKey);
+						} else if (
+							!demoteReferenceReplay &&
+							requestReplaysReferences &&
+							isToolReferenceNotFoundError(error)
+						) {
+							demoteReferenceReplay = true;
+							if (fallbackKey) toolReferenceReplayFallbacks.add(fallbackKey);
+						} else if (!markNewlyExpiredSearches(error)) {
+							throw error;
+						}
+					}
 				}
 			};
 			let requestOutcome: { params: MessageCreateParamsStreaming; response: Response };
 			try {
-				requestOutcome = await retryProviderRequest(
-					async () => {
-						try {
-							return await createRequest();
-						} catch (error) {
-							if (unsignedThinkingReplay !== "text" && isInvalidUnsignedThinkingSignatureError(error)) {
-								unsignedThinkingReplay = "text";
-								if (fallbackKey) unsignedThinkingTextReplayFallbacks.add(fallbackKey);
-								return createRequest();
-							}
-							if (!demoteReferenceReplay && requestReplaysReferences && isToolReferenceNotFoundError(error)) {
-								demoteReferenceReplay = true;
-								if (fallbackKey) toolReferenceReplayFallbacks.add(fallbackKey);
-								return createRequest();
-							}
-							if (
-								isThinkingBindingControlRefusedError(error) &&
-								thinkingRecovery.bindingAllowed &&
-								model.compat?.supportsMidConvoEffort !== true
-							) {
-								thinkingRecovery.refuseBinding();
-								return createRequest();
-							}
-							if (isThinkingBindingMismatchError(error)) return recoverThinkingBinding(error);
-							if (markNewlyExpiredSearches(error)) return createRequestDemotingExpiredSearches();
-							throw error;
-						}
-					},
-					{
-						maxRetries: options?.maxRetries,
-						maxRetryDelayMs: options?.maxRetryDelayMs,
-						signal: requestSignal,
-					},
-				);
+				requestOutcome = await retryProviderRequest(createWithReplayRecovery, {
+					maxRetries: options?.maxRetries,
+					maxRetryDelayMs: options?.maxRetryDelayMs,
+					signal: requestSignal,
+				});
 			} catch (error) {
 				// The SDK rejects HTTP failures instead of returning a Response, so a
 				// rejected request never reached onResponse. Deliver the numeric status
@@ -2404,6 +2390,7 @@ function buildParams(
 	const activeEffort = managedEffortForRequest(model, options) ?? "high";
 	const sendFallbacks = options?.refusalFallbacks !== undefined && !betasSuppressed;
 	// senpi#5587: any Claude request replaying signed thinking asks the API to drop a block bound elsewhere.
+	const bindsManagedThinking = midConvoEffort && options?.thinkingEnabled !== false && replay.bindReplayedThinking;
 	const bindsReplayedThinking =
 		!midConvoEffort &&
 		!betasSuppressed &&
@@ -2417,7 +2404,7 @@ function buildParams(
 		context,
 		{
 			midConvoEffort,
-			thinkingBinding: (midConvoEffort && options?.thinkingEnabled !== false) || bindsReplayedThinking,
+			thinkingBinding: bindsManagedThinking || bindsReplayedThinking,
 			nativeToolChanges,
 			refusalFallbacks: sendFallbacks,
 		},
@@ -2523,7 +2510,6 @@ function buildParams(
 		params.thinking = {
 			type: "adaptive",
 			display: options?.thinkingDisplay ?? "summarized",
-			block_binding: { prefix_mismatch_behavior: "drop_block" },
 		};
 		params.output_config = { effort: "high" };
 	} else if (model.reasoning) {
@@ -2575,7 +2561,7 @@ function buildParams(
 		finalAssistantTurnStartsWithToolUse(params.messages)
 	)
 		disableThinkingForRequest(params, model, compat);
-	if (bindsReplayedThinking) bindReplayedThinking(params);
+	if (bindsManagedThinking || bindsReplayedThinking) bindReplayedThinking(params);
 
 	if (options?.metadata) {
 		const userId = options.metadata.user_id;
