@@ -112,6 +112,7 @@ it("keeps mixed pending message roles ordered across two live ticket admissions"
 		)
 		.map((entry) => {
 			if (entry.type === "custom_message") return entry.customType;
+			if (entry.type !== "message") return entry.type;
 			if (entry.message.role === "user") return `user:${getMessageText(entry.message)}`;
 			if (entry.message.role === "toolResult") return `toolResult:${getMessageText(entry.message)}`;
 			return entry.message.role;
@@ -131,7 +132,6 @@ it("keeps mixed pending message roles ordered across two live ticket admissions"
 			if (message.role === "user") return `user:${getMessageText(message)}`;
 			if (message.role === "toolResult") return `toolResult:${getMessageText(message)}`;
 			if (message.role === "assistant") return "assistant";
-			if (message.role === "custom") return `custom:${message.customType}`;
 			return message.role;
 		}),
 	);
