@@ -1,6 +1,8 @@
-import type { Api, Model } from "../types.ts";
+import type { Api, AssistantMessage, Model } from "../types.ts";
+import { appendAssistantMessageDiagnostic } from "./diagnostics.ts";
 
-/** The wire identity a forced tool_choice refusal is remembered under. */
+export const FORCED_TOOL_CHOICE_STREAM_ERROR_DIAGNOSTIC = "forced_tool_choice_stream_error";
+
 export type ForcedToolChoiceTarget = Pick<Model<Api>, "api" | "provider" | "baseUrl" | "id">;
 
 /**
@@ -197,9 +199,51 @@ function refusalKey(target: ForcedToolChoiceTarget): string {
 	return JSON.stringify([target.api, target.provider, target.baseUrl, target.id]);
 }
 
-/** Whether `target` refused a forced tool_choice earlier in this process. */
 export function hasRefusedForcedToolChoice(target: ForcedToolChoiceTarget): boolean {
 	return forcedToolChoiceRefusals.has(refusalKey(target));
+}
+
+export function rememberForcedToolChoiceRefusal(target: ForcedToolChoiceTarget): void {
+	forcedToolChoiceRefusals.add(refusalKey(target));
+}
+
+export function hasForcedToolChoiceStreamError(message: Pick<AssistantMessage, "diagnostics">): boolean {
+	return (
+		message.diagnostics?.some((diagnostic) => diagnostic.type === FORCED_TOOL_CHOICE_STREAM_ERROR_DIAGNOSTIC) === true
+	);
+}
+
+export async function* observeStreamErrors<T>(source: AsyncIterable<T>, onError: () => void): AsyncGenerator<T> {
+	try {
+		yield* source;
+	} catch (error) {
+		onError();
+		throw error;
+	}
+}
+
+export function recordForcedToolChoiceStreamError(
+	output: Pick<AssistantMessage, "stopReason" | "content" | "providerDiagnostic" | "diagnostics">,
+	sentForcedToolChoice: boolean,
+): void {
+	if (!sentForcedToolChoice || output.stopReason !== "error") return;
+	const category = output.providerDiagnostic?.category;
+	if (
+		category === "network" ||
+		category === "auth" ||
+		category === "quota" ||
+		category === "rate_limit" ||
+		category === "context_limit"
+	) {
+		return;
+	}
+	const hasNonToolOutput = output.content.some((block) => block.type === "text" || block.type === "thinking");
+	const hasToolCall = output.content.some((block) => block.type === "toolCall");
+	if (!hasNonToolOutput || hasToolCall) return;
+	appendAssistantMessageDiagnostic(output, {
+		type: FORCED_TOOL_CHOICE_STREAM_ERROR_DIAGNOSTIC,
+		timestamp: Date.now(),
+	});
 }
 
 /** Forgets every remembered refusal; tests isolate their models with it. */
