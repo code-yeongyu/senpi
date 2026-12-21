@@ -4,6 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "./account-management.ts";
 import { restoreColdSeedCalibration } from "./cold-seed-budget.ts";
 import { sdkModelId } from "./context-window.ts";
+import { resetPresetAppendDeprecation } from "./guidance.ts";
 import {
 	BINDING_ENTRY_TYPE,
 	BINDING_MARKER,
@@ -22,6 +23,7 @@ import {
 } from "./session-commit-boundary.ts";
 import {
 	forgetBinding,
+	forgetEndedSession,
 	getBinding,
 	keepBindingThenClose,
 	rememberBinding,
@@ -207,7 +209,10 @@ export function registerSessionRegistry(
 		// only when the reload changed the prompt, tools or options. Closing here re-spawned Claude
 		// Code on every reload, and on a real account re-attached the claude.ai connectors.
 		if (event.reason === "reload") return;
-		closeSession(ctx.sessionManager.getSessionId(), event.reason);
+		const sessionId = ctx.sessionManager.getSessionId();
+		forgetEndedSession(sessionId);
+		resetPresetAppendDeprecation(sessionId);
+		closeSession(sessionId, event.reason);
 	});
 	pi.on("agent_settled", (_event, ctx) => {
 		// A task/delegate child (execution ancestry in its header, not fork provenance) is done once its run
@@ -220,8 +225,10 @@ export function registerSessionRegistry(
 		if (entry.activeTurn === null) rememberResidentBinding(sessionId);
 		releaseSessionWhenIdle(sessionId, "child_settled");
 	});
-	pi.on("session_extensions_removed", async (_event, ctx) => {
+	pi.on("session_extensions_removed", async (event, ctx) => {
 		closeSession(ctx.sessionManager.getSessionId(), "extensions_removed");
 		await invalidateBinding(pi, ctx, "extensions_removed");
+		// A replacement already ended the session in session_shutdown; only the ledger record above outlives it.
+		if (event.reason !== "reload") rememberBindingInvalidation(ctx.sessionManager.getSessionId(), undefined);
 	});
 }
