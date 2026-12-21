@@ -1,6 +1,6 @@
 {
 	"name": "@earendil-works/pi-agent-core",
-	"version": "2026.12.21-7",
+	"version": "2026.12.21-8",
 	"description": "General-purpose agent with transport abstraction, state management, and attachment support",
 	"type": "module",
 	"main": "./dist/index.js",
@@ -46,6 +46,12 @@
 			"types": "./dist/harness/session/testing/index.d.ts",
 			"import": "./dist/harness/session/testing/index.js"
 		},
+		"./harness/compaction/chunks/*": {
+			"types": "./dist/harness/compaction/chunks/*.d.ts",
+			"bun": "./src/harness/compaction/chunks/*.ts",
+			"node": "./src/harness/compaction/chunks/*.js",
+			"import": "./dist/harness/compaction/chunks/*.js"
+		},
 		"./testing/win32-sim": {
 			"types": "./dist/testing/win32-sim.d.ts",
 			"import": "./dist/testing/win32-sim.js"
@@ -76,8 +82,8 @@
 	},
 	"dependencies": {
 		"@earendil-works/chord": "0.99.1",
-		"@earendil-works/pi-ai": "^2026.12.21-7",
-		"@earendil-works/pi-telemetry": "^2026.12.21-7",
+		"@earendil-works/pi-ai": "^2026.12.21-8",
+		"@earendil-works/pi-telemetry": "^2026.12.21-8",
 		"diff": "9.0.0",
 		"ignore": "7.0.18",
 		"typebox": "1.4.10",

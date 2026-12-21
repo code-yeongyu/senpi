@@ -6,6 +6,20 @@ import { pathToFileURL } from "node:url";
 
 // #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
 const faults = {
+	"prepare-child-lifetime": [
+		[
+			"if (parent !== \"joiningChild\" || child !== \"exited\") return",
+			"if (parent !== \"joiningChild\") return",
+			"catchableExitReapsChildFirst",
+			"parentExitsAfterJoin"
+		],
+		[
+			"if (pipeClosed || parent === \"sigkilled\" || parent === \"exitedCatchable\") {",
+			"if (false) {",
+			"noPostDeathWrites",
+			"childArmsLifetimeWatch"
+		]
+	],
 	"eval-binding-lifecycle": [
 		[
 			"  kernelEpoch++\n  resetKernel()\n}\n\nexport function admitCell()",
@@ -163,9 +177,15 @@ const faults = {
 			"call",
 		],
 		[
-			'  } else if (shape === "doneItems" || shape === "doneTaskArray") {\n    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else { namedA = true; carriedA = true; a = "completed"; nextPromote() }',
-			'  } else if (shape === "doneItems" || shape === "doneTaskArray") {\n    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else { namedA = true; carriedA = true; a = "completed"; b = "completed"; nextPromote() }',
+			'  } else if (shape === "doneItems") {\n    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else { namedA = true; carriedA = true; a = "completed"; nextPromote() }',
+			'  } else if (shape === "doneItems") {\n    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else { namedA = true; carriedA = true; a = "completed"; b = "completed"; nextPromote() }',
 			"guessChangesOnlyNamed",
+			"call",
+		],
+		[
+			'  } else if (shape === "doneTaskArray") {',
+			'  } else if (shape === "doneTaskArray") {\n    noted = true',
+			"noteIffGuessed",
 			"call",
 		],
 		[

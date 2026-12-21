@@ -12,6 +12,26 @@
 
 ### Removed
 
+## [2026.12.21-8] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+- Preserve request-local cache boundaries for append-only compaction summaries across provider adapters ([#9268](https://github.com/code-yeongyu/senpi/issues/9268)).
+- `@earendil-works/pi-ai/legacy-provider-ids` subpath export for `legacyProviderIdRejection` and the legacy provider-id tables, so consumers can avoid the package root on synchronous helper paths ([#9353](https://github.com/code-yeongyu/senpi/pull/9353))
+
+### Changed
+
+### Fixed
+
+- Preserve active OpenAI WebSocket streams across routing-hint changes and prevent stale cache releases from evicting newer sockets ([#9297](https://github.com/code-yeongyu/senpi/issues/9297))
+- Exclude schemas carrying Symbol keys, non-enumerable TypeBox metadata (`~refine`/`~codec`), functions, or non-plain objects from the structural validator cache and sort object keys canonically ([#9339](https://github.com/code-yeongyu/senpi/pull/9339))
+- Encode safe primitive TypeBox `~kind`/`~optional`/`~readonly` metadata in `structuralSchemaKey()` so built-in tool schemas hit the structural validator cache while `Type.Refine`/symbol schemas remain isolated ([#9342](https://github.com/code-yeongyu/senpi/pull/9342))
+- Cache validators structurally for TypeBox `~unsafe` tool schemas so eval and legacy MCP tool schemas share one compiled validator across sessions instead of recompiling per session ([#9350](https://github.com/code-yeongyu/senpi/pull/9350))
+
+### Removed
+
 ## [2026.12.21-7] - 2026-12-21
 
 ### Breaking Changes

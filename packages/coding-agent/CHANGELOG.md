@@ -12,6 +12,39 @@
 
 ### Removed
 
+## [2026.12.21-8] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+- Add append-only six-slot compaction with bounded rollups, crash-safe validation and deterministic policy controls ([#9268](https://github.com/code-yeongyu/senpi/issues/9268)).
+
+### Changed
+
+- Shortened the `todo` tool's advertised schema (no required fields, `StringEnum` `op`, `task: string | string[]`), tool description (-46% tokens), and routine model-facing receipts (-51% tokens, keeping `Ask:` at handoff moments and `view`), aligned preset/first-turn wording, and fixed receipt projection to preserve appended hook `<system-reminder>` blocks ([#9367](https://github.com/code-yeongyu/senpi/pull/9367))
+
+### Fixed
+
+- Classic RPC clients can start tools sooner when arguments arrive in many small pieces. Senpi no longer serializes the growing message for every ordinary delta ([#9244](https://github.com/code-yeongyu/senpi/pull/9244)).
+- Cold launches no longer rebuild a large Bun extension's source for every import it contains ([#9253](https://github.com/code-yeongyu/senpi/pull/9253)).
+- Credential account removal preserves concurrent OAuth token refreshes and logins ([#9329](https://github.com/code-yeongyu/senpi/pull/9329))
+- Avoid synchronous spilled-blob re-hydration in RPC `get_state` and compaction event logging, and make `cjkExtraChars()` iterative with an ASCII fast-path ([#9335](https://github.com/code-yeongyu/senpi/pull/9335))
+- Guard `session.agent?.state?.messages` with fallback to `session.messages` in RPC state projection ([#9341](https://github.com/code-yeongyu/senpi/pull/9341))
+- Log rotation now deterministically preserves a fresh rotation lock during stale-lock quarantine and cleans up quarantine tombstones when restoration races a replacement lock ([#9343](https://github.com/code-yeongyu/senpi/pull/9343)).
+- Make CI equivalence and release publication fail closed, including atomic release refs, a pinned-main resync before the release push, and npm provenance that names the release tag's commit ([#9344](https://github.com/code-yeongyu/senpi/pull/9344))
+- Restore strict `session.agent.state.messages` access in RPC state projection and populate `agent.state.messages` in lightweight RPC test mocks ([#9346](https://github.com/code-yeongyu/senpi/pull/9346))
+- Estimate persisted compaction log tokens without synchronously rehydrating spilled resident blobs ([#9347](https://github.com/code-yeongyu/senpi/pull/9347))
+- Bound summarization input pruning without re-serializing message payloads or rescanning history per removed tool group ([#9348](https://github.com/code-yeongyu/senpi/pull/9348))
+- Sum per-message `estimateTokensWithMetrics()` in `_estimateCompactionLogTokens()` so `compaction_decision` logs accurate post-compaction token reduction without disk rehydration ([#9349](https://github.com/code-yeongyu/senpi/pull/9349))
+- CLI `--help` (with or without cached extension flags) and `--version` no longer import the full `@earendil-works/pi-ai` package root, roughly halving help wall time and cutting peak RSS about 40% ([#9353](https://github.com/code-yeongyu/senpi/pull/9353))
+- Eval bindings and tool kernel preludes can no longer shadow Python builtins or the JS `scope` helper; reserved names are rejected at registration ([#9357](https://github.com/code-yeongyu/senpi/pull/9357))
+- `todo` now resolves calls through one pure `read -> interpret -> apply` resolver that repairs unambiguous shapes (including `init` with stray fields from #8631, `start` with redundant `phase`, `done`/`drop`/`rm` with array/`items`/`list` targets, `append` with `task` or existing items, strong unique near-matches, JSON-encoded `op`, and leaked call markup), acts on the current task for bare `done`/`drop`, reports every guess in one short note, and includes a runnable call in every refusal ([#9361](https://github.com/code-yeongyu/senpi/pull/9361))
+- Emit explicit `tokensFallback: "active"` in `session.log` when persisted compaction token estimation falls back to active messages ([#9362](https://github.com/code-yeongyu/senpi/pull/9362))
+- Sample main-thread memory footprint before generating V8/JSC heap snapshots in `writeMemoryReports()` so snapshot buffers do not inflate reported RSS/external figures ([#9364](https://github.com/code-yeongyu/senpi/pull/9364))
+
+### Removed
+
 ## [2026.12.21-7] - 2026-12-21
 
 ### Breaking Changes

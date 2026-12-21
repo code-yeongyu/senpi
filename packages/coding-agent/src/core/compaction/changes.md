@@ -1,3 +1,58 @@
+## 2026-12-21 - Cache wire token estimates structurally and prune old tool groups in one pass (senpi#9336)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/overflow-retry.ts`: validate the per-message wire-token cache against a structural snapshot of the provider-visible fields instead of the JSON-text digest, count CJK over that snapshot while skipping base64 image `data`, compute the base estimate through the transient path so `estimateTokens` does not serialize the message for its cache key, and remove old tool groups and last-turn tool steps in a single linear pass over the history.
+
+### Why
+
+- The summarization budget prune blocked the event loop for ~938 ms synchronously on a large session because every pass re-serialized all messages (including ~49 MB of base64 image payloads) to JSON for cache validation and the CJK scan, and each removed pair rescanned and filtered the whole history (O(N^2)).
+
+### Why an extension could not handle it
+
+- `pruneOldMessagesToBudget`, `boundSummarizationInput`, and the wire-token estimator are core compaction mechanics in `packages/coding-agent/src/core/compaction/`.
+
+### Expected merge conflict zones
+
+- LOW: `estimateWireTokens`, `pruneOldMessagesToBudget`, and `pruneSummarizationInputToBudget` in `overflow-retry.ts`.
+
+## 2026-12-21 - Make cjkExtraChars iterative with ASCII fast-path (senpi#9335)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/overflow-retry.ts`: replace `CJK_RUN_RE.matchAll()` in `cjkExtraChars()` with an iterative `charCodeAt` scan skipping ASCII characters in one comparison.
+
+### Why
+
+- Eliminates Unicode regex overhead over large ASCII/base64 payloads and prevents V8 regex stack overflows on 10 MB+ strings during compaction pruning.
+
+### Why an extension could not handle it
+
+- `cjkExtraChars()` is part of core compaction overflow pruning.
+
+### Expected merge conflict zones
+
+- LOW: `cjkExtraChars()` in `overflow-retry.ts`.
+
+## 2026-12-21 - Add append-only structured compaction chunks (senpi#9268)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/`: added append-only chunk generation, validation retry, rollups and cap enforcement.
+- `packages/coding-agent/tsconfig.build.json`: resolves the shared chunk declarations emitted by `packages/agent`.
+
+### Why
+
+- Keep earlier chunks byte-stable across compaction cycles.
+
+### Why an extension could not handle it
+
+- Core owns compaction mechanics and must enforce persistence invariants before policy extensions run.
+
+### Expected merge conflict zones
+
+- MEDIUM: `compaction.ts`, `compaction-execution.ts` and compaction settings.
+
 ## 2026-12-21 - Share single estimateTokens implementation with ResidentStringMetrics resolver (senpi#9312)
 
 ### What changed

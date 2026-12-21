@@ -1,3 +1,57 @@
+## 2026-12-21 - Cache validators for TypeBox Unsafe tool schemas across sessions (senpi#9350)
+
+### What changed
+
+- `packages/ai/src/utils/validation.ts`: `structuralSchemaKey()` now accepts the declarative `~unsafe` metadata marker when its value is `null` (matching `TypeBox.IsUnsafe`) and encodes it into the canonical key; `~refine`, `~codec`, `Transform`, non-null `~unsafe` values and unknown symbols/non-enumerable keys remain excluded.
+
+### Why
+
+- `Type.Unsafe()` adds non-enumerable `~unsafe: null` to otherwise ordinary schemas (the codemode `eval` schema clone and legacy MCP tool schemas). Rejecting that marker forced the validator cache to object identity, so every session compiled a fresh TypeBox validator and its `check_0` code/functions instead of sharing one; the structural cache now returns one validator per schema shape across sessions.
+
+### Why an extension could not handle it
+
+- Tool argument validation and the structural validator cache live in `@earendil-works/pi-ai` core.
+
+### Expected merge conflict zones
+
+- LOW: `SAFE_TYPEBOX_META_KEYS` and `structuralSchemaKey()` in `packages/ai/src/utils/validation.ts`.
+
+## 2026-12-21 - Encode safe TypeBox structural metadata in validator cache key (senpi#9342)
+
+### What changed
+
+- `packages/ai/src/utils/validation.ts`: allowlist and encode primitive declarative TypeBox metadata (`~kind`, `~optional`, `~readonly` and symbol equivalents) into `structuralSchemaKey()` while still excluding `~refine`, `~codec`, `Transform`, functions, and unknown symbols/non-enumerable keys.
+
+### Why
+
+- Restores structural validator cache hits for built-in TypeBox v1 tool schemas (`read`, `bash`, `edit`, `write`) whose nodes carry non-enumerable `~kind`/`~optional` properties while keeping `Type.Refine` and custom-symbol schemas collision-free.
+
+### Why an extension could not handle it
+
+- Tool argument validation lives in `@earendil-works/pi-ai` core.
+
+### Expected merge conflict zones
+
+- LOW: `structuralSchemaKey()` in `packages/ai/src/utils/validation.ts`.
+
+## 2026-12-21 - Harden structural TypeBox validator cache key against symbols, non-enumerable metadata, and key order (senpi#9339)
+
+### What changed
+
+- `packages/ai/src/utils/validation.ts`: replace plain `JSON.stringify` in `structuralSchemaKey()` with a recursive key-sorted encoder that returns `undefined` (falling back to `WeakMap` object identity) for any schema containing symbols, non-enumerable properties, `~`-prefixed TypeBox metadata (`~refine`, `~codec`), functions, non-plain objects, or cycles.
+
+### Why
+
+- `JSON.stringify` silently drops Symbol keys, non-enumerable properties (such as TypeBox v1 `~refine`), and functions, allowing two schemas with identical JSON output but different validation rules to collide in the structural cache.
+
+### Why an extension could not handle it
+
+- Tool argument validation lives in `@earendil-works/pi-ai` core.
+
+### Expected merge conflict zones
+
+- LOW: `structuralSchemaKey()` in `packages/ai/src/utils/validation.ts`.
+
 ## 2026-12-21 - Deduplicate compiled TypeBox tool validators across sessions (senpi#9332)
 
 ### What changed

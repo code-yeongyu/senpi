@@ -1,3 +1,23 @@
+## 2026-12-21 - Add append-only structured compaction chunks (senpi#9268)
+
+### What changed
+
+- `packages/agent/src/harness/compaction/`: added the six-slot append-only chunk path and structured log persistence.
+- `packages/agent/src/index.ts`: exports the append-only compaction harness contracts and structured chunk helpers.
+- `packages/agent/package.json`: exports the shared append-only chunk core, schema and log modules.
+
+### Why
+
+- Keep harness summaries append-only and independently verifiable.
+
+### Why an extension could not handle it
+
+- The harness owns its compaction state and storage boundary.
+
+### Expected merge conflict zones
+
+- MEDIUM: harness compaction preparation and summary generation.
+
 ## 2026-12-20 - Accept native completion after confirmed delivery (#9080)
 
 ### What changed

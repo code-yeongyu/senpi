@@ -8770,6 +8770,14 @@
 			],
 			"reason": "Four regression tests for #9351 proving lifecycle.kernel invalidation across per-language resets, closed sessions, interpreter respawn, and idle-park kernel replacement.",
 			"changes": []
+		},
+		"senpi#9317": {
+			"additions": [
+				"legacyContracts/test/idle-parking-kernel.test.ts/IdleParkingKernel returns a rejected promise and parks after a synchronous current-kernel throw",
+				"legacyContracts/test/idle-parking-kernel.test.ts/IdleParkingKernel settles a waiting cell when the replacement kernel throws synchronously"
+			],
+			"reason": "senpi#9317 (Fixes #9291): IdleParkingKernel catches synchronous kernel throws through the promise boundary so in-flight accounting parks and queued waiting cells settle. Two deterministic contracts cover a synchronous current-kernel throw and a synchronous replacement-kernel throw. No prompt, schema or import changes.",
+			"changes": []
 		}
 	}
 }

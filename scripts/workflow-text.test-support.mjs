@@ -37,7 +37,7 @@ export function jobExpression(job, key) {
 	return match[1];
 }
 
-const TOKEN = /\s*(\(|\)|&&|\|\||==|!=|!|'(?:[^']|'')*'|-?\d+(?:\.\d+)?|[A-Za-z_][\w.-]*\(\)|[A-Za-z_][\w.-]*)/y;
+const TOKEN = /\s*(\(|\)|,|&&|\|\||==|!=|!|'(?:[^']|'')*'|-?\d+(?:\.\d+)?|[A-Za-z_][\w.-]*\(\)|[A-Za-z_][\w.-]*\(|[A-Za-z_][\w.-]*)/y;
 
 function tokenize(source) {
 	const tokens = [];
@@ -65,7 +65,7 @@ function looseEqual(left, right) {
 
 /**
  * Evaluate a GitHub Actions expression over `context` (`{inputs, needs, ...}`); a missing property reads as null.
- * Supports what job conditions use: `&&`, `||`, `!`, `==`, `!=`, parentheses, literals, `always()`.
+ * Supports what job conditions use: `&&`, `||`, `!`, `==`, `!=`, parentheses, literals, `always()`, `format()`.
  */
 export function evaluateExpression(source, context) {
 	const tokens = tokenize(source);
@@ -81,6 +81,17 @@ export function evaluateExpression(source, context) {
 		}
 		if (token === "always()") return true;
 		if (token.endsWith("()")) throw new Error(`unsupported function ${token}`);
+		if (token.endsWith("(")) {
+			if (token !== "format(") throw new Error(`unsupported function ${token})`);
+			const args = [or()];
+			while (peek() === ",") {
+				take();
+				args.push(or());
+			}
+			if (take() !== ")") throw new Error(`unbalanced parentheses in ${source}`);
+			const [template, ...values] = args;
+			return String(template).replace(/\{(\d+)\}/g, (_match, index) => String(values[Number(index)] ?? ""));
+		}
 		if (token.startsWith("'")) return token.slice(1, -1).replaceAll("''", "'");
 		if (/^-?\d/.test(token)) return Number(token);
 		if (token === "true" || token === "false") return token === "true";

@@ -52,8 +52,9 @@ test("only a live stamp on main receives the push token, and only after the chec
 	assert.equal(push.env.TAG, "${{ needs.stamp.outputs.tag }}");
 	assert.equal(fetch.env.BUNDLE_SHA256, "${{ needs.stamp.outputs.bundle_sha256 }}");
 	assert.equal((source.match(/secrets\.UPSTREAM_AUTOMATION_TOKEN(?! != '')/g) ?? []).length, 1);
+	const refusalName = (job) => (job === stamp ? "Refuse a live release from any ref but main" : "Refuse a live publish from any ref but its release tag");
 	for (const job of [stamp, pack, release]) {
-		const refusal = step(job, "Refuse a live release from any ref but main");
+		const refusal = step(job, refusalName(job));
 		assert.ok(job.steps.indexOf(refusal) < job.steps.indexOf(step(job, "Checkout")));
 		assert.match(refusal.run, /exit 1/);
 		assert.equal(step(job, "Checkout").with["persist-credentials"], false);
@@ -64,7 +65,7 @@ test("only a live stamp on main receives the push token, and only after the chec
 				for (const sha of ["", "a".repeat(40)]) {
 					const context = {
 						github: { ref },
-						inputs: { dry_run: dryRun, "publish-only": publishOnly, sha, force_tests: true },
+						inputs: { dry_run: dryRun, "publish-only": publishOnly, sha, force_tests: true, version: "2026.11.13" },
 						secrets: { UPSTREAM_AUTOMATION_TOKEN: marker },
 					};
 					const runs = (candidate) => isTruthy(evaluateExpression(candidate.if, context));
@@ -84,10 +85,13 @@ test("only a live stamp on main receives the push token, and only after the chec
 						}
 					}
 					const job = publishOnly ? release : stamp;
-					const refused = ref !== main && (!dryRun || publishOnly);
-					assert.equal(runs(step(job, "Refuse a live release from any ref but main")), refused);
+					// senpi#9326: a publish-only run publishes live only from its release tag, so npm provenance attests the
+					// tag commit; a publish-only dry run may also run on main. The stamp still runs live only from main.
+					const releaseTag = "refs/tags/v2026.11.13";
+					const refused = publishOnly ? ref !== releaseTag && (!dryRun || ref !== main) : ref !== main && !dryRun;
+					assert.equal(runs(step(job, refusalName(job))), refused);
 					assert.equal(runs(prepare), !publishOnly && (ref === main || dryRun));
-					assert.equal(runs(publish), publishOnly && (ref === main || dryRun));
+					assert.equal(runs(publish), publishOnly && (ref === releaseTag || dryRun));
 					assert.equal(runs(bundle), !publishOnly && !dryRun && ref === main);
 					assert.equal(pushes, !publishOnly && !dryRun && ref === main);
 					if (!publishOnly) {
@@ -177,7 +181,7 @@ for (const hotfix of [false, true]) {
 		const run = (overrides) => spawnSync("bash", ["-ex", "-c", push.run], {
 			cwd: pushing,
 			encoding: "utf8",
-			env: { ...env, GH_TOKEN: marker, BRANCH: outputs.branch, TAG: outputs.tag, GIT_TRACE: "1", ...overrides },
+			env: { ...env, GH_TOKEN: marker, PINNED_SHA: "", BRANCH: outputs.branch, TAG: outputs.tag, GIT_TRACE: "1", ...overrides },
 		});
 		for (const overrides of [{ GH_TOKEN: "" }, { HOTFIX: String(!hotfix) }, { VERSION: "2026.12.14" }]) {
 			assert.notEqual(run(overrides).status, 0);

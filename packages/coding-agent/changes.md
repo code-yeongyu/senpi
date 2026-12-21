@@ -1,3 +1,21 @@
+## 2026-12-21 - Resolve shared append-only compaction chunks in builds (senpi#9268)
+
+### What changed
+
+- `packages/coding-agent/tsconfig.build.json`: resolves the shared chunk declarations emitted by `packages/agent`.
+
+### Why
+
+- Production builds must typecheck against the same chunk core used by runtime and tla-ts.
+
+### Why an extension could not handle it
+
+- Build-time TypeScript configuration is repository-owned.
+
+### Expected merge conflict zones
+
+- LOW: coding-agent build path mappings.
+
 ## 2026-12-20 - TypeScript 7.1 toolchain refresh (senpi#9189)
 
 ### What changed

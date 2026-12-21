@@ -1,3 +1,22 @@
+## 2026-12-21 - Export the legacy provider-id helpers as a leaf subpath (senpi#9150)
+
+### What changed
+
+- `packages/ai/package.json`: add the `./legacy-provider-ids` subpath export pointing at `dist/legacy-provider-ids.js` with declaration `dist/legacy-provider-ids.d.ts`, so `legacyProviderIdRejection` can be imported without evaluating the package root.
+- `scripts/check-entry-graphs.mjs`: add a `maxFiles: 1` budget for the `packages/ai` export `./legacy-provider-ids` so the leaf stays import-free.
+
+### Why
+
+- The CLI help fast path imported `legacyProviderIdRejection` from the package root; the new subpath keeps the same implementation at a 1-file leaf and makes the narrow edge part of the public export contract.
+
+### Why an extension could not handle it
+
+- Package subpath exports are part of `@earendil-works/pi-ai`'s manifest and its entry-graph budget, which lives in the workspace check script.
+
+### Expected merge conflict zones
+
+- LOW: `exports` in `packages/ai/package.json` and the `packages/ai` budget entry in `scripts/check-entry-graphs.mjs`.
+
 ## 2026-12-19 - Align ai pins with Bun 1.5 (senpi#9020)
 
 ### What changed

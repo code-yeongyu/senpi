@@ -1,3 +1,21 @@
+## 2026-12-21 - Export shared append-only compaction chunk contracts (senpi#9268)
+
+### What changed
+
+- `packages/agent/package.json`: exports the shared append-only chunk core, schema and log modules.
+
+### Why
+
+- `packages/coding-agent` and tla-ts specs must consume one physically shared chunk implementation.
+
+### Why an extension could not handle it
+
+- Package export maps are part of the core package boundary.
+
+### Expected merge conflict zones
+
+- LOW: package export map.
+
 ## 2026-12-20 - TypeScript 7.1 toolchain refresh (senpi#9189)
 
 ### What changed

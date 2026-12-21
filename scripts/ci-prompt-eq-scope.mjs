@@ -1,17 +1,22 @@
 #!/usr/bin/env node
 
-// Picks the fused-equivalence (EQ) cases a pull request must run because it changes prompt text their goldens capture
-// (senpi#8311). A pull request runs the light checks only (ci.yml platform-scope `heavy`), so a prompt wording change
-// with no golden re-record merged green and turned main red: 12756ec45b reworded the GPT eval-routing sentence E27
-// records. The fused-equivalence job runs the selected cases on such a pull request, and the `Check and test` fan-in
-// refuses a skipped EQ run once cases were selected (ci-platform-scope.mjs `verifyNeeds`).
+// Decides whether a pull request runs the fused-equivalence (EQ) job, and which other suites its diff reaches. A pull
+// request runs the light checks only (ci.yml platform-scope `heavy`), so EQ runs on it only when this script selects
+// it, and the `Check and test` fan-in refuses a skipped EQ run once it was selected (ci-platform-scope.mjs
+// `verifyNeeds`).
+//
+// The selection is a deny-list (senpi#9326): EQ runs every case unless every changed path is one a rule below proves
+// cannot change an EQ observation. The earlier allow-list named the prompt-text sources (senpi#8311, senpi#9283) and
+// so selected nothing for session, RPC and work-custody code, whose behaviour the goldens record just as closely
+// (O6 event stream, O7 transcript): #9311 dropped `payload` from consumed custody records, merged with EQ skipped, and
+// main then failed E08, E16 and E20. A path no rule covers runs EQ, so a new source, package or file kind fails closed.
 //
 //   git diff --no-renames --name-only <base> <head> | node scripts/ci-prompt-eq-scope.mjs select
 //
-// writes `cases=` (nothing selected), `cases=*` (every case) or `cases=E27` to GITHUB_OUTPUT, and beside it
-// `coding_agent=true` when the pull request changes a path under packages/coding-agent: such a pull request runs the
-// coding-agent shards and the workspace tests on its own CI instead of leaving them to the main run (senpi#9070, where
-// a new get_protocol_info capability merged green with its list test unchanged and turned main red).
+// writes `cases=` (EQ skipped) or `cases=*` (every case) to GITHUB_OUTPUT, and beside it `coding_agent=true` when the
+// pull request changes a path under packages/coding-agent: such a pull request runs the coding-agent shards and the
+// workspace tests on its own CI instead of leaving them to the main run (senpi#9070, where a new get_protocol_info
+// capability merged green with its list test unchanged and turned main red).
 
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -19,58 +24,41 @@ import { pathToFileURL } from "node:url";
 /** Every recorded case: fused-equivalence-qa.mjs runs them all when `--cases` is absent. */
 export const ALL_EQ_CASES = "*";
 
-/** Prompt sources by repo-relative path prefix, each with the EQ cases whose goldens capture its text. */
-export const PROMPT_EQ_SOURCES = [
-	// Model presets, the GPT eval routing among them, reach only a case whose model a preset matches: E27 runs
-	// gpt-5.5 through the gitlab-duo example; every other case runs a model no preset claims.
-	{ prefix: "packages/coding-agent/src/core/extensions/builtin/prompt-preset/", cases: ["E27"] },
-	// The system prompt builders and the eval tool guidelines reach every request body.
-	{ prefix: "packages/coding-agent/src/core/system-prompt.ts", cases: ALL_EQ_CASES },
-	{ prefix: "packages/coding-agent/src/core/dynamic-prompt/", cases: ALL_EQ_CASES },
-	{ prefix: "packages/senpi-codemode/src/prompt/", cases: ALL_EQ_CASES },
-	// Built-in tools: each one's description, parameter schema and prompt guidelines sit in the request body's tool list,
-	// which every golden captures (read-core.ts holds read's description and guidelines, bash-schema.ts bash's).
-	{ prefix: "packages/coding-agent/src/core/tools/", cases: ALL_EQ_CASES },
-	{ prefix: "packages/senpi-codemode/src/tool/", cases: ALL_EQ_CASES },
-	{ prefix: "packages/coding-agent/src/core/extensions/builtin/ask-user/", cases: ALL_EQ_CASES },
-	{ prefix: "packages/coding-agent/src/core/extensions/builtin/goal/", cases: ALL_EQ_CASES },
-	{ prefix: "packages/coding-agent/src/core/extensions/builtin/mcp/", cases: ALL_EQ_CASES },
-	{ prefix: "packages/coding-agent/src/core/extensions/builtin/terminal/tools/", cases: ALL_EQ_CASES },
-	{ prefix: "packages/coding-agent/src/core/extensions/builtin/todotools/", cases: ALL_EQ_CASES },
-	{ prefix: "packages/coding-agent/src/core/extensions/builtin/tool-search/", cases: ALL_EQ_CASES },
-	{ prefix: "packages/coding-agent/src/core/extensions/builtin/webfetch/", cases: ALL_EQ_CASES },
-	{ prefix: "packages/coding-agent/src/core/extensions/builtin/websearch/", cases: ALL_EQ_CASES },
-];
+/**
+ * Workspace packages outside the runtime dependency closure of packages/coding-agent, the CLI every EQ case runs; the
+ * EQ harness imports none of them either (ci-prompt-eq-scope.test.mjs derives the closure from the package manifests).
+ */
+export const EQ_UNREACHED_PACKAGES = ["packages/evals/", "packages/server/", "packages/session-backends/"];
+
+/** The EQ harness, its cases, fixtures and goldens: every path under it reaches EQ, test-shaped names included. */
+const EQ_HARNESS_PREFIX = ".agents/";
+
+const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+const PACKAGE_TEST_DIR = /^packages\/(?:[^/]+\/)+tests?\//;
+/** Context files a session loads into its system prompt; never skipped wherever they sit. */
+const CONTEXT_FILE = /(?:^|\/)(?:AGENTS|CLAUDE)\.md$/;
 
 /**
- * Bundled skills: every system prompt lists each one with its SKILL.md frontmatter name and description, so every
- * golden captures them (senpi#9283, where a reworded bun skill description merged with no EQ run and failed 24 of 26
- * cases on main). The rest of a skill's files reach no prompt.
+ * Why a changed path cannot change an EQ observation, or null when it may.
+ * @param {string} path  repo-relative path a pull request changes
+ * @returns {string|null}
  */
-export const PROMPT_EQ_SKILL_FILES = [
-	"packages/coding-agent/src/core/extensions/builtin/imagegen/skill/SKILL.md",
-	"packages/senpi-codemode/src/skill/bun/SKILL.md",
-];
-
-const PROMPT_SOURCE_FILE = /\.(?:ts|mts|js|mjs)$/;
-const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]s$/;
+export function eqSkipReason(path) {
+	if (path.startsWith(EQ_HARNESS_PREFIX)) return null;
+	if (path.startsWith("changes/") || /(?:^|\/)changes\.md$/.test(path)) return "change record";
+	if (!path.includes("/") && path.endsWith(".md") && !CONTEXT_FILE.test(path)) return "repository document";
+	if (path.startsWith("docs/") || path.startsWith("specs/")) return "repository document";
+	if (TEST_FILE.test(path) || PACKAGE_TEST_DIR.test(path)) return "test";
+	if (EQ_UNREACHED_PACKAGES.some((prefix) => path.startsWith(prefix))) return "package EQ does not load";
+	return null;
+}
 
 /**
  * @param {readonly string[]} paths  repo-relative paths a pull request changes
- * @returns {string}  "" for no case, "*" for every case, else a sorted comma-separated case list
+ * @returns {string}  "" when no path can change an EQ observation, else "*" (every case)
  */
-export function selectPromptEqCases(paths) {
-	const selected = new Set();
-	for (const path of paths) {
-		if (PROMPT_EQ_SKILL_FILES.includes(path)) return ALL_EQ_CASES;
-		if (!PROMPT_SOURCE_FILE.test(path) || TEST_FILE.test(path)) continue;
-		for (const { prefix, cases } of PROMPT_EQ_SOURCES) {
-			if (!path.startsWith(prefix)) continue;
-			if (cases === ALL_EQ_CASES) return ALL_EQ_CASES;
-			for (const id of cases) selected.add(id);
-		}
-	}
-	return [...selected].sort().join(",");
+export function selectEqCases(paths) {
+	return paths.every((path) => eqSkipReason(path) !== null) ? "" : ALL_EQ_CASES;
 }
 
 /** The coding-agent package: a pull request that changes anything under it runs the coding-agent shards (senpi#9070). */
@@ -91,8 +79,9 @@ function main(argv) {
 	const input = readFileSync(0, "utf8");
 	const paths = input.split(input.includes("\0") ? "\0" : "\n").filter(Boolean);
 	const fullCi = paths.some((path) => path.startsWith(".github/workflows/") || /^scripts\/ci-[^/]*-scope\.mjs$/.test(path));
-	const cases = selectPromptEqCases(paths);
-	console.log(`prompt EQ cases: ${cases === "" ? "none" : cases} (${paths.length} changed paths)`);
+	const cases = selectEqCases(paths);
+	const reaching = paths.find((path) => eqSkipReason(path) === null);
+	console.log(`EQ cases: ${cases === "" ? "none" : `${cases} (first path that reaches EQ: ${reaching})`} (${paths.length} changed paths)`);
 	const codingAgent = touchesCodingAgent(paths);
 	console.log(`diff scope: full_ci=${fullCi} coding_agent=${codingAgent}`);
 	if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `cases=${cases}\ncoding_agent=${codingAgent}\nfull_ci=${fullCi}\n`);

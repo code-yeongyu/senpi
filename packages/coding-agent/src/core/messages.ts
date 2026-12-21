@@ -256,6 +256,7 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 										: `\n\n${replyLanguageNote({ language: m.userLanguage, requested: m.userLanguageRequested === true })}`),
 							},
 						],
+						...(isAppendOnlyChunkLog(m.details) ? { promptCacheBreakpoint: true as const } : {}),
 						timestamp: m.timestamp,
 					});
 				case "configurationUpdate":
@@ -288,6 +289,16 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 	return foldEnvironmentContextIntoNextUserMessage(
 		appendToolResultUserWords(dropFailedAssistantTurns(omitProviderRejectedImages(converted))),
 		environmentMessages,
+	);
+}
+
+function isAppendOnlyChunkLog(details: unknown): boolean {
+	if (!details || typeof details !== "object") return false;
+	const chunkLog = (details as { chunkLog?: unknown }).chunkLog;
+	return (
+		typeof chunkLog === "object" &&
+		chunkLog !== null &&
+		(chunkLog as { schema?: unknown }).schema === "senpi.compaction.chunk-log.v1"
 	);
 }
 

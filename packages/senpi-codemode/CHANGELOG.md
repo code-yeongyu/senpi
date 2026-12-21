@@ -12,6 +12,25 @@
 
 ### Removed
 
+## [2026.12.21-8] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+- An `eval` run that omits `language` and whose code fits both js and py now runs in the only language the session has run so far, instead of being refused ([#9340](https://github.com/code-yeongyu/senpi/pull/9340))
+
+### Changed
+
+### Fixed
+
+- Python kernel stdout frame parsing now scans each incoming character once instead of rescanning the accumulated buffer ([#9318](https://github.com/code-yeongyu/senpi/pull/9318))
+- An `eval` run call that carries an empty `cell_id` now runs instead of failing argument validation; `peek` and `stop` still require a non-empty `cell_id` ([#9334](https://github.com/code-yeongyu/senpi/pull/9334))
+- The result of an `eval` run whose language was inferred now leads with a line naming the language that ran; the line was lost between validation and execution ([#9340](https://github.com/code-yeongyu/senpi/pull/9340))
+- Eval bindings now see `scope.lifecycle.kernel` abort and a fresh signal issue whenever a language's kernel is reset or implicitly replaced (crash/exit, idle-park wake, JS worker recovery) ([#9358](https://github.com/code-yeongyu/senpi/pull/9358))
+
+### Removed
+
 ## [2026.12.21-7] - 2026-12-21
 
 ### Breaking Changes

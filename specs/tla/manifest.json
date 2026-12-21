@@ -390,6 +390,26 @@
       "description": "Eval binding lifecycle.kernel rotates on explicit reset and every implicit kernel replacement before cells dispatch"
     },
     {
+      "id": "codemode-idle-park-closed",
+      "spec": "specs/tla/codemode-idle-park-closed.tla.ts",
+      "watch": [
+        "packages/senpi-codemode/src/kernels/shared/subprocess-kernel.ts",
+        "packages/senpi-codemode/src/extension/idle-parking-kernel.ts",
+        "packages/senpi-codemode/test/idle-parking-kernel.test.ts",
+        "packages/senpi-codemode/test/kernels/rb/subprocess-kernel.test.ts"
+      ],
+      "description": "Closed kernel runs reject asynchronously so in-flight accounting, idle parking, and waiting cells settle"
+    },
+    {
+      "id": "prepare-child-lifetime",
+      "spec": "specs/tla/prepare-child-lifetime.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/runtime-snapshot/prepare-child.ts",
+        "packages/coding-agent/src/cli.ts"
+      ],
+      "description": "Parent launch and prepare-child lifetime binding across catchable signals and uncatchable parent SIGKILL (#9254)"
+    },
+    {
       "id": "startup-prepare-lifecycle",
       "spec": "specs/tla/startup-prepare-lifecycle.tla.ts",
       "watch": [

@@ -1,3 +1,67 @@
+## 2026-12-21 - Entry-graph budgets cover the new pi-ai leaf subpath (senpi#9150)
+
+### What changed
+
+- `scripts/check-entry-graphs.mjs`: add the `packages/ai` `./legacy-provider-ids` budget (`maxFiles: 1`) beside the existing `./models` and `./utils/*` budgets.
+
+### Why
+
+- The new public subpath must fail the entry-graph check if a future edit makes it reach the root index or provider/API graph again.
+
+### Why an extension could not handle it
+
+- Entry-point budgets are enforced by the repository's workspace check script, not by extensions.
+
+### Expected merge conflict zones
+
+- LOW: the `BUDGETS["packages/ai"]` object in `scripts/check-entry-graphs.mjs`.
+
+## 2026-12-21 - Make CI equivalence and release publication fail closed (senpi#9344)
+
+### What changed
+
+- `scripts/ci-prompt-eq-scope.mjs`: select fused equivalence by deny-list, running all EQ cases unless every changed path is proven unable to affect an observation.
+- `scripts/release-resync.mjs`: rerun `syncPinnedReleaseIntoMain` in the push-release job right after it fetches main, so main advancing between the stamp and the push is merged in instead of rejecting the push.
+- `.github/workflows/publish-npm.yml`: push-release fetches main, resyncs and pushes main and the tag with one `git push --atomic` (one retry); publish-only publishes live only on `refs/tags/v<version>`; the readback checks every package's provenance `gitCommit` against the tag commit.
+- `.github/workflows/build-binaries.yml`: dispatch publish-only with `--ref` set to the release tag.
+- `scripts/release-ref-guard.mjs`: `assertLiveRunOnMain` takes the one ref a live run may use (main by default).
+- `scripts/publish-tarballs.mjs`: a live npm publish runs only on its release tag ref.
+- `scripts/verify-npm-publish.mjs`: fail when a published version's SLSA provenance names a commit other than the release tag's.
+- `.github/workflows/auto-revert.yml`: also act on failed checkpoint-dispatched main CI runs.
+
+### Why
+
+- Session, RPC and work-custody changes were outside the prompt-only allow-list, allowing a PR to merge with EQ skipped before main failed.
+- A release could fail after main advanced between stamping and pushing (v2026.12.21-7), and a separate branch/tag push could leave partial release refs.
+- publish-only ran on main, so npm provenance attested main's head instead of the tagged commit (v2026.12.21-6 and -7).
+- Failed checkpoint-dispatched main CI did not trigger auto-revert because the workflow only accepted push events.
+
+### Why an extension could not handle it
+
+- These are repository CI, release, and publication workflow contracts.
+
+### Expected merge conflict zones
+
+- LOW: `scripts/ci-prompt-eq-scope.mjs`, `scripts/verify-npm-publish.mjs`, and the publish-npm.yml publish-only ref guards and push-release step.
+
+## 2026-12-20 - Check import edit cursor mutations (senpi#9247)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs` checks that the extension import model rejects swapped source and replacement widths.
+
+### Why
+
+- A length-changing replacement must not shift the source cursor or misplace the next output span.
+
+### Why an extension could not handle it
+
+- The repository mutation runner owns the finite model checks.
+
+### Expected merge conflict zones
+
+- LOW: the shared mutation registry. Retain both cursor cases alongside new entries.
+
 ## 2026-12-21 - Register long-session compaction/retry/RPC TLA-ts mutation checks (senpi#9320)
 
 ### What changed

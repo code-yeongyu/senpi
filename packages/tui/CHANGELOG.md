@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2026.12.21-8] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Cut `Intl.Segmenter`, rope-concatenation, and rescan overhead in `visibleWidth` and `wrapTextWithAnsi` (4.1x faster 5,000-line wrap, 5.4x faster 50-line slice, lower peak RSS) while preserving exact ASCII, CJK, emoji, SGR, and OSC-8 output ([#9363](https://github.com/code-yeongyu/senpi/pull/9363))
+
+### Fixed
+
+### Removed
+
 ## [2026.12.21-7] - 2026-12-21
 
 ### Breaking Changes

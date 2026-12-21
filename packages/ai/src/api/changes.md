@@ -1,3 +1,40 @@
+## 2026-12-21 - Preserve active OpenAI WebSocket cache entries across concurrent routing and release races (senpi#9297)
+
+### What changed
+
+- packages/ai/src/api/openai-codex-responses.ts: guard WebSocket cache eviction with exact entry identity and keep busy sockets alive across routing-hint changes.
+- packages/ai/src/api/openai-responses.ts: guard WebSocket cache eviction with exact entry identity and register symmetric session cleanup.
+
+### Why
+
+- A concurrent request or stale timer could close or remove a newer live socket, interrupting an active stream or discarding the cache entry needed by the newer request.
+
+### Why an extension could not handle it
+
+- The race occurs inside the built-in provider WebSocket cache lifecycle before extension consumers receive stream events.
+
+### Expected merge conflict zones
+
+- LOW: OpenAI Responses WebSocket cache lifecycle and its focused regression tests.
+
+## 2026-12-21 - Preserve append-only cache boundaries in provider adapters (senpi#9268)
+
+### What changed
+
+- `packages/ai/src/api/anthropic-messages.ts` and `packages/ai/src/api/pi-messages.ts`: preserve request-local cache-breakpoint metadata for sealed append-only summaries while stripping unsupported hints from pi wire messages.
+
+### Why
+
+- Provider adapters must keep the immutable summary prefix cacheable without leaking internal metadata to providers that do not support it.
+
+### Why an extension could not handle it
+
+- Cache breakpoint serialization is implemented at the provider adapter boundary.
+
+### Expected merge conflict zones
+
+- LOW: request message mapping and cache-control metadata in the Anthropic and pi adapters.
+
 ## 2026-12-21 - Stream tool-call arguments incrementally across providers (senpi#9314)
 
 ### What changed

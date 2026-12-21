@@ -1,3 +1,171 @@
+## 2026-12-21 - Sample main-thread memory before generating heap snapshot (senpi#9364)
+
+### What changed
+
+- `packages/coding-agent/src/core/memory-report/memory-report-build.ts`: export `readMainThreadMemory()` and accept optional pre-sampled `main` on `MemoryReportShared`.
+- `packages/coding-agent/src/core/memory-report/memory-report-write.ts`: sample `readMainThreadMemory()` once before `writeSnapshot()` so V8/JSC snapshot buffers do not inflate `main.footprint` or `main.external`.
+
+### Why
+
+- Eliminates 55–164 MiB of self-observer footprint noise whenever `SENPI_MEMORY_REPORT_SNAPSHOT` is enabled during soak runs or production diagnostics (#9359).
+
+### Why an extension could not handle it
+
+- `writeMemoryReports()` and `buildMemoryReport()` are core memory-report internals.
+
+### Expected merge conflict zones
+
+- LOW: `memory-report-build.ts`, `memory-report-write.ts`.
+
+## 2026-12-21 - Emit explicit tokensFallback indicator when persisted compaction log falls back to active messages (senpi#9362)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: return `{ messages, fallbackToActive }` from `_persistedContextEstimateMessages()` and log `tokensFallback: "active"` on `compaction_start` / `compaction_decision` when a paged persisted entry is missing from runtime messages.
+- `packages/coding-agent/src/core/session-log.ts`: allowlist `tokensFallback` in `ALLOWED_DATA_KEY`.
+
+### Why
+
+- Makes the missing-runtime-entry fallback observable in `logs/session.log` instead of silently substituting active messages during persisted compaction logging.
+
+### Why an extension could not handle it
+
+- `_logSessionEvent()` and `session-log.ts`'s field allowlist are core `AgentSession` internals.
+
+### Expected merge conflict zones
+
+- LOW: `AgentSession._logSessionEvent()`, `ALLOWED_DATA_KEY` in `session-log.ts`.
+
+## 2026-12-21 - Session redaction helpers stop importing the pi-ai package root (senpi#9150)
+
+### What changed
+
+- `packages/coding-agent/src/core/sensitive-output.ts`: import `redactSecrets` and `redactCredentialShapes` from `@earendil-works/pi-ai/utils/secret-redaction` instead of the package root. The same functions are still re-exported by the root through `utils/provider-error.ts`; only the import edge moved to the 3-file leaf (`secret-redaction`, `secret-classifier`, `secret-lexer`).
+
+### Why
+
+- `cli/help-fast-path.ts` reaches `core/sensitive-output.ts` through `core/trust-manager.ts` -> `core/file-lock.ts` -> `core/hidden-stdout-log.ts`; the root import dragged the full pi-ai provider/API graph into every help launch. Shared redaction state and outputs are unchanged.
+
+### Why an extension could not handle it
+
+- `core/sensitive-output.ts` is the core redaction boundary every diagnostic and provider-error sink runs through, before extensions observe output.
+
+### Expected merge conflict zones
+
+- LOW: the import line in `packages/coding-agent/src/core/sensitive-output.ts`.
+
+## 2026-12-21 - Sum estimateTokensWithMetrics in _estimateCompactionLogTokens (senpi#9349)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: sum `estimateTokensWithMetrics(message, metrics)` instead of calling `estimateContextTokens()` in `_estimateCompactionLogTokens()`.
+
+### Why
+
+- `estimateContextTokens()` returns `lastAssistantUsage.tokens` unchanged across compaction when the last assistant message stays in `keepRecent`, making `compaction_decision` log `tokensAfter === tokensBefore` and breaking `test/session-log-routes.test.ts:120,439`.
+
+### Why an extension could not handle it
+
+- `_estimateCompactionLogTokens()` is an `AgentSession` internal.
+
+### Expected merge conflict zones
+
+- LOW: `AgentSession._estimateCompactionLogTokens()`.
+
+## 2026-12-21 - Estimate persisted compaction log tokens without spilled-blob rehydration (senpi#9347)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: the `"persisted"` arm of `_estimateCompactionLogTokens()` now builds the persisted context with a new `_persistedContextEstimateMessages()` instead of `_persistedContextMessages()` -> `_persistedContextInMemory()`. It projects `getBranchStructure()` through `buildSessionContext()` and substitutes a loaded entry's paged skeleton body with its runtime copy by entry id and position, walking runtime messages backward until matched; the shared `estimateTokensWithMetrics()` sum with `ResidentStringStore.stringMetrics()` (senpi#9349) then estimates it with zero I/O.
+
+### Why
+
+- Compaction `compaction_start` / `compaction_end` diagnostic logging synchronously materialized spilled resident blobs (`_runtimeMessages()` -> `materializeInPlace()` -> `materializeString()` -> `readFileSync` per blob, then `store.materialize()` -> `transformJson`) and cleared the idle tokenization flag, costing ~319 ms on a real 352.6 MB session.
+
+### Why an extension could not handle it
+
+- `_estimateCompactionLogTokens()` and the resident store materialization path are `AgentSession` internals.
+
+### Expected merge conflict zones
+
+- LOW: the `"persisted"` expression in `AgentSession._estimateCompactionLogTokens()` and `_persistedContextEstimateMessages()` in `agent-session.ts`.
+
+## 2026-12-21 - Prove log-rotation beforeQuarantine race and clean quarantined tombstones (senpi#9288)
+
+### What changed
+
+- `packages/coding-agent/src/core/log-file-rotation.ts`: add a deterministic `beforeQuarantine` seam between stale-lock inspection and quarantine, and always remove the quarantine tombstone in `restoreTombstone` (including when linking back hits `EEXIST`).
+- `packages/coding-agent/test/suite/regressions/issue-9288-log-rotation-lock.test.ts`: inject a fresh lock on the real filesystem inside the `beforeQuarantine` window and assert the fresh lock survives and `.1` is not overwritten.
+
+### Why
+
+- The previous regression test did not exercise the race window, and an `EEXIST` during tombstone restoration could leave a `.stale-*` tombstone behind.
+
+### Why an extension could not handle it
+
+- The race is in the core log-rotation lock protocol shared by every log sink.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/log-file-rotation.ts` and its focused regression coverage.
+
+## 2026-12-21 - Estimate active compaction log tokens without rehydrating resident blobs (senpi#9335)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: compute active `_estimateCompactionLogTokens()` via `estimateContextTokens()` with `ResidentStringStore.stringMetrics` instead of `_runtimeMessages()`, shrinking `no-sync-in-session-path.callers.json`.
+
+### Why
+
+- Avoids synchronous disk reads during `compaction_start` / `compaction_end` diagnostic logging.
+
+### Why an extension could not handle it
+
+- `_estimateCompactionLogTokens()` is an `AgentSession` internal.
+
+### Expected merge conflict zones
+
+- LOW: `AgentSession._estimateCompactionLogTokens()`.
+
+## 2026-12-21 - Make credential account removal atomic (senpi#9296)
+
+### What changed
+
+- `packages/coding-agent/src/core/auth-storage.ts`: add a lock-scoped `deleteIfUndefined` mutation option that removes the provider entry inside the serialized callback when no accounts remain.
+- `packages/coding-agent/src/core/credential-accounts.ts`: derive the slot removal and empty-provider decision from the lock-held current credential instead of an unlocked pre-read snapshot.
+- `packages/coding-agent/test/credential-account-remove.test.ts`: inject a competing OAuth token rotation and a concurrent login at the old unlocked-read boundary and assert both survive the removal.
+- `specs/tla/credential-account-remove.tla.ts`, `specs/tla/manifest.json` and `scripts/check-tla-mutations.mjs`: model both interleavings, register the model, and add a mutation control that derives the removal from the stale pre-lock snapshot.
+
+### Why
+
+- Deriving the new credential from an unlocked pre-read overwrote a concurrent refresh or login with a stale snapshot.
+
+### Why an extension could not handle it
+
+- The race is in the core credential-storage mutation path.
+
+### Expected merge conflict zones
+
+- LOW: only the unreleased change fragment is touched.
+
+## 2026-12-21 - Mark sealed append-only compaction summaries (senpi#9268)
+
+### What changed
+
+- `packages/coding-agent/src/core/messages.ts`: carries the request-local cache breakpoint used when a summary prefix is sealed.
+
+### Why
+
+- Core message construction owns the boundary between persisted summary chunks and the next provider request.
+
+### Why an extension could not handle it
+
+- The core message contract is created before extension hooks run.
+
+### Expected merge conflict zones
+
+- LOW: message metadata and compaction summary construction.
+
 ## 2026-12-21 - Fix weightedChars V8 regex stack overflow, bound idle resident spill, and keep lock readdir async (senpi#9327)
 
 ### What changed

@@ -1,3 +1,21 @@
+## 2026-12-21 - Align todo-fresh rule in gpt-6.2, gpt-6.3 and deepseek-v4-1-flash with batching (senpi#9355)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/{gpt-6.2,gpt-6.3,deepseek-v4-1-flash}-rules.ts`: add one sentence to `todo-fresh` telling models to batch `todo` calls with real work in the same response instead of spending a turn on `todo` alone.
+
+### Why
+
+- Recorded sessions showed a high rate of solo `todo` turns under presets that own their own todo rules; aligning `todo-fresh` with the tool description closes that gap.
+
+### Why an extension could not handle it
+
+- These rule tables are owned by the built-in `prompt-preset` extension.
+
+### Expected merge conflict zones
+
+- LOW: `todo-fresh` directive in the three rule files and the 9 corresponding hashes in `prompt-presets-native-baseline.json`.
+
 ## 2026-11-23 - Use the compact GPT-6 prompt core for Astra
 
 ### What changed
