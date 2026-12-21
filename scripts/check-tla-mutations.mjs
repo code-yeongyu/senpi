@@ -159,6 +159,24 @@ const faults = {
 			"call",
 		],
 		[
+			'  } else if (shape === "rmNearPhase") {\n    // rm naming phase P1 with a typo: near-matching never applies to rm.\n    refuse("view")',
+			'  } else if (shape === "rmNearPhase") {\n    // rm naming phase P1 with a typo: near-matching never applies to rm.\n    inferred = true; guessed = true; noted = true; explicitRm = true; namedA = true; namedB = true; a = "none"; b = "none"; nextPromote()',
+			"guessNeverRemovesOrReplaces",
+			"call",
+		],
+		[
+			'  } else if (shape === "rmSingleBlank") {\n    // rm with only a blank task (or only a blank phase): a missed target, never a bulk clear.\n    refuse("view")',
+			'  } else if (shape === "rmSingleBlank") {\n    // rm with only a blank task (or only a blank phase): a missed target, never a bulk clear.\n    refuse("view"); a = "none"; b = "none"; c = "none"',
+			"refusalsChangeNothing",
+			"call",
+		],
+		[
+			'    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else {\n      explicitStart = true; namedA = true; carriedA = true\n      if (b === "in_progress") b = "pending"',
+			'    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else {\n      explicitStart = true; namedA = true; carriedA = true\n      if (b === "pending") b = "in_progress"',
+			"singleInProgress",
+			"call",
+		],
+		[
 			'  } else if (shape === "doneMultiBad") {\n    if (oa !== "none") refuse("doneA")\n    else refuse("view")',
 			'  } else if (shape === "doneMultiBad") {\n    if (oa !== "none") { a = "completed"; refuse("doneA") }\n    else refuse("view")',
 			"refusalsChangeNothing",

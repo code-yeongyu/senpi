@@ -142,9 +142,7 @@ describe("todo correction wiring", () => {
 		const initResult = getLatestTodoResult(harness);
 		const initDetails = initResult.details as TodoToolDetails;
 		expect(initResult.isError).not.toBe(true);
-		expect(getMessageText(initResult).startsWith('[auto-corrected] "op" was missing; interpreted as "init"')).toBe(
-			true,
-		);
+		expect(getMessageText(initResult).startsWith("**OP OMITTED: READ AS init. PASS op.**")).toBe(true);
 		expect(initDetails.op).toBe("init");
 		expect(initDetails.corrections).toHaveLength(1);
 		expect(initDetails.phases).toEqual([
@@ -154,9 +152,7 @@ describe("todo correction wiring", () => {
 
 		await harness.session.prompt("append");
 		const appendResult = getLatestTodoResult(harness);
-		expect(getMessageText(appendResult).startsWith('[auto-corrected] "append" was used as an items alias')).toBe(
-			true,
-		);
+		expect(getMessageText(appendResult).startsWith('**"append" READ AS ITEMS ALIAS. PASS "items".**')).toBe(true);
 		expect((appendResult.details as TodoToolDetails).phases[0]?.tasks).toEqual([
 			{ content: "Survey code", status: "in_progress" },
 			{ content: "Write tests", status: "pending" },
@@ -212,13 +208,13 @@ describe("todo correction wiring", () => {
 
 		await expect(
 			tool.execute(
-				"blank-target",
-				{ op: "done", task: " " } as TodoParams,
+				"unknown-target",
+				{ op: "done", task: "Unknown task" } as TodoParams,
 				undefined,
 				undefined,
 				context as ExtensionToolContext,
 			),
-		).rejects.toThrow('Blank "task": pass the exact task text, or omit the field entirely for a bulk operation.');
+		).rejects.toThrow('Task "Unknown task" not found');
 		expect(getCurrentPhases()).toEqual(initialPhases);
 	});
 
@@ -373,7 +369,7 @@ describe("todo normalizes near-canonical shapes before validation (#5332)", () =
 			{ name: "Setup", tasks: [{ content: "Survey code", status: "in_progress" }] },
 			{ name: "Verify", tasks: [{ content: "Run tests", status: "pending" }] },
 		]);
-		expect(getMessageText(result)).toContain('[auto-corrected] "list" entry "Plan"');
+		expect(getMessageText(result)).toContain('**DECODED 2 NESTED "list" PHASES TO TOP LEVEL.**');
 		expect((result.details as TodoToolDetails).corrections?.length).toBeGreaterThan(0);
 	});
 
@@ -447,12 +443,18 @@ describe("todo normalizes near-canonical shapes before validation (#5332)", () =
 			{ op: "init", list: ["items", { phase: "Setup", items: ["Survey code"] }] },
 			["Setup"],
 		],
+		[
+			"a list made only of strings initializes under a default phase",
+			{ op: "init", list: ["Survey code", "Write tests"] },
+			[DEFAULT_INIT_PHASE],
+		],
 		["an op with stray punctuation is stripped", { op: "view}" }, []],
 	])("normalizes %s", async (_shape, params, expectedPhases) => {
 		const result = await runTodo(params);
 
 		expect(result.isError).not.toBe(true);
-		expect(getMessageText(result)).toContain("[auto-corrected]");
+		expect(getMessageText(result)).toContain("**");
+		expect((result.details as TodoToolDetails).corrections?.length).toBeGreaterThan(0);
 		expect(phaseNames(result)).toEqual(expectedPhases);
 	});
 
@@ -464,7 +466,6 @@ describe("todo normalizes near-canonical shapes before validation (#5332)", () =
 				list: [{ phase: "Setup", items: ["Do thing", { phase: "Nested", items: ["Nested task"] }] }],
 			},
 		],
-		["a list made only of strings", { op: "init", list: ["Survey code", "Write tests"] }],
 		[
 			"a list whose phases are all empty",
 			{ op: "init", list: [{ phase: "Empty", items: [] }, { phase: "Also empty" }] },
@@ -474,7 +475,7 @@ describe("todo normalizes near-canonical shapes before validation (#5332)", () =
 		const result = await runTodo(params);
 
 		expect(result.isError).toBe(true);
-		expect(getMessageText(result)).not.toContain("[auto-corrected]");
+		expect(getMessageText(result)).not.toContain("**");
 	});
 
 	it("ignores a caller-sent __todoPreparedCorrections key on a canonical init", async () => {
@@ -545,7 +546,25 @@ describe("todo normalizes near-canonical shapes before validation (#5332)", () =
 			{ items: [{ phase: "New", items: ["X"] }] },
 			{ error: true },
 		],
-		["op-less content records in items with a phase", { phase: "Setup", items: [{ content: "x" }] }, { error: true }],
+		[
+			"op-less content records in items with a phase",
+			{ phase: "Setup", items: [{ content: "x" }] },
+			{
+				error: false,
+				expectedPhases: [
+					{
+						name: "Setup",
+						tasks: [
+							{ content: "A", status: "in_progress" },
+							{ content: "B", status: "pending" },
+							{ content: "x", status: "pending" },
+						],
+					},
+					{ name: "Work", tasks: [{ content: "C", status: "pending" }] },
+				],
+				notice: '**DECODED 1 "items" OBJECT ENTRIES AS TASK TEXT.**',
+			},
+		],
 		[
 			"a punctuated done that carries its target",
 			{ op: "done.", task: "A" },
@@ -561,7 +580,7 @@ describe("todo normalizes near-canonical shapes before validation (#5332)", () =
 					},
 					{ name: "Work", tasks: [{ content: "C", status: "pending" }] },
 				],
-				notice: '[auto-corrected] "op" "done." is not a known operation',
+				notice: '**DECODED "op" "done." AS done.**',
 			},
 		],
 		[
@@ -570,7 +589,7 @@ describe("todo normalizes near-canonical shapes before validation (#5332)", () =
 			{
 				error: false,
 				expectedPhases: [{ name: "New", tasks: [{ content: "X", status: "in_progress" }] }],
-				notice: '[auto-corrected] "items" held phase records',
+				notice: '**READ "items" PHASE RECORDS AS PHASES. PASS "list".**',
 			},
 		],
 	] as Array<[string, Record<string, unknown>, SeededOutcome]>)(
@@ -580,7 +599,7 @@ describe("todo normalizes near-canonical shapes before validation (#5332)", () =
 
 			if (expected.error) {
 				expect(result.isError).toBe(true);
-				expect(getMessageText(result)).not.toContain("[auto-corrected]");
+				expect(getMessageText(result)).not.toContain("**");
 				expect(phases).toEqual(seeded);
 				return;
 			}

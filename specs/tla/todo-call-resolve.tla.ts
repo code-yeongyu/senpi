@@ -7,7 +7,8 @@ type Setup = "fresh" | "open" | "closed" | "mixed"
 type Shape =
   | "view" | "emptyCall" | "doneA" | "donePhase" | "doneBare" | "dropBare" | "doneATaskPhase"
   | "doneItems" | "doneTaskArray" | "doneItemsMulti" | "doneMultiBad" | "doneUnknown" | "doneNear"
-  | "startA" | "startCompleted" | "startTwo" | "rmA" | "rmItems" | "rmBare" | "rmBlankPad" | "rmNear"
+  | "startA" | "startCompleted" | "startTwo" | "startTaskPhase" | "rmA" | "rmItems" | "rmBare" | "rmBlankPad"
+  | "rmNear" | "rmNearPhase" | "rmSingleBlank"
   | "appendNew" | "appendNoPhase" | "appendExisting" | "appendTask" | "appendPhased"
   | "initList" | "initListStray" | "initFlatStray" | "initEmptyPad" | "initTask" | "initTaskless" | "initClear"
   | "oplessNew" | "oplessExisting" | "oplessPhase" | "decodedList" | "nearAmbiguous"
@@ -90,7 +91,7 @@ function legacy(shape: Shape) {
     else { wasA = "none"; legacyPromote() }
   } else if (shape === "rmBare" || shape === "rmBlankPad" || shape === "initClear") {
     wasA = "none"; wasB = "none"; wasC = "none"
-  } else if (shape === "rmNear") wasRan = false
+  } else if (shape === "rmNear" || shape === "rmNearPhase" || shape === "rmSingleBlank" || shape === "startTaskPhase") wasRan = false
   else if (shape === "appendNew" || shape === "appendNoPhase" || shape === "oplessPhase") {
     if (c !== "none") wasRan = false
     else { wasC = "pending"; legacyPromote() }
@@ -181,6 +182,16 @@ function next(shape: Shape) {
       if (c === "in_progress") c = "pending"
       a = "in_progress"
     }
+  } else if (shape === "startTaskPhase") {
+    // start with the task and a redundant phase: the phase is ignored with a note.
+    inferred = true; guessed = true; noted = true
+    if (oa === "none") refuse("view")
+    else {
+      explicitStart = true; namedA = true; carriedA = true
+      if (b === "in_progress") b = "pending"
+      if (c === "in_progress") c = "pending"
+      a = "in_progress"
+    }
   } else if (shape === "startTwo") {
     refuse("view")
   } else if (shape === "rmA") {
@@ -194,6 +205,12 @@ function next(shape: Shape) {
   } else if (shape === "rmBare" || shape === "rmBlankPad") {
     explicitRm = true; a = "none"; b = "none"; c = "none"
   } else if (shape === "rmNear") {
+    refuse("view")
+  } else if (shape === "rmNearPhase") {
+    // rm naming phase P1 with a typo: near-matching never applies to rm.
+    refuse("view")
+  } else if (shape === "rmSingleBlank") {
+    // rm with only a blank task (or only a blank phase): a missed target, never a bulk clear.
     refuse("view")
   } else if (shape === "appendNew") {
     if (oc !== "none") refuse("view")
