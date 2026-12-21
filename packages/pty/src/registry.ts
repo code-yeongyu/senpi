@@ -257,13 +257,39 @@ export class SessionRegistry<TSession extends SessionRegistrySession = SessionRe
 
 	private async stopEntry(entry: StoredSessionRegistryEntry<TSession>): Promise<boolean> {
 		this.refreshEntryState(entry);
-		if (entry.state !== "exited") {
-			await stopTerminalSession(entry.session);
-			if (await waitForTerminalSessionExit(entry.session, this.stopExitGraceMs)) this.markExited(entry);
-			else await this.forceKillEntry(entry);
+		let stopError: unknown = undefined;
+		let hasStopError = false;
+		const cleanupErrors: unknown[] = [];
+		try {
+			if (entry.state !== "exited") {
+				await stopTerminalSession(entry.session);
+				if (await waitForTerminalSessionExit(entry.session, this.stopExitGraceMs)) this.markExited(entry);
+				else await this.forceKillEntry(entry);
+			}
+		} catch (error) {
+			stopError = error;
+			hasStopError = true;
+		} finally {
+			try {
+				await this.cleanupDetachedChildren(entry);
+			} catch (error) {
+				cleanupErrors.push(error);
+			}
+			try {
+				await entry.session.stopLeftover?.();
+			} catch (error) {
+				cleanupErrors.push(error);
+			}
 		}
-		await this.cleanupDetachedChildren(entry);
-		await entry.session.stopLeftover?.();
+		if (hasStopError && cleanupErrors.length > 0) {
+			throw new AggregateError([stopError, ...cleanupErrors], "Session stop and detached cleanup failed.");
+		}
+		if (hasStopError) throw stopError;
+		if (cleanupErrors.length > 0) {
+			throw cleanupErrors.length === 1
+				? cleanupErrors[0]
+				: new AggregateError(cleanupErrors, "Session teardown cleanup failed.");
+		}
 		return true;
 	}
 

@@ -109,6 +109,34 @@ describe("SessionRegistry stop escalation", () => {
 		expect(registry.size).toBe(0);
 		expect(firstEntry.id).not.toBe(secondEntry.id);
 	});
+
+	it("still cleans up detached process groups when stopTerminalSession rejects", async () => {
+		vi.useFakeTimers();
+		const killed: string[] = [];
+		const registry = new SessionRegistry<SessionRegistrySession>({
+			stopExitGraceMs: 250,
+			forcedExitGraceMs: 250,
+			detachedExitGraceMs: 500,
+			platform: "linux",
+			killProcess(target, signal) {
+				killed.push(`${target}:${signal}`);
+			},
+		});
+		const failingSession: SessionRegistrySession = {
+			isExited: () => false,
+			stop: () => Promise.reject(new Error("shell stop failed")),
+			getTrackedDetachedChildren: () => [{ pid: 501, processGroupId: 501, exited: () => false }],
+		};
+		await registry.create({ session: failingSession });
+
+		const torndown = registry.teardown().catch((error: unknown) => error);
+		await vi.advanceTimersByTimeAsync(1000);
+
+		const result = await torndown;
+		expect(result).toBeInstanceOf(Error);
+		expect(killed).toEqual(["-501:SIGTERM", "-501:SIGKILL"]);
+		expect(registry.size).toBe(0);
+	});
 });
 
 describe("cleanupDetachedChildren escalation", () => {
