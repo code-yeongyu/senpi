@@ -1,3 +1,21 @@
+## 2026-12-21 - Register long-session compaction/retry/RPC TLA-ts mutation checks (senpi#9320)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: register 6 mutation counterexample checks for `specs/tla/longsession-compaction-retry-rpc.tla.ts`.
+
+### Why
+
+- Ensures the new formal model stays guarded against vacuous invariants in CI.
+
+### Why an extension could not handle it
+
+- `scripts/check-tla-mutations.mjs` is a repository CI verification script.
+
+### Expected merge conflict zones
+
+- LOW: `faults` table in `scripts/check-tla-mutations.mjs`.
+
 ## 2026-12-20 - npm publish waits for registry readback before release finalization (senpi#9258)
 
 ### What changed

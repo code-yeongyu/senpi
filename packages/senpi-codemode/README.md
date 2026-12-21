@@ -481,6 +481,14 @@ for runs, including when `action` is omitted. Control actions (`peek`, `stop`,
 `list`) do not require run fields. Each action branch declares its own fields
 so providers can interpret it independently.
 
+A run that omits `language` still executes when the language is unambiguous:
+only one language is enabled, the code's markers decide between js and py, or
+the session has run exactly one of js and py so far and the code shows no sign
+of the other. Any other omitted language is refused. The result of such a run
+leads with one line naming the language it ran as and why, for example
+`**LANGUAGE OMITTED: RAN AS JS (SESSION). PASS LANGUAGE.**`. An empty `cell_id`
+on a run call is ignored; `peek` and `stop` require a non-empty one.
+
 ## Detached cells
 
 `eval` accepts `on_timeout: "detach"|"error"`. The default is `"detach"` in

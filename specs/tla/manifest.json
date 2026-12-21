@@ -117,6 +117,17 @@
       "description": "Host-wide open positions, one live path per durable ID, alias attachment and rollback"
     },
     {
+      "id": "rpc-stdout-deltas",
+      "spec": "specs/tla/rpc-stdout-deltas.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/json-event.ts",
+        "packages/coding-agent/src/modes/rpc/connection-handler.ts",
+        "packages/coding-agent/src/modes/rpc/event-output-buffer.ts",
+        "packages/coding-agent/src/modes/rpc/rpc-stdout-sink.ts"
+      ],
+      "description": "Classic stdout preserves enqueue snapshots and drains in order before replies and error shutdown"
+    },
+    {
       "id": "lifecycle-retry",
       "spec": "specs/tla/lifecycle-retry.tla.ts",
       "watch": [
@@ -285,6 +296,16 @@
       "description": "Record subscription ownership across control endpoint replacement, late registration and failed teardown"
     },
     {
+      "id": "credential-account-remove",
+      "spec": "specs/tla/credential-account-remove.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/credential-accounts.ts",
+        "packages/coding-agent/src/core/auth-storage.ts",
+        "packages/ai/src/auth/oauth-refresh.ts"
+      ],
+      "description": "Credential account removal preserves a concurrent OAuth refresh or login from the lock-held snapshot"
+    },
+    {
       "id": "log-rotation-lock",
       "spec": "specs/tla/log-rotation-lock.tla.ts",
       "watch": [
@@ -312,6 +333,35 @@
         "packages/ai/src/api/openai-codex-responses.ts"
       ],
       "description": "Busy streaming sockets survive routing-hint changes and stale releases cannot evict newer cached sockets"
+    },
+    {
+      "id": "longsession-memory-and-rpc-liveness",
+      "spec": "specs/tla/longsession-memory-and-rpc-liveness.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/compaction/compaction.ts",
+        "packages/coding-agent/src/core/session-resident-store.ts",
+        "packages/coding-agent/src/core/retry-fallback/controller.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/tool-client.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/modern/request.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/request-origin.ts",
+        "packages/coding-agent/src/modes/rpc/session-registry.ts",
+        "packages/coding-agent/src/modes/rpc/session-teardown.ts",
+        "packages/coding-agent/src/modes/rpc/rpc-session-state.ts",
+        "packages/coding-agent/src/modes/rpc/connection-handler.ts",
+        "packages/coding-agent/src/modes/rpc/handlers-model.ts",
+        "packages/coding-agent/src/modes/rpc/model-apply.ts",
+        "packages/coding-agent/src/modes/rpc/host-observers.ts"
+      ],
+      "description": "Multi-session open/close eviction, MCP AbortSignal isolation, idle and aggressive memory spill, zero-rehydration get_state probes, and compaction 503 fallback with set_model deferral"
+    },
+    {
+      "id": "todo-call-resolve",
+      "spec": "specs/tla/todo-call-resolve.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/todotools/**/*.ts"
+      ],
+      "description": "One todo argument resolver: repair and inference rules keep today's effects, note every guess, keep refusals inert and runnable, and hold one in-progress task"
     }
   ]
 }

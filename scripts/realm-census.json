@@ -3250,10 +3250,6 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
-    "packages/coding-agent/src/core/compaction-settings-resolver.ts#DEFAULTS": {
-      "class": "constant",
-      "reason": "lookup data literal; never written after load"
-    },
     "packages/coding-agent/src/core/compaction-settings-access.ts#DEFAULT_COMPACTION_TOKEN_SETTINGS": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
@@ -12532,6 +12528,10 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/senpi-codemode/src/tool/eval-language-inference.ts#BASIS_LABELS": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/senpi-codemode/src/tool/eval-language-inference.ts#PYTHON_IMPORT_ITEM": {
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
@@ -12543,10 +12543,6 @@
     "packages/senpi-codemode/src/tool/eval-language-inference.ts#SIGNALS": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
-    },
-    "packages/senpi-codemode/src/tool/eval-language-inference.ts#filledArguments": {
-      "class": "per-copy-safe",
-      "reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
     },
     "packages/senpi-codemode/src/tool/eval-request.ts#NON_INTERACTIVE_MODES": {
       "class": "constant",
@@ -13148,6 +13144,38 @@
       "class": "constant",
       "reason": "immutable lookup table built from SAFE_TYPEBOX_SYMBOLS"
     },
+    "packages/tui/src/grapheme-width-cache.ts#joiningCodePoints": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#joiningAstralCodePoints": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#singleCodeUnitWidths": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#astralCodePointWidths": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#complexGraphemeWidths": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#cjkBreakCodePoints": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#cjkBreakAstralCodePoints": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/utils.ts#tokenizeDeps": {
+      "class": "constant",
+      "reason": "immutable dependency bundle referencing module functions and the shared segmenter; holds no mutable state"
+    },
     "packages/agent/src/harness/compaction/chunks/chunk-core.js#EVICTION_ORDER": {
       "class": "constant",
       "reason": "Static eviction-order tuple is immutable policy data."
@@ -13155,6 +13183,10 @@
     "packages/agent/src/harness/compaction/chunks/chunk-schema.js#KEYS": {
       "class": "constant",
       "reason": "Static slot-key tuple is immutable validation policy data."
+    },
+    "packages/coding-agent/src/core/compaction-settings-resolver.ts#DEFAULTS": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
     }
   }
 }
