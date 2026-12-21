@@ -8708,6 +8708,14 @@
 			],
 			"reason": "The Windows bundled-shell resolver adds four deterministic kernel environment contracts covering bundled selection, explicit bundled mode, System32 collision safety and the complete 1,296-state matrix.",
 			"changes": []
+		},
+		"senpi#9317": {
+			"additions": [
+				"legacyContracts/test/idle-parking-kernel.test.ts/IdleParkingKernel returns a rejected promise and parks after a synchronous current-kernel throw",
+				"legacyContracts/test/idle-parking-kernel.test.ts/IdleParkingKernel settles a waiting cell when the replacement kernel throws synchronously"
+			],
+			"reason": "senpi#9317 (Fixes #9291): IdleParkingKernel catches synchronous kernel throws through the promise boundary so in-flight accounting parks and queued waiting cells settle. Two deterministic contracts cover a synchronous current-kernel throw and a synchronous replacement-kernel throw. No prompt, schema or import changes.",
+			"changes": []
 		}
 	}
 }
