@@ -8794,6 +8794,7 @@
 				"legacyContracts/test/written-files-config.test.ts/written-files scan settings and exclusions (oh-my-openagent#17583) separates cwd cache verdicts when exclude or budget settings change",
 				"legacyContracts/test/written-files-scan-block.test.ts/written-files scan bounding (oh-my-openagent#17583) bounds slow settlement sniffing under the shared scan budget so a follow-up cell's ready does not stall",
 				"legacyContracts/test/written-files-scan-block.test.ts/written-files scan bounding (oh-my-openagent#17583) skips workspace scanning for trivial Python f-string print cells while still catching unsafe f-string calls",
+				"legacyContracts/test/written-files-scan-block.test.ts/written-files scan bounding (oh-my-openagent#17583) attaches a rejection handler when ScanDeadline.race is called after expiry",
 				"legacyContracts/test/written-files-scan-block.test.ts/written-files scan bounding (oh-my-openagent#17583) deduplicates realpath lookups across a single workspace scan pass"
 			],
 			"reason": "oh-my-openagent#17583: share one scan deadline across git scan, diff stat, and changed-file sniffing so slow settlements cannot stall follow-up cells; deduplicate per-scan realpath lookups; inspect Python f-string interpolations so safe print(f'...') cells skip workspace scanning; add writtenFiles settings (scan, timeoutMs, pathLimit, exclude) and SENPI_CODEMODE_WRITTEN_FILES_SCAN env override. No prompt, schema, or helper surface changes.",

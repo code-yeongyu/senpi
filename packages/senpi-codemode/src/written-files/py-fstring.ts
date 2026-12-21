@@ -4,24 +4,19 @@ export type PyFStringScan =
 
 interface StringHeader {
 	readonly quote: string;
-	readonly isRaw: boolean;
 	readonly isFString: boolean;
 	readonly bodyStart: number;
 }
 
 function matchStringHeader(code: string, index: number): StringHeader | undefined {
 	let cursor = index;
-	let isRaw = false;
 	let isFString = false;
 	while (cursor < code.length && cursor - index < 3) {
 		const ch = code[cursor];
-		if (ch === "r" || ch === "R") {
-			isRaw = true;
-			cursor += 1;
-		} else if (ch === "f" || ch === "F") {
+		if (ch === "f" || ch === "F") {
 			isFString = true;
 			cursor += 1;
-		} else if (ch === "b" || ch === "B" || ch === "u" || ch === "U") {
+		} else if (ch === "r" || ch === "R" || ch === "b" || ch === "B" || ch === "u" || ch === "U") {
 			cursor += 1;
 		} else {
 			break;
@@ -32,11 +27,11 @@ function matchStringHeader(code: string, index: number): StringHeader | undefine
 	if (cursor > index && index > 0 && /[A-Za-z0-9_]/u.test(code[index - 1] ?? "")) return undefined;
 	const triple = code.slice(cursor, cursor + 3) === q.repeat(3);
 	const quote = triple ? q.repeat(3) : q;
-	return { quote, isRaw, isFString, bodyStart: cursor + quote.length };
+	return { quote, isFString, bodyStart: cursor + quote.length };
 }
 
 function skipPlainString(code: string, header: StringHeader): number {
-	const { quote, isRaw, bodyStart } = header;
+	const { quote, bodyStart } = header;
 	const singleLine = quote.length === 1;
 	let i = bodyStart;
 	while (i < code.length) {
@@ -44,7 +39,7 @@ function skipPlainString(code: string, header: StringHeader): number {
 		const ch = code[i];
 		if (singleLine && ch === "\n") return -1;
 		if (ch === "\\" && i + 1 < code.length) {
-			i += isRaw && code[i + 1] === "\\" ? 2 : 2;
+			i += 2;
 			continue;
 		}
 		i += 1;
@@ -55,6 +50,8 @@ function skipPlainString(code: string, header: StringHeader): number {
 function extractInterpolation(
 	code: string,
 	openBrace: number,
+	outerQuote: string,
+	singleLine: boolean,
 ): { readonly expr: string; readonly next: number } | undefined {
 	let i = openBrace + 1;
 	let depth = 0;
@@ -62,6 +59,16 @@ function extractInterpolation(
 	let exprEnd = -1;
 	while (i < code.length) {
 		const ch = code[i];
+		if (exprEnd !== -1) {
+			if (ch === "}") {
+				return { expr: code.slice(openBrace + 1, exprEnd).trim(), next: i + 1 };
+			}
+			if (ch === "{" || ch === "#" || (singleLine && ch === "\n") || code.startsWith(outerQuote, i)) {
+				return undefined;
+			}
+			i += 1;
+			continue;
+		}
 		if (quote !== undefined) {
 			if (ch === "\\" && i + 1 < code.length) {
 				i += 2;
@@ -80,7 +87,7 @@ function extractInterpolation(
 			i += quote.length;
 			continue;
 		}
-		if (ch === "{" || ch === "#") return undefined;
+		if (ch === "{" || ch === "#" || (singleLine && ch === "\n")) return undefined;
 		if (ch === "(" || ch === "[") {
 			depth += 1;
 			i += 1;
@@ -93,10 +100,9 @@ function extractInterpolation(
 			continue;
 		}
 		if (depth === 0 && ch === "}") {
-			const end = exprEnd === -1 ? i : exprEnd;
-			return { expr: code.slice(openBrace + 1, end).trim(), next: i + 1 };
+			return { expr: code.slice(openBrace + 1, i).trim(), next: i + 1 };
 		}
-		if (depth === 0 && exprEnd === -1 && (ch === ":" || (ch === "!" && code[i + 1] !== "="))) {
+		if (depth === 0 && (ch === ":" || (ch === "!" && code[i + 1] !== "="))) {
 			exprEnd = i;
 		}
 		if (
@@ -127,7 +133,8 @@ function scanFString(code: string, header: StringHeader, expressions: string[]):
 		const ch = code[i];
 		if (singleLine && ch === "\n") return -1;
 		if (ch === "\\" && i + 1 < code.length) {
-			i += 2;
+			const nextChar = code[i + 1];
+			i += nextChar === "{" || nextChar === "}" ? 1 : 2;
 			continue;
 		}
 		if (ch === "{") {
@@ -135,7 +142,7 @@ function scanFString(code: string, header: StringHeader, expressions: string[]):
 				i += 2;
 				continue;
 			}
-			const extracted = extractInterpolation(code, i);
+			const extracted = extractInterpolation(code, i, quote, singleLine);
 			if (extracted === undefined || extracted.expr === "") return -1;
 			expressions.push(extracted.expr);
 			i = extracted.next;

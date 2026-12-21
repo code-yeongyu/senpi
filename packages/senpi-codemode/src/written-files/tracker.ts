@@ -106,16 +106,7 @@ export class WrittenFilesTracker {
 									: { kind: "changed", selection: { listed: [], total: 0, hooks: false } },
 							)
 						: this.#enqueue(() =>
-								this.#withHoldWatch((taken) =>
-									settleRecordedWrites(
-										this.#recordedContext(),
-										owner,
-										select,
-										taken,
-										recorded,
-										this.#deadline(),
-									),
-								),
+								this.#withHoldWatch((taken) => this.#settleRecorded(owner, select, taken, recorded)),
 							),
 			recordHooked: (absolutePath, still) => this.#record(absolutePath, still),
 			onClose: () => {
@@ -181,6 +172,23 @@ export class WrittenFilesTracker {
 		return createScanDeadline(this.#timeoutMs, this.#now, this.#scheduleTimeout);
 	}
 
+	#settleRecorded(
+		owner: Owner,
+		select: Select,
+		taken: ReadonlySet<string>,
+		recorded: ReadonlySet<string>,
+	): Promise<WrittenFilesChange> {
+		return settleRecordedWrites(
+			this.#recordedContext(),
+			owner,
+			select,
+			taken,
+			recorded,
+			this.#deadline(),
+			this.#disabled,
+		);
+	}
+
 	async #recordBaseline(): Promise<void> {
 		if (this.#live === 0 || this.#disabled) return;
 		const scan = await this.#safeScan(undefined, this.#deadline());
@@ -214,15 +222,7 @@ export class WrittenFilesTracker {
 		if (baseline === undefined) {
 			const reason = this.#skipped ?? "scan_failed";
 			if (!this.#disabled && this.#live > 1 && reason !== "over_budget") await this.#recordBaseline();
-			if (recorded.size > 0)
-				return await settleRecordedWrites(
-					this.#recordedContext(),
-					owner,
-					select,
-					taken,
-					recorded,
-					this.#deadline(),
-				);
+			if (recorded.size > 0) return await this.#settleRecorded(owner, select, taken, recorded);
 			return { kind: "unchecked", reason, disabled: this.#disabled };
 		}
 		const deadline = this.#deadline();
@@ -230,30 +230,14 @@ export class WrittenFilesTracker {
 		if (scan.kind === "skipped") {
 			this.#baseline = undefined;
 			this.#skip(scan.reason, scan.permanent === true);
-			if (recorded.size > 0)
-				return await settleRecordedWrites(
-					this.#recordedContext(),
-					owner,
-					select,
-					taken,
-					recorded,
-					this.#deadline(),
-				);
+			if (recorded.size > 0) return await this.#settleRecorded(owner, select, taken, recorded);
 			return { kind: "unchecked", reason: scan.reason, disabled: this.#disabled };
 		}
 		const settled = await diffAndClaimScan(this.#recordedContext(), baseline, scan, owner, select, taken, deadline);
 		if (settled.kind === "over_budget") {
 			this.#baseline = undefined;
 			this.#skip("over_budget", false);
-			if (recorded.size > 0)
-				return await settleRecordedWrites(
-					this.#recordedContext(),
-					owner,
-					select,
-					taken,
-					recorded,
-					this.#deadline(),
-				);
+			if (recorded.size > 0) return await this.#settleRecorded(owner, select, taken, recorded);
 			return { kind: "unchecked", reason: "over_budget", disabled: this.#disabled };
 		}
 		this.#skips = 0;

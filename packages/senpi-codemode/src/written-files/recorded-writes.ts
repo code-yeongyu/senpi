@@ -64,14 +64,15 @@ export async function settleRecordedWrites(
 	taken: ReadonlySet<string>,
 	recorded: ReadonlySet<string>,
 	deadline?: ScanDeadline,
+	disabled = false,
 ): Promise<WrittenFilesChange> {
 	const files: ChangedFile[] = [];
 	const signatures = new Map<string, FileSignature>();
 	const withinBudget = await collectRecordedWrites(ctx, recorded, taken, files, signatures, deadline);
-	if (!withinBudget) return { kind: "unchecked", reason: "over_budget", disabled: false };
+	if (!withinBudget) return { kind: "unchecked", reason: "over_budget", disabled };
 	files.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
 	const selected = await select(files, deadline);
-	if (isSelectionOverBudget(selected)) return { kind: "unchecked", reason: "over_budget", disabled: false };
+	if (isSelectionOverBudget(selected)) return { kind: "unchecked", reason: "over_budget", disabled };
 	const ceded = selected.listed.filter((file) => taken.has(file.path) || ctx.ownership.owned(file.path));
 	const selection = withoutCeded(selected, ceded);
 	if (selection.hooks && !owner.closed) {

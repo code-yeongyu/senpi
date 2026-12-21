@@ -28,7 +28,10 @@ export function createScanDeadline(
 		},
 		async race<T>(work: Promise<T>): Promise<DeadlineRaceResult<T>> {
 			const left = deadlineMs - now();
-			if (left <= 0) return { kind: "timeout" };
+			if (left <= 0) {
+				void work.catch(() => undefined);
+				return { kind: "timeout" };
+			}
 			let cancel: (() => void) | undefined;
 			const timer = new Promise<DeadlineRaceResult<T>>((resolve) => {
 				cancel = scheduleTimeout(left, () => resolve({ kind: "timeout" }));

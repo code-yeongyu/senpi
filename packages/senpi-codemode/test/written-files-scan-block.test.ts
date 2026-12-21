@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { cellMayWrite } from "../src/written-files/cell-may-write.ts";
 import type { FileSignature, FsAccess } from "../src/written-files/scan-boundaries.ts";
+import { createScanDeadline } from "../src/written-files/scan-budget.ts";
 import { workspaceFs } from "../src/written-files/workspace-fs.ts";
 import { WorkspaceScanner } from "../src/written-files/workspace-scan.ts";
 import { WrittenFiles } from "../src/written-files/written-files.ts";
@@ -87,9 +88,35 @@ describe("written-files scan bounding (oh-my-openagent#17583)", () => {
 		expect(cellMayWrite("py", 'print(f"count: {n}")', false)).toBe(false);
 		expect(cellMayWrite("py", 'print(f"{name}: {len(items):.2f}")', false)).toBe(false);
 		expect(cellMayWrite("py", 'print(f"literal {{braces}} {x!r}")', false)).toBe(false);
+		expect(cellMayWrite("py", 'f"{1:\'<10}"', false)).toBe(false);
 		expect(cellMayWrite("py", "f\"{open('a.txt', 'w').write('x')}\"", false)).toBe(true);
+		expect(cellMayWrite("py", "f\"{1:'<10}{open(p, 'w').write('A')}{2:'<10}\"", false)).toBe(true);
+		expect(cellMayWrite("py", "f\"{x:'{open(p, 'w').write('A')}'}\"", false)).toBe(true);
+		expect(cellMayWrite("py", 'rf\'\\{open("a.txt", "w").write("x")}\'', false)).toBe(true);
+		expect(cellMayWrite("py", 'rf"\\{open(p, "w").write("x")}"', false)).toBe(true);
 		expect(cellMayWrite("py", 'print(f"{unknown_helper(1)}")', false)).toBe(true);
 		expect(cellMayWrite("py", 'print(f"{obj.save()}")', false)).toBe(true);
+	});
+
+	it("attaches a rejection handler when ScanDeadline.race is called after expiry", async () => {
+		const clock = createVirtualClock(10_000);
+		const deadline = createScanDeadline(100, clock.now, clock.scheduleTimeout);
+		clock.advance(200);
+		const deferred = Promise.withResolvers<string>();
+		let unhandled = false;
+		const onUnhandled = () => {
+			unhandled = true;
+		};
+		process.on("unhandledRejection", onUnhandled);
+		try {
+			const outcome = await deadline.race(deferred.promise);
+			expect(outcome).toEqual({ kind: "timeout" });
+			deferred.reject(new Error("late failure"));
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(unhandled).toBe(false);
+		} finally {
+			process.off("unhandledRejection", onUnhandled);
+		}
 	});
 
 	it("deduplicates realpath lookups across a single workspace scan pass", async () => {
