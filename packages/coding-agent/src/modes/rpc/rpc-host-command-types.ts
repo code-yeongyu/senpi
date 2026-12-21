@@ -215,6 +215,14 @@ type RpcCommandBody =
 			target?: string;
 			interrupt?: boolean;
 			force?: boolean;
+			/**
+			 * The DURABLE id of the session the caller means (`get_state`'s `sessionId`, `durableSessionId` in the open answer),
+			 * never the handle `sessionId`. When the session behind the route has another durable id, nothing is released and
+			 * the answer is `session_mismatch`. A value that is empty, over 512 characters or not a session id is refused
+			 * `invalid_session_id`; only an absent field
+			 * means no expectation. Honoured when the host advertises `release_session_expect_id`.
+			 */
+			expectSessionId?: string;
 	  }
 	| {
 			id?: string;
@@ -298,6 +306,14 @@ type RpcCommandBody =
 			include_workers?: boolean;
 			/** An observing read, as on `get_protocol_info`. */
 			observe?: boolean;
+	  }
+	| {
+			id?: string;
+			/** Snapshot and optional per-connection stream of subprocesses owned by one attached in-process session. */
+			type: "list_session_spawns";
+			sessionId: string;
+			/** Subscribe this connection to launch/identified/exit events; false removes its watch. */
+			watch?: boolean;
 	  }
 	| {
 			id?: string;

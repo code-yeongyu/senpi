@@ -11,6 +11,9 @@ export { redactCredentialShapes, redactSecrets };
 const MODEL_CONFIG_ERROR =
 	/\bmodel_not_found\b|\bunknown provider for model\b|\bmodel\s{1,8}[\w.:/-]{1,256}\s{1,8}is not supported on \/v1\/images\b|\bthe model\s{1,8}[`'"]?[\w.:/-]{1,256}[`'"]?\s{1,8}does not exist\b|\bnot_found_error\b[^}]{0,120}?\bmodel:\s{0,8}[\w.:/-]|\bmodels\/[\w.:-]{1,256} is not found\b/i;
 
+// CLIProxyAPI's answer when no credential in its pool can serve a model it still lists: the pool refills on its own.
+const PROXY_POOL_EMPTY = /\bunknown provider for model\b/i;
+
 /** True when provider text says the route does not serve the configured model id (senpi#4282). */
 export function isModelConfigError(errorMessage: string | undefined): boolean {
 	return errorMessage !== undefined && MODEL_CONFIG_ERROR.test(errorMessage);
@@ -25,7 +28,11 @@ export function sanitizeProviderErrorMessage(message: AssistantMessage): void {
 	const raw = message.errorMessage;
 	if (raw === undefined || raw.length === 0) return;
 	if (message.stopReason === "error" && message.errorCause?.type !== "model_config" && isModelConfigError(raw)) {
-		message.errorCause = { type: "model_config", model: `${message.provider}/${message.model}` };
+		message.errorCause = {
+			type: "model_config",
+			model: `${message.provider}/${message.model}`,
+			...(PROXY_POOL_EMPTY.test(raw) ? { poolEmpty: true as const } : {}),
+		};
 	}
 	const redacted = redactSecrets(raw);
 	if (redacted !== raw) message.errorMessage = redacted;

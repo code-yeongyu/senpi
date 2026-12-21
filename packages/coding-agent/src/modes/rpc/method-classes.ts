@@ -189,6 +189,7 @@ export const RPC_METHOD_CLASS = {
 	get_protocol_info: "observe",
 	get_subscription_limits: "observe",
 	list_sessions: "observe",
+	list_session_spawns: "device_admin",
 	list_hands: "observe",
 	get_state: "observe",
 	get_snapshot: "observe",
@@ -251,7 +252,9 @@ export const RPC_METHOD_CLASS = {
 	// like a preset-naming open_session: it changes what the agent may do without asking
 	set_permission_preset: "device_admin",
 	set_retry_fallback: "drive",
+	realtime: "drive",
 	pause_for_run: "drive",
+	cancel_for_run: "drive",
 	resume_for_run: "drive",
 	wake: "drive",
 	// the engine writes its own fixed delivery entry: no role=user, input event, command or template expansion (senpi#6233)

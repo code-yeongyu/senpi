@@ -1,11 +1,11 @@
 # test/cursor-cli-oauth
 
-Provider-lane coverage for the Cursor CLI OAuth extension: accounts, settings, executable resolution, spawn args, stream parsing, session routing, failover, guardrails, shutdown. 27 tests / ~7,000 LOC + committed CLI captures. Score 12 — distinct provider domain with a replay-fixture contract nothing else in `test/` uses.
+Provider-lane coverage for the Cursor CLI OAuth extension: accounts, settings, executable resolution, spawn args, stream parsing, session routing, failover, guardrails, shutdown.
 
 ## STRUCTURE
 
 ```text
-*.test.ts                       one file per production module in
+*.test.ts                       coverage of the provider modules under
                                 src/core/extensions/builtin/cursor-cli-oauth/
 fixtures/captures/*.jsonl       recorded cursor-agent wire output, replayed across
                                 adversarial chunk boundaries
@@ -16,15 +16,13 @@ fixtures/cursor-agent-models.txt   model-listing capture
 
 | Task | Location |
 |------|----------|
-| Account slots, pinning, failover | `account-command.test.ts` (463 LOC), `accounts.test.ts`, `affinity.test.ts` |
-| Stream event mapping | `stream.test.ts` (627 LOC) — usage isolation, tool rendering, failover, guardrails |
-| Resume / fresh-chat / recap | `session-router.test.ts` (423 LOC) |
-| Token/context ownership | `context-ownership.test.ts` (450 LOC) |
+| Account slots, pinning, failover | `account-command.test.ts`, `accounts.test.ts`, `affinity.test.ts` |
+| Stream event mapping | `stream.test.ts` — usage isolation, tool rendering, failover, guardrails |
+| Resume / fresh-chat / recap | `session-router.test.ts` |
+| Token/context ownership | `context-ownership.test.ts` |
 | Executable probe + bootstrap | `executable.test.ts`, `native-bootstrap.test.ts` |
-| Login and ambient opt-in | `oauth-login.test.ts`, `ambient-optin.test.ts`, `nonthrowing-checks.test.ts` |
-| Process lifecycle | `transport.test.ts`, `shutdown.test.ts`, `fixture-process.test.ts` |
-
-Highest production fan-in: `accounts.ts` (11 test files), `settings.ts` (8), `index.ts` (5), `executable.ts` (5), `oauth-login.ts` (4).
+| Login and ambient opt-in | `oauth-login.test.ts`, `ambient-opt-in.test.ts`, `check-nonthrowing.test.ts` |
+| Process lifecycle | `transport.test.ts`, `shutdown.test.ts`, `fixture.test.ts` |
 
 ## CONVENTIONS
 
@@ -45,7 +43,9 @@ Highest production fan-in: `accounts.ts` (11 test files), `settings.ts` (8), `in
 
 ## COMMANDS
 
+From the repository root, pass the file or directory directly. The package already sets `--run`.
+
 ```bash
-bun run --cwd packages/coding-agent test --run test/cursor-cli-oauth/<file>.test.ts
-CI=1 bun run --cwd packages/coding-agent test --run test/cursor-cli-oauth
+bun run --cwd packages/coding-agent test test/cursor-cli-oauth/ambient-opt-in.test.ts
+CI=1 bun run --cwd packages/coding-agent test test/cursor-cli-oauth
 ```

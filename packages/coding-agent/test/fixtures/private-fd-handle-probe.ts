@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+
 // An ordinary child: it receives no descriptor table and no stdio slots, only handle values as text.
 // For each value it reports whether that value names a live handle here, and which pipe it is.
 const ffi = process.getBuiltinModule("bun:ffi") as typeof import("bun:ffi") | undefined;
@@ -27,4 +29,6 @@ const report = process.argv.slice(2).map((value) => {
 	const valid = kernel.symbols.GetHandleInformation(handle, ptr(flags)) !== 0;
 	return { valid, name: valid ? pipeName(handle) : null };
 });
-process.stdout.write(`probe:${JSON.stringify(report)}\n`);
+const destination = process.env.PAIR_PROBE_REPORT;
+if (destination) writeFileSync(destination, JSON.stringify(report), { flag: "wx" });
+else process.stdout.write(`probe:${JSON.stringify(report)}\n`);

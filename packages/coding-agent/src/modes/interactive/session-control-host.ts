@@ -43,7 +43,7 @@ export class TuiSessionControlHost implements ControlEndpointHost {
 	private openTickets = 0;
 	private bufferedElsewhere = false;
 	private handoff: SubmissionTicket | undefined;
-	private registering: Promise<unknown> = Promise.resolve();
+	private registering: Promise<void> = Promise.resolve();
 	private readonly context: () => Omit<TuiControlContext, "editorRevision">;
 
 	constructor(context: () => Omit<TuiControlContext, "editorRevision">) {
@@ -57,7 +57,12 @@ export class TuiSessionControlHost implements ControlEndpointHost {
 	 */
 	register(options: RegisterControlEndpointOptions): Promise<SessionControlRegistration> {
 		const next = this.registering.then(() => this.registerNow(options));
-		this.registering = next.catch(() => undefined);
+		// Only the order is kept: a settled registration belongs to its owner, and holding it here would keep its
+		// disposed endpoint, and the generation that registered it, reachable until another registration starts.
+		this.registering = next.then(
+			() => undefined,
+			() => undefined,
+		);
 		return next;
 	}
 
@@ -81,10 +86,14 @@ export class TuiSessionControlHost implements ControlEndpointHost {
 			...outcome.registration,
 			// Its owner disposing it (a retired extension generation, senpi#3246) also takes it off this host,
 			// but only once its teardown settled: until then the next registration's `disposeActive` awaits
-			// it, so the teardown's header-only discard never removes the file the next endpoint serves.
+			// it, so the teardown's header-only discard never removes the file the next endpoint serves. A failed
+			// teardown is its owner's to report, and the endpoint is gone from this host either way.
 			dispose: async () => {
-				await endpoint.dispose();
-				if (this.active === endpoint) this.active = undefined;
+				try {
+					await endpoint.dispose();
+				} finally {
+					if (this.active === endpoint) this.active = undefined;
+				}
 			},
 		};
 	}

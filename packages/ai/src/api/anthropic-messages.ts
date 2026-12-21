@@ -28,7 +28,7 @@ import type {
 	AssistantStopDetails,
 	CacheRetention,
 	Context,
-	ImageContent,
+	InputContent,
 	Message,
 	Model,
 	ProviderEnv,
@@ -57,7 +57,7 @@ import {
 } from "../utils/github-copilot-tool-limit.ts";
 import { withGzipRequestBodies } from "../utils/gzip-request-body.ts";
 import { headersToRecord, providerHeadersToRecord } from "../utils/headers.ts";
-import { parseJsonWithRepair, parseStreamingJson } from "../utils/json-parse.ts";
+import { parseJsonWithRepair, parseStreamingJson, StreamingJsonAccumulator } from "../utils/json-parse.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
 import { allowsAnthropicLongCacheRetention, getAnthropicCompat } from "../utils/prompt-cache-ttl.ts";
 import { attachProviderDiagnostic } from "../utils/provider-diagnostic-carrier.ts";
@@ -71,6 +71,7 @@ import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { appendRetryAfterMsMarker, extract429RetryAfterMs } from "../utils/retry-hint.ts";
 import { normalizeAnthropicRetryFailure } from "../utils/retry-profile/failure.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
+import { capCacheBreakpoints } from "./anthropic-cache-breakpoints.ts";
 import { anthropicSystemTextBlocks } from "./anthropic-system-blocks.ts";
 import {
 	applyServerFallbackAbort,
@@ -81,7 +82,7 @@ import {
 } from "../utils/server-fallback-receipt.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import { normalizeToolCallId } from "../utils/tool-call-id.ts";
-import { sendWithForcedToolChoiceFallback } from "../utils/tool-choice-fallback.ts";
+import { primeStreamUntilContent, sendWithForcedToolChoiceFallback } from "../utils/tool-choice-fallback.ts";
 import { resolveRootObjectSchema } from "../utils/tool-schema-compat.ts";
 import {
 	getCurrentTools,
@@ -183,7 +184,7 @@ interface AnthropicVideoBlock {
 	source: { type: "base64"; media_type: string; data: string };
 }
 
-function convertContentBlocks(content: (TextContent | ImageContent)[]):
+function convertContentBlocks(content: InputContent[]):
 	| string
 	| Array<
 			| { type: "text"; text: string }
@@ -198,7 +199,7 @@ function convertContentBlocks(content: (TextContent | ImageContent)[]):
 			| AnthropicVideoBlock
 	  > {
 	// If only text blocks, return as concatenated string for simplicity
-	const hasImages = content.some((c) => c.type === "image");
+	const hasImages = content.some((c) => c.type !== "text");
 	if (!hasImages) {
 		return sanitizeSurrogates(content.map((c) => (c as TextContent).text).join("\n"));
 	}
@@ -211,7 +212,7 @@ function convertContentBlocks(content: (TextContent | ImageContent)[]):
 				text: sanitizeSurrogates(block.text),
 			};
 		}
-		if (isVideoMimeType(block.mimeType)) {
+		if (block.type === "video" || isVideoMimeType(block.mimeType)) {
 			return {
 				type: "video" as const,
 				source: {
@@ -657,9 +658,7 @@ interface ProviderNativeToolPairing {
 // message serializes to nothing, so it closes nothing.
 function userMessageClosesServerTurn(message: UserMessage): boolean {
 	if (typeof message.content === "string") return message.content.trim().length > 0;
-	return message.content.some(
-		(block) => (block.type === "text" && block.text.trim().length > 0) || block.type === "image",
-	);
+	return message.content.some((block) => block.type !== "text" || block.text.trim().length > 0);
 }
 
 function collectProviderNativeToolPairing(
@@ -1270,6 +1269,76 @@ async function* iterateAnthropicEvents(
 	}
 }
 
+/**
+ * Reads a forced request's stream up to its first content block, so an `event: error` refusal a keepalive
+ * gateway sends after answering 200 is raised while the request can still be retried without
+ * `tool_choice` (senpi#8636). The bytes read are parsed by the reader the turn itself uses, and the returned
+ * response replays them before the rest of the body.
+ */
+async function primeAnthropicResponse(
+	response: Response,
+	signal?: AbortSignal,
+	onTransportActivity?: () => void,
+): Promise<Response> {
+	if (!response.body) return response;
+	const reader = response.body.getReader();
+	const read: Uint8Array[] = [];
+	// Activity is reported here, at the network read, both while priming and after it, so keepalive
+	// frames before the first content refresh the silence bounds and replayed bytes are never counted.
+	const pullInto = async (controller: ReadableStreamDefaultController<Uint8Array>, record: boolean) => {
+		const next = await reader.read();
+		if (next.done) return controller.close();
+		if (next.value.byteLength > 0) onTransportActivity?.();
+		if (record) read.push(next.value);
+		controller.enqueue(next.value);
+	};
+	// No high-water mark, so nothing is read past what the probe asked for.
+	const recording = new ReadableStream<Uint8Array>({ pull: (c) => pullInto(c, true) }, { highWaterMark: 0 });
+	const probe = iterateAnthropicEvents(new Response(recording), signal);
+	try {
+		await primeStreamUntilContent(probe, (event) => event.type !== "message_start");
+	} catch (error) {
+		await reader.cancel(error);
+		throw error;
+	} finally {
+		await probe.return(undefined);
+	}
+	const body = new ReadableStream<Uint8Array>(
+		{
+			start: (controller) => {
+				for (const chunk of read) controller.enqueue(chunk);
+			},
+			pull: (controller) => pullInto(controller, false),
+			cancel: (reason) => reader.cancel(reason),
+		},
+		{ highWaterMark: 0 },
+	);
+	const primed = new Response(body, {
+		status: response.status,
+		statusText: response.statusText,
+		headers: response.headers,
+	});
+	responsesReportingOwnActivity.add(primed);
+	return primed;
+}
+
+/** Primed responses whose transport activity is already reported at the network read. */
+const responsesReportingOwnActivity = new WeakSet<Response>();
+
+export type AnthropicStreamingToolCall = ToolCall & {
+	partialJson: string;
+	argumentParser: StreamingJsonAccumulator<ToolCall["arguments"]>;
+};
+
+export function appendAnthropicToolCallArguments(
+	block: AnthropicStreamingToolCall,
+	delta: string,
+): ToolCall["arguments"] {
+	block.partialJson += delta;
+	block.arguments = block.argumentParser.append(delta);
+	return block.arguments;
+}
+
 export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 	model: Model<"anthropic-messages">,
 	context: TranscriptContext,
@@ -1415,6 +1484,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					acceptsForcedToolChoice: getAnthropicCompat(model).supportsForcedToolChoice,
 					isForced: isForcedAnthropicToolChoice,
 					send,
+					prime: (response) => primeAnthropicResponse(response, requestSignal, options?.onTransportActivity),
 				});
 				return { params: sent.params, response: sent.result };
 			};
@@ -1436,7 +1506,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					anthropicProviderDiagnosticFromError(error),
 				);
 			// senpi#5587: rebuild once on the same model without the signed thinking the API bound elsewhere.
-			const recoverThinkingBinding = async (error: Error) => {
+			const rejectBoundThinking = (error: Error): void => {
 				const removed = thinkingRecovery.rejectReplayedThinking(normalizedContext.messages);
 				if (removed === 0) throw thinkingBindingFailure(error);
 				appendAssistantMessageDiagnostic(output, {
@@ -1448,60 +1518,46 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					},
 				});
 				logAnthropicRecovery(model, "thinking_binding_mismatch", { removedThinkingBlocks: removed });
-				try {
-					return await createRequest();
-				} catch (retryError) {
-					if (isThinkingBindingMismatchError(retryError)) throw thinkingBindingFailure(retryError);
-					throw retryError;
-				}
 			};
-			const createRequestDemotingExpiredSearches = async (): Promise<{
-				params: MessageCreateParamsStreaming;
-				response: Response;
-			}> => {
-				try {
-					return await createRequest();
-				} catch (error) {
-					if (markNewlyExpiredSearches(error)) return createRequestDemotingExpiredSearches();
-					throw error;
+			// A rebuild can expose a different rejection. Each pass must consume a new
+			// fallback or at least one previously unseen expired search ID.
+			const createWithReplayRecovery = async () => {
+				for (;;) {
+					try {
+						return await createRequest();
+					} catch (error) {
+						if (isThinkingBindingMismatchError(error)) {
+							rejectBoundThinking(error);
+						} else if (
+							thinkingRecovery.bindingAllowed &&
+							lastSentParams?.thinking &&
+							"block_binding" in lastSentParams.thinking &&
+							isThinkingBindingControlRefusedError(error)
+						) {
+							thinkingRecovery.refuseBinding();
+						} else if (unsignedThinkingReplay !== "text" && isInvalidUnsignedThinkingSignatureError(error)) {
+							unsignedThinkingReplay = "text";
+							if (fallbackKey) unsignedThinkingTextReplayFallbacks.add(fallbackKey);
+						} else if (
+							!demoteReferenceReplay &&
+							requestReplaysReferences &&
+							isToolReferenceNotFoundError(error)
+						) {
+							demoteReferenceReplay = true;
+							if (fallbackKey) toolReferenceReplayFallbacks.add(fallbackKey);
+						} else if (!markNewlyExpiredSearches(error)) {
+							throw error;
+						}
+					}
 				}
 			};
 			let requestOutcome: { params: MessageCreateParamsStreaming; response: Response };
 			try {
-				requestOutcome = await retryProviderRequest(
-					async () => {
-						try {
-							return await createRequest();
-						} catch (error) {
-							if (unsignedThinkingReplay !== "text" && isInvalidUnsignedThinkingSignatureError(error)) {
-								unsignedThinkingReplay = "text";
-								if (fallbackKey) unsignedThinkingTextReplayFallbacks.add(fallbackKey);
-								return createRequest();
-							}
-							if (!demoteReferenceReplay && requestReplaysReferences && isToolReferenceNotFoundError(error)) {
-								demoteReferenceReplay = true;
-								if (fallbackKey) toolReferenceReplayFallbacks.add(fallbackKey);
-								return createRequest();
-							}
-							if (
-								isThinkingBindingControlRefusedError(error) &&
-								thinkingRecovery.bindingAllowed &&
-								model.compat?.supportsMidConvoEffort !== true
-							) {
-								thinkingRecovery.refuseBinding();
-								return createRequest();
-							}
-							if (isThinkingBindingMismatchError(error)) return recoverThinkingBinding(error);
-							if (markNewlyExpiredSearches(error)) return createRequestDemotingExpiredSearches();
-							throw error;
-						}
-					},
-					{
-						maxRetries: options?.maxRetries,
-						maxRetryDelayMs: options?.maxRetryDelayMs,
-						signal: requestSignal,
-					},
-				);
+				requestOutcome = await retryProviderRequest(createWithReplayRecovery, {
+					maxRetries: options?.maxRetries,
+					maxRetryDelayMs: options?.maxRetryDelayMs,
+					signal: requestSignal,
+				});
 			} catch (error) {
 				// The SDK rejects HTTP failures instead of returning a Response, so a
 				// rejected request never reached onResponse. Deliver the numeric status
@@ -1527,11 +1583,12 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			type Block =
 				| (ThinkingContent & { index?: number })
 				| (TextContent & { index?: number })
-				| ((ToolCall & { partialJson: string }) & { index?: number })
+				| (AnthropicStreamingToolCall & { index?: number })
 				| (ProviderNativeContent & { partialJson?: string; index?: number });
 			const blocks = output.content as Block[];
 
-			for await (const event of iterateAnthropicEvents(response, requestSignal, options?.onTransportActivity)) {
+			const onBytes = responsesReportingOwnActivity.has(response) ? undefined : options?.onTransportActivity;
+			for await (const event of iterateAnthropicEvents(response, requestSignal, onBytes)) {
 				await options?.onProviderStreamEvent?.(event, model);
 				if (event.type === "message_start") {
 					output.responseId = event.message.id;
@@ -1621,6 +1678,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 								? (event.content_block.input as ToolCall["arguments"])
 								: {},
 							partialJson: "",
+							argumentParser: new StreamingJsonAccumulator<ToolCall["arguments"]>(),
 							index: event.index,
 						};
 						output.content.push(block);
@@ -1669,8 +1727,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						const index = blocks.findIndex((b) => b.index === event.index);
 						const block = blocks[index];
 						if (block && block.type === "toolCall") {
-							block.partialJson += event.delta.partial_json;
-							block.arguments = parseStreamingJson(block.partialJson);
+							appendAnthropicToolCallArguments(block, event.delta.partial_json);
 							stream.push({
 								type: "toolcall_delta",
 								contentIndex: index,
@@ -1716,10 +1773,11 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 								partial: output,
 							});
 						} else if (block.type === "toolCall") {
-							block.arguments = parseStreamingJson(block.partialJson);
+							block.arguments = block.argumentParser.replace(block.partialJson);
 							// Finalize in-place and strip the scratch buffer so replay only
 							// carries parsed arguments.
 							delete (block as { partialJson?: string }).partialJson;
+							delete (block as { argumentParser?: unknown }).argumentParser;
 							stream.push({
 								type: "toolcall_end",
 								contentIndex: index,
@@ -2301,7 +2359,7 @@ function buildParams(
 	// old boundary (read) and the new one (written for the next step) are marked. Two checkpoints fit
 	// only when the system block holds one, which then also covers the tools before it (senpi#3242).
 	const stablePrefixMarkers = conversationMessages.filter(
-		(message) => message.role === "assistant" && message.promptCacheBreakpoint === true,
+		(message) => (message.role === "assistant" || message.role === "user") && message.promptCacheBreakpoint === true,
 	).length;
 	const systemHoldsCheckpoint = initialSystemText.length > 0;
 	const stablePrefixCheckpointLimit =
@@ -2347,6 +2405,7 @@ function buildParams(
 	const activeEffort = managedEffortForRequest(model, options) ?? "high";
 	const sendFallbacks = options?.refusalFallbacks !== undefined && !betasSuppressed;
 	// senpi#5587: any Claude request replaying signed thinking asks the API to drop a block bound elsewhere.
+	const bindsManagedThinking = midConvoEffort && options?.thinkingEnabled !== false && replay.bindReplayedThinking;
 	const bindsReplayedThinking =
 		!midConvoEffort &&
 		!betasSuppressed &&
@@ -2360,7 +2419,7 @@ function buildParams(
 		context,
 		{
 			midConvoEffort,
-			thinkingBinding: (midConvoEffort && options?.thinkingEnabled !== false) || bindsReplayedThinking,
+			thinkingBinding: bindsManagedThinking || bindsReplayedThinking,
 			nativeToolChanges,
 			refusalFallbacks: sendFallbacks,
 		},
@@ -2466,7 +2525,6 @@ function buildParams(
 		params.thinking = {
 			type: "adaptive",
 			display: options?.thinkingDisplay ?? "summarized",
-			block_binding: { prefix_mismatch_behavior: "drop_block" },
 		};
 		params.output_config = { effort: "high" };
 	} else if (model.reasoning) {
@@ -2518,7 +2576,7 @@ function buildParams(
 		finalAssistantTurnStartsWithToolUse(params.messages)
 	)
 		disableThinkingForRequest(params, model, compat);
-	if (bindsReplayedThinking) bindReplayedThinking(params);
+	if (bindsManagedThinking || bindsReplayedThinking) bindReplayedThinking(params);
 
 	if (options?.metadata) {
 		const userId = options.metadata.user_id;
@@ -2546,6 +2604,7 @@ function buildParams(
 		params.fallbacks = options.refusalFallbacks === "default" ? "default" : [...options.refusalFallbacks];
 	}
 
+	capCacheBreakpoints(params);
 	return params;
 }
 
@@ -2735,6 +2794,16 @@ function convertMessages(
 					} else {
 						params.push({ role: "user", content });
 					}
+					if (
+						cacheControl &&
+						msg.promptCacheBreakpoint === true &&
+						stablePrefixCheckpoints < stablePrefixCheckpointLimit
+					) {
+						const last = params[params.length - 1];
+						if (last !== undefined && markUserMessageCacheCheckpoint(last, cacheControl)) {
+							stablePrefixCheckpoints++;
+						}
+					}
 				}
 			} else {
 				const blocks: ContentBlockParam[] = msg.content.map((item) => {
@@ -2743,7 +2812,7 @@ function convertMessages(
 							type: "text",
 							text: sanitizeSurrogates(item.text),
 						};
-					} else if (isVideoMimeType(item.mimeType)) {
+					} else if (item.type === "video" || isVideoMimeType(item.mimeType)) {
 						return {
 							type: "video",
 							source: {
@@ -2771,6 +2840,16 @@ function convertMessages(
 				});
 				if (filteredBlocks.length === 0) continue;
 				appendUserBlocks(params, filteredBlocks);
+				if (
+					cacheControl &&
+					msg.promptCacheBreakpoint === true &&
+					stablePrefixCheckpoints < stablePrefixCheckpointLimit
+				) {
+					const last = params[params.length - 1];
+					if (last !== undefined && markUserMessageCacheCheckpoint(last, cacheControl)) {
+						stablePrefixCheckpoints++;
+					}
+				}
 			}
 		} else if (msg.role === "assistant") {
 			const blocks: ContentBlockParam[] = [];

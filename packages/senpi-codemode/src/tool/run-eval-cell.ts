@@ -13,6 +13,7 @@ import type { JsEnvironments } from "../environments/js-environments.ts";
 import type { PackagesInstallEnvironments } from "../environments/packages-install.ts";
 import { KERNEL_TOOLS_CAPABILITIES, type KernelToolsCapability } from "../kernels/js/kernel-tools-types.ts";
 import { sandboxCellExecutor, sandboxRuntimeInfo } from "../kernels/sandbox/sandbox-cell.ts";
+import { modelEnvironmentFrom } from "../kernels/session-env.ts";
 import { TIMEOUT_PAUSE_OP, TIMEOUT_RESUME_OP } from "../timeouts/bridge-timeout.ts";
 import { cellMayWrite } from "../written-files/cell-may-write.ts";
 import { withWrittenFiles } from "../written-files/report.ts";
@@ -218,6 +219,11 @@ async function executeCell(
 		void pending.catch((error: unknown) => execution.cancel(error));
 	};
 	let releaseCellKernelTools: (() => void) | undefined;
+	const bindingCell =
+		invocation.input.language === "js" || invocation.input.language === "py"
+			? options.bindings?.bind(invocation.cellId, state.signal, invocation.input.language)
+			: undefined;
+	const bindingOptions = bindingCell === undefined ? {} : { bindingCell };
 	const mayWrite = cellMayWrite(invocation.input.language, invocation.input.code, invocation.input.isolate === true);
 	const written = options.writtenFiles?.open(invocation.ctx, { mayWrite });
 	try {
@@ -230,6 +236,7 @@ async function executeCell(
 		// Worker messages later restore that snapshot before calling host tools (#1754, #2512).
 		const kernelTools = kernelToolsFor(kernel);
 		const bridgeCell = bindBridgeCell(options.kernelManager, invocation.input.language, kernelTools, {
+			...bindingOptions,
 			executeTool: options.executeTool,
 			nestedToolUpdate: (callId, partial) => handler?.toolUpdates.nestedToolUpdate(callId, partial),
 			nestedToolSettled: (callId) => handler?.toolUpdates.nestedToolSettled(callId),
@@ -240,6 +247,7 @@ async function executeCell(
 			const queue = kernel.queueSnapshot();
 			state.queuedBehind = [...(queue.activeCellId === null ? [] : [queue.activeCellId]), ...queue.queuedCellIds];
 			const activeHandler = new CellHandler(kernel, state, {
+				...bindingOptions,
 				executeTool: options.executeTool,
 				...(options.listTools === undefined ? {} : { listTools: options.listTools }),
 				settings: options.settings ?? defaultCodemodeSettings,
@@ -274,7 +282,9 @@ async function executeCell(
 			if ("setContext" in options.kernelManager && typeof options.kernelManager.setContext === "function") {
 				options.kernelManager.setContext(bridgeContext);
 			}
-			if (invocation.input.reset) await execution.wait(kernel.reset());
+			if (invocation.input.reset) {
+				await execution.wait(kernel.reset());
+			}
 			execution.setKernel(kernel);
 			const magic = planMagicCell(
 				invocation.input.language,
@@ -326,6 +336,7 @@ async function executeCell(
 			const result = await execution.wait(
 				kernel.run({
 					cellId: invocation.cellId,
+					modelEnv: modelEnvironmentFrom(bridgeContext),
 					code: invocation.input.code,
 					...(resolveAtStart === undefined ? {} : { resolveAtStart }),
 					...(magic.kind === "load" && !isolatedLoad ? { loadedPath: magic.target } : {}),
@@ -347,6 +358,7 @@ async function executeCell(
 			);
 			if (result.ok && state.pendingBridgeCalls.length > 0)
 				await execution.wait(Promise.all(state.pendingBridgeCalls));
+			bindingCell?.finish(result.ok ? "cell_end" : "cell_error");
 			const finished = await handler.finalize(
 				!result.ok &&
 					result.error.code === "js_cell_parse_error" &&
@@ -376,6 +388,7 @@ async function executeCell(
 		};
 		return kernelTools ? await kernelToolsStorage.run(kernelTools, runBound) : await runBound();
 	} catch (error) {
+		bindingCell?.finish("cell_error");
 		if (error instanceof EvalBackgroundCapacityError) {
 			const final = handler
 				? await handler.finalizeCancellation(error)

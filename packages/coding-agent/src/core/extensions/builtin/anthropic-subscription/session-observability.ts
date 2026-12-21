@@ -20,6 +20,8 @@ export type ContinuityReason =
 	| "prefix_matched"
 	| "registry_miss"
 	| "idle_ttl"
+	| "idle_cap"
+	| "child_settled"
 	| "capacity"
 	| "model_selected"
 	| "thinking_level_selected"
@@ -54,6 +56,7 @@ export type ContinuityReason =
 	| "session_shutdown"
 	| "timeout_retry"
 	| "frames_seed_rejected"
+	| "cache_breakpoint_rejected"
 	| "other";
 
 export type ContinuityObservation = ContinuityTurnCost & {
@@ -97,6 +100,8 @@ const SANITIZED_REASONS = new Set<string>([
 	"prefix_matched",
 	"registry_miss",
 	"idle_ttl",
+	"idle_cap",
+	"child_settled",
 	"capacity",
 	"model_selected",
 	"thinking_level_selected",
@@ -131,6 +136,7 @@ const SANITIZED_REASONS = new Set<string>([
 	"session_shutdown",
 	"timeout_retry",
 	"frames_seed_rejected",
+	"cache_breakpoint_rejected",
 	"other",
 ]);
 

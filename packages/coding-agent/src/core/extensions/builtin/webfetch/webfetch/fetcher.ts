@@ -1,6 +1,6 @@
 import type { IncomingHttpHeaders } from "node:http";
-import { request } from "undici";
 
+import { loadUndici } from "../../../../undici.lazy.ts";
 import {
 	InvalidWebfetchUrlError,
 	WebfetchAbortError,
@@ -127,6 +127,7 @@ interface RequestUrlOptions {
 }
 
 async function requestUrl(options: RequestUrlOptions): Promise<HttpResponse> {
+	const { request } = await loadUndici();
 	const headers = buildHeaders(options.format);
 	let currentUrl = options.url;
 

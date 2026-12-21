@@ -35,6 +35,7 @@ const WIRE = [
 	"affinitySessionId",
 	"cacheRetention",
 	"deferred",
+	"ephemeralSession",
 	"extraBody",
 	"maxRetries",
 	"maxRetryDelayMs",

@@ -7,8 +7,10 @@ import {
 } from "../../cli/tool-runtime.ts";
 import { messagePathProjectRoot, resolveMessagePath } from "../../core/message-path-resolution.ts";
 import { startOpenTimer } from "../../core/open-timing.ts";
+import { assertSessionCwdExists, SessionCwdNotDirectoryError } from "../../core/session-cwd.ts";
 import { SessionDisposedError } from "../../core/session-read-errors.ts";
 import { admitExternalMessage } from "./admit-external-message-command.ts";
+import { commandErrorFields } from "./command-error-fields.ts";
 import { apiKeyLoginCredential } from "./api-key-login-credential.ts";
 import { verifyApiKeyRegionBaseUrl } from "./verify-api-key-region.ts";
 import { clientFacingIdentity } from "./client-admission-record.ts";
@@ -78,6 +80,7 @@ import type {
 	ExtensionUIContext,
 	ExtensionUIDialogOptions,
 	ExtensionWidgetOptions,
+	PermissionPromptRequest,
 	WorkingIndicatorOptions,
 } from "../../core/extensions/index.ts";
 import { ExtensionRpcRequestNotFoundError, ObservableReadError } from "../../core/extensions/runner.ts";
@@ -102,7 +105,7 @@ import { admitInputChain } from "./chain-admission.ts";
 import { handleClientInput } from "./client-input-handler.ts";
 import { ConnectionQuestionBridge, degradeQuestion, sessionQuestionBridges } from "./connection-question-bridge.ts";
 import { refusePromptAtMovedLeaf } from "./prompt-expected-leaf.ts";
-import { PromptPreflights } from "./prompt-preflights.ts";
+import { type PromptPreflight, PromptPreflights } from "./prompt-preflights.ts";
 import { remoteOriginDeclaration, remoteOriginField } from "./remote-origin.ts";
 import { advertisedCompactCapabilities, sessionDeclaration } from "./compact-negotiation.ts";
 import type { ConnectionOrigin } from "../../core/turn-origin.ts";
@@ -132,7 +135,9 @@ import {
 	QUESTION_CAPABILITY,
 	QUEUED_MESSAGE_REVISION_CAPABILITY,
 	RESUME_SESSION_CAPABILITY,
+	GUARDED_RESUME_CAPABILITY,
 	RETRY_FALLBACK_COMMAND_CAPABILITY,
+	RETRY_FALLBACK_REASONS_CAPABILITY,
 	SESSION_HELD_CAPABILITY,
 	STREAM_START_TIMEOUT_STATE_CAPABILITY,
 	TOOL_BARRIER_CAPABILITY,
@@ -145,7 +150,7 @@ import { EFFECT_LEDGER_CAPABILITY } from "./effect-record.ts";
 import { handleModelCommand } from "./handlers-model.ts";
 import { SET_PERMISSION_PRESET_CAPABILITY } from "./host-capabilities.ts";
 import { runSetPermissionPreset } from "./permission-preset-command.ts";
-import { createRpcEventOutputBuffer } from "./event-output-buffer.ts";
+import { createRpcEventOutputBuffer, type RpcEventOutputBuffer } from "./event-output-buffer.ts";
 import { answeredUiRequestId, extensionUiProgressReply, refusedExtensionUiResponse } from "./extension-ui-response.ts";
 import { answerExtensionUiResponse } from "./handlers-answer.ts";
 import { SecretInputRequests, type SecretInputRoute } from "./secret-input-requests.ts";
@@ -166,6 +171,7 @@ import { getProjectMcpServers, setProjectMcpServers } from "./project-mcp-comman
 import { readProjectSkillFile, writeProjectSkillFile } from "./project-skill-commands.ts";
 import { readUserSkillFile, writeUserSkillFile } from "./user-skill-commands.ts";
 import { protocolIdentity } from "./protocol-identity.ts";
+import { RpcRealtime } from "./realtime.ts";
 import { loadedSurfacesFingerprint } from "./loaded-surfaces-fingerprint.ts";
 import { buildRpcCommandsForSession, createCommandsChangedEvent, rpcCommandListDigest } from "./rpc-command-surface.ts";
 import {
@@ -202,8 +208,8 @@ import {
 	STEER_WHEN_IDLE_CAPABILITY,
 	USER_ACTIVITY_CAPABILITY,
 } from "./rpc-types.ts";
-import { SESSION_MODEL_SCOPE_CAPABILITY } from "./rpc-session-command-types.ts";
-import { runPauseForRun, runResumeForRun } from "./run-hold-commands.ts";
+import { SESSION_MODEL_APPLY_CAPABILITY, SESSION_MODEL_SCOPE_CAPABILITY } from "./rpc-session-command-types.ts";
+import { runCancelForRun, runPauseForRun, runResumeForRun } from "./run-hold-commands.ts";
 import { interruptRunningTurn } from "./session-control-actions-data.ts";
 import { backgroundSetEvent, subscribeBackgroundSet } from "./background-set-events.ts";
 import {
@@ -247,6 +253,8 @@ export interface RpcConnectionOptions {
 	 * session connection leaves it off; a host session takes its chain from `open_session.retryFallback`.
 	 */
 	retryFallbackCommand?: boolean;
+	/** Only the dedicated stdio process has a private event sink. */
+	realtimeAudio?: boolean;
 	/** A single-session `--mode rpc` process advertises its `--tool-runtime` as `tool_runtime:<value>`. */
 	toolRuntime?: ToolRuntimeKind;
 	/**
@@ -289,6 +297,8 @@ export interface RpcConnectionOptions {
  */
 export interface RpcConnectionSink {
 	writeRaw(chunk: string): void;
+	/** A transport with its own wire projection can freeze events before JSONL buffering. */
+	createEventOutputBuffer?(scheduleFlush: RpcConnectionOptions["eventFlushScheduler"]): RpcEventOutputBuffer;
 	/** Shared bindings accept correlated records synchronously, before JSONL buffering. */
 	writeRecord?(record: object): void;
 	/** The internal structured lane (senpi#4272): seeded records and block controls, never a legacy destination. */
@@ -322,8 +332,8 @@ export interface RpcConnectionHandler {
 	 * prompt's preflight ends, so this is the only record of a prompt that has not started its run yet.
 	 */
 	pendingPrompts(): readonly Promise<unknown>[];
-	/** Cancels every input preflight not yet answered and fails it to its client (senpi#8061, `PromptPreflights`). */
-	abandonPreflights(): void;
+	/** The input preflights not yet answered; a draining host abandons each once it is overdue (senpi#8061, senpi#8514). */
+	openPreflights(): readonly PromptPreflight[];
 	/**
 	 * True once an extension requested shutdown via the shutdown handler. The
 	 * host polls this after each command and decides how to tear down.
@@ -348,13 +358,16 @@ export interface RpcConnectionHandler {
 function dialogCall(opts: ExtensionUIDialogOptions | undefined): {
 	toolCallId?: string;
 	parentToolCallId?: string;
+	permissionRequest?: PermissionPromptRequest;
 	audience?: "session";
 } {
 	const audience = opts?.audience === "session" ? { audience: "session" as const } : {};
-	if (opts?.toolCallId === undefined) return audience;
+	const permission = opts?.permissionRequest === undefined ? {} : { permissionRequest: opts.permissionRequest };
+	if (opts?.toolCallId === undefined) return { ...permission, ...audience };
 	return {
 		toolCallId: opts.toolCallId,
 		...(opts.parentToolCallId === undefined ? {} : { parentToolCallId: opts.parentToolCallId }),
+		...permission,
 		...audience,
 	};
 }
@@ -466,6 +479,7 @@ export function createRpcConnectionHandler(
 	const turnOrigin = (): ConnectionOrigin =>
 		connectionOrigin() === "delegated" && !connectionRoles.sameAccount(currentConnectionId()) ? "delegated" : "local";
 	const routingSessionId = options.sessionId;
+	const realtime = options.realtimeAudio && routingSessionId === undefined ? new RpcRealtime() : undefined;
 	// True only while THIS connection's own command drives a replacement; the issuer
 	// already learns the new identity from its command response.
 	let replacementIssuedHere = false;
@@ -498,7 +512,8 @@ export function createRpcConnectionHandler(
 	let mcpStartupSettledPending = false;
 	const eventOutput = sink.writeRecord
 		? undefined
-		: createRpcEventOutputBuffer(sink.writeRaw, options.eventFlushScheduler);
+		: (sink.createEventOutputBuffer?.(options.eventFlushScheduler) ??
+			createRpcEventOutputBuffer(sink.writeRaw, options.eventFlushScheduler));
 
 	const effectContext = (): EffectCommandContext => ({
 		session,
@@ -588,12 +603,22 @@ export function createRpcConnectionHandler(
 			outputEvent({ type: "auth_accounts_changed", provider: event.provider });
 			return;
 		}
+		if (event.type === "sign_in_ending") {
+			outputEvent({
+				type: "account_sign_in_ending",
+				provider: event.provider,
+				account: event.account,
+				ends_at: new Date(event.endsAt).toISOString(),
+			});
+			return;
+		}
 		outputEvent({
 			type: "account_failover",
 			provider: event.provider,
 			from: event.from,
 			to: event.to,
 			reason: event.reason,
+			...(event.background === true ? { background: true } : {}),
 		});
 	});
 
@@ -1100,6 +1125,7 @@ export function createRpcConnectionHandler(
 		// session's manager and starts the new session in it before this rebind, so the outgoing AgentSession
 		// already reads the replacement's id and file here.
 		const replaced = session !== runtimeHost.session ? boundIdentity : undefined;
+		if (replaced) realtime?.close();
 		session = runtimeHost.session;
 		boundIdentity = { sessionId: session.sessionId, sessionFile: session.sessionFile };
 		unregisterDialogBinding?.();
@@ -1125,9 +1151,12 @@ export function createRpcConnectionHandler(
 		sessionQuestionBridges.set(session, questions);
 		// Installed before the bind below: extensions register their control endpoint on session_start.
 		sessionControl?.dispose();
+		// A memory-only controller must never acquire an inbox. A speculative session also starts
+		// without a file, but keeps this binding when a caller claims it.
+		const profile = runtimeHost.launchProfile;
 		sessionControl = new HostSessionControl(
 			session,
-			runtimeHost.launchProfile?.sessionContext?.host_socket,
+			profile?.persistence === "none" ? undefined : profile?.sessionContext?.host_socket,
 			(line) => void process.stderr.write(`senpi rpc session ${routingSessionId ?? "classic"}: ${line}\n`),
 		);
 		session.setControlEndpointHost?.(sessionControl);
@@ -1471,13 +1500,18 @@ export function createRpcConnectionHandler(
 								TOOL_BARRIER_CAPABILITY,
 								USER_ACTIVITY_CAPABILITY,
 								SESSION_MODEL_SCOPE_CAPABILITY,
+								SESSION_MODEL_APPLY_CAPABILITY,
 								RESUME_SESSION_CAPABILITY,
+								GUARDED_RESUME_CAPABILITY,
 								STREAM_START_TIMEOUT_STATE_CAPABILITY,
 								PERSON_INPUTS_CAPABILITY,
 								ENTRIES_TAIL_CAPABILITY,
 								SET_PERMISSION_PRESET_CAPABILITY,
 								DELIVERY_NOTICE_CAPABILITY,
-								...(options.retryFallbackCommand ? [RETRY_FALLBACK_COMMAND_CAPABILITY] : []),
+								...(options.retryFallbackCommand
+									? [RETRY_FALLBACK_COMMAND_CAPABILITY, RETRY_FALLBACK_REASONS_CAPABILITY]
+									: []),
+								...(realtime ? ["realtime_audio"] : []),
 								...(options.toolRuntime ? toolRuntimeCapabilities(options.toolRuntime) : []),
 								// Client flags cannot advertise a host guard this classic binding does not run, nor a tool runtime.
 								...advertisedCompactCapabilities(options.capabilities ?? [], false).filter(
@@ -1699,6 +1733,11 @@ export function createRpcConnectionHandler(
 			case "pause_for_run": {
 				const answer = await runPauseForRun(session, command, hasRole(TASK_PARENT_CAPABILITY));
 				return answer.ok ? success(id, "pause_for_run", answer.data) : error(id, "pause_for_run", answer.error);
+			}
+
+			case "cancel_for_run": {
+				const answer = await runCancelForRun(session, command, hasRole(TASK_PARENT_CAPABILITY));
+				return answer.ok ? success(id, "cancel_for_run", answer.data) : error(id, "cancel_for_run", answer.error);
 			}
 
 			case "resume_for_run": {
@@ -1995,6 +2034,10 @@ export function createRpcConnectionHandler(
 				return success(id, "abort_retry");
 			}
 
+			case "realtime":
+				if (!realtime) return error(id, "realtime", "Realtime audio requires single-session stdio RPC.");
+				await realtime.handle(session, command, (event) => outputEvent({ type: "realtime_event", event }));
+				return success(id, "realtime");
 			case "set_retry_fallback": {
 				if (!options.retryFallbackCommand) {
 					return error(
@@ -2011,7 +2054,11 @@ export function createRpcConnectionHandler(
 				// any turn runs, or once the session holds turn history, so a chain never changes under a turn or a
 				// retry already in flight. Extension context messages (`custom`, e.g. one a component adds on
 				// session_start) are not a turn and do not count.
-				if (turnRequested || session.isStreaming || session.messages.some((message) => message.role !== "custom")) {
+				if (
+					turnRequested ||
+					session.isStreaming ||
+					session.agent.state.messages.some((message) => message.role !== "custom")
+				) {
 					return error(
 						id,
 						"set_retry_fallback",
@@ -2113,6 +2160,18 @@ export function createRpcConnectionHandler(
 							excludeFromContext: command.excludeFromContext,
 						});
 						return success(id, "bash", eventResult.result);
+					}
+					// A retained session can outlive its worktree. Extension-supplied operations may run remotely.
+					if (!eventResult?.operations) {
+						try {
+							await assertSessionCwdExists(session.sessionManager, session.cwd);
+						} catch (cause) {
+							if (cause instanceof SessionCwdNotDirectoryError)
+								return error(id, "bash", "session_cwd_not_directory", "session_cwd_not_directory", {
+									cwd: cause.issue.sessionCwd,
+								});
+							throw cause;
+						}
 					}
 					const result = await session.executeBash(command.command, undefined, {
 						excludeFromContext: command.excludeFromContext,
@@ -2707,6 +2766,7 @@ export function createRpcConnectionHandler(
 						provider: command.provider,
 						name: command.name,
 						cwd: session.cwd,
+						projectTrusted: await session.settingsManager.refreshProjectTrust(),
 						store: session.modelRegistry.authStorage,
 					});
 					return success(id, "test_provider_account", { check });
@@ -2847,15 +2907,14 @@ export function createRpcConnectionHandler(
 				await waitForRpcBackpressure();
 			}
 		} catch (commandError: unknown) {
-			const missingCwd =
-				commandError instanceof Error && commandError.name === "MissingSessionCwdError" && "issue" in commandError;
+			const { errorCode, errorData } = commandErrorFields(commandError);
 			output(
 				error(
 					command.id,
 					command.type,
 					commandError instanceof Error ? commandError.message : String(commandError),
-					missingCwd ? "missing_session_cwd" : undefined,
-					missingCwd ? commandError.issue : undefined,
+					errorCode,
+					errorData,
 				),
 			);
 			await waitForRpcBackpressure();
@@ -2869,6 +2928,7 @@ export function createRpcConnectionHandler(
 			? subscriptionLimits.subscribe((limits) => outputEvent({ type: "subscription_limits", ...limits }))
 			: () => {};
 	const dispose = async (disposeOptions: { readonly processExit?: boolean } = {}): Promise<void> => {
+		realtime?.close();
 		unbindMcpForms?.();
 		grantPresentationAbort.abort();
 		detachGrantPresentation?.();
@@ -2915,8 +2975,8 @@ export function createRpcConnectionHandler(
 		pendingPrompts() {
 			return [...promptCalls];
 		},
-		abandonPreflights() {
-			preflights.abandonAll();
+		openPreflights() {
+			return preflights.list();
 		},
 		setClientCapabilities(capabilities) {
 			replaceClientCapabilities([...capabilities]);

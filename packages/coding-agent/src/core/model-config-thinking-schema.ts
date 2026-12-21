@@ -11,6 +11,7 @@ export const ThinkingLevelMapSchema = Type.Object({
 	high: Type.Optional(ThinkingLevelMapValueSchema),
 	xhigh: Type.Optional(ThinkingLevelMapValueSchema),
 	max: Type.Optional(ThinkingLevelMapValueSchema),
+	persistent: Type.Optional(ThinkingLevelMapValueSchema),
 });
 
 export const ThinkingLevelSchema = Type.Union([
@@ -21,4 +22,5 @@ export const ThinkingLevelSchema = Type.Union([
 	Type.Literal("high"),
 	Type.Literal("xhigh"),
 	Type.Literal("max"),
+	Type.Literal("persistent"),
 ]);

@@ -16,6 +16,9 @@ import { attachToOpenSession } from "./session-registry-attach.ts";
 import { adoptRuntimePersona, personaRefusal } from "./session-entry-persona.ts";
 import {
 	type PendingClaims,
+	assertDurableIdAvailable,
+	followRunningSession,
+	reserveSwitchTarget,
 	settleClosingReservation,
 	settlePendingClaim,
 	takeCrossGenerationClaim,
@@ -31,6 +34,7 @@ import {
 	type RpcSessionRegistryOptions,
 } from "./session-registry-types.ts";
 import { releaseWithinGrace, type SessionTeardownHost } from "./session-teardown.ts";
+import { SessionSpawnInventory } from "./session-spawn-inventory.ts";
 export interface RegistryOpenPort {
 	readonly entries: Map<string, RpcSessionEntry>;
 	readonly reservations: Set<string>;
@@ -52,20 +56,7 @@ export async function openRegistrySession(
 	const profile = resolveMovedProfile(requested);
 	host.syncRuntimeMetadata();
 	const sessionPath = profile.sessionPath ? canonicalSessionPath(profile.sessionPath, outsideThisMachine) : undefined;
-	// Taken SYNCHRONOUSLY, before any await, exactly like the path reservation below: a
-	// concurrent open naming the same durable id must find this one already recorded rather
-	// than a window between the decision and the record of it. Two LIVE sessions may never
-	// share a durable id - every per-session artifact a client keys by it would collide.
-	// Re-opening the SAME file is an attach/resume, not a collision: the id is the file's own.
 	const requestedDurableId = profile.durableSessionId;
-	if (requestedDurableId !== undefined) {
-		for (const entry of host.entries.values()) {
-			if (entry.state === "closed" || entry.speculative) continue;
-			if (entry.durableSessionId !== requestedDurableId) continue;
-			if (sessionPath !== undefined && entry.reservationKey === sessionPath) continue;
-			throw new RpcSessionRegistryError("session_id_in_use");
-		}
-	}
 	if (sessionPath) {
 		await settleClosingReservation(host.entries.values(), sessionPath, host.closeGraceMs);
 		// Re-checked right before the reservation decision, with no await in between: a waiter woken
@@ -113,6 +104,9 @@ export async function openRegistrySession(
 	const handle = options?.routedHandle ?? host.nextHandle();
 	let opening: OpeningEntry;
 	try {
+		// All path waits are over. An attach has already returned, and no await separates the
+		// collision check from publishing the opening entry, even across different paths.
+		if (requestedDurableId !== undefined) assertDurableIdAvailable(host.entries.values(), requestedDurableId);
 		opening = buildOpeningEntry({
 			profile,
 			sessionPath,
@@ -121,6 +115,8 @@ export async function openRegistrySession(
 			now: host.now(),
 			createRuntime: host.options.createRuntime,
 			sync: () => host.syncRuntimeMetadata(),
+			follow: (opened) => followRunningSession(opened, host.reservations, host.options.pathReservations),
+			reserveSwitchTarget: (opened, target) => reserveSwitchTarget(opened, host.reservations, target),
 		});
 	} catch (cause) {
 		// Give the path back before waking waiters, or they find a reservation no entry backs. A failed
@@ -164,6 +160,13 @@ export async function openRegistrySession(
 				? SessionManager.inMemory(storedProfile.cwd, newSessionOptions)
 				: SessionManager.create(storedProfile.cwd, undefined, newSessionOptions);
 		timer.mark("session_manager");
+		const durableSessionId = manager.getSessionId();
+		if (!entry.speculative) {
+			if (durableSessionId !== requestedDurableId)
+				assertDurableIdAvailable(host.entries.values(), durableSessionId, entry);
+			entry.durableSessionId = durableSessionId;
+		}
+		if (host.options.workerIsolate !== true) entry.spawns = new SessionSpawnInventory(entry, durableSessionId);
 		entry.runtime = await runWithProviderScope(entry.scope, () =>
 			createAgentSessionRuntime(host.options.createRuntime, {
 				cwd: manager.getCwd(),
@@ -174,12 +177,13 @@ export async function openRegistrySession(
 			}),
 		);
 		timer.mark("runtime");
+		entry.runtime.setAfterSessionSwap(() =>
+			followRunningSession(entry, host.reservations, host.options.pathReservations),
+		);
 		adoptRuntimePersona(entry, entry.runtime.launchProfile?.persona);
 		assertRequestedModelResolved(runtimeProfile, entry.runtime.diagnostics);
 		ClientAdmissions.sealQueuedOnReplace(entry.runtime);
 		EffectLedger.sealOnReplace(entry.runtime);
-		const durableSessionId = manager.getSessionId();
-		if (!entry.speculative) entry.durableSessionId = durableSessionId;
 		entry.sessionPath ??= manager.getSessionFile();
 		// The accepted baseline precedes the open, so router admission and its reply come after it (R3.C1.1).
 		// Gated like a worker incarnation's lane: with the flag off no session owns one (RULING-112).
@@ -204,6 +208,7 @@ export async function openRegistrySession(
 			// The original construction error remains the externally visible cause.
 		} finally {
 			try {
+				entry.spawns?.retire();
 				await entry.scope.close?.();
 			} finally {
 				host.entries.delete(handle);

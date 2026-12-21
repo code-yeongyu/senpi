@@ -1,11 +1,14 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { RealtimeInput } from "@earendil-works/pi-ai/api/openai-realtime";
+import type { PromptMedia } from "../../core/tools/media-file.ts";
 
 import type { SessionRetryFallbackProfile } from "../../core/agent-session-runtime.ts";
 import type { BashResult } from "../../core/bash-executor.ts";
 
 import type { ClientMessageIdentity } from "../../core/client-message-identity.ts";
 
+import type { RunHoldOwner } from "../../core/run-holds.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import type { ThreadSettledBy } from "../../core/session-settled.ts";
 import type { ToolBarrierSpec } from "../../core/tool-barrier.ts";
@@ -28,6 +31,7 @@ export type RpcSessionCommand =
 			id?: string;
 			type: "prompt";
 			message: string;
+			content?: PromptMedia[];
 			images?: ImageContent[];
 			streamingBehavior?: "steer" | "followUp";
 			thinkingLevel?: ThinkingLevel;
@@ -67,7 +71,7 @@ export type RpcSessionCommand =
 			id?: string;
 			type: "resume_session";
 			expectedSeq?: number;
-			mode?: "continue" | "release";
+			mode?: "continue" | "release" | "interrupted";
 			message?: string;
 			effectId?: string;
 			/** Answer `stopped` and resume nothing while a person's Stop or a parent's run hold is live (senpi#7016). */
@@ -147,14 +151,9 @@ export type RpcSessionCommand =
 			origin?: "human";
 	  }
 	| { id?: string; type: "withdraw_held_input"; inputId: string }
-	/** Task-parent connections only: pause or resume this child for its parent's run (senpi#3811). */
-	| {
-			id?: string;
-			type: "pause_for_run";
-			parentSessionId: string;
-			parentPauseSeq: number;
-			runRef: { kind: "dag" | "task" | "workpool" | "team"; id: string };
-	  }
+	/** Task-parent connections only: pause, cancel or resume this child for its parent's run. */
+	| ({ id?: string; type: "pause_for_run" } & RunHoldOwner)
+	| ({ id?: string; type: "cancel_for_run" } & RunHoldOwner)
 	| {
 			id?: string;
 			type: "resume_for_run";
@@ -209,7 +208,17 @@ export type RpcSessionCommand =
 
 	// Model
 	/** `scope: "session"` switches only this session's model; without it the device's default model follows. */
-	| { id?: string; type: "set_model"; provider: string; modelId: string; scope?: "session"; effectId?: string }
+	| {
+			id?: string;
+			type: "set_model";
+			provider: string;
+			modelId: string;
+			scope?: "session";
+			effectId?: string;
+			/** Opt in to a tracked session-only selection, guarded by the durable identity. */
+			settingsRevision?: string;
+			expectedDurableSessionId?: string;
+	  }
 	| { id?: string; type: "set_favorite_models"; models: RpcSessionModelEntry[] }
 	| { id?: string; type: "set_scoped_models"; models: RpcSessionModelEntry[] }
 	| { id?: string; type: "cycle_model"; direction?: "forward" | "backward" }
@@ -240,6 +249,21 @@ export type RpcSessionCommand =
 	| { id?: string; type: "set_auto_retry"; enabled: boolean }
 	| { id?: string; type: "abort_retry" }
 	| { id?: string; type: "set_retry_fallback"; retryFallback: SessionRetryFallbackProfile }
+	| {
+			id?: string;
+			type: "realtime";
+			input:
+				| {
+						type: "start";
+						model?: string;
+						instructions?: string;
+						voice?: string;
+						manualTurn?: boolean;
+						transcriptionModel?: string;
+				  }
+				| RealtimeInput
+				| { type: "close" };
+	  }
 
 	// Bash
 	| {
@@ -454,3 +478,4 @@ export const USER_ACTIVITY_CAPABILITY = "user_activity";
 
 /** Capability: `set_model` honours `scope: "session"` and leaves the default model alone (senpi#5933). */
 export const SESSION_MODEL_SCOPE_CAPABILITY = "session_model_scope";
+export const SESSION_MODEL_APPLY_CAPABILITY = "session_model_apply_v1";

@@ -21,6 +21,7 @@ describe("senpi#8061 an acknowledged prompt stalled in its admission", () => {
 			fixtures.push(fixture);
 			fixture.harness.setResponses([fauxAssistantMessage("never")]);
 			const manager = fixture.session.sessionManager;
+			const header = stage === "reduceHistory" ? vi.spyOn(manager, "persistHeaderNow") : undefined;
 			const stall = Promise.withResolvers<void>();
 			const entered = Promise.withResolvers<void>();
 			const io = new Set<Promise<unknown>>();
@@ -47,7 +48,7 @@ describe("senpi#8061 an acknowledged prompt stalled in its admission", () => {
 			const response = rpc.send({ type: "prompt", message: "stalled", clientMessageId: "stalled-8061" });
 			await entered.promise;
 			expect(rpc.handler.pendingPrompts()).toHaveLength(1);
-			rpc.handler.abandonPreflights();
+			for (const preflight of rpc.handler.openPreflights()) preflight.abandon();
 
 			// Then
 			try {
@@ -58,6 +59,7 @@ describe("senpi#8061 an acknowledged prompt stalled in its admission", () => {
 				stall.resolve();
 			}
 			await quiesce();
+			if (header) expect(header).not.toHaveBeenCalled();
 			expect(prompt).not.toHaveBeenCalled();
 			expect(rpc.messages().filter((record) => record.type === "response")).toHaveLength(1);
 			expect(fixture.session.messages.some((message) => message.role === "user")).toBe(false);

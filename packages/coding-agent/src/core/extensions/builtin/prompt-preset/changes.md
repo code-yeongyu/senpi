@@ -1,3 +1,79 @@
+## 2026-12-21 - Honor empty --system-prompt overrides in prompt-preset (senpi#9381)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/active-preset.ts`: export `hasUserSystemPrompt` checking `options?.customPrompt !== undefined` and use it inside `resolveActivePresetName` instead of truthiness (`if (ctx.getSystemPromptOptions?.()?.customPrompt)`).
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/index.ts`: reuse `hasUserSystemPrompt` from `./active-preset.ts` for `before_agent_start` and `model_select`, removing the duplicate `Boolean(options?.customPrompt)` helper.
+
+### Why
+
+- A zero-byte `--system-prompt` file resolves to `""` in `DefaultResourceLoader`, which `buildDynamicSystemPromptParts` already treats as an explicit custom override (`customPrompt !== undefined`). Truthiness checks in `prompt-preset` treated `""` as omitted and unexpectedly restored the model preset on startup, first turn, and model switches (senpi#9381).
+
+### Why an extension could not handle it
+
+- `prompt-preset` is the builtin extension that owns preset resolution and override precedence.
+
+### Expected merge conflict zones
+
+- LOW: `hasUserSystemPrompt` and `resolveActivePresetName` in `active-preset.ts` and the import in `index.ts` (fork-only files).
+
+## 2026-12-21 - Align todo-fresh rule in gpt-6.2, gpt-6.3 and deepseek-v4-1-flash with batching (senpi#9355)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/{gpt-6.2,gpt-6.3,deepseek-v4-1-flash}-rules.ts`: add one sentence to `todo-fresh` telling models to batch `todo` calls with real work in the same response instead of spending a turn on `todo` alone.
+
+### Why
+
+- Recorded sessions showed a high rate of solo `todo` turns under presets that own their own todo rules; aligning `todo-fresh` with the tool description closes that gap.
+
+### Why an extension could not handle it
+
+- These rule tables are owned by the built-in `prompt-preset` extension.
+
+### Expected merge conflict zones
+
+- LOW: `todo-fresh` directive in the three rule files and the 9 corresponding hashes in `prompt-presets-native-baseline.json`.
+
+## 2026-11-23 - Use the compact GPT-6 prompt core for Astra
+
+### What changed
+
+- GPT-6 Astra keeps its preset name and renders the existing GPT-6.2 read-first core without a separate todo block. GPT-6 Sol, GPT-6.1 Sol, and GPT-6 Luna keep their original core and handoff behavior.
+
+### Why
+
+- A single core keeps the two GPT-6 presets aligned and lets Astra spend less context on repeated instructions. The model reads and reasons first while honoring user- and workflow-requested delegation.
+
+### Why an extension could not handle it
+
+- This is the built-in preset's renderer and todo-ownership contract; an extra extension would inject another layer of instructions.
+
+### Expected merge conflict zones
+
+- LOW: GPT-6 Astra preset selection and `contract.ts`.
+
+## 2026-12-08 - GPT presets read a file wide once and state eval batching as a rule (senpi#5161, senpi#5162)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/gpt-6-astra.ts`: new `read-wide-once` rule (concern `tool-orchestration`), rendered once in `## Working the Task` after "Read a file before claiming what it contains": read the whole region a question touches in one call, work from that copy, re-read a file only after it changed. The header gains the dated rationale.
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/gpt-eval-routing.ts`: the GPT eval bridge says the eval Tool Guidelines are binding for multi-call work and that a step's known independent reads, searches, symbol lookups and probes go into one cell.
+- Both platform E27 fused-equivalence goldens now include the intentional GPT eval bridge change in the request body and model-switch event; all other observable fields are unchanged. Relands #8265 after #8291.
+- `packages/coding-agent/test/suite/prompt-presets-native-baseline.json` and the astra rows of `prompt-presets-shared-sections.test.ts`: the gpt-5* and gpt-6-astra hashes are recaptured; no other preset changes.
+
+### Why
+
+- Astra re-read already-read paths in small windows at several times the other presets' rate (senpi#5161); the GPT-5.x bridge read as advice, so independent calls went out one per turn (senpi#5162).
+
+### Why an extension could not handle it
+
+- The preset text is owned by this builtin extension.
+
+### Expected merge conflict zones
+
+- LOW: the `Gpt6AstraRuleId` union, the `GPT6_ASTRA_RULES` table and the Working the Task read sentence in `gpt-6-astra.ts`; the return string in `gpt-eval-routing.ts`; the GPT keys of the native baseline.
+
 ## 2026-11-24 - The startup header is set once (senpi#7411)
 
 ### What changed

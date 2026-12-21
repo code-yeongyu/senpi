@@ -2,6 +2,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSession } from "./agent-session.ts";
 import { collectGoalLifecycleFacts, onGoalLifecycleChange } from "./extensions/builtin/goal/lifecycle-facts.ts";
 import { goalStoreRef } from "./extensions/builtin/goal/store-ref.ts";
+import { classifyTurnEnd } from "./extensions/builtin/goal/turn-end-liveness.ts";
 import { collectTurnEndLivenessInput } from "./extensions/builtin/goal/turn-end-liveness-report.ts";
 import type { Goal } from "./extensions/builtin/goal/types.ts";
 import type { ExtensionRunner } from "./extensions/runner.ts";
@@ -20,14 +21,14 @@ import { primedHistory } from "./session-history-reduce.ts";
 import { SessionDisposedError } from "./session-read-errors.ts";
 import { SessionLifecycleController } from "./session-lifecycle.ts";
 import type { SessionLifecycleEvent } from "./session-lifecycle-types.ts";
-import type { TurnDeadlineKind } from "./turn-deadline.ts";
+import type { TurnDeadline, TurnDeadlineStopEvent } from "./turn-deadline.ts";
 import { isRecord } from "./work-custody-record.ts";
 import { markInputTurnOrigin } from "./turn-origin.ts";
 
 interface LifecycleBindingHost {
 	heldDelivery(ticket: string): { readonly noticeIds: readonly string[]; readonly message: AgentMessage } | undefined;
 	append(type: string, data: unknown): string;
-	emit(event: SessionLifecycleEvent): void;
+	emit(event: SessionLifecycleEvent | TurnDeadlineStopEvent): void;
 	holdInterruptedRun(): void;
 	factsFailed(error: unknown): void;
 	replayFailed(ticket: string, error: unknown): void;
@@ -138,7 +139,9 @@ export class LifecycleSessionBinding {
 						),
 				);
 		}
-		this.unsubscribeHuman = bindLifecycleHumanInput(session, (event) => this.controller.humanInput(event.at));
+		this.unsubscribeHuman = bindLifecycleHumanInput(session, (event) =>
+			this.controller.humanInput(event.at, event.pending),
+		);
 		this.unsubscribeAdmission = session.externalAdmission.onInputsSettled(() => this.controller.admissionSettled());
 		this.unsubscribeGoal = onGoalLifecycleChange(session.sessionManager, (goal) => {
 			void this.refreshFacts(goal).catch((error: unknown) => host.factsFailed(error));
@@ -187,8 +190,10 @@ export class LifecycleSessionBinding {
 		this.controller.startRun(origin);
 	}
 
-	deadlineStopped(kind: TurnDeadlineKind, atMs: number): void {
-		this.controller.deadlineStopped(kind, atMs);
+	/** The turn deadline fired: the lifecycle captures the stop, and clients hear it before the run settles (senpi#8804). */
+	deadlineStopped(deadline: TurnDeadline, atMs: number): void {
+		this.controller.deadlineStopped(deadline.kind, atMs);
+		this.write(() => this.host.emit({ type: "turn_deadline_stop", deadline }));
 	}
 
 	deadlineStopWriteFailed(): void {
@@ -262,6 +267,11 @@ export class LifecycleSessionBinding {
 				if (isRetiredRead(error)) return;
 				throw error;
 			}
+		}
+		// A retry can be cancelled or refused without another agent_end. Keep the outcome of the
+		// attempt alongside the prediction so idle can settle it if no successor starts.
+		if (input?.willRetry && this.lastEnd?.willRetry) {
+			input = { ...input, endedBy: classifyTurnEnd({ ...this.lastEnd, willRetry: false }) };
 		}
 		if (input && saved)
 			input = {

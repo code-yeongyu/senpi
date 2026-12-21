@@ -1,5 +1,5 @@
 {
-	"source": "packages/coding-agent/src/core/egress/classify.ts at 920a085089, plus mixedStrictTools (senpi#6286)",
+	"source": "packages/coding-agent/src/core/egress/classify.ts at 920a085089, plus discoveredContextWindow (senpi#3824) and mixedStrictTools (senpi#6286)",
 	"fieldClasses": {
 		"disabledProviders[]": "public",
 		"providers.*.api": "public",
@@ -216,6 +216,7 @@
 		"providers.*.modelOverrides.*.thinkingLevelMap.medium": "public",
 		"providers.*.modelOverrides.*.thinkingLevelMap.minimal": "public",
 		"providers.*.modelOverrides.*.thinkingLevelMap.off": "public",
+		"providers.*.modelOverrides.*.thinkingLevelMap.persistent": "public",
 		"providers.*.modelOverrides.*.thinkingLevelMap.xhigh": "public",
 		"providers.*.modelOverrides.*.thinkingLevelMapMode": "public",
 		"providers.*.modelOverrides.{key}": "public",
@@ -312,6 +313,7 @@
 		"providers.*.models[].cost.tiers[].inputTokensAbove": "public",
 		"providers.*.models[].cost.tiers[].output": "public",
 		"providers.*.models[].defaultThinkingLevel": "public",
+		"providers.*.models[].discoveredContextWindow": "public",
 		"providers.*.models[].extraBody.*": "forces-device",
 		"providers.*.models[].extraBody.{key}": "public",
 		"providers.*.models[].headers.*": "sealed",
@@ -339,6 +341,7 @@
 		"providers.*.models[].thinkingLevelMap.medium": "public",
 		"providers.*.models[].thinkingLevelMap.minimal": "public",
 		"providers.*.models[].thinkingLevelMap.off": "public",
+		"providers.*.models[].thinkingLevelMap.persistent": "public",
 		"providers.*.models[].thinkingLevelMap.xhigh": "public",
 		"providers.*.models[].upstreamModelId": "public",
 		"providers.*.name": "public",

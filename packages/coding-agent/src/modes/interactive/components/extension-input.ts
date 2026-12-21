@@ -20,6 +20,7 @@ export interface ExtensionInputOptions {
 }
 
 export class ExtensionInputComponent extends Container implements Focusable {
+	onDispose?: () => void;
 	private input: Input;
 	private onSubmitCallback: (value: string) => void;
 	private onCancelCallback: () => void;
@@ -88,8 +89,7 @@ export class ExtensionInputComponent extends Container implements Focusable {
 			this.input.onEscape = () => this.onCancelCallback();
 		}
 		if (opts?.initialValue) {
-			// Typed in, not assigned: Input.setValue() would leave the cursor at
-			// column 0, ahead of the prefill the caller wants the user to edit.
+			// Keep the same control-character filtering as typed input.
 			this.input.handleInput(opts.initialValue);
 		}
 		this.addChild(this.input);
@@ -122,5 +122,6 @@ export class ExtensionInputComponent extends Container implements Focusable {
 		if (this.secret) this.input.dispose();
 		this.onSubmitCallback = () => {};
 		this.onCancelCallback = () => {};
+		this.onDispose?.();
 	}
 }

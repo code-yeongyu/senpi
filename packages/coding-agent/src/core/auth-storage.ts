@@ -55,7 +55,6 @@ import {
 } from "fs";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve, win32 } from "path";
-import lockfile from "proper-lockfile";
 import { getAgentDir } from "../config.ts";
 import { raceWithAbortSignal } from "../utils/abort.ts";
 import { getFileContentRevision, normalizePath } from "../utils/paths.ts";
@@ -65,6 +64,7 @@ import {
 	backfillAccountLinks,
 	relinkAfterStaleWrite,
 } from "./extensions/builtin/anthropic-subscription/claude-cli-account-link.ts";
+import { retireDuplicateAccountDirs } from "./extensions/builtin/anthropic-subscription/claude-cli-account-retire.ts";
 import {
 	resolveReadOnlyCredential,
 	resolveStoredCredential,
@@ -87,7 +87,7 @@ import {
 	KIND_LABEL,
 	SeenCredentialNotices,
 } from "./auth-notices.ts";
-import { lockWithLossHandling } from "./file-lock.ts";
+import { lockStoreSync, lockWithLossHandling } from "./file-lock.ts";
 import { isLinkedSignInStore, LinkedSignInError } from "./linked-sign-in.ts";
 import {
 	CredentialStoreBusyError,
@@ -184,8 +184,12 @@ function loadFailureKey(error: unknown): string | undefined {
 
 /** A store whose Claude CLI account records the next async load settles (senpi#5594). */
 function hasClaudeCliAccounts(data: AuthStorageData): boolean {
+	return claudeAccounts(data).some((slot) => slot.store === "claude-cli");
+}
+
+function claudeAccounts(data: AuthStorageData) {
 	const subscription = data[ANTHROPIC_SUBSCRIPTION_PROVIDER_ID] as AnthropicSubscriptionCredential | undefined;
-	return subscription?.accounts?.some((slot) => slot.store === "claude-cli") === true;
+	return subscription?.accounts ?? [];
 }
 
 export type CredentialReplacement = { readonly replaced: CredentialKind; readonly backupPath?: string };
@@ -248,12 +252,17 @@ const localAsyncAuthLocks = realmRegistry(
  */
 export type AuthReloadResult = "loaded" | "busy" | "failed";
 
+type AuthLockOptions = AuthOperationOptions & { readonly existingOnly?: boolean };
+
+/** Options for a serialized credential mutation. */
+export interface AuthModifyOptions extends AuthOperationOptions {
+	/** Delete the provider entry instead of leaving it unchanged when the callback returns undefined. */
+	readonly deleteIfUndefined?: boolean;
+}
+
 export interface AuthStorageBackend extends Pick<CredentialStore, "withRefreshLock"> {
 	withLock<T>(fn: (current: string | undefined) => LockResult<T>): T;
-	withLockAsync<T>(
-		fn: (current: string | undefined) => Promise<LockResult<T>>,
-		options?: AuthOperationOptions,
-	): Promise<T>;
+	withLockAsync<T>(fn: (current: string | undefined) => Promise<LockResult<T>>, options?: AuthLockOptions): Promise<T>;
 }
 
 /**
@@ -327,7 +336,7 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 		let attempt = 0;
 		while (true) {
 			try {
-				return lockfile.lockSync(path, { ...FILE_STORAGE_LOCK_OPTIONS, retries: 0 });
+				return lockStoreSync(path, { ...FILE_STORAGE_LOCK_OPTIONS, retries: 0 });
 			} catch (error) {
 				if (!isLockError(error)) throw error;
 				if (localAsyncAuthLocks.has(resolve(path))) throw new LocalCredentialStoreBusyError(path, error);
@@ -497,11 +506,13 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 
 	async withLockAsync<T>(
 		fn: (current: string | undefined) => Promise<LockResult<T>>,
-		options?: AuthOperationOptions,
+		options?: AuthLockOptions,
 	): Promise<T> {
 		options?.signal?.throwIfAborted();
-		this.ensureParentDir();
-		this.ensureFileExists();
+		if (!options?.existingOnly) {
+			this.ensureParentDir();
+			this.ensureFileExists();
+		}
 
 		let release: (() => Promise<void>) | undefined;
 		let lockCompromised = false;
@@ -527,7 +538,13 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 			throwIfCompromised();
 			localAsyncAuthLocks.set(lockPath, owner);
 			options?.signal?.throwIfAborted();
-			const current = existsSync(this.authPath) ? readFileSync(this.authPath, "utf-8") : undefined;
+			const current = await readFile(this.authPath, "utf8").catch((error: unknown) => {
+				if (!options?.existingOnly && error instanceof Error && "code" in error && error.code === "ENOENT")
+					return undefined;
+				throw error;
+			});
+			throwIfCompromised();
+			options?.signal?.throwIfAborted();
 			const { result, next } = await fn(current);
 			throwIfCompromised();
 			options?.signal?.throwIfAborted();
@@ -1037,7 +1054,19 @@ export class AuthStorage implements CredentialStore {
 	async settleLoad(): Promise<void> {
 		// A store that never loaded has nothing to settle, and waiting out a held lock would stall startup.
 		if (this.loadError !== undefined || this.dataFromBusyRead) return;
-		await this.readLatestData();
+		const data = await this.readLatestData();
+		if (!this.authPath || !hasClaudeCliAccounts(data)) return;
+		await retireDuplicateAccountDirs({
+			agentDir: dirname(this.authPath),
+			accounts: claudeAccounts(data),
+			readAccounts: () =>
+				this.storage.withLockAsync(
+					async (content) => ({ result: claudeAccounts(this.parseStorageData(content)) }),
+					{ existingOnly: true },
+				),
+			env: process.env,
+			report: (error) => this.recordError(error),
+		});
 	}
 
 	/**
@@ -1257,7 +1286,7 @@ export class AuthStorage implements CredentialStore {
 	async modify(
 		provider: string,
 		fn: (current: Credential | undefined) => Promise<Credential | undefined>,
-		options?: AuthOperationOptions,
+		options?: AuthModifyOptions,
 	): Promise<Credential | undefined> {
 		let latestData = this.readState.data;
 		let revision: string | undefined;
@@ -1270,6 +1299,11 @@ export class AuthStorage implements CredentialStore {
 			const current = currentData[key];
 			const next = await fn(current);
 			if (next === undefined) {
+				if (options?.deleteIfUndefined) {
+					for (const spelling of providerKeySpellings(provider)) delete currentData[spelling];
+					latestData = currentData;
+					return { result: current, next: JSON.stringify(currentData, null, 2) };
+				}
 				latestData = currentData;
 				revision = this.authPath ? getFileContentRevision(this.authPath) : undefined;
 				return { result: current };

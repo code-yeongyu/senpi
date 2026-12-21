@@ -26,7 +26,10 @@ oh-my-pi, plus the `/todo` command suite and the `todo-sidebar` widget. Fully di
 ## ASK / NOW / NEXT
 
 Every todo result (success and thrown error) opens with `Ask:`, `Now:`, `Next:` lines and a
-blank line before the list summary. The Ask is captured mechanically, never from a model
+blank line before the list summary. The provider sees a mutating call's compact receipt instead
+(`details.todoReceipt`: `NOW:`, `NEXT:`, one progress line), which keeps the `Ask:` line only at a
+handoff moment (list created, phase closed, all closed); `view` and errors keep the full text
+(senpi#9355). The Ask is captured mechanically, never from a model
 parameter: a list-creating call (`init`, or `append` into an empty list) anchors to the
 branch's first user message when no `senpi.todo-state` entry exists yet, otherwise to the
 newest user message (a mid-task `init` is an explicit redirect). Ask-user answer frames are
@@ -47,9 +50,10 @@ senpi#2419), `todo` active, not `print`/`json`, not another extension-triggered 
 `tool_choice` on that run's requests until the first assistant `message_end` (or
 `agent_end` / abort / session change), only where the resolved compat allows a forced
 choice and the model has not refused one earlier in the process (senpi#2218), the payload declares `todo` with no `tool_choice` of its own, and Anthropic thinking
-is off. The decomposition mandate's single home is `TASK_MANAGEMENT_SECTION`; do not restate
-it in `TODO_TOOL_DESCRIPTION` or the tool guidelines. A preset whose core states the todo rules itself
-is listed in `presetOwnsTodoRules` (`../prompt-preset/contract.ts`, today `gpt-6.2` and `deepseek-v4-1-flash`), and `index.ts` appends
+is off. The todo call forms and behavior rules have one home, `TODO_TOOL_DESCRIPTION` (senpi#9355);
+`TASK_MANAGEMENT_SECTION` and `promptSnippet` point at the tool without restating them, and the
+first-turn reminder repeats only the trigger (work that changes or runs something gets a list). A preset whose core states the todo rules itself
+is listed in `presetOwnsTodoRules` (`../prompt-preset/contract.ts`, today `gpt-6.3`, `gpt-6.2` and `deepseek-v4-1-flash`), and `index.ts` appends
 no `Task_Management` block after it: the rule keeps one home either way.
 
 ## CONVENTIONS

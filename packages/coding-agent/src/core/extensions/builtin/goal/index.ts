@@ -12,6 +12,8 @@ import { GOAL_CACHE_WARMUP_ENTRY_TYPE } from "./cache-warm.ts";
 import { isSameGoalCacheWarmCard, renderGoalCacheWarmupEntry } from "./cache-warm-renderer.ts";
 import { registerGoalCommand } from "./command-registration.ts";
 import { GOAL_CONTINUATION_CAP } from "./continuation.ts";
+import { registerGoalWakeCommand } from "./goal-wake-command.ts";
+import { GOAL_WAKE_MODE_ENTRY_TYPE, goalWakeModeEntryData, type GoalWakeMode, readGoalWakeMode } from "./goal-wake.ts";
 import { GoalDirectInputLifecycle } from "./direct-input-lifecycle.ts";
 import { GoalElapsedTicker } from "./elapsed-ticker.ts";
 import { formatGoalForTool, goalStatusLabel } from "./format.ts";
@@ -37,10 +39,14 @@ import { goalStoreRef as buildGoalStoreRef } from "./store-ref.ts";
 import { staleGoalTodoReminder, todoResultAddsOpenTasks } from "./todo-gate.ts";
 import { TodoOwedBackstop, type TodoOwedOutcome } from "./todo-owed-backstop.ts";
 import { registerGoalTools } from "./tool-registration.ts";
-import { collectTurnEndLivenessInput, reportTurnEndLiveness } from "./turn-end-liveness-report.ts";
+import {
+	collectTurnEndLivenessInput,
+	reportTurnEndLiveness,
+	type TurnEndLivenessState,
+} from "./turn-end-liveness-report.ts";
 import { TurnUsageTracker } from "./turn-usage.ts";
 import type { Goal, GoalAccountingMode, GoalStoreRef } from "./types.ts";
-import { updateGoalUi } from "./ui.ts";
+import { clearGoalWakeUi, type GoalWakeFooterState, updateGoalUi, updateGoalWakeUi } from "./ui.ts";
 import { registerGoalWaitInterrupt } from "./wait-interrupt.ts";
 import { GOAL_WAIT_STATUS_KEY, GoalWaitTicker } from "./wait-ticker.ts";
 
@@ -68,8 +74,10 @@ export default function goalExtension(pi: ExtensionAPI): void {
 	let completedThisTurnGoalId: string | null = null;
 	let continuationPending = false;
 	let activeContext: ExtensionContext | undefined;
+	const goalWakeFooter: GoalWakeFooterState = { shown: false };
 	let unsubscribeWaitInterrupt: (() => void) | undefined;
 	let lastAgentEnd: AgentEndEvent | undefined;
+	let pendingReport: TurnEndLivenessState | undefined;
 	let lastTodoOutcome: TodoOwedOutcome | undefined;
 	let retireLifecycleCollector: (() => void) | undefined;
 	const turnUsage = new TurnUsageTracker();
@@ -86,6 +94,16 @@ export default function goalExtension(pi: ExtensionAPI): void {
 			continuationPending = true;
 		},
 		goalWaitTicker,
+		(state) => {
+			const ctx = activeContext;
+			if (ctx === undefined) return;
+			try {
+				updateGoalWakeUi(ctx, state, goalWakeFooter);
+			} catch (error) {
+				if (isStaleExtensionContextError(error)) return;
+				throw error;
+			}
+		},
 	);
 	registerGoalFireNowRequest(pi, () => monitorContinuation.fireNow());
 	const todoOwedBackstop = new TodoOwedBackstop(pi);
@@ -135,6 +153,15 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		},
 		refreshGoalUi,
 	});
+	registerGoalWakeCommand(pi, {
+		syncMode: syncGoalWakeMode,
+		setMode: setGoalWakeMode,
+		snapshot: async (commandCtx) => {
+			const goal = await readGoal(goalStoreRef(commandCtx));
+			monitorContinuation.syncGoal(goal);
+			return monitorContinuation.goalWakeState();
+		},
+	});
 
 	// A full stop (oh-my-openagent#14390) clears the goal rather than pausing it, and cancels any continuation already
 	// scheduled, so nothing resumes the work now or after a reopen. The armed continuation is cancelled before the first
@@ -179,8 +206,11 @@ export default function goalExtension(pi: ExtensionAPI): void {
 
 	pi.on("session_start", async (event, ctx) => {
 		ctx.ui.setStatus("todo-waiting", undefined);
+		// A reset or session switch replaces the UI surface; clear a footer this generation showed.
+		clearGoalWakeFooter(ctx);
 		activeContext = ctx;
 		monitorContinuation.start(ctx);
+		await syncGoalWakeMode(ctx);
 		unsubscribeWaitInterrupt?.();
 		unsubscribeWaitInterrupt = registerGoalWaitInterrupt(ctx, monitorContinuation, onUserAbort);
 		retireLifecycleCollector?.();
@@ -316,12 +346,18 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		const goal = await readGoal(goalStoreRef(ctx));
 		if (goal?.status !== "active") return;
 		monitorContinuation.noteContinuationStarted();
-		await queueGoalContinuationForCurrentSession(pi, ctx, goal);
+		const trailing = readTrailingGoalContinuations(await ctx.sessionManager.getBranch());
+		await queueGoalContinuationForCurrentSession(pi, ctx, goal, trailing.waitingOutLimit);
 	});
 
 	pi.on("session_tree", async (_event, ctx) => {
 		ctx.ui.setStatus("todo-waiting", undefined);
 		todoOwedBackstop.resetChain();
+		await syncGoalWakeMode(ctx);
+	});
+
+	pi.on("session_compact", async (_event, ctx) => {
+		await syncGoalWakeMode(ctx);
 	});
 
 	pi.on("input", async (event, ctx) => {
@@ -353,6 +389,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 	);
 
 	pi.on("agent_start", async (_event, ctx) => {
+		if (pendingReport) await reportPendingEnd(ctx);
 		lastAgentEnd = undefined;
 		lastTodoOutcome = undefined;
 		ctx.ui.setStatus("todo-waiting", undefined);
@@ -429,22 +466,32 @@ export default function goalExtension(pi: ExtensionAPI): void {
 				});
 		lastAgentEnd = event;
 		lastTodoOutcome = todoOutcome;
-		await reportTurnEndLiveness(pi, ctx, event, {
-			goal,
-			todoOutcome,
-			deadlineStop,
-			continuationPending,
-			monitor: monitorContinuation,
-		});
+		const state = { goal, todoOutcome, deadlineStop, continuationPending, monitor: monitorContinuation };
+		// An agent_end prediction can still be cancelled or refused. The host decides whether
+		// a queued input or retry actually continues the run after these handlers return (#3900).
+		if (event.willRetry || (ctx.hasPendingMessages() && !continuationPending && todoOutcome !== "delivered")) {
+			pendingReport = state;
+		} else {
+			await reportTurnEndLiveness(pi, ctx, event, state);
+		}
 	});
 
+	async function reportPendingEnd(ctx: ExtensionContext): Promise<void> {
+		// An earlier agent_settled walk can run detached (omo#11419). Only consume a decided end.
+		if (!pendingReport || !lastAgentEnd?.continuation) return;
+		const state = pendingReport;
+		pendingReport = undefined;
+		await reportTurnEndLiveness(pi, ctx, lastAgentEnd, state);
+	}
+
 	pi.on("agent_settled", async (event, ctx) => {
+		if (pendingReport) await reportPendingEnd(ctx);
 		const goal = await monitorContinuation.afterAgentSettled(event.fallbackExhausted);
 		if (goal !== undefined) syncContinuationGoal(ctx, goal);
 	});
 
-	pi.on("session_abort", async (_event, ctx) => {
-		await onUserAbort(ctx);
+	pi.on("session_abort", async (event, ctx) => {
+		if (event.abortSource !== "system") await onUserAbort(ctx);
 	});
 
 	async function onUserAbort(ctx: ExtensionContext): Promise<void> {
@@ -461,7 +508,9 @@ export default function goalExtension(pi: ExtensionAPI): void {
 	}
 
 	pi.on("session_shutdown", async (event, ctx) => {
+		pendingReport = undefined;
 		retireLifecycleCollector?.();
+		clearGoalWakeFooter(ctx);
 		activeContext = undefined;
 		unsubscribeWaitInterrupt?.();
 		unsubscribeWaitInterrupt = undefined;
@@ -476,6 +525,38 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		goalTicker.stop();
 		monitorContinuation.dispose();
 	});
+
+	async function syncGoalWakeMode(ctx: ExtensionContext): Promise<GoalWakeMode> {
+		const mode = await readGoalWakeMode(ctx.sessionManager);
+		monitorContinuation.setGoalWakeMode(mode);
+		renderGoalWakeUi(ctx);
+		return mode;
+	}
+
+	async function setGoalWakeMode(ctx: ExtensionContext, mode: GoalWakeMode): Promise<void> {
+		pi.appendEntry(GOAL_WAKE_MODE_ENTRY_TYPE, goalWakeModeEntryData(mode, ctx.sessionManager.getSessionId()));
+		monitorContinuation.setGoalWakeMode(mode);
+		renderGoalWakeUi(ctx);
+	}
+
+	function renderGoalWakeUi(ctx: ExtensionContext): void {
+		try {
+			updateGoalWakeUi(ctx, monitorContinuation.goalWakeState(), goalWakeFooter);
+		} catch (error) {
+			if (isStaleExtensionContextError(error)) return;
+			throw error;
+		}
+	}
+
+	function clearGoalWakeFooter(ctx: ExtensionContext): void {
+		try {
+			clearGoalWakeUi(ctx, goalWakeFooter);
+		} catch (error) {
+			if (!isStaleExtensionContextError(error)) throw error;
+			// A retired ctx cannot clear its own footer; the replacement UI starts clean.
+			goalWakeFooter.shown = false;
+		}
+	}
 
 	async function maybePromptResumeStoppedGoal(
 		pi: ExtensionAPI,

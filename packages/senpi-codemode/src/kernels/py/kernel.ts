@@ -439,6 +439,7 @@ export class PythonKernel {
 			onExit: (transport, error, exit) =>
 				this.#onExit(transport, error, pythonDeathReason(error.message, exit, this.#lastMemory)),
 		});
+		if (!this.#closed && generation === this.#generation) this.#options.onKernelStarted?.();
 	}
 
 	#onResult(transport: PythonKernelTransport, result: ResultMessage): void {

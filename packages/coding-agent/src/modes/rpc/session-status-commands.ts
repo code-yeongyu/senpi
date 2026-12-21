@@ -63,12 +63,12 @@ type SubscribeAnswer = {
 	readonly activate?: string;
 };
 
-export function answerSubscribeSessions(
+export async function answerSubscribeSessions(
 	command: Command<"subscribe_sessions">,
 	connectionId: string | undefined,
 	stream: SessionStatusStream,
 	snapshotSink?: (rows: () => Iterable<SessionStatusRecord>, subscriptionId: string) => void,
-): SubscribeAnswer {
+): Promise<SubscribeAnswer> {
 	if (connectionId === undefined)
 		return {
 			answer: refusal(command.id, command.type, RPC_ERROR_UNSUPPORTED_TRANSPORT, {
@@ -76,17 +76,20 @@ export function answerSubscribeSessions(
 				action: "connect to the host socket (senpi --mode rpc --listen) and subscribe there",
 			}),
 		};
-	if (stream.connectionSize(connectionId) >= MAX_SUBSCRIPTIONS_PER_CONNECTION)
-		return {
-			answer: refusal(command.id, command.type, RPC_ERROR_SUBSCRIPTION_LIMIT, {
-				reason: `this connection already holds ${MAX_SUBSCRIPTIONS_PER_CONNECTION} subscriptions`,
-				action: "unsubscribe_sessions the ones you no longer read, then subscribe again",
-			}),
-		};
+	const full = () => stream.connectionSize(connectionId) >= MAX_SUBSCRIPTIONS_PER_CONNECTION;
+	const limit = (): SubscribeAnswer => ({
+		answer: refusal(command.id, command.type, RPC_ERROR_SUBSCRIPTION_LIMIT, {
+			reason: `this connection already holds ${MAX_SUBSCRIPTIONS_PER_CONNECTION} subscriptions`,
+			action: "unsubscribe_sessions the ones you no longer read, then subscribe again",
+		}),
+	});
+	if (full()) return limit();
 	const parsed = parseSubscription(command);
 	if ("refusal" in parsed)
 		return { answer: refusal(command.id, command.type, RPC_ERROR_INVALID_SUBSCRIPTION, parsed.refusal) };
 	const options = snapshotSink ? { ...parsed.options, admissionId: command.admissionId } : parsed.options;
+	await stream.prepareSnapshot(options);
+	if (full()) return limit();
 	const subscribed = stream.subscribe(connectionId, options, snapshotSink);
 	// The response must reach the connection's writer actor before the subscription goes live: a delta
 	// published while this dispatch was awaiting the route then queues behind it, and `seq 0` (the

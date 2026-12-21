@@ -1,6 +1,6 @@
 {
 	"name": "@earendil-works/pi-realm-registry",
-	"version": "2026.12.6",
+	"version": "2026.12.21-13",
 	"description": "One pinned, versioned registry instance per JavaScript realm, shared by every copy of senpi's engine modules",
 	"type": "module",
 	"main": "./dist/index.js",
@@ -38,8 +38,8 @@
 		"node": ">=22.19.0"
 	},
 	"devDependencies": {
-		"@types/node": "26.6.2",
-		"vitest": "5.0.1"
+		"@types/node": "26.6.12",
+		"vitest": "5.1.2"
 	},
 	"private": true
 }

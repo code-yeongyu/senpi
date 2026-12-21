@@ -1,3 +1,4 @@
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
 	DEFAULT_SMOOTH_FPS,
@@ -5,6 +6,7 @@ import {
 	MAX_SMOOTH_FPS,
 	MIN_SMOOTH_FPS,
 	nextStep,
+	visibleUnits,
 } from "../src/modes/interactive/streaming-reveal.ts";
 import {
 	latestMessage,
@@ -19,6 +21,64 @@ afterEach(() => {
 	vi.restoreAllMocks();
 	vi.useRealTimers();
 });
+
+type Content = AssistantMessage["content"];
+
+function appendThinking(content: Content, delta: string): void {
+	const block = content[0];
+	if (block?.type === "thinking") block.thinking += delta;
+}
+
+function appendText(content: Content, delta: string): void {
+	const block = content[1];
+	if (block?.type === "text") block.text += delta;
+}
+
+/** A provider stream writing in place into one content array: thinking, then a text block, one delta per two frames. */
+const PROVIDER_DELTAS: readonly ((content: Content) => void)[] = [
+	(content) => appendThinking(content, "Plan: 한글 "),
+	(content) => appendThinking(content, "漢字 check "),
+	(content) => appendThinking(content, "👨‍👩‍👧 done."),
+	(content) => content.push({ type: "text", text: "Answer " }),
+	(content) => appendText(content, "日本語 "),
+	(content) => appendText(content, "👍🏽 "),
+	(content) => appendText(content, "e\u0301 "),
+	(content) => appendText(content, "🇰🇷 "),
+	(content) => appendText(content, "x".repeat(20)),
+	(content) => appendText(content, " end."),
+];
+
+/**
+ * Units visible after each 20 ms frame while the stream above arrives. Thinking starts hidden and shows from the
+ * seventh delta on, read at that setTarget without a resync. Heads either share the live content array, as the
+ * agent loop's per-event snapshots do, or are deep copies.
+ */
+function revealedUnitsPerFrame(sharedContent: boolean): { readonly units: number[]; readonly renders: number } {
+	vi.useFakeTimers();
+	let now = 0;
+	let hidden = true;
+	vi.spyOn(performance, "now").mockImplementation(() => now);
+	const { component, controller, requestRender } = makeController({ fps: () => 50, hideThinking: () => hidden });
+	const content: Content = [{ type: "thinking", thinking: "" }];
+	const live = makeMessage(content);
+	const head = (): AssistantMessage => (sharedContent ? { ...live } : structuredClone(live));
+	controller.begin(component, head());
+	const units: number[] = [];
+	for (let frame = 1; frame <= 60; frame++) {
+		const delta = frame % 2 === 1 ? PROVIDER_DELTAS[(frame - 1) / 2] : undefined;
+		if (delta) {
+			delta(content);
+			if (frame === 13) hidden = false;
+			controller.setTarget(head());
+		}
+		now += 20;
+		vi.advanceTimersByTime(20);
+		const latest = component.messages.at(-1);
+		units.push(latest ? visibleUnits(latest, hidden) : 0);
+	}
+	controller.stop();
+	return { units, renders: requestRender.mock.calls.length };
+}
 
 describe("StreamingRevealController", () => {
 	test("#given an active reveal #when begin replaces it #then cancels the old interval", () => {
@@ -212,6 +272,30 @@ describe("StreamingRevealController", () => {
 
 		expect(textAt(latestMessage(component))).toBe("abc");
 		controller.stop();
+	});
+
+	// Recorded from the controller as it was before setTarget reused one count for a previous head sharing the content.
+	test("#given heads sharing the live content array #when the stream grows in place #then each frame reveals the recorded units", () => {
+		const { units, renders } = revealedUnitsPerFrame(true);
+
+		expect(units).toEqual([
+			0, 0, 0, 0, 0, 0, 1, 2, 4, 5, 7, 8, 8, 8, 8, 11, 16, 20, 25, 29, 32, 36, 39, 42, 45, 47, 50, 52, 54, 55, 57,
+			59, 60, 62, 63, 64, 65, 66, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67,
+			67,
+		]);
+		expect(renders).toBe(30);
+	});
+
+	test("#given deep-copied heads #when the stream grows #then each frame reveals the recorded units", () => {
+		const { units, renders } = revealedUnitsPerFrame(false);
+
+		// #9209: frames 7–9 display the first glyph before pacing catches up at frame 10.
+		expect(units).toEqual([
+			0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 3, 4, 8, 12, 16, 19, 24, 29, 33, 38, 42, 45, 49, 52, 55, 58, 60, 62, 65, 66, 67,
+			67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67,
+			67,
+		]);
+		expect(renders).toBe(22);
 	});
 
 	test("#given an active reveal #when its timer starts #then the handle is unrefed", () => {

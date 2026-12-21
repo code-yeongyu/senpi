@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentMessage, QueuedInputPort } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { PromptMedia } from "./tools/media-file.ts";
 import { SessionPendingInputJournal } from "./pending-input-journal.ts";
 import type { PendingInputProjection } from "./pending-input-projection.ts";
 import { createSessionQueuedInputPort, type SessionQueuedInputPort } from "./pending-input-session-port.ts";
@@ -24,6 +25,7 @@ export interface IdentifiedInput {
 	readonly clientMessageId: string;
 	readonly text: string;
 	readonly images?: readonly ImageContent[];
+	readonly content?: readonly PromptMedia[];
 	readonly mode: PendingInputMode;
 }
 
@@ -112,6 +114,8 @@ export class SessionPendingInputs {
 	readonly lifetimeId = randomUUID();
 	private readonly options: SessionPendingInputsOptions;
 	private storeOpening: Promise<PendingInputStore> | undefined;
+	/** The store once its open finished; the sync guard in `AgentSession` reads it. */
+	private openedStore: PendingInputStore | undefined;
 	private port: SessionQueuedInputPort | undefined;
 	private attempts = 0;
 	/** Bumped synchronously by every clear, so a change can tell a clear it raced from a real divergence. */
@@ -135,6 +139,11 @@ export class SessionPendingInputs {
 		// Opened eagerly, unawaited: every later use awaits this same opening and surfaces its failure, so the
 		// eager start only must not report it a second time as an unhandled rejection.
 		if (journaled) this.store().catch(() => undefined);
+	}
+
+	/** Whether the store already opened and holds this input: only then does its record own the copy. */
+	hasAdmitted(clientMessageId: string): boolean {
+		return this.openedStore?.current(clientMessageId) !== undefined;
 	}
 
 	/**
@@ -178,7 +187,7 @@ export class SessionPendingInputs {
 					clientMessageId: input.clientMessageId,
 					fingerprint: admissionFingerprint(input),
 					text: input.text,
-					attachments: (input.images ?? []).map(attachmentFingerprint),
+					attachments: [...(input.content ?? []), ...(input.images ?? [])].map(attachmentFingerprint),
 					requestedMode: input.mode,
 				});
 			} catch (error) {
@@ -406,6 +415,7 @@ export class SessionPendingInputs {
 				native?.finish(inputs, refuseTurn);
 			},
 		}).then((store) => {
+			this.openedStore = store;
 			const requeued = requeuedInputs(store);
 			// A clear acknowledged while the journal was opening covers these too: they are retired, never queued.
 			if (this.clears === clearsAtOpen) this.options.restoreRequeued?.(requeued);
@@ -445,11 +455,11 @@ function requeuedInputs(store: PendingInputStore): RequeuedInput[] {
 }
 
 function admissionFingerprint(input: IdentifiedInput): string {
-	const images = (input.images ?? []).map(attachmentFingerprint);
+	const images = [...(input.content ?? []), ...(input.images ?? [])].map(attachmentFingerprint);
 	return sha256(JSON.stringify([input.mode, input.text, images]));
 }
 
-function attachmentFingerprint(image: ImageContent): string {
+function attachmentFingerprint(image: ImageContent | PromptMedia): string {
 	return `${image.mimeType}:${sha256(image.data)}`;
 }
 

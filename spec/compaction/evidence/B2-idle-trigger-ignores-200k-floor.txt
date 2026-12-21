@@ -1,0 +1,54 @@
+case: B2-idle-trigger-ignores-200k-floor (mutant)
+command: bunx tla@0.0.24 compaction-lifecycle.tla.ts -noTE -workers 1
+seeded bug: The idle trigger fires below the 200k floor.
+exit status: 13
+agrees with expectation: true
+
+TLC2 Version 0.0.24 (rev: tla-ts)
+Running breadth-first search Model-Checking with fp 76 and seed 8424307922346830865 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file ./compaction-lifecycle.tla.ts
+Starting... (2026-12-21 09:51:20)
+Implied-temporal checking--satisfiability problem has 2 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 09:51:20.
+Error: Action property triggerIsCacheSafe is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ chunks = <<>>
+/\ raw = 0
+/\ cache = "cold"
+/\ sinceTouch = 2
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 0
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+State 2: <triggerIdle line 2142, col 16 to line 2142, col 58 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 0
+/\ cache = "cold"
+/\ sinceTouch = 2
+/\ phase = "summarizing"
+/\ reason = "idle"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 0
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+3 states generated, 3 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 2.
+Finished in 00s at (2026-12-21 09:51:20)

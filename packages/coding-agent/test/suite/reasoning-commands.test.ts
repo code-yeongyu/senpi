@@ -133,7 +133,7 @@ describe("reasoning builtin extension (/reasoning + /efforts)", () => {
 	const FULL_EFFORTS = "minimal, low, medium, high, xhigh, max";
 	const NO_XHIGH_EFFORTS = "minimal, low, medium, high";
 	const REASONING_USAGE = "Usage: /reasoning [on|off]";
-	const EFFORTS_USAGE = "Usage: /efforts [minimal|low|medium|high|xhigh|max]";
+	const EFFORTS_USAGE = "Usage: /efforts [minimal|low|medium|high|xhigh|max|persistent]";
 	const NOT_REASONING = "Model <key> does not support reasoning.";
 	const ON_OFF_ONLY =
 		"Reasoning effort is not configurable for <key>; this model supports on/off only. Use /reasoning on or /reasoning off.";

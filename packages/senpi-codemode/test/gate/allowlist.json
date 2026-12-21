@@ -733,6 +733,14 @@
 				}
 			]
 		},
+		"bare-session-dispose": {
+			"additions": [
+				"legacyContracts/test/extension.test.ts/senpi-codemode extension factory disposes the manager once even when the final wake notification throws",
+				"legacyContracts/test/extension.test.ts/senpi-codemode extension factory lets Node exit after bare AgentSession disposal with live eval kernels"
+			],
+			"reason": "Check that failed wake publication preserves the original error and still disposes once, and that a real Node host exits after bare disposal with JavaScript and, when available, Python.",
+			"changes": []
+		},
 		"senpi#8075": {
 			"additions": [
 				"legacyContracts/test/bench/hooked-roundtrip.test.ts/witnesses each nested read in the target session's pre- and post-tool hooks",
@@ -7262,7 +7270,7 @@
 				"legacyContracts/test/power-throttling.test.ts/installKernelPowerThrottlingOptOut opts the kernel process and every child of both launchers out with ControlMask=EXECUTION_SPEED, StateMask=0",
 				"legacyContracts/test/power-throttling.test.ts/installKernelPowerThrottlingOptOut never turns a launch into an exception when kernel32 throws"
 			],
-			"reason": "senpi#6131 (Fixes #6125): the JavaScript kernel entries (worker-entry.js, inline-worker-entry.js, process-entry.js) import power-throttling-startup.js first, which opts the kernel realm's children out of Windows EcoQoS throttling. Reviewed additions only: the two new modules in the firstKernel import graph (off Windows they import nothing and patch nothing) and the three contract titles of test/power-throttling.test.ts.",
+			"reason": "senpi#6131 (Fixes #6125): worker-entry.js, inline-worker-entry.js, process-entry.js and permission-worker-entry.js import power-throttling-startup.js first, which opts the kernel realm's children out of Windows EcoQoS throttling. Reviewed additions only: the two new modules in the firstKernel import graph (off Windows they import nothing and patch nothing) and the three original contract titles of test/power-throttling.test.ts.",
 			"changes": []
 		},
 		"senpi#6181": {
@@ -8379,6 +8387,36 @@
 				}
 			]
 		},
+		"senpi#3989": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/extension/kernel-path-env.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/extension/kernel-path-env.ts",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) puts the Git for Windows bin directory first on win32 so a bare bash resolves to Git Bash, not the WSL launcher",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) keeps the Git Bash directory once when PATH already lists it later",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) names an empty bash on win32 when the only bash on PATH is the WSL launcher",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) never names a configured WSL launcher",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) skips the WSL launcher under a renamed %SystemRoot% with a trailing backslash and under a dotted PATH entry",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) finds a bash later on PATH past the WSL launcher without running where",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) names a bash found on PATH but never moves its directory first, even when it holds bash.exe and sh.exe",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) ignores relative PATH entries, so a project's own bash.exe and sh.exe are never named or put first",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) never names or puts first a relative configured shellPath",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) never probes a UNC or device PATH entry",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) puts the configured shellPath's Git bin first, over SENPI_GIT_BASH_PATH and the default Git install",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) puts SENPI_GIT_BASH_PATH's Git bin first, over the default Git install",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) names nothing when the configured shellPath is missing, as the bash tool refuses it",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) leaves PATH unchanged but still names the bash tool's bash when it lives in a usr\\bin with coreutils",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) leaves PATH unchanged but still names the bash tool's bash when no sh.exe sits beside it",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) leaves PATH unchanged on darwin and never reads the shellPath setting",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) leaves PATH unchanged on linux and never reads the shellPath setting",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) composes with the bundled bun PATH entry",
+				"legacyContracts/test/kernel-path-env.test.ts/sessionShellPath (omo#10894) reads the session's agent dir and, for a trusted project, its project setting, as the bash tool does",
+				"legacyContracts/test/kernel-path-env.test.ts/sessionShellPath (omo#10894) ignores an untrusted project's shellPath and keeps the session's agent-dir setting",
+				"legacyContracts/test/py-prelude-windows-bare-shell.test.ts/Python prelude bare bash/sh on Windows (omo#10894) runs the host-named bash tool's bash for a bare bash/sh and %%bash, with the bash tool's -c launch",
+				"legacyContracts/test/py-prelude-windows-bare-shell.test.ts/Python prelude bare bash/sh on Windows (omo#10894) a live kernel consumes the host-named bash, so neither a cell nor its child sees it"
+			],
+			"reason": "senpi#3989 (fixes oh-my-openagent#10894 and #3990): reviewed additive changes. The new kernel-path-env module enters the extension and first-kernel import scopes; it builds the kernel shell environment (the bundled bun directory, plus on win32 the Git Bash bin directory of the bash the bash tool uses, only when it holds bash.exe and sh.exe and no coreutils, and the SENPI_KERNEL_BASH name for the Python kernel). New contracts prove a bare bash resolves to Git Bash before the System32 WSL launcher, the bash tool's resolution order (shellPath, SENPI_GIT_BASH_PATH, the Git for Windows install, PATH) holds without running where and skips the launcher, PATH is unchanged without a qualifying Git bin directory and off Windows where shellPath is never read, eval reads the same session settings as the bash tool (agent dir, project trust), the Python prelude runs the host-named bash for a bare bash/sh (argv, tab or quoted command lines) and %%bash with -c, its Windows install replaces subprocess.Popen and asyncio's windows_utils.Popen, and a live kernel consumes the name. After the security read: only absolute paths are named, only local drive paths are probed, only the Git install or a configured path goes first on PATH, the launcher is matched under %SystemRoot%, and an empty name is always set on win32. The frozen baseline and every existing contract remain unchanged.",
+			"changes": []
+		},
 		"senpi#8154": {
 			"additions": [
 				"legacyContracts/test/group-signal-notice.test.ts/process-group signal detection (senpi#2995) Given an unquoted heredoc body just under the scan budget when scanned then its body stays masked"
@@ -8391,6 +8429,13 @@
 				"legacyContracts/test/py-kernel.test.ts/PythonKernel live a held interpreter past the stall threshold gets exactly one diagnostic bundle and keeps running"
 			],
 			"reason": "senpi#7472 (senpi#3600 diagnostics): the new live test drives the test-only stall watch (test/py-kernel/stall-diagnostics.ts) with a held interpreter past a 300 ms threshold and asserts exactly one bundle with the event history, the stdio record, the thread state and the py-spy attempt. It runs in the Windows kernel job, where the bundle is uploaded as the py-kernel-stall-diagnostics artifact. No product module and no prompt cell change.",
+			"changes": []
+		},
+		"senpi#7093": {
+			"additions": [
+				"legacyContracts/test/eval-schema-required-fields.test.ts/eval action schemas sends the OpenAI Responses path an object root without root combinators"
+			],
+			"reason": "senpi#7093 (fixes #7092): a new eval-schema-required-fields case pins that the OpenAI Responses path receives the eval tool schema as a plain object root with no root oneOf/anyOf/allOf/enum/const/not (OpenAI refuses such roots as invalid_function_parameters), keeps the per-action REQUIRED description, and that Google still receives the union unchanged. It adds one measured contract; no existing row is renamed or removed, and no prompt, schema or import changes in senpi-codemode.",
 			"changes": []
 		},
 		"senpi#8374": {
@@ -8462,6 +8507,297 @@
 				"legacyContracts/test/py-kernel-permission-check-run.test.ts/Python permission core: what runs is what was checked (senpi#6592) class 4: a working directory changed by another thread while the host decides does not move a relative path"
 			],
 			"reason": "senpi#8317 (Fixes #6592): the Python permission core's check-then-run classes are closed; adds the synthetic contract file test/py-kernel-permission-check-run.test.ts (a rebinding sweep over the helpers an authorized spawn reaches, a lying-argument row per wrapped entry and argument position, mode subclasses, and two cell-thread races). No prompt, schema or import changes.",
+			"changes": []
+		},
+		"senpi#7238": {
+			"additions": [
+				"legacyContracts/test/py-kernel.test.ts/PythonKernel live reports a run preparation error without resetting earlier globals"
+			],
+			"reason": "senpi#7238 (senpi#6583): the run's env-root activation moved inside run_cell's error boundary, so a failing preparation answers that run with an error instead of escaping _handle_message; the new live test proves earlier globals survive. No prompt cell change.",
+			"changes": []
+		},
+		"senpi#7274": {
+			"additions": [
+				"legacyContracts/test/js-kernel-worker-power-preference.test.ts/a Bun worker kernel keeps the host's SENPI_KEEP_POWER_THROTTLING=1 in a cell Worker started with a custom env",
+				"legacyContracts/test/js-kernel-worker-power-preference.test.ts/a Bun inline kernel keeps the host's SENPI_KEEP_POWER_THROTTLING=1 in a cell Worker started with a custom env"
+			],
+			"reason": "senpi#7274 (fixes #6134): a Worker a cell starts with a custom env on a Bun worker or inline kernel keeps the host's SENPI_KEEP_POWER_THROTTLING=1, so Windows EcoQoS stays as the user asked. The two contracts spawn a real Bun kernel (test/fixtures/worker-power-preference-driver.ts) with configured, inactive permission rules, the only Bun case that still routes cell Workers through the permission host after senpi#6574. No prompt, schema or import changes.",
+			"changes": []
+		},
+		"project-trust-settings-scope": {
+			"additions": [
+				"legacyContracts/test/settings-reach-user.test.ts/Given a settings file with a problem When the host cannot tell whether the project is trusted, then the session still starts and the project file is reported as ignored",
+				"legacyContracts/test/settings-reach-user.test.ts/Given a project settings file that names languages.pyInterpreter When the project is not trusted, then its codemode file's content is never read: only the ignored notice, no parse warning"
+			],
+			"reason": "Project trust covers every settings file the engine loads: a host that cannot tell whether the project is trusted now treats it as untrusted, so the project settings file is reported as ignored instead of being read, and an untrusted project's codemode file is never read either. The old row name is no longer measured; its successor asserts the session still starts. No prompt, schema or import changes.",
+			"changes": [
+				{
+					"key": "legacyContracts/test/settings-reach-user.test.ts/Given a settings file with a problem When the host cannot tell whether the project is trusted, then the session still starts without a warning",
+					"reason": "Project trust covers every settings file the engine loads: a host that cannot tell whether the project is trusted now treats it as untrusted, so the project settings file is reported as ignored instead of being read, and an untrusted project's codemode file is never read either. The old row name is no longer measured; its successor asserts the session still starts. No prompt, schema or import changes."
+				}
+			]
+		},
+		"senpi#7323": {
+			"additions": [
+				"legacyContracts/test/js-kernel-builtin-namespace.test.ts/hands a Bun cell the owned export through import(), the same as through the CJS object (default isolation)",
+				"legacyContracts/test/js-kernel-builtin-namespace.test.ts/hands a Bun cell the owned export through import(), the same as through the CJS object (worker isolation)",
+				"legacyContracts/test/js-kernel-builtin-namespace.test.ts/hands a Bun cell the owned export through import(), the same as through the CJS object (process isolation)"
+			],
+			"reason": "senpi#7323 (senpi#4527): the kernel's own modules read worker_threads from the CJS object (process.getBuiltinModule) instead of an ESM import, so Bun's built-in namespace is not fixed before cell ownership patches Worker; the new contract spawns a Bun driver and checks import() and require() hand a cell the same owned export, once per isolation: the default this host resolves (process on a POSIX bun host, asserted), worker, and process. No prompt cell change.",
+			"changes": []
+		},
+		"senpi#8364": {
+			"additions": [
+				"legacyContracts/test/py-kernel-permission-registry.test.ts/Python permission core: the whole import registry is checked (senpi#4507) an entry added through the real registry (senpi_injected) refuses the next decision and every later one",
+				"legacyContracts/test/py-kernel-permission-registry.test.ts/Python permission core: the whole import registry is checked (senpi#4507) an entry added through the real registry (senpi_laundered) refuses the next decision and every later one",
+				"legacyContracts/test/py-kernel-permission-registry.test.ts/Python permission core: the whole import registry is checked (senpi#4507) an entry replaced through the real registry (json) refuses the next decision and every later one",
+				"legacyContracts/test/py-kernel-permission-registry.test.ts/Python permission core: the whole import registry is checked (senpi#4507) an entry removed through the real registry (json) refuses the next decision and every later one",
+				"legacyContracts/test/py-kernel-permission-registry.test.ts/Python permission core: the whole import registry is checked (senpi#4507) changes made while nothing is enforced are the session's own; a later enforced cell still catches its own",
+				"legacyContracts/test/py-kernel-permission-registry.test.ts/Python permission core: the whole import registry is checked (senpi#4507) the engine's own first-use imports after install are admitted: spawns, fresh modules, C-level imports",
+				"legacyContracts/test/py-kernel-permission-registry-integrity.test.ts/Python permission core: the registry ledger's own integrity (senpi#4507) a replaced _find_and_load that adds keys freely refuses every later decision",
+				"legacyContracts/test/py-kernel-permission-registry-integrity.test.ts/Python permission core: the registry ledger's own integrity (senpi#4507) a replaced _find_and_load that serves without registering refuses every later decision",
+				"legacyContracts/test/py-kernel-permission-registry-integrity.test.ts/Python permission core: the registry ledger's own integrity (senpi#4507) replacing the wrapper's original loader through the wrapper's references refuses every later decision",
+				"legacyContracts/test/py-kernel-permission-registry-integrity.test.ts/Python permission core: the registry ledger's own integrity (senpi#4507) replacing the ledger object through the wrapper's references refuses every later decision",
+				"legacyContracts/test/py-kernel-permission-registry-integrity.test.ts/Python permission core: the registry ledger's own integrity (senpi#4507) replacing the wrapper's code through the wrapper's references refuses every later decision",
+				"legacyContracts/test/py-kernel-permission-registry-integrity.test.ts/Python permission core: where an import is served from (senpi#4507) a finder planted on the real sys.meta_path refuses every later decision, even once removed",
+				"legacyContracts/test/py-kernel-permission-registry-integrity.test.ts/Python permission core: where an import is served from (senpi#4507) a finder planted on the real sys.path_hooks refuses every later decision, even once removed",
+				"legacyContracts/test/py-kernel-permission-registry-integrity.test.ts/Python permission core: where an import is served from (senpi#4507) a finder planted for every path entry never serves a guarded path; the cell's own fresh import is its own"
+			],
+			"reason": "senpi#8364 (Fixes #4507): every enforced Python decision compares the whole module registry with what the import machinery built; adds the synthetic contract file test/py-kernel-permission-registry.test.ts (added, laundered, replaced and removed entries refused with ImportRegistryTamperError; first-use spawns and imports admitted; an unenforced period re-recorded).; adds test/py-kernel-permission-registry-integrity.test.ts (a rebound _find_and_load, the ledger wrapper's loader, ledger and code, and planted meta_path/path_hooks finders refused at every later decision; a finder planted for every path entry never serves a guarded path). No prompt, schema or import changes.",
+			"changes": []
+		},
+		"senpi#8461": {
+			"additions": [
+				"legacyContracts/test/py-kernel-permission-kill-guard.test.ts/Python permission core with the kill guard on (senpi#8460) an authorized spawn runs instead of reading the guard's own wrappers as a rebinding",
+				"legacyContracts/test/py-kernel-permission-kill-guard.test.ts/Python permission core with the kill guard on (senpi#8460) an import that writes its bytecode runs instead of reading the guard's own wrappers as a rebinding",
+				"legacyContracts/test/py-kernel-permission-kill-guard.test.ts/Python permission core with the kill guard on (senpi#8460) an import's bytecode lands where the authorized writer puts it",
+				"legacyContracts/test/py-kernel-permission-kill-guard.test.ts/Python permission core with the kill guard on (senpi#8460) a helper the cell rebinds is still refused inside the authorized region"
+			],
+			"reason": "senpi#8461 (Fixes #8460): with the permission core and the kill guard both on, the kill guard installs before the trusted region records its bindings, so authorized spawns and bytecode writes no longer read the guard's own wrappers as a rebinding. Adds four regression contracts in test/py-kernel-permission-kill-guard.test.ts (authorized spawn, bytecode-writing import, bytecode placement, a cell-rebound helper still refused). No prompt, schema or import changes.",
+			"changes": []
+		},
+		"senpi#8617": {
+			"additions": [
+				"legacyContracts/test/extension-session-env.test.ts/codemode extension session environment keeps js bindings but refreshes the model environment on each call",
+				"legacyContracts/test/extension-session-env.test.ts/codemode extension session environment keeps py bindings but refreshes the model environment on each call",
+				"legacyContracts/test/extension-session-env.test.ts/codemode extension session environment starts Python with the selected provider even when the model id stays the same",
+				"legacyContracts/test/js-kernel-session-env.test.ts/JavaScriptKernel session environment updates Bun.$ children and drops an unset reasoning level on a warm kernel",
+				"legacyContracts/test/kernel-queue-cell-control.test.ts/js live runtime queue and routing keeps the active model stable and applies each queued model in order",
+				"legacyContracts/test/kernel-queue-cell-control.test.ts/py live runtime queue and routing keeps the active model stable and applies each queued model in order"
+			],
+			"reason": "senpi#8614 covers model and provider changes before first eval, at interpreter startup, in warm kernels and their children, and across queued JS and Python cells. The Bun shell check also covers removal of the old reasoning level.",
+			"changes": []
+		},
+		"senpi#8616": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/interpreters/version-probe.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/interpreters/version-probe.ts",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/Given a cold machine where the python version probe can time out When the first probe exceeds its budget and the re-probe answers, Then the interpreter is found",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/Given a cold machine where the python version probe can time out When every probe times out twice, Then the timeout is reported, not a missing interpreter",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/Given a cold machine where the python version probe can time out When a probe fails fast with ENOENT, Then it is not re-probed",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/Given a cold machine where the python version probe can time out When the configured interpreter times out twice, Then its reason names the timeout",
+				"legacyContracts/test/interpreter-probe-timeout.test.ts/isExecFileTimeout recognizes the error execFile raises after killing a child at its timeout"
+			],
+			"reason": "senpi#8616 (omo#16652): the python version probe reports a timeout distinctly from a missing interpreter and re-probes once after a cold-start timeout, never after a fast ENOENT. The five new contracts drive the detector with an injected probe and check execFile timeout recognition. The probe and its timeout classification moved out of detect.ts into the new src/interpreters/version-probe.ts, which the extension and first-kernel import graphs now load through detect.ts. No prompt or schema changes.",
+			"changes": []
+		},
+		"senpi#8621": {
+			"additions": [
+				"legacyContracts/test/completion-handler.test.ts/completion() handler smol and slow tiers smol picks middle-model when the scope leaves out the cheapest model",
+				"legacyContracts/test/completion-handler.test.ts/completion() handler smol and slow tiers slow picks middle-model when the scope leaves out the costliest model",
+				"legacyContracts/test/completion-handler.test.ts/completion() handler smol and slow tiers smol picks expensive-model when a scoped model has no credentials",
+				"legacyContracts/test/completion-handler.test.ts/completion() handler smol and slow tiers rejects a tier without sending a request when no scoped model has credentials",
+				"legacyContracts/test/completion-handler.test.ts/completion() handler smol and slow tiers refuses a tier where the runtime has no session, whose model scope it cannot read"
+			],
+			"reason": "senpi#8621 (fixes #8620): completion()'s smol and slow tiers pick only among the session's scoped models (--models / enabledModels) that have credentials, reject a tier when none has, and refuse it where the runtime has no session to read the scope from. The five new contracts cover those cases; the two unscoped tier contracts keep their names and outcomes. No prompt, schema or import changes.",
+			"changes": []
+		},
+		"senpi#8764": {
+			"additions": [
+				"legacyContracts/test/py-kernel-permission-windows-path.test.ts/Python permission core: Windows Popen program lookup (senpi#8370) a PATH the cell rewrote: an argument list is judged by the program CreateProcess would find",
+				"legacyContracts/test/py-kernel-permission-windows-path.test.ts/Python permission core: Windows Popen program lookup (senpi#8370) a PATH the cell rewrote: a command line is judged by the program CreateProcess would find",
+				"legacyContracts/test/py-kernel-permission-windows-path.test.ts/Python permission core: Windows Popen program lookup (senpi#8370) an allowed program found on a PATH the cell rewrote is the one that runs",
+				"legacyContracts/test/py-kernel-permission-windows-path.test.ts/Python permission core: Windows Popen program lookup (senpi#8370) a PATHEXT that finds a batch file is refused: cmd.exe would look the name up again",
+				"legacyContracts/test/py-kernel-permission-windows-path.test.ts/Python permission core: Windows Popen program lookup (senpi#8370) a program found on the kernel's own search path is still checked by the name the cell wrote"
+			],
+			"reason": "senpi#8764 (fixes #8370): Windows Popen under the Python permission core resolves a bare program once in CreateProcess search order with PATHEXT, pins that path and refuses batch files. The five new contracts run only on Windows (skipped elsewhere) and the python-kernel-windows CI job requires all of them to pass. No prompt, schema or import changes.",
+			"changes": []
+		},
+		"senpi#8713": {
+			"additions": [
+				"legacyContracts/test/eval-render-ticker.test.ts/eval result live ticker paints every spinner glyph of a running cell once, on a shared clock grid that its frames do not line up with"
+			],
+			"reason": "senpi#8713: the eval result card's live ticker steps on the shared ticker clock (tickerClock.every) instead of its own setInterval, phased from the running cell's start. The new contract pins that a running cell whose 100 ms spinner frames do not line up with the clock grid still paints each spinner glyph once and in order; the other ticker and elapsed contracts keep their names and outcomes. No prompt, schema or import changes.",
+			"changes": []
+		},
+		"senpi#8465": {
+			"additions": [
+				"legacyContracts/test/completion-handler.test.ts/completion() and the session's provider-request preparation #given a handler that refuses #when completion() sends its request #then the refusal stops it and the handler saw the request's model",
+				"legacyContracts/test/completion-handler.test.ts/completion() and the session's provider-request preparation #given a preparation #when completion() sends its request #then its headers pass the header transform"
+			],
+			"reason": "senpi#8465 (omo#10378): completion() from an eval cell passes the session's provider-request preparation, so a before_provider_request handler sees, edits headers for, and can refuse the request. The two new contracts check the refusal and the header transform. No prompt, schema or import changes.",
+			"changes": []
+		},
+		"senpi#8869": {
+			"additions": [
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) skips a Python 3.9 python3 and uses a newer python later on the candidate list",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) names the version and the minimum when every candidate is older than 3.10",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) refuses an explicit languages.pyInterpreter that is older than 3.10",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) accepts 3.10 and later, including two-digit minor versions",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) a Python 3.9 interpreter fails kernel startup with the required version"
+			],
+			"reason": "senpi#8868: the Python kernel requires Python 3.10+. Detection skips an older interpreter and names its version and the minimum when none fits; an explicit languages.pyInterpreter below 3.10 is refused; the prelude exits on < 3.10 with that message. The five new contracts cover the fall-through, the reasons, 3.10+ acceptance and a real python3.9 start. No prompt, schema or import changes.",
+			"changes": []
+		},
+		"senpi#8875": {
+			"additions": [
+				"legacyContracts/test/js-kernel-cell-process-group-bun.test.ts/JavaScript kernel children start their own process group (senpi#2995) Given a driver killed at its timeout after the cell started its job when the test finishes then no sleep 30 is left"
+			],
+			"reason": "senpi#3021: the process-group test records its job's group before signalling and retires it in finally, so a driver killed at its timeout leaves no sleep 30. The new contract forces that timeout. Test-only; no prompt, schema or import changes.",
+			"changes": []
+		},
+		"senpi#8954": {
+			"additions": [
+				"legacyContracts/test/py-kernel-stall-diagnostics.test.ts/starts all Windows stall probes together and keeps each result with its interpreter"
+			],
+			"reason": "senpi#8953: hold two interpreters' diagnostic probes behind a barrier to verify concurrent collection and per-interpreter results without changing the live test deadline.",
+			"changes": []
+		},
+		"senpi#9006": {
+			"additions": [
+				"legacyContracts/test/kernel-replacement.test.ts/a replaceable kernel lets the first transferred cell cancel a later cell before it starts",
+				"legacyContracts/test/kernel-replacement.test.ts/a replaceable kernel keeps submissions during and just after the first start behind earlier queued cells"
+			],
+			"reason": "During kernel replacement the first start can cancel a later cell. New submissions during and immediately after that start follow earlier waiters.",
+			"changes": []
+		},
+		"senpi#9042": {
+			"additions": [
+				"legacyContracts/test/js-process-kernel.test.ts/JavaScriptKernel process isolation a compiled host runs JS without a system runtime and still prefers the user's Bun"
+			],
+			"reason": "Run a real compiled host with and without a user Bun. The process kernel runs a cell without leaking the Bun launch flag into the cell or its child.",
+			"changes": []
+		},
+		"senpi#9093": {
+			"additions": [
+				"imports/extension/node:buffer",
+				"imports/extension/packages/senpi-codemode/src/bridge/host-call-contract.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/bridge/host-call-contract.ts",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime rejects another cell's token, a repeated turn index and a replaced session before dispatch",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime stops waiting for an uncooperative binding when the transport closes",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime limits binding time independently of the input",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime rejects invalid or oversized image 0",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime rejects invalid or oversized image 1"
+			],
+			"reason": "The extension creates a binding session and the first kernel shares its dispatch contract. The contract uses node:buffer to count JSON bytes and decode images. Five tests cover stale scopes, disconnects, the deadline and invalid or oversized images.",
+			"changes": []
+		},
+		"senpi#9193": {
+			"additions": [
+				"legacyContracts/test/eval-prelude-contribution.test.ts/kernel prelude contribution in the js kernel omits standalone bindings without dispatch and never registers a substitute tool",
+				"legacyContracts/test/eval-prelude-contribution.test.ts/kernel prelude contribution in the py kernel omits standalone bindings without dispatch and never registers a substitute tool"
+			],
+			"reason": "The JavaScript and Python kernels omit standalone bindings and their documentation when the host cannot dispatch them. Neither registers a substitute tool.",
+			"changes": []
+		},
+		"senpi#9104": {
+			"additions": [
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) names and promotes the validated bundled shell when no Git Bash is available",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) honors bundled mode and does not fall through to Git Bash",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) does not promote a bundled shell directory that would shadow System32 tools",
+				"legacyContracts/test/kernel-path-env.test.ts/matches the bundled-shell model for all 1,296 kernel machine states"
+			],
+			"reason": "The Windows bundled-shell resolver adds four deterministic kernel environment contracts covering bundled selection, explicit bundled mode, System32 collision safety and the complete 1,296-state matrix.",
+			"changes": []
+		},
+		"senpi#9318": {
+			"additions": [
+				"imports/extension/node:string_decoder",
+				"imports/extension/packages/senpi-codemode/src/kernels/py/stdout-line-buffer.ts",
+				"imports/firstKernel/node:string_decoder",
+				"imports/firstKernel/packages/senpi-codemode/src/kernels/py/stdout-line-buffer.ts",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer preserves frame parity for single chunk",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer preserves frame parity for split chunks",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer preserves frame parity for multiple frames per chunk",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer emits an empty line for the caller to reject",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer preserves a frame when UTF-8 bytes split inside a code point and CRLF is present",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer discards a partial trailing frame on reset and accepts the next frame",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer scans each incoming character once regardless of chunk size"
+			],
+			"reason": "senpi#9318 (fixes #9292): Python transport stdout framing moves to an incremental chunk queue (kernels/py/stdout-line-buffer.ts) that imports only the Node builtin node:string_decoder in both the extension and firstKernel scopes, so multi-MiB frames scan linearly (452x faster at 8 MiB / 4 KiB). No external or host runtime module enters either scope, and the seven contract tests pin framing, UTF-8/CRLF split parity, empty-line handling, linear scanning, and reset behavior.",
+			"changes": []
+		},
+		"senpi#9334": {
+			"additions": [
+				"legacyContracts/test/eval-argument-validator.test.ts/eval argument validator runs a call that carries an empty cell_id, dropping the field"
+			],
+			"reason": "senpi#9334 (fixes #9330): a run call that carries an empty cell_id validates with the field dropped, while peek and stop still refuse one. One new validator contract; no prompt cell or baseline entry moves.",
+			"changes": []
+		},
+		"senpi#9338": {
+			"additions": [
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage fills \"1 + 1\" as the session's only language, js",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage fills \"print(result)\" as the session's only language, py",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage fills \"total += 1;\" as the session's only language, js",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage leaves an ambiguous cell unfilled when no language has run yet",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage leaves an ambiguous cell unfilled when both languages have run",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage leaves an ambiguous cell unfilled when the code shows a Python sign in a js session",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage leaves an ambiguous cell unfilled when the code shows a JS sign in a py session",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage prefers the code markers over the session language",
+				"legacyContracts/test/eval-language-inference.test.ts/parseEvalRequest language inference fills an ambiguous cell with the session's only language and says so",
+				"legacyContracts/test/eval-language-inference.test.ts/parseEvalRequest language inference ignores an inference marker the caller sent",
+				"legacyContracts/test/eval-language-inference.test.ts/eval argument validation language inference accepts a run that omits the only enabled language and leaves the language to execution",
+				"legacyContracts/test/eval-language-inference.test.ts/eval argument validation language inference accepts \"from os import path\\npath.sep\", whose markers decide the language, and leaves the language to execution",
+				"legacyContracts/test/eval-language-inference.test.ts/eval argument validation language inference accepts \"const sep = '/'\\nsep\", whose markers decide the language, and leaves the language to execution",
+				"legacyContracts/test/eval-language-inference.test.ts/eval argument validation language inference accepts an ambiguous run only while the session has run one language",
+				"legacyContracts/test/eval-language-inference.test.ts/eval argument validation language inference never changes an explicit language",
+				"legacyContracts/test/eval-language-inference.test.ts/eval tool reports an inferred language leads the result with the inference line when the only enabled language was omitted",
+				"legacyContracts/test/eval-language-inference.test.ts/eval tool reports an inferred language leads the result with the inference line when the code markers decided the language",
+				"legacyContracts/test/eval-language-inference.test.ts/eval tool reports an inferred language runs an ambiguous cell in the session's only language and leads the result with the inference line",
+				"legacyContracts/test/eval-language-inference.test.ts/eval tool reports an inferred language adds no inference line when the caller sent its own inference marker",
+				"legacyContracts/test/session-manager-proxy.test.ts/session manager proxy teardown answers started languages from the current manager only",
+				"legacyContracts/test/session-manager.test.ts/codemode session manager kernel reuse reports the languages a cell has asked a kernel for"
+			],
+			"reason": "senpi#9338 and senpi#9333: an eval run that omits language is inferred at execution only, so the inference line survives the copy of the arguments that runs, and an ambiguous cell falls back to the only language the session has run. Contract tests for the session-language basis, the validator leaving an inferable language absent, the inference line on copied arguments, and the kernel manager and proxy reporting started languages. No prompt cell or baseline entry moves.",
+			"changes": []
+		},
+		"senpi#9358": {
+			"additions": [
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime rotates a language's kernel lifecycle signal on reset without touching the other language",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime ignores a kernel reset once the session is closed",
+				"legacyContracts/test/py-kernel-lifecycle.test.ts/PythonKernel lifecycle regressions notifies for every fresh interpreter spawn, including reset",
+				"legacyContracts/test/session-manager-idle-park.test.ts/session manager with idle park Given a parked Python kernel when the next cell restarts it then onKernelStarted reports the replacement before the cell runs"
+			],
+			"reason": "Four regression tests for #9351 proving lifecycle.kernel invalidation across per-language resets, closed sessions, interpreter respawn, and idle-park kernel replacement.",
+			"changes": []
+		},
+		"senpi#9317": {
+			"additions": [
+				"legacyContracts/test/idle-parking-kernel.test.ts/IdleParkingKernel returns a rejected promise and parks after a synchronous current-kernel throw",
+				"legacyContracts/test/idle-parking-kernel.test.ts/IdleParkingKernel settles a waiting cell when the replacement kernel throws synchronously"
+			],
+			"reason": "senpi#9317 (Fixes #9291): IdleParkingKernel catches synchronous kernel throws through the promise boundary so in-flight accounting parks and queued waiting cells settle. Two deterministic contracts cover a synchronous current-kernel throw and a synchronous replacement-kernel throw. No prompt, schema or import changes.",
+			"changes": []
+		},
+		"omo#17583": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/config/written-files-settings.ts",
+				"imports/extension/packages/senpi-codemode/src/written-files/py-fstring.ts",
+				"imports/extension/packages/senpi-codemode/src/written-files/scan-budget.ts",
+				"imports/extension/packages/senpi-codemode/src/written-files/tracker-window.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/config/written-files-settings.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/written-files/py-fstring.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/written-files/scan-budget.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/written-files/tracker-window.ts",
+				"legacyContracts/test/written-files-config.test.ts/written-files scan settings and exclusions (oh-my-openagent#17583) honors writtenFiles.scan=false and SENPI_CODEMODE_WRITTEN_FILES_SCAN=off while still hooking prelude write()",
+				"legacyContracts/test/written-files-config.test.ts/written-files scan settings and exclusions (oh-my-openagent#17583) excludes configured subtrees from git status pathspecs and scan candidates",
+				"legacyContracts/test/written-files-config.test.ts/written-files scan settings and exclusions (oh-my-openagent#17583) separates cwd cache verdicts when exclude or budget settings change",
+				"legacyContracts/test/written-files-scan-block.test.ts/written-files scan bounding (oh-my-openagent#17583) bounds slow settlement sniffing under the shared scan budget so a follow-up cell's ready does not stall",
+				"legacyContracts/test/written-files-scan-block.test.ts/written-files scan bounding (oh-my-openagent#17583) skips workspace scanning for trivial Python f-string print cells while still catching unsafe f-string calls",
+				"legacyContracts/test/written-files-scan-block.test.ts/written-files scan bounding (oh-my-openagent#17583) attaches a rejection handler when ScanDeadline.race is called after expiry",
+				"legacyContracts/test/written-files-scan-block.test.ts/written-files scan bounding (oh-my-openagent#17583) deduplicates realpath lookups across a single workspace scan pass"
+			],
+			"reason": "oh-my-openagent#17583: share one scan deadline across git scan, diff stat, and changed-file sniffing so slow settlements cannot stall follow-up cells; deduplicate per-scan realpath lookups; inspect Python f-string interpolations so safe print(f'...') cells skip workspace scanning; add writtenFiles settings (scan, timeoutMs, pathLimit, exclude) and SENPI_CODEMODE_WRITTEN_FILES_SCAN env override. No prompt, schema, or helper surface changes.",
 			"changes": []
 		}
 	}

@@ -207,6 +207,7 @@ export function createGitRunner(
 					if (settled) return;
 					signalChildTree(child, "SIGKILL", detached);
 					child.stdout?.destroy();
+					child.unref?.();
 					cancelPostKill = scheduleTimeout(GIT_POST_SIGKILL_SETTLE_MS, () => finish({ kind: "over_budget" }));
 				});
 			};

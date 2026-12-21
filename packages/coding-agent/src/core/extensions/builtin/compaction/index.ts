@@ -1,6 +1,7 @@
 import type { Tool } from "@earendil-works/pi-ai";
 import type { CompactionResult } from "../../../compaction/index.ts";
-import { createWarmAnchorSnapshot, isWarmSummaryAnchorValid } from "../../../compaction/warm-anchor.ts";
+import { beginDeliveryOperation } from "../../../delivery-timing.ts";
+import { isWarmSummaryAnchorValid } from "../../../compaction/warm-anchor.ts";
 import { formatCompactionFailure } from "../../../compaction-failure-text.ts";
 import { AccountUsageLimitError } from "../../../retry-fallback/usage-limit.ts";
 import type { SessionEntry } from "../../../session-manager.ts";
@@ -77,7 +78,7 @@ import {
 	SummaryGenerationError,
 } from "./speculative.ts";
 import { type SpeculativeJob, trackSpeculativeJob } from "./speculative-job.ts";
-import { assessWarmCandidateFit, type WarmCandidateFit } from "./warm-candidate.ts";
+import { assessWarmCandidateFit, readWarmCandidateBranch, type WarmCandidateFit } from "./warm-candidate.ts";
 import { type CompactionExtensionState, createInitialState, resetTurnCounter } from "./state.ts";
 import { resolveInheritedTaskIntent } from "./task-intent.ts";
 import * as todoBridge from "./todo-bridge.ts";
@@ -308,8 +309,15 @@ export default function compactionExtension(
 		) {
 			return skip("below-threshold");
 		}
-		const result = await applyGeneratedCompaction(ctx, job.snapshot, () => speculativeGeneration, compaction);
-		if (!result.applied) return skip(`refused-${result.reason}`);
+		// Generation and agent_settled can both offer this job before the first apply returns.
+		if (job.idleApplyInFlight) return skip("in-flight");
+		job.idleApplyInFlight = true;
+		try {
+			const result = await applyGeneratedCompaction(ctx, job.snapshot, () => speculativeGeneration, compaction);
+			if (!result.applied) return skip(`refused-${result.reason}`);
+		} finally {
+			job.idleApplyInFlight = false;
+		}
 		// The job is consumed: clearing it here is also what stands the idle
 		// retry watcher down for this generation.
 		if (speculativeJob === job) speculativeJob = undefined;
@@ -350,11 +358,7 @@ export default function compactionExtension(
 		if (job.snapshot.origin !== "speculative") return undefined;
 		if (job.snapshot.preparation.firstKeptEntryId !== event.preparation.firstKeptEntryId) return undefined;
 		if (!isSameModelIdentity(job.snapshot.model, ctx.model)) return undefined;
-		const anchor = createWarmAnchorSnapshot(
-			job.snapshot.preparation.firstKeptEntryId,
-			job.snapshot.branchEntries ?? [],
-		);
-		if (!anchor || !isWarmSummaryAnchorValid(anchor, branchEntries)) {
+		if (!job.anchor || !isWarmSummaryAnchorValid(job.anchor, branchEntries)) {
 			return undefined;
 		}
 		speculativeJob = undefined;
@@ -387,32 +391,34 @@ export default function compactionExtension(
 		launchSpeculativeJob(ctx, snapshot);
 	}
 
-	/** The fit of a finished warm summary on the current branch, or undefined when it can no longer be applied at all. */
-	async function assessFinishedCandidate(
+	/** Decide anchor validity and fit from a single branch read. */
+	async function assessWarmJob(
 		ctx: ExtensionContext,
 		job: SpeculativeJob,
-	): Promise<WarmCandidateFit | undefined> {
-		if (!job.result || !ctx.model || !isSameModelIdentity(job.snapshot.model, ctx.model)) return undefined;
-		const branchEntries = await ctx.sessionManager.getBranch();
-		const anchor = createWarmAnchorSnapshot(job.result.firstKeptEntryId, job.snapshot.branchEntries ?? []);
-		if (!anchor || !isWarmSummaryAnchorValid(anchor, branchEntries)) return undefined;
-		return assessWarmCandidateFit({
-			branchEntries,
-			compaction: job.result,
-			model: ctx.model,
-			contextWindow: ctx.getContextUsage()?.contextWindow ?? ctx.model.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
-			settings: ctx.getCompactionSettings(),
-			lastYield: state.lastYield ?? undefined,
-		});
+	): Promise<{ anchorValid: boolean; fit?: WarmCandidateFit }> {
+		const { anchor, result } = job;
+		const model = ctx.model;
+		if (!anchor || !result || !model || !isSameModelIdentity(job.snapshot.model, model)) {
+			return { anchorValid: await hasValidWarmAnchor(ctx, job) };
+		}
+		const branchEntries = await readWarmCandidateBranch(ctx.sessionManager, anchor, model);
+		if (!branchEntries || speculativeJob !== job) return { anchorValid: false };
+		return {
+			anchorValid: true,
+			fit: assessWarmCandidateFit({
+				branchEntries,
+				compaction: result,
+				model,
+				contextWindow: ctx.getContextUsage()?.contextWindow ?? model.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+				settings: ctx.getCompactionSettings(),
+				lastYield: state.lastYield ?? undefined,
+			}),
+		};
 	}
 
 	/** False only when the summarized prefix of the job's snapshot was rewritten on the current branch. */
 	async function hasValidWarmAnchor(ctx: ExtensionContext, job: SpeculativeJob): Promise<boolean> {
-		const anchor = createWarmAnchorSnapshot(
-			job.snapshot.preparation.firstKeptEntryId,
-			job.snapshot.branchEntries ?? [],
-		);
-		return !anchor || isWarmSummaryAnchorValid(anchor, await ctx.sessionManager.getBranch());
+		return !job.anchor || isWarmSummaryAnchorValid(job.anchor, await ctx.sessionManager.getBranch());
 	}
 
 	/** A job whose summarized prefix was rewritten can only come back stale: abort it and start over. */
@@ -880,10 +886,12 @@ export default function compactionExtension(
 				const unlinkAbort = linkAbortSignal(event.signal, claimedWarmJob.controller);
 				let warmCompaction: CompactionResult | undefined;
 				let warmFailure: Error | undefined;
+				const finishWait = beginDeliveryOperation("warm_wait");
 				try {
 					warmCompaction = await claimedWarmJob.promise;
 					warmFailure = await claimedWarmJob.failure;
 				} finally {
+					finishWait?.();
 					unlinkAbort();
 				}
 				if (warmFailure === undefined && warmCompaction && !event.signal.aborted) {
@@ -1098,7 +1106,26 @@ export default function compactionExtension(
 		} else if (
 			!breakerCoolingDown &&
 			usageWithPendingPrompt &&
-			policy.shouldTriggerCompaction(usageWithPendingPrompt, contextWindow, settings, state.lastYield ?? undefined)
+			(settings.strategy === "append-only"
+				? policy.shouldTriggerAppendOnly({
+						tokens: usageWithPendingPrompt.tokens,
+						pendingInputTokens: 0,
+						contextWindow,
+						reserveTokens,
+						cacheTtlMs: 0,
+						lastCacheTouchMs: undefined,
+						nowMs: Date.now(),
+						idleAfterMs: settings.idleCompactionAfterMs,
+						idleMinTokens: settings.idleCompactionMinTokens,
+						activeTurn: false,
+						manual: false,
+					}) === "ceiling"
+				: policy.shouldTriggerCompaction(
+						usageWithPendingPrompt,
+						contextWindow,
+						settings,
+						state.lastYield ?? undefined,
+					))
 		) {
 			getLogger(ctx).debug("threshold_trigger", {
 				contextWindow,
@@ -1209,24 +1236,24 @@ export default function compactionExtension(
 		const usage = ctx.getContextUsage();
 		const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
 		const settings = ctx.getCompactionSettings();
-		if (
-			idle.shouldRunIdleCompaction({
-				willRetry: event.willRetry ?? false,
-				aborted: event.aborted === true,
-				settings,
-				usage,
-				contextWindow,
-				breakerTripped: breaker.isTripped(state, Date.now()),
-				lastYield: state.lastYield ?? undefined,
-				mode: ctx.mode,
-			})
-		) {
+		const decision = {
+			willRetry: event.willRetry ?? false,
+			aborted: event.aborted === true,
+			settings,
+			usage,
+			contextWindow,
+			breakerTripped: breaker.isTripped(state, Date.now()),
+			lastYield: state.lastYield ?? undefined,
+			mode: ctx.mode,
+		};
+		if (idle.shouldRunIdleCompaction(decision)) {
 			getLogger(ctx).debug("idle_trigger", { contextWindow, tokens: usage?.tokens ?? 0 });
 			idleWarmupAttempt = 0;
 			sessionIdleSinceAgentEnd = true;
 			await replaceRewrittenWarmJob(ctx);
 			const finished = speculativeJob?.completed && speculativeJob.result ? speculativeJob : undefined;
-			const fit = finished ? await assessFinishedCandidate(ctx, finished) : undefined;
+			const fit = finished ? (await assessWarmJob(ctx, finished)).fit : undefined;
+			if (finished && speculativeJob !== finished) return;
 			if (finished && fit && !fit.fits) {
 				await regenerateWarmCandidate(ctx, finished, idle.IDLE_COMPACTION_INSTRUCTIONS);
 			} else {
@@ -1241,27 +1268,21 @@ export default function compactionExtension(
 			// the existing local idle apply, which can finish before the next prompt;
 			// if remote compaction later falls back, blocking local generation remains
 			// unchanged.
-			if (isOpenAiRemoteCompactionModel(ctx.model)) return;
+			if (isOpenAiRemoteCompactionModel(ctx.model) || !idle.shouldWarmAtIdle(decision)) return;
 			const job = speculativeJob;
-			const fit = job?.completed ? await assessFinishedCandidate(ctx, job) : undefined;
+			// A job that settles during the read has no fit for this turn. Keep the state we assessed.
+			const status = job && {
+				armedAtTokens: job.armedAtTokens,
+				completed: job.completed,
+				completedAt: job.completedAt,
+				hasResult: job.result !== undefined,
+			};
+			const assessment = job ? await assessWarmJob(ctx, job) : undefined;
+			if (speculativeJob !== job) return;
+			const fit = assessment?.fit;
 			const warmAction = resolveIdleWarmAction(
-				{
-					willRetry: event.willRetry ?? false,
-					aborted: event.aborted === true,
-					settings,
-					usage,
-					contextWindow,
-					breakerTripped: breaker.isTripped(state, Date.now()),
-					lastYield: state.lastYield ?? undefined,
-					mode: ctx.mode,
-				},
-				job && {
-					armedAtTokens: job.armedAtTokens,
-					completed: job.completed,
-					completedAt: job.completedAt,
-					hasResult: job.result !== undefined,
-					anchorValid: await hasValidWarmAnchor(ctx, job),
-				},
+				decision,
+				status && assessment && { ...status, anchorValid: assessment.anchorValid },
 				fit,
 				Date.now(),
 			);
@@ -1283,7 +1304,7 @@ export default function compactionExtension(
 				await regenerateWarmCandidate(ctx, job, idle.IDLE_COMPACTION_INSTRUCTIONS);
 			} else {
 				if (warmAction === "replace") {
-					if (job && !(await hasValidWarmAnchor(ctx, job))) {
+					if (job && assessment && !assessment.anchorValid) {
 						getLogger(ctx).debug("speculative_regenerated", {
 							generation: job.generation,
 							reason: "anchor-invalid",

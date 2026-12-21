@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,6 +33,25 @@ function logLines(path: string): string[] {
 	}
 }
 
+/** Resolves once every file exists: watches the directory first, then checks, so no creation is missed. */
+function allExist(directory: string, files: readonly string[], timeoutMs: number): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const watcher = watch(directory);
+		const timer = setTimeout(() => {
+			watcher.close();
+			reject(new Error("log-rotation race workers did not start in time"));
+		}, timeoutMs);
+		const check = (): void => {
+			if (!files.every((file) => existsSync(file))) return;
+			clearTimeout(timer);
+			watcher.close();
+			resolve();
+		};
+		watcher.on("change", check);
+		check();
+	});
+}
+
 describe("senpi#2976 processes sharing one config-reload log across the rotation cap", () => {
 	it("never disables a process's sink and never tears a line", async () => {
 		// given several processes that log through the same agent dir and are released at the same moment
@@ -48,6 +67,10 @@ describe("senpi#2976 processes sharing one config-reload log across the rotation
 		);
 
 		// when they all write far past the small rotation cap
+		// Wait until every worker signals readiness (senpi#2981): writing the barrier before the
+		// workers have started would let them race past it instead of starting together.
+		const readyFiles = Array.from({ length: WORKERS }, (_, index) => join(agentDir, `ready-w${index}`));
+		await allExist(agentDir, readyFiles, 30_000);
 		writeFileSync(barrier, "");
 		const results = (await Promise.all(runs)).map(
 			(run) => JSON.parse(run.stdout.trim().split("\n").pop() ?? "{}") as WorkerResult,

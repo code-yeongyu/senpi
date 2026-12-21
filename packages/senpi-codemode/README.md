@@ -77,9 +77,8 @@ names the crash. Without a setting, the default follows the host's executable:
   `SIGBUS` or `SIGTRAP` (open upstream class; the symptom behind omo#12369),
   and a kernel in its own process cannot.
 - A Node.js host and a compiled binary (the desktop engine) default to
-  `"worker"`. A compiled executable cannot run the kernel child itself, so
-  process mode there needs a `bun` or `node` on `PATH`, which only an explicit
-  setting asks for.
+  `"worker"`. An engine that withholds engine-only environment variables
+  always uses `"process"`, regardless of the setting.
 - A Windows bun host also defaults to `"worker"`: the crash evidence is
   macOS, and the process kernel's Windows channel is not covered by CI, so
   there the mode stays opt-in.
@@ -107,9 +106,9 @@ debugger access while debugging the kernel.
 
 How it works:
 
-- **Runtime.** The child runs on the host's own runtime: bun when senpi runs on
-  Bun, node otherwise. A compiled binary whose executable is neither falls back to
-  `bun` or `node` on `PATH`, preferring the host's kind. The badge names the
+- **Runtime.** Standalone Bun and Node.js hosts run the child with their own
+  executable. A compiled Bun host tries `bun` and then `node` on `PATH`. If
+  neither is installed, it runs the child with its embedded Bun. The badge names the
   runtime that actually runs the child, for example `js (bun 1.4.x, process)`.
 - **Frames.** The host writes a random token as the child's first line on fd 0,
   and every frame the child sends carries it. The host parses only lines that
@@ -163,17 +162,17 @@ language.
 
 ### Session environment
 
-Every kernel starts with the active session's `PI_*` environment — `PI_SESSION_ID`,
-`PI_SESSION_FILE` (when the session is persistent), `PI_SESSION_CWD` (the session's
-working directory), `PI_GOAL_STORE_FILE` (the authoritative goal-store path, when the
-host provides it), `PI_PROVIDER`, `PI_MODEL`, and `PI_REASONING_LEVEL` (when set) — resolved at session start, mirroring the bash tool's
-session environment contract. The values are visible to `env()`/`process.env`/`os.environ`
-inside cells and are inherited by every child process a cell spawns
-(`Bun.$`, `Bun.spawn`, `child_process`, `subprocess`, ...). Inherited `PI_*` values from
-the launching environment are dropped first, so a child spawned from a cell sees exactly
-what a child spawned from the bash tool sees. The values snapshot at kernel start, so a
-mid-session model switch updates the bash tool's next command but not already-running
-kernels; a new session starts fresh kernels with fresh values.
+Kernels and their child processes receive the same session variables as the bash tool.
+These include `PI_SESSION_ID`, `PI_SESSION_CWD`, `PI_SESSION_FILE` for persistent sessions,
+and `PI_GOAL_STORE_FILE` when the host provides it. The kernel clears inherited values
+for these keys before applying the session's values.
+
+A kernel started after a model switch sees the current model and provider at startup.
+Each cell captures `PI_MODEL`, `PI_PROVIDER`, and `PI_REASONING_LEVEL` (when set) at
+submission and applies them when its turn starts. A switch preserves kernel bindings
+and leaves running cells alone. Read these values with `env()`, `process.env`, or
+`os.environ`. Children launched through `Bun.$`, `Bun.spawn`, `child_process`, and
+`subprocess` inherit the cell's values.
 
 ### Working directory
 
@@ -357,6 +356,10 @@ Configuration is loaded in this order:
 | `jsCells.typescript` | `false` | When `true`, a JS cell the engine rejects as JavaScript but that parses as TypeScript runs with its types erased in place (never type-checked; every token keeps its line and column, so errors and parse diagnostics point at the submitted text). Valid JavaScript is never reinterpreted. `enum`, `namespace`, constructor parameter properties, `import =` and `export =` are refused with their position. The eval description says so. |
 | `jsCells.scope` | `false` | When `true`, JS cells get the `scope()` helper below and a Bun kernel's eval description documents it with `using` / `await using`. |
 | `kernelTools.enabled` | `true` | Allows cells to define kernel tools. `false` makes JavaScript `tool(fn)` and Python `@tool` refuse with `tools_unavailable`, naming this setting. |
+| `writtenFiles.scan` | `true` | Enables workspace git/filesystem scanning before and after write-capable cells so files written outside `write`/`edit` still reach write hooks. Setting `false` disables workspace scanning (zero git processes, zero pre-run wait) while keeping write hooks for explicit prelude `write()` and `tool.write`/`tool.edit` calls. Env override: `SENPI_CODEMODE_WRITTEN_FILES_SCAN` (`0`/`false`/`off` or `1`/`true`/`on`). |
+| `writtenFiles.timeoutMs` | `500` | Combined wall-clock budget (ms) for one workspace scan and its changed-file sniff pass; exceeding it cancels the scan/sniff pass and counts toward disabling scanning for the session. |
+| `writtenFiles.pathLimit` | `5000` | Maximum changed or untracked candidate paths inspected in a single scan before treating the workspace as over budget. |
+| `writtenFiles.exclude` | `[]` | Workspace-relative directory or subtree prefixes (for example `["data", "vendor/large"]`) excluded from workspace scanning and passed to git as literal exclude pathspecs. |
 
 Every key in the table takes the effect its row describes.
 
@@ -407,6 +410,11 @@ When a `tool.<name>()` call fails argument validation, the error delivered back
 into the cell carries the tool's expected parameters, so the cell can correct the
 arguments and retry instead of falling back to one-at-a-time tool calls.
 `tool_schema()` exposes the same catalog up front.
+
+Extensions can register standalone JavaScript and Python globals with
+`registerEvalBinding`. Their bootstrap snippets and documentation are available
+from the first cell, independently of tool activation. These globals have no
+`tool_schema()` entry and cannot be called through `tool.<name>()`.
 
 A tool may also contribute globals of its own through `ToolDefinition.kernelPrelude`
 (JavaScript and Python snippets that call the ordinary `tool.<name>()`, one
@@ -476,6 +484,14 @@ collapsed block shows its first three lines. The schema requires all three
 for runs, including when `action` is omitted. Control actions (`peek`, `stop`,
 `list`) do not require run fields. Each action branch declares its own fields
 so providers can interpret it independently.
+
+A run that omits `language` still executes when the language is unambiguous:
+only one language is enabled, the code's markers decide between js and py, or
+the session has run exactly one of js and py so far and the code shows no sign
+of the other. Any other omitted language is refused. The result of such a run
+leads with one line naming the language it ran as and why, for example
+`**LANGUAGE OMITTED: RAN AS JS (SESSION). PASS LANGUAGE.**`. An empty `cell_id`
+on a run call is ignored; `peek` and `stop` require a non-empty one.
 
 ## Detached cells
 
@@ -654,11 +670,7 @@ its completion notification.
   elsewhere it lists the workspace through an empty repository kept in the
   session artifacts, so the workspace's own ignore files still apply. It needs
   `git`; without it the first cell says the check is off.
-- **Cost**: one scan before the first live cell starts and one at each
-  settlement. A scan is one `git` process killed at 500 ms that may stat at most
-  5,000 changed or untracked paths, plus one more under the same deadline when
-  HEAD moved and one when earlier tracked files left `git status`. Three scans in a row that fail or run over
-  that budget turn the check off for the session, and the cell says so.
+- **Cost & configuration**: one scan before the first live write-capable cell starts (read-only cells skip scanning completely, with zero git processes and zero wait) and one at each settlement. A scan and its changed-file sniff pass share one combined deadline (default 500 ms, `writtenFiles.timeoutMs`) and inspect at most 5,000 changed or untracked paths (`writtenFiles.pathLimit`), plus one more git call under the same deadline when HEAD moved and one when earlier tracked files left `git status`. Three scans in a row that fail or run over that budget turn the check off for the session (and cache the over-budget verdict for the cwd), and the cell says so. On very large workspaces or slow filesystems, set `writtenFiles.exclude` to skip heavy subtrees, lower `writtenFiles.timeoutMs` / `writtenFiles.pathLimit`, or set `writtenFiles.scan: false` (`SENPI_CODEMODE_WRITTEN_FILES_SCAN=off`) to disable workspace scanning while still hooking explicit prelude `write()` and `tool.write`/`tool.edit` calls.
 - **Hooks**: only `tool_result` handlers run, with `toolName: "write"`,
   `input: { path, content }` (absolute path, the content on disk) and
   `parentToolCallId` set to the eval call. No tool runs, so nothing is written

@@ -83,6 +83,7 @@ export {
 	type RemoteFloorAck,
 	type RemoteFloorRefused,
 	type RemoteRefused,
+	type RemoteScopedModel,
 	type RemoteSettled,
 	RemoteProtocolError,
 	type RemoteTerminal,
@@ -142,6 +143,11 @@ export {
 	HAND_SELF_SENDER,
 	type HandEpochFence,
 	type HandEpochFenceOptions,
+	OWNER_RECORD_READ_ATTEMPTS,
+	OWNER_RECORD_READ_BACKOFF_MS,
+	OWNER_RECORD_READ_TIMEOUT_MS,
+	OwnerRecordReadError,
+	type ScopeOwner,
 } from "./execution/remote-epoch.ts";
 export {
 	base64Length,
@@ -221,15 +227,18 @@ export {
 	type LoopHookHostOptions,
 	LoopHookClosedError,
 	LoopHookFailedError,
+	LoopHookRefusedError,
 	LoopHookRestartedError,
 } from "./execution/loop-hook-host.ts";
 export {
 	type LoopHookHand,
 	type LoopHookHandOptions,
 	type LoopHookPoint,
+	type LoopHookRecord,
 	type LoopHookRunner,
 	serveLoopHooks,
 } from "./execution/loop-hook-host-hand.ts";
+export type { LoopHookRefusal } from "./execution/loop-hook-host-protocol.ts";
 export {
 	type BrainWakeLink,
 	type BrainWakeLinkOptions,
@@ -413,3 +422,6 @@ export { setDefaultStreamFn } from "./stream-fn.ts";
 export { prepareToolArguments } from "./tool-arguments.ts";
 export { resolveToolNameAlias, withToolNameCorrection } from "./tool-name-alias.ts";
 export * from "./types.ts";
+export * from "./harness/compaction/chunks/chunk-core.ts";
+export * from "./harness/compaction/chunks/chunk-log.ts";
+export * from "./harness/compaction/chunks/chunk-schema.ts";

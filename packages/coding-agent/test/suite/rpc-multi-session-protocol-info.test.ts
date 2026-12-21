@@ -56,11 +56,13 @@ describe("multi-session RPC protocol info", () => {
 					"tool_barrier",
 					"user_activity",
 					"session_model_scope", // senpi#5933: set_model honours scope "session".
+					"session_model_apply_v1",
 					"session_held",
 					"session_row_hold", // senpi#7583: a listed session row carries its engine hold.
 					"external_admission_position", // senpi#7590: an admission receipt names its own pending position.
 					"delivery_notice", // senpi#7964: admit_external_message takes deliverAs "notice".
 					"resume_session",
+					"resume_session_guarded_admission_v1",
 					"stream_start_timeout_state", // state carries the effective provider stream-start timeout.
 					"attended",
 					"person_inputs",
@@ -77,6 +79,7 @@ describe("multi-session RPC protocol info", () => {
 					"peer_agent_role_v1",
 					"same_account_delegation_v1",
 					"machine_op_v1", // senpi#6752: the local relay host's device ops run in the engine.
+					"machine_op_identity_guard_v1", // senpi#7528: this engine's file effects refuse protected identities.
 					"unload_session",
 					"unload_refuse_deliveries", // senpi#7004: an unload can refuse to drop a busy session's unwritten deliveries.
 					"unload_graceful", // oh-my-openagent#14313: unload_session { graceful, waitMs } drains the turn.
@@ -96,6 +99,8 @@ describe("multi-session RPC protocol info", () => {
 					"move_session_status_landed_path", // senpi#6436: where an accepted move landed.
 					"move_session_status_writable", // senpi#6473: whether the landed copy can still be written.
 					"move_session_status_landing",
+					"release_session_expect_id",
+					"move_session_ownership",
 					"session_relocation",
 					"session_context",
 					"session_kind",
@@ -110,6 +115,7 @@ describe("multi-session RPC protocol info", () => {
 					"inline_html", // senpi#6346: show_html_page says the page was shown only to a client that declared this.
 					"session_env",
 					"retry_fallback_profile",
+					"retry_fallback_reasons",
 					"session_persona",
 					"session_persona_durable", // senpi#7979: the persona is recorded in the session file.
 					"session_grants", // senpi#7944: persona.grants is the session's own policy.

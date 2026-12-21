@@ -87,7 +87,7 @@ export const DEEPSEEK_V41_FLASH_RULES = [
 		section: "Goal and plan",
 		requiresTool: ["todo"],
 		directive:
-			"Keep the list true at every moment: the one item marked in progress is the one you are acting on now, an item is closed only when its own result is in hand (one that waits on a running result stays open until then), new work is added the moment you discover it, and what turned out unnecessary is dropped.",
+			"Keep the list true at every moment: the one item marked in progress is the one you are acting on now, an item is closed only when its own result is in hand (one that waits on a running result stays open until then), new work is added the moment you discover it, and what turned out unnecessary is dropped. Batch todo calls with real work in the same response rather than spending a turn on todo alone.",
 	},
 	{
 		id: "read-in-full",

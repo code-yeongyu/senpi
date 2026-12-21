@@ -42,8 +42,10 @@ import {
 	PROVIDER_ACCOUNT_TEST_CAPABILITY,
 	QUEUED_MESSAGE_REVISION_CAPABILITY,
 	RESUME_SESSION_CAPABILITY,
+	GUARDED_RESUME_CAPABILITY,
 	RETAIN_ON_DISCONNECT_CAPABILITY,
 	RETRY_FALLBACK_PROFILE_CAPABILITY,
+	RETRY_FALLBACK_REASONS_CAPABILITY,
 	SESSION_CONTEXT_CAPABILITY,
 	SESSION_GRANTS_CAPABILITY,
 	SESSION_PERSONA_CAPABILITY,
@@ -66,8 +68,8 @@ import {
 	PARK_CLAIM_CAPABILITY,
 } from "./custom-capability.ts";
 import { EFFECT_LEDGER_CAPABILITY } from "./effect-record.ts";
-import { MACHINE_OP_CAPABILITY } from "./machine-op/wire.ts";
-import { SESSION_MODEL_SCOPE_CAPABILITY } from "./rpc-session-command-types.ts";
+import { MACHINE_OP_CAPABILITY, MACHINE_OP_IDENTITY_GUARD_CAPABILITY } from "./machine-op/wire.ts";
+import { SESSION_MODEL_APPLY_CAPABILITY, SESSION_MODEL_SCOPE_CAPABILITY } from "./rpc-session-command-types.ts";
 import { STEER_WHEN_IDLE_CAPABILITY, USER_ACTIVITY_CAPABILITY } from "./rpc-types.ts";
 import {
 	MOVE_SESSION_CAPABILITY,
@@ -78,12 +80,14 @@ import {
 	MOVE_SESSION_IMPORT_OPEN_CAPABILITY,
 	MOVE_SESSION_IMPORT_SESSION_DIR_CAPABILITY,
 	MOVE_SESSION_INLINE_MAX_BYTES_CAPABILITY,
+	MOVE_SESSION_OWNERSHIP_CAPABILITY,
 	MOVE_SESSION_PREPARE_OCCUPIED_CAPABILITY,
 	MOVE_SESSION_PREPARE_REPOSITORY_CAPABILITY,
 	MOVE_SESSION_REVOKE_CAPABILITY,
 	MOVE_SESSION_STATUS_LANDED_PATH_CAPABILITY,
 	MOVE_SESSION_STATUS_LANDING_CAPABILITY,
 	MOVE_SESSION_STATUS_WRITABLE_CAPABILITY,
+	RELEASE_SESSION_EXPECT_ID_CAPABILITY,
 } from "./session-move-wire.ts";
 
 /** `unload_session` and `session_parked.reason` (senpi#3225). */
@@ -118,6 +122,7 @@ export const SET_PERMISSION_PRESET_CAPABILITY = "set_permission_preset_v1";
 export function multiSessionHostCapabilities(options: {
 	readonly warm: boolean;
 	readonly parkClaim?: boolean;
+	readonly sessionSpawns?: boolean;
 	readonly toolRuntime: ToolRuntimeKind;
 	readonly negotiated: readonly string[];
 	readonly mcpPresenters?: boolean;
@@ -125,6 +130,7 @@ export function multiSessionHostCapabilities(options: {
 	return [
 		...new Set([
 			"multi_session",
+			...(options.sessionSpawns ? ["session_spawns_v1"] : []),
 			"snapshot_cursor",
 			"ui_answer_ledger",
 			"secret_input_v1",
@@ -160,6 +166,7 @@ export function multiSessionHostCapabilities(options: {
 			TOOL_BARRIER_CAPABILITY,
 			USER_ACTIVITY_CAPABILITY,
 			SESSION_MODEL_SCOPE_CAPABILITY,
+			SESSION_MODEL_APPLY_CAPABILITY,
 			// Both shared runtimes dispatch through the active session-writing holder guard.
 			SESSION_HELD_CAPABILITY,
 			"session_row_hold",
@@ -167,6 +174,7 @@ export function multiSessionHostCapabilities(options: {
 			// `admit_external_message { deliverAs: "notice" }`: a delivery that never starts or adds a turn (senpi#7964).
 			DELIVERY_NOTICE_CAPABILITY,
 			RESUME_SESSION_CAPABILITY,
+			GUARDED_RESUME_CAPABILITY,
 			STREAM_START_TIMEOUT_STATE_CAPABILITY,
 			ATTENDED_CAPABILITY,
 			// `origin: "person"` on input from a `person_inputs` connection; a host-mode delegation may grant that role too.
@@ -198,6 +206,7 @@ export function multiSessionHostCapabilities(options: {
 			SAME_ACCOUNT_DELEGATION_CAPABILITY,
 			// ...and runs the local relay host's device ops on a launch-proven, non-delegated connection (senpi#6752).
 			MACHINE_OP_CAPABILITY,
+			MACHINE_OP_IDENTITY_GUARD_CAPABILITY,
 			// Only a multi-session host keeps sessions loaded that a client can ask it to free.
 			UNLOAD_SESSION_CAPABILITY,
 			UNLOAD_REFUSE_DELIVERIES_CAPABILITY,
@@ -225,6 +234,9 @@ export function multiSessionHostCapabilities(options: {
 			MOVE_SESSION_STATUS_WRITABLE_CAPABILITY,
 			// ...and a `status` that names where the move would have landed is answered from the file there first.
 			MOVE_SESSION_STATUS_LANDING_CAPABILITY,
+			// ...and its release compares the session the caller expects (senpi#6484).
+			RELEASE_SESSION_EXPECT_ID_CAPABILITY,
+			MOVE_SESSION_OWNERSHIP_CAPABILITY,
 			// A host session asks the client that offers it to continue the session elsewhere (`host_request`).
 			SESSION_RELOCATION_CAPABILITY,
 			SESSION_CONTEXT_CAPABILITY,
@@ -250,6 +262,7 @@ export function multiSessionHostCapabilities(options: {
 			SESSION_ENV_CAPABILITY,
 			// Each session's fallback chain is its own in-memory settings override, never the host's file.
 			RETRY_FALLBACK_PROFILE_CAPABILITY,
+			RETRY_FALLBACK_REASONS_CAPABILITY,
 			// Each session's instructions and tool policy narrow its own runtime, held on its launch profile (omo#13057).
 			SESSION_PERSONA_CAPABILITY,
 			// The persona is recorded in the session file and every reopen runs under it (senpi#7979).

@@ -13,6 +13,7 @@ import {
 } from "../models.ts";
 import { supportsAllowedToolChoice } from "../openai-responses-compat.ts";
 import { readProviderDiagnostic } from "../provider-diagnostic.ts";
+import { registerSessionResourceCleanup } from "../session-resources.ts";
 import {
 	isSharedSubscriptionItemLimitMessage,
 	sharedSubscriptionItemLimitMessage,
@@ -32,6 +33,7 @@ import type {
 	TranscriptContext,
 	Usage,
 } from "../types.ts";
+import { isVideoMimeType } from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import {
@@ -49,6 +51,8 @@ import {
 import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { isSiwcMissingResponsesScope, SIWC_MISSING_RESPONSES_SCOPE_GUIDANCE } from "../utils/siwc-errors.ts";
+import { UnissuedReasoningReplay } from "./openai-responses-unissued-reasoning.ts";
+import { primeResponsesStream } from "./openai-responses-forced-choice-prime.ts";
 import { sendWithForcedToolChoiceFallback } from "../utils/tool-choice-fallback.ts";
 import { getDeclaredTools, normalizeContext, resolveTranscript } from "../utils/transcript.ts";
 import { withTransportActivity } from "../utils/transport-activity-fetch.ts";
@@ -359,7 +363,7 @@ function shapeSiwcRequest(params: MutableResponsesPayload): MutableResponsesPayl
 
 // OpenAI Responses-specific options
 export interface OpenAIResponsesOptions extends StreamOptions {
-	reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+	reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
 	reasoningSummary?: "auto" | "detailed" | "concise" | null;
 	serviceTier?: ResponseCreateParamsStreaming["service_tier"] | "fast" | "ultrafast";
 	toolChoice?: ResponseCreateParamsStreaming["tool_choice"];
@@ -414,7 +418,8 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				cacheSessionId,
 				options?.env,
 			);
-			let params = buildParams(model, normalizedContext, options, compat, grammarToolInputProperties);
+			const videoFiles = await uploadVideos(client, model, normalizedContext, options);
+			let params = buildParams(model, normalizedContext, options, compat, grammarToolInputProperties, videoFiles);
 			const nextParams = await options?.onPayload?.(params, model);
 			if (nextParams !== undefined) {
 				params = nextParams as MutableResponsesPayload;
@@ -433,6 +438,8 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				params = { ...params, tools: limitedTools.tools };
 				recordGitHubCopilotToolLimit(output, limitedTools.omittedCount);
 			}
+			const reasoningReplay = new UnissuedReasoningReplay(model, options?.sessionId);
+			params = reasoningReplay.strip(params);
 			if (compat.siwc) params = shapeSiwcRequest(params);
 			const transport = compat.siwc ? "sse" : (options?.transport ?? "sse");
 			let refusedAllowedToolsOverWebSocket = false;
@@ -494,7 +501,13 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 					params: body,
 					acceptsForcedToolChoice: compat.supportsForcedToolChoice,
 					isForced: isForcedOpenAIResponsesToolChoice,
-					send: (request: MutableResponsesPayload) =>
+					prime: async (result) => ({
+						...result,
+						data: await primeResponsesStream(result.data, compat.siwc === true),
+					}),
+					send: (
+						request: MutableResponsesPayload,
+					): Promise<{ readonly data: AsyncIterable<ResponseStreamEvent>; readonly response: Response }> =>
 						model.provider === "github-copilot" || compat.siwc
 							? awaitProviderTransport(
 									() => client.responses.create(request, requestOptions).withResponse(),
@@ -507,7 +520,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			};
 			// senpi#3080: an endpoint that refuses `allowed_tools` gets the request restricted to the active
 			// tools; the model is remembered once that restricted request is accepted.
-			const createRequest = async () => {
+			const sendAllowingToolsFallback = async () => {
 				try {
 					const result = await sendOnce(params);
 					if (refusedAllowedToolsOverWebSocket) rememberAllowedToolsChoiceRefusal(model);
@@ -518,6 +531,16 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 					const result = await sendOnce(params);
 					rememberAllowedToolsChoiceRefusal(model);
 					return result;
+				}
+			};
+			// senpi#1836: reasoning issued to another caller is dropped from the request and the request sent again.
+			const createRequest = async (): ReturnType<typeof sendAllowingToolsFallback> => {
+				try {
+					return await sendAllowingToolsFallback();
+				} catch (error) {
+					if (!reasoningReplay.learnFrom(error, params)) throw error;
+					params = reasoningReplay.strip(params);
+					return await createRequest();
 				}
 			};
 			const { data: openaiStream, response } = await retryProviderRequest(() => createRequest(), {
@@ -605,8 +628,8 @@ function resolveSimpleOptions(
 	const reasoningEffort =
 		clampedReasoning === "off"
 			? undefined
-			: clampedReasoning === "max" && supportsMax(model)
-				? "max"
+			: clampedReasoning === "persistent" || (clampedReasoning === "max" && supportsMax(model))
+				? clampedReasoning
 				: clampMaxForOpenAI(clampedReasoning, supportsXhigh(model));
 
 	return { ...base, reasoningEffort } satisfies OpenAIResponsesOptions;
@@ -738,6 +761,38 @@ function createClient(
 	});
 }
 
+async function uploadVideos(
+	client: OpenAI,
+	model: Model<"openai-responses">,
+	context: TranscriptContext,
+	options?: OpenAIResponsesOptions,
+): Promise<Map<string, string>> {
+	const files = new Map<string, string>();
+	if (!model.input.includes("video")) return files;
+	for (const message of context.messages) {
+		if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") continue;
+		for (const block of message.content) {
+			if (block.type !== "video" && !(block.type === "image" && isVideoMimeType(block.mimeType))) continue;
+			if (files.has(block.data)) continue;
+			const binary = atob(block.data);
+			const bytes = new Uint8Array(binary.length);
+			for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+			const extension = block.mimeType === "video/quicktime" ? "mov" : block.mimeType.split("/")[1];
+			const file = new File([bytes], `video.${extension}`, { type: block.mimeType });
+			const uploaded = await client.files.create(
+				{ purpose: "user_data", file, expires_after: { anchor: "created_at", seconds: 3600 } },
+				{
+					signal: options?.signal,
+					...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
+					maxRetries: 0,
+				},
+			);
+			files.set(block.data, uploaded.id);
+		}
+	}
+	return files;
+}
+
 function buildParams(
 	model: Model<"openai-responses">,
 	context: TranscriptContext,
@@ -747,6 +802,7 @@ function buildParams(
 		getDeclaredTools(context.messages),
 		compat.supportsOpenAIGrammarTools,
 	),
+	videoFiles?: ReadonlyMap<string, string>,
 ) {
 	const toolPlacement = resolveResponsesToolPlacement(
 		context.messages,
@@ -772,6 +828,7 @@ function buildParams(
 	const reasoningUnavailable = reasoningEffort === null;
 	const cacheRetention = resolveCacheRetention(options?.cacheRetention ?? model.cacheRetention, options?.env);
 	const messages = convertResponsesMessages(model, context, OPENAI_TOOL_CALL_PROVIDERS, {
+		videoFiles,
 		preserveThinking: reasoningRequested,
 		// senpi#2096: with a hosted web_search_preview tool the platform reads neither a prewarmed
 		// nor a previous prefix unless the system prompt carries an explicit breakpoint.
@@ -844,6 +901,11 @@ function buildParams(
 	}
 
 	applyExtraBodyToResponsesParams(params, options?.extraBody);
+	if (videoFiles?.size) {
+		// The SDK's Tool union predates hosted video_read.
+		const videoRead = { type: "video_read", execution: "server" } as const;
+		params.tools = [...(params.tools ?? []), videoRead] as typeof params.tools;
+	}
 
 	// Last so custom keys override the named request fields. Per-request keys override model defaults.
 	Object.assign(params, model.samplingParams, options?.samplingParams);
@@ -903,18 +965,39 @@ export function scheduleSessionWebSocketExpiry(sessionId: string, entry: CachedW
 		if (entry.busy) {
 			if (!isWebSocketReusable(entry.socket)) {
 				closeWebSocketSilently(entry.socket, 1000, "idle_timeout_dead");
-				websocketSessionCache.delete(sessionId);
+				if (websocketSessionCache.get(sessionId) === entry) {
+					websocketSessionCache.delete(sessionId);
+				}
 				return;
 			}
 			scheduleSessionWebSocketExpiry(sessionId, entry);
 			return;
 		}
 		closeWebSocketSilently(entry.socket, 1000, "idle_timeout");
-		websocketSessionCache.delete(sessionId);
+		if (websocketSessionCache.get(sessionId) === entry) {
+			websocketSessionCache.delete(sessionId);
+		}
 	}, SESSION_WEBSOCKET_CACHE_TTL_MS);
 	const unref = (entry.idleTimer as { unref?: () => void }).unref;
 	if (unref) unref.call(entry.idleTimer);
 }
+
+export function closeOpenAIResponsesWebSocketSessions(sessionId?: string): void {
+	const closeEntry = (entry: CachedWebSocketConnection) => {
+		if (entry.idleTimer) clearTimeout(entry.idleTimer);
+		closeWebSocketSilently(entry.socket, 1000, "debug_close");
+	};
+	if (sessionId) {
+		const entry = websocketSessionCache.get(sessionId);
+		if (entry) closeEntry(entry);
+		websocketSessionCache.delete(sessionId);
+		return;
+	}
+	for (const entry of websocketSessionCache.values()) closeEntry(entry);
+	websocketSessionCache.clear();
+}
+
+registerSessionResourceCleanup(closeOpenAIResponsesWebSocketSessions);
 
 /** Number of sessions holding a cached websocket (diagnostics). */
 export function getOpenAIResponsesWebSocketCacheSize(): number {
@@ -1005,7 +1088,9 @@ async function acquireWebSocket(
 				release: ({ keep } = {}) => {
 					if (!keep || !isWebSocketReusable(cached.socket)) {
 						closeWebSocketSilently(cached.socket);
-						websocketSessionCache.delete(sessionId);
+						if (websocketSessionCache.get(sessionId) === cached) {
+							websocketSessionCache.delete(sessionId);
+						}
 						return;
 					}
 					cached.busy = false;
@@ -1015,7 +1100,9 @@ async function acquireWebSocket(
 		}
 		if (!cached.busy) {
 			closeWebSocketSilently(cached.socket);
-			websocketSessionCache.delete(sessionId);
+			if (websocketSessionCache.get(sessionId) === cached) {
+				websocketSessionCache.delete(sessionId);
+			}
 		}
 	}
 

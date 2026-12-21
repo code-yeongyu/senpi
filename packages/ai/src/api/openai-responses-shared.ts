@@ -21,11 +21,14 @@ import {
 	contextProvenanceFingerprint,
 	getContextProvenance,
 } from "../context-provenance.ts";
-import { calculateCost, supportsConfigurationUpdate } from "../models.ts";
+import { calculateCost, inferOpenAIThinkingLevelMap, supportsConfigurationUpdate } from "../models.ts";
+import { isVideoMimeType } from "../types.ts";
 import type {
 	Api,
 	AssistantMessage,
 	ImageContent,
+	InputContent,
+	JsonObject,
 	Message,
 	Model,
 	ProviderNativeContent,
@@ -44,9 +47,10 @@ import { enableAssistantCapture, pushAssistantProgress } from "../utils/assistan
 import { splitDeferredTools } from "../utils/deferred-tools.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
-import { parseStreamingJson } from "../utils/json-parse.ts";
+import { StreamingJsonAccumulator, parseStreamingJson } from "../utils/json-parse.ts";
 import { reportedCount } from "../utils/reported-count.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
+import { normalizeToolParametersForObjectRoot } from "../utils/tool-schema-compat.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import { getCurrentTools, getDeclaredTools, resolveTranscript, resolveTranscriptTools } from "../utils/transcript.ts";
 import {
@@ -110,9 +114,29 @@ function parseReasoningSignature(signature: string | undefined): ResponseReasoni
 
 type ToolResultOutputContent = Array<ResponseInputText | ResponseInputImage>;
 
+// The pinned SDK predates Responses audio URLs and hosted video references.
+type UserPart =
+	| ResponseInputContent
+	| { type: "input_audio"; audio_url: string }
+	| { type: "input_video_reference"; execution: "server"; file_id: string };
+
+function userPart(item: InputContent, options?: ConvertResponsesMessagesOptions): UserPart {
+	if (item.type === "text") return { type: "input_text", text: sanitizeSurrogates(item.text) };
+	if (item.type === "video" || isVideoMimeType(item.mimeType)) {
+		// Compaction seals message ordinals before transport; it must not upload or persist file IDs.
+		if (options?.sealContextProvenance) return { type: "input_text", text: "(video attachment)" };
+		const fileId = options?.videoFiles?.get(item.data);
+		if (!fileId) throw new Error("Responses video requires a Files API upload before message conversion");
+		return { type: "input_video_reference", execution: "server", file_id: fileId };
+	}
+	const url = `data:${item.mimeType};base64,${item.data}`;
+	if (item.type === "audio") return { type: "input_audio", audio_url: url };
+	return { type: "input_image", detail: "auto", image_url: url };
+}
+
 function convertToolResultOutput<TApi extends Api>(
 	model: Model<TApi>,
-	content: readonly (TextContent | ImageContent)[],
+	content: readonly InputContent[],
 ): string | ToolResultOutputContent {
 	const textResult = content
 		.filter((c): c is TextContent => c.type === "text")
@@ -156,6 +180,8 @@ export interface OpenAIResponsesStreamOptions {
 }
 
 export interface ConvertResponsesMessagesOptions {
+	/** Request-local uploaded file IDs keyed by the original base64 payload. */
+	videoFiles?: ReadonlyMap<string, string>;
 	includeSystemPrompt?: boolean;
 	preserveThinking?: boolean;
 	preserveTextSignatures?: boolean;
@@ -206,6 +232,7 @@ type AdditionalToolsInputItem = {
 
 type ResponseInputItem =
 	| OpenAIResponseInputItem
+	| { type?: "message"; role: "user"; content: UserPart[] }
 	| ResponseCustomToolCallItem
 	| ResponseCustomToolCallOutputItem
 	| AdditionalToolsInputItem
@@ -260,10 +287,18 @@ function contextProvenanceForInput(message: unknown, seal: boolean | undefined):
 function withContextProvenance<T extends object>(item: T, message: unknown, seal: boolean | undefined): T {
 	const provenance = contextProvenanceForInput(message, seal);
 	if (provenance) {
-		Object.defineProperty(item, CONTEXT_PROVENANCE_FIELD, {
+		const descriptor = Object.getOwnPropertyDescriptor(item, CONTEXT_PROVENANCE_FIELD);
+		const target =
+			!Object.isExtensible(item) || (descriptor !== undefined && !descriptor.configurable && !descriptor.writable)
+				? { ...item }
+				: item;
+		Object.defineProperty(target, CONTEXT_PROVENANCE_FIELD, {
 			value: provenance,
 			enumerable: false,
+			writable: true,
+			configurable: true,
 		});
+		return target;
 	}
 	return item;
 }
@@ -409,14 +444,16 @@ export function convertResponsesMessages<TApi extends Api>(
 		if (msg.role === "configurationUpdate") {
 			// Sign in with ChatGPT rejects the item; openai-responses sends the level as reasoning.effort (senpi#6607).
 			if (!supportsConfigurationUpdate(model) || (model.compat as { siwc?: boolean } | undefined)?.siwc) continue;
+			const effort = msg.effort === "persistent" ? inferOpenAIThinkingLevelMap(model)?.persistent : msg.effort;
+			if (!effort) continue;
 			const previous = messages[messages.length - 1];
 			if (previous?.type === "configuration_update") {
 				messages[messages.length - 1] = {
 					type: "configuration_update",
-					reasoning: { effort: msg.effort },
+					reasoning: { effort },
 				};
 			} else {
-				messages.push({ type: "configuration_update", reasoning: { effort: msg.effort } });
+				messages.push({ type: "configuration_update", reasoning: { effort } });
 			}
 			continue;
 		}
@@ -448,19 +485,7 @@ export function convertResponsesMessages<TApi extends Api>(
 					),
 				);
 			} else {
-				const content: ResponseInputContent[] = msg.content.map((item): ResponseInputContent => {
-					if (item.type === "text") {
-						return {
-							type: "input_text",
-							text: sanitizeSurrogates(item.text),
-						} satisfies ResponseInputText;
-					}
-					return {
-						type: "input_image",
-						detail: "auto",
-						image_url: `data:${item.mimeType};base64,${item.data}`,
-					} satisfies ResponseInputImage;
-				});
+				const content = msg.content.map((item) => userPart(item, options));
 				if (content.length === 0) continue;
 				messages.push(withContextProvenance({ role: "user", content }, msg, options?.sealContextProvenance));
 			}
@@ -526,7 +551,8 @@ export function convertResponsesMessages<TApi extends Api>(
 						"status" in raw &&
 						(raw.status === "completed" || raw.status === "failed")
 					) {
-						output.push(raw as ResponseFunctionWebSearch);
+						// Copy before provenance/wire decoration so shared transcript blocks are never mutated in place.
+						output.push({ ...(raw as ResponseFunctionWebSearch) });
 					}
 				} else if (block.type === "text") {
 					const textBlock = block as TextContent;
@@ -597,7 +623,18 @@ export function convertResponsesMessages<TApi extends Api>(
 			messages.push(...output.map((item) => withContextProvenance(item, msg, options?.sealContextProvenance)));
 		} else if (msg.role === "toolResult") {
 			const [callId, itemIdRaw] = msg.toolCallId.split("|");
-			const output = convertToolResultOutput(model, msg.content);
+			// Function outputs allow text, image and file only. Keep the call paired,
+			// then attach audio and hosted video as adjacent user content.
+			const attachments: UserPart[] = [];
+			const remaining = msg.content.filter((block) => {
+				if (block.type === "text" || (block.type === "image" && !isVideoMimeType(block.mimeType))) return true;
+				attachments.push(userPart(block, options));
+				return false;
+			});
+			const output =
+				attachments.length && !remaining.length
+					? "(see attached media)"
+					: convertToolResultOutput(model, remaining);
 			const customInputProperty = options?.grammarToolInputProperties?.get(msg.toolName);
 			const isPersistedFreeform = itemIdRaw === CUSTOM_TOOL_CALL_ITEM_ID_SENTINEL;
 
@@ -630,6 +667,15 @@ export function convertResponsesMessages<TApi extends Api>(
 				messages.push(
 					withContextProvenance(
 						{ type: "function_call_output", call_id: callId, output },
+						msg,
+						options?.sealContextProvenance,
+					),
+				);
+			}
+			if (attachments.length) {
+				messages.push(
+					withContextProvenance(
+						{ role: "user" as const, content: attachments },
 						msg,
 						options?.sealContextProvenance,
 					),
@@ -737,7 +783,12 @@ export function convertResponsesTools(tools: readonly Tool[], options?: ConvertR
 			type: "function",
 			name: tool.name,
 			description: tool.description,
-			parameters: getJsonSchemaToolParameters(tool, strict === true) as ResponseFunctionTool["parameters"],
+			// OpenAI rejects a function whose root schema is not a plain object (#7092); strict mode is still
+			// decided on the original schema above.
+			parameters: getJsonSchemaToolParameters(
+				{ ...tool, parameters: normalizeToolParametersForObjectRoot({ ...tool.parameters }) },
+				strict === true,
+			) as ResponseFunctionTool["parameters"],
 			...(options?.toolSearchResult ? { defer_loading: true } : {}),
 		};
 		if (supportsStrictMode) {
@@ -774,13 +825,18 @@ function appendCustomToolCallInput(block: StreamingToolCall, nextInput: string, 
 	return delta;
 }
 
+type ToolCallOutputSlot = {
+	type: "toolCall";
+	block: StreamingToolCall;
+	contentIndex: number;
+	argumentParser?: StreamingJsonAccumulator<JsonObject>;
+};
+
 type ResponsesOutputSlot =
 	| { type: "thinking"; block: ThinkingContent; contentIndex: number }
 	| { type: "text"; block: TextContent; contentIndex: number }
-	| { type: "toolCall"; block: StreamingToolCall; contentIndex: number }
+	| ToolCallOutputSlot
 	| { type: "providerNative"; block: ProviderNativeContent; contentIndex: number };
-
-type ToolCallOutputSlot = Extract<ResponsesOutputSlot, { type: "toolCall" }>;
 
 type NativeImageGenerationCall = {
 	type: "image_generation_call";
@@ -834,6 +890,27 @@ function reconcileNativeImageGenerationCall(item: NativeImageGenerationCall): Na
 		result: item.result,
 		...(item.revised_prompt?.trim() ? { revised_prompt: item.revised_prompt } : {}),
 	};
+}
+
+/** The error a Responses stream's `error` event raises, also when it arrives before any content. */
+export function responsesErrorEventFailure(
+	event: Extract<ResponseStreamEvent, { type: "error" }>,
+	siwc: boolean,
+): Error {
+	const errorEvent = event as typeof event & {
+		error?: { code?: string | null; message?: string; param?: string };
+		status?: number;
+	};
+	const code = errorEvent.error?.code ?? errorEvent.code ?? errorEvent.status;
+	const message = errorEvent.error?.message || errorEvent.message || "Unknown error";
+	const failure = new Error(code == null ? message : `Error Code ${code}: ${message}`);
+	return siwc
+		? Object.assign(failure, {
+				code: typeof code === "string" ? code : undefined,
+				status: errorEvent.status,
+				param: errorEvent.error?.param ?? errorEvent.param,
+			})
+		: failure;
 }
 
 export async function processResponsesStream<TApi extends Api>(
@@ -897,20 +974,24 @@ export async function processResponsesStream<TApi extends Api>(
 			return slot;
 		}
 		if (item.type === "function_call") {
+			const initialArguments = item.arguments || "";
+			const argumentParser = new StreamingJsonAccumulator<JsonObject>();
+			const initialParsedArguments = argumentParser.replace(initialArguments);
 			const block: StreamingToolCall = {
 				type: "toolCall",
 				id: `${item.call_id}|${item.id}`,
 				name: item.name,
-				arguments: {},
+				arguments: initialParsedArguments,
 				...(item.namespace !== undefined ? { namespace: item.namespace } : {}),
-				partialJson: item.arguments || "",
+				partialJson: argumentParser.raw,
 			};
 			output.content.push(block);
 			const slot = {
 				type: "toolCall",
 				block,
 				contentIndex: output.content.length - 1,
-			} satisfies ResponsesOutputSlot;
+				argumentParser,
+			} satisfies ToolCallOutputSlot;
 			outputSlots.set(outputIndex, slot);
 			stream.push(
 				{ type: "toolcall_start", contentIndex: slot.contentIndex, partial: output },
@@ -1152,15 +1233,25 @@ export async function processResponsesStream<TApi extends Api>(
 		} else if (event.type === "response.function_call_arguments.delta") {
 			const slot = getSlot(event.output_index, "toolCall");
 			if (!slot || slot.block.partialJson === undefined) continue;
-			slot.block.partialJson += event.delta;
-			slot.block.arguments = parseStreamingJson(slot.block.partialJson);
+			if (slot.argumentParser) {
+				slot.block.arguments = slot.argumentParser.append(event.delta);
+				slot.block.partialJson = slot.argumentParser.raw;
+			} else {
+				slot.block.partialJson += event.delta;
+				slot.block.arguments = parseStreamingJson(slot.block.partialJson);
+			}
 			pushToolCallDelta(slot, event.delta);
 		} else if (event.type === "response.function_call_arguments.done") {
 			const slot = getSlot(event.output_index, "toolCall");
 			if (!slot || slot.block.partialJson === undefined) continue;
 			const previousPartialJson = slot.block.partialJson;
-			slot.block.partialJson = event.arguments;
-			slot.block.arguments = parseStreamingJson(slot.block.partialJson);
+			if (slot.argumentParser) {
+				slot.block.arguments = slot.argumentParser.replace(event.arguments);
+				slot.block.partialJson = slot.argumentParser.raw;
+			} else {
+				slot.block.partialJson = event.arguments;
+				slot.block.arguments = parseStreamingJson(slot.block.partialJson);
+			}
 
 			if (event.arguments.startsWith(previousPartialJson)) {
 				const delta = event.arguments.slice(previousPartialJson.length);
@@ -1228,11 +1319,14 @@ export async function processResponsesStream<TApi extends Api>(
 				slot?.type === "toolCall" &&
 				slot.block.partialJson !== undefined
 			) {
-				slot.block.arguments = parseStreamingJson(item.arguments || slot.block.partialJson || "{}");
+				slot.block.arguments = slot.argumentParser
+					? slot.argumentParser.replace(item.arguments || slot.block.partialJson || "{}")
+					: parseStreamingJson(item.arguments || slot.block.partialJson || "{}");
 				if (item.namespace !== undefined) slot.block.namespace = item.namespace;
 				// Finalize in-place and strip the scratch buffer so replay only
 				// carries parsed arguments.
 				delete slot.block.partialJson;
+				delete slot.argumentParser;
 				stream.push({
 					type: "toolcall_end",
 					contentIndex: slot.contentIndex,
@@ -1287,20 +1381,7 @@ export async function processResponsesStream<TApi extends Api>(
 				throw new Error(`Response incomplete: ${reason}${recovery}`);
 			}
 		} else if (event.type === "error") {
-			const errorEvent = event as typeof event & {
-				error?: { code?: string | null; message?: string; param?: string };
-				status?: number;
-			};
-			const code = errorEvent.error?.code ?? errorEvent.code ?? errorEvent.status;
-			const message = errorEvent.error?.message || errorEvent.message || "Unknown error";
-			const failure = new Error(code == null ? message : `Error Code ${code}: ${message}`);
-			throw options?.siwc
-				? Object.assign(failure, {
-						code: typeof code === "string" ? code : undefined,
-						status: errorEvent.status,
-						param: errorEvent.error?.param ?? errorEvent.param,
-					})
-				: failure;
+			throw responsesErrorEventFailure(event, options?.siwc === true);
 		} else if (event.type === "response.failed") {
 			sawTerminalResponseEvent = true;
 			output.rawStopReason = event.response?.status;

@@ -74,6 +74,7 @@ class DefaultCodemodeSessionManager implements CodemodeSessionManager {
 	readonly #options: CreateCodemodeSessionManagerOptions;
 	readonly #bridge: LazyBridge;
 	#kernels = new Map<EvalLanguage, EvalKernel>();
+	readonly #startedLanguages = new Set<EvalLanguage>();
 	readonly #resolvedInterpreters = new Map<Exclude<EvalLanguage, "js">, InterpreterDetected>();
 	readonly #registrations: SessionKernelRegistrations;
 	#kernelCreations = new Map<EvalLanguage, Promise<EvalKernel>>();
@@ -134,6 +135,7 @@ class DefaultCodemodeSessionManager implements CodemodeSessionManager {
 
 	async getKernel(language: EvalLanguage, onMessage: (message: KernelToHostMessage) => void): Promise<EvalKernel> {
 		if (this.#disposePromise) throw new CodemodeSessionDisposedError();
+		this.#startedLanguages.add(language);
 		// Persistent kernels are reused across cells, but each cell needs its OWN
 		// onMessage (bound to that cell's streaming state). Rebind on every call via
 		// a stable dispatcher so the 2nd+ cell's text/display/log output is attributed
@@ -159,6 +161,10 @@ class DefaultCodemodeSessionManager implements CodemodeSessionManager {
 		} finally {
 			if (this.#kernelCreations.get(language) === creation) this.#kernelCreations.delete(language);
 		}
+	}
+
+	startedLanguages(): readonly EvalLanguage[] {
+		return [...this.#startedLanguages];
 	}
 
 	releaseKernelListener(language: EvalLanguage, onMessage: (message: KernelToHostMessage) => void): void {
@@ -302,6 +308,7 @@ class DefaultCodemodeSessionManager implements CodemodeSessionManager {
 				cwd: this.#options.cwd,
 				parallelPoolWidth,
 				onMessage,
+				onKernelStarted: () => this.#kernelStarted("js"),
 				hostToolNames: () => this.#options.listTools?.().map((tool) => tool.name) ?? [],
 				foreignLanguageNames: () => this.#foreignKernelToolNames(),
 				memory: memoryThresholds,
@@ -347,6 +354,7 @@ class DefaultCodemodeSessionManager implements CodemodeSessionManager {
 			...(this.#options.killGuard === true ? { killGuard: { protectedPids: killGuardProtectedPids() } } : {}),
 			connection,
 			onMessage,
+			onKernelStarted: () => this.#kernelStarted(language),
 			...lifecycle,
 		};
 		const memory = resolveKernelMemoryThresholds(this.#options.settings.memory);
@@ -357,6 +365,10 @@ class DefaultCodemodeSessionManager implements CodemodeSessionManager {
 			shared,
 			peerKernelToolsDescribe: (names) => this.#javaScriptKernelToolsDescribe(names),
 		});
+	}
+
+	#kernelStarted(language: EvalLanguage): void {
+		this.#options.onKernelStarted?.(language);
 	}
 
 	async #resolveSubprocessInterpreter(language: Exclude<EvalLanguage, "js">) {

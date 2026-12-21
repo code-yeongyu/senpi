@@ -13,8 +13,9 @@ export function replaceImagesNamingTool(messages: AgentMessage[], model: Model<A
 	const result = messages.map((message) => {
 		if (message.role !== "user" && message.role !== "toolResult") return message;
 		if (!Array.isArray(message.content) || !message.content.some((block) => block.type === "image")) return message;
-		replaced = true;
 		const [downgraded] = downgradeUnsupportedImages([message], model, { imageDescriptionTool: toolName });
+		if (downgraded === message) return message;
+		replaced = true;
 		return inheritSessionContextEntryId(downgraded, message);
 	});
 	return replaced ? result : messages;

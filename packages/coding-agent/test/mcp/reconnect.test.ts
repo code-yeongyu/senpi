@@ -48,7 +48,7 @@ function mcpRoot(slug: string): TestRoot {
 }
 
 describe("MCP auto reconnect", () => {
-	it("schedules jittered reconnect timers inside the expected backoff bound", async () => {
+	function scheduledReconnect() {
 		vi.useFakeTimers();
 		const root = mcpRoot("jitter");
 		const connection = new ServerConnection({
@@ -56,25 +56,47 @@ describe("MCP auto reconnect", () => {
 			logger: createMcpLogger("jitter", { logDir: root.agentDir }),
 			serverName: "jitter",
 		});
-		let attempts = 0;
+		const attempts: number[] = [];
 		configureMcpReconnect({
 			connection,
 			logger: createMcpLogger("jitter-reconnect", { logDir: root.agentDir }),
 			random: () => 0.5,
 			reconnect: async () => {
-				attempts += 1;
+				attempts.push(connection.generation);
 			},
 		});
-
+		cleanupTasks.push(async () => disposeMcpReconnect(connection));
 		connection.markDegraded(new Error("closed"));
+		return { connection, attempts };
+	}
 
+	it("schedules jittered reconnect timers inside the expected backoff bound", async () => {
+		const { connection, attempts } = scheduledReconnect();
 		expect(getMcpReconnectDebugSnapshot(connection).timerHasRef).toBe(false);
 		await vi.advanceTimersByTimeAsync(249);
-		expect(attempts).toBe(0);
+		expect(attempts).toHaveLength(0);
 		await vi.advanceTimersByTimeAsync(1);
-		expect(attempts).toBe(1);
+		expect(attempts).toEqual([connection.generation]);
+	});
 
-		disposeMcpReconnect(connection);
+	it("gives the replacement its own backoff when it fails before the old timer fires", async () => {
+		const { connection, attempts } = scheduledReconnect();
+		await vi.advanceTimersByTimeAsync(100);
+		await connection.bumpGeneration();
+		connection.markDegraded(new Error("retry failed"));
+
+		await vi.advanceTimersByTimeAsync(249);
+		expect(attempts).toHaveLength(0);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(attempts).toEqual([connection.generation]);
+	});
+
+	it("leaves a suspended connection alone when its previous retry comes due", async () => {
+		const { connection, attempts } = scheduledReconnect();
+		connection.markSuspended(new Error("session expired twice"));
+
+		await vi.advanceTimersByTimeAsync(250);
+		expect(attempts).toHaveLength(0);
 	});
 
 	it("reconnects after an unexpected close with jittered backoff", async () => {

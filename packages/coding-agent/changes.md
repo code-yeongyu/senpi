@@ -1,3 +1,294 @@
+## 2026-12-21 - Resolve shared append-only compaction chunks in builds (senpi#9268)
+
+### What changed
+
+- `packages/coding-agent/tsconfig.build.json`: resolves the shared chunk declarations emitted by `packages/agent`.
+
+### Why
+
+- Production builds must typecheck against the same chunk core used by runtime and tla-ts.
+
+### Why an extension could not handle it
+
+- Build-time TypeScript configuration is repository-owned.
+
+### Expected merge conflict zones
+
+- LOW: coding-agent build path mappings.
+
+## 2026-12-20 - TypeScript 7.1 toolchain refresh (senpi#9189)
+
+### What changed
+
+- `packages/coding-agent/package.json`: upgraded the workspace TypeScript devDependency from 7.0.2 to 7.1.2.
+
+### Why
+
+- Keep the CLI workspace aligned with the root TypeScript 7.1 compiler.
+
+### Why an extension could not handle it
+
+- Workspace dependency resolution occurs before runtime extensions load.
+
+### Expected merge conflict zones
+
+- MEDIUM: `packages/coding-agent/package.json` development dependency pins.
+
+## 2026-12-20 - Add bundled shell conformance workflow (senpi#9097)
+
+### What changed
+
+- `packages/coding-agent/test/shell-conformance/`: adds a bounded, explicit executable conformance suite covering neutral shell behavior and Windows-specific cases.
+- `packages/coding-agent/vitest.config.ts` excludes the suite unless invoked by path.
+
+### Why
+
+- The bundled Windows shell needs a repeatable gate that compares neutral behavior with Git Bash and proves the git-free path without weakening existing shell resolution.
+
+### Why an extension could not handle it
+
+- The suite must control the runner, registry state, executable artifact, native PTY addon and workflow environment before the shell starts.
+
+### Expected merge conflict zones
+
+- LOW: the new conformance test directory and workflow file are isolated from existing shell resolution code.
+
+## 2026-12-20 - Include the subprocess watch in the socket examples (senpi#3529)
+
+### What changed
+
+- `packages/coding-agent/scripts/rpc-inbound-samples.ts` supplies a watch request for the generated socket fixture.
+
+### Why
+
+- The request needs an attached session and an optional boolean, not a process ID.
+
+### Why an extension could not handle it
+
+- Protocol fixtures are compiled from the engine's method table before any extension runs.
+
+### Expected merge conflict zones
+
+- The host request samples and generated socket corpus.
+
+## 2026-12-19 - Keep subscription catalog verification intact (senpi#9030)
+
+### What changed
+
+- `packages/coding-agent/package.json` and the Bun, npm and CLI installer locks retain the last verifiable agent SDK and matching platform binaries.
+
+### Why
+
+- The newer SDK no longer exposes the rows used by the independent long-context catalog check.
+
+### Why an extension could not handle it
+
+- The CLI resolves its installed SDK before loading user extensions.
+
+### Expected merge conflict zones
+
+- SDK entries and their platform dependencies in the three lockfiles.
+
+## 2026-12-19 - Align coding-agent pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `packages/coding-agent/package.json`: refresh installer overrides, the agent and MCP SDKs, HTTP client, text rendering and test tools.
+- `packages/coding-agent/install-lock/package.json`: regenerate the CLI installer manifest with the matching overrides.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `packages/coding-agent/package.json`.
+
+## 2026-12-19 - Document overlapping opens during restore (senpi#9005)
+
+### What changed
+
+- `packages/coding-agent/docs/rpc.md` explains the local wait and the fresh marker check for each open.
+
+### Why
+
+- Clients may encounter a session that is already listed but still completing its restore.
+
+### Why an extension could not handle it
+
+- The RPC host owns the admission policy described in `packages/coding-agent/docs/rpc.md`.
+
+### Expected merge conflict zones
+
+- Retain the distinction between a local wait and a live filesystem owner in `packages/coding-agent/docs/rpc.md`.
+
+## 2026-12-18 - Document durable session ID reuse (senpi#8975)
+
+### What changed
+
+- `packages/coding-agent/docs/rpc.md` describes ID conflicts on create and resume, reuse after close and path selection for parked files.
+
+### Why
+
+- Clients need a way to choose between files that have the same header ID.
+
+### Why an extension could not handle it
+
+- The RPC guide describes a host protocol guarantee.
+
+### Expected merge conflict zones
+
+- LOW near the open options in `packages/coding-agent/docs/rpc.md`.
+
+## 2026-12-14 - Update CLI tooling and the sandbox example (senpi#8674)
+
+### What changed
+
+- `packages/coding-agent/package.json` pins minimatch 11.0.7. `packages/coding-agent/examples/extensions/sandbox/package.json` uses sandbox-runtime 0.0.83 with Zod 4.6.7.
+
+### Why
+
+- The sandbox runtime imports the Zod v3 compatibility entry point but still declares a 3.x dependency. The standalone example needs the same override as the workspace.
+
+### Why an extension could not handle it
+
+- This changes the example's own installation and the CLI development dependencies.
+
+### Expected merge conflict zones
+
+- LOW: the minimatch pin and the sandbox example manifest.
+
+## 2026-12-15 - The tracked launcher build carries the prepare-child step (senpi#8711)
+
+### What changed
+
+- `packages/coding-agent/dist/cli.js`: carries the `packages/coding-agent/src/cli.ts` change. It imports `privateTablePresent` and `prepareInChild`, keeps the result of `enableStartupCompileCache()`, adds `mayPrepareInChild()`, and passes `prepareInChild(args)` to `prepareRuntimeSnapshot` when that allows it.
+
+### Why
+
+- A launch from the tracked build would otherwise skip the prepare child; see the `packages/coding-agent/src/changes.md` entry of the same date.
+
+### Why an extension could not handle it
+
+- The launcher runs before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the import list, `mayPrepareInChild` after `requiresIsolatedProcess`, and the `prepareRuntimeSnapshot` call in `dist/cli.js`.
+
+## 2026-12-14 - Heap snapshot analyzer script (senpi#8633)
+
+### What changed
+
+- `packages/coding-agent/scripts/heap-snapshot-analyze.ts` prints per-constructor counts, self and retained sizes (Cooper-Harvey-Kennedy dominators), the largest retainers with their path from the GC root, and per-constructor deltas between two V8 snapshots.
+
+### Why
+
+Memory reports can write heap snapshots, but nothing in the repository could read them.
+
+### Why an extension could not handle it
+
+It is a developer script, not runtime behavior.
+
+### Expected merge conflict zones
+
+None; the script is new.
+
+## 2026-12-10 - The install lock's protobufjs override matches the root pin (senpi#8492)
+
+### What changed
+
+- `packages/coding-agent/package.json` `overrides`: `protobufjs` 7.6.5 -> 7.6.6, the same version as the root override; `packages/coding-agent/install-lock/package.json` follows and `packages/coding-agent/install-lock/package-lock.json` is regenerated to match.
+
+### Why
+
+- The engine tarball installs one copy of protobufjs (through `@google/genai`); 7.6.5 is affected by GHSA-vr58-973w-rrxh and GHSA-85hq-9rm8-3w8q (senpi#8491).
+
+### Why an extension could not handle it
+
+- The install lock and its manifest are not extension surfaces.
+
+### Expected merge conflict zones
+
+- LOW: the `protobufjs` line in the `overrides` block of `packages/coding-agent/package.json`.
+
+## 2026-12-10 - Two-line footer extension example (senpi#468, by @stevenahhh)
+
+### What changed
+
+- `examples/extensions/two-line-footer/`: a public-API-only example with compact path, token, cache, context, model, and generic extension-status rendering. Extension statuses are kept verbatim, sorted by key, and reserved at the right edge before left-side metrics are truncated; long paths are head-elided before session metadata is dropped.
+- `examples/extensions/README.md`: one catalog row. `test/examples/two-line-footer.test.ts`: the example's own tests.
+
+### Why
+
+- Users can opt into a denser two-row footer without core behavior changes or coupling status-producing extensions to one footer implementation.
+
+### Why an extension could not handle it
+
+- It is an extension: it uses `ctx.ui.setFooter()` and `footerData.getExtensionStatuses()` only; no core footer source changes.
+
+### Expected merge conflict zones
+
+- LOW: an isolated example directory, one test, one catalog row, and this record.
+
+## 2026-12-08 - A heavy-run worker budget lowers the Vitest worker bound, never raises it (senpi#8011)
+
+### What changed
+
+- `packages/coding-agent/vitest.config.ts`: `maxWorkers` comes from `vitestMaxWorkers()` (`scripts/heavy-run-workers.mjs`): the config's own bound (2 under CI) lowered to `HEAVY_RUN_WORKERS` when that is set, else unchanged.
+
+### Why
+
+- `scripts/run-tests.mjs` used to pass the budget as `--maxWorkers`, which replaces a config's own bound; an 8-worker budget turned the CI bound of 2 into 8 forks and starved the subprocess-heavy suites (coding-agent shard 2/13 RPC deadline timeouts on E2B whole runs). The budget now applies in the config, where the minimum of both is known.
+
+### Why an extension could not handle it
+
+- Test-runner configuration; no extension surface reaches it.
+
+### Expected merge conflict zones
+
+- LOW: the `maxWorkers` line of the test config; upstream sets no worker bound there.
+
+## 2026-12-05 - The presenter-authority package entry exports registration only (senpi#5901)
+
+### What changed
+
+- `packages/coding-agent/package.json`: the `./presenter-authority` export's `types` (and so its bundle entry) points at the new `dist/presenter-authority.d.ts` (`src/presenter-authority.ts`), which re-exports only `registerPresenterAccountAuthority` and its refusal type. `takePresenterAccountAuthority` stays in the internal `presenter-authority-slot.ts`, which `main()` imports directly.
+
+### Why
+
+- The entry also exported `takePresenterAccountAuthority`, so any code in the host process (an extension included) could read the sealed authority back. Only registration is a public operation.
+
+### Why an extension could not handle it
+
+- The package's export map decides what every consumer, extensions included, can import; no extension hook changes it.
+
+### Expected merge conflict zones
+
+- LOW: the `./presenter-authority` entry in the `exports` map of `packages/coding-agent/package.json`.
+
+## 2026-12-01 - cross-spawn 7.0.6 -> 7.1.2 for GHSA-ghv9-86vm-4v8m (senpi#7948)
+
+### What changed
+
+- `packages/coding-agent/package.json`: the exact `cross-spawn` pin moves 7.0.6 -> 7.1.2. `packages/coding-agent/install-lock/package-lock.json` is regenerated to match.
+
+### Why
+
+- `@modelcontextprotocol/sdk` (`cross-spawn ^7.0.5`, a production dependency) dedupes onto this pinned copy, so `npm audit --omit=dev` flagged GHSA-ghv9-86vm-4v8m (critical, Windows batch-file command injection, fixed in 7.1.0) and `scripts/npm-audit-gate.mjs` failed on main. 7.1.x keeps the 7.x API that `src/utils/child-process.ts` uses (`crossSpawn`, `crossSpawn.sync`). The one behaviour change: on Windows, batch-file arguments are double-quoted, `%` is neutralized, and line breaks are rejected with a `TypeError`.
+
+### Why an extension could not handle it
+
+- Package dependencies and the install lock are not extension surfaces.
+
+### Expected merge conflict zones
+
+- LOW: the `cross-spawn` line in `packages/coding-agent/package.json` devDependencies.
+
 ## 2026-12-05 - Bundled Claude Agent SDK 0.3.337 and the next-line copy-code URL (senpi#3789, PR #8141)
 
 ### What changed

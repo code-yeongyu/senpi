@@ -131,6 +131,7 @@ export const HOST_RECORD_SCHEMAS = {
 		}),
 		move({ op: Type.Literal("finish"), sessionPath: PathStr, moveId: Id, answer: Type.Unknown() }),
 		move({ op: Type.Literal("revoke"), sessionPath: PathStr, moveId: Id }),
+		move({ op: Type.Literal("ownership"), sessionPath: PathStr, moveId: Id }),
 		move({ op: Type.Literal("copy"), sessionPath: PathStr, sessionId: Id, sessionDir: OptPath }),
 	]),
 	release_session: command("release_session", {
@@ -140,6 +141,7 @@ export const HOST_RECORD_SCHEMAS = {
 		target: OptId,
 		interrupt: OptBool,
 		force: OptBool,
+		expectSessionId: OptId,
 	}),
 	unload_session: command("unload_session", {
 		sessionId: Id,
@@ -158,6 +160,7 @@ export const HOST_RECORD_SCHEMAS = {
 	retire_session: command("retire_session", { durableSessionId: Id }),
 	get_subscription_limits: command("get_subscription_limits", { observe: OptBool }),
 	list_sessions: command("list_sessions", { include_workers: OptBool, observe: OptBool }),
+	list_session_spawns: command("list_session_spawns", { sessionId: Id, watch: OptBool }),
 	subscribe_sessions: command("subscribe_sessions", {
 		retry: Opt(Type.Literal(true)),
 		sessions: Opt(Type.Union([Type.Literal("all"), Type.Object({ ids: Strings }), Type.Object({ childrenOf: Id })])),

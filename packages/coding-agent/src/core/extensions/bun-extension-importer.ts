@@ -1,12 +1,11 @@
-import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
 import { dirname, extname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { parse } from "es-module-lexer/js";
 import {
 	isCommonJsFile,
 	isEsmByPackageType,
+	type LexerParse,
 	parseImportClause,
 	rewriteCommonJsImport,
 } from "./bun-extension-commonjs.ts";
@@ -23,6 +22,7 @@ import {
 	runtimeModulePath,
 } from "./bun-extension-registry.ts";
 import { hasUseStrictDirective, strictDirectiveModuleSource } from "./bun-extension-strict-directive.ts";
+import { rememberSource, sourceFingerprint, sourceIdentityOf } from "./extension-source-identity.ts";
 
 export { bunExtensionImporterStats } from "./bun-extension-registry.ts";
 
@@ -36,31 +36,82 @@ declare const Bun: {
 	}) => { transformSync(source: string): string };
 };
 
+/**
+ * Compiles es-module-lexer's asm.js build into a factory of independent lexers. The build keeps its heap in module
+ * scope and only grows it, to fit the largest source it lexed (4 MiB for @babel/parser). Bun never releases a module,
+ * from its registry or as a bundle chunk, so a module-scope lexer kept that heap for the life of the process; a lexer
+ * from this factory is collected with its heap once dropped. The source is read as text through this documented lazy
+ * boundary, reached only on Bun's import path: Node cannot link a text import, and in a `bun build --compile` binary a
+ * code import of the same specifier anywhere in the graph replaces the text.
+ */
+async function loadLexer(): Promise<() => LexerParse> {
+	const source: unknown = Reflect.get(await import("es-module-lexer/js", { with: { type: "text" } }), "default");
+	// The build declares its two exports inline; in a function body they are locals, and `parse` is returned.
+	const body =
+		typeof source === "string"
+			? source.replace("export const init=", "const init=").replace("export function parse(", "function parse(")
+			: "";
+	if (!body.includes("function parse(") || /\bexport\b/.test(body))
+		throw new Error("es-module-lexer/js did not load as the asm.js module source the extension importer compiles");
+	return new Function(`"use strict";${body}\nreturn parse;`) as () => LexerParse;
+}
+
 /** A generation owns only source bookkeeping; Bun owns evaluation and cycles. */
 export function createBunExtensionImporter(
 	virtualModules: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
 	builtinRedirects: Readonly<Record<string, string>> = {},
 	options: { readonly preparedCache?: { readonly dir: string; readonly release: string } } = {},
 ) {
-	// The key names everything that shapes prepared bytes, so a change to any of it never reads an old entry.
-	// `release` (the senpi version) covers what changes only with a release, such as the lexer package; the
-	// sources of this importer, the CommonJS rewrite and the whole strict-directive module cover an edit to this
-	// code between releases.
-	const preparedCache =
-		options.preparedCache === undefined
-			? undefined
-			: createPreparedSourceCache(options.preparedCache.dir, [
-					"2",
-					options.preparedCache.release,
-					process.versions.bun ?? "",
-					runtimeModulePath ?? "virtual",
-					extensionNamespace,
-					createBunExtensionImporter.toString(),
-					rewriteCommonJsImport.toString(),
-					parseImportClause.toString(),
-					strictDirectiveModuleSource,
-					parse.toString(),
-				]);
+	// Lexing runs on one lexer (see `loadLexer`) while an import of this generation is in flight, or for one
+	// synchronous load outside any, and the lexer is dropped with its heap afterwards.
+	let createLexer: (() => LexerParse) | undefined;
+	let lexer: LexerParse | undefined;
+	let importsInFlight = 0;
+	const parse: LexerParse = (source, name) => {
+		if (createLexer === undefined)
+			throw new Error("An extension module was lexed before its importer loaded the lexer");
+		lexer ??= createLexer();
+		if (importsInFlight === 0)
+			queueMicrotask(() => {
+				if (importsInFlight === 0) lexer = undefined;
+			});
+		return lexer(source, name);
+	};
+	let preparedCache: ReturnType<typeof createPreparedSourceCache> | undefined;
+	// A generation's modules are first loaded by one of its imports, so the lexer, and the prepared-source cache whose
+	// key names it, is ready before the first load.
+	const duringImport = async <T>(pending: () => Promise<T>): Promise<T> => {
+		if (createLexer === undefined) {
+			const factory = await loadLexer();
+			createLexer = factory;
+			// The key names everything that shapes prepared bytes, so a change to any of it never reads an old entry.
+			// `release` (the senpi version) covers what changes only with a release, such as the lexer package; the
+			// sources of this importer, the CommonJS rewrite and the whole strict-directive module cover an edit to
+			// this code between releases.
+			preparedCache =
+				options.preparedCache === undefined
+					? undefined
+					: createPreparedSourceCache(options.preparedCache.dir, [
+							"2",
+							options.preparedCache.release,
+							process.versions.bun ?? "",
+							runtimeModulePath ?? "virtual",
+							extensionNamespace,
+							createBunExtensionImporter.toString(),
+							rewriteCommonJsImport.toString(),
+							parseImportClause.toString(),
+							strictDirectiveModuleSource,
+							factory().toString(),
+						]);
+		}
+		importsInFlight++;
+		try {
+			return await pending();
+		} finally {
+			importsInFlight--;
+			if (importsInFlight === 0) lexer = undefined;
+		}
+	};
 	const sources = new Map<string, ModuleSource>();
 	const fingerprints = new Map<string, string>();
 	const commonJs = new Set<string>();
@@ -97,7 +148,7 @@ export function createBunExtensionImporter(
 	};
 	const resolveEdge = (specifier: string, filename: string, generation: string): PreparedEdge => {
 		const target = resolveTarget(specifier, filename, generation);
-		return { specifier, id: target.id, commonJs: target.path !== undefined && isCommonJsFile(target.path) };
+		return { specifier, id: target.id, commonJs: target.path !== undefined && isCommonJsFile(target.path, parse) };
 	};
 	// The prepared bytes bake in these resolutions, so a cached entry is only as good as they still are.
 	const edgesStillResolve = (edges: readonly PreparedEdge[], filename: string, generation: string) =>
@@ -157,8 +208,16 @@ export function createBunExtensionImporter(
 				}
 			}
 		}
-		for (const edit of edits.sort((a, b) => b.start - a.start)) {
-			contents = contents.slice(0, edit.start) + edit.text + contents.slice(edit.end);
+		if (edits.length > 0) {
+			// The lexer spans are disjoint and refer to the original source, not earlier replacements.
+			const parts: string[] = [];
+			let cursor = 0;
+			for (const edit of edits.sort((a, b) => a.start - b.start)) {
+				parts.push(contents.slice(cursor, edit.start), edit.text);
+				cursor = edit.end;
+			}
+			parts.push(contents.slice(cursor));
+			contents = parts.join("");
 		}
 		// A shebang is only a shebang on the first line, so it goes before any prologue.
 		contents = contents.replace(/^#![^\n]*\n/, "");
@@ -224,28 +283,31 @@ export function createBunExtensionImporter(
 			assertActive();
 			const existing = sources.get(filename);
 			if (existing) return existing;
-			const source = readFileSync(filename, "utf8");
-			const fingerprint = createHash("sha256").update(source).digest("hex");
-			let name = "__senpiExtensionMeta";
-			while (source.includes(name) || filename.includes(name)) name += "_";
-			// The token is replaced across the prepared bytes. The source and this raw filename (header, sourceURL)
-			// never contain `name`; the only other raw text is the real path of an imported JSON or native file,
-			// which would have to contain `${name}:generation` to collide.
-			const token = `${name}:generation`;
 			const esmByType = extname(filename) === ".js" && isEsmByPackageType(filename);
-			const cached = preparedCache?.read(filename, fingerprint);
-			let ready =
-				cached?.token === token &&
-				cached.esmByType === esmByType &&
-				edgesStillResolve(cached.edges, filename, token)
-					? cached
-					: undefined;
+			// Read before the content: an unchanged identity proves the source is the one the entry was prepared from.
+			const identity = sourceIdentityOf(filename);
+			const usable = (entry: PreparedSource | undefined, token: string): entry is PreparedSource =>
+				entry?.token === token && entry.esmByType === esmByType && edgesStillResolve(entry.edges, filename, token);
+			const known = preparedCache?.unchanged(filename, identity);
+			let fingerprint = known?.fingerprint ?? "";
+			let ready: PreparedSource | undefined = known !== undefined && usable(known, known.token) ? known : undefined;
 			if (ready === undefined) {
-				ready = prepare(source, filename, token, name, esmByType);
-				preparedCache?.write(filename, fingerprint, ready);
+				const source = readFileSync(filename, "utf8");
+				fingerprint = sourceFingerprint(source);
+				let name = "__senpiExtensionMeta";
+				while (source.includes(name) || filename.includes(name)) name += "_";
+				// The token is replaced across the prepared bytes. The source and this raw filename (header, sourceURL)
+				// never contain `name`; the only other raw text is the real path of an imported JSON or native file,
+				// which would have to contain `${name}:generation` to collide.
+				const token = `${name}:generation`;
+				const cached = preparedCache?.read(filename, fingerprint);
+				ready = usable(cached, token) ? cached : prepare(source, filename, token, name, esmByType);
+				if (ready !== cached || cached.identity !== (identity?.stable ? identity.key : undefined))
+					preparedCache?.write(filename, fingerprint, ready, identity);
 			}
+			rememberSource(filename, fingerprint, identity);
 			if (ready.commonJs) commonJs.add(moduleId(filename));
-			const contents = ready.contents.replaceAll(token, registration.generation);
+			const contents = ready.contents.replaceAll(ready.token, registration.generation);
 			const prepared = { contents, loader: "js" } satisfies ModuleSource;
 			sources.set(filename, prepared);
 			fingerprints.set(filename, fingerprint);
@@ -260,7 +322,7 @@ export function createBunExtensionImporter(
 			// A package directory loads through its main or index file, as a native import does.
 			const entry = statSync(absolute).isDirectory() ? realpathSync(Bun.resolveSync(absolute, absolute)) : absolute;
 			const { id } = fileTarget(entry);
-			const module: { readonly default?: unknown } = await registration.holdDuring(import(id));
+			const module: { readonly default?: unknown } = await duringImport(() => registration.holdDuring(import(id)));
 			const factory = module.default;
 			if (typeof factory !== "function") return factory;
 			// This wrapper is not stored in Bun's permanent module registry. A
@@ -274,7 +336,7 @@ export function createBunExtensionImporter(
 		async importNamespace(path: string): Promise<Record<string, unknown>> {
 			assertActive();
 			const { id } = fileTarget(realpathSync(resolve(path)));
-			return registration.holdDuring(import(id));
+			return duringImport(() => registration.holdDuring(import(id)));
 		},
 		// Capture identity from the transpiler input, never from a later disk snapshot.
 		compiledSources(): ReadonlyMap<string, string> {

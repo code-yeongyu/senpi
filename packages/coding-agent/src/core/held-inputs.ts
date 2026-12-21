@@ -1,4 +1,5 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { PromptMedia } from "./tools/media-file.ts";
 import type { HistoryReducer } from "./session-history-reduce.ts";
 import type { SessionEntry } from "./session-manager.ts";
 
@@ -11,8 +12,11 @@ export interface HeldInput {
 	readonly revision: number;
 	readonly text: string;
 	readonly images?: ImageContent[];
+	readonly content?: PromptMedia[];
 	/** A person's input held before preparation: its commands, skills and templates run when it is delivered. */
 	readonly prepare?: true;
+	/** The held input's own message metadata (senpi#3888: an ask-user answer's origin), carried by the resume turn. */
+	readonly details?: Record<string, unknown>;
 	readonly entryId: string;
 }
 
@@ -36,7 +40,15 @@ export const heldInputHistory: HistoryReducer<SessionEntry[]> = {
 	},
 };
 
-type HeldInputData = { inputId: string; revision: number; text: string; images?: ImageContent[]; prepare?: true };
+type HeldInputData = {
+	inputId: string;
+	revision: number;
+	text: string;
+	images?: ImageContent[];
+	content?: PromptMedia[];
+	prepare?: true;
+	details?: Record<string, unknown>;
+};
 type SettledInput = { inputId: string; revision: number };
 
 function isHeldInputData(value: unknown): value is HeldInputData {
@@ -46,7 +58,18 @@ function isHeldInputData(value: unknown): value is HeldInputData {
 		typeof data.inputId === "string" &&
 		typeof data.revision === "number" &&
 		typeof data.text === "string" &&
+		(data.content === undefined ||
+			(Array.isArray(data.content) &&
+				data.content.every(
+					(part) =>
+						part &&
+						(part.type === "audio" || part.type === "video") &&
+						typeof part.data === "string" &&
+						typeof part.mimeType === "string",
+				))) &&
 		(data.prepare === undefined || data.prepare === true) &&
+		(data.details === undefined ||
+			(typeof data.details === "object" && data.details !== null && !Array.isArray(data.details))) &&
 		(data.images === undefined || (Array.isArray(data.images) && data.images.every(isImageContent)))
 	);
 }

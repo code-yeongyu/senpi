@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { codeOnly } from "./support/js-literal-tokenizer.ts";
 import { lockSiteProblems, referenceViolations, vendoredSelfContainedViolations } from "./support/lock-site-scan.ts";
 
 // The lock-site scanners read source text through a tokenizer that must tell comments, strings, regex literals and
@@ -48,7 +49,7 @@ describe("lock-site scan tokenizer", () => {
 
 	it("RED: a proper-lockfile reference after an object literal, a newline and a division stays visible", () => {
 		const hidden = `const q = {}\n / 2; const s = "a/b//c"; import("proper-lockfile");\n`;
-		expect(referenceViolations(hidden, false)).toEqual(["references proper-lockfile"]);
+		expect(referenceViolations(hidden)).toEqual(["references proper-lockfile"]);
 	});
 
 	// #4035 review: a division after a postfix ++/-- or a closing bracket is not a regex, so nothing after it is hidden.
@@ -117,6 +118,32 @@ describe("lock-site scan tokenizer", () => {
 		]);
 	});
 
+	// senpi#8321: template text is a literal like string text; only its substitutions are code.
+	it("RED: codeOnly blanks template text with its delimiters and keeps template substitutions", () => {
+		// oxlint-disable-next-line eslint/no-template-curly-in-string -- scanner input: the source text of a template.
+		const source = "const t = `onLost ( ${onLost} ...`;";
+		expect(codeOnly(source)).toBe("const t =             onLost      ;");
+	});
+
+	it("RED: assertHeld() spelled inside a template counts for nothing", () => {
+		const file = "src/store.ts";
+		const save = [
+			"export async function save(path: string): Promise<void> {",
+			"\tconst lock = await lockWithLossHandling(path, { tag: `onLost` });",
+			"\tlog(`lock.assertHeld()`);",
+			"\trenameSync(a, b);",
+			"}",
+			"",
+		].join("\n");
+		const sites = { [`${file}#save`]: { reason: "test", writes: [{ file, fn: "save", op: "renameSync(" }] } };
+		expect(lockSiteProblems(new Map([[file, save]]), {})).toEqual([
+			`${file}#save: lock call without onLost is not an allowlisted site`,
+		]);
+		expect(lockSiteProblems(new Map([[file, save]]), sites)).toEqual([
+			`${file}#save -> ${file}#save renameSync(: write without its own assertHeld() before it`,
+		]);
+	});
+
 	it("regexes after blocks and divisions after expressions raise nothing by themselves", () => {
 		const clean = [
 			"if (a) {}",
@@ -135,6 +162,6 @@ describe("lock-site scan tokenizer", () => {
 	it("refuses to scan source it cannot tokenize instead of skipping part of it", () => {
 		const broken = `const q = {\n / 2; ${IMPORT}\n`;
 		expect(() => vendoredSelfContainedViolations(`${broken}${VALID}`)).toThrow(/cannot tokenize/);
-		expect(() => referenceViolations(`${broken}import("proper-lockfile");\n`, false)).toThrow(/cannot tokenize/);
+		expect(() => referenceViolations(`${broken}import("proper-lockfile");\n`)).toThrow(/cannot tokenize/);
 	});
 });

@@ -13,7 +13,7 @@ import type { ClientOccupancy } from "./host-client-occupancy.ts";
 import { listen as bindOwnedSocket } from "./host-socket-bind.ts";
 import { SpareHop } from "./host-spare-hop.ts";
 import { errorMessage, supervisorLog } from "./host-supervisor-log.ts";
-import { connectInternalConnection } from "./internal-channel.ts";
+import { connectInternalConnection, InternalHopBusyError } from "./internal-channel.ts";
 import { PublicRpcConnection } from "./rpc-public-auth.ts";
 import type { RpcPublicEndpoint } from "./rpc-public-key.ts";
 import {
@@ -73,10 +73,14 @@ export function createPublicProxy(options: PublicProxyOptions): Server {
 	const server = createServer({ allowHalfOpen: true }, (client) => {
 		// The engine judges by it whether this client arrived before a drain its hop may land after (senpi#5188).
 		const connectedAt = Date.now();
-		const auth = options.publicEndpoint
-			? new PublicRpcConnection(client, options.publicEndpoint, undefined, { ms: CHALLENGE_BUDGET_MS, schedule })
-			: undefined;
-		const accept = async (): Promise<void> => {
+		const filter = (requireToken?: boolean) =>
+			options.publicEndpoint
+				? new PublicRpcConnection(client, options.publicEndpoint, requireToken, {
+						ms: CHALLENGE_BUDGET_MS,
+						schedule,
+					})
+				: undefined;
+		const accept = async (auth: PublicRpcConnection | undefined, launchProven: boolean): Promise<void> => {
 			// Teardown is terminal even for an accept that raced socket shielding/server.close.
 			if (!clients.admit(client)) return;
 			client.pause();
@@ -119,27 +123,39 @@ export function createPublicProxy(options: PublicProxyOptions): Server {
 				}
 				// Answered by the supervisor, not attached: like a refused hop it does not hold the idle exit (senpi#7425).
 				if (!hop && options.admission.unresponsive) clients.refuse(client);
-				proxyWithAdmission(client, hop, options.admission, auth, publicSecret !== undefined);
+				proxyWithAdmission(client, hop, options.admission, auth, launchProven);
 				// An authenticated endpoint resumes the client itself once its key record is published.
 				if (!auth) client.resume();
 			} catch (cause) {
 				// The client never reached the host: say why, on stderr and to the client, instead of a bare reset (senpi#7388).
 				internal?.destroy();
 				const detail = errorMessage(cause);
+				// A host that answered host_busy is alive: its clients are told to retry, not that it is gone (senpi#7168).
+				const failure =
+					cause instanceof InternalHopBusyError ? { detail, retryAfterMs: cause.retryAfterMs } : { detail };
+				const answer = "retryAfterMs" in failure ? "host_busy" : "host_unavailable";
 				if (refused++ === 0) {
 					supervisorLog(
-						`connection to the host failed: ${detail}; refusing clients with host_unavailable until it succeeds again`,
+						`connection to the host failed: ${detail}; refusing clients with ${answer} until it succeeds again`,
 					);
 				}
 				if (client.destroyed || !client.writable) return detach();
 				// Refused, not attached: this connection can never reach the host, so it does not hold its idle exit (senpi#7425).
 				clients.refuse(client);
-				proxyWithAdmission(client, undefined, options.admission, auth, false, detail);
+				proxyWithAdmission(client, undefined, options.admission, auth, false, failure);
 				if (!auth) client.resume();
 			}
 		};
-		if (publicSecret) authenticateSocket(client, publicSecret, () => void accept());
-		else void accept();
+		// A Windows pipe still admits a client of an earlier release by its pipe secret; any other first frame must prove
+		// the launch key before it reaches the host, since the secret is no longer what proves it (senpi#7571).
+		if (publicSecret)
+			authenticateSocket(
+				client,
+				publicSecret,
+				() => void accept(undefined, true),
+				() => void accept(filter(true), false),
+			);
+		else void accept(filter(), false);
 	});
 	server.once("close", () => spare?.dispose());
 	return server;

@@ -1,3 +1,357 @@
+## 2026-12-21 - Isolate per-call MCP AbortController to prevent SDK listener leak (senpi#9332)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/tool-client.ts`: add `withIsolatedSignal()` around legacy `listMcpTools()` and `callLegacyTool()` so caller and deadline aborts forward into a per-call `AbortController` whose listeners are removed in `finally`.
+
+### Why
+
+- `@modelcontextprotocol/sdk` `Protocol.request()` attaches an `abort` listener to `options.signal` without removing it; forwarding a long-lived session/connection signal directly pinned `options.onprogress -> onUpdate -> body.context.systemPrompt` and `AbortSignal` graphs across every MCP call in multi-session hosts.
+
+### Why an extension could not handle it
+
+- `tool-client.ts` is the built-in MCP client call boundary that owns `client.callTool()` / `client.listTools()` dispatch.
+
+### Expected merge conflict zones
+
+- LOW: `tool-client.ts`.
+
+## 2026-12-17 - An untrusted peer no longer retires a trusted session's project servers (senpi#8856)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`: `#effectiveConfig` no longer lets a non-enabled entry in the attaching session's config (such as an untrusted peer's `{ state: "untrusted" }` placeholder) shadow an enabled server of the same name that another live binding declares.
+- `packages/coding-agent/test/suite/regressions/6302-mcp-untrusted-peer-shadow.test.ts`: a trusted session's project-only server keeps its connection and stays callable while an untrusted peer attaches and quits in the same cwd; the peer gets no tools and cannot call it.
+
+### Why
+
+- Since project trust became tri-state (senpi#8334), a session without a trust decision resolves its project as untrusted. Sharing the process-wide `McpService` with a trusted session in the same cwd, its placeholders won the `servers[name] ??= server` merge, `#syncFromConfig` disposed the trusted session's connection, and every later call failed with "MCP session or server configuration was replaced." (senpi#6302).
+
+### Why an extension could not handle it
+
+- `McpService.#effectiveConfig` is internal to the builtin MCP extension's shared multi-session service.
+
+### Expected merge conflict zones
+
+- LOW: `McpService.#effectiveConfig` in `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`.
+
+## 2026-12-20 - Release retired MCP owners (senpi#9235)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/index.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/service-scopes.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/startup-race.ts`: Avoid retaining the declaring session and resolve the current owner inside the attach queue.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/project-skill-policy.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/project-trust-admission.ts`: Check the live peer's scope and trust.
+
+### Why
+
+- Shared connections can outlive the session that created them.
+
+### Why an extension could not handle it
+
+- Only the built-in MCP service controls connection ownership and credential changes.
+
+### Expected merge conflict zones
+
+- MCP attach, admission and credential rekey.
+
+## 2026-12-19 - Keep retries with the connection that failed (senpi#9017)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/connection.ts` tracks the generation of a failed attempt and checks it again after diagnostics.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/reconnect.ts` retires backoff timers when a connection leaves the degraded state and ignores failures from replaced connections.
+
+### Why
+
+A second failed send could lose the only retry. A pending timer could also reconnect a suspended server, and a late error could degrade a replacement connection.
+
+### Why an extension could not handle it
+
+The built-in MCP connection owns transport replacement, the failure notification and the scheduler that retries it.
+
+### Expected merge conflict zones
+
+The pending connect promise, handshake diagnostics and reconnect state listener.
+
+## 2026-12-18 - A failed catalog cache write no longer blocks list_changed registration (senpi#2875)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service-tools-changed.ts`: in `refreshMcpToolsOnListChanged`, a failed `writeMcpCachedServer` is held; registration, tombstones, `knownToolNames` and the delta proceed from the live catalog, then the failure is thrown to the list-changed error sink with the cause.
+
+### Why
+
+- A cache directory that could not be written made the private refresh throw before registering, so newly listed tools never appeared although the live catalog was collected.
+
+### Why an extension could not handle it
+
+- This is the MCP builtin's own refresh path.
+
+### Expected merge conflict zones
+
+- LOW: the stale-target block of `refreshMcpToolsOnListChanged`.
+
+## 2026-12-16 - Revert paused MCP sink wording (senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/log.ts` returns to its pre-#8808/#6320 state.
+- Reverted senpi#6320 (rotation-lock owners, paused-sink wording); #2981 is reopened to reland without synchronous lock reads on the session path.
+
+### Why
+
+- Main CI run 49751874904 failed its RPC session-path sync guards (no-sync-in-session-path, no-sync-callers-in-session-path) and lint:ratchet; making the new paths asynchronous is a redesign, so the change was reverted to unblock the release.
+
+### Why an extension could not handle it
+
+- This reverts core code that has no extension hook.
+
+### Expected merge conflict zones
+
+- `mcp/log.ts`.
+
+## 2026-11-10 - A paused MCP file sink is noted once per outage, not once per retry window (senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/log.ts`: the ring-buffer note after a file-sink write failure now reads "file sink paused after write failure; retrying" and is pushed once per outage (cleared on the next successful write) instead of once per retry window.
+
+### Why
+
+- The sink only pauses for `LOG_SINK_RETRY_MS`, so "disabled" misstated its state, and with an unwritable directory the line repeated about every 5 s, bounded only by the ring size (senpi#2981 item 3).
+
+### Why an extension could not handle it
+
+- The MCP file sink and its ring buffer live in this builtin's logger; no extension API observes or rewrites its write-failure path.
+
+### Expected merge conflict zones
+
+- LOW: the `catch` in `#writeFile` only; the redaction and rotation paths are unchanged.
+
+## 2026-12-10 - Reland legacy discovery errors carried in SSE (senpi#6883)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/modern/era.ts`: return a generic JSON-RPC error from the SSE discovery response when its ID matches the request, allowing the existing legacy fallback to handle it.
+
+### Why
+
+- Legacy servers such as Microsoft Learn can reject `server/discover` with an SSE `-32601` reply. Discarding that reply caused `invalid-discovery` rather than proceeding to `initialize`.
+
+### Why an extension could not handle it
+
+- The built-in MCP HTTP probe selects the connection handshake before exposing the server to extensions.
+
+### Expected merge conflict zones
+
+- LOW: SSE response selection in `packages/coding-agent/src/core/extensions/builtin/mcp/modern/era.ts`.
+
+## 2026-12-14 - Release the native search gate on extension retirement (senpi#8655)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/index.ts` releases its gate on quit, reload and removal.
+
+### Why
+
+- The callback captured the worker's extension runtime and final messages.
+
+### Why an extension could not handle it
+
+- The MCP builtin owns the callback registration.
+
+### Expected merge conflict zones
+
+- MCP shutdown and extension removal handlers.
+
+## 2026-12-14 - Register sorted MCP definitions together (senpi#8651)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/active-set.ts` submits sorted definitions together when the host supports it and restores the intended active set synchronously.
+
+### Why
+
+- Each worker that attached a large catalog repeated a full registry scan for every tool.
+
+### Why an extension could not handle it
+
+- The builtin can choose the batch, but only the extension loader can publish it in one refresh.
+
+### Expected merge conflict zones
+
+- `registerToolsPreservingActiveSet` in `active-set.ts`. Preserve the single-tool fallback and final active set.
+
+## 2026-12-14 - Share directory-bound stdio servers across workers (senpi#8654)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts` and `packages/coding-agent/src/core/extensions/builtin/mcp/service-connection.ts` allow global and extension declarations from workers to share within one directory.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/sharing-policy.ts` distinguishes directory inputs from private session inputs. `packages/coding-agent/src/core/extensions/builtin/mcp/host-registry.ts` and `packages/coding-agent/src/core/extensions/builtin/mcp/shared-connection.ts` drain the pool on host exit.
+
+### Why
+
+- An environment key naming the project directory previously forced one process per worker even with identical inputs.
+
+### Why an extension could not handle it
+
+- Only the builtin owns the transport identity and the leases that route requests to each worker.
+
+### Expected merge conflict zones
+
+- Connection selection, sharing keys and shutdown.
+
+## 2026-12-13 - Keep idle MCP catalogs quiet (senpi#8612)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/catalog-cache.ts` and `packages/coding-agent/src/core/extensions/builtin/mcp/list-cache-hints.ts` use only positive TTLs for expiry, including when reading older disk caches.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/prompts.ts` and `packages/coding-agent/src/core/extensions/builtin/mcp/index.ts` check prompt expiry on completion and invocation. Publishing commands no longer requests a refresh.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service-tools-changed.ts` and `packages/coding-agent/src/core/extensions/builtin/mcp/catalog.ts` reuse a private server's fresh tools response while retaining the live list check for shared connections.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts` and `packages/coding-agent/src/core/extensions/builtin/mcp/service-register.ts` pass each session's prior registration into server change handling.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/expose/session.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/expose/register.ts` and `packages/coding-agent/src/core/extensions/builtin/mcp/expose/tier-b.ts` reuse unchanged server policies and tool definitions while resolving names across servers.
+
+### Why
+
+Each publication of a zero-TTL prompt list queued another refresh. Rebuilding other servers' schemas on each pass made idle CPU usage grow with the total catalog size.
+
+### Why an extension could not handle it
+
+The built-in MCP service owns prompt registration, list freshness and each session's tool definitions.
+
+### Expected merge conflict zones
+
+MCP list cache hints, prompt command registration, the tool change handler and search stub promotion.
+
+## 2026-12-08 - Build each session's MCP instructions block from its own servers (senpi#3001)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/instructions.ts`: `refreshMcpInstructionsForSession(service, sessionId?)` builds the block from `getServerSnapshots(sessionId)`, and `injectMcpInstructions(service, systemPrompt, sessionId?)` injects that session's block.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`: `setMcpInstructions` / `getMcpInstructions` take an optional session id and keep one block per session (`#mcpInstructionsBySession`), built on first read for a session that has none yet. A raced connect rebuilds every session's block. `releaseSession()` drops a released session's block and `dispose()` clears them all. A call without a session id keeps the merged block.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/index.ts`: attach and `before_agent_start` pass the calling session's id.
+
+### Why
+
+- One shared block was built from the merged config of every live session and injected into every session's prompt, so a server only one project declares put its instructions into a peer session's prompt.
+
+### Why an extension could not handle it
+
+- The block is built and injected inside the builtin MCP extension's own service.
+
+### Expected merge conflict zones
+
+- LOW: `setMcpInstructions` / `getMcpInstructions` in `service.ts` and the `before_agent_start` handler in `index.ts`.
+
+## 2026-12-12 - The MCP grants lock stays when its owner token cannot be read (senpi#6431)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/env-grants-store.ts`: once a writer has its owner token, `ownerCheckedFs` removes the grants lock only after a successful, matching read of that token. A read that fails with anything but `ENOENT` keeps the lock: release passes the read error to the lock library's callback (the write rejects with it), and the exit-time `rmdirSync` throws it before removing anything. `ENOENT` and a mismatched token still read as taken over.
+
+### Why
+
+- A non-`ENOENT` read failure (for example `EIO`) was treated as "still ours", so both removal paths deleted the lock without proving ownership and could remove the next writer's lock (the #6428 race the owner token exists to stop).
+
+### Why an extension could not handle it
+
+- The grants store is engine code, vendored into oh-my-openagent; the lock lives inside it.
+
+### Expected merge conflict zones
+
+- LOW: `ownerCheckedFs` in `env-grants-store.ts`.
+
+## 2026-12-12 - MCP registration keeps other extensions' `mcp_`-prefixed tools active (senpi#8546)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/expose/tier-b.ts`: `registerMcpTierBTools` records every name it registers on a session (full definitions, proxy gateways, utility tools) and, when it rebuilds the active set, removes only recorded names it no longer manages. The `mcp_` prefix test (`isLegacyMcpRegistrationName`) and the previous-generation-only record it complemented are gone.
+
+### Why
+
+- The prefix test treated every active `mcp_*` name as MCP's, so a tool another extension registered under that prefix (an `mcp__vendor__*` bridge) was deactivated at startup, on each server connect and on the per-turn catalog refresh; its next by-name call answered `Tool <name> not found`.
+- The session never keeps an unregistered name active, so the record covers every stale MCP name. A name MCP registered stays MCP's after it leaves the catalog, so a stale name re-activated outside MCP is still removed on the next registration.
+
+### Why an extension could not handle it
+
+- The active-set rebuild is the builtin MCP extension's own registration.
+
+### Expected merge conflict zones
+
+- LOW: the owned-name record and the `currentBase` filter in `registerMcpTierBTools`.
+
+## 2026-12-11 - @mcp resource bodies are inserted literally (senpi#8542)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/resources.ts`: `expandMcpResourceMentions` inserts the `<mcp-resource>` block through a replacer function.
+
+### Why
+
+- `String.prototype.replace` / `replaceAll` with a string value expands `$&`, `$'`, `` $` `` and `$$` (ECMAScript `GetSubstitution`), so text this code does not author was rewritten on insertion (senpi#8542).
+
+### Why an extension could not handle it
+
+- The substitution happens inside this module before any hook sees the result.
+
+### Expected merge conflict zones
+
+- LOW: the one changed call per file.
+
+## 2026-12-05 - Owner-checked release for the MCP grants lock (senpi#6431)
+
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/mcp/env-grants-store.ts` writes a random owner token beside the grants lock directory right after acquiring, and removes the directory (on release and at process exit) only while that token is still this writer's; otherwise the lock reads as lost. `update()` takes the lock through the internal `lockGrantsFile`. Re-lands the mechanism of the closed #6468.
+
+### Why
+- proper-lockfile removes a lock by path and never checks that it is still the holder's, so a writer taken over after going stale could delete the next writer's lock (the #6428 race).
+
+### Why an extension could not handle it
+- The grants store is engine code, vendored into oh-my-openagent; the lock lives inside it.
+
+### Expected merge conflict zones
+- `packages/coding-agent/src/core/extensions/builtin/mcp/env-grants-store.ts`: `update()`'s lock acquisition and release, and the new `ownerCheckedFs` / `lockGrantsFile` at the end of the file.
+
+## 2026-12-08 - An untrusted project's skill starts no MCP server (senpi#8433)
+
+### What changed
+
+- `skill-server.ts`: `untrustedSkillServerRefusal(skillName, name)` (prefix `UNTRUSTED_SKILL_SERVER_REFUSAL_PREFIX`) says why the server did not start and how to trust the project. `resolveSkillMcpServer` returns it, with no server, for any untrusted source; an untrusted stdio declaration is no longer resolved with literal values.
+- `service.ts`: `attachSkillMcpServers` refuses every server declared by a project skill while the declaring session's project is untrusted, before any reference check, resolve or spawn, on every call (each turn's re-read of the skills), once-per-session warning. The untrusted branch of the withheld-env notice is gone.
+- `project-skill-policy.ts`: `prepareProjectSkillServer` and its authority's `resolve` (each connect) throw a non-retriable `ConnectError` with the same refusal while the project is untrusted, so a server attached while trusted does not start after trust is withdrawn. The check needs both the attach-time decision and the session's live `isProjectTrusted()`: the attach-time value alone missed trust withdrawn later in the session, and a reconnect respawned the server (LEAD security read).
+- `index.ts`: the refusal is shown to the person once per session with `ctx.ui.notify` (warning).
+
+### Why
+
+- The security read of #8433 reproduced an untrusted skill starting an attacker stdio server: a root or non-SKILL.md markdown skill with a sibling `mcp.json`, and `mcp:` frontmatter or an `mcp.json` added after the skill loaded as plain text (re-read every turn). `attachSkillMcpServers` only withheld environment for an untrusted project; it refused nothing.
+
+### Why an extension could not handle it
+
+- The skill MCP attach and resolve paths are this builtin's own.
+
+### Expected merge conflict zones
+
+- MEDIUM: the project branch of `attachSkillMcpServers` in `service.ts`; `prepareProjectSkillServer` in `project-skill-policy.ts`.
+- LOW: `resolveSkillMcpServer` / `declareForTrust` in `skill-server.ts`; the skill warning loop in `index.ts`.
+
+## 2026-12-07 - Document nonblocking MCP startup and catalog reuse
+
+### What changed
+
+- `packages/coding-agent/docs/mcp.md`: document that `startupTimeoutMs` and `SENPI_MCP_STARTUP_TIMEOUT_MS` do not affect first-turn admission, and explain catalog reuse for unauthenticated HTTP servers.
+
+### Why
+
+- Since senpi#2843, a turn uses matching cached tools without waiting for remote discovery. OAuth autodetection without a stored grant does not supply a matching credential identity; `auth: false` declares an unauthenticated server explicitly.
+
+### Why an extension could not handle it
+
+- This documents the built-in client's existing behavior; no runtime change is needed.
+
+### Expected merge conflict zones
+
+- LOW: startup, authentication, and troubleshooting in `packages/coding-agent/docs/mcp.md`.
+
 ## 2026-12-05 - Declare the target for read-time MCP skill reveal (#8087)
 
 ### What changed

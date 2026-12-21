@@ -14,6 +14,8 @@ import type { ServiceTier } from "../../core/extensions/builtin/service-tier.ts"
 import type { ContextUsage } from "../../core/extensions/types.ts";
 
 import type { SessionEntry, UsageTotals } from "../../core/session-manager.ts";
+import type { SessionQuiescence } from "../../core/session-quiescence.ts";
+import type { ProjectTrustBasis } from "../../core/settings-manager.ts";
 import type { ThinkingLevelSource } from "../../core/session-thinking-memory.ts";
 import type { SourceInfo } from "../../core/source-info.ts";
 import type { RpcSessionLifecycle } from "./lifecycle-delivery.ts";
@@ -167,6 +169,8 @@ export interface RpcSessionState extends Partial<PermissionMode> {
 	/** Present while two policy refusals in a row on one model hold automatic turns on the history (senpi#8003). */
 	blockedByHistory?: BlockedByHistory;
 	lifecycle: RpcSessionLifecycle;
+	/** Engine verdict for this state snapshot. Absent on older hosts. */
+	quiescence?: SessionQuiescence;
 	model?: Model<any>;
 	/**
 	 * Model switch held until the next compaction, or `null` when no switch is held.
@@ -214,6 +218,8 @@ export interface RpcSessionState extends Partial<PermissionMode> {
 	runPaused?: boolean;
 	/** The pause seq to send as `resume_session.expectedSeq`, and the live hold records (senpi#3811). */
 	pause?: {
+		/** Target session's own guarantee, never a reflected client capability. */
+		guardedResumeAdmission?: 1;
 		pauseSeq: number;
 		records: { kind: string; key: string; runRef?: { kind: string; id: string }; parentSessionId?: string }[];
 	};
@@ -224,8 +230,10 @@ export interface RpcSessionState extends Partial<PermissionMode> {
 	sessionId: string;
 	sessionName?: string;
 	cwd: string;
-	/** Whether project-scoped settings and resources are trusted by the host. */
+	/** The SAVED trust decision for this folder only (the trust store); not the trust this session runs with. */
 	projectTrusted: boolean;
+	/** The trust this session runs with: `trusted` is true only on a decided basis, which alone reads project content. */
+	effectiveProjectTrust: { trusted: boolean; basis: ProjectTrustBasis };
 	/** Authoritative entries for setup-only sessions whose deferred file does not exist yet. */
 	entries?: SessionEntry[];
 	favoriteModels: RpcSessionModelEntry[];

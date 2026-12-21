@@ -278,6 +278,7 @@ export class ClientAdmissions {
 				if (this.records.get(record.clientMessageId)?.state !== "queued") continue;
 				await this.session.restoreQueuedInput(record.prepared);
 			}
+			this.session.queuedInputRestored();
 		} finally {
 			this.restoring = false;
 		}
@@ -306,6 +307,7 @@ export class ClientAdmissions {
 	async admit(
 		command: RpcClientInput,
 		invoke: (hooks: AdmissionHooks) => Promise<PromptDisposition>,
+		signal?: AbortSignal,
 	): Promise<ClientMessageAdmission | undefined> {
 		const ledger = this;
 		return admitClientInput.call(
@@ -324,6 +326,7 @@ export class ClientAdmissions {
 			},
 			command,
 			invoke,
+			signal,
 		);
 	}
 }

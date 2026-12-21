@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { CONFIG_DIR_NAME, CONFIG_FLAT_LAYOUT, getAgentDir } from "../../../../config.ts";
+import { CONFIG_FLAT_LAYOUT, getAgentDir, getBrandHomeDir } from "../../../../config.ts";
 import { brandEnvNames } from "../../../brand.ts";
 import type { PinSource } from "./affinity.ts";
 import type { AuthenticatedAttemptInput } from "./auth-attempt.ts";
@@ -52,7 +52,7 @@ export function logAttemptAccount(auth: AuthenticatedAttemptInput, sessionId: st
 	const agentDir = getAgentDir();
 	// This is the config resolver's exact prefix order, including explicitly empty selectors.
 	const selector = brandEnvNames("CODING_AGENT_DIR").find((name) => process.env[name] !== undefined);
-	const defaultDir = CONFIG_FLAT_LAYOUT ? join(homedir(), CONFIG_DIR_NAME) : join(homedir(), CONFIG_DIR_NAME, "agent");
+	const defaultDir = CONFIG_FLAT_LAYOUT ? getBrandHomeDir(homedir()) : join(getBrandHomeDir(homedir()), "agent");
 	const agentDirSource =
 		selector !== undefined && process.env[selector] ? selector : agentDir === defaultDir ? "default" : "project";
 	logContinuityEvent("claude_sdk_oauth_session_auth", {

@@ -13,6 +13,10 @@ import { resolveEffectiveReserveTokens } from "./policy.ts";
 
 export const REJECTED_RECOVERY_ENTRY = "compaction-recovery-rejected";
 
+export function usesCursorHistoryAdmission(model: Model<string>): boolean {
+	return model.provider === "cursor" || model.provider === "cursor-cli-oauth";
+}
+
 /** Shared with core admission: a fallback's conservative estimate cannot overrule a usable summary. */
 export function wouldCompactionOverflow(
 	pathEntries: SessionEntry[],
@@ -46,7 +50,7 @@ export function projectCompactedContextTokens(
 		fromHook: fromExtension,
 	};
 	let messages = buildSessionContext([...pathEntries, simulatedCompactionEntry], simulatedCompactionEntry.id).messages;
-	if (model.provider === "cursor" || model.provider === "cursor-cli-oauth") {
+	if (usesCursorHistoryAdmission(model)) {
 		messages =
 			admitCursorHistory({
 				messages,

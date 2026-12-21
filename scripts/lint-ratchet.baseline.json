@@ -319,12 +319,10 @@
     "disable-directive": 1
   },
   "packages/ai/src/api/google-generative-ai.ts": {
-    "typescript/no-explicit-any": 1,
-    "typescript/no-non-null-assertion": 1
+    "typescript/no-explicit-any": 1
   },
   "packages/ai/src/api/google-vertex.ts": {
-    "typescript/no-explicit-any": 1,
-    "typescript/no-non-null-assertion": 1
+    "typescript/no-explicit-any": 1
   },
   "packages/ai/src/api/mistral-conversations.ts": {
     "typescript/no-non-null-assertion": 1
@@ -614,16 +612,10 @@
   "packages/ai/test/fireworks-models.test.ts": {
     "senpi-testing/no-literal-catalog-lookup": 2
   },
-  "packages/ai/test/github-copilot-account-endpoint.test.ts": {
-    "senpi-testing/no-literal-catalog-lookup": 1
-  },
   "packages/ai/test/github-copilot-anthropic.test.ts": {
     "senpi-testing/no-literal-catalog-lookup": 4,
     "senpi-testing/no-module-mock": 1,
     "typescript/no-non-null-assertion": 2
-  },
-  "packages/ai/test/github-copilot-errors.test.ts": {
-    "senpi-testing/no-literal-catalog-lookup": 3
   },
   "packages/ai/test/glm-5.3-thinking.test.ts": {
     "senpi-testing/no-module-mock": 1,
@@ -677,7 +669,7 @@
     "senpi-testing/no-literal-catalog-lookup": 4
   },
   "packages/ai/test/issue-891-thinking-capabilities.test.ts": {
-    "senpi-testing/no-literal-catalog-lookup": 3
+    "senpi-testing/no-literal-catalog-lookup": 2
   },
   "packages/ai/test/live-api-gates.test.ts": {
     "senpi-testing/no-module-mock": 1
@@ -901,7 +893,7 @@
   },
   "packages/ai/test/providers.test.ts": {
     "senpi-testing/no-fixed-sleep": 1,
-    "senpi-testing/no-literal-catalog-lookup": 18,
+    "senpi-testing/no-literal-catalog-lookup": 17,
     "typescript/no-non-null-assertion": 7
   },
   "packages/ai/test/qwen-token-plan-models.test.ts": {
@@ -931,7 +923,7 @@
   },
   "packages/ai/test/stream.test.ts": {
     "senpi-testing/no-flake-masking": 243,
-    "senpi-testing/no-literal-catalog-lookup": 45,
+    "senpi-testing/no-literal-catalog-lookup": 44,
     "typescript/no-non-null-assertion": 1
   },
   "packages/ai/test/supports-xhigh.test.ts": {
@@ -1389,7 +1381,7 @@
     "typescript/no-explicit-any": 10
   },
   "packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts": {
-    "typescript/no-non-null-assertion": 4
+    "typescript/no-non-null-assertion": 2
   },
   "packages/coding-agent/src/modes/interactive/components/scoped-models-selector.ts": {
     "typescript/no-explicit-any": 4,
@@ -1443,9 +1435,6 @@
   },
   "packages/coding-agent/src/modes/rpc/rpc-session-state-types.ts": {
     "typescript/no-explicit-any": 2
-  },
-  "packages/coding-agent/src/modes/rpc/session-event-writer-lanes.ts": {
-    "typescript/no-non-null-assertion": 1
   },
   "packages/coding-agent/src/modes/rpc/tool-child/channel-root-sweep.test.ts": {
     "senpi-testing/no-module-mock": 1
@@ -2192,7 +2181,6 @@
     "senpi-testing/no-flake-masking": 3
   },
   "packages/coding-agent/test/rpc-host-handoff.test.ts": {
-    "senpi-testing/no-fixed-sleep": 1,
     "senpi-testing/no-flake-masking": 6
   },
   "packages/coding-agent/test/rpc-host-handover-permission-preset.test.ts": {
@@ -2300,7 +2288,7 @@
     "typescript/no-non-null-assertion": 2
   },
   "packages/coding-agent/test/rpc-session-occupancy.test.ts": {
-    "typescript/no-non-null-assertion": 5
+    "typescript/no-non-null-assertion": 4
   },
   "packages/coding-agent/test/rpc-session-registry.test.ts": {
     "typescript/no-non-null-assertion": 1
@@ -2414,9 +2402,6 @@
   "packages/coding-agent/test/session-selector-path-delete.test.ts": {
     "typescript/no-non-null-assertion": 5
   },
-  "packages/coding-agent/test/session-selector-rename.test.ts": {
-    "typescript/no-non-null-assertion": 1
-  },
   "packages/coding-agent/test/settings-lock-cpu-spin.test.ts": {
     "senpi-testing/no-module-mock": 1
   },
@@ -2430,7 +2415,7 @@
     "senpi-testing/no-module-mock": 1
   },
   "packages/coding-agent/test/socket-event-fanout.test.ts": {
-    "senpi-testing/no-fixed-sleep": 5
+    "senpi-testing/no-fixed-sleep": 3
   },
   "packages/coding-agent/test/startup-thinking-resolution.test.ts": {
     "senpi-testing/no-literal-catalog-lookup": 1,
@@ -3659,9 +3644,6 @@
   "packages/coding-agent/test/suite/regressions/issue-2096-prewarm-matches-websocket-turn.test.ts": {
     "senpi-testing/no-literal-catalog-lookup": 1
   },
-  "packages/coding-agent/test/suite/regressions/issue-2297-copilot-rejected-token-reexchange.test.ts": {
-    "senpi-testing/no-literal-catalog-lookup": 4
-  },
   "packages/coding-agent/test/suite/regressions/issue-2561-memory-report.test.ts": {
     "senpi-testing/no-flake-masking": 6
   },
@@ -3669,7 +3651,7 @@
     "senpi-testing/no-flake-masking": 3
   },
   "packages/coding-agent/test/suite/regressions/issue-2842-attach-preset-during-rebuild.test.ts": {
-    "senpi-testing/no-flake-masking": 5
+    "senpi-testing/no-flake-masking": 4
   },
   "packages/coding-agent/test/suite/regressions/issue-2871-closed-scope-late-reply.test.ts": {
     "senpi-testing/no-module-mock": 1
@@ -4413,7 +4395,7 @@
     "typescript/no-non-null-assertion": 7
   },
   "packages/protocol/src/framing.ts": {
-    "typescript/no-non-null-assertion": 5
+    "typescript/no-non-null-assertion": 3
   },
   "packages/protocol/test/protocol.test.ts": {
     "typescript/no-non-null-assertion": 2
@@ -4757,7 +4739,7 @@
     "typescript/no-non-null-assertion": 3
   },
   "packages/tui/src/utils.ts": {
-    "typescript/no-non-null-assertion": 3
+    "typescript/no-non-null-assertion": 1
   },
   "packages/tui/src/word-navigation.ts": {
     "typescript/no-non-null-assertion": 2
@@ -4806,7 +4788,7 @@
   "scripts/compiled-extension-load.test.ts": {
     "senpi-testing/no-flake-masking": 2
   },
-  "scripts/compiled-provider-probe.test.ts": {
+  "scripts/compiled-provider-probe-cases.ts": {
     "senpi-testing/no-flake-masking": 1
   },
   "scripts/cost.ts": {
@@ -4825,8 +4807,7 @@
     "senpi-testing/no-flake-masking": 1
   },
   "scripts/node-bundle-smoke.test.ts": {
-    "senpi-testing/no-flake-masking": 6,
-    "typescript/no-non-null-assertion": 1
+    "senpi-testing/no-flake-masking": 6
   },
   "scripts/path-identity-worker-compile.test.ts": {
     "senpi-testing/no-flake-masking": 1

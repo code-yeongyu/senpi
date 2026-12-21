@@ -1,12 +1,15 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { readFile, rename, stat, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import lockfile from "proper-lockfile";
-import { canonicalizePathStrict, resolvePath } from "../utils/paths.ts";
+import { mkdirSync, readFileSync } from "node:fs";
+import { readFile, readlink, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
+import { lockStoreSync } from "./file-lock.ts";
+import { writeAtomic } from "./session-sidecar-store.ts";
+import { resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { linkedWorktreeMainCheckoutDir } from "./linked-worktree-checkout.ts";
 import { fsErrorCode } from "./tools/fs-error-code.ts";
-import { holdTrustStoreLockInRealm, inTrustStoreWriteTurn, trustStoreLockHeldInRealm } from "./trust-store-writers.ts";
+import { projectTrustKey, recordTrustStoreWrites } from "./trust-store-write-log.ts";
+import { holdTrustStoreLockInRealm, inTrustStoreWriteTurn } from "./trust-store-writers.ts";
 
 export { hasTrustRequiringProjectResources, projectAgentsSkillDirs } from "./trust-requiring-resources.ts";
 
@@ -38,28 +41,19 @@ export interface ProjectTrustOption {
 
 type TrustFile = Record<string, boolean | null | undefined>;
 
-function normalizeCwd(cwd: string): string {
-	const resolved = resolvePath(cwd);
-	try {
-		return canonicalizePathStrict(resolved);
-	} catch {
-		// A workspace path the filesystem will not confirm must not be keyed by its raw
-		// spelling: that is how a decision recorded for one directory leaks to another
-		// that merely writes the same way. Returning the resolved-but-unconfirmed path
-		// keeps the lookup total, and because no stored key can match a location the
-		// kernel does not agree on, the effect is "ask again" rather than "inherit".
-		return resolved;
-	}
-}
-
 /**
  * The nearest entry at or above `cwd`. An explicit `null` saved for a folder (`set_project_trust`'s `no_inherit`) is an
  * entry as well: it holds no decision, and the walk stops there, so neither a folder above it nor, for a linked
  * worktree, the main checkout decides for it. Readers older than that skip a `null` and keep walking: they inherit as
  * before, and never fail on it.
  */
-function findNearestTrustEntry(data: TrustFile, cwd: string): ProjectTrustNearestEntry | null {
-	let currentDir = normalizeCwd(cwd);
+function findNearestTrustEntry(data: Readonly<TrustFile>, cwd: string): ProjectTrustNearestEntry | null {
+	return nearestTrustEntryAt(data, projectTrustKey(cwd));
+}
+
+/** `findNearestTrustEntry` from a folder already keyed as the store keys it (`projectTrustKey`). */
+function nearestTrustEntryAt(data: Readonly<TrustFile>, key: string): ProjectTrustNearestEntry | null {
+	let currentDir = key;
 	while (true) {
 		const value = data[currentDir];
 		if (value === true || value === false || value === null) {
@@ -75,13 +69,13 @@ function findNearestTrustEntry(data: TrustFile, cwd: string): ProjectTrustNeares
 }
 
 export function getProjectTrustParentPath(cwd: string): string | undefined {
-	const trustPath = normalizeCwd(cwd);
+	const trustPath = projectTrustKey(cwd);
 	const parentDir = dirname(trustPath);
 	return parentDir === trustPath ? undefined : parentDir;
 }
 
 export function getProjectTrustOptions(cwd: string, options?: { includeSessionOnly?: boolean }): ProjectTrustOption[] {
-	const trustPath = normalizeCwd(cwd);
+	const trustPath = projectTrustKey(cwd);
 	const trustOptions: ProjectTrustOption[] = [
 		{ label: "Trust", trusted: true, updates: [{ path: trustPath, decision: true }], savedPath: trustPath },
 	];
@@ -118,7 +112,7 @@ export function getProjectTrustOptions(cwd: string, options?: { includeSessionOn
  * a session that may ask asks). `/trust` never offers it.
  */
 export function getProjectTrustNoInheritOption(cwd: string): ProjectTrustOption {
-	const trustPath = normalizeCwd(cwd);
+	const trustPath = projectTrustKey(cwd);
 	return {
 		label: "No decision, and none inherited",
 		trusted: false,
@@ -127,14 +121,30 @@ export function getProjectTrustNoInheritOption(cwd: string): ProjectTrustOption 
 	};
 }
 
-function readTrustFile(path: string): TrustFile {
-	if (!existsSync(path)) {
-		return {};
+function readTrustFile(path: string): string | undefined {
+	try {
+		return readFileSync(path, "utf-8");
+	} catch (error) {
+		return absentAsUndefined(error);
 	}
+}
 
+const MAX_CACHED_TRUST_CHARS = 256 * 1024;
+let lastDecoded: { readonly path: string; readonly text: string; readonly data: Readonly<TrustFile> } | undefined;
+
+// RPC constructs a new store per observation. Share only the last validated table across readers.
+// Every lookup still reads the file and resolves the current workspace, which may be a retargeted link.
+function decodeTrustFile(path: string, text: string): Readonly<TrustFile> {
+	if (lastDecoded?.path === path && lastDecoded.text === text) return lastDecoded.data;
+	const data = parseTrustFile(path, text);
+	lastDecoded = text.length <= MAX_CACHED_TRUST_CHARS ? { path, text, data } : undefined;
+	return data;
+}
+
+function parseTrustFile(path: string, text: string): TrustFile {
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(stripBom(readFileSync(path, "utf-8")));
+		parsed = JSON.parse(stripBom(text));
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		throw new Error(`Failed to read trust store ${path}: ${message}`);
@@ -154,7 +164,22 @@ function readTrustFile(path: string): TrustFile {
 	return data;
 }
 
-function writeTrustFile(path: string, data: TrustFile): void {
+// Renaming over trust.json itself would sever a user-managed symlink and leave its target trusted.
+// On the first write a link can exist before its target does. A cycle rejects with ELOOP.
+async function trustWriteTarget(path: string): Promise<string> {
+	const target = await realpath(path).catch(absentAsUndefined);
+	if (target !== undefined) return target;
+	const link = await readlink(path).catch(absentAsUndefined);
+	if (link === undefined) return path;
+	if (link.endsWith("/") || link.endsWith(sep)) throw new Error("Trust store link targets a directory");
+	// Resolve the parent on disk before joining the missing leaf. Normalizing ".." first
+	// loses the parent of a directory link in either the agent path or the link itself.
+	const pointed = isAbsolute(link) ? link : `${dirname(path)}${sep}${link}`;
+	const parent = await realpath(dirname(pointed));
+	return trustWriteTarget(join(parent, basename(pointed)));
+}
+
+function writeTrustFile(path: string, data: TrustFile): Promise<void> {
 	const sorted: TrustFile = {};
 	for (const key of Object.keys(data).sort()) {
 		const value = data[key];
@@ -162,40 +187,15 @@ function writeTrustFile(path: string, data: TrustFile): void {
 			sorted[key] = value;
 		}
 	}
-	mkdirSync(dirname(path), { recursive: true });
-	writeFileSync(path, `${JSON.stringify(sorted, null, 2)}\n`, "utf-8");
+	// Readers can open either generation while a writer holds the lock. Publish only a complete snapshot.
+	return writeAtomic(path, `${JSON.stringify(sorted, null, 2)}\n`, "trust");
 }
 
 function acquireTrustLockSync(path: string): () => void {
-	const trustDir = dirname(path);
-	mkdirSync(trustDir, { recursive: true });
-	const maxAttempts = 10;
-	const delayMs = 20;
-	let lastError: unknown;
-
-	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-		try {
-			return lockfile.lockSync(trustDir, { realpath: false, lockfilePath: `${path}.lock` });
-		} catch (error) {
-			const code =
-				typeof error === "object" && error !== null && "code" in error
-					? String((error as { code?: unknown }).code)
-					: undefined;
-			if (code !== "ELOCKED" || attempt === maxAttempts) {
-				throw error;
-			}
-			lastError = error;
-			const start = Date.now();
-			while (Date.now() - start < delayMs) {
-				// Sleep synchronously to avoid changing trust store callers to async.
-			}
-		}
-	}
-
-	if (lastError instanceof Error) {
-		throw lastError;
-	}
-	throw new Error("Failed to acquire trust store lock");
+	// The agent directory can be the RPC key root. Create it privately even under a permissive umask.
+	const dir = dirname(path);
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	return lockStoreSync(dir, { realpath: false, lockfilePath: `${path}.lock` });
 }
 
 function absentAsUndefined(error: unknown): undefined {
@@ -203,29 +203,27 @@ function absentAsUndefined(error: unknown): undefined {
 	throw error;
 }
 
-function withTrustFileLock<T>(path: string, fn: () => T): T {
-	if (trustStoreLockHeldInRealm(path)) return fn();
-	const release = acquireTrustLockSync(path);
-	try {
-		return fn();
-	} finally {
-		release();
-	}
-}
-
-/**
- * Runs `write` holding the store lock across its awaits, after every earlier write of this realm. The lock is taken
- * and recorded as this realm's in one synchronous step, so a synchronous reader of the realm never meets it unrecorded.
- */
+/** Serialize writers across copies and processes. A contending writer yields the loop between attempts. */
 function withTrustFileWriteLock(path: string, write: () => Promise<void>): Promise<void> {
 	return inTrustStoreWriteTurn(path, async () => {
-		const release = acquireTrustLockSync(path);
-		const releaseHold = holdTrustStoreLockInRealm(path);
-		try {
-			await write();
-		} finally {
-			releaseHold();
-			release();
+		const maxAttempts = 10;
+		for (let attempt = 1; ; attempt++) {
+			let release: () => void;
+			try {
+				release = acquireTrustLockSync(path);
+			} catch (error) {
+				if (fsErrorCode(error) !== "ELOCKED" || attempt === maxAttempts) throw error;
+				await delay(20);
+				continue;
+			}
+			// Older engine copies still consult this registry before reading in the same process.
+			const releaseHold = holdTrustStoreLockInRealm(path);
+			try {
+				return await write();
+			} finally {
+				releaseHold();
+				release();
+			}
 		}
 	});
 }
@@ -244,12 +242,12 @@ export class ProjectTrustStore {
 	 * Changes on every write made through `setMany` by an engine that has this generation file, in any process or
 	 * engine copy: each such write bumps it under the store lock before it writes `trust.json`, so a value read
 	 * before the write never equals one read after it. Any other writer (an older engine sharing the agent
-	 * directory, another program editing `trust.json`) changes it only when it changes the file's modification
-	 * time or size.
+	 * directory, another program editing `trust.json`) is observable through its file metadata. Include the
+	 * file identity so a replacement with the same size and timestamp invalidates a pre-publication read.
 	 */
 	async revision(): Promise<string> {
 		const stats = await stat(this.trustPath, { bigint: true }).catch(absentAsUndefined);
-		return `${await this.readGeneration()}:${stats === undefined ? "absent" : `${stats.mtimeNs}:${stats.size}`}`;
+		return `${await this.readGeneration()}:${stats === undefined ? "absent" : `${stats.dev}:${stats.ino}:${stats.ctimeNs}:${stats.mtimeNs}:${stats.size}`}`;
 	}
 
 	private async readGeneration(): Promise<number> {
@@ -257,6 +255,36 @@ export class ProjectTrustStore {
 		if (text === undefined) return 0;
 		const generation = Number.parseInt(text, 10);
 		return Number.isSafeInteger(generation) && generation >= 0 ? generation : 0;
+	}
+
+	/**
+	 * The nearest entry at or above `key` (a `projectTrustKey`) with the revision it was read at, read without blocking
+	 * and without the store lock. A read is kept
+	 * only when the revision did not move across it and the file parses, so a write in progress (by any process) is read
+	 * again, never half done. Rejects when the store stays unreadable. `entry` is `null` when nothing is saved.
+	 */
+	async readNearestEntry(
+		key: string,
+	): Promise<{ readonly revision: string; readonly entry: ProjectTrustNearestEntry | null }> {
+		const maxAttempts = 10;
+		for (let attempt = 1; ; attempt++) {
+			const before = await this.revision();
+			const text = await readFile(this.trustPath, "utf-8").catch(absentAsUndefined);
+			const revision = await this.revision();
+			let failure: unknown = new Error(`Trust store ${this.trustPath} kept changing while it was read`);
+			if (revision === before) {
+				try {
+					return {
+						revision,
+						entry: text === undefined ? null : nearestTrustEntryAt(decodeTrustFile(this.trustPath, text), key),
+					};
+				} catch (error) {
+					failure = error;
+				}
+			}
+			if (attempt === maxAttempts) throw failure;
+			await delay(20);
+		}
 	}
 
 	get(cwd: string): ProjectTrustDecision {
@@ -270,10 +298,8 @@ export class ProjectTrustStore {
 	}
 
 	getNearestEntry(cwd: string): ProjectTrustNearestEntry | null {
-		return withTrustFileLock(this.trustPath, () => {
-			const data = readTrustFile(this.trustPath);
-			return findNearestTrustEntry(data, cwd);
-		});
+		const text = readTrustFile(this.trustPath);
+		return text === undefined ? null : findNearestTrustEntry(decodeTrustFile(this.trustPath, text), cwd);
 	}
 
 	async set(cwd: string, decision: ProjectTrustDecision): Promise<void> {
@@ -282,9 +308,12 @@ export class ProjectTrustStore {
 
 	async setMany(decisions: ProjectTrustUpdate[]): Promise<void> {
 		await withTrustFileWriteLock(this.trustPath, async () => {
-			const data = readTrustFile(this.trustPath);
+			const target = await trustWriteTarget(this.trustPath);
+			// Keep pending edits private even if publication fails.
+			const text = readTrustFile(target);
+			const data: TrustFile = text === undefined ? {} : parseTrustFile(target, text);
 			for (const { path, decision } of decisions) {
-				const key = normalizeCwd(path);
+				const key = projectTrustKey(path);
 				if (decision === null) {
 					delete data[key];
 				} else {
@@ -295,7 +324,8 @@ export class ProjectTrustStore {
 			const nextGeneration = `${this.generationPath}.next`;
 			await writeFile(nextGeneration, `${(await this.readGeneration()) + 1}\n`, "utf-8");
 			await rename(nextGeneration, this.generationPath);
-			writeTrustFile(this.trustPath, data);
+			await writeTrustFile(target, data);
+			recordTrustStoreWrites(decisions.map(({ path, decision }) => ({ key: projectTrustKey(path), decision })));
 		});
 	}
 }

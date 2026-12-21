@@ -1,0 +1,330 @@
+case: B4-no-plain-text-fallback (mutant)
+command: bunx tla@0.0.24 compaction-lifecycle.tla.ts -noTE -workers 1
+seeded bug: After the retry also fails validation the compaction gives up instead of committing plain text.
+exit status: 13
+agrees with expectation: true
+
+TLC2 Version 0.0.24 (rev: tla-ts)
+Running breadth-first search Model-Checking with fp 66 and seed -1989458743911203468 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file ./compaction-lifecycle.tla.ts
+Starting... (2026-12-21 09:51:20)
+Implied-temporal checking--satisfiability problem has 2 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 09:51:20.
+Checking 2 branches of temporal properties for the current state space with 7080 total distinct states at (2026-12-21 09:51:23)
+Error: Temporal property isAtCeiling was violated.
+
+Error: The following behavior constitutes a counter-example:
+
+State 1: <Initial predicate>
+/\ chunks = <<>>
+/\ raw = 0
+/\ cache = "cold"
+/\ sinceTouch = 2
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 0
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+State 2: <beginTurn line 2081, col 14 to line 2081, col 55 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 0
+/\ cache = "warm"
+/\ sinceTouch = 0
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = TRUE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 0
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+State 3: <turnStep line 2089, col 13 to line 2089, col 54 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 1
+/\ cache = "warm"
+/\ sinceTouch = 0
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = TRUE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 1
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+State 4: <turnStep line 2089, col 13 to line 2089, col 54 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 2
+/\ cache = "warm"
+/\ sinceTouch = 0
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = TRUE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 2
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+State 5: <turnStep line 2089, col 13 to line 2089, col 54 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 3
+/\ cache = "warm"
+/\ sinceTouch = 0
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = TRUE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 3
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+State 6: <crash line 2187, col 10 to line 2187, col 52 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 3
+/\ cache = "warm"
+/\ sinceTouch = 0
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 3
+/\ crashes = 1
+/\ pings = 0
+/\ idleFailures = 0
+
+State 7: <tick line 2105, col 9 to line 2105, col 50 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 3
+/\ cache = "warm"
+/\ sinceTouch = 1
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 3
+/\ crashes = 1
+/\ pings = 0
+/\ idleFailures = 0
+
+State 8: <tick line 2105, col 9 to line 2105, col 50 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 3
+/\ cache = "cold"
+/\ sinceTouch = 2
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 3
+/\ crashes = 1
+/\ pings = 0
+/\ idleFailures = 0
+
+State 9: <crash line 2187, col 10 to line 2187, col 52 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 3
+/\ cache = "cold"
+/\ sinceTouch = 2
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 3
+/\ crashes = 2
+/\ pings = 0
+/\ idleFailures = 0
+
+State 10: <startWarm line 2121, col 14 to line 2121, col 56 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 3
+/\ cache = "cold"
+/\ sinceTouch = 2
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "running"
+/\ warmBase = 0
+/\ work = 3
+/\ crashes = 2
+/\ pings = 0
+/\ idleFailures = 0
+
+State 11: <triggerManual line 2153, col 18 to line 2153, col 60 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 3
+/\ cache = "cold"
+/\ sinceTouch = 2
+/\ phase = "summarizing"
+/\ reason = "manual"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "running"
+/\ warmBase = 0
+/\ work = 3
+/\ crashes = 2
+/\ pings = 0
+/\ idleFailures = 0
+
+State 12: <modelReply("malformed") line 2163, col 24 to line 2163, col 75 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 3
+/\ cache = "cold"
+/\ sinceTouch = 2
+/\ phase = "retrying"
+/\ reason = "manual"
+/\ answers = 1
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "running"
+/\ warmBase = 0
+/\ work = 3
+/\ crashes = 2
+/\ pings = 0
+/\ idleFailures = 0
+
+State 13: <modelReply("malformed") line 2163, col 24 to line 2163, col 75 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 3
+/\ cache = "cold"
+/\ sinceTouch = 2
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "running"
+/\ warmBase = 0
+/\ work = 3
+/\ crashes = 2
+/\ pings = 0
+/\ idleFailures = 0
+
+State 14: <triggerCeiling line 2137, col 19 to line 2137, col 61 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 3
+/\ cache = "cold"
+/\ sinceTouch = 2
+/\ phase = "summarizing"
+/\ reason = "ceiling"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "running"
+/\ warmBase = 0
+/\ work = 3
+/\ crashes = 2
+/\ pings = 0
+/\ idleFailures = 0
+
+State 15: <modelReply("malformed") line 2163, col 24 to line 2163, col 75 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 3
+/\ cache = "cold"
+/\ sinceTouch = 2
+/\ phase = "retrying"
+/\ reason = "ceiling"
+/\ answers = 1
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "running"
+/\ warmBase = 0
+/\ work = 3
+/\ crashes = 2
+/\ pings = 0
+/\ idleFailures = 0
+
+State 16: <modelReply("malformed") line 2163, col 24 to line 2163, col 75 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 3
+/\ cache = "cold"
+/\ sinceTouch = 2
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "running"
+/\ warmBase = 0
+/\ work = 3
+/\ crashes = 2
+/\ pings = 0
+/\ idleFailures = 0
+
+State 17: <triggerManual line 2153, col 18 to line 2153, col 60 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 3
+/\ cache = "cold"
+/\ sinceTouch = 2
+/\ phase = "summarizing"
+/\ reason = "manual"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
+/\ warm = "running"
+/\ warmBase = 0
+/\ work = 3
+/\ crashes = 2
+/\ pings = 0
+/\ idleFailures = 0
+
+Back to state 12: <modelReply("malformed") line 2163, col 24 to line 2163, col 75 of module ProgramCode>
+
+Finished checking temporal properties in 00s at 2026-12-21 09:51:23
+9121 states generated, 3540 distinct states found, 653 states left on queue.
+The depth of the complete state graph search is 15.
+Finished in 03s at (2026-12-21 09:51:23)

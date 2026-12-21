@@ -26,6 +26,7 @@ const IDLE_KEYS = [
 	"contextUsage",
 	"cwd",
 	"effectivePermissionPreset",
+	"effectiveProjectTrust",
 	"fastMode",
 	"favoriteModels",
 	"followUp",
@@ -50,6 +51,7 @@ const IDLE_KEYS = [
 	"permissionPresetSource",
 	"permissionPresetStatus",
 	"projectTrusted",
+	"quiescence",
 	"retryAttempt",
 	"runPaused",
 	"scopedModels",
@@ -114,6 +116,15 @@ describe("X5: get_state projection", () => {
 		expect(state.lifecycle).not.toHaveProperty("runId");
 		expect(withoutDeliveryStamp(state)).toEqual({
 			...sessionMirror(fixture.session),
+			quiescence: {
+				version: 1,
+				seq: fixture.session.lifecycle.seq,
+				epoch: 0,
+				humanInputRevision: fixture.session.lifecycle.humanInputRevision,
+				quiet: true,
+				reason: "idle",
+				blockers: [],
+			},
 			activity: { busy: false, wakeSources: {} },
 			answeredUiRequests: [],
 			paused: false,
@@ -134,6 +145,10 @@ describe("X5: get_state projection", () => {
 			streamStartTimeoutMs: 0,
 			isBashRunning: false,
 			projectTrusted: false,
+			effectiveProjectTrust: {
+				trusted: fixture.session.settingsManager.isProjectTrusted(),
+				basis: fixture.session.settingsManager.getProjectTrustBasis(),
+			},
 			permissionPreset: "full-access",
 			permissionPresetSource: "host_default",
 			permissionPresetStatus: "applied",
@@ -182,7 +197,11 @@ describe("X5: get_state projection", () => {
 		const running = fixture.session.prompt("Hold the stream open.");
 		await streamStarted;
 
-		expect(await readState(client)).toMatchObject({ isStreaming: true, messageCount: 1 });
+		expect(await readState(client)).toMatchObject({
+			isStreaming: true,
+			messageCount: 1,
+			quiescence: { quiet: false, blockers: expect.arrayContaining(["running"]) },
+		});
 
 		const ended = client.waitFor((record) => record.type === "agent_end", 10_000);
 		await client.send({ type: "abort" });

@@ -584,7 +584,23 @@ function parseEventType(eventTypeStr: string | undefined): KeyEventType {
 	return "press";
 }
 
+// The binding checks of one key event parse the same data string many times: KeybindingsManager.matches runs
+// matchesKey once per bound key, and a component checks many bindings per event. Both data parsers are pure
+// functions of the string, so each keeps its last result (seeded with the empty string, which parses to null) and
+// returns it while the data repeats. A repeat leaves _lastEventType as a fresh parse would: the previous parse saw
+// the same data and already wrote the same value.
+let lastKittyData = "";
+let lastKittySequence: ParsedKittySequence | null = null;
+
 function parseKittySequence(data: string): ParsedKittySequence | null {
+	if (data !== lastKittyData) {
+		lastKittySequence = parseKittySequenceUncached(data);
+		lastKittyData = data;
+	}
+	return lastKittySequence;
+}
+
+function parseKittySequenceUncached(data: string): ParsedKittySequence | null {
 	// CSI u format with alternate keys (flag 4):
 	// \x1b[<codepoint>u
 	// \x1b[<codepoint>;<mod>u
@@ -693,7 +709,19 @@ function matchesKittySequence(data: string, expectedCodepoint: number, expectedM
 	return false;
 }
 
+// The last data string and its parse, as for parseKittySequence.
+let lastModifyOtherKeysData = "";
+let lastModifyOtherKeysSequence: ParsedModifyOtherKeysSequence | null = null;
+
 function parseModifyOtherKeysSequence(data: string): ParsedModifyOtherKeysSequence | null {
+	if (data !== lastModifyOtherKeysData) {
+		lastModifyOtherKeysSequence = parseModifyOtherKeysSequenceUncached(data);
+		lastModifyOtherKeysData = data;
+	}
+	return lastModifyOtherKeysSequence;
+}
+
+function parseModifyOtherKeysSequenceUncached(data: string): ParsedModifyOtherKeysSequence | null {
 	const match = data.match(/^\x1b\[27;(\d+);(\d+)~$/);
 	if (!match) return null;
 	const modValue = parseInt(match[1]!, 10);
@@ -785,19 +813,37 @@ function formatKeyNameWithModifiers(keyName: string, modifier: number): string |
 	return mods.length > 0 ? `${mods.join("+")}+${keyName}` : keyName;
 }
 
-function parseKeyId(
-	keyId: string,
-): { key: string; ctrl: boolean; shift: boolean; alt: boolean; super: boolean } | null {
+interface ParsedKeyId {
+	key: string;
+	modifier: number;
+}
+
+function parseKeyId(keyId: string): ParsedKeyId | null {
 	const parts = keyId.toLowerCase().split("+");
 	const key = parts[parts.length - 1];
 	if (!key) return null;
-	return {
-		key,
-		ctrl: parts.includes("ctrl"),
-		shift: parts.includes("shift"),
-		alt: parts.includes("alt"),
-		super: parts.includes("super"),
-	};
+	let modifier = 0;
+	if (parts.includes("shift")) modifier |= MODIFIERS.shift;
+	if (parts.includes("alt")) modifier |= MODIFIERS.alt;
+	if (parts.includes("ctrl")) modifier |= MODIFIERS.ctrl;
+	if (parts.includes("super")) modifier |= MODIFIERS.super;
+	return { key, modifier };
+}
+
+// Parsed key ids by key id string, filled on first use. The parse is a pure function of the string, and key ids come
+// from a small vocabulary: default and user bindings, extension shortcuts and literals in components. The limit only
+// bounds a caller that keeps inventing new ones.
+const PARSED_KEY_ID_LIMIT = 1024;
+const parsedKeyIds = new Map<string, ParsedKeyId | null>();
+
+function getParsedKeyId(keyId: string): ParsedKeyId | null {
+	let parsed = parsedKeyIds.get(keyId);
+	if (parsed === undefined) {
+		parsed = parseKeyId(keyId);
+		if (parsedKeyIds.size >= PARSED_KEY_ID_LIMIT) parsedKeyIds.clear();
+		parsedKeyIds.set(keyId, parsed);
+	}
+	return parsed;
 }
 
 /**
@@ -818,15 +864,10 @@ function parseKeyId(
  * @param keyId - Key identifier (e.g., "ctrl+c", "escape", Key.ctrl("c"))
  */
 export function matchesKey(data: string, keyId: KeyId): boolean {
-	const parsed = parseKeyId(keyId);
+	const parsed = getParsedKeyId(keyId);
 	if (!parsed) return false;
 
-	const { key, ctrl, shift, alt, super: superModifier } = parsed;
-	let modifier = 0;
-	if (shift) modifier |= MODIFIERS.shift;
-	if (alt) modifier |= MODIFIERS.alt;
-	if (ctrl) modifier |= MODIFIERS.ctrl;
-	if (superModifier) modifier |= MODIFIERS.super;
+	const { key, modifier } = parsed;
 
 	switch (key) {
 		case "escape":
@@ -1335,6 +1376,13 @@ export function parseKey(data: string): string | undefined {
 const KITTY_CSI_U_REGEX = /^\x1b\[(\d+)(?::(\d*))?(?::(\d+))?(?:;(\d+))?(?::(\d+))?u$/;
 const KITTY_PRINTABLE_ALLOWED_MODIFIERS = MODIFIERS.shift | LOCK_MASK;
 
+const KITTY_FUNCTIONAL_PUA_START = 57344;
+const KITTY_FUNCTIONAL_PUA_END = 63743;
+
+function isControlCodepoint(codepoint: number): boolean {
+	return codepoint < 32 || codepoint === 0x7f || (codepoint >= 0x80 && codepoint <= 0x9f);
+}
+
 /**
  * Decode a Kitty CSI-u sequence into a printable character, if applicable.
  *
@@ -1374,8 +1422,12 @@ export function decodeKittyPrintable(data: string): string | undefined {
 		effectiveCodepoint = shiftedKey;
 	}
 	effectiveCodepoint = normalizeKittyFunctionalCodepoint(effectiveCodepoint);
-	// Drop control characters or invalid codepoints.
-	if (!Number.isFinite(effectiveCodepoint) || effectiveCodepoint < 32) return undefined;
+	// Drop control characters (C0, DEL, C1) or invalid codepoints.
+	if (!Number.isFinite(effectiveCodepoint) || isControlCodepoint(effectiveCodepoint)) return undefined;
+	// Drop unmapped Kitty functional keys (F13-F35, media keys, ...).
+	if (effectiveCodepoint >= KITTY_FUNCTIONAL_PUA_START && effectiveCodepoint <= KITTY_FUNCTIONAL_PUA_END) {
+		return undefined;
+	}
 
 	try {
 		return String.fromCodePoint(effectiveCodepoint);
@@ -1389,7 +1441,7 @@ function decodeModifyOtherKeysPrintable(data: string): string | undefined {
 	if (!parsed) return undefined;
 	const modifier = parsed.modifier & ~LOCK_MASK;
 	if ((modifier & ~MODIFIERS.shift) !== 0) return undefined;
-	if (!Number.isFinite(parsed.codepoint) || parsed.codepoint < 32) return undefined;
+	if (!Number.isFinite(parsed.codepoint) || isControlCodepoint(parsed.codepoint)) return undefined;
 
 	try {
 		return String.fromCodePoint(parsed.codepoint);

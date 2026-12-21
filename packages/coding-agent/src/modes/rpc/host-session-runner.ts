@@ -1,4 +1,4 @@
-/** Short-lived, attach-before-act clients for `senpi host session`. */
+/** Short-lived clients for `senpi host session`. */
 import { daemonEnvKeys, daemonEnvOverrides, writeDaemonEnvKeys } from "./host-daemon-env.ts";
 import { createHostDaemonPaths } from "./host-daemon-paths.ts";
 import { HostEnsureRefusedError } from "./host-decision.ts";
@@ -17,6 +17,7 @@ import {
 } from "./host-session-accounts.ts";
 import { detachBeforeClose } from "./host-session-detach.ts";
 import { mapError } from "./host-session-errors.ts";
+import { hostModelApply, type HostModelIdentity } from "./host-session-model.ts";
 import { type HostSessionOpen, openHostSession } from "./host-session-open.ts";
 import { type HostSessionRead, readHostSession } from "./host-session-read.ts";
 import { resolveSessionRef, type SessionRef } from "./host-session-ref.ts";
@@ -29,7 +30,6 @@ import {
 	type RpcTransportGoneError,
 } from "./rpc-client.ts";
 import { rpcKeyRoot, withRpcKeyRoot } from "./rpc-auth-client.ts";
-import { RpcRequestTimeoutError } from "./rpc-request-deadline.ts";
 import type { RpcSessionClosedEvent } from "./rpc-types.ts";
 
 type Model = { provider: string; id: string };
@@ -44,7 +44,7 @@ export type HostSessionRequest = { target: HostTarget } & (
 			clearQueue: boolean;
 			children: "refuse" | "detach";
 	  }
-	| { action: "model"; ref: SessionRef; model: Model }
+	| ({ action: "model"; ref: SessionRef; model: Model } & HostModelIdentity)
 	| { action: "prompt"; ref: SessionRef; text: string }
 	| { action: "steer"; ref: SessionRef; text: string }
 	| { action: "abort"; ref: SessionRef }
@@ -88,7 +88,8 @@ async function runHostSessionRequestOnce(request: HostSessionRequest, stoppingTi
 	let client: RpcClient | undefined;
 	let ensured: EnsuredHost | undefined;
 	let disconnected: ((error: RpcTransportGoneError) => void) | undefined;
-	// A host that stopped answering or a lost transport cannot confirm a detach; the socket close releases.
+	// A lost transport cannot confirm a detach, nor can a host that let any request expire, even one a command path
+	// caught and turned into an outcome (`client.hasExpiredRequest`, senpi#3283); the socket close releases.
 	let connectionUnusable = false;
 	try {
 		if ((await endpointKindOfSocket(socket, agentDir)) === "tui") {
@@ -128,6 +129,11 @@ async function runHostSessionRequestOnce(request: HostSessionRequest, stoppingTi
 		}
 		let sessionId: string | undefined;
 		let durableSessionId: string | undefined;
+		if (
+			request.action === "model" &&
+			(request.effectId !== undefined || request.settingsRevision !== undefined || request.receiptOnly)
+		)
+			return await hostModelApply(client, request, agentDir);
 		if ("ref" in request) {
 			const found = await resolveSessionRef(client, request.ref, agentDir);
 			if (found.kind === "unknown") {
@@ -137,18 +143,39 @@ async function runHostSessionRequestOnce(request: HostSessionRequest, stoppingTi
 				const detail = { reason: "ambiguous_session", ref: request.ref, candidates: found.candidates, socket };
 				return refusal("refuse", undefined, detail);
 			}
-			// A parked session resumes from its transcript and stays retained past this short-lived client.
-			const reopen =
-				found.kind === "parked"
-					? {
-							sessionPath: found.sessionPath,
-							cwd: found.cwd,
-							retain_on_disconnect: true,
-							attended: false as const,
-						}
-					: { sessionPath: found.row.sessionPath, cwd: found.row.cwd };
 			durableSessionId = found.kind === "parked" ? found.durableSessionId : found.row.durableSessionId;
-			sessionId = (await client.openSession(reopen)).sessionId;
+			if (request.action === "close" || request.action === "unload") {
+				// Teardown must never start a runtime (senpi#8554). A live session still needs a hold;
+				// a listed park has no attachments, and a transcript alone is already off the host.
+				sessionId = found.kind === "parked" ? found.sessionId : found.row.sessionId;
+				if (found.kind === "parked" && !found.sessionId) {
+					const payload =
+						request.action === "close"
+							? { action: "close", durableSessionId, closed: true }
+							: { action: "unload", durableSessionId, outcome: "unloaded", sessionPath: found.sessionPath };
+					return { exitCode: HOST_EXIT_OK, payload };
+				}
+				if (found.kind === "live" && !found.row.dormant) {
+					if (!durableSessionId)
+						return refusal("refuse", undefined, {
+							reason: "session_identity_mismatch",
+							ref: request.ref,
+							socket,
+						});
+					sessionId = await client.attachSession(found.row.sessionId, durableSessionId);
+				}
+			} else {
+				const reopen =
+					found.kind === "parked"
+						? {
+								sessionPath: found.sessionPath,
+								cwd: found.cwd,
+								retain_on_disconnect: true,
+								attended: false as const,
+							}
+						: { sessionPath: found.row.sessionPath, cwd: found.row.cwd };
+				sessionId = (await client.openSession(reopen)).sessionId;
+			}
 		}
 		switch (request.action) {
 			case "open":
@@ -159,9 +186,10 @@ async function runHostSessionRequestOnce(request: HostSessionRequest, stoppingTi
 					payload: { action: "prompt", sessionId, disposition: await client.prompt(request.text) },
 				};
 			case "steer": {
-				// An idle steer is parked until the next prompt; it does not start a run.
+				// A steer joins the running or starting turn, and otherwise starts its own: parked, it waited for a turn
+				// nothing would start, for as long as the session's background work lived (senpi#8771).
 				const streaming = (await client.getState()).isStreaming;
-				const disposition = await client.steer(request.text);
+				const disposition = await client.steer(request.text, undefined, { whenIdle: "start" });
 				return { exitCode: HOST_EXIT_OK, payload: { action: "steer", sessionId, disposition, streaming } };
 			}
 			case "abort": {
@@ -243,7 +271,7 @@ async function runHostSessionRequestOnce(request: HostSessionRequest, stoppingTi
 				return assertNever(request);
 		}
 	} catch (error) {
-		if (error instanceof RpcRequestTimeoutError || isTransportGoneError(error)) connectionUnusable = true;
+		if (isTransportGoneError(error)) connectionUnusable = true;
 		// Only an explicit open owns a launch spec. No other operation may invent one.
 		if (request.action === "open" && error instanceof RpcCommandError && error.errorCode === "host_stopping")
 			throw error;
@@ -253,7 +281,7 @@ async function runHostSessionRequestOnce(request: HostSessionRequest, stoppingTi
 		return mapError(error, socket);
 	} finally {
 		ensured?.release();
-		if (client && !connectionUnusable)
+		if (client && !connectionUnusable && !client.hasExpiredRequest)
 			await detachBeforeClose(client, (line) => process.stderr.write(`senpi host session: ${line}\n`));
 		await client?.stop();
 	}

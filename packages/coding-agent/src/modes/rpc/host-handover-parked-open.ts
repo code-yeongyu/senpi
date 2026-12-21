@@ -21,6 +21,7 @@ const THINKING_LEVELS = [
 	"high",
 	"xhigh",
 	"max",
+	"persistent",
 ] as const satisfies readonly ThinkingLevel[];
 const thinkingLevelOf = (value: string | undefined): ThinkingLevel | undefined =>
 	THINKING_LEVELS.find((level) => level === value);
