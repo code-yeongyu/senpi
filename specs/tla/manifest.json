@@ -42,7 +42,9 @@
     {
       "id": "extension-import-edits",
       "spec": "specs/tla/extension-import-edits.tla.ts",
-      "watch": ["packages/coding-agent/src/core/extensions/bun-extension-importer.ts"],
+      "watch": [
+        "packages/coding-agent/src/core/extensions/bun-extension-importer.ts"
+      ],
       "description": "Prepare disjoint import edits once in source coordinates and preserve every retained unit's output position"
     },
     {
@@ -386,6 +388,17 @@
         "packages/senpi-codemode/src/tool/run-eval-cell.ts"
       ],
       "description": "Eval binding lifecycle.kernel rotates on explicit reset and every implicit kernel replacement before cells dispatch"
+    },
+    {
+      "id": "codemode-idle-park-closed",
+      "spec": "specs/tla/codemode-idle-park-closed.tla.ts",
+      "watch": [
+        "packages/senpi-codemode/src/kernels/shared/subprocess-kernel.ts",
+        "packages/senpi-codemode/src/extension/idle-parking-kernel.ts",
+        "packages/senpi-codemode/test/idle-parking-kernel.test.ts",
+        "packages/senpi-codemode/test/kernels/rb/subprocess-kernel.test.ts"
+      ],
+      "description": "Closed kernel runs reject asynchronously so in-flight accounting, idle parking, and waiting cells settle"
     }
   ]
 }

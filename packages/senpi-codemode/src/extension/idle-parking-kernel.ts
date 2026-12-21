@@ -99,10 +99,12 @@ export class IdleParkingKernel implements EvalKernel {
 		if (this.#closed) return Promise.reject(new IdleParkingKernelClosedError());
 		this.#disarm();
 		this.#inFlight++;
-		return this.#runOnCurrent(input).finally(() => {
-			this.#inFlight--;
-			this.#arm();
-		});
+		return Promise.resolve()
+			.then(() => this.#runOnCurrent(input))
+			.finally(() => {
+				this.#inFlight--;
+				this.#arm();
+			});
 	}
 
 	cancelQueued(cellId: string, reason: string): boolean {
@@ -200,7 +202,9 @@ export class IdleParkingKernel implements EvalKernel {
 				(current) => {
 					this.#waiting.delete(input.cellId);
 					if (cancelled) return;
-					current.run(input).then((result) => settle(this.#announced(result, loadedPath)), reject);
+					Promise.resolve()
+						.then(() => current.run(input))
+						.then((result) => settle(this.#announced(result, loadedPath)), reject);
 				},
 				(error: unknown) => {
 					this.#waiting.delete(input.cellId);
