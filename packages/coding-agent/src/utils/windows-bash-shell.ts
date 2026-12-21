@@ -100,4 +100,5 @@ function locateBundledShellSync(): BundledShellResult {
 		},
 	});
 }
-const bundledShellAtStartup = process.platform === "win32" ? locateBundledShellSync() : ({ kind: "missing", searched: [] } as const);
+const bundledShellAtStartup =
+	process.platform === "win32" ? locateBundledShellSync() : { kind: "missing", searched: [] };
