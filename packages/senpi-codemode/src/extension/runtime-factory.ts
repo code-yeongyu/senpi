@@ -59,6 +59,7 @@ export interface RuntimeFactoryOptions {
 	readonly createSessionManager?: (
 		options: CreateCodemodeSessionManagerOptions,
 	) => CodemodeSessionManager | Promise<CodemodeSessionManager>;
+	readonly onKernelStarted?: (language: EvalLanguage) => void;
 }
 
 export type SessionRuntime = {
@@ -205,6 +206,7 @@ export async function createRuntime(
 		complete,
 		...(handles === undefined ? {} : { handles }),
 		...(pythonEnvironments === undefined ? {} : { environments: { python: pythonEnvironments } }),
+		...(options.onKernelStarted === undefined ? {} : { onKernelStarted: options.onKernelStarted }),
 	});
 	return {
 		sessionId,
