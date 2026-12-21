@@ -262,6 +262,18 @@
         "packages/ai/src/utils/json-parse.ts"
       ],
       "description": "Responses function-call prefixes stay synchronized with append-only deltas and terminal correction"
+    },
+    {
+      "id": "tui-control-retirement",
+      "spec": "specs/tla/tui-control-retirement.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/session-control-actions.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-host.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-lifecycle.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-endpoint.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-attach.ts"
+      ],
+      "description": "Record subscription ownership across control endpoint replacement, late registration and failed teardown"
     }
   ]
 }

@@ -12,6 +12,23 @@
 
 ### Removed
 
+## [2026.12.21-2] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it updates limits, prices, or capabilities for 2 models.
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`fireworks`, `huggingface`, `opencode`, `opencode-go`, `openrouter`, `venice`, `vercel-ai-gateway`).
+
+### Fixed
+
+- Keep healthy ChatGPT WebSocket ping/pong traffic from cancelling long GPT-6.x reasoning turns ([#9277](https://github.com/code-yeongyu/senpi/pull/9277)).
+
+### Removed
+
 ## [2026.12.21] - 2026-12-21
 
 ### Breaking Changes

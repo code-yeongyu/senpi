@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2026.12.21-2] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Windows Node harness shell resolution now preserves the bundled-shell fallback and deterministic diagnostics ([#9271](https://github.com/code-yeongyu/senpi/pull/9271)).
+
+### Removed
+
 ## [2026.12.21] - 2026-12-21
 
 ### Breaking Changes
