@@ -377,7 +377,9 @@ jobs:
           # One minute of lookback absorbs runner/GitHub clock skew when the
           # find step matches the dispatched run by creation time.
           echo "not_before=$(date -u -d '1 minute ago' +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
-          gh workflow run publish-npm.yml -f version="${VERSION}" -f publish-only=true -f build_run_id="${BUILD_RUN_ID}"
+          # senpi#9326: dispatch on the release tag, not main. npm provenance records the dispatched commit as gitCommit,
+          # so only a run on refs/tags/v<version> attests the commit the tag names.
+          gh workflow run publish-npm.yml --ref "${RELEASE_TAG}" -f version="${VERSION}" -f publish-only=true -f build_run_id="${BUILD_RUN_ID}"
 
       - name: Find dispatched publish-npm.yml run
         id: find

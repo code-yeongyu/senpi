@@ -142,8 +142,12 @@ function next(shape: Shape) {
     inferred = true; guessed = true; noted = true
     if (oa === "none") refuse("view")
     else { namedA = true; carriedA = true; a = "completed"; nextPromote() }
-  } else if (shape === "doneItems" || shape === "doneTaskArray") {
+  } else if (shape === "doneItems") {
     inferred = true; guessed = true; noted = true
+    if (oa === "none") refuse("view")
+    else { namedA = true; carriedA = true; a = "completed"; nextPromote() }
+  } else if (shape === "doneTaskArray") {
+    // task: string[] is an advertised canonical form (senpi#9355), so it carries no guess note.
     if (oa === "none") refuse("view")
     else { namedA = true; carriedA = true; a = "completed"; nextPromote() }
   } else if (shape === "doneNear") {

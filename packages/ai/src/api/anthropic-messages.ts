@@ -2359,7 +2359,7 @@ function buildParams(
 	// old boundary (read) and the new one (written for the next step) are marked. Two checkpoints fit
 	// only when the system block holds one, which then also covers the tools before it (senpi#3242).
 	const stablePrefixMarkers = conversationMessages.filter(
-		(message) => message.role === "assistant" && message.promptCacheBreakpoint === true,
+		(message) => (message.role === "assistant" || message.role === "user") && message.promptCacheBreakpoint === true,
 	).length;
 	const systemHoldsCheckpoint = initialSystemText.length > 0;
 	const stablePrefixCheckpointLimit =
@@ -2794,6 +2794,16 @@ function convertMessages(
 					} else {
 						params.push({ role: "user", content });
 					}
+					if (
+						cacheControl &&
+						msg.promptCacheBreakpoint === true &&
+						stablePrefixCheckpoints < stablePrefixCheckpointLimit
+					) {
+						const last = params[params.length - 1];
+						if (last !== undefined && markUserMessageCacheCheckpoint(last, cacheControl)) {
+							stablePrefixCheckpoints++;
+						}
+					}
 				}
 			} else {
 				const blocks: ContentBlockParam[] = msg.content.map((item) => {
@@ -2830,6 +2840,16 @@ function convertMessages(
 				});
 				if (filteredBlocks.length === 0) continue;
 				appendUserBlocks(params, filteredBlocks);
+				if (
+					cacheControl &&
+					msg.promptCacheBreakpoint === true &&
+					stablePrefixCheckpoints < stablePrefixCheckpointLimit
+				) {
+					const last = params[params.length - 1];
+					if (last !== undefined && markUserMessageCacheCheckpoint(last, cacheControl)) {
+						stablePrefixCheckpoints++;
+					}
+				}
 			}
 		} else if (msg.role === "assistant") {
 			const blocks: ContentBlockParam[] = [];

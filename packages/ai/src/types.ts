@@ -777,6 +777,8 @@ export interface UserMessage {
 	timestamp: number; // Unix timestamp in milliseconds
 	/** Optional JSON-serializable metadata, persisted with the session entry and forwarded on RPC (e.g. an ask-user answer's origin). */
 	details?: Record<string, unknown>;
+	/** Request-only hint for adapters with explicit prompt-cache breakpoints. */
+	promptCacheBreakpoint?: true;
 }
 
 /** A durable Responses configuration change projected into the message stream. */

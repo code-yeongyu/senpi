@@ -55,6 +55,35 @@ describe("npm publish registry readback", () => {
 		});
 	});
 
+	// senpi#9326: -6 and -7 were published from a run dispatched on main, so their provenance named main's head.
+	const tagCommit = "a".repeat(40);
+	const provenance = (gitCommit) => ({
+		attestations: [{
+			predicateType: "https://slsa.dev/provenance/v1",
+			bundle: { dsseEnvelope: { payload: Buffer.from(JSON.stringify({ predicate: { buildDefinition: { resolvedDependencies: [{ digest: { gitCommit } }] } } })).toString("base64") } },
+		}],
+	});
+	const served = (attested) => (request, response) => {
+		if (request.url.includes("/-/npm/v1/attestations/")) return json(response, 200, provenance(attested));
+		return json(response, 200, { version, "dist-tags": { latest: version } });
+	};
+
+	it("fails when published provenance names a commit other than the release tag's", async () => {
+		await withRegistry(served("b".repeat(40)), async (registry) => {
+			await assert.rejects(
+				verifyNpmPublish({ packages: [packageName], version, gitCommit: tagCommit, registry, deadlineMs: 500, pollIntervalMs: 1 }),
+				new RegExp(`provenance names commit b{40}, not the release tag's ${tagCommit}`),
+			);
+		});
+	});
+
+	it("passes when every package's provenance names the release tag's commit", async () => {
+		await withRegistry(served(tagCommit), async (registry, requests) => {
+			await verifyNpmPublish({ packages: [packageName], version, gitCommit: tagCommit, registry, deadlineMs: 500, pollIntervalMs: 1 });
+			assert.ok(requests.some((url) => url.includes("/-/npm/v1/attestations/")), "must read the attestation endpoint");
+		});
+	});
+
 	it("wires readback as a separate fail-closed job before finalization", () => {
 		const workflow = readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8");
 		const releaseJob = workflow.match(/  release:[\s\S]*?(?=\n  [a-z-]+:)/)?.[0];
@@ -63,7 +92,7 @@ describe("npm publish registry readback", () => {
 		assert.ok(releaseJob && readbackJob && finalizeJob, "expected release, readback, and finalize jobs");
 		assert.doesNotMatch(releaseJob, /- name: Verify npm registry readback/);
 		assert.match(readbackJob, /needs: release/);
-		assert.match(readbackJob, /node scripts\/verify-npm-publish\.mjs/);
+		assert.match(readbackJob, /NPM_PUBLISH_GIT_COMMIT="\$\(git rev-parse --verify "refs\/tags\/v\$\{NPM_PUBLISH_VERSION\}\^\{commit\}"\)" node scripts\/verify-npm-publish\.mjs/);
 		const timeoutMinutes = Number(readbackJob.match(/timeout-minutes: (\d+)/)?.[1]);
 		const deadlineMs = Number(readbackJob.match(/NPM_PUBLISH_READBACK_DEADLINE_MS:.*?(\d+)/)?.[1]);
 		assert.equal(timeoutMinutes, 50);

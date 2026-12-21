@@ -177,9 +177,15 @@ const faults = {
 			"call",
 		],
 		[
-			'  } else if (shape === "doneItems" || shape === "doneTaskArray") {\n    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else { namedA = true; carriedA = true; a = "completed"; nextPromote() }',
-			'  } else if (shape === "doneItems" || shape === "doneTaskArray") {\n    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else { namedA = true; carriedA = true; a = "completed"; b = "completed"; nextPromote() }',
+			'  } else if (shape === "doneItems") {\n    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else { namedA = true; carriedA = true; a = "completed"; nextPromote() }',
+			'  } else if (shape === "doneItems") {\n    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else { namedA = true; carriedA = true; a = "completed"; b = "completed"; nextPromote() }',
 			"guessChangesOnlyNamed",
+			"call",
+		],
+		[
+			'  } else if (shape === "doneTaskArray") {',
+			'  } else if (shape === "doneTaskArray") {\n    noted = true',
+			"noteIffGuessed",
 			"call",
 		],
 		[

@@ -22,6 +22,7 @@ function parseArgs(argv) {
 	return {
 		version: value("--version") ?? process.env.NPM_PUBLISH_VERSION,
 		tag: value("--tag") ?? process.env.NPM_PUBLISH_TAG ?? "latest",
+		gitCommit: value("--git-commit") ?? process.env.NPM_PUBLISH_GIT_COMMIT,
 		registry: value("--registry") ?? process.env.NPM_REGISTRY ?? DEFAULT_REGISTRY,
 		deadlineMs: asPositiveInteger(value("--deadline-ms") ?? process.env.NPM_PUBLISH_READBACK_DEADLINE_MS, DEFAULT_DEADLINE_MS, "deadline-ms"),
 		pollIntervalMs: asPositiveInteger(value("--poll-interval-ms") ?? process.env.NPM_PUBLISH_READBACK_POLL_INTERVAL_MS, DEFAULT_POLL_INTERVAL_MS, "poll-interval-ms"),
@@ -47,10 +48,30 @@ async function readJson(fetchImpl, url) {
 	}
 }
 
+/**
+ * The commit a published version's SLSA provenance names as its source, or null while npm serves no provenance yet.
+ * senpi#9326: a publish-only run dispatched on main attested main's head, not the release tag; the readback refuses that.
+ */
+async function provenanceGitCommit(fetchImpl, registry, packageName, version, attempt) {
+	const base = registry.replace(/\/+$/, "");
+	const url = `${base}/-/npm/v1/attestations/${encodeURIComponent(`${packageName}@${version}`)}?_senpi_readback=${attempt}`;
+	const result = await readJson(fetchImpl, url);
+	if (!result.ok) return null;
+	for (const attestation of result.body?.attestations ?? []) {
+		if (!String(attestation.predicateType ?? "").startsWith("https://slsa.dev/provenance/")) continue;
+		const payload = attestation.bundle?.dsseEnvelope?.payload;
+		if (typeof payload !== "string") continue;
+		const { predicate } = JSON.parse(Buffer.from(payload, "base64").toString("utf8"));
+		return predicate?.buildDefinition?.resolvedDependencies?.[0]?.digest?.gitCommit ?? predicate?.materials?.[0]?.digest?.sha1 ?? null;
+	}
+	return null;
+}
+
 export async function verifyNpmPublish({
 	packages,
 	version,
 	tag = "latest",
+	gitCommit,
 	registry = DEFAULT_REGISTRY,
 	deadlineMs = DEFAULT_DEADLINE_MS,
 	pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
@@ -75,6 +96,14 @@ export async function verifyNpmPublish({
 			const latest = tagsResult.ok && tagsResult.body?.["dist-tags"]?.[tag] === version;
 			if (!served || !latest) {
 				lastPending.push(`${packageName} (version HTTP ${versionResult.status ?? "error"}, ${tag}=${tagsResult.body?.["dist-tags"]?.[tag] ?? "unavailable"})`);
+				continue;
+			}
+			if (!gitCommit) continue;
+			const attested = await provenanceGitCommit(fetchImpl, registry, packageName, version, attempt);
+			if (attested === null) {
+				lastPending.push(`${packageName} (no provenance yet)`);
+			} else if (attested !== gitCommit) {
+				throw new Error(`${packageName}@${version} provenance names commit ${attested}, not the release tag's ${gitCommit}`);
 			}
 		}
 		if (lastPending.length === 0) {
