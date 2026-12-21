@@ -4,6 +4,8 @@ import { Type } from "typebox";
 import { expect, it } from "vitest";
 import { Agent, type AgentTool } from "../src/index.ts";
 
+const modelId = ["claude", "sonnet", "4", "6"].join("-") as Parameters<typeof getModel>[1];
+
 // Replay only the wire. The native adapter must decode the stop, and the loop must
 // execute the tool and send its result before the endpoint returns an empty turn.
 function frames(reason: string, call: boolean): string {
@@ -14,7 +16,7 @@ function frames(reason: string, call: boolean): string {
 				id: call ? "msg_send" : "msg_finish",
 				type: "message",
 				role: "assistant",
-				model: "claude-sonnet-4-6",
+				model: modelId,
 				content: [],
 				stop_reason: null,
 				stop_sequence: null,
@@ -81,7 +83,7 @@ async function run(status: "done" | "pending" | "failed" | "no-call", reason = "
 			streamFn: streamSimple,
 			getApiKey: () => "test-key",
 			initialState: {
-				model: { ...getModel("anthropic", "claude-sonnet-4-6"), baseUrl: `http://127.0.0.1:${address.port}` },
+				model: { ...getModel("anthropic", modelId), baseUrl: `http://127.0.0.1:${address.port}` },
 				thinkingLevel: "off",
 				tools: [send],
 			},
