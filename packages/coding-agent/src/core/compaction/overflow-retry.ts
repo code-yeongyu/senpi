@@ -31,15 +31,34 @@ const MAX_SUMMARIZATION_OVERFLOW_RETRIES = 3;
  * CJK runs so request sizing stays conservative for them, mirroring the
  * estimator's existing base64-run weighting.
  */
-const CJK_RUN_RE = /[\u1100-\u11FF\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF\u{20000}-\u{2FA1F}]+/gu;
 const CJK_CHAR_WEIGHT = 3;
 
 export function cjkExtraChars(text: string): number {
-	let extra = 0;
-	for (const match of text.matchAll(CJK_RUN_RE)) {
-		extra += match[0].length * (CJK_CHAR_WEIGHT - 1);
+	const len = text.length;
+	let units = 0;
+	for (let i = 0; i < len; i++) {
+		const code = text.charCodeAt(i);
+		if (code < 0x1100) continue;
+		if (
+			(code >= 0x1100 && code <= 0x11ff) ||
+			(code >= 0x2e80 && code <= 0x9fff) ||
+			(code >= 0xac00 && code <= 0xd7af) ||
+			(code >= 0xf900 && code <= 0xfaff) ||
+			(code >= 0xff00 && code <= 0xffef)
+		) {
+			units++;
+		} else if (code >= 0xd840 && code <= 0xd87e && i + 1 < len) {
+			const low = text.charCodeAt(i + 1);
+			if (low >= 0xdc00 && low <= 0xdfff) {
+				const cp = ((code - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+				if (cp >= 0x20000 && cp <= 0x2fa1f) {
+					units += 2;
+					i++;
+				}
+			}
+		}
 	}
-	return extra;
+	return units * (CJK_CHAR_WEIGHT - 1);
 }
 
 /**

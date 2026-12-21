@@ -562,7 +562,6 @@
 		"src/core/agent-session.ts _runPrePromptCompaction <- src/core/agent-session.ts runRung": 1,
 		"src/core/agent-session.ts _runSessionTool <- src/core/agent-session.ts _executeSessionTool": 2,
 		"src/core/agent-session.ts _runtimeMessages <- src/core/agent-session.ts _blockedAdmissionContentTokens": 1,
-		"src/core/agent-session.ts _runtimeMessages <- src/core/agent-session.ts _estimateCompactionLogTokens": 1,
 		"src/core/agent-session.ts _runtimeMessages <- src/core/agent-session.ts _exceedsPolicyByContentEstimate": 1,
 		"src/core/agent-session.ts _runtimeMessages <- src/core/agent-session.ts _getAutoCompactionReason": 1,
 		"src/core/agent-session.ts _runtimeMessages <- src/core/agent-session.ts _installAgentNextTurnRefresh": 1,

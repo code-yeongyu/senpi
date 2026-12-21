@@ -1178,7 +1178,9 @@ function evictSessionWebSocket(
 	closeWebSocketSilently(entry.socket, 1000, reason);
 	const accountEntries = websocketSessionCache.get(sessionId);
 	if (accountEntries?.get(accountId) === entry) accountEntries.delete(accountId);
-	if (accountEntries?.size === 0) websocketSessionCache.delete(sessionId);
+	if (accountEntries?.size === 0 && websocketSessionCache.get(sessionId) === accountEntries) {
+		websocketSessionCache.delete(sessionId);
+	}
 }
 
 function unparkSessionWebSocket(entry: CachedWebSocketConnection): void {
@@ -1322,17 +1324,18 @@ async function acquireWebSocket(
 	let cached = accountEntries?.get(accountId);
 	const routingHint = headers.get("x-codex-routing-hint");
 	if (cached && cached.routingHint !== routingHint) {
-		closeWebSocketSilently(cached.socket, 1000, "routing_hint_changed");
-		accountEntries?.delete(accountId);
-		if (accountEntries?.size === 0) websocketSessionCache.delete(sessionId);
-		cached = undefined;
+		if (cached.busy) {
+			// Keep the active stream intact; the new routing hint gets its own socket.
+			cached = undefined;
+		} else {
+			evictSessionWebSocket(sessionId, accountId, cached, "routing_hint_changed");
+			cached = undefined;
+		}
 	}
 	if (cached) {
 		unparkSessionWebSocket(cached);
 		if (!cached.busy && isWebSocketSessionExpired(cached)) {
-			closeWebSocketSilently(cached.socket, 1000, "connection_age_limit");
-			accountEntries?.delete(accountId);
-			if (accountEntries?.size === 0) websocketSessionCache.delete(sessionId);
+			evictSessionWebSocket(sessionId, accountId, cached, "connection_age_limit");
 		} else if (!cached.busy && isWebSocketReusable(cached.socket)) {
 			cached.busy = true;
 			return {
@@ -1343,8 +1346,12 @@ async function acquireWebSocket(
 					if (!keep || !isWebSocketReusable(cached.socket)) {
 						closeWebSocketSilently(cached.socket);
 						const currentEntries = websocketSessionCache.get(sessionId);
-						if (currentEntries?.get(accountId) === cached) currentEntries.delete(accountId);
-						if (currentEntries?.size === 0) websocketSessionCache.delete(sessionId);
+						if (currentEntries?.get(accountId) === cached) {
+							currentEntries.delete(accountId);
+							if (currentEntries.size === 0 && websocketSessionCache.get(sessionId) === currentEntries) {
+								websocketSessionCache.delete(sessionId);
+							}
+						}
 						return;
 					}
 					parkSessionWebSocket(sessionId, accountId, cached);
@@ -1362,9 +1369,7 @@ async function acquireWebSocket(
 			};
 		}
 		if (!isWebSocketReusable(cached.socket)) {
-			closeWebSocketSilently(cached.socket);
-			accountEntries?.delete(accountId);
-			if (accountEntries?.size === 0) websocketSessionCache.delete(sessionId);
+			evictSessionWebSocket(sessionId, accountId, cached, "socket_not_reusable");
 		}
 	}
 
@@ -1385,8 +1390,12 @@ async function acquireWebSocket(
 				closeWebSocketSilently(entry.socket);
 				if (entry.idleTimer) clearTimeout(entry.idleTimer);
 				const currentEntries = websocketSessionCache.get(sessionId);
-				if (currentEntries?.get(accountId) === entry) currentEntries.delete(accountId);
-				if (currentEntries?.size === 0) websocketSessionCache.delete(sessionId);
+				if (currentEntries?.get(accountId) === entry) {
+					currentEntries.delete(accountId);
+					if (currentEntries.size === 0 && websocketSessionCache.get(sessionId) === currentEntries) {
+						websocketSessionCache.delete(sessionId);
+					}
+				}
 				return;
 			}
 			parkSessionWebSocket(sessionId, accountId, entry);
