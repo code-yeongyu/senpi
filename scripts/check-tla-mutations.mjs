@@ -157,6 +157,12 @@ const faults = {
 			"call",
 		],
 		[
+			'  } else if (shape === "doneTaskArray") {',
+			'  } else if (shape === "doneTaskArray") {\n    noted = true',
+			"noteIffGuessed",
+			"call",
+		],
+		[
 			'  } else if (shape === "rmNear") {\n    refuse("view")',
 			'  } else if (shape === "rmNear") {\n    inferred = true; guessed = true; noted = true; explicitRm = true; namedA = true; a = "none"',
 			"guessNeverRemovesOrReplaces",

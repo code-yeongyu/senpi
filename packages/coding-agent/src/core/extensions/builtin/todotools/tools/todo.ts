@@ -296,10 +296,6 @@ export function registerTodoTool(pi: ExtensionAPI, accessors: TodoAccessors): vo
 		label: "Todo",
 		description: TODO_TOOL_DESCRIPTION,
 		promptSnippet: "Plan and track phased work with one todo tool.",
-		fullPromptGuidelines: [
-			"Batch todo calls with real work in the same response; never end a turn with todo as its only call.",
-			"Mark each task done when its result is proved; omit task on done to complete the current task.",
-		],
 		parameters: TODO_PARAMS_SCHEMA,
 		executionMode: "sequential",
 		async execute(toolCallId, params, _signal, _onUpdate, ctx): Promise<AgentToolResult<TodoToolDetails>> {

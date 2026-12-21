@@ -22,7 +22,7 @@ export const TASK_MANAGEMENT_SECTION = `
 <Task_Management>
 ## Todo Management
 
-Work that changes or runs something gets a phased todo before the first edit or command. A question answered without changing anything gets none.
+Plan and track work with the todo tool; its description holds the rules.
 
 ## Evidence
 - File edit: inspect changed files + diagnostics.
@@ -36,7 +36,7 @@ export const FULL_TASK_MANAGEMENT_SECTION = `
 <Task_Management>
 ## Todo Management
 
-Work that changes or runs something gets a phased todo before the first edit or command in the todo tool; its description carries the call forms and rules. A question answered without changing anything gets none. Mark each item done when its result is proved and reconcile the list against the newest user message before ending a turn.
+Plan and track work with the todo tool; its description carries the call forms and the rules for when to keep a list and how.
 
 ## Evidence
 - File edit: inspect the changed files and diagnostics.
