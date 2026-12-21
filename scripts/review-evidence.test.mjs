@@ -72,6 +72,38 @@ for (const models of [undefined, []]) {
   });
 }
 
+// #9284: a model that reaches no state checks nothing, even when TLA-ts reports success.
+test(
+  "an executed model with zero distinct states fails the review",
+  { skip: !process.env.TLA_PACKAGE_PATH && "needs the real checker in TLA_PACKAGE_PATH" },
+  (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "review-zero-state-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const counter = "let n = 0\nexport function step() {\n  if (n < 2) n++\n}\nexport const bounded = () => n <= 2\n";
+    const model = (id, source) => {
+      const spec = join(dir, `${id}.tla.ts`);
+      writeFileSync(spec, source);
+      return { id, spec, watch: [] };
+    };
+    const { status, report } = review(
+      [
+        model("explored", counter),
+        model("vacuous", `${counter}/** @constraint */\nexport const never = () => false\n`),
+      ],
+      "--all",
+    );
+    const [explored, vacuous] = report.tla.models;
+    assert.equal(explored.status, "pass", explored.error);
+    assert.equal(explored.distinctStates, 3);
+    assert.equal(vacuous.distinctStates, 0);
+    assert.equal(vacuous.status, "error");
+    assert.match(vacuous.error, /0 distinct states/);
+    assert.equal(report.tla.errors, 1);
+    assert.equal(report.overallStatus, "fail");
+    assert.equal(status, 1);
+  },
+);
+
 // #9157: keep one compiler occupied while the other consumes the remaining work.
 test("push checks refill two slots without reordering or losing results", async () => {
   const first = Promise.withResolvers();
