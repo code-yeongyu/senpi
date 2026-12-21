@@ -96,6 +96,9 @@ export class SessionCommandRouter {
 	setMemoryPressure(pressure: boolean): void {
 		this.context.memoryPressure = pressure;
 	}
+	releaseSettledMemory(): number {
+		return this.context.registry.releaseSettledMemory?.() ?? 0;
+	}
 	setInheritedHandover(state: InheritedHandover | undefined): void {
 		this.context.awaitingPredecessorScan = false;
 		this.context.inheritedHandover = state;
