@@ -1,14 +1,6 @@
 {
 	"version": 1,
 	"nodes": {
-		"bare-session-dispose": {
-			"additions": [
-				"legacyContracts/test/extension.test.ts/senpi-codemode extension factory disposes the manager once even when the final wake notification throws",
-				"legacyContracts/test/extension.test.ts/senpi-codemode extension factory lets Node exit after bare AgentSession disposal with live eval kernels"
-			],
-			"reason": "Check that failed wake publication preserves the original error and still disposes once, and that a real Node host exits after bare disposal with JavaScript and, when available, Python.",
-			"changes": []
-		},
 		"1": {
 			"additions": [],
 			"reason": "The initial harness preserves the merge-base surfaces without additive production changes."
@@ -740,6 +732,14 @@
 					"reason": "Python now has real kernel tools that a Python cell can grant (#2731), so py leaves this contract: the replaceable kernel forwards them to its current instance (new contract 'Given the replaceable kernel a session holds for py when its interpreter is replaced then kernel tools reach only the new instance'); the rb/jl case is the new contract 'Given the replaceable kernel a session holds for rb and jl ...'."
 				}
 			]
+		},
+		"bare-session-dispose": {
+			"additions": [
+				"legacyContracts/test/extension.test.ts/senpi-codemode extension factory disposes the manager once even when the final wake notification throws",
+				"legacyContracts/test/extension.test.ts/senpi-codemode extension factory lets Node exit after bare AgentSession disposal with live eval kernels"
+			],
+			"reason": "Check that failed wake publication preserves the original error and still disposes once, and that a real Node host exits after bare disposal with JavaScript and, when available, Python.",
+			"changes": []
 		},
 		"senpi#8075": {
 			"additions": [
@@ -8699,7 +8699,8 @@
 			],
 			"reason": "The JavaScript and Python kernels omit standalone bindings and their documentation when the host cannot dispatch them. Neither registers a substitute tool.",
 			"changes": []
-		}		,"senpi#9104": {
+		},
+		"senpi#9104": {
 			"additions": [
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) names and promotes the validated bundled shell when no Git Bash is available",
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) honors bundled mode and does not fall through to Git Bash",
@@ -8707,6 +8708,19 @@
 				"legacyContracts/test/kernel-path-env.test.ts/matches the bundled-shell model for all 1,296 kernel machine states"
 			],
 			"reason": "The Windows bundled-shell resolver adds four deterministic kernel environment contracts covering bundled selection, explicit bundled mode, System32 collision safety and the complete 1,296-state matrix.",
+			"changes": []
+		},
+		"senpi#9318": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/kernels/py/stdout-line-buffer.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/kernels/py/stdout-line-buffer.ts",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer preserves frame parity for single chunk",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer preserves frame parity for split chunks",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer preserves frame parity for multiple frames per chunk",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer preserves a frame when UTF-8 bytes split inside a code point and CRLF is present",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer discards a partial trailing frame on reset and accepts the next frame"
+			],
+			"reason": "senpi#9318 (fixes #9292): Python transport stdout framing moves to a zero-dependency incremental chunk queue (kernels/py/stdout-line-buffer.ts) so multi-MiB frames scan linearly (452x faster at 8 MiB / 4 KiB). No external or host runtime module enters extension or firstKernel scopes, and the five contract tests pin framing, UTF-8/CRLF split parity, and reset behavior.",
 			"changes": []
 		}
 	}
