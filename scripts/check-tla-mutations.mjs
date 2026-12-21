@@ -26,6 +26,10 @@ const faults = {
 	"mcp-catalog-combined": [['promoted ? "active" : "stub"', '"stub"', "promotionSurvivesRefresh", "finishList"]],
 	"rpc-retirement": [["if (!marked)", "if (true)", "oneMarker", "lockedRecord"]],
 	"rpc-identity-queue": [["failed || conflict", "failed", "oneLiveFile", "resolvePath"]],
+	"rpc-stdout-deltas": [
+		["writtenUsage = frozenUsage", "writtenUsage = liveUsage", "snapshotAtEnqueue", "flush"],
+		["invalidPending = true", "{ invalidPending = true; shutdownQueued = true }", "errorBeforeShutdown", "shutdown"],
+	],
 	"lifecycle-retry": [
 		["active && predicted", "predicted", "settledRunHasNoPhantomRetry", "idle"],
 		["attempt = 1", "attempt = 1; calls++", "scheduleBeforeDispatch", "decide"],
@@ -148,6 +152,10 @@ faults["longsession-compaction-retry-rpc"] = [
 	["\treadProbes++\n\trehydratedByRead = false", "\treadProbes++\n\trehydratedByRead = true; rehydrated = true; blobsSpilled = false", "readOnlyProbeNeverRehydrates", "rpcGetStateProbe"],
 	["\tcompactionFailed = true\n\trehydrated = false\n\tblobsSpilled = true\n\tpinnedAfterFailure = false", "\tcompactionFailed = true\n\tpinnedAfterFailure = true", "idleHasNoPinnedBlobs", "compactionFailTerminal"],
 	["\tcooldownStuck = false", "\tcooldownStuck = true", "pressureNeverStucksCooldown", "hotCheckReleaseAndTrim"],
+];
+
+faults["credential-account-remove"] = [
+	["accounts = accounts.filter((account) => account !== target);", "accounts = captured.filter((account) => account !== target);", "noRefreshLost", "commitRemove"],
 ];
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));

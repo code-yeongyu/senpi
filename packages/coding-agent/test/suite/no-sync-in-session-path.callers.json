@@ -792,7 +792,6 @@
 		"src/core/auth-storage.ts pendingNotices <- src/core/auth-storage.ts takePendingNotices": 1,
 		"src/core/auth-storage.ts read <- src/core/auth-storage.ts getApiKey": 1,
 		"src/core/auth-storage.ts read <- src/core/auth-storage.ts refreshOAuthCredential": 1,
-		"src/core/auth-storage.ts read <- src/core/credential-accounts.ts dropStoredSlot": 1,
 		"src/core/auth-storage.ts read <- src/core/credential-accounts.ts signOutAndDropSlot": 1,
 		"src/core/auth-storage.ts read <- src/core/credential-accounts.ts signOutClaudeCliSlotsForLogout": 1,
 		"src/core/auth-storage.ts readLatestData <- src/core/auth-storage.ts list": 1,
