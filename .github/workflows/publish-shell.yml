@@ -1,0 +1,63 @@
+name: Publish Windows shell packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      prebuild_run_id:
+        description: Successful shell-prebuild run on main (includes all four conformance legs)
+        required: true
+        type: string
+      version:
+        description: Package version
+        required: false
+        type: string
+        default: '1.0.0'
+      dry_run:
+        description: Pack and verify without publishing to npm
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  actions: read
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download x64 shell artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          run-id: ${{ inputs.prebuild_run_id }}
+          name: senpi-shell-win32-x64
+          path: ${{ runner.temp }}/shell-artifacts/win32-x64
+          github-token: ${{ github.token }}
+      - name: Download arm64 shell artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          run-id: ${{ inputs.prebuild_run_id }}
+          name: senpi-shell-win32-arm64
+          path: ${{ runner.temp }}/shell-artifacts/win32-arm64
+          github-token: ${{ github.token }}
+      - name: Package and record digests
+        run: node scripts/package-shell-artifacts.mjs --artifact-root "$RUNNER_TEMP/shell-artifacts" --out "$RUNNER_TEMP/shell-packages" --version '${{ inputs.version }}' --pack
+      - name: Upload package digests
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: senpi-shell-packages-v${{ inputs.version }}
+          path: ${{ runner.temp }}/shell-packages/digests.json
+          if-no-files-found: error
+      - name: Publish packages through npm trusted publishing
+        if: inputs.dry_run != true
+        working-directory: ${{ runner.temp }}/shell-packages/tarballs
+        run: |
+          set -euo pipefail
+          npm publish "code-yeongyu-senpi-shell-win32-x64-${{ inputs.version }}.tgz" --provenance --access public
+          npm publish "code-yeongyu-senpi-shell-win32-arm64-${{ inputs.version }}.tgz" --provenance --access public

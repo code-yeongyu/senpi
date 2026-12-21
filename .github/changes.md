@@ -3107,3 +3107,21 @@ The divergence lives in core wiring, package identity, or build plumbing that ex
 ### Expected merge conflict zones
 
 - LOW: the dependency-install step in `publish-npm.yml`.
+
+## 2026-12-21 - Stage Windows bundled shell packages (senpi#9103)
+
+### What changed
+
+- Added deterministic packaging and digest recording for the x64 and arm64 Windows shell artifacts, plus a main-only npm trusted-publisher workflow.
+
+### Why
+
+- The resolver must consume exactly the binaries that passed the shell-prebuild conformance gate.
+
+### Why an extension could not handle it
+
+- Artifact promotion and npm provenance are repository release concerns.
+
+### Expected merge conflict zones
+
+- LOW: shell publication workflow and native shell pin.
