@@ -93,7 +93,10 @@ export function formatHandoffCue(moment: HandoffMoment | undefined, kind: Handof
 
 /** `Ask:` / `Now:` / `Next:` lines plus a blank separator line. */
 export function formatAskNowNextHeader(phases: readonly TodoPhase[], ask: TodoAsk | undefined): string {
-	const anchors = describeAskNowNext({ phases, ask });
+	return headerOf(describeAskNowNext({ phases, ask }));
+}
+
+function headerOf(anchors: AskNowNext): string {
 	return `Ask: ${anchors.ask}\nNow: ${anchors.now}\nNext: ${anchors.next}\n\n`;
 }
 
@@ -111,15 +114,24 @@ export function formatTodoSummaries(
 	errors: readonly string[],
 	readOnly: boolean,
 	ask?: TodoAsk,
+	options?: { readonly includeAsk?: boolean },
 ): { full: string; receipt: string } {
-	const header = formatAskNowNextHeader(phases, ask);
+	const anchors = describeAskNowNext({ phases, ask });
+	const header = headerOf(anchors);
+	const includeAsk = options?.includeAsk ?? true;
+	const receiptAsk = includeAsk ? `Ask: ${anchors.ask}\n` : "";
 
 	const tasks = phases.flatMap((phase) => phase.tasks);
 	if (tasks.length === 0) {
-		const full =
-			header +
-			(errors.length ? `Errors: ${errors.join("; ")}` : readOnly ? "Todo list is empty." : "Todo list cleared.");
-		return { full, receipt: full };
+		const body = errors.length
+			? `Errors: ${errors.join("; ")}`
+			: readOnly
+				? "Todo list is empty."
+				: "Todo list cleared.";
+		const full = header + body;
+		const receipt =
+			errors.length > 0 || readOnly ? full : `${receiptAsk}NOW: ${anchors.now}\nNEXT: ${anchors.next}\n${body}`;
+		return { full, receipt };
 	}
 
 	const remainingByPhase = phases
@@ -153,7 +165,6 @@ export function formatTodoSummaries(
 		(phase, index) =>
 			index > currentIdx && phase.tasks.some((task) => task.status === "completed" || task.status === "abandoned"),
 	);
-	const progressStart = lines.length;
 	lines.push(`Overall: ${closedAll}/${tasks.length} done, ${remainingTasks.length} open.`);
 	lines.push(
 		`Active phase ${currentIdx + 1}/${phases.length} "${current.name}" (${done}/${current.tasks.length})${
@@ -162,7 +173,8 @@ export function formatTodoSummaries(
 				: "."
 		}`,
 	);
-	const receipt = header + lines.slice(progressStart).join("\n") + "\nUse todo view for the full list.";
+	const rewind = workedAhead ? " (pointer rewound)" : "";
+	const receipt = `${receiptAsk}NOW: ${anchors.now}\nNEXT: ${anchors.next}\n${closedAll}/${tasks.length} DONE · PHASE ${currentIdx + 1}/${phases.length} "${current.name}" ${done}/${current.tasks.length}${rewind}`;
 	for (const phase of phases) {
 		lines.push(`  ${phase.name}:`);
 		for (const task of phase.tasks) {

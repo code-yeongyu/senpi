@@ -110,18 +110,11 @@ describe("todo correction wiring", () => {
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 	});
 
-	it("advertises explicit operation and exact-reference schema guidance without auto-correction", () => {
-		expect(schemaDescription(TODO_PARAMS_SCHEMA.properties.op)).toBe(
-			"Operation to perform. Required: always pass it explicitly.",
-		);
-		expect(schemaDescription(TODO_PARAMS_SCHEMA.properties.list)).toBe("Phased task list for init");
-		expect(schemaDescription(TODO_PARAMS_SCHEMA.properties.task)).toBe(
-			"Exact task text copied from the previous todo result",
-		);
-		expect(schemaDescription(TODO_PARAMS_SCHEMA.properties.phase)).toBe(
-			"Exact phase name copied from the previous todo result",
-		);
-		expect(schemaDescription(TODO_PARAMS_SCHEMA.properties.items)).toBe("Task texts to append");
+	it("advertises compact schema guidance with no required fields and no auto-correction wording", () => {
+		expect(TODO_PARAMS_SCHEMA.required).toBeUndefined();
+		expect(schemaDescription(TODO_PARAMS_SCHEMA.properties.list)).toBe("init: phases in order");
+		expect(schemaDescription(TODO_PARAMS_SCHEMA.properties.items)).toBe("init or append: task texts");
+		expect(schemaDescription(TODO_PARAMS_SCHEMA.properties.task)).toBe("task text(s); omit for the current task");
 		expect(JSON.stringify(TODO_PARAMS_SCHEMA).toLowerCase()).not.toContain("auto-correct");
 	});
 

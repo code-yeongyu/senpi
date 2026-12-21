@@ -34,10 +34,10 @@ describe("todo prompt guidance", () => {
 		expect(Value.Check(TODO_PARAMS_SCHEMA, parsed), "Example payload must satisfy TODO_PARAMS_SCHEMA").toBe(true);
 	});
 
-	it("the append Operations row marks phase as optional (phase?)", () => {
-		const appendRow = lines.find((line) => line.startsWith("| append |"));
-		expect(appendRow, "append row must exist in the Operations table").toBeDefined();
-		expect(appendRow ?? "", "append phase must be marked optional").toContain("phase?");
+	it("marks append phase as optional", () => {
+		const appendLine = lines.find((line) => line.includes('"op":"append"'));
+		expect(appendLine, "append call form must exist in TODO_TOOL_DESCRIPTION").toBeDefined();
+		expect(appendLine ?? "", "append phase must be marked optional").toContain('optional "phase"');
 	});
 
 	it("does not advertise auto-correction in the description", () => {

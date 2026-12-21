@@ -976,6 +976,6 @@ describe("todo extension", () => {
 		// Then the old pair is replaced by one named tool
 		expect(tool.name).toBe("todo");
 		expect(tool.parameters).toBe(TODO_PARAMS_SCHEMA);
-		expect(tool.description).toContain("auto-promotes");
+		expect(tool.description).toContain('{"op":"done"}');
 	});
 });

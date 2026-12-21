@@ -28,6 +28,7 @@ import { BASELINE_OPTIONS, BASELINE_SURFACES, WORKSTATION_FACTS } from "./prompt
 // and claim-audit sentences, so every hash is re-pinned to that rendering (the full/diet split is unchanged).
 // senpi#6681 named the `<device>/<session>` monitor target in the terminal prompt's rpc line;
 // every REQUEST_ROWS hash (both sources) is re-pinned; PRESET_ROWS are unchanged.
+// senpi#9355 updated Task_Management and the todo tool snippet/guidelines; REQUEST_ROWS re-pinned; PRESET_ROWS unchanged.
 
 vi.mock("../../src/core/dynamic-prompt/workstation.ts", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../../src/core/dynamic-prompt/workstation.ts")>();
@@ -236,40 +237,40 @@ const REQUEST_ROWS: ReadonlyArray<{
 		modelId: "claude-opus-5.5",
 		source: "037918157",
 		hashes: {
-			"eval-false": "150cfe8d75514091a171f6fd5221e27cf9f8828fca3a6e28d7b29c383545e3ef",
-			"eval-true": "86ece19a19dc63a41bb1d7d0d25a14bb8a9388d4be951c3c2a181478ae76a1e8",
-			"app-eval-true": "37d74301f88730513290103f34189eb193165e88962c09e0255ca8e3b76cbb36",
-			"search-eval-true": "1b5ea1ab4113eca0763035bd2ef48f40faadb9728a691c79e62d09a9122b8c75",
+			"eval-false": "9f7afe10e1acc5010f8c11ff5f6ada08590a54253a1b2b1e9fc934892b3dd428",
+			"eval-true": "a7914cfdb43230fa06ba22838318374dd2870a9a36615b31b3cbdfb5658a6b4b",
+			"app-eval-true": "61e037e0f0984e734be43f73a2d85bf948a29923c2c69f35ca18db28a3334525",
+			"search-eval-true": "573c3ab7203ece09395026ed9ec5cfec5a353619232ce7553c5c0f59526510b3",
 		},
 	},
 	{
 		modelId: "claude-fable-5.1",
 		source: "037918157",
 		hashes: {
-			"eval-false": "830592a53e04c62a340e3fabae0a1b34bc6a04bcf29ad3a5adf49fc4575b93e9",
-			"eval-true": "d19b75d54bbedeb66abde3350b5039faf9cb48a73b7304d47f8e8f4a5611ff20",
-			"app-eval-true": "9b15868cd25f25a0b7ee941ed30e08163541b929bb710d4cdb565d5b6769c52c",
-			"search-eval-true": "3a589c81ce81882be527435836f4705b6c02ccd5015876f24c5cf42875ca6986",
+			"eval-false": "55107d3a47cef3f2b2cbc0583677e6b912c8f0e7d686aec8ed13208db9299940",
+			"eval-true": "ba90c8e2f727c7b66e33188212a929163668c2efa82f52e1c2127314046be950",
+			"app-eval-true": "17eb6fb8ddef7e3b4aa0a2c2ca0efa7915e4115167488b09a64d432793628f58",
+			"search-eval-true": "946245c9185c5a894eb3805a230c02a499358a424ca652364f732221932aaa20",
 		},
 	},
 	{
 		modelId: "claude-opus-4-7",
 		source: "037918157",
 		hashes: {
-			"eval-false": "8c53958bddf0649b00639de55b3f9e153b87eef9d2ebb3158cededb08f22e102",
-			"eval-true": "8aeed299a2eeedfbef84452919f80fbdcf2fa8d387520a8463c0158dc00fce67",
-			"app-eval-true": "a7b82e66cb3b3eeb518ca55d15be833fee5aafff60890bf9e06a1260b2137523",
-			"search-eval-true": "2941805c201f9ad469772f9050b8cd9d4e553cd1374efb5e26523c45b1f1e5ca",
+			"eval-false": "1240fa1d4c199018c505132b819a7f2a696420e416e71e08bdeac6447a386f6d",
+			"eval-true": "c37f8b53482a6eb89487ce42cd84c9ed60cd4a3782943f0c2c94d63bf8a1282a",
+			"app-eval-true": "e61b69d1e9399a1a9906cbe91526c5ebd1dd7c69e1f2f6171784a0fb1f5b06e4",
+			"search-eval-true": "e2a5096db71ac0234d5ff846a3689a6c22bdc8648485d555f3a51c1a4ef5d474",
 		},
 	},
 	{
 		modelId: "glm-5.3",
 		source: "836fe1c75",
 		hashes: {
-			"eval-false": "432b8496bcd913d4716f01ce68d5c567f7cc68ccf2aa3e96bc1388e56633b23d",
-			"eval-true": "03c66acdcca22692a36a2d2eb8e0f3e6a3d3bbaf464d04404d892147134a7bd0",
-			"app-eval-true": "0186d93627b9038b38e211daa3c03b0ce18b9830aa848aad872d4387f8761953",
-			"search-eval-true": "af7cdf199c27703fa563c28423a0b0e16585cf4c40ecc3cda7d7c368df745c21",
+			"eval-false": "5f6a78385609978d6dcb14ef02af0e740d8b292cd114d7698b3753da05ddec8f",
+			"eval-true": "b5f946df1c73d98d56423931e1863cc4a01d5ba9ec7ea2cae317874712548b92",
+			"app-eval-true": "d5fce38d9349bbbe1ea438e771010f27183bcc0b990b6a2e2c1aa1df6d5a1c5e",
+			"search-eval-true": "bcc99fcc324f4e3b081cae737d9029a90f3d5daa4611ab260867988930809b0e",
 		},
 	},
 	{
@@ -277,23 +278,23 @@ const REQUEST_ROWS: ReadonlyArray<{
 		modelId: "gpt-6-sol",
 		source: "836fe1c75",
 		hashes: {
-			"eval-false": "ce2a615f164cbde294ba5da48c2fb81855a1d6973932e680b05201013ab638a8",
-			"eval-true": "8a6a862f23c52ca90b79e8df9681e89d38f766c213b8e3d9b8a0e4ab5e39af5d",
-			"app-eval-true": "7789161f90d0624596d3b1ba2b0f07ef9fbd8358f335e755e74872a53b3da16c",
-			"app-eval-false": "3aced12ed7ca25f13913dde136ccefca66b85ff841e09f2c25061f28a5602ef1",
-			"search-eval-true": "4c8ed200fdb8fb91dbd99cfedcceb415c10062159b5573abc3f36f696a909d12",
-			"nativebash-eval-false": "ce2a615f164cbde294ba5da48c2fb81855a1d6973932e680b05201013ab638a8",
-			"nativebash-eval-true": "8a6a862f23c52ca90b79e8df9681e89d38f766c213b8e3d9b8a0e4ab5e39af5d",
+			"eval-false": "9b1a0cdd296cc32608b6cbcfd1c3db8439d905ed36daeb92c657c7e835f221d4",
+			"eval-true": "13c93d9a4bf884680e3837697c0569cc09667bd1227b790b042c0dd7e8202036",
+			"app-eval-true": "f9e3080331b66b86ee7aa5a92b74130a96ec6c6306ebe10b1bb023b809d82298",
+			"app-eval-false": "2eeeb8826bc38abe7311d9aed0c44d730a818aed572a58d2e129f54518815320",
+			"search-eval-true": "2d5c9df92e9e37cb83f71cdbeb4bf14cd976042ec622b9d172f550aa911db6aa",
+			"nativebash-eval-false": "9b1a0cdd296cc32608b6cbcfd1c3db8439d905ed36daeb92c657c7e835f221d4",
+			"nativebash-eval-true": "13c93d9a4bf884680e3837697c0569cc09667bd1227b790b042c0dd7e8202036",
 		},
 	},
 	{
 		modelId: "test-default-model",
 		source: "836fe1c75",
 		hashes: {
-			"eval-false": "feb48678ca2d44bcf9ea5e7f140b3f5830e437974d2ca880364ccfdcf4040904",
-			"eval-true": "61eb53ff93fad4f4d4f8e0240e6dd41cb005c79e76ab201e2b7442a962148259",
-			"app-eval-true": "2343c7c6c8b52b2ad180638d78e2af4c1cd19ac5fad10c616d95b85f86a8a731",
-			"search-eval-true": "8ac1e2e3dc6efc6fa41a8ce5d9ddd90afe9dd1350fcfcecb4888629562df6e38",
+			"eval-false": "3a1b69c22060450716ccf7edecf2589e843b3f445c9e9992faee517d471481e1",
+			"eval-true": "aaf8ab8b80d10b92441f573757febad41eee768fba56c647e8917f0e9d52f856",
+			"app-eval-true": "5a1923b69fab137ac4915807f1da4b14d6633ab4d9065305cf51c0958590be78",
+			"search-eval-true": "96cc23d27f4a07f22fb859c2f121513bd61f0a4b996bf132e17a56f5ddf26a75",
 		},
 	},
 ];
