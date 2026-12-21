@@ -2715,9 +2715,7 @@
          "name": "bash",
          "arguments": {
           "command": "printf 'inside\\n' > out/inside.txt; { printf 'x' > .env; } 2>/dev/null; rc=$?; printf 'inside=%s denied-rc=%s\\n' \"$(cat out/inside.txt)\" \"$rc\""
-         },
-         "partialArgs": "{\"command\":\"printf 'inside\\\\n' > out/inside.txt; { printf 'x' > .env; } 2>/dev/null; rc=$?; printf 'inside=%s denied-rc=%s\\\\n' \\\"$(cat out/inside.txt)\\\" \\\"$rc\\\"\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",

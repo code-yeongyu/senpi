@@ -662,7 +662,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			);
 			stream.push({ type: "start", partial: output });
 
-			interface ToolCallScratch {
+			interface StreamingToolCallBlock extends ToolCall {
 				partialArgs?: string;
 				customInput?: {
 					property: string;
@@ -670,7 +670,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				};
 				streamIndex?: number;
 			}
-			type StreamingBlock = TextContent | ThinkingContent | ToolCall;
+			type StreamingBlock = TextContent | ThinkingContent | StreamingToolCallBlock;
 			type StreamingToolCallDelta = {
 				index?: number;
 				id?: string;
@@ -687,30 +687,23 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			let hasFinishReason = false;
 			const deferredTextDeltas: string[] = [];
 			const deferredThinkingDeltas: string[] = [];
-			const deferredToolCallDeltas = new Map<ToolCall, string[]>();
-			const toolCallBlocksByIndex = new Map<number, ToolCall>();
-			const toolCallBlocksById = new Map<string, ToolCall>();
-			// Parse state lives beside the blocks, never on them: every event carries the live `output`, so a field on
-			// a block reaches whatever serializes that event, at whatever moment it runs (senpi#9324).
-			const toolCallScratch = new Map<ToolCall, ToolCallScratch>();
-			const scratchOf = (block: ToolCall): ToolCallScratch => {
-				let scratch = toolCallScratch.get(block);
-				if (!scratch) {
-					scratch = {};
-					toolCallScratch.set(block, scratch);
-				}
-				return scratch;
-			};
+			const deferredToolCallDeltas = new Map<StreamingToolCallBlock, string[]>();
+			const toolCallBlocksByIndex = new Map<number, StreamingToolCallBlock>();
+			const toolCallBlocksById = new Map<string, StreamingToolCallBlock>();
 			const blocks = output.content as StreamingBlock[];
 			const getContentIndex = (block: StreamingBlock) => blocks.indexOf(block);
-			const getCustomToolCallInput = (block: ToolCall): string => {
-				const property = scratchOf(block).customInput?.property;
+			const getCustomToolCallInput = (block: StreamingToolCallBlock): string => {
+				const property = block.customInput?.property;
 				if (property === undefined) return "";
 				const value = block.arguments[property];
 				return typeof value === "string" ? value : "";
 			};
-			const appendCustomToolCallInput = (block: ToolCall, nextInput: string, close: boolean): string | undefined => {
-				const customInput = scratchOf(block).customInput;
+			const appendCustomToolCallInput = (
+				block: StreamingToolCallBlock,
+				nextInput: string,
+				close: boolean,
+			): string | undefined => {
+				const customInput = block.customInput;
 				if (!customInput) return undefined;
 				const delta = appendGrammarToolInputJsonDelta(
 					customInput.jsonBuffer,
@@ -742,8 +735,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						partial: output,
 					});
 				} else if (block.type === "toolCall") {
-					const scratch = scratchOf(block);
-					if (scratch.customInput) {
+					if (block.customInput) {
 						const delta = appendCustomToolCallInput(block, getCustomToolCallInput(block), true);
 						if (delta !== undefined) {
 							stream.push({
@@ -754,9 +746,13 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 							});
 						}
 					} else {
-						block.arguments = parseStreamingJson(scratch.partialArgs);
+						block.arguments = parseStreamingJson(block.partialArgs);
 					}
-					toolCallScratch.delete(block);
+					// Finalize in-place and strip the scratch buffers so replay only
+					// carries parsed arguments.
+					delete block.partialArgs;
+					delete block.customInput;
+					delete block.streamIndex;
 					stream.push({
 						type: "toolcall_end",
 						contentIndex,
@@ -831,14 +827,12 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						id: toolCall.id || "",
 						name,
 						arguments: hasCustomInput ? { [customInputProperty]: "" } : {},
-					};
-					toolCallScratch.set(block, {
 						partialArgs: hasCustomInput ? undefined : "",
 						customInput: hasCustomInput
 							? { property: customInputProperty, jsonBuffer: { input: "", started: false, closed: false } }
 							: undefined,
 						streamIndex,
-					});
+					};
 					if (streamIndex !== undefined) {
 						toolCallBlocksByIndex.set(streamIndex, block);
 					}
@@ -855,9 +849,8 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						});
 					}
 				}
-				const scratch = scratchOf(block);
-				if (streamIndex !== undefined && scratch.streamIndex === undefined) {
-					scratch.streamIndex = streamIndex;
+				if (streamIndex !== undefined && block.streamIndex === undefined) {
+					block.streamIndex = streamIndex;
 					toolCallBlocksByIndex.set(streamIndex, block);
 				}
 				if (toolCall.id) {
@@ -866,14 +859,14 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				if (!block.name && name) {
 					block.name = name;
 				}
-				if (toolCall.custom && !toolCall.function && !scratch.customInput) {
+				if (toolCall.custom && !toolCall.function && !block.customInput) {
 					const customInputProperty = grammarToolInputProperties.get(block.name) ?? "input";
 					block.arguments = { [customInputProperty]: "" };
-					scratch.customInput = {
+					block.customInput = {
 						property: customInputProperty,
 						jsonBuffer: { input: "", started: false, closed: false },
 					};
-					scratch.partialArgs = undefined;
+					delete block.partialArgs;
 				}
 				return block;
 			};
@@ -1020,9 +1013,8 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 							let delta = "";
 							if (toolCall.function?.arguments) {
 								delta = toolCall.function.arguments;
-								const scratch = scratchOf(block);
-								scratch.partialArgs = (scratch.partialArgs ?? "") + toolCall.function.arguments;
-								block.arguments = parseStreamingJson(scratch.partialArgs);
+								block.partialArgs = (block.partialArgs ?? "") + toolCall.function.arguments;
+								block.arguments = parseStreamingJson(block.partialArgs);
 							} else if (toolCall.custom?.input) {
 								const nextInput = getCustomToolCallInput(block) + toolCall.custom.input;
 								delta = appendCustomToolCallInput(block, nextInput, false) ?? "";
@@ -1085,6 +1077,10 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					applyStreamedReasoningDetails(block);
 				}
 				delete (block as { index?: number }).index;
+				// Streaming scratch buffers are only used during parsing; never persist them.
+				delete (block as { partialArgs?: string }).partialArgs;
+				delete (block as { customInput?: unknown }).customInput;
+				delete (block as { streamIndex?: number }).streamIndex;
 			}
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			const providerDiagnostic = output.stopReason === "error" ? readProviderDiagnostic(error) : undefined;
