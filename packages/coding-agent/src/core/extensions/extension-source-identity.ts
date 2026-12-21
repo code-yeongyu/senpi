@@ -6,6 +6,7 @@
  */
 import { createHash } from "node:crypto";
 import { readFileSync, statfsSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 /** A timestamp younger than this may still be followed by a same-tick write that leaves it unchanged. */
 const RACY_TIMESTAMP_MS = 2_000;
@@ -16,6 +17,68 @@ export type SourceIdentity = { readonly key: string; readonly stable: boolean };
 const verifiedSources = new Map<string, string>();
 /** device -> whether its stat attributes reflect every write (false on NFS, FUSE and unknown mounts, senpi#6261). */
 const trustAttributesByDevice = new Map<bigint, boolean>();
+/** directory -> whether it lies inside a finalized immutable runtime snapshot (senpi#9215). */
+const finalizedSnapshotDir = new Map<string, boolean>();
+
+const SNAPSHOT_MARKER_FILE = "runtime-snapshot.json";
+const SNAPSHOT_STAGING_PREFIX = ".tmp-";
+
+function hasValidSnapshotMarker(directory: string): boolean {
+	let raw: string;
+	try {
+		raw = readFileSync(join(directory, SNAPSHOT_MARKER_FILE), "utf8");
+	} catch {
+		// no-excuse-ok: catch - missing or unreadable marker means not a finalized snapshot root.
+		return false;
+	}
+	try {
+		const parsed: unknown = JSON.parse(raw);
+		return (
+			typeof parsed === "object" &&
+			parsed !== null &&
+			typeof Reflect.get(parsed, "buildId") === "string" &&
+			typeof Reflect.get(parsed, "installPackageDir") === "string"
+		);
+	} catch {
+		// no-excuse-ok: catch - malformed marker is never trusted as a finalized snapshot.
+		return false;
+	}
+}
+
+/**
+ * Whether `file` lives inside a finalized immutable runtime snapshot. Snapshots are built in a
+ * `.tmp-*` staging tree and atomically renamed into place once complete (runtime-snapshot/layout.ts),
+ * so their files cannot receive a same-tick in-place edit after the marker is published.
+ */
+export function isInFinalizedRuntimeSnapshot(file: string): boolean {
+	const visited: string[] = [];
+	let current = dirname(file);
+	let result = false;
+	for (;;) {
+		const cached = finalizedSnapshotDir.get(current);
+		if (cached !== undefined) {
+			result = cached;
+			break;
+		}
+		visited.push(current);
+		if (basename(current).startsWith(SNAPSHOT_STAGING_PREFIX)) {
+			result = false;
+			break;
+		}
+		if (hasValidSnapshotMarker(current)) {
+			result = true;
+			break;
+		}
+		const parent = dirname(current);
+		if (parent === current) {
+			result = false;
+			break;
+		}
+		current = parent;
+	}
+	for (const dir of visited) finalizedSnapshotDir.set(dir, result);
+	return result;
+}
 
 /**
  * Linux superblock magic numbers of local filesystems, whose stat attributes change with every write: ext2/3/4, xfs,
@@ -62,7 +125,9 @@ export function sourceIdentityOf(file: string): SourceIdentity | undefined {
 		const newest = Number((stats.mtimeNs > stats.ctimeNs ? stats.mtimeNs : stats.ctimeNs) / 1_000_000n);
 		return {
 			key: `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`,
-			stable: Date.now() - newest > RACY_TIMESTAMP_MS && canRememberIdentity(file, stats.dev),
+			stable:
+				(Date.now() - newest > RACY_TIMESTAMP_MS || isInFinalizedRuntimeSnapshot(file)) &&
+				canRememberIdentity(file, stats.dev),
 		};
 	} catch {
 		return undefined;
@@ -94,4 +159,5 @@ export function sourceUnchanged(file: string, fingerprint: string): boolean {
 export function forgetVerifiedSources(): void {
 	verifiedSources.clear();
 	trustAttributesByDevice.clear();
+	finalizedSnapshotDir.clear();
 }

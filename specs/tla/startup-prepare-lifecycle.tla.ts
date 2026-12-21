@@ -1,9 +1,13 @@
-// Startup runtime-snapshot child-prepare and compile-cache flush lifecycle (#9215).
-// Models the boundary across cli.ts, runtime-snapshot/prepare-child.ts, compile-cache.ts, and main.ts:
-// Node warms cold compile caches in a prepare child; Bun skips serialized child preparation,
-// loads in-process, and flushes the cold compile cache before starting the mode so no flush shifts to exit.
+// Startup runtime-snapshot child-prepare, compile-cache flush, and extension source-identity lifecycle (#9215).
+// Models the boundary across cli.ts, runtime-snapshot/prepare-child.ts, compile-cache.ts, main.ts, and
+// core/extensions/extension-source-identity.ts:
+// - Node warms cold compile caches in a prepare child; Bun skips serialized child preparation, loads in-process,
+//   and flushes the cold compile cache before starting the mode so no flush shifts to exit.
+// - Freshly materialized files inside a finalized runtime snapshot settle immediately for stat-identity caching,
+//   while fresh user-edited and .tmp-* staging files stay unstable during RACY_TIMESTAMP_MS.
 type Runtime = "node" | "bun";
 type SnapshotState = "cold" | "warm";
+type ExtSourceKind = "user" | "staging" | "finalized-snapshot";
 type Phase = "config" | "snapshot" | "prepared" | "running" | "exited";
 
 let phase: Phase = "config";
@@ -12,11 +16,14 @@ let snapshotState: SnapshotState = "cold";
 let cacheEnabled = false;
 let alreadyPrepareChild = false;
 let hasDescriptorOrInspector = false;
+let extSourceKind: ExtSourceKind = "user";
+let extFresh = true;
 
 let spawnedPrepareChild = false;
 let coldCacheDirty = false;
 let flushedBeforeMode = false;
 let flushedAtExit = false;
+let extIdentityStable = false;
 
 export function chooseRuntime(next: Runtime) {
 	if (phase !== "config") return;
@@ -43,6 +50,16 @@ export function chooseDescriptorOrInspector(next: boolean) {
 	hasDescriptorOrInspector = next;
 }
 
+export function chooseExtSource(next: ExtSourceKind) {
+	if (phase !== "config") return;
+	extSourceKind = next;
+}
+
+export function chooseExtFresh(next: boolean) {
+	if (phase !== "config") return;
+	extFresh = next;
+}
+
 export function enterSnapshot() {
 	if (phase !== "config") return;
 	phase = "snapshot";
@@ -63,6 +80,7 @@ export function runPrepareStep() {
 
 export function startMode() {
 	if (phase !== "prepared") return;
+	extIdentityStable = !extFresh || extSourceKind === "finalized-snapshot";
 	if (runtime === "bun" && cacheEnabled && coldCacheDirty) {
 		flushedBeforeMode = true;
 		coldCacheDirty = false;
@@ -106,3 +124,14 @@ export const bunColdFlushesBeforeMode = () =>
 export const noFlushShiftedToExit = () => !flushedAtExit;
 
 export const nodeNeverFlushesInMain = () => runtime !== "node" || !flushedBeforeMode;
+
+export const userAndStagingFreshNeverStable = () =>
+	(phase !== "running" && phase !== "exited") ||
+	!extFresh ||
+	extSourceKind === "finalized-snapshot" ||
+	!extIdentityStable;
+
+export const finalizedSnapshotAlwaysStable = () =>
+	(phase !== "running" && phase !== "exited") ||
+	extSourceKind !== "finalized-snapshot" ||
+	extIdentityStable;

@@ -121,4 +121,42 @@ describe("runtime compile-cache child-prepare and startup-flush policy (#9215)",
 		});
 		expect(() => flushStartupCompileCache({ bun: "1.5.0" })).not.toThrow();
 	});
+
+	test("reclaims cold flush memory via Bun.gc(true)+shrink() only when RSS grows past the threshold (#9215)", () => {
+		const originalBun: unknown = Reflect.get(globalThis, "Bun");
+		const hasNativeBun = typeof originalBun === "object" && originalBun !== null;
+		const gc = hasNativeBun
+			? vi.spyOn(originalBun as { gc: () => void }, "gc").mockImplementation(() => {})
+			: vi.fn();
+		const shrink = hasNativeBun
+			? vi.spyOn(originalBun as { shrink: () => void }, "shrink").mockImplementation(() => {})
+			: vi.fn();
+		let rssValue = 100 * 1024 * 1024;
+		const rssSpy = vi.spyOn(process.memoryUsage, "rss").mockImplementation(() => rssValue);
+		if (!hasNativeBun) Reflect.set(globalThis, "Bun", { gc, shrink });
+		try {
+			// Warm flush: RSS unchanged -> no GC/shrink cost.
+			flushCompileCache.mockImplementationOnce(() => {});
+			flushStartupCompileCache({ bun: "1.5.0" });
+			expect(gc).not.toHaveBeenCalled();
+			expect(shrink).not.toHaveBeenCalled();
+
+			// Cold flush: RSS grows by 10 MiB (> 4 MiB threshold) -> gc(true) + shrink() runs once.
+			flushCompileCache.mockImplementationOnce(() => {
+				rssValue += 10 * 1024 * 1024;
+			});
+			flushStartupCompileCache({ bun: "1.5.0" });
+			expect(gc).toHaveBeenCalledOnce();
+			expect(gc).toHaveBeenCalledWith(true);
+			expect(shrink).toHaveBeenCalledOnce();
+		} finally {
+			rssSpy.mockRestore();
+			if (hasNativeBun) {
+				gc.mockRestore();
+				shrink.mockRestore();
+			} else {
+				Reflect.deleteProperty(globalThis, "Bun");
+			}
+		}
+	});
 });
