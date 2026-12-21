@@ -1,5 +1,23 @@
 # changes
 
+## 2026-12-20 - Extract Windows Bash selection (senpi#9098)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts` delegates its Windows branch to `packages/coding-agent/src/utils/windows-bash-shell.ts`. Callback wrappers keep both synchronous calls visible to the session-path audit.
+
+### Why
+
+- Keep explicit overrides, Git Bash precedence and WSL arguments unchanged while isolating Windows selection.
+
+### Why an extension could not handle it
+
+- Configuration commands use this resolver before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: Windows branch of getShellConfig.
+
 ## 2026-12-19 - Clear the extra CA path in empty-generation Bun shims (senpi#9036)
 
 ### What changed

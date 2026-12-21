@@ -145,6 +145,7 @@ import {
 	estimateContextTokens,
 	estimateProjectedContextTokens,
 	estimateTokens,
+	estimateTokensWithMetrics,
 	generateBranchSummary,
 	prepareCompaction,
 	type RequestPrefix,
@@ -508,7 +509,7 @@ import {
 	sessionEntryToContextMessages,
 } from "./session-manager.ts";
 import { findSessionBrief } from "./session-brief.ts";
-import { PAGE_ID_MARK } from "./session-resident-store.ts";
+import { PAGE_ID_MARK, RESIDENT_STRING_PREFIX } from "./session-resident-store.ts";
 import { measureStrings } from "./session-resident-store-size.ts";
 import { SessionThinkingMemory, type ThinkingLevelSource } from "./session-thinking-memory.ts";
 import { restoreMovedState } from "./session-move/extension-state.ts";
@@ -1692,6 +1693,11 @@ export class AgentSession {
 	 * them, without persisting them again.
 	 */
 	private readonly _messageEndsPersistedAtExit = new WeakSet<AgentMessage>();
+	/**
+	 * Custom messages whose message_end persistence was promoted synchronously
+	 * to preserve order before a later ticketed delivery is consumed.
+	 */
+	private readonly _messageEndsPersistedSynchronously = new WeakSet<AgentMessage>();
 	/** Settles once the queued message_end processing (persistence included) of that exact message has run. */
 	private readonly _messageEndPersistence = new WeakMap<AgentMessage, Promise<void>>();
 	private _isAgentRunActive = false;
@@ -3604,7 +3610,7 @@ export class AgentSession {
 		if (event.type === "compaction_start") {
 			const previousAttempt = this._activeCompactionLogAttempt;
 			if (previousAttempt) {
-				const tokensAfter = this._estimateCompactionLogTokens("persisted");
+				const afterEst = this._estimateCompactionLogTokensWithMeta("persisted");
 				this._sessionLogger.info("compaction_decision", {
 					attemptId: previousAttempt.id,
 					reason: previousAttempt.reason,
@@ -3616,14 +3622,16 @@ export class AgentSession {
 					aborted: true,
 					willRetry: false,
 					tokensBefore: previousAttempt.tokensBefore,
-					tokensAfter,
+					tokensAfter: afterEst.tokens,
+					...(afterEst.fallback ? { tokensFallback: afterEst.fallback } : {}),
 				});
 				this._supersededCompactionLogAttemptIds.add(previousAttempt.id);
 			}
+			const beforeEst = this._estimateCompactionLogTokensWithMeta("persisted");
 			const attempt = {
 				id: event.requestId ?? randomUUID(),
 				reason: event.reason,
-				tokensBefore: this._estimateCompactionLogTokens("persisted"),
+				tokensBefore: beforeEst.tokens,
 			};
 			this._activeCompactionLogAttempt = attempt;
 			this._sessionLogger.info("compaction_start", {
@@ -3632,6 +3640,7 @@ export class AgentSession {
 				mode: event.reason === "manual" ? "manual" : "auto",
 				action: "compact",
 				tokensBefore: attempt.tokensBefore,
+				...(beforeEst.fallback ? { tokensFallback: beforeEst.fallback } : {}),
 			});
 			return;
 		}
@@ -3654,7 +3663,7 @@ export class AgentSession {
 							: event.errorMessage
 								? "failed"
 								: "skipped";
-			const tokensAfter = this._estimateCompactionLogTokens(accepted ? "active" : "persisted");
+			const afterEst = this._estimateCompactionLogTokensWithMeta(accepted ? "active" : "persisted");
 			this._sessionLogger.info("compaction_decision", {
 				attemptId: attempt?.id ?? event.requestId,
 				reason: event.reason,
@@ -3667,8 +3676,9 @@ export class AgentSession {
 				willRetry: event.willRetry,
 				rejectionCause: event.rejectionCause,
 				error: event.errorMessage,
-				tokensBefore: attempt?.tokensBefore ?? tokensAfter,
-				tokensAfter,
+				tokensBefore: attempt?.tokensBefore ?? afterEst.tokens,
+				tokensAfter: afterEst.tokens,
+				...(afterEst.fallback ? { tokensFallback: afterEst.fallback } : {}),
 			});
 			if (attempt) this._activeCompactionLogAttempt = undefined;
 			return;
@@ -3691,13 +3701,102 @@ export class AgentSession {
 	}
 
 	private _estimateCompactionLogTokens(source: "active" | "persisted"): number | undefined {
+		return this._estimateCompactionLogTokensWithMeta(source).tokens;
+	}
+
+	private _estimateCompactionLogTokensWithMeta(
+		source: "active" | "persisted",
+	): { tokens: number | undefined; fallback?: "active" } {
 		try {
-			const messages =
-				source === "active" ? this._runtimeMessages() : this._persistedContextMessages();
-			return estimateMessagesTokens(filterContextExcludedMessages(messages));
+			const store = this.sessionManager.getResidentStore();
+			const metrics = (text: string) => store.stringMetrics(text);
+			let messages: AgentMessage[];
+			let fallback: "active" | undefined;
+			if (source === "active") {
+				messages = this.agent.state.messages;
+			} else {
+				const projected = this._persistedContextEstimateMessages();
+				messages = projected.messages;
+				if (projected.fallbackToActive) fallback = "active";
+			}
+			let total = 0;
+			for (const message of filterContextExcludedMessages(messages)) {
+				total += estimateTokensWithMetrics(message, metrics);
+			}
+			return fallback ? { tokens: total, fallback } : { tokens: total };
 		} catch {
-			return undefined;
+			return { tokens: undefined };
 		}
+	}
+
+	/**
+	 * The persisted context for a diagnostic token estimate (senpi#9337): the same branch projection
+	 * `_persistedContextInMemory()` answers with, but a loaded entry's paged body is taken from the runtime copy
+	 * instead of `materializeString()`. Resident tokens keep their precomputed metrics (senpi#9309), so no spilled
+	 * blob is read back from disk and no runtime message is hydrated in place.
+	 */
+	private _persistedContextEstimateMessages(): { messages: AgentMessage[]; fallbackToActive: boolean } {
+		const holdsPageToken = (value: unknown, seen: WeakSet<object>): boolean => {
+			if (typeof value === "string") {
+				return (
+					value.startsWith(RESIDENT_STRING_PREFIX) &&
+					value.slice(RESIDENT_STRING_PREFIX.length).startsWith(PAGE_ID_MARK)
+				);
+			}
+			if (typeof value !== "object" || value === null || seen.has(value)) return false;
+			seen.add(value);
+			if (Array.isArray(value)) {
+				for (const item of value) if (holdsPageToken(item, seen)) return true;
+				return false;
+			}
+			for (const item of Object.values(value)) if (holdsPageToken(item, seen)) return true;
+			return false;
+		};
+		const branch = this.sessionManager.getBranchStructure();
+		const projected = buildSessionContext(branch, this.sessionManager.getLeafId()).messages;
+		const pageTokens = new Map<AgentMessage, { readonly entryId: string | undefined; readonly position: number }>();
+		const entryMessageCounts = new Map<string, number>();
+		const pagedEntryIds = new Set<string>();
+		for (const message of projected) {
+			const entryId = getSessionContextEntryId(message);
+			const position = entryId === undefined ? 0 : (entryMessageCounts.get(entryId) ?? 0);
+			if (entryId !== undefined) entryMessageCounts.set(entryId, position + 1);
+			if (!holdsPageToken(message, new WeakSet())) continue;
+			pageTokens.set(message, { entryId, position });
+			if (entryId !== undefined) pagedEntryIds.add(entryId);
+		}
+		if (pageTokens.size === 0) return { messages: projected, fallbackToActive: false };
+		const neededEntryCounts = new Map<string, number>();
+		for (const entryId of pagedEntryIds) {
+			const count = entryMessageCounts.get(entryId);
+			if (count !== undefined) neededEntryCounts.set(entryId, count);
+		}
+		const runtimeByEntry = new Map<string, AgentMessage[]>();
+		let remaining = neededEntryCounts.size;
+		const runtimeMessages = this.agent.state.messages;
+		for (let index = runtimeMessages.length - 1; index >= 0 && remaining > 0; index--) {
+			const message = runtimeMessages[index];
+			const entryId = getSessionContextEntryId(message);
+			const needed = entryId === undefined ? undefined : neededEntryCounts.get(entryId);
+			if (entryId === undefined || needed === undefined) continue;
+			const collected = runtimeByEntry.get(entryId) ?? [];
+			if (collected.length >= needed) continue;
+			collected.push(message);
+			runtimeByEntry.set(entryId, collected);
+			if (collected.length === needed) remaining--;
+		}
+		for (const messages of runtimeByEntry.values()) messages.reverse();
+		let missing = false;
+		const messages = projected.map((message) => {
+			const paged = pageTokens.get(message);
+			if (paged === undefined) return message;
+			const runtime = paged.entryId === undefined ? undefined : runtimeByEntry.get(paged.entryId)?.[paged.position];
+			if (runtime === undefined || runtime.role !== message.role) missing = true;
+			return runtime ?? message;
+		});
+		return missing
+			? { messages: this.agent.state.messages.filter((message) => !this._messageEndsAwaitingPersistence.has(message)), fallbackToActive: true }
+			: { messages, fallbackToActive: false };
 	}
 
 	private _createToolContext(signal: AbortSignal | undefined) {
@@ -4027,8 +4126,10 @@ export class AgentSession {
 	 * Called when a run settles idle and after a resumed session's first render, which builds the
 	 * views without any run settling afterwards.
 	 */
-	releaseSettledSessionMemory(): void {
+	releaseSettledSessionMemory(options?: { readonly aggressive?: boolean }): void {
 		if (this._isAgentRunActive || this._sessionWorkBarrier.hasActiveWork) return;
+		// Clear usage cache so a previously captured message array cannot pin released strings (senpi#9309).
+		this._contextUsageCache = undefined;
 		// A trimmed mirror bounds memory to the kept tail; a full-history view held across idle
 		// would pin every entry of the file again, so it goes at idle like the views below.
 		if (this.sessionManager.holdsMaterializedHistory()) this.sessionManager.dropMaterializedCaches();
@@ -4037,9 +4138,6 @@ export class AgentSession {
 		// back hold the only resident copies, so they go at idle like spilled ones.
 		if ((stats.pagedCount ?? 0) > 0) this.sessionManager.dropMaterializedCaches();
 		const store = this.sessionManager.getResidentStore();
-		// With a blob backing the strings a release tokenizes can leave memory: the store spills exactly those, off the
-		// session path, while every other resident string stays under its budget. Without one a tokenized string would
-		// only move into the store, so the runtime messages are tokenized only once it evicted, as before.
 		const blobBacked = store.resolvedBlobsDir() !== undefined;
 		if (!blobBacked && (stats.evictedCount ?? 0) === 0) return;
 		const tokenIds = new Set<string>();
@@ -4047,8 +4145,10 @@ export class AgentSession {
 			(value, minLength) => store.externalizeCopy(value, minLength, tokenIds),
 			blobBacked,
 		);
-		if (blobBacked) void store.spillResidentAsync(tokenIds);
-		if (!tokenized && (stats.evictedCount ?? 0) === 0) return;
+		// Cap idle resident store at 1 MiB (down 64x from 64 MiB while preserving small #2561 resident entries),
+		// and spill to 0 under explicit host memory pressure (senpi#9309, senpi#7966).
+		if (blobBacked) void store.spillAllResidentAsync(options?.aggressive ? 0 : 1024 * 1024);
+		if (!tokenized && (stats.evictedCount ?? 0) === 0 && stats.blobCount === 0) return;
 		this.sessionManager.dropMaterializedCaches();
 		// The next read re-materializes through _runtimeMessages(), and the next turn through the hooks above.
 		if (tokenized) this._runtimeMessagesTokenized = true;
@@ -4068,14 +4168,19 @@ export class AgentSession {
 		for (const [index, message] of messages.entries()) {
 			// Its entry is still to be written from these strings.
 			if (this._messageEndsAwaitingPersistence.has(message)) continue;
+			// Custom views hold a reference to the message object itself, so clone the message copy-on-write (senpi#9309).
+			const cloneOnWrite = message.role === "custom";
+			let target: AgentMessage = message;
 			for (const [key, release] of messageReleases(copy, message, index < residentFrom)) {
 				const current: unknown = Reflect.get(message, key);
 				const next = release(current);
 				if (next === current) continue;
 				this.sessionManager.adoptReleasedValue(message, key, current, next, release);
-				Reflect.set(message, key, next);
+				if (cloneOnWrite && target === message) target = { ...message };
+				Reflect.set(target, key, next);
 				released = true;
 			}
+			if (target !== message) messages[index] = target;
 		}
 		return released;
 	}
@@ -4265,6 +4370,18 @@ export class AgentSession {
 			this._lifecycleBinding.controller.observeActivity(event);
 			if (event.type === "message_start") {
 				try {
+					// Ticketed deliveries must not overtake an earlier hidden/custom
+					// message whose message_end is still queued on _agentEventQueue.
+					// Persist that prefix now, before consuming the ticket's durable
+					// custody record, so replay keeps the provider-visible order.
+					const ticket = event.message.role === "custom" ? messageTicket(event.message) : undefined;
+					if (
+						ticket !== undefined &&
+						this.workObligations.active.some(
+							(record) => record.ticketId === ticket && record.state !== "consumed",
+						)
+					)
+						this.persistPendingMessageEnds("ticket");
 					const entryId = this._lifecycleBinding.consume(event.message);
 					if (entryId) this._emitEntryAppended(entryId);
 				} catch (error) {
@@ -4783,7 +4900,11 @@ export class AgentSession {
 		if (event.type === "message_end") {
 			this._observeEngineTurnMessage(event.message);
 			// A quit that outlived its budget already persisted it (persistPendingMessageEnds).
-			if (!this._messageEndsPersistedAtExit.has(event.message)) this._persistMessageEnd(event, consumedEntry);
+			if (
+				!this._messageEndsPersistedAtExit.has(event.message) &&
+				!this._messageEndsPersistedSynchronously.has(event.message)
+			)
+				this._persistMessageEnd(event, consumedEntry);
 
 			// Track assistant message for auto-compaction (checked on agent_end)
 			if (event.message.role === "assistant") {
@@ -5638,16 +5759,18 @@ export class AgentSession {
 	}
 
 	/**
-	 * @internal For a quit that exits the process after its abort outlived the quit budget (senpi#3711): an extension
-	 * still holds an event queued ahead of these message ends, so their queued processing would persist them only after
-	 * the session manager closed, if ever. Persists them now, in emission order, through that same persistence, each after
-	 * the bridge-call observation its processing runs first (the held event and those queued up to it); the queued
-	 * processing still delivers each one without observing or persisting it again.
+	 * @internal For a quit that exits the process after its abort outlived the quit budget (senpi#3711), or for a
+	 * ticketed delivery's synchronous custody boundary: an extension still holds an event queued ahead of these message
+	 * ends, so their queued processing would persist them only after the session manager closed, if ever. Persists them
+	 * now, in emission order, through that same persistence, each after the bridge-call observation its processing runs
+	 * first (the held event and those queued up to it); the queued processing still delivers each one without observing
+	 * or persisting it again. The ticket path uses this same emission-order flush for every message role.
 	 */
-	persistPendingMessageEnds(): void {
+	persistPendingMessageEnds(mode: "exit" | "ticket" = "exit"): void {
 		for (const [message, event] of this._messageEndsAwaitingPersistence) {
 			this._messageEndsAwaitingPersistence.delete(message);
-			this._messageEndsPersistedAtExit.add(message);
+			if (mode === "exit") this._messageEndsPersistedAtExit.add(message);
+			else this._messageEndsPersistedSynchronously.add(message);
 			this._observeBridgedCallsThrough(event);
 			this._persistMessageEnd(event, this._lifecycleEntryOf(message));
 		}
@@ -5671,6 +5794,7 @@ export class AgentSession {
 	 */
 	dispose(): void {
 		this._disposed = true;
+		this._contextUsageCache = undefined;
 		this._unregisterProjectTrust();
 		releaseDecisionPreset(this.sessionManager);
 		this._unsubscribeSecurityNotices?.();
@@ -7721,6 +7845,9 @@ export class AgentSession {
 		} finally {
 			// Resolved before the run starts below, so a joiner enqueues into this turn.
 			releaseStart(messages !== undefined);
+			if (messages === undefined && !this._isAgentRunActive && !this._sessionWorkBarrier.hasActiveWork) {
+				this.releaseSettledSessionMemory();
+			}
 		}
 
 		if (!messages) {
@@ -8927,6 +9054,9 @@ export class AgentSession {
 		} finally {
 			deferredTurnClaim?.resolve("finished-without-start");
 			finishSessionWork?.();
+			if (!this._isAgentRunActive && !this._sessionWorkBarrier.hasActiveWork) {
+				this.releaseSettledSessionMemory();
+			}
 			// A release no turn admitted gives the holds back; an admitted one settles here or when its run settles.
 			if (releasedByPeer)
 				this._settleInputRelease()?.catch((error: unknown) => {
@@ -10770,6 +10900,17 @@ export class AgentSession {
 		await this._getIdleWaitPromise();
 	}
 
+	/** Resolves once in-flight session work (compaction, admission barriers, continuations) settles (senpi#3931). */
+	async waitForSessionWork(): Promise<void> {
+		await this._waitForSettledSessionWork();
+		while (this._promptStartPending || this._sessionStartDispatching) {
+			await new Promise<void>((resolve) => {
+				this._admissionIdleWaiters.push(resolve);
+			});
+			await this._waitForSettledSessionWork();
+		}
+	}
+
 	// =========================================================================
 	// Model Management
 	// =========================================================================
@@ -12376,6 +12517,13 @@ export class AgentSession {
 			}
 			const message = error instanceof Error ? error.message : String(error);
 			const aborted = isCompactionExecutionAborted(error);
+			// Clear isCompacting before emitting compaction_end so listeners retrying immediately are not refused (senpi#3931).
+			if (
+				this._compactionAbortController === admission.controller &&
+				this._compactionLifecycle.state.status !== "running"
+			) {
+				this._compactionAbortController = undefined;
+			}
 			const errorMessage = aborted
 				? undefined
 				: formatCompactionFailure("compaction", message, { model: this._compactionFailureModel() });
@@ -12399,6 +12547,7 @@ export class AgentSession {
 		} finally {
 			this._releaseCompactionClaim(admission, outcome);
 			if (outcome === "completed") this._resumeQueuedMessagesAfterCompaction();
+			else if (!this._isAgentRunActive && !this._sessionWorkBarrier.hasActiveWork) this.releaseSettledSessionMemory();
 		}
 	}
 
@@ -12707,30 +12856,55 @@ export class AgentSession {
 					// (lifecycle record, preparation, branch) still tracks the session
 					// model. Falls back to the session model when the override is unset
 					// or cannot be resolved.
-					const {
-						model: requestModel,
-						apiKey,
-						headers,
-						extraBody,
-						env,
-						thinkingLevel,
-					} = await this._getCompactionRequestAuth(
+					const candidates = [
 						compactionModel,
-						signal,
-						this._summarizationRetryCallbacks({ source: "compaction", reason: request.reason }),
-					);
-					compactionResult = await this._runDefaultCompaction(
-						preparation,
-						requestModel,
-						apiKey,
-						headers,
-						extraBody,
-						request.customInstructions,
-						signal,
-						env,
-						request.reason,
-						thinkingLevel,
-					);
+						...this._retryFallback.compactionFallbackCandidates(compactionModel, this.thinkingLevel),
+					];
+					for (let index = 0; index < candidates.length; index++) {
+						const candidate = candidates[index];
+						if (signal.aborted) throw new CompactionCancelledError();
+						try {
+							const {
+								model: requestModel,
+								apiKey,
+								headers,
+								extraBody,
+								env,
+								thinkingLevel,
+							} = await this._getCompactionRequestAuth(
+								candidate,
+								signal,
+								this._summarizationRetryCallbacks({ source: "compaction", reason: request.reason }),
+							);
+							compactionResult = await this._runDefaultCompaction(
+								preparation,
+								requestModel,
+								apiKey,
+								headers,
+								extraBody,
+								request.customInstructions,
+								signal,
+								env,
+								request.reason,
+								thinkingLevel,
+							);
+							if (index > 0) this._retryFallback.noteServed(`${candidate.provider}/${candidate.id}`);
+							break;
+						} catch (candidateError) {
+							if (
+								signal.aborted ||
+								isCompactionExecutionAborted(candidateError) ||
+								(candidateError instanceof Error && candidateError.name === "SummarizationOverflowExhaustedError") ||
+								index === candidates.length - 1
+							) {
+								throw candidateError;
+							}
+							this._retryFallback.noteHealthFailure(candidate, this.thinkingLevel, {
+								errorMessage: candidateError instanceof Error ? candidateError.message : String(candidateError),
+							});
+						}
+					}
+					if (!compactionResult) throw new Error("Compaction failed with no result");
 				}
 				}
 			}
@@ -13969,6 +14143,7 @@ export class AgentSession {
 			// close it only on compaction_end.
 			if (this._autoCompactionAbortController !== autoCompactionController) return false;
 			const aborted = autoCompactionController.signal.aborted;
+			this._autoCompactionAbortController = undefined;
 			this._emit({
 				type: "compaction_end",
 				reason,
@@ -14097,6 +14272,9 @@ export class AgentSession {
 				: formatCompactionFailure(reason === "overflow" ? "overflow-recovery" : "auto-compaction", errorMessage, {
 						model: this._compactionFailureModel(),
 					});
+			if (this._autoCompactionAbortController === autoCompactionController) {
+				this._autoCompactionAbortController = undefined;
+			}
 			this._emit({
 				type: "compaction_end",
 				reason,
@@ -14119,6 +14297,11 @@ export class AgentSession {
 				this._autoCompactionAbortController = undefined;
 			}
 			finishCompactionWork();
+			this._contextUsageCache = undefined;
+			// Failed pre-prompt/auto compaction never emits agent_idle; release materialized blobs on idle return (senpi#9309).
+			if (!this._isAgentRunActive && !this._sessionWorkBarrier.hasActiveWork) {
+				this.releaseSettledSessionMemory();
+			}
 		}
 	}
 
@@ -16702,9 +16885,9 @@ export class AgentSession {
 		) {
 			return cached.usage;
 		}
-		const key = keyOf(this.messages);
 		const usage = this._computeContextUsage(model);
-		this._contextUsageCache = { key, usage };
+		// Key against agent.state.messages directly so read-only usage probes never re-hydrate spilled blobs (senpi#9309).
+		this._contextUsageCache = { key: keyOf(this.agent.state.messages), usage };
 		return usage;
 	}
 
@@ -16738,18 +16921,16 @@ export class AgentSession {
 
 	/** The live context in tokens, and whether a provider reported it (otherwise it is a per-message estimate). */
 	private _measureContextTokens(): { readonly tokens: number; readonly reported: boolean } {
-		const messages = filterContextExcludedMessages(this.messages);
+		// Read agent.state.messages without hydrating spilled blobs or touching disk I/O (senpi#9309).
+		const rawMessages = filterContextExcludedMessages(this.agent.state.messages);
+		const store = this.sessionManager.getResidentStore();
+		const metrics = this._runtimeMessagesTokenized ? (text: string) => store.stringMetrics(text) : undefined;
+		const estimateAll = () => rawMessages.reduce((sum, message) => sum + estimateTokensWithMetrics(message, metrics), 0);
 
-		// After compaction, kept assistant usage reflects pre-compaction context size.
-		// If no assistant has responded after the boundary yet, fall back to content
-		// estimates so auto-compaction can still see current context pressure.
-		// Usage, stop reasons and the boundary are structural fields: the branch's structure answers without IO, and the
-		// live context's text is the runtime messages (senpi#3968).
 		const branchEntries = this.sessionManager.getBranchStructure();
 		const latestCompaction = getLatestCompactionEntry(branchEntries);
 
 		if (latestCompaction) {
-			// Check if there's a valid assistant usage after the compaction boundary
 			const compactionIndex = branchEntries.lastIndexOf(latestCompaction);
 			let hasPostCompactionUsage = false;
 			for (let i = branchEntries.length - 1; i > compactionIndex; i--) {
@@ -16767,27 +16948,29 @@ export class AgentSession {
 			}
 
 			if (!hasPostCompactionUsage) {
-				return { tokens: messages.reduce((sum, message) => sum + estimateTokens(message), 0), reported: false };
+				return { tokens: estimateAll(), reported: false };
 			}
 		}
 
-		// A context_edit omits or replaces what earlier provider usage measured, so that usage no longer
-		// describes the current context; estimate from the projection like the threshold check does.
-		const estimate = branchEntries.some((entry) => entry.type === "context_edit")
-			? estimateProjectedContextTokens(
-					{
-						...buildSessionProjection(branchEntries, this.sessionManager.getLeafId()),
-						messages,
-					},
-					branchEntries,
-				)
-			: estimateContextTokens(messages);
-		// A model switch after the last reported usage invalidates that usage: it was
-		// counted with the previous model's tokenizer, so showing it against the new
-		// model's window misstates the context (oh-my-openagent#11684). Fall back to
-		// the content estimate, like the compaction and context-edit paths above.
+		if (branchEntries.some((entry) => entry.type === "context_edit")) {
+			const estimate = estimateProjectedContextTokens(
+				{
+					...buildSessionProjection(branchEntries, this.sessionManager.getLeafId()),
+					messages: rawMessages,
+				},
+				branchEntries,
+				undefined,
+				metrics,
+			);
+			if (estimate.lastUsageIndex !== null && this._isUsageStaleAfterModelChange(branchEntries)) {
+				return { tokens: estimateAll(), reported: false };
+			}
+			return { tokens: estimate.tokens, reported: estimate.usageTokens > 0 };
+		}
+
+		const estimate = estimateContextTokens(rawMessages, metrics);
 		if (estimate.lastUsageIndex !== null && this._isUsageStaleAfterModelChange(branchEntries)) {
-			return { tokens: messages.reduce((sum, message) => sum + estimateTokens(message), 0), reported: false };
+			return { tokens: estimateAll(), reported: false };
 		}
 		return { tokens: estimate.tokens, reported: estimate.usageTokens > 0 };
 	}
@@ -17050,6 +17233,11 @@ function messageReleases(copy: ReleaseCopy, message: AgentMessage, olderTurn: bo
 			return [["output", copy]];
 		case "assistant":
 			return [["content", (value) => mapParts(value, (part) => releasedAssistantPart(copy, part))]];
+		case "custom":
+			return [
+				["content", copy],
+				["details", copy],
+			];
 		default:
 			return [];
 	}

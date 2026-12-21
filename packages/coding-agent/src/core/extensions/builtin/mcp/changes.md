@@ -1,3 +1,59 @@
+## 2026-12-21 - Isolate per-call MCP AbortController to prevent SDK listener leak (senpi#9332)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/tool-client.ts`: add `withIsolatedSignal()` around legacy `listMcpTools()` and `callLegacyTool()` so caller and deadline aborts forward into a per-call `AbortController` whose listeners are removed in `finally`.
+
+### Why
+
+- `@modelcontextprotocol/sdk` `Protocol.request()` attaches an `abort` listener to `options.signal` without removing it; forwarding a long-lived session/connection signal directly pinned `options.onprogress -> onUpdate -> body.context.systemPrompt` and `AbortSignal` graphs across every MCP call in multi-session hosts.
+
+### Why an extension could not handle it
+
+- `tool-client.ts` is the built-in MCP client call boundary that owns `client.callTool()` / `client.listTools()` dispatch.
+
+### Expected merge conflict zones
+
+- LOW: `tool-client.ts`.
+
+## 2026-12-17 - An untrusted peer no longer retires a trusted session's project servers (senpi#8856)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`: `#effectiveConfig` no longer lets a non-enabled entry in the attaching session's config (such as an untrusted peer's `{ state: "untrusted" }` placeholder) shadow an enabled server of the same name that another live binding declares.
+- `packages/coding-agent/test/suite/regressions/6302-mcp-untrusted-peer-shadow.test.ts`: a trusted session's project-only server keeps its connection and stays callable while an untrusted peer attaches and quits in the same cwd; the peer gets no tools and cannot call it.
+
+### Why
+
+- Since project trust became tri-state (senpi#8334), a session without a trust decision resolves its project as untrusted. Sharing the process-wide `McpService` with a trusted session in the same cwd, its placeholders won the `servers[name] ??= server` merge, `#syncFromConfig` disposed the trusted session's connection, and every later call failed with "MCP session or server configuration was replaced." (senpi#6302).
+
+### Why an extension could not handle it
+
+- `McpService.#effectiveConfig` is internal to the builtin MCP extension's shared multi-session service.
+
+### Expected merge conflict zones
+
+- LOW: `McpService.#effectiveConfig` in `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`.
+
+## 2026-12-20 - Release retired MCP owners (senpi#9235)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/index.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/service-scopes.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/startup-race.ts`: Avoid retaining the declaring session and resolve the current owner inside the attach queue.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/project-skill-policy.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/project-trust-admission.ts`: Check the live peer's scope and trust.
+
+### Why
+
+- Shared connections can outlive the session that created them.
+
+### Why an extension could not handle it
+
+- Only the built-in MCP service controls connection ownership and credential changes.
+
+### Expected merge conflict zones
+
+- MCP attach, admission and credential rekey.
+
 ## 2026-12-19 - Keep retries with the connection that failed (senpi#9017)
 
 ### What changed

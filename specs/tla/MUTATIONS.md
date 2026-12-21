@@ -4,7 +4,7 @@ From the repository root with Node.js 24 or later, use the checker version pinne
 
 ```sh
 tool=$(mktemp -d)
-npm --prefix "$tool" install --ignore-scripts --no-save tla@0.0.22
+npm --prefix "$tool" install --ignore-scripts --no-save tla@0.0.24
 export TLA_PACKAGE_PATH="$tool/node_modules/tla/dist/index.js"
 node scripts/check-tla-mutations.mjs
 ```
@@ -28,6 +28,7 @@ The checks establish that specific faults are observable, not that all invariant
 | `mcp-catalog-combined` | One name, two bindings, one reconnect and permanent removal. Shutdown ends registration; late lists can still finish. | Demote a promoted tool on refresh. |
 | `rpc-retirement` | Two successful callers with no reopen. Stop after both replies. | Write a marker even when one exists. |
 | `rpc-identity-queue` | Three clients, two files, one durable identity. Each request can attach, roll back or release. | Ignore a live identity conflict. |
+| `rpc-stdout-deltas` | One compact delta, one invalid update and one raw event. A provider mutation, callbacks, replies and drains can interleave until shutdown. | Read live usage at flush or schedule shutdown on enqueue. |
 | `lifecycle-retry` | Three same-model waits and at most one zero-delay fallback wait after threshold compaction. Either wait can be cancelled or blocked before scheduling. Final admission can reject a scheduled retry before dispatch. Children may finish after idle. | Keep a stale prediction, count a call at selection, carry the old attempt across a switch, or schedule after cancellation or blocked compaction. On rejection, count a call, keep the attempt, leave the wait visible, or leak the failed response to the next request. |
 | `shell-resolve` | One machine setup and one of four callers. Resolution freezes the old and new answers. | Accept an unavailable bundle in explicit mode. |
 | `shell-pin-chain` | Two architectures and up to two tag moves. Release completes once; later moves cannot alter published artifacts. | Build from the movable tag. |
@@ -41,3 +42,4 @@ The checks establish that specific faults are observable, not that all invariant
 | `tui-frame` | Two rows with optional synchronization. A frame can be superseded, committed or stopped. | Address one column past the end of a frame. |
 | `tui-history` | One visible row, two selectable sources and one pending copy. Transcript exit replays history once. | Replay history on every exit. |
 | `streaming-reveal` | One append-only head at a time, up to four visible graphemes, with optional leading space, hidden or visible thinking. A tick grants one unit, not wall time. Stop and restart, or flush on a tool, smoothing off or message end. | Drop the preview, miss a shared update, overwrite the paced head, spend the reserve early, stop the timer on preview or skip the final paint. |
+| `session-order` | Mixed user/assistant/toolResult/custom message ends, two ticket admissions, delayed asynchronous settlement after each synchronous emission-order flush, and a dedup set. A crash may occur before either boundary. | Skip the first full flush (partial-flush inversion) or bypass the dedup set (duplicate persisted message end). |

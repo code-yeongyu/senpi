@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getShellConfig } from "../../src/utils/shell.ts";
+import { resolveWindowsBashShell } from "../../src/utils/windows-bash-shell.ts";
 
 const wsl = "C:\\Windows\\System32\\bash.exe";
 let match: string;
@@ -72,9 +73,73 @@ it("shellPath wins over SENPI_GIT_BASH_PATH and neither missing path falls throu
 });
 it("no bash throws the current message", () => {
 	match = "";
-	expect(() => getShellConfig()).toThrow(
-		new Error(
-			`No bash shell found. Options:\n  1. Install Git for Windows: https://git-scm.com/download/win\n  2. Add your bash to PATH (Cygwin, MSYS2, etc.)\n  3. Set shellPath in settings.json\n\nSearched Git Bash in:\n  ${first}\n  ${second}`,
+	expect(() => getShellConfig()).toThrow(/No bash shell found[\s\S]*Bundled shell is not available/);
+});
+
+it("forced bundled wins over Git Bash and PATH", () => {
+	create(first);
+	vi.stubEnv("SENPI_WINDOWS_SHELL", "bundled");
+	const bundled = join(root, "bundled", "bash.exe");
+	expect(
+		resolveWindowsBashShell(
+			process.env,
+			(path) => path === first,
+			() => onPath,
+			() => ({
+				kind: "found",
+				dir: dirname(bundled),
+				bash: bundled,
+				sh: join(dirname(bundled), "sh.exe"),
+				manifest: { target: "win32-x64", files: {} as never },
+			}),
 		),
-	);
+	).toEqual({ shell: bundled, args: ["-c"], kind: "bash" });
+});
+
+it("forced bundled reports searched paths when absent", () => {
+	vi.stubEnv("SENPI_WINDOWS_SHELL", "bundled");
+	expect(() =>
+		resolveWindowsBashShell(
+			process.env,
+			() => false,
+			() => onPath,
+			() => ({ kind: "missing", searched: ["beside", "package"] }),
+		),
+	).toThrow(/SENPI_WINDOWS_SHELL=bundled[\s\S]*beside[\s\S]*package/);
+});
+
+it("auto mode uses bundled only after Git Bash and PATH", () => {
+	const bundled = join(root, "bundled", "bash.exe");
+	const locate = () =>
+		({
+			kind: "found",
+			dir: dirname(bundled),
+			bash: bundled,
+			sh: join(dirname(bundled), "sh.exe"),
+			manifest: { target: "win32-x64", files: {} as never },
+		}) as const;
+	expect(
+		resolveWindowsBashShell(
+			process.env,
+			() => false,
+			() => null,
+			locate,
+		).shell,
+	).toBe(bundled);
+	expect(
+		resolveWindowsBashShell(
+			process.env,
+			(path) => path === first,
+			() => onPath,
+			locate,
+		).shell,
+	).toBe(first);
+	expect(
+		resolveWindowsBashShell(
+			process.env,
+			() => false,
+			() => onPath,
+			locate,
+		).shell,
+	).toBe(onPath);
 });

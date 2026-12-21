@@ -72,6 +72,38 @@ for (const models of [undefined, []]) {
   });
 }
 
+// #9284: a model that reaches no state checks nothing, even when TLA-ts reports success.
+test(
+  "an executed model with zero distinct states fails the review",
+  { skip: !process.env.TLA_PACKAGE_PATH && "needs the real checker in TLA_PACKAGE_PATH" },
+  (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "review-zero-state-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const counter = "let n = 0\nexport function step() {\n  if (n < 2) n++\n}\nexport const bounded = () => n <= 2\n";
+    const model = (id, source) => {
+      const spec = join(dir, `${id}.tla.ts`);
+      writeFileSync(spec, source);
+      return { id, spec, watch: [] };
+    };
+    const { status, report } = review(
+      [
+        model("explored", counter),
+        model("vacuous", `${counter}/** @constraint */\nexport const never = () => false\n`),
+      ],
+      "--all",
+    );
+    const [explored, vacuous] = report.tla.models;
+    assert.equal(explored.status, "pass", explored.error);
+    assert.equal(explored.distinctStates, 3);
+    assert.equal(vacuous.distinctStates, 0);
+    assert.equal(vacuous.status, "error");
+    assert.match(vacuous.error, /0 distinct states/);
+    assert.equal(report.tla.errors, 1);
+    assert.equal(report.overallStatus, "fail");
+    assert.equal(status, 1);
+  },
+);
+
 // #9157: keep one compiler occupied while the other consumes the remaining work.
 test("push checks refill two slots without reordering or losing results", async () => {
   const first = Promise.withResolvers();
@@ -159,14 +191,38 @@ test("mixed changes select lifecycle retry without losing queue admission", () =
     "queue-admission": [paths[0]],
     "session-reload": [paths[0]],
     "lifecycle-retry": paths,
+    "session-order": [paths[0]],
+    "longsession-compaction-retry-rpc": [paths[0], paths[1]],
+    "longsession-memory-and-rpc-liveness": [paths[0], paths[1]],
   });
 });
 
 // #9222: both RPC Stop paths reserve and release the person's queued input.
-test("mixed changes select queue admission for RPC Stop", () => {
+test("mixed changes select queue admission, long-session liveness and stdout ordering for the RPC handler", () => {
   const rpc = "packages/coding-agent/src/modes/rpc/connection-handler.ts";
   assert.deepEqual(reviewOwners([rpc]), {
     "prune-prefix": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],
     "queue-admission": [rpc],
+    "longsession-memory-and-rpc-liveness": [rpc],
+    "rpc-stdout-deltas": [rpc],
+  });
+});
+
+// #4999, #7966, #8168: long-session memory release, MCP AbortSignal isolation and zero-rehydration get_state share RPC owners.
+test("mixed changes select long-session memory and RPC liveness for memory, MCP and RPC owners", () => {
+  const paths = [
+    "packages/coding-agent/src/core/compaction/compaction.ts",
+    "packages/coding-agent/src/core/extensions/builtin/mcp/modern/request.ts",
+    "packages/coding-agent/src/core/extensions/builtin/mcp/request-origin.ts",
+    "packages/coding-agent/src/core/extensions/builtin/mcp/tool-client.ts",
+    "packages/coding-agent/src/core/session-resident-store.ts",
+    "packages/coding-agent/src/modes/rpc/host-observers.ts",
+    "packages/coding-agent/src/modes/rpc/rpc-session-state.ts",
+    "packages/coding-agent/src/modes/rpc/session-registry.ts",
+    "packages/coding-agent/src/modes/rpc/session-teardown.ts",
+  ];
+  assert.deepEqual(reviewOwners(paths), {
+    "prune-prefix": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],
+    "longsession-memory-and-rpc-liveness": paths,
   });
 });

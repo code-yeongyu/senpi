@@ -55,7 +55,7 @@ import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
-import { parseStreamingJson } from "../utils/json-parse.ts";
+import { parseStreamingJson, StreamingJsonAccumulator } from "../utils/json-parse.ts";
 import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.ts";
 import {
 	getBedrockModelMatchCandidates as getModelMatchCandidates,
@@ -126,6 +126,7 @@ export interface BedrockOptions extends StreamOptions {
 type Block = (TextContent | ThinkingContent | ToolCall) & {
 	index?: number;
 	partialJson?: string;
+	argumentParser?: StreamingJsonAccumulator<ToolCall["arguments"]>;
 	/** Scratch buffer for encrypted reasoning deltas, joined into `thinkingSignature`. */
 	redactedChunks?: Uint8Array[];
 };
@@ -632,11 +633,21 @@ function handleContentBlockStart(
 			name: start.toolUse.name || "",
 			arguments: {},
 			partialJson: "",
+			argumentParser: new StreamingJsonAccumulator<ToolCall["arguments"]>(),
 			index,
 		};
 		output.content.push(block);
 		stream.push({ type: "toolcall_start", contentIndex: blocks.length - 1, partial: output });
 	}
+}
+
+export function appendBedrockToolCallArguments(
+	block: ToolCall & { partialJson?: string; argumentParser?: StreamingJsonAccumulator<ToolCall["arguments"]> },
+	input: string,
+): ToolCall["arguments"] {
+	block.partialJson = (block.partialJson || "") + input;
+	block.arguments = block.argumentParser?.append(input) ?? parseStreamingJson(block.partialJson);
+	return block.arguments;
 }
 
 function handleContentBlockDelta(
@@ -664,8 +675,8 @@ function handleContentBlockDelta(
 			stream.push({ type: "text_delta", contentIndex: index, delta: delta.text, partial: output });
 		}
 	} else if (delta?.toolUse && block?.type === "toolCall") {
-		block.partialJson = (block.partialJson || "") + (delta.toolUse.input || "");
-		block.arguments = parseStreamingJson(block.partialJson);
+		const input = delta.toolUse.input || "";
+		appendBedrockToolCallArguments(block, input);
 		stream.push({ type: "toolcall_delta", contentIndex: index, delta: delta.toolUse.input || "", partial: output });
 	} else if (delta?.reasoningContent) {
 		let thinkingBlock = block;
@@ -789,10 +800,12 @@ function handleContentBlockStop(
 			stream.push({ type: "thinking_end", contentIndex: index, content: block.thinking, partial: output });
 			break;
 		case "toolCall":
-			block.arguments = parseStreamingJson(block.partialJson);
+			block.arguments =
+				block.argumentParser?.replace(block.partialJson ?? "") ?? parseStreamingJson(block.partialJson);
 			// Finalize in-place and strip the scratch buffer so replay only
 			// carries parsed arguments.
 			delete (block as Block).partialJson;
+			delete (block as Block).argumentParser;
 			stream.push({ type: "toolcall_end", contentIndex: index, toolCall: block, partial: output });
 			break;
 	}

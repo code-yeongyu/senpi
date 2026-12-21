@@ -1,5 +1,78 @@
 # changes — senpi-monorepo root
 
+## 2026-12-21 - Guarantee detached child cleanup when PTY shell stop rejects (senpi#9322)
+
+### What changed
+
+- `packages/pty/src/registry.ts`: wrapped shell stop/force-kill in `try/finally` inside `stopEntry` so `cleanupDetachedChildren` and `stopLeftover` always run even on rejection.
+- `specs/tla/pty-registry-lifecycle.tla.ts`: added `detachedCleaned` state, `stopFailFirst` transition, and `noRemoveBeforeDetachedCleanup` invariant.
+
+### Why
+
+- If `stopTerminalSession` or `forceKillEntry` rejected, detached process groups were skipped before entry removal.
+
+### Why an extension could not handle it
+
+- `SessionRegistry.stopEntry` owns the teardown cleanup ordering.
+
+### Expected merge conflict zones
+
+- LOW: `stopEntry` in `packages/pty/src/registry.ts`.
+
+## 2026-12-21 - Make PTY registry lifecycle concurrency safe (senpi#9307)
+
+### What changed
+
+- `packages/pty/src/registry.ts`: reserve capacity synchronously across concurrent creates and isolate teardown failures so every sibling reaches force-kill and removal.
+
+### Why
+
+- Concurrent session factories could exceed `maxSessions`, and one detached-child permission error could abort teardown before sibling cleanup.
+
+### Why an extension could not handle it
+
+- `SessionRegistry` owns PTY admission, stop escalation and entry removal.
+
+### Expected merge conflict zones
+
+- LOW: PTY registry lifecycle methods and their focused regression tests.
+
+## 2026-12-21 - Record bundled shell conformance limitations (senpi#9095)
+
+### What changed
+
+- `native/shell/README.md` documents the intentional absence of `nohup` and `setsid` and links upstream issue #23715.
+
+### Why
+
+- The conformance gate must record every settled artifact difference and its follow-up.
+
+### Why an extension could not handle it
+
+- This is release documentation for native shell artifacts and cannot be supplied by an extension.
+
+### Expected merge conflict zones
+
+- LOW: the native shell README.
+
+## 2026-12-20 - Compile the Windows timeout job configuration (senpi#9246)
+
+### What changed
+
+- `native/shell/overlay/senpi-timeout/main.rs` names the source pointer type before casting to the Win32 void pointer. `native/shell/pin.json` records the new overlay digest.
+
+### Why
+
+- Rust could not infer the pointee in `SetInformationJobObject` on either Windows architecture, blocking both shell artifacts.
+
+### Why an extension could not handle it
+
+- The native helper must compile before packaging or extension loading.
+
+### Expected merge conflict zones
+
+- LOW: the timeout job configuration and the overlay digest shared by native shell edits.
+
 ## 2026-12-20 - TypeScript 7.1 toolchain refresh (senpi#9189)
 
 ### What changed

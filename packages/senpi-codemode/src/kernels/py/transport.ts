@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { KernelMemoryThresholds } from "../../bridge/memory-protocol.ts";
+import { PythonStdoutLineBuffer } from "./stdout-line-buffer.ts";
 import {
 	type BridgeConnectionConfig,
 	encodeBridgeFrame,
@@ -111,7 +112,7 @@ interface PendingRetireOffer {
 export class PythonKernelTransport {
 	readonly #options: PythonTransportOptions;
 	readonly #child: KernelChild;
-	#stdoutBuffer = "";
+	#stdoutBuffer = new PythonStdoutLineBuffer();
 	#stderrTail = "";
 	#startup: PythonStartup | null = null;
 	#detachChildListeners: (() => void) | null = null;
@@ -245,6 +246,7 @@ export class PythonKernelTransport {
 			return;
 		}
 		this.#active = false;
+		this.#stdoutBuffer.reset();
 		const exited = waitForExit(this.#child, hardKillWaitMs);
 		try {
 			this.#write({ type: "close" });
@@ -267,6 +269,7 @@ export class PythonKernelTransport {
 		if (this.#exited || this.#isGone) return Promise.resolve();
 		if (this.#retirement) return this.#retirement;
 		this.#active = false;
+		this.#stdoutBuffer.reset();
 		const retirement = hardKill(this.#child, hardKillWaitMs, this.#options.killProcessGroup).finally(() => {
 			this.#detachListeners();
 			if (this.#retirement === retirement) this.#retirement = null;
@@ -321,7 +324,10 @@ export class PythonKernelTransport {
 			},
 		});
 		this.#startup = startup;
-		const onStdout = (chunk: unknown) => this.#onStdout(String(chunk));
+		const onStdout = (chunk: unknown) => {
+			if (typeof chunk === "string" || chunk instanceof Uint8Array) this.#onStdout(chunk);
+			else this.#onStdout(String(chunk));
+		};
 		const onStderr = (chunk: unknown) => this.#onStderr(String(chunk));
 		const onError = (error: unknown) => this.#onError(error instanceof Error ? error : new Error(String(error)));
 		const onExit = (code: unknown, signal: unknown) => this.#onExit(numberOrNull(code), signalOrNull(signal));
@@ -361,16 +367,9 @@ export class PythonKernelTransport {
 		this.#child.stdin.write(encodeBridgeFrame(this.#options.permission?.frame(message) ?? message));
 	}
 
-	#onStdout(chunk: string): void {
+	#onStdout(chunk: string | Uint8Array): void {
 		if (!this.#active) return;
-		this.#stdoutBuffer += chunk;
-		let newline = this.#stdoutBuffer.indexOf("\n");
-		while (newline >= 0) {
-			const line = this.#stdoutBuffer.slice(0, newline + 1);
-			this.#stdoutBuffer = this.#stdoutBuffer.slice(newline + 1);
-			this.#handleLine(line);
-			newline = this.#stdoutBuffer.indexOf("\n");
-		}
+		for (const line of this.#stdoutBuffer.push(chunk)) this.#handleLine(line);
 	}
 
 	#onStderr(chunk: string): void {
@@ -415,12 +414,14 @@ export class PythonKernelTransport {
 			offer.accepted = true;
 			clearTimeout(offer.timer);
 			this.#active = false;
+			this.#stdoutBuffer.reset();
 			offer.cleanup = this.#finishAcceptedRetire(offer);
 			return;
 		}
 		if (message.type === "closed" && this.#lateRetirePending) {
 			this.#lateRetirePending = false;
 			this.#active = false;
+			this.#stdoutBuffer.reset();
 			const cleanup = this.#finishLateRetire();
 			this.#lateRetireCleanup = cleanup;
 			this.#options.onLateRetire?.(this, cleanup);
@@ -488,6 +489,7 @@ export class PythonKernelTransport {
 		this.#clearPipeErrorTimer();
 		const active = this.#active;
 		this.#active = false;
+		this.#stdoutBuffer.reset();
 		const error = new Error(this.#stderrTail.trim() || `Python kernel exited (${code ?? signal ?? "unknown"})`);
 		this.#detachListeners();
 		if (this.#retireOffer !== null) {
@@ -518,6 +520,7 @@ export class PythonKernelTransport {
 		if (this.#exited || !this.#active) return;
 		this.#clearPipeErrorTimer();
 		this.#active = false;
+		this.#stdoutBuffer.reset();
 		this.#lateRetirePending = false;
 		if (this.#retireOffer !== null && !this.#retireOffer.accepted) this.#resolveRetireOffer(this.#retireOffer, false);
 		if (!this.#settleStartup(error)) this.#options.onError(this, error);
@@ -544,7 +547,7 @@ export class PythonKernelTransport {
 		if (!detach) return;
 		this.#detachChildListeners = null;
 		detach();
-		this.#stdoutBuffer = "";
+		this.#stdoutBuffer.reset();
 		this.#stderrTail = "";
 	}
 

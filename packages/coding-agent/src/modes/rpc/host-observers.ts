@@ -19,11 +19,17 @@ export function startHostObservers(
 	const loopLag = new LoopLagWatchdog({ emit: (record) => writer.broadcastHostRecord(record) });
 	const kernels = readCodemodeKernelRows;
 	const { trim } = options;
+	trim.setBeforeTrim(() => {
+		router.releaseSettledMemory();
+	});
 	const memory = new HostMemorySampler({
 		onFootprint: (bytes) => trim.sampled(bytes),
 		emit: (record) => writer.broadcastHostRecord(record),
 		sessions: () => router.sessionCount,
-		onPressure: (pressure) => router.setMemoryPressure(pressure),
+		onPressure: (pressure) => {
+			router.setMemoryPressure(pressure);
+			if (pressure) router.releaseSettledMemory();
+		},
 		readKernels: kernels,
 		...(options.onIdlePressure ? { onIdlePressure: options.onIdlePressure } : {}),
 	});

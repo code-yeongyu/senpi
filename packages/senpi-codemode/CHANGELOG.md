@@ -12,6 +12,147 @@
 
 ### Removed
 
+## [2026.12.21-7] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-6] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-5] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled `bun` skill says where a result is platform-specific: on Windows `proc.kill()` ends a child without running its SIGTERM handler, and `bun compile --trim` removes little there ([#9301](https://github.com/code-yeongyu/senpi/pull/9301))
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-4] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled `bun` skill covers Bun 1.5 (`bun compile`, `bun lint`, Vitest files under `bun test`, `Bun.diff`, zip archives, `bun build --dts`, the production defaults of `Bun.serve()` and `bun build`), drops traps that no longer reproduce, and is 10% smaller to read ([#9294](https://github.com/code-yeongyu/senpi/pull/9294))
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-3] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-2] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Eval kernels use the validated bundled Windows shell on Windows while preserving existing shell precedence ([#9104](https://github.com/code-yeongyu/senpi/pull/9104))
+
+### Fixed
+
+### Removed
+
+## [2026.12.21] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-15] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-14] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-13] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-12] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Omit standalone eval globals and their prompt documentation when the host lacks binding dispatch.
+- Disposing an agent session after a JavaScript or Python eval no longer keeps Node running when the final wake notification fails.
+
+### Removed
+
 ## [2026.12.20-11] - 2026-12-20
 
 ### Breaking Changes

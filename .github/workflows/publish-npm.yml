@@ -390,6 +390,7 @@ jobs:
             scripts/release-ref-guard.mjs
             scripts/npm-registry.mjs
             scripts/registry-packages.mjs
+            scripts/verify-npm-publish.mjs
           sparse-checkout-cone-mode: false
 
       - name: Setup Node.js
@@ -437,6 +438,38 @@ jobs:
             echo "| Commit | $commit |"
             echo "| Tarball manifest sha256 | ${{ needs.pack.outputs.manifest_sha256 }} |"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Verify npm propagation separately from the publisher so a retry never republishes (npm returns E403).
+  verify-npm-readback:
+    needs: release
+    if: ${{ inputs.publish-only == true && inputs.dry_run != true && needs.release.result == 'success' }}
+    runs-on: instabox-small
+    permissions:
+      contents: read
+    timeout-minutes: 50
+    steps:
+      - name: Checkout registry verifier
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/verify-npm-publish.mjs
+            scripts/registry-packages.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Verify npm registry readback
+        env:
+          NPM_PUBLISH_VERSION: ${{ inputs.version }}
+          NPM_PUBLISH_TAG: latest
+          NPM_PUBLISH_READBACK_DEADLINE_MS: ${{ vars.NPM_PUBLISH_READBACK_DEADLINE_MS || '2700000' }}
+          NPM_PUBLISH_READBACK_POLL_INTERVAL_MS: ${{ vars.NPM_PUBLISH_READBACK_POLL_INTERVAL_MS || '10000' }}
+        run: node scripts/verify-npm-publish.mjs
 
   # A fresh InstaBox VM per stamp, destroyed after the job. Keep caches restore-only and upload no artifact but the
   # release refs bundle.
@@ -798,8 +831,8 @@ jobs:
   # are done, it publishes the draft GitHub Release (or opens the smoke rollback issue, or runs the draft cleanup);
   # otherwise Build Binaries' finalize-release job does that when they finish. It never gets id-token or the push token.
   finalize-github-release:
-    needs: release
-    if: ${{ always() && inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id != '' }}
+    needs: [release, verify-npm-readback]
+    if: ${{ inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id != '' && needs.release.result == 'success' && needs.verify-npm-readback.result == 'success' }}
     runs-on: instabox-small
     concurrency:
       group: release-finalize-v${{ inputs.version }}

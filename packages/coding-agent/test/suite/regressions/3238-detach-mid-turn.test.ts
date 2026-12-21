@@ -30,7 +30,7 @@ function runtimeWithTurnRunningUntilSettled(
 			session: {
 				...fakeSessionBase(options),
 				isFastModeActive: () => false,
-				agent: { state: {} },
+				agent: { state: { messages: [] } },
 				isStreaming: true,
 				getContextUsage: () => undefined,
 				favoriteModels: [],

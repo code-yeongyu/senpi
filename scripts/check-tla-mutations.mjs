@@ -6,7 +6,9 @@ import { pathToFileURL } from "node:url";
 
 // #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
 const faults = {
+	"log-rotation-lock": [["if (guard !== \"none\") return;", "if (false) return;", "atMostOneRotator", "procCAcquiresAfterCleanup"]],
 	"prune-prefix": [["cut < 3", "cut < 4", "keepRequest", "advance"]],
+	"responses-stream-parse": [["parsed = raw", "parsed = raw.slice(0, -1)", "parsedMatchesPrefix", "append"]],
 	"queue-admission": [
 		["deliveries++", "deliveries += 2", "neverDuplicateDispatch", "dispatch"],
 		["deliveries++", "", "dispatchConsumesInput", "dispatch"],
@@ -28,6 +30,10 @@ const faults = {
 	"mcp-catalog-combined": [['promoted ? "active" : "stub"', '"stub"', "promotionSurvivesRefresh", "finishList"]],
 	"rpc-retirement": [["if (!marked)", "if (true)", "oneMarker", "lockedRecord"]],
 	"rpc-identity-queue": [["failed || conflict", "failed", "oneLiveFile", "resolvePath"]],
+	"rpc-stdout-deltas": [
+		["writtenUsage = frozenUsage", "writtenUsage = liveUsage", "snapshotAtEnqueue", "flush"],
+		["invalidPending = true", "{ invalidPending = true; shutdownQueued = true }", "errorBeforeShutdown", "shutdown"],
+	],
 	"lifecycle-retry": [
 		["active && predicted", "predicted", "settledRunHasNoPhantomRetry", "idle"],
 		["attempt = 1", "attempt = 1; calls++", "scheduleBeforeDispatch", "decide"],
@@ -109,6 +115,10 @@ const faults = {
 		["timer = paced < total", "timer = shown < total", "timerTracksBacklog", "append"],
 		['if (boundary === "end") syncTrailingText()', 'if (boundary === "end") return', "completeAtBoundary", "flush"],
 	],
+	"session-order": [
+		['if (phase !== "first-ready" || crashed) return;\n\tflushPending();', 'if (phase !== "first-ready" || crashed) return;\n\t// skipped flush', "providerOrderMatchesReplay", "consumeSecondTicket"],
+		['if (persistedSet.includes(value)) return;', 'if (false) return;', "noDuplicateWrites", "settleAlreadyFlushedMessageEnd"],
+	],
 	"session-reload": [
 		["if (!busy)", "if (true)", "busySkipsVeto", "request"],
 		["gate = busy || cancelled", "gate = cancelled", "everyRequestAccountedFor", "afterVeto"],
@@ -120,6 +130,9 @@ const faults = {
 		["recovered++", "", "restartOnLoadFailure", "finish"],
 		['  tail = "ready"', '  tail = loadFailed ? "rejected" : "ready"', "tailAcceptsNext", "finish"],
 		["work++", "", "barrierCoversTail", "admit"],
+	],
+	"tool-declaration-reconcile": [
+		["if (cached === 0) serializations++", "serializations++", "checkpointBound", "reverse"],
 	],
 	"bun-runtime-reexec": [
 		['  decideReexec()', '  stay("bun-not-found")', "eligibleNodeReexecs", "decide"],
@@ -135,6 +148,19 @@ const faults = {
 		],
 	],
 };
+
+faults["longsession-compaction-retry-rpc"] = [
+	['if (model === "primary" && primary503 && !fallbackTried) return', "if (false) return", "noCompaction503Wedge", "compactionFailTerminal"],
+	['if (phase === "running" || phase === "compacting") {', 'if (phase === "compacting") { rpcSetModel = "refused_busy"; return }\n\tif (phase === "running") {', "setModelNeverRefusedBusyDuringCompaction", "rpcSetModelRequest"],
+	['\tphase = "idle"\n\tif (rpcSetModel === "deferred") {\n\t\trpcSetModel = "applied"\n\t\tmodel = "fallback"\n\t}\n}\n\nexport function compactionFailTerminal', '\tphase = "idle"\n}\n\nexport function compactionFailTerminal', "deferredSetModelAppliesWhenIdle", "compactionSucceed"],
+	["\treadProbes++\n\trehydratedByRead = false", "\treadProbes++\n\trehydratedByRead = true; rehydrated = true; blobsSpilled = false", "readOnlyProbeNeverRehydrates", "rpcGetStateProbe"],
+	["\tcompactionFailed = true\n\trehydrated = false\n\tblobsSpilled = true\n\tpinnedAfterFailure = false", "\tcompactionFailed = true\n\tpinnedAfterFailure = true", "idleHasNoPinnedBlobs", "compactionFailTerminal"],
+	["\tcooldownStuck = false", "\tcooldownStuck = true", "pressureNeverStucksCooldown", "hotCheckReleaseAndTrim"],
+];
+
+faults["credential-account-remove"] = [
+	["accounts = accounts.filter((account) => account !== target);", "accounts = captured.filter((account) => account !== target);", "noRefreshLost", "commitRemove"],
+];
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");

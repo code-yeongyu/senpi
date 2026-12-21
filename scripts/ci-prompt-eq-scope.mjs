@@ -42,6 +42,16 @@ export const PROMPT_EQ_SOURCES = [
 	{ prefix: "packages/coding-agent/src/core/extensions/builtin/websearch/", cases: ALL_EQ_CASES },
 ];
 
+/**
+ * Bundled skills: every system prompt lists each one with its SKILL.md frontmatter name and description, so every
+ * golden captures them (senpi#9283, where a reworded bun skill description merged with no EQ run and failed 24 of 26
+ * cases on main). The rest of a skill's files reach no prompt.
+ */
+export const PROMPT_EQ_SKILL_FILES = [
+	"packages/coding-agent/src/core/extensions/builtin/imagegen/skill/SKILL.md",
+	"packages/senpi-codemode/src/skill/bun/SKILL.md",
+];
+
 const PROMPT_SOURCE_FILE = /\.(?:ts|mts|js|mjs)$/;
 const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]s$/;
 
@@ -52,6 +62,7 @@ const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]s$/;
 export function selectPromptEqCases(paths) {
 	const selected = new Set();
 	for (const path of paths) {
+		if (PROMPT_EQ_SKILL_FILES.includes(path)) return ALL_EQ_CASES;
 		if (!PROMPT_SOURCE_FILE.test(path) || TEST_FILE.test(path)) continue;
 		for (const { prefix, cases } of PROMPT_EQ_SOURCES) {
 			if (!path.startsWith(prefix)) continue;
