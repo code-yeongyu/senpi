@@ -152,7 +152,7 @@ describe("OpenAI Responses streaming argument parsing", () => {
 		const json = JSON.stringify({ input: value });
 		const fragmentCount = 1000;
 		const fragmentSize = Math.ceil(json.length / fragmentCount);
-		const deltas = [];
+		const deltas: string[] = [];
 		for (let offset = 0; offset < json.length; offset += fragmentSize) {
 			deltas.push(json.slice(offset, offset + fragmentSize));
 		}

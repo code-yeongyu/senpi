@@ -8,6 +8,8 @@
 
 ### Changed
 
+- Bound streamed Responses function-call argument parsing to incremental work instead of reparsing the growing prefix on every delta ([#9282](https://github.com/code-yeongyu/senpi/pull/9282))
+
 ### Fixed
 
 ### Removed
