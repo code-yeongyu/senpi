@@ -57,7 +57,7 @@ import {
 } from "../utils/github-copilot-tool-limit.ts";
 import { withGzipRequestBodies } from "../utils/gzip-request-body.ts";
 import { headersToRecord, providerHeadersToRecord } from "../utils/headers.ts";
-import { parseJsonWithRepair, parseStreamingJson } from "../utils/json-parse.ts";
+import { parseJsonWithRepair, parseStreamingJson, StreamingJsonAccumulator } from "../utils/json-parse.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
 import { allowsAnthropicLongCacheRetention, getAnthropicCompat } from "../utils/prompt-cache-ttl.ts";
 import { attachProviderDiagnostic } from "../utils/provider-diagnostic-carrier.ts";
@@ -1325,6 +1325,20 @@ async function primeAnthropicResponse(
 /** Primed responses whose transport activity is already reported at the network read. */
 const responsesReportingOwnActivity = new WeakSet<Response>();
 
+export type AnthropicStreamingToolCall = ToolCall & {
+	partialJson: string;
+	argumentParser: StreamingJsonAccumulator<ToolCall["arguments"]>;
+};
+
+export function appendAnthropicToolCallArguments(
+	block: AnthropicStreamingToolCall,
+	delta: string,
+): ToolCall["arguments"] {
+	block.partialJson += delta;
+	block.arguments = block.argumentParser.append(delta);
+	return block.arguments;
+}
+
 export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 	model: Model<"anthropic-messages">,
 	context: TranscriptContext,
@@ -1569,7 +1583,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			type Block =
 				| (ThinkingContent & { index?: number })
 				| (TextContent & { index?: number })
-				| ((ToolCall & { partialJson: string }) & { index?: number })
+				| (AnthropicStreamingToolCall & { index?: number })
 				| (ProviderNativeContent & { partialJson?: string; index?: number });
 			const blocks = output.content as Block[];
 
@@ -1664,6 +1678,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 								? (event.content_block.input as ToolCall["arguments"])
 								: {},
 							partialJson: "",
+							argumentParser: new StreamingJsonAccumulator<ToolCall["arguments"]>(),
 							index: event.index,
 						};
 						output.content.push(block);
@@ -1712,8 +1727,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						const index = blocks.findIndex((b) => b.index === event.index);
 						const block = blocks[index];
 						if (block && block.type === "toolCall") {
-							block.partialJson += event.delta.partial_json;
-							block.arguments = parseStreamingJson(block.partialJson);
+							appendAnthropicToolCallArguments(block, event.delta.partial_json);
 							stream.push({
 								type: "toolcall_delta",
 								contentIndex: index,
@@ -1759,10 +1773,11 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 								partial: output,
 							});
 						} else if (block.type === "toolCall") {
-							block.arguments = parseStreamingJson(block.partialJson);
+							block.arguments = block.argumentParser.replace(block.partialJson);
 							// Finalize in-place and strip the scratch buffer so replay only
 							// carries parsed arguments.
 							delete (block as { partialJson?: string }).partialJson;
+							delete (block as { argumentParser?: unknown }).argumentParser;
 							stream.push({
 								type: "toolcall_end",
 								contentIndex: index,

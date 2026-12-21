@@ -48,9 +48,7 @@ export class ToolExecutionImages extends Container {
 	private readonly imagesKey = nextImagesKey++;
 	private result?: ToolExecutionResult;
 	private resultGeneration = 0;
-	// Conversions the image children show, by index: the children hold the same data, so keeping them here
-	// costs nothing and a shown image survives its eviction from the shared cache.
-	private shownConversions = new Map<number, ConvertedImageEntry>();
+
 	private readonly cachedIndexes = new Set<number>();
 	// Converting, or failed, for the current result: neither starts another conversion.
 	private readonly requestedConversions = new Set<number>();
@@ -93,9 +91,13 @@ export class ToolExecutionImages extends Container {
 	}
 
 	override dispose(): void {
+		this.resultGeneration += 1;
 		for (const index of this.cachedIndexes) convertedImages.delete(this.conversionKey(index));
 		this.cachedIndexes.clear();
+		this.requestedConversions.clear();
+		this.result = undefined;
 		super.dispose();
+		this.clear();
 	}
 
 	private imageBlocks() {
@@ -107,8 +109,6 @@ export class ToolExecutionImages extends Container {
 	}
 
 	private conversionFor(index: number, data: string, mimeType: string): ConvertedImageEntry | undefined {
-		const shown = this.shownConversions.get(index);
-		if (shown?.sourceData === data && shown.sourceMimeType === mimeType) return shown;
 		const cached = convertedImages.get(this.conversionKey(index));
 		return cached?.sourceData === data && cached.sourceMimeType === mimeType ? cached : undefined;
 	}
@@ -147,8 +147,6 @@ export class ToolExecutionImages extends Container {
 				this.requestedConversions.delete(index);
 				const entry = { sourceData, sourceMimeType, converted };
 				if (convertedImages.set(this.conversionKey(index), entry)) this.cachedIndexes.add(index);
-				// Shown even when the cache refused it.
-				this.shownConversions.set(index, entry);
 				this.rebuild();
 				this.onAsyncChange();
 			});
@@ -156,20 +154,18 @@ export class ToolExecutionImages extends Container {
 	}
 
 	private rebuild(): void {
+		for (const child of this.children) child.dispose?.();
 		this.clear();
 		const capabilities = getCapabilities();
 		if (!this.options.showImages || !capabilities.images) {
-			this.shownConversions.clear();
 			return;
 		}
 
-		const shown = new Map<number, ConvertedImageEntry>();
 		const imageBlocks = this.imageBlocks();
 		for (let index = 0; index < imageBlocks.length; index += 1) {
 			const image = imageBlocks[index];
 			if (!image?.data || !image.mimeType) continue;
 			const conversion = this.conversionFor(index, image.data, image.mimeType);
-			if (conversion) shown.set(index, conversion);
 			const imageData = conversion?.converted.data ?? image.data;
 			const imageMimeType = conversion?.converted.mimeType ?? image.mimeType;
 			if (capabilities.images === "kitty" && imageMimeType !== "image/png") {
@@ -190,7 +186,6 @@ export class ToolExecutionImages extends Container {
 				),
 			);
 		}
-		this.shownConversions = shown;
 	}
 
 	private addImageComponent(component: Component): void {

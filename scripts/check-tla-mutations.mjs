@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 
 // #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
 const faults = {
+	"log-rotation-lock": [["if (guard !== \"none\") return;", "if (false) return;", "atMostOneRotator", "procCAcquiresAfterCleanup"]],
 	"prune-prefix": [["cut < 3", "cut < 4", "keepRequest", "advance"]],
 	"responses-stream-parse": [["parsed = raw", "parsed = raw.slice(0, -1)", "parsedMatchesPrefix", "append"]],
 	"queue-admission": [
@@ -139,6 +140,15 @@ const faults = {
 		],
 	],
 };
+
+faults["longsession-compaction-retry-rpc"] = [
+	['if (model === "primary" && primary503 && !fallbackTried) return', "if (false) return", "noCompaction503Wedge", "compactionFailTerminal"],
+	['if (phase === "running" || phase === "compacting") {', 'if (phase === "compacting") { rpcSetModel = "refused_busy"; return }\n\tif (phase === "running") {', "setModelNeverRefusedBusyDuringCompaction", "rpcSetModelRequest"],
+	['\tphase = "idle"\n\tif (rpcSetModel === "deferred") {\n\t\trpcSetModel = "applied"\n\t\tmodel = "fallback"\n\t}\n}\n\nexport function compactionFailTerminal', '\tphase = "idle"\n}\n\nexport function compactionFailTerminal', "deferredSetModelAppliesWhenIdle", "compactionSucceed"],
+	["\treadProbes++\n\trehydratedByRead = false", "\treadProbes++\n\trehydratedByRead = true; rehydrated = true; blobsSpilled = false", "readOnlyProbeNeverRehydrates", "rpcGetStateProbe"],
+	["\tcompactionFailed = true\n\trehydrated = false\n\tblobsSpilled = true\n\tpinnedAfterFailure = false", "\tcompactionFailed = true\n\tpinnedAfterFailure = true", "idleHasNoPinnedBlobs", "compactionFailTerminal"],
+	["\tcooldownStuck = false", "\tcooldownStuck = true", "pressureNeverStucksCooldown", "hotCheckReleaseAndTrim"],
+];
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");

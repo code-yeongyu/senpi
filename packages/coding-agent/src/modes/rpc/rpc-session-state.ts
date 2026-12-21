@@ -100,7 +100,7 @@ export function buildRpcSessionState(session: AgentSession, lastAbortSource?: Ag
 		followUp: typeof session.getFollowUpMessages === "function" ? [...session.getFollowUpMessages()] : [],
 		ordered: typeof session.getQueuedInputs === "function" ? session.getQueuedInputs().map(clientFacingIdentity) : [],
 		autoCompactionEnabled: session.autoCompactionEnabled,
-		messageCount: session.messages.length,
+		messageCount: (session.agent?.state?.messages ?? session.messages).length,
 		pendingMessageCount: session.pendingMessageCount,
 		usageTotals: session.sessionManager.getUsageTotals(),
 		contextUsage: typeof session.getContextUsage === "function" ? session.getContextUsage() : undefined,
