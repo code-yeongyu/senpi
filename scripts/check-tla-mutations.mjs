@@ -46,6 +46,27 @@ const faults = {
 		["cursor = end", "cursor = start + replacement", "originalCoordinates", "edit"],
 		["length += replacement", "length += width", "positionPreserved", "publish"],
 	],
+	"rpc-wake-queued-prompt": [
+		["if (wakeClaim)", "if (false)", "queuedAckIsImmediate", "plainPrompt"],
+		[
+			"export function finishWake() {\n\tif (phase !== \"wake-running\") return;\n\tif (plainQueued && !stdioAckDelivered) return;\n\tphase = \"done\";\n\twakeClaim = false;\n\tif (plainQueued) {\n\t\tpromptDispatches++;",
+			"export function finishWake() {\n\tif (phase !== \"wake-running\") return;\n\tif (plainQueued && !stdioAckDelivered) return;\n\tphase = \"done\";\n\twakeClaim = false;\n\tif (plainQueued) {\n\t\tpromptDispatches += 2;",
+			"promptRunsExactlyOnce",
+			"finishWake",
+		],
+		[
+			"export function failWakeBeforeAdmit() {\n\tif (phase !== \"wake-admitting\") return;\n\tif (plainQueued && !stdioAckDelivered) return;\n\tphase = \"done\";\n\twakeClaim = false;\n\tif (plainQueued) {\n\t\tpromptDispatches++;\n\t\tplainQueued = false;\n\t}",
+			"export function failWakeBeforeAdmit() {\n\tif (phase !== \"wake-admitting\") return;\n\tif (plainQueued && !stdioAckDelivered) return;\n\tphase = \"done\";\n\twakeClaim = false;\n\tif (false) {\n\t\tpromptDispatches++;\n\t\tplainQueued = false;\n\t}",
+			"promptRunsExactlyOnce",
+			"failWakeBeforeAdmit",
+		],
+		[
+			"export function finishWake() {\n\tif (phase !== \"wake-running\") return;\n\tif (plainQueued && !stdioAckDelivered) return;",
+			"export function finishWake() {\n\tif (phase !== \"wake-running\") return;\n\tif (false) return;",
+			"queuedAckReachesStdio",
+			"finishWake",
+		],
+	],
 	"eval-transfer-combined": [['x = "interrupted"', 'x = "queued"', "noReplay", "death"]],
 	"monitor-restore-combined": [["pausedA = userMute", "pausedA = false", "firstSnapshotIsAccurate", "registerA"]],
 	"mcp-reconnect-combined": [["attempts === 5", "attempts === 6", "breakerBound", "automatic"]],
