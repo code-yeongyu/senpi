@@ -162,6 +162,7 @@ export class ToolExecutionComponent extends Container {
 	override dispose(): void {
 		this.stopAnimation();
 		this.renderCache.dispose();
+		this.result = undefined;
 		super.dispose();
 	}
 

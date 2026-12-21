@@ -12,6 +12,32 @@
 
 ### Removed
 
+## [2026.12.21-6] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-5] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled `bun` skill says where a result is platform-specific: on Windows `proc.kill()` ends a child without running its SIGTERM handler, and `bun compile --trim` removes little there ([#9301](https://github.com/code-yeongyu/senpi/pull/9301))
+
+### Fixed
+
+### Removed
+
 ## [2026.12.21-4] - 2026-12-21
 
 ### Breaking Changes
