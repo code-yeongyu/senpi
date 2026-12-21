@@ -6,6 +6,14 @@ import { pathToFileURL } from "node:url";
 
 // #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
 const faults = {
+	"eval-binding-lifecycle": [
+		[
+			"  kernelEpoch++\n  resetKernel()\n}\n\nexport function admitCell()",
+			"  kernelEpoch++\n}\n\nexport function admitCell()",
+			"dispatchedWithStaleKernel",
+			"runCellAndDispatch",
+		],
+	],
 	"log-rotation-lock": [["if (guard !== \"none\") return;", "if (false) return;", "atMostOneRotator", "procCAcquiresAfterCleanup"]],
 	"prune-prefix": [["cut < 3", "cut < 4", "keepRequest", "advance"]],
 	"responses-stream-parse": [["parsed = raw", "parsed = raw.slice(0, -1)", "parsedMatchesPrefix", "append"]],
@@ -19,6 +27,10 @@ const faults = {
 		['if (input !== "withdrawn")', "if (true)", "withdrawalWins", "releaseKeptInput"],
 		["released = true", "released = true; return", "keptInputStarts", "releaseKeptInput"],
 		["admissionHeld = true", "admissionHeld = true; return", "keptInputStarts", "admit"],
+	],
+	"extension-import-edits": [
+		["cursor = end", "cursor = start + replacement", "originalCoordinates", "edit"],
+		["length += replacement", "length += width", "positionPreserved", "publish"],
 	],
 	"eval-transfer-combined": [['x = "interrupted"', 'x = "queued"', "noReplay", "death"]],
 	"monitor-restore-combined": [["pausedA = userMute", "pausedA = false", "firstSnapshotIsAccurate", "registerA"]],
@@ -234,6 +246,20 @@ faults["credential-account-remove"] = [
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
+faults["longsession-memory-and-rpc-liveness"] = [
+	["\tmcpInFlight--\n\tcallerListeners--", "\tmcpInFlight--", "mcpListenersMatchInFlight", "finishMcpCall"],
+	["\tgetStateInFlight--", "\tgetStateInFlight--\n\trehydratedByRead = true\n\tresidentBlobs = 2", "readOnlyProbeNeverRehydrates", "finishGetState"],
+	["\tclosingSessions--\n\tregistrySize--", "\tclosingSessions--", "noClosedSessionRetained", "finishCloseSession"],
+	["\tneedsCompaction = false\n\tcompactionFailed = false\n\tphase = \"idle\"\n\tisCompacting = false\n\tapplyDeferredSetModel()", "\tneedsCompaction = false\n\tcompactionFailed = false\n\tphase = \"idle\"\n\tapplyDeferredSetModel()\n\tisCompacting = false", "deferredSetModelAppliesWhenIdle", "compactionSucceed"],
+	["\tcompactionFailed = true\n\tphase = \"idle\"\n\tisCompacting = false\n\tapplyDeferredSetModel()\n\treleaseSettledSessionMemory(false)", "\tcompactionFailed = true\n\tphase = \"idle\"\n\tisCompacting = false\n\tapplyDeferredSetModel()", "failedCompactionReleasesMemory", "compactionFailTerminal"],
+	["\tif (aggressive) residentBlobs = 0", "\tif (aggressive) residentBlobs = 1", "aggressivePressureSpillsToZero", "hostMemoryPressure"],
+	["\tif (model === \"primary\" && primary503 && !fallbackTried) return", "\tif (false) return", "noCompaction503Wedge", "compactionFailTerminal"],
+	["\tif (isCompacting) {\n\t\tsetModel = \"deferred\"\n\t\treturn\n\t}", "\tif (isCompacting) {\n\t\tsetModel = \"refused_busy\"\n\t\treturn\n\t}", "setModelNeverRefusedBusyDuringCompaction", "rpcSetModelRequest"],
+	["\tif (mcpInFlight > 0) mcpCancelled = true", "\tif (false) mcpCancelled = true", "callerAbortForwardsToInFlightCall", "abortCallerSignal"],
+	["\telse if (residentBlobs > 1) residentBlobs = 1", "", "idleReleaseCapsResident", "idleSettleRelease"],
+	["\truntimeTokenized = true", "", "runtimeMessagesTokenizedAfterRelease", "idleSettleRelease"],
+];
+
 assert.deepEqual(
 	models.map(({ id }) => id).sort(),
 	Object.keys(faults).sort(),

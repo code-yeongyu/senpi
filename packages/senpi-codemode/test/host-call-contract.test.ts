@@ -34,6 +34,37 @@ describe("host binding lifetime", () => {
 		});
 		expect(dispatch).not.toHaveBeenCalled();
 	});
+	it("rotates a language's kernel lifecycle signal on reset without touching the other language", () => {
+		const host = session(async () => null);
+		const signal = new AbortController().signal;
+		const py = host.bind("py-cell", signal, "py");
+		const js = host.bind("js-cell", signal, "js");
+		const pyBefore = py.scope.lifecycle?.kernel;
+		const jsBefore = js.scope.lifecycle?.kernel;
+
+		host.resetKernel("py");
+
+		const pyAfter = py.scope.lifecycle?.kernel;
+		expect(pyBefore?.aborted).toBe(true);
+		expect(pyBefore?.reason).toBe("reset");
+		expect(pyAfter).not.toBe(pyBefore);
+		expect(pyAfter?.aborted).toBe(false);
+		expect(js.scope.lifecycle?.kernel).toBe(jsBefore);
+		expect(jsBefore?.aborted).toBe(false);
+	});
+
+	it("ignores a kernel reset once the session is closed", () => {
+		const host = session(async () => null);
+		const py = host.bind("py-cell", new AbortController().signal, "py");
+		host.close();
+		const closed = py.scope.lifecycle?.kernel;
+
+		host.resetKernel("py");
+
+		expect(py.scope.lifecycle?.kernel).toBe(closed);
+		expect(closed?.aborted).toBe(true);
+	});
+
 	it("stops waiting for an uncooperative binding when the transport closes", async () => {
 		const pending = Promise.withResolvers<string>();
 		const host = session(async () => await pending.promise);

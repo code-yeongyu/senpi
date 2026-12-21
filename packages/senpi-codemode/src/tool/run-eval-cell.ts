@@ -284,7 +284,6 @@ async function executeCell(
 			}
 			if (invocation.input.reset) {
 				await execution.wait(kernel.reset());
-				bindingCell?.resetKernel();
 			}
 			execution.setKernel(kernel);
 			const magic = planMagicCell(
