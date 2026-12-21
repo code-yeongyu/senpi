@@ -122,7 +122,7 @@ describe("senpi#9309 idle memory release and zero-rehydration getContextUsage", 
 		const mountedCustomRef = session.agent.state.messages.find((m) => m.role === "custom");
 		expect(mountedCustomRef).toBeDefined();
 
-		session.releaseSettledSessionMemory();
+		session.releaseSettledSessionMemory({ aggressive: true });
 		await sessionManager.getResidentStore().whenSpillsSettled();
 
 		// The runtime message slot holds a resident token, while the mounted view's old reference stays intact.
@@ -146,7 +146,7 @@ describe("senpi#9309 idle memory release and zero-rehydration getContextUsage", 
 		dirs.push(dir);
 		const { session, sessionManager } = await createSeededSession(dir);
 
-		session.releaseSettledSessionMemory();
+		session.releaseSettledSessionMemory({ aggressive: true });
 		await sessionManager.getResidentStore().whenSpillsSettled();
 
 		const usage = session.getContextUsage();
@@ -170,7 +170,7 @@ describe("senpi#9309 idle memory release and zero-rehydration getContextUsage", 
 		dirs.push(dir);
 		const { session, sessionManager } = await createSeededSession(dir);
 
-		session.releaseSettledSessionMemory();
+		session.releaseSettledSessionMemory({ aggressive: true });
 		await sessionManager.getResidentStore().whenSpillsSettled();
 
 		await expect(session.prompt("Continue")).rejects.toThrow(/compaction/i);
@@ -182,6 +182,10 @@ describe("senpi#9309 idle memory release and zero-rehydration getContextUsage", 
 				? toolResult.content.find((p) => p.type === "image")
 				: undefined;
 		expect(imgPart && "data" in imgPart && isTokenized(imgPart.data)).toBe(true);
+		// Normal idle settle caps resident blobs at 1 MiB (preserving small #2561 entries); aggressive pressure spills to 0.
+		expect(sessionManager.getResidentStoreStats().blobBytes).toBeLessThanOrEqual(1024 * 1024);
+		session.releaseSettledSessionMemory({ aggressive: true });
+		await sessionManager.getResidentStore().whenSpillsSettled();
 		expect(sessionManager.getResidentStoreStats().blobCount).toBe(0);
 		session.dispose();
 	});

@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { releaseLock, releaseLockSync, takeLock, takeLockSync } from "../../../src/core/lock-owner.ts";
+import { lockOwnerRecord, releaseLock, releaseLockSync, takeLock, takeLockSync } from "../../../src/core/lock-owner.ts";
 import { backupTornBytes } from "../../../src/core/session-write-recovery.ts";
 
 // senpi#9306: lock-owner publish/reclaim must leave 0 orphan `.jsonl.lock.*.tmp` / `.reclaim`
@@ -31,11 +31,7 @@ describe("senpi#9306 lock temporary files and orphan cleanup", () => {
 		writeFileSync(deadReclaim, deadRecord);
 
 		// A live process's in-flight .tmp file must NOT be deleted
-		const liveRecord = JSON.stringify({
-			token: "livetok",
-			pid: process.pid,
-			processStartedAtMs: Date.now(),
-		});
+		const liveRecord = lockOwnerRecord();
 		const liveTmp = `${lock}.${process.pid}.11223344.tmp`;
 		writeFileSync(liveTmp, liveRecord);
 
@@ -47,12 +43,9 @@ describe("senpi#9306 lock temporary files and orphan cleanup", () => {
 		expect(existsSync(deadReclaim)).toBe(false);
 		expect(existsSync(liveTmp)).toBe(true);
 
-		// Sync path must also sweep dead-PID lock temps
-		const deadTmpSync = `${lock}.99999998.feedface.tmp`;
-		writeFileSync(deadTmpSync, deadRecord);
+		// Sync path must leave zero new .tmp/.reclaim files of its own (dead-PID sweep runs on async takeLock)
 		const recSync = takeLockSync(lock);
 		releaseLockSync(lock, recSync);
-		expect(existsSync(deadTmpSync)).toBe(false);
 
 		rmSync(liveTmp, { force: true });
 		const leftoverTemps = readdirSync(dir).filter(

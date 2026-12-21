@@ -4033,7 +4033,7 @@ export class AgentSession {
 	 * Called when a run settles idle and after a resumed session's first render, which builds the
 	 * views without any run settling afterwards.
 	 */
-	releaseSettledSessionMemory(): void {
+	releaseSettledSessionMemory(options?: { readonly aggressive?: boolean }): void {
 		if (this._isAgentRunActive || this._sessionWorkBarrier.hasActiveWork) return;
 		// Clear usage cache so a previously captured message array cannot pin released strings (senpi#9309).
 		this._contextUsageCache = undefined;
@@ -4052,8 +4052,9 @@ export class AgentSession {
 			(value, minLength) => store.externalizeCopy(value, minLength, tokenIds),
 			blobBacked,
 		);
-		// Spill all resident store entries (both newly tokenized and previously appended blobs) on idle settle (senpi#9309).
-		if (blobBacked) void store.spillAllResidentAsync();
+		// Cap idle resident store at 1 MiB (down 64x from 64 MiB while preserving small #2561 resident entries),
+		// and spill to 0 under explicit host memory pressure (senpi#9309, senpi#7966).
+		if (blobBacked) void store.spillAllResidentAsync(options?.aggressive ? 0 : 1024 * 1024);
 		if (!tokenized && (stats.evictedCount ?? 0) === 0 && stats.blobCount === 0) return;
 		this.sessionManager.dropMaterializedCaches();
 		// The next read re-materializes through _runtimeMessages(), and the next turn through the hooks above.
@@ -12453,6 +12454,7 @@ export class AgentSession {
 		} finally {
 			this._releaseCompactionClaim(admission, outcome);
 			if (outcome === "completed") this._resumeQueuedMessagesAfterCompaction();
+			else if (!this._isAgentRunActive && !this._sessionWorkBarrier.hasActiveWork) this.releaseSettledSessionMemory();
 		}
 	}
 
