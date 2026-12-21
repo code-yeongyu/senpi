@@ -28,6 +28,7 @@ import type {
 	AssistantMessage,
 	ImageContent,
 	InputContent,
+	JsonObject,
 	Message,
 	Model,
 	ProviderNativeContent,
@@ -46,7 +47,7 @@ import { enableAssistantCapture, pushAssistantProgress } from "../utils/assistan
 import { splitDeferredTools } from "../utils/deferred-tools.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
-import { parseStreamingJson } from "../utils/json-parse.ts";
+import { StreamingJsonAccumulator, parseStreamingJson } from "../utils/json-parse.ts";
 import { reportedCount } from "../utils/reported-count.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { normalizeToolParametersForObjectRoot } from "../utils/tool-schema-compat.ts";
@@ -815,13 +816,18 @@ function appendCustomToolCallInput(block: StreamingToolCall, nextInput: string, 
 	return delta;
 }
 
+type ToolCallOutputSlot = {
+	type: "toolCall";
+	block: StreamingToolCall;
+	contentIndex: number;
+	argumentParser?: StreamingJsonAccumulator<JsonObject>;
+};
+
 type ResponsesOutputSlot =
 	| { type: "thinking"; block: ThinkingContent; contentIndex: number }
 	| { type: "text"; block: TextContent; contentIndex: number }
-	| { type: "toolCall"; block: StreamingToolCall; contentIndex: number }
+	| ToolCallOutputSlot
 	| { type: "providerNative"; block: ProviderNativeContent; contentIndex: number };
-
-type ToolCallOutputSlot = Extract<ResponsesOutputSlot, { type: "toolCall" }>;
 
 type NativeImageGenerationCall = {
 	type: "image_generation_call";
@@ -959,20 +965,24 @@ export async function processResponsesStream<TApi extends Api>(
 			return slot;
 		}
 		if (item.type === "function_call") {
+			const initialArguments = item.arguments || "";
+			const argumentParser = new StreamingJsonAccumulator<JsonObject>();
+			const initialParsedArguments = argumentParser.replace(initialArguments);
 			const block: StreamingToolCall = {
 				type: "toolCall",
 				id: `${item.call_id}|${item.id}`,
 				name: item.name,
-				arguments: {},
+				arguments: initialParsedArguments,
 				...(item.namespace !== undefined ? { namespace: item.namespace } : {}),
-				partialJson: item.arguments || "",
+				partialJson: argumentParser.raw,
 			};
 			output.content.push(block);
 			const slot = {
 				type: "toolCall",
 				block,
 				contentIndex: output.content.length - 1,
-			} satisfies ResponsesOutputSlot;
+				argumentParser,
+			} satisfies ToolCallOutputSlot;
 			outputSlots.set(outputIndex, slot);
 			stream.push(
 				{ type: "toolcall_start", contentIndex: slot.contentIndex, partial: output },
@@ -1214,15 +1224,25 @@ export async function processResponsesStream<TApi extends Api>(
 		} else if (event.type === "response.function_call_arguments.delta") {
 			const slot = getSlot(event.output_index, "toolCall");
 			if (!slot || slot.block.partialJson === undefined) continue;
-			slot.block.partialJson += event.delta;
-			slot.block.arguments = parseStreamingJson(slot.block.partialJson);
+			if (slot.argumentParser) {
+				slot.block.arguments = slot.argumentParser.append(event.delta);
+				slot.block.partialJson = slot.argumentParser.raw;
+			} else {
+				slot.block.partialJson += event.delta;
+				slot.block.arguments = parseStreamingJson(slot.block.partialJson);
+			}
 			pushToolCallDelta(slot, event.delta);
 		} else if (event.type === "response.function_call_arguments.done") {
 			const slot = getSlot(event.output_index, "toolCall");
 			if (!slot || slot.block.partialJson === undefined) continue;
 			const previousPartialJson = slot.block.partialJson;
-			slot.block.partialJson = event.arguments;
-			slot.block.arguments = parseStreamingJson(slot.block.partialJson);
+			if (slot.argumentParser) {
+				slot.block.arguments = slot.argumentParser.replace(event.arguments);
+				slot.block.partialJson = slot.argumentParser.raw;
+			} else {
+				slot.block.partialJson = event.arguments;
+				slot.block.arguments = parseStreamingJson(slot.block.partialJson);
+			}
 
 			if (event.arguments.startsWith(previousPartialJson)) {
 				const delta = event.arguments.slice(previousPartialJson.length);
@@ -1290,11 +1310,14 @@ export async function processResponsesStream<TApi extends Api>(
 				slot?.type === "toolCall" &&
 				slot.block.partialJson !== undefined
 			) {
-				slot.block.arguments = parseStreamingJson(item.arguments || slot.block.partialJson || "{}");
+				slot.block.arguments = slot.argumentParser
+					? slot.argumentParser.replace(item.arguments || slot.block.partialJson || "{}")
+					: parseStreamingJson(item.arguments || slot.block.partialJson || "{}");
 				if (item.namespace !== undefined) slot.block.namespace = item.namespace;
 				// Finalize in-place and strip the scratch buffer so replay only
 				// carries parsed arguments.
 				delete slot.block.partialJson;
+				delete slot.argumentParser;
 				stream.push({
 					type: "toolcall_end",
 					contentIndex: slot.contentIndex,
