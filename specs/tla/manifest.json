@@ -232,6 +232,16 @@
         "packages/coding-agent/src/cli.ts"
       ],
       "description": "Bun launch selection, fallback guards and one-way CLI handoff"
+    },
+    {
+      "id": "startup-prepare-lifecycle",
+      "spec": "specs/tla/startup-prepare-lifecycle.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/compile-cache.ts",
+        "packages/coding-agent/src/runtime-snapshot/enter.ts",
+        "packages/coding-agent/src/runtime-snapshot/prepare-child.ts"
+      ],
+      "description": "Cold-start snapshot marker, claim, prepare-child ordering and Bun direct execution"
     }
   ]
 }

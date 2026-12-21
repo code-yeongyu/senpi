@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { HOST_COMMAND_ARGV, SCHEDULE_COMMAND_ARGV } from "../src/cli/deferred-commands.ts";
-import { enableStartupCompileCache } from "../src/compile-cache.ts";
+import { enableStartupCompileCache, skipsSerializedPrepare } from "../src/compile-cache.ts";
 import type { PackageCommand } from "../src/package-manager-cli.ts";
 
 const { enableCompileCache } = vi.hoisted(() => ({
@@ -19,7 +19,15 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-describe("startup compile cache invocation decision", () => {
+describe("Bun startup prepare guard", () => {
+	test("skips serialized preparation on Bun but keeps Node eligible", () => {
+		expect(skipsSerializedPrepare("1.3.5")).toBe(true);
+		expect(skipsSerializedPrepare(undefined)).toBe(false);
+	});
+});
+
+const nodeOnlyDescribe = process.versions.bun ? describe.skip : describe;
+nodeOnlyDescribe("startup compile cache invocation decision", () => {
 	test.each(
 		[
 			["--help"],

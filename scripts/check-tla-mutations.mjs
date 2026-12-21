@@ -130,6 +130,14 @@ const faults = {
 			"runLocal",
 		],
 	],
+	"startup-prepare-lifecycle": [
+		["snapshot = \"prepared\"", "snapshot = \"claimed\"", "noHandoffBeforeMarker", "claim"],
+		["snapshot = \"handed-off\"", "snapshot = \"handed-off\"; prepare = \"finished\"", "nodePreparesBeforeHandoff", "handoff"],
+		["if (runtime === \"bun\" || snapshot !== \"claimed\" || prepare !== \"idle\") return", "if (snapshot !== \"claimed\" || prepare !== \"idle\") return", "bunSkipsSerializedPrepare", "prepareChild"],
+		["prepare = \"skipped\"", "prepare = \"finished\"", "bunSkipsSerializedPrepare", "skipPrepareOnBun"],
+		["if (runtime === \"node\" && prepare !== \"finished\") return", "if (false) return", "nodePreparesBeforeHandoff", "handoff"],
+		["handoffs++", "handoffs += 2", "oneHandoff", "handoff"],
+	],
 };
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
