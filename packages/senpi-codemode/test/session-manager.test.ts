@@ -14,6 +14,19 @@ const availability: InterpreterAvailability = {
 	jl: { enabled: false, detected: { ok: false } },
 };
 
+async function createManager(cwd: string): Promise<CodemodeSessionManager> {
+	return await createCodemodeSessionManager({
+		sessionId: "s",
+		cwd,
+		settings: defaultCodemodeSettings,
+		availability,
+		executeTool: async () => ({ content: [{ type: "text", text: "" }], details: {} }),
+		complete: async () => {
+			throw new Error("completion is not exercised in this test");
+		},
+	});
+}
+
 function textOf(messages: KernelToHostMessage[]): string {
 	return messages
 		.filter((message): message is Extract<KernelToHostMessage, { type: "text" }> => message.type === "text")
@@ -37,16 +50,7 @@ describe("codemode session manager kernel reuse", () => {
 	// output was misrouted to the 1st cell's (already-finished) handler.
 	it("rebinds onMessage per cell for a reused JS kernel", async () => {
 		dir = mkdtempSync(join(tmpdir(), "codemode-sm-"));
-		manager = await createCodemodeSessionManager({
-			sessionId: "s",
-			cwd: dir,
-			settings: defaultCodemodeSettings,
-			availability,
-			executeTool: async () => ({ content: [{ type: "text", text: "" }], details: {} }),
-			complete: async () => {
-				throw new Error("completion is not exercised in this test");
-			},
-		});
+		manager = await createManager(dir);
 
 		const seen1: KernelToHostMessage[] = [];
 		const seen2: KernelToHostMessage[] = [];
@@ -61,5 +65,17 @@ describe("codemode session manager kernel reuse", () => {
 		expect(textOf(seen2)).toContain("second");
 		expect(textOf(seen2)).not.toContain("first");
 		expect(textOf(seen1)).not.toContain("second");
+	});
+
+	// senpi#9338: an eval run that omits an ambiguous language falls back to the only language reported here.
+	it("reports the languages a cell has asked a kernel for", async () => {
+		dir = mkdtempSync(join(tmpdir(), "codemode-sm-"));
+		manager = await createManager(dir);
+		expect(manager.startedLanguages?.()).toEqual([]);
+
+		await manager.getKernel("js", () => undefined);
+		await manager.getKernel("js", () => undefined);
+
+		expect(manager.startedLanguages?.()).toEqual(["js"]);
 	});
 });
