@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 
-test("record script refuses an artifact whose manifest bytes differ", () => {
+test("records both verified artifact manifests and clears the candidate pin", () => {
 	const root = mkdtempSync(join(tmpdir(), "senpi-shell-record-"));
 	try {
 		const repo = join(root, "repo");
