@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { MachineOpError } from "../errors.ts";
 import { canonicalizeFilesystemPath } from "../policy/filesystem.ts";
-import { identityDirectories } from "./identity-access.ts";
+import { identityDirectories, identityFilesForNativeSearch } from "./identity-access.ts";
 
 const inside = (parent: string, path: string): boolean => {
 	const rest = relative(parent, path);
@@ -38,7 +39,7 @@ export function mountedIdentityAliases(roots: readonly string[], mountinfo: stri
 export async function identityWalk(root: string) {
 	const originals = identityDirectories();
 	const canonical = await Promise.all(originals.map(canonicalizeFilesystemPath));
-	const dirs = [
+	const allDirs = [
 		...new Set([
 			...originals,
 			...canonical,
@@ -48,18 +49,38 @@ export async function identityWalk(root: string) {
 		]),
 	];
 	const start = await canonicalizeFilesystemPath(root);
-	const denied = dirs.find((p) => inside(p, start));
+	const sharedRoot = resolve(process.env.HOME || homedir(), ".omo");
+	const sharedCanonicalRoot = await canonicalizeFilesystemPath(sharedRoot);
+	const privateDirs = allDirs.filter((path) => resolve(path) !== sharedRoot && resolve(path) !== sharedCanonicalRoot);
+	const denied = privateDirs.find((p) => inside(p, start));
 	if (denied) throw new MachineOpError("policy_denied", `IDENTITY_FILE_REFUSED ${denied}`);
-	const hidden = (path: string) => dirs.some((p) => inside(p, path));
-	const globs = dirs
-		.filter((p) => inside(start, p))
-		.map(
-			(p) =>
-				"/" +
-				relative(start, p)
-					.split(sep)
-					.join("/")
-					.replace(/[\\*?[\]{}!]/g, "\\$&"),
-		);
-	return { start, dirs, hidden, globs };
+	const protectedFiles = new Set<string>();
+	for (const path of await identityFilesForNativeSearch()) {
+		protectedFiles.add(resolve(path));
+		protectedFiles.add(await canonicalizeFilesystemPath(path));
+	}
+	const hidden = (path: string) => privateDirs.some((p) => inside(p, path)) || protectedFiles.has(resolve(path));
+	const globs = [
+		...privateDirs
+			.filter((p) => inside(start, p))
+			.map(
+				(p) =>
+					"/" +
+					relative(start, p)
+						.split(sep)
+						.join("/")
+						.replace(/[\\*?[\]{}!]/g, "\\$&"),
+			),
+		...[...protectedFiles]
+			.filter((p) => inside(start, p))
+			.map(
+				(p) =>
+					"/" +
+					relative(start, p)
+						.split(sep)
+						.join("/")
+						.replace(/[\\*?[\]{}!]/g, "\\$&"),
+			),
+	];
+	return { start, dirs: privateDirs, hidden, globs };
 }

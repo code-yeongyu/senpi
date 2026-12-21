@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { linkSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_LIMITS, IdentityOutputStream, redactIdentityText } from "../src/index.ts";
 import { mountedIdentityAliases } from "../src/files/identity-walk.ts";
@@ -90,6 +90,44 @@ describe("file effects refuse the identity before exposing bytes or metadata", (
 });
 
 describe("ordinary file operations keep their filesystem semantics", () => {
+	it("walks safe descendants of shared .omo while refusing identity material", async () => {
+		const root = join(home, ".omo/memory/agents/a/repo"),
+			notes = join(root, "notes/x.md");
+		mkdirSync(dirname(notes), { recursive: true });
+		writeFileSync(notes, "ordinary-memory-note");
+		const listing = await ops.files.list({ path: root }, ctx);
+		expect(listing.entries.map((entry) => entry.name)).toEqual(["notes"]);
+		const glob = await ops.files.glob({ cwd: root, pattern: "**/*" }, ctx);
+		expect(glob.entries.map((entry) => entry.path.replace(/[\\/]+$/, ""))).toEqual([join(root, "notes"), notes]);
+		const grep = await ops.files.grep({ path: root, pattern: "ordinary-memory-note" }, ctx);
+		expect(grep.matches.map((match) => match.path)).toEqual([notes]);
+	});
+
+	it("does not return a symlink to identity material from a shared .omo walk", async () => {
+		const root = join(home, ".omo/memory/agents/a/repo"),
+			notes = join(root, "notes.md"),
+			alias = join(root, "identity-link");
+		mkdirSync(root, { recursive: true });
+		writeFileSync(notes, "ordinary-memory-note");
+		symlinkSync(identity, alias);
+		const listing = await ops.files.list({ path: root }, ctx);
+		expect(listing.entries.map((entry) => entry.name)).toEqual(["notes.md"]);
+		const glob = await ops.files.glob({ cwd: root, pattern: "*" }, ctx);
+		expect(glob.entries.map((entry) => entry.path)).toEqual([notes]);
+		const grep = await ops.files.grep({ path: root, pattern: "synthetic" }, ctx);
+		expect(grep.matches).toEqual([]);
+		await expect(ops.files.read({ path: alias }, ctx)).rejects.toThrow("IDENTITY_FILE_REFUSED");
+	});
+
+	it("fails closed when a shared .omo walk discovers a hard link to identity material", async () => {
+		const root = join(home, ".omo/memory/agents/a/repo"),
+			alias = join(root, "identity-hard-link");
+		mkdirSync(root, { recursive: true });
+		linkSync(identity, alias);
+		await expect(ops.files.grep({ path: root, pattern: "synthetic" }, ctx)).rejects.toThrow("IDENTITY_FILE_REFUSED");
+		await expect(ops.files.read({ path: alias }, ctx)).rejects.toThrow("IDENTITY_FILE_REFUSED");
+	});
+
 	it.skipIf(process.platform !== "linux")(
 		"maps bind roots and submounts without excluding an unrelated sibling mount",
 		() => {

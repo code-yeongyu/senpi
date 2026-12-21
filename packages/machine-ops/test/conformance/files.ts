@@ -207,6 +207,41 @@ export function defineFileCases(runner: ConformanceRunner, target: ConformanceTa
 	});
 
 	describe("files.glob", () => {
+		if (target.inProcess) {
+			it(
+				"walks ordinary descendants below the shared identity home",
+				withFixture(target, async ({ ops, ctx, root }) => {
+					const previousHome = process.env.HOME;
+					const identityHome = join(root, ".omo");
+					const memoryRepo = join(identityHome, "memory", "agents", "a", "repo");
+					const note = join(memoryRepo, "notes.md");
+					await mkdir(memoryRepo, { recursive: true });
+					await writeFile(join(identityHome, "device-identity.json"), "synthetic-identity\n");
+					await writeFile(note, "ordinary-memory-note\n");
+					process.env.HOME = root;
+					try {
+						const listing = await ops.files.list({ path: memoryRepo }, ctx());
+						assert.deepEqual(
+							listing.entries.map((entry) => entry.name),
+							["notes.md"],
+						);
+						const glob = await ops.files.glob({ cwd: memoryRepo, pattern: "*" }, ctx());
+						assert.deepEqual(
+							glob.entries.map((entry) => entry.path),
+							[note],
+						);
+						const grep = await ops.files.grep({ path: memoryRepo, pattern: "ordinary-memory-note" }, ctx());
+						assert.deepEqual(
+							grep.matches.map((match) => match.path),
+							[note],
+						);
+					} finally {
+						if (previousHome === undefined) delete process.env.HOME;
+						else process.env.HOME = previousHome;
+					}
+				}),
+			);
+		}
 		it(
 			"inside root finds matching files",
 			withFixture(target, async ({ ops, ctx, root }) => {
