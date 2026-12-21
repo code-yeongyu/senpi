@@ -24,7 +24,7 @@ export function bundledShellHost(platform: string, arch: string): Host | undefin
 
 const executables = ["bash.exe", "sh.exe", "tools/timeout.exe"] as const;
 type Files = Record<(typeof executables)[number], { size: number; sha256?: string }>;
-interface Options {
+export interface BundledShellOptions {
 	platform: string;
 	arch: string;
 	execPath: string;
@@ -35,14 +35,20 @@ interface Options {
 	canStart?: (bashPath: string) => { ok: true } | { ok: false; code: string };
 	expected: { version: string; artifacts: Partial<Record<Host, { files: Files }>> } | null;
 }
-type Failure =
+export type BundledShellFailure =
 	| { kind: "missing"; searched: string[] }
 	| { kind: "invalid"; dir: string; reason: string; blocked?: true };
 type Manifest = { target: Host; files: Files };
-type Result = Failure | { kind: "found"; dir: string; bash: string; sh: string; manifest: Manifest };
+export type BundledShellResult =
+	| BundledShellFailure
+	| { kind: "found"; dir: string; bash: string; sh: string; manifest: Manifest };
 
-function inspect(dir: string, host: Host, { readText, fileSize, expected, canStart }: Options): Result {
-	const invalid = (reason: string): Failure => ({ kind: "invalid", dir, reason });
+function inspect(
+	dir: string,
+	host: Host,
+	{ readText, fileSize, expected, canStart }: BundledShellOptions,
+): BundledShellResult {
+	const invalid = (reason: string): BundledShellFailure => ({ kind: "invalid", dir, reason });
 	if (!expected) return { kind: "missing", searched: [] };
 	let manifest: Manifest;
 	try {
@@ -65,7 +71,7 @@ function inspect(dir: string, host: Host, { readText, fileSize, expected, canSta
 	return { kind: "found", dir, bash, sh: join(dir, "sh.exe"), manifest };
 }
 
-export function locateBundledShell(options: Options): Result {
+export function locateBundledShell(options: BundledShellOptions): BundledShellResult {
 	const host = bundledShellHost(options.platform, options.arch);
 	if (!host || !options.expected) return { kind: "missing", searched: [] };
 	const beside = join(dirname(options.execPath), "native", "shell", host);
@@ -85,7 +91,7 @@ export function noBashShellMessage({
 	bundled,
 }: {
 	gitBashSearched: readonly string[];
-	bundled: Failure;
+	bundled: BundledShellFailure;
 }): string {
 	const options =
 		`No bash shell found. Options:\n` +

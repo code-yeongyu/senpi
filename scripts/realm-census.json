@@ -13119,6 +13119,10 @@
 		"packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/sign-in-end.ts#warned": {
 			"class": "per-copy-safe",
 			"reason": "state keyed by account and sign-in end, written and read by the copy that serves the turn; a split only repeats one warning"
+		},
+		"packages/coding-agent/src/utils/windows-bash-shell.ts#bundledShellAtStartup": {
+			"class": "constant",
+			"reason": "startup probe result computed once at load; never written after load"
 		}
 	}
 }
