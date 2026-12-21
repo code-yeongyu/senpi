@@ -121,3 +121,45 @@ test("acknowledges a plain prompt while a triggerTurn wake is starting", async (
 		await rm(gateDir, { recursive: true, force: true });
 	}
 }, 120_000);
+
+test("delivers the queued acknowledgement over stdio while a triggerTurn wake is starting", async () => {
+	const gateDir = await mkdtemp(join(tmpdir(), "senpi-9274-stdio-gate-"));
+	await mkdir(gateDir, { recursive: true });
+	const host = await startWorkerHost(extensionSource(), {
+		sessionRuntime: "cli-default",
+		waitForReady: true,
+		env: { SENPI_RPC_9274_GATE_DIR: gateDir },
+	});
+	try {
+		const opened = await host.request({ type: "open_session", cwd: host.cwd });
+		if (!opened.data?.sessionId) throw new Error("stdio host did not return a session id");
+		const sessionId = opened.data.sessionId;
+		host.send({
+			type: "send_custom_message",
+			id: "wake",
+			sessionId,
+			customType: "monitor.wake",
+			content: "wake",
+			display: false,
+			triggerTurn: true,
+		});
+		await waitForFile(join(gateDir, "entered"));
+
+		host.send({ type: "prompt", id: "plain", sessionId, message: "plain prompt" });
+		await expect(
+			timeout(
+				host.wait(
+					(record) => record.type === "queued" && (record as { for_request?: string }).for_request === "plain",
+					1_000,
+				),
+				1_000,
+			),
+		).resolves.toMatchObject({ type: "queued", for_request: "plain" });
+
+		await writeFile(join(gateDir, "release"), "release");
+		await timeout(host.wait((record) => record.type === "response" && record.id === "plain", 5_000), 5_000);
+	} finally {
+		await host.dispose();
+		await rm(gateDir, { recursive: true, force: true });
+	}
+}, 120_000);
