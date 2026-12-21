@@ -7,7 +7,9 @@ import {
 	type CustodyPayload,
 	custodyIsHeldExternal,
 	custodyIsOpen,
+	persistedCustody,
 	readWorkCustody,
+	sameCustodyPayload,
 	type WorkCustodyRecord,
 } from "./work-custody-record.ts";
 
@@ -205,12 +207,20 @@ export class SessionWorkObligations implements WorkObligations {
 		if (admission !== "admitted" || !record) return false;
 		// A restored queued ticket is re-sent plain; it keeps the item ids its batch was recorded with (senpi#4106).
 		const itemIds = payload.itemIds ?? (record.state === "queued" ? record.payload?.itemIds : undefined);
-		this.install({
-			...record,
-			state: "queued",
-			payload: { ...payload, ...(itemIds ? { itemIds } : {}) },
-			delivery: undefined,
-		});
+		const nextPayload: CustodyPayload = { ...payload, ...(itemIds ? { itemIds } : {}) };
+		// Avoid duplicating the queued payload when external admission already persisted the identical record (senpi#9305).
+		if (
+			record.state !== "queued" ||
+			record.delivery !== undefined ||
+			!sameCustodyPayload(record.payload, nextPayload)
+		) {
+			this.install({
+				...record,
+				state: "queued",
+				payload: nextPayload,
+				delivery: undefined,
+			});
+		}
 		this.delivering.add(ticketId);
 		this.sending.delete(record.id);
 		this.store.changed();
@@ -293,16 +303,15 @@ export class SessionWorkObligations implements WorkObligations {
 	}
 
 	private install(record: WorkCustodyRecord, requirePersistence = false): void {
-		// The journal and the session's event stream get the record as written; only memory drops a closed record's
-		// payload (senpi#7603), so the session file a reader or a replay sees is unchanged.
+		const journalRecord = persistedCustody(record);
 		try {
-			this.store.append(record);
+			this.store.append(journalRecord);
 			this.unpersisted.delete(record.id);
 		} catch (error) {
 			if (requirePersistence || !(error instanceof Error)) throw error;
-			this.unpersisted.set(record.id, record);
+			this.unpersisted.set(record.id, journalRecord);
 		}
-		this.keep(custodyIsOpen(record) ? record : closedCustody(record));
+		this.keep(custodyIsOpen(journalRecord) ? journalRecord : closedCustody(journalRecord));
 	}
 
 	/** Open custody stays whole; of a closed record only its ticket stays, and one without a ticket leaves. */
