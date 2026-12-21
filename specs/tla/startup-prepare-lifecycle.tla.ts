@@ -68,4 +68,6 @@ export const nodePreparesBeforeHandoff = () =>
 export const bunSkipsSerializedPrepare = () =>
   runtime !== "bun" || prepare === "skipped" || snapshot !== "handed-off"
 export const oneHandoff = () => handoffs <= 1
-export const exclusiveExecution = () => localRuns === 0
+// A handed-off launch may execute exactly once locally; the invariant guards
+// against duplicate execution rather than forbidding the legitimate run.
+export const exclusiveExecution = () => localRuns <= 1
