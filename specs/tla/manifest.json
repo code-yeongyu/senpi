@@ -285,6 +285,16 @@
       "description": "Record subscription ownership across control endpoint replacement, late registration and failed teardown"
     },
     {
+      "id": "credential-account-remove",
+      "spec": "specs/tla/credential-account-remove.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/credential-accounts.ts",
+        "packages/coding-agent/src/core/auth-storage.ts",
+        "packages/ai/src/auth/oauth-refresh.ts"
+      ],
+      "description": "Credential account removal preserves a concurrent OAuth refresh or login from the lock-held snapshot"
+    },
+    {
       "id": "log-rotation-lock",
       "spec": "specs/tla/log-rotation-lock.tla.ts",
       "watch": [
