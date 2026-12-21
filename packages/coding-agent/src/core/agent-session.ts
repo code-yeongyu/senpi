@@ -509,7 +509,7 @@ import {
 	sessionEntryToContextMessages,
 } from "./session-manager.ts";
 import { findSessionBrief } from "./session-brief.ts";
-import { PAGE_ID_MARK } from "./session-resident-store.ts";
+import { PAGE_ID_MARK, RESIDENT_STRING_PREFIX } from "./session-resident-store.ts";
 import { measureStrings } from "./session-resident-store-size.ts";
 import { SessionThinkingMemory, type ThinkingLevelSource } from "./session-thinking-memory.ts";
 import { restoreMovedState } from "./session-move/extension-state.ts";
@@ -3700,7 +3700,8 @@ export class AgentSession {
 		try {
 			const store = this.sessionManager.getResidentStore();
 			const metrics = (text: string) => store.stringMetrics(text);
-			const messages = source === "active" ? this.agent.state.messages : this._persistedContextMessages();
+			const messages =
+				source === "active" ? this.agent.state.messages : this._persistedContextEstimateMessages();
 			let total = 0;
 			for (const message of filterContextExcludedMessages(messages)) {
 				total += estimateTokensWithMetrics(message, metrics);
@@ -3709,6 +3710,76 @@ export class AgentSession {
 		} catch {
 			return undefined;
 		}
+	}
+
+	/**
+	 * The persisted context for a diagnostic token estimate (senpi#9337): the same branch projection
+	 * `_persistedContextInMemory()` answers with, but a loaded entry's paged body is taken from the runtime copy
+	 * instead of `materializeString()`. Resident tokens keep their precomputed metrics (senpi#9309), so no spilled
+	 * blob is read back from disk and no runtime message is hydrated in place.
+	 */
+	private _persistedContextEstimateMessages(): AgentMessage[] {
+		const holdsPageToken = (value: unknown, seen: WeakSet<object>): boolean => {
+			if (typeof value === "string") {
+				return (
+					value.startsWith(RESIDENT_STRING_PREFIX) &&
+					value.slice(RESIDENT_STRING_PREFIX.length).startsWith(PAGE_ID_MARK)
+				);
+			}
+			if (typeof value !== "object" || value === null || seen.has(value)) return false;
+			seen.add(value);
+			if (Array.isArray(value)) {
+				for (const item of value) if (holdsPageToken(item, seen)) return true;
+				return false;
+			}
+			for (const item of Object.values(value)) if (holdsPageToken(item, seen)) return true;
+			return false;
+		};
+		const branch = this.sessionManager.getBranchStructure();
+		const projected = buildSessionContext(branch, this.sessionManager.getLeafId()).messages;
+		const pageTokens = new Map<AgentMessage, { readonly entryId: string | undefined; readonly position: number }>();
+		const entryMessageCounts = new Map<string, number>();
+		const pagedEntryIds = new Set<string>();
+		for (const message of projected) {
+			const entryId = getSessionContextEntryId(message);
+			const position = entryId === undefined ? 0 : (entryMessageCounts.get(entryId) ?? 0);
+			if (entryId !== undefined) entryMessageCounts.set(entryId, position + 1);
+			if (!holdsPageToken(message, new WeakSet())) continue;
+			pageTokens.set(message, { entryId, position });
+			if (entryId !== undefined) pagedEntryIds.add(entryId);
+		}
+		if (pageTokens.size === 0) return projected;
+		const neededEntryCounts = new Map<string, number>();
+		for (const entryId of pagedEntryIds) {
+			const count = entryMessageCounts.get(entryId);
+			if (count !== undefined) neededEntryCounts.set(entryId, count);
+		}
+		const runtimeByEntry = new Map<string, AgentMessage[]>();
+		let remaining = neededEntryCounts.size;
+		const runtimeMessages = this.agent.state.messages;
+		for (let index = runtimeMessages.length - 1; index >= 0 && remaining > 0; index--) {
+			const message = runtimeMessages[index];
+			const entryId = getSessionContextEntryId(message);
+			const needed = entryId === undefined ? undefined : neededEntryCounts.get(entryId);
+			if (entryId === undefined || needed === undefined) continue;
+			const collected = runtimeByEntry.get(entryId) ?? [];
+			if (collected.length >= needed) continue;
+			collected.push(message);
+			runtimeByEntry.set(entryId, collected);
+			if (collected.length === needed) remaining--;
+		}
+		for (const messages of runtimeByEntry.values()) messages.reverse();
+		let missing = false;
+		const messages = projected.map((message) => {
+			const paged = pageTokens.get(message);
+			if (paged === undefined) return message;
+			const runtime = paged.entryId === undefined ? undefined : runtimeByEntry.get(paged.entryId)?.[paged.position];
+			if (runtime === undefined || runtime.role !== message.role) missing = true;
+			return runtime ?? message;
+		});
+		return missing
+			? this.agent.state.messages.filter((message) => !this._messageEndsAwaitingPersistence.has(message))
+			: messages;
 	}
 
 	private _createToolContext(signal: AbortSignal | undefined) {
