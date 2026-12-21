@@ -47,7 +47,6 @@ export function collectTargets(read: TodoCallRead, notes: string[], op: string):
 		if (fieldHasData(read.list)) otherExtras.push("list");
 		if (fieldHasData(read.alias?.value ?? { kind: "absent" })) otherExtras.push(read.alias?.name ?? "alias");
 		strayNote(notes, ["task"], otherExtras, op);
-		if (read.task.kind === "texts" && read.task.fromArray) notes.push('**DECODED "task" ARRAY AS TASKS.**');
 		return {
 			texts: uniquePreservingOrder(taskTexts),
 		};
