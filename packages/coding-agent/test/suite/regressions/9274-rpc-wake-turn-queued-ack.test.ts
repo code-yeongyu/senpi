@@ -1,8 +1,8 @@
-/** senpi#9274: a plain prompt admitted while a wake-like turn is starting must be acknowledged immediately. */
+// senpi#9274
 import { existsSync, watch } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, test } from "vitest";
 import { RpcClient } from "../../../src/modes/rpc/rpc-client.ts";
@@ -15,7 +15,7 @@ const fauxModule = (): string => {
 };
 
 const extensionSource = (): string => `import { existsSync, watch, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider } from ${JSON.stringify(fauxModule())};
 const gateDir = process.env.SENPI_RPC_9274_GATE_DIR;
 if (!gateDir) throw new Error("SENPI_RPC_9274_GATE_DIR is required");
@@ -39,11 +39,28 @@ export default function (pi) {
 	});
 }`;
 
+function messageHasText(message: unknown, expected: string): boolean {
+	if (!message || typeof message !== "object" || !("content" in message)) return false;
+	const content = (message as { content?: unknown }).content;
+	if (typeof content === "string") return content === expected;
+	if (!Array.isArray(content)) return false;
+	return content.some(
+		(part) =>
+			part !== null &&
+			typeof part === "object" &&
+			"type" in part &&
+			(part as { type?: unknown }).type === "text" &&
+			"text" in part &&
+			(part as { text?: unknown }).text === expected,
+	);
+}
+
 async function waitForFile(path: string): Promise<void> {
 	if (existsSync(path)) return;
+	const target = basename(path);
 	await new Promise<void>((resolve, reject) => {
 		const watcher = watch(dirname(path), (_event, name) => {
-			if (name !== path.split("/").at(-1) || !existsSync(path)) return;
+			if (name !== target || !existsSync(path)) return;
 			watcher.close();
 			resolve();
 		});
@@ -54,17 +71,24 @@ async function waitForFile(path: string): Promise<void> {
 	});
 }
 
-function timeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-	return Promise.race([
-		promise,
-		new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`deadline after ${ms}ms`)), ms)),
-	]);
+function bounded<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+	return new Promise<T>((resolve, reject) => {
+		const timer = setTimeout(() => reject(new Error(`${label}: deadline after ${ms}ms`)), ms);
+		promise.then(
+			(value) => {
+				clearTimeout(timer);
+				resolve(value);
+			},
+			(error: unknown) => {
+				clearTimeout(timer);
+				reject(error);
+			},
+		);
+	});
 }
 
-// Invariant: once the real host has admitted a prompt behind a wake turn, RpcClient gets a queued disposition before the wake settles.
-// Regression: a deferred wake preflight used to hold the prompt response until the wake ended, exceeding RpcClient's request deadline. Existing unit coverage did not exercise the socket host and client deadline together.
 // senpi#9274
-test("acknowledges a plain prompt while a triggerTurn wake is starting", async () => {
+test("acknowledges a plain prompt while a triggerTurn wake is starting and runs it to completion", async () => {
 	const gateDir = await mkdtemp(join(tmpdir(), "senpi-9274-gate-"));
 	await mkdir(gateDir, { recursive: true });
 	const host = await startWorkerHost(extensionSource(), {
@@ -82,49 +106,44 @@ test("acknowledges a plain prompt while a triggerTurn wake is starting", async (
 		await client.start();
 		await client.openSession({ cwd: host.cwd });
 
-		let plainPromptExecutions = 0;
+		let plainPromptStarts = 0;
+		let promptCompleteSeen = false;
+		const followUpCompleted = Promise.withResolvers<void>();
 		client.onEvent((event) => {
-			if (
-				event.type === "message_start" &&
-				event.message.role === "user" &&
-				(typeof event.message.content === "string"
-					? event.message.content
-					: event.message.content.some((part) => part.type === "text" && part.text === "plain prompt"))
-			)
-				plainPromptExecutions++;
+			if (event.type === "message_start" && event.message.role === "user") {
+				if (messageHasText(event.message, "plain prompt")) plainPromptStarts++;
+			}
+			if (event.type === "message_end" && event.message.role === "assistant") {
+				if (messageHasText(event.message, "prompt complete")) promptCompleteSeen = true;
+			}
+			if (event.type === "agent_end" && promptCompleteSeen) {
+				followUpCompleted.resolve();
+			}
 		});
+
 		const wake = client.sendCustomMessage(
 			{ customType: "monitor.wake", content: "wake", display: false },
 			{ triggerTurn: true },
 		);
 		await waitForFile(join(gateDir, "entered"));
 
-		const pendingPrompt = client.prompt("plain prompt");
-		// On the pre-fix branch this promise remains pending until cleanup; consume its eventual transport error
-		// so the RED run reports only the bounded acknowledgement failure.
-		pendingPrompt.catch(() => {});
-		const started = performance.now();
-		await expect(timeout(pendingPrompt, 1_000)).resolves.toBe("queued");
-		expect(performance.now() - started).toBeLessThan(1_000);
+		const disposition = await bounded(client.prompt("plain prompt"), 2_000, "socket queued ack");
+		expect(disposition).toBe("queued");
 
 		await writeFile(join(gateDir, "release"), "release");
 		await wake;
-		await timeout(
-			new Promise<void>((resolve) => {
-				const check = () => (plainPromptExecutions === 1 ? resolve() : setTimeout(check, 10));
-				check();
-			}),
-			5_000,
-		);
-		expect(plainPromptExecutions).toBe(1);
+		await bounded(followUpCompleted.promise, 10_000, "socket follow-up completion");
+		expect(plainPromptStarts).toBe(1);
+		expect(promptCompleteSeen).toBe(true);
 	} finally {
 		await client.stop();
 		await host.dispose();
 		await rm(gateDir, { recursive: true, force: true });
 	}
-}, 120_000);
+});
 
-test("delivers the queued acknowledgement over stdio while a triggerTurn wake is starting", async () => {
+// senpi#9274
+test("delivers queued ack and response over stdio before wake release and completes the follow-up turn", async () => {
 	const gateDir = await mkdtemp(join(tmpdir(), "senpi-9274-stdio-gate-"));
 	await mkdir(gateDir, { recursive: true });
 	const host = await startWorkerHost(extensionSource(), {
@@ -147,24 +166,38 @@ test("delivers the queued acknowledgement over stdio while a triggerTurn wake is
 		});
 		await waitForFile(join(gateDir, "entered"));
 
-		host.send({ type: "prompt", id: "plain", sessionId, message: "plain prompt" });
-		await expect(
-			timeout(
-				host.wait(
-					(record) => record.type === "queued" && (record as { for_request?: string }).for_request === "plain",
-					1_000,
-				),
-				1_000,
-			),
-		).resolves.toMatchObject({ type: "queued", for_request: "plain" });
-
-		await writeFile(join(gateDir, "release"), "release");
-		await timeout(
-			host.wait((record) => record.type === "response" && record.id === "plain", 5_000),
-			5_000,
+		const queuedFrame = host.wait(
+			(record) => record.type === "queued" && (record as { for_request?: string }).for_request === "plain",
+			2_000,
 		);
+		const promptResponse = host.wait((record) => record.type === "response" && record.id === "plain", 2_000);
+		const assistantReply = host.wait(
+			(record) =>
+				record.type === "message_end" &&
+				typeof record.message === "object" &&
+				record.message !== null &&
+				(record.message as { role?: unknown }).role === "assistant" &&
+				messageHasText(record.message, "prompt complete"),
+			10_000,
+		);
+
+		host.send({ type: "prompt", id: "plain", sessionId, message: "plain prompt" });
+
+		await expect(queuedFrame).resolves.toMatchObject({ type: "queued", for_request: "plain" });
+		await expect(promptResponse).resolves.toMatchObject({
+			type: "response",
+			id: "plain",
+			command: "prompt",
+			success: true,
+			data: { disposition: "queued" },
+		});
+
+		const followUpEnd = host.wait((record) => record.type === "agent_end", 10_000);
+		await writeFile(join(gateDir, "release"), "release");
+		await assistantReply;
+		await followUpEnd;
 	} finally {
 		await host.dispose();
 		await rm(gateDir, { recursive: true, force: true });
 	}
-}, 120_000);
+});

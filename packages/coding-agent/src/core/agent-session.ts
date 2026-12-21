@@ -1718,6 +1718,8 @@ export class AgentSession {
 	private _promptStartPending = false;
 	/** The pending start claim; `started` is set when it is released (true only for a turn about to start). */
 	private _promptStartClaim: { started?: boolean; joined?: boolean } | undefined;
+	/** Active triggerTurn wake claim across startup preflight and streaming (senpi#9274). */
+	private _activeWakeTurnClaim: { phase: "starting" | "running"; started?: boolean; joined?: boolean } | undefined;
 	/** The next scheduled continuation runs queued input, not the transcript tail (a failed start's joiners). */
 	private _continueWithQueuedInput = false;
 	/** True while a reload's `session_start` handlers run; a nested reload would retire the runner they run on. */
@@ -7364,6 +7366,8 @@ export class AgentSession {
 		// while it is still starting (another `whenIdle: "start"`, a queued-or-start prompt) joins this turn
 		// instead of starting a second one. Queue decisions below read the claim state from before this call.
 		// The claim this input joins, if it joins one; checked (synchronously) again before the input queues.
+		const joinedWakeClaim = this._activeWakeTurnClaim;
+		const wakeTurnActive = joinedWakeClaim !== undefined;
 		const joinedClaim = this._promptStartPending && !this.isStreaming ? this._promptStartClaim : undefined;
 		let startWasPending = this._promptStartPending;
 		let ownsPromptStart = false;
@@ -7374,7 +7378,7 @@ export class AgentSession {
 			this._promptStartPending = true;
 			this._promptStartClaim = claim;
 		};
-		if (!this.isStreaming && !startWasPending) claimStart();
+		if (!this.isStreaming && !startWasPending && !wakeTurnActive) claimStart();
 		// A cancelled preflight stops counting as session work at once, even while an await it cannot leave (a hung
 		// extension handler) still holds it: a draining host can then park the session (senpi#8061).
 		options?.signal?.addEventListener("abort", () => releaseStart(false), { once: true });
@@ -7396,6 +7400,12 @@ export class AgentSession {
 		// A joiner marks the claim it queued into; one that queues after that claim already failed (it awaited in
 		// between) drains its own input, since the claimer has nothing left to release.
 		const noteJoined = (): void => {
+			if (joinedWakeClaim !== undefined) {
+				if (joinedWakeClaim.started === false) {
+					if (!this.isStreaming) this._drainJoinedInput();
+				} else joinedWakeClaim.joined = true;
+				return;
+			}
 			if (ownsPromptStart || joinedClaim === undefined) return;
 			if (joinedClaim.started === false) {
 				if (!this.isStreaming) this._drainJoinedInput();
@@ -7421,18 +7431,16 @@ export class AgentSession {
 		// ends or the user aborts.
 		// A joiner whose claimer already ended without starting (rejected, or handled by an extension or command)
 		// takes the start over instead of queueing onto an idle session.
-		if (joinedClaim?.started === false && !this.isStreaming) {
+		if (joinedClaim?.started === false && !this.isStreaming && !wakeTurnActive) {
 			startWasPending = this._promptStartPending;
 			if (!startWasPending) claimStart();
 		}
-		// A prompt admitted while another idle turn is still starting joins that turn's
-		// queue even when the caller used the plain `prompt` RPC shape. Treat it as a
-		// follow-up so admission can be acknowledged immediately instead of waiting
-		// for the starting turn's session-work barrier to settle. A plain prompt that
-		// arrives during an already-running turn remains fail-closed (AgentBusyError).
-		const queueBehavior = options?.streamingBehavior ?? (startWasPending ? "followUp" : undefined);
+		// Plain prompts arriving while a triggerTurn wake is starting or streaming join
+		// its follow-up queue and acknowledge immediately instead of waiting on the
+		// wake's session-work barrier (senpi#9274). Ordinary user-turn prompts remain fail-closed.
+		const queueBehavior = options?.streamingBehavior ?? (wakeTurnActive ? "followUp" : undefined);
 		const canQueueWhileStreaming =
-			(this.isStreaming || startWasPending) && !this.isCompacting && queueBehavior !== undefined;
+			(this.isStreaming || startWasPending || wakeTurnActive) && !this.isCompacting && queueBehavior !== undefined;
 		// Auto-compaction claims only _autoCompactionAbortController, which the
 		// admission guard above deliberately ignores so background compaction never
 		// rejects typed input. Without a queue route that message matched no branch
@@ -7444,6 +7452,7 @@ export class AgentSession {
 			this._compactionAbortController === undefined &&
 			!this.isStreaming &&
 			!startWasPending &&
+			!wakeTurnActive &&
 			options?.streamingBehavior !== undefined;
 		if (
 			shouldWaitForSessionWork &&
@@ -7615,7 +7624,7 @@ export class AgentSession {
 						"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
 					);
 				}
-				if (options.thinkingLevel !== undefined) {
+				if (options?.thinkingLevel !== undefined) {
 					throw new Error("Cannot set thinkingLevel on a queued prompt; set it after the current turn completes.");
 				}
 				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
@@ -7649,10 +7658,15 @@ export class AgentSession {
 				}
 				noteJoined();
 				// The run this input was meant for settled while it was being admitted and no continuation holds the queue:
-				// nothing else would ever drain it, so it starts its own turn (senpi#8002). A pending prompt start takes the
-				// queue itself when it runs, so the guard leaves it alone rather than racing it into a second run.
-				if (!this._sessionWorkBarrier.hasActiveWork && !this._promptStartPending && this._canRunKeptQueue()) {
-					this._sessionLogger.warn("queued_input_on_idle_session", { mode: options?.streamingBehavior });
+				// nothing else would ever drain it, so it starts its own turn (senpi#8002). A pending prompt start or
+				// active wake turn takes the queue itself when it runs, so the guard leaves it alone rather than racing it into a second run.
+				if (
+					!this._sessionWorkBarrier.hasActiveWork &&
+					!this._promptStartPending &&
+					this._activeWakeTurnClaim === undefined &&
+					this._canRunKeptQueue()
+				) {
+					this._sessionLogger.warn("queued_input_on_idle_session", { mode: queueBehavior });
 					this._runKeptQueue();
 				}
 				emitPendingCommandInvocation();
@@ -8634,31 +8648,6 @@ export class AgentSession {
 			deferredTurnClaim?.resolve("finished-without-start");
 			return;
 		}
-		// Engine/monitor wakes perform asynchronous admission before _promptAgent()
-		// claims the active run. Mark that admission synchronously so a plain RPC
-		// prompt arriving in the gap joins the wake's follow-up queue instead of
-		// waiting on the session-work barrier (senpi#9274).
-		const triggerTurnStartClaim: { started?: boolean; joined?: boolean } | undefined =
-			options?.triggerTurn === true &&
-			options.deliverAs !== "nextTurn" &&
-			!this.isStreaming &&
-			!this._promptStartPending
-				? {}
-				: undefined;
-		if (triggerTurnStartClaim !== undefined) {
-			this._promptStartPending = true;
-			this._promptStartClaim = triggerTurnStartClaim;
-		}
-		const releaseTriggerTurnStartClaim = (started: boolean): void => {
-			if (triggerTurnStartClaim === undefined || this._promptStartClaim !== triggerTurnStartClaim) return;
-			// _promptAgent() settles admission before the turn body runs. Once that
-			// callback marks the claim as started, the outer delivery's finally block
-			// must not rewrite it as a failed pre-admission claim.
-			if (triggerTurnStartClaim.started !== undefined) return;
-			triggerTurnStartClaim.started = started;
-			this._promptStartPending = false;
-			this._notifyAdmissionIdle();
-		};
 		const obligations = this.workObligations;
 		const deliveryId = deliveryIdOf({ ...deliveryMessage, role: "custom", timestamp: Date.now() });
 		// A next-turn message waits for a person's turn, so it is never work the engine owes.
@@ -8678,7 +8667,6 @@ export class AgentSession {
 		// The same ticket admission as the held branch, before the payload is queued (senpi#3864).
 		const admission = ticket === undefined ? "admitted" : obligations.admission(ticket);
 		if (ticket !== undefined && admission !== "admitted") {
-			releaseTriggerTurnStartClaim(false);
 			deferredTurnClaim?.resolve("finished-without-start");
 			if (itemized !== undefined) {
 				itemized.failed(new DeliveryTicketRefused(ticket, admission));
@@ -8696,7 +8684,6 @@ export class AgentSession {
 				? (this._persistWatchers.get(queuedCarrier)?.itemIds ?? obligations.queuedItemIds(ticket))
 				: undefined;
 		if (ticket !== undefined && itemized?.itemIds && carrierItems && !sameItems(carrierItems, itemized.itemIds)) {
-			releaseTriggerTurnStartClaim(false);
 			deferredTurnClaim?.resolve("finished-without-start");
 			itemized.failed(new DeliveryTicketRefused(ticket, "different_items"));
 			return;
@@ -8745,7 +8732,6 @@ export class AgentSession {
 				deferredTurnClaim,
 				releasedWake,
 				delivery,
-				() => releaseTriggerTurnStartClaim(true),
 			);
 			if (ticket && generation !== this._userAbortGeneration) {
 				const retainedForLater = [
@@ -8759,7 +8745,6 @@ export class AgentSession {
 			if (ticket) obligations.failed(ticket);
 			throw error;
 		} finally {
-			releaseTriggerTurnStartClaim(false);
 			if (ticket) obligations.endDelivery(ticket);
 			if (joinsCarrier) this._leaveCarrier(ticket);
 			if (readmit) itemized?.droppedByAbort();
@@ -8845,7 +8830,6 @@ export class AgentSession {
 		deferredTurnClaim?: DeferredTurnClaim,
 		releasedWake?: () => boolean,
 		itemized?: ItemizedAdmission,
-		onTurnAdmitted?: () => void,
 	): Promise<void> {
 		const userAbortGeneration = this._userAbortGeneration;
 		const queuedCarrier = options?.ticket === undefined ? undefined : this._queuedTicketCarrier(options.ticket);
@@ -8980,104 +8964,136 @@ export class AgentSession {
 				if (!releasedWake) this._recordWithoutTurn(appMessage);
 			} else if (options?.triggerTurn) {
 				finishSessionWork ??= this._sessionWorkBarrier.begin();
-				const environmentContext = this._pendingEnvironmentContextMessage();
-				// The wakes a peer's message released ride ahead of it, as they ride ahead of a person's message.
-				const releasedWakes = releasedByPeer ? this._engineTurnInput.messages() : [];
-				const messages: AgentMessage[] = [
-					...(environmentContext ? [environmentContext] : []),
-					...releasedWakes,
-					appMessage,
-				];
-				const queueTriggerForLater = (): void => {
-					// A released wake stays in notice custody until final admission claims it.
-					if (releasedWake) return;
-					if (options.deliverAs === "followUp") {
-						this.agent.followUp(appMessage);
-					} else {
-						this.agent.steer(appMessage);
+				const wakeTurnClaim: { phase: "starting" | "running"; started?: boolean; joined?: boolean } = {
+					phase: "starting",
+				};
+				this._activeWakeTurnClaim = wakeTurnClaim;
+				const releaseWakeTurnClaim = (started: boolean): void => {
+					if (wakeTurnClaim.started !== undefined) return;
+					wakeTurnClaim.started = started;
+					if (started) {
+						if (this._activeWakeTurnClaim === wakeTurnClaim) wakeTurnClaim.phase = "running";
+						return;
+					}
+					if (this._activeWakeTurnClaim === wakeTurnClaim) {
+						this._activeWakeTurnClaim = undefined;
+						this._notifyAdmissionIdle();
+					}
+					if (wakeTurnClaim.joined === true && !this.isStreaming) {
+						this._flushPostCompactionDeferredMessages();
+						this._drainJoinedInput();
 					}
 				};
-				this._triggerTurnAdmissionAbortGeneration = userAbortGeneration;
 				try {
-					if (this._extensionBindingPromptReadiness === undefined && !this._lifecycleBinding.isRestored)
-						await this._lifecycleBinding.restore();
-					const wakeModel = this.model;
-					if (
-						this._retryFallback.activeState !== undefined ||
-						(wakeModel !== undefined &&
-							!this._pendingModelSwitch &&
-							this._retryFallback.isProviderSpent(wakeModel.provider))
-					) {
-						// Idle-wake fallback preparation runs only when there is fallback
-						// state to act on, so wakes without it keep the exact admission
-						// ordering (no extra awaits before the model checks below).
-						await this._prepareFallbackForWake();
+					const environmentContext = this._pendingEnvironmentContextMessage();
+					// The wakes a peer's message released ride ahead of it, as they ride ahead of a person's message.
+					const releasedWakes = releasedByPeer ? this._engineTurnInput.messages() : [];
+					const messages: AgentMessage[] = [
+						...(environmentContext ? [environmentContext] : []),
+						...releasedWakes,
+						appMessage,
+					];
+					const queueTriggerForLater = (): void => {
+						// A released wake stays in notice custody until final admission claims it.
+						if (releasedWake) return;
+						if (options.deliverAs === "followUp") {
+							this.agent.followUp(appMessage);
+						} else {
+							this.agent.steer(appMessage);
+						}
+					};
+					this._triggerTurnAdmissionAbortGeneration = userAbortGeneration;
+					try {
+						if (this._extensionBindingPromptReadiness === undefined && !this._lifecycleBinding.isRestored)
+							await this._lifecycleBinding.restore();
+						const wakeModel = this.model;
+						if (
+							this._retryFallback.activeState !== undefined ||
+							(wakeModel !== undefined &&
+								!this._pendingModelSwitch &&
+								this._retryFallback.isProviderSpent(wakeModel.provider))
+						) {
+							// Idle-wake fallback preparation runs only when there is fallback
+							// state to act on, so wakes without it keep the exact admission
+							// ordering (no extra awaits before the model checks below).
+							await this._prepareFallbackForWake();
+							if (userAbortGeneration !== this._userAbortGeneration) {
+								queueTriggerForLater();
+								return;
+							}
+						}
+						await this._assertModelReadyForTurn();
+						await deliveryGate(delivery, "pre_prompt", () =>
+							this._enforceCompactionBeforeProvider(this._findLastAssistantMessage(), false, "pre_prompt"),
+						);
+						this._refreshToolDeclarationsForModel();
+						this._promptCachePrefixBuilds.cancelAll();
+						const result = await deliveryGate(delivery, "before_agent_start", () =>
+							this._extensionRunner.emitBeforeAgentStart(
+								contentText(appMessage.content, ""),
+								undefined,
+								this._baseSystemPrompt,
+								this._baseSystemPromptOptions,
+								{ trigger: delivery ? "delivery" : "extension" },
+							),
+						);
 						if (userAbortGeneration !== this._userAbortGeneration) {
 							queueTriggerForLater();
 							return;
 						}
-					}
-					await this._assertModelReadyForTurn();
-					await deliveryGate(delivery, "pre_prompt", () =>
-						this._enforceCompactionBeforeProvider(this._findLastAssistantMessage(), false, "pre_prompt"),
-					);
-					this._refreshToolDeclarationsForModel();
-					this._promptCachePrefixBuilds.cancelAll();
-					const result = await deliveryGate(delivery, "before_agent_start", () =>
-						this._extensionRunner.emitBeforeAgentStart(
-							contentText(appMessage.content, ""),
-							undefined,
-							this._baseSystemPrompt,
-							this._baseSystemPromptOptions,
-							{ trigger: delivery ? "delivery" : "extension" },
-						),
-					);
-					if (userAbortGeneration !== this._userAbortGeneration) {
+						this._applyBeforeAgentStartResult(messages, result, appMessage);
+						await deliveryGate(delivery, "final", () => this._enforceFinalProviderAdmission(messages));
+						if (userAbortGeneration !== this._userAbortGeneration) {
+							queueTriggerForLater();
+							return;
+						}
+					} catch (error) {
+						// Mirror sendUserMessage's retention contract: an admission
+						// rejection must retain the message for later delivery instead
+						// of silently dropping it (the fire-and-forget extension action
+						// swallows this rejection).
 						queueTriggerForLater();
+						throw error;
+					} finally {
+						this._triggerTurnAdmissionAbortGeneration = undefined;
+					}
+					// The lifecycle restore awaited above can find the previous run interrupted (senpi#4683). A released
+					// wake is still in notice custody, so only a fresh send becomes a notice.
+					if (this._wakeGateApplies(message.customType, options) && this._holdForInterruptedRun(options)) {
+						if (itemized !== undefined) {
+							if (options.ticket) this._retireLifecycleDelivery(options.ticket, !this._isEngineDelivery(options.ticket));
+							this._persistWatchers.delete(appMessage);
+							itemized.droppedByAbort();
+						} else if (!releasedWake) this._noteHeldWake(appMessage, options.ticket);
 						return;
 					}
-					this._applyBeforeAgentStartResult(messages, result, appMessage);
-					await deliveryGate(delivery, "final", () => this._enforceFinalProviderAdmission(messages));
-					if (userAbortGeneration !== this._userAbortGeneration) {
-						queueTriggerForLater();
+					if (releasedWake && !releasedWake()) {
+						// The refused release still lives in the hold ledger. Its synthetic carrier must not
+						// remain queued for replay independently of that ledger after a restart.
+						if (options.ticket && this._isEngineDelivery(options.ticket)) this._retireLifecycleDelivery(options.ticket, false);
 						return;
 					}
-				} catch (error) {
-					// Mirror sendUserMessage's retention contract: an admission
-					// rejection must retain the message for later delivery instead
-					// of silently dropping it (the fire-and-forget extension action
-					// swallows this rejection).
-					queueTriggerForLater();
-					throw error;
+					const inputOrigin = customTurnOrigin(message.customType);
+					if (inputOrigin === "engine") this._recordEngineTurnStart(message.customType);
+					await this._promptAgent(messages, {
+						inputOrigin,
+						deferredTurnClaim,
+						onTurnAdmitted: () => {
+							releaseWakeTurnClaim(true);
+							if (releasedByPeer) this._engineTurnInput.admit(false, (wake) => this.agent.steer(wake));
+						},
+					});
 				} finally {
-					this._triggerTurnAdmissionAbortGeneration = undefined;
+					releaseWakeTurnClaim(false);
+					if (this._activeWakeTurnClaim === wakeTurnClaim) {
+						this._activeWakeTurnClaim = undefined;
+						this._notifyAdmissionIdle();
+					}
+					if (wakeTurnClaim.started === true && wakeTurnClaim.joined === true && this._canRunKeptQueue()) {
+						this._flushPostCompactionDeferredMessages();
+						this._drainJoinedInput();
+					}
 				}
-				// The lifecycle restore awaited above can find the previous run interrupted (senpi#4683). A released
-				// wake is still in notice custody, so only a fresh send becomes a notice.
-				if (this._wakeGateApplies(message.customType, options) && this._holdForInterruptedRun(options)) {
-					if (itemized !== undefined) {
-						if (options.ticket) this._retireLifecycleDelivery(options.ticket, !this._isEngineDelivery(options.ticket));
-						this._persistWatchers.delete(appMessage);
-						itemized.droppedByAbort();
-					} else if (!releasedWake) this._noteHeldWake(appMessage, options.ticket);
-					return;
-				}
-				if (releasedWake && !releasedWake()) {
-					// The refused release still lives in the hold ledger. Its synthetic carrier must not
-					// remain queued for replay independently of that ledger after a restart.
-					if (options.ticket && this._isEngineDelivery(options.ticket)) this._retireLifecycleDelivery(options.ticket, false);
-					return;
-				}
-				const inputOrigin = customTurnOrigin(message.customType);
-				if (inputOrigin === "engine") this._recordEngineTurnStart(message.customType);
-				await this._promptAgent(messages, {
-					inputOrigin,
-					deferredTurnClaim,
-					onTurnAdmitted: () => {
-						onTurnAdmitted?.();
-						if (releasedByPeer) this._engineTurnInput.admit(false, (wake) => this.agent.steer(wake));
-					},
-				});
 			} else if (this.isStreaming) {
 				// A notice keeps its custody until its entry is written at the next tool boundary (senpi#7964).
 				if (options?.ticket && !isNoticeDelivery(appMessage)) this.workObligations.passive(options.ticket);

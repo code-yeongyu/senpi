@@ -8,10 +8,7 @@ const recordSchema = z
 		command: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
 		success: z.boolean().optional(),
 		error: z.string().optional(),
-		// Session event records may carry structured assistant/user messages; keep the
-		// transport fixture lossless so stdio queued-frame assertions can observe later
-		// records instead of rejecting the stream on a valid event payload.
-		message: z.unknown().optional(),
+		message: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
 		sessionId: z.string().optional(),
 		data: z
 			.object({

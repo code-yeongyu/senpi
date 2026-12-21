@@ -210,7 +210,7 @@ export class SessionEventWriter extends SessionEventWriterDestinations {
 			in_flight: record.in_flight,
 		};
 		const target = connection === undefined ? undefined : this.fanout.get(connection);
-		if (target === undefined && this.fanout.isEmpty()) {
+		if (connection === undefined && this.fanout.isEmpty()) {
 			const line = serializeJsonLine(wire);
 			if (this.exceedsStdioCapacity(line)) return;
 			this.records.append(this.controlQueue, wire);
