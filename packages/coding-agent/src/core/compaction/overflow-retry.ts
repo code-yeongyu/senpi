@@ -71,21 +71,22 @@ export function cjkExtraChars(text: string): number {
  * `data` instead of walking tens of megabytes of base64.
  *
  * Cached per message object by a structural snapshot of the provider-visible
- * fields (senpi#9336): validating an unchanged message compares primitive
- * references instead of re-serializing it to JSON, and a first estimate never
- * materializes the message's JSON (which would copy every image payload on the
- * way to a cache key and a CJK scan).
+ * fields (senpi#9336): validating an unchanged message compares field shapes
+ * and primitive digests instead of re-serializing the message to JSON, and a
+ * first estimate never materializes the message's JSON (which would copy every
+ * image payload on the way to a cache key and a CJK scan). The snapshot keeps
+ * no message string references, so released resident strings stay collectable.
  */
 function estimateWireTokens(message: AgentMessage): number {
 	const transient = isTransientMessage(message);
-	const snapshot = snapshotWirePayload(wirePayload(message));
-	if (snapshot === undefined) return computeWireTokens(message, serializeForEstimate(message));
+	const built = snapshotWirePayload(wirePayload(message));
+	if (built === undefined) return computeWireTokens(message, serializeForEstimate(message));
 	if (!transient) {
 		const cached = wireEstimateCache.get(message);
-		if (cached !== undefined && snapshotsEqual(cached.snapshot, snapshot)) return cached.tokens;
+		if (cached !== undefined && snapshotsEqual(cached.snapshot, built.snapshot)) return cached.tokens;
 	}
-	const tokens = baseWireTokens(message) + Math.ceil(snapshotCjk(snapshot) / 4);
-	if (!transient) wireEstimateCache.set(message, { snapshot, tokens });
+	const tokens = baseWireTokens(message) + Math.ceil(snapshotStringsCjk(built.strings) / 4);
+	if (!transient) wireEstimateCache.set(message, { snapshot: built.snapshot, tokens });
 	return tokens;
 }
 
@@ -112,7 +113,7 @@ function computeWireTokens(message: AgentMessage, serialized: string | undefined
 
 const WIRE_SNAPSHOT_ARRAY = Symbol.for("senpi.wire-snapshot.array");
 const WIRE_SNAPSHOT_OBJECT = Symbol.for("senpi.wire-snapshot.object");
-const WIRE_SNAPSHOT_SKIP_CJK = Symbol.for("senpi.wire-snapshot.skip-cjk");
+const WIRE_SNAPSHOT_IMAGE_DATA = Symbol.for("senpi.wire-snapshot.image-data");
 
 /** The provider-visible payload `serializeForEstimate` hashes, built without serializing. */
 function wirePayload(message: AgentMessage): unknown {
@@ -147,37 +148,75 @@ function wirePayload(message: AgentMessage): unknown {
 	return message;
 }
 
-function snapshotWirePayload(payload: unknown): unknown[] | undefined {
-	const snapshot: unknown[] = [];
-	return buildWireSnapshot(payload, snapshot, new Set(), false) ? snapshot : undefined;
+interface WireSnapshot {
+	readonly snapshot: unknown[];
+	readonly strings: string[];
 }
 
-/** JSON-shaped snapshot: primitives are compared by value, containers by shape. */
-function buildWireSnapshot(value: unknown, snapshot: unknown[], seen: Set<object>, skipCjk: boolean): boolean {
+interface WireSnapshotState {
+	readonly snapshot: unknown[];
+	readonly strings: string[];
+	readonly seen: Set<object>;
+	readonly digest: ((text: string) => bigint) | undefined;
+}
+
+function bunStringDigest(): ((text: string) => bigint) | undefined {
+	const hashes = (
+		globalThis as {
+			Bun?: { hash?: { xxHash3?: (data: string) => bigint; xxHash64?: (data: string) => bigint } };
+		}
+	).Bun?.hash;
+	const xxHash3 = hashes?.xxHash3;
+	const xxHash64 = hashes?.xxHash64;
+	if (typeof xxHash3 !== "function" || typeof xxHash64 !== "function") return undefined;
+	return (text) => (xxHash3(text) << 64n) | xxHash64(text);
+}
+
+function snapshotWirePayload(payload: unknown): WireSnapshot | undefined {
+	const state: WireSnapshotState = {
+		snapshot: [],
+		strings: [],
+		seen: new Set(),
+		digest: bunStringDigest(),
+	};
+	return buildWireSnapshot(payload, state, false) ? { snapshot: state.snapshot, strings: state.strings } : undefined;
+}
+
+/** JSON-shaped snapshot: primitives by value (128-bit digest under Bun), containers by shape. */
+function buildWireSnapshot(value: unknown, state: WireSnapshotState, imageData: boolean): boolean {
 	if (value === null || typeof value !== "object") {
 		if (typeof value === "bigint" || typeof value === "function" || typeof value === "symbol") return false;
-		if (skipCjk && typeof value === "string") snapshot.push(WIRE_SNAPSHOT_SKIP_CJK, value);
-		else snapshot.push(value);
+		if (typeof value === "string") {
+			if (imageData) {
+				state.snapshot.push(WIRE_SNAPSHOT_IMAGE_DATA);
+				return true;
+			}
+			state.strings.push(value);
+			if (state.digest === undefined) state.snapshot.push(value);
+			else state.snapshot.push(value.length, state.digest(value));
+			return true;
+		}
+		state.snapshot.push(value);
 		return true;
 	}
-	if (seen.has(value) || typeof (value as { toJSON?: unknown }).toJSON === "function") return false;
-	seen.add(value);
+	if (state.seen.has(value) || typeof (value as { toJSON?: unknown }).toJSON === "function") return false;
+	state.seen.add(value);
 	let ok = true;
 	if (Array.isArray(value)) {
-		snapshot.push(WIRE_SNAPSHOT_ARRAY, value.length);
-		for (let index = 0; ok && index < value.length; index++)
-			ok = buildWireSnapshot(value[index], snapshot, seen, false);
+		state.snapshot.push(WIRE_SNAPSHOT_ARRAY, value.length);
+		for (let index = 0; ok && index < value.length; index++) ok = buildWireSnapshot(value[index], state, false);
 	} else {
 		const keys = Object.keys(value);
 		const image = (value as { type?: unknown }).type === "image";
-		snapshot.push(WIRE_SNAPSHOT_OBJECT, keys.length);
+		state.snapshot.push(WIRE_SNAPSHOT_OBJECT, keys.length);
 		for (let index = 0; ok && index < keys.length; index++) {
 			const key = keys[index];
-			snapshot.push(key);
-			ok = buildWireSnapshot((value as Record<string, unknown>)[key], snapshot, seen, image && key === "data");
+			state.snapshot.push(key);
+			state.strings.push(key);
+			ok = buildWireSnapshot((value as Record<string, unknown>)[key], state, image && key === "data");
 		}
 	}
-	seen.delete(value);
+	state.seen.delete(value);
 	return ok;
 }
 
@@ -187,16 +226,9 @@ function snapshotsEqual(cached: readonly unknown[], current: readonly unknown[])
 	return true;
 }
 
-function snapshotCjk(snapshot: readonly unknown[]): number {
+function snapshotStringsCjk(strings: readonly string[]): number {
 	let cjk = 0;
-	for (let index = 0; index < snapshot.length; index++) {
-		const entry = snapshot[index];
-		if (entry === WIRE_SNAPSHOT_SKIP_CJK) {
-			index++;
-			continue;
-		}
-		if (typeof entry === "string") cjk += cjkExtraChars(entry);
-	}
+	for (const text of strings) cjk += cjkExtraChars(text);
 	return cjk;
 }
 
