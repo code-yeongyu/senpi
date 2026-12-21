@@ -8,6 +8,7 @@
 			"@earendil-works/chord/node": ["../chord/dist/node.d.ts"],
 			"@earendil-works/pi-agent-core": ["../agent/dist/index.d.ts"],
 			"@earendil-works/pi-agent-core/*": ["../agent/dist/*.d.ts"],
+			"@earendil-works/pi-agent-core/harness/compaction/chunks/*": ["../agent/dist/harness/compaction/chunks/*.d.ts"],
 			"@earendil-works/pi-ai": ["../ai/dist/index.d.ts"],
 			"@earendil-works/pi-ai/*": ["../ai/dist/*.d.ts", "../ai/dist/providers/*.d.ts"],
 			"@earendil-works/pi-client": ["../client/dist/index.d.ts"],

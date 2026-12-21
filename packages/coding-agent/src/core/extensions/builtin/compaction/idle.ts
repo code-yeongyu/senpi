@@ -1,6 +1,6 @@
 import type { CompactionSettings } from "../../../compaction/index.ts";
 import type { ContextUsage, ExtensionMode } from "../../types.ts";
-import { type CompactionYield, shouldTriggerCompaction } from "./policy.ts";
+import { type CompactionYield, shouldTriggerCompaction, shouldTriggerAppendOnly } from "./policy.ts";
 import { WARM_GENERATION_FLOOR_RATIO } from "./speculation-lead.ts";
 
 export const IDLE_COMPACTION_INSTRUCTIONS =
@@ -17,6 +17,9 @@ export interface IdleCompactionDecision {
 	breakerTripped: boolean;
 	lastYield?: CompactionYield;
 	mode: ExtensionMode;
+	lastCacheTouchMs?: number;
+	nowMs?: number;
+	cacheTtlMs?: number;
 }
 
 function isIdleEligible(decision: IdleCompactionDecision): boolean {
@@ -32,6 +35,22 @@ function isIdleEligible(decision: IdleCompactionDecision): boolean {
 
 export function shouldRunIdleCompaction(decision: IdleCompactionDecision): boolean {
 	if (!isIdleEligible(decision) || !decision.usage) return false;
+	if (decision.settings.strategy === "append-only") {
+		return (
+			shouldTriggerAppendOnly({
+				tokens: decision.usage.tokens,
+				contextWindow: decision.contextWindow,
+				reserveTokens: decision.settings.reserveTokens,
+				cacheTtlMs: decision.cacheTtlMs ?? 0,
+				lastCacheTouchMs: decision.lastCacheTouchMs,
+				nowMs: decision.nowMs ?? Date.now(),
+				idleAfterMs: decision.settings.idleCompactionAfterMs,
+				idleMinTokens: decision.settings.idleCompactionMinTokens,
+				activeTurn: false,
+				manual: false,
+			}) === "idle"
+		);
+	}
 	return shouldTriggerCompaction(decision.usage, decision.contextWindow, decision.settings, decision.lastYield);
 }
 

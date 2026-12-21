@@ -13183,6 +13183,18 @@
     "packages/tui/src/wsl-session.ts#WSL_ENV_MARKERS": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/compaction-settings-resolver.ts#DEFAULTS": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/agent/src/harness/compaction/chunks/chunk-core.js#EVICTION_ORDER": {
+      "class": "constant",
+      "reason": "Static eviction-order tuple is immutable policy data."
+    },
+    "packages/agent/src/harness/compaction/chunks/chunk-schema.js#KEYS": {
+      "class": "constant",
+      "reason": "Static slot-key tuple is immutable validation policy data."
     }
   }
 }
