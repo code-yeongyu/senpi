@@ -1716,7 +1716,7 @@ export class AgentSession {
 	private readonly _disposeListeners = new Set<() => void>();
 	private _promptStartPending = false;
 	/** The pending start claim; `started` is set when it is released (true only for a turn about to start). */
-	private _promptStartClaim: { started?: boolean; joined?: boolean } | undefined;
+	private _promptStartClaim: { started?: boolean; joined?: boolean; active?: boolean; triggerTurn?: boolean } | undefined;
 	/** The next scheduled continuation runs queued input, not the transcript tail (a failed start's joiners). */
 	private _continueWithQueuedInput = false;
 	/** True while a reload's `session_start` handlers run; a nested reload would retire the runner they run on. */
@@ -7263,10 +7263,15 @@ export class AgentSession {
 		// while it is still starting (another `whenIdle: "start"`, a queued-or-start prompt) joins this turn
 		// instead of starting a second one. Queue decisions below read the claim state from before this call.
 		// The claim this input joins, if it joins one; checked (synchronously) again before the input queues.
-		const joinedClaim = this._promptStartPending && !this.isStreaming ? this._promptStartClaim : undefined;
+		const joinedClaim =
+			this._promptStartPending && !this.isStreaming
+				? this._promptStartClaim
+				: this._promptStartClaim?.triggerTurn === true && this._promptStartClaim.active === true
+					? this._promptStartClaim
+					: undefined;
 		let startWasPending = this._promptStartPending;
 		let ownsPromptStart = false;
-		let claim: { started?: boolean; joined?: boolean } | undefined;
+		let claim: { started?: boolean; joined?: boolean; active?: boolean; triggerTurn?: boolean } | undefined;
 		const claimStart = (): void => {
 			ownsPromptStart = true;
 			claim = {};
@@ -7329,9 +7334,12 @@ export class AgentSession {
 		// follow-up so admission can be acknowledged immediately instead of waiting
 		// for the starting turn's session-work barrier to settle. A plain prompt that
 		// arrives during an already-running turn remains fail-closed (AgentBusyError).
-		const queueBehavior = options?.streamingBehavior ?? (startWasPending ? "followUp" : undefined);
+		const activeTriggerTurn = this._promptStartClaim?.triggerTurn === true && this._promptStartClaim.active === true;
+		const queueBehavior = options?.streamingBehavior ?? (startWasPending || activeTriggerTurn ? "followUp" : undefined);
 		const canQueueWhileStreaming =
-			(this.isStreaming || startWasPending) && !this.isCompacting && queueBehavior !== undefined;
+			(this.isStreaming || startWasPending || activeTriggerTurn) &&
+			!this.isCompacting &&
+			queueBehavior !== undefined;
 		// Auto-compaction claims only _autoCompactionAbortController, which the
 		// admission guard above deliberately ignores so background compaction never
 		// rejects typed input. Without a queue route that message matched no branch
@@ -7514,7 +7522,7 @@ export class AgentSession {
 						"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
 					);
 				}
-				if (options.thinkingLevel !== undefined) {
+				if (options?.thinkingLevel !== undefined) {
 					throw new Error("Cannot set thinkingLevel on a queued prompt; set it after the current turn completes.");
 				}
 				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
@@ -7551,7 +7559,7 @@ export class AgentSession {
 				// nothing else would ever drain it, so it starts its own turn (senpi#8002). A pending prompt start takes the
 				// queue itself when it runs, so the guard leaves it alone rather than racing it into a second run.
 				if (!this._sessionWorkBarrier.hasActiveWork && !this._promptStartPending && this._canRunKeptQueue()) {
-					this._sessionLogger.warn("queued_input_on_idle_session", { mode: options?.streamingBehavior });
+					this._sessionLogger.warn("queued_input_on_idle_session", { mode: queueBehavior });
 					this._runKeptQueue();
 				}
 				emitPendingCommandInvocation();
@@ -8534,12 +8542,14 @@ export class AgentSession {
 		// claims the active run. Mark that admission synchronously so a plain RPC
 		// prompt arriving in the gap joins the wake's follow-up queue instead of
 		// waiting on the session-work barrier (senpi#9274).
-		const triggerTurnStartClaim: { started?: boolean; joined?: boolean } | undefined =
+		const triggerTurnStartClaim:
+			| { started?: boolean; joined?: boolean; active?: boolean; triggerTurn?: boolean }
+			| undefined =
 			options?.triggerTurn === true &&
 			options.deliverAs !== "nextTurn" &&
 			!this.isStreaming &&
 			!this._promptStartPending
-				? {}
+				? { active: true, triggerTurn: true }
 				: undefined;
 		if (triggerTurnStartClaim !== undefined) {
 			this._promptStartPending = true;
@@ -8552,6 +8562,18 @@ export class AgentSession {
 			// must not rewrite it as a failed pre-admission claim.
 			if (triggerTurnStartClaim.started !== undefined) return;
 			triggerTurnStartClaim.started = started;
+			if (started) return;
+			triggerTurnStartClaim.active = false;
+			this._promptStartPending = false;
+			this._notifyAdmissionIdle();
+			if (triggerTurnStartClaim.joined === true && !this.isStreaming) {
+				this._flushPostCompactionDeferredMessages();
+				this._drainJoinedInput();
+			}
+		};
+		const clearTriggerTurnStartClaim = (): void => {
+			if (triggerTurnStartClaim === undefined || this._promptStartClaim !== triggerTurnStartClaim) return;
+			triggerTurnStartClaim.active = false;
 			this._promptStartPending = false;
 			this._notifyAdmissionIdle();
 		};
@@ -8655,6 +8677,7 @@ export class AgentSession {
 			if (ticket) obligations.failed(ticket);
 			throw error;
 		} finally {
+			clearTriggerTurnStartClaim();
 			releaseTriggerTurnStartClaim(false);
 			if (ticket) obligations.endDelivery(ticket);
 			if (joinsCarrier) this._leaveCarrier(ticket);
