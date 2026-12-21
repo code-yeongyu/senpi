@@ -1,3 +1,22 @@
+## 2026-12-21 - Keep streaming parse buffers off emitted tool-call blocks (senpi#9324)
+
+### What changed
+
+- packages/ai/src/api/openai-completions.ts: keep `partialArgs`, `customInput` and `streamIndex` in per-stream side maps keyed by the tool-call block instead of on the block itself.
+- packages/ai/src/api/mistral-conversations.ts: keep streamed argument JSON in a per-stream map keyed by tool-call key instead of a `partialArgs` field on the block.
+
+### Why
+
+- Every stream event carries the live assistant message, so a scratch field on a block reached whatever serialized that event, depending on when it ran relative to the provider's cleanup. Two sessions on one RPC host serialized later than one alone, so fused-equivalence E30 saw scratch fields in solo runs but not in concurrent ones.
+
+### Why an extension could not handle it
+
+- The fields are written and read inside the built-in provider stream state machines, before any extension or RPC consumer sees the event.
+
+### Expected merge conflict zones
+
+- LOW: tool-call delta accumulation in the openai-completions and mistral-conversations stream loops.
+
 ## 2026-12-21 - Preserve active OpenAI WebSocket cache entries across concurrent routing and release races (senpi#9297)
 
 ### What changed

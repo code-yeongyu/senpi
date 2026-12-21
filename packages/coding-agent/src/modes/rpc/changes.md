@@ -1,3 +1,21 @@
+## 2026-12-21 - Decouple session-router-errors.ts from session-registry.ts (senpi#9368)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-errors.ts`: import `RpcSessionRegistryError` from `./session-registry-types.ts` instead of `./session-registry.ts`, matching sibling RPC router modules.
+
+### Why
+
+- Importing `RpcSessionRegistryError` through `session-registry.ts` pulled 78 unnecessary modules into the interactive startup graph (#9215).
+
+### Why an extension could not handle it
+
+- `session-router-errors.ts` is a core RPC router module resolved statically at import time.
+
+### Expected merge conflict zones
+
+- LOW: single import line at the top of `packages/coding-agent/src/modes/rpc/session-router-errors.ts`.
+
 ## 2026-12-21 - Restore strict agent.state.messages projection and populate RPC test mocks (senpi#9346)
 
 ### What changed

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.21-9] - 2026-12-21
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Closed subprocess kernel runs now reject asynchronously so idle parking releases in-flight state and queued cells settle cleanly ([#9317](https://github.com/code-yeongyu/senpi/pull/9317))
 
 ### Removed
 

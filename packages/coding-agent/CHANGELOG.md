@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.21-9] - 2026-12-21
 
 ### Breaking Changes
 
@@ -8,7 +8,11 @@
 
 ### Changed
 
+- Skip serialized runtime-snapshot child preparation under Bun, flush startup compile cache before mode entry with cold-only memory reclamation, settle stat identity immediately for finalized immutable runtime snapshots, and decouple `session-router-errors.ts` from `session-registry.ts` ([#9368](https://github.com/code-yeongyu/senpi/pull/9368))
+
 ### Fixed
+
+- Bound runtime-snapshot prepare-child lifetime to its parent CLI launch so killed or interrupted startups never leave orphan preparation writers behind ([#9369](https://github.com/code-yeongyu/senpi/pull/9369)).
 
 ### Removed
 

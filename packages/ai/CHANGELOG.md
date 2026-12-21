@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.21-9] - 2026-12-21
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Stop streaming parse buffers (`partialArgs`, `streamIndex`) from leaking into emitted tool-call events for OpenAI-compatible and Mistral providers, so concurrent sessions stream the same events as a single one ([#9324](https://github.com/code-yeongyu/senpi/issues/9324))
 
 ### Removed
 
