@@ -31,6 +31,16 @@
       "description": "Retry cancellation, stop and kept-input admission without duplicate dispatch"
     },
     {
+      "id": "rpc-wake-queued-prompt",
+      "spec": "specs/tla/rpc-wake-queued-prompt.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/modes/rpc/session-event-writer.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-observation.ts"
+      ],
+      "description": "Real triggerTurn wake admission acknowledges a plain prompt and dispatches it exactly once, including stdio"
+    },
+    {
       "id": "eval-transfer-combined",
       "spec": "specs/tla/eval-transfer-combined.tla.ts",
       "watch": [

@@ -7509,7 +7509,7 @@ export class AgentSession {
 
 			// If streaming, queue via steer() or followUp() based on option
 			if (this.isStreaming) {
-				if (!options?.streamingBehavior) {
+				if (!queueBehavior) {
 					throw new AgentBusyError(
 						"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
 					);
@@ -8530,6 +8530,31 @@ export class AgentSession {
 			deferredTurnClaim?.resolve("finished-without-start");
 			return;
 		}
+		// Engine/monitor wakes perform asynchronous admission before _promptAgent()
+		// claims the active run. Mark that admission synchronously so a plain RPC
+		// prompt arriving in the gap joins the wake's follow-up queue instead of
+		// waiting on the session-work barrier (senpi#9274).
+		const triggerTurnStartClaim: { started?: boolean; joined?: boolean } | undefined =
+			options?.triggerTurn === true &&
+			options.deliverAs !== "nextTurn" &&
+			!this.isStreaming &&
+			!this._promptStartPending
+				? {}
+				: undefined;
+		if (triggerTurnStartClaim !== undefined) {
+			this._promptStartPending = true;
+			this._promptStartClaim = triggerTurnStartClaim;
+		}
+		const releaseTriggerTurnStartClaim = (started: boolean): void => {
+			if (triggerTurnStartClaim === undefined || this._promptStartClaim !== triggerTurnStartClaim) return;
+			// _promptAgent() settles admission before the turn body runs. Once that
+			// callback marks the claim as started, the outer delivery's finally block
+			// must not rewrite it as a failed pre-admission claim.
+			if (triggerTurnStartClaim.started !== undefined) return;
+			triggerTurnStartClaim.started = started;
+			this._promptStartPending = false;
+			this._notifyAdmissionIdle();
+		};
 		const obligations = this.workObligations;
 		const deliveryId = deliveryIdOf({ ...deliveryMessage, role: "custom", timestamp: Date.now() });
 		// A next-turn message waits for a person's turn, so it is never work the engine owes.
@@ -8549,6 +8574,7 @@ export class AgentSession {
 		// The same ticket admission as the held branch, before the payload is queued (senpi#3864).
 		const admission = ticket === undefined ? "admitted" : obligations.admission(ticket);
 		if (ticket !== undefined && admission !== "admitted") {
+			releaseTriggerTurnStartClaim(false);
 			deferredTurnClaim?.resolve("finished-without-start");
 			if (itemized !== undefined) {
 				itemized.failed(new DeliveryTicketRefused(ticket, admission));
@@ -8566,6 +8592,7 @@ export class AgentSession {
 				? (this._persistWatchers.get(queuedCarrier)?.itemIds ?? obligations.queuedItemIds(ticket))
 				: undefined;
 		if (ticket !== undefined && itemized?.itemIds && carrierItems && !sameItems(carrierItems, itemized.itemIds)) {
+			releaseTriggerTurnStartClaim(false);
 			deferredTurnClaim?.resolve("finished-without-start");
 			itemized.failed(new DeliveryTicketRefused(ticket, "different_items"));
 			return;
@@ -8614,6 +8641,7 @@ export class AgentSession {
 				deferredTurnClaim,
 				releasedWake,
 				delivery,
+				() => releaseTriggerTurnStartClaim(true),
 			);
 			if (ticket && generation !== this._userAbortGeneration) {
 				const retainedForLater = [
@@ -8627,6 +8655,7 @@ export class AgentSession {
 			if (ticket) obligations.failed(ticket);
 			throw error;
 		} finally {
+			releaseTriggerTurnStartClaim(false);
 			if (ticket) obligations.endDelivery(ticket);
 			if (joinsCarrier) this._leaveCarrier(ticket);
 			if (readmit) itemized?.droppedByAbort();
@@ -8712,6 +8741,7 @@ export class AgentSession {
 		deferredTurnClaim?: DeferredTurnClaim,
 		releasedWake?: () => boolean,
 		itemized?: ItemizedAdmission,
+		onTurnAdmitted?: () => void,
 	): Promise<void> {
 		const userAbortGeneration = this._userAbortGeneration;
 		const queuedCarrier = options?.ticket === undefined ? undefined : this._queuedTicketCarrier(options.ticket);
@@ -8939,9 +8969,10 @@ export class AgentSession {
 				await this._promptAgent(messages, {
 					inputOrigin,
 					deferredTurnClaim,
-					...(releasedByPeer
-						? { onTurnAdmitted: () => this._engineTurnInput.admit(false, (wake) => this.agent.steer(wake)) }
-						: {}),
+					onTurnAdmitted: () => {
+						onTurnAdmitted?.();
+						if (releasedByPeer) this._engineTurnInput.admit(false, (wake) => this.agent.steer(wake));
+					},
 				});
 			} else if (this.isStreaming) {
 				// A notice keeps its custody until its entry is written at the next tool boundary (senpi#7964).

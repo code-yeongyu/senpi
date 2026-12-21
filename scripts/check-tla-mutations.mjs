@@ -19,6 +19,11 @@ const faults = {
 		["released = true", "released = true; return", "keptInputStarts", "releaseKeptInput"],
 		["admissionHeld = true", "admissionHeld = true; return", "keptInputStarts", "admit"],
 	],
+	"rpc-wake-queued-prompt": [
+		["if (wakeClaim)", "if (false)", "queuedAckIsImmediate", "plainPrompt"],
+		["plainQueued = true;", "plainQueued = true;\n\t\tpromptDispatches++;", "promptRunsExactlyOnce", "finishWake"],
+		["stdioAckDelivered = true;", "", "queuedAckReachesStdio", "deliverStdioQueuedFrame"],
+	],
 	"eval-transfer-combined": [['x = "interrupted"', 'x = "queued"', "noReplay", "death"]],
 	"monitor-restore-combined": [["pausedA = userMute", "pausedA = false", "firstSnapshotIsAccurate", "registerA"]],
 	"mcp-reconnect-combined": [["attempts === 5", "attempts === 6", "breakerBound", "automatic"]],
