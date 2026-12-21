@@ -11,6 +11,7 @@ let persistedSet: string[] = [];
 let ticketIndex = 0;
 let phase = "idle";
 let crashed = false;
+let reconciled = false;
 
 function same(left: readonly string[], right: readonly string[]): boolean {
 	if (left.length !== right.length) return false;
@@ -75,6 +76,14 @@ export function settleQueuedMessageEnds() {
 	const [value, ...rest] = pending;
 	pending = rest;
 	writeOnce(value);
+}
+
+// A delayed async callback may settle a message_end that was already flushed
+// synchronously at a ticket boundary. The dedup set must absorb that replay.
+export function settleAlreadyFlushedMessageEnd() {
+	if (reconciled || crashed || persisted.length === 0) return;
+	reconciled = true;
+	writeOnce(persisted[0]);
 }
 
 export function crashBeforeConsume() {

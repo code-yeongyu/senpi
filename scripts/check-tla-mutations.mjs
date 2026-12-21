@@ -107,7 +107,7 @@ const faults = {
 	],
 	"session-order": [
 		['if (phase !== "first-ready" || crashed) return;\n\tflushPending();', 'if (phase !== "first-ready" || crashed) return;\n\t// skipped flush', "providerOrderMatchesReplay", "consumeSecondTicket"],
-		['if (persistedSet.includes(value)) return;', 'if (false) return;', "noDuplicateWrites", "settleQueuedMessageEnds"],
+		['if (persistedSet.includes(value)) return;', 'if (false) return;', "noDuplicateWrites", "settleAlreadyFlushedMessageEnd"],
 	],
 	"session-reload": [
 		["if (!busy)", "if (true)", "busySkipsVeto", "request"],
