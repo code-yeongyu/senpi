@@ -105,6 +105,9 @@ function waitForIdle(
 	});
 	ledger.waitingModel = supersede;
 	// Compaction settling without an active streaming turn does not emit agent_idle (senpi#3931).
+	// Waiting on session work means a set_model deferred during compaction applies once compaction
+	// AND any continuation holding _sessionWorkBarrier settle (preserving applyIdleSessionModel's
+	// busy-while-hasSessionWork contract from senpi#8771).
 	if (!session.isStreaming && session.isCompacting) {
 		void session.waitForSessionWork().then(
 			() => {

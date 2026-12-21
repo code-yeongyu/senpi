@@ -154,8 +154,10 @@ describe("senpi#3931 compaction_end clears isCompacting before emission and RPC 
 				dispose: async () => {},
 			} as never,
 			{
-				writeRaw: (line: string) => {
-					outputs.push(JSON.parse(line) as Record<string, unknown>);
+				writeRaw: (chunk: string) => {
+					for (const line of chunk.split("\n")) {
+						if (line.trim()) outputs.push(JSON.parse(line) as Record<string, unknown>);
+					}
 				},
 				waitForBackpressure: async () => {},
 			},
@@ -214,6 +216,114 @@ describe("senpi#3931 compaction_end clears isCompacting before emission and RPC 
 
 		expect(session.model?.provider).toBe(target.provider);
 		expect(session.model?.id).toBe(target.id);
+		await rpc.dispose();
+		session.dispose();
+	});
+
+	it("keeps RPC set_model deferred while a continuation holds _sessionWorkBarrier after compaction_end and applies once the continuation releases it", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "senpi-3931-continuation-"));
+		dirs.push(dir);
+		const gate: { release?: () => void } = {};
+		const { session, primary, target } = await createCompactionSession(dir, gate);
+
+		const outputs: Array<Record<string, unknown>> = [];
+		const rpc = createRpcConnectionHandler(
+			{
+				session,
+				newSession: async () => ({ cancelled: false }),
+				switchSession: async () => ({ cancelled: false }),
+				fork: async () => ({ cancelled: false }),
+				importFromJsonl: async () => ({ cancelled: false }),
+				reload: async () => {},
+				runInProjectTrustChangeOrder: async <T>(fn: () => Promise<T>) => fn(),
+				setRebindSession: () => {},
+				rebindSession: async () => {},
+				dispose: async () => {},
+			} as never,
+			{
+				writeRaw: (chunk: string) => {
+					for (const line of chunk.split("\n")) {
+						if (line.trim()) outputs.push(JSON.parse(line) as Record<string, unknown>);
+					}
+				},
+				waitForBackpressure: async () => {},
+			},
+		);
+
+		const compactionStarted = new Promise<void>((resolve) => {
+			const unsub = session.subscribe((event) => {
+				if (event.type === "compaction_start") {
+					unsub();
+					resolve();
+				}
+			});
+		});
+		const compactionEnded = new Promise<void>((resolve) => {
+			const unsub = session.subscribe((event) => {
+				if (event.type === "compaction_end") {
+					unsub();
+					resolve();
+				}
+			});
+		});
+		const modelChanged = new Promise<void>((resolve) => {
+			const unsub = session.subscribe((event) => {
+				if (event.type === "model_changed") {
+					unsub();
+					resolve();
+				}
+			});
+		});
+
+		const promptPromise = session.prompt("Next turn").catch(() => {});
+		await compactionStarted;
+		while (!gate.release) await new Promise((resolve) => setImmediate(resolve));
+
+		// Simulate a scheduled continuation holding _sessionWorkBarrier across and after compaction_end.
+		const barrier = (session as unknown as { _sessionWorkBarrier: { begin: () => () => void } })._sessionWorkBarrier;
+		const releaseContinuation = barrier.begin();
+
+		await rpc.handleInputLine(
+			JSON.stringify({
+				id: "req_set_model_cont",
+				type: "set_model",
+				provider: target.provider,
+				modelId: target.id,
+				scope: "session",
+				effectId: "eff_3931_cont",
+				settingsRevision: "rev_cont",
+				expectedDurableSessionId: session.sessionId,
+			}),
+		);
+		const resp = outputs.find((o) => o.type === "response" && o.id === "req_set_model_cont") as
+			| { data?: { state?: string } }
+			| undefined;
+		expect(resp?.data?.state).toBe("accepted");
+
+		// End compaction while the continuation still holds _sessionWorkBarrier.
+		gate.release();
+		await compactionEnded;
+		await promptPromise;
+		// Flush microtasks/immediates: while the continuation holds the barrier, the model stays on primary.
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(session.isCompacting).toBe(false);
+		expect(session.activitySnapshot.hasSessionWork).toBe(true);
+		expect(session.model?.id).toBe(primary.id);
+
+		// Once the continuation releases its barrier, the deferred set_model applies automatically.
+		releaseContinuation();
+		await Promise.race([
+			modelChanged,
+			new Promise<never>((_, reject) =>
+				setTimeout(
+					() => reject(new Error("deferred set_model did not apply after continuation released barrier")),
+					2000,
+				),
+			),
+		]);
+		expect(session.model?.provider).toBe(target.provider);
+		expect(session.model?.id).toBe(target.id);
+
 		await rpc.dispose();
 		session.dispose();
 	});

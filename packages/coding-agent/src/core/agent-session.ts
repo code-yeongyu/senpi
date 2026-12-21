@@ -10793,7 +10793,7 @@ export class AgentSession {
 		await this._getIdleWaitPromise();
 	}
 
-	/** Resolves once in-flight session work (compaction, admission barriers) and event queue settle (senpi#3931). */
+	/** Resolves once in-flight session work (compaction, admission barriers, continuations) settles (senpi#3931). */
 	async waitForSessionWork(): Promise<void> {
 		await this._waitForSettledSessionWork();
 		while (this._promptStartPending || this._sessionStartDispatching) {
