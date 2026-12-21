@@ -7324,8 +7324,14 @@ export class AgentSession {
 			startWasPending = this._promptStartPending;
 			if (!startWasPending) claimStart();
 		}
+		// A prompt admitted while another idle turn is still starting joins that turn's
+		// queue even when the caller used the plain `prompt` RPC shape. Treat it as a
+		// follow-up so admission can be acknowledged immediately instead of waiting
+		// for the starting turn's session-work barrier to settle. A plain prompt that
+		// arrives during an already-running turn remains fail-closed (AgentBusyError).
+		const queueBehavior = options?.streamingBehavior ?? (startWasPending ? "followUp" : undefined);
 		const canQueueWhileStreaming =
-			(this.isStreaming || startWasPending) && !this.isCompacting && options?.streamingBehavior !== undefined;
+			(this.isStreaming || startWasPending) && !this.isCompacting && queueBehavior !== undefined;
 		// Auto-compaction claims only _autoCompactionAbortController, which the
 		// admission guard above deliberately ignores so background compaction never
 		// rejects typed input. Without a queue route that message matched no branch
@@ -7513,7 +7519,7 @@ export class AgentSession {
 				}
 				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
 				releaseStart(false);
-				if (options.streamingBehavior === "followUp") {
+				if (queueBehavior === "followUp") {
 					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
 				} else {
 					await this._queueSteer(expandedText, currentImages, { ...options, inputId });
@@ -7535,7 +7541,7 @@ export class AgentSession {
 				}
 				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
 				releaseStart(false);
-				if (options?.streamingBehavior === "followUp") {
+				if (queueBehavior === "followUp") {
 					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
 				} else {
 					await this._queueSteer(expandedText, currentImages, { ...options, inputId });
@@ -7565,7 +7571,7 @@ export class AgentSession {
 				}
 				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
 				releaseStart(false);
-				if (options?.streamingBehavior === "followUp") {
+				if (queueBehavior === "followUp") {
 					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
 				} else {
 					await this._queueSteer(expandedText, currentImages, { ...options, inputId });
@@ -7597,7 +7603,7 @@ export class AgentSession {
 					}
 					// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
 					releaseStart(false);
-					if (options?.streamingBehavior === "followUp") {
+					if (queueBehavior === "followUp") {
 						await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
 					} else {
 						await this._queueSteer(expandedText, currentImages, { ...options, inputId });
@@ -7624,7 +7630,7 @@ export class AgentSession {
 			) {
 				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
 				releaseStart(false);
-				if (options?.streamingBehavior === "followUp") {
+				if (queueBehavior === "followUp") {
 					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
 				} else {
 					await this._queueSteer(expandedText, currentImages, { ...options, inputId });
