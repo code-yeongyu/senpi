@@ -33,7 +33,7 @@ import { hasInheritedInspectorOption, releaseInheritedInspectorForChild } from "
 import { ensureAgentDir } from "./utils/ensure-agent-dir.js";
 import { runtimeExecArgv } from "./utils/runtime-exec-argv.js";
 import { prepareRuntimeSnapshot } from "./runtime-snapshot/enter.js";
-import { prepareInChild } from "./runtime-snapshot/prepare-child.js";
+import { bindPrepareChildToParentLifetime, prepareInChild } from "./runtime-snapshot/prepare-child.js";
 import { handleBootstrapSelfUpdate } from "./self-update-bootstrap.js";
 import { preparePrivateFdSpawn, spawnWithPrivateFds } from "./private-fd-spawn.js";
 import { classifyInvocation } from "./cli/invocation-class.js";
@@ -234,6 +234,7 @@ if (isRootCommand(args) && (args.includes("--version") || args.includes("-v"))) 
 }
 // Before the help fast path's trust lookup and the runtime snapshot, either of which may be the first to write under
 // the agent dir: it must never get the umask's group bits, or the RPC host refuses it as a key root (senpi#6560).
+bindPrepareChildToParentLifetime();
 ensureAgentDir(getAgentDir());
 // Help is static text plus the flags extensions registered, so a launch that already knows those
 // flags must not import the engine graph to print them. The import stays dynamic for the same
