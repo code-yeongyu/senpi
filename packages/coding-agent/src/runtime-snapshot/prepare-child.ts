@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { fstatSync } from "node:fs";
 import { Worker } from "node:worker_threads";
+import { preparesCompileCacheInChild, type RuntimeVersions } from "../compile-cache.ts";
 import { takeProgramResumeToken } from "../core/program-resume-token.ts";
 import { HOST_STARTUP_EVENTS_ENV } from "../modes/rpc/host-identity-env.ts";
 import { isFifoMode } from "../utils/inherited-duplex.ts";
@@ -135,8 +136,9 @@ export function bindPrepareChildToParentLifetime(env: NodeJS.ProcessEnv = proces
 export function prepareInChild(
 	args: readonly string[],
 	env: NodeJS.ProcessEnv = process.env,
+	versions: RuntimeVersions = process.versions,
 ): ((entryPath: string) => Promise<PrepareChildOutcome>) | undefined {
-	if (isRuntimePrepareChild(env)) return undefined;
+	if (isRuntimePrepareChild(env) || !preparesCompileCacheInChild(versions)) return undefined;
 	const execArgv = runtimeExecArgv();
 	return (entryPath) => runPrepareChild(entryPath, args, { execArgv });
 }

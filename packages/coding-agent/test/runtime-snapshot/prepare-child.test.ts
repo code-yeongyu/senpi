@@ -161,10 +161,55 @@ describe("first launch of a build prepares in a child", () => {
 		expect(inside).toEqual({ kind: "run-here" });
 	});
 
-	it("gives a launch already marked as a prepare child no step, so it can never start one", () => {
-		expect(prepareInChild(["-p", "hi"], { [RUNTIME_PREPARE_CHILD_ENV]: "1" })).toBeUndefined();
-		expect(prepareInChild(["-p", "hi"], {})).toBeTypeOf("function");
+	it("gives a prepare child or Bun runtime no child-prepare step while preserving the Node path (#9215)", () => {
+		expect(prepareInChild(["-p", "hi"], { [RUNTIME_PREPARE_CHILD_ENV]: "1" }, {})).toBeUndefined();
+		expect(prepareInChild(["-p", "hi"], {}, {})).toBeTypeOf("function");
+		expect(prepareInChild(["-p", "hi"], {}, { bun: "1.5.0" })).toBeUndefined();
 	});
+
+	it.skipIf(!bunAvailable)(
+		"under real Bun, skips serialized child preparation and flushes compile cache on disk before exit (#9215)",
+		() => {
+			const dir = mkdtempSync(join(tmpdir(), "senpi-bun-prepare-9215-"));
+			tempDirs.push(dir);
+			const cacheDir = join(dir, "ncc");
+			const payload = join(dir, "payload.mjs");
+			const probe = join(dir, "probe.mjs");
+			const compileCacheModule = fileURLToPath(new URL("../../src/compile-cache.ts", import.meta.url));
+			writeFileSync(payload, `export const marker = ${JSON.stringify("x".repeat(4096))}.length;\n`);
+			writeFileSync(
+				probe,
+				`import { readdirSync } from "node:fs";
+import { enableStartupCompileCache, flushStartupCompileCache } from ${JSON.stringify(pathToFileURL(compileCacheModule).href)};
+import { prepareInChild } from ${JSON.stringify(pathToFileURL(PREPARE_CHILD_MODULE).href)};
+const enabled = await enableStartupCompileCache();
+const step = prepareInChild(["-p", "hi"], {});
+await import(${JSON.stringify(pathToFileURL(payload).href)});
+flushStartupCompileCache();
+const cacheFiles = readdirSync(process.env.TEST_CACHE_DIR, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).length;
+console.log(JSON.stringify({ enabled, hasStep: step !== undefined, cacheFiles }));
+`,
+			);
+			const result = spawnSync("bun", [probe, "-p", "hi"], {
+				encoding: "utf8",
+				env: {
+					...process.env,
+					NODE_DISABLE_COMPILE_CACHE: undefined,
+					NODE_COMPILE_CACHE: cacheDir,
+					TEST_CACHE_DIR: cacheDir,
+				},
+			});
+			expect(result.status, result.stderr).toBe(0);
+			const report = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "{}") as {
+				enabled: boolean;
+				hasStep: boolean;
+				cacheFiles: number;
+			};
+			expect(report.enabled).toBe(true);
+			expect(report.hasStep).toBe(false);
+			expect(report.cacheFiles).toBeGreaterThan(0);
+		},
+	);
 
 	it.skipIf(!posix)(
 		"runs the snapshot's own entry with the launch's arguments, offline, on null stdio, without the token or a coordinated start",
@@ -217,6 +262,41 @@ describe("first launch of a build prepares in a child", () => {
 		expect(decision.entryUrl).toBe(pathToFileURL(join(decision.snapshotDir, "dist/bundle/cli.js")).href);
 		expect(readdirSync(join(decision.snapshotDir, "claims"))).toContain(String(process.pid));
 	});
+
+	it.skipIf(!bunAvailable || process.platform !== "linux")(
+		"under real Bun, keeps cold flushStartupCompileCache() RSS growth within the +56 MiB ceiling (#9215)",
+		() => {
+			const distMain = fileURLToPath(new URL("../../dist/main.js", import.meta.url));
+			if (!existsSync(distMain)) return;
+			const dir = mkdtempSync(join(tmpdir(), "senpi-bun-rss-ceiling-9215-"));
+			tempDirs.push(dir);
+			const cacheDir = join(dir, "ncc");
+			const probe = join(dir, "probe-rss.mjs");
+			const compileCacheModule = fileURLToPath(new URL("../../src/compile-cache.ts", import.meta.url));
+			writeFileSync(
+				probe,
+				`import { enableStartupCompileCache, flushStartupCompileCache } from ${JSON.stringify(pathToFileURL(compileCacheModule).href)};
+await enableStartupCompileCache();
+await import(${JSON.stringify(pathToFileURL(distMain).href)});
+const rssBefore = process.memoryUsage.rss();
+flushStartupCompileCache();
+const rssAfter = process.memoryUsage.rss();
+console.log(JSON.stringify({ deltaMiB: (rssAfter - rssBefore) / (1024 * 1024) }));
+`,
+			);
+			const result = spawnSync("bun", [probe, "-p", "hi"], {
+				encoding: "utf8",
+				env: {
+					...process.env,
+					NODE_DISABLE_COMPILE_CACHE: undefined,
+					NODE_COMPILE_CACHE: cacheDir,
+				},
+			});
+			expect(result.status, result.stderr).toBe(0);
+			const report = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "{}") as { deltaMiB: number };
+			expect(report.deltaMiB).toBeLessThanOrEqual(56);
+		},
+	);
 
 	const runtimes = [
 		{ name: "node", command: process.execPath },

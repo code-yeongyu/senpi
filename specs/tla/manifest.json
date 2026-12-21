@@ -408,6 +408,18 @@
         "packages/coding-agent/src/cli.ts"
       ],
       "description": "Parent launch and prepare-child lifetime binding across catchable signals and uncatchable parent SIGKILL (#9254)"
+    },
+    {
+      "id": "startup-prepare-lifecycle",
+      "spec": "specs/tla/startup-prepare-lifecycle.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/compile-cache.ts",
+        "packages/coding-agent/src/runtime-snapshot/prepare-child.ts",
+        "packages/coding-agent/src/main.ts",
+        "packages/coding-agent/src/cli.ts",
+        "packages/coding-agent/src/core/extensions/extension-source-identity.ts"
+      ],
+      "description": "Bun skips serialized cold prepare child, flushes before mode, and finalized runtime snapshots settle stat identity immediately while user/staging files keep RACY_TIMESTAMP_MS"
     }
   ]
 }

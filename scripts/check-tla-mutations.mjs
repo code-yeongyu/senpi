@@ -264,6 +264,14 @@ faults["credential-account-remove"] = [
 	["accounts = accounts.filter((account) => account !== target);", "accounts = captured.filter((account) => account !== target);", "noRefreshLost", "commitRemove"],
 ];
 
+faults["startup-prepare-lifecycle"] = [
+	['!alreadyPrepareChild && runtime !== "bun"', "!alreadyPrepareChild", "bunSkipsSerializedPrepare", "runPrepareStep"],
+	["!hasDescriptorOrInspector && !alreadyPrepareChild", "!hasDescriptorOrInspector", "prepareChildNeverRecurses", "runPrepareStep"],
+	["flushedBeforeMode = true;\n\t\tcoldCacheDirty = false;", "flushedBeforeMode = false;", "bunColdFlushesBeforeMode", "startMode"],
+	['extIdentityStable = !extFresh || extSourceKind === "finalized-snapshot";', 'extIdentityStable = !extFresh || extSourceKind !== "user";', "userAndStagingFreshNeverStable", "startMode"],
+	['extIdentityStable = !extFresh || extSourceKind === "finalized-snapshot";', "extIdentityStable = !extFresh;", "finalizedSnapshotAlwaysStable", "startMode"],
+];
+
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
 faults["longsession-memory-and-rpc-liveness"] = [
