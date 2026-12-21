@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.21-2] - 2026-12-21
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- Eval kernels use the validated bundled Windows shell on Windows while preserving existing shell precedence ([#9104](https://github.com/code-yeongyu/senpi/pull/9104))
 
 ### Fixed
 

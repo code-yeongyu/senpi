@@ -1,3 +1,21 @@
+## 2026-12-21 - Keep healthy ChatGPT WebSocket traffic alive (senpi#9277)
+
+### What changed
+
+- `packages/ai/src/api/openai-codex-responses.ts` and `packages/ai/src/api/websocket-liveness.ts`: report WebSocket ping/pong frames as provider transport activity.
+
+### Why
+
+- Long GPT-6.x reasoning turns can otherwise be cancelled by the 60-second transport-silence watchdog while the connection remains healthy.
+
+### Why an extension could not handle it
+
+- The provider transport owns the WebSocket liveness events and watchdog state before extension hooks run.
+
+### Expected merge conflict zones
+
+- LOW: ChatGPT Responses WebSocket liveness handling and transport activity callbacks.
+
 ## 2026-12-18 - openai-completions drops sampling for models that reject it (senpi#2928)
 
 ### What changed

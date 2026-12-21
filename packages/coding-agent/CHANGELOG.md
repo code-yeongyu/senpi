@@ -1,14 +1,20 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.21-2] - 2026-12-21
 
 ### Breaking Changes
 
 ### Added
 
+- Eval kernels can use the validated bundled Windows shell through the shared coding-agent shell resolver ([#9104](https://github.com/code-yeongyu/senpi/pull/9104))
+
 ### Changed
 
 ### Fixed
+
+- Preserve emission order for pending user, assistant, tool-result and custom message ends across ticketed delivery and session recovery ([#9257](https://github.com/code-yeongyu/senpi/issues/9257)).
+- A long-running multi-session process no longer keeps the Claude subscription continuity state of every session that ended. ([#9269](https://github.com/code-yeongyu/senpi/pull/9269))
+- Windows bundled shell resolution now builds cleanly while preserving deterministic fallback behavior ([#9271](https://github.com/code-yeongyu/senpi/pull/9271)).
 
 ### Removed
 

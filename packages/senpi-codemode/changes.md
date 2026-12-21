@@ -1,5 +1,24 @@
 # senpi-codemode fork changes
 
+## 2026-12-21 - Eval kernels use the bundled Windows shell (senpi#9104)
+
+### What changed
+
+- `packages/senpi-codemode/src/extension/kernel-path-env.ts`: eval kernels resolve the validated bundled Windows shell through the shared Windows shell helper, name it with `SENPI_KERNEL_BASH`, and put its directory first on `PATH` when safe; existing macOS, Linux, Git Bash and System32 safety behavior remains unchanged.
+- `packages/senpi-codemode/test/kernel-path-env.test.ts`: deterministic bundled-shell coverage, including the 1,296-state kernel matrix and System32 collision guard.
+
+### Why
+
+- Windows installations without Git for Windows need the shipped shell to be available to every eval kernel, while preserving existing shell choices and preventing bundled utilities from shadowing System32 tools.
+
+### Why an extension could not handle it
+
+- Kernel child environments and the Python shell prelude are created inside `senpi-codemode`; the extension host cannot replace this process-level PATH and shell selection.
+
+### Expected merge conflict zones
+
+- LOW: `packages/senpi-codemode/src/extension/kernel-path-env.ts` and its focused test; the runtime factory call site is unchanged.
+
 ## 2026-12-20 - Close eval kernels when the last wake notification fails
 
 ### What changed
