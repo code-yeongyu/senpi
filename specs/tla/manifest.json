@@ -42,7 +42,9 @@
     {
       "id": "extension-import-edits",
       "spec": "specs/tla/extension-import-edits.tla.ts",
-      "watch": ["packages/coding-agent/src/core/extensions/bun-extension-importer.ts"],
+      "watch": [
+        "packages/coding-agent/src/core/extensions/bun-extension-importer.ts"
+      ],
       "description": "Prepare disjoint import edits once in source coordinates and preserve every retained unit's output position"
     },
     {
@@ -386,6 +388,15 @@
         "packages/senpi-codemode/src/tool/run-eval-cell.ts"
       ],
       "description": "Eval binding lifecycle.kernel rotates on explicit reset and every implicit kernel replacement before cells dispatch"
+    },
+    {
+      "id": "prepare-child-lifetime",
+      "spec": "specs/tla/prepare-child-lifetime.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/runtime-snapshot/prepare-child.ts",
+        "packages/coding-agent/src/cli.ts"
+      ],
+      "description": "Parent launch and prepare-child lifetime binding across catchable signals and uncatchable parent SIGKILL (#9254)"
     }
   ]
 }

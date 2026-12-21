@@ -1,19 +1,121 @@
 import { spawn } from "node:child_process";
+import { fstatSync } from "node:fs";
+import { Socket } from "node:net";
 import { takeProgramResumeToken } from "../core/program-resume-token.ts";
 import { HOST_STARTUP_EVENTS_ENV } from "../modes/rpc/host-identity-env.ts";
+import { isFifoMode } from "../utils/inherited-duplex.ts";
 import { runtimeExecArgv } from "../utils/runtime-exec-argv.ts";
 
 /** Marks the first launch's prepare child, so its `main()` prepares and exits and it never starts a child itself. */
 export const RUNTIME_PREPARE_CHILD_ENV = "SENPI_RUNTIME_PREPARE_CHILD";
 
+/** Expected parent PID for a prepare child so it can detect reparenting immediately after arming death-watch. */
+export const RUNTIME_PREPARE_PARENT_PID_ENV = "SENPI_RUNTIME_PREPARE_PARENT_PID";
+
+/** Inherited pipe descriptor held open by the parent launch; EOF means the parent died (even via SIGKILL). */
+export const RUNTIME_PREPARE_LIFETIME_FD_ENV = "SENPI_RUNTIME_PREPARE_LIFETIME_FD";
+
 export const PREPARE_CHILD_TIMEOUT_MS = 30_000;
+
+const SIGNAL_JOIN_FALLBACK_MS = 2_000;
+const LIFETIME_PIPE_FD = 3;
+const PR_SET_PDEATHSIG = 1;
+const SIGKILL_NUMBER = 9;
 
 export type PrepareChildOutcome = "prepared" | "failed" | "timed-out";
 
 const ENDING_SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
 
+const PARENT_LIFETIME_BOUND_SYM = Symbol.for("senpi.prepareChild.parentLifetimeBound");
+
 export function isRuntimePrepareChild(env: NodeJS.ProcessEnv = process.env): boolean {
 	return env[RUNTIME_PREPARE_CHILD_ENV] === "1";
+}
+
+function killSelfUncatchably(): never {
+	try {
+		process.kill(process.pid, "SIGKILL");
+	} catch {
+		// no-excuse-ok: catch - fall back to immediate exit when SIGKILL delivery fails (e.g. non-POSIX).
+	}
+	process.exit(1);
+}
+
+function armLinuxParentDeathSignal(): void {
+	if (process.platform !== "linux") return;
+	if (!("Bun" in globalThis)) return;
+	try {
+		// Dynamic specifier keeps Node's static module loader from resolving bun:ffi.
+		const ffiSpecifier = "bun:ffi";
+		const req = (globalThis as { require?: (id: string) => unknown }).require;
+		if (typeof req !== "function") return;
+		const ffi = req(ffiSpecifier) as {
+			dlopen: (
+				path: string,
+				symbols: { prctl: { args: readonly unknown[]; returns: unknown } },
+			) => { symbols: { prctl: (opt: number, arg2: number, arg3: number, arg4: number, arg5: number) => number } };
+			FFIType: { i32: unknown; u64: unknown };
+		};
+		const libc = ffi.dlopen("libc.so.6", {
+			prctl: {
+				args: [ffi.FFIType.i32, ffi.FFIType.u64, ffi.FFIType.u64, ffi.FFIType.u64, ffi.FFIType.u64],
+				returns: ffi.FFIType.i32,
+			},
+		});
+		libc.symbols.prctl(PR_SET_PDEATHSIG, SIGKILL_NUMBER, 0, 0, 0);
+	} catch {
+		// no-excuse-ok: catch - non-glibc Linux falls back to the inherited parent-death pipe watchdog below.
+	}
+}
+
+function isReadableChannelFd(fd: number): boolean {
+	try {
+		const stat = fstatSync(fd);
+		return stat.isSocket() || isFifoMode(stat.mode);
+	} catch {
+		// no-excuse-ok: catch - fd not inherited or already closed.
+		return false;
+	}
+}
+
+/**
+ * Binds a running prepare child to its parent launch's lifetime before any agent-dir or cache writes happen (#9254):
+ * - On Linux under Bun, arms `prctl(PR_SET_PDEATHSIG, SIGKILL)` and immediately re-checks `process.ppid` to close
+ *   the spawn-to-prctl race.
+ * - Cross-platform (Node and Bun), watches the inherited lifetime pipe descriptor for kernel EOF (which fires even
+ *   when the parent is killed with SIGKILL) with an unref'd socket so normal prepare completion still exits cleanly.
+ */
+export function bindPrepareChildToParentLifetime(env: NodeJS.ProcessEnv = process.env): void {
+	const state = process as unknown as Record<symbol, boolean | undefined>;
+	if (state[PARENT_LIFETIME_BOUND_SYM] || !isRuntimePrepareChild(env)) return;
+	state[PARENT_LIFETIME_BOUND_SYM] = true;
+
+	const expectedParentRaw = env[RUNTIME_PREPARE_PARENT_PID_ENV];
+	const expectedParentPid = expectedParentRaw !== undefined ? Number(expectedParentRaw) : 0;
+
+	armLinuxParentDeathSignal();
+	if (Number.isInteger(expectedParentPid) && expectedParentPid > 0 && process.ppid !== expectedParentPid) {
+		killSelfUncatchably();
+	}
+
+	const fdRaw = env[RUNTIME_PREPARE_LIFETIME_FD_ENV];
+	const lifetimeFd = fdRaw !== undefined ? Number(fdRaw) : NaN;
+	if (Number.isInteger(lifetimeFd) && lifetimeFd >= 3 && isReadableChannelFd(lifetimeFd)) {
+		const watch = new Socket({ fd: lifetimeFd, readable: true, writable: false });
+		const onParentGone = (): void => {
+			killSelfUncatchably();
+		};
+		watch.once("end", onParentGone);
+		watch.once("close", onParentGone);
+		watch.once("error", onParentGone);
+		watch.resume();
+		watch.unref();
+	}
+
+	// Re-check once after arming the pipe watcher in case the parent died between spawn and listener registration.
+	if (Number.isInteger(expectedParentPid) && expectedParentPid > 0 && process.ppid !== expectedParentPid) {
+		killSelfUncatchably();
+	}
 }
 
 /**
@@ -30,45 +132,81 @@ export function prepareInChild(
 }
 
 /**
- * Runs `entryPath` once as a prepare child and settles when it has ended. The child runs offline with every stdio slot
- * on the null device, holds no descriptor of this process (runtimes mark inherited ones close-on-exec at startup), and
- * gets neither the OSC 7577 token, which `main()` takes from this process later, nor a coordinated start's hand-off.
- * Never rejects: failing to start, a non-zero exit, a signal and outliving `timeoutMs` (the child is killed then) are
- * all outcomes the launch ignores, continuing exactly as without a child.
+ * Runs `entryPath` once as a prepare child and settles when it has ended. The child runs offline with stdio slots
+ * 0-2 on the null device, inherits an extra parent-death sentinel pipe on fd 3 (so even an uncatchable parent SIGKILL
+ * terminates the child immediately), and gets neither the OSC 7577 token nor a coordinated start's hand-off.
+ * On catchable endings (SIGINT, SIGTERM, SIGHUP), the child is killed and joined before the signal is re-raised.
  */
 export async function runPrepareChild(
 	entryPath: string,
 	args: readonly string[],
 	options: { readonly execArgv?: readonly string[]; readonly timeoutMs?: number } = {},
 ): Promise<PrepareChildOutcome> {
-	const env: NodeJS.ProcessEnv = { ...process.env, [RUNTIME_PREPARE_CHILD_ENV]: "1", PI_OFFLINE: "1" };
+	const env: NodeJS.ProcessEnv = {
+		...process.env,
+		[RUNTIME_PREPARE_CHILD_ENV]: "1",
+		[RUNTIME_PREPARE_PARENT_PID_ENV]: String(process.pid),
+		[RUNTIME_PREPARE_LIFETIME_FD_ENV]: String(LIFETIME_PIPE_FD),
+		PI_OFFLINE: "1",
+	};
 	await takeProgramResumeToken(env);
 	delete env[HOST_STARTUP_EVENTS_ENV];
 	return await new Promise<PrepareChildOutcome>((resolve) => {
 		let timedOut = false;
+		let settled = false;
+		let endingSignal: NodeJS.Signals | undefined;
+		let joinFallbackTimer: ReturnType<typeof setTimeout> | undefined;
 		const child = spawn(process.execPath, [...(options.execArgv ?? []), entryPath, ...args], {
 			env,
-			stdio: "ignore",
+			stdio: ["ignore", "ignore", "ignore", "pipe"],
 			windowsHide: true,
 		});
+		const lifetimePipe = child.stdio[LIFETIME_PIPE_FD];
+		if (lifetimePipe && "on" in lifetimePipe && typeof lifetimePipe.on === "function") {
+			lifetimePipe.on("error", () => {
+				// no-excuse-ok: catch - child may exit and close fd 3 while parent still holds write end.
+			});
+		}
+		const closeLifetimePipe = (): void => {
+			if (lifetimePipe && "destroy" in lifetimePipe && typeof lifetimePipe.destroy === "function") {
+				lifetimePipe.destroy();
+			}
+		};
 		const timer = setTimeout(() => {
 			timedOut = true;
 			child.kill("SIGKILL");
 		}, options.timeoutMs ?? PREPARE_CHILD_TIMEOUT_MS);
 		const settle = (outcome: PrepareChildOutcome): void => {
+			if (settled) return;
+			settled = true;
 			clearTimeout(timer);
+			if (joinFallbackTimer !== undefined) clearTimeout(joinFallbackTimer);
 			for (const signal of ENDING_SIGNALS) process.off(signal, onSignal);
+			closeLifetimePipe();
+			const rethrowSignal = endingSignal;
 			resolve(outcome);
+			if (rethrowSignal !== undefined && process.listenerCount(rethrowSignal) === 0) {
+				process.kill(process.pid, rethrowSignal);
+			}
 		};
-		// The child dies first. Re-raised only when nothing else listens, so the signal's default action ends this
-		// process exactly as it would have without a child; a listener that exists decides instead, as before.
+		// Catchable endings (#9254): stop the child and join its exit before re-raising the signal so the child is
+		// already gone when the parent's waiter returns.
 		const onSignal = (signal: NodeJS.Signals): void => {
+			if (endingSignal !== undefined) return;
+			endingSignal = signal;
+			closeLifetimePipe();
 			child.kill("SIGKILL");
-			settle("failed");
-			if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+			if (child.exitCode !== null || child.signalCode !== null) {
+				settle("failed");
+				return;
+			}
+			joinFallbackTimer = setTimeout(() => settle("failed"), SIGNAL_JOIN_FALLBACK_MS);
+			joinFallbackTimer.unref();
 		};
 		for (const signal of ENDING_SIGNALS) process.on(signal, onSignal);
 		child.once("error", () => settle("failed"));
-		child.once("exit", (code) => settle(code === 0 ? "prepared" : timedOut ? "timed-out" : "failed"));
+		child.once("exit", (code) => {
+			settle(endingSignal !== undefined ? "failed" : code === 0 ? "prepared" : timedOut ? "timed-out" : "failed");
+		});
 	});
 }

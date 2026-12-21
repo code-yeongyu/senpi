@@ -32,7 +32,7 @@ import { hasInheritedInspectorOption, releaseInheritedInspectorForChild } from "
 import { ensureAgentDir } from "./utils/ensure-agent-dir.ts";
 import { runtimeExecArgv } from "./utils/runtime-exec-argv.ts";
 import { prepareRuntimeSnapshot } from "./runtime-snapshot/enter.ts";
-import { prepareInChild } from "./runtime-snapshot/prepare-child.ts";
+import { bindPrepareChildToParentLifetime, prepareInChild } from "./runtime-snapshot/prepare-child.ts";
 import { handleBootstrapSelfUpdate } from "./self-update-bootstrap.ts";
 import { preparePrivateFdSpawn, spawnWithPrivateFds } from "./private-fd-spawn.ts";
 import { classifyInvocation } from "./cli/invocation-class.ts";
@@ -249,6 +249,7 @@ if (isRootCommand(args) && (args.includes("--version") || args.includes("-v"))) 
 
 // Before the help fast path's trust lookup and the runtime snapshot, either of which may be the first to write under
 // the agent dir: it must never get the umask's group bits, or the RPC host refuses it as a key root (senpi#6560).
+bindPrepareChildToParentLifetime();
 ensureAgentDir(getAgentDir());
 
 // Help is static text plus the flags extensions registered, so a launch that already knows those
