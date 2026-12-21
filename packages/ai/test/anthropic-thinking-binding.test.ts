@@ -198,6 +198,31 @@ describe("a replayed thinking block bound to a different conversation (senpi#558
 		expect(sent[1]?.body.thinking?.block_binding).toBeUndefined();
 	});
 
+	it("recovers a changed system prefix after the gateway refuses binding controls", async () => {
+		const model = { ...gatewayClaude(), id: "claude-mythos-5-2", compat: { forceAdaptiveThinking: true } };
+		const context = { systemPrompt: "Updated instructions", messages: poisonedHistory(model) };
+		const refused = JSON.stringify({
+			type: "error",
+			error: { type: "invalid_request_error", message: "thinking.block_binding: Extra inputs are not permitted" },
+		});
+		const respond: Responder = (request, index) =>
+			request.body.thinking?.block_binding ? rejection(refused) : anthropicApi(request, index);
+		const options = { sessionId: "gateway-resume" };
+		const { result, sent } = await run(model, context, respond, options);
+
+		expect(result.stopReason, result.errorMessage).toBe("stop");
+		expect(sent.map(({ raw }) => raw.includes(FOREIGN))).toEqual([true, true, false]);
+		expect(sent.map(({ betas }) => betas.includes(BINDING_BETA))).toEqual([true, false, false]);
+		expect(assistantBlocks(sent[2]?.body)).toEqual(["tool_use"]);
+		expect(sent[2]?.raw).toContain("file body");
+		expect(sent[2]?.raw).toContain("Updated instructions");
+		expect(context.messages).toEqual(poisonedHistory(model));
+		const next = await run(model, context, respond, options);
+		expect(next.result.stopReason).toBe("stop");
+		expect(next.sent).toHaveLength(1);
+		expect(next.sent[0]?.raw).not.toContain(FOREIGN);
+	});
+
 	it("on exactly this 400 retries once on the same model without replayed thinking, with a diagnostic and a log line", async () => {
 		const model = gatewayClaude();
 		const dir = mkdtempSync(join(tmpdir(), "thinking-binding-"));
