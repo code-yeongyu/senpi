@@ -180,9 +180,19 @@ export class ResidentStringStore {
 		return spill;
 	}
 
-	/** Spills every string currently held in memory to disk blobs without blocking (senpi#9309). */
-	spillAllResidentAsync(): Promise<void> {
-		return this.spillResidentAsync(new Set(this.strings.keys()));
+	/** Spills in-memory resident strings down to `targetBytes` without blocking (senpi#9309). */
+	spillAllResidentAsync(targetBytes = 0): Promise<void> {
+		if (targetBytes <= 0) return this.spillResidentAsync(new Set(this.strings.keys()));
+		let remaining = 0;
+		for (const value of this.strings.values()) remaining += value.length * 2;
+		if (remaining <= targetBytes) return Promise.resolve();
+		const ids = new Set<string>();
+		for (const [id, value] of this.strings) {
+			ids.add(id);
+			remaining -= value.length * 2;
+			if (remaining <= targetBytes) break;
+		}
+		return ids.size > 0 ? this.spillResidentAsync(ids) : Promise.resolve();
 	}
 
 	/** Precomputed token metrics for a resident token, or undefined for plain/unknown strings (senpi#9309). */

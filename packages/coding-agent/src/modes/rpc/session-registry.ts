@@ -280,7 +280,7 @@ export class RpcSessionRegistry {
 		let released = 0;
 		for (const entry of this.entries.values()) {
 			if (entry.state !== "open" || entry.speculative || !entry.runtime) continue;
-			entry.runtime.session.releaseSettledSessionMemory();
+			entry.runtime.session.releaseSettledSessionMemory({ aggressive: true });
 			released++;
 		}
 		return released;

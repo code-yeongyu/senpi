@@ -132,12 +132,8 @@ function performSync(step: Step): unknown {
 		case "unlink":
 			return fs.rmSync(step.path, { force: true });
 		case "readdir":
-			try {
-				return fs.readdirSync(step.path);
-			} catch (error) {
-				if (missing(error)) return [];
-				throw error;
-			}
+			// Orphan temp sweeping stays strictly asynchronous to respect no-sync-in-session-path.
+			return [];
 		case "start":
 			return startSync(step.pid);
 		case "boot":
