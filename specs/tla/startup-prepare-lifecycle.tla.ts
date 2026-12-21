@@ -63,7 +63,8 @@ export function runHere() {
 }
 
 export const noHandoffBeforeMarker = () =>
-  snapshot !== "handed-off" || markerBuildId !== "" && claimedBuildId === markerBuildId
+  (snapshot !== "claimed" && snapshot !== "handed-off") ||
+  markerBuildId !== "" && claimedBuildId === markerBuildId
 export const nodePreparesBeforeHandoff = () =>
   runtime !== "node" || snapshot !== "handed-off" || prepare === "finished"
 export const bunSkipsSerializedPrepare = () =>
