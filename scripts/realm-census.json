@@ -13143,6 +13143,34 @@
     "packages/ai/src/utils/validation.ts#SAFE_TYPEBOX_SYMBOL_MAP": {
       "class": "constant",
       "reason": "immutable lookup table built from SAFE_TYPEBOX_SYMBOLS"
+    },
+    "packages/tui/src/utils.ts#joiningCodePoints": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/utils.ts#joiningAstralCodePoints": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/utils.ts#singleCodeUnitWidths": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/utils.ts#astralCodePointWidths": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/utils.ts#complexGraphemeWidths": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/utils.ts#cjkBreakCodePoints": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/utils.ts#cjkBreakAstralCodePoints": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
     }
   }
 }

@@ -4739,7 +4739,7 @@
     "typescript/no-non-null-assertion": 3
   },
   "packages/tui/src/utils.ts": {
-    "typescript/no-non-null-assertion": 3
+    "typescript/no-non-null-assertion": 1
   },
   "packages/tui/src/word-navigation.ts": {
     "typescript/no-non-null-assertion": 2
