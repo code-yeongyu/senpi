@@ -58,7 +58,7 @@ export function handoff() {
 }
 
 export function runHere() {
-  if (snapshot !== "handed-off") return
+  if (snapshot !== "handed-off" || localRuns > 0) return
   localRuns++
 }
 
