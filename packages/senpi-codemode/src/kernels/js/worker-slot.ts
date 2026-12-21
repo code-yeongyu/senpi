@@ -23,6 +23,8 @@ export interface WorkerSlotListeners {
 	isOpen(): boolean;
 	onMessage(message: KernelToHostMessage): void;
 	onCrash(error: Error): void;
+	/** A fresh worker finished starting and is ready for cells. */
+	onWorkerReady?(): void;
 }
 
 /** The kernel's current worker generation: startup with inline fallback, message fencing, bounded retirement. */
@@ -120,6 +122,7 @@ export class WorkerSlot {
 					if (this.#ready !== ready) return;
 					this.#startupAbort = null;
 					this.#mode = this.#worker?.mode ?? this.#mode;
+					if (this.#listeners.isOpen()) this.#listeners.onWorkerReady?.();
 				},
 				() => {
 					if (this.#ready === ready) {
