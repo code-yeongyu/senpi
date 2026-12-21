@@ -267,9 +267,10 @@ faults["credential-account-remove"] = [
 faults["startup-prepare-lifecycle"] = [
 	['!alreadyPrepareChild && runtime !== "bun"', "!alreadyPrepareChild", "bunSkipsSerializedPrepare", "runPrepareStep"],
 	["!hasDescriptorOrInspector && !alreadyPrepareChild", "!hasDescriptorOrInspector", "prepareChildNeverRecurses", "runPrepareStep"],
-	["flushedBeforeMode = true;\n\t\tcoldCacheDirty = false;", "flushedBeforeMode = false;", "bunColdFlushesBeforeMode", "startMode"],
+	["flushedBeforeBoundary = true;\n\t\tcoldCacheDirty = false;", "flushedBeforeBoundary = false;", "bunColdFlushesBeforeMode", "startMode"],
+	['if (runtime === "bun" && coldCacheDirty)', 'if (runtime === "bun" && entryKind === "mode" && coldCacheDirty)', "bunNeverFlushesAfterOutput", "startMode"],
 	['extIdentityStable = !extFresh || extSourceKind === "finalized-snapshot";', 'extIdentityStable = !extFresh || extSourceKind !== "user";', "userAndStagingFreshNeverStable", "startMode"],
-	['extIdentityStable = !extFresh || extSourceKind === "finalized-snapshot";', "extIdentityStable = !extFresh;", "finalizedSnapshotAlwaysStable", "startMode"],
+	['extIdentityStable = !extFresh || extSourceKind === "finalized-snapshot";', 'extIdentityStable = !extFresh;', "finalizedSnapshotAlwaysStable", "startMode"],
 ];
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));

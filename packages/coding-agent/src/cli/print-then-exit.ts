@@ -1,3 +1,4 @@
+import { flushStartupCompileCache } from "../compile-cache.ts";
 import { startupPowerThrottlingRecorded } from "../windows-power-throttling-startup.ts";
 import { format } from "node:util";
 
@@ -66,6 +67,9 @@ function delivered(stream: NodeJS.WriteStream, text: string): Promise<void> {
 }
 
 export async function exitAfterOutput(output = "", code?: ExitCode): Promise<never> {
+	// Flush any inherited or programmatic Bun compile cache before writing stdout and exiting,
+	// so callers reading stdout never wait on a second post-output flush stage at process.exit (#9252).
+	flushStartupCompileCache();
 	await Promise.all([
 		delivered(process.stdout, output),
 		delivered(process.stderr, ""),
