@@ -308,6 +308,7 @@ class DefaultCodemodeSessionManager implements CodemodeSessionManager {
 				cwd: this.#options.cwd,
 				parallelPoolWidth,
 				onMessage,
+				onKernelStarted: () => this.#kernelStarted("js"),
 				hostToolNames: () => this.#options.listTools?.().map((tool) => tool.name) ?? [],
 				foreignLanguageNames: () => this.#foreignKernelToolNames(),
 				memory: memoryThresholds,
@@ -353,6 +354,7 @@ class DefaultCodemodeSessionManager implements CodemodeSessionManager {
 			...(this.#options.killGuard === true ? { killGuard: { protectedPids: killGuardProtectedPids() } } : {}),
 			connection,
 			onMessage,
+			onKernelStarted: () => this.#kernelStarted(language),
 			...lifecycle,
 		};
 		const memory = resolveKernelMemoryThresholds(this.#options.settings.memory);
@@ -363,6 +365,10 @@ class DefaultCodemodeSessionManager implements CodemodeSessionManager {
 			shared,
 			peerKernelToolsDescribe: (names) => this.#javaScriptKernelToolsDescribe(names),
 		});
+	}
+
+	#kernelStarted(language: EvalLanguage): void {
+		this.#options.onKernelStarted?.(language);
 	}
 
 	async #resolveSubprocessInterpreter(language: Exclude<EvalLanguage, "js">) {

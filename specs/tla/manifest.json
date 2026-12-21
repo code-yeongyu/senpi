@@ -333,6 +333,20 @@
         "packages/coding-agent/src/modes/rpc/host-observers.ts"
       ],
       "description": "Multi-session open/close eviction, MCP AbortSignal isolation, idle and aggressive memory spill, zero-rehydration get_state probes, and compaction 503 fallback with set_model deferral"
+    },
+    {
+      "id": "eval-binding-lifecycle",
+      "spec": "specs/tla/eval-binding-lifecycle.tla.ts",
+      "watch": [
+        "packages/senpi-codemode/src/bridge/host-call-contract.ts",
+        "packages/senpi-codemode/src/extension/session-manager.ts",
+        "packages/senpi-codemode/src/kernels/js/context-manager.ts",
+        "packages/senpi-codemode/src/kernels/js/worker-slot.ts",
+        "packages/senpi-codemode/src/kernels/py/kernel.ts",
+        "packages/senpi-codemode/src/kernels/shared/subprocess-kernel.ts",
+        "packages/senpi-codemode/src/tool/run-eval-cell.ts"
+      ],
+      "description": "Eval binding lifecycle.kernel rotates on explicit reset and every implicit kernel replacement before cells dispatch"
     }
   ]
 }
