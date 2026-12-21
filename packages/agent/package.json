@@ -48,6 +48,7 @@
 		},
 		"./harness/compaction/chunks/*": {
 			"types": "./dist/harness/compaction/chunks/*.d.ts",
+			"bun": "./src/harness/compaction/chunks/*.ts",
 			"import": "./dist/harness/compaction/chunks/*.js"
 		},
 		"./testing/win32-sim": {
