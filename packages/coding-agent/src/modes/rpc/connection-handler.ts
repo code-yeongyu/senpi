@@ -2054,7 +2054,7 @@ export function createRpcConnectionHandler(
 				if (
 					turnRequested ||
 					session.isStreaming ||
-					session.agent.state.messages.some((message) => message.role !== "custom")
+					(session.agent?.state?.messages ?? session.messages).some((message) => message.role !== "custom")
 				) {
 					return error(
 						id,
