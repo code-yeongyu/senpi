@@ -638,6 +638,8 @@
     "packages/agent": {
       // Design notes with illustrative code, not part of the package.
       "project": ["**/*.{js,mjs,cjs,ts,mts}", "!docs/**"],
+      // Node-only compatibility shims mirror the TypeScript chunk sources for strict child-process fixtures.
+      "ignore": ["src/harness/compaction/chunks/*.js"],
       "vitest": { "config": ["vitest.config.ts", "vitest.harness.config.ts", "vitest.benchmark.config.ts"] },
       // Run by path from package.json scripts (scripts/knip-entry-exports.test.mjs fails when one is missing).
       "entry": [
