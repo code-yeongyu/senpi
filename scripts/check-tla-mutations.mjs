@@ -49,7 +49,7 @@ const faults = {
 	"rpc-wake-queued-prompt": [
 		["if (wakeClaim)", "if (false)", "queuedAckIsImmediate", "plainPrompt"],
 		["plainQueued = true;", "plainQueued = true;\n\t\tpromptDispatches++;", "promptRunsExactlyOnce", "finishWake"],
-		["stdioAckDelivered = true;", "", "queuedAckReachesStdio", "admitWake"],
+		["if (plainQueued && !stdioAckDelivered) return;", "if (false) return;", "queuedAckReachesStdio", "finishWake"],
 	],
 	"eval-transfer-combined": [['x = "interrupted"', 'x = "queued"', "noReplay", "death"]],
 	"monitor-restore-combined": [["pausedA = userMute", "pausedA = false", "firstSnapshotIsAccurate", "registerA"]],
