@@ -11746,6 +11746,10 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/senpi-codemode/src/config/written-files-settings.ts#writtenFilesSettingsSchema": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
+    },
     "packages/senpi-codemode/src/environments/js-environments.ts#INSTALLER_WRITES": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"

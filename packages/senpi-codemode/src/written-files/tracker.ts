@@ -3,15 +3,22 @@ import type { CwdVerdictCache } from "./cwd-verdict-cache.ts";
 import { createModelCallHold } from "./model-call-hold.ts";
 import { type Claim, FileOwnership, type Owner } from "./ownership.ts";
 import { type RecordedWritesContext, settleRecordedWrites } from "./recorded-writes.ts";
-import { type FileSignature, type FsAccess, sameSignature } from "./scan-boundaries.ts";
+import {
+	defaultScheduleTimeout,
+	type FileSignature,
+	type FsAccess,
+	sameSignature,
+	type ScheduleTimeout,
+} from "./scan-boundaries.ts";
+import { createScanDeadline, DEFAULT_SCAN_TIMEOUT_MS, type ScanDeadline } from "./scan-budget.ts";
 import { diffAndClaimScan, setEntry } from "./tracker-diff.ts";
+import { createTrackerWindow } from "./tracker-window.ts";
 import {
 	type ChangedFile,
-	type ClaimRelease,
 	type OpenWindowOptions,
 	type ToolCallHold,
 	type WrittenFilesChange,
-	type WrittenFilesSelection,
+	type WrittenFilesSelectResult,
 	type WrittenFilesWindow,
 } from "./window.ts";
 import { escapesWorkspace, type ScanFs } from "./workspace-fs.ts";
@@ -19,10 +26,15 @@ import type { ScanSkipReason, ScannedFiles, WorkspaceScan } from "./workspace-sc
 
 export interface WrittenFilesTrackerOptions {
 	readonly cwd: string;
-	readonly scan: (previous?: ScannedFiles) => Promise<WorkspaceScan>;
+	readonly scan: (previous?: ScannedFiles, deadline?: ScanDeadline) => Promise<WorkspaceScan>;
 	readonly stat: ScanFs["stat"];
 	readonly realpath: FsAccess["realpath"];
+	readonly enabled?: boolean;
+	readonly timeoutMs?: number;
+	readonly now?: () => number;
+	readonly scheduleTimeout?: ScheduleTimeout;
 	readonly cwdCache?: CwdVerdictCache;
+	readonly cacheConfigKey?: string;
 	readonly nearestGitRoot?: () => string | null;
 }
 
@@ -33,7 +45,11 @@ export class WrittenFilesTracker {
 	readonly #scan: WrittenFilesTrackerOptions["scan"];
 	readonly #stat: ScanFs["stat"];
 	readonly #realpath: FsAccess["realpath"];
+	readonly #timeoutMs: number;
+	readonly #now: () => number;
+	readonly #scheduleTimeout: ScheduleTimeout;
 	readonly #cwdCache: CwdVerdictCache | undefined;
+	readonly #cacheConfigKey: string | undefined;
 	readonly #nearestGitRoot: () => string | null;
 	readonly #hooked = new Map<string, FileSignature>();
 	readonly #ownership = new FileOwnership();
@@ -50,9 +66,15 @@ export class WrittenFilesTracker {
 		this.#scan = options.scan;
 		this.#stat = options.stat;
 		this.#realpath = options.realpath;
+		this.#timeoutMs = options.timeoutMs ?? DEFAULT_SCAN_TIMEOUT_MS;
+		this.#now = options.now ?? Date.now;
+		this.#scheduleTimeout = options.scheduleTimeout ?? defaultScheduleTimeout;
 		this.#cwdCache = options.cwdCache;
+		this.#cacheConfigKey = options.cacheConfigKey;
 		this.#nearestGitRoot = options.nearestGitRoot ?? (() => null);
-		if (options.cwdCache?.get(options.cwd)?.kind === "over_budget") {
+		if (options.enabled === false) {
+			this.#disabled = true;
+		} else if (options.cwdCache?.get(options.cwd, options.cacheConfigKey)?.kind === "over_budget") {
 			this.#disabled = true;
 			this.#skipped = "over_budget";
 		}
@@ -68,29 +90,13 @@ export class WrittenFilesTracker {
 				? this.#enqueue(() => this.#recordBaseline())
 				: this.#queue;
 		const owner: Owner = { closed: false };
-		const recorded = new Set<string>();
-		const claimOf = (absolutePath: string) => {
-			const path = this.#workspacePath(absolutePath);
-			const claim = path === undefined ? undefined : this.#ownership.claimOf(path, owner);
-			return claim === undefined || path === undefined ? undefined : { path, claim };
-		};
-		const release = (keepStarted: boolean) => {
-			for (const [path, claim] of this.#ownership.claimsOf(owner))
-				if (!(keepStarted && claim.started)) this.#endClaim(path, claim, false);
-		};
-		const releaseFile = (absolutePath: string, reported: boolean): ClaimRelease => {
-			const owned = claimOf(absolutePath);
-			if (owned === undefined) return "released";
-			const ceded = owned.claim.contested;
-			this.#endClaim(owned.path, owned.claim, reported && !ceded);
-			return ceded ? "ceded" : "released";
-		};
-		return {
+		return createTrackerWindow({
 			ready,
-			recordWrite: (absolutePath) => {
-				if (!owner.closed) recorded.add(absolutePath);
-			},
-			settle: (select) =>
+			owner,
+			ownership: this.#ownership,
+			workspacePath: (absolutePath) => this.#workspacePath(absolutePath),
+			endClaim: (path, claim, reported) => this.#endClaim(path, claim, reported),
+			settle: (select, recorded) =>
 				scans
 					? this.#enqueue(() => this.#withHoldWatch((taken) => this.#compare(owner, select, taken, recorded)))
 					: recorded.size === 0
@@ -101,34 +107,18 @@ export class WrittenFilesTracker {
 							)
 						: this.#enqueue(() =>
 								this.#withHoldWatch((taken) =>
-									settleRecordedWrites(this.#recordedContext(), owner, select, taken, recorded),
+									settleRecordedWrites(
+										this.#recordedContext(),
+										owner,
+										select,
+										taken,
+										recorded,
+										this.#deadline(),
+									),
 								),
 							),
-			start: (absolutePath) => {
-				const owned = claimOf(absolutePath);
-				if (owned === undefined || owner.closed) return "refused";
-				if (owned.claim.contested) {
-					this.#endClaim(owned.path, owned.claim, false);
-					return "ceded";
-				}
-				owned.claim.started = true;
-				return "started";
-			},
-			hooked: async (absolutePath) => {
-				const claim = claimOf(absolutePath)?.claim;
-				try {
-					await this.#record(absolutePath, () => claim?.contested !== true);
-				} finally {
-					releaseFile(absolutePath, true);
-				}
-			},
-			skipped: (absolutePath) => releaseFile(absolutePath, false),
-			failed: (absolutePath) => releaseFile(absolutePath, true),
-			release: () => release(false),
-			close: () => {
-				if (owner.closed) return;
-				owner.closed = true;
-				release(true);
+			recordHooked: (absolutePath, still) => this.#record(absolutePath, still),
+			onClose: () => {
 				this.#activeCells -= 1;
 				if (scans) this.#live -= 1;
 				if (this.#live === 0) {
@@ -137,7 +127,7 @@ export class WrittenFilesTracker {
 				}
 				if (this.#activeCells === 0) this.#hooked.clear();
 			},
-		};
+		});
 	}
 
 	async noteHooked(absolutePath: string): Promise<void> {
@@ -187,8 +177,13 @@ export class WrittenFilesTracker {
 		};
 	}
 
+	#deadline(): ScanDeadline {
+		return createScanDeadline(this.#timeoutMs, this.#now, this.#scheduleTimeout);
+	}
+
 	async #recordBaseline(): Promise<void> {
-		const scan = await this.#safeScan(undefined);
+		if (this.#live === 0 || this.#disabled) return;
+		const scan = await this.#safeScan(undefined, this.#deadline());
 		if (this.#live === 0) return;
 		if (scan.kind === "skipped") {
 			this.#baseline = undefined;
@@ -218,21 +213,50 @@ export class WrittenFilesTracker {
 		const baseline = this.#baseline;
 		if (baseline === undefined) {
 			const reason = this.#skipped ?? "scan_failed";
-			if (!this.#disabled && this.#live > 1) await this.#recordBaseline();
+			if (!this.#disabled && this.#live > 1 && reason !== "over_budget") await this.#recordBaseline();
 			if (recorded.size > 0)
-				return await settleRecordedWrites(this.#recordedContext(), owner, select, taken, recorded);
+				return await settleRecordedWrites(
+					this.#recordedContext(),
+					owner,
+					select,
+					taken,
+					recorded,
+					this.#deadline(),
+				);
 			return { kind: "unchecked", reason, disabled: this.#disabled };
 		}
-		const scan = await this.#safeScan(baseline);
+		const deadline = this.#deadline();
+		const scan = await this.#safeScan(baseline, deadline);
 		if (scan.kind === "skipped") {
 			this.#baseline = undefined;
 			this.#skip(scan.reason, scan.permanent === true);
 			if (recorded.size > 0)
-				return await settleRecordedWrites(this.#recordedContext(), owner, select, taken, recorded);
+				return await settleRecordedWrites(
+					this.#recordedContext(),
+					owner,
+					select,
+					taken,
+					recorded,
+					this.#deadline(),
+				);
 			return { kind: "unchecked", reason: scan.reason, disabled: this.#disabled };
 		}
+		const settled = await diffAndClaimScan(this.#recordedContext(), baseline, scan, owner, select, taken, deadline);
+		if (settled.kind === "over_budget") {
+			this.#baseline = undefined;
+			this.#skip("over_budget", false);
+			if (recorded.size > 0)
+				return await settleRecordedWrites(
+					this.#recordedContext(),
+					owner,
+					select,
+					taken,
+					recorded,
+					this.#deadline(),
+				);
+			return { kind: "unchecked", reason: "over_budget", disabled: this.#disabled };
+		}
 		this.#skips = 0;
-		const settled = await diffAndClaimScan(this.#recordedContext(), baseline, scan, owner, select, taken);
 		this.#baseline = settled.nextBaseline;
 		return settled.change;
 	}
@@ -243,13 +267,13 @@ export class WrittenFilesTracker {
 		if (reason !== "git_unavailable" && !permanent && this.#skips < SKIPS_BEFORE_OFF) return;
 		this.#disabled = true;
 		if (reason === "over_budget") {
-			this.#cwdCache?.set(this.#cwd, { kind: "over_budget", gitRoot: this.#nearestGitRoot() });
+			this.#cwdCache?.set(this.#cwd, { kind: "over_budget", gitRoot: this.#nearestGitRoot() }, this.#cacheConfigKey);
 		}
 	}
 
-	async #safeScan(previous: ScannedFiles | undefined): Promise<WorkspaceScan> {
+	async #safeScan(previous: ScannedFiles | undefined, deadline: ScanDeadline): Promise<WorkspaceScan> {
 		try {
-			return await this.#scan(previous);
+			return await this.#scan(previous, deadline);
 		} catch {
 			return { kind: "skipped", reason: "scan_failed" };
 		}
@@ -265,4 +289,4 @@ export class WrittenFilesTracker {
 	}
 }
 
-type Select = (changed: readonly ChangedFile[]) => Promise<WrittenFilesSelection>;
+type Select = (changed: readonly ChangedFile[], deadline?: ScanDeadline) => Promise<WrittenFilesSelectResult>;

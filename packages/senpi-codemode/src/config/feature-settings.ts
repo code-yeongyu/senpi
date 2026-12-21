@@ -2,6 +2,7 @@ import type { Static } from "typebox";
 import { Type } from "typebox";
 import { engineOnlyEnvActive } from "@code-yeongyu/senpi";
 import { runtimeNameOf } from "../kernels/js/runtime-name.ts";
+import { writtenFilesSettingsSchema } from "./written-files-settings.ts";
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -51,6 +52,7 @@ export const featureSettingsProperties = {
 			{ additionalProperties: false },
 		),
 	),
+	writtenFiles: Type.Optional(writtenFilesSettingsSchema),
 };
 
 const featureSettingsSchema = Type.Object(featureSettingsProperties);
@@ -108,6 +110,7 @@ export function pickFeatureSettings(input: CodemodeFeatureSettings): CodemodeFea
 		...(input.prompt === undefined ? {} : { prompt: input.prompt }),
 		...(input.kernelTools === undefined ? {} : { kernelTools: input.kernelTools }),
 		...(input.jsCells === undefined ? {} : { jsCells: input.jsCells }),
+		...(input.writtenFiles === undefined ? {} : { writtenFiles: input.writtenFiles }),
 	};
 }
 

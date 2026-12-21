@@ -356,6 +356,10 @@ Configuration is loaded in this order:
 | `jsCells.typescript` | `false` | When `true`, a JS cell the engine rejects as JavaScript but that parses as TypeScript runs with its types erased in place (never type-checked; every token keeps its line and column, so errors and parse diagnostics point at the submitted text). Valid JavaScript is never reinterpreted. `enum`, `namespace`, constructor parameter properties, `import =` and `export =` are refused with their position. The eval description says so. |
 | `jsCells.scope` | `false` | When `true`, JS cells get the `scope()` helper below and a Bun kernel's eval description documents it with `using` / `await using`. |
 | `kernelTools.enabled` | `true` | Allows cells to define kernel tools. `false` makes JavaScript `tool(fn)` and Python `@tool` refuse with `tools_unavailable`, naming this setting. |
+| `writtenFiles.scan` | `true` | Enables workspace git/filesystem scanning before and after write-capable cells so files written outside `write`/`edit` still reach write hooks. Setting `false` disables workspace scanning (zero git processes, zero pre-run wait) while keeping write hooks for explicit prelude `write()` and `tool.write`/`tool.edit` calls. Env override: `SENPI_CODEMODE_WRITTEN_FILES_SCAN` (`0`/`false`/`off` or `1`/`true`/`on`). |
+| `writtenFiles.timeoutMs` | `500` | Combined wall-clock budget (ms) for one workspace scan and its changed-file sniff pass; exceeding it cancels the scan/sniff pass and counts toward disabling scanning for the session. |
+| `writtenFiles.pathLimit` | `5000` | Maximum changed or untracked candidate paths inspected in a single scan before treating the workspace as over budget. |
+| `writtenFiles.exclude` | `[]` | Workspace-relative directory or subtree prefixes (for example `["data", "vendor/large"]`) excluded from workspace scanning and passed to git as literal exclude pathspecs. |
 
 Every key in the table takes the effect its row describes.
 
@@ -666,11 +670,7 @@ its completion notification.
   elsewhere it lists the workspace through an empty repository kept in the
   session artifacts, so the workspace's own ignore files still apply. It needs
   `git`; without it the first cell says the check is off.
-- **Cost**: one scan before the first live cell starts and one at each
-  settlement. A scan is one `git` process killed at 500 ms that may stat at most
-  5,000 changed or untracked paths, plus one more under the same deadline when
-  HEAD moved and one when earlier tracked files left `git status`. Three scans in a row that fail or run over
-  that budget turn the check off for the session, and the cell says so.
+- **Cost & configuration**: one scan before the first live write-capable cell starts (read-only cells skip scanning completely, with zero git processes and zero wait) and one at each settlement. A scan and its changed-file sniff pass share one combined deadline (default 500 ms, `writtenFiles.timeoutMs`) and inspect at most 5,000 changed or untracked paths (`writtenFiles.pathLimit`), plus one more git call under the same deadline when HEAD moved and one when earlier tracked files left `git status`. Three scans in a row that fail or run over that budget turn the check off for the session (and cache the over-budget verdict for the cwd), and the cell says so. On very large workspaces or slow filesystems, set `writtenFiles.exclude` to skip heavy subtrees, lower `writtenFiles.timeoutMs` / `writtenFiles.pathLimit`, or set `writtenFiles.scan: false` (`SENPI_CODEMODE_WRITTEN_FILES_SCAN=off`) to disable workspace scanning while still hooking explicit prelude `write()` and `tool.write`/`tool.edit` calls.
 - **Hooks**: only `tool_result` handlers run, with `toolName: "write"`,
   `input: { path, content }` (absolute path, the content on disk) and
   `parentToolCallId` set to the eval call. No tool runs, so nothing is written

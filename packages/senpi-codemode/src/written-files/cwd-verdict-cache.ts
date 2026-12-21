@@ -7,8 +7,8 @@ export type CwdVerdict =
 	| { readonly kind: "repository"; readonly prefix: string; readonly gitRoot: string | null };
 
 export interface CwdVerdictCache {
-	get(cwd: string): CwdVerdict | undefined;
-	set(cwd: string, verdict: CwdVerdict): void;
+	get(cwd: string, configKey?: string): CwdVerdict | undefined;
+	set(cwd: string, verdict: CwdVerdict, configKey?: string): void;
 }
 
 export interface DiskCwdVerdictCacheOptions {
@@ -53,20 +53,22 @@ export function createDiskCwdVerdictCache(
 	const findGitRoot = options.nearestGitRoot ?? nearestGitRoot;
 
 	return {
-		get(cwd) {
-			const key = resolve(cwd);
+		get(cwd, configKey) {
+			const resolved = resolve(cwd);
+			const key = configKey ? `${resolved}\0${configKey}` : resolved;
 			const stored = readCache(cachePath);
 			const entry = stored.entries[key];
 			if (entry === undefined) return undefined;
 			if (now() - entry.updatedAtMs > ttlMs) return undefined;
-			const currentGitRoot = findGitRoot(key);
+			const currentGitRoot = findGitRoot(resolved);
 			if (entry.gitRoot !== currentGitRoot) return undefined;
 			if (entry.kind === "over_budget") return { kind: "over_budget", gitRoot: entry.gitRoot };
 			if (entry.kind === "plain") return { kind: "plain", gitRoot: entry.gitRoot };
 			return { kind: "repository", prefix: entry.prefix ?? "", gitRoot: entry.gitRoot };
 		},
-		set(cwd, verdict) {
-			const key = resolve(cwd);
+		set(cwd, verdict, configKey) {
+			const resolved = resolve(cwd);
+			const key = configKey ? `${resolved}\0${configKey}` : resolved;
 			const stored = readCache(cachePath);
 			const entries: Record<string, StoredEntry> = { ...stored.entries };
 			entries[key] = {
