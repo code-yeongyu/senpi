@@ -2,6 +2,15 @@
   "version": 1,
   "models": [
     {
+      "id": "pty-registry-lifecycle",
+      "spec": "specs/tla/pty-registry-lifecycle.tla.ts",
+      "watch": [
+        "packages/pty/src/registry.ts",
+        "packages/pty/src/registry-detached.ts"
+      ],
+      "description": "Atomic PTY capacity reservations and failure-isolating teardown clean every session"
+    },
+    {
       "id": "session-order",
       "spec": "specs/tla/session-order.tla.ts",
       "watch": [
