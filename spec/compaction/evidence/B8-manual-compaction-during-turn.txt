@@ -5,12 +5,12 @@ exit status: 13
 agrees with expectation: true
 
 TLC2 Version 0.0.24 (rev: tla-ts)
-Running breadth-first search Model-Checking with fp 35 and seed -5357002427179667638 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 98 and seed 1953815041437389619 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
 Parsing file ./compaction-lifecycle.tla.ts
-Starting... (2026-12-21 06:40:53)
+Starting... (2026-12-21 09:51:21)
 Implied-temporal checking--satisfiability problem has 2 branches.
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-21 06:40:54.
+Finished computing initial states: 1 distinct state generated at 2026-12-21 09:51:21.
 Error: Action property triggerIsCacheSafe is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -87,4 +87,4 @@ State 4: <triggerManual line 2152, col 18 to line 2152, col 60 of module Program
 
 11 states generated, 11 distinct states found, 6 states left on queue.
 The depth of the complete state graph search is 4.
-Finished in 00s at (2026-12-21 06:40:54)
+Finished in 00s at (2026-12-21 09:51:22)

@@ -5,12 +5,12 @@ exit status: 13
 agrees with expectation: true
 
 TLC2 Version 0.0.24 (rev: tla-ts)
-Running breadth-first search Model-Checking with fp 100 and seed 4020352107699622143 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 64 and seed -557452885752253768 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
 Parsing file ./compaction-lifecycle.tla.ts
-Starting... (2026-12-21 06:40:47)
+Starting... (2026-12-21 09:51:16)
 Implied-temporal checking--satisfiability problem has 2 branches.
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-21 06:40:47.
+Finished computing initial states: 1 distinct state generated at 2026-12-21 09:51:16.
 Error: Action property witnessNoPlainCommit is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -159,4 +159,4 @@ State 8: <persist line 2201, col 12 to line 2201, col 54 of module ProgramCode>
 
 425 states generated, 243 distinct states found, 136 states left on queue.
 The depth of the complete state graph search is 8.
-Finished in 00s at (2026-12-21 06:40:47)
+Finished in 00s at (2026-12-21 09:51:16)

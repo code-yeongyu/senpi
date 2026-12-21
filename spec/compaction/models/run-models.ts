@@ -14,7 +14,7 @@ import { join, resolve } from "node:path";
 const here = import.meta.dir;
 const TLA_VERSION = "0.0.24";
 const MODEL_FILES = ["chunk-log.tla.ts", "compaction-lifecycle.tla.ts"];
-const CHUNK_CORE_SOURCE = resolve(here, "../../../packages/coding-agent/src/core/compaction/chunks/chunk-core.ts");
+const CHUNK_CORE_SOURCE = resolve(here, "../../../packages/agent/src/harness/compaction/chunks/chunk-core.ts");
 const PARALLEL = 12;
 
 interface Patch {

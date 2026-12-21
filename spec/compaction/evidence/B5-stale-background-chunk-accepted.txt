@@ -5,15 +5,12 @@ exit status: 12
 agrees with expectation: true
 
 TLC2 Version 0.0.24 (rev: tla-ts)
-Running breadth-first search Model-Checking with fp 69 and seed 6197882027008329899 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 66 and seed 1574417496977360186 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
 Parsing file ./compaction-lifecycle.tla.ts
-Starting... (2026-12-21 06:40:52)
+Starting... (2026-12-21 09:51:20)
 Implied-temporal checking--satisfiability problem has 2 branches.
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-21 06:40:52.
-Checking 2 branches of temporal properties for the current state space with 5748 total distinct states at (2026-12-21 06:40:55)
-Finished checking temporal properties in 00s at 2026-12-21 06:40:55
-Progress(14) at 2026-12-21 06:40:55: 7,190 states generated (7,190 s/min), 2,874 distinct states found (2,874 ds/min), 628 states left on queue.
+Finished computing initial states: 1 distinct state generated at 2026-12-21 09:51:20.
 Error: Invariant seqMonotonic is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -288,4 +285,4 @@ State 15: <persist line 2170, col 12 to line 2170, col 54 of module ProgramCode>
 
 8698 states generated, 3389 distinct states found, 596 states left on queue.
 The depth of the complete state graph search is 15.
-Finished in 03s at (2026-12-21 06:40:56)
+Finished in 03s at (2026-12-21 09:51:23)

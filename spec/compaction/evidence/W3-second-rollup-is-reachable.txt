@@ -6,12 +6,12 @@ exit status: 12
 agrees with expectation: true
 
 TLC2 Version 0.0.24 (rev: tla-ts)
-Running breadth-first search Model-Checking with fp 38 and seed 3413402708738057108 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 19 and seed 4448124432680828414 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
 Parsing file ./chunk-log.tla.ts
-Starting... (2026-12-21 06:40:47)
+Starting... (2026-12-21 09:51:16)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-21 06:40:47.
-Progress(8) at 2026-12-21 06:40:50: 193 states generated (193 s/min), 193 distinct states found (193 ds/min), 96 states left on queue.
+Finished computing initial states: 1 distinct state generated at 2026-12-21 09:51:16.
+Progress(8) at 2026-12-21 09:51:19: 193 states generated (193 s/min), 193 distinct states found (193 ds/min), 96 states left on queue.
 Error: Invariant witnessNoSecondRollup is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -25,7 +25,7 @@ State 1: <Initial predicate>
 /\ lastDecision = Null
 /\ lastWork = Null
 
-State 2: <compact("raw") line 4366, col 16 to line 4366, col 53 of module ProgramCode>
+State 2: <compact("raw") line 4356, col 16 to line 4356, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 1,
      kind |-> "plain",
      lo |-> 1,
@@ -58,7 +58,7 @@ State 2: <compact("raw") line 4366, col 16 to line 4366, col 53 of module Progra
 /\ lastDecision = Null
 /\ lastWork = Null
 
-State 3: <compact("raw") line 4366, col 16 to line 4366, col 53 of module ProgramCode>
+State 3: <compact("raw") line 4356, col 16 to line 4356, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 1,
      kind |-> "plain",
      lo |-> 1,
@@ -103,7 +103,7 @@ State 3: <compact("raw") line 4366, col 16 to line 4366, col 53 of module Progra
 /\ lastDecision = Null
 /\ lastWork = Null
 
-State 4: <compact("raw") line 4366, col 16 to line 4366, col 53 of module ProgramCode>
+State 4: <compact("raw") line 4356, col 16 to line 4356, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 1,
      kind |-> "plain",
      lo |-> 1,
@@ -160,7 +160,7 @@ State 4: <compact("raw") line 4366, col 16 to line 4366, col 53 of module Progra
 /\ lastDecision = Null
 /\ lastWork = Null
 
-State 5: <compact("raw") line 4366, col 16 to line 4366, col 53 of module ProgramCode>
+State 5: <compact("raw") line 4356, col 16 to line 4356, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 1,
      kind |-> "plain",
      lo |-> 1,
@@ -229,7 +229,7 @@ State 5: <compact("raw") line 4366, col 16 to line 4366, col 53 of module Progra
 /\ lastDecision = Null
 /\ lastWork = Null
 
-State 6: <compact("raw") line 4366, col 16 to line 4366, col 53 of module ProgramCode>
+State 6: <compact("raw") line 4356, col 16 to line 4356, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 1,
      kind |-> "plain",
      lo |-> 1,
@@ -310,7 +310,7 @@ State 6: <compact("raw") line 4366, col 16 to line 4366, col 53 of module Progra
 /\ lastDecision = Null
 /\ lastWork = Null
 
-State 7: <compact("raw") line 4366, col 16 to line 4366, col 53 of module ProgramCode>
+State 7: <compact("raw") line 4356, col 16 to line 4356, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 1,
      kind |-> "plain",
      lo |-> 1,
@@ -403,7 +403,7 @@ State 7: <compact("raw") line 4366, col 16 to line 4366, col 53 of module Progra
 /\ lastDecision = Null
 /\ lastWork = Null
 
-State 8: <compact("raw") line 4366, col 16 to line 4366, col 53 of module ProgramCode>
+State 8: <compact("raw") line 4356, col 16 to line 4356, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 1,
      kind |-> "plain",
      lo |-> 1,
@@ -508,7 +508,7 @@ State 8: <compact("raw") line 4366, col 16 to line 4366, col 53 of module Progra
 /\ lastDecision = Null
 /\ lastWork = Null
 
-State 9: <compact("fact:f1") line 4366, col 16 to line 4366, col 53 of module ProgramCode>
+State 9: <compact("fact:f1") line 4356, col 16 to line 4356, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 1,
      kind |-> "plain",
      lo |-> 1,
@@ -625,7 +625,7 @@ State 9: <compact("fact:f1") line 4366, col 16 to line 4366, col 53 of module Pr
 /\ lastDecision = Null
 /\ lastWork = Null
 
-State 10: <compact("raw") line 4366, col 16 to line 4366, col 53 of module ProgramCode>
+State 10: <compact("raw") line 4356, col 16 to line 4356, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 5,
      kind |-> "rollup",
      lo |-> 1,
@@ -711,7 +711,7 @@ State 10: <compact("raw") line 4366, col 16 to line 4366, col 53 of module Progr
 /\ lastDecision = Null
 /\ lastWork = Null
 
-State 11: <compact("raw") line 4366, col 16 to line 4366, col 53 of module ProgramCode>
+State 11: <compact("raw") line 4356, col 16 to line 4356, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 10,
      kind |-> "rollup",
      lo |-> 1,
@@ -755,4 +755,4 @@ State 11: <compact("raw") line 4366, col 16 to line 4366, col 53 of module Progr
 
 1028 states generated, 1028 distinct states found, 513 states left on queue.
 The depth of the complete state graph search is 11.
-Finished in 14s at (2026-12-21 06:41:01)
+Finished in 12s at (2026-12-21 09:51:28)

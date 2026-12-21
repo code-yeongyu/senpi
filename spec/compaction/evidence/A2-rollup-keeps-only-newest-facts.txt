@@ -6,11 +6,11 @@ exit status: 12
 agrees with expectation: true
 
 TLC2 Version 0.0.24 (rev: tla-ts)
-Running breadth-first search Model-Checking with fp 37 and seed -6577932139377304278 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 93 and seed 6663095736149449382 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
 Parsing file ./chunk-log.tla.ts
-Starting... (2026-12-21 06:40:47)
+Starting... (2026-12-21 09:51:16)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-21 06:40:47.
+Finished computing initial states: 1 distinct state generated at 2026-12-21 09:51:16.
 Error: Invariant noSilentLoss is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -24,7 +24,7 @@ State 1: <Initial predicate>
 /\ lastDecision = Null
 /\ lastWork = Null
 
-State 2: <compact("raw") line 4313, col 16 to line 4313, col 53 of module ProgramCode>
+State 2: <compact("raw") line 4303, col 16 to line 4303, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 1,
      kind |-> "plain",
      lo |-> 1,
@@ -57,7 +57,7 @@ State 2: <compact("raw") line 4313, col 16 to line 4313, col 53 of module Progra
 /\ lastDecision = Null
 /\ lastWork = Null
 
-State 3: <compact("fact:f1") line 4313, col 16 to line 4313, col 53 of module ProgramCode>
+State 3: <compact("fact:f1") line 4303, col 16 to line 4303, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 1,
      kind |-> "plain",
      lo |-> 1,
@@ -102,7 +102,7 @@ State 3: <compact("fact:f1") line 4313, col 16 to line 4313, col 53 of module Pr
 /\ lastDecision = Null
 /\ lastWork = Null
 
-State 4: <compact("raw") line 4313, col 16 to line 4313, col 53 of module ProgramCode>
+State 4: <compact("raw") line 4303, col 16 to line 4303, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 3,
      kind |-> "rollup",
      lo |-> 1,
@@ -137,4 +137,4 @@ State 4: <compact("raw") line 4313, col 16 to line 4313, col 53 of module Progra
 
 82 states generated, 82 distinct states found, 70 states left on queue.
 The depth of the complete state graph search is 4.
-Finished in 01s at (2026-12-21 06:40:48)
+Finished in 01s at (2026-12-21 09:51:17)

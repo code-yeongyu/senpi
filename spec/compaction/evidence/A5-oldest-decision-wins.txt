@@ -6,11 +6,11 @@ exit status: 12
 agrees with expectation: true
 
 TLC2 Version 0.0.24 (rev: tla-ts)
-Running breadth-first search Model-Checking with fp 15 and seed -7397353823672069420 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 20 and seed -8809679270242209686 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
 Parsing file ./chunk-log.tla.ts
-Starting... (2026-12-21 06:40:49)
+Starting... (2026-12-21 09:51:17)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-21 06:40:49.
+Finished computing initial states: 1 distinct state generated at 2026-12-21 09:51:17.
 Error: Invariant decisionNewestWins is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -24,7 +24,7 @@ State 1: <Initial predicate>
 /\ lastDecision = Null
 /\ lastWork = Null
 
-State 2: <compact("dec:k=a") line 4332, col 16 to line 4332, col 53 of module ProgramCode>
+State 2: <compact("dec:k=a") line 4322, col 16 to line 4322, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 1,
      kind |-> "model",
      lo |-> 1,
@@ -59,7 +59,7 @@ State 2: <compact("dec:k=a") line 4332, col 16 to line 4332, col 53 of module Pr
 /\ lastDecision = [seq |-> 1, value |-> "a"]
 /\ lastWork = Null
 
-State 3: <compact("dec:k=a") line 4332, col 16 to line 4332, col 53 of module ProgramCode>
+State 3: <compact("dec:k=a") line 4322, col 16 to line 4322, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 1,
      kind |-> "model",
      lo |-> 1,
@@ -109,4 +109,4 @@ State 3: <compact("dec:k=a") line 4332, col 16 to line 4332, col 53 of module Pr
 
 46 states generated, 46 distinct states found, 39 states left on queue.
 The depth of the complete state graph search is 3.
-Finished in 01s at (2026-12-21 06:40:50)
+Finished in 00s at (2026-12-21 09:51:18)

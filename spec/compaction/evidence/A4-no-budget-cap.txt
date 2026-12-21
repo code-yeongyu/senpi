@@ -6,11 +6,11 @@ exit status: 12
 agrees with expectation: true
 
 TLC2 Version 0.0.24 (rev: tla-ts)
-Running breadth-first search Model-Checking with fp 101 and seed 4791061841649462839 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 58 and seed -5768864840854897837 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
 Parsing file ./chunk-log.tla.ts
-Starting... (2026-12-21 06:40:49)
+Starting... (2026-12-21 09:51:17)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-21 06:40:49.
+Finished computing initial states: 1 distinct state generated at 2026-12-21 09:51:17.
 Error: Invariant budgetCap is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -24,7 +24,7 @@ State 1: <Initial predicate>
 /\ lastDecision = Null
 /\ lastWork = Null
 
-State 2: <compact("raw") line 4323, col 16 to line 4323, col 53 of module ProgramCode>
+State 2: <compact("raw") line 4313, col 16 to line 4313, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 1,
      kind |-> "plain",
      lo |-> 1,
@@ -57,7 +57,7 @@ State 2: <compact("raw") line 4323, col 16 to line 4323, col 53 of module Progra
 /\ lastDecision = Null
 /\ lastWork = Null
 
-State 3: <compact("raw") line 4323, col 16 to line 4323, col 53 of module ProgramCode>
+State 3: <compact("raw") line 4313, col 16 to line 4313, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 1,
      kind |-> "plain",
      lo |-> 1,
@@ -102,7 +102,7 @@ State 3: <compact("raw") line 4323, col 16 to line 4323, col 53 of module Progra
 /\ lastDecision = Null
 /\ lastWork = Null
 
-State 4: <compact("raw") line 4323, col 16 to line 4323, col 53 of module ProgramCode>
+State 4: <compact("raw") line 4313, col 16 to line 4313, col 53 of module ProgramCode>
 /\ log = << [ seq |-> 1,
      kind |-> "plain",
      lo |-> 1,
@@ -161,4 +161,4 @@ State 4: <compact("raw") line 4323, col 16 to line 4323, col 53 of module Progra
 
 74 states generated, 74 distinct states found, 63 states left on queue.
 The depth of the complete state graph search is 4.
-Finished in 01s at (2026-12-21 06:40:50)
+Finished in 01s at (2026-12-21 09:51:18)

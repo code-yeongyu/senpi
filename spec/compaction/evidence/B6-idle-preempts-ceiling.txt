@@ -5,13 +5,13 @@ exit status: 13
 agrees with expectation: true
 
 TLC2 Version 0.0.24 (rev: tla-ts)
-Running breadth-first search Model-Checking with fp 59 and seed -1102884933404530932 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 12 and seed 1495102948588998082 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
 Parsing file ./compaction-lifecycle.tla.ts
-Starting... (2026-12-21 06:40:53)
+Starting... (2026-12-21 09:51:21)
 Implied-temporal checking--satisfiability problem has 2 branches.
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-21 06:40:53.
-Checking 2 branches of temporal properties for the current state space with 6110 total distinct states at (2026-12-21 06:40:56)
+Finished computing initial states: 1 distinct state generated at 2026-12-21 09:51:21.
+Checking 2 branches of temporal properties for the current state space with 7586 total distinct states at (2026-12-21 09:51:24)
 Error: Temporal property isAtCeiling was violated.
 
 Error: The following behavior constitutes a counter-example:
@@ -34,25 +34,7 @@ State 1: <Initial predicate>
 /\ pings = 0
 /\ idleFailures = 0
 
-State 2: <crash line 2182, col 10 to line 2182, col 52 of module ProgramCode>
-/\ chunks = <<>>
-/\ raw = 0
-/\ cache = "cold"
-/\ sinceTouch = 2
-/\ phase = "idle"
-/\ reason = "none"
-/\ answers = 0
-/\ candidate = "none"
-/\ candidateBase = 0
-/\ turnActive = FALSE
-/\ warm = "none"
-/\ warmBase = 0
-/\ work = 0
-/\ crashes = 1
-/\ pings = 0
-/\ idleFailures = 0
-
-State 3: <beginTurn line 2076, col 14 to line 2076, col 55 of module ProgramCode>
+State 2: <beginTurn line 2076, col 14 to line 2076, col 55 of module ProgramCode>
 /\ chunks = <<>>
 /\ raw = 0
 /\ cache = "warm"
@@ -66,11 +48,11 @@ State 3: <beginTurn line 2076, col 14 to line 2076, col 55 of module ProgramCode
 /\ warm = "none"
 /\ warmBase = 0
 /\ work = 0
-/\ crashes = 1
+/\ crashes = 0
 /\ pings = 0
 /\ idleFailures = 0
 
-State 4: <turnStep line 2084, col 13 to line 2084, col 54 of module ProgramCode>
+State 3: <turnStep line 2084, col 13 to line 2084, col 54 of module ProgramCode>
 /\ chunks = <<>>
 /\ raw = 1
 /\ cache = "warm"
@@ -84,11 +66,11 @@ State 4: <turnStep line 2084, col 13 to line 2084, col 54 of module ProgramCode>
 /\ warm = "none"
 /\ warmBase = 0
 /\ work = 1
-/\ crashes = 1
+/\ crashes = 0
 /\ pings = 0
 /\ idleFailures = 0
 
-State 5: <turnStep line 2084, col 13 to line 2084, col 54 of module ProgramCode>
+State 4: <turnStep line 2084, col 13 to line 2084, col 54 of module ProgramCode>
 /\ chunks = <<>>
 /\ raw = 2
 /\ cache = "warm"
@@ -102,11 +84,11 @@ State 5: <turnStep line 2084, col 13 to line 2084, col 54 of module ProgramCode>
 /\ warm = "none"
 /\ warmBase = 0
 /\ work = 2
-/\ crashes = 1
+/\ crashes = 0
 /\ pings = 0
 /\ idleFailures = 0
 
-State 6: <turnStep line 2084, col 13 to line 2084, col 54 of module ProgramCode>
+State 5: <turnStep line 2084, col 13 to line 2084, col 54 of module ProgramCode>
 /\ chunks = <<>>
 /\ raw = 3
 /\ cache = "warm"
@@ -117,6 +99,24 @@ State 6: <turnStep line 2084, col 13 to line 2084, col 54 of module ProgramCode>
 /\ candidate = "none"
 /\ candidateBase = 0
 /\ turnActive = TRUE
+/\ warm = "none"
+/\ warmBase = 0
+/\ work = 3
+/\ crashes = 0
+/\ pings = 0
+/\ idleFailures = 0
+
+State 6: <crash line 2182, col 10 to line 2182, col 52 of module ProgramCode>
+/\ chunks = <<>>
+/\ raw = 3
+/\ cache = "warm"
+/\ sinceTouch = 0
+/\ phase = "idle"
+/\ reason = "none"
+/\ answers = 0
+/\ candidate = "none"
+/\ candidateBase = 0
+/\ turnActive = FALSE
 /\ warm = "none"
 /\ warmBase = 0
 /\ work = 3
@@ -286,25 +286,7 @@ State 15: <triggerIdle line 2140, col 16 to line 2140, col 58 of module ProgramC
 /\ pings = 0
 /\ idleFailures = 0
 
-State 16: <modelReply("malformed") line 2158, col 24 to line 2158, col 75 of module ProgramCode>
-/\ chunks = <<>>
-/\ raw = 3
-/\ cache = "cold"
-/\ sinceTouch = 2
-/\ phase = "retrying"
-/\ reason = "idle"
-/\ answers = 1
-/\ candidate = "none"
-/\ candidateBase = 0
-/\ turnActive = FALSE
-/\ warm = "running"
-/\ warmBase = 0
-/\ work = 3
-/\ crashes = 2
-/\ pings = 0
-/\ idleFailures = 0
-
-State 17: <modelReply("failed") line 2158, col 24 to line 2158, col 75 of module ProgramCode>
+State 16: <modelReply("failed") line 2158, col 24 to line 2158, col 75 of module ProgramCode>
 /\ chunks = <<>>
 /\ raw = 3
 /\ cache = "cold"
@@ -322,7 +304,7 @@ State 17: <modelReply("failed") line 2158, col 24 to line 2158, col 75 of module
 /\ pings = 0
 /\ idleFailures = 1
 
-State 18: <beginTurn line 2076, col 14 to line 2076, col 55 of module ProgramCode>
+State 17: <beginTurn line 2076, col 14 to line 2076, col 55 of module ProgramCode>
 /\ chunks = <<>>
 /\ raw = 3
 /\ cache = "warm"
@@ -342,7 +324,7 @@ State 18: <beginTurn line 2076, col 14 to line 2076, col 55 of module ProgramCod
 
 Back to state 8: <endTurn line 2092, col 12 to line 2092, col 53 of module ProgramCode>
 
-Finished checking temporal properties in 00s at 2026-12-21 06:40:56
-7437 states generated, 3055 distinct states found, 744 states left on queue.
-The depth of the complete state graph search is 14.
-Finished in 03s at (2026-12-21 06:40:56)
+Finished checking temporal properties in 00s at 2026-12-21 09:51:24
+9419 states generated, 3793 distinct states found, 788 states left on queue.
+The depth of the complete state graph search is 15.
+Finished in 03s at (2026-12-21 09:51:24)
