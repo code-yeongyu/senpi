@@ -2916,9 +2916,7 @@
           "path": "out/steered.txt",
           "text": "call_steered\n",
           "barrier": "steer-1"
-         },
-         "partialArgs": "{\"path\":\"out/steered.txt\",\"text\":\"call_steered\\n\",\"barrier\":\"steer-1\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",

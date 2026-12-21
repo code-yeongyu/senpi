@@ -5049,9 +5049,7 @@
          "name": "parse_duration",
          "arguments": {
           "duration": "<duration>"
-         },
-         "partialArgs": "{\"duration\":\"2 days\"}",
-         "streamIndex": 0
+         }
         }
        ],
        "api": "openai-completions",
