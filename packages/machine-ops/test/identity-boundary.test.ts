@@ -155,15 +155,20 @@ describe("ordinary file operations keep their filesystem semantics", () => {
 	});
 
 	it("keeps a symlinked HOME walkable when service state resolves to shared .omo", async () => {
-		const aliasHome = join(home, "..", "identity-boundary-home-alias");
-		symlinkSync(home, aliasHome);
-		const note = join(home, ".omo/memory/note.md");
-		mkdirSync(dirname(note), { recursive: true });
-		writeFileSync(note, "ordinary-memory-note");
-		vi.stubEnv("HOME", aliasHome);
-		vi.stubEnv("OMO_DEVICE_SERVICE_STATE_DIR", join(home, ".omo"));
-		const grep = await ops.files.grep({ path: join(aliasHome, ".omo"), pattern: "ordinary-memory-note" }, ctx);
-		expect(grep.matches.map((match) => match.path)).toEqual([join(aliasHome, ".omo/memory/note.md")]);
+		const aliasParent = mkdtempSync(join(tmpdir(), "identity-boundary-alias-"));
+		const aliasHome = join(aliasParent, "home");
+		try {
+			symlinkSync(home, aliasHome);
+			const note = join(home, ".omo/memory/note.md");
+			mkdirSync(dirname(note), { recursive: true });
+			writeFileSync(note, "ordinary-memory-note");
+			vi.stubEnv("HOME", aliasHome);
+			vi.stubEnv("OMO_DEVICE_SERVICE_STATE_DIR", join(home, ".omo"));
+			const grep = await ops.files.grep({ path: join(aliasHome, ".omo"), pattern: "ordinary-memory-note" }, ctx);
+			expect(grep.matches.map((match) => match.path)).toEqual([join(aliasHome, ".omo/memory/note.md")]);
+		} finally {
+			rmSync(aliasParent, { recursive: true, force: true });
+		}
 	});
 
 	// oh-my-openagent#17576 runs memory worktrees through a bind mount of a .omo descendant.
