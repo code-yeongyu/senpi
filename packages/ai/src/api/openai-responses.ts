@@ -13,6 +13,7 @@ import {
 } from "../models.ts";
 import { supportsAllowedToolChoice } from "../openai-responses-compat.ts";
 import { readProviderDiagnostic } from "../provider-diagnostic.ts";
+import { registerSessionResourceCleanup } from "../session-resources.ts";
 import {
 	isSharedSubscriptionItemLimitMessage,
 	sharedSubscriptionItemLimitMessage,
@@ -964,18 +965,39 @@ export function scheduleSessionWebSocketExpiry(sessionId: string, entry: CachedW
 		if (entry.busy) {
 			if (!isWebSocketReusable(entry.socket)) {
 				closeWebSocketSilently(entry.socket, 1000, "idle_timeout_dead");
-				websocketSessionCache.delete(sessionId);
+				if (websocketSessionCache.get(sessionId) === entry) {
+					websocketSessionCache.delete(sessionId);
+				}
 				return;
 			}
 			scheduleSessionWebSocketExpiry(sessionId, entry);
 			return;
 		}
 		closeWebSocketSilently(entry.socket, 1000, "idle_timeout");
-		websocketSessionCache.delete(sessionId);
+		if (websocketSessionCache.get(sessionId) === entry) {
+			websocketSessionCache.delete(sessionId);
+		}
 	}, SESSION_WEBSOCKET_CACHE_TTL_MS);
 	const unref = (entry.idleTimer as { unref?: () => void }).unref;
 	if (unref) unref.call(entry.idleTimer);
 }
+
+export function closeOpenAIResponsesWebSocketSessions(sessionId?: string): void {
+	const closeEntry = (entry: CachedWebSocketConnection) => {
+		if (entry.idleTimer) clearTimeout(entry.idleTimer);
+		closeWebSocketSilently(entry.socket, 1000, "debug_close");
+	};
+	if (sessionId) {
+		const entry = websocketSessionCache.get(sessionId);
+		if (entry) closeEntry(entry);
+		websocketSessionCache.delete(sessionId);
+		return;
+	}
+	for (const entry of websocketSessionCache.values()) closeEntry(entry);
+	websocketSessionCache.clear();
+}
+
+registerSessionResourceCleanup(closeOpenAIResponsesWebSocketSessions);
 
 /** Number of sessions holding a cached websocket (diagnostics). */
 export function getOpenAIResponsesWebSocketCacheSize(): number {
@@ -1066,7 +1088,9 @@ async function acquireWebSocket(
 				release: ({ keep } = {}) => {
 					if (!keep || !isWebSocketReusable(cached.socket)) {
 						closeWebSocketSilently(cached.socket);
-						websocketSessionCache.delete(sessionId);
+						if (websocketSessionCache.get(sessionId) === cached) {
+							websocketSessionCache.delete(sessionId);
+						}
 						return;
 					}
 					cached.busy = false;
@@ -1076,7 +1100,9 @@ async function acquireWebSocket(
 		}
 		if (!cached.busy) {
 			closeWebSocketSilently(cached.socket);
-			websocketSessionCache.delete(sessionId);
+			if (websocketSessionCache.get(sessionId) === cached) {
+				websocketSessionCache.delete(sessionId);
+			}
 		}
 	}
 
