@@ -1,33 +1,5 @@
 # changes — senpi-monorepo root
 
-## 2026-12-21 - Allow safe walks below the shared identity home (senpi#9375)
-
-### What changed
-
-- `packages/machine-ops/src/files/identity-walk.ts`: keep dedicated identity
-  state directories fully protected while allowing walks below the shared
-  `$HOME/.omo` parent, pruning identity files and recognized variants instead
-  of rejecting the whole descendant tree.
-- `packages/machine-ops/test/identity-boundary.test.ts`: cover ordinary
-  descendants, symlink aliases and hard links under the shared identity home.
-
-### Why
-
-- The identity file's parent directory was treated as one wholly protected
-  subtree, so safe memory worktrees under `$HOME/.omo` were rejected before
-  list, glob/find or grep could inspect them. Identity files, rotations,
-  symlinks and hard links remain denied by the existing access checks.
-
-### Why an extension could not handle it
-
-- Directory traversal policy is enforced by the engine-free machine-ops layer
-  before built-in tools or extensions receive filesystem results.
-
-### Expected merge conflict zones
-
-- LOW: `identityWalk` root classification and identity-boundary regression
-  cases.
-
 ## 2026-12-21 - Vitest source resolution covers the legacy-provider-ids pi-ai subpath (senpi#9150)
 
 ### What changed

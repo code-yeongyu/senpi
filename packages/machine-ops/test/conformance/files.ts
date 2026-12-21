@@ -235,6 +235,12 @@ export function defineFileCases(runner: ConformanceRunner, target: ConformanceTa
 							grep.matches.map((match) => match.path),
 							[note],
 						);
+						await writeFile(join(identityHome, "device-identity.json.rotated.1"), "ordinary-memory-note\n");
+						const shared = await ops.files.grep({ path: identityHome, pattern: "ordinary-memory-note" }, ctx());
+						assert.deepEqual(
+							shared.matches.map((match) => match.path),
+							[note],
+						);
 					} finally {
 						if (previousHome === undefined) delete process.env.HOME;
 						else process.env.HOME = previousHome;
