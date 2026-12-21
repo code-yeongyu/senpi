@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { MachineOpError } from "../errors.ts";
 import { canonicalizeFilesystemPath } from "../policy/filesystem.ts";
@@ -55,7 +56,18 @@ export async function identityWalkWithMounts(root: string, mountinfo: string) {
 			]),
 		];
 	};
-	const privateDirs = await expand(identityDirectories());
+	const sharedRoot = resolve(process.env.HOME || homedir(), ".omo");
+	const sharedCanonicalRoot = await canonicalizeFilesystemPath(sharedRoot);
+	const directoryPairs = await Promise.all(
+		identityDirectories().map(async (path) => ({
+			original: path,
+			canonical: await canonicalizeFilesystemPath(path),
+		})),
+	);
+	const dedicatedDirs = directoryPairs.filter(
+		({ original, canonical }) => resolve(original) !== sharedRoot && resolve(canonical) !== sharedCanonicalRoot,
+	);
+	const privateDirs = await expand(dedicatedDirs.flatMap(({ original, canonical }) => [original, canonical]));
 	const start = await canonicalizeFilesystemPath(root);
 	const denied = privateDirs.find((p) => inside(p, start));
 	if (denied) throw new MachineOpError("policy_denied", `IDENTITY_FILE_REFUSED ${denied}`);
