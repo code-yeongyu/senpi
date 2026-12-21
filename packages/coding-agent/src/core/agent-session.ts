@@ -12399,6 +12399,13 @@ export class AgentSession {
 			}
 			const message = error instanceof Error ? error.message : String(error);
 			const aborted = isCompactionExecutionAborted(error);
+			// Clear isCompacting before emitting compaction_end so listeners retrying immediately are not refused (senpi#3931).
+			if (
+				this._compactionAbortController === admission.controller &&
+				this._compactionLifecycle.state.status !== "running"
+			) {
+				this._compactionAbortController = undefined;
+			}
 			const errorMessage = aborted
 				? undefined
 				: formatCompactionFailure("compaction", message, { model: this._compactionFailureModel() });
@@ -13992,6 +13999,7 @@ export class AgentSession {
 			// close it only on compaction_end.
 			if (this._autoCompactionAbortController !== autoCompactionController) return false;
 			const aborted = autoCompactionController.signal.aborted;
+			this._autoCompactionAbortController = undefined;
 			this._emit({
 				type: "compaction_end",
 				reason,
@@ -14120,6 +14128,9 @@ export class AgentSession {
 				: formatCompactionFailure(reason === "overflow" ? "overflow-recovery" : "auto-compaction", errorMessage, {
 						model: this._compactionFailureModel(),
 					});
+			if (this._autoCompactionAbortController === autoCompactionController) {
+				this._autoCompactionAbortController = undefined;
+			}
 			this._emit({
 				type: "compaction_end",
 				reason,

@@ -83,6 +83,13 @@ function waitForIdle(
 		if (current()) cancel(EFFECT_OUTCOMES.setModelSuperseded);
 	};
 	const removeDispose = session.onDispose(clear);
+	const wake = () => {
+		void ledger.orderModel(async () => {
+			if (ledger.waitingModel !== supersede) return;
+			clear();
+			if (current()) await resume();
+		});
+	};
 	const unsubscribe = session.subscribe((event) => {
 		if (
 			event.type === "session_abort" ||
@@ -93,12 +100,17 @@ function waitForIdle(
 		} else if (event.type === "model_changed" || event.type === "model_change_pending") {
 			supersede();
 		} else if (event.type === "agent_idle") {
-			void ledger.orderModel(async () => {
-				if (ledger.waitingModel !== supersede) return;
-				clear();
-				if (current()) await resume();
-			});
+			wake();
 		}
 	});
 	ledger.waitingModel = supersede;
+	// Compaction or pre-prompt admission can settle back to idle without emitting agent_idle (senpi#3931).
+	if (!session.isStreaming) {
+		void session.waitForIdle().then(
+			() => {
+				if (ledger.waitingModel === supersede) wake();
+			},
+			() => {},
+		);
+	}
 }

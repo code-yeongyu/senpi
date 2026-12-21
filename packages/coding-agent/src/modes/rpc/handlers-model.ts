@@ -110,7 +110,11 @@ export async function runSetModel(ctx: EffectCommandContext, command: Command<"s
 					return respond(id, { command: "set_model", data: effectAnswer(begun.replay, ctx.sessionId, true) });
 				if (delivery) ledger?.waitingModel?.();
 			}
-			if (delivery && ctx.session.isStreaming) return delivery.defer();
+			if (
+				delivery &&
+				(ctx.session.isStreaming || ctx.session.isCompacting || ctx.session.activitySnapshot.hasSessionWork)
+			)
+				return delivery.defer();
 			const registry = ctx.session.modelRegistry;
 			let models: ReturnType<typeof registry.getAvailable>;
 			try {
@@ -124,7 +128,11 @@ export async function runSetModel(ctx: EffectCommandContext, command: Command<"s
 				throw cause;
 			}
 			if (delivery && !delivery.current()) return delivery.finish();
-			if (delivery && ctx.session.isStreaming) return delivery.defer();
+			if (
+				delivery &&
+				(ctx.session.isStreaming || ctx.session.isCompacting || ctx.session.activitySnapshot.hasSessionWork)
+			)
+				return delivery.defer();
 			const model = models.find((m) => m.provider === command.provider && m.id === command.modelId);
 			if (!model) {
 				if (delivery) return delivery.finish({ kind: "unknown_model" });
