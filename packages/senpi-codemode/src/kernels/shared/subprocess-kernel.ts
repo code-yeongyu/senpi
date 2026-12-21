@@ -70,7 +70,7 @@ export class SubprocessKernel {
 	}
 
 	run(input: KernelRunInput): Promise<KernelResult> {
-		if (this.closed) return Promise.reject(new KernelClosedError());
+		if (this.closed) throw new KernelClosedError();
 		const refusal = this.permissionRefusal(input.cellId);
 		if (refusal) return Promise.resolve(refusal);
 		const run = this.runs.enqueue(input);

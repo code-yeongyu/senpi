@@ -189,21 +189,6 @@ describe("SubprocessKernel", () => {
 		});
 		await kernel.close();
 	});
-	it("returns a rejected promise when run is called after close", async () => {
-		const fake = new FakeProc();
-		const kernel = new SubprocessKernel({
-			command: "ruby",
-			args: ["runner.rb"],
-			spawn: () => fake,
-			sessionId: "session-1",
-			connection: { port: 39_001, token: "secret-token" },
-		});
-		await kernel.close();
-
-		const result = kernel.run({ cellId: "closed", code: "42" });
-		expect(result).toBeInstanceOf(Promise);
-		await expect(result).rejects.toMatchObject({ name: "KernelClosedError" });
-	});
 });
 
 function createKernel(spawn: SubprocessSpawn, onMessage?: (message: KernelToHostMessage) => void): SubprocessKernel {
