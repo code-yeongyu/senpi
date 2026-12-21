@@ -26,7 +26,7 @@ export function resolveWindowsBashShell(
 	env: NodeJS.ProcessEnv,
 	exists: (path: string) => boolean,
 	findOnPath: (name: string) => string | null,
-	locateBundled: () => BundledShellResult = () => locateBundledShellSync(),
+	locateBundled: () => BundledShellResult = () => bundledShellAtStartup,
 ): ShellConfig {
 	const paths = gitBashCandidates(env);
 	const mode = readWindowsShellMode(env);
@@ -100,3 +100,4 @@ function locateBundledShellSync(): BundledShellResult {
 		},
 	});
 }
+const bundledShellAtStartup = process.platform === "win32" ? locateBundledShellSync() : ({ kind: "missing", searched: [] } as const);
