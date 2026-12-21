@@ -5,8 +5,8 @@
 Docs: <https://bun.com/docs/compiler/aot>, what differs from `bun run`: <https://bun.com/docs/compiler/compatibility>
 
 ```bash
-bun compile ./server.ts                   # type-checks with bun check, then writes ./server (hello world: 70.6 MB)
-bun compile --trim ./cli.ts               # also drops the Bun and Node APIs the program never calls: 19.6 MB
+bun compile ./server.ts                   # type-checks with bun check, then writes ./server (hello world on Linux x64: 70.6 MB)
+bun compile --trim ./cli.ts               # also drops the Bun and Node APIs the program never calls: 19.6 MB (Windows: only 76.5 → 66.8)
 bun compile --no-compile-runtime ./a.ts   # writes only a.aot (0.6 MB); run it with: bun --aot-program-file ./a.aot
 bun compile ./main.ts --explain           # lists the slow paths, worst first, with a fix for each
 bun compile <package-name>                # compiles the CLI of an installed npm package
