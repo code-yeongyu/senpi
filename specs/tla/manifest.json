@@ -40,6 +40,14 @@
       "description": "Retry cancellation, stop and kept-input admission without duplicate dispatch"
     },
     {
+      "id": "extension-import-edits",
+      "spec": "specs/tla/extension-import-edits.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/bun-extension-importer.ts"
+      ],
+      "description": "Prepare disjoint import edits once in source coordinates and preserve every retained unit's output position"
+    },
+    {
       "id": "eval-transfer-combined",
       "spec": "specs/tla/eval-transfer-combined.tla.ts",
       "watch": [
@@ -354,6 +362,14 @@
         "packages/coding-agent/src/modes/rpc/host-observers.ts"
       ],
       "description": "Multi-session open/close eviction, MCP AbortSignal isolation, idle and aggressive memory spill, zero-rehydration get_state probes, and compaction 503 fallback with set_model deferral"
+    },
+    {
+      "id": "todo-call-resolve",
+      "spec": "specs/tla/todo-call-resolve.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/todotools/**/*.ts"
+      ],
+      "description": "One todo argument resolver: repair and inference rules keep today's effects, note every guess, keep refusals inert and runnable, and hold one in-progress task"
     },
     {
       "id": "startup-prepare-lifecycle",

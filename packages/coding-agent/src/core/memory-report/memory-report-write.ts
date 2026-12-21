@@ -2,7 +2,7 @@ import { mkdir, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeHeapSnapshot } from "node:v8";
-import { buildMemoryReport } from "./memory-report-build.ts";
+import { buildMemoryReport, readMainThreadMemory } from "./memory-report-build.ts";
 import { readFootprintRegions } from "./memory-report-regions.ts";
 import {
 	type MemoryReportSessionSource,
@@ -39,6 +39,7 @@ export async function writeMemoryReports(
 ): Promise<MemoryReportOutcome[]> {
 	const stamp = new Date().toISOString().replaceAll(":", "-");
 	const outcomes: MemoryReportOutcome[] = [];
+	const main = sources.length > 0 ? readMainThreadMemory() : undefined;
 	const snapshotFormat = memoryReportSnapshotFormat();
 	const regions =
 		sources.length > 0 && process.platform === "darwin" && memoryReportRegionsEnabled()
@@ -56,6 +57,7 @@ export async function writeMemoryReports(
 			}
 			const path = join(dir, `${stamp}.json`);
 			const report = buildMemoryReport(source, {
+				...(main === undefined ? {} : { main }),
 				...(snapshot === undefined ? {} : { heapSnapshot: snapshot }),
 				...(regions === undefined ? {} : { regions }),
 			});

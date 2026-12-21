@@ -20,6 +20,10 @@ const faults = {
 		["released = true", "released = true; return", "keptInputStarts", "releaseKeptInput"],
 		["admissionHeld = true", "admissionHeld = true; return", "keptInputStarts", "admit"],
 	],
+	"extension-import-edits": [
+		["cursor = end", "cursor = start + replacement", "originalCoordinates", "edit"],
+		["length += replacement", "length += width", "positionPreserved", "publish"],
+	],
 	"eval-transfer-combined": [['x = "interrupted"', 'x = "queued"', "noReplay", "death"]],
 	"monitor-restore-combined": [["pausedA = userMute", "pausedA = false", "firstSnapshotIsAccurate", "registerA"]],
 	"mcp-reconnect-combined": [["attempts === 5", "attempts === 6", "breakerBound", "automatic"]],
@@ -143,6 +147,80 @@ const faults = {
 			"runLocal",
 		],
 	],
+	"todo-call-resolve": [
+		[
+			'  } else if (shape === "doneA") {\n    if (oa === "none") refuse("view")\n    else { namedA = true; carriedA = true; a = "completed"; nextPromote() }',
+			'  } else if (shape === "doneA") {\n    if (oa === "none") refuse("view")\n    else { namedA = true; carriedA = true; a = "pending"; nextPromote() }',
+			"workingCallsUnchanged",
+			"call",
+		],
+		[
+			'  } else if (shape === "doneItems" || shape === "doneTaskArray") {\n    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else { namedA = true; carriedA = true; a = "completed"; nextPromote() }',
+			'  } else if (shape === "doneItems" || shape === "doneTaskArray") {\n    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else { namedA = true; carriedA = true; a = "completed"; b = "completed"; nextPromote() }',
+			"guessChangesOnlyNamed",
+			"call",
+		],
+		[
+			'  } else if (shape === "rmNear") {\n    refuse("view")',
+			'  } else if (shape === "rmNear") {\n    inferred = true; guessed = true; noted = true; explicitRm = true; namedA = true; a = "none"',
+			"guessNeverRemovesOrReplaces",
+			"call",
+		],
+		[
+			'  } else if (shape === "rmNearPhase") {\n    // rm naming phase P1 with a typo: near-matching never applies to rm.\n    refuse("view")',
+			'  } else if (shape === "rmNearPhase") {\n    // rm naming phase P1 with a typo: near-matching never applies to rm.\n    inferred = true; guessed = true; noted = true; explicitRm = true; namedA = true; namedB = true; a = "none"; b = "none"; nextPromote()',
+			"guessNeverRemovesOrReplaces",
+			"call",
+		],
+		[
+			'  } else if (shape === "rmSingleBlank") {\n    // rm with only a blank task (or only a blank phase): a missed target, never a bulk clear.\n    refuse("view")',
+			'  } else if (shape === "rmSingleBlank") {\n    // rm with only a blank task (or only a blank phase): a missed target, never a bulk clear.\n    refuse("view"); a = "none"; b = "none"; c = "none"',
+			"refusalsChangeNothing",
+			"call",
+		],
+		[
+			'    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else {\n      explicitStart = true; namedA = true; carriedA = true\n      if (b === "in_progress") b = "pending"',
+			'    inferred = true; guessed = true; noted = true\n    if (oa === "none") refuse("view")\n    else {\n      explicitStart = true; namedA = true; carriedA = true\n      if (b === "pending") b = "in_progress"',
+			"singleInProgress",
+			"call",
+		],
+		[
+			'  } else if (shape === "doneMultiBad") {\n    if (oa !== "none") refuse("doneA")\n    else refuse("view")',
+			'  } else if (shape === "doneMultiBad") {\n    if (oa !== "none") { a = "completed"; refuse("doneA") }\n    else refuse("view")',
+			"refusalsChangeNothing",
+			"call",
+		],
+		[
+			'  } else if (shape === "doneMultiBad") {\n    if (oa !== "none") refuse("doneA")\n    else refuse("view")',
+			'  } else if (shape === "doneMultiBad") {\n    if (oa !== "none") { a = "completed"; nextPromote() }\n    else refuse("view")',
+			"multiTargetAllOrNothing",
+			"call",
+		],
+		[
+			'  } else if (shape === "doneNear") {\n    inferred = true; guessed = true; noted = true',
+			'  } else if (shape === "doneNear") {\n    inferred = true; guessed = true; noted = false',
+			"noteIffGuessed",
+			"call",
+		],
+		[
+			'  } else if (shape === "doneUnknown" || shape === "nearAmbiguous") {\n    refuse("view")',
+			'  } else if (shape === "doneUnknown" || shape === "nearAmbiguous") {\n    refuse("doneA")',
+			"everyRefusalCarriesRunnableCall",
+			"call",
+		],
+		[
+			'  } else if (shape === "startTwo") {\n    refuse("view")',
+			'  } else if (shape === "startTwo") {\n    if (oa !== "none" && ob !== "none") { explicitStart = true; namedA = true; namedB = true; a = "in_progress"; b = "in_progress" }\n    else refuse("view")',
+			"singleInProgress",
+			"call",
+		],
+		[
+			'    else { namedA = true; a = "completed"; nextPromote() }\n  } else if (shape === "doneItemsMulti") {',
+			'    else { namedA = true; if (b === "in_progress") b = "pending"; a = "in_progress" }\n  } else if (shape === "doneItemsMulti") {',
+			"completedNeverReopened",
+			"call",
+		],
+	],
 };
 
 faults["longsession-compaction-retry-rpc"] = [
@@ -166,6 +244,20 @@ faults["startup-prepare-lifecycle"] = [
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
+faults["longsession-memory-and-rpc-liveness"] = [
+	["\tmcpInFlight--\n\tcallerListeners--", "\tmcpInFlight--", "mcpListenersMatchInFlight", "finishMcpCall"],
+	["\tgetStateInFlight--", "\tgetStateInFlight--\n\trehydratedByRead = true\n\tresidentBlobs = 2", "readOnlyProbeNeverRehydrates", "finishGetState"],
+	["\tclosingSessions--\n\tregistrySize--", "\tclosingSessions--", "noClosedSessionRetained", "finishCloseSession"],
+	["\tneedsCompaction = false\n\tcompactionFailed = false\n\tphase = \"idle\"\n\tisCompacting = false\n\tapplyDeferredSetModel()", "\tneedsCompaction = false\n\tcompactionFailed = false\n\tphase = \"idle\"\n\tapplyDeferredSetModel()\n\tisCompacting = false", "deferredSetModelAppliesWhenIdle", "compactionSucceed"],
+	["\tcompactionFailed = true\n\tphase = \"idle\"\n\tisCompacting = false\n\tapplyDeferredSetModel()\n\treleaseSettledSessionMemory(false)", "\tcompactionFailed = true\n\tphase = \"idle\"\n\tisCompacting = false\n\tapplyDeferredSetModel()", "failedCompactionReleasesMemory", "compactionFailTerminal"],
+	["\tif (aggressive) residentBlobs = 0", "\tif (aggressive) residentBlobs = 1", "aggressivePressureSpillsToZero", "hostMemoryPressure"],
+	["\tif (model === \"primary\" && primary503 && !fallbackTried) return", "\tif (false) return", "noCompaction503Wedge", "compactionFailTerminal"],
+	["\tif (isCompacting) {\n\t\tsetModel = \"deferred\"\n\t\treturn\n\t}", "\tif (isCompacting) {\n\t\tsetModel = \"refused_busy\"\n\t\treturn\n\t}", "setModelNeverRefusedBusyDuringCompaction", "rpcSetModelRequest"],
+	["\tif (mcpInFlight > 0) mcpCancelled = true", "\tif (false) mcpCancelled = true", "callerAbortForwardsToInFlightCall", "abortCallerSignal"],
+	["\telse if (residentBlobs > 1) residentBlobs = 1", "", "idleReleaseCapsResident", "idleSettleRelease"],
+	["\truntimeTokenized = true", "", "runtimeMessagesTokenizedAfterRelease", "idleSettleRelease"],
+];
+
 assert.deepEqual(
 	models.map(({ id }) => id).sort(),
 	Object.keys(faults).sort(),

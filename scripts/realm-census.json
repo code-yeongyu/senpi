@@ -13143,6 +13143,38 @@
     "packages/ai/src/utils/validation.ts#SAFE_TYPEBOX_SYMBOL_MAP": {
       "class": "constant",
       "reason": "immutable lookup table built from SAFE_TYPEBOX_SYMBOLS"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#joiningCodePoints": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#joiningAstralCodePoints": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#singleCodeUnitWidths": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#astralCodePointWidths": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#complexGraphemeWidths": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#cjkBreakCodePoints": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/grapheme-width-cache.ts#cjkBreakAstralCodePoints": {
+      "class": "per-copy-safe",
+      "reason": "memo of a pure per-code-point or per-grapheme result (width, joining, CJK break); a split only loses caches"
+    },
+    "packages/tui/src/utils.ts#tokenizeDeps": {
+      "class": "constant",
+      "reason": "immutable dependency bundle referencing module functions and the shared segmenter; holds no mutable state"
     }
   }
 }
