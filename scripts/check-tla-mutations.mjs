@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 // #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
 const faults = {
 	"prune-prefix": [["cut < 3", "cut < 4", "keepRequest", "advance"]],
+	"responses-stream-parse": [["parsed = raw", "parsed = raw.slice(0, -1)", "parsedMatchesPrefix", "append"]],
 	"queue-admission": [
 		["deliveries++", "deliveries += 2", "neverDuplicateDispatch", "dispatch"],
 		["deliveries++", "", "dispatchConsumesInput", "dispatch"],
