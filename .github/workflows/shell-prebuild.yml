@@ -191,3 +191,34 @@ jobs:
       - name: Summarize build
         if: always()
         run: Add-Content $env:GITHUB_STEP_SUMMARY "$env:TARGET ${{ steps.resolve.outputs.commit }} — ${{ job.status }}"
+
+  conformance:
+    name: shell conformance (${{ matrix.host }} / ${{ matrix.leg }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            host: x64
+            artifact: senpi-shell-win32-x64
+            leg: oracle
+          - runner: windows-latest
+            host: x64
+            artifact: senpi-shell-win32-x64
+            leg: git-free
+          - runner: windows-11-arm
+            host: arm64
+            artifact: senpi-shell-win32-arm64
+            leg: oracle
+          - runner: windows-11-arm
+            host: arm64
+            artifact: senpi-shell-win32-arm64
+            leg: git-free
+    uses: ./.github/workflows/shell-conformance.yml
+    with:
+      artifact: ${{ matrix.artifact }}
+      runner: ${{ matrix.runner }}
+      leg: ${{ matrix.leg }}
+    permissions:
+      contents: read
