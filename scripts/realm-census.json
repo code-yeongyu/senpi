@@ -3831,6 +3831,10 @@
 			"class": "per-copy-safe",
 			"reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
 		},
+		"packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-reattach.ts#endedEntries": {
+			"class": "per-copy-safe",
+			"reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
+		},
 		"packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-registry-state.ts#allowedTransitions": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
