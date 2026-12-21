@@ -303,6 +303,15 @@
         "packages/coding-agent/src/modes/rpc/host-zero-session-trim.ts"
       ],
       "description": "Compaction 503 fallback, RPC set_model deferral across compaction, zero-rehydration probes, and bounded pressure release"
+    },
+    {
+      "id": "openai-ws-cache",
+      "spec": "specs/tla/openai-ws-cache.tla.ts",
+      "watch": [
+        "packages/ai/src/api/openai-responses.ts",
+        "packages/ai/src/api/openai-codex-responses.ts"
+      ],
+      "description": "Busy streaming sockets survive routing-hint changes and stale releases cannot evict newer cached sockets"
     }
   ]
 }

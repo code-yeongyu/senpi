@@ -3698,9 +3698,13 @@ export class AgentSession {
 
 	private _estimateCompactionLogTokens(source: "active" | "persisted"): number | undefined {
 		try {
-			const messages =
-				source === "active" ? this._runtimeMessages() : this._persistedContextMessages();
-			return estimateMessagesTokens(filterContextExcludedMessages(messages));
+			const store = this.sessionManager.getResidentStore();
+			const metrics = (text: string) => store.stringMetrics(text);
+			if (source === "active") {
+				return estimateContextTokens(filterContextExcludedMessages(this.agent.state.messages), metrics).tokens;
+			}
+			const messages = this._persistedContextMessages();
+			return estimateContextTokens(filterContextExcludedMessages(messages), metrics).tokens;
 		} catch {
 			return undefined;
 		}

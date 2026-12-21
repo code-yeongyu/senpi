@@ -3282,10 +3282,6 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
-    "packages/coding-agent/src/core/compaction/overflow-retry.ts#CJK_RUN_RE": {
-      "class": "per-copy-safe",
-      "reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
-    },
     "packages/coding-agent/src/core/compaction/overflow-retry.ts#cutOrigins": {
       "class": "per-copy-safe",
       "reason": "provenance of this copy's own bound output, read only by the same copy's summary serializer"
@@ -12532,6 +12528,10 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/senpi-codemode/src/tool/eval-language-inference.ts#BASIS_LABELS": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/senpi-codemode/src/tool/eval-language-inference.ts#PYTHON_IMPORT_ITEM": {
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
@@ -12543,10 +12543,6 @@
     "packages/senpi-codemode/src/tool/eval-language-inference.ts#SIGNALS": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
-    },
-    "packages/senpi-codemode/src/tool/eval-language-inference.ts#filledArguments": {
-      "class": "per-copy-safe",
-      "reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
     },
     "packages/senpi-codemode/src/tool/eval-request.ts#NON_INTERACTIVE_MODES": {
       "class": "constant",
@@ -13135,6 +13131,18 @@
     "packages/ai/src/utils/validation.ts#structuralValidatorCache": {
       "class": "per-copy-safe",
       "reason": "bounded structural cache of stateless compiled TypeBox validators (max 512 entries); duplicating per realm loses only warm-cache hits"
+    },
+    "packages/ai/src/utils/validation.ts#SAFE_TYPEBOX_META_KEYS": {
+      "class": "constant",
+      "reason": "immutable allowlist of declarative TypeBox metadata keys"
+    },
+    "packages/ai/src/utils/validation.ts#SAFE_TYPEBOX_SYMBOLS": {
+      "class": "constant",
+      "reason": "immutable allowlist of declarative TypeBox metadata symbols"
+    },
+    "packages/ai/src/utils/validation.ts#SAFE_TYPEBOX_SYMBOL_MAP": {
+      "class": "constant",
+      "reason": "immutable lookup table built from SAFE_TYPEBOX_SYMBOLS"
     }
   }
 }

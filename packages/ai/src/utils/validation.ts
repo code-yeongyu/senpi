@@ -273,14 +273,104 @@ function decodeJsonEncodedStructures(value: unknown, schema: JsonSchemaObject): 
 	return value;
 }
 
-function structuralSchemaKey(schema: unknown): string | undefined {
-	try {
-		const key = JSON.stringify(schema);
-		if (typeof key !== "string" || key.length > STRUCTURAL_SCHEMA_KEY_MAX_CHARS) return undefined;
-		return key;
-	} catch {
-		return undefined;
-	}
+const STRUCTURAL_SCHEMA_MAX_DEPTH = 32;
+// Pure declarative TypeBox structural metadata (TypeBox v1 non-enumerable `~` keys and v0.34 symbols)
+// that carry only primitive values and are safe to encode directly into the canonical key.
+// Any other symbol or `~` key (such as `~refine`, `~codec`, `TypeBox.Transform`) returns undefined.
+const SAFE_TYPEBOX_META_KEYS = new Set(["~kind", "~optional", "~readonly"]);
+const SAFE_TYPEBOX_SYMBOLS: ReadonlyArray<readonly [symbol, string]> = [
+	[TYPEBOX_KIND, "$sym:Kind"],
+	[Symbol.for("TypeBox.Optional"), "$sym:Optional"],
+	[Symbol.for("TypeBox.Readonly"), "$sym:Readonly"],
+];
+const SAFE_TYPEBOX_SYMBOL_MAP = new Map<symbol, string>(SAFE_TYPEBOX_SYMBOLS);
+
+/**
+ * Produces a key-order-independent canonical key for plain-JSON and declarative TypeBox tool schemas.
+ * Encodes safe primitive TypeBox metadata (`~kind`, `~optional`, `~readonly` and their symbol equivalents)
+ * while returning undefined (falling back to WeakMap object identity) for any schema carrying
+ * `~refine` / `~codec` / `Transform`, unknown symbols or non-enumerable keys, functions,
+ * non-plain objects, cycles, or excessive depth/size (senpi#9332, senpi#9339).
+ */
+export function structuralSchemaKey(schema: unknown): string | undefined {
+	const seen = new Set<object>();
+	let budget = STRUCTURAL_SCHEMA_KEY_MAX_CHARS;
+	const write = (value: unknown, depth: number): string | undefined => {
+		if (depth > STRUCTURAL_SCHEMA_MAX_DEPTH || budget < 0) return undefined;
+		if (value === null) {
+			budget -= 4;
+			return "null";
+		}
+		const kind = typeof value;
+		if (kind === "string" || kind === "number" || kind === "boolean") {
+			const encoded = JSON.stringify(value);
+			budget -= encoded.length;
+			return budget >= 0 ? encoded : undefined;
+		}
+		if (kind !== "object") return undefined;
+		const obj = value as object;
+		if (seen.has(obj)) return undefined;
+		const syms = Object.getOwnPropertySymbols(obj);
+		const symEntries: Array<[string, unknown]> = [];
+		for (const sym of syms) {
+			const tag = SAFE_TYPEBOX_SYMBOL_MAP.get(sym);
+			if (tag === undefined) return undefined;
+			const sv = Reflect.get(obj, sym);
+			if (typeof sv !== "string" && typeof sv !== "boolean" && typeof sv !== "number") return undefined;
+			symEntries.push([tag, sv]);
+		}
+		seen.add(obj);
+		try {
+			if (Array.isArray(obj)) {
+				if (symEntries.length > 0) return undefined;
+				const parts: string[] = [];
+				for (let i = 0; i < obj.length; i++) {
+					const item = write(obj[i], depth + 1);
+					if (item === undefined) return undefined;
+					parts.push(item);
+				}
+				budget -= parts.length + 2;
+				return budget >= 0 ? `[${parts.join(",")}]` : undefined;
+			}
+			const proto = Object.getPrototypeOf(obj);
+			if (proto !== Object.prototype && proto !== null) return undefined;
+			const keys = Object.getOwnPropertyNames(obj).sort();
+			const parts: string[] = [];
+			for (const k of keys) {
+				const isEnum = Object.prototype.propertyIsEnumerable.call(obj, k);
+				if (k.startsWith("~") || !isEnum) {
+					if (!SAFE_TYPEBOX_META_KEYS.has(k)) return undefined;
+					const mv = (obj as Record<string, unknown>)[k];
+					if (typeof mv !== "string" && typeof mv !== "boolean" && typeof mv !== "number") return undefined;
+					const enc = `${JSON.stringify(k)}:${JSON.stringify(mv)}`;
+					budget -= enc.length + 1;
+					if (budget < 0) return undefined;
+					parts.push(enc);
+					continue;
+				}
+				const v = (obj as Record<string, unknown>)[k];
+				if (v === undefined) continue;
+				const encodedVal = write(v, depth + 1);
+				if (encodedVal === undefined) return undefined;
+				const encodedKey = JSON.stringify(k);
+				budget -= encodedKey.length + 2;
+				if (budget < 0) return undefined;
+				parts.push(`${encodedKey}:${encodedVal}`);
+			}
+			symEntries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+			for (const [tag, sv] of symEntries) {
+				const enc = `${JSON.stringify(tag)}:${JSON.stringify(sv)}`;
+				budget -= enc.length + 1;
+				if (budget < 0) return undefined;
+				parts.push(enc);
+			}
+			budget -= 2;
+			return budget >= 0 ? `{${parts.join(",")}}` : undefined;
+		} finally {
+			seen.delete(obj);
+		}
+	};
+	return write(schema, 0);
 }
 
 function getValidator(schema: Tool["parameters"]): ReturnType<typeof Compile> {
