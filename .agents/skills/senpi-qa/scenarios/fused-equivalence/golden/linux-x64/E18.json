@@ -2684,7 +2684,9 @@
          "name": "eq_nested",
          "arguments": {
           "path": "n.txt"
-         }
+         },
+         "partialArgs": "{\"path\":\"n.txt\"}",
+         "streamIndex": 0
         }
        ],
        "api": "openai-completions",

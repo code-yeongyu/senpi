@@ -2993,7 +2993,9 @@
           "path": "out/seq-3.txt",
           "text": "seq_3\n",
           "barrier": "seq-3"
-         }
+         },
+         "partialArgs": "{\"path\":\"out/seq-3.txt\",\"text\":\"seq_3\\n\",\"barrier\":\"seq-3\"}",
+         "streamIndex": 2
         }
        ],
        "api": "openai-completions",

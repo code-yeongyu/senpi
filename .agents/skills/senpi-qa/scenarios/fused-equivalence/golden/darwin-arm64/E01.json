@@ -2990,7 +2990,9 @@
          "arguments": {
           "path": "c.txt",
           "barrier": "read-c"
-         }
+         },
+         "partialArgs": "{\"path\":\"c.txt\",\"barrier\":\"read-c\"}",
+         "streamIndex": 2
         }
        ],
        "api": "openai-completions",
