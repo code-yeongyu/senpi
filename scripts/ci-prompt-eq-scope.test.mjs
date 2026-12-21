@@ -8,21 +8,27 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import {
-	ALL_EQ_CASES,
-	PROMPT_EQ_SKILL_FILES,
-	PROMPT_EQ_SOURCES,
-	selectPromptEqCases,
-	touchesCodingAgent,
-} from "./ci-prompt-eq-scope.mjs";
+import { ALL_EQ_CASES, EQ_UNREACHED_PACKAGES, eqSkipReason, selectEqCases, touchesCodingAgent } from "./ci-prompt-eq-scope.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const script = fileURLToPath(new URL("./ci-prompt-eq-scope.mjs", import.meta.url));
-const eqDir = join(repoRoot, ".agents/skills/senpi-qa/scenarios/fused-equivalence");
 const { jobs } = parse(readFileSync(join(repoRoot, ".github/workflows/ci.yml"), "utf8"));
 
-// The paths 12756ec45b ("GPT presets read a file wide once and batch known independent calls") changed. It reworded
-// the GPT eval-routing sentence E27's goldens capture and merged with no EQ run, which turned main red (senpi#8311).
+// The paths #9311 (work-custody payload and write guard) changed. Under the prompt-text allow-list it selected no case,
+// merged with EQ skipped, and main then failed E08, E16 and E20 on the dropped custody payload (senpi#9326).
+const PR_9311 = [
+	"changes/unreleased/9311.md",
+	"packages/coding-agent/src/core/session-manager.ts",
+	"packages/coding-agent/src/core/session-move/write-guard.ts",
+	"packages/coding-agent/src/core/work-custody-record.ts",
+	"packages/coding-agent/src/core/work-obligations.ts",
+	"packages/coding-agent/test/session-manager/session-mirror-budget.test.ts",
+	"packages/coding-agent/test/suite/regressions/7603-closed-custody-identity.test.ts",
+	"packages/coding-agent/test/suite/regressions/9305-work-custody-payload-and-write-guard.test.ts",
+	"packages/coding-agent/test/suite/rpc-release-session-delivery.test.ts",
+];
+
+// The paths 12756ec45b changed: a reworded GPT eval-routing sentence E27 records (senpi#8311).
 const COMMIT_12756EC45B = [
 	"packages/coding-agent/src/core/extensions/builtin/prompt-preset/gpt-6-astra.ts",
 	"packages/coding-agent/src/core/extensions/builtin/prompt-preset/gpt-eval-routing.ts",
@@ -31,60 +37,44 @@ const COMMIT_12756EC45B = [
 	"packages/coding-agent/test/suite/prompt-presets-shared-sections.test.ts",
 ];
 
-// The file that defines each built-in tool the goldens record in a request body's tool list (senpi#8311 review).
-const BUILTIN_TOOL_SOURCES = {
-	read: "packages/coding-agent/src/core/tools/read-core.ts",
-	write: "packages/coding-agent/src/core/tools/write-core.ts",
-	edit: "packages/coding-agent/src/core/tools/edit-core.ts",
-	bash: "packages/coding-agent/src/core/tools/bash-schema.ts",
-	find: "packages/coding-agent/src/core/tools/find.ts",
-	grep: "packages/coding-agent/src/core/tools/grep/index.ts",
-	ls: "packages/coding-agent/src/core/tools/ls.ts",
-	eval: "packages/senpi-codemode/src/tool/eval-tool.ts",
-	ask_user_question: "packages/coding-agent/src/core/extensions/builtin/ask-user/family.ts",
-	create_goal: "packages/coding-agent/src/core/extensions/builtin/goal/tool-registration.ts",
-	update_goal: "packages/coding-agent/src/core/extensions/builtin/goal/tool-registration.ts",
-	mcp_list_resources: "packages/coding-agent/src/core/extensions/builtin/mcp/resources.ts",
-	mcp_read_resource: "packages/coding-agent/src/core/extensions/builtin/mcp/resources.ts",
-	bash_output: "packages/coding-agent/src/core/extensions/builtin/terminal/tools/bash-output.ts",
-	kill_bash: "packages/coding-agent/src/core/extensions/builtin/terminal/tools/kill-bash.ts",
-	todo: "packages/coding-agent/src/core/extensions/builtin/todotools/tools/todo.ts",
-	tool_search: "packages/coding-agent/src/core/extensions/builtin/tool-search/tool.ts",
-	webfetch: "packages/coding-agent/src/core/extensions/builtin/webfetch/webfetch/tool.ts",
-	web_search: "packages/coding-agent/src/core/extensions/builtin/websearch/websearch/tool.ts",
-};
-
-// Tools the case fixtures register (fixtures/, examples/extensions/with-deps, the fixture MCP servers), not built-ins.
-const FIXTURE_TOOL = /^(?:eq_\w+|qa|task|parse_duration|mcp_fx\w+)$/;
-
-/** Every tool name in a recorded request body's tool list, across all goldens. */
-function goldenToolNames() {
-	const names = new Set();
-	for (const platform of ["linux-x64", "darwin-arm64"]) {
-		const dir = join(eqDir, "golden", platform);
-		for (const file of readdirSync(dir).filter((name) => name.endsWith(".json"))) {
-			const { observations = {} } = JSON.parse(readFileSync(join(dir, file), "utf8"));
-			for (const records of Object.values(observations)) {
-				for (const record of Array.isArray(records) ? records : [records]) {
-					for (const tool of record?.body?.tools ?? []) names.add(tool.name ?? tool.function?.name);
-				}
-			}
-		}
+/** Every directory holding a workspace package manifest, from the root `workspaces` globs (one trailing `*` at most). */
+function workspaceDirs() {
+	const { workspaces } = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+	const dirs = [];
+	for (const pattern of workspaces) {
+		const candidates = pattern.endsWith("/*")
+			? readdirSync(join(repoRoot, pattern.slice(0, -2)), { withFileTypes: true })
+				.filter((entry) => entry.isDirectory())
+				.map((entry) => `${pattern.slice(0, -1)}${entry.name}`)
+			: [pattern];
+		for (const dir of candidates) if (existsSync(join(repoRoot, dir, "package.json"))) dirs.push(dir);
 	}
-	return names;
+	return dirs;
 }
 
-/** Every skill name a recorded system prompt lists under <available_skills>, across all goldens. */
-function goldenSkillNames() {
-	const names = new Set();
-	for (const platform of ["linux-x64", "darwin-arm64"]) {
-		const dir = join(eqDir, "golden", platform);
-		for (const file of readdirSync(dir).filter((name) => name.endsWith(".json"))) {
-			const recorded = readFileSync(join(dir, file), "utf8");
-			for (const [, name] of recorded.matchAll(/<skill>\\n\s*<name>([^<]+)<\/name>/g)) names.add(name);
+/** Workspace directories packages/coding-agent loads at run time: its runtime dependency closure, itself included. */
+function codingAgentClosure() {
+	const manifests = new Map(workspaceDirs().map((dir) => [dir, JSON.parse(readFileSync(join(repoRoot, dir, "package.json"), "utf8"))]));
+	const dirByName = new Map([...manifests].map(([dir, manifest]) => [manifest.name, dir]));
+	const closure = new Set();
+	const pending = ["packages/coding-agent"];
+	while (pending.length > 0) {
+		const dir = pending.pop();
+		if (closure.has(dir)) continue;
+		closure.add(dir);
+		const { dependencies = {}, optionalDependencies = {}, peerDependencies = {} } = manifests.get(dir);
+		for (const name of Object.keys({ ...dependencies, ...optionalDependencies, ...peerDependencies })) {
+			if (dirByName.has(name)) pending.push(dirByName.get(name));
 		}
 	}
-	return names;
+	return { closure, manifests };
+}
+
+/** Every file under a directory, repo-relative, skipping node_modules. */
+function filesUnder(dir) {
+	return readdirSync(join(repoRoot, dir), { recursive: true, withFileTypes: true })
+		.filter((entry) => entry.isFile() && !entry.parentPath.includes("node_modules"))
+		.map((entry) => join(entry.parentPath, entry.name).slice(repoRoot.length));
 }
 
 function selectOutputs(stdin) {
@@ -106,79 +96,99 @@ function selectOutputs(stdin) {
 
 const select = (stdin) => selectOutputs(stdin).split("\n").filter((line) => line.startsWith("cases=")).map((line) => `${line}\n`).join("");
 
-describe("prompt EQ case selection (senpi#8311)", () => {
-	it("selects E27 for 12756ec45b's diff", () => {
-		assert.equal(selectPromptEqCases(COMMIT_12756EC45B), "E27");
-		assert.equal(select(`${COMMIT_12756EC45B.join("\n")}\n`), "cases=E27\n");
+describe("EQ selection is a deny-list (senpi#9326)", () => {
+	it("runs every case for #9311's diff, which changed session and work-custody code the goldens record", () => {
+		assert.equal(selectEqCases(PR_9311), ALL_EQ_CASES);
+		assert.equal(select(`${PR_9311.join("\n")}\n`), "cases=*\n");
 	});
 
-	it("runs every case for a system-prompt builder or eval tool guideline change, which every golden captures", () => {
+	it("runs every case for a prompt change the allow-list used to name (senpi#8311, senpi#9283)", () => {
+		assert.equal(selectEqCases(COMMIT_12756EC45B), ALL_EQ_CASES);
 		for (const path of [
 			"packages/coding-agent/src/core/system-prompt.ts",
-			"packages/coding-agent/src/core/dynamic-prompt/tool-section.ts",
-			"packages/senpi-codemode/src/prompt/eval-prompt-template.ts",
+			"packages/coding-agent/src/core/tools/read-core.ts",
+			"packages/senpi-codemode/src/tool/eval-tool.ts",
+			"packages/senpi-codemode/src/skill/bun/SKILL.md",
+			"packages/senpi-codemode/src/skill/bun/references/test.md",
 		]) {
-			assert.equal(selectPromptEqCases([path]), ALL_EQ_CASES, path);
-			assert.equal(selectPromptEqCases([COMMIT_12756EC45B[1], path]), ALL_EQ_CASES, path);
+			assert.equal(selectEqCases([path]), ALL_EQ_CASES, path);
 		}
 	});
 
-	it("runs every case for a change to a built-in tool's definition, which every request body's tool list carries", () => {
-		for (const [tool, path] of Object.entries(BUILTIN_TOOL_SOURCES)) {
-			assert.ok(readFileSync(join(repoRoot, path), "utf8").includes(`"${tool}"`), `${tool} is named in ${path}`);
-			assert.equal(selectPromptEqCases([path]), ALL_EQ_CASES, path);
-		}
-		assert.equal(select("packages/coding-agent/src/core/tools/read-core.ts\n"), "cases=*\n");
-	});
-
-	it("maps every built-in tool a golden records to its defining source", () => {
-		const names = goldenToolNames();
-		assert.ok(names.has("read"));
-		for (const name of names) {
-			if (FIXTURE_TOOL.test(name)) continue;
-			assert.ok(Object.hasOwn(BUILTIN_TOOL_SOURCES, name), `golden tool ${name} has no mapped source`);
-		}
-	});
-
-	// senpi#9283: #9286 reworded the bun skill's description and merged with no EQ run; main failed 24 of 26 cases.
-	it("runs every case for a bundled skill's SKILL.md, which every system prompt lists by name and description", () => {
-		for (const path of PROMPT_EQ_SKILL_FILES) {
-			assert.equal(selectPromptEqCases([path]), ALL_EQ_CASES, path);
-		}
-		assert.equal(select("packages/senpi-codemode/src/skill/bun/SKILL.md\n"), "cases=*\n");
-		assert.equal(selectPromptEqCases(["packages/senpi-codemode/src/skill/bun/references/test.md"]), "");
-	});
-
-	it("maps every skill a golden's system prompt lists to its SKILL.md", () => {
-		const mapped = new Set(
-			PROMPT_EQ_SKILL_FILES.map((path) => /^name: (.+)$/m.exec(readFileSync(join(repoRoot, path), "utf8"))?.[1]),
-		);
-		const names = goldenSkillNames();
-		assert.ok(names.has("bun"));
-		for (const name of names) assert.ok(mapped.has(name), `golden skill ${name} has no mapped SKILL.md`);
-	});
-
-	it("selects nothing for paths that feed no prompt text", () => {
+	it("fails closed: a path no rule proves harmless runs every case", () => {
 		for (const path of [
-			".github/workflows/ci.yml",
 			"packages/coding-agent/src/core/agent-session.ts",
-			"packages/coding-agent/src/core/extensions/builtin/prompt-preset/AGENTS.md",
-			"packages/coding-agent/src/core/extensions/builtin/prompt-preset/changes.md",
-			"packages/coding-agent/test/suite/prompt-presets-shared-sections.test.ts",
+			"packages/coding-agent/src/modes/rpc/rpc-mode.ts",
+			"packages/coding-agent/docs/rpc.md",
+			"packages/coding-agent/CHANGELOG.md",
+			"packages/ai/src/index.ts",
+			"packages/brand-new/src/index.ts",
+			"crates/senpi-pty/src/lib.rs",
+			"scripts/auto-revert.mjs",
+			"package-lock.json",
+			"AGENTS.md",
+			"packages/coding-agent/src/core/AGENTS.md",
+			"newdir/file.txt",
 		]) {
-			assert.equal(selectPromptEqCases([path]), "", path);
+			assert.equal(eqSkipReason(path), null, path);
+			assert.equal(selectEqCases(["changes/unreleased/1.md", path]), ALL_EQ_CASES, path);
 		}
+	});
+
+	it("never skips the EQ harness, its cases, fixtures and goldens, test-shaped names included", () => {
+		for (const path of [
+			".agents/skills/senpi-qa/scripts/scenarios/fused-equivalence-qa.mjs",
+			".agents/skills/senpi-qa/scripts/lib/equivalence-normalize.test.mjs",
+			".agents/skills/senpi-qa/scenarios/fused-equivalence/golden/linux-x64/E08.json",
+			".agents/skills/senpi-qa/scenarios/fused-equivalence/changes.md",
+		]) {
+			assert.equal(eqSkipReason(path), null, path);
+		}
+	});
+
+	it("skips EQ only when every path is a change record, a repository document, a test or an unreached package", () => {
+		const skipped = [
+			"changes/unreleased/9311.md",
+			"packages/ai/src/changes.md",
+			"README.md",
+			"CONTRIBUTING.md",
+			"docs/plan.md",
+			"specs/relay.md",
+			"packages/coding-agent/test/suite/rpc-release-session-delivery.test.ts",
+			"packages/coding-agent/test/suite/prompt-presets-native-baseline.json",
+			"packages/session-backends/sqlite-bun/test/store.test.ts",
+			"scripts/ci-prompt-eq-scope.test.mjs",
+			"packages/server/src/index.ts",
+			"packages/evals/src/run.ts",
+			"packages/session-backends/sqlite-node/src/index.ts",
+		];
+		for (const path of skipped) assert.notEqual(eqSkipReason(path), null, path);
+		assert.equal(selectEqCases(skipped), "");
+		assert.equal(select(`${skipped.join("\n")}\n`), "cases=\n");
 		assert.equal(select(""), "cases=\n");
 	});
 
-	it("maps only to prompt sources that exist and cases recorded on both golden platforms", () => {
-		for (const { prefix, cases } of PROMPT_EQ_SOURCES) {
-			assert.ok(existsSync(join(repoRoot, prefix)), prefix);
-			if (cases === ALL_EQ_CASES) continue;
-			for (const id of cases) {
-				for (const platform of ["linux-x64", "darwin-arm64"]) {
-					assert.ok(existsSync(join(eqDir, "golden", platform, `${id}.json`)), `${id} ${platform}`);
-				}
+	it("runs every case for each bundled SKILL.md and context file, which a system prompt loads", () => {
+		const promptFiles = ["packages/coding-agent/src", "packages/senpi-codemode/src"]
+			.flatMap(filesUnder)
+			.filter((path) => /(?:^|\/)(?:SKILL|AGENTS|CLAUDE)\.md$/.test(path));
+		assert.ok(promptFiles.includes("packages/senpi-codemode/src/skill/bun/SKILL.md"));
+		for (const path of promptFiles) assert.equal(eqSkipReason(path), null, path);
+	});
+
+	it("skips only packages outside coding-agent's runtime closure that the EQ harness never names", () => {
+		const { closure, manifests } = codingAgentClosure();
+		assert.ok(closure.has("packages/ai") && closure.has("packages/senpi-codemode"));
+		const harness = filesUnder(".agents/skills/senpi-qa")
+			.filter((path) => /\.(?:[cm]?[jt]s|json)$/.test(path) && !path.includes("/golden"))
+			.map((path) => readFileSync(join(repoRoot, path), "utf8"))
+			.join("\n");
+		for (const prefix of EQ_UNREACHED_PACKAGES) {
+			const inside = [...manifests.keys()].filter((dir) => `${dir}/`.startsWith(prefix));
+			assert.ok(inside.length > 0, `${prefix} holds a workspace package`);
+			for (const dir of inside) {
+				assert.ok(!closure.has(dir), `${dir} is in coding-agent's runtime closure`);
+				assert.ok(!harness.includes(manifests.get(dir).name), `the EQ harness names ${manifests.get(dir).name}`);
 			}
 		}
 	});
@@ -194,19 +204,23 @@ describe("coding-agent shard selection (senpi#9070)", () => {
 			"packages/coding-agent/docs/rpc.md",
 		]) {
 			assert.equal(touchesCodingAgent([path]), true, path);
-			assert.equal(selectOutputs(`${path}\n`), "cases=\ncoding_agent=true\nfull_ci=false\n", path);
+			assert.equal(
+				selectOutputs(`${path}\n`),
+				path.includes("/test/") ? "cases=\ncoding_agent=true\nfull_ci=false\n" : "cases=*\ncoding_agent=true\nfull_ci=false\n",
+				path,
+			);
 		}
 	});
 
 	it("leaves the shards to the main run for a pull request outside packages/coding-agent", () => {
 		assert.equal(touchesCodingAgent(["packages/ai/src/index.ts", "packages/coding-agent-extras/a.ts", "scripts/x.mjs"]), false);
-		assert.equal(selectOutputs("packages/ai/src/index.ts\n"), "cases=\ncoding_agent=false\nfull_ci=false\n");
+		assert.equal(selectOutputs("packages/ai/src/index.ts\n"), "cases=*\ncoding_agent=false\nfull_ci=false\n");
 		assert.equal(selectOutputs(""), "cases=\ncoding_agent=false\nfull_ci=false\n");
 	});
 
 	it("requires the full matrix for workflow or scope changes, including mixed and unusual paths", () => {
 		for (const path of [".github/workflows/ci.yml", ".github/workflows/sub/한글\nfile", "scripts/ci-platform-scope.mjs", "scripts/ci-new-scope.mjs"]) {
-			assert.equal(selectOutputs(`packages/coding-agent/docs/rpc.md\0${path}\0`), "cases=\ncoding_agent=true\nfull_ci=true\n");
+			assert.equal(selectOutputs(`packages/coding-agent/docs/rpc.md\0${path}\0`), "cases=*\ncoding_agent=true\nfull_ci=true\n");
 		}
 		assert.match(selectOutputs(".github/workflows-old/a.yml\nscripts/ci-new-scope.test.mjs\n"), /full_ci=false\n$/);
 		assert.equal(jobs["prompt-eq-scope"].outputs.full_ci, "${{ steps.select.outputs.full_ci }}");

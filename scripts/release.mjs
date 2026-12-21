@@ -51,6 +51,8 @@ import {
 	dryRunLog,
 	gitCommit,
 	gitPush,
+	gitPushAtomic,
+	pushAtomicWithRetry,
 	gitTag,
 	log,
 	runCommand,
@@ -302,8 +304,29 @@ async function main() {
 			...files,
 		});
 	} else syncRemoteMainBeforePush(args.dryRun, runCommand, log, dryRunLog);
-	gitPush("main", args.dryRun);
-	gitPush(`v${version}`, args.dryRun);
+	pushAtomicWithRetry({
+		branch: "main",
+		tag: `v${version}`,
+		dryRun: args.dryRun,
+		fetchAndResync: () => {
+			runCommand("git", ["fetch", "origin", "main"]);
+			if (args.sha !== null) {
+				syncPinnedReleaseIntoMain({
+					pinnedSha: args.sha,
+					version,
+					changelogs: CHANGELOGS,
+					dryRun: false,
+					runCommand,
+					capture,
+					log,
+					dryRunLog,
+					...files,
+				});
+			} else {
+				syncRemoteMainBeforePush(false, runCommand, log, dryRunLog);
+			}
+		},
+	});
 
 	if (args.dryRun) {
 		log(`dry-run complete; would have prepared v${version}`);

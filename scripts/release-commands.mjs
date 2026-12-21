@@ -112,3 +112,38 @@ export function gitPush(refspec, dryRun) {
 	log(`git push origin ${refspec}`);
 	runCommand("git", ["push", "origin", refspec]);
 }
+
+export function gitPushAtomic(branch, tag, dryRun) {
+	if (dryRun) {
+		dryRunLog(`git push --atomic origin ${branch} ${tag}`);
+		return;
+	}
+	if (process.env.SENPI_DEFER_RELEASE_PUSH === "1") {
+		const output = process.env.GITHUB_OUTPUT;
+		if (!output) throw new Error("Deferring a release push requires GITHUB_OUTPUT");
+		appendFileSync(output, `branch=${branch}\ntag=${tag}\n`);
+		log(`prepared branch ${branch} and tag ${tag} for the atomic push step`);
+		return;
+	}
+	log(`git push --atomic origin ${branch} ${tag}`);
+	runCommand("git", ["push", "--atomic", "origin", branch, tag]);
+}
+
+export function pushAtomicWithRetry({ branch, tag, dryRun, fetchAndResync, attempts = 2, push = gitPushAtomic }) {
+	if (dryRun) {
+		push(branch, tag, true);
+		return;
+	}
+	let lastError;
+	for (let attempt = 0; attempt <= attempts; attempt++) {
+		try {
+			push(branch, tag, false);
+			return;
+		} catch (error) {
+			lastError = error;
+			if (attempt === attempts) throw error;
+			fetchAndResync(attempt + 1);
+		}
+	}
+	throw lastError;
+}

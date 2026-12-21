@@ -800,10 +800,9 @@ jobs:
           fi
           # gh reads GH_TOKEN from the environment. Never embed it in argv or persist it in .git/config.
           push_ref() {
-            git -c credential.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' push origin "$1"
+            git -c credential.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' push --atomic origin "$@"
           }
-          push_ref "refs/heads/$BRANCH"
-          push_ref "refs/tags/$TAG"
+          push_ref "refs/heads/$BRANCH" "refs/tags/$TAG"
 
 
   # senpi#7894: the early check that the push token is set, on GitHub-hosted Ubuntu so the token never reaches an
