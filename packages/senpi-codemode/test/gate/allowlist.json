@@ -8699,6 +8699,15 @@
 			],
 			"reason": "The JavaScript and Python kernels omit standalone bindings and their documentation when the host cannot dispatch them. Neither registers a substitute tool.",
 			"changes": []
+		}		,"senpi#9104": {
+			"additions": [
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) names and promotes the validated bundled shell when no Git Bash is available",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) honors bundled mode and does not fall through to Git Bash",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) does not promote a bundled shell directory that would shadow System32 tools",
+				"legacyContracts/test/kernel-path-env.test.ts/matches the bundled-shell model for all 1,296 kernel machine states"
+			],
+			"reason": "The Windows bundled-shell resolver adds four deterministic kernel environment contracts covering bundled selection, explicit bundled mode, System32 collision safety and the complete 1,296-state matrix.",
+			"changes": []
 		}
 	}
 }
