@@ -5049,25 +5049,11 @@ export class AgentSession {
 				}
 				retryContinuationBlocked ||= requestShapeOutcome === "blocked";
 			}
-			const forcedToolChoiceRecovery = localFailure
-				? "not-forced-tool-choice"
-				: this._forcedToolChoiceRecovery.decide(msg, this.model, this._manualSwitchAwaitingRequest);
-			if (
-				forcedToolChoiceRecovery === "recover" &&
-				!userAbortSuppressedQueuedContinuation &&
-				this.settingsManager.getRetrySettings().enabled &&
-				this.model
-			) {
-				this._forcedToolChoiceRecovery.begin(this.model);
-				this._retireFailedRetryAssistant(msg);
-				const recoveryOutcome = await this._handleRetryableError(msg, { sameModelImmediate: true });
-				if (recoveryOutcome === "continued") {
-					this._abortProvenance.closeAgentEndBoundary();
-					return;
-				}
-				this._forcedToolChoiceRecovery.clearPending();
-				retryContinuationBlocked ||= recoveryOutcome === "blocked";
-			} else {
+			const forcedToolChoiceRecover =
+				!localFailure &&
+				this.model !== undefined &&
+				this._forcedToolChoiceRecovery.decide(msg, this.model, this._manualSwitchAwaitingRequest) === "recover";
+			if (!forcedToolChoiceRecover) {
 				this._forcedToolChoiceRecovery.clearPending();
 			}
 			// Retry transient failures normally and eligible hard errors only through a fallback.
@@ -5079,7 +5065,8 @@ export class AgentSession {
 			const retryCanAdmitProvider =
 				!userAbortSuppressedQueuedContinuation &&
 				this.settingsManager.getRetrySettings().enabled &&
-				(retryableError ||
+				(forcedToolChoiceRecover ||
+					retryableError ||
 					hardErrorFallbackEligible ||
 					cursorZeroTokenRe ||
 					cursorQuotaRe ||
@@ -5102,11 +5089,19 @@ export class AgentSession {
 			if (!retryContinuationBlocked && !userAbortSuppressedQueuedContinuation) {
 				if (cursorZeroTokenRe) {
 					retryOutcome = await this._handleRetryableError(msg, { sameModelRemint: true });
-				} else if (cursorQuotaRe) {
-					// Mid-turn Cursor errors may retain unpaired tool calls. Remove the
-					// failed assistant before provider fallback so replay stays valid.
+				} else if (cursorQuotaRe || forcedToolChoiceRecover) {
+					// Mid-turn Cursor errors may retain unpaired tool calls; forced tool_choice stream
+					// failures leave partial non-tool output on the failed leaf. Remove the failed
+					// assistant before retrying so replay stays valid.
+					if (forcedToolChoiceRecover && this.model) this._forcedToolChoiceRecovery.begin(this.model);
 					this._retireFailedRetryAssistant(msg);
-					retryOutcome = await this._handleRetryableError(msg, { hardErrorFallback: true });
+					retryOutcome = await this._handleRetryableError(
+						msg,
+						forcedToolChoiceRecover ? { sameModelImmediate: true } : { hardErrorFallback: true },
+					);
+					if (forcedToolChoiceRecover && retryOutcome !== "continued") {
+						this._forcedToolChoiceRecovery.clearPending();
+					}
 				} else if (claudeSdkSameModelRemint) {
 					retryOutcome = await this._handleRetryableError(msg, { sameModelRemint: true });
 				} else if (retryableError) {
