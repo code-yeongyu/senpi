@@ -291,6 +291,18 @@
         "packages/coding-agent/src/core/log-file-rotation.ts"
       ],
       "description": "Mutation-guarded stale-lock quarantine prevents B/C double ownership and archive overwrite"
+    },
+    {
+      "id": "longsession-compaction-retry-rpc",
+      "spec": "specs/tla/longsession-compaction-retry-rpc.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/retry-fallback/controller.ts",
+        "packages/coding-agent/src/modes/rpc/handlers-model.ts",
+        "packages/coding-agent/src/modes/rpc/model-apply.ts",
+        "packages/coding-agent/src/modes/rpc/host-zero-session-trim.ts"
+      ],
+      "description": "Compaction 503 fallback, RPC set_model deferral across compaction, zero-rehydration probes, and bounded pressure release"
     }
   ]
 }

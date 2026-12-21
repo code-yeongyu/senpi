@@ -12761,30 +12761,55 @@ export class AgentSession {
 					// (lifecycle record, preparation, branch) still tracks the session
 					// model. Falls back to the session model when the override is unset
 					// or cannot be resolved.
-					const {
-						model: requestModel,
-						apiKey,
-						headers,
-						extraBody,
-						env,
-						thinkingLevel,
-					} = await this._getCompactionRequestAuth(
+					const candidates = [
 						compactionModel,
-						signal,
-						this._summarizationRetryCallbacks({ source: "compaction", reason: request.reason }),
-					);
-					compactionResult = await this._runDefaultCompaction(
-						preparation,
-						requestModel,
-						apiKey,
-						headers,
-						extraBody,
-						request.customInstructions,
-						signal,
-						env,
-						request.reason,
-						thinkingLevel,
-					);
+						...this._retryFallback.compactionFallbackCandidates(compactionModel, this.thinkingLevel),
+					];
+					for (let index = 0; index < candidates.length; index++) {
+						const candidate = candidates[index];
+						if (signal.aborted) throw new CompactionCancelledError();
+						try {
+							const {
+								model: requestModel,
+								apiKey,
+								headers,
+								extraBody,
+								env,
+								thinkingLevel,
+							} = await this._getCompactionRequestAuth(
+								candidate,
+								signal,
+								this._summarizationRetryCallbacks({ source: "compaction", reason: request.reason }),
+							);
+							compactionResult = await this._runDefaultCompaction(
+								preparation,
+								requestModel,
+								apiKey,
+								headers,
+								extraBody,
+								request.customInstructions,
+								signal,
+								env,
+								request.reason,
+								thinkingLevel,
+							);
+							if (index > 0) this._retryFallback.noteServed(`${candidate.provider}/${candidate.id}`);
+							break;
+						} catch (candidateError) {
+							if (
+								signal.aborted ||
+								isCompactionExecutionAborted(candidateError) ||
+								(candidateError instanceof Error && candidateError.name === "SummarizationOverflowExhaustedError") ||
+								index === candidates.length - 1
+							) {
+								throw candidateError;
+							}
+							this._retryFallback.noteHealthFailure(candidate, this.thinkingLevel, {
+								errorMessage: candidateError instanceof Error ? candidateError.message : String(candidateError),
+							});
+						}
+					}
+					if (!compactionResult) throw new Error("Compaction failed with no result");
 				}
 				}
 			}
