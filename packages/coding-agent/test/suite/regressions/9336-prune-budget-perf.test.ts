@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -263,4 +265,103 @@ describe("senpi#9336 summarization pruning avoids JSON re-serialization and quad
 		call.arguments = { path: "/a", offset: 7_000_000_000 };
 		expect(estimateTotalTokens([assistant])).toBe(referenceWireTokens(assistant));
 	});
+
+	it("scopes image data opt-out to message content blocks, not tool arguments or system tools", () => {
+		// Given a tool call whose arguments carry an object shaped like an image block with CJK data.
+		const nested = fauxAssistantMessage(
+			[fauxToolCall("read", { type: "image", data: cjkText() }, { id: "nested" })],
+			{
+				stopReason: "toolUse",
+				timestamp: 1,
+			},
+		);
+		expect(estimateTotalTokens([nested])).toBe(referenceWireTokens(nested));
+
+		// When its data is mutated in place, the snapshot must not treat it as an opaque image block.
+		const before = estimateTotalTokens([nested]);
+		const nestedCall = nested.content[0];
+		if (nestedCall?.type !== "toolCall") throw new Error("expected a tool call");
+		nestedCall.arguments = { type: "image", data: "x".repeat(400_000) };
+		expect(estimateTotalTokens([nested])).toBe(referenceWireTokens(nested));
+		expect(estimateTotalTokens([nested])).toBeGreaterThan(before);
+
+		// And system.toolsAdded keeps its ordinary CJK/digest treatment as well.
+		const system = {
+			role: "system",
+			content: "rules",
+			toolsAdded: [{ name: "tool", description: cjkText(), parameters: { type: "image", data: cjkText() } }],
+			timestamp: 2,
+		} as unknown as AgentMessage;
+		expect(estimateTotalTokens([system])).toBe(referenceWireTokens(system));
+	});
+
+	it("skips undefined-valued object properties like JSON.stringify", () => {
+		const withUndefinedKey = {
+			role: "assistant",
+			content: [
+				{
+					type: "toolCall",
+					id: "undef",
+					name: "read",
+					arguments: { 한글키: undefined, note: "ok" },
+				},
+			],
+			api: "faux",
+			provider: "faux",
+			model: "faux",
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "toolUse",
+			timestamp: 1,
+		} as unknown as AgentMessage;
+		expect(estimateTotalTokens([withUndefinedKey])).toBe(referenceWireTokens(withUndefinedKey));
+	});
+
+	it("re-estimates when a lone surrogate is swapped for U+FFFD under Bun's text digests", () => {
+		const assistant = fauxAssistantMessage([fauxToolCall("read", { x: "\ud800".repeat(100) }, { id: "ls" })], {
+			stopReason: "toolUse",
+			timestamp: 1,
+		});
+		const before = estimateTotalTokens([assistant]);
+		expect(before).toBe(referenceWireTokens(assistant));
+		const call = assistant.content[0];
+		if (call?.type !== "toolCall") throw new Error("expected a tool call");
+		call.arguments = { x: "\ufffd".repeat(100) };
+		expect(estimateTotalTokens([assistant])).toBe(referenceWireTokens(assistant));
+		expect(estimateTotalTokens([assistant])).not.toBe(before);
+
+		// Bun's UTF-8 string hashes map lone surrogates to U+FFFD; run the same swap under bun
+		// so the digest branch (inactive under Node's vitest process) is pinned too.
+		const script = `
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { estimateTotalTokens } from "./packages/coding-agent/src/core/compaction/overflow-retry.ts";
+const message = fauxAssistantMessage([fauxToolCall("read", { x: "\\ud800".repeat(100) }, { id: "ls" })], { stopReason: "toolUse", timestamp: 1 });
+const before = estimateTotalTokens([message]);
+const call = message.content[0];
+call.arguments = { x: "\\ufffd".repeat(100) };
+const after = estimateTotalTokens([message]);
+process.stdout.write(JSON.stringify({ before, after, hash: typeof Bun.hash?.xxHash3 }));
+`;
+		const run = spawnSync("bun", ["-e", script], {
+			cwd: fileURLToPath(new URL("../../../../../", import.meta.url)),
+			encoding: "utf8",
+			timeout: 30_000,
+		});
+		expect(run.status, run.stderr).toBe(0);
+		const result = JSON.parse(run.stdout) as { before: number; after: number; hash: string };
+		expect(result.hash).toBe("function");
+		expect(result.before).toBe(before);
+		expect(result.after).toBe(estimateTotalTokens([assistant]));
+		expect(result.after).not.toBe(result.before);
+	});
 });
+
+function cjkText(): string {
+	return "한글 漢字 テスト";
+}

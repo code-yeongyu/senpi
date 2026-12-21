@@ -153,14 +153,20 @@ interface WireSnapshot {
 	readonly strings: string[];
 }
 
+interface WireHash {
+	readonly xxHash3: (data: string) => bigint;
+	readonly xxHash64: (data: string) => bigint;
+}
+
 interface WireSnapshotState {
 	readonly snapshot: unknown[];
 	readonly strings: string[];
 	readonly seen: Set<object>;
-	readonly digest: ((text: string) => bigint) | undefined;
+	readonly hash: WireHash | undefined;
+	readonly content: readonly unknown[] | undefined;
 }
 
-function bunStringDigest(): ((text: string) => bigint) | undefined {
+function bunStringHash(): WireHash | undefined {
 	const hashes = (
 		globalThis as {
 			Bun?: { hash?: { xxHash3?: (data: string) => bigint; xxHash64?: (data: string) => bigint } };
@@ -169,31 +175,36 @@ function bunStringDigest(): ((text: string) => bigint) | undefined {
 	const xxHash3 = hashes?.xxHash3;
 	const xxHash64 = hashes?.xxHash64;
 	if (typeof xxHash3 !== "function" || typeof xxHash64 !== "function") return undefined;
-	return (text) => (xxHash3(text) << 64n) | xxHash64(text);
+	return { xxHash3, xxHash64 };
 }
 
 function snapshotWirePayload(payload: unknown): WireSnapshot | undefined {
+	const content = (payload as { content?: unknown } | null)?.content;
 	const state: WireSnapshotState = {
 		snapshot: [],
 		strings: [],
 		seen: new Set(),
-		digest: bunStringDigest(),
+		hash: bunStringHash(),
+		content: Array.isArray(content) ? content : undefined,
 	};
 	return buildWireSnapshot(payload, state, false) ? { snapshot: state.snapshot, strings: state.strings } : undefined;
 }
 
 /** JSON-shaped snapshot: primitives by value (128-bit digest under Bun), containers by shape. */
-function buildWireSnapshot(value: unknown, state: WireSnapshotState, imageData: boolean): boolean {
+function buildWireSnapshot(value: unknown, state: WireSnapshotState, contentBlock: boolean): boolean {
 	if (value === null || typeof value !== "object") {
 		if (typeof value === "bigint" || typeof value === "function" || typeof value === "symbol") return false;
 		if (typeof value === "string") {
-			if (imageData) {
-				state.snapshot.push(WIRE_SNAPSHOT_IMAGE_DATA);
+			if (state.hash !== undefined) {
+				// Bun's hashes encode UTF-16 as UTF-8 and map lone surrogates to U+FFFD;
+				// JSON escapes them, so let such messages take the exact serialized path.
+				if (!value.isWellFormed()) return false;
+				state.strings.push(value);
+				state.snapshot.push(value.length, (state.hash.xxHash3(value) << 64n) | state.hash.xxHash64(value));
 				return true;
 			}
 			state.strings.push(value);
-			if (state.digest === undefined) state.snapshot.push(value);
-			else state.snapshot.push(value.length, state.digest(value));
+			state.snapshot.push(value);
 			return true;
 		}
 		state.snapshot.push(value);
@@ -203,17 +214,29 @@ function buildWireSnapshot(value: unknown, state: WireSnapshotState, imageData: 
 	state.seen.add(value);
 	let ok = true;
 	if (Array.isArray(value)) {
+		const elementsAreContent = state.content !== undefined && value === state.content;
 		state.snapshot.push(WIRE_SNAPSHOT_ARRAY, value.length);
-		for (let index = 0; ok && index < value.length; index++) ok = buildWireSnapshot(value[index], state, false);
+		for (let index = 0; ok && index < value.length; index++)
+			ok = buildWireSnapshot(value[index], state, elementsAreContent);
 	} else {
+		const record = value as Record<string, unknown>;
 		const keys = Object.keys(value);
-		const image = (value as { type?: unknown }).type === "image";
-		state.snapshot.push(WIRE_SNAPSHOT_OBJECT, keys.length);
+		const imageBlock = contentBlock && record.type === "image";
+		let serializedKeys = 0;
+		for (const key of keys) if (record[key] !== undefined) serializedKeys++;
+		state.snapshot.push(WIRE_SNAPSHOT_OBJECT, serializedKeys);
 		for (let index = 0; ok && index < keys.length; index++) {
 			const key = keys[index];
+			const property = record[key];
+			// JSON.stringify omits undefined-valued object properties.
+			if (property === undefined) continue;
 			state.snapshot.push(key);
 			state.strings.push(key);
-			ok = buildWireSnapshot((value as Record<string, unknown>)[key], state, image && key === "data");
+			if (imageBlock && key === "data" && typeof property === "string") {
+				state.snapshot.push(WIRE_SNAPSHOT_IMAGE_DATA);
+				continue;
+			}
+			ok = buildWireSnapshot(property, state, false);
 		}
 	}
 	state.seen.delete(value);
