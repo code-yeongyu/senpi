@@ -34,14 +34,14 @@ export type ProbeChild = {
 export type AgyAuthStatusReader = (signal?: AbortSignal, options?: { force?: boolean }) => Promise<boolean>;
 
 export function createAgyAuthStatusReader(
-	probe: (options?: { force?: boolean }) => Promise<boolean>,
+	probe: (options?: { force?: boolean; signal?: AbortSignal }) => Promise<boolean>,
 	now: () => number = Date.now,
 ): AgyAuthStatusReader {
 	let cached: { at: number; value: boolean } | undefined;
 	let inFlight: Promise<boolean> | undefined;
-	const startProbe = (force: boolean): Promise<boolean> => {
-		const status = probe({ force }).then((value) => {
-			cached = { at: now(), value };
+	const startProbe = (force: boolean, signal?: AbortSignal): Promise<boolean> => {
+		const status = probe({ force, signal }).then((value) => {
+			if (!signal?.aborted) cached = { at: now(), value };
 			return value;
 		});
 		inFlight = status;
@@ -54,13 +54,13 @@ export function createAgyAuthStatusReader(
 	return (signal, options) => {
 		if (signal?.aborted) return Promise.reject(signal.reason);
 		if (options?.force === true) {
-			return untilAborted(startProbe(true), signal);
+			return untilAborted(startProbe(true, signal), signal);
 		}
 		if (cached !== undefined) {
 			const ttl = cached.value ? POSITIVE_STATUS_TTL_MS : NEGATIVE_STATUS_TTL_MS;
 			if (now() - cached.at < ttl) return Promise.resolve(cached.value);
 		}
-		return untilAborted(inFlight ?? startProbe(false), signal);
+		return untilAborted(inFlight ?? startProbe(false, signal), signal);
 	};
 }
 
@@ -82,6 +82,7 @@ export type ProbeAgyModelsOptions = {
 	env: Record<string, string>;
 	timeoutMs?: number;
 	force?: boolean;
+	signal?: AbortSignal;
 	spawnProbe?: (command: string, args: readonly string[], env: Record<string, string>) => ProbeChild;
 };
 
@@ -91,7 +92,9 @@ function runSimpleProbe(
 	env: Record<string, string>,
 	timeoutMs: number,
 	spawnProbe?: ProbeAgyModelsOptions["spawnProbe"],
+	signal?: AbortSignal,
 ): Promise<{ code: number | null; stdout: string }> {
+	if (signal?.aborted) return Promise.resolve({ code: null, stdout: "" });
 	const doSpawn =
 		spawnProbe ??
 		((command, commandArgs, childEnv) =>
@@ -111,10 +114,20 @@ function runSimpleProbe(
 		let settled = false;
 		let stdout = "";
 		let stdoutBytes = 0;
+		const onAbort = () => {
+			try {
+				child.kill("SIGKILL");
+			} catch {
+				// Process already exited.
+			} finally {
+				finish(null);
+			}
+		};
 		const finish = (code: number | null) => {
 			if (settled) return;
 			settled = true;
 			clearTimeout(deadline);
+			signal?.removeEventListener("abort", onAbort);
 			resolve({ code, stdout });
 		};
 		const deadline = setTimeout(() => {
@@ -127,6 +140,7 @@ function runSimpleProbe(
 			}
 		}, timeoutMs);
 		deadline.unref?.();
+		signal?.addEventListener("abort", onAbort, { once: true });
 		child.stdout.on("data", (chunk) => {
 			if (stdoutBytes >= MAX_STDOUT_BYTES) return;
 			const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
@@ -147,9 +161,16 @@ export async function probeAgyAcpSupport(options: ProbeAgyModelsOptions): Promis
 	const cached = acpSupportedByExecutable.get(options.executable);
 	if (cached !== undefined && options.spawnProbe === undefined && options.force !== true) return cached;
 	const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-	const res = await runSimpleProbe(options.executable, ["acp", "--help"], options.env, timeoutMs, options.spawnProbe);
+	const res = await runSimpleProbe(
+		options.executable,
+		["acp", "--help"],
+		options.env,
+		timeoutMs,
+		options.spawnProbe,
+		options.signal,
+	);
 	const ok = res.code === 0;
-	if (options.spawnProbe === undefined) {
+	if (options.spawnProbe === undefined && !options.signal?.aborted) {
 		acpSupportedByExecutable.set(options.executable, ok);
 	}
 	return ok;
@@ -157,7 +178,14 @@ export async function probeAgyAcpSupport(options: ProbeAgyModelsOptions): Promis
 
 export async function probeAgyModels(options: ProbeAgyModelsOptions): Promise<AgyProbeResult> {
 	const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-	const res = await runSimpleProbe(options.executable, ["models"], options.env, timeoutMs, options.spawnProbe);
+	const res = await runSimpleProbe(
+		options.executable,
+		["models"],
+		options.env,
+		timeoutMs,
+		options.spawnProbe,
+		options.signal,
+	);
 	if (res.code === 0 && options.spawnProbe === undefined) {
 		const parsed = parseAgyModels(res.stdout);
 		if (parsed.length > 0) {
@@ -181,6 +209,7 @@ export type ProbeAgyAuthStatusOptions = {
 	spawnProbe?: ProbeAgyModelsOptions["spawnProbe"];
 	cachePath?: string;
 	force?: boolean;
+	signal?: AbortSignal;
 	now?: () => number;
 };
 
@@ -271,6 +300,7 @@ export async function probeAgyAuthStatus(options: ProbeAgyAuthStatusOptions = {}
 		env: childEnv,
 		timeoutMs: options.timeoutMs,
 		force: options.force === true || cachePath !== undefined,
+		signal: options.signal,
 		spawnProbe: options.spawnProbe,
 	});
 

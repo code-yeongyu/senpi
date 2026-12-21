@@ -147,6 +147,20 @@ export type AcpRequestOptions = {
 };
 
 const CANONICAL_TOOL_IDENTIFIER = /^[A-Za-z0-9_.:-]+$/;
+const ALLOWED_CALL_MCP_TOOL_KEYS: ReadonlySet<string> = new Set([
+	"ServerName",
+	"ToolName",
+	"Arguments",
+	"toolSummary",
+	"waitForPreviousTools",
+]);
+const MCP_TOOL_TITLE = /^MCP Tool ([A-Za-z0-9_.:-]+)$/;
+
+export type AcpPermissionContext = {
+	readonly expectedSessionId?: string;
+	readonly turnActive?: boolean;
+	readonly requireToolCallId?: boolean;
+};
 
 export function isCanonicalToolIdentifier(value: string): boolean {
 	return value.length > 0 && CANONICAL_TOOL_IDENTIFIER.test(value);
@@ -156,16 +170,46 @@ export function isCanonicalBridgeToolName(value: string, bridgePrefix = BRIDGE_T
 	return value.startsWith(bridgePrefix) && value.length > bridgePrefix.length && isCanonicalToolIdentifier(value);
 }
 
-function stringField(value: unknown, key: string): string | undefined {
-	if (!value || typeof value !== "object") return undefined;
-	const raw = (value as Record<string, unknown>)[key];
-	return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : undefined;
+function extractStrictCallMcpTarget(bag: unknown, serverName: string): string | undefined {
+	if (!isRecord(bag)) return undefined;
+	for (const key of Object.keys(bag)) {
+		if (!ALLOWED_CALL_MCP_TOOL_KEYS.has(key)) return undefined;
+	}
+	const server = typeof bag.ServerName === "string" ? bag.ServerName.trim() : "";
+	const tool = typeof bag.ToolName === "string" ? bag.ToolName.trim() : "";
+	if (server !== serverName || !isCanonicalToolIdentifier(tool)) return undefined;
+	if (bag.Arguments !== undefined && !isRecord(bag.Arguments)) return undefined;
+	if (bag.toolSummary !== undefined && typeof bag.toolSummary !== "string") return undefined;
+	if (bag.waitForPreviousTools !== undefined && typeof bag.waitForPreviousTools !== "boolean") return undefined;
+	return tool;
+}
+
+function resolveStrictCallMcpBags(
+	rawInput: unknown,
+	args: unknown,
+	serverName: string,
+	bridgePrefix: string,
+	expectedTool?: string,
+): string | undefined {
+	const bags = [rawInput, args].filter((bag) => bag !== undefined);
+	if (bags.length === 0) return undefined;
+	let resolved: string | undefined;
+	for (const bag of bags) {
+		const target = extractStrictCallMcpTarget(bag, serverName);
+		if (target === undefined) return undefined;
+		if (resolved !== undefined && resolved !== target) return undefined;
+		resolved = target;
+	}
+	if (resolved === undefined) return undefined;
+	if (expectedTool !== undefined && resolved !== expectedTool) return undefined;
+	return `${bridgePrefix}${resolved}`;
 }
 
 /**
- * agy 1.5.26 asks permission for host MCP calls as `call_mcp_tool`, with the
- * real server and tool in rawInput/args. Resolve only canonical senpi-host
- * targets while preserving H1 rejection of nameless execute calls and other servers.
+ * agy 1.5.26+ asks permission for host MCP calls as `call_mcp_tool`, with the
+ * real server and tool in rawInput/args. Strictly allowlist call_mcp_tool keys
+ * and require canonical senpi-host targets while preserving H1 rejection of
+ * nameless execute calls, unexpected keys, and other servers.
  */
 export function senpiHostMcpToolName(
 	params: AcpPermissionRequest,
@@ -177,17 +221,23 @@ export function senpiHostMcpToolName(
 	if (explicitName !== undefined && explicitName.length > 0) {
 		if (isCanonicalBridgeToolName(explicitName, bridgePrefix)) return explicitName;
 		if (explicitName !== "call_mcp_tool") return undefined;
-		for (const bag of [params.toolCall?.rawInput, params.toolCall?.args]) {
-			const server = stringField(bag, "ServerName");
-			const tool = stringField(bag, "ToolName");
-			if (server === serverName && tool && isCanonicalToolIdentifier(tool)) {
-				return `${bridgePrefix}${tool}`;
-			}
-		}
-		return undefined;
+		return resolveStrictCallMcpBags(params.toolCall?.rawInput, params.toolCall?.args, serverName, bridgePrefix);
 	}
 	if (params.toolCall?.kind !== "execute" && isCanonicalBridgeToolName(title, bridgePrefix)) {
 		return title;
+	}
+	if (title === "call_mcp_tool") {
+		return resolveStrictCallMcpBags(params.toolCall?.rawInput, params.toolCall?.args, serverName, bridgePrefix);
+	}
+	const titleMatch = MCP_TOOL_TITLE.exec(title);
+	if (titleMatch?.[1] !== undefined) {
+		return resolveStrictCallMcpBags(
+			params.toolCall?.rawInput,
+			params.toolCall?.args,
+			serverName,
+			bridgePrefix,
+			titleMatch[1],
+		);
 	}
 	return undefined;
 }
@@ -203,13 +253,27 @@ export function decidePermissionOutcome(
 	params: AcpPermissionRequest,
 	bridgePrefix = BRIDGE_TOOL_PREFIX,
 	allowedBridgeTools?: ReadonlySet<string>,
+	context?: AcpPermissionContext,
 ): AcpPermissionDecision {
 	const explicitName = params.toolCall?.name?.trim();
 	const title = params.toolCall?.title?.trim() ?? "";
 	const options = params.options ?? [];
 	const bridgeTool = senpiHostMcpToolName(params, BRIDGE_SERVER_NAME, bridgePrefix);
+	const sessionOk =
+		context?.expectedSessionId === undefined ||
+		(typeof params.sessionId === "string" &&
+			params.sessionId.length > 0 &&
+			params.sessionId === context.expectedSessionId);
+	const turnOk = context?.turnActive !== false;
+	const toolCallIdOk =
+		context?.requireToolCallId !== true ||
+		(typeof params.toolCall?.toolCallId === "string" && params.toolCall.toolCallId.trim().length > 0);
 	const isBridgeTool =
-		bridgeTool !== undefined && (allowedBridgeTools === undefined || allowedBridgeTools.has(bridgeTool));
+		bridgeTool !== undefined &&
+		(allowedBridgeTools === undefined || allowedBridgeTools.has(bridgeTool)) &&
+		sessionOk &&
+		turnOk &&
+		toolCallIdOk;
 	const toolName = bridgeTool ?? (explicitName || title || "unknown");
 
 	if (isBridgeTool) {

@@ -1,6 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import type { Message } from "@earendil-works/pi-ai";
+import { type JsonObject, type Message, validateToolArguments } from "@earendil-works/pi-ai";
 import {
 	AcpClient,
 	type AcpConfigOption,
@@ -20,7 +20,7 @@ import {
 	startBridgeServer,
 	unregisterBridgeSession,
 } from "./bridge-server.ts";
-import { AGENT_NAME, BRIDGE_SERVER_NAME } from "./constants.ts";
+import { AGENT_NAME, BRIDGE_SERVER_NAME, BRIDGE_TOOL_PREFIX } from "./constants.ts";
 import { agyChildEnvironment } from "./environment.ts";
 import {
 	extractConfigOptionValues,
@@ -35,6 +35,7 @@ import { type AntigravityAuthMethod, DEFAULT_ANTIGRAVITY_AUTH_METHOD } from "./s
 import { ToolCallQueue } from "./tool-bridge.ts";
 import {
 	acquireWorkspaceOwnership,
+	formatCompactToolSignature,
 	hasLiveWorkspaceOwner,
 	type PreparedSessionWorkspace,
 	prepareSessionWorkspace,
@@ -255,7 +256,15 @@ export function messageAnchorDigest(message: Message | undefined): string | unde
 		const raw =
 			typeof message.content === "string"
 				? message.content
-				: message.content.map((b) => (b.type === "text" ? b.text : `[img:${b.data.length}]`)).join("\n");
+				: message.content
+						.map((b) =>
+							b.type === "text"
+								? b.text
+								: b.type === "image"
+									? `[img:${b.data.length}]`
+									: `[${b.type}:${b.data.length}]`,
+						)
+						.join("\n");
 		return createHash("sha256")
 			.update(`U:${raw.slice(0, 4096)}:${raw.length}`, "utf8")
 			.digest("hex");
@@ -526,7 +535,12 @@ export async function startAgySession(input: StartAgySessionInput): Promise<AgyS
 		},
 		onServerRequest: (method, params) => {
 			if (method === "session/request_permission") {
-				return decidePermissionOutcome(params as AcpPermissionRequest).response;
+				const allowedBridgeTools = new Set(session.tools.map((tool) => `${BRIDGE_TOOL_PREFIX}${tool.name}`));
+				return decidePermissionOutcome(params as AcpPermissionRequest, BRIDGE_TOOL_PREFIX, allowedBridgeTools, {
+					expectedSessionId: session.conversationId ?? "",
+					turnActive: session.turnActive && session.activePrompt !== undefined,
+					requireToolCallId: true,
+				}).response;
 			}
 			throw new Error(`Unsupported ACP server request: ${method}`);
 		},
@@ -586,7 +600,40 @@ export async function startAgySession(input: StartAgySessionInput): Promise<AgyS
 	sessions.set(session.key, session);
 	registerBridgeSession(session.token, {
 		listTools: () => session.tools,
-		callTool: (name, argsValue, signal) => session.queue.enqueue(name, argsValue, signal),
+		callTool: (name, argsValue, signal) => {
+			const tool = session.tools.find((candidate) => candidate.name === name);
+			if (tool === undefined) {
+				const available = session.tools.map((candidate) => candidate.name).join(", ") || "(none)";
+				return Promise.resolve({
+					isError: true,
+					content: [
+						{
+							type: "text",
+							text: `Unknown ${BRIDGE_SERVER_NAME} tool "${name}". Available tools: ${available}.`,
+						},
+					],
+				});
+			}
+			try {
+				validateToolArguments(
+					{ name: tool.name, description: tool.description, parameters: tool.inputSchema as never },
+					{ type: "toolCall", id: "bridge", name: tool.name, arguments: argsValue as JsonObject },
+				);
+			} catch (error) {
+				if (error instanceof Error && error.message.startsWith("Validation failed for tool ")) {
+					return Promise.resolve({
+						isError: true,
+						content: [
+							{
+								type: "text",
+								text: `${error.message}\n\nExpected parameters: ${formatCompactToolSignature(tool)}`,
+							},
+						],
+					});
+				}
+			}
+			return session.queue.enqueue(name, argsValue, signal);
+		},
 	});
 	startReaper();
 

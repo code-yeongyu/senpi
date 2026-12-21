@@ -1,4 +1,4 @@
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { InputContent } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "../../types.ts";
 import { getToolSearchServiceForExtension } from "../tool-search/service.ts";
 import { ANTIGRAVITY_ACP_PROVIDER_ID, BRIDGE_TOOL_PREFIX } from "./constants.ts";
@@ -80,9 +80,9 @@ export function collectToolSearchMatchesForAntigravity(
  * outgoing ACP payloads without modifying the shared transcript.
  */
 export function formatToolSearchContentForBridge(
-	content: readonly (TextContent | ImageContent)[],
+	content: readonly InputContent[],
 	overlay: ToolSearchBridgeOverlay,
-): (TextContent | ImageContent)[] {
+): InputContent[] {
 	return content.map((block) => {
 		if (block.type !== "text") return block;
 		const lines: string[] = [];

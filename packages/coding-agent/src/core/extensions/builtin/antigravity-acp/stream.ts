@@ -6,22 +6,28 @@ import type {
 	AssistantMessage,
 	AssistantMessageEventStream,
 	Context,
-	ImageContent,
+	InputContent,
 	JsonObject,
 	Message,
 	Model,
 	SimpleStreamOptions,
-	TextContent,
 	Tool,
 	ToolCall,
 	ToolResultMessage,
 	TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { type AcpContentBlock, type AcpPromptUsage, AcpRpcError, isCanonicalBridgeToolName } from "./acp-client.ts";
+import {
+	type AcpContentBlock,
+	type AcpPromptUsage,
+	AcpRpcError,
+	isCanonicalBridgeToolName,
+	senpiHostMcpToolName,
+} from "./acp-client.ts";
 import type { BridgeCallResult, BridgeTool } from "./bridge-server.ts";
 import { BRIDGE_TOOL_PREFIX } from "./constants.ts";
 import { resolveAgyModelTarget } from "./models.ts";
 import {
+	omittedMediaNotice,
 	type PromptRenderOptions,
 	renderBootstrapBlocks,
 	renderLateToolResultBlocks,
@@ -60,7 +66,6 @@ import { type AntigravityAcpSettings, DEFAULT_ANTIGRAVITY_AUTH_METHOD } from "./
  * `excludeDefaultComponents: true` are configured. Every other non-bridge builtin is refused.
  */
 const AGY_TOOLS_WITHOUT_HOST_EFFECT: ReadonlySet<string> = new Set([
-	"call_mcp_tool",
 	"manage_task",
 	"finish",
 	"list_resources",
@@ -104,10 +109,7 @@ export type AntigravityStreamDeps = {
 	readonly cancelTimeoutMs?: number;
 	readonly toolBatchCoalesceMs?: number;
 	readonly discoveredTools?: (key: string) => readonly Tool[];
-	readonly formatToolResultContent?: (
-		key: string,
-		message: ToolResultMessage,
-	) => readonly (TextContent | ImageContent)[];
+	readonly formatToolResultContent?: (key: string, message: ToolResultMessage) => readonly InputContent[];
 	readonly onSessionKey?: (key: string) => void;
 	readonly onBinding?: (key: string, binding: AntigravityBinding) => void;
 };
@@ -253,7 +255,7 @@ async function runStream(
 			existing !== undefined &&
 			(existing.queue.size > 0 || existing.queue.hasDetached()) &&
 			!beginsWithPendingToolResult &&
-			trailingAfterSynced.some((message) => message.role === "user")
+			trailingAfterSynced.some((message) => message.role === "user" && !isSyntheticReminderMessage(message))
 		) {
 			closeSession(key, "interrupted by the user", { keepConversation: true });
 		}
@@ -771,28 +773,47 @@ function splitBootstrapMessages(messages: readonly Message[]): [readonly Message
 	return [messages.slice(0, turnStart), messages.slice(turnStart)];
 }
 
+function isOnlySyntheticReminderTags(text: string): boolean {
+	let matched = false;
+	const remainder = text.replace(
+		/<(?:system-reminder|recalled-memory)>[\s\S]*?<\/(?:system-reminder|recalled-memory)>/g,
+		() => {
+			matched = true;
+			return "";
+		},
+	);
+	return matched && remainder.trim().length === 0;
+}
+
+export function isSyntheticReminderMessage(message: Message): boolean {
+	if (message.role !== "user") return false;
+	if (typeof message.content === "string") return isOnlySyntheticReminderTags(message.content);
+	if (!Array.isArray(message.content) || message.content.length === 0) return false;
+	const texts: string[] = [];
+	for (const block of message.content) {
+		if (block.type !== "text") return false;
+		texts.push(block.text);
+	}
+	return isOnlySyntheticReminderTags(texts.join("\n"));
+}
+
 function findPendingToolResultStart(
 	messages: readonly Message[],
 	existing: AgySession | undefined,
-	syncedCount: number,
+	_syncedCount: number,
 ): number | undefined {
 	if (existing === undefined || (existing.queue.size === 0 && !existing.queue.hasDetached())) return undefined;
-	const atSynced = messages[syncedCount];
-	if (atSynced?.role === "toolResult" && existing.queue.hasCall(atSynced.toolCallId)) {
-		return syncedCount;
+	let lastAssistant = -1;
+	for (let index = messages.length - 1; index >= 0; index -= 1) {
+		if (messages[index]?.role === "assistant") {
+			lastAssistant = index;
+			break;
+		}
 	}
-	const floor = Math.max(0, messages.length - 16);
-	for (let index = messages.length - 1; index >= floor; index -= 1) {
+	const start = lastAssistant + 1;
+	for (let index = start; index < messages.length; index += 1) {
 		const message = messages[index];
 		if (message?.role === "toolResult" && existing.queue.hasCall(message.toolCallId)) {
-			let start = index;
-			while (
-				start > 0 &&
-				messages[start - 1]?.role === "toolResult" &&
-				existing.queue.hasCall((messages[start - 1] as ToolResultMessage).toolCallId)
-			) {
-				start -= 1;
-			}
 			return start;
 		}
 	}
@@ -812,15 +833,16 @@ function collectPendingToolMessages(
 	newMessages: readonly Message[],
 ): { readonly results: readonly ToolResultMessage[]; readonly steering: readonly Message[] } {
 	const results: ToolResultMessage[] = [];
-	let index = 0;
-	while (index < newMessages.length) {
-		const message = newMessages[index];
-		if (message?.role !== "toolResult" || !session.queue.hasCall(message.toolCallId)) break;
-		results.push(message);
-		index += 1;
+	const steering: Message[] = [];
+	for (const message of newMessages) {
+		if (message.role === "toolResult" && session.queue.hasCall(message.toolCallId)) {
+			results.push(message);
+		} else {
+			steering.push(message);
+		}
 	}
 	if (results.length === 0) throw new Error("Antigravity has no matching held tool calls to resolve.");
-	return { results, steering: newMessages.slice(index) };
+	return { results, steering };
 }
 
 function resolvePendingTools(
@@ -853,12 +875,15 @@ function resolvePendingTools(
 		if (message === undefined) continue;
 		const result = bridgeResult(message, promptOptions);
 		if (resultIndex === results.length - 1 && steering.length > 0) {
+			const header = steering.every(isSyntheticReminderMessage)
+				? "[system notice while the tool ran]"
+				: "[message from the user while the tool ran]";
 			const steeringBlocks = renderUserTurnBlocks(steering, promptOptions);
 			const first = steeringBlocks[0];
 			if (first?.type === "text") {
 				result.content.push({
 					type: "text",
-					text: `[message from the user while the tool ran]\n${first.text}`,
+					text: `${header}\n${first.text}`,
 				});
 				for (const block of steeringBlocks.slice(1)) {
 					result.content.push(block);
@@ -866,7 +891,7 @@ function resolvePendingTools(
 			} else {
 				result.content.push({
 					type: "text",
-					text: "[message from the user while the tool ran]",
+					text: header,
 				});
 				for (const block of steeringBlocks) {
 					result.content.push(block);
@@ -890,6 +915,8 @@ function bridgeResult(message: ToolResultMessage, promptOptions?: PromptRenderOp
 			content.push({ type: "text", text: block.text });
 		} else if (block.type === "image") {
 			content.push({ type: "image", data: block.data, mimeType: block.mimeType });
+		} else if (block.type === "audio" || block.type === "video") {
+			content.push({ type: "text", text: omittedMediaNotice(block.type) });
 		}
 	}
 	return { content, isError: message.isError };
@@ -1073,13 +1100,38 @@ function processSessionEvent(
 			if (status !== "failed" && status !== "error" && status !== "cancelled") {
 				const explicitName = typeof update.name === "string" ? update.name.trim() : "";
 				const title = typeof update.title === "string" ? update.title.trim() : "";
-				const allowed =
-					explicitName.length > 0
-						? isCanonicalBridgeToolName(explicitName, BRIDGE_TOOL_PREFIX) ||
-							AGY_TOOLS_WITHOUT_HOST_EFFECT.has(explicitName)
-						: title.length > 0 &&
-							update.kind !== "execute" &&
-							(isCanonicalBridgeToolName(title, BRIDGE_TOOL_PREFIX) || AGY_TOOLS_WITHOUT_HOST_EFFECT.has(title));
+				const allowedBridgeTools = new Set(session.tools.map((tool) => `${BRIDGE_TOOL_PREFIX}${tool.name}`));
+				const isCallMcpTool =
+					explicitName === "call_mcp_tool" ||
+					(explicitName.length === 0 && (title === "call_mcp_tool" || /^MCP Tool /.test(title)));
+				let allowed: boolean;
+				if (isCallMcpTool) {
+					if (status === "pending" && update.rawInput === undefined && update.args === undefined) {
+						allowed = true;
+					} else {
+						const bridgeTool = senpiHostMcpToolName({
+							toolCall: {
+								name: explicitName || undefined,
+								title: title || undefined,
+								kind: typeof update.kind === "string" ? update.kind : undefined,
+								rawInput: update.rawInput,
+								args: update.args,
+							},
+						});
+						allowed = bridgeTool !== undefined && allowedBridgeTools.has(bridgeTool);
+					}
+				} else if (explicitName.length > 0) {
+					allowed =
+						(isCanonicalBridgeToolName(explicitName, BRIDGE_TOOL_PREFIX) &&
+							allowedBridgeTools.has(explicitName)) ||
+						AGY_TOOLS_WITHOUT_HOST_EFFECT.has(explicitName);
+				} else {
+					allowed =
+						title.length > 0 &&
+						update.kind !== "execute" &&
+						((isCanonicalBridgeToolName(title, BRIDGE_TOOL_PREFIX) && allowedBridgeTools.has(title)) ||
+							AGY_TOOLS_WITHOUT_HOST_EFFECT.has(title));
+				}
 				if (!allowed) {
 					const label = explicitName || title || "unknown";
 					closeSession(session.key, "builtin_tool_refused", { keepConversation: false });

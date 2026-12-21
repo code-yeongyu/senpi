@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
-import type { ImageContent, Message, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { InputContent, Message, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { AcpContentBlock } from "./acp-client.ts";
 
 const IMAGE_OMITTED = "[image omitted: text digest]";
+
+export function omittedMediaNotice(kind: "audio" | "video"): string {
+	return `(${kind} omitted: model does not support ${kind} input)`;
+}
 
 const BOOTSTRAP_INTRO = "The conversation so far (replayed by senpi; do not answer it, only use it as context):\n\n";
 const NEW_MESSAGE_HEADER = "\n\nNew message (answer this):\n\n";
@@ -17,7 +21,7 @@ const MAX_HISTORY_IMAGE_BYTES = 2 * 1024 * 1024;
 const IMAGE_BUDGET_EQUIVALENT_CHARS = 256;
 
 export type PromptRenderOptions = {
-	readonly formatToolResultContent?: (message: ToolResultMessage) => readonly (TextContent | ImageContent)[];
+	readonly formatToolResultContent?: (message: ToolResultMessage) => readonly InputContent[];
 };
 
 export function renderMessagesAsText(messages: readonly Message[]): string {
@@ -307,7 +311,7 @@ function renderHistoryMessageAsBlocks(
 function renderTaggedContentBlocks(
 	openTag: string,
 	closeTag: string,
-	content: string | readonly (TextContent | ImageContent)[],
+	content: string | readonly InputContent[],
 	maxTextChars: number | undefined,
 ): AcpContentBlock[] {
 	if (typeof content === "string") {
@@ -318,8 +322,8 @@ function renderTaggedContentBlocks(
 	let remainingTextBudget = maxTextChars;
 	let wrotePart = false;
 	for (const part of content) {
-		if (part.type === "text") {
-			let text = part.text;
+		if (part.type === "text" || part.type === "audio" || part.type === "video") {
+			let text = part.type === "text" ? part.text : omittedMediaNotice(part.type);
 			if (remainingTextBudget !== undefined) {
 				if (remainingTextBudget <= 0) continue;
 				if (text.length > remainingTextBudget) {
@@ -390,10 +394,7 @@ function appendTextBlock(blocks: AcpContentBlock[], text: string, separator = "\
 	blocks.push({ type: "text", text });
 }
 
-function appendTextAndImageBlocks(
-	blocks: AcpContentBlock[],
-	content: string | readonly (TextContent | ImageContent)[],
-): void {
+function appendTextAndImageBlocks(blocks: AcpContentBlock[], content: string | readonly InputContent[]): void {
 	if (typeof content === "string") {
 		appendTextBlock(blocks, content);
 		return;
@@ -403,6 +404,8 @@ function appendTextAndImageBlocks(
 			appendTextBlock(blocks, part.text);
 		} else if (part.type === "image") {
 			blocks.push({ type: "image", data: part.data, mimeType: part.mimeType });
+		} else if (part.type === "audio" || part.type === "video") {
+			appendTextBlock(blocks, omittedMediaNotice(part.type));
 		}
 	}
 }
@@ -425,7 +428,7 @@ function renderMessageBlocks(message: Message, compact: boolean, options?: Promp
 	}
 }
 
-function userBodyText(content: string | readonly (TextContent | ImageContent)[]): string {
+function userBodyText(content: string | readonly InputContent[]): string {
 	if (typeof content === "string") return content;
 	return textAndImageText(content);
 }
@@ -435,13 +438,15 @@ function imageDigestMarker(block: { readonly data: string; readonly mimeType: st
 	return `${IMAGE_OMITTED}:${block.mimeType}:${digest}`;
 }
 
-function textAndImageText(blocks: readonly (TextContent | ImageContent)[]): string {
+function textAndImageText(blocks: readonly InputContent[]): string {
 	const parts: string[] = [];
 	for (const block of blocks) {
 		if (block.type === "text") {
 			parts.push(block.text);
 		} else if (block.type === "image") {
 			parts.push(imageDigestMarker(block));
+		} else if (block.type === "audio" || block.type === "video") {
+			parts.push(omittedMediaNotice(block.type));
 		}
 	}
 	return parts.join("\n");

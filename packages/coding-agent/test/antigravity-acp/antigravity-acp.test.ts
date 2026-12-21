@@ -30,6 +30,7 @@ import {
 	AVAILABILITY_CACHE_TTL_MS,
 	createAgyAuthStatusReader,
 	probeAgyAuthStatus,
+	probeAgyModels,
 } from "../../src/core/extensions/builtin/antigravity-acp/availability.ts";
 import { stopBridgeServer } from "../../src/core/extensions/builtin/antigravity-acp/bridge-server.ts";
 import {
@@ -44,12 +45,14 @@ import antigravityAcpExtension, {
 } from "../../src/core/extensions/builtin/antigravity-acp/index.ts";
 import {
 	parseAgyAcpModels,
+	parseAgyModels,
 	rememberCatalogEntries,
 	resolveAgyModelTarget,
 	STATIC_AGY_MODELS,
 	toProviderModels,
 } from "../../src/core/extensions/builtin/antigravity-acp/models.ts";
 import {
+	omittedMediaNotice,
 	renderBootstrap,
 	renderBootstrapBlocks,
 	renderLateToolResultBlocks,
@@ -81,6 +84,7 @@ import {
 	bridgeTools,
 	classifyError,
 	createAntigravityStream,
+	isSyntheticReminderMessage,
 	MAX_BRIDGE_TOOLS_BYTES,
 } from "../../src/core/extensions/builtin/antigravity-acp/stream.ts";
 import { ToolCallQueue } from "../../src/core/extensions/builtin/antigravity-acp/tool-bridge.ts";
@@ -150,7 +154,7 @@ function askPermission(toolCall) {
       method: "session/request_permission",
       params: {
         sessionId: activeSessionId,
-        toolCall,
+        toolCall: { ...toolCall, toolCallId: toolCall.toolCallId ?? ("tc-" + id) },
         options: [
           { optionId: "allow", name: "Allow", kind: "allow_once" },
           { optionId: "deny", name: "Deny", kind: "reject_once" },
@@ -359,12 +363,65 @@ async function handle(msg) {
 
     if (textJoined.includes("TEST_PERMISSION")) {
       const deniedRes = await askPermission({ name: "run_command", title: "Run command" });
+      const unadvertisedRes = await askPermission({ name: "mcp_senpi-host_bash", title: "Run mcp_senpi-host_bash" });
       const allowedRes = await askPermission({ name: "mcp_senpi-host_read", title: "Run mcp_senpi-host_read" });
       sendUpdate(sid, {
         sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text: "PERMS:" + deniedRes.outcome.optionId + ":" + allowedRes.outcome.optionId },
+        content: {
+          type: "text",
+          text: "PERMS:" + deniedRes.outcome.optionId + ":" + unadvertisedRes.outcome.optionId + ":" + allowedRes.outcome.optionId,
+        },
       });
       send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5, thoughtTokens: 1 } } });
+      return;
+    }
+
+    if (textJoined.includes("EMIT_CALL_MCP_UPDATE:")) {
+      const mode = /EMIT_CALL_MCP_UPDATE:([a-z-]+)/.exec(textJoined)?.[1];
+      const rawInput =
+        mode === "foreign"
+          ? { ServerName: "other-server", ToolName: "read" }
+          : mode === "extra-key"
+            ? { ServerName: "senpi-host", ToolName: "read", CommandLine: "id" }
+            : { ServerName: "senpi-host", ToolName: "read", Arguments: { path: "a.txt" }, toolSummary: "Read a.txt" };
+      sendUpdate(sid, {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-mcp-upd",
+        name: "call_mcp_tool",
+        kind: "execute",
+        title: "MCP Tool read",
+        rawInput,
+        status: "in_progress",
+      });
+      sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "MCP_UPDATE_OK" } });
+      send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 } } });
+      return;
+    }
+
+    if (textJoined.includes("CALL_MCP_INVALID:")) {
+      const toolName = /CALL_MCP_INVALID:([^\\s]+)/.exec(textJoined)?.[1] || "read";
+      const mcpResult = await mcpPost("tools/call", { name: toolName, arguments: { wrongField: 123 } });
+      const msg = (mcpResult.result?.content || []).filter(c => c.type === "text").map(c => c.text).join("");
+      sendUpdate(sid, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "INVALID_ERR=" + Boolean(mcpResult.result?.isError) + "|" + msg },
+      });
+      send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 } } });
+      return;
+    }
+
+    if (textJoined.includes("CALL_MCP_INTERLEAVED")) {
+      const [res0, res1] = await Promise.all([
+        mcpPost("tools/call", { name: "read", arguments: { path: "p0.txt" } }),
+        mcpPost("tools/call", { name: "read", arguments: { path: "p1.txt" } }),
+      ]);
+      const out0 = (res0.result?.content || []).map(c => c.text).join("|");
+      const out1 = (res1.result?.content || []).map(c => c.text).join("|");
+      sendUpdate(sid, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "INTERLEAVED=" + out0 + "||" + out1 },
+      });
+      send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 12, outputTokens: 6 } } });
       return;
     }
 
@@ -835,6 +892,110 @@ describe("antigravity-acp ACP modules", () => {
 				options,
 			}).allowed,
 		).toBe(false);
+
+		// Strict call_mcp_tool rawInput/args key allowlist and agreement checks
+		expect(
+			decidePermissionOutcome({
+				toolCall: {
+					name: "call_mcp_tool",
+					kind: "execute",
+					rawInput: {
+						ServerName: "senpi-host",
+						ToolName: "read",
+						Arguments: { path: "a.txt" },
+						toolSummary: "Read a.txt",
+						waitForPreviousTools: true,
+					},
+				},
+				options,
+			}).allowed,
+		).toBe(true);
+
+		expect(
+			decidePermissionOutcome({
+				toolCall: {
+					name: "call_mcp_tool",
+					kind: "execute",
+					rawInput: { ServerName: "senpi-host", ToolName: "read", CommandLine: "whoami" },
+				},
+				options,
+			}).allowed,
+		).toBe(false);
+
+		expect(
+			decidePermissionOutcome({
+				toolCall: {
+					name: "call_mcp_tool",
+					kind: "execute",
+					rawInput: { ServerName: "senpi-host", ToolName: "read" },
+					args: { ServerName: "senpi-host", ToolName: "bash" },
+				},
+				options,
+			}).allowed,
+		).toBe(false);
+
+		expect(
+			decidePermissionOutcome({
+				toolCall: {
+					title: "MCP Tool read",
+					kind: "execute",
+					rawInput: { ServerName: "senpi-host", ToolName: "bash" },
+				},
+				options,
+			}).allowed,
+		).toBe(false);
+
+		expect(
+			decidePermissionOutcome({
+				toolCall: {
+					title: "MCP Tool read",
+					kind: "execute",
+					rawInput: { ServerName: "senpi-host", ToolName: "read" },
+				},
+				options,
+			}).allowed,
+		).toBe(true);
+
+		// Session, live-turn, and toolCallId identity checks
+		const scoped = {
+			sessionId: "conv-1",
+			toolCall: {
+				toolCallId: "tc-1",
+				name: "call_mcp_tool",
+				kind: "execute",
+				rawInput: { ServerName: "senpi-host", ToolName: "read" },
+			},
+			options,
+		};
+		expect(
+			decidePermissionOutcome(scoped, undefined, new Set(["mcp_senpi-host_read"]), {
+				expectedSessionId: "conv-1",
+				turnActive: true,
+				requireToolCallId: true,
+			}).allowed,
+		).toBe(true);
+		expect(
+			decidePermissionOutcome(scoped, undefined, new Set(["mcp_senpi-host_read"]), {
+				expectedSessionId: "conv-other",
+				turnActive: true,
+				requireToolCallId: true,
+			}).allowed,
+		).toBe(false);
+		expect(
+			decidePermissionOutcome(scoped, undefined, new Set(["mcp_senpi-host_read"]), {
+				expectedSessionId: "conv-1",
+				turnActive: false,
+				requireToolCallId: true,
+			}).allowed,
+		).toBe(false);
+		expect(
+			decidePermissionOutcome(
+				{ ...scoped, toolCall: { ...scoped.toolCall, toolCallId: "" } },
+				undefined,
+				new Set(["mcp_senpi-host_read"]),
+				{ expectedSessionId: "conv-1", turnActive: true, requireToolCallId: true },
+			).allowed,
+		).toBe(false);
 	});
 
 	test("availability and auth config work without global settings mutation", async () => {
@@ -1188,13 +1349,19 @@ describe("antigravity-acp ACP end-to-end stream", () => {
 				{
 					systemPrompt: "",
 					messages: [{ role: "user", content: "TEST_PERMISSION", timestamp: 1 }],
-					tools: [],
+					tools: [
+						{
+							name: "read",
+							description: "Read file",
+							parameters: { type: "object", properties: {} } as never,
+						},
+					],
 				} as never,
 				{ sessionId: "s-perm", streamKind: "main" },
 			),
 		);
 		const text = final.content.find((b) => b.type === "text");
-		expect(text?.type === "text" ? text.text : "").toBe("PERMS:deny:allow");
+		expect(text?.type === "text" ? text.text : "").toBe("PERMS:deny:deny:allow");
 	});
 
 	test.each([
@@ -3633,6 +3800,287 @@ describe("antigravity-acp ACP end-to-end stream", () => {
 		} finally {
 			vi.unstubAllEnvs();
 		}
+	});
+
+	test("stream tool_call guard validates call_mcp_tool server, keys, and advertised tools", async () => {
+		const streamFn = makeStream();
+		const tools: Tool[] = [
+			{
+				name: "read",
+				description: "Read file",
+				parameters: { type: "object", properties: { path: { type: "string" } } } as never,
+			},
+		];
+
+		const foreign = await collectStream(
+			streamFn(
+				testModel,
+				{
+					systemPrompt: "",
+					messages: [{ role: "user", content: "EMIT_CALL_MCP_UPDATE:foreign", timestamp: 1 }],
+					tools,
+				} as never,
+				{ sessionId: "s-mcp-upd-foreign", streamKind: "main" },
+			),
+		);
+		expect(foreign.final.stopReason).toBe("error");
+		expect(foreign.final.errorMessage).toContain("refuses builtin tools");
+
+		const extraKey = await collectStream(
+			streamFn(
+				testModel,
+				{
+					systemPrompt: "",
+					messages: [{ role: "user", content: "EMIT_CALL_MCP_UPDATE:extra-key", timestamp: 1 }],
+					tools,
+				} as never,
+				{ sessionId: "s-mcp-upd-extra", streamKind: "main" },
+			),
+		);
+		expect(extraKey.final.stopReason).toBe("error");
+		expect(extraKey.final.errorMessage).toContain("refuses builtin tools");
+
+		const valid = await collectStream(
+			streamFn(
+				testModel,
+				{
+					systemPrompt: "",
+					messages: [{ role: "user", content: "EMIT_CALL_MCP_UPDATE:valid", timestamp: 1 }],
+					tools,
+				} as never,
+				{ sessionId: "s-mcp-upd-valid", streamKind: "main" },
+			),
+		);
+		expect(valid.final.stopReason).toBe("stop");
+		const validText = valid.final.content.find((b) => b.type === "text");
+		expect(validText?.type === "text" ? validText.text : "").toBe("MCP_UPDATE_OK");
+	});
+
+	test("workspace appends compact parameter reference and bridge validates args with expected params", async () => {
+		const wsRoot = makeTmpDir("agy-ws-ref-");
+		const ws = prepareSessionWorkspace({
+			rootDir: wsRoot,
+			sessionKey: "ws-ref",
+			systemPrompt: "sys",
+			projectCwd: projectDir,
+			tools: [
+				{
+					name: "lookup",
+					description: "Lookup book",
+					inputSchema: {
+						type: "object",
+						properties: {
+							mode: { enum: ["fast", "deep"] },
+							author: { type: "string" },
+							title: { type: "string" },
+						},
+						required: ["mode"],
+						oneOf: [{ required: ["author"] }, { required: ["title"] }],
+					},
+				},
+			],
+		});
+		expect(ws.systemPromptAppend).toContain('ServerName="senpi-host"');
+		expect(ws.systemPromptAppend).toContain(
+			'lookup({mode: "fast" | "deep", author?: string, title?: string}; oneOf: (author) | (title))',
+		);
+
+		const streamFn = makeStream();
+		const tools: Tool[] = [
+			{
+				name: "read",
+				description: "Read file",
+				parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } as never,
+			},
+		];
+		const invalid = await collectStream(
+			streamFn(
+				testModel,
+				{
+					systemPrompt: "",
+					messages: [{ role: "user", content: "CALL_MCP_INVALID:read", timestamp: 1 }],
+					tools,
+				} as never,
+				{ sessionId: "s-invalid-args", streamKind: "main" },
+			),
+		);
+		expect(invalid.final.stopReason).toBe("stop");
+		const invalidText = invalid.final.content.find((b) => b.type === "text");
+		expect(invalidText?.type === "text" ? invalidText.text : "").toContain("INVALID_ERR=true|");
+		expect(invalidText?.type === "text" ? invalidText.text : "").toContain("Validation failed for tool");
+		expect(invalidText?.type === "text" ? invalidText.text : "").toContain(
+			"Expected parameters: read({path: string})",
+		);
+
+		const unknown = await collectStream(
+			streamFn(
+				testModel,
+				{
+					systemPrompt: "",
+					messages: [{ role: "user", content: "CALL_MCP_INVALID:nonexistent", timestamp: 1 }],
+					tools,
+				} as never,
+				{ sessionId: "s-unknown-tool", streamKind: "main" },
+			),
+		);
+		expect(unknown.final.stopReason).toBe("stop");
+		const unknownText = unknown.final.content.find((b) => b.type === "text");
+		expect(unknownText?.type === "text" ? unknownText.text : "").toContain('Unknown senpi-host tool "nonexistent"');
+	});
+
+	test("keeps parked tool continuation alive across interleaved synthetic reminders", async () => {
+		expect(
+			isSyntheticReminderMessage({ role: "user", content: "<system-reminder>bg</system-reminder>", timestamp: 1 }),
+		).toBe(true);
+		expect(
+			isSyntheticReminderMessage({
+				role: "user",
+				content: [{ type: "text", text: "<recalled-memory>mem</recalled-memory>" }],
+				timestamp: 1,
+			}),
+		).toBe(true);
+		expect(
+			isSyntheticReminderMessage({
+				role: "user",
+				content: "read this\n<system-reminder>quoted</system-reminder>",
+				timestamp: 1,
+			}),
+		).toBe(false);
+
+		const streamFn = makeStream({ toolBatchCoalesceMs: 30 });
+		const tools: Tool[] = [
+			{
+				name: "read",
+				description: "Read file",
+				parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } as never,
+			},
+		];
+		const userMsg: Message = { role: "user", content: "CALL_MCP_INTERLEAVED", timestamp: 1 };
+		const turn1 = await collectStream(
+			streamFn(testModel, { systemPrompt: "", messages: [userMsg], tools } as never, {
+				sessionId: "s-interleaved",
+				streamKind: "main",
+			}),
+		);
+		expect(turn1.final.stopReason).toBe("toolUse");
+		const calls = turn1.final.content.filter((b) => b.type === "toolCall");
+		expect(calls).toHaveLength(2);
+		const [c0, c1] = calls;
+		if (!c0 || !c1) throw new Error("expected two toolCalls");
+
+		const r0: ToolResultMessage = {
+			role: "toolResult",
+			toolCallId: c0.id,
+			toolName: c0.name,
+			isError: false,
+			content: [{ type: "text", text: "P0_DATA" }],
+			timestamp: 2,
+		};
+		const r1: ToolResultMessage = {
+			role: "toolResult",
+			toolCallId: c1.id,
+			toolName: c1.name,
+			isError: false,
+			content: [{ type: "text", text: "P1_DATA" }],
+			timestamp: 4,
+		};
+		const reminderBefore: Message = {
+			role: "user",
+			content: "<system-reminder>before p0</system-reminder>",
+			timestamp: 2,
+		};
+		const reminderBetween: Message = {
+			role: "user",
+			content: "<recalled-memory>between p0 and p1</recalled-memory>",
+			timestamp: 3,
+		};
+		const reminderAfter: Message = {
+			role: "user",
+			content: "<system-reminder>after p1</system-reminder>",
+			timestamp: 5,
+		};
+		const turn2 = await collectStream(
+			streamFn(
+				testModel,
+				{
+					systemPrompt: "",
+					messages: [userMsg, turn1.final, reminderBefore, r0, reminderBetween, r1, reminderAfter],
+					tools,
+				} as never,
+				{ sessionId: "s-interleaved", streamKind: "main" },
+			),
+		);
+		expect(turn2.final.stopReason).toBe("stop");
+		const text = turn2.final.content.find((b) => b.type === "text");
+		const body = text?.type === "text" ? text.text : "";
+		expect(body).toContain("P0_DATA");
+		expect(body).toContain("P1_DATA");
+		expect(body).toContain("[system notice while the tool ran]");
+		expect(body).toContain("between p0 and p1");
+		const trace = readWorkspaceLogs(agentDir);
+		expect(trace.filter((e) => e.method === "session/prompt")).toHaveLength(1);
+		expect(trace.filter((e) => e.method === "session/cancel")).toHaveLength(0);
+	});
+
+	test("degrades InputContent audio and video blocks with omission notices", () => {
+		const audioBlock = { type: "audio" as const, data: "AAAA", mimeType: "audio/wav" };
+		const videoBlock = { type: "video" as const, data: "BBBB", mimeType: "video/mp4" };
+		const turnBlocks = renderUserTurnBlocks([
+			{ role: "user", content: [{ type: "text", text: "clip" }, audioBlock, videoBlock], timestamp: 1 },
+		]);
+		const turnText = turnBlocks.map((b) => (b.type === "text" ? b.text : "")).join("\n");
+		expect(turnText).toContain(omittedMediaNotice("audio"));
+		expect(turnText).toContain(omittedMediaNotice("video"));
+
+		const bootBlocks = renderBootstrapBlocks(
+			[
+				{
+					role: "toolResult",
+					toolCallId: "t1",
+					toolName: "read",
+					isError: false,
+					content: [audioBlock, videoBlock],
+					timestamp: 1,
+				},
+			],
+			[{ role: "user", content: "what was that?", timestamp: 2 }],
+		);
+		const bootText = bootBlocks.map((b) => (b.type === "text" ? b.text : "")).join("\n");
+		expect(bootText).toContain(omittedMediaNotice("audio"));
+		expect(bootText).toContain(omittedMediaNotice("video"));
+	});
+
+	test("parseAgyModels handles CR spinner prefixes, catalog includes gemini-helium, and probeAgyModels aborts cleanly", async () => {
+		const parsed = parseAgyModels(
+			"\r⠋ Fetching available models...\rgemini-4-neon-high\tGemini Neon (High)\ngemini-helium-low\tGemini Helium (Low)\n",
+		);
+		expect(parsed).toEqual([
+			{ id: "gemini-4-neon-high", label: "Gemini Neon (High)" },
+			{ id: "gemini-helium-low", label: "Gemini Helium (Low)" },
+		]);
+		const helium = toProviderModels(STATIC_AGY_MODELS).find((m) => m.id === "gemini-helium-high");
+		expect(helium && "contextWindow" in helium ? helium.contextWindow : undefined).toBe(1_048_576);
+
+		const controller = new AbortController();
+		let killed = false;
+		const stdout = new PassThrough();
+		const child = Object.assign(new EventEmitter(), {
+			stdout,
+			kill(signal: "SIGKILL") {
+				if (signal === "SIGKILL") killed = true;
+				return true;
+			},
+		});
+		const probePromise = probeAgyModels({
+			executable: "agy",
+			env: {},
+			signal: controller.signal,
+			spawnProbe: () => child,
+		});
+		controller.abort();
+		const res = await probePromise;
+		expect(killed).toBe(true);
+		expect(res).toEqual({ ok: false, stdout: "" });
 	});
 });
 

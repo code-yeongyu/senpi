@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import {
 	chmodSync,
@@ -48,15 +49,142 @@ export function hostPreamble(projectCwd: string): string {
 		`${onlyTools} ${onTheHost}`,
 		`Every senpi tool named <name> (including tools returned by tool_search) is exposed as ${BRIDGE_TOOL_PREFIX}<name> and must always be called with that prefix, never unprefixed.`,
 		"Call them through MCP with exact argument names from their schemas.",
+		`If your harness invokes them lazily via call_mcp_tool, pass ServerName="${BRIDGE_SERVER_NAME}", ToolName="<name>" (unprefixed), and Arguments matching the parameter reference below.`,
 		`${slowResult} ${waitForIt}`,
 		"If you see a system notice about a server restart after tool_search, it is only the MCP bridge reloading newly discovered tools; your host session and background tasks are unaffected.",
 		"Your own working directory is a private scratch space, never the project.",
 	].join(" ");
 }
 
-export function composeSystemPromptAppend(projectCwd: string, systemPrompt: string): string {
-	const preamble = hostPreamble(projectCwd);
-	return systemPrompt.length > 0 ? `${preamble}\n\n${systemPrompt}` : preamble;
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isScalarLiteral(value: unknown): value is string | number | boolean | null {
+	return value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean";
+}
+
+function formatScalarList(values: readonly unknown[]): string | undefined {
+	const scalars = values.filter(isScalarLiteral);
+	if (scalars.length === 0) return undefined;
+	const shown = scalars.slice(0, 6).map((v) => JSON.stringify(v));
+	const extra = scalars.length > 6 ? ` | +${scalars.length - 6} more` : "";
+	return `${shown.join(" | ")}${extra}`;
+}
+
+function formatSchemaTypeHint(schema: unknown): string {
+	if (!isPlainRecord(schema)) return "unknown";
+	if (Object.hasOwn(schema, "const") && isScalarLiteral(schema.const)) {
+		return JSON.stringify(schema.const);
+	}
+	if (Array.isArray(schema.enum)) {
+		const enumHint = formatScalarList(schema.enum);
+		if (enumHint !== undefined) return enumHint;
+	}
+	for (const unionKey of ["anyOf", "oneOf"] as const) {
+		const branches = schema[unionKey];
+		if (!Array.isArray(branches) || branches.length === 0) continue;
+		const hints = branches.slice(0, 6).map((branch) => formatSchemaTypeHint(branch));
+		const extra = branches.length > 6 ? ` | +${branches.length - 6} more` : "";
+		return `${hints.join(" | ")}${extra}`;
+	}
+	if (schema.type === "array") {
+		return `array<${formatSchemaTypeHint(schema.items)}>`;
+	}
+	if (typeof schema.type === "string") return schema.type;
+	if (Array.isArray(schema.type)) {
+		const types = schema.type.filter((t): t is string => typeof t === "string");
+		if (types.length > 0) return types.join(" | ");
+	}
+	return "any";
+}
+
+function formatBranchConstraint(branch: unknown): string | undefined {
+	if (!isPlainRecord(branch)) return undefined;
+	const required = Array.isArray(branch.required)
+		? branch.required.filter((name): name is string => typeof name === "string" && name.length > 0)
+		: [];
+	const props = isPlainRecord(branch.properties) ? branch.properties : {};
+	const parts: string[] = [];
+	const seen = new Set<string>();
+	for (const field of required) {
+		seen.add(field);
+		const propSchema = props[field];
+		if (isPlainRecord(propSchema) && Object.hasOwn(propSchema, "const") && isScalarLiteral(propSchema.const)) {
+			parts.push(`${field}=${JSON.stringify(propSchema.const)}`);
+		} else if (isPlainRecord(propSchema) && Array.isArray(propSchema.enum)) {
+			const hint = formatScalarList(propSchema.enum);
+			parts.push(hint !== undefined ? `${field}=${hint}` : field);
+		} else {
+			parts.push(field);
+		}
+	}
+	for (const [field, propSchema] of Object.entries(props)) {
+		if (seen.has(field) || !isPlainRecord(propSchema)) continue;
+		if (Object.hasOwn(propSchema, "const") && isScalarLiteral(propSchema.const)) {
+			parts.push(`${field}?=${JSON.stringify(propSchema.const)}`);
+		} else if (Array.isArray(propSchema.enum)) {
+			const hint = formatScalarList(propSchema.enum);
+			if (hint !== undefined) parts.push(`${field}?=${hint}`);
+		}
+	}
+	return parts.length > 0 ? `(${parts.join(", ")})` : undefined;
+}
+
+export function formatCompactToolSignature(tool: BridgeTool): string {
+	const schema = isPlainRecord(tool.inputSchema) ? tool.inputSchema : {};
+	const required = new Set(
+		Array.isArray(schema.required) ? schema.required.filter((name): name is string => typeof name === "string") : [],
+	);
+	const props = isPlainRecord(schema.properties) ? Object.entries(schema.properties) : [];
+	const fields = props.map(([name, propSchema]) => {
+		const optional = required.has(name) ? "" : "?";
+		return `${name}${optional}: ${formatSchemaTypeHint(propSchema)}`;
+	});
+	const constraints: string[] = [];
+	for (const unionKey of ["oneOf", "anyOf"] as const) {
+		const branches = schema[unionKey];
+		if (!Array.isArray(branches) || branches.length === 0) continue;
+		const formatted = branches
+			.map((branch) => formatBranchConstraint(branch))
+			.filter((entry): entry is string => entry !== undefined);
+		if (formatted.length > 0) constraints.push(`${unionKey}: ${formatted.join(" | ")}`);
+	}
+	const body = fields.join(", ");
+	const suffix = constraints.length > 0 ? `; ${constraints.join("; ")}` : "";
+	return `${tool.name}({${body}}${suffix})`;
+}
+
+export function renderBridgeToolReference(tools: readonly BridgeTool[], maxBytes = 8_000): string {
+	if (tools.length === 0) return "";
+	const header = `Host tool parameter reference (MCP server "${BRIDGE_SERVER_NAME}"):`;
+	const lines: string[] = [header];
+	let usedBytes = Buffer.byteLength(header, "utf8");
+	let omitted = 0;
+	for (let index = 0; index < tools.length; index += 1) {
+		const tool = tools[index];
+		if (tool === undefined) continue;
+		const line = `- ${formatCompactToolSignature(tool)}`;
+		const lineBytes = Buffer.byteLength(line, "utf8") + 1;
+		if (index > 0 && usedBytes + lineBytes > maxBytes) {
+			omitted = tools.length - index;
+			break;
+		}
+		lines.push(line);
+		usedBytes += lineBytes;
+	}
+	if (omitted > 0) lines.push(`- [... ${omitted} more tools omitted]`);
+	return lines.join("\n");
+}
+
+export function composeSystemPromptAppend(
+	projectCwd: string,
+	systemPrompt: string,
+	tools: readonly BridgeTool[] = [],
+): string {
+	return [hostPreamble(projectCwd), renderBridgeToolReference(tools), systemPrompt]
+		.filter((part) => part.length > 0)
+		.join("\n\n");
 }
 
 export function hashSystemPrompt(systemPromptAppend: string): string {
@@ -84,7 +212,7 @@ export function prepareSessionWorkspace(input: PrepareSessionWorkspaceInput): Pr
 	rmSync(join(agentsDir, "mcp_config.json"), { force: true });
 	touchSessionWorkspace(dir);
 
-	const systemPromptAppend = composeSystemPromptAppend(input.projectCwd, input.systemPrompt);
+	const systemPromptAppend = composeSystemPromptAppend(input.projectCwd, input.systemPrompt, input.tools);
 	const systemPromptHash = hashSystemPrompt(systemPromptAppend);
 	const toolsHash = hashTools(input.tools);
 	const fingerprint = createHash("sha256")

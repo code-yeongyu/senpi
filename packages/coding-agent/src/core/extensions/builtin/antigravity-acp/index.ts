@@ -76,6 +76,7 @@ export default function antigravityAcpExtension(pi: ExtensionAPI): void {
 			settings: loadSettings(),
 			cachePath: availabilityCachePath,
 			force: options?.force,
+			signal: options?.signal,
 		}),
 	);
 
@@ -148,6 +149,7 @@ export default function antigravityAcpExtension(pi: ExtensionAPI): void {
 					env: agyChildEnvironment(process.env, {
 						authMethod: settings.authMethod ?? DEFAULT_ANTIGRAVITY_AUTH_METHOD,
 					}),
+					signal: context.signal,
 				});
 				if (!result.ok || context.signal.aborted) return toProviderModels(STATIC_AGY_MODELS);
 				const entries = parseAgyModels(result.stdout);

@@ -4053,6 +4053,10 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/coding-agent/src/core/extensions/builtin/antigravity-acp/acp-client.ts#ALLOWED_CALL_MCP_TOOL_KEYS": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
+    },
     "packages/coding-agent/src/core/extensions/builtin/antigravity-acp/availability.ts#acpSupportedByExecutable": {
       "class": "per-copy-safe",
       "reason": "derived-value cache; a split only recomputes or misses"

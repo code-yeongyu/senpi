@@ -21,6 +21,10 @@ export const STATIC_AGY_MODELS: readonly AgyModelEntry[] = [
 	{ id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" },
 	{ id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)" },
 	{ id: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)" },
+	{ id: "gemini-helium-xhigh", label: "Gemini Helium (XHigh)" },
+	{ id: "gemini-helium-high", label: "Gemini Helium (High)" },
+	{ id: "gemini-helium-medium", label: "Gemini Helium (Medium)" },
+	{ id: "gemini-helium-low", label: "Gemini Helium (Low)" },
 	{ id: "gemini-4-argon-high", label: "Gemini 4 Argon (High)" },
 	{ id: "gemini-4-argon-medium", label: "Gemini 4 Argon (Medium)" },
 	{ id: "gemini-4-argon-low", label: "Gemini 4 Argon (Low)" },
@@ -56,7 +60,7 @@ export function currentCatalogEntries(): readonly AgyModelEntry[] {
 export function parseAgyModels(stdout: string): AgyModelEntry[] {
 	const entries: AgyModelEntry[] = [];
 	const seen = new Set<string>();
-	for (const line of stdout.replace(ANSI_ESCAPE_SEQUENCE, "").split(/\r?\n/)) {
+	for (const line of stdout.replace(ANSI_ESCAPE_SEQUENCE, "").split(/\r?\n|\r/)) {
 		const match = MODEL_LINE.exec(line.trim());
 		const id = match?.[1];
 		const label = match?.[2];
