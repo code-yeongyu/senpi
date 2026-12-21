@@ -33,8 +33,7 @@ export default function (pi) {
 	const faux = fauxProvider({ api: "faux9274", provider: "faux9274", models: [{ id: "faux-1" }] });
 	faux.setResponses([fauxAssistantMessage("wake complete"), fauxAssistantMessage("prompt complete")]);
 	pi.registerProvider(faux.provider);
-	pi.on("input", async (event) => {
-		if (event.text !== "wake") return;
+	pi.on("before_agent_start", async () => {
 		writeFileSync(entered, "entered");
 		await waitForRelease();
 	});
@@ -65,13 +64,12 @@ function timeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 // Invariant: once the real host has admitted a prompt behind a wake turn, RpcClient gets a queued disposition before the wake settles.
 // Regression: a deferred wake preflight used to hold the prompt response until the wake ended, exceeding RpcClient's request deadline. Existing unit coverage did not exercise the socket host and client deadline together.
 // senpi#9274
-test("acknowledges a plain prompt while a wake turn is starting", async () => {
+test("acknowledges a plain prompt while a triggerTurn wake is starting", async () => {
 	const gateDir = await mkdtemp(join(tmpdir(), "senpi-9274-gate-"));
 	await mkdir(gateDir, { recursive: true });
 	const host = await startWorkerHost(extensionSource(), {
 		socket: true,
 		sessionRuntime: "cli-default",
-		node: true,
 		env: { SENPI_RPC_9274_GATE_DIR: gateDir },
 	});
 	const client = new RpcClient({
@@ -84,7 +82,19 @@ test("acknowledges a plain prompt while a wake turn is starting", async () => {
 		await client.start();
 		await client.openSession({ cwd: host.cwd });
 
-		const wake = client.prompt("wake");
+		let plainPromptExecutions = 0;
+		client.onEvent((event) => {
+			if (
+				event.type === "message_start" &&
+				event.message.role === "user" &&
+				(typeof event.message.content === "string" ? event.message.content : event.message.content.some((part) => part.type === "text" && part.text === "plain prompt"))
+			)
+				plainPromptExecutions++;
+		});
+		const wake = client.sendCustomMessage(
+			{ customType: "monitor.wake", content: "wake", display: false },
+			{ triggerTurn: true },
+		);
 		await waitForFile(join(gateDir, "entered"));
 
 		const pendingPrompt = client.prompt("plain prompt");
@@ -97,6 +107,14 @@ test("acknowledges a plain prompt while a wake turn is starting", async () => {
 
 		await writeFile(join(gateDir, "release"), "release");
 		await wake;
+		await timeout(
+			new Promise<void>((resolve) => {
+				const check = () => (plainPromptExecutions === 1 ? resolve() : setTimeout(check, 10));
+				check();
+			}),
+			5_000,
+		);
+		expect(plainPromptExecutions).toBe(1);
 	} finally {
 		await client.stop();
 		await host.dispose();
