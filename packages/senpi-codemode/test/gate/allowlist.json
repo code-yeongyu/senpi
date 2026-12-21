@@ -1,14 +1,6 @@
 {
 	"version": 1,
 	"nodes": {
-		"bare-session-dispose": {
-			"additions": [
-				"legacyContracts/test/extension.test.ts/senpi-codemode extension factory disposes the manager once even when the final wake notification throws",
-				"legacyContracts/test/extension.test.ts/senpi-codemode extension factory lets Node exit after bare AgentSession disposal with live eval kernels"
-			],
-			"reason": "Check that failed wake publication preserves the original error and still disposes once, and that a real Node host exits after bare disposal with JavaScript and, when available, Python.",
-			"changes": []
-		},
 		"1": {
 			"additions": [],
 			"reason": "The initial harness preserves the merge-base surfaces without additive production changes."
@@ -740,6 +732,14 @@
 					"reason": "Python now has real kernel tools that a Python cell can grant (#2731), so py leaves this contract: the replaceable kernel forwards them to its current instance (new contract 'Given the replaceable kernel a session holds for py when its interpreter is replaced then kernel tools reach only the new instance'); the rb/jl case is the new contract 'Given the replaceable kernel a session holds for rb and jl ...'."
 				}
 			]
+		},
+		"bare-session-dispose": {
+			"additions": [
+				"legacyContracts/test/extension.test.ts/senpi-codemode extension factory disposes the manager once even when the final wake notification throws",
+				"legacyContracts/test/extension.test.ts/senpi-codemode extension factory lets Node exit after bare AgentSession disposal with live eval kernels"
+			],
+			"reason": "Check that failed wake publication preserves the original error and still disposes once, and that a real Node host exits after bare disposal with JavaScript and, when available, Python.",
+			"changes": []
 		},
 		"senpi#8075": {
 			"additions": [
@@ -8699,7 +8699,8 @@
 			],
 			"reason": "The JavaScript and Python kernels omit standalone bindings and their documentation when the host cannot dispatch them. Neither registers a substitute tool.",
 			"changes": []
-		}		,"senpi#9104": {
+		},
+		"senpi#9104": {
 			"additions": [
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) names and promotes the validated bundled shell when no Git Bash is available",
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) honors bundled mode and does not fall through to Git Bash",
@@ -8741,6 +8742,16 @@
 				"legacyContracts/test/session-manager.test.ts/codemode session manager kernel reuse reports the languages a cell has asked a kernel for"
 			],
 			"reason": "senpi#9338 and senpi#9333: an eval run that omits language is inferred at execution only, so the inference line survives the copy of the arguments that runs, and an ambiguous cell falls back to the only language the session has run. Contract tests for the session-language basis, the validator leaving an inferable language absent, the inference line on copied arguments, and the kernel manager and proxy reporting started languages. No prompt cell or baseline entry moves.",
+			"changes": []
+		},
+		"senpi#9358": {
+			"additions": [
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime rotates a language's kernel lifecycle signal on reset without touching the other language",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime ignores a kernel reset once the session is closed",
+				"legacyContracts/test/py-kernel-lifecycle.test.ts/PythonKernel lifecycle regressions notifies for every fresh interpreter spawn, including reset",
+				"legacyContracts/test/session-manager-idle-park.test.ts/session manager with idle park Given a parked Python kernel when the next cell restarts it then onKernelStarted reports the replacement before the cell runs"
+			],
+			"reason": "Four regression tests for #9351 proving lifecycle.kernel invalidation across per-language resets, closed sessions, interpreter respawn, and idle-park kernel replacement.",
 			"changes": []
 		}
 	}
