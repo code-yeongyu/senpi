@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 
 // #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
 const faults = {
+	"pty-registry-lifecycle": [["pendingCreates++", "pendingCreates += 2", "capacityNeverExceeded", "startCreate"]],
 	"prune-prefix": [["cut < 3", "cut < 4", "keepRequest", "advance"]],
 	"queue-admission": [
 		["deliveries++", "deliveries += 2", "neverDuplicateDispatch", "dispatch"],
