@@ -1,3 +1,21 @@
+## 2026-12-21 - Clone providerNative web_search_call items before attaching context provenance (senpi#9385)
+
+### What changed
+
+- `packages/ai/src/api/openai-responses-shared.ts`: shallow-copy `providerNative` `web_search_call` `raw` objects before pushing them to `output` in `convertResponsesMessages`, and define `CONTEXT_PROVENANCE_FIELD` in `withContextProvenance` as writable and configurable (cloning non-extensible or readonly-descriptor items before defining).
+
+### Why
+
+- Because `<builtin:compaction>` and all other builtin `context` hooks declare `{ mutatesMessages: false }`, `dispatchContextMessages` shares the live transcript objects across passes. Pushing `block.raw` directly and calling `Object.defineProperty` without `writable: true, configurable: true` permanently stamped a readonly `__piContextProvenance` property onto the live `block.raw` on the first pass, causing the second `markOpenAiRemoteReplayBoundary` pass to crash with `TypeError: Attempting to change value of a readonly property.` (code-yeongyu/oh-my-openagent#17587).
+
+### Why an extension could not handle it
+
+- `convertResponsesMessages` and `withContextProvenance` live inside `@earendil-works/pi-ai` and own the Responses wire conversion called by both `<builtin:compaction>` and the Responses transport.
+
+### Expected merge conflict zones
+
+- LOW: `withContextProvenance` and the `providerNative` `web_search_call` branch of `convertResponsesMessages` in `packages/ai/src/api/openai-responses-shared.ts`.
+
 ## 2026-12-21 - Keep streaming parse buffers off emitted tool-call blocks (senpi#9324)
 
 ### What changed

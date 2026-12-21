@@ -1,3 +1,39 @@
+## 2026-12-21 - Avoid mutating source message in inheritSessionContextEntryId when derived === source (senpi#9385)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts`: return `derived` immediately in `inheritSessionContextEntryId` when `derived === source`, preventing an in-place `Object.assign` on live or frozen transcript messages.
+
+### Why
+
+- Context hooks declaring `{ mutatesMessages: false }` receive shared live transcript objects; calling `inheritSessionContextEntryId` with an unchanged message reference attempted to write `__piSessionContextEntryId` onto `source` in place and threw on frozen inputs (audited alongside code-yeongyu/oh-my-openagent#17587).
+
+### Why an extension could not handle it
+
+- `inheritSessionContextEntryId` is a core `session-manager.ts` helper shared across builtin context hooks (`compaction`, `look-at`) and `AgentSession`.
+
+### Expected merge conflict zones
+
+- LOW: `inheritSessionContextEntryId` in `packages/coding-agent/src/core/session-manager.ts`.
+
+## 2026-12-21 - Acknowledge prompts admitted during wake turns (senpi#9274)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: track active `triggerTurn` wake turns across both startup preflight and streaming via a dedicated wake-turn claim, queue plain prompts arriving during a wake as follow-ups so they report `queued` immediately (while keeping normal user turns fail-closed and external-delivery holds/caps isolated), drain joined prompts if the wake exits before admission, guard `options?.thinkingLevel`, and log `mode: queueBehavior` on idle-session drain.
+
+### Why
+
+- A plain prompt admitted while a wake turn held `_sessionWorkBarrier` (either during startup preflight or while streaming) blocked on `_waitForSettledSessionWork()` until the wake settled, exceeding `RpcClient`'s 30-second deadline without sending a response or queued frame.
+
+### Why an extension could not handle it
+
+- Session admission, wake-turn claim lifetime, and queue ownership live in `AgentSession`; extensions cannot emit RPC prompt dispositions or drain joined inputs on pre-admission wake exit.
+
+### Expected merge conflict zones
+
+- LOW: prompt admission and `_deliverCustomMessage()` wake-turn branch in `packages/coding-agent/src/core/agent-session.ts`.
+
 ## 2026-12-21 - Sample main-thread memory before generating heap snapshot (senpi#9364)
 
 ### What changed

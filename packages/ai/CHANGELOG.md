@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.21-13] - 2026-12-21
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Responses message conversion no longer mutates live `providerNative` `web_search_call` blocks with a readonly `__piContextProvenance` property, fixing repeated `<builtin:compaction>` `context` hook crashes ([#9385](https://github.com/code-yeongyu/senpi/pull/9385)).
 
 ### Removed
 

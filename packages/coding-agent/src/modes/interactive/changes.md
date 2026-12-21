@@ -1,3 +1,21 @@
+## 2026-12-21 - Repaint in full on theme and light/dark changes (senpi#9302)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/theme/theme-controller.ts`: Committing a theme (`setThemeSetting`, `setThemeName`, `setThemeInstance`) invalidates every component and requests a forced render; previews keep the differential render. A color report after the first one, or a light/dark notification, also forces one full render, including when the terminal reports no colors. Light/dark notifications (DEC 2031) stay on while the controller applies a theme instead of only for the system theme or a theme pair; `disableAutoSync()` still turns them off before the terminal is handed back.
+
+### Why
+
+- A differential render rewrote only the lines it saw as changed, so lines already in the scrollback kept the old colors, and a fixed theme ignored a light/dark switch.
+
+### Why an extension could not handle it
+
+- The theme controller owns the terminal color query, the DEC 2031 subscription and the moment a theme is committed; an extension sees none of them.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/theme/theme-controller.ts`: `applyTerminalColors`, `applyTerminalColorSchemeChange`, `setAutoSync` and the theme setters.
+
 ## 2026-12-21 - Release tool card image conversions and payloads on dispose (senpi#9313)
 
 ### What changed

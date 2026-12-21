@@ -1,14 +1,19 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.21-13] - 2026-12-21
 
 ### Breaking Changes
 
 ### Added
 
+- `/redraw` repaints the whole TUI, scrollback included. Committing a theme or switching the terminal between light and dark now repaints in full once. ([#9302](https://github.com/code-yeongyu/senpi/pull/9302))
+
 ### Changed
 
 ### Fixed
+
+- RPC hosts now immediately acknowledge plain prompts admitted while a wake turn is starting or streaming and deliver stdio `queued` frames ([#9274](https://github.com/code-yeongyu/senpi/pull/9281)).
+- `<builtin:compaction>` no longer throws `Attempting to change value of a readonly property. (during context)` on sessions with replayed OpenAI `web_search_call` blocks, and `inheritSessionContextEntryId` no longer mutates unchanged source messages in place ([#9385](https://github.com/code-yeongyu/senpi/pull/9385)).
 
 ### Removed
 

@@ -1,3 +1,22 @@
+## 2026-12-21 - Add /redraw (senpi#9302)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/redraws.ts`: Register `/redraw`, which invalidates every component and forces a render from a cleared screen and scrollback. `/tui` shares the helper that borrows the running TUI.
+- `packages/coding-agent/src/core/extensions/builtin/command-names.ts`: List `redraw` among the builtin command names.
+
+### Why
+
+- A user had no way to repaint a screen left with stale cells short of resizing the terminal.
+
+### Why an extension could not handle it
+
+- It is an extension; it lives beside `/tui` in the `redraws` builtin.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/builtin/redraws.ts`, `packages/coding-agent/src/core/extensions/builtin/command-names.ts`.
+
 ## 2026-12-20 - Ignore handoff events after shutdown (senpi#9235)
 
 ### What changed
