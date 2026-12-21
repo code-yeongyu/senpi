@@ -1,5 +1,90 @@
 # senpi-codemode fork changes
 
+## 2026-12-21 - Invalidate eval binding kernel lifecycle on kernel replacement (senpi#9358)
+
+### What changed
+
+- `packages/senpi-codemode/src/bridge/host-call-contract.ts`: `BindingSession.resetKernel(language)` aborts the prior kernel signal and issues a fresh one; the per-cell reset hook moves out of `BindingCell`.
+- `packages/senpi-codemode/src/kernels/py/kernel.ts`, `packages/senpi-codemode/src/kernels/shared/subprocess-kernel.ts`, and `packages/senpi-codemode/src/kernels/js/worker-slot.ts` report every fresh interpreter or worker start through `onKernelStarted`; `packages/senpi-codemode/src/extension/session-manager.ts`, `packages/senpi-codemode/src/extension/runtime-factory.ts`, and `packages/senpi-codemode/src/index.ts` forward js/py starts to `BindingSession.resetKernel`.
+- `packages/senpi-codemode/src/tool/run-eval-cell.ts`: explicit reset now uses the same kernel-start notification as implicit replacements.
+- `specs/tla/eval-binding-lifecycle.tla.ts`: TLA-ts model of explicit reset, implicit kernel restart, and cell dispatch.
+
+### Why
+
+- `scope.lifecycle.kernel` stayed live across implicit kernel replacements (interpreter crash or exit, idle-park wake, JS worker recovery, memory recycle and timeout restarts), so a binding dispatched on the replacement kernel observed the prior signal as not aborted.
+
+### Why an extension could not handle it
+
+- Only codemode owns kernel replacement and the host-issued binding lifecycle signal; extensions only receive the scope.
+
+### Expected merge conflict zones
+
+- LOW: kernel start notification hooks in the py/shared/js kernels and `BindingSession.resetKernel` wiring in the session manager.
+
+## 2026-12-21 - An omitted eval language is inferred at execution, with a session-language fallback (senpi#9333, senpi#9338)
+
+### What changed
+
+- `packages/senpi-codemode/src/tool/eval-language-inference.ts`: `inferEvalLanguage` takes the languages the session has started and gains the `session-language` basis (exactly one of js/py started, no signal of the other language in the code). The identity side table (`filledArguments`, `markEvalLanguageFilled`, `wasEvalLanguageFilled`) and the `language_inferred` argument key are removed. The inference line is `**LANGUAGE OMITTED: RAN AS <LANG> (<BASIS>). PASS LANGUAGE.**`.
+- `packages/senpi-codemode/src/tool/eval-argument-validator.ts`: assumes an inferable language for the checks and removes it from the validated arguments.
+- `packages/senpi-codemode/src/tool/eval-request.ts`, `packages/senpi-codemode/src/tool/eval-tool.ts`: `parseEvalRequest` is the only place that fills the language and sets `language_inferred` on the request; the tool passes it the session's started languages.
+- `packages/senpi-codemode/src/tool/types.ts`, `packages/senpi-codemode/src/extension/session-manager.ts`, `packages/senpi-codemode/src/extension/session-manager-proxy.ts`: `EvalKernelManager.startedLanguages()` reports the languages a cell has asked a kernel for; the proxy answers from the current session only.
+- `scripts/realm-census.json`: the removed side table's entry is dropped and the label table is classified.
+- `packages/senpi-codemode/scripts/qa-e2e-eval.ts`, `packages/senpi-codemode/README.md`, tests under `packages/senpi-codemode/test/` and `test/gate/allowlist.json`.
+
+### Why
+
+- The agent loop executes a frozen copy of the validated arguments. The copy carried the filled language but not the identity mark, so the result never told the model its language had been inferred (senpi#9333).
+- A cell with no marker of either language was refused even in a session that had only ever run one language, costing a round trip each time (senpi#9338).
+
+### Why an extension could not handle it
+
+- Eval argument validation, request parsing and kernel ownership all live inside `senpi-codemode`; no other extension sees a call before it is refused or can tell which kernels a session has started.
+
+### Expected merge conflict zones
+
+- LOW: the eval validator, request and inference modules and their contract tests; fork-only files.
+- LOW: `scripts/realm-census.json` (two entries in the `eval-language-inference.ts` block).
+
+## 2026-12-21 - An eval run call with an empty cell_id runs (senpi#9330)
+
+### What changed
+
+- `packages/senpi-codemode/src/tool/eval-argument-validator.ts`: on a run call (action omitted or `"run"`) an empty-string `cell_id` is dropped before the missing-field check and the generic validation. The repair stands only for a call that validates; any other failure still reports the generic validator's message for the caller's own arguments. `peek` and `stop` keep refusing an empty `cell_id`. The repeated run-call condition is one `isRunCall` guard.
+- `packages/senpi-codemode/test/eval-argument-validator.test.ts`: the run contract with an empty `cell_id` (with and without `action`, and with an omitted, inferable language), and the unchanged refusals for `peek`/`stop` and for a run that is invalid for another reason.
+- `packages/senpi-codemode/scripts/qa-e2e-eval.ts`: the default scenario sends a run with an empty `cell_id` and fails unless the cell executes.
+
+### Why
+
+- `cell_id` addresses a cell for `peek` and `stop`; a run never reads it. A run with a non-empty `cell_id` validated and ran, while an empty one was refused by the shared `minLength` constraint. A model whose calls arrived with every optional field filled (`"cell_id": ""` among them) had every complete run refused.
+
+### Why an extension could not handle it
+
+- Eval argument validation is owned by `senpi-codemode` itself; the refusal happens before the tool executes, so no other extension sees the call.
+
+### Expected merge conflict zones
+
+- LOW: `packages/senpi-codemode/src/tool/eval-argument-validator.ts` and its contract test; fork-only files.
+
+## 2026-12-21 - Parse Python stdout frames linearly (senpi#9292)
+
+### What changed
+
+- `packages/senpi-codemode/src/kernels/py/stdout-line-buffer.ts` incrementally decodes stdout and emits newline-delimited frames while scanning each incoming character once.
+- `packages/senpi-codemode/src/kernels/py/transport.ts` resets buffered stdout on every transport deactivation path.
+
+### Why
+
+- Chunked Python bridge output previously rescanned the accumulated buffer from offset zero for every chunk, producing quadratic scan work on large frames.
+
+### Why an extension could not handle it
+
+- Python stdout framing is owned by the codemode transport before extension consumers receive decoded bridge messages.
+
+### Expected merge conflict zones
+
+- LOW: Python stdout buffering in `packages/senpi-codemode/src/kernels/py/transport.ts` and its focused parser test.
+
 ## 2026-12-21 - Eval kernels use the bundled Windows shell (senpi#9104)
 
 ### What changed

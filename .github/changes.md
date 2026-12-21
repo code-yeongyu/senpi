@@ -1,3 +1,21 @@
+## 2026-12-21 - Dispatch the npm publish on the release tag (senpi#9344)
+
+### What changed
+
+- `.github/workflows/build-binaries.yml`: the publish-npm job dispatches publish-npm.yml publish-only with `--ref` set to the release tag instead of the default branch.
+
+### Why
+
+- npm provenance records the dispatched commit as gitCommit; a dispatch on main attested main's head instead of the tagged release commit (v2026.12.21-6 and -7, senpi#9326).
+
+### Why an extension could not handle it
+
+- The release dispatch lives in the repository's own release workflow.
+
+### Expected merge conflict zones
+
+- LOW: the `Dispatch publish-npm.yml` step of the publish-npm job.
+
 ## 2026-12-21 - Gate built Windows shell artifacts with conformance (senpi#9095)
 
 ### What changed

@@ -1,3 +1,39 @@
+## 2026-12-21 - Reserve Python builtins and scope in eval bindings (senpi#9357)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/kernel-prelude.ts`: `isKernelGlobalReserved` reserves public Python 3 builtins and the opt-in JS `scope` helper, so standalone eval bindings and tool kernel preludes cannot shadow them.
+
+### Why
+
+- A binding or prelude named `len`, `open`, `list`, `Exception` or `scope` was accepted and silently replaced the Python builtin in every Python cell or the JS `scope()` helper.
+
+### Why an extension could not handle it
+
+- Only the host's eval-binding registry and kernel-prelude projection own the reserved-name check for every language.
+
+### Expected merge conflict zones
+
+- LOW: the reserved-name sets and `isKernelGlobalReserved` in `packages/coding-agent/src/core/extensions/kernel-prelude.ts`.
+
+## 2026-12-20 - Assemble Bun import replacements once (senpi#9247)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/bun-extension-importer.ts` walks sorted import edits from left to right and joins the untouched source spans with their replacements.
+
+### Why
+
+- Rebuilding the entire module around each import delayed the first editable prompt for large extensions.
+
+### Why an extension could not handle it
+
+- The Bun importer prepares the module before extension code runs.
+
+### Expected merge conflict zones
+
+- LOW: edit assembly in `prepare`. Keep all offsets relative to the original source and strip the shebang after the join.
+
 ## 2026-12-20 - Expose resource lifetimes to eval bindings
 
 ### What changed

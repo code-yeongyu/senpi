@@ -1,3 +1,21 @@
+## 2026-12-21 - CLI argument parsing stops importing the pi-ai package root (senpi#9150)
+
+### What changed
+
+- `packages/coding-agent/src/cli/args.ts`: load `legacyProviderIdRejection` from `@earendil-works/pi-ai/legacy-provider-ids` instead of the `@earendil-works/pi-ai` package root, so parsing CLI arguments (including `--help`) no longer evaluates the root index and its provider/API graph.
+
+### Why
+
+- The help fast path (`dist/cli/help-fast-path.js`) imports argument parsing before the engine; the root import pulled 157 pi-ai JS modules into every help launch. Paired benchmark on the built bundle: `--help --no-extensions` wall p50 71.47 -> 36.95 ms, peak RSS p50 69.00 -> 42.25 MiB.
+
+### Why an extension could not handle it
+
+- CLI argument parsing runs before extensions are discovered or loaded; `legacyProviderIdRejection` is a core argument-validation boundary.
+
+### Expected merge conflict zones
+
+- LOW: the `legacyProviderIdRejection` import and its `--provider` branch in `packages/coding-agent/src/cli/args.ts`.
+
 ## 2026-12-17 - Media file references (#8841)
 ### What changed
 - `packages/coding-agent/src/cli/file-processor.ts` reads audio and video as binary. `packages/coding-agent/src/cli/held-session-attach.ts` carries those parts into an attached session.

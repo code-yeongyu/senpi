@@ -1,10 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.21-8] - 2026-12-21
 
 ### Breaking Changes
 
 ### Added
+
+- Append-only six-slot structured compaction summaries with validated persistence and opaque fallback ([#9268](https://github.com/code-yeongyu/senpi/issues/9268)).
 
 ### Changed
 

@@ -1,3 +1,21 @@
+## 2026-12-21 - Add request-local cache breakpoint metadata (senpi#9268)
+
+### What changed
+
+- `packages/ai/src/types.ts`: adds the request-local prompt cache breakpoint marker to user messages.
+
+### Why
+
+- The immutable append-only summary prefix needs an explicit, typed cache boundary shared by all provider adapters.
+
+### Why an extension could not handle it
+
+- The marker is part of the shared provider message contract.
+
+### Expected merge conflict zones
+
+- LOW: user message metadata in `packages/ai/src/types.ts`.
+
 ## 2026-12-18 - Claude models that reject sampling get none on OpenAI-compatible routes (senpi#2928)
 
 ### What changed

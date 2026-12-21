@@ -1,5 +1,45 @@
 # changes — senpi-monorepo root
 
+## 2026-12-21 - Vitest source resolution covers the legacy-provider-ids pi-ai subpath (senpi#9150)
+
+### What changed
+
+- `vitest.base.ts`: add `aiLegacyProviderIds` (source `./packages/ai/src/legacy-provider-ids.ts`) and an exact `@earendil-works/pi-ai/legacy-provider-ids` alias beside the existing `compat`, `oauth` and `utils/*`/`api/*`/`providers/*`/`auth/*` source aliases.
+
+### Why
+
+- Vitest suites that load `@code-yeongyu/senpi` from source (`packages/senpi-codemode`'s Eval kernel WebView tests) run without a built `packages/ai/dist`. The new top-level subpath had no Vite alias there, so the import failed with ERR_MODULE_NOT_FOUND even though unbuilt-dist Bun resolves it through `tsconfig.json` paths and built `dist/cli/help-fast-path.js` resolves it through the package export.
+
+### Why an extension could not handle it
+
+- Vitest's source alias table is repository test infrastructure, not something an extension can extend.
+
+### Expected merge conflict zones
+
+- LOW: `aiLegacyProviderIds` and its alias entry in `vitest.base.ts`.
+
+## 2026-12-21 - Add append-only structured compaction chunks (senpi#9268)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/` and `packages/agent/src/harness/compaction/`: append-only six-slot chunk logs, code-only rollups, cap enforcement, validation retry and opaque fallback.
+- `spec/compaction/`: tla-ts data/control-plane models, seeded mutants, reachability witnesses and generated evidence (27 checks).
+- `packages/evals/evals/append-only-compaction.eval.ts`: deterministic six-segment rewrite-versus-append-only faux benchmark wired through `evalHarnessTable(...)`.
+- `package.json`, `package-lock.json`, `bun.lock` and `.npmrc`: pin the `tla` model-checking dependency, keep npm installs lockfile-complete, and allow the newly published pinned release through the repository age gate.
+- `tsconfig.json`: map the shared append-only chunk core so tla-ts models and runtime use the same source module.
+
+### Why
+
+- Prevent repeated model rewrites from changing prior summaries while preserving a bounded, auditable context summary.
+
+### Why an extension could not handle it
+
+- Chunk persistence, cut-point mechanics and cap enforcement run in core compaction before extension hooks receive the prepared context.
+
+### Expected merge conflict zones
+
+- MEDIUM: compaction preparation/execution and settings propagation in both runtime surfaces.
+
 ## 2026-12-21 - Guarantee detached child cleanup when PTY shell stop rejects (senpi#9322)
 
 ### What changed
