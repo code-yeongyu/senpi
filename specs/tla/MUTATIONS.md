@@ -4,7 +4,7 @@ From the repository root with Node.js 24 or later, use the checker version pinne
 
 ```sh
 tool=$(mktemp -d)
-npm --prefix "$tool" install --ignore-scripts --no-save tla@0.0.22
+npm --prefix "$tool" install --ignore-scripts --no-save tla@0.0.24
 export TLA_PACKAGE_PATH="$tool/node_modules/tla/dist/index.js"
 node scripts/check-tla-mutations.mjs
 ```
