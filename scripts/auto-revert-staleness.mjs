@@ -73,7 +73,7 @@ function areaKeys(paths) {
 }
 
 /** Decide whether a later commit on main is a fix-forward for the revert target. */
-export function isFixForwardCommit({ commit, targetSha, culpritPr, revertPr, targetPaths = [], commitPaths = [] }) {
+function isFixForwardCommit({ commit, targetSha, culpritPr, revertPr, targetPaths = [], commitPaths = [] }) {
 	const subject = commit.subject ?? "";
 	if (subject.startsWith('Revert "') || MERGE_AUTO_REVERT_RE.test(subject) || HOUSEKEEPING_SUBJECT_RE.test(subject)) {
 		return null;
