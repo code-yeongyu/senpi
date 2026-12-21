@@ -151,6 +151,7 @@ import {
 	resolveThresholdContextTokens,
 	shouldCompact,
 } from "./compaction/index.ts";
+import { estimateMessageTokensWithoutHydration } from "./context-usage-estimate.ts";
 import { CompactionLifecycleCoordinator, type CompactionLifecycleState } from "./compaction/lifecycle.ts";
 import { isTurnStuckOnContextOverflow } from "./compaction/stuck-overflow.ts";
 import { isWarmSummaryAnchorValid } from "./compaction/warm-anchor.ts";
@@ -16777,16 +16778,15 @@ export class AgentSession {
 	}
 
 	/** The live context in tokens, and whether a provider reported it (otherwise it is a per-message estimate). */
-	private _materializeTransient(message: AgentMessage): AgentMessage {
-		return this._runtimeMessagesTokenized ? this.sessionManager.getResidentStore().materialize(message) : message;
-	}
-
 	private _measureContextTokens(): { readonly tokens: number; readonly reported: boolean } {
-		// Read agent.state.messages without calling materializeInPlace (senpi#9309): provider usage reads touch zero
-		// spilled blobs, and content estimates hydrate only the needed messages transiently without retaining them.
+		// Read agent.state.messages without hydrating spilled blobs or touching disk I/O (senpi#9309).
 		const rawMessages = filterContextExcludedMessages(this.agent.state.messages);
-		const estimateAll = () =>
-			rawMessages.reduce((sum, message) => sum + estimateTokens(this._materializeTransient(message)), 0);
+		const store = this.sessionManager.getResidentStore();
+		const estimateMessage = (message: AgentMessage): number =>
+			this._runtimeMessagesTokenized
+				? estimateMessageTokensWithoutHydration(message, (text) => store.stringLength(text))
+				: estimateTokens(message);
+		const estimateAll = () => rawMessages.reduce((sum, message) => sum + estimateMessage(message), 0);
 
 		const branchEntries = this.sessionManager.getBranchStructure();
 		const latestCompaction = getLatestCompactionEntry(branchEntries);
@@ -16813,20 +16813,16 @@ export class AgentSession {
 			}
 		}
 
-		const hasContextEdit = branchEntries.some((entry) => entry.type === "context_edit");
-		if (hasContextEdit) {
-			const hydrated = this._runtimeMessagesTokenized
-				? rawMessages.map((message) => this._materializeTransient(message))
-				: rawMessages;
+		if (branchEntries.some((entry) => entry.type === "context_edit")) {
 			const estimate = estimateProjectedContextTokens(
 				{
 					...buildSessionProjection(branchEntries, this.sessionManager.getLeafId()),
-					messages: hydrated,
+					messages: rawMessages,
 				},
 				branchEntries,
 			);
 			if (estimate.lastUsageIndex !== null && this._isUsageStaleAfterModelChange(branchEntries)) {
-				return { tokens: hydrated.reduce((sum, message) => sum + estimateTokens(message), 0), reported: false };
+				return { tokens: estimateAll(), reported: false };
 			}
 			return { tokens: estimate.tokens, reported: estimate.usageTokens > 0 };
 		}
@@ -16844,12 +16840,10 @@ export class AgentSession {
 		if (lastUsageIndex === null || this._isUsageStaleAfterModelChange(branchEntries)) {
 			return { tokens: estimateAll(), reported: false };
 		}
-		// Only messages appended after the last reported usage contribute content estimates.
-		const trailingStart = lastUsageIndex + 1;
 		const usageTokens = calculateContextTokens((rawMessages[lastUsageIndex] as AssistantMessage).usage);
 		let trailingTokens = 0;
-		for (let i = trailingStart; i < rawMessages.length; i++) {
-			trailingTokens += estimateTokens(this._materializeTransient(rawMessages[i]));
+		for (let i = lastUsageIndex + 1; i < rawMessages.length; i++) {
+			trailingTokens += estimateMessage(rawMessages[i]);
 		}
 		return { tokens: usageTokens + trailingTokens, reported: usageTokens > 0 };
 	}

@@ -96,6 +96,8 @@ export class ResidentStringStore {
 	// resolves to the same token and the same blob file, across store instances
 	// sharing a backing directory and across eviction/spill cycles.
 	private strings = new Map<string, string>();
+	/** Original UTF-16 length of each tokenized string, for O(1) zero-IO token estimation (senpi#9309). */
+	private readonly tokenLengths = new Map<string, number>();
 	private readonly accounting = new ResidentSizeAccounting();
 	private readonly maxBytes: number;
 	private blobsDir?: () => string | undefined;
@@ -136,6 +138,7 @@ export class ResidentStringStore {
 		this.generation++;
 		this.pages = undefined;
 		this.strings.clear();
+		this.tokenLengths.clear();
 		this.accounting.reset();
 		const dir = this.blobsDir?.();
 		if (dir) {
@@ -179,6 +182,12 @@ export class ResidentStringStore {
 	/** Spills every string currently held in memory to disk blobs without blocking (senpi#9309). */
 	spillAllResidentAsync(): Promise<void> {
 		return this.spillResidentAsync(new Set(this.strings.keys()));
+	}
+
+	/** Original UTF-16 length of a resident token (or `text.length` for plain strings) without disk I/O (senpi#9309). */
+	stringLength(text: string): number {
+		if (!text.startsWith(RESIDENT_STRING_PREFIX)) return text.length;
+		return this.tokenLengths.get(text.slice(RESIDENT_STRING_PREFIX.length)) ?? text.length;
 	}
 
 	private async _spill(ids: ReadonlySet<string>): Promise<void> {
@@ -302,6 +311,7 @@ export class ResidentStringStore {
 		}
 
 		const id = createHash("sha256").update(text, "utf8").digest("hex");
+		this.tokenLengths.set(id, text.length);
 		tokenIds?.add(id);
 		if (this.strings.has(id)) {
 			// Map insertion order is the eviction order; a re-externalize refreshes recency.
