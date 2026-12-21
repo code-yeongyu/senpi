@@ -47,6 +47,7 @@ import {
 import { createEvalTool } from "./tool/eval-tool.ts";
 import { renderEvalCall, renderEvalResult } from "./tool/render.ts";
 import type { NestedToolRenderers } from "./tool/tool-widgets.ts";
+import type { EvalLanguage } from "./tool/types.ts";
 import { observeModelWrites } from "./written-files/model-writes.ts";
 
 // session_before_switch / session_before_fork are veto points another extension can cancel, so they never
@@ -303,7 +304,25 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		await previousCells?.dispose();
 		const generation = manager.beginReplacement();
 		const handles = new HandleRegistry({ ownerSessionId: ctx.sessionManager.getSessionId() });
-		const runtime = await createRuntime(pi, ctx, event, complete, options, handles);
+		const runtime = await createRuntime(
+			pi,
+			ctx,
+			event,
+			complete,
+			{
+				...(options.createSessionManager === undefined
+					? {}
+					: { createSessionManager: options.createSessionManager }),
+				...(bindings === undefined
+					? {}
+					: {
+							onKernelStarted: (language: EvalLanguage) => {
+								if (language === "js" || language === "py") bindings.resetKernel(language);
+							},
+						}),
+			},
+			handles,
+		);
 		const replaced = await manager.replace(generation, runtime.manager);
 		if (!replaced) {
 			handles.dispose();
