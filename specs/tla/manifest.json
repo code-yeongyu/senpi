@@ -339,7 +339,11 @@
       "spec": "specs/tla/eval-binding-lifecycle.tla.ts",
       "watch": [
         "packages/senpi-codemode/src/bridge/host-call-contract.ts",
+        "packages/senpi-codemode/src/extension/idle-parking-kernel.ts",
+        "packages/senpi-codemode/src/extension/kernel-replacement.ts",
+        "packages/senpi-codemode/src/extension/runtime-factory.ts",
         "packages/senpi-codemode/src/extension/session-manager.ts",
+        "packages/senpi-codemode/src/index.ts",
         "packages/senpi-codemode/src/kernels/js/context-manager.ts",
         "packages/senpi-codemode/src/kernels/js/worker-slot.ts",
         "packages/senpi-codemode/src/kernels/py/kernel.ts",
