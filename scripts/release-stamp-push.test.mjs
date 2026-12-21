@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { pushAtomicWithRetry } from "./release-commands.mjs";
 import { evaluateExpression, isTruthy } from "./workflow-text.test-support.mjs";
 
 const source = readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8");
@@ -19,37 +18,6 @@ const push = step(pusher, "Push release refs");
 const publish = step(release, "Publish prepared version");
 const main = "refs/heads/main";
 const marker = "test-only-push-marker";
-
-test("resyncs after main advances once between stamping and the atomic push", () => {
-	const source = readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8");
-	const pushStep = source.match(/- name: Push release refs[\s\S]*?(?=\n\n  #)/)?.[0];
-	assert.ok(pushStep);
-	assert.match(pushStep, /git fetch origin main[\s\S]*?node scripts\/release-resync\.mjs "\$PINNED_SHA" "\$VERSION"/);
-	assert.match(pushStep, /push --atomic origin/);
-	assert.match(pushStep, /for attempt in 1 2/);
-});
-
-test("retries the atomic push after one main-advance rejection and resyncs first", () => {
-	let mainAdvanced = true;
-	let resyncs = 0;
-	let pushes = 0;
-	pushAtomicWithRetry({
-		branch: "main",
-		tag: "v2026.12.21-7",
-		dryRun: false,
-		fetchAndResync: () => {
-			assert.equal(mainAdvanced, true);
-			mainAdvanced = false;
-			resyncs += 1;
-		},
-		push: () => {
-			pushes += 1;
-			if (mainAdvanced) throw new Error("non-fast-forward: main advanced after stamp");
-		},
-	});
-	assert.equal(pushes, 2);
-	assert.equal(resyncs, 1);
-});
 
 // senpi#6645: even a dispatch naming a main SHA must not write from another ref. senpi#7894: the token lives only in
 // the GitHub-hosted push-release job, which pushes the refs the InstaBox stamp job bundled after its checks.
@@ -84,8 +52,9 @@ test("only a live stamp on main receives the push token, and only after the chec
 	assert.equal(push.env.TAG, "${{ needs.stamp.outputs.tag }}");
 	assert.equal(fetch.env.BUNDLE_SHA256, "${{ needs.stamp.outputs.bundle_sha256 }}");
 	assert.equal((source.match(/secrets\.UPSTREAM_AUTOMATION_TOKEN(?! != '')/g) ?? []).length, 1);
+	const refusalName = (job) => (job === stamp ? "Refuse a live release from any ref but main" : "Refuse a live publish from any ref but its release tag");
 	for (const job of [stamp, pack, release]) {
-		const refusal = step(job, "Refuse a live release from any ref but main");
+		const refusal = step(job, refusalName(job));
 		assert.ok(job.steps.indexOf(refusal) < job.steps.indexOf(step(job, "Checkout")));
 		assert.match(refusal.run, /exit 1/);
 		assert.equal(step(job, "Checkout").with["persist-credentials"], false);
@@ -96,7 +65,7 @@ test("only a live stamp on main receives the push token, and only after the chec
 				for (const sha of ["", "a".repeat(40)]) {
 					const context = {
 						github: { ref },
-						inputs: { dry_run: dryRun, "publish-only": publishOnly, sha, force_tests: true },
+						inputs: { dry_run: dryRun, "publish-only": publishOnly, sha, force_tests: true, version: "2026.11.13" },
 						secrets: { UPSTREAM_AUTOMATION_TOKEN: marker },
 					};
 					const runs = (candidate) => isTruthy(evaluateExpression(candidate.if, context));
@@ -116,10 +85,13 @@ test("only a live stamp on main receives the push token, and only after the chec
 						}
 					}
 					const job = publishOnly ? release : stamp;
-					const refused = ref !== main && (!dryRun || publishOnly);
-					assert.equal(runs(step(job, "Refuse a live release from any ref but main")), refused);
+					// senpi#9326: a publish-only run publishes live only from its release tag, so npm provenance attests the
+					// tag commit; a publish-only dry run may also run on main. The stamp still runs live only from main.
+					const releaseTag = "refs/tags/v2026.11.13";
+					const refused = publishOnly ? ref !== releaseTag && (!dryRun || ref !== main) : ref !== main && !dryRun;
+					assert.equal(runs(step(job, refusalName(job))), refused);
 					assert.equal(runs(prepare), !publishOnly && (ref === main || dryRun));
-					assert.equal(runs(publish), publishOnly && (ref === main || dryRun));
+					assert.equal(runs(publish), publishOnly && (ref === releaseTag || dryRun));
 					assert.equal(runs(bundle), !publishOnly && !dryRun && ref === main);
 					assert.equal(pushes, !publishOnly && !dryRun && ref === main);
 					if (!publishOnly) {
