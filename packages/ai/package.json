@@ -35,6 +35,10 @@
 			"types": "./dist/oauth.d.ts",
 			"import": "./dist/oauth.js"
 		},
+		"./legacy-provider-ids": {
+			"types": "./dist/legacy-provider-ids.d.ts",
+			"import": "./dist/legacy-provider-ids.js"
+		},
 		"./oauth/load": {
 			"types": "./dist/auth/oauth/load.d.ts",
 			"import": "./dist/auth/oauth/load.js"
