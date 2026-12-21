@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 const faults = {
 	"log-rotation-lock": [["if (guard !== \"none\") return;", "if (false) return;", "atMostOneRotator", "procCAcquiresAfterCleanup"]],
 	"prune-prefix": [["cut < 3", "cut < 4", "keepRequest", "advance"]],
+	"responses-stream-parse": [["parsed = raw", "parsed = raw.slice(0, -1)", "parsedMatchesPrefix", "append"]],
 	"queue-admission": [
 		["deliveries++", "deliveries += 2", "neverDuplicateDispatch", "dispatch"],
 		["deliveries++", "", "dispatchConsumesInput", "dispatch"],

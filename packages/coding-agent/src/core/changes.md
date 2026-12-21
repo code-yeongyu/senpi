@@ -1,3 +1,21 @@
+## 2026-12-20 - Persist the tips preference from the TUI
+
+### What changed
+
+- `packages/coding-agent/src/core/settings-manager.ts` saves the existing `tips` boolean independently of `tipsHistory`.
+
+### Why
+
+- Users previously had to edit their settings file to disable tips.
+
+### Why an extension could not handle it
+
+- SettingsManager owns the merged settings and queued global writes.
+
+### Expected merge conflict zones
+
+- LOW: the accessors next to `getTipsEnabled`.
+
 ## 2026-12-21 - Flush all pending message ends before ticketed delivery (senpi#9257)
 
 ### What changed

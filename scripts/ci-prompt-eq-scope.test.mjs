@@ -8,7 +8,13 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import { ALL_EQ_CASES, PROMPT_EQ_SOURCES, selectPromptEqCases, touchesCodingAgent } from "./ci-prompt-eq-scope.mjs";
+import {
+	ALL_EQ_CASES,
+	PROMPT_EQ_SKILL_FILES,
+	PROMPT_EQ_SOURCES,
+	selectPromptEqCases,
+	touchesCodingAgent,
+} from "./ci-prompt-eq-scope.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const script = fileURLToPath(new URL("./ci-prompt-eq-scope.mjs", import.meta.url));
@@ -68,6 +74,19 @@ function goldenToolNames() {
 	return names;
 }
 
+/** Every skill name a recorded system prompt lists under <available_skills>, across all goldens. */
+function goldenSkillNames() {
+	const names = new Set();
+	for (const platform of ["linux-x64", "darwin-arm64"]) {
+		const dir = join(eqDir, "golden", platform);
+		for (const file of readdirSync(dir).filter((name) => name.endsWith(".json"))) {
+			const recorded = readFileSync(join(dir, file), "utf8");
+			for (const [, name] of recorded.matchAll(/<skill>\\n\s*<name>([^<]+)<\/name>/g)) names.add(name);
+		}
+	}
+	return names;
+}
+
 function selectOutputs(stdin) {
 	const dir = mkdtempSync(join(tmpdir(), "ci-prompt-eq-scope-"));
 	try {
@@ -119,6 +138,24 @@ describe("prompt EQ case selection (senpi#8311)", () => {
 			if (FIXTURE_TOOL.test(name)) continue;
 			assert.ok(Object.hasOwn(BUILTIN_TOOL_SOURCES, name), `golden tool ${name} has no mapped source`);
 		}
+	});
+
+	// senpi#9283: #9286 reworded the bun skill's description and merged with no EQ run; main failed 24 of 26 cases.
+	it("runs every case for a bundled skill's SKILL.md, which every system prompt lists by name and description", () => {
+		for (const path of PROMPT_EQ_SKILL_FILES) {
+			assert.equal(selectPromptEqCases([path]), ALL_EQ_CASES, path);
+		}
+		assert.equal(select("packages/senpi-codemode/src/skill/bun/SKILL.md\n"), "cases=*\n");
+		assert.equal(selectPromptEqCases(["packages/senpi-codemode/src/skill/bun/references/test.md"]), "");
+	});
+
+	it("maps every skill a golden's system prompt lists to its SKILL.md", () => {
+		const mapped = new Set(
+			PROMPT_EQ_SKILL_FILES.map((path) => /^name: (.+)$/m.exec(readFileSync(join(repoRoot, path), "utf8"))?.[1]),
+		);
+		const names = goldenSkillNames();
+		assert.ok(names.has("bun"));
+		for (const name of names) assert.ok(mapped.has(name), `golden skill ${name} has no mapped SKILL.md`);
 	});
 
 	it("selects nothing for paths that feed no prompt text", () => {

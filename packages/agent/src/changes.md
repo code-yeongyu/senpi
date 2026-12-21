@@ -1,3 +1,21 @@
+## 2026-12-20 - Accept native completion after confirmed delivery (#9080)
+
+### What changed
+
+- `packages/agent/src/empty-assistant-recovery.ts` accepts an empty Anthropic `end_turn` immediately after a successful `send_message` result with a completed send receipt.
+
+### Why
+
+- Retrying a turn whose answer was already delivered could produce a false empty-response error. A pending receipt does not confirm delivery.
+
+### Why an extension could not handle it
+
+- The agent retries inside the stream wrapper before subscribers see the terminal event.
+
+### Expected merge conflict zones
+
+- The empty-stop predicate and per-request policy in `packages/agent/src/empty-assistant-recovery.ts`.
+
 ## 2026-12-21 - Complete Windows bundled shell resolution in the Node harness (senpi#9271)
 
 ### What changed

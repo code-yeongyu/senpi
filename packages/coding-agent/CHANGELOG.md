@@ -12,6 +12,36 @@
 
 ### Removed
 
+## [2026.12.21-4] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Claude sessions can continue after a system prompt change even when the gateway refuses thinking binding controls ([#9299](https://github.com/code-yeongyu/senpi/pull/9299))
+
+### Removed
+
+## [2026.12.21-3] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+- Use **Show tips** in `/settings` to hide or restore startup and working tips without editing `settings.json`.
+
+### Changed
+
+### Fixed
+
+- Switching conversations and reloading extensions now release references to previous sessions held by terminal controls, shared MCP connections and handoff hints. ([#9235](https://github.com/code-yeongyu/senpi/pull/9235))
+
+### Removed
+
 ## [2026.12.21-2] - 2026-12-21
 
 ### Breaking Changes

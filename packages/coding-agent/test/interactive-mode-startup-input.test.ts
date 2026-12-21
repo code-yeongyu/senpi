@@ -1,3 +1,5 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 
@@ -94,9 +96,13 @@ type RunContext = {
 	showPackageUpdateNotification: (packages: string[]) => void;
 	showRiskyMainModelWarning: () => void;
 	showWarning: (message: string) => void;
+	showNoticeBox: (spec: unknown) => void;
 	showError: (message: string) => void;
 	sessionManager: { getCwd: () => string };
+	settingsManager?: StartupSettingsStub;
 };
+
+type StartupSettingsStub = { quiet: boolean; getQuietStartup(): boolean };
 
 type InteractiveModePrivate = {
 	handleStartupSubmit(this: StartupSubmitContext, text: string): void;
@@ -115,6 +121,57 @@ type InteractiveModePrivate = {
 };
 
 const interactiveModePrototype = InteractiveMode.prototype as unknown as InteractiveModePrivate;
+
+function createRunContext(options: {
+	getUserInput: RunContext["getUserInput"];
+	warnings?: readonly string[];
+}): RunContext {
+	const context: RunContext = {
+		optimisticUserEchoes: createEchoControllerStub(),
+		init: vi.fn(async () => {}),
+		version: "test",
+		options: {},
+		session: {
+			modelRuntime: {
+				getError: vi.fn(() => undefined),
+				getWarnings: vi.fn(() => options.warnings ?? []),
+				refresh: vi.fn(async () => undefined),
+			},
+			fallbackValidationWarnings: [],
+			prompt: vi.fn(async (_text: string, _options?: unknown) => {}),
+		},
+		checkForPackageUpdates: vi.fn(async (): Promise<string[]> => []),
+		checkTmuxSetup: vi.fn(async () => undefined),
+		maybeWarnAboutAnthropicSubscriptionAuth: vi.fn(async () => {}),
+		getUserInput: options.getUserInput,
+		buildMainLoopPromptOptions: (userInput: { text: string; images?: unknown[]; pendingEchoId: string }) =>
+			interactiveModePrototype.buildMainLoopPromptOptions.call(context, userInput),
+		clearStatusIndicator: vi.fn(),
+		ui: { requestRender: vi.fn() },
+		agentIdle: false,
+		showNewVersionNotification: vi.fn(),
+		showPackageUpdateNotification: vi.fn(),
+		showRiskyMainModelWarning: vi.fn(),
+		showWarning: vi.fn(),
+		showNoticeBox: vi.fn(),
+		sessionManager: { getCwd: () => process.cwd() },
+		showError: vi.fn(),
+	};
+	return context;
+}
+
+// Built in its own frame so the test body holds no strong reference to the stub.
+function installStartupSettings(context: RunContext, quiet: boolean): WeakRef<object> {
+	const settings: StartupSettingsStub = {
+		quiet,
+		// Reads its receiver: an unbound call would throw instead of answering.
+		getQuietStartup() {
+			return this.quiet;
+		},
+	};
+	context.settingsManager = settings;
+	return new WeakRef(settings);
+}
 
 function createSubmitContext(): SubmitContext {
 	const context: SubmitContext = {
@@ -257,41 +314,12 @@ describe("InteractiveMode startup input", () => {
 	it("preserves steer intent when the main loop drains queued input", async () => {
 		// Given a queued prompt followed by a sentinel that stops the infinite loop.
 		const stopMainLoop = new Error("stop interactive loop");
-		const prompt = vi.fn(async (_text: string, _options?: unknown) => {});
 		const getUserInput = vi
 			.fn<() => Promise<{ text: string; images?: unknown[]; pendingEchoId: string }>>()
 			.mockResolvedValueOnce({ text: "queued prompt", pendingEchoId: "pending-test" })
 			.mockRejectedValueOnce(stopMainLoop);
-		const context: RunContext = {
-			optimisticUserEchoes: createEchoControllerStub(),
-			init: vi.fn(async () => {}),
-			version: "test",
-			options: {},
-			session: {
-				modelRuntime: {
-					getError: vi.fn(() => undefined),
-					getWarnings: vi.fn(() => []),
-					refresh: vi.fn(async () => undefined),
-				},
-				fallbackValidationWarnings: [],
-				prompt,
-			},
-			checkForPackageUpdates: vi.fn(async (): Promise<string[]> => []),
-			checkTmuxSetup: vi.fn(async () => undefined),
-			maybeWarnAboutAnthropicSubscriptionAuth: vi.fn(async () => {}),
-			getUserInput,
-			buildMainLoopPromptOptions: (userInput: { text: string; images?: unknown[]; pendingEchoId: string }) =>
-				interactiveModePrototype.buildMainLoopPromptOptions.call(context, userInput),
-			clearStatusIndicator: vi.fn(),
-			ui: { requestRender: vi.fn() },
-			agentIdle: false,
-			showNewVersionNotification: vi.fn(),
-			showPackageUpdateNotification: vi.fn(),
-			showRiskyMainModelWarning: vi.fn(),
-			showWarning: vi.fn(),
-			sessionManager: { getCwd: () => process.cwd() },
-			showError: vi.fn(),
-		};
+		const context = createRunContext({ getUserInput });
+		const prompt = context.session.prompt;
 
 		// When the real run loop drains that prompt.
 		await expect(interactiveModePrototype.run.call(context)).rejects.toBe(stopMainLoop);
@@ -306,5 +334,56 @@ describe("InteractiveMode startup input", () => {
 				promptDisposition: expect.any(Function),
 			}),
 		);
+	});
+
+	// The settings stub reads its receiver, so a lost binding throws instead of answering.
+	// A hand-built context has no settings manager and must show full detail.
+	it.each([
+		{ name: "folds repeated model warnings in quiet startup", quiet: true, noticeBoxes: 1, warnings: 0 },
+		{ name: "shows every model warning in full startup", quiet: false, noticeBoxes: 0, warnings: 2 },
+		{ name: "shows every model warning without a settings manager", quiet: undefined, noticeBoxes: 0, warnings: 2 },
+	])("$name", async ({ quiet, noticeBoxes, warnings }) => {
+		const stopMainLoop = new Error("stop interactive loop");
+		const context = createRunContext({
+			getUserInput: vi.fn(() => Promise.reject(stopMainLoop)),
+			warnings: ["first warning", "second warning"],
+		});
+		if (quiet !== undefined) installStartupSettings(context, quiet);
+
+		await expect(interactiveModePrototype.run.call(context)).rejects.toBe(stopMainLoop);
+
+		expect(context.showNoticeBox).toHaveBeenCalledTimes(noticeBoxes);
+		expect(context.showWarning).toHaveBeenCalledTimes(warnings);
+	});
+
+	it("does not retain the startup settings manager while the main loop waits for input", async () => {
+		// A /new swaps the live settings manager. The suspended run() frame outlives that swap, so it
+		// must not hold anything bound to the startup one: that pins its listeners and the old session.
+		const stopMainLoop = new Error("stop interactive loop");
+		const input = Promise.withResolvers<never>();
+		const reachedInput = Promise.withResolvers<void>();
+		const context = createRunContext({
+			getUserInput: vi.fn(() => {
+				reachedInput.resolve();
+				return input.promise;
+			}),
+		});
+		const startupSettings = installStartupSettings(context, true);
+		const running = interactiveModePrototype.run.call(context);
+		try {
+			await reachedInput.promise;
+
+			context.settingsManager = undefined;
+			// WeakRef targets stay alive through the job that created the reference.
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			setFlagsFromString("--expose-gc");
+			runInNewContext("gc")();
+
+			expect(startupSettings.deref()).toBeUndefined();
+		} finally {
+			// Release the parked loop even when the assertion fails, so the run never outlives the test.
+			input.reject(stopMainLoop);
+			await expect(running).rejects.toBe(stopMainLoop);
+		}
 	});
 });

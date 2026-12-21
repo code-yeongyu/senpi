@@ -12,6 +12,32 @@
 
 ### Removed
 
+## [2026.12.21-4] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-3] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- An empty Anthropic `end_turn` after confirmed `send_message` delivery no longer triggers a retry or a false empty-response error ([#9080](https://github.com/code-yeongyu/senpi/pull/9080)).
+
+### Removed
+
 ## [2026.12.21-2] - 2026-12-21
 
 ### Breaking Changes
