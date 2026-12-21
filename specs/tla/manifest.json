@@ -274,6 +274,17 @@
         "packages/coding-agent/src/modes/interactive/session-control-attach.ts"
       ],
       "description": "Record subscription ownership across control endpoint replacement, late registration and failed teardown"
+    },
+    {
+      "id": "codemode-idle-park-closed",
+      "spec": "specs/tla/codemode-idle-park-closed.tla.ts",
+      "watch": [
+        "packages/senpi-codemode/src/kernels/shared/subprocess-kernel.ts",
+        "packages/senpi-codemode/src/extension/idle-parking-kernel.ts",
+        "packages/senpi-codemode/test/idle-parking-kernel.test.ts",
+        "packages/senpi-codemode/test/kernels/rb/subprocess-kernel.test.ts"
+      ],
+      "description": "Closed kernel runs reject asynchronously so in-flight accounting, idle parking, and waiting cells settle"
     }
   ]
 }
