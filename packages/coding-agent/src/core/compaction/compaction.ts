@@ -51,6 +51,7 @@ import {
 	sessionEntryToContextMessages,
 } from "../session-manager.ts";
 import { findSessionBrief } from "../session-brief.ts";
+import { MIN_BASE64_RUN, type StringMetricsResolver, weightedChars } from "../string-token-weight.ts";
 import type { CompactionSettings as BaseCompactionSettings } from "./compaction-settings.ts";
 import { estimateCacheKey, isTransientMessage, serializeForEstimate } from "./estimate-cache-key.ts";
 import { adoptLegacySummary, readChunkLog, type ChunkLog } from "./chunks/chunk-log.ts";
@@ -324,7 +325,10 @@ function getLastAssistantUsageInfo(
  * Estimate context tokens from messages, using the last assistant usage when available.
  * If there are messages after the last usage, estimate their tokens with estimateTokens.
  */
-export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEstimate {
+export function estimateContextTokens(
+	messages: AgentMessage[],
+	stringMetrics?: StringMetricsResolver,
+): ContextUsageEstimate {
 	// Count the same set the next provider request will carry: convertToLlm drops
 	// failed (error/aborted) assistant turns and their orphaned tool results.
 	// Indices stay relative to the INPUT array because callers read
@@ -335,7 +339,7 @@ export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEst
 	if (!usageInfo) {
 		let estimated = 0;
 		for (const message of messages) {
-			if (counted.has(message)) estimated += estimateTokens(message);
+			if (counted.has(message)) estimated += estimateTokensWithMetrics(message, stringMetrics);
 		}
 		return {
 			tokens: estimated,
@@ -348,7 +352,7 @@ export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEst
 	const usageTokens = calculateContextTokens(usageInfo.usage);
 	let trailingTokens = 0;
 	for (let i = usageInfo.index + 1; i < messages.length; i++) {
-		if (counted.has(messages[i])) trailingTokens += estimateTokens(messages[i]);
+		if (counted.has(messages[i])) trailingTokens += estimateTokensWithMetrics(messages[i], stringMetrics);
 	}
 
 	return {
@@ -374,8 +378,9 @@ export function estimateProjectedContextTokens(
 	projection: SessionProjection,
 	branchEntries: SessionEntry[],
 	requestPrefix?: RequestPrefix,
+	stringMetrics?: StringMetricsResolver,
 ): ContextUsageEstimate {
-	const estimate = estimateContextTokens(projection.messages);
+	const estimate = estimateContextTokens(projection.messages, stringMetrics);
 	if (estimate.lastUsageIndex !== null) {
 		let projectedMessageIndex = 0;
 		let usageEntryId: string | undefined;
@@ -406,7 +411,7 @@ export function estimateProjectedContextTokens(
 	let tokens = requestPrefix
 		? estimateRequestPrefixTokens(requestPrefix)
 		: currentSystem
-			? estimateTokens(currentSystem)
+			? estimateTokensWithMetrics(currentSystem, stringMetrics)
 			: 0;
 	// Count what the next provider request carries: failed assistant turns are dropped (see estimateContextTokens).
 	for (const message of dropFailedAssistantTurns(projection.messages)) {
@@ -429,24 +434,40 @@ export function shouldCompact(contextTokens: number, contextWindow: number, sett
 
 const ESTIMATED_IMAGE_CHARS = 4800;
 
-/**
- * Long unbroken base64-ish runs (base64 payloads, data URLs, hex dumps) tokenize
- * near 1 token per character, not the ~4 chars/token of prose. Weight such runs
- * 4x so the shared chars/4 heuristic stays conservative for them; otherwise a
- * 1 MB inline screenshot estimates at ~256K tokens while providers count ~1M.
- */
-const MIN_BASE64_RUN = 512;
-const BASE64_RUN_RE = new RegExp(`[A-Za-z0-9+/=_-]{${MIN_BASE64_RUN},}`, "g");
-const BASE64_CHAR_WEIGHT = 4;
+function resolvedLength(text: string, stringMetrics?: StringMetricsResolver): number {
+	return stringMetrics?.(text)?.length ?? text.length;
+}
 
-function weightedChars(text: string): number {
-	if (text.length < MIN_BASE64_RUN) return text.length;
-	let chars = text.length;
-	BASE64_RUN_RE.lastIndex = 0;
-	for (const match of text.matchAll(BASE64_RUN_RE)) {
-		chars += match[0].length * (BASE64_CHAR_WEIGHT - 1);
+function resolvedWeightedChars(text: string, stringMetrics?: StringMetricsResolver): number {
+	return stringMetrics?.(text)?.weighted ?? weightedChars(text);
+}
+
+/**
+ * Exact `JSON.stringify(value).length` and `weightedChars(JSON.stringify(value))` when strings inside `value`
+ * may hold resident tokens (senpi#9309). Because JSON string quotes break base64 runs, each tokenized string's
+ * contribution is an exact additive delta over its serialized token.
+ */
+function resolvedJsonChars(value: unknown, weighted: boolean, stringMetrics?: StringMetricsResolver): number {
+	const serialized = JSON.stringify(value);
+	if (serialized === undefined) return 0;
+	let total = weighted ? weightedChars(serialized) : serialized.length;
+	if (!stringMetrics) return total;
+	const stack: unknown[] = [value];
+	while (stack.length > 0) {
+		const current = stack.pop();
+		if (typeof current === "string") {
+			const metrics = stringMetrics(current);
+			if (metrics) {
+				const tokenJson = JSON.stringify(current);
+				total += weighted ? metrics.jsonWeighted - weightedChars(tokenJson) : metrics.jsonLength - tokenJson.length;
+			}
+		} else if (Array.isArray(current)) {
+			for (const item of current) stack.push(item);
+		} else if (typeof current === "object" && current !== null) {
+			for (const field of Object.values(current)) stack.push(field);
+		}
 	}
-	return chars;
+	return total;
 }
 
 /**
@@ -466,15 +487,18 @@ function estimateCutPointTokens(message: AgentMessage): number {
 	return base + Math.ceil(cjkExtraChars(serialized) / 4);
 }
 
-function estimateTextAndImageContentChars(content: string | readonly InputContent[]): number {
+function estimateTextAndImageContentChars(
+	content: string | readonly InputContent[],
+	stringMetrics?: StringMetricsResolver,
+): number {
 	if (typeof content === "string") {
-		return weightedChars(content);
+		return resolvedWeightedChars(content, stringMetrics);
 	}
 
 	let chars = 0;
 	for (const block of content) {
 		if (block.type === "text" && block.text) {
-			chars += weightedChars(block.text);
+			chars += resolvedWeightedChars(block.text, stringMetrics);
 		} else if (block.type !== "text") {
 			chars += ESTIMATED_IMAGE_CHARS;
 		}
@@ -506,6 +530,11 @@ function hasConstantEstimateCost(message: AgentMessage): boolean {
  * never by identity alone, so any in-place change (including the resident store's token/text swaps)
  * re-estimates.
  */
+export function estimateTokensWithMetrics(message: AgentMessage, stringMetrics?: StringMetricsResolver): number {
+	if (stringMetrics !== undefined) return computeEstimateTokens(message, stringMetrics);
+	return estimateTokens(message);
+}
+
 export function estimateTokens(message: AgentMessage): number {
 	if (isTransientMessage(message)) return computeEstimateTokens(message);
 	if (hasConstantEstimateCost(message)) {
@@ -530,50 +559,50 @@ interface TokenEstimateCacheEntry {
 
 const tokenEstimateCache = new WeakMap<AgentMessage, TokenEstimateCacheEntry>();
 
-function computeEstimateTokens(message: AgentMessage): number {
+function computeEstimateTokens(message: AgentMessage, stringMetrics?: StringMetricsResolver): number {
 	let chars = 0;
 
 	switch (message.role) {
 		case "system": {
 			const system = message as SystemMessage;
-			chars = estimateTextAndImageContentChars(system.content);
+			chars = estimateTextAndImageContentChars(system.content, stringMetrics);
 			if (system.sections) {
 				for (const section of Object.values(system.sections)) {
-					if (section) chars += section.length;
+					if (section) chars += resolvedLength(section, stringMetrics);
 				}
 			}
-			if (system.toolsAdded) chars += JSON.stringify(system.toolsAdded).length;
+			if (system.toolsAdded) chars += resolvedJsonChars(system.toolsAdded, false, stringMetrics);
 			return Math.ceil(chars / 4);
 		}
 		case "user": {
-			chars = estimateTextAndImageContentChars(message.content);
+			chars = estimateTextAndImageContentChars(message.content, stringMetrics);
 			return Math.ceil(chars / 4);
 		}
 		case "assistant": {
 			const assistant = message as AssistantMessage;
 			for (const block of assistant.content) {
 				if (block.type === "text") {
-					chars += block.text.length;
+					chars += resolvedLength(block.text, stringMetrics);
 				} else if (block.type === "thinking") {
-					chars += block.thinking.length;
+					chars += resolvedLength(block.thinking, stringMetrics);
 				} else if (block.type === "toolCall") {
-					chars += block.name.length + weightedChars(JSON.stringify(block.arguments));
+					chars += block.name.length + resolvedJsonChars(block.arguments, true, stringMetrics);
 				}
 			}
 			return Math.ceil(chars / 4);
 		}
 		case "custom":
 		case "toolResult": {
-			chars = estimateTextAndImageContentChars(message.content);
+			chars = estimateTextAndImageContentChars(message.content, stringMetrics);
 			return Math.ceil(chars / 4);
 		}
 		case "bashExecution": {
-			chars = message.command.length + weightedChars(message.output);
+			chars = resolvedLength(message.command, stringMetrics) + resolvedWeightedChars(message.output, stringMetrics);
 			return Math.ceil(chars / 4);
 		}
 		case "branchSummary":
 		case "compactionSummary": {
-			chars = message.summary.length;
+			chars = resolvedLength(message.summary, stringMetrics);
 			return Math.ceil(chars / 4);
 		}
 		case "configurationUpdate":

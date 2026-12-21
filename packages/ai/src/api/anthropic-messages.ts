@@ -57,7 +57,7 @@ import {
 } from "../utils/github-copilot-tool-limit.ts";
 import { withGzipRequestBodies } from "../utils/gzip-request-body.ts";
 import { headersToRecord, providerHeadersToRecord } from "../utils/headers.ts";
-import { parseJsonWithRepair, parseStreamingJson } from "../utils/json-parse.ts";
+import { parseJsonWithRepair, parseStreamingJson, StreamingJsonAccumulator } from "../utils/json-parse.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
 import { allowsAnthropicLongCacheRetention, getAnthropicCompat } from "../utils/prompt-cache-ttl.ts";
 import { attachProviderDiagnostic } from "../utils/provider-diagnostic-carrier.ts";
@@ -1325,6 +1325,20 @@ async function primeAnthropicResponse(
 /** Primed responses whose transport activity is already reported at the network read. */
 const responsesReportingOwnActivity = new WeakSet<Response>();
 
+export type AnthropicStreamingToolCall = ToolCall & {
+	partialJson: string;
+	argumentParser: StreamingJsonAccumulator<ToolCall["arguments"]>;
+};
+
+export function appendAnthropicToolCallArguments(
+	block: AnthropicStreamingToolCall,
+	delta: string,
+): ToolCall["arguments"] {
+	block.partialJson += delta;
+	block.arguments = block.argumentParser.append(delta);
+	return block.arguments;
+}
+
 export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 	model: Model<"anthropic-messages">,
 	context: TranscriptContext,
@@ -1492,7 +1506,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					anthropicProviderDiagnosticFromError(error),
 				);
 			// senpi#5587: rebuild once on the same model without the signed thinking the API bound elsewhere.
-			const recoverThinkingBinding = async (error: Error) => {
+			const rejectBoundThinking = (error: Error): void => {
 				const removed = thinkingRecovery.rejectReplayedThinking(normalizedContext.messages);
 				if (removed === 0) throw thinkingBindingFailure(error);
 				appendAssistantMessageDiagnostic(output, {
@@ -1504,60 +1518,46 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					},
 				});
 				logAnthropicRecovery(model, "thinking_binding_mismatch", { removedThinkingBlocks: removed });
-				try {
-					return await createRequest();
-				} catch (retryError) {
-					if (isThinkingBindingMismatchError(retryError)) throw thinkingBindingFailure(retryError);
-					throw retryError;
-				}
 			};
-			const createRequestDemotingExpiredSearches = async (): Promise<{
-				params: MessageCreateParamsStreaming;
-				response: Response;
-			}> => {
-				try {
-					return await createRequest();
-				} catch (error) {
-					if (markNewlyExpiredSearches(error)) return createRequestDemotingExpiredSearches();
-					throw error;
+			// A rebuild can expose a different rejection. Each pass must consume a new
+			// fallback or at least one previously unseen expired search ID.
+			const createWithReplayRecovery = async () => {
+				for (;;) {
+					try {
+						return await createRequest();
+					} catch (error) {
+						if (isThinkingBindingMismatchError(error)) {
+							rejectBoundThinking(error);
+						} else if (
+							thinkingRecovery.bindingAllowed &&
+							lastSentParams?.thinking &&
+							"block_binding" in lastSentParams.thinking &&
+							isThinkingBindingControlRefusedError(error)
+						) {
+							thinkingRecovery.refuseBinding();
+						} else if (unsignedThinkingReplay !== "text" && isInvalidUnsignedThinkingSignatureError(error)) {
+							unsignedThinkingReplay = "text";
+							if (fallbackKey) unsignedThinkingTextReplayFallbacks.add(fallbackKey);
+						} else if (
+							!demoteReferenceReplay &&
+							requestReplaysReferences &&
+							isToolReferenceNotFoundError(error)
+						) {
+							demoteReferenceReplay = true;
+							if (fallbackKey) toolReferenceReplayFallbacks.add(fallbackKey);
+						} else if (!markNewlyExpiredSearches(error)) {
+							throw error;
+						}
+					}
 				}
 			};
 			let requestOutcome: { params: MessageCreateParamsStreaming; response: Response };
 			try {
-				requestOutcome = await retryProviderRequest(
-					async () => {
-						try {
-							return await createRequest();
-						} catch (error) {
-							if (unsignedThinkingReplay !== "text" && isInvalidUnsignedThinkingSignatureError(error)) {
-								unsignedThinkingReplay = "text";
-								if (fallbackKey) unsignedThinkingTextReplayFallbacks.add(fallbackKey);
-								return createRequest();
-							}
-							if (!demoteReferenceReplay && requestReplaysReferences && isToolReferenceNotFoundError(error)) {
-								demoteReferenceReplay = true;
-								if (fallbackKey) toolReferenceReplayFallbacks.add(fallbackKey);
-								return createRequest();
-							}
-							if (
-								isThinkingBindingControlRefusedError(error) &&
-								thinkingRecovery.bindingAllowed &&
-								model.compat?.supportsMidConvoEffort !== true
-							) {
-								thinkingRecovery.refuseBinding();
-								return createRequest();
-							}
-							if (isThinkingBindingMismatchError(error)) return recoverThinkingBinding(error);
-							if (markNewlyExpiredSearches(error)) return createRequestDemotingExpiredSearches();
-							throw error;
-						}
-					},
-					{
-						maxRetries: options?.maxRetries,
-						maxRetryDelayMs: options?.maxRetryDelayMs,
-						signal: requestSignal,
-					},
-				);
+				requestOutcome = await retryProviderRequest(createWithReplayRecovery, {
+					maxRetries: options?.maxRetries,
+					maxRetryDelayMs: options?.maxRetryDelayMs,
+					signal: requestSignal,
+				});
 			} catch (error) {
 				// The SDK rejects HTTP failures instead of returning a Response, so a
 				// rejected request never reached onResponse. Deliver the numeric status
@@ -1583,7 +1583,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			type Block =
 				| (ThinkingContent & { index?: number })
 				| (TextContent & { index?: number })
-				| ((ToolCall & { partialJson: string }) & { index?: number })
+				| (AnthropicStreamingToolCall & { index?: number })
 				| (ProviderNativeContent & { partialJson?: string; index?: number });
 			const blocks = output.content as Block[];
 
@@ -1678,6 +1678,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 								? (event.content_block.input as ToolCall["arguments"])
 								: {},
 							partialJson: "",
+							argumentParser: new StreamingJsonAccumulator<ToolCall["arguments"]>(),
 							index: event.index,
 						};
 						output.content.push(block);
@@ -1726,8 +1727,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						const index = blocks.findIndex((b) => b.index === event.index);
 						const block = blocks[index];
 						if (block && block.type === "toolCall") {
-							block.partialJson += event.delta.partial_json;
-							block.arguments = parseStreamingJson(block.partialJson);
+							appendAnthropicToolCallArguments(block, event.delta.partial_json);
 							stream.push({
 								type: "toolcall_delta",
 								contentIndex: index,
@@ -1773,10 +1773,11 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 								partial: output,
 							});
 						} else if (block.type === "toolCall") {
-							block.arguments = parseStreamingJson(block.partialJson);
+							block.arguments = block.argumentParser.replace(block.partialJson);
 							// Finalize in-place and strip the scratch buffer so replay only
 							// carries parsed arguments.
 							delete (block as { partialJson?: string }).partialJson;
+							delete (block as { argumentParser?: unknown }).argumentParser;
 							stream.push({
 								type: "toolcall_end",
 								contentIndex: index,
@@ -2404,6 +2405,7 @@ function buildParams(
 	const activeEffort = managedEffortForRequest(model, options) ?? "high";
 	const sendFallbacks = options?.refusalFallbacks !== undefined && !betasSuppressed;
 	// senpi#5587: any Claude request replaying signed thinking asks the API to drop a block bound elsewhere.
+	const bindsManagedThinking = midConvoEffort && options?.thinkingEnabled !== false && replay.bindReplayedThinking;
 	const bindsReplayedThinking =
 		!midConvoEffort &&
 		!betasSuppressed &&
@@ -2417,7 +2419,7 @@ function buildParams(
 		context,
 		{
 			midConvoEffort,
-			thinkingBinding: (midConvoEffort && options?.thinkingEnabled !== false) || bindsReplayedThinking,
+			thinkingBinding: bindsManagedThinking || bindsReplayedThinking,
 			nativeToolChanges,
 			refusalFallbacks: sendFallbacks,
 		},
@@ -2523,7 +2525,6 @@ function buildParams(
 		params.thinking = {
 			type: "adaptive",
 			display: options?.thinkingDisplay ?? "summarized",
-			block_binding: { prefix_mismatch_behavior: "drop_block" },
 		};
 		params.output_config = { effort: "high" };
 	} else if (model.reasoning) {
@@ -2575,7 +2576,7 @@ function buildParams(
 		finalAssistantTurnStartsWithToolUse(params.messages)
 	)
 		disableThinkingForRequest(params, model, compat);
-	if (bindsReplayedThinking) bindReplayedThinking(params);
+	if (bindsManagedThinking || bindsReplayedThinking) bindReplayedThinking(params);
 
 	if (options?.metadata) {
 		const userId = options.metadata.user_id;

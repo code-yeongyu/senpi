@@ -1,3 +1,57 @@
+## 2026-12-20 - Accept native completion after confirmed delivery (#9080)
+
+### What changed
+
+- `packages/agent/src/empty-assistant-recovery.ts` accepts an empty Anthropic `end_turn` immediately after a successful `send_message` result with a completed send receipt.
+
+### Why
+
+- Retrying a turn whose answer was already delivered could produce a false empty-response error. A pending receipt does not confirm delivery.
+
+### Why an extension could not handle it
+
+- The agent retries inside the stream wrapper before subscribers see the terminal event.
+
+### Expected merge conflict zones
+
+- The empty-stop predicate and per-request policy in `packages/agent/src/empty-assistant-recovery.ts`.
+
+## 2026-12-21 - Complete Windows bundled shell resolution in the Node harness (senpi#9271)
+
+### What changed
+
+- `packages/agent/src/harness/env/shell-config.ts` and `packages/agent/src/harness/env/windows-bash.ts` now resolve the verified bundled shell with deterministic precedence and diagnostics.
+
+### Why
+
+- Node harness callers need the bundled shell fallback to behave consistently with the bash tool.
+
+### Why an extension could not handle it
+
+- Shell selection occurs inside the Node execution environment before extension code can run.
+
+### Expected merge conflict zones
+
+- LOW: Windows shell resolution in `harness/env/shell-config.ts` and `harness/env/windows-bash.ts`.
+
+## 2026-12-21 - Resolve Windows bundled shells in the Node harness (senpi#9105)
+
+### What changed
+
+- `packages/agent/src/harness/env/shell-config.ts` now honors `SENPI_WINDOWS_SHELL=bundled`, resolves the verified bundled shell after Git Bash and PATH, and reports searched paths when resolution fails.
+
+### Why
+
+- Node harness callers need the same deterministic Windows shell precedence as the bash tool.
+
+### Why an extension could not handle it
+
+- Shell selection occurs inside the Node execution environment before extensions run.
+
+### Expected merge conflict zones
+
+- LOW: Windows shell resolution in `harness/env/shell-config.ts`.
+
 ## 2026-12-20 - Isolate Node shell selection and share Windows discovery (senpi#9098)
 
 ### What changed

@@ -267,7 +267,8 @@ async function evaluateModelEntry({ entry, specChanged, matchedFiles }, params, 
       workers: entry.workers,
     });
     const durationMs = Date.now() - t0;
-    if (result.status === "success") {
+    // A vacuous Init or @constraint reaches no state, so its success checks nothing.
+    if (result.status === "success" && result.distinctStates > 0) {
       return {
         id: entry.id,
         spec: entry.spec,
@@ -313,7 +314,11 @@ async function evaluateModelEntry({ entry, specChanged, matchedFiles }, params, 
       durationMs,
       drift,
       matchedFiles,
-      error: result.error ?? `TLA-ts exited with status: ${result.status}`,
+      error:
+        result.error ??
+        (result.status === "success"
+          ? `TLA-ts explored ${result.distinctStates} distinct states, so the model checked nothing`
+          : `TLA-ts exited with status: ${result.status}`),
     };
   } catch (err) {
     return {

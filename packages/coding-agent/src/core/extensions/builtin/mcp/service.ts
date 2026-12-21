@@ -15,10 +15,15 @@ import {
 import { closePendingAuth } from "./auth/auth-start-listener.ts";
 import { mcpCredentialIdentity } from "./auth/catalog-identity.ts";
 import { resolveAuthMode } from "./auth/context.ts";
-import { cachedCatalogNeedsRefresh, type McpCatalogCacheFile, readMcpCatalogCache } from "./catalog-cache.ts";
+import {
+	cachedCatalogNeedsRefresh,
+	type McpCachedServerCatalog,
+	type McpCatalogCacheFile,
+	readMcpCatalogCache,
+} from "./catalog-cache.ts";
 import { adoptMcpCachedServer, legacyMcpCacheIdentity } from "./catalog-cache-adoption.ts";
 import { loadMcpConfig, mergeExtensionMcpServers, visitSpawnableMcpServers } from "./config.ts";
-import { mcpConnectionIdentity, resolveWantedMcpGenerations } from "./config-generation.ts";
+import { type McpConfigGeneration, mcpConnectionIdentity, resolveWantedMcpGenerations } from "./config-generation.ts";
 import type { McpServerDeclaredConfig, ResolvedMcpConfig, ResolvedMcpServer } from "./config-schema.ts";
 import type { ServerConnection } from "./connection.ts";
 import type { ServerConnectionStateChangedEvent } from "./connection-types.ts";
@@ -30,7 +35,7 @@ import { HostMcpRegistry } from "./host-registry.ts";
 import { refreshMcpInstructionsForSession } from "./instructions.ts";
 import { createMcpLogger } from "./log.ts";
 import { formatMcpToolRenamedHint, noteMcpListAccess, registerMcpListRefreshSource } from "./notifications.ts";
-import { prepareProjectSkillServer } from "./project-skill-policy.ts";
+import { type ProjectSkillPolicyOwner, prepareProjectSkillServer } from "./project-skill-policy.ts";
 import type { McpRequestOrigin } from "./request-origin.ts";
 import { reconnectMcpNow } from "./reconnect.ts";
 import type { McpResourceServer } from "./resources.ts";
@@ -103,8 +108,35 @@ interface McpSessionBinding extends scopes.McpScopedBinding {
 	readonly sessionId: string | undefined;
 }
 
-/** A session's resolved config with the context and options that declared it; a binding is one. */
-type McpConfigOwner = Pick<McpSessionBinding, "config" | "options" | "context"> & { readonly pi?: McpToolRegistrar };
+/** A session's resolved config with the context and options that declared it: its binding, or an attach that bound none. */
+type McpConfigOwner = McpSessionBinding | McpUnboundOwner;
+/** An attach with no `pi` binds no session, so nothing ever releases it: what holds it holds no released session. */
+type McpUnboundOwner = Pick<McpSessionBinding, "config" | "options" | "context"> & { readonly pi?: undefined };
+
+/** What a peer must match to act for a connection in place of the session that declared it (`actsForDeclared`). */
+interface McpDeclaredServer {
+	readonly name: string;
+	readonly configHash: string;
+	readonly source: ResolvedMcpServer["source"];
+	readonly cwd: string;
+	readonly credentialIdentity: string | undefined;
+}
+
+/** One connection a sync opens: its server and keyed identity, and the session it is opened for. */
+interface McpConnectionPlan {
+	readonly name: string;
+	readonly key: string;
+	readonly source: ResolvedMcpServer["source"];
+	readonly declared: McpServerDeclaredConfig;
+	readonly configHash: string;
+	readonly generation: McpConfigGeneration;
+	readonly credentialIdentity: string | undefined;
+	readonly cachedCatalog: McpCachedServerCatalog | undefined;
+	readonly declarer: McpConfigOwner;
+	/** The sync has a binding of its own: only then does its startup connect register the catalog it lands. */
+	readonly bound: boolean;
+	readonly startupConnects: Promise<void>[] | undefined;
+}
 
 export { registerToolsPreservingActiveSet } from "./active-set.ts";
 
@@ -112,11 +144,13 @@ export class McpService {
 	#disposed = false;
 	#disposeCount = 0;
 	#lastDisposeReason: McpDisposeReason | null = null;
-	#sessionContext: McpSessionContext | null = null;
+	/** The latest attach's mode and session id, never its context: whose inventory a server's state change refreshes. */
+	#inventoryTarget: { readonly mode: McpSessionContext["mode"]; readonly sessionId: string | undefined } | null = null;
 	#sessionStartCount = 0;
 	#lastSessionStartReason: SessionStartEvent["reason"] | null = null;
 	#config: ResolvedMcpConfig | null = null;
 	#elicitationUiProvider: (() => McpElicitationUi | undefined) | undefined;
+	#elicitationUiOwner: object | undefined;
 	#mcpInstructions = "";
 	/** Each session's own instructions block, built from the servers it declares (senpi#3001). */
 	readonly #mcpInstructionsBySession = new Map<string, string>();
@@ -199,7 +233,7 @@ export class McpService {
 			// A session that quit while this attach was queued is gone: it binds nothing, and adopting its config would
 			// replace the servers its live peers use, with no re-sync to follow. A deferred dispose still runs after it.
 			if (_pi !== undefined && this.#releasedSessions.has(_pi)) return;
-			this.#sessionContext = ctx;
+			this.#inventoryTarget = { mode: ctx.mode, sessionId: ctx.sessionManager?.getSessionId?.() };
 			this.#skillServerWarnings.clear();
 			this.#sessionStartCount += 1;
 			this.#lastSessionStartReason = event.reason;
@@ -238,7 +272,7 @@ export class McpService {
 					if (server.source === "skill") config.servers[name] ??= server;
 				}
 			}
-			const owner: McpConfigOwner = { config, options: sessionOptions, context: ctx };
+			const owner: McpUnboundOwner = { config, options: sessionOptions, context: ctx };
 			const binding = _pi === undefined ? undefined : this.#bind(_pi, owner);
 			const current = this.#effectiveConfig(config);
 			this.#config = current;
@@ -313,7 +347,7 @@ export class McpService {
 		return { ...preferred, servers };
 	}
 
-	#bind(pi: McpToolRegistrar, owner: McpConfigOwner): McpSessionBinding {
+	#bind(pi: McpToolRegistrar, owner: McpUnboundOwner): McpSessionBinding {
 		const activationRuntime = {
 			getActiveTools: () => pi.getActiveTools(),
 			setActiveTools: (names: readonly string[]) => pi.setActiveTools([...names]),
@@ -392,6 +426,8 @@ export class McpService {
 		released?.lifetime.abort();
 		this.#bindings.delete(pi);
 		if (disposeReason !== undefined) this.#releasedSessions.add(pi);
+		// Its UI answers no more forms raised outside a scoped call: that context retires with the session.
+		if (this.#elicitationUiOwner === pi) this.setMcpElicitationUiProvider(undefined);
 		const live = this.#liveBindings();
 		// A released session's status snapshot goes with it, unless a live binding still reports under its session id.
 		const releasedId = released?.sessionId;
@@ -409,7 +445,8 @@ export class McpService {
 		}
 		const latest = live.at(-1);
 		if (latest !== undefined) {
-			if (released !== undefined && this.#sessionContext === released.context) this.#sessionContext = latest.context;
+			if (released !== undefined && this.#inventoryTarget?.sessionId === released.sessionId)
+				this.#inventoryTarget = { mode: latest.context.mode, sessionId: latest.sessionId };
 			// Only a session that is gone (quit, or the builtin removed) re-syncs. A reload, new, resume or fork attaches
 			// again next, and that attach drops what no live session declares without restarting the servers it keeps.
 			// A gone session re-syncs even when an earlier release with no reason already dropped its binding: a reload
@@ -456,20 +493,21 @@ export class McpService {
 	 * instead of outliving its session. It runs on the attach queue, never interleaved with an attach's own sync; the
 	 * caller awaits it only when no sync of any kind is pending, because a hung attach must not hold a quit. It counts as
 	 * a pending sync like an attach, so a release that empties the service defers its dispose until the re-sync settles
-	 * instead of disposing under it. A credential change passes `fallbackOwner`, the owner of the sync that created the
-	 * connection, and re-syncs the current config instead, so it re-keys that connection and stops nothing; with no live
-	 * session (a connection an unbound attach started), it syncs with `fallbackOwner`'s options.
+	 * instead of disposing under it. A credential change passes `rekey` and re-syncs the current config instead, so it
+	 * re-keys that connection and stops nothing; with no live session it syncs as `rekey.owner()`, read when the queued
+	 * sync runs, so a session released while it waited never acts here: the connection's declarer while one can act for
+	 * it (an unbound attach's), and with none it leaves the re-key to the next attach.
 	 */
-	async #resyncToLiveSessions(fallbackOwner?: McpConfigOwner): Promise<void> {
+	async #resyncToLiveSessions(rekey?: { readonly owner: () => McpConfigOwner | undefined }): Promise<void> {
 		const awaited = this.#pendingSyncs === 0;
 		const settled = this.#queueSync(async () => {
 			if (this.#disposed) return;
 			const latest = this.#liveBindings().at(-1);
-			// A credential re-sync (with `fallbackOwner`) re-keys the current config and stops nothing: a session released
+			// A credential re-sync (with `rekey`) re-keys the current config and stops nothing: a session released
 			// for a reload still declares its servers in it until its next attach, which keeps them running.
 			const config =
-				fallbackOwner === undefined && latest !== undefined ? this.#effectiveConfig(latest.config) : this.#config;
-			const owner = latest ?? fallbackOwner;
+				rekey === undefined && latest !== undefined ? this.#effectiveConfig(latest.config) : this.#config;
+			const owner = latest ?? rekey?.owner();
 			if (config === null || owner === undefined) return;
 			// Compared by entry, not key: a connection re-created under its old key retires the offers made against it too.
 			const before = new Set(this.#connections.values());
@@ -545,39 +583,15 @@ export class McpService {
 				}
 				continue;
 			}
-			const result = project
-				? await prepareProjectSkillServer(
-						name,
-						decl,
-						{
-							context: binding.context,
-							options: binding.options,
-							ui: this.#elicitationProviderFor(binding),
-							notice: (identity, names) => {
-								const message =
-									names.length === 0
-										? ""
-										: `Project MCP server ${name} (skill ${decl.skillName}) withheld ${names.length} environment name(s): ${names.join(", ")}.`;
-								binding.pi.events?.emit("security_notice", {
-									category: "mcp-env-withheld",
-									path: identity,
-									message,
-									remove: names.length === 0,
-								});
-								if (names.length === 0) {
-									policyWarnings.delete(identity);
-									return;
-								}
-								if (!this.#skillServerWarnings.has(message)) {
-									this.#skillServerWarnings.add(message);
-									policyWarnings.set(identity, message);
-									createMcpLogger("skills").warn(message);
-								}
-							},
+			const policy = project
+				? this.#skillPolicyOwner({ binding, name, skillName: decl.skillName, warnings: policyWarnings })
+				: undefined;
+			const result = policy
+				? await prepareProjectSkillServer(name, decl, policy.owner, existing).then(
+						(server) => {
+							policy.prepared(server);
+							return { server, warning: undefined };
 						},
-						existing,
-					).then(
-						(server) => ({ server, warning: undefined }),
 						// The skill file can gain a reference between the check above and the policy's re-read.
 						(error: unknown) => {
 							if (!(error instanceof ConfigReferenceError)) throw error;
@@ -753,9 +767,9 @@ export class McpService {
 		this.#lastDisposeReason = reason;
 		for (const binding of this.#bindings.values()) binding.lifetime.abort();
 		this.#bindings.clear();
-		this.#sessionContext = null;
+		this.#inventoryTarget = null;
 		this.#config = null;
-		this.#elicitationUiProvider = undefined;
+		this.setMcpElicitationUiProvider(undefined);
 		this.#mcpInstructions = "";
 		this.#mcpInstructionsBySession.clear();
 		await closePendingAuth(this.#pendingAuth);
@@ -907,7 +921,7 @@ export class McpService {
 			lastDisposeReason: this.#lastDisposeReason,
 			sessionStartCount: this.#sessionStartCount,
 			lastSessionStartReason: this.#lastSessionStartReason,
-			hasSessionContext: this.#sessionContext !== null,
+			hasSessionContext: this.#inventoryTarget !== null,
 			connectionCount: this.#connections.size,
 		};
 	}
@@ -990,7 +1004,6 @@ export class McpService {
 		for (const [name, server] of wanted) {
 			const generation = generations.get(name);
 			if (server.config === undefined || server.configHash === undefined || generation === undefined) continue;
-			const serverConfig = server.config;
 			const declarer = declarers.get(name) ?? owner;
 			const options = declarer.options;
 			const cache = caches.get(options.agentDir);
@@ -1009,101 +1022,132 @@ export class McpService {
 						})
 					: undefined;
 			if (this.#disposed) return;
-			const entry = createMcpSessionConnection({
-				registry: this.#registry,
-				share: this.#shareConnections,
-				worker:
-					declarer.pi?.sessionKind === "worker" && (server.source === "global" || server.source === "extension"),
-				owner: this,
-				key,
+			const connect = this.#startConnection({
 				name,
+				key,
+				source: server.source,
+				declared: server.config,
 				configHash: server.configHash,
 				generation,
-				declared: serverConfig,
 				credentialIdentity,
-				credentialsCurrent: () =>
-					mcpCredentialIdentity(serverConfig, name, options.agentDir, options.env) === credentialIdentity,
-				// Re-key from the current live state, never the config this sync saw: any attach, release or skill attach
-				// may have replaced `#config` since, and an OAuth token refresh still has to reach this connection.
-				onCredentialsChanged: async () => {
-					if (this.#disposed || this.#entryForName(name) !== entry) return;
-					await this.#resyncToLiveSessions(owner);
-				},
-				session: options,
-				admit:
-					server.source === "project" || server.source === "claude"
-						? () => admitProjectServer(name, declarer.context)
-						: undefined,
-				elicitationEnabled: declarer.context.mode !== "print" && declarer.context.mode !== "json",
-				cwd: declarer.context.cwd,
-				ui: this.#elicitationProviderFor(declarer),
-				artifacts: this.#outputArtifacts,
-				shouldReconnect: (current) =>
-					!this.#disposed &&
-					this.#entryForName(name) === current &&
-					this.#config?.servers[name]?.state === "enabled" &&
-					this.#config.servers[name]?.configHash === current.configHash,
+				cachedCatalog,
+				declarer,
+				bound: binding !== undefined,
+				startupConnects,
 			});
-			entry.cachedCatalog = cachedCatalog;
-			this.#connections.set(key, entry);
-			this.#connectionKeysByName.set(name, key);
-			this.#wireListChanged(entry);
-			// Every startup connect is bounded by the startup race and continues in
-			// the background past the deadline (eager/keep-alive always; a cold lazy
-			// server that has no cached catalog also races so a slow/wedged server
-			// never gates attachSession -> before_agent_start -> the first turn).
-			// A fresh cached lazy server connects only on demand. An aged matching
-			// catalog remains usable while its background refresh runs.
-			if (
-				shouldRaceMcpStartup(server.config.lifecycle) ||
-				cachedCatalog === undefined ||
-				cachedCatalogNeedsRefresh(cachedCatalog)
-			) {
-				connects.push(
-					raceMcpStartupConnect({
-						entry,
-						pi: binding?.pi,
-						registerDirectTools: async () => {
-							// The catalog is shared, so it lands in every live session, not only the one that
-							// started the connect (#2514). One session's failure must not starve the others:
-							// each registers on its own, and the failures are reported together afterwards.
-							const failures: unknown[] = [];
-							for (const live of this.#liveBindings()) {
-								try {
-									await this.#registerDirectTools(live);
-									// A raced attach ran its history replay before this catalog
-									// existed; replay now so restored tools still land on the
-									// first turn's payload (idempotent: already-active names skip).
-									await this.#rehydrateFromSessionHistory(live);
-								} catch (error) {
-									failures.push(error);
-								}
-							}
-							// The session instructions block was likewise captured at attach
-							// time, before this server connected; rebuild it so the first
-							// turn carries this server's instructions after a raced connect.
-							this.#refreshAllMcpInstructions();
-							if (failures.length > 0) {
-								throw new AggregateError(
-									failures,
-									`MCP ${name} catalog failed to register in ${failures.length} session(s)`,
-								);
-							}
-						},
-						serverConfig: server.config,
-						// A later attach does not supersede this catalog: it registers in every live session. Skip it only
-						// once the service is gone or this connection was replaced (#2524 review).
-						shouldRefreshTools: () => !this.#disposed && this.#entryForName(name) === entry,
-						deadlineMs: 0,
-						onDeferred: (settled) => {
-							this.#deferredAttach.track(settled);
-							startupConnects?.push(settled);
-						},
-					}),
-				);
-			}
+			if (connect !== undefined) connects.push(connect);
 		}
 		await Promise.all(connects);
+	}
+
+	/**
+	 * Open, register and wire one server's connection for `plan.declarer`, and start its startup connect when it races.
+	 * What the connection keeps (credential check, re-key, trust admission, form readiness, reconnect, the startup race)
+	 * closes over values and `#liveDeclarer`, never over the sync: a closure made in `#syncFromConfig` shares its context,
+	 * and with it every session that sync saw, for as long as the connection lives (senpi#9148).
+	 */
+	#startConnection(plan: McpConnectionPlan): Promise<void> | undefined {
+		const { name, declared, credentialIdentity, startupConnects } = plan;
+		const { agentDir, env } = plan.declarer.options;
+		const identity: McpDeclaredServer = {
+			name,
+			configHash: plan.configHash,
+			source: plan.source,
+			cwd: plan.declarer.context.cwd,
+			credentialIdentity,
+		};
+		const declarer = this.#liveDeclarer(plan.declarer, () => identity);
+		const entry = createMcpSessionConnection({
+			registry: this.#registry,
+			share: this.#shareConnections,
+			worker:
+				plan.declarer.pi?.sessionKind === "worker" && (plan.source === "global" || plan.source === "extension"),
+			owner: this,
+			key: plan.key,
+			name,
+			configHash: plan.configHash,
+			generation: plan.generation,
+			declared,
+			credentialIdentity,
+			credentialsCurrent: () => mcpCredentialIdentity(declared, name, agentDir, env) === credentialIdentity,
+			// Re-key from the current live state, never the config this sync saw: any attach, release or skill attach
+			// may have replaced `#config` since, and an OAuth token refresh still has to reach this connection.
+			onCredentialsChanged: async () => {
+				if (this.#disposed || this.#entryForName(name) !== entry) return;
+				await this.#resyncToLiveSessions({ owner: declarer });
+			},
+			session: plan.declarer.options,
+			admit:
+				plan.source === "project" || plan.source === "claude"
+					? () => admitProjectServer(name, declarer()?.context)
+					: undefined,
+			elicitationEnabled: plan.declarer.context.mode !== "print" && plan.declarer.context.mode !== "json",
+			cwd: identity.cwd,
+			ui: scopes.declarerFormsProvider(
+				plan.declarer.pi === undefined ? { ui: plan.declarer.context.ui } : { binding: plan.declarer },
+				() => this.getMcpElicitationUi(),
+			),
+			artifacts: this.#outputArtifacts,
+			shouldReconnect: (current) =>
+				!this.#disposed &&
+				this.#entryForName(name) === current &&
+				this.#config?.servers[name]?.state === "enabled" &&
+				this.#config.servers[name]?.configHash === current.configHash,
+		});
+		entry.cachedCatalog = plan.cachedCatalog;
+		this.#connections.set(plan.key, entry);
+		this.#connectionKeysByName.set(name, plan.key);
+		this.#wireListChanged(entry);
+		// Every startup connect is bounded by the startup race and continues in
+		// the background past the deadline (eager/keep-alive always; a cold lazy
+		// server that has no cached catalog also races so a slow/wedged server
+		// never gates attachSession -> before_agent_start -> the first turn).
+		// A fresh cached lazy server connects only on demand. An aged matching
+		// catalog remains usable while its background refresh runs.
+		const cached = plan.cachedCatalog;
+		if (!shouldRaceMcpStartup(declared.lifecycle) && cached !== undefined && !cachedCatalogNeedsRefresh(cached)) {
+			return undefined;
+		}
+		return raceMcpStartupConnect({
+			entry,
+			bound: plan.bound,
+			registerDirectTools: async () => {
+				// The catalog is shared, so it lands in every live session, not only the one that
+				// started the connect (#2514). One session's failure must not starve the others:
+				// each registers on its own, and the failures are reported together afterwards.
+				const failures: unknown[] = [];
+				for (const live of this.#liveBindings()) {
+					try {
+						await this.#registerDirectTools(live);
+						// A raced attach ran its history replay before this catalog
+						// existed; replay now so restored tools still land on the
+						// first turn's payload (idempotent: already-active names skip).
+						await this.#rehydrateFromSessionHistory(live);
+					} catch (error) {
+						failures.push(error);
+					}
+				}
+				// The session instructions block was likewise captured at attach
+				// time, before this server connected; rebuild it so the first
+				// turn carries this server's instructions after a raced connect.
+				this.#refreshAllMcpInstructions();
+				if (failures.length > 0) {
+					throw new AggregateError(
+						failures,
+						`MCP ${name} catalog failed to register in ${failures.length} session(s)`,
+					);
+				}
+			},
+			serverConfig: declared,
+			// A later attach does not supersede this catalog: it registers in every live session. Skip it only
+			// once the service is gone or this connection was replaced (#2524 review).
+			shouldRefreshTools: () => !this.#disposed && this.#entryForName(name) === entry,
+			deadlineMs: 0,
+			onDeferred: (settled) => {
+				this.#deferredAttach.track(settled);
+				startupConnects?.push(settled);
+			},
+		});
 	}
 
 	#wireListChanged(entry: McpConnectionEntry): void {
@@ -1126,9 +1170,9 @@ export class McpService {
 		});
 		const unsubscribeState = entry.connection.onStateChange((event) => {
 			for (const listener of this.#serverStateListeners) listener(event);
-			const ctx = this.#sessionContext;
-			if (ctx?.mode !== "rpc") return;
-			void this.refreshWireStatusSnapshot(ctx.sessionManager?.getSessionId?.()).catch((error: unknown) => {
+			const target = this.#inventoryTarget;
+			if (target?.mode !== "rpc") return;
+			void this.refreshWireStatusSnapshot(target.sessionId).catch((error: unknown) => {
 				entry.logger.error("Failed to refresh MCP control inventory", error);
 			});
 		});
@@ -1358,8 +1402,10 @@ export class McpService {
 		for (const sessionId of this.#mcpInstructionsBySession.keys()) refreshMcpInstructionsForSession(this, sessionId);
 	}
 
-	setMcpElicitationUiProvider(provider: (() => McpElicitationUi | undefined) | undefined): void {
+	/** `owner` (the session's `pi`) withdraws `provider` when that session is released: no retired ctx answers a form. */
+	setMcpElicitationUiProvider(provider: (() => McpElicitationUi | undefined) | undefined, owner?: object): void {
 		this.#elicitationUiProvider = provider;
+		this.#elicitationUiOwner = provider === undefined ? undefined : owner;
 	}
 
 	bindMcpMrtrPresentation(pi: object, ui: ExtensionUIContext, sessionManager?: object): void {
@@ -1391,28 +1437,80 @@ export class McpService {
 	getMcpElicitationUi(): McpElicitationUi | undefined {
 		return this.#elicitationUiProvider?.();
 	}
-	#elicitationProviderFor(owner: McpConfigOwner) {
-		// Connections outlive their first declarer's extension context. Capture its host-owned
-		// references while it is live; readiness must never read a released session's ctx.ui.
-		const binding = [...this.#bindings.values()].find((candidate) => candidate === owner);
-		const ui = owner.context.ui;
-		const privateBinding = () => {
-			// Keep observing presentation replacements on the binding, not just its initial grant.
-			const presentation = binding
-				? binding.presentation
-				: ui === undefined
-					? undefined
-					: getMcpMrtrPresentation(ui);
-			return presentation?.privateForms;
+	/**
+	 * The session a connection or project policy acts for, read on every use (senpi#9148): `declarer` while it is live,
+	 * then the newest live peer that `actsForDeclared` once `declared()` is known, else none, and the caller fails closed.
+	 * A binding is held only weakly, so what a connection keeps never holds a released session; an attach that bound none
+	 * is never released and stays its own declarer.
+	 */
+	#liveDeclarer(
+		declarer: McpConfigOwner,
+		declared: () => McpDeclaredServer | undefined,
+	): () => McpConfigOwner | undefined {
+		const unbound = declarer.pi === undefined ? declarer : undefined;
+		const binding = declarer.pi === undefined ? undefined : new WeakRef(declarer);
+		return () => {
+			if (unbound !== undefined) return unbound;
+			const original = binding?.deref();
+			if (original !== undefined && !original.lifetime.signal.aborted) return original;
+			const server = declared();
+			return server === undefined
+				? undefined
+				: this.#liveBindings().findLast((peer) => actsForDeclared(peer, server));
 		};
-		return Object.assign(() => this.getMcpElicitationUi(), {
-			enforced: () => privateBinding() !== undefined,
-			subscribe: (listener: () => void) => privateBinding()?.subscribe?.(listener) ?? (() => {}),
-			eligible: () => {
-				const binding = privateBinding();
-				return binding === undefined || binding.capture()?.ready() === true;
+	}
+
+	/**
+	 * The owner a project skill's policy acts for (senpi#9148). The policy outlives `skill.binding` on its server's
+	 * connection, so its trust reads, grant prompts and notices follow `#liveDeclarer`: that binding while it is live, then
+	 * a peer declaring the same policy (its config hash, known once prepared) from the same project with the same
+	 * credentials, else none, which refuses every start and request and asks for no grant.
+	 */
+	#skillPolicyOwner(skill: {
+		readonly binding: McpSessionBinding;
+		readonly name: string;
+		readonly skillName: string;
+		readonly warnings: Map<string, string>;
+	}): { readonly owner: ProjectSkillPolicyOwner; readonly prepared: (server: ResolvedMcpServer) => void } {
+		const { name, skillName, warnings } = skill;
+		const { cwd } = skill.binding.context;
+		const { agentDir, env } = skill.binding.options;
+		let declared: McpDeclaredServer | undefined;
+		const live = this.#liveDeclarer(skill.binding, () => declared);
+		return {
+			prepared: (server) => {
+				if (server.config === undefined || server.configHash === undefined) return;
+				const credentialIdentity = mcpCredentialIdentity(server.config, name, agentDir, env);
+				declared = { name, configHash: server.configHash, source: server.source, cwd, credentialIdentity };
 			},
-		});
+			owner: {
+				context: () => live()?.context,
+				cwd,
+				options: skill.binding.options,
+				ui: () => this.getMcpElicitationUi(),
+				notice: (identity, names) => {
+					const message =
+						names.length === 0
+							? ""
+							: `Project MCP server ${name} (skill ${skillName}) withheld ${names.length} environment name(s): ${names.join(", ")}.`;
+					live()?.pi?.events?.emit("security_notice", {
+						category: "mcp-env-withheld",
+						path: identity,
+						message,
+						remove: names.length === 0,
+					});
+					if (names.length === 0) {
+						warnings.delete(identity);
+						return;
+					}
+					if (!this.#skillServerWarnings.has(message)) {
+						this.#skillServerWarnings.add(message);
+						warnings.set(identity, message);
+						createMcpLogger("skills").warn(message);
+					}
+				},
+			},
+		};
 	}
 
 	beginInteractiveAuth(serverName: string): boolean {
@@ -1498,6 +1596,20 @@ function resolvesSameCredentials(owner: McpConfigOwner, entry: McpConnectionEntr
 function declares(config: ResolvedMcpConfig, name: string, configHash: string | undefined): boolean {
 	const server = config.servers[name];
 	return server !== undefined && server.configHash === configHash;
+}
+
+/**
+ * Whether `peer` may act for a connection once the session that declared it is released (senpi#9148): it declares the
+ * same server (by config hash, which carries a project skill's policy and provenance) from the same source and project,
+ * and its own agent dir and env resolve the credentials the connection holds. Any other peer acts for nothing: no trust
+ * read, grant prompt or re-key moves to another identity.
+ */
+function actsForDeclared(peer: McpSessionBinding, declared: McpDeclaredServer): boolean {
+	const server = peer.config.servers[declared.name];
+	if (server?.config === undefined || server.configHash !== declared.configHash) return false;
+	if (server.source !== declared.source || peer.context.cwd !== declared.cwd) return false;
+	const { agentDir, env } = peer.options;
+	return mcpCredentialIdentity(server.config, declared.name, agentDir, env) === declared.credentialIdentity;
 }
 
 function wireAuthStatus(

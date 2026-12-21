@@ -12,6 +12,60 @@
 
 ### Removed
 
+## [2026.12.21-5] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled `bun` skill says where a result is platform-specific: on Windows `proc.kill()` ends a child without running its SIGTERM handler, and `bun compile --trim` removes little there ([#9301](https://github.com/code-yeongyu/senpi/pull/9301))
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-4] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled `bun` skill covers Bun 1.5 (`bun compile`, `bun lint`, Vitest files under `bun test`, `Bun.diff`, zip archives, `bun build --dts`, the production defaults of `Bun.serve()` and `bun build`), drops traps that no longer reproduce, and is 10% smaller to read ([#9294](https://github.com/code-yeongyu/senpi/pull/9294))
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-3] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-2] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Eval kernels use the validated bundled Windows shell on Windows while preserving existing shell precedence ([#9104](https://github.com/code-yeongyu/senpi/pull/9104))
+
+### Fixed
+
+### Removed
+
 ## [2026.12.21] - 2026-12-21
 
 ### Breaking Changes

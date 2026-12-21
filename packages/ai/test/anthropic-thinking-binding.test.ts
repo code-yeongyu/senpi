@@ -12,6 +12,10 @@ import type { AssistantMessage, Context, Message, Model } from "../src/types.ts"
 const RECORDED_400 = readFileSync(join(import.meta.dirname, "fixtures/anthropic-thinking-binding-400.json"), "utf8");
 const BINDING_BETA = "thinking-binding-controls-2026-08-01";
 const FOREIGN = "sig-foreign";
+const CONTROL_REFUSED = JSON.stringify({
+	type: "error",
+	error: { type: "invalid_request_error", message: "thinking.block_binding: Extra inputs are not permitted" },
+});
 
 interface SentBody {
 	model: string;
@@ -185,17 +189,59 @@ describe("a replayed thinking block bound to a different conversation (senpi#558
 
 	it("rebuilds once without the binding when the transport refuses the control", async () => {
 		const model = gatewayClaude();
-		const refused = JSON.stringify({
-			type: "error",
-			error: { type: "invalid_request_error", message: "thinking.block_binding: Extra inputs are not permitted" },
-		});
 		const { result, sent } = await run(model, { messages: poisonedHistory(model) }, (request) =>
-			request.body.thinking?.block_binding ? rejection(refused) : sse("sig-fresh"),
+			request.body.thinking?.block_binding ? rejection(CONTROL_REFUSED) : sse("sig-fresh"),
 		);
 
 		expect(result.stopReason, result.errorMessage).toBe("stop");
 		expect(sent).toHaveLength(2);
 		expect(sent[1]?.body.thinking?.block_binding).toBeUndefined();
+	});
+
+	it("recovers a changed system prefix after the gateway refuses binding controls", async () => {
+		const model = { ...gatewayClaude(), id: "claude-mythos-5-2", compat: { forceAdaptiveThinking: true } };
+		const context = { systemPrompt: "Updated instructions", messages: poisonedHistory(model) };
+		const respond: Responder = (request, index) =>
+			request.body.thinking?.block_binding ? rejection(CONTROL_REFUSED) : anthropicApi(request, index);
+		const options = { sessionId: "gateway-resume" };
+		const { result, sent } = await run(model, context, respond, options);
+
+		expect(result.stopReason, result.errorMessage).toBe("stop");
+		expect(sent.map(({ raw }) => raw.includes(FOREIGN))).toEqual([true, true, false]);
+		expect(sent.map(({ betas }) => betas.includes(BINDING_BETA))).toEqual([true, false, false]);
+		expect(assistantBlocks(sent[2]?.body)).toEqual(["tool_use"]);
+		expect(sent[2]?.raw).toContain("file body");
+		expect(sent[2]?.raw).toContain("Updated instructions");
+		expect(context.messages).toEqual(poisonedHistory(model));
+		const next = await run(model, context, respond, options);
+		expect(next.result.stopReason).toBe("stop");
+		expect(next.sent).toHaveLength(1);
+		expect(next.sent[0]?.raw).not.toContain(FOREIGN);
+	});
+
+	it("keeps managed effort when the rebuilt request then encounters a refused binding control", async () => {
+		const model = { ...gatewayClaude(), compat: { supportsMidConvoEffort: true, forceAdaptiveThinking: true } };
+		const { sent, result } = await run(model, { messages: poisonedHistory(model) }, (request) => {
+			if (request.raw.includes(FOREIGN)) return rejection();
+			return request.body.thinking?.block_binding ? rejection(CONTROL_REFUSED) : sse("sig-fresh");
+		});
+
+		expect(result.stopReason, result.errorMessage).toBe("stop");
+		expect(sent.map(({ raw }) => raw.includes(FOREIGN))).toEqual([true, false, false]);
+		expect(sent.map(({ betas }) => betas.includes(BINDING_BETA))).toEqual([true, true, false]);
+		expect(sent[2]?.body.thinking?.type).toBe("adaptive");
+		expect(sent[2]?.body.messages).toEqual(sent[1]?.body.messages);
+		expect(sent[2]?.betas).toEqual(sent[1]?.betas.filter((beta) => beta !== BINDING_BETA));
+	});
+
+	it("stops when a gateway repeats the mismatch after both repairs", async () => {
+		const model = gatewayClaude();
+		const { sent, result } = await run(model, { messages: poisonedHistory(model) }, (request) =>
+			request.body.thinking?.block_binding ? rejection(CONTROL_REFUSED) : rejection(),
+		);
+		expect(sent).toHaveLength(3);
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toContain("Start a new session");
 	});
 
 	it("on exactly this 400 retries once on the same model without replayed thinking, with a diagnostic and a log line", async () => {

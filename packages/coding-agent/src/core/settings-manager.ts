@@ -2556,6 +2556,12 @@ export class SettingsManager {
 		return this.settings.tips ?? true;
 	}
 
+	setTipsEnabled(enabled: boolean): void {
+		this.globalSettings.tips = enabled;
+		this.markModified("tips");
+		this.save();
+	}
+
 	getReducedMotion(): boolean {
 		return this.settings.reducedMotion ?? false;
 	}

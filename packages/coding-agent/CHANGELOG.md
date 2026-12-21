@@ -12,6 +12,66 @@
 
 ### Removed
 
+## [2026.12.21-5] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-4] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Claude sessions can continue after a system prompt change even when the gateway refuses thinking binding controls ([#9299](https://github.com/code-yeongyu/senpi/pull/9299))
+
+### Removed
+
+## [2026.12.21-3] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+- Use **Show tips** in `/settings` to hide or restore startup and working tips without editing `settings.json`.
+
+### Changed
+
+### Fixed
+
+- Switching conversations and reloading extensions now release references to previous sessions held by terminal controls, shared MCP connections and handoff hints. ([#9235](https://github.com/code-yeongyu/senpi/pull/9235))
+
+### Removed
+
+## [2026.12.21-2] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+- Eval kernels can use the validated bundled Windows shell through the shared coding-agent shell resolver ([#9104](https://github.com/code-yeongyu/senpi/pull/9104))
+
+### Changed
+
+### Fixed
+
+- Preserve emission order for pending user, assistant, tool-result and custom message ends across ticketed delivery and session recovery ([#9257](https://github.com/code-yeongyu/senpi/issues/9257)).
+- A long-running multi-session process no longer keeps the Claude subscription continuity state of every session that ended. ([#9269](https://github.com/code-yeongyu/senpi/pull/9269))
+- Windows bundled shell resolution now builds cleanly while preserving deterministic fallback behavior ([#9271](https://github.com/code-yeongyu/senpi/pull/9271)).
+
+### Removed
+
 ## [2026.12.21] - 2026-12-21
 
 ### Breaking Changes

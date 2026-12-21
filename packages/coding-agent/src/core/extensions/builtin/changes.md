@@ -1,3 +1,21 @@
+## 2026-12-20 - Ignore handoff events after shutdown (senpi#9235)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/handoff-hint/index.ts`: Prevent late events from restarting a retired hint timer.
+
+### Why
+
+- A pending event could rearm the timer after cleanup.
+
+### Why an extension could not handle it
+
+- The built-in hint owns the timer and its callbacks.
+
+### Expected merge conflict zones
+
+- Handoff hint shutdown and reload.
+
 ## 2026-12-20 - Complete goal-wake registration (senpi#9225)
 
 ### What changed
