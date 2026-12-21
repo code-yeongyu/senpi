@@ -59,7 +59,7 @@ async function runtime(
 			...fakeSessionBase(options),
 			// Projected into the `open_session` wire state, which shares one builder with get_state.
 			isFastModeActive: () => false,
-			agent: { state: {} },
+			agent: { state: { messages: [] } },
 			getContextUsage: () => undefined,
 			favoriteModels: [],
 			scopedModels: [],
