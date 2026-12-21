@@ -645,6 +645,9 @@
         "benchmark/session/loaded-footprint.ts",
         "scripts/generate-telemetry-docs.ts",
         "scripts/pack-conformance-archive.ts",
+        "src/harness/compaction/chunks/chunk-core.js",
+        "src/harness/compaction/chunks/chunk-log.js",
+        "src/harness/compaction/chunks/chunk-schema.js",
       ],
       "includeEntryExports": true,
       "ignoreDependencies": [
