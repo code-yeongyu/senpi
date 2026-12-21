@@ -1,3 +1,21 @@
+## 2026-12-21 - Share single estimateTokens implementation with ResidentStringMetrics resolver (senpi#9312)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/compaction.ts`: accept an optional `StringMetricsResolver` in `estimateTokens()`, `estimateContextTokens()`, and `estimateProjectedContextTokens()` backed by shared `weightedChars()` so spilled messages use the single canonical token estimator across all roles without disk re-hydration.
+
+### Why
+
+- Keeping token estimation in one canonical implementation avoids drift between spilled and rehydrated context usage accounting across message roles.
+
+### Why an extension could not handle it
+
+- Token estimation in `compaction.ts` is invoked directly by core compaction and context usage accounting.
+
+### Expected merge conflict zones
+
+- LOW: `estimateTokens()`, `estimateContextTokens()`, `estimateProjectedContextTokens()`.
+
 ## 2026-12-20 - Remove plain history in one pass (senpi#9089)
 
 ### What changed

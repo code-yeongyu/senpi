@@ -12528,6 +12528,10 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/senpi-codemode/src/tool/eval-language-inference.ts#BASIS_LABELS": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/senpi-codemode/src/tool/eval-language-inference.ts#PYTHON_IMPORT_ITEM": {
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
@@ -12539,10 +12543,6 @@
     "packages/senpi-codemode/src/tool/eval-language-inference.ts#SIGNALS": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
-    },
-    "packages/senpi-codemode/src/tool/eval-language-inference.ts#filledArguments": {
-      "class": "per-copy-safe",
-      "reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
     },
     "packages/senpi-codemode/src/tool/eval-request.ts#NON_INTERACTIVE_MODES": {
       "class": "constant",

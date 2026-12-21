@@ -1,3 +1,21 @@
+## 2026-12-21 - Bound rendered image lines in a shared BoundedCache and release on dispose (senpi#9313)
+
+### What changed
+
+- `packages/tui/src/components/image.ts`: move per-instance `cachedLines` into a shared `BoundedCache` (`image.rendered-lines`, 8 MiB / 16 entries) charged to `boundedCacheTotals()` and add `dispose()` to release cached lines and `base64Data`.
+
+### Why
+
+- Multi-day TUI sessions with frequent screenshot tool results retained unbounded Kitty/iTerm2 encoded escape sequences per `Image` instance.
+
+### Why an extension could not handle it
+
+- `Image` is a core `@earendil-works/pi-tui` rendering component.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/components/image.ts`.
+
 ## 2026-12-20 - Keep Kitty images in history when a panel covers their visible tail (senpi#9211)
 
 ### What changed
