@@ -14,6 +14,8 @@ const RUN_FIELDS: readonly EvalRunField[] = ["language", "code", "summary"];
  * one teaching error per missing field, before the generic anyOf validation whose per-branch dump a model cannot act
  * on. Every other call goes through the generic validation and coercion unchanged: a failure there rethrows the generic
  * path's own error, so its message (and the `Received arguments` block) is byte-for-byte what an unregistered schema gets.
+ * A run call is repaired first (an empty cell_id dropped, an unambiguous language filled); a repair stands only for a
+ * call that validates.
  */
 export function registerEvalArgumentValidator(schema: TSchema, languages: readonly EvalLanguage[]): void {
 	// The same schema under another identity, so the generic path validates it instead of calling back here.
@@ -25,6 +27,7 @@ export function registerEvalArgumentValidator(schema: TSchema, languages: readon
 		);
 	const validate: EvalArgumentValidator = (value) => {
 		const callerArguments = structuredClone(value);
+		const droppedCellId = dropEmptyRunCellId(value);
 		const inferred = fillInferredLanguage(value, languages);
 		const missing = missingRunFieldErrors(value, languages);
 		if (missing.length > 0) {
@@ -36,8 +39,8 @@ export function registerEvalArgumentValidator(schema: TSchema, languages: readon
 			// Throws the generic validation error unchanged when the call is invalid for any other reason.
 			coerced = genericValidate(value);
 		} catch (error) {
-			// A filled language stands only for a call that validates; otherwise report what the caller sent.
-			if (inferred !== undefined) genericValidate(callerArguments);
+			// A repair stands only for a call that validates; otherwise report what the caller sent.
+			if (droppedCellId || inferred !== undefined) genericValidate(callerArguments);
 			throw error;
 		}
 		// A registered validator's input is what the caller returns, so the generic coercion lands in place.
@@ -60,7 +63,7 @@ export function registerEvalArgumentValidator(schema: TSchema, languages: readon
  * inference marker the caller sent so only this fill can set it. An explicit language is never changed.
  */
 function fillInferredLanguage(value: unknown, languages: readonly EvalLanguage[]): string | undefined {
-	if (!isRecord(value) || (value.action !== undefined && value.action !== "run")) return undefined;
+	if (!isRunCall(value)) return undefined;
 	delete value[EVAL_LANGUAGE_INFERRED_KEY];
 	if (!isMissing("language", value.language)) return undefined;
 	const inference = inferEvalLanguage(value.code, languages);
@@ -69,8 +72,18 @@ function fillInferredLanguage(value: unknown, languages: readonly EvalLanguage[]
 	return inference.basis;
 }
 
+/**
+ * Drops an empty cell_id from a run call (senpi#9330). cell_id addresses a cell for peek and stop and a run never reads
+ * it, so an empty one says nothing about the run; peek and stop keep theirs and still fail on it.
+ */
+function dropEmptyRunCellId(value: unknown): boolean {
+	if (!isRunCall(value) || value.cell_id !== "") return false;
+	delete value.cell_id;
+	return true;
+}
+
 function missingRunFieldErrors(value: unknown, languages: readonly EvalLanguage[]): EvalArgumentError[] {
-	if (!isRecord(value) || (value.action !== undefined && value.action !== "run")) return [];
+	if (!isRunCall(value)) return [];
 	return RUN_FIELDS.filter((field) => isMissing(field, value[field])).map((field) => ({
 		instancePath: "",
 		keyword: "required",
@@ -82,6 +95,11 @@ function missingRunFieldErrors(value: unknown, languages: readonly EvalLanguage[
 function isMissing(field: EvalRunField, value: unknown): boolean {
 	if (value === undefined || value === null) return true;
 	return field === "summary" && typeof value === "string" && normalizeEvalSummary(value) === undefined;
+}
+
+/** A run call: an arguments object whose action is omitted or "run". */
+function isRunCall(value: unknown): value is Record<string, unknown> {
+	return isRecord(value) && (value.action === undefined || value.action === "run");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
