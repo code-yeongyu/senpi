@@ -1,3 +1,112 @@
+## 2026-12-21 - Compose Anthropic replay repairs (senpi#9298)
+
+### What changed
+
+- `packages/ai/src/api/anthropic-messages.ts` checks every pre-stream rebuild for a new repair. A refused binding control is removed together with its beta while managed effort stays active.
+
+### Why
+
+- A gateway can reject binding controls first and a replayed thinking block second. Direct retries let the second 400 escape and strand the session.
+
+### Why an extension could not handle it
+
+- The provider owns the outgoing request, session replay decisions and pre-stream transport errors.
+
+### Expected merge conflict zones
+
+- MEDIUM: Anthropic request creation, managed effort and beta selection.
+
+## 2026-12-21 - Bound Responses function-call prefix parsing (senpi#9147)
+
+### What changed
+
+- `packages/ai/src/api/openai-responses-shared.ts`: retain a per-call incremental parser for the common plain-string argument shape instead of reparsing the complete prefix on every delta, with fallback to the existing parser for unsupported syntax.
+
+### Why
+
+- Long streamed tool arguments performed quadratic parse work, increasing visible turn latency and producer CPU.
+
+### Why an extension could not handle it
+
+- Responses delta decoding occurs inside the shared provider adapter before extension consumers receive tool-call events.
+
+### Expected merge conflict zones
+
+- LOW: function-call slot creation and argument-delta handling.
+
+## 2026-12-21 - Keep healthy ChatGPT WebSocket traffic alive (senpi#9277)
+
+### What changed
+
+- `packages/ai/src/api/openai-codex-responses.ts` and `packages/ai/src/api/websocket-liveness.ts`: report WebSocket ping/pong frames as provider transport activity.
+
+### Why
+
+- Long GPT-6.x reasoning turns can otherwise be cancelled by the 60-second transport-silence watchdog while the connection remains healthy.
+
+### Why an extension could not handle it
+
+- The provider transport owns the WebSocket liveness events and watchdog state before extension hooks run.
+
+### Expected merge conflict zones
+
+- LOW: ChatGPT Responses WebSocket liveness handling and transport activity callbacks.
+
+## 2026-12-18 - openai-completions drops sampling for models that reject it (senpi#2928)
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts`: `buildParams` sets `temperature` only when `compat.supportsSamplingParams`, and removes `temperature`, `top_p` and `top_k` after the `samplingParams` merge when it is false.
+
+### Why
+
+- A named or passthrough sampling parameter reached Claude models that answer it with a 400.
+
+### Why an extension could not handle it
+
+- The adapter decides which fields to send when it builds the request.
+
+### Expected merge conflict zones
+
+- LOW: the temperature branch and the tail of `buildParams`.
+
+## 2026-12-13 - Respect request and model settings for empty tools (senpi#8462)
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts` omits an empty tools array when either the request or the model asks for omission. Nonempty tool lists still pass through.
+
+### Why
+
+- Some endpoints reject empty tools after a tool call. Compaction also needs to suppress the field on models that normally keep it.
+
+### Why an extension could not handle it
+
+- The adapter decides which fields to send when it builds the request.
+
+### Expected merge conflict zones
+
+- The tool-history fallback in `buildParams`.
+
+## 2026-12-17 - Normalize canonical tool-result image data URLs before provider serialization (senpi#1260)
+
+### What changed
+
+- `packages/ai/src/api/transform-messages.ts`: `transformMessages()` strips an already-present canonical `data:<mimeType>;base64,` prefix from tool-result image blocks before provider serialization, keeping `ImageContent.data` raw. Raw base64 and arbitrary or mismatched payloads pass through unchanged.
+- `packages/ai/test/issue-1260-tool-result-image-data-url.test.ts` (new): deterministic coverage through `convertResponsesMessages()` pins exactly one wire `image_url` prefix for raw base64 and already-prefixed canonical tool-result images.
+
+### Why
+
+- senpi#1260: tool results can carry an already-prefixed data URL even though `ImageContent.data` is defined as raw base64. The Responses adapters prepend their own prefix, producing an invalid double-prefixed `image_url` that Codex rejects. Normalizing the shared boundary fixes every provider serializer at once.
+
+### Why an extension could not handle it
+
+- The malformed payload is inside the transcript messages that the provider adapters normalize themselves; an extension would have to rewrite conversation history before every provider call and still could not cover sessions already persisted with prefixed data.
+
+### Expected merge conflict zones
+
+- LOW: `transform-messages.ts`, the new `normalizeToolResultImageData()` helper and its single call in `transformMessages()` before `downgradeUnsupportedImages()`.
+
 ## 2026-12-17 - Realtime audio (#8842)
 ### What changed
 - `packages/ai/src/api/openai-realtime.ts` negotiates an audio session and streams frames, transcripts and handoffs.

@@ -8,7 +8,13 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import { ALL_EQ_CASES, PROMPT_EQ_SOURCES, selectPromptEqCases } from "./ci-prompt-eq-scope.mjs";
+import {
+	ALL_EQ_CASES,
+	PROMPT_EQ_SKILL_FILES,
+	PROMPT_EQ_SOURCES,
+	selectPromptEqCases,
+	touchesCodingAgent,
+} from "./ci-prompt-eq-scope.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const script = fileURLToPath(new URL("./ci-prompt-eq-scope.mjs", import.meta.url));
@@ -68,7 +74,20 @@ function goldenToolNames() {
 	return names;
 }
 
-function select(stdin) {
+/** Every skill name a recorded system prompt lists under <available_skills>, across all goldens. */
+function goldenSkillNames() {
+	const names = new Set();
+	for (const platform of ["linux-x64", "darwin-arm64"]) {
+		const dir = join(eqDir, "golden", platform);
+		for (const file of readdirSync(dir).filter((name) => name.endsWith(".json"))) {
+			const recorded = readFileSync(join(dir, file), "utf8");
+			for (const [, name] of recorded.matchAll(/<skill>\\n\s*<name>([^<]+)<\/name>/g)) names.add(name);
+		}
+	}
+	return names;
+}
+
+function selectOutputs(stdin) {
 	const dir = mkdtempSync(join(tmpdir(), "ci-prompt-eq-scope-"));
 	try {
 		const output = join(dir, "output");
@@ -84,6 +103,8 @@ function select(stdin) {
 		rmSync(dir, { recursive: true, force: true });
 	}
 }
+
+const select = (stdin) => selectOutputs(stdin).split("\n").filter((line) => line.startsWith("cases=")).map((line) => `${line}\n`).join("");
 
 describe("prompt EQ case selection (senpi#8311)", () => {
 	it("selects E27 for 12756ec45b's diff", () => {
@@ -119,6 +140,24 @@ describe("prompt EQ case selection (senpi#8311)", () => {
 		}
 	});
 
+	// senpi#9283: #9286 reworded the bun skill's description and merged with no EQ run; main failed 24 of 26 cases.
+	it("runs every case for a bundled skill's SKILL.md, which every system prompt lists by name and description", () => {
+		for (const path of PROMPT_EQ_SKILL_FILES) {
+			assert.equal(selectPromptEqCases([path]), ALL_EQ_CASES, path);
+		}
+		assert.equal(select("packages/senpi-codemode/src/skill/bun/SKILL.md\n"), "cases=*\n");
+		assert.equal(selectPromptEqCases(["packages/senpi-codemode/src/skill/bun/references/test.md"]), "");
+	});
+
+	it("maps every skill a golden's system prompt lists to its SKILL.md", () => {
+		const mapped = new Set(
+			PROMPT_EQ_SKILL_FILES.map((path) => /^name: (.+)$/m.exec(readFileSync(join(repoRoot, path), "utf8"))?.[1]),
+		);
+		const names = goldenSkillNames();
+		assert.ok(names.has("bun"));
+		for (const name of names) assert.ok(mapped.has(name), `golden skill ${name} has no mapped SKILL.md`);
+	});
+
 	it("selects nothing for paths that feed no prompt text", () => {
 		for (const path of [
 			".github/workflows/ci.yml",
@@ -145,6 +184,41 @@ describe("prompt EQ case selection (senpi#8311)", () => {
 	});
 });
 
+// senpi#9070: a get_protocol_info capability landed with its list test unchanged, because the shards never ran on the
+// pull request.
+describe("coding-agent shard selection (senpi#9070)", () => {
+	it("selects the shards for any path under packages/coding-agent, source, test or doc", () => {
+		for (const path of [
+			"packages/coding-agent/src/core/retry-fallback/session-reasons.ts",
+			"packages/coding-agent/test/suite/rpc-multi-session-protocol-info.test.ts",
+			"packages/coding-agent/docs/rpc.md",
+		]) {
+			assert.equal(touchesCodingAgent([path]), true, path);
+			assert.equal(selectOutputs(`${path}\n`), "cases=\ncoding_agent=true\nfull_ci=false\n", path);
+		}
+	});
+
+	it("leaves the shards to the main run for a pull request outside packages/coding-agent", () => {
+		assert.equal(touchesCodingAgent(["packages/ai/src/index.ts", "packages/coding-agent-extras/a.ts", "scripts/x.mjs"]), false);
+		assert.equal(selectOutputs("packages/ai/src/index.ts\n"), "cases=\ncoding_agent=false\nfull_ci=false\n");
+		assert.equal(selectOutputs(""), "cases=\ncoding_agent=false\nfull_ci=false\n");
+	});
+
+	it("requires the full matrix for workflow or scope changes, including mixed and unusual paths", () => {
+		for (const path of [".github/workflows/ci.yml", ".github/workflows/sub/한글\nfile", "scripts/ci-platform-scope.mjs", "scripts/ci-new-scope.mjs"]) {
+			assert.equal(selectOutputs(`packages/coding-agent/docs/rpc.md\0${path}\0`), "cases=\ncoding_agent=true\nfull_ci=true\n");
+		}
+		assert.match(selectOutputs(".github/workflows-old/a.yml\nscripts/ci-new-scope.test.mjs\n"), /full_ci=false\n$/);
+		assert.equal(jobs["prompt-eq-scope"].outputs.full_ci, "${{ steps.select.outputs.full_ci }}");
+	});
+
+	it("runs the shard build on such a pull request and makes the fan-in refuse skipped shards", () => {
+		assert.equal(jobs["prompt-eq-scope"].outputs.coding_agent, "${{ steps.select.outputs.coding_agent }}");
+		const verify = jobs["check-and-test"].steps.find((step) => step.run?.includes("ci-platform-scope.mjs verify"));
+		assert.match(verify.run, /--coding-agent "\$\{\{ needs\.prompt-eq-scope\.outputs\.coding_agent \}\}"/);
+	});
+});
+
 describe("ci.yml wiring of the prompt EQ cases", () => {
 	it("selects from the pull request merge commit's diff, outside the platform scope", () => {
 		const scope = jobs["prompt-eq-scope"];
@@ -152,7 +226,7 @@ describe("ci.yml wiring of the prompt EQ cases", () => {
 		const checkout = scope.steps.find((step) => String(step.uses).startsWith("actions/checkout@"));
 		assert.equal(checkout.with["fetch-depth"], 2);
 		const step = scope.steps.find((candidate) => candidate.id === "select");
-		assert.match(step.run, /git diff --no-renames --name-only HEAD\^1 HEAD \| node scripts\/ci-prompt-eq-scope\.mjs select/);
+		assert.match(step.run, /git diff --no-renames --name-only -z HEAD\^1 HEAD \| node scripts\/ci-prompt-eq-scope\.mjs select/);
 	});
 
 	it("runs the selected cases on a pull request and every case on a heavy run", () => {

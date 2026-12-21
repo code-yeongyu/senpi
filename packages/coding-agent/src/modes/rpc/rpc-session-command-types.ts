@@ -8,6 +8,7 @@ import type { BashResult } from "../../core/bash-executor.ts";
 
 import type { ClientMessageIdentity } from "../../core/client-message-identity.ts";
 
+import type { RunHoldOwner } from "../../core/run-holds.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import type { ThreadSettledBy } from "../../core/session-settled.ts";
 import type { ToolBarrierSpec } from "../../core/tool-barrier.ts";
@@ -150,14 +151,9 @@ export type RpcSessionCommand =
 			origin?: "human";
 	  }
 	| { id?: string; type: "withdraw_held_input"; inputId: string }
-	/** Task-parent connections only: pause or resume this child for its parent's run (senpi#3811). */
-	| {
-			id?: string;
-			type: "pause_for_run";
-			parentSessionId: string;
-			parentPauseSeq: number;
-			runRef: { kind: "dag" | "task" | "workpool" | "team"; id: string };
-	  }
+	/** Task-parent connections only: pause, cancel or resume this child for its parent's run. */
+	| ({ id?: string; type: "pause_for_run" } & RunHoldOwner)
+	| ({ id?: string; type: "cancel_for_run" } & RunHoldOwner)
 	| {
 			id?: string;
 			type: "resume_for_run";

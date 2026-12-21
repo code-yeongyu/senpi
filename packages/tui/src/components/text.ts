@@ -1,6 +1,14 @@
 import { type Component, nextRenderRevision } from "../tui.ts";
-import { setLineSource } from "../selection-source.ts";
-import { applyBackgroundToLine, flattenLines, splitLinesWithAnsi, visibleWidth, wrapTextWithAnsi } from "../utils.ts";
+import { deferSourceMapping, type SourceDocument } from "../selection-source.ts";
+import { emptyRanges, linearRanges, type SourceRanges } from "../source-ranges.ts";
+import {
+	applyBackgroundToLine,
+	flattenLines,
+	splitLinesWithAnsi,
+	stripTerminalSequences,
+	visibleWidth,
+	wrapTextWithAnsi,
+} from "../utils.ts";
 
 /**
  * The last wrap, so a text that changed only from its last line on wraps just those lines again: `wrapTextWithAnsi`
@@ -28,11 +36,46 @@ function expandTabs(text: string): string {
 	return text.replace(/\t/g, "   ");
 }
 
+/** Keep only the inputs to a wrap with offsets, not another copy of the rendered text. */
+function trackTextSource(
+	lines: string[],
+	identity: symbol,
+	text: string,
+	width: number,
+	{ paddingX, paddingY }: { paddingX: number; paddingY: number },
+): void {
+	deferSourceMapping(lines, () => {
+		const document: SourceDocument = {
+			identity,
+			get text() {
+				return stripTerminalSequences(expandTabs(text));
+			},
+			enclosures: [],
+			plainRanges() {
+				const ranges: SourceRanges[] = [];
+				wrapTextWithAnsi(expandTabs(text), width, (start, end) => ranges.push(linearRanges(start, end - start)));
+				return ranges;
+			},
+		};
+		return lines.map((_, row) =>
+			row < paddingY || row >= lines.length - paddingY
+				? null
+				: {
+						document,
+						ranges: emptyRanges,
+						sourceRow: row - paddingY,
+						columnOffset: paddingX,
+					},
+		);
+	});
+}
+
 /**
  * Text component - displays multi-line text with word wrapping
  */
 export class Text implements Component {
 	private text: string;
+	private readonly selectionIdentity = Symbol();
 	private paddingX: number; // Left/right padding
 	private paddingY: number; // Top/bottom padding
 	private customBgFn?: (text: string) => string;
@@ -135,10 +178,10 @@ export class Text implements Component {
 		}
 
 		const result = [...emptyLines, ...contentLines, ...emptyLines];
-		for (let row = 0; row < emptyLines.length; row++) {
-			setLineSource(result, row, null);
-			setLineSource(result, result.length - row - 1, null);
-		}
+		trackTextSource(result, this.selectionIdentity, this.text, contentWidth, {
+			paddingX,
+			paddingY: emptyLines.length,
+		});
 		flattenLines(result);
 
 		// Update cache

@@ -1,3 +1,153 @@
+## 2026-12-20 - Expose resource lifetimes to eval bindings
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/eval-bindings.ts` adds optional lifecycle signals to the host-issued scope. The dispatch signal still governs one call.
+
+### Why
+
+- Bindings need to distinguish work owned by a cell from handles shared across calls and cells in the same turn.
+
+### Why an extension could not handle it
+
+- Extensions consume the public dispatch scope and cannot define the host's lifetime contract.
+
+### Expected merge conflict zones
+
+- LOW: `EvalBindingScope` in `packages/coding-agent/src/core/extensions/eval-bindings.ts`.
+
+## 2026-12-20 - Session-local eval binding registry
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` declares registration, metadata lookup and scoped dispatch. `packages/coding-agent/src/core/extensions/eval-bindings.ts` validates names and tracks owners, sharing the reserved helper check in `packages/coding-agent/src/core/extensions/kernel-prelude.ts`.
+- `packages/coding-agent/src/core/extensions/loader.ts` stages bindings until factory success and cancels dispatch on invalidation. `packages/coding-agent/src/core/extensions/runner.ts` selects the final owners.
+
+### Why
+
+- A standalone kernel global needs neither an executable tool nor a searchable schema. A failed or filtered extension must not publish a callback.
+
+### Why an extension could not handle it
+
+- Only the loader and runner know the committed factory set, session identity and retirement boundary shared by extensions.
+
+### Expected merge conflict zones
+
+- MEDIUM: tool registration in `types.ts` and `loader.ts`, runtime invalidation and the runner constructor. LOW: the reserved helper predicate in `kernel-prelude.ts` and the new registry.
+
+## 2026-12-18 - Drop retired-runner stale-context handler reports (senpi#3149)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `reportHandlerFailure` drops a `StaleExtensionContextError` thrown while the runner is retired, and every handler-dispatch catch block reports through it.
+- `packages/coding-agent/src/core/extensions/context-dispatch.ts`: context-hook catch blocks report through a `reportHandlerFailure` callback that carries the thrown value.
+
+### Why
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: non-boundary handlers on a retired runner logged its stale-context leftovers as genuine extension failures.
+- `packages/coding-agent/src/core/extensions/context-dispatch.ts`: a formatted error message cannot tell a stale-context exception from an ordinary error with the same text.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: the host owns runner retirement and error publication.
+- `packages/coding-agent/src/core/extensions/context-dispatch.ts`: the shared dispatcher catches handler failures before any extension can see them.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `reportHandlerFailure` and the catch blocks of the dedicated emit helpers.
+- `packages/coding-agent/src/core/extensions/context-dispatch.ts`: the dispatch input contract and both context-hook catch blocks.
+
+## 2026-12-18 - Associate the continuation decision with its original turn (senpi#3900)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds an optional continuation result to the local `AgentEndEvent`. The host fills it before the next start or settlement.
+
+### Why
+
+- The retry prediction in `packages/coding-agent/src/core/extensions/types.ts` is made before a retry can be cancelled or refused. An older settlement notification can arrive during a new prompt.
+
+### Why an extension could not handle it
+
+- The session supplies the result on the event defined in `packages/coding-agent/src/core/extensions/types.ts`. Notification order alone cannot identify which input started a turn.
+
+### Expected merge conflict zones
+
+- Preserve the timing of the prediction and result in `packages/coding-agent/src/core/extensions/types.ts` when merging changes to abort attribution. This field is local to extensions.
+
+## 2026-12-18 - Expose host shutdown on session_abort (senpi#8978)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds optional `abortSource` and `abortCause` fields to `SessionAbortEvent`. User aborts keep the original shape.
+
+### Why
+
+- Consumers need to distinguish a clean host stop from a user cancelling queued work or compaction.
+
+### Why an extension could not handle it
+
+- Extensions receive the event after the caller has made the decision. They cannot infer its source.
+
+### Expected merge conflict zones
+
+- LOW near `SessionAbortEvent` in `packages/coding-agent/src/core/extensions/types.ts`.
+
+## 2026-12-18 - Reuse portable Codemode transforms in the Node preparation child (senpi#8977)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/loader.ts` configures the child’s Jiti importer for the bundled extension during snapshot preparation.
+- `packages/coding-agent/src/core/extensions/prepared-jiti.ts` verifies the package, compiler options, digest, relative path and current source. A cache miss goes through Jiti.
+
+### Why
+
+- The first bundled Node launch spent most of the preparation child’s time compiling shipped files.
+
+### Why an extension could not handle it
+
+- The loader must set up the importer before the first extension runs.
+
+### Expected merge conflict zones
+
+- Node importer construction, the snapshot preparation boundary and compiler defaults.
+
+## 2026-12-18 - auto_retry_start / auto_retry_end extension events (senpi#8791)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `AutoRetryStartEvent` and `AutoRetryEndEvent` join `ExtensionEvent` with `pi.on` overloads; `event-placement.ts` places both under `loop`.
+
+### Why
+
+- An extension can show a provider-limit wait and its end without polling session status.
+
+### Why an extension could not handle it
+
+- The event union is senpi's; an extension cannot add an event the session never emits to it.
+
+### Expected merge conflict zones
+
+- LOW: the `ExtensionEvent` union and the `agent_end` overloads.
+
+## 2026-12-18 - pi.executeTool is documented as ephemeral (senpi#1565)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: the `ExtensionAPI.executeTool` docstring states that the run is ephemeral: the result reaches only the caller, no toolCall/toolResult entry is appended and no transcript row renders.
+
+### Why
+
+- The docstring claimed the model-dispatched pipeline and said nothing about persistence, a trap for an extension expecting a recorded call.
+
+### Why an extension could not handle it
+
+- The public extension API contract is documented in core.
+
+### Expected merge conflict zones
+
+- LOW: the `executeTool` docstring in `ExtensionAPI`.
+
 ## 2026-12-17 - Tool events (#8834)
 ### What changed
 - `packages/coding-agent/src/core/extensions/types.ts` shares input and model types with AI.

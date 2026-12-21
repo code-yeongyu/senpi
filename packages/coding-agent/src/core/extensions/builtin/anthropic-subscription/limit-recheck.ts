@@ -1,4 +1,5 @@
 import { subscriptionLimits } from "../../../subscription-limits/limit-store.ts";
+import { accountWindowsSince } from "../../../subscription-limits/usage-capacity.ts";
 import { currentPersonTurn } from "../../../turn-origin.ts";
 import type { ExtensionAPI } from "../../types.ts";
 import type { AccountSlot } from "./accounts.ts";
@@ -45,8 +46,7 @@ export function unverifiedLimitBlock(account: AccountSlot, now: number): boolean
 	return (
 		account.blockedAt === undefined ||
 		limits === undefined ||
-		limits.windows.length === 0 ||
-		Date.parse(limits.reportedAt) <= account.blockedAt
+		accountWindowsSince(limits, account.blockedAt).length === 0
 	);
 }
 

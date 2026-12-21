@@ -168,27 +168,21 @@ function removeFirstOldToolPair(messages: AgentMessage[], boundaryIndex: number)
 	return undefined;
 }
 
-function removeFirstOldMessage(messages: AgentMessage[], boundaryIndex: number): PruneStep | undefined {
-	for (let index = 0; index < boundaryIndex; index++) {
-		const message = messages[index];
-		if (!message || message.role === "toolResult") continue;
-		if (message.role === "assistant" && getToolCallIds(message).size > 0)
-			return removeAssistantToolPair(messages, index);
-		return {
-			messages: messages.filter((_candidate, candidateIndex) => candidateIndex !== index),
-			removedTokens: estimateWireTokens(message),
-		};
-	}
-	return undefined;
-}
-
 export function pruneOldMessagesToBudget(messages: AgentMessage[], targetTokens: number): AgentMessage[] {
 	let pruned = messages;
 	let total = estimateTotalTokens(pruned);
 	while (total > targetTokens) {
 		const boundaryIndex = findLastUserLikeIndex(pruned);
-		const next = removeFirstOldToolPair(pruned, boundaryIndex) ?? removeFirstOldMessage(pruned, boundaryIndex);
-		if (!next || next.messages.length === pruned.length) break;
+		const next = removeFirstOldToolPair(pruned, boundaryIndex);
+		if (!next) {
+			// No old tool groups remain. Removing a plain prefix cannot expose another group.
+			let cut = 0;
+			while (cut < boundaryIndex && total > targetTokens) {
+				total -= estimateWireTokens(pruned[cut]);
+				cut++;
+			}
+			return cut === 0 ? pruned : pruned.slice(cut);
+		}
 		pruned = next.messages;
 		total -= next.removedTokens;
 	}

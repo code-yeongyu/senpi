@@ -1,5 +1,41 @@
 # changes
 
+## 2026-12-20 - Extract Windows Bash selection (senpi#9098)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts` delegates its Windows branch to `packages/coding-agent/src/utils/windows-bash-shell.ts`. Callback wrappers keep both synchronous calls visible to the session-path audit.
+
+### Why
+
+- Keep explicit overrides, Git Bash precedence and WSL arguments unchanged while isolating Windows selection.
+
+### Why an extension could not handle it
+
+- Configuration commands use this resolver before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: Windows branch of getShellConfig.
+
+## 2026-12-19 - Clear the extra CA path in empty-generation Bun shims (senpi#9036)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-bun-shim.ts` clears the inherited extra path for an empty generation in both POSIX and Windows command shims. The closure and the once-per-generation notice are unchanged.
+
+### Why
+
+- Both shim formats used to send a metadata-only file to Bun as an extra CA bundle.
+
+### Why an extension could not handle it
+
+- Senpi generates these launchers for the agent shell before running user commands.
+
+### Expected merge conflict zones
+
+- The POSIX and Windows shim writers.
+
 ## 2026-12-17 - Image normalization (#8834)
 ### What changed
 - `packages/coding-agent/src/utils/tool-result-images.ts` preserves audio and video during image resizing.

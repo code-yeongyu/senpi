@@ -7,6 +7,11 @@ function isControlCharacter(char: string): boolean {
 	return codePoint !== undefined && codePoint >= 0x00 && codePoint <= 0x1f;
 }
 
+function isJsonWhitespace(char: string): boolean {
+	const code = char.charCodeAt(0);
+	return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
+}
+
 function escapeControlCharacter(char: string): string {
 	switch (char) {
 		case "\b":
@@ -167,5 +172,125 @@ export function parseStreamingJson<T = Record<string, unknown>>(partialJson: str
 		return parseJsonWithRepair<T>(partialJson);
 	} catch {
 		return parsePartialJson<T>(partialJson);
+	}
+}
+
+type PlainStringObjectState = {
+	key: string;
+	value: string;
+	stage: "string" | "closed";
+};
+
+type PlainStringPrefixStage =
+	| "leadingWhitespace"
+	| "openBraceWhitespace"
+	| "key"
+	| "afterKeyWhitespace"
+	| "afterColonWhitespace"
+	| "string";
+
+/**
+ * Incrementally tracks the common Responses function-call shape `{ "key": "plain text" }`.
+ *
+ * The parser deliberately has a narrow fast path. Any escape, nested value, second property,
+ * malformed prefix, or other unsupported syntax switches to `parseStreamingJson` so callers keep
+ * exactly the previous partial-JSON semantics.
+ */
+export class StreamingJsonAccumulator<T = Record<string, unknown>> {
+	#raw = "";
+	#state?: PlainStringObjectState;
+	#prefixStage: PlainStringPrefixStage = "leadingWhitespace";
+	#prefixKey = "";
+	#fallback = false;
+	#value = {} as T;
+
+	constructor(initial?: string) {
+		if (initial) this.replace(initial);
+	}
+
+	get raw(): string {
+		return this.#raw;
+	}
+
+	append(delta: string): T {
+		if (!delta) return this.#value;
+		this.#raw += delta;
+		if (this.#fallback) {
+			this.#value = parseStreamingJson<T>(this.#raw);
+			return this.#value;
+		}
+
+		for (const char of delta) {
+			if (!this.#consume(char)) {
+				this.#fallback = true;
+				this.#value = parseStreamingJson<T>(this.#raw);
+				return this.#value;
+			}
+		}
+
+		if (this.#state) this.#value = { [this.#state.key]: this.#state.value } as T;
+		return this.#value;
+	}
+
+	replace(raw: string): T {
+		this.#raw = "";
+		this.#state = undefined;
+		this.#prefixStage = "leadingWhitespace";
+		this.#prefixKey = "";
+		this.#fallback = false;
+		this.#value = {} as T;
+		return raw ? this.append(raw) : this.#value;
+	}
+
+	#consume(char: string): boolean {
+		if (this.#state) {
+			if (this.#state.stage === "string") {
+				if (char === "\\" || isControlCharacter(char)) return false;
+				if (char === '"') {
+					this.#state.stage = "closed";
+					return true;
+				}
+				this.#state.value += char;
+				return true;
+			}
+			// Once the string closes, only the optional object terminator and whitespace are valid
+			// for this narrow shape. A second property or any other token falls back.
+			if (char === "}" || isJsonWhitespace(char)) return true;
+			return false;
+		}
+
+		switch (this.#prefixStage) {
+			case "leadingWhitespace":
+				if (isJsonWhitespace(char)) return true;
+				if (char !== "{") return false;
+				this.#prefixStage = "openBraceWhitespace";
+				return true;
+			case "openBraceWhitespace":
+				if (isJsonWhitespace(char)) return true;
+				if (char !== '"') return false;
+				this.#prefixStage = "key";
+				return true;
+			case "key":
+				if (char === "\\" || isControlCharacter(char)) return false;
+				if (char === '"') {
+					this.#prefixStage = "afterKeyWhitespace";
+					return true;
+				}
+				this.#prefixKey += char;
+				return true;
+			case "afterKeyWhitespace":
+				if (isJsonWhitespace(char)) return true;
+				if (char !== ":") return false;
+				this.#prefixStage = "afterColonWhitespace";
+				return true;
+			case "afterColonWhitespace":
+				if (/\s/.test(char)) return true;
+				if (char !== '"') return false;
+				this.#state = { key: this.#prefixKey, value: "", stage: "string" };
+				this.#prefixStage = "string";
+				return true;
+			case "string":
+				return false;
+		}
 	}
 }

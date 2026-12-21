@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { parseSessionEntryLine, SESSION_READ_BUFFER_SIZE, SessionLineSplitter } from "./session-entry-file.ts";
+import { fingerprintLine } from "./session-file-identity.ts";
 import type { FileEntry } from "./session-manager.ts";
+
+export { captureTranscriptBase, fingerprintLine } from "./session-file-identity.ts";
 
 /** The file a persisted base was read from. A rewrite through rename, or any other file at that path, differs. */
 export interface FileIdentity {
@@ -94,9 +97,6 @@ export class TranscriptJournal {
 	}
 }
 
-/** One entry's part of `idFingerprint`, whatever the parsed line holds; the recovery base scan hashes the same. */
-export const fingerprintLine = (entry: FileEntry): string => `${entry.type}\u0000${entry.id}\n`;
-
 function fingerprint(entries: readonly FileEntry[]): string {
 	const hash = createHash("sha256");
 	for (const entry of entries) hash.update(fingerprintLine(entry));
@@ -105,19 +105,6 @@ function fingerprint(entries: readonly FileEntry[]): string {
 
 /** The parent link of a file entry; the session header has none. */
 const entryParent = (entry: FileEntry): string | null => (entry.type === "session" ? null : entry.parentId);
-
-/** Describe the loaded/written entries now; the owning descriptor supplies their identity asynchronously. */
-export function captureTranscriptBase(entries: readonly FileEntry[]): {
-	readonly count: number;
-	readonly idFingerprint: string;
-	readonly history: number;
-} {
-	return {
-		count: entries.length,
-		idFingerprint: fingerprint(entries),
-		history: entries.filter((entry) => entry.type !== "session").length,
-	};
-}
 
 /**
  * Reads `base` through its captured identity only. It stops at `count`, so a legal append after the base is never

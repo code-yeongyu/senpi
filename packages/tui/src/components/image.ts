@@ -6,6 +6,7 @@ import {
 	type ImageDimensions,
 	imageFallback,
 	renderImage,
+	type TerminalCapabilities,
 } from "../terminal-image.ts";
 import type { Component } from "../tui.ts";
 import { truncateToWidth } from "../utils.ts";
@@ -32,6 +33,7 @@ export class Image implements Component {
 
 	private cachedLines?: string[];
 	private cachedWidth?: number;
+	private cachedCapabilities?: TerminalCapabilities;
 
 	constructor(
 		base64Data: string,
@@ -59,7 +61,8 @@ export class Image implements Component {
 	}
 
 	render(width: number): string[] {
-		if (this.cachedLines && this.cachedWidth === width) {
+		const caps = getCapabilities();
+		if (this.cachedLines && this.cachedWidth === width && this.cachedCapabilities === caps) {
 			return this.cachedLines;
 		}
 
@@ -68,7 +71,6 @@ export class Image implements Component {
 		const defaultMaxHeight = Math.max(1, Math.ceil((maxWidth * cellDimensions.widthPx) / cellDimensions.heightPx));
 		const maxHeight = this.options.maxHeightCells ?? defaultMaxHeight;
 
-		const caps = getCapabilities();
 		let lines: string[];
 
 		if (caps.images) {
@@ -89,7 +91,7 @@ export class Image implements Component {
 				}
 
 				if (caps.images === "kitty" && result.lines) {
-					// Unicode placeholder placement (tmux passthrough): each row is a
+					// Unicode placeholder placement: each row is a
 					// real text line of placeholder cells; the first row also carries
 					// the virtual-placement transmission.
 					lines = result.lines;
@@ -126,6 +128,7 @@ export class Image implements Component {
 
 		this.cachedLines = lines;
 		this.cachedWidth = width;
+		this.cachedCapabilities = caps;
 
 		return lines;
 	}

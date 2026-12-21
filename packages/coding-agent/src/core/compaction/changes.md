@@ -1,3 +1,59 @@
+## 2026-12-20 - Remove plain history in one pass (senpi#9089)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/overflow-retry.ts`: once no old tool groups remain, subtract message costs up to the last request and copy the retained suffix once.
+
+### Why
+
+- Repeatedly searching and copying the remaining history made emergency pruning quadratic even without tools.
+
+### Why an extension could not handle it
+
+- The shared core budget helper owns the removal order for live context and summaries. Extensions cannot change its internal scans.
+
+### Expected merge conflict zones
+
+- LOW: the plain-message branch of `pruneOldMessagesToBudget` in `packages/coding-agent/src/core/compaction/overflow-retry.ts`.
+
+## 2026-12-18 - Avoid cache validation for constant-time base estimates (senpi#8980)
+
+### What changed
+
+- Compute short string, summary and configuration estimates directly. Use the same minimum run length for the weighting rule and for deciding when a scan is necessary.
+- Discard an old scan key if the message shrinks in place. Keep cache validation for scanned content and preserve the separate serialized CJK budget.
+- Cover the 511/512 boundary, unrelated field reads, in-place replacement, UTF-16 length and wire correction.
+
+### Why
+
+- Serializing a whole message to validate a result that only depends on string length or a constant made short histories and large extension metadata unnecessarily expensive (senpi#8979).
+
+### Why an extension could not handle it
+
+- Core owns the token estimator and its per-message cache. An extension cannot change cache validation for all context, branch and compaction walks.
+
+### Expected merge conflict zones
+
+- The base estimate cache, weighted run threshold and per-role dispatch in `compaction.ts`.
+
+## 2026-12-18 - Select branch history in linear time (senpi#8919)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/branch-summarization.ts` collects message entries alongside earlier file history, maps refused indexes to entries, and restores chronological order once after budget selection.
+
+### Why
+
+- Prepending each selected message moved the entire suffix on every step. Narrow budgets also paid for an extra scan of the discarded prefix.
+
+### Why an extension could not handle it
+
+- Branch selection finishes before the extension hook receives the prepared messages.
+
+### Expected merge conflict zones
+
+- LOW in `prepareBranchEntries`. Preserve the strict summary budget boundary and the exclusion of refused exchanges.
+
 ## 2026-12-17 - Media accounting (#8834)
 ### What changed
 - `packages/coding-agent/src/core/compaction/compaction.ts` and `packages/coding-agent/src/core/compaction/utils.ts` accept media.

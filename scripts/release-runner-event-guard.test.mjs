@@ -88,6 +88,7 @@ describe("release runner and event guard", () => {
 			"forced-rest": "instabox-large",
 			"forced-shard": "instabox-large",
 			"finalize-github-release": "instabox-small",
+			"verify-npm-readback": "instabox-small",
 		});
 	});
 

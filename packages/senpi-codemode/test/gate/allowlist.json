@@ -1,6 +1,14 @@
 {
 	"version": 1,
 	"nodes": {
+		"bare-session-dispose": {
+			"additions": [
+				"legacyContracts/test/extension.test.ts/senpi-codemode extension factory disposes the manager once even when the final wake notification throws",
+				"legacyContracts/test/extension.test.ts/senpi-codemode extension factory lets Node exit after bare AgentSession disposal with live eval kernels"
+			],
+			"reason": "Check that failed wake publication preserves the original error and still disposes once, and that a real Node host exits after bare disposal with JavaScript and, when available, Python.",
+			"changes": []
+		},
 		"1": {
 			"additions": [],
 			"reason": "The initial harness preserves the merge-base surfaces without additive production changes."
@@ -8628,6 +8636,77 @@
 				"legacyContracts/test/completion-handler.test.ts/completion() and the session's provider-request preparation #given a preparation #when completion() sends its request #then its headers pass the header transform"
 			],
 			"reason": "senpi#8465 (omo#10378): completion() from an eval cell passes the session's provider-request preparation, so a before_provider_request handler sees, edits headers for, and can refuse the request. The two new contracts check the refusal and the header transform. No prompt, schema or import changes.",
+			"changes": []
+		},
+		"senpi#8869": {
+			"additions": [
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) skips a Python 3.9 python3 and uses a newer python later on the candidate list",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) names the version and the minimum when every candidate is older than 3.10",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) refuses an explicit languages.pyInterpreter that is older than 3.10",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) accepts 3.10 and later, including two-digit minor versions",
+				"legacyContracts/test/py-kernel-minimum-version.test.ts/Python 3.10 minimum (senpi#8868) a Python 3.9 interpreter fails kernel startup with the required version"
+			],
+			"reason": "senpi#8868: the Python kernel requires Python 3.10+. Detection skips an older interpreter and names its version and the minimum when none fits; an explicit languages.pyInterpreter below 3.10 is refused; the prelude exits on < 3.10 with that message. The five new contracts cover the fall-through, the reasons, 3.10+ acceptance and a real python3.9 start. No prompt, schema or import changes.",
+			"changes": []
+		},
+		"senpi#8875": {
+			"additions": [
+				"legacyContracts/test/js-kernel-cell-process-group-bun.test.ts/JavaScript kernel children start their own process group (senpi#2995) Given a driver killed at its timeout after the cell started its job when the test finishes then no sleep 30 is left"
+			],
+			"reason": "senpi#3021: the process-group test records its job's group before signalling and retires it in finally, so a driver killed at its timeout leaves no sleep 30. The new contract forces that timeout. Test-only; no prompt, schema or import changes.",
+			"changes": []
+		},
+		"senpi#8954": {
+			"additions": [
+				"legacyContracts/test/py-kernel-stall-diagnostics.test.ts/starts all Windows stall probes together and keeps each result with its interpreter"
+			],
+			"reason": "senpi#8953: hold two interpreters' diagnostic probes behind a barrier to verify concurrent collection and per-interpreter results without changing the live test deadline.",
+			"changes": []
+		},
+		"senpi#9006": {
+			"additions": [
+				"legacyContracts/test/kernel-replacement.test.ts/a replaceable kernel lets the first transferred cell cancel a later cell before it starts",
+				"legacyContracts/test/kernel-replacement.test.ts/a replaceable kernel keeps submissions during and just after the first start behind earlier queued cells"
+			],
+			"reason": "During kernel replacement the first start can cancel a later cell. New submissions during and immediately after that start follow earlier waiters.",
+			"changes": []
+		},
+		"senpi#9042": {
+			"additions": [
+				"legacyContracts/test/js-process-kernel.test.ts/JavaScriptKernel process isolation a compiled host runs JS without a system runtime and still prefers the user's Bun"
+			],
+			"reason": "Run a real compiled host with and without a user Bun. The process kernel runs a cell without leaking the Bun launch flag into the cell or its child.",
+			"changes": []
+		},
+		"senpi#9093": {
+			"additions": [
+				"imports/extension/node:buffer",
+				"imports/extension/packages/senpi-codemode/src/bridge/host-call-contract.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/bridge/host-call-contract.ts",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime rejects another cell's token, a repeated turn index and a replaced session before dispatch",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime stops waiting for an uncooperative binding when the transport closes",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime limits binding time independently of the input",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime rejects invalid or oversized image 0",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime rejects invalid or oversized image 1"
+			],
+			"reason": "The extension creates a binding session and the first kernel shares its dispatch contract. The contract uses node:buffer to count JSON bytes and decode images. Five tests cover stale scopes, disconnects, the deadline and invalid or oversized images.",
+			"changes": []
+		},
+		"senpi#9193": {
+			"additions": [
+				"legacyContracts/test/eval-prelude-contribution.test.ts/kernel prelude contribution in the js kernel omits standalone bindings without dispatch and never registers a substitute tool",
+				"legacyContracts/test/eval-prelude-contribution.test.ts/kernel prelude contribution in the py kernel omits standalone bindings without dispatch and never registers a substitute tool"
+			],
+			"reason": "The JavaScript and Python kernels omit standalone bindings and their documentation when the host cannot dispatch them. Neither registers a substitute tool.",
+			"changes": []
+		}		,"senpi#9104": {
+			"additions": [
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) names and promotes the validated bundled shell when no Git Bash is available",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) honors bundled mode and does not fall through to Git Bash",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) does not promote a bundled shell directory that would shadow System32 tools",
+				"legacyContracts/test/kernel-path-env.test.ts/matches the bundled-shell model for all 1,296 kernel machine states"
+			],
+			"reason": "The Windows bundled-shell resolver adds four deterministic kernel environment contracts covering bundled selection, explicit bundled mode, System32 collision safety and the complete 1,296-state matrix.",
 			"changes": []
 		}
 	}

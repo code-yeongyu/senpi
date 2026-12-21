@@ -286,6 +286,40 @@ describe("the fullscreen transcript keeps only the rows near its viewport", () =
 		return { tui, transcript };
 	}
 
+	it("paints the rewrapped message on the first frame even when it moved beyond the retained window", async () => {
+		const surface = await explorationSurface();
+		const { tui, terminal } = showFullscreen(surface);
+		try {
+			terminal.columns = 30;
+			terminal.rows = 4;
+			tui.renderNow();
+			for (let i = 0; i < 600; i++) {
+				surface.chat.addChild(new Text(`message ${i} one two three four five six seven eight nine ten`, 0, 0));
+			}
+			tui.renderNow();
+			tui.scrollToTop();
+			tui.scrollBy(150);
+			tui.renderNow();
+			const rows = () => tui.getScreenLines().map((line) => stripVTControlCharacters(line).trimEnd());
+			expect(rows()[0]).toBe("message 75 one two three four");
+
+			terminal.columns = 15;
+			tui.renderNow();
+			expect(rows()).toStrictEqual(["message 75 one", "two three four", "five six seven", "eight nine ten"]);
+
+			terminal.columns = 30;
+			terminal.rows = 26;
+			tui.renderNow();
+			expect(rows()[0]).toBe("message 75 one two three four");
+			expect(rows().slice(-2)).toStrictEqual(["message 87 one two three four", "five six seven eight nine ten"]);
+			expect.assert(surface.chat instanceof ExplorationTranscriptContainer);
+			expect(surface.chat.transcriptFigures().retainedLines).toBeLessThan(600);
+		} finally {
+			tui.stop();
+			surface.cleanup();
+		}
+	});
+
 	/** Three frames around a hydration pause; returns the screen of each. */
 	async function settle(tui: TuiAltScreen): Promise<string[][]> {
 		const screens: string[][] = [];

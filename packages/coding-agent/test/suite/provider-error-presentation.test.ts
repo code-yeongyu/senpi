@@ -75,6 +75,46 @@ describe("provider failure presentation (#1874)", () => {
 		expect(h.render()).toContain("api_error");
 	});
 
+	it("keeps a retried transient OAuth refresh failure quiet even though its text says OAuth (#2897)", async () => {
+		const h = setup();
+		const message = assistantFailure("OAuth refresh failed for fixture");
+		message.diagnostics = [{ type: "oauth_refresh_unavailable", timestamp: 1, details: { provider: "fixture" } }];
+		await h.event({ type: "message_start", message });
+		await h.event({ type: "message_end", message });
+		await h.event({
+			type: "auto_retry_start",
+			attempt: 1,
+			maxAttempts: 3,
+			delayMs: 2000,
+			errorMessage: "OAuth refresh failed for fixture",
+		});
+		expect(h.chat.render(100).join("\n")).not.toContain("OAuth refresh failed");
+		expect(h.status.children).toHaveLength(1);
+		h.expand();
+		expect(h.render()).toContain("OAuth refresh failed");
+		await h.event({ type: "auto_retry_end", success: true, attempt: 1 });
+		expect(h.status.children).toHaveLength(0);
+	});
+
+	it("closes a retry episode whose wording no classifier calls transient with the one quiet final notice", async () => {
+		const h = setup();
+		await h.event({
+			type: "auto_retry_start",
+			attempt: 1,
+			maxAttempts: 2,
+			delayMs: 2000,
+			errorMessage: "OAuth refresh failed for fixture",
+		});
+		await h.event({
+			type: "auto_retry_end",
+			success: false,
+			attempt: 2,
+			finalError: "OAuth refresh failed for fixture",
+		});
+		expect(h.render()).toContain("The model provider could not complete the request after 2 retries");
+		expect(h.render()).not.toContain("Retry failed after");
+	});
+
 	it("cancels a retry without appending a final failure", async () => {
 		const h = setup();
 		await h.event({

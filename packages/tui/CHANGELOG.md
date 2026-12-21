@@ -12,6 +12,600 @@
 
 ### Removed
 
+## [2026.12.21-5] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-4] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-3] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-2] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-15] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-14] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-13] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-12] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Fullscreen opens directly on the first frame and accepts Ctrl+D as soon as the prompt appears. ([#9200](https://github.com/code-yeongyu/senpi/pull/9200))
+- Generated Kitty image IDs now fit the signed range used by Konsole. ([#9205](https://github.com/code-yeongyu/senpi/pull/9205))
+- Panels now cover images with visible anchors without hiding adjacent images. ([#9218](https://github.com/code-yeongyu/senpi/pull/9218))
+- Panel text stays readable over partially scrolled Kitty images without erasing images from regular scrollback. In tmux, senpi identifies Kitty by client name, not version. If your client lacks Unicode placeholder support, set `PI_IMAGE_PROTOCOL=none` for text fallback. ([#9238](https://github.com/code-yeongyu/senpi/pull/9238))
+
+### Removed
+
+## [2026.12.20-11] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Emoji no longer turn into replacement characters at write boundaries in long regular-mode frames. ([#9152](https://github.com/code-yeongyu/senpi/pull/9152))
+- Fullscreen now returns to the shell if rendering the exit transcript fails. ([#9153](https://github.com/code-yeongyu/senpi/pull/9153))
+- Very long wrapped links display their text without repeating oversized clickable destinations. ([#9154](https://github.com/code-yeongyu/senpi/pull/9154))
+- Bare URLs stop before CJK punctuation so following text keeps its Markdown formatting. ([#9155](https://github.com/code-yeongyu/senpi/pull/9155))
+- Typing continues at the end of a prefilled input, and ordinary replacements form separate undo steps. ([#9156](https://github.com/code-yeongyu/senpi/pull/9156))
+- Fullscreen keeps the reading position in a surviving message when the terminal width changes. ([#9170](https://github.com/code-yeongyu/senpi/pull/9170))
+- Direct process exit now releases active terminal modes and returns from fullscreen without replaying the transcript. ([#9171](https://github.com/code-yeongyu/senpi/pull/9171))
+- Cursor moves at the right edge stay in bounds, including after narrow resizes. ([#9173](https://github.com/code-yeongyu/senpi/pull/9173))
+- Inactive cursor markers no longer leak into terminal text or fullscreen exit output. ([#9174](https://github.com/code-yeongyu/senpi/pull/9174))
+- Shifted typing and deletion work consistently in single-line inputs and the editor. ([#9176](https://github.com/code-yeongyu/senpi/pull/9176))
+- An idle empty main screen no longer sends a synchronized clear each frame. ([#9182](https://github.com/code-yeongyu/senpi/pull/9182))
+- Relative Markdown destinations remain visible when there is no base URL. ([#9183](https://github.com/code-yeongyu/senpi/pull/9183))
+- Fullscreen selections follow the selected text through wrapping and transcript movement. ([#9184](https://github.com/code-yeongyu/senpi/pull/9184))
+- Focused lists and autocomplete receive page keys before the transcript scrolls. ([#9185](https://github.com/code-yeongyu/senpi/pull/9185))
+- Regular mode recovers from diagnostic output without a separate visible scroll or a stale replay. ([#9191](https://github.com/code-yeongyu/senpi/pull/9191))
+- Regular mode keeps the transcript in order when a tmux pane narrows and widens. ([#9199](https://github.com/code-yeongyu/senpi/pull/9199))
+
+### Removed
+
+## [2026.12.20-10] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-9] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-7] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-6] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-5] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-4] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-3] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-2] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-12] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-11] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-10] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-9] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Rendering a prompt no longer clears the terminal's working or blocked status for the rest of a turn ([#9049](https://github.com/code-yeongyu/senpi/pull/9049))
+
+### Removed
+
+## [2026.12.19-8] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Updated the terminal color library ([#9020](https://github.com/code-yeongyu/senpi/pull/9020))
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-7] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-6] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-5] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-4] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-3] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-2] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-12] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-11] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-10] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-9] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-8] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Long vertical stacks render without overflowing the call stack and keep copied selections aligned with visible text. ([#8924](https://github.com/code-yeongyu/senpi/pull/8924))
+
+### Removed
+
+## [2026.12.18-7] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-6] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-5] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-4] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-3] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-2] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-11] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-10] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-9] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-8] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Typing a space after an unquoted `@` path or a Tab path completion closes the picker instead of opening a listing of the working directory; a quoted `@"...` path keeps narrowing across spaces ([#2739](https://github.com/code-yeongyu/senpi/issues/2739)).
+
+### Removed
+
 ## [2026.12.17-7] - 2026-12-17
 
 ### Breaking Changes

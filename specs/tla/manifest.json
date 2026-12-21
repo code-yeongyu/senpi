@@ -1,0 +1,296 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "id": "pty-registry-lifecycle",
+      "spec": "specs/tla/pty-registry-lifecycle.tla.ts",
+      "watch": [
+        "packages/pty/src/registry.ts",
+        "packages/pty/src/registry-detached.ts"
+      ],
+      "description": "Atomic PTY capacity reservations and failure-isolating teardown clean every session"
+    },
+    {
+      "id": "session-order",
+      "spec": "specs/tla/session-order.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/lifecycle-delivery.ts",
+        "packages/coding-agent/src/core/lifecycle-session-binding.ts"
+      ],
+      "description": "Provider-visible order matches persisted replay when a ticket is consumed"
+    },
+    {
+      "id": "prune-prefix",
+      "spec": "specs/tla/prune-prefix.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/compaction/overflow-retry.ts"
+      ],
+      "description": "Minimal prefix removal preserves the latest request even below its cost"
+    },
+    {
+      "id": "queue-admission",
+      "spec": "specs/tla/queue-admission.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/stop-kept-person-input.ts",
+        "packages/coding-agent/src/modes/rpc/connection-handler.ts",
+        "packages/coding-agent/src/core/extensions/builtin/goal/**/*.ts"
+      ],
+      "description": "Retry cancellation, stop and kept-input admission without duplicate dispatch"
+    },
+    {
+      "id": "eval-transfer-combined",
+      "spec": "specs/tla/eval-transfer-combined.tla.ts",
+      "watch": [
+        "packages/senpi-codemode/src/extension/kernel-replacement.ts",
+        "packages/senpi-codemode/src/kernels/shared/subprocess-queue.ts"
+      ],
+      "description": "Queued cancellation, FIFO handoff and retry after interpreter replacement"
+    },
+    {
+      "id": "monitor-restore-combined",
+      "spec": "specs/tla/monitor-restore-combined.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/terminal/restore*.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/durable-*.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/*-monitor-source.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/file-monitor-record.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/file-monitor-check.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/extension.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/extension-state.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/terminal-manifest.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/monitor-file-watch.ts",
+        "packages/coding-agent/src/core/extensions/builtin/terminal/monitor-registry.ts"
+      ],
+      "description": "Persisted mute, first delivery and parked file checkpoints across monitor restarts"
+    },
+    {
+      "id": "mcp-reconnect-combined",
+      "spec": "specs/tla/mcp-reconnect-combined.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/mcp/connection.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/reconnect.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/health.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/diagnose.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/shared-connection.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/service.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/shared-lease.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/startup-race.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/service-connection.ts"
+      ],
+      "description": "Reconnect timers, breaker limits and failure ownership across transport replacement"
+    },
+    {
+      "id": "mcp-catalog-combined",
+      "spec": "specs/tla/mcp-catalog-combined.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/mcp/startup-race.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/connection.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/service-tools-changed.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/service-register.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/expose/tier-b.ts",
+        "packages/coding-agent/src/core/extensions/builtin/mcp/service.ts"
+      ],
+      "description": "Deferred MCP catalog registration and activation across reconnect and session changes"
+    },
+    {
+      "id": "rpc-retirement",
+      "spec": "specs/tla/rpc-retirement.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/session-retirement.ts",
+        "packages/coding-agent/src/modes/rpc/retire-session.ts"
+      ],
+      "description": "Concurrent retirement of one transcript writes one marker and reports one first caller"
+    },
+    {
+      "id": "rpc-identity-queue",
+      "spec": "specs/tla/rpc-identity-queue.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/session-retirement.ts",
+        "packages/coding-agent/src/modes/rpc/session-registry-claims.ts",
+        "packages/coding-agent/src/modes/rpc/session-registry-open.ts",
+        "packages/coding-agent/src/modes/rpc/session-registry-attach.ts",
+        "packages/coding-agent/src/modes/rpc/session-router-open.ts",
+        "packages/coding-agent/src/modes/rpc/worker-session-open.ts"
+      ],
+      "description": "Host-wide open positions, one live path per durable ID, alias attachment and rollback"
+    },
+    {
+      "id": "lifecycle-retry",
+      "spec": "specs/tla/lifecycle-retry.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/lifecycle-session-binding.ts",
+        "packages/coding-agent/src/core/retry-fallback/controller.ts",
+        "packages/coding-agent/src/core/retry-wait.ts",
+        "packages/coding-agent/src/core/session-lifecycle-reducer.ts",
+        "packages/coding-agent/src/core/session-lifecycle.ts",
+        "packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness.ts"
+      ],
+      "description": "Retry waits end on dispatch or rejection, and predictions expire at idle after threshold compaction and fallback selection"
+    },
+    {
+      "id": "shell-resolve",
+      "spec": "specs/tla/shell-resolve.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/utils/shell.ts",
+        "packages/coding-agent/src/utils/windows-bash-shell.ts",
+        "packages/coding-agent/src/core/resolve-config-command.ts",
+        "packages/agent/src/harness/env/windows-bash.ts",
+        "packages/agent/src/harness/env/shell-config.ts",
+        "packages/senpi-codemode/src/extension/kernel-path-env.ts"
+      ],
+      "description": "Windows shell resolution per caller keeps working setups unchanged and adds the bundled shell last"
+    },
+    {
+      "id": "shell-pin-chain",
+      "spec": "specs/tla/shell-pin-chain.tla.ts",
+      "watch": [
+        "native/shell/pin.json",
+        "scripts/shell-pin.mjs",
+        ".github/workflows/shell-prebuild.yml"
+      ],
+      "description": "Bundled shell artifacts of both Windows arches come from the pinned commit and pass conformance before a release"
+    },
+    {
+      "id": "tui-lifecycle",
+      "spec": "specs/tla/tui-lifecycle.tla.ts",
+      "watch": [
+        "packages/tui/src/tui.ts",
+        "packages/tui/src/tui-alt-screen.ts",
+        "packages/tui/src/terminal.ts",
+        "packages/coding-agent/src/modes/interactive/interactive-mode.ts",
+        "packages/coding-agent/src/modes/interactive/run-attached-tui.ts"
+      ],
+      "description": "Restore owned terminal modes on stop, exit and suspend; pop Kitty on its original screen"
+    },
+    {
+      "id": "tui-frame",
+      "spec": "specs/tla/tui-frame.tla.ts",
+      "watch": [
+        "packages/tui/src/tui.ts",
+        "packages/tui/src/tui-alt-screen.ts",
+        "packages/tui/src/tui-main-screen.ts"
+      ],
+      "description": "Coalesce resizes, erase removed rows and publish synchronized frames with in-bounds cursor requests"
+    },
+    {
+      "id": "tui-history",
+      "spec": "specs/tla/tui-history.tla.ts",
+      "watch": [
+        "packages/tui/src/tui-alt-screen.ts",
+        "packages/tui/src/components/scroll-view.ts",
+        "packages/tui/src/selection-source.ts",
+        "packages/coding-agent/src/modes/interactive/interactive-mode.ts",
+        "packages/coding-agent/src/modes/interactive/tui-renderer.ts"
+      ],
+      "description": "Preserve pinned viewport and selection sources through reflow; replay history only on transcript exit"
+    },
+    {
+      "id": "file-mutation-queue",
+      "spec": "specs/tla/file-mutation-queue.tla.ts",
+      "watch": [
+        "packages/machine-ops/src/files/mutation-queue.ts"
+      ],
+      "description": "Keep same-file slots in FIFO order through abort, stuck rejection and holder release"
+    },
+    {
+      "id": "watcher-reload",
+      "spec": "specs/tla/watcher-reload.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/config-reload/reload-queue.ts",
+        "packages/coding-agent/src/core/extensions/builtin/config-reload/index.ts"
+      ],
+      "description": "Watcher slot ownership across reload timeouts, late settlement, busy deferral and shutdown"
+    },
+    {
+      "id": "socket-drain-handoff",
+      "spec": "specs/tla/socket-drain-handoff.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/rpc/socket-drain-stall.ts",
+        "packages/coding-agent/src/modes/rpc/socket-event-fanout.ts",
+        "packages/coding-agent/src/modes/rpc/socket-event-queue.ts"
+      ],
+      "description": "One socket drain preserves FIFO order and queued bytes across backpressure, finalization and close"
+    },
+    {
+      "id": "tool-child-lifecycle",
+      "spec": "specs/tla/tool-child-lifecycle.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/rpc/tool-child/client.ts",
+        "packages/coding-agent/src/modes/rpc/tool-child/entry.ts",
+        "packages/coding-agent/src/modes/rpc/tool-child/job-policy.ts",
+        "packages/coding-agent/src/modes/rpc/tool-child/job-supervisor.ts"
+      ],
+      "description": "Tool child readiness, caller settlement and cancellation timers across deadlines, acknowledgement and exit"
+    },
+    {
+      "id": "streaming-reveal",
+      "spec": "specs/tla/streaming-reveal.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/interactive/streaming-reveal.ts",
+        "packages/coding-agent/src/modes/interactive/streaming-reveal-content.ts",
+        "packages/coding-agent/src/modes/interactive/streaming-reveal-pacing.ts",
+        "packages/coding-agent/src/modes/interactive/interactive-mode.ts"
+      ],
+      "description": "Show the first answer grapheme without advancing pacing or overwriting the buffered head"
+    },
+    {
+      "id": "session-reload",
+      "spec": "specs/tla/session-reload.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/reload-veto.ts"
+      ],
+      "description": "Busy checks, extension veto and serialized runner replacement on one session"
+    },
+    {
+      "id": "bun-runtime-reexec",
+      "spec": "specs/tla/bun-runtime-reexec.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/bun-runtime.ts",
+        "packages/coding-agent/src/cli.ts"
+      ],
+      "description": "Bun launch selection, fallback guards and one-way CLI handoff"
+    },
+    {
+      "id": "tool-declaration-reconcile",
+      "spec": "specs/tla/tool-declaration-reconcile.tla.ts",
+      "watch": [
+        "packages/ai/src/utils/transcript.ts",
+        "packages/agent/src/agent-loop.ts"
+      ],
+      "description": "One reconciliation checkpoint fingerprints each tool declaration once and reuses it in both comparison directions"
+    },
+    {
+      "id": "responses-stream-parse",
+      "spec": "specs/tla/responses-stream-parse.tla.ts",
+      "watch": [
+        "packages/ai/src/api/openai-responses-shared.ts",
+        "packages/ai/src/utils/json-parse.ts"
+      ],
+      "description": "Responses function-call prefixes stay synchronized with append-only deltas and terminal correction"
+    },
+    {
+      "id": "tui-control-retirement",
+      "spec": "specs/tla/tui-control-retirement.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/session-control-actions.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-host.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-lifecycle.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-endpoint.ts",
+        "packages/coding-agent/src/modes/interactive/session-control-attach.ts"
+      ],
+      "description": "Record subscription ownership across control endpoint replacement, late registration and failed teardown"
+    },
+    {
+      "id": "log-rotation-lock",
+      "spec": "specs/tla/log-rotation-lock.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/log-file-rotation.ts"
+      ],
+      "description": "Mutation-guarded stale-lock quarantine prevents B/C double ownership and archive overwrite"
+    }
+  ]
+}

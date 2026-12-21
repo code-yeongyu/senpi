@@ -1,3 +1,21 @@
+## 2026-12-18 - Defer recent reply bodies until detector startup (senpi#8934)
+
+### What changed
+
+- `index.ts` registers the injected-rule history. `repetitive-turns-lane.ts` selects at most eight page references since the last completed tool call.
+
+### Why
+
+- Two independent full-history reads delayed session startup. Keeping complete replies during indexing would retain large bodies even if no detector starts.
+
+### Why an extension could not handle it
+
+- The builtin defines which turns count and when tool calls reset the comparison window.
+
+### Expected merge conflict zones
+
+- TTSR initialization and cross-turn reply selection.
+
 ## 2026-12-14 - Fixed-capacity rings and integer code-point compares in the collapse detector (senpi#8713)
 
 ### What changed

@@ -1,6 +1,14 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { win32 } from "node:path";
-import { type ExtensionContext, SettingsManager, withBundledBunCommands } from "@code-yeongyu/senpi";
+import {
+	BUNDLED_SHELL_PIN,
+	locateBundledShell,
+	readWindowsShellMode,
+	type ExtensionContext,
+	SettingsManager,
+	withBundledBunCommands,
+} from "@code-yeongyu/senpi";
 
 export interface KernelPathEnvOptions {
 	readonly platform?: NodeJS.Platform;
@@ -9,6 +17,8 @@ export interface KernelPathEnvOptions {
 	readonly readShellPath?: () => string | undefined;
 	readonly isFile?: (path: string) => boolean;
 	readonly withBundledBun?: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv;
+	/** Test seam for the validated bundled shell discovered by the shared Windows helper. */
+	readonly locateBundled?: () => ReturnType<typeof locateBundledShell>;
 }
 
 /**
@@ -18,7 +28,9 @@ export interface KernelPathEnvOptions {
 export function sessionShellPath(
 	ctx: Pick<ExtensionContext, "cwd" | "agentDir" | "isProjectTrusted">,
 ): string | undefined {
-	return SettingsManager.create(ctx.cwd, ctx.agentDir, { projectTrusted: ctx.isProjectTrusted() }).getShellPath();
+	return SettingsManager.create(ctx.cwd, ctx.agentDir, {
+		projectTrusted: ctx.isProjectTrusted(),
+	}).getShellPath();
 }
 
 /** Names the bash tool's shell to the Python kernel on win32, so `%%bash` and a bare `bash`/`sh` run exactly it. */
@@ -34,7 +46,9 @@ export function kernelShellEnv(options: KernelPathEnvOptions = {}): Record<strin
 	const withBun = (options.withBundledBun ?? withBundledBunCommands)(base);
 	const isFile = options.isFile ?? existsSync;
 	const win32Host = (options.platform ?? process.platform) === "win32";
-	const bash = win32Host ? resolveKernelBash(options.readShellPath?.(), base, isFile) : undefined;
+	const bash = win32Host
+		? resolveKernelBash(options.readShellPath?.(), base, isFile, options.locateBundled)
+		: undefined;
 	const env = withGitBashFirst(withBun, bash, isFile);
 	const pathKey = pathKeyOf(env);
 	const value = env[pathKey];
@@ -62,6 +76,7 @@ function resolveKernelBash(
 	shellPath: string | undefined,
 	env: NodeJS.ProcessEnv,
 	isFile: (path: string) => boolean,
+	locateBundled: (() => ReturnType<typeof locateBundledShell>) | undefined,
 ): KernelBash | undefined {
 	const systemRoot = env.SystemRoot ?? env.windir;
 	const usable = (candidate: string) => !isWslLauncher(candidate, systemRoot) && isFile(candidate);
@@ -70,6 +85,12 @@ function resolveKernelBash(
 		return win32.isAbsolute(configured) && isBashLike(configured) && usable(configured)
 			? { path: configured, promotable: true }
 			: undefined;
+	const mode = readWindowsShellMode(env);
+	const locate = () => (locateBundled ?? defaultLocateBundled)();
+	if (mode === "bundled") {
+		const bundled = locate();
+		return bundled.kind === "found" ? { path: bundled.bash, promotable: true } : undefined;
+	}
 	const bashIn = (dirs: readonly (string | undefined)[]) =>
 		dirs
 			.flatMap((dir) => (dir !== undefined && isLocalDrivePath(dir) ? [win32.join(dir, "bash.exe")] : []))
@@ -79,7 +100,12 @@ function resolveKernelBash(
 	);
 	if (install !== undefined) return { path: install, promotable: true };
 	const onPath = bashIn(pathEntries(env));
-	return onPath === undefined ? undefined : { path: onPath, promotable: false };
+	if (onPath !== undefined) return { path: onPath, promotable: false };
+	if (locateBundled !== undefined || BUNDLED_SHELL_PIN !== null) {
+		const bundled = locate();
+		if (bundled.kind === "found") return { path: bundled.bash, promotable: true };
+	}
+	return undefined;
 }
 
 // A bare `bash` in a cell resolves through the kernel's PATH, where a default Git for Windows install
@@ -94,16 +120,47 @@ function withGitBashFirst(
 ): NodeJS.ProcessEnv {
 	if (bash?.promotable !== true) return env;
 	const dir = win32.dirname(bash.path);
-	if (!isGitBashBinDir(dir, isFile)) return env;
+	if (!isSafeShellBinDir(dir, isFile)) return env;
 	const pathKey = pathKeyOf(env);
 	const rest = pathEntries(env).filter((entry) => sameDir(entry, dir) === false);
 	return { ...env, [pathKey]: [dir, ...rest].join(win32.delimiter) };
 }
 
+function defaultLocateBundled(): ReturnType<typeof locateBundledShell> {
+	const packageDir = (name: string): string | undefined => {
+		try {
+			return win32.dirname(fileURLToPath(import.meta.resolve(`${name}/package.json`)));
+		} catch {
+			return undefined;
+		}
+	};
+	return locateBundledShell({
+		platform: process.platform,
+		arch: process.arch,
+		execPath: process.execPath,
+		packageDir,
+		readText: (path) => {
+			try {
+				return readFileSync(path, "utf8");
+			} catch {
+				return undefined;
+			}
+		},
+		fileSize: (path) => {
+			try {
+				return statSync(path).size;
+			} catch {
+				return undefined;
+			}
+		},
+		expected: BUNDLED_SHELL_PIN,
+	});
+}
+
 const SHELLS = ["bash.exe", "sh.exe"] as const;
 const SYSTEM32_TOOLS = ["find.exe", "sort.exe", "timeout.exe"] as const;
 
-function isGitBashBinDir(dir: string, isFile: (path: string) => boolean): boolean {
+function isSafeShellBinDir(dir: string, isFile: (path: string) => boolean): boolean {
 	const file = (name: string) => isFile(win32.join(dir, name));
 	return SHELLS.every(file) && !SYSTEM32_TOOLS.some(file);
 }

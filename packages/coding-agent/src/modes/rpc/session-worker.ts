@@ -461,7 +461,7 @@ async function handle(message: HostToSessionWorker): Promise<void> {
 			if (entry?.runtime) {
 				const current = entry;
 				await runWithProviderScope(current.scope, async () => {
-					await current.runtime?.session.abort();
+					await current.runtime?.session.abort({ cause: message.cause });
 					await current.runtime?.session.waitForIdle();
 					await current.runtime?.dispose();
 					await current.scope.close();

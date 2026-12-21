@@ -1,52 +1,18 @@
-# packages/session-backends/sqlite-node
+# SQLite session repository for Node
 
-`@earendil-works/pi-storage-sqlite-node` (private). Node `node:sqlite` backend for
-`@earendil-works/pi-agent-core` sessions; vendored from upstream pi. Node `>=22.19.0`.
-Score 16: 50 files, 6 subdirs, dense typed SQL layer with its own migration pipeline.
+`@earendil-works/pi-storage-sqlite-node` is a private package for Node `>=22.19.0`. It implements agent-core sessions on `node:sqlite`. The sibling `sqlite-bun` package implements the durable store instead.
 
-## STRUCTURE
+## Where to look
 
-```text
-src/index.ts              wrapNodeSqliteDatabase / createNodeSqliteFactory + re-exports sqlite/
-src/sqlite/repo.ts        SqliteSessionRepository — repository/storage orchestration (953 LOC hotspot)
-src/sqlite/sql.ts         Tagged-template `sql` helper
-src/sqlite/migrations.ts  Migration runner; SQL files in src/sqlite/migrations/
-src/sqlite/storage/       Per-table modules: sessions, entries, records, lanes, facts,
-                          branch-entries, branch-tips, branch-cache, session-sequences,
-                          session-stats, writer-leases
-src/sqlite/search-backend.ts   FTS/search over stored entries
-scripts/prepare-dist.mjs  `copy-sqlite-migrations` build step
-test/                     11 Vitest files (repository, adapter, branch-query, writer-leases...) + test-utils
-```
+- `src/index.ts` wraps `DatabaseSync` with `wrapNodeSqliteDatabase` and exposes `createNodeSqliteFactory`. Transaction callbacks run under `BEGIN IMMEDIATE` and must be synchronous. Returning a promise throws `TypeError`. A rollback failure must not mask the original error.
+- `src/sqlite/repo.ts` owns `SqliteSessionRepo` (create, open, list, delete and fork). `SqliteOpenSession` in `src/sqlite/session.ts` rejects new work once close starts and waits for admitted operations to settle.
+- `src/sqlite/storage.ts` implements `SqliteStorage`. Follow its imports into `src/sqlite/session/` for row codecs, branch entries, sequences, stats, usage and values. `src/sqlite/sql.ts` provides the tagged SQL helper.
 
-Package exports only `.` (dist/index.js). Migrations are plain `.sql` files copied into
-`dist/` by the build script — never inline SQL changes without adding a migration.
+## Schema, build and tests
 
-## WHERE TO LOOK
+`applyInitialSchema` in `src/sqlite/migrations.ts` reads only `src/sqlite/migrations/001_initial.sql`. Adding another SQL file does not make it run. Update the loader and test existing databases when changing the migration sequence.
 
-| Task | Path |
-|---|---|
-| New stored field / table | `src/sqlite/storage/` + new `NNN_*.sql` migration |
-| Session lifecycle, decoding, writer leases | `src/sqlite/repo.ts` |
-| Branch resolution / caching | `src/sqlite/branch-cache.ts`, `storage/branch-*.ts` |
-| Search | `src/sqlite/search-backend.ts`, `test/search.test.ts` |
-| node:sqlite adapter quirks | `src/index.ts` |
+On a fresh checkout, build the workspaces from the repository root with `bun run build:offline`. For subsequent changes, run these from this package:
 
-## CONVENTIONS
-
-- ESM with `.ts`-suffixed relative imports; `tsc -p tsconfig.build.json` build.
-- `bun run build` runs `prepare-dist.mjs copy-sqlite-migrations` after `tsc`.
-- Tests are Vitest (`bun run test` -> `vitest --run`), not the Node test runner.
-- Storage functions are named `read/insert/delete/create*` per table module.
-
-## ANTI-PATTERNS
-
-- Transaction callbacks must be synchronous and must not return a promise —
-  `NodeSqliteDatabase.transaction` throws `TypeError` on async results (`BEGIN IMMEDIATE`).
-- Rollback errors are intentionally ignored so the original transaction error is rethrown;
-  don't add rollback error propagation.
-- Writer leases guard serialized writes; don't bypass `repo.ts` orchestration by calling
-  storage modules directly from outside the package.
-
----
-Generated: 2026-08-24 | Commit `baf15a54d`
+- `bun run build` compiles with `tsc` and runs `scripts/copy-migrations.mjs`. Check that the SQL files land in `dist/sqlite/migrations/` beside the compiled loader.
+- `bun run test` runs Vitest through the repository test wrapper. Start with `test/adapter.test.ts` for transactions and `test/close-hardening.test.ts` for the close boundary.

@@ -137,6 +137,7 @@ import {
 	RESUME_SESSION_CAPABILITY,
 	GUARDED_RESUME_CAPABILITY,
 	RETRY_FALLBACK_COMMAND_CAPABILITY,
+	RETRY_FALLBACK_REASONS_CAPABILITY,
 	SESSION_HELD_CAPABILITY,
 	STREAM_START_TIMEOUT_STATE_CAPABILITY,
 	TOOL_BARRIER_CAPABILITY,
@@ -208,7 +209,7 @@ import {
 	USER_ACTIVITY_CAPABILITY,
 } from "./rpc-types.ts";
 import { SESSION_MODEL_APPLY_CAPABILITY, SESSION_MODEL_SCOPE_CAPABILITY } from "./rpc-session-command-types.ts";
-import { runPauseForRun, runResumeForRun } from "./run-hold-commands.ts";
+import { runCancelForRun, runPauseForRun, runResumeForRun } from "./run-hold-commands.ts";
 import { interruptRunningTurn } from "./session-control-actions-data.ts";
 import { backgroundSetEvent, subscribeBackgroundSet } from "./background-set-events.ts";
 import {
@@ -599,12 +600,22 @@ export function createRpcConnectionHandler(
 			outputEvent({ type: "auth_accounts_changed", provider: event.provider });
 			return;
 		}
+		if (event.type === "sign_in_ending") {
+			outputEvent({
+				type: "account_sign_in_ending",
+				provider: event.provider,
+				account: event.account,
+				ends_at: new Date(event.endsAt).toISOString(),
+			});
+			return;
+		}
 		outputEvent({
 			type: "account_failover",
 			provider: event.provider,
 			from: event.from,
 			to: event.to,
 			reason: event.reason,
+			...(event.background === true ? { background: true } : {}),
 		});
 	});
 
@@ -1137,9 +1148,12 @@ export function createRpcConnectionHandler(
 		sessionQuestionBridges.set(session, questions);
 		// Installed before the bind below: extensions register their control endpoint on session_start.
 		sessionControl?.dispose();
+		// A memory-only controller must never acquire an inbox. A speculative session also starts
+		// without a file, but keeps this binding when a caller claims it.
+		const profile = runtimeHost.launchProfile;
 		sessionControl = new HostSessionControl(
 			session,
-			runtimeHost.launchProfile?.sessionContext?.host_socket,
+			profile?.persistence === "none" ? undefined : profile?.sessionContext?.host_socket,
 			(line) => void process.stderr.write(`senpi rpc session ${routingSessionId ?? "classic"}: ${line}\n`),
 		);
 		session.setControlEndpointHost?.(sessionControl);
@@ -1491,7 +1505,9 @@ export function createRpcConnectionHandler(
 								ENTRIES_TAIL_CAPABILITY,
 								SET_PERMISSION_PRESET_CAPABILITY,
 								DELIVERY_NOTICE_CAPABILITY,
-								...(options.retryFallbackCommand ? [RETRY_FALLBACK_COMMAND_CAPABILITY] : []),
+								...(options.retryFallbackCommand
+									? [RETRY_FALLBACK_COMMAND_CAPABILITY, RETRY_FALLBACK_REASONS_CAPABILITY]
+									: []),
 								...(realtime ? ["realtime_audio"] : []),
 								...(options.toolRuntime ? toolRuntimeCapabilities(options.toolRuntime) : []),
 								// Client flags cannot advertise a host guard this classic binding does not run, nor a tool runtime.
@@ -1714,6 +1730,11 @@ export function createRpcConnectionHandler(
 			case "pause_for_run": {
 				const answer = await runPauseForRun(session, command, hasRole(TASK_PARENT_CAPABILITY));
 				return answer.ok ? success(id, "pause_for_run", answer.data) : error(id, "pause_for_run", answer.error);
+			}
+
+			case "cancel_for_run": {
+				const answer = await runCancelForRun(session, command, hasRole(TASK_PARENT_CAPABILITY));
+				return answer.ok ? success(id, "cancel_for_run", answer.data) : error(id, "cancel_for_run", answer.error);
 			}
 
 			case "resume_for_run": {

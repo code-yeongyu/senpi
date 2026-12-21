@@ -1,9 +1,9 @@
-import { accessSync, existsSync, lstatSync, realpathSync, statSync } from "node:fs";
+import { accessSync, existsSync, lstatSync, realpathSync, type Stats, statSync } from "node:fs";
 import { automountTriggerPathSync } from "@code-yeongyu/senpi-machine-ops";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { networkRoot } from "../../../../utils/network-root.ts";
-import { type MovedPath, readJsonFileSync } from "./breadcrumb-trust.ts";
+import { type FolderReply, type MovedPath, readJsonFileSync } from "./breadcrumb-trust.ts";
 import { currentPathPlatform, type PathPlatform } from "./path-match.ts";
 import { failedReply, movedPathWalk, type ResolverStep } from "./walk.ts";
 
@@ -42,6 +42,9 @@ function pathExistsSync(path: string): boolean | undefined {
 	}
 }
 
+/** The synchronous resolver leaves the breadcrumb read unbound (see `FolderReply`). */
+const unboundFolder = (stats: Stats): FolderReply => ({ stats, bound: false });
+
 function answer(step: ResolverStep, platform: PathPlatform): unknown {
 	// A path under an unmounted automount names nothing on this machine; any probe of it would park this thread (senpi#4565).
 	if (offThisMachine(step, platform)) return failedReply(step);
@@ -49,7 +52,7 @@ function answer(step: ResolverStep, platform: PathPlatform): unknown {
 		if (step.op === "canonical") return canonicalPath(step.path);
 		if (step.op === "json") return readJsonFileSync(step.file);
 		if (step.op === "home") return realpathSync(homedir());
-		if (step.op === "folder") return (step.follow ? statSync : lstatSync)(step.path);
+		if (step.op === "folder") return unboundFolder((step.follow ? statSync : lstatSync)(step.path));
 		return pathExistsSync(step.path);
 	} catch {
 		return failedReply(step);

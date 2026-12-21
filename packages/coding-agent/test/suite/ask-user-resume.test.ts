@@ -80,6 +80,22 @@ function assistantQuestion(id: string, waitForAnswer: boolean, required = false)
 	};
 }
 
+/** A dangling call whose recorded arguments no longer form a question set, so resume cannot restore it. */
+async function unrestorableSession(required: boolean): Promise<SessionManager> {
+	const root = await mkdtemp(join(tmpdir(), "ask-user-resume-"));
+	roots.push(root);
+	const writer = SessionManager.create(root, join(root, "sessions"));
+	writer.appendMessage({ role: "user", content: "pick a library", timestamp: 1 });
+	const call = assistantQuestion(CALL_ID, true, required);
+	const block = call.content[0];
+	if (block?.type !== "toolCall") throw new Error("expected the question call");
+	block.arguments = { ...block.arguments, questions: "no longer a question list" };
+	writer.appendMessage(call);
+	const file = writer.getSessionFile();
+	if (!file) throw new Error("expected session JSONL fixture");
+	return SessionManager.open(file);
+}
+
 async function danglingSession(waitForAnswer = true, required = false): Promise<SessionManager> {
 	const root = await mkdtemp(join(tmpdir(), "ask-user-resume-"));
 	roots.push(root);
@@ -383,6 +399,18 @@ describe("ask-user resume", () => {
 		await emitStart(handlers, "startup", ctx(sessionManager));
 		expect(await resumedIds(sessionManager)).toEqual([]);
 		expect(userMessages).toEqual([]);
+	});
+
+	// senpi#2966 item 2: a required call that cannot be restored still refuses the action it gates.
+	it.each([true, false])("settles an unrestorable call with required=%s and keeps that gate", async (required) => {
+		const sessionManager = await unrestorableSession(required);
+		const { userMessages, handlers } = install(sessionManager);
+		await emitStart(handlers, "resume", ctx(sessionManager, vi.fn()));
+
+		const lost: QuestionResponse = { status: "orphaned-after-restart", answers: {}, unanswered: [] };
+		expect(userMessages).toEqual([formatUserMessage(lost, CALL_ID, [], required)]);
+		expect(formatUserMessage(lost, CALL_ID, [], true)).not.toEqual(formatUserMessage(lost, CALL_ID, [], false));
+		expect(await resumedIds(sessionManager)).toEqual([CALL_ID]);
 	});
 
 	it("delivers one orphaned-after-restart message when resume has no UI", async () => {

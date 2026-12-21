@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { EventLoopSlicer } from "./event-loop-slicer.ts";
 import { blockCallKey } from "./session-call-keys.ts";
 import type { FileEntry, SessionEntry } from "./session-manager.ts";
 
@@ -58,16 +59,20 @@ export class SessionFileCallKeys {
 		this.byEntry.clear();
 	}
 
-	adopt(entries: readonly FileEntry[]): void {
+	*adopt(entries: readonly FileEntry[], slicer?: EventLoopSlicer): Generator<void> {
 		for (const entry of entries) {
+			if (slicer?.indexDue) yield;
 			const keys = takeKeys(entry);
 			if (keys && "id" in entry) this.byEntry.set(entry.id, keys);
 		}
 	}
 
 	/** Entries the mirror no longer holds: their lines keep their keys, and a read strips them again (senpi#7775). */
-	forget(ids: Iterable<string>): void {
-		for (const id of ids) this.byEntry.delete(id);
+	*forget(ids: Iterable<string>, slicer?: EventLoopSlicer): Generator<void> {
+		for (const id of ids) {
+			if (slicer?.indexDue) yield;
+			this.byEntry.delete(id);
+		}
 	}
 
 	/** A read-back entry that becomes resident again (a branched session's path): the table keeps its keys by id. */

@@ -21,27 +21,34 @@ import { MoveLedger, type MoveRecord } from "../../core/session-move/move-ledger
 import { headerSessionId, heldByMove, type MoveId, sessionOwnership } from "../../core/session-move/ownership.ts";
 import { prepareMove } from "../../core/session-move/prepare.ts";
 import { revokeImportedMove } from "../../core/session-move/revoke.ts";
-import { orderedRealPath, realSessionPath } from "../../core/session-move/session-lock.ts";
+import { orderedRealPath } from "../../core/session-move/session-lock.ts";
 import { normalizePath, resolvePath } from "../../utils/paths.ts";
 import type { RpcResponse } from "./rpc-types.ts";
 import { landedWhenFenced, statusAnswer, statusFile, wireAnswer } from "./session-move-landed.ts";
+import { MoveRefusal, refuseOpenHere, refuseUnlessSealedFor } from "./session-move-refusals.ts";
 import {
 	MOVE_INLINE_MAX_FILES,
 	RPC_ERROR_INVALID_MOVE_REQUEST,
 	RPC_ERROR_MOVE_FAILED,
-	RPC_ERROR_MOVE_NOT_RELEASED,
 	RPC_ERROR_NOT_A_SESSION_FILE,
-	RPC_ERROR_SESSION_OPEN_HERE,
 	type RpcMoveLanded,
 	type RpcMoveRecord,
 	type RpcMoveSessionCommand,
+	type RpcMoveOpenHereData,
 	type RpcMoveSessionData,
 } from "./session-move-wire.ts";
 import { importMoved, type MoveImportPort, openLanded, sessionDirRefusal } from "./session-move-import.ts";
 import { type MoveRequest, parseMoveRequest } from "./session-move-request.ts";
 
 export interface MoveSessionPort extends MoveImportPort {
-	hostedPaths(): readonly string[];
+	/** The sessions this host has open: each one's file and registry id. */
+	hostedPaths(): readonly { readonly path: string; readonly sessionId: string }[];
+	/**
+	 * Who holds the hosted session `sessionId` open (senpi#8900): attachments of the asking client (`self`) and of
+	 * anyone else (`other`). A `session_open_here` carries them, so a caller can tell its own leftover hold from a live
+	 * session someone else uses. Counts only: no connection or client is named.
+	 */
+	holdersOf(sessionId: string): { readonly self: number; readonly other: number };
 }
 
 /** The core steps `moveSession` drives; a test hands in a wrapper to act between the handler's checks (senpi#6615). */
@@ -128,7 +135,7 @@ export async function moveSession(
 		const open_error = await openLanded(port, command.id, open, parsed.cwd, landed);
 		return open_error === undefined ? undefined : answer(command.id, { ...landed, open_error });
 	} catch (cause) {
-		if (cause instanceof MoveRefusal) return refusal(command.id, cause.code, cause.message);
+		if (cause instanceof MoveRefusal) return refusal(command.id, cause.code, cause.message, cause.data);
 		const code = typeof cause === "object" && cause !== null && "code" in cause ? cause.code : undefined;
 		const detail = refusalDetail(cause, parsed.op);
 		return refusal(
@@ -278,29 +285,6 @@ async function ownershipOf(sessionFile: string): Promise<{ readonly ownership: "
 	return { ownership: ownership.writable ? "writable" : ownership.state };
 }
 
-class MoveRefusal extends Error {
-	readonly code: string;
-	constructor(code: string, detail: string) {
-		super(detail);
-		this.name = "MoveRefusal";
-		this.code = code;
-	}
-}
-
-async function refuseUnlessSealedFor(sessionFile: string, moveId: MoveId): Promise<void> {
-	const ownership = sessionOwnership(await loadEntriesFromFileAsync(sessionFile));
-	if (ownership.writable || ownership.state !== "moving" || ownership.moveId !== moveId)
-		throw new MoveRefusal(
-			RPC_ERROR_MOVE_NOT_RELEASED,
-			"This session file is not sealed for this move. Release it with release_session reason move and this moveId first; that also hands back its queued input.",
-		);
-}
-
-async function refuseOpenHere(port: MoveSessionPort, sessionFile: string, detail: string): Promise<void> {
-	const hosted = await Promise.all(port.hostedPaths().map((path) => realSessionPath(path)));
-	if (hosted.includes(sessionFile)) throw new MoveRefusal(RPC_ERROR_SESSION_OPEN_HERE, detail);
-}
-
 function answer(id: string | undefined, data: Awaited<ReturnType<typeof run>>): RpcResponse {
 	if ("refuse" in data) return refusal(id, data.refuse, data.detail);
 	return { id, type: "response", command: "move_session", success: true, data };
@@ -310,7 +294,7 @@ function refusal(
 	id: string | undefined,
 	code: string,
 	detail: string,
-	landed?: RpcMoveLanded & { revoked?: true },
+	landed?: (RpcMoveLanded & { revoked?: true }) | RpcMoveOpenHereData,
 ): RpcResponse {
 	return {
 		id,

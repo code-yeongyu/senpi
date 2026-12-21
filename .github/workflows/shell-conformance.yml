@@ -1,0 +1,138 @@
+name: Bundled shell conformance
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        required: false
+        type: string
+        default: ''
+      runner:
+        required: false
+        type: string
+        default: windows-latest
+      leg:
+        required: false
+        type: string
+        default: oracle
+  workflow_dispatch:
+    inputs:
+      artifact:
+        description: Artifact containing a shell directory (empty runs the Git Bash self-check)
+        required: false
+        type: string
+        default: ''
+      runner:
+        description: Windows runner
+        required: false
+        type: choice
+        options: [windows-latest, windows-11-arm]
+        default: windows-latest
+      windows_runner:
+        description: Override the trusted x64 Windows pool for this run
+        required: false
+        type: string
+        default: ''
+      leg:
+        description: oracle or git-free
+        required: true
+        type: choice
+        options: [oracle, git-free]
+        default: oracle
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '24'
+  BUN_VERSION: '1.5.0'
+
+jobs:
+  conformance:
+    name: shell conformance (${{ inputs.leg || 'oracle' }})
+    runs-on: ${{ inputs.runner == 'windows-11-arm' && 'windows-11-arm' || (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || 'windows-latest' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SENPI_SHELL_CONFORMANCE_LEG: ${{ inputs.leg }}
+      ARTIFACT: ${{ inputs.artifact }}
+    steps:
+      - name: Preflight inputs
+        run: |
+          if ($env:SENPI_SHELL_CONFORMANCE_LEG -notin 'oracle','git-free') { throw 'Invalid leg' }
+          if ($env:SENPI_SHELL_CONFORMANCE_LEG -eq 'git-free' -and !$env:ARTIFACT) {
+            throw 'git-free leg needs an artifact'
+          }
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Install repository Rust toolchain
+        run: |
+          $channel = python -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])'
+          if (!$channel) { throw 'Missing rust-toolchain.toml channel' }
+          rustup toolchain install $channel --profile minimal
+      - name: Build native PTY addon
+        working-directory: crates/senpi-pty
+        run: npm exec --yes --package @napi-rs/cli@3.7.2 -- napi build --platform --release -- --locked
+      - name: Install and require native PTY
+        run: |
+          $target = node -p 'process.platform + "-" + process.arch'
+          $source = @(Get-ChildItem crates/senpi-pty -Filter 'senpi_pty.*.node')
+          if ($source.Count -ne 1) { throw 'Expected one native PTY addon' }
+          $destination = "packages/pty/native/prebuilds/$target"
+          New-Item -ItemType Directory -Force $destination | Out-Null
+          Copy-Item $source[0].FullName "$destination/senpi_pty.$target.node" -Force
+          node --input-type=module -e 'import { loadPtyNative } from "./packages/pty/src/index.ts"; if (!loadPtyNative().native) throw new Error("native PTY addon unavailable")'
+      - name: Download shell artifact
+        if: inputs.artifact != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.artifact }}
+          path: shell-artifact
+      - name: Check environment and run conformance
+        run: |
+          $leg = $env:SENPI_SHELL_CONFORMANCE_LEG
+          $oracle = 'C:\Program Files\Git\bin\bash.exe'
+          $env:SENPI_SHELL_CONFORMANCE_EXE = if ($env:ARTIFACT) {
+            (Resolve-Path 'shell-artifact/bash.exe').Path
+          } else { $oracle }
+          if ($leg -eq 'oracle') {
+            $env:SENPI_SHELL_CONFORMANCE_ORACLE = $oracle
+            $env:Path = "C:\Program Files\Git\usr\bin;$env:Path"
+          } else {
+            $node = Split-Path (Get-Command node.exe).Source
+            $bun = Split-Path (Get-Command bun.exe).Source
+            $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0;$node;$bun"
+            # Bun prepends workspace binaries when running a package script.
+            $env:SENPI_SHELL_CONFORMANCE_PATH = $env:Path
+            foreach ($key in 'SOFTWARE\GitForWindows','SOFTWARE\WOW6432Node\GitForWindows') {
+              if (Test-Path "HKLM:\$key") { Remove-Item "HKLM:\$key" -Recurse -Force }
+              reg.exe query "HKLM\$key" *> $null
+              if ($LASTEXITCODE -ne 1) { throw "Unexpected registry result: $key" }
+              Write-Host "reg query HKLM\$key failed as expected"
+            }
+            foreach ($tool in 'git','bash') {
+              where.exe $tool *> $null
+              if ($LASTEXITCODE -ne 1) { throw "Unexpected where.exe result: $tool" }
+              Write-Host "where.exe $tool failed as expected"
+            }
+          }
+          $log = Join-Path $env:RUNNER_TEMP 'conformance.log'
+          bun run --cwd packages/coding-agent test -- test/shell-conformance/conformance.test.ts 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw 'Conformance tests failed' }
+          $summary = "CONFORMANCE leg=$leg cases=([1-9]\d*) expected=\1 passed=\1 failed=0\b"
+          if (!(Select-String -Path $log -Pattern $summary -CaseSensitive -Quiet)) { throw 'Incomplete conformance run' }

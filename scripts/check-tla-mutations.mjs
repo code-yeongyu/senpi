@@ -1,0 +1,181 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import { pathToFileURL } from "node:url";
+
+// #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
+const faults = {
+	"log-rotation-lock": [["if (guard !== \"none\") return;", "if (false) return;", "atMostOneRotator", "procCAcquiresAfterCleanup"]],
+	"prune-prefix": [["cut < 3", "cut < 4", "keepRequest", "advance"]],
+	"responses-stream-parse": [["parsed = raw", "parsed = raw.slice(0, -1)", "parsedMatchesPrefix", "append"]],
+	"queue-admission": [
+		["deliveries++", "deliveries += 2", "neverDuplicateDispatch", "dispatch"],
+		["deliveries++", "", "dispatchConsumesInput", "dispatch"],
+		["settlements === 0 || !released", "!released", "keptInputGetsOwnTurn", "releaseKeptInput"],
+		["settlements === 0 || !released", "settlements === 0", "keptInputGetsOwnTurn", "admit"],
+		["admissionHeld = true", "admissionHeld = false", "heldUntilRelease", "admit"],
+		['automatic = "parked"', "", "automaticStaysHeld", "releaseKeptInput"],
+		['if (input !== "withdrawn")', "if (true)", "withdrawalWins", "releaseKeptInput"],
+		["released = true", "released = true; return", "keptInputStarts", "releaseKeptInput"],
+		["admissionHeld = true", "admissionHeld = true; return", "keptInputStarts", "admit"],
+	],
+	"eval-transfer-combined": [['x = "interrupted"', 'x = "queued"', "noReplay", "death"]],
+	"monitor-restore-combined": [["pausedA = userMute", "pausedA = false", "firstSnapshotIsAccurate", "registerA"]],
+	"mcp-reconnect-combined": [["attempts === 5", "attempts === 6", "breakerBound", "automatic"]],
+	"mcp-catalog-combined": [['promoted ? "active" : "stub"', '"stub"', "promotionSurvivesRefresh", "finishList"]],
+	"rpc-retirement": [["if (!marked)", "if (true)", "oneMarker", "lockedRecord"]],
+	"rpc-identity-queue": [["failed || conflict", "failed", "oneLiveFile", "resolvePath"]],
+	"lifecycle-retry": [
+		["active && predicted", "predicted", "settledRunHasNoPhantomRetry", "idle"],
+		["attempt = 1", "attempt = 1; calls++", "scheduleBeforeDispatch", "decide"],
+		["attempt = 1", "attempt++", "retryBudget", "decide"],
+		[
+			'interruption = "cancelled"',
+			'interruption = "cancelled"; schedules++; phase = "scheduled"; return',
+			"interruptedWaitStops",
+			"cancel",
+		],
+		[
+			'interruption = "blocked"',
+			'interruption = "blocked"; schedules++; phase = "scheduled"; return',
+			"interruptedWaitStops",
+			"revalidate",
+		],
+		["rejected = true", "rejected = true; calls++", "rejectionStopsDispatch", "rejectAdmission"],
+		["rejected = true", "rejected = true; attempt = parked ? 1 : waits", "retryBudget", "rejectAdmission"],
+		["rejected = true", "rejected = true; waiting = true", "visibleWait", "rejectAdmission"],
+		["rejected = true", "rejected = true; pendingResponse = true", "responseOwnedBySchedule", "rejectAdmission"],
+	],
+	"shell-resolve": [['return bundled === "ok" ? "bundled" : "error"', 'return "bundled"', "onlyVerifiedArtifactRuns", "resolve"]],
+	"shell-pin-chain": [["built[arch] = pinned", "built[arch] = tagAt", "publishedMatchesPin", "publish"]],
+	"tui-lifecycle": [["raw = savedRaw", "raw = false", "shellRestored", "emergency"]],
+	"tui-frame": [["col = boundary < frameWidth ? boundary + 1 : frameWidth", "col = boundary + 1", "cupInBounds", "positionCursor"]],
+	"tui-history": [["if (transcript) nativeReplays++", "nativeReplays++", "historyOnce", "exit"]],
+	"file-mutation-queue": [
+		['if (previous[id] === "b" && !released.b) return', "", "fifo", "turn"],
+		["relay[id] = true", "free(id)", "fifo", "abort"],
+		["relay[id] = true", "", "noStrandedSlot", "abort"],
+		["relay[id] = false", "relay[id] = false; return", "noStrandedSlot", "turn"],
+		[
+			'if (caller[id] === "waiting") caller[id]',
+			'if (caller[id] === "waiting" || rejected(id)) caller[id]',
+			"rejectionIsFinal",
+			"turn",
+		],
+		['if (tail === id) tail = "none"', 'tail = "none"', "newestSlotOwnsTail", "release"],
+		['if (stuck !== "none") reject(id, "stuck")', "", "stuckRefusesWaiters", "register"],
+		['if (caller.b === "waiting") reject("b", "stuck")', "", "stuckRefusesWaiters", "markStuck"],
+		["stuck = id", "stuck = id; free(id)", "retainedUntilRelease", "markStuck"],
+		['  stuck = "none"', "", "stuckOwnsLock", "release"],
+		["if (!holds(id)) return", 'if (!holds(id) && caller[id] !== "finished") return', "stuckOwnsLock", "release"],
+	],
+	"watcher-reload": [
+		['if (owner !== "none") return', "", "slotMatchesLiveTask", "take"],
+		['if (owner === id) owner = "none"', 'owner = "none"', "slotMatchesLiveTask", "settle"],
+		["warnings++", "warnings++; return", "slotMatchesLiveTask", "timeout"],
+		["warnings++", "warnings++; active[id] = false", "startedTasksAccountedFor", "timeout"],
+		["warnings++", "", "logEachOverrun", "timeout"],
+		["if (closed) return", "", "closedNeverStarts", "take"],
+		["if (busy) deferred = true", "if (false) deferred = true", "busyNeverStarts", "take"],
+		["if (deferred) retryQueued = true", "", "preserveChange", "idle"],
+		['if (next === "c")', 'if (next === "c" && !retryQueued)', "retryFollowsC", "take"],
+	],
+	"socket-drain-handoff": [
+		["if (!closed && queuedA)", "if (!closed && queuedA && !queuedB)", "fifo", "resume"],
+		["bytes -= 2", "bytes--", "chargedOnlyWhileQueued", "resume"],
+		["if (drains === 0) start()", "start()", "singleDrain", "enqueue"],
+		["closed = true", "closed = false", "noWritesAfterClose", "enqueue"],
+		["if (!closed && (queuedA || queuedB)) start()", "", "noStrandedRecord", "finalize"],
+	],
+	"tool-child-lifecycle": [
+		['outcome === "compatible"', 'outcome === "compatible" || outcome === "stale"', "startupResolves", "ready"],
+		[" || alreadyAborted", "", "dispatchExactlyWhenReady", "run"],
+		["owned = true", "owned = pending", "timersStayReachable", "deadline"],
+		["if (cancels !== 0) return", "if (cancels > 1) return", "oneCancel", "deadline"],
+		["expired = true", "expired = true; stopTimers()", "unacknowledgedEscalates", "deadline"],
+		["acknowledged = true", "acknowledged = true; return", "cancellationStops", "cancelAck"],
+		["termSent = true", "killSent = true; stopTimers(); return", "orderedSignals", "termDue"],
+		["replySeen = true", "replySeen = true; pending = true", "singleSettlement", "reply"],
+		["if (pending) settle()", "if (pending && expired) settle()", "pendingUntilTerminal", "exit"],
+	],
+	"streaming-reveal": [
+		["shown = paced < preview ? preview : paced", "shown = paced", "firstAnswer", "begin"],
+		["target(shared ? 0 : units)", "if (!shared) target(units)", "firstAnswer", "append"],
+		['if (phase !== "streaming") shown = total', "shown = total", "boundedPreview", "append"],
+		['if (!timer || buffer === "waiting") return', "if (!timer) return", "reserveHeld", "tick"],
+		["timer = paced < total", "timer = shown < total", "timerTracksBacklog", "append"],
+		['if (boundary === "end") syncTrailingText()', 'if (boundary === "end") return', "completeAtBoundary", "flush"],
+	],
+	"session-order": [
+		['if (phase !== "first-ready" || crashed) return;\n\tflushPending();', 'if (phase !== "first-ready" || crashed) return;\n\t// skipped flush', "providerOrderMatchesReplay", "consumeSecondTicket"],
+		['if (persistedSet.includes(value)) return;', 'if (false) return;', "noDuplicateWrites", "settleAlreadyFlushedMessageEnd"],
+	],
+	"session-reload": [
+		["if (!busy)", "if (true)", "busySkipsVeto", "request"],
+		["gate = busy || cancelled", "gate = cancelled", "everyRequestAccountedFor", "afterVeto"],
+		["gate = busy || cancelled", "gate = busy", "everyRequestAccountedFor", "afterVeto"],
+		["if (busy) return", "", "everyRequestAccountedFor", "admit"],
+		[" || running !== 0", "", "serialRebuild", "begin"],
+		["if (disposedAt >= 0)", "if (false)", "noStartAfterDisposal", "begin"],
+		["captured = current", "captured = 1", "retireCurrent", "finish"],
+		["recovered++", "", "restartOnLoadFailure", "finish"],
+		['  tail = "ready"', '  tail = loadFailed ? "rejected" : "ready"', "tailAcceptsNext", "finish"],
+		["work++", "", "barrierCoversTail", "admit"],
+	],
+	"tool-declaration-reconcile": [
+		["if (cached === 0) serializations++", "serializations++", "checkpointBound", "reverse"],
+	],
+	"bun-runtime-reexec": [
+		['  decideReexec()', '  stay("bun-not-found")', "eligibleNodeReexecs", "decide"],
+		['!trusted && bun !== "current"', 'bun !== "current"', "eligibleNodeReexecs", "decide"],
+		['if (bun === "missing")', 'if (bun === "missing" || pin === "unknown")', "eligibleNodeReexecs", "decide"],
+		[' || decision !== "reexec" || terminated', " || terminated", "stayNeverHandsOff", "handoff"],
+		["terminated = true", "terminated = false", "reexecTerminates", "handoff"],
+		[
+			'if (phase !== "decided" || decision !== "stay")',
+			'if (phase !== "terminated" && (phase !== "decided" || decision !== "stay"))',
+			"exclusiveExecution",
+			"runLocal",
+		],
+	],
+};
+
+const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
+assert.ok(models.length > 0, "No models registered");
+assert.deepEqual(
+	models.map(({ id }) => id).sort(),
+	Object.keys(faults).sort(),
+	"Expected controls for every registered model and no extras",
+);
+
+const modulePath = process.env.TLA_PACKAGE_PATH ?? "tla";
+const tla = await import(isAbsolute(modulePath) ? pathToFileURL(modulePath).href : modulePath);
+
+async function check(source, fileName, checkDeadlock) {
+	const compiled = await tla.compile({ source, fileName });
+	const options = { ...compiled, workers: 1 };
+	if (checkDeadlock === true) {
+		options.config = { ...tla.parseConfig(compiled.config), checkDeadlock: true };
+	}
+	return tla.check(options);
+}
+
+for (const { id, spec, checkDeadlock } of models) {
+	assert.ok(faults[id].length > 0, `${id}: no mutations`);
+	const source = readFileSync(spec, "utf8");
+	const baseline = await check(source, spec, checkDeadlock);
+	assert.equal(baseline.status, "success", `${id}: baseline failed: ${baseline.failure?.message ?? baseline.status}`);
+	for (const [before, after, property, action] of faults[id]) {
+		const label = `${id}: ${before} -> ${after}`;
+		const parts = source.split(before);
+		assert.equal(parts.length, 2, `${label}: expected exactly one mutation target`);
+		const result = await check(parts.join(after), spec, checkDeadlock);
+		assert.equal(result.status, "invariant-violation", `${label}: expected ${property}, got ${result.status}`);
+		const { name, trace } = result.violation;
+		assert.equal(name, property, `${label}: unexpected invariant`);
+		const actions = trace.slice(1).map((step) => step.action);
+		assert.equal(actions.at(-1), action, `${label}: unexpected counterexample`);
+		console.log(`${label}: ${name} via ${actions.join(" -> ")}`);
+	}
+}

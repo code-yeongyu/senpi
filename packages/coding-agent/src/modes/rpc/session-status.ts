@@ -136,6 +136,8 @@ export interface SessionStatusRecord {
 	readonly sessionPath?: string;
 	readonly kind: SessionKind;
 	readonly cwd: string;
+	readonly worktree?: string;
+	readonly branch?: string;
 	readonly name?: string;
 	readonly archived: boolean;
 	readonly settled: boolean;

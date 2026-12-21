@@ -1,9 +1,7 @@
 name: CI (pull request)
 
-# Every pull request runs ci.yml's light checks through this job, whose id `ci` gives the required check its name
-# `ci / Check and test` (senpi#7904, senpi#7969). ci.yml decides the set from the event alone: a pull request runs the
-# light Linux checks; the push to main after the merge runs the full set, and auto-revert.yml reverts the culprit merge
-# when that run is red.
+# Keep the required check named `ci / Check and test`. The called workflow selects the full matrix for
+# workflow and CI scope edits, and adds package-specific checks to ordinary pull requests.
 on:
   pull_request:
     types: [opened, synchronize, reopened]

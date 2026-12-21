@@ -8,6 +8,7 @@
  * own entrypoint without its trust.
  */
 import { engineTrustAction } from "../engine-trust/actions.ts";
+import { isEmptyGeneration } from "../engine-trust/empty-generation.ts";
 import type { EngineTrustMarker } from "../engine-trust/marker.ts";
 
 export type ShimFiles = ReadonlyArray<readonly [name: string, content: string]>;
@@ -49,7 +50,10 @@ export function posixShimFiles(execPath: string, dir: string, trust: EngineTrust
 			trust.defaults === null
 				? ""
 				: ` SSL_CERT_FILE=${quote(trust.defaults.file)} SSL_CERT_DIR=${quote(trust.defaults.dir)}`;
-		lines.push(`BUN_BE_BUN=1 NODE_EXTRA_CA_CERTS=${quote(trust.file)}${closure} ${target}`, "");
+		const empty = isEmptyGeneration(trust);
+		if (empty) lines.push("unset NODE_EXTRA_CA_CERTS");
+		const extra = empty ? "" : ` NODE_EXTRA_CA_CERTS=${quote(trust.file)}`;
+		lines.push(`BUN_BE_BUN=1${extra}${closure} ${target}`, "");
 		return [name, lines.join("\n")] as const;
 	});
 }
@@ -82,7 +86,8 @@ export function cmdShimFiles(execPath: string, dir: string, trust: EngineTrustMa
 			lines.push(`if not exist ${sentinel} ( >&2 echo ${cmdEcho(notice)}& type nul > ${sentinel} )`);
 		}
 		if (trust.owner === "server") lines.push('set "NODE_USE_SYSTEM_CA="', 'set "BUN_OPTIONS="');
-		lines.push('set "BUN_BE_BUN=1"', `set "NODE_EXTRA_CA_CERTS=${cmdValue(trust.file)}"`);
+		const extra = isEmptyGeneration(trust) ? "" : cmdValue(trust.file);
+		lines.push('set "BUN_BE_BUN=1"', `set "NODE_EXTRA_CA_CERTS=${extra}"`);
 		if (trust.defaults !== null) {
 			lines.push(
 				`set "SSL_CERT_FILE=${cmdValue(trust.defaults.file)}"`,

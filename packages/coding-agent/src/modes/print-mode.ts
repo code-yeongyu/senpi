@@ -21,6 +21,7 @@ import {
 import { flushRawStdout, waitForRawStdoutBackpressure, writeRawStdout } from "../core/output-guard.ts";
 import { describeFallbackExhaustion } from "../core/retry-fallback/exhaustion.ts";
 import { usageLimitCause, usageLimitScope } from "../core/retry-fallback/usage-limit.ts";
+import { formatUsageLimitResetMarker, usageLimitResetsAt } from "../core/usage-limit-reset-marker.ts";
 import { killTrackedDetachedChildren } from "../utils/shell.ts";
 import { toJsonEvent } from "./json-event.ts";
 import { formatProviderNativeBody, formatProviderNativeSummary } from "./provider-native-rendering.ts";
@@ -200,6 +201,10 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 			lastMessage?.role === "assistant" &&
 			(lastMessage.stopReason === "error" || lastMessage.stopReason === "aborted");
 		const exitCode = failed ? 1 : 0;
+		// senpi#8793: a parent schedule runner pauses a recurring job until a usage limit this turn hit resets.
+		const resetsAt =
+			failed && lastMessage?.role === "assistant" ? usageLimitResetsAt(lastMessage, Date.now()) : undefined;
+		if (resetsAt !== undefined) console.error(formatUsageLimitResetMarker(resetsAt));
 
 		if (mode === "text") {
 			if (lastMessage?.role === "assistant") {

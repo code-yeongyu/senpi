@@ -1,3 +1,59 @@
+## 2026-12-20 - Release retired MCP owners (senpi#9235)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/index.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/service-scopes.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/startup-race.ts`: Avoid retaining the declaring session and resolve the current owner inside the attach queue.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/project-skill-policy.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/project-trust-admission.ts`: Check the live peer's scope and trust.
+
+### Why
+
+- Shared connections can outlive the session that created them.
+
+### Why an extension could not handle it
+
+- Only the built-in MCP service controls connection ownership and credential changes.
+
+### Expected merge conflict zones
+
+- MCP attach, admission and credential rekey.
+
+## 2026-12-19 - Keep retries with the connection that failed (senpi#9017)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/connection.ts` tracks the generation of a failed attempt and checks it again after diagnostics.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/reconnect.ts` retires backoff timers when a connection leaves the degraded state and ignores failures from replaced connections.
+
+### Why
+
+A second failed send could lose the only retry. A pending timer could also reconnect a suspended server, and a late error could degrade a replacement connection.
+
+### Why an extension could not handle it
+
+The built-in MCP connection owns transport replacement, the failure notification and the scheduler that retries it.
+
+### Expected merge conflict zones
+
+The pending connect promise, handshake diagnostics and reconnect state listener.
+
+## 2026-12-18 - A failed catalog cache write no longer blocks list_changed registration (senpi#2875)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service-tools-changed.ts`: in `refreshMcpToolsOnListChanged`, a failed `writeMcpCachedServer` is held; registration, tombstones, `knownToolNames` and the delta proceed from the live catalog, then the failure is thrown to the list-changed error sink with the cause.
+
+### Why
+
+- A cache directory that could not be written made the private refresh throw before registering, so newly listed tools never appeared although the live catalog was collected.
+
+### Why an extension could not handle it
+
+- This is the MCP builtin's own refresh path.
+
+### Expected merge conflict zones
+
+- LOW: the stale-target block of `refreshMcpToolsOnListChanged`.
+
 ## 2026-12-16 - Revert paused MCP sink wording (senpi#2981)
 
 ### What changed

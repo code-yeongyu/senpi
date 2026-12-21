@@ -1256,6 +1256,15 @@ export class SettingsManager {
 		return structuredClone(this.projectSettings);
 	}
 
+	/** Read one layer for the permission system without copying unrelated rules on every state request. */
+	getRawPermissionPreset(scope: SettingsScope): unknown {
+		const settings = scope === "global" ? this.globalSettings : this.projectSettings;
+		if (!("permissionPreset" in settings)) return undefined;
+		const value = settings.permissionPreset;
+		// A malformed preset can be an object. Keep it isolated for the caller's validation.
+		return typeof value === "string" ? value : structuredClone(value);
+	}
+
 	/**
 	 * `contextFiles.globalPath` from the user's own layers only: session overrides, then global
 	 * settings. A project's `.senpi/settings.json` never redirects the user's global context file
@@ -2545,6 +2554,12 @@ export class SettingsManager {
 
 	getTipsEnabled(): boolean {
 		return this.settings.tips ?? true;
+	}
+
+	setTipsEnabled(enabled: boolean): void {
+		this.globalSettings.tips = enabled;
+		this.markModified("tips");
+		this.save();
 	}
 
 	getReducedMotion(): boolean {

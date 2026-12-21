@@ -1,5 +1,190 @@
 # senpi-codemode fork changes
 
+## 2026-12-21 - Eval kernels use the bundled Windows shell (senpi#9104)
+
+### What changed
+
+- `packages/senpi-codemode/src/extension/kernel-path-env.ts`: eval kernels resolve the validated bundled Windows shell through the shared Windows shell helper, name it with `SENPI_KERNEL_BASH`, and put its directory first on `PATH` when safe; existing macOS, Linux, Git Bash and System32 safety behavior remains unchanged.
+- `packages/senpi-codemode/test/kernel-path-env.test.ts`: deterministic bundled-shell coverage, including the 1,296-state kernel matrix and System32 collision guard.
+
+### Why
+
+- Windows installations without Git for Windows need the shipped shell to be available to every eval kernel, while preserving existing shell choices and preventing bundled utilities from shadowing System32 tools.
+
+### Why an extension could not handle it
+
+- Kernel child environments and the Python shell prelude are created inside `senpi-codemode`; the extension host cannot replace this process-level PATH and shell selection.
+
+### Expected merge conflict zones
+
+- LOW: `packages/senpi-codemode/src/extension/kernel-path-env.ts` and its focused test; the runtime factory call site is unchanged.
+
+## 2026-12-20 - Close eval kernels when the last wake notification fails
+
+### What changed
+
+- `packages/senpi-codemode/src/index.ts` clears the active context and awaits manager disposal even if detached cell cleanup rejects.
+
+### Why
+
+- Bare `AgentSession.dispose()` can retire the host before the final wake notification. Its rejection left the JavaScript worker, Python process and bridge listening after shutdown.
+
+### Why an extension could not handle it
+
+- Only codemode owns the session manager that closes the kernels and bridge.
+
+### Expected merge conflict zones
+
+- LOW: `dropRuntime` in `packages/senpi-codemode/src/index.ts`.
+
+## 2026-12-20 - Require a complete standalone binding transport
+
+### What changed
+
+- `packages/senpi-codemode/src/extension/kernel-preludes.ts` checks for both listing and dispatch before exposing standalone globals. `packages/senpi-codemode/src/index.ts` uses the same check to start the binding session.
+
+### Why
+
+- A metadata-only host advertised and installed globals it could not dispatch.
+
+### Why an extension could not handle it
+
+- Codemode controls both the prompt and the kernel bootstrap for all extensions.
+
+### Expected merge conflict zones
+
+- Binding session creation in `packages/senpi-codemode/src/index.ts` and registry projection in `packages/senpi-codemode/src/extension/kernel-preludes.ts`.
+
+## 2026-12-20 - Signal eval binding cleanup and observation invalidation
+
+### What changed
+
+- `packages/senpi-codemode/src/bridge/host-call-contract.ts` provides one-shot signals for cell, turn, kernel, context and session resources. `packages/senpi-codemode/src/tool/run-eval-cell.ts` reports kernel resets and cell outcomes. `packages/senpi-codemode/src/index.ts` forwards turn boundaries, stops, accepted compactions and session shutdown, including child sessions.
+
+### Why
+
+- A completed cell must not keep sending input or prematurely release the turn's handles. A compacted transcript may no longer contain the baseline for a delta.
+
+### Why an extension could not handle it
+
+- Only the eval runtime sees both the submitting cell and its actual kernel outcome, including after detachment.
+
+### Expected merge conflict zones
+
+- Session event handlers in `index.ts`, reset and result handling in `run-eval-cell.ts`, and binding scope construction in `host-call-contract.ts`.
+
+## 2026-12-20 - Dispatch standalone bindings from JavaScript and Python
+
+### What changed
+
+- `packages/senpi-codemode/src/index.ts` tracks session and turn lifetimes. `packages/senpi-codemode/src/tool/run-eval-cell.ts` binds the host scope and cancellation signal to a per-run token.
+- `packages/senpi-codemode/src/kernels/js/worker-core.js` forwards the originating run's token. `packages/senpi-codemode/src/bridges/reserved-dispatch.ts` routes both kernels through `packages/senpi-codemode/src/bridge/host-call-contract.ts` for name, lifetime, deadline and payload checks.
+
+### Why
+
+- A bootstrap needs to call its registered binding without exposing a tool or letting an old callback borrow another cell's authority.
+
+### Why an extension could not handle it
+
+- Only the kernel bridge can associate calls with their originating run and discard late results after cancellation.
+
+### Expected merge conflict zones
+
+- Session replacement in `index.ts`, cell setup in `run-eval-cell.ts`, and reserved call routing in the worker and host bridges.
+
+## 2026-12-20 - Include standalone globals in kernel preludes
+
+### What changed
+
+- `packages/senpi-codemode/src/index.ts` accepts optional host binding methods. `packages/senpi-codemode/src/extension/kernel-preludes.ts` appends standalone bootstrap metadata to reachable tool contributions for prompts and cells.
+
+### Why
+
+- Standalone globals are available independently of tool activation and never appear in the tool catalog.
+
+### Why an extension could not handle it
+
+- Codemode itself owns the prompt and per-cell prelude projection.
+
+### Expected merge conflict zones
+
+- LOW: `activeKernelPreludes` in `kernel-preludes.ts`.
+
+## 2026-12-19 - Deliver the compiled host's kill guard to a separate JS runtime (senpi#9043)
+
+### What changed
+
+- `packages/senpi-codemode/src/kernels/js/process-worker.ts` replaces an embedded judge URL in a compiled host's init frame with the physical module beside the process entry. Explicit file URLs and worker threads keep their original behavior.
+
+### Why
+
+- The separate runtime started by `packages/senpi-codemode/src/kernels/js/process-worker.ts` cannot load files embedded in the parent application, even when it is the same executable running as Bun.
+
+### Why an extension could not handle it
+
+- `packages/senpi-codemode/src/kernels/js/process-worker.ts` owns the process entry URL and sends the init frame before any cell runs. The host's original embedded URL is still correct for a worker thread.
+
+### Expected merge conflict zones
+
+- Keep the embedded URL check and child environment handling together in `packages/senpi-codemode/src/kernels/js/process-worker.ts` when changing process startup.
+
+## 2026-12-19 - Run the JavaScript process kernel from a compiled host without a system runtime (senpi#9042)
+
+### What changed
+
+- `packages/senpi-codemode/src/kernels/js/process-worker.ts` falls back to the running compiled Bun executable after installed runtime lookup. It sets the Bun launch flag for that child and removes it during kernel initialization. `packages/senpi-codemode/src/config/feature-settings.ts` documents the unchanged isolation defaults.
+
+### Why
+
+- `packages/senpi-codemode/src/kernels/js/process-worker.ts` needs a runtime before the kernel receives its shell PATH. Without Bun or Node installed, every process-mode cell failed. The comment in `packages/senpi-codemode/src/config/feature-settings.ts` also assumed a compiled host could not run the child.
+
+### Why an extension could not handle it
+
+- `packages/senpi-codemode/src/kernels/js/process-worker.ts` owns process launch and the init frame. A shell shim added after that point cannot start the kernel. `packages/senpi-codemode/src/config/feature-settings.ts` selects isolation, not the executable.
+
+### Expected merge conflict zones
+
+- Keep command resolution, runtime flags and child environment removal together in `packages/senpi-codemode/src/kernels/js/process-worker.ts`. Preserve the distinction between defaults and engine-required isolation in `packages/senpi-codemode/src/config/feature-settings.ts`.
+
+## 2026-12-19 - Keep queued eval cells reachable during kernel replacement (senpi#9006)
+
+### What changed
+
+- `packages/senpi-codemode/src/extension/kernel-replacement.ts` transfers one cell at a time and releases the replacement before callers resume after a start or failure.
+
+### Why
+
+- In `packages/senpi-codemode/src/extension/kernel-replacement.ts`, a start callback could miss a queued cancellation. A new cell or immediate retry could wait forever after the last transfer.
+
+### Why an extension could not handle it
+
+- Only `packages/senpi-codemode/src/extension/kernel-replacement.ts` holds the queue between interpreters.
+
+### Expected merge conflict zones
+
+- Keep the transfer loop and failed startup cleanup in `packages/senpi-codemode/src/extension/kernel-replacement.ts` aligned with the replacement promise.
+
+## 2026-12-18 - The Python kernel requires Python 3.10+ (senpi#8868)
+
+### What changed
+
+- `packages/senpi-codemode/src/interpreters/version-probe.ts`: a Python below 3.10 is a failed probe whose detail names the version and the 3.10 minimum (`belowMinimum`).
+- `packages/senpi-codemode/src/interpreters/probe-cache.ts`: `ProbeRunOutcome` carries `belowMinimum`.
+- `packages/senpi-codemode/src/interpreters/detect.ts`: a too-old candidate is skipped; when no candidate fits, the unavailable reason names it, its version, the minimum and `languages.pyInterpreter`.
+- `packages/senpi-codemode/src/kernels/py/prelude.py`: the kernel exits before any other work on Python < 3.10 with a message naming the interpreter and its version.
+
+### Why
+
+- On Python 3.9 (macOS `/usr/bin/python3`) every Python cell failed at host-init with `No module named 'importlib.readers'`. Supporting 3.9 is unsafe: 3.9's pathlib reaches `os` through an accessor bound before interposition, so `Path.unlink`/`mkdir`/`rename` denials did not apply.
+
+### Why an extension could not handle it
+
+- Interpreter detection and the kernel prelude are this extension's own code.
+
+### Expected merge conflict zones
+
+- LOW: the candidate loop in `detectUncached` and the head of `prelude.py`.
+
 ## 2026-12-15 - Windows Popen runs the program the permission core checked (senpi#8370)
 
 ### What changed

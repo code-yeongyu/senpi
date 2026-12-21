@@ -222,6 +222,12 @@ export interface ProviderRequestOptions<TModel = Model<Api>> {
 	 */
 	sessionGrants?: readonly string[];
 	/**
+	 * The originating session keeps no transcript (an in-memory session such as a background job). A
+	 * subprocess-backed provider must then leave no session record of its own either (no persisted CLI
+	 * session, no resumable lineage on disk). Other providers ignore it.
+	 */
+	ephemeralSession?: boolean;
+	/**
 	 * Identifies whether the stream belongs to the main agent loop or an auxiliary request.
 	 * An absent value must be treated as auxiliary as a fail-safe.
 	 */
@@ -828,11 +834,12 @@ export interface AssistantMessage {
 	errorMessage?: string;
 	/**
 	 * Redaction-safe cause: a provider limit, a model id its route does not serve (`model_config`,
-	 * never retried or fallen back), or local account labels requiring sign-in.
+	 * never retried or fallen back), or local account labels requiring sign-in. `poolEmpty` marks a proxy's
+	 * "unknown provider for model": the route lists the model but its credential pool was momentarily empty.
 	 */
 	errorCause?:
 		| { type: "usage_limit"; scope: "account" | "model" }
-		| { type: "model_config"; model: string }
+		| { type: "model_config"; model: string; poolEmpty?: true }
 		| { type: "sign_in_required"; accountNames: readonly string[] };
 	/** Structured provider failure family, minted only by a provider adapter from structured error metadata. */
 	providerDiagnostic?: ProviderDiagnostic;
@@ -1139,6 +1146,23 @@ export interface OpenAICompletionsCompat {
 	supportsStore?: boolean;
 	/** Whether the provider supports the `developer` role (vs `system`). Default: auto-detected from URL. */
 	supportsDeveloperRole?: boolean;
+	/**
+	 * Whether to omit the `tools` field entirely when the request has no tools
+	 * instead of sending `tools: []` when the conversation has tool history.
+	 * Some OpenAI-compatible providers reject an empty tools array with HTTP 400
+	 * ("`tools` must not be an empty array. Either provide at least one tool or
+	 * omit the field entirely"). Default: auto-detected from URL — omit except
+	 * for api.openai.com and Anthropic-backed models, which keep `tools: []`
+	 * because the Anthropic side requires it when the history holds tool calls.
+	 */
+	omitEmptyTools?: boolean;
+	/**
+	 * Whether the model accepts sampling parameters. When false, `temperature`, `top_p` and `top_k` are dropped from
+	 * the request, whether set as the named field or through `samplingParams`; other passthrough keys stay. Default:
+	 * false for the Claude models that reject them with a 400 (Opus 4.7+, Sonnet 5.5, Haiku 5.5) on any
+	 * OpenAI-compatible route, true otherwise (senpi#2928).
+	 */
+	supportsSamplingParams?: boolean;
 	/** Whether the provider supports `reasoning_effort`. Default: auto-detected from URL. */
 	supportsReasoningEffort?: boolean;
 	/** Whether the provider supports `stream_options: { include_usage: true }` for token usage in streaming responses. Default: true. */

@@ -3831,6 +3831,10 @@
 			"class": "per-copy-safe",
 			"reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
 		},
+		"packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-reattach.ts#endedEntries": {
+			"class": "per-copy-safe",
+			"reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
+		},
 		"packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-registry-state.ts#allowedTransitions": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
@@ -4310,6 +4314,10 @@
 		"packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness.ts#TURN_END_RULES": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/goal/goal-wake.ts#goalWakeModes": {
+			"class": "constant",
+			"reason": "stateless history reducer descriptor; initial() creates a fresh map and add() mutates only the state it receives"
 		},
 		"packages/coding-agent/src/core/extensions/builtin/gpt-account.ts#STILL_BLOCKED_REASON": {
 			"class": "constant",
@@ -5751,6 +5759,10 @@
 			"class": "constant",
 			"reason": "lookup collection filled at load; never written after load"
 		},
+		"packages/coding-agent/src/core/extensions/builtin/rules/rules/constants.ts#OVERRIDDEN_SINGLE_FILES": {
+			"class": "constant",
+			"reason": "lookup collection filled at load; never written after load"
+		},
 		"packages/coding-agent/src/core/extensions/builtin/rules/rules/constants.ts#PROJECT_MARKERS": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
@@ -7057,6 +7069,14 @@
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
 		},
+		"packages/coding-agent/src/core/session-file-lock.ts#asyncWriters": {
+			"class": "per-copy-safe",
+			"reason": "records the in-flight withTranscriptLock writers each session manager of this copy owns, so that manager's own synchronous appends queue behind them; a manager of another engine copy never consults it and is refused with ELOCKED as before oh-my-openagent#17070, as is every non-owner writer"
+		},
+		"packages/coding-agent/src/core/session-move/extension-state.ts#malformedMoveId": {
+			"class": "constant",
+			"reason": "immutable reducer definition, with one boolean kept by each session"
+		},
 		"packages/coding-agent/src/core/session-persona-record.ts#firstPersonaRecord": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
@@ -7297,6 +7317,10 @@
 			"class": "per-copy-safe",
 			"reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
 		},
+		"packages/coding-agent/src/core/session-file-identity.ts#loadedEntryFingerprints": {
+			"class": "per-copy-safe",
+			"reason": "only the loader's own entries and descriptor capture reuse the digest, all other captures recompute it"
+		},
 		"packages/coding-agent/src/core/session-file-identity.ts#loadedFileIdentities": {
 			"class": "per-copy-safe",
 			"reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
@@ -7332,6 +7356,10 @@
 		"packages/coding-agent/src/core/session-import/jsonl-import.ts#jsonlFiles": {
 			"class": "constant",
 			"reason": "lookup data literal; never written after load"
+		},
+		"packages/coding-agent/src/core/log-file-rotation.ts#rotations": {
+			"class": "per-copy-safe",
+			"reason": "in-flight rotation per log file, an in-process dedupe only; the exclusive on-disk rotate-lock serializes rotations across copies and processes (senpi#2981)"
 		},
 		"packages/coding-agent/src/core/session-log.ts#DEBUG_PREFIX": {
 			"class": "constant",
@@ -7448,6 +7476,10 @@
 		"packages/coding-agent/src/core/session-sidecar-store.ts#mutationTails": {
 			"class": "per-copy-safe",
 			"reason": "promise chain or queue ordering this copy's own async work; a split only loses ordering between copies, holds no A1-A3 asset"
+		},
+		"packages/coding-agent/src/core/session-spawn-observer.ts#observers": {
+			"class": "realm-registry",
+			"reason": "session-spawn-observers/v1: the host registers the provider scope of each opening and a bundled kernel or shell in another copy may attest the launch. Older copies do not report to the in-memory inventory; their on-disk attestation remains unchanged"
 		},
 		"packages/coding-agent/src/core/session-spawn-attestation.ts#ownIdentity": {
 			"class": "per-copy-safe",
@@ -7960,6 +7992,10 @@
 		"packages/coding-agent/src/core/tools/write-core.ts#writeSchema": {
 			"class": "constant",
 			"reason": "schema or descriptor built once at load; never written after load"
+		},
+		"packages/coding-agent/src/core/trust-manager.ts#lastDecoded": {
+			"class": "per-copy-safe",
+			"reason": "one table derived from the exact text just read at that path. Separate copies only repeat the validation"
 		},
 		"packages/coding-agent/src/core/trust-store-writers.ts#trustStoreWriters": {
 			"class": "realm-registry",
@@ -9383,6 +9419,10 @@
 		"packages/coding-agent/src/utils/paths.ts#TRANSIENT_RENAME_CODES": {
 			"class": "constant",
 			"reason": "lookup collection filled at load; never written after load"
+		},
+		"packages/coding-agent/src/modes/rpc/host-scratch-scan.ts#scanning": {
+			"class": "per-copy-safe",
+			"reason": "only concurrent directory reads share names within a module copy. Other copies scan independently and verify ownership and liveness afresh."
 		},
 		"packages/coding-agent/src/modes/rpc/host-watchdog.ts#WATCH_ENV_SUFFIXES": {
 			"class": "constant",
@@ -12448,6 +12488,26 @@
 			"class": "constant",
 			"reason": "immutable reducer definition; the session manager owns its per-history state"
 		},
+		"packages/coding-agent/src/core/agent-session-runtime.ts#hasAssistantReply": {
+			"class": "constant",
+			"reason": "immutable reducer definition; the session manager owns its per-history state"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/extension.ts#swappedTools": {
+			"class": "constant",
+			"reason": "immutable reducer definition; the session manager owns its per-history state"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/handoff-hint/index.ts#hintHistory": {
+			"class": "constant",
+			"reason": "immutable reducer definition; the session manager owns its per-history state"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/prompt-url-widget.ts#latestPromptUrl": {
+			"class": "constant",
+			"reason": "immutable reducer definition; the session manager owns its per-history state"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/repository-identity.ts#latestRecordedIdentity": {
+			"class": "constant",
+			"reason": "immutable reducer definition; the session manager owns its per-history state"
+		},
 		"packages/coding-agent/src/core/extensions/builtin/ttsr/repetitive-turns-lane.ts#persistedAssistantTexts": {
 			"class": "constant",
 			"reason": "immutable reducer definition; the session manager owns its per-history state"
@@ -13059,6 +13119,14 @@
 		"packages/tui/src/ticker-clock.ts#tickerClock": {
 			"class": "per-copy-safe",
 			"reason": "animation clock of the copy whose components register tickers with it; a split gives each copy its own grid, which only loses the batching of their frames"
+		},
+		"packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/sign-in-end.ts#warned": {
+			"class": "per-copy-safe",
+			"reason": "state keyed by account and sign-in end, written and read by the copy that serves the turn; a split only repeats one warning"
+		},
+		"packages/coding-agent/src/utils/windows-bash-shell.ts#bundledShellAtStartup": {
+			"class": "constant",
+			"reason": "startup probe result computed once at load; never written after load"
 		}
 	}
 }

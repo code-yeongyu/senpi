@@ -20,6 +20,10 @@ const KERNEL_BUILTIN_GLOBALS: ReadonlySet<string> = new Set([
 	"write",
 ]);
 
+export function isKernelGlobalReserved(name: string): boolean {
+	return KERNEL_BUILTIN_GLOBALS.has(name) || name.startsWith("__");
+}
+
 export class KernelPreludeCollisionError extends Error {
 	readonly name = "KernelPreludeCollisionError";
 	readonly toolName: string;
@@ -42,7 +46,7 @@ export function projectKernelPrelude(
 	toolName: string,
 	prelude: KernelPreludeContribution | undefined,
 ): KernelPreludeContribution | undefined {
-	const collision = prelude?.exports.find((name) => KERNEL_BUILTIN_GLOBALS.has(name) || name.startsWith("__"));
+	const collision = prelude?.exports.find(isKernelGlobalReserved);
 	if (collision !== undefined) throw new KernelPreludeCollisionError(toolName, collision);
 	return prelude;
 }

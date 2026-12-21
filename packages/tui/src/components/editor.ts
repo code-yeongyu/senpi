@@ -1000,7 +1000,12 @@ export class Editor implements Component, Focusable {
 				return;
 			}
 
-			if (kb.matches(data, "tui.select.up") || kb.matches(data, "tui.select.down")) {
+			if (
+				kb.matches(data, "tui.select.up") ||
+				kb.matches(data, "tui.select.down") ||
+				kb.matches(data, "tui.select.pageUp") ||
+				kb.matches(data, "tui.select.pageDown")
+			) {
 				this.autocompleteList.handleInput(data);
 				return;
 			}
@@ -1103,11 +1108,11 @@ export class Editor implements Component, Focusable {
 			this.deleteWordForward();
 			return;
 		}
-		if (kb.matches(data, "tui.editor.deleteCharBackward") || matchesKey(data, "shift+backspace")) {
+		if (kb.matches(data, "tui.editor.deleteCharBackward")) {
 			this.handleBackspace();
 			return;
 		}
-		if (kb.matches(data, "tui.editor.deleteCharForward") || matchesKey(data, "shift+delete")) {
+		if (kb.matches(data, "tui.editor.deleteCharForward")) {
 			this.handleForwardDelete();
 			return;
 		}
@@ -1628,9 +1633,19 @@ export class Editor implements Component, Focusable {
 					this.tryTriggerAutocomplete();
 				}
 			}
+		} else if (isWhitespaceChar(char) && this.isUnquotedPathPicker()) {
+			// The space ends the path; re-querying would find an empty token and list the working directory.
+			this.cancelAutocomplete();
 		} else {
 			this.updateAutocomplete();
 		}
+	}
+
+	/** An unquoted @ mention or a Tab path list; quoted paths may contain spaces. */
+	private isUnquotedPathPicker(): boolean {
+		const prefix = this.autocompletePrefix;
+		if (prefix.startsWith('"') || prefix.startsWith('@"')) return false;
+		return prefix.startsWith("@") || this.autocompleteState === "force";
 	}
 
 	private handlePaste(pastedText: string): void {
@@ -2879,6 +2894,10 @@ export class Editor implements Component, Focusable {
 	private cancelAutocomplete(): void {
 		this.cancelAutocompleteRequest();
 		this.clearAutocompleteUi();
+	}
+
+	get capturesViewportInput(): boolean {
+		return this.isShowingAutocomplete();
 	}
 
 	public isShowingAutocomplete(): boolean {

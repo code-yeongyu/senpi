@@ -5,6 +5,7 @@ import type { JsonAgentSessionEvent } from "../json-event.ts";
 import type { RpcSessionLifecycleEvent } from "./lifecycle-delivery.ts";
 import type {
 	RpcAccountFailoverEvent,
+	RpcAccountSignInEndingEvent,
 	RpcAuthAccountsChangedEvent,
 	RpcExtensionEvent,
 	RpcExtensionUIRequest,
@@ -15,11 +16,15 @@ import type {
 	RpcSessionParkedEvent,
 	RpcSessionReleasedEvent,
 	RpcSessionReplacedEvent,
+	RpcSessionSpawnEvent,
 } from "./rpc-types.ts";
 import type { RpcSocketClosingEvent } from "./socket-closing.ts";
 
 /** The records an `RpcClient` hands to its event listeners (moved out of `rpc-client.ts` with senpi#5322). */
-export type RpcProviderAccountEvent = RpcAuthAccountsChangedEvent | RpcAccountFailoverEvent;
+export type RpcProviderAccountEvent =
+	| RpcAuthAccountsChangedEvent
+	| RpcAccountFailoverEvent
+	| RpcAccountSignInEndingEvent;
 export type RpcClientEvent =
 	| { type: "realtime_event"; event: RealtimeEvent }
 	| RpcSecretInputSettledEvent
@@ -46,6 +51,7 @@ export type RpcClientEvent =
 	| RpcSessionArchivedChangedEvent
 	// `set_session_settled` (from any client) changed the session's Done flag.
 	| RpcSessionSettledChangedEvent
+	| RpcSessionSpawnEvent
 	// The host accepted an open_session and says where it is queued; the client also uses it to
 	// switch that open to its post-acknowledgement deadline (senpi#2209).
 	| RpcOpenQueuedEvent
@@ -58,5 +64,9 @@ export type RpcClientEvent =
 export type RpcEventListener = (event: RpcClientEvent) => void;
 
 export function isProviderAccountEvent(event: RpcClientEvent): event is RpcProviderAccountEvent {
-	return event.type === "auth_accounts_changed" || event.type === "account_failover";
+	return (
+		event.type === "auth_accounts_changed" ||
+		event.type === "account_failover" ||
+		event.type === "account_sign_in_ending"
+	);
 }
