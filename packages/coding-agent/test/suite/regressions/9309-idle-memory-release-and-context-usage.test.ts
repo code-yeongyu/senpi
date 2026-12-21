@@ -5,7 +5,10 @@ import { Agent, type StreamFn } from "@earendil-works/pi-agent-core";
 import { createAssistantMessageEventStream, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import { catalogModel } from "../../../../ai/test/catalog-model.ts";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { AgentSession } from "../../../src/core/agent-session.ts";
+import { estimateTokens, estimateTokensWithMetrics } from "../../../src/core/compaction/index.ts";
+import { ResidentStringStore } from "../../../src/core/session-resident-store.ts";
 import { AuthStorage } from "../../../src/core/auth-storage.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import { RESIDENT_STRING_PREFIX } from "../../../src/core/session-resident-store.ts";
@@ -181,5 +184,84 @@ describe("senpi#9309 idle memory release and zero-rehydration getContextUsage", 
 		expect(imgPart && "data" in imgPart && isTokenized(imgPart.data)).toBe(true);
 		expect(sessionManager.getResidentStoreStats().blobCount).toBe(0);
 		session.dispose();
+	});
+
+	it("estimates identical tokens for spilled and rehydrated messages across every message role", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "senpi-9309-equiv-"));
+		dirs.push(dir);
+		const store = new ResidentStringStore({ blobsDir: () => join(dir, "blobs") });
+		const prose = "The quick brown fox jumps over the lazy dog. ".repeat(1_000);
+		const base64Run = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".repeat(800);
+		const mixed = `header: ${prose}\nblob=${base64Run}\nfooter`;
+		const now = Date.now();
+		const zeroUsage = {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		};
+
+		const messages: AgentMessage[] = [
+			{ role: "user", content: mixed, timestamp: now },
+			{
+				role: "user",
+				content: [
+					{ type: "text", text: mixed },
+					{ type: "image", mimeType: "image/png", data: base64Run },
+				],
+				timestamp: now,
+			},
+			{
+				role: "assistant",
+				content: [
+					{ type: "text", text: prose },
+					{ type: "thinking", thinking: mixed },
+					{ type: "toolCall", id: "tc1", name: "write", arguments: { content: mixed, nested: [base64Run] } },
+				],
+				api: "anthropic-messages",
+				provider: "anthropic",
+				model: "claude",
+				usage: zeroUsage,
+				stopReason: "toolUse",
+				timestamp: now,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "tc1",
+				toolName: "read",
+				content: [
+					{ type: "text", text: mixed },
+					{ type: "image", mimeType: "image/png", data: base64Run },
+				],
+				isError: false,
+				timestamp: now,
+			},
+			{ role: "custom", customType: "senpi-codemode:notification", content: mixed, display: true, timestamp: now },
+			{
+				role: "bashExecution",
+				command: prose,
+				output: mixed,
+				exitCode: 0,
+				cancelled: false,
+				truncated: false,
+				timestamp: now,
+			},
+			{ role: "compactionSummary", summary: prose, tokensBefore: 1000, timestamp: now },
+			{ role: "branchSummary", summary: mixed, fromId: "e1", timestamp: now },
+			{ role: "configurationUpdate", content: prose, timestamp: now } as unknown as AgentMessage,
+		];
+
+		const resolver = (text: string) => store.stringMetrics(text);
+		for (const original of messages) {
+			const tokenIds = new Set<string>();
+			const spilled = store.externalizeCopy(original, 1024, tokenIds);
+			await store.spillResidentAsync(tokenIds);
+			expect(store.stats().blobCount).toBe(0);
+			const rehydrated = store.materialize(spilled);
+			expect(estimateTokensWithMetrics(spilled, resolver), original.role).toBe(estimateTokens(rehydrated));
+		}
+		store.clear();
 	});
 });

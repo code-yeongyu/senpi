@@ -145,13 +145,13 @@ import {
 	estimateContextTokens,
 	estimateProjectedContextTokens,
 	estimateTokens,
+	estimateTokensWithMetrics,
 	generateBranchSummary,
 	prepareCompaction,
 	type RequestPrefix,
 	resolveThresholdContextTokens,
 	shouldCompact,
 } from "./compaction/index.ts";
-import { estimateMessageTokensWithoutHydration } from "./context-usage-estimate.ts";
 import { CompactionLifecycleCoordinator, type CompactionLifecycleState } from "./compaction/lifecycle.ts";
 import { isTurnStuckOnContextOverflow } from "./compaction/stuck-overflow.ts";
 import { isWarmSummaryAnchorValid } from "./compaction/warm-anchor.ts";
@@ -16782,11 +16782,8 @@ export class AgentSession {
 		// Read agent.state.messages without hydrating spilled blobs or touching disk I/O (senpi#9309).
 		const rawMessages = filterContextExcludedMessages(this.agent.state.messages);
 		const store = this.sessionManager.getResidentStore();
-		const estimateMessage = (message: AgentMessage): number =>
-			this._runtimeMessagesTokenized
-				? estimateMessageTokensWithoutHydration(message, (text) => store.stringLength(text))
-				: estimateTokens(message);
-		const estimateAll = () => rawMessages.reduce((sum, message) => sum + estimateMessage(message), 0);
+		const metrics = this._runtimeMessagesTokenized ? (text: string) => store.stringMetrics(text) : undefined;
+		const estimateAll = () => rawMessages.reduce((sum, message) => sum + estimateTokensWithMetrics(message, metrics), 0);
 
 		const branchEntries = this.sessionManager.getBranchStructure();
 		const latestCompaction = getLatestCompactionEntry(branchEntries);
@@ -16820,6 +16817,8 @@ export class AgentSession {
 					messages: rawMessages,
 				},
 				branchEntries,
+				undefined,
+				metrics,
 			);
 			if (estimate.lastUsageIndex !== null && this._isUsageStaleAfterModelChange(branchEntries)) {
 				return { tokens: estimateAll(), reported: false };
@@ -16827,25 +16826,11 @@ export class AgentSession {
 			return { tokens: estimate.tokens, reported: estimate.usageTokens > 0 };
 		}
 
-		let lastUsageIndex: number | null = null;
-		for (let i = rawMessages.length - 1; i >= 0; i--) {
-			const msg = rawMessages[i];
-			if (msg.role === "assistant" && msg.stopReason !== "aborted" && msg.stopReason !== "error") {
-				if (calculateContextTokens(msg.usage) > 0) {
-					lastUsageIndex = i;
-					break;
-				}
-			}
-		}
-		if (lastUsageIndex === null || this._isUsageStaleAfterModelChange(branchEntries)) {
+		const estimate = estimateContextTokens(rawMessages, metrics);
+		if (estimate.lastUsageIndex !== null && this._isUsageStaleAfterModelChange(branchEntries)) {
 			return { tokens: estimateAll(), reported: false };
 		}
-		const usageTokens = calculateContextTokens((rawMessages[lastUsageIndex] as AssistantMessage).usage);
-		let trailingTokens = 0;
-		for (let i = lastUsageIndex + 1; i < rawMessages.length; i++) {
-			trailingTokens += estimateMessage(rawMessages[i]);
-		}
-		return { tokens: usageTokens + trailingTokens, reported: usageTokens > 0 };
+		return { tokens: estimate.tokens, reported: estimate.usageTokens > 0 };
 	}
 
 	/**
