@@ -1,3 +1,22 @@
+## 2026-12-20 - Memoize unchanged tool declaration reconciliation (senpi#9151)
+
+### What changed
+
+- `packages/ai/src/utils/transcript.ts`: reuse one model-visible declaration fingerprint per tool during a reconciliation checkpoint instead of repeating JSON normalization in both comparison directions.
+- `packages/ai/test/system-message-replay.test.ts`: add work-count and constrained-sampling regression coverage.
+
+### Why
+
+- Agent turns repeatedly compared unchanged tool declarations, performing redundant serialization and parsing work before each provider request.
+
+### Why an extension could not handle it
+
+- Tool-state reconciliation runs inside the core transcript utility before provider adapters and extensions receive the request.
+
+### Expected merge conflict zones
+
+- LOW: declaration comparison helpers and system-message replay tests.
+
 ## 2026-12-20 - Retry transient provider-busy API errors (senpi#9062)
 
 ### What changed

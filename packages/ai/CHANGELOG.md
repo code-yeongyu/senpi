@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.21] - 2026-12-21
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Agent turns avoid repeated JSON normalization for unchanged tool declarations during reconciliation ([#9263](https://github.com/code-yeongyu/senpi/pull/9263))
 
 ### Removed
 

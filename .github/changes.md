@@ -1,3 +1,22 @@
+## 2026-12-21 - Gate built Windows shell artifacts with conformance (senpi#9095)
+
+### What changed
+
+- `.github/workflows/shell-prebuild.yml`: runs the reusable shell conformance workflow against each built x64 and arm64 artifact in both oracle and git-free legs.
+- `native/shell/README.md`: records the intentional `nohup` and `setsid` limitations and links the upstream follow-up.
+
+### Why
+
+- The bundled shell must be proven on the exact artifacts shipped for both architectures before resolver changes merge.
+
+### Why an extension could not handle it
+
+- Artifact download, Windows runner selection and the two-leg conformance gate are repository workflow concerns.
+
+### Expected merge conflict zones
+
+- LOW: the shell prebuild workflow and native shell README.
+
 ## 2026-12-20 - Build the pinned Windows shell on both architectures (senpi#9172)
 
 ### What changed

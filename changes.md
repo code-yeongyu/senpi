@@ -1,5 +1,23 @@
 # changes — senpi-monorepo root
 
+## 2026-12-21 - Record bundled shell conformance limitations (senpi#9095)
+
+### What changed
+
+- `native/shell/README.md` documents the intentional absence of `nohup` and `setsid` and links upstream issue #23715.
+
+### Why
+
+- The conformance gate must record every settled artifact difference and its follow-up.
+
+### Why an extension could not handle it
+
+- This is release documentation for native shell artifacts and cannot be supplied by an extension.
+
+### Expected merge conflict zones
+
+- LOW: the native shell README.
+
 ## 2026-12-20 - Compile the Windows timeout job configuration (senpi#9246)
 
 ### What changed
