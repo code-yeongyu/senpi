@@ -22,7 +22,7 @@ export type TodoDecision =
 	| { readonly kind: "run"; readonly command: TodoCommand; readonly notes: readonly string[] }
 	| { readonly kind: "refuse"; readonly reason: string; readonly recovery: readonly string[] };
 
-export function viewCall(): RecoveryCall {
+function viewCall(): RecoveryCall {
 	return { op: "view" };
 }
 

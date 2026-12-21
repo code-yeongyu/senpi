@@ -36,7 +36,6 @@ export {
 	SUGGESTION_FLOOR,
 	matchPhase,
 	matchTask,
-	normalizedForMatch,
 	type PhaseMatch,
 	similarity,
 	stripDisplayTags,

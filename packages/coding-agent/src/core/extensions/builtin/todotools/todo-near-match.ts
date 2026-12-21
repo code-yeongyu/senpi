@@ -41,7 +41,7 @@ export function stripDisplayTags(text: string): string {
 	return plainText(text).replace(LEADING_CHECKBOX, "").replace(TRAILING_STATUS, "").replace(TRAILING_TAG, "").trim();
 }
 
-export function normalizedForMatch(text: string): string {
+function normalizedForMatch(text: string): string {
 	return stripDisplayTags(text).replace(/\s+/g, " ").toLowerCase();
 }
 
