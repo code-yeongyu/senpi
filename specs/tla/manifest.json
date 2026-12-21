@@ -23,7 +23,9 @@
     {
       "id": "prune-prefix",
       "spec": "specs/tla/prune-prefix.tla.ts",
-      "watch": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],
+      "watch": [
+        "packages/coding-agent/src/core/compaction/overflow-retry.ts"
+      ],
       "description": "Minimal prefix removal preserves the latest request even below its cost"
     },
     {
@@ -188,7 +190,9 @@
     {
       "id": "file-mutation-queue",
       "spec": "specs/tla/file-mutation-queue.tla.ts",
-      "watch": ["packages/machine-ops/src/files/mutation-queue.ts"],
+      "watch": [
+        "packages/machine-ops/src/files/mutation-queue.ts"
+      ],
       "description": "Keep same-file slots in FIFO order through abort, stuck rejection and holder release"
     },
     {

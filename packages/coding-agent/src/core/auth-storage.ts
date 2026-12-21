@@ -161,10 +161,7 @@ function storedProviderKey(data: AuthStorageData, provider: string): string | un
  * so it is dropped the moment auth.json is read and the repair is written back
  * once by the mutable store.
  */
-function repairPoisonedPoolSlots(data: AuthStorageData): {
-	data: AuthStorageData;
-	repaired: boolean;
-} {
+function repairPoisonedPoolSlots(data: AuthStorageData): { data: AuthStorageData; repaired: boolean } {
 	let repaired: AuthStorageData | undefined;
 	for (const [providerId, credential] of Object.entries(data)) {
 		if (typeof credential !== "object" || credential === null) continue;
@@ -195,10 +192,7 @@ function claudeAccounts(data: AuthStorageData) {
 	return subscription?.accounts ?? [];
 }
 
-export type CredentialReplacement = {
-	readonly replaced: CredentialKind;
-	readonly backupPath?: string;
-};
+export type CredentialReplacement = { readonly replaced: CredentialKind; readonly backupPath?: string };
 
 /** What a login that replaced a credential of the other kind tells the user (senpi#3448, #3486). */
 export function describeCredentialReplacement(provider: string, replacement: CredentialReplacement): string {
@@ -258,9 +252,13 @@ const localAsyncAuthLocks = realmRegistry(
  */
 export type AuthReloadResult = "loaded" | "busy" | "failed";
 
-type AuthLockOptions = AuthOperationOptions & {
-	readonly existingOnly?: boolean;
-};
+type AuthLockOptions = AuthOperationOptions & { readonly existingOnly?: boolean };
+
+/** Options for a serialized credential mutation. */
+export interface AuthModifyOptions extends AuthOperationOptions {
+	/** Delete the provider entry instead of leaving it unchanged when the callback returns undefined. */
+	readonly deleteIfUndefined?: boolean;
+}
 
 export interface AuthStorageBackend extends Pick<CredentialStore, "withRefreshLock"> {
 	withLock<T>(fn: (current: string | undefined) => LockResult<T>): T;
@@ -338,10 +336,7 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 		let attempt = 0;
 		while (true) {
 			try {
-				return lockStoreSync(path, {
-					...FILE_STORAGE_LOCK_OPTIONS,
-					retries: 0,
-				});
+				return lockStoreSync(path, { ...FILE_STORAGE_LOCK_OPTIONS, retries: 0 });
 			} catch (error) {
 				if (!isLockError(error)) throw error;
 				if (localAsyncAuthLocks.has(resolve(path))) throw new LocalCredentialStoreBusyError(path, error);
@@ -628,10 +623,7 @@ export class ReadOnlyAuthStorage implements CredentialStore {
 		options?.signal?.throwIfAborted();
 		const credentials = Object.entries(this.load())
 			.filter(([, credential]) => !isSignedOutRegistration(credential))
-			.map(([providerId, credential]) => ({
-				providerId,
-				type: credential.type,
-			}));
+			.map(([providerId, credential]) => ({ providerId, type: credential.type }));
 		options?.signal?.throwIfAborted();
 		return credentials;
 	}
@@ -758,10 +750,7 @@ export class AuthStorage implements CredentialStore {
 
 	static inMemory(data: AuthStorageData = {}): AuthStorage {
 		const storage = new InMemoryAuthStorageBackend();
-		storage.withLock(() => ({
-			result: undefined,
-			next: JSON.stringify(data, null, 2),
-		}));
+		storage.withLock(() => ({ result: undefined, next: JSON.stringify(data, null, 2) }));
 		return AuthStorage.fromStorage(storage);
 	}
 
@@ -829,10 +818,7 @@ export class AuthStorage implements CredentialStore {
 			);
 		}
 		if (accounts === subscription.accounts) return data;
-		const next: AuthStorageData = {
-			...data,
-			[ANTHROPIC_SUBSCRIPTION_PROVIDER_ID]: { ...subscription, accounts },
-		};
+		const next: AuthStorageData = { ...data, [ANTHROPIC_SUBSCRIPTION_PROVIDER_ID]: { ...subscription, accounts } };
 		this.notices = credentialNoticeSources(next);
 		return next;
 	}
@@ -1075,9 +1061,7 @@ export class AuthStorage implements CredentialStore {
 			accounts: claudeAccounts(data),
 			readAccounts: () =>
 				this.storage.withLockAsync(
-					async (content) => ({
-						result: claudeAccounts(this.parseStorageData(content)),
-					}),
+					async (content) => ({ result: claudeAccounts(this.parseStorageData(content)) }),
 					{ existingOnly: true },
 				),
 			env: process.env,
@@ -1302,7 +1286,7 @@ export class AuthStorage implements CredentialStore {
 	async modify(
 		provider: string,
 		fn: (current: Credential | undefined) => Promise<Credential | undefined>,
-		options?: AuthOperationOptions,
+		options?: AuthModifyOptions,
 	): Promise<Credential | undefined> {
 		let latestData = this.readState.data;
 		let revision: string | undefined;
@@ -1318,10 +1302,7 @@ export class AuthStorage implements CredentialStore {
 				if (options?.deleteIfUndefined) {
 					for (const spelling of providerKeySpellings(provider)) delete currentData[spelling];
 					latestData = currentData;
-					return {
-						result: current,
-						next: JSON.stringify(currentData, null, 2),
-					};
+					return { result: current, next: JSON.stringify(currentData, null, 2) };
 				}
 				latestData = currentData;
 				revision = this.authPath ? getFileContentRevision(this.authPath) : undefined;
