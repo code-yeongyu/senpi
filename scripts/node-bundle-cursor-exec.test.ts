@@ -1,6 +1,6 @@
-import { afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,14 +9,6 @@ const repo = resolve(import.meta.dir, "..");
 const bundle = join(repo, "packages/coding-agent/dist/bundle");
 const cli = join(bundle, "cli.js");
 const runtimes = ["node", "bun"] as const;
-function cleanupRuntimeSnapshots(): void {
-	for (const name of readdirSync(join(repo, "packages"))) {
-		if (name.startsWith(".senpi-runtime-")) rmSync(join(repo, "packages", name), { recursive: true, force: true });
-	}
-}
-
-afterEach(() => cleanupRuntimeSnapshots());
-
 
 /**
  * A provider that behaves like Cursor's exec channel: on its first turn it runs the tool itself

@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { STAGING_PREFIX } from "./layout.ts";
-import { readRuntimeSnapshotMarker, RUNTIME_SNAPSHOT_MARKER } from "./marker.ts";
+import { RUNTIME_SNAPSHOT_MARKER } from "./marker.ts";
 
 const LOCK_NAME = ".lock";
 const CLAIMS_DIR = "claims";
@@ -166,24 +166,6 @@ function reapClaims(snapshotDir: string, isAlive: (pid: number) => boolean): num
 	return live;
 }
 
-function canPruneHome(snapshot: string, current: string): boolean {
-	let owner: string | undefined;
-	try {
-		owner = readRuntimeSnapshotMarker(snapshot)?.sharedHome;
-	} catch {
-		// An unreadable marker is not evidence that the owning home disappeared.
-		return false;
-	}
-	if (!owner) return false;
-	if (owner === current) return true;
-	try {
-		statSync(owner);
-		return false;
-	} catch (error) {
-		return errorCode(error) === "ENOENT";
-	}
-}
-
 /**
  * Removes snapshots no live process claims and nobody used within the grace period, plus
  * staging and trash leftovers of crashed launches. `keep` is the snapshot this launch runs.
@@ -193,18 +175,15 @@ export function pruneRuntimeSnapshots(
 	keep: string,
 	now: number,
 	isAlive: (pid: number) => boolean = isProcessAlive,
-	sharedHome?: string,
 ): void {
 	reapClaims(join(root, keep), isAlive);
 	for (const name of readdirSync(root)) {
 		if (name === LOCK_NAME || name === keep) continue;
 		const path = join(root, name);
 		if (name.startsWith(".")) {
-			if (sharedHome && !name.startsWith(STAGING_PREFIX) && !name.startsWith(".trash-")) continue;
 			if (ageMs(path, now) > LEFTOVER_MS) rmSync(path, { recursive: true, force: true });
 			continue;
 		}
-		if (sharedHome && !canPruneHome(path, sharedHome)) continue;
 		if (reapClaims(path, isAlive) > 0) continue;
 		if (ageMs(join(path, RUNTIME_SNAPSHOT_MARKER), now) <= UNUSED_SNAPSHOT_GRACE_MS) continue;
 		// Rename first: a half-deleted snapshot must never keep a name a launch could pick up.
