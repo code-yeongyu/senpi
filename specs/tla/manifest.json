@@ -356,6 +356,14 @@
       "description": "Multi-session open/close eviction, MCP AbortSignal isolation, idle and aggressive memory spill, zero-rehydration get_state probes, and compaction 503 fallback with set_model deferral"
     },
     {
+      "id": "todo-call-resolve",
+      "spec": "specs/tla/todo-call-resolve.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/todotools/**/*.ts"
+      ],
+      "description": "One todo argument resolver: repair and inference rules keep today's effects, note every guess, keep refusals inert and runnable, and hold one in-progress task"
+    },
+    {
       "id": "codemode-idle-park-closed",
       "spec": "specs/tla/codemode-idle-park-closed.tla.ts",
       "watch": [
