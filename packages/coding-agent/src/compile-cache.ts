@@ -21,6 +21,31 @@ import {
 // export the runtime does not provide is a link-time SyntaxError, which no runtime guard can catch.
 // The bun-compiled binary (dist/pi) runs this file, so the lookup has to stay late-bound.
 //
+/**
+ * Whether this runtime warms its compile cache in a child before the session starts (runtime-snapshot/prepare-child.ts).
+ * Node persists an entry while each module compiles, so its launch warms a child first and starts from compiled
+ * entries. Bun writes entries only at exit or on an explicit flush, so a child would serialize its whole engine
+ * initialization in front of the first prompt; a Bun launch loads once in-process and flushes before its mode starts.
+ */
+export function preparesCompileCacheInChild(bunVersion: string | undefined = process.versions.bun): boolean {
+	return typeof bunVersion !== "string";
+}
+
+/**
+ * Persists the compile cache a Bun launch populated itself, before the first prompt, so the cache write never moves
+ * into shutdown. Node entries persist while modules compile and its launches warm a child instead.
+ */
+export function flushStartupCompileCache(bunVersion: string | undefined = process.versions.bun): void {
+	if (preparesCompileCacheInChild(bunVersion)) return;
+	const flush = (nodeModule as Partial<typeof nodeModule>).flushCompileCache;
+	if (typeof flush !== "function") return;
+	try {
+		flush();
+	} catch {
+		// Startup must never fail because the code cache cannot be flushed.
+	}
+}
+
 // Resolves true when this process caches compiled code from here on: only such a launch prepares its first run of a
 // build in a child (runtime-snapshot/prepare-child.ts), so every exemption below never waits for one.
 export async function enableStartupCompileCache(): Promise<boolean> {
