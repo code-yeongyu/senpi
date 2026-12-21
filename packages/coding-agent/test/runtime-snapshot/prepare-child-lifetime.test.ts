@@ -184,6 +184,7 @@ await runPrepareChild(process.argv[2], []);
 				SENPI_RUNTIME_PREPARE_CHILD: "1",
 				SENPI_RUNTIME_PREPARE_PARENT_PID: "1",
 				XDG_CACHE_HOME: xdgCache,
+				BUN_RUNTIME_TRANSPILER_CACHE_PATH: join(dir, "bun-transpiler"),
 				HOME: dir,
 				PI_CODING_AGENT_DIR: agentDir,
 			};
