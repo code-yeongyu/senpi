@@ -1,3 +1,42 @@
+## 2026-12-20 - Release replaced session controls (senpi#9235)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: Avoid retaining startup settings in the input loop.
+- `packages/coding-agent/src/modes/interactive/session-control-endpoint.ts`, `packages/coding-agent/src/modes/interactive/session-control-host.ts`, `packages/coding-agent/src/modes/interactive/session-control-lifecycle.ts`: Release control subscriptions and generation handles even when teardown fails.
+
+### Why
+
+- The long-lived terminal could retain a previous session after switching conversations.
+
+### Why an extension could not handle it
+
+- The terminal owns the input loop and control endpoint teardown.
+
+### Expected merge conflict zones
+
+- Interactive startup and control endpoint replacement.
+
+## 2026-12-20 - Toggle startup and working tips in /settings
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/settings-selector.ts` adds Show tips next to Quiet startup.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` applies the preference without restarting the working indicator or choosing another tip for the same turn.
+- `packages/coding-agent/src/modes/interactive/tips/startup-header.ts` and `packages/coding-agent/src/modes/interactive/tips/tip-line.ts` let the header hide and restore both the tip and its spacer.
+
+### Why
+
+- Users can hide tips without losing the rest of the startup header or working status.
+
+### Why an extension could not handle it
+
+- The built-in settings list, header siblings and working indicator belong to interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the settings rows and callbacks near Quiet startup and the layout of the working status row.
+
 ## 2026-12-20 - Keep working-tip persistence off the first answer path (senpi#9250)
 
 ### What changed

@@ -1,14 +1,18 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.21-3] - 2026-12-21
 
 ### Breaking Changes
 
 ### Added
 
+- Use **Show tips** in `/settings` to hide or restore startup and working tips without editing `settings.json`.
+
 ### Changed
 
 ### Fixed
+
+- Switching conversations and reloading extensions now release references to previous sessions held by terminal controls, shared MCP connections and handoff hints. ([#9235](https://github.com/code-yeongyu/senpi/pull/9235))
 
 ### Removed
 
