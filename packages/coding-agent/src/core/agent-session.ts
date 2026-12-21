@@ -3700,11 +3700,12 @@ export class AgentSession {
 		try {
 			const store = this.sessionManager.getResidentStore();
 			const metrics = (text: string) => store.stringMetrics(text);
-			if (source === "active") {
-				return estimateContextTokens(filterContextExcludedMessages(this.agent.state.messages), metrics).tokens;
+			const messages = source === "active" ? this.agent.state.messages : this._persistedContextMessages();
+			let total = 0;
+			for (const message of filterContextExcludedMessages(messages)) {
+				total += estimateTokensWithMetrics(message, metrics);
 			}
-			const messages = this._persistedContextMessages();
-			return estimateContextTokens(filterContextExcludedMessages(messages), metrics).tokens;
+			return total;
 		} catch {
 			return undefined;
 		}
