@@ -417,9 +417,13 @@
         "packages/coding-agent/src/runtime-snapshot/prepare-child.ts",
         "packages/coding-agent/src/main.ts",
         "packages/coding-agent/src/cli.ts",
-        "packages/coding-agent/src/core/extensions/extension-source-identity.ts"
+        "packages/coding-agent/src/core/extensions/extension-source-identity.ts",
+        "packages/coding-agent/src/cli/print-then-exit.ts",
+        "packages/coding-agent/src/cli/host-emit.ts",
+        "packages/coding-agent/src/cli/host-command.ts",
+        "packages/coding-agent/src/modes/rpc/host-ensure-start.ts"
       ],
-      "description": "Bun skips serialized cold prepare child, flushes before mode, and finalized runtime snapshots settle stat identity immediately while user/staging files keep RACY_TIMESTAMP_MS"
+      "description": "Bun skips serialized cold prepare child, flushes programmatic or inherited compile cache before mode start or one-shot stdout (#9215, #9252), and finalized snapshots settle stat identity immediately"
     }
   ]
 }
