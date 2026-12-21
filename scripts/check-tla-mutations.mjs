@@ -158,6 +158,12 @@ faults["credential-account-remove"] = [
 	["accounts = accounts.filter((account) => account !== target);", "accounts = captured.filter((account) => account !== target);", "noRefreshLost", "commitRemove"],
 ];
 
+faults["startup-prepare-lifecycle"] = [
+	['!alreadyPrepareChild && runtime !== "bun"', "!alreadyPrepareChild", "bunSkipsSerializedPrepare", "runPrepareStep"],
+	["!hasDescriptorOrInspector && !alreadyPrepareChild", "!hasDescriptorOrInspector", "prepareChildNeverRecurses", "runPrepareStep"],
+	["flushedBeforeMode = true;\n\t\tcoldCacheDirty = false;", "flushedBeforeMode = false;", "bunColdFlushesBeforeMode", "startMode"],
+];
+
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
 assert.deepEqual(

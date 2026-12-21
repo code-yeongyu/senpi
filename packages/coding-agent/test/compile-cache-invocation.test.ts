@@ -1,17 +1,23 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { HOST_COMMAND_ARGV, SCHEDULE_COMMAND_ARGV } from "../src/cli/deferred-commands.ts";
-import { enableStartupCompileCache } from "../src/compile-cache.ts";
+import {
+	enableStartupCompileCache,
+	flushStartupCompileCache,
+	preparesCompileCacheInChild,
+} from "../src/compile-cache.ts";
 import type { PackageCommand } from "../src/package-manager-cli.ts";
 
-const { enableCompileCache } = vi.hoisted(() => ({
+const { enableCompileCache, flushCompileCache } = vi.hoisted(() => ({
 	enableCompileCache: vi.fn(() => ({ directory: "/compile-cache" })),
+	flushCompileCache: vi.fn(),
 }));
-vi.mock("node:module", () => ({ enableCompileCache }));
+vi.mock("node:module", () => ({ enableCompileCache, flushCompileCache }));
 const originalArgv = process.argv;
 
 beforeEach(() => {
 	vi.stubEnv("NODE_COMPILE_CACHE", undefined);
 	enableCompileCache.mockClear();
+	flushCompileCache.mockClear();
 });
 
 afterEach(() => {
@@ -94,5 +100,25 @@ describe("startup compile cache invocation decision", () => {
 
 		expect(enableCompileCache).toHaveBeenCalledOnce();
 		expect(process.env.NODE_COMPILE_CACHE).toBe("/compile-cache");
+	});
+});
+
+describe("runtime compile-cache child-prepare and startup-flush policy (#9215)", () => {
+	test("prepares in a child under Node and skips serialized child preparation under Bun", () => {
+		expect(preparesCompileCacheInChild({})).toBe(true);
+		expect(preparesCompileCacheInChild({ bun: "1.5.0" })).toBe(false);
+	});
+
+	test("flushes startup compile cache only under Bun and swallows flush errors", () => {
+		flushStartupCompileCache({});
+		expect(flushCompileCache).not.toHaveBeenCalled();
+
+		flushStartupCompileCache({ bun: "1.5.0" });
+		expect(flushCompileCache).toHaveBeenCalledOnce();
+
+		flushCompileCache.mockImplementationOnce(() => {
+			throw new Error("disk full");
+		});
+		expect(() => flushStartupCompileCache({ bun: "1.5.0" })).not.toThrow();
 	});
 });

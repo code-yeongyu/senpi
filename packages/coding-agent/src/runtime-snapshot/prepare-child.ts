@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { preparesCompileCacheInChild } from "../compile-cache.ts";
+import { preparesCompileCacheInChild, type RuntimeVersions } from "../compile-cache.ts";
 import { takeProgramResumeToken } from "../core/program-resume-token.ts";
 import { HOST_STARTUP_EVENTS_ENV } from "../modes/rpc/host-identity-env.ts";
 import { runtimeExecArgv } from "../utils/runtime-exec-argv.ts";
@@ -24,9 +24,9 @@ export function isRuntimePrepareChild(env: NodeJS.ProcessEnv = process.env): boo
 export function prepareInChild(
 	args: readonly string[],
 	env: NodeJS.ProcessEnv = process.env,
-	bunVersion: string | undefined = process.versions.bun,
+	versions: RuntimeVersions = process.versions,
 ): ((entryPath: string) => Promise<PrepareChildOutcome>) | undefined {
-	if (isRuntimePrepareChild(env) || !preparesCompileCacheInChild(bunVersion)) return undefined;
+	if (isRuntimePrepareChild(env) || !preparesCompileCacheInChild(versions)) return undefined;
 	const execArgv = runtimeExecArgv();
 	return (entryPath) => runPrepareChild(entryPath, args, { execArgv });
 }

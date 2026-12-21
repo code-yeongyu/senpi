@@ -354,6 +354,17 @@
         "packages/coding-agent/src/modes/rpc/host-observers.ts"
       ],
       "description": "Multi-session open/close eviction, MCP AbortSignal isolation, idle and aggressive memory spill, zero-rehydration get_state probes, and compaction 503 fallback with set_model deferral"
+    },
+    {
+      "id": "startup-prepare-lifecycle",
+      "spec": "specs/tla/startup-prepare-lifecycle.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/compile-cache.ts",
+        "packages/coding-agent/src/runtime-snapshot/prepare-child.ts",
+        "packages/coding-agent/src/main.ts",
+        "packages/coding-agent/src/cli.ts"
+      ],
+      "description": "Bun skips serialized cold prepare child and flushes before mode while Node preserves child preparation"
     }
   ]
 }
