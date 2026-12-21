@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 
 // #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
 const faults = {
+	"log-rotation-lock": [["if (guard !== \"none\") return;", "if (false) return;", "atMostOneRotator", "procCAcquiresAfterCleanup"]],
 	"prune-prefix": [["cut < 3", "cut < 4", "keepRequest", "advance"]],
 	"queue-admission": [
 		["deliveries++", "deliveries += 2", "neverDuplicateDispatch", "dispatch"],

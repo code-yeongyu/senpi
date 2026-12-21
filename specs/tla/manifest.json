@@ -14,7 +14,9 @@
     {
       "id": "prune-prefix",
       "spec": "specs/tla/prune-prefix.tla.ts",
-      "watch": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],
+      "watch": [
+        "packages/coding-agent/src/core/compaction/overflow-retry.ts"
+      ],
       "description": "Minimal prefix removal preserves the latest request even below its cost"
     },
     {
@@ -251,6 +253,14 @@
         "packages/agent/src/agent-loop.ts"
       ],
       "description": "One reconciliation checkpoint fingerprints each tool declaration once and reuses it in both comparison directions"
+    },
+    {
+      "id": "log-rotation-lock",
+      "spec": "specs/tla/log-rotation-lock.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/log-file-rotation.ts"
+      ],
+      "description": "Mutation-guarded stale-lock quarantine prevents B/C double ownership and archive overwrite"
     }
   ]
 }
