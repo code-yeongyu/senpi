@@ -5,6 +5,7 @@
 //   workflow_run and same-repository pull request runs, and on GitHub-hosted runners for a fork pull request;
 // - the release path (publish-npm.yml, build-binaries.yml, native-prebuilds.yml) runs its Linux jobs on GitHub-hosted
 //   Ubuntu, which is free for a public repository, so a release never waits for InstaBox;
+// - the main CI (ci.yml, ci-checkpoint.yml, changelog-gate.yml, review-evidence.yml) runs its Linux jobs there too;
 // - a fork pull request, an issue or an issue comment never reaches a non-hosted runner;
 // - a job that holds a credential that matters (npm publish/dist-tag credentials, npm OIDC, artifact bucket keys,
 //   model auth, the repository push token) runs on a GitHub-hosted runner and does no install, build or test;
@@ -53,7 +54,24 @@ const BUILD_STEP = /\b(npm (ci|install)\b|npm run (build|check|test)|bun install
 
 // GitHub-hosted jobs of trusted runs that stay hosted, `<file>#<job>` (or `#<job>@<label>` for one matrix row).
 const RELEASE_PATH = "release path: GitHub-hosted, so a release never waits for InstaBox";
+const MAIN_CI = "main CI: GitHub-hosted, free for a public repository, so a merge never waits for InstaBox";
 const HOSTED_ALLOWED = {
+	"changelog-gate.yml#changelog-gate": MAIN_CI,
+	"ci-checkpoint.yml#checkpoint": MAIN_CI,
+	"ci.yml#build-coding-agent": MAIN_CI,
+	"ci.yml#check": MAIN_CI,
+	"ci.yml#check-and-test": MAIN_CI,
+	"ci.yml#codemode-gate": MAIN_CI,
+	"ci.yml#codemode-tests": MAIN_CI,
+	"ci.yml#fused-equivalence": MAIN_CI,
+	"ci.yml#grep-native-contract": MAIN_CI,
+	"ci.yml#platform-scope": MAIN_CI,
+	"ci.yml#prompt-eq-scope": MAIN_CI,
+	"ci.yml#test-coding-agent": MAIN_CI,
+	"ci.yml#test-scripts": MAIN_CI,
+	"ci.yml#test-workspaces": MAIN_CI,
+	"ci.yml#webview-kernel@ubuntu-latest": MAIN_CI,
+	"review-evidence.yml#review-evidence": MAIN_CI,
 	"build-binaries.yml#build": RELEASE_PATH,
 	"build-binaries.yml#finalize-release": RELEASE_PATH,
 	"build-binaries.yml#publish-npm": RELEASE_PATH,
