@@ -272,7 +272,7 @@ jobs:
   check:
     name: Static checks
     runs-on: ubuntu-latest
-    # The former 6-minute cap cut run 51035380134 in its build step, near the end of the job: twice that time, plus slack.
+    # The former 6-minute cap stopped main's run 51081450086 in the build step: twice that time, plus slack.
     timeout-minutes: 15
     steps:
       - name: Checkout
