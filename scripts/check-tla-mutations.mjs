@@ -340,6 +340,26 @@ faults["shell-resolve"].push(
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
+faults["same-model-wait-budget"] = [
+	[
+		"if (retries < MAX_RETRIES && spentMs < WAIT_BUDGET_MS) {",
+		"if (retries < MAX_RETRIES) {",
+		"boundedWaitBeforeFallback",
+		"primaryStalls",
+	],
+	[
+		"if (retries < MAX_RETRIES && spentMs < WAIT_BUDGET_MS) {",
+		"if (spentMs < WAIT_BUDGET_MS) {",
+		"noEndlessRetry",
+		"primaryFailsFast",
+	],
+	[
+		'calls++\n\tanswers++\n\tphase = "done"',
+		'calls++\n\tanswers += 2\n\tphase = "done"',
+		"noDuplicateTurn",
+		"fallbackAnswers",
+	],
+];
 faults["longsession-memory-and-rpc-liveness"] = [
 	["\tmcpInFlight--\n\tcallerListeners--", "\tmcpInFlight--", "mcpListenersMatchInFlight", "finishMcpCall"],
 	["\tgetStateInFlight--", "\tgetStateInFlight--\n\trehydratedByRead = true\n\tresidentBlobs = 2", "readOnlyProbeNeverRehydrates", "finishGetState"],

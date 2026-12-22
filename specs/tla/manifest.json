@@ -480,6 +480,16 @@
         "packages/coding-agent/src/modes/rpc/host-ensure-start.ts"
       ],
       "description": "Bun skips serialized cold prepare child, flushes programmatic or inherited compile cache before mode start or one-shot stdout (#9215, #9252), and finalized snapshots settle stat identity immediately"
+    },
+    {
+      "id": "same-model-wait-budget",
+      "spec": "specs/tla/same-model-wait-budget.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/settings-manager.ts",
+        "packages/coding-agent/src/core/retry-fallback/settings.ts"
+      ],
+      "description": "Same-model retry waits stay within the wait budget before the fallback chain is tried, with no endless retry and no duplicate turn (#9420)"
     }
   ]
 }

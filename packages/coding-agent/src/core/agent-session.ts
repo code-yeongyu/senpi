@@ -2015,6 +2015,9 @@ export class AgentSession {
 	// Retry state
 	private _retryAbortController: AbortController | undefined = undefined;
 	private _retryAttempt = 0;
+	/** First request of the current same-model retry sequence and the model it ran on (senpi#9420). */
+	private _sameModelRetryStartedAt: number | undefined = undefined;
+	private _sameModelRetrySelector: string | undefined = undefined;
 	private _retryWait: RetryWait | undefined = undefined;
 	/**
 	 * A manual switch landed while a run was live and no request has been prepared on
@@ -3061,6 +3064,7 @@ export class AgentSession {
 			this._failedResponse = undefined;
 			const previous = (await previousPrepareRequest?.(request, signal)) ?? undefined;
 			const model = previous?.model ?? this.agent.state.model;
+			this._noteModelRequestStarted(model);
 			this._requestSelectedModel = selectedModelOf(
 				this._retryFallback.activeState?.originalSelector,
 				this._modelRegistry,
@@ -4801,7 +4805,7 @@ export class AgentSession {
 			return false;
 		}
 
-		if (this._retryAttempt + 1 > turnMaxRetries) {
+		if (this._retryAttempt + 1 > turnMaxRetries || this._sameModelWaitBudgetExhausted()) {
 			return this._retryFallback.canTryFallback();
 		}
 
@@ -4815,6 +4819,32 @@ export class AgentSession {
 			return true;
 		}
 		return this._retryFallback.canTryFallback();
+	}
+
+	/**
+	 * Starts the same-model wait window on the first attempt of a retry sequence for `model`
+	 * (senpi#9420). Retries of the same model keep the window; a model switch or a completed
+	 * exchange starts a fresh one.
+	 */
+	private _noteModelRequestStarted(model: Model<Api>): void {
+		const selector = formatSelector(model);
+		if (this._retryAttempt === 0 || selector !== this._sameModelRetrySelector) {
+			this._sameModelRetryStartedAt = this._fallbackWallNow();
+			this._sameModelRetrySelector = selector;
+			return;
+		}
+		if (this._sameModelRetryStartedAt === undefined) this._sameModelRetryStartedAt = this._fallbackWallNow();
+	}
+
+	/**
+	 * Whether the current model has spent `retry.maxSameModelWaitMs` on this turn's failed
+	 * attempts: a silent endpoint must not multiply its first-byte bound by the retry count
+	 * (senpi#9420).
+	 */
+	private _sameModelWaitBudgetExhausted(): boolean {
+		const budgetMs = this.settingsManager.getSameModelRetryBudgetMs();
+		if (budgetMs <= 0 || this._sameModelRetryStartedAt === undefined) return false;
+		return this._fallbackWallNow() - this._sameModelRetryStartedAt >= budgetMs;
 	}
 
 	private _isRequiredCompactionError(message: AssistantMessage): boolean {
@@ -15999,7 +16029,7 @@ export class AgentSession {
 			if (!is429TierRouted) {
 				this._retryAttempt++;
 			}
-			if (!is429TierRouted && this._retryAttempt > retryProfile.turn.maxRetries) {
+			if (!is429TierRouted && (this._retryAttempt > retryProfile.turn.maxRetries || this._sameModelWaitBudgetExhausted())) {
 				switchedFallback = await tryFallback("transient", {
 					errorMessage,
 					retryAfterMs: this._getProviderRetryDelayMs(errorMessage),
