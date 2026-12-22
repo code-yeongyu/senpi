@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 const pipeFixturePath = fileURLToPath(new URL("./fixtures/write-backpressure-pipe.ts", import.meta.url));
 const drainFixturePath = fileURLToPath(new URL("./fixtures/write-backpressure-drain.ts", import.meta.url));
 const realPtyFixturePath = fileURLToPath(new URL("./fixtures/write-backpressure-real-pty.ts", import.meta.url));
+const shellChildFixturePath = fileURLToPath(new URL("./fixtures/write-backpressure-shell-child.ts", import.meta.url));
 
 const BACKPRESSURE_PIPE_DRIVER = [
 	"import json, os, select, subprocess, sys, time",
@@ -159,6 +160,95 @@ function hasBinary(name: string): boolean {
 	return spawnSync(name, ["--version"], { encoding: "utf8", timeout: 5_000 }).status === 0;
 }
 
+const SHELL_FD_FLAGS_DRIVER = [
+	"import fcntl, json, os, pty, select, shutil, signal, struct, subprocess, sys, tempfile, termios, time",
+	"runtime, fixture, mode, node_exe = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]",
+	"tmpdir = tempfile.mkdtemp(prefix='senpi-nonblock-shell-')",
+	"log_path = os.path.join(tmpdir, 'log.txt')",
+	"cat_file = os.path.join(tmpdir, 'cat-128k.txt')",
+	"cat_err = os.path.join(tmpdir, 'cat-err.txt')",
+	"check_py = os.path.join(tmpdir, 'check.py')",
+	"open(cat_file, 'w').write(('L' * 79 + '\\n') * 1600)",
+	"open(check_py, 'w').write('import fcntl, os, sys\\nfl = {fd: bool(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_NONBLOCK) for fd in (0, 1, 2)}\\nopen(sys.argv[1], \"a\").write(\"SHELL_FLAGS=\" + repr(fl) + chr(10))\\n')",
+	"master, slave = pty.openpty()",
+	"fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))",
+	'cmd_str = f\'bun "{fixture}" "{log_path}" {mode}\' if runtime == \'bun\' else f\'"{node_exe}" --import tsx "{fixture}" "{log_path}" {mode}\'',
+	"bash_script = '\\n'.join([",
+	"    'set +e',",
+	"    cmd_str,",
+	'    f\'python3 "{check_py}" "{log_path}"\',',
+	'    f\'cat "{cat_file}" 2>"{cat_err}"\',',
+	"    'RC=$?',",
+	"    f'ERR=$(cat \"{cat_err}\")',",
+	'    f\'printf "CAT_RC=%s CAT_ERR=%s\\\\n" "$RC" "$ERR" >> "{log_path}"\',',
+	"    'exit 0',",
+	"])",
+	"def preexec():",
+	"    os.setsid()",
+	"    fcntl.ioctl(0, termios.TIOCSCTTY, 0)",
+	"proc = subprocess.Popen(['bash', '-c', bash_script], stdin=slave, stdout=slave, stderr=slave, close_fds=True, preexec_fn=preexec, env={**os.environ, 'PI_TUI_KEYBOARD_PROTOCOL': '0', 'TERM': 'xterm-256color'})",
+	"os.close(slave)",
+	"def wait_log(marker, drain=False, timeout=8.0):",
+	"    dl = time.monotonic() + timeout",
+	"    while time.monotonic() < dl:",
+	"        if os.path.exists(log_path):",
+	"            txt = open(log_path).read()",
+	"            if marker in txt: return txt",
+	"        if drain:",
+	"            if select.select([master], [], [], 0.02)[0]:",
+	"                try: os.read(master, 65536)",
+	"                except OSError: pass",
+	"        else: time.sleep(0.02)",
+	"    return open(log_path).read() if os.path.exists(log_path) else ''",
+	"txt = wait_log('BLOCKED=', False, 6.0)",
+	"pid_lines = [l for l in txt.splitlines() if 'PID=' in l]",
+	"cpid = int(pid_lines[0].split('PID=')[1]) if pid_lines else None",
+	"if cpid and mode == 'sigkill': os.kill(cpid, signal.SIGKILL)",
+	"elif cpid and mode == 'sigtstp':",
+	"    os.kill(cpid, signal.SIGTSTP); time.sleep(0.05); os.kill(cpid, signal.SIGCONT); time.sleep(0.05); os.kill(cpid, signal.SIGKILL)",
+	"txt = wait_log('CAT_RC=', True, 8.0)",
+	"rc = proc.wait(timeout=5)",
+	"os.close(master)",
+	"shutil.rmtree(tmpdir, ignore_errors=True)",
+	"sys.stdout.write(json.dumps({'rc': rc, 'log': txt}))",
+].join("\n");
+
+const PIPED_OUTPUT_DRIVER = [
+	"import json, subprocess, sys",
+	"runtime, fixture, node_exe = sys.argv[1], sys.argv[2], sys.argv[3]",
+	"cmd = ['bun', fixture, '', 'pipe-rows'] if runtime == 'bun' else [node_exe, '--import', 'tsx', fixture, '', 'pipe-rows']",
+	"p1 = subprocess.Popen(cmd, stdout=subprocess.PIPE)",
+	"p2 = subprocess.Popen(['wc', '-l'], stdin=p1.stdout, stdout=subprocess.PIPE)",
+	"p1.stdout.close()",
+	"wc_out = int(p2.communicate(timeout=8)[0].decode().strip())",
+	"p1.wait(timeout=8)",
+	"p3 = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)",
+	"p4 = subprocess.Popen(['head', '-n', '5'], stdin=p3.stdout, stdout=subprocess.PIPE)",
+	"p3.stdout.close()",
+	"head_out = p4.communicate(timeout=8)[0].decode().strip().splitlines()",
+	"p3.wait(timeout=8)",
+	"sys.stdout.write(json.dumps({'fullLines': wc_out, 'headLines': head_out}))",
+].join("\n");
+
+function runShellFdFlagsCheck(runtime: "node" | "bun", mode: "sigkill" | "clean-blocked" | "sigtstp") {
+	const result = spawnSync(
+		"python3",
+		["-c", SHELL_FD_FLAGS_DRIVER, runtime, shellChildFixturePath, mode, process.execPath],
+		{ encoding: "utf8", timeout: 25_000 },
+	);
+	assert.equal(result.status, 0, `shell driver failed (${result.status}): ${result.stderr}`);
+	return JSON.parse(result.stdout) as { rc: number; log: string };
+}
+
+function runPipedOutputCheck(runtime: "node" | "bun") {
+	const result = spawnSync("python3", ["-c", PIPED_OUTPUT_DRIVER, runtime, shellChildFixturePath, process.execPath], {
+		encoding: "utf8",
+		timeout: 20_000,
+	});
+	assert.equal(result.status, 0, `pipe driver failed (${result.status}): ${result.stderr}`);
+	return JSON.parse(result.stdout) as { fullLines: number; headLines: string[] };
+}
+
 describe("senpi#3926 TUI stdout write backpressure", () => {
 	it("coalesces scheduled frames while process.stdout is backpressured and flushes the latest frame on drain", () => {
 		const child = spawnSync(process.execPath, ["--import", "tsx", drainFixturePath], {
@@ -220,6 +310,25 @@ describe("senpi#3926 TUI stdout write backpressure", () => {
 				assert.equal(Number(m[1]), 0, `expected 0 renders across 500 blocked updates, got ${m[1]}`);
 				assert.equal(Number(m[2]), 0, `expected 0 buffered write growth across 500 blocked updates, got ${m[2]}`);
 				assert.ok(run.elapsedMs < 5000, `exit must not hang on never-draining PTY (took ${run.elapsedMs}ms)`);
+			});
+
+			for (const mode of ["sigkill", "clean-blocked", "sigtstp"] as const) {
+				it(`keeps parent shell fd 0/1/2 blocking and large cat clean after ${mode} (${runtime})`, () => {
+					const run = runShellFdFlagsCheck(runtime, mode);
+					assert.equal(run.rc, 0, `bash exited ${run.rc}\n${run.log}`);
+					assert.ok(run.log.includes("BLOCKED=1"), `expected real backpressure, log=\n${run.log}`);
+					assert.ok(
+						run.log.includes("SHELL_FLAGS={0: False, 1: False, 2: False}"),
+						`parent shell inherited O_NONBLOCK!\n${run.log}`,
+					);
+					assert.ok(run.log.includes("CAT_RC=0 CAT_ERR="), `128KB cat failed after ${mode}:\n${run.log}`);
+				});
+			}
+
+			it(`preserves piped stdout completeness and head truncation (${runtime})`, () => {
+				const run = runPipedOutputCheck(runtime);
+				assert.equal(run.fullLines, 5000, "full piped output must lose zero lines");
+				assert.deepEqual(run.headLines, ["row-1", "row-2", "row-3", "row-4", "row-5"]);
 			});
 		}
 	}

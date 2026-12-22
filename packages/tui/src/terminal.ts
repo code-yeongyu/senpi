@@ -496,10 +496,8 @@ export class ProcessTerminal implements Terminal {
 	}
 
 	private rawWrite(data: string): void {
-		const accepted = this.rawStdoutWrite ? this.rawStdoutWrite(data) : process.stdout.write(data);
-		if (accepted === false) {
-			this.backpressure.recordWriteResult(false);
-		}
+		const fallback = this.rawStdoutWrite ?? ((chunk: string) => process.stdout.write(chunk));
+		this.backpressure.write(data, fallback);
 	}
 
 	isWriteBackpressured(): boolean {

@@ -75,17 +75,17 @@ if (scenario === "typing-and-drain") {
 	streamLines = ["FINAL_EXIT_FRAME_TOKEN"];
 	tui.requestRender();
 	setImmediate(async () => {
-		const drainOnExit = new Promise<void>((resolve) => {
-			const timer = setTimeout(resolve, 1500);
+		tui.stop();
+		writeCtrl("EXIT_STOP_DONE");
+		const waitMs = 1500;
+		await new Promise<void>((resolve) => {
+			const timer = setTimeout(resolve, waitMs);
 			timer.unref();
 			process.stdout.once("drain", () => {
 				clearTimeout(timer);
 				resolve();
 			});
 		});
-		tui.stop();
-		writeCtrl("EXIT_STOP_DONE");
-		await drainOnExit;
 		process.exit(0);
 	});
 } else if (scenario === "never-drain") {
