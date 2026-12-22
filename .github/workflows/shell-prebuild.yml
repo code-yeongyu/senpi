@@ -13,6 +13,7 @@ on:
     paths:
       - native/shell/**
       - scripts/shell-pin.mjs
+      - scripts/shell-notices-check.mjs
       - .github/workflows/shell-prebuild.yml
       - .github/workflows/shell-conformance.yml
       - packages/coding-agent/test/shell-conformance/**
@@ -164,15 +165,14 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $outDir = Join-Path $env:GITHUB_WORKSPACE $env:OUT
           $notices = Join-Path $outDir 'THIRD-PARTY-NOTICES.txt'
-          $metadata = Join-Path $env:RUNNER_TEMP 'cargo-metadata.json'
+          $tree = Join-Path $env:RUNNER_TEMP 'cargo-tree.txt'
           cargo about generate --manifest-path crates/shell/Cargo.toml --target $env:TARGET -c about.toml ../native/shell/notices.hbs -o $notices
           foreach ($path in 'LICENSE','crates/shell/LICENSE','crates/shell/NOTICE','crates/builtins/LICENSE') {
             [IO.File]::AppendAllText($notices, "`n## upstream/$path`n" + [IO.File]::ReadAllText((Resolve-Path $path).Path))
           }
           Copy-Item LICENSE "$outDir/LICENSE"
-          cargo metadata --format-version 1 --locked --filter-platform $env:TARGET > $metadata
-          node ../scripts/shell-notices-augment.mjs --metadata $metadata --notices $notices
-          node ../scripts/shell-notices-check.mjs --metadata $metadata --notices $notices
+          cargo tree --locked -p omp-shell --edges normal,build --target $env:TARGET --format "{p}" --prefix none > $tree
+          node ../scripts/shell-notices-check.mjs --tree $tree --notices $notices
       - name: Defender scan
         run: |
           Get-MpComputerStatus | Select-Object AMProductVersion,AMEngineVersion,AntivirusSignatureVersion | Format-List

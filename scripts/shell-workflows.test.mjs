@@ -4,6 +4,7 @@ import test from "node:test";
 import { parse, stringify } from "yaml";
 
 const source = readFileSync(new URL("../.github/workflows/shell-prebuild.yml", import.meta.url), "utf8");
+const noticesWorkflowSource = readFileSync(new URL("../.github/workflows/shell-notices.yml", import.meta.url), "utf8");
 
 function verifyBuild(text) {
 	const { jobs: { build } } = parse(text);
@@ -26,6 +27,12 @@ function verifyBuild(text) {
 	const scan = steps.findIndex(step => step.run?.includes("MpCmdRun.exe"));
 	const upload = steps.findIndex(step => step.uses?.startsWith("actions/upload-artifact@"));
 	assert.ok(scan > cargo && upload > scan, "Defender must scan before upload");
+	const noticesStep = steps.find(step => step.name === "Generate and verify notices");
+	assert.ok(noticesStep, "notices verification step must exist");
+	assert.match(noticesStep.run, /cargo tree --locked -p omp-shell --edges normal,build --target \$env:TARGET --format "\{p\}" --prefix none/);
+	assert.match(noticesStep.run, /shell-notices-check\.mjs --tree \$tree --notices \$notices/);
+	assert.doesNotMatch(noticesStep.run, /shell-notices-augment\.mjs/);
+	assert.doesNotMatch(noticesStep.run, /cargo metadata/);
 	assert.equal(steps[scan].if, undefined);
 	assert.equal(steps[upload].if, undefined);
 	assert.equal(steps[upload].with.name, "${{ matrix.artifact }}");
@@ -56,8 +63,9 @@ test("prebuild only runs manually or on relevant pushes to main", () => {
 	assert.deepEqual(Object.keys(on).sort(), ["push", "workflow_dispatch"]);
 	assert.deepEqual(on.push, {
 		branches: ["main"],
-		paths: ["native/shell/**", "scripts/shell-pin.mjs", ".github/workflows/shell-prebuild.yml",
-			".github/workflows/shell-conformance.yml", "packages/coding-agent/test/shell-conformance/**"],
+		paths: ["native/shell/**", "scripts/shell-pin.mjs", "scripts/shell-notices-check.mjs",
+			".github/workflows/shell-prebuild.yml", ".github/workflows/shell-conformance.yml",
+			"packages/coding-agent/test/shell-conformance/**"],
 	});
 });
 
@@ -76,4 +84,30 @@ test("rejects a best-effort arm64 build", () => {
 	const workflow = parse(source);
 	workflow.jobs.build.strategy.matrix.include.find(row => row.host === "win32-arm64")["continue-on-error"] = true;
 	assert.throws(() => verifyBuild(stringify(workflow)), /both architectures must be required/);
+});
+
+test("PR-time shell notices workflow verifies both Windows targets on notice and dependency changes", () => {
+	const { on, jobs } = parse(noticesWorkflowSource);
+	assert.deepEqual(Object.keys(on).sort(), ["pull_request", "push", "workflow_dispatch"]);
+	const expectedPaths = [
+		"Cargo.lock",
+		"native/shell/**",
+		"scripts/shell-notices-*",
+		"scripts/shell-pin.mjs",
+		".github/workflows/shell-notices.yml",
+		".github/workflows/shell-prebuild.yml",
+	];
+	assert.deepEqual(on.pull_request.paths, expectedPaths);
+	assert.deepEqual(on.push, { branches: ["main"], paths: expectedPaths });
+	const steps = jobs.verify.steps;
+	const checkout = steps.findIndex(step => step.run?.includes("--assert-checkout upstream"));
+	const cargo = steps.findIndex(step => /\bcargo\s/.test(step.run));
+	assert.ok(checkout >= 0 && cargo > checkout, "checkout assertion must precede every cargo command");
+	const verifyStep = steps.find(step => step.name === "Generate and verify notices for Windows targets");
+	assert.ok(verifyStep);
+	assert.match(verifyStep.run, /x86_64-pc-windows-msvc/);
+	assert.match(verifyStep.run, /aarch64-pc-windows-msvc/);
+	assert.match(verifyStep.run, /cargo about generate --manifest-path crates\/shell\/Cargo\.toml --target "\$target"/);
+	assert.match(verifyStep.run, /cargo tree --locked -p omp-shell --edges normal,build --target "\$target" --format "\{p\}" --prefix none/);
+	assert.match(verifyStep.run, /shell-notices-check\.mjs --tree "\$tree" --notices "\$notices"/);
 });

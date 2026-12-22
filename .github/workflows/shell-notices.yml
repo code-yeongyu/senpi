@@ -1,0 +1,126 @@
+name: Shell notices
+
+on:
+  pull_request:
+    paths:
+      - 'Cargo.lock'
+      - 'native/shell/**'
+      - 'scripts/shell-notices-*'
+      - 'scripts/shell-pin.mjs'
+      - '.github/workflows/shell-notices.yml'
+      - '.github/workflows/shell-prebuild.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.lock'
+      - 'native/shell/**'
+      - 'scripts/shell-notices-*'
+      - 'scripts/shell-pin.mjs'
+      - '.github/workflows/shell-notices.yml'
+      - '.github/workflows/shell-prebuild.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: shell-notices-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: Verify Windows shell third-party notices
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout senpi
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+
+      - name: Validate pin
+        run: node scripts/shell-pin.mjs --check
+
+      - name: Resolve pinned upstream commit
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=$(node scripts/shell-pin.mjs --build-target)
+          if [[ ! "$target" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid build commit: $target" >&2
+            exit 1
+          fi
+          echo "commit=$target" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pinned upstream
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: can1357/oh-my-pi
+          ref: ${{ steps.resolve.outputs.commit }}
+          path: upstream
+          persist-credentials: false
+
+      - name: Assert upstream checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/shell-pin.mjs --assert-checkout upstream
+          git -C upstream rev-parse HEAD
+
+      - name: Setup Rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          toolchain=stable
+          if [ -f rust-toolchain.toml ]; then
+            toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          fi
+          rustup toolchain install "$toolchain" --profile minimal
+          rustup default "$toolchain"
+
+      - name: Cache cargo-about and Cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-about
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: shell-notices-${{ runner.os }}-cargo-about-0.8.2-${{ steps.resolve.outputs.commit }}
+          restore-keys: |
+            shell-notices-${{ runner.os }}-cargo-about-0.8.2-
+
+      - name: Install cargo-about
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cargo-about >/dev/null 2>&1 || [[ "$(cargo-about --version)" != "cargo-about 0.8.2" ]]; then
+            cargo install cargo-about --version 0.8.2 --locked
+          fi
+          cargo-about --version
+
+      - name: Generate and verify notices for Windows targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
+            echo "=== Verifying notices for $target ==="
+            notices="$RUNNER_TEMP/THIRD-PARTY-NOTICES-$target.txt"
+            tree="$RUNNER_TEMP/cargo-tree-$target.txt"
+            (
+              cd upstream
+              cargo about generate --manifest-path crates/shell/Cargo.toml --target "$target" -c about.toml ../native/shell/notices.hbs -o "$notices"
+              for path in LICENSE crates/shell/LICENSE crates/shell/NOTICE crates/builtins/LICENSE; do
+                printf '\n## upstream/%s\n' "$path" >> "$notices"
+                cat "$path" >> "$notices"
+              done
+              cargo tree --locked -p omp-shell --edges normal,build --target "$target" --format "{p}" --prefix none > "$tree"
+              node ../scripts/shell-notices-check.mjs --tree "$tree" --notices "$notices"
+            )
+          done
