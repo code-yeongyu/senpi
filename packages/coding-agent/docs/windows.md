@@ -42,7 +42,7 @@ The bundled shell understands Bash 5.3 syntax. These commands work in it without
 
 It also comes with `sh` and `timeout`. Inside it, `bash` and `sh` start the bundled shell again.
 
-Windows has its own programs named `find` and `sort`. In the bundled shell, `find . -name data` and `sort data` run the Unix-style commands, as they do in Git Bash.
+Windows has its own programs named `find` and `sort`. In the bundled shell, `find . -name data` and `sort data` run the Unix-style commands, as they do in Git Bash. `find /c` still reaches the Windows program, so batch-style line counts keep working.
 
 ### Not provided by the bundled shell
 
@@ -57,9 +57,15 @@ The bundled shell is an optional npm package. Your package manager picks the one
 - `@code-yeongyu/senpi-shell-win32-x64`
 - `@code-yeongyu/senpi-shell-win32-arm64`
 
+The standalone Windows archives contain the shell for their system in `native\shell`, next to the senpi program. Keep that folder when you move senpi.
+
 If you install senpi without optional dependencies, for example with `npm install --omit=optional`, you do not get the bundled shell. Reinstall with optional dependencies to add it. Yarn Plug'n'Play is not supported for the bundled shell.
 
 Senpi picks the package that matches the Node or Bun process it runs in, not the machine. If you run x64 Node on an arm64 machine, senpi needs the x64 package.
+
+### Upgrading While a Session Is Running
+
+You can upgrade with npm, bun or pnpm while a bundled shell is running. The install succeeds, and the running shell keeps working. Restart senpi afterwards to use the new version.
 
 ### If Windows Blocks the Bundled Shell
 
