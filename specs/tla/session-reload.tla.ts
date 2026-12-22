@@ -89,7 +89,7 @@ export function finish(loadFailed: boolean) {
   if (loadFailed) {
     rejected++
     if (shut === 1) recovered++
-  } else if (disposedAt >= 0) {
+  } else if (disposedAt !== -1) {
     abandoned += shut
   } else {
     current++
