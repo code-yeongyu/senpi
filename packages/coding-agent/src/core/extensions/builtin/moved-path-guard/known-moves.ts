@@ -1,4 +1,3 @@
-import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { MovedBreadcrumb } from "./breadcrumb.ts";
 import type { MovedPath } from "./breadcrumb-trust.ts";

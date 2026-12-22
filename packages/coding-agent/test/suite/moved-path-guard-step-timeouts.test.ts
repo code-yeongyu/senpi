@@ -105,26 +105,27 @@ describe("moved-path-guard step timeouts on breadcrumb and .git (#2898)", () => 
 		expect(result.text).toContain("Could not check");
 	});
 
-	// Fifth review nit: only a real absence (ENOENT, ENOTDIR) is "not re-used"; any other access error is unknown and
-	// keeps the remembered answer instead of overwriting it.
-	it("allows a re-used worktree whose .git check fails with EACCES after it was found re-used", async () => {
+	it("refuses a re-used worktree while its .git check fails with EACCES", async () => {
 		const { harness } = await reusedWorktreeSetup();
 		expect(await runTool(harness, "bash", { command: "touch src/a.ts" })).toMatchObject({ outcome: "ok" });
 		stall.gitError = "EACCES";
 
 		const result = await runTool(harness, "bash", { command: "touch src/b.ts" });
 
-		expect(result.outcome).toBe("ok");
+		expect(result.outcome).toBe("blocked");
+		expect(result.text).toContain("EACCES");
 	});
 
-	it("reports a missing path as absent and any other access error as unknown", async () => {
+	it("reports only a missing path as absent and throws any other access error", async () => {
 		const { layout } = await setup();
 		stall.gitError = "EACCES";
 
-		expect(await pathExists(join(layout.oldRoot, "nope", ".git"))).toBeUndefined();
+		await expect(pathExists(join(layout.oldRoot, "nope", ".git"))).rejects.toMatchObject({ code: "EACCES" });
 		stall.gitError = "";
 		expect(await pathExists(join(layout.oldRoot, "nope", ".git"))).toBe(false);
-		expect(await pathExists(join(layout.oldRoot, "omo-desktop-moved.json", ".git"))).toBe(false);
+		await expect(pathExists(join(layout.oldRoot, "omo-desktop-moved.json", ".git"))).rejects.toMatchObject({
+			code: "ENOTDIR",
+		});
 	});
 
 	function reusedWorktreeSetup() {

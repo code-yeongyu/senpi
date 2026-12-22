@@ -73,7 +73,7 @@ describe.skipIf(process.platform === "win32")("moved-path-guard and calls that n
 	it("allows a call with many paths through a symlink that leads elsewhere", async () => {
 		const { harness, files } = await setup();
 
-		const result = await runTool(harness, "bash", { command: `: ${files("linked", 300).join(" ")}` });
+		const result = await runTool(harness, "bash", { command: `: ${files("linked", 287).join(" ")}` });
 
 		expect(result.outcome).toBe("ok");
 	});

@@ -57,11 +57,11 @@ describe.runIf(process.platform !== "win32")("moved-path-guard with a FIFO named
 	it("the asynchronous probe returns at once and leaves the threadpool free", () => {
 		const root = fifoRoot();
 		const child = runChild(
-			`const { createMovedPathProbe } = await import(${JSON.stringify(resolveUrl("resolve-async.ts"))});
+			`const { createMovedPathCheck } = await import(${JSON.stringify(resolveUrl("resolve-async.ts"))});
 			const { readFile } = await import("node:fs/promises");
 			const started = Date.now();
 			const results = [];
-			for (let i = 0; i < 6; i++) results.push((await createMovedPathProbe().resolve(${JSON.stringify(join(root, "sub", "x"))})) ?? null);
+			for (let i = 0; i < 6; i++) results.push((await createMovedPathCheck()(${JSON.stringify(join(root, "sub", "x"))})) ?? null);
 			const probeMs = Date.now() - started;
 			await readFile(${JSON.stringify(import.meta.filename)});
 			console.log(JSON.stringify({ results, probeMs, readMs: Date.now() - started - probeMs }));

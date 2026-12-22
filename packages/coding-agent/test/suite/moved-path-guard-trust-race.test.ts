@@ -112,7 +112,7 @@ describe.runIf(process.platform !== "win32")("moved-path-guard trust on the open
 		let swapped = false;
 		while (!step.done) {
 			const current = step.value;
-			const reply = current.op === "canonical" ? undefined : await answer(current, () => {}, currentPathPlatform());
+			const reply = current.op === "canonical" ? undefined : await answer(current, currentPathPlatform());
 			if (current.op === "json" && current.file === breadcrumb && !swapped) {
 				swapped = true;
 				fs.rmSync(evil);

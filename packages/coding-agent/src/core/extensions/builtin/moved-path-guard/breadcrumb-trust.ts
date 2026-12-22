@@ -5,7 +5,6 @@ import { MOVED_BREADCRUMB_FILE, type MovedBreadcrumb, parseMovedBreadcrumb } fro
 import { logGuardEvent } from "./guard-log.ts";
 import { DESKTOP_HOME_MARKER_FILE, parseDesktopHomeMarker } from "./home-marker.ts";
 import { matchMovedPrefix, type PathPlatform } from "./path-match.ts";
-import { leavesUnknown } from "./unknown-answer.ts";
 
 export interface MovedPath {
 	/** The directory holding the breadcrumb (the old data root). */
@@ -91,22 +90,17 @@ export function readJsonFileSync(file: string): TrustedJson | undefined {
 	}
 }
 
-/** A file that cannot be opened is absent, unless the failure says nothing about the file (senpi#9424). */
-function absentUnlessUnknown(error: unknown): undefined {
-	if (leavesUnknown(error)) throw error;
+/** The one failure that is an answer (senpi#9424): nothing exists there. Every other failure leaves the question open. */
+export const isAbsent = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === "ENOENT";
+
+function undefinedIfAbsent(error: unknown): undefined {
+	if (!isAbsent(error)) throw error;
 	return undefined;
 }
 
 export async function readJsonFileAsync(file: string): Promise<TrustedJson | undefined> {
-	if (
-		NEEDS_LSTAT_FIRST &&
-		!(await lstat(file).then(
-			(stats) => stats.isFile(),
-			() => false,
-		))
-	)
-		return undefined;
-	const handle = await open(file, OPEN_FLAGS).catch(absentUnlessUnknown);
+	if (NEEDS_LSTAT_FIRST && !(await lstat(file).catch(undefinedIfAbsent))?.isFile()) return undefined;
+	const handle = await open(file, OPEN_FLAGS).catch(undefinedIfAbsent);
 	if (!handle) return undefined;
 	try {
 		const stats = await handle.stat();
@@ -151,7 +145,7 @@ export function movedToInHome(
 
 /** `dev:ino` of the file at `file`, opened without following a link; `undefined` when it cannot be opened. */
 export async function fileIdentityAsync(file: string): Promise<string | undefined> {
-	const handle = await open(file, OPEN_FLAGS).catch(absentUnlessUnknown);
+	const handle = await open(file, OPEN_FLAGS).catch(undefinedIfAbsent);
 	if (!handle) return undefined;
 	try {
 		return fileIdentity(await handle.stat());

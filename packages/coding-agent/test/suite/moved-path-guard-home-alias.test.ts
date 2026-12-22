@@ -108,15 +108,13 @@ describe.each([
 		expect(result.text).toContain(join(layout.newWorktree, "c"));
 	});
 
-	// Seventh review LOW-B: when the path's own canonicalization times out the walk meets the old root by its called
-	// spelling, which is the symlink itself for a symlinked ~/.t3; the folder check follows it to the real folder.
 	it("refuses a first call whose canonical step times out", async () => {
-		const { layout, harness } = await setup(false, false);
+		const { harness } = await setup(false, false);
 
 		const result = await runTool(harness, "bash", { command: `touch ~/.t3/${MOVED_WORKTREE}/SLOW` });
 
 		expect(result.outcome).toBe("blocked");
-		expect(result.text).toContain(join(layout.newWorktree, "SLOW"));
+		expect(result.text).toContain("Could not check");
 	});
 
 	it("refuses a re-used worktree while its breadcrumb read times out, without calling it moved", async () => {

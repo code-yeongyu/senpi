@@ -2,22 +2,14 @@ import { resolve } from "node:path";
 import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import type { ExtensionAPI, ToolCallEventResult } from "../../types.ts";
 import { extractPatchedPaths } from "../gpt-apply-patch/text.ts";
-import { type MovedPath, movedPathReason } from "./breadcrumb-trust.ts";
+import { movedPathReason } from "./breadcrumb-trust.ts";
 import { commandPaths } from "./command-paths.ts";
 import { logGuardEvent } from "./guard-log.ts";
 import { knownMove } from "./known-moves.ts";
-import { createMovedPathProbe, type PathCheck, pathExists, STEP_DEADLINE_MS } from "./resolve-async.ts";
+import { CALL_DEADLINE_MS, createMovedPathCheck, pathExists } from "./resolve-async.ts";
 import { MOVED_PATH_TOOL_CLASSES } from "./tool-classes.ts";
 
-/**
- * The one rule (senpi#9424): a call runs only when the check of every path it names got all its answers. A path whose
- * check is incomplete is checked once more, and refused when that is incomplete too, whatever the cause: a lookup that
- * timed out or failed, a symlink that was not resolved, or more paths than fit into `CALL_DEADLINE_MS`. So one call waits for at
- * most `CHECK_ATTEMPTS` deadlines.
- */
-const CALL_DEADLINE_MS = 4 * STEP_DEADLINE_MS;
-const CHECK_ATTEMPTS = 2;
-/** Paths checked at once: enough to share the wait, few enough that queueing causes no step timeout. */
+/** Paths checked at once: enough to share the wait, few enough not to fill the filesystem thread pool's queue. */
 const CHECK_BATCH = 16;
 /** Strings an unclassified tool's arguments may hold; a call with more is refused as a whole, never scanned in part. */
 const MAX_ARGUMENT_STRINGS = 4096;
@@ -70,73 +62,57 @@ function targets(toolName: string, input: Record<string, unknown>, cwd: string):
 	}
 }
 
-type Unknown = NonNullable<PathCheck["unknown"]> | "not-reached";
-
-interface OpenTarget {
-	readonly target: Target;
-	readonly why: Unknown;
-}
-
-/** One attempt: the first complete finding of a move, else the targets whose check stayed incomplete. */
-async function checkOnce(
-	list: readonly Target[],
-): Promise<{ readonly moved: MovedPath | undefined; readonly open: OpenTarget[] }> {
-	const probe = createMovedPathProbe();
-	const open = new Map<Target, Unknown>(list.map((target) => [target, "not-reached"]));
-	let moved: MovedPath | undefined;
-	const checkTarget = async (target: Target): Promise<void> => {
-		if (target.onlyIfMissing) {
-			const exists = await withResolutionDeadline(pathExists(target.path), STEP_DEADLINE_MS).catch(
-				// Not an answer: the path then counts as missing and gets the full check.
-				() => undefined,
-			);
-			if (exists === true) {
-				open.delete(target);
-				return;
-			}
-		}
-		const found = await probe.check(target.path);
-		if (probe.stopped) return;
-		if (found.unknown !== undefined) open.set(target, found.unknown);
-		else if (found.moved) moved ??= found.moved;
-		else open.delete(target);
-	};
-	const checking = (async () => {
-		for (let start = 0; start < list.length && !probe.stopped && !moved; start += CHECK_BATCH)
-			await Promise.all(list.slice(start, start + CHECK_BATCH).map(checkTarget));
-	})();
-	const count = String(list.length);
-	if ((await withResolutionDeadline(checking, CALL_DEADLINE_MS)) === RESOLUTION_TIMED_OUT) {
-		probe.stop();
-		logGuardEvent("debug", "call_bound_reached", { bound: "deadline", count });
-	}
-	if (probe.timedOut) logGuardEvent("debug", "call_bound_reached", { bound: "step", count });
-	return { moved, open: [...open].map(([target, why]) => ({ target, why })) };
-}
-
-const UNKNOWN_REASONS: Readonly<Record<Unknown, string>> = {
-	location: "where it leads, through a symlink or otherwise, could not be resolved",
-	lookup: "a lookup in one of its folders failed or did not finish in time",
-	"not-reached": "the call names more paths than could be checked in time",
-};
-
 const TOO_MUCH_TEXT_REASON = `Could not check whether this call names a folder that moved: it holds more than ${MAX_ARGUMENT_STRINGS} text values. Nothing was run. Split it into smaller calls.`;
 
-/** Why the call must not run, or `undefined` when every path it names was checked and none has moved. */
+/** The refusal of a call because `path` could not be checked: where it moved, if an earlier call found out, else why. */
+function uncheckedReason(path: string, why: string): string {
+	const moved = knownMove(path);
+	return moved
+		? movedPathReason(moved)
+		: `Could not check whether ${path} is in a folder that moved: ${why}. Nothing was run.`;
+}
+
+const failure = (error: unknown): string => {
+	const code = (error as { code?: unknown } | null)?.code;
+	return `the lookup failed with ${typeof code === "string" ? code : String(error)}`;
+};
+
+/**
+ * Why the call must not run, or `undefined` when it may. The one rule (senpi#9424): it may only when every path it names
+ * was checked to the end within `CALL_DEADLINE_MS` and none has moved. There is no limit on the number of paths; one
+ * that is not finished in time, or whose lookup fails, refuses the whole call.
+ */
 async function refusal(list: readonly Target[]): Promise<string | undefined> {
-	let open: OpenTarget[] = list.map((target) => ({ target, why: "not-reached" }));
-	for (let attempt = 0; attempt < CHECK_ATTEMPTS && open.length > 0; attempt++) {
-		const result = await checkOnce(open.map(({ target }) => target));
-		if (result.moved) return movedPathReason(result.moved);
-		open = result.open;
-	}
-	const [first] = open;
-	if (!first) return undefined;
-	for (const { target } of open) {
-		const moved = knownMove(target.path);
-		if (moved) return movedPathReason(moved);
-	}
-	return `Could not check whether ${first.target.path} is in a folder that moved: ${UNKNOWN_REASONS[first.why]}. Nothing was run. Try again${first.why === "not-reached" ? " with fewer paths" : ""}.`;
+	const check = createMovedPathCheck();
+	const open = new Set(list);
+	let moved: string | undefined;
+	let failed: string | undefined;
+	let stopped = false;
+	const checkTarget = async (target: Target): Promise<void> => {
+		try {
+			if (!target.onlyIfMissing || !(await pathExists(target.path))) {
+				const found = await check(target.path);
+				if (found) moved ??= movedPathReason(found);
+			}
+		} catch (error) {
+			failed ??= uncheckedReason(target.path, failure(error));
+		}
+		open.delete(target);
+	};
+	const checking = (async () => {
+		for (let start = 0; start < list.length && !stopped && !moved && !failed; start += CHECK_BATCH)
+			await Promise.all(list.slice(start, start + CHECK_BATCH).map(checkTarget));
+	})();
+	const timedOut = (await withResolutionDeadline(checking, CALL_DEADLINE_MS)) === RESOLUTION_TIMED_OUT;
+	stopped = true;
+	if (moved || failed) return moved ?? failed;
+	const [unfinished] = open;
+	if (!timedOut || !unfinished) return undefined;
+	logGuardEvent("debug", "call_bound_reached", { bound: "deadline", count: String(list.length) });
+	return uncheckedReason(
+		unfinished.path,
+		`the check of the ${list.length} path(s) in this call did not finish within ${CALL_DEADLINE_MS / 1000} seconds`,
+	);
 }
 
 /**
