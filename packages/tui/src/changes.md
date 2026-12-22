@@ -1,3 +1,39 @@
+## 2026-12-19 - Keep the cursor marker inside text with the hardware cursor shown (senpi#9016)
+
+### What changed
+
+- `packages/tui/src/components/editor-line-render.ts`: `renderEditorLine()` makes the cursor grapheme its own fragment whenever the cursor is inside the text, so `cursor.marker` is emitted there with or without a fake cursor; reverse video is applied only when a fake cursor is drawn.
+
+### Why
+
+- With `showHardwareCursor: true` the editor passes `drawFakeCursor: false`, an interior cursor position was not a cut point, no marker was written and the frame hid the hardware cursor (#6890). Terminals that place the IME window at the hardware cursor lost that position too.
+
+### Why an extension could not handle it
+
+- Row composition and cursor-marker placement happen inside the `Editor` render path in `packages/tui`; extensions only see the rendered rows.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/components/editor-line-render.ts` is fork-only and only `renderEditorLine()` changed.
+
+## 2026-11-19 - Preserve fullscreen Kitty images on redraw (senpi#6968)
+
+### What changed
+
+- `packages/tui/src/tui-alt-screen.ts`: redraw Kitty placements after text and invalidate images when a covered row changes. Split complete cursor-stationary physical placements from safely measurable row text, including composed OSC 8 hyperlinks, preserving their anchor and contiguous transfer chunks.
+
+### Why
+
+- `packages/tui/src/tui-alt-screen.ts`: later row writes, including text after a stationary placement on its own row, could erase parts of a Kitty image.
+
+### Why an extension could not handle it
+
+- `packages/tui/src/tui-alt-screen.ts`: fullscreen frame ordering and image invalidation are owned by the renderer.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui-alt-screen.ts`: fullscreen image redraw detection and frame output.
+
 ## 2026-12-21 - Cut Intl.Segmenter and rescan overhead from visibleWidth and wrapTextWithAnsi (senpi#9360)
 
 ### What changed

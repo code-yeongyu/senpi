@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.22-6] - 2026-12-22
 
 ### Breaking Changes
 
@@ -9,6 +9,9 @@
 ### Changed
 
 ### Fixed
+
+- The bundled Windows shell build finds a script that is only on PATH, its `timeout 5` in a batch file reaches the Windows program, and no process a timed command starts outlives the deadline ([#9394](https://github.com/code-yeongyu/senpi/issues/9394))
+- Windows shell lookup now follows one order for the bash tool, `!` config commands, the Node harness and eval kernels; an explicit `SENPI_WINDOWS_SHELL` gives the bundled shell or a clear error, never another shell ([#9395](https://github.com/code-yeongyu/senpi/issues/9395))
 
 ### Removed
 

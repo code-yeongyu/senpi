@@ -1,5 +1,24 @@
 # senpi-codemode fork changes
 
+## 2026-12-22 - Eval kernels report a bundled Windows shell that cannot be used (senpi#9395)
+
+### What changed
+
+- `packages/senpi-codemode/src/extension/kernel-path-env.ts`: uses the shared locator. When `SENPI_WINDOWS_SHELL` asks for a shell that cannot be given, creating the runtime fails with the reason and no kernel starts. In auto mode a refused start writes one `bundled_shell_blocked` line to the session log.
+- `packages/senpi-codemode/src/extension/runtime-factory.ts`: passes the agent directory for that line.
+
+### Why
+
+- The kernel named no shell and started anyway, so a bare `bash` in a cell could reach another shell than the one asked for.
+
+### Why an extension could not handle it
+
+- This is the bundled eval extension.
+
+### Expected merge conflict zones
+
+- LOW: `resolveKernelBash` in `kernel-path-env.ts`.
+
 ## 2026-12-21 - Bound written-files settlement sniff, skip safe Python f-strings, and add scan controls (senpi#9384)
 
 ### What changed
