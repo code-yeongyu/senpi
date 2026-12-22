@@ -238,7 +238,8 @@ export class TerminalSession {
 	 * group: a child that left the group (`timeout` calls setpgid, `setsid`, daemons) is signalled too (senpi#7863).
 	 * The snapshot is taken right before the signals and bounded in time; when it cannot be read the group kill
 	 * still goes out and the note says so. Pids from an earlier tree kill are signalled again only while they are
-	 * provably the same processes. Windows keeps the backend's own `taskkill /T` tree kill.
+	 * provably the same processes. On Windows the backend does it: native ends the shell, and closing its console
+	 * ends the programs attached to it; the pipe fallback ends the descendants it can prove.
 	 */
 	async killTree(signal: TerminalSessionSignal = "SIGTERM"): Promise<TerminalSessionOperationResult> {
 		const pid = this.pid;
