@@ -37,7 +37,7 @@ export async function openSessionFolder(
 	const probe = createMovedPathProbe();
 	// A failed lookup is no answer either (senpi#9424).
 	const moved = await withResolutionDeadline(probe.resolve(sessionPath), CALL_DEADLINE_MS).catch(
-		() => RESOLUTION_TIMED_OUT,
+		(): typeof RESOLUTION_TIMED_OUT => RESOLUTION_TIMED_OUT,
 	);
 	probe.close();
 	const mapped = moved === RESOLUTION_TIMED_OUT ? resolveMovedPath(sessionPath) : (moved?.mappedPath ?? sessionPath);
