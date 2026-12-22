@@ -526,7 +526,7 @@
         "packages/coding-agent/src/core/settings-manager.ts",
         "packages/coding-agent/src/core/retry-fallback/settings.ts"
       ],
-      "description": "Same-model retry waits stay within the wait budget before the fallback chain is tried, with no endless retry and no duplicate turn (#9420)"
+      "description": "Same-model retry waits stay within a wait budget that is fresh on every fallback rung, with no early end, no endless retry and no duplicate turn (#9420)"
     }
   ]
 }
