@@ -17,7 +17,6 @@ const KEPT_CEILING_MIB = 25;
 
 it.skipIf(!bunAvailable || process.platform !== "linux" || !existsSync(DIST_MAIN))(
 	"under real Bun, gives the memory of a cold flushStartupCompileCache() back (#9215)",
-	{ timeout: 60_000 },
 	() => {
 		const dir = mkdtempSync(join(tmpdir(), "senpi-bun-cold-flush-9215-"));
 		onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
