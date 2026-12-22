@@ -1,3 +1,25 @@
+## 2026-12-22 - The moved-path guard refuses every call it could not check to the end (senpi#9424, senpi#9430, senpi#9433, PR #9428)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/index.ts`: one rule. Every path a call names is checked, within one deadline of 2 seconds for the whole call. A path that is not finished, or whose lookup fails, refuses the call, and the refusal names the path and the reason. The limit of 64 paths, the deadline per step, the probe order and the text fallback for the rest are gone. A call of an unclassified tool with more than 4096 text values is refused instead of scanned in part.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: a step that fails throws instead of answering "not moved". A missing breadcrumb or `.git` is an answer, a file where a folder would have to be too, and a folder that another user has closed: there the folder's own place decides. The paths of a call share the lookups of their common folders.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/impossible-name.ts`: new; a name the file system itself calls too long is an answer too, after the folder before it was resolved. No length is hard-coded.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookup-gate.ts`, `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts`: new; the guard has one lookup in flight per worker, so a mount that never answers takes one file thread and not all four. While it hangs, checks run in a helper process that names each folder before it touches it; a mount that does not answer within 1 second is refused as a whole, without another lookup, until the lookups on it have ended.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/known-moves.ts`, `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/walk.ts`, `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts`: what the fallback needed is removed; trust files that fail to open for another reason than absence are errors.
+
+### Why
+
+- "I do not know" was treated as "not moved": after a slow lookup, for a symlink that was not resolved, and for every path after the 64th.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the check.
+
+### Expected merge conflict zones
+
+- LOW: fork-only files.
+
 ## 2026-12-22 - Slow-command reminder and recommended model for Opus 5.6 (senpi#9393)
 
 ### What changed

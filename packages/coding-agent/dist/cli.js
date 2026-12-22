@@ -31,7 +31,7 @@ import { enableStartupCompileCache } from "./compile-cache.js";
 import { APP_NAME, DISPLAY_VERSION, findNodePackageDir, getAgentDir, getInstallPackageDir, isBundledNode, } from "./config.js";
 import { hasInheritedInspectorOption, releaseInheritedInspectorForChild } from "./inspector-policy.js";
 import { ensureAgentDir } from "./utils/ensure-agent-dir.js";
-import { runtimeExecArgv } from "./utils/runtime-exec-argv.js";
+import { ISOLATED_CHILD_ENV, runtimeExecArgv } from "./utils/runtime-exec-argv.js";
 import { prepareRuntimeSnapshot } from "./runtime-snapshot/enter.js";
 import { bindPrepareChildToParentLifetime, prepareInChild } from "./runtime-snapshot/prepare-child.js";
 import { handleBootstrapSelfUpdate } from "./self-update-bootstrap.js";
@@ -167,8 +167,6 @@ function isMissingBundledWorkspaceDependencies(packageDir) {
         return !existsSync(join(packageDir, "node_modules", "@earendil-works", name, "dist", "index.js"));
     });
 }
-/** Marks the child a bundled entry spawned for its exec arguments, so it never spawns again. */
-const ISOLATED_CHILD_ENV = "SENPI_CLI_ISOLATED_CHILD";
 /**
  * Decide whether the agent needs its own process.
  *

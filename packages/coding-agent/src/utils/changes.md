@@ -1,5 +1,23 @@
 # changes
 
+## 2026-12-22 - The relaunch marker's name is exported (senpi#9422, PR #9472)
+
+### What changed
+
+- `packages/coding-agent/src/utils/runtime-exec-argv.ts`: exports `ISOLATED_CHILD_ENV`.
+
+### Why
+
+- The CLI entry and the host supervisor must use the same name.
+
+### Why an extension could not handle it
+
+- The host starts its child before any extension is loaded.
+
+### Expected merge conflict zones
+
+- LOW: the new constant in `runtime-exec-argv.ts`.
+
 ## 2026-12-22 - The bundled Windows shell is published and pinned (senpi#9103, PR #9426)
 
 ### What changed

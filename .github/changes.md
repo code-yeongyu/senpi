@@ -1,3 +1,39 @@
+## 2026-12-22 - The kill_bash report tests run on Windows (senpi#9454)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the "Terminal extension + shell resolution tests" step of `Windows combined` and `macOS combined` also runs `test/suite/regressions/9454-kill-bash-programs-may-remain.test.ts`.
+
+### Why
+
+- The tests simulate a Windows host and ran only on Linux. On a real Windows runner all nine failed, and no job showed it. Both jobs keep the same command, which a test requires.
+
+### Why an extension could not handle it
+
+- Repository CI.
+
+### Expected merge conflict zones
+
+- LOW: the file list of that step.
+
+## 2026-12-22 - The guard's long-name test runs on macOS (senpi#9424, PR #9428)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the macOS-only RPC regression step also runs `9424-moved-path-guard-long-names.test.ts`.
+
+### Why
+
+- APFS counts characters, so a 300-byte Korean name can be a real link there; Linux cannot show that case.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- LOW: that one step.
+
 ## 2026-12-22 - The release path runs on GitHub-hosted runners (PR #9453)
 
 ### What changed

@@ -31,6 +31,7 @@ import {
 import { prepareInternalHop } from "./host-lifecycle-internal-key.ts";
 import {
 	HOST_CHILD_WATCH_FD,
+	loadHostChildRuntime,
 	loadHostChildTrustHandOff,
 	parseSupervisorArgs,
 	reportEngineAndExit,
@@ -158,6 +159,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 		launch,
 		reportsStartup: hostChildReportsStartup(launch.childCommand),
 		trustHandOff: await loadHostChildTrustHandOff(),
+		runtime: await loadHostChildRuntime(launch),
 		internalSocket,
 		internal,
 		...hop.transport,
