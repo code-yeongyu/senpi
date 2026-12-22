@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { BACKGROUND_CONTEXT } from "@earendil-works/pi-agent-core";
@@ -36,7 +35,8 @@ let directory: string;
 let control: Server | undefined;
 
 beforeEach(() => {
-	directory = makeTempDir(join(tmpdir(), "senpi-9395-"));
+	// `<directory>/control-<uuid>.sock` must stay inside the 104-byte sun_path limit, whatever TMPDIR is.
+	directory = makeTempDir("/tmp/9395-");
 	vi.spyOn(bundledShell, "locateBundledWindowsShell").mockReturnValue(bundledShellIn("corrupt"));
 });
 afterEach(() => {
@@ -77,7 +77,10 @@ async function listenAsCoordinator(path: string): Promise<void> {
 		socket.once("data", () => socket.write(`${JSON.stringify({ type: "peer_registered", peerId: "peer" })}\n`));
 	});
 	control = server;
-	await new Promise<void>((resolve) => server.listen(path, resolve));
+	await new Promise<void>((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(path, resolve);
+	});
 }
 
 const sites: Record<string, () => Promise<NodeExecutionEnv>> = {

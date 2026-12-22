@@ -63,7 +63,7 @@ export function writeConsumer({ dir, pm, dependencies, overrides = {} }) {
 }
 
 /** Run one install in `dir`, keep what the installer said in `logs`, and return its exit code. */
-export function runInstall({ pm, dir, logs, label, flags = [] }) {
+function runInstall({ pm, dir, logs, label, flags = [] }) {
 	const args = [...INSTALL[pm], ...flags];
 	const { status, stdout, stderr, error } = spawnSync(pm, args, { cwd: dir, encoding: "utf8", shell: process.platform === "win32" });
 	if (error) throw error;
@@ -80,7 +80,7 @@ export function packedSenpi({ packed, dir }) {
 }
 
 /** Ask the senpi installed in `dir` for its shells. Git Bash is looked up below `programFiles`. */
-export function askLocator({ dir, programFiles }) {
+function askLocator({ dir, programFiles }) {
 	const script = join(dir, "locate.mjs");
 	writeFileSync(
 		script,
