@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 
 const fixturePath = fileURLToPath(new URL("./fixtures/write-backpressure-isolation-child.ts", import.meta.url));
 
+const stdoutTtyFixturePath = fileURLToPath(new URL("./fixtures/stdout-tty-child.ts", import.meta.url));
+
 const ISOLATION_DRIVER = [
 	"import fcntl, json, os, pty, select, signal, struct, subprocess, sys, termios, time",
 	"runtime, fixture, scenario, node_exe = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]",
@@ -99,6 +101,16 @@ const ISOLATION_DRIVER = [
 	"    sys.stdout.write(json.dumps({'rc': rc, 'ctrl': ctrl_buf.decode('utf-8','replace'), 'stderr': err}))",
 ].join("\n");
 
+// On macOS the child runs in a sandbox that refuses /usr/bin/tty, so only the device-number lookup can succeed.
+const STDOUT_TTY_DRIVER = [
+	"import json, os, pty, subprocess, sys",
+	"m, s = pty.openpty()",
+	"guard = ['/usr/bin/sandbox-exec', '-p', '(version 1)(allow default)(deny process-exec (literal \"/usr/bin/tty\"))'] if sys.platform == 'darwin' else []",
+	"blocked = subprocess.run([*guard, '/usr/bin/tty'], stdin=s, capture_output=True).returncode != 0 if guard else None",
+	"p = subprocess.run([*guard, *sys.argv[1:]], stdin=subprocess.DEVNULL, stdout=s, stderr=subprocess.PIPE, text=True, timeout=15)",
+	"print(json.dumps({'rc': p.returncode, 'expected': os.ttyname(s), 'blocked': blocked, 'stderr': p.stderr}))",
+].join("\n");
+
 function runIsolation(runtime: "node" | "bun", scenario: string) {
 	const res = spawnSync("python3", ["-c", ISOLATION_DRIVER, runtime, fixturePath, scenario, process.execPath], {
 		encoding: "utf8",
@@ -155,31 +167,24 @@ describe("senpi#3926 private stdout TTY isolation, ordering, and closed-terminal
 			});
 		}
 
-		if (process.platform === "darwin") {
-			it("measures /usr/bin/tty startup cost on macOS", () => {
-				const res = spawnSync(
-					"python3",
-					[
-						"-c",
-						[
-							"import json, os, pty, subprocess, time",
-							"m, s = pty.openpty()",
-							"samples = []",
-							"for _ in range(10):",
-							"    t0 = time.perf_counter()",
-							"    out = subprocess.check_output(['/usr/bin/tty'], stdin=s, text=True).strip()",
-							"    samples.append(round((time.perf_counter() - t0) * 1000, 2))",
-							"os.close(s); os.close(m)",
-							"samples.sort()",
-							"print(json.dumps({'path': out, 'n': len(samples), 'minMs': samples[0], 'p50Ms': samples[len(samples)//2], 'maxMs': samples[-1], 'samples': samples}))",
-						].join("\n"),
-					],
-					{ encoding: "utf8", timeout: 15_000 },
-				);
+		if (runtimes.includes("bun")) {
+			it("reopens the terminal behind fd 1 without starting /usr/bin/tty (bun)", (t) => {
+				const res = spawnSync("python3", ["-c", STDOUT_TTY_DRIVER, "bun", stdoutTtyFixturePath], {
+					encoding: "utf8",
+					timeout: 20_000,
+				});
 				assert.equal(res.status, 0, res.stderr);
-				const data = JSON.parse(res.stdout) as { path: string; p50Ms: number };
-				assert.ok(data.path.startsWith("/dev/tty"), `expected /dev/tty* path, got ${data.path}`);
-				process.stderr.write(`[darwin-tty-cost] ${res.stdout.trim()}\n`);
+				const out = JSON.parse(res.stdout) as {
+					rc: number;
+					expected: string;
+					blocked: boolean | null;
+					stderr: string;
+				};
+				assert.equal(out.rc, 0, out.stderr);
+				if (process.platform === "darwin") assert.equal(out.blocked, true, "the sandbox must refuse /usr/bin/tty");
+				const opened = JSON.parse(out.stderr) as { path?: string; ms: number };
+				assert.equal(opened.path, out.expected);
+				t.diagnostic(`stdout terminal lookup: ${opened.ms} ms`);
 			});
 		}
 	}

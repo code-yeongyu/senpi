@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
+import { closeFdQuietly, openStdoutTty, openVerifiedTtyFd } from "./stdout-tty.ts";
 
 interface PendingWrite {
 	buf: Buffer;
@@ -14,61 +14,6 @@ function getErrnoCode(error: unknown): string | undefined {
 		typeof (error as { code?: unknown }).code === "string"
 		? (error as { code: string }).code
 		: undefined;
-}
-
-function resolveStdoutTtyPath(): string | undefined {
-	if (process.platform === "linux") {
-		try {
-			const target = fs.readlinkSync("/proc/self/fd/1");
-			return target.startsWith("/") && !target.endsWith(" (deleted)") ? target : undefined;
-		} catch (error) {
-			if (!(error instanceof Error)) throw error;
-			return undefined;
-		}
-	}
-	if (process.platform !== "darwin") return undefined;
-	let probeFd: number | undefined;
-	try {
-		probeFd = fs.openSync("/dev/fd/1", fs.constants.O_RDONLY);
-		const output = execFileSync("/usr/bin/tty", [], {
-			stdio: [probeFd, "pipe", "ignore"],
-			encoding: "utf8",
-			timeout: 1000,
-		}).trim();
-		return output.startsWith("/") ? output : undefined;
-	} catch (error) {
-		if (!(error instanceof Error)) throw error;
-		return undefined;
-	} finally {
-		closeFdQuietly(probeFd);
-	}
-}
-
-function openVerifiedTtyFd(ttyPath: string, expectedRdev: number, flags: number): number | undefined {
-	let fd: number;
-	try {
-		fd = fs.openSync(ttyPath, flags);
-	} catch (error) {
-		if (!(error instanceof Error)) throw error;
-		return undefined;
-	}
-	try {
-		const stat = fs.fstatSync(fd);
-		if (stat.isCharacterDevice() && stat.rdev === expectedRdev) return fd;
-		closeFdQuietly(fd);
-		return undefined;
-	} catch (error) {
-		closeFdQuietly(fd);
-		if (!(error instanceof Error)) throw error;
-		return undefined;
-	}
-}
-
-function closeFdQuietly(fd: number | undefined): void {
-	if (fd === undefined) return;
-	try {
-		fs.closeSync(fd);
-	} catch {}
 }
 
 /**
@@ -96,18 +41,8 @@ export class PrivateTtyWriter {
 	}
 
 	static openForStdout(onError: (error: Error) => void): PrivateTtyWriter | undefined {
-		let fd1Stat: fs.Stats;
-		try {
-			fd1Stat = fs.fstatSync(1);
-		} catch (error) {
-			if (!(error instanceof Error)) throw error;
-			return undefined;
-		}
-		if (!fd1Stat.isCharacterDevice()) return undefined;
-		const ttyPath = resolveStdoutTtyPath();
-		if (!ttyPath) return undefined;
-		const nonBlockFd = openVerifiedTtyFd(ttyPath, fd1Stat.rdev, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
-		return nonBlockFd === undefined ? undefined : new PrivateTtyWriter(ttyPath, fd1Stat.rdev, nonBlockFd, onError);
+		const tty = openStdoutTty(fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
+		return tty && new PrivateTtyWriter(tty.path, tty.rdev, tty.fd, onError);
 	}
 
 	write(data: string, cb?: (err?: Error | null) => void): boolean {
