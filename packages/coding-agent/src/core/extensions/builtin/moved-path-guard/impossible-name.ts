@@ -29,14 +29,19 @@ async function isImpossibleName(parent: string, name: string): Promise<boolean> 
  * asked, since each counts a name's length differently (bytes, characters or UTF-16 units).
  */
 export async function locationOfImpossibleName(path: string): Promise<string | undefined> {
-	let current = path;
-	while (dirname(current) !== current) {
-		const parent = dirname(current);
-		if ((await tooLong(current)) && !(await tooLong(parent))) {
-			const real = await canonicalizeFilesystemPath(parent);
-			return (await isImpossibleName(real, basename(current))) ? join(real, basename(current)) : undefined;
-		}
-		current = parent;
+	const parts: string[] = [];
+	for (let part = path; dirname(part) !== part; part = dirname(part)) parts.unshift(part);
+	// Once a path is too long, everything below it is, so the first one that is can be searched for by halves.
+	let low = 0;
+	let high = parts.length - 1;
+	while (low < high) {
+		const middle = Math.floor((low + high) / 2);
+		if (await tooLong(parts[middle] as string)) high = middle;
+		else low = middle + 1;
 	}
-	return undefined;
+	const first = parts[low];
+	if (first === undefined || !(await tooLong(first))) return undefined;
+	const parent = await canonicalizeFilesystemPath(dirname(first));
+	const name = basename(first);
+	return (await isImpossibleName(parent, name)) ? join(parent, name) : undefined;
 }
