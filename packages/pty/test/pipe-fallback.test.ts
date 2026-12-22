@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
+import { windowsProcessCreatedAtAsync } from "../runtime/windows-process-tree.mjs";
 import type { NativePtyLoadResult } from "../src/native-loader.ts";
 import {
 	createPipeFallbackSession,
@@ -426,6 +427,7 @@ describe("PipeFallbackSession on real Windows", () => {
 		"stops the children of a command when PATH lacks the PowerShell directory (#9439)",
 		async () => {
 			const system32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32");
+			const powershell = join(system32, "WindowsPowerShell", "v1.0", "powershell.exe");
 			const session = new PipeFallbackSession({
 				command: "cmd.exe",
 				args: ["/c", "ping", "-n", "300", "127.0.0.1"],
@@ -439,15 +441,31 @@ describe("PipeFallbackSession on real Windows", () => {
 				session.start();
 				await within("ping printing its first line", pinging);
 
+				// The recorded identity is the real creation time in any time zone; WMI reports it in whole microseconds.
+				const createdAt = await windowsProcessCreatedAtAsync(session.pid as number);
+				const startTime = spawnSync(
+					powershell,
+					[
+						"-NoProfile",
+						"-NonInteractive",
+						"-Command",
+						`[Diagnostics.Process]::GetProcessById(${session.pid}).StartTime.ToFileTimeUtc()`,
+					],
+					{ encoding: "utf8", timeout: EVENT_BOUND_MS, windowsHide: true },
+				);
+				expect(startTime.stdout.trim(), startTime.stderr).toMatch(/^\d+$/);
+				expect(createdAt).toBeDefined();
+				expect((createdAt as bigint) / 10n).toBe(BigInt(startTime.stdout.trim()) / 10n);
+
 				// Holds ping's process handle from before the stop, so its exit is an event and its PID cannot be reused.
 				const watcher = spawn(
-					join(system32, "WindowsPowerShell", "v1.0", "powershell.exe"),
+					powershell,
 					[
 						"-NoProfile",
 						"-NonInteractive",
 						"-Command",
 						`$ErrorActionPreference = 'Stop'
-$ping = Get-Process -Id (Get-CimInstance Win32_Process -Filter "ParentProcessId=${session.pid} AND Name='PING.EXE'").ProcessId
+$ping = Get-Process -Id (([wmisearcher]"SELECT ProcessId FROM Win32_Process WHERE ParentProcessId=${session.pid} AND Name='PING.EXE'").Get() | ForEach-Object { $_['ProcessId'] })
 $null = $ping.Handle
 [Console]::WriteLine('watching')
 $gone = $ping.WaitForExit(20000)
@@ -467,8 +485,8 @@ if (-not $gone) { $ping.Kill() }
 				vi.unstubAllEnvs();
 			}
 		},
-		// Four bounded waits; a stop that leaves ping running is reported by the watcher after 20 s.
-		5 * EVENT_BOUND_MS,
+		// Six bounded waits; a stop that leaves ping running is reported by the watcher after 20 s.
+		7 * EVENT_BOUND_MS,
 	);
 });
 

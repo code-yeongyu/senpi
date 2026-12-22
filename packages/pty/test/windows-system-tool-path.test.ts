@@ -13,7 +13,7 @@ const started: { step: string; file: string }[] = [];
 /** Replaces both OS commands on the built-in module: no real process is listed or signalled. */
 function replaceOsCommands(): void {
 	const execFile = (file: string, args: string[], _options: unknown, done: (error: null, stdout: string) => void) => {
-		const identity = args.at(-1)?.includes("-Filter") === true;
+		const identity = args.at(-1)?.includes("ProcessId=100") === true;
 		started.push({ step: identity ? "identity" : "listing", file });
 		done(null, identity ? "200" : "100 9 200 root.exe\n101 100 210 child.exe");
 	};

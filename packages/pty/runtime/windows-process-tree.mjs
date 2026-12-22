@@ -5,9 +5,15 @@ import { join } from "node:path";
 
 // Shared by the shipped pipe fallback and Node-only QA scripts (#2999, #4053).
 // A recorded parent PID can refer to an older process, not the PID's current holder.
-const PROCESS_ROWS = `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object {
-$created = if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 }
-"{0} {1} {2} {3}" -f $_.ProcessId, $_.ParentProcessId, $created, $_.Name }`;
+// [wmisearcher], not Get-CimInstance: loading that cmdlet's module can take longer than the time limits below (#9439).
+// The identity query and the listing share one conversion, because their creation times are compared for equality.
+// CreationDate is local time plus its UTC offset in minutes (20261222154947.406851+000). ManagementDateTimeConverter
+// is not used: outside UTC its result was off by the zone offset.
+const CREATED =
+	"$c = if ($d = $_['CreationDate']) { [DateTime]::SpecifyKind([DateTime]::ParseExact($d.Substring(0, 21), 'yyyyMMddHHmmss.ffffff', [Globalization.CultureInfo]::InvariantCulture).AddMinutes(-[int]$d.Substring(21)), 'Utc').ToFileTimeUtc() } else { 0 }";
+const PROCESS_ROWS = `([wmisearcher]'SELECT ProcessId, ParentProcessId, CreationDate, Name FROM Win32_Process').Get() |
+Where-Object { $_['ProcessId'] -ne $PID } | ForEach-Object { ${CREATED}
+'{0} {1} {2} {3}' -f $_['ProcessId'], $_['ParentProcessId'], $c, $_['Name'] }`;
 const PROTECTED_IMAGES = new Set([
 	"system",
 	"smss.exe",
@@ -38,7 +44,7 @@ export function windowsSystemTool(name) {
  */
 export async function windowsProcessCreatedAtAsync(pid, run = execFile) {
 	if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
-	const query = `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CreationDate.ToFileTimeUtc()`;
+	const query = `([wmisearcher]'SELECT CreationDate FROM Win32_Process WHERE ProcessId=${pid}').Get() | ForEach-Object { ${CREATED}; $c }`;
 	const stdout = await new Promise((resolve) => {
 		try {
 			run(
