@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT } from "../../src/harness/context.ts";
@@ -5,6 +6,7 @@ import { NodeExecutionEnv } from "../../src/harness/env/nodejs.ts";
 import { getShellConfig } from "../../src/harness/env/shell-config.ts";
 import { bundledShellBlockedHint } from "../../src/harness/env/windows-bash.ts";
 import { BUNDLED_BASH, BUNDLED_DIR, bundledShellIn, modelAnswers } from "./shell-resolve-model.ts";
+import { createTempDir } from "./session-test-utils.ts";
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform");
 const arch = Object.getOwnPropertyDescriptor(process, "arch");
@@ -49,9 +51,13 @@ it("answers as the shell-resolve model for all 648 machines (senpi#9395)", async
 		[BUNDLED_BASH, "bundled"],
 		["/bin/bash", "system"],
 	]);
+	const options = [
+		["reinstall", "optional dependencies"],
+		["git", "git-scm.com"],
+	] as const;
 	const machines = modelAnswers("harness");
 	const wrong = [];
-	for (const { facts, expected } of machines) {
+	for (const { facts, expected, firstOption } of machines) {
 		Object.defineProperty(process, "platform", {
 			configurable: true,
 			value: facts.platform === "win32" ? "win32" : "linux",
@@ -73,10 +79,25 @@ it("answers as the shell-resolve model for all 648 machines (senpi#9395)", async
 			() => bundledShellIn(facts.bundled),
 		);
 		const answer = result.ok ? names.get(result.value.shell) : "error";
-		if (answer !== expected) wrong.push({ ...facts, expected, answer });
+		// The WSL launcher takes its command on stdin; every other shell takes it as an argument.
+		const transport = result.ok ? result.value.commandTransport : undefined;
+		const line = result.ok ? "" : (/^ {2}1\. .*$/m.exec(result.error.message)?.[0] ?? "");
+		const first = options.find(([, text]) => line.includes(text))?.[0] ?? "none";
+		if (answer !== expected || first !== firstOption || transport !== (answer === "wsl-bash" ? "stdin" : undefined))
+			wrong.push({ ...facts, expected, answer, transport, firstOption, first });
 	}
 	expect(machines).toHaveLength(648);
 	expect(wrong).toEqual([]);
+});
+
+it("off Windows takes /bin/bash, then bash on PATH, then sh", async () => {
+	Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+	const onPath = "/opt/bin/bash";
+	const which = async (command: string, args: string[]) =>
+		command === "which" && args[0] === "bash" ? { stdout: `${onPath}\n`, status: 0 } : { stdout: "", status: 1 };
+	expect(shell(await getShellConfig(which, undefined, async () => true))).toBe("/bin/bash");
+	expect(shell(await getShellConfig(which, undefined, async (path) => path === onPath))).toBe(onPath);
+	expect(shell(await getShellConfig(runCommand, undefined, async () => false))).toBe("sh");
 });
 
 it("ends a refused bundled start with the documented hint", async () => {
@@ -102,6 +123,27 @@ it("reaches the shell lookup through the NodeExecutionEnv option", async () => {
 		ok: false,
 		error: { code: "shell_unavailable", message: expect.stringContaining(BUNDLED_DIR) },
 	});
+});
+
+it.skipIf(platform?.value === "win32")("sends the command of a WSL launcher through stdin", async () => {
+	// Off Windows the launcher's path is an ordinary file name, found from the working directory and through PATH.
+	const dir = createTempDir();
+	const wsl = "C:\\Windows\\System32\\bash.exe";
+	writeFileSync(join(dir, wsl), '#!/bin/sh\n[ "$*" = -s ] && [ "$(cat)" = "echo x" ]\n', { mode: 0o755 });
+	const cwd = process.cwd();
+	vi.stubEnv("PATH", `${dir}:${process.env.PATH ?? ""}`);
+	Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+	try {
+		process.chdir(dir);
+		const result = await new NodeExecutionEnv({ cwd: dir, shellPath: wsl }).exec(
+			"echo x",
+			undefined,
+			BACKGROUND_CONTEXT,
+		);
+		expect(result).toMatchObject({ ok: true, value: { exitCode: 0 } });
+	} finally {
+		process.chdir(cwd);
+	}
 });
 
 it("returns an unknown SENPI_WINDOWS_SHELL value as shell_unavailable instead of throwing", async () => {

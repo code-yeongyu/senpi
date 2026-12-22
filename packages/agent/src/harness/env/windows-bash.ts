@@ -130,11 +130,16 @@ export function noBashShellMessage({
 	gitBashSearched: readonly string[];
 	bundled: BundledShellFailure;
 }): string {
+	const choices = [
+		"Install Git for Windows: https://git-scm.com/download/win",
+		"Add your bash to PATH (Cygwin, MSYS2, etc.)",
+		"Set shellPath in settings.json",
+	];
+	// A shell that is present but unusable was probably blocked, and a reinstalled one would be blocked again.
+	if (bundled.kind === "missing" && bundled.searched.length > 0)
+		choices.unshift("Reinstall with optional dependencies to get the bundled shell");
 	const options =
-		`No bash shell found. Options:\n` +
-		`  1. Install Git for Windows: https://git-scm.com/download/win\n` +
-		`  2. Add your bash to PATH (Cygwin, MSYS2, etc.)\n` +
-		"  3. Set shellPath in settings.json\n\n" +
+		`No bash shell found. Options:\n${choices.map((choice, index) => `  ${index + 1}. ${choice}\n`).join("")}\n` +
 		`Searched Git Bash in:\n${gitBashSearched.map((p) => `  ${p}`).join("\n")}\n`;
 	if (bundled.kind === "missing" && bundled.searched.length === 0) {
 		return `${options}Bundled shell is not available for this build or host.`;
