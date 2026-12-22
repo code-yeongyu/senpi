@@ -248,8 +248,8 @@
       "packages/ai/src/utils/pi-user-agent.ts": ["forcePiUserAgent"],
       // pre-existing at origin main aceb1cc1d9: unused exports TOOL_CALL_ID_MAX_LENGTH
       "packages/ai/src/utils/tool-call-id.ts": ["TOOL_CALL_ID_MAX_LENGTH"],
-      // pre-existing at origin main aceb1cc1d9: unused exports refusalNamesForcedTool, omitToolChoiceParam
-      "packages/ai/src/utils/tool-choice-fallback.ts": ["omitToolChoiceParam", "refusalNamesForcedTool"],
+      // pre-existing at origin main aceb1cc1d9: unused export refusalNamesForcedTool
+      "packages/ai/src/utils/tool-choice-fallback.ts": ["refusalNamesForcedTool"],
       // pre-existing at origin main aceb1cc1d9: unused exports foldToolName
       "packages/ai/src/utils/tool-name-match.ts": ["foldToolName"],
       // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
