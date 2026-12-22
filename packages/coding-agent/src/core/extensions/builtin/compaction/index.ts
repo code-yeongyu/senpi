@@ -616,6 +616,7 @@ export default function compactionExtension(
 		let feedbackSignal = ctx.beginCompaction?.({ reason: "extension" });
 		try {
 			let remoteFallbackReason: string | undefined;
+			let remoteRequestTooLarge = false;
 			if (isOpenAiRemoteCompactionModel(ctx.model) && (ctx.getCompactionModel?.() ?? ctx.model) === ctx.model) {
 				const remoteGeneration = speculativeGeneration + 1;
 				const remoteSnapshot = await createSpeculativeCompactionSnapshot(ctx, {
@@ -632,6 +633,7 @@ export default function compactionExtension(
 						(data) => {
 							if (data?.action === "remote_fallback" && typeof data.reason === "string") {
 								remoteFallbackReason = data.reason;
+								if (data.requestTooLarge) remoteRequestTooLarge = true;
 							}
 							reportRemoteCompactionTimeout(ctx, "extension", feedbackSignal, data);
 							pi.events.emit(SENPI_COMPACTION_EVENT, data);
@@ -738,6 +740,7 @@ export default function compactionExtension(
 				customInstructions,
 				origin: "core-route",
 				tools: getSummarizationTools(),
+				withoutImages: remoteRequestTooLarge,
 			});
 			if (!snapshot) {
 				const result = { applied: false, reason: "unavailable" } as const;
@@ -852,6 +855,7 @@ export default function compactionExtension(
 				return undefined;
 			}
 			let remoteCompaction: Awaited<ReturnType<typeof runOpenAiRemoteCompaction>>;
+			let remoteRequestTooLarge = false;
 			try {
 				// Native remote compaction is tied to the active provider's replay origin.
 				// A different summary model must use the bounded local summary route.
@@ -862,6 +866,7 @@ export default function compactionExtension(
 								ctx,
 								event,
 								(data) => {
+									if (data.action === "remote_fallback" && data.requestTooLarge) remoteRequestTooLarge = true;
 									reportRemoteCompactionTimeout(ctx, event.reason, event.signal, data);
 									pi.events.emit(SENPI_COMPACTION_EVENT, data);
 								},
@@ -924,6 +929,7 @@ export default function compactionExtension(
 				systemPrompt: ctx.getSystemPrompt(),
 				systemPromptStablePrefix: ctx.getSystemPromptStablePrefix?.(),
 				tools: getSummarizationTools(),
+				withoutImages: remoteRequestTooLarge,
 			};
 			let compaction: CompactionResult | undefined;
 			try {

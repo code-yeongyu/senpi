@@ -85,6 +85,7 @@ export interface SpeculativeCompactionContext {
 	getCompactionSettings?(): CompactionPreparation["settings"];
 	getCompactionModel?(): Model<any> | undefined;
 	getMessageRevision(): number;
+	getImageSettings?(): { blockImages: boolean; maxHistoricalImages?: number };
 	getSystemPrompt?(): string;
 	getSystemPromptStablePrefix?(): string | undefined;
 	prepareProviderRequest?(messages: AgentMessage[]): Promise<ProviderRequestPreparation>;
@@ -110,6 +111,8 @@ export interface SpeculativeCompactionSnapshot {
 	promptVariant: MergedCompactionPromptVariant;
 	origin?: "speculative" | "blocking" | "core-route";
 	customInstructions?: string;
+	/** The provider already refused a remote request of this compaction as too large: send no pictures. */
+	withoutImages?: boolean;
 	/** Agent system prompt; used to make the summarization request look like normal agent traffic. */
 	systemPrompt?: string;
 	/** The turn's stable prefix of `systemPrompt`, so the summary request splits it like the turn (senpi#4447). */
@@ -236,6 +239,7 @@ export async function createSpeculativeCompactionSnapshot(
 		generation: number;
 		origin?: "speculative" | "blocking" | "core-route";
 		tools?: Tool[];
+		withoutImages?: boolean;
 	},
 ): Promise<SpeculativeCompactionSnapshot | undefined> {
 	const model = context.model;
@@ -344,11 +348,13 @@ export async function runExtensionCompaction(
 	const reasoningOverrideOffered = hasSummarizationReasoningOverride(requestSnapshot.model);
 	let reasoningOverrideRetrySpent = false;
 	let appendOnlyValidationRetrySpent = false;
+	let withoutImages = snapshot.withoutImages ?? false;
 
 	while (true) {
 		if (signal?.aborted) return undefined;
 		let response: Message | undefined;
 		const currentMessages = messages;
+		const sent = { images: false };
 		const retryStartedMs = Date.now();
 		// Only the routes that block the user's turn retry here. The speculative
 		// warm-up owns its own bounded retry (`idle-retry.ts`) with idle/breaker
@@ -377,6 +383,10 @@ export async function runExtensionCompaction(
 						// near the deadline gets only what is left, and none starts past it.
 						maxDurationMs: deadline.attemptBudgetMs(attemptBudgetMs),
 						messages: currentMessages,
+						withoutImages,
+						onImagesSent: () => {
+							sent.images = true;
+						},
 						onProgress,
 						prompt,
 						signal,
@@ -420,6 +430,11 @@ export async function runExtensionCompaction(
 		if (!response) return undefined;
 
 		if (isAssistantMessage(response) && isContextOverflow(response, requestSnapshot.contextWindow)) {
+			// Pictures are most of the bytes: they go first, and the text stays whole (senpi#9482).
+			if (sent.images) {
+				withoutImages = true;
+				continue;
+			}
 			overflowAttempts++;
 			const elapsedMs = Date.now() - overflowRetryStartMs;
 			const retryMessages = allowOverflowRetry(overflowAttempts, elapsedMs)
@@ -489,6 +504,7 @@ export async function runExtensionCompaction(
 					context,
 					maxDurationMs: deadline.attemptBudgetMs(attemptBudgetMs),
 					messages: currentMessages,
+					withoutImages,
 					onProgress,
 					prompt: {
 						...prompt,

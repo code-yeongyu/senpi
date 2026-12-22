@@ -14771,6 +14771,7 @@ export class AgentSession {
 				getImageSettings: () => ({
 					autoResize: this.settingsManager.getImageAutoResize(),
 					blockImages: this.settingsManager.getBlockImages(),
+					maxHistoricalImages: this.settingsManager.getMaxHistoricalImages(),
 				}),
 				sessionSettings: {
 					getRetryFallbackSettings: () => this.settingsManager.getRetryFallbackSettings(),

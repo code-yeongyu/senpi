@@ -1,4 +1,4 @@
-import type { AssistantMessage, Model, ProviderHeaders } from "@earendil-works/pi-ai";
+import { type AssistantMessage, isContextOverflow, type Model, type ProviderHeaders } from "@earendil-works/pi-ai";
 import type { CompactionResult } from "../../../compaction/index.ts";
 import type { SessionBeforeCompactEvent } from "../../types.ts";
 import type { OpenAiRemoteCompactionDetails, OpenAiRemoteInputItem } from "./openai-remote-convert.ts";
@@ -30,6 +30,16 @@ type RemoteRequest = {
 export type ResponsesV2CompactionResult = CompactionResult<OpenAiRemoteCompactionDetails> & {
 	details: OpenAiRemoteCompactionDetails;
 };
+
+/** The provider refused a remote compaction request as too large, so no later attempt may send the same images. */
+export class RemoteRequestTooLargeError extends Error {
+	override readonly name = "RemoteRequestTooLargeError";
+}
+
+export function throwIfRequestTooLarge(response: AssistantMessage, contextWindow: number): void {
+	if (response.stopReason !== "error" || !isContextOverflow(response, contextWindow)) return;
+	throw new RemoteRequestTooLargeError(response.errorMessage);
+}
 
 function withRemoteCompactionV2Header(headers: ProviderHeaders): ProviderHeaders {
 	const key = Object.keys(headers).find((candidate) => candidate.toLowerCase() === "x-codex-beta-features");
@@ -131,6 +141,7 @@ export async function runOpenAiResponsesV2Compaction(args: {
 		},
 	);
 	const assistant = await stream.result();
+	throwIfRequestTooLarge(assistant, args.model.contextWindow);
 	if (assistant.stopReason === "error" || assistant.stopReason === "aborted") return undefined;
 	const compaction = findCompactionOutput(assistant);
 	if (compaction === undefined) return undefined;
@@ -185,6 +196,7 @@ type V2CompactionEvent =
 			reason: string;
 			transport: "responses-v2";
 			timeout?: RemoteCompactionTimeout;
+			requestTooLarge?: true;
 	  };
 
 export async function attemptOpenAiResponsesV2Compaction(
@@ -254,6 +266,7 @@ export async function attemptOpenAiResponsesV2Compaction(
 			modelId: args.model.id,
 			reason: "responses-v2-error",
 			transport: "responses-v2",
+			...(error instanceof RemoteRequestTooLargeError ? { requestTooLarge: true as const } : {}),
 		});
 		return undefined;
 	}
