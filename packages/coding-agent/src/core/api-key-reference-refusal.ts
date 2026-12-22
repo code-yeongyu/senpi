@@ -19,6 +19,8 @@ interface ApiKeySources {
 	readonly readStored: ReadStoredForStatus;
 	readonly configuredKey: () => ConfigValue | undefined;
 	readonly usesPool: () => boolean;
+	/** How long to wait for the key file; the reader's default when absent. */
+	readonly fileWaitMs?: number;
 }
 
 /**
@@ -28,7 +30,7 @@ interface ApiKeySources {
  * file counts on the next call.
  */
 export async function apiKeyReferenceRefusal(sources: ApiKeySources): Promise<KeyReferenceProblem | undefined> {
-	const readFile = createStatusReferenceReader();
+	const readFile = createStatusReferenceReader(sources.fileWaitMs);
 	try {
 		const credential = await sources.readStored(readFile);
 		if (credential?.type === "oauth" || credential?.key) return undefined;

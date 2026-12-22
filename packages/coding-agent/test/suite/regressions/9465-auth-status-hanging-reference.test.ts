@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseArgs } from "../../../src/cli/args.ts";
 import { runAuthCheck } from "../../../src/cli/auth-check.ts";
 import { FILE_STORAGE_SYNC_LOCK_BUDGET_MS } from "../../../src/core/lockfile-policy.ts";
+import { AUTH_CHECK_FILE_WAIT_MS } from "../../../src/core/status-reference-reader.ts";
 import { createRpcConnectionHandler } from "../../../src/modes/rpc/connection-handler.ts";
 import { makeHarness, makeSink } from "../rpc-connection-harness.ts";
 import { referenceRoot } from "./3858-reference-support.ts";
@@ -140,13 +141,29 @@ describe("auth status while a key file does not answer (senpi#9465)", () => {
 				},
 			);
 			await firstHangs;
-			await vi.advanceTimersByTimeAsync(FILE_STORAGE_SYNC_LOCK_BUDGET_MS);
+			await vi.advanceTimersByTimeAsync(AUTH_CHECK_FILE_WAIT_MS - 1);
+			expect(answer).toBeUndefined();
+			await vi.advanceTimersByTimeAsync(1);
 			expect(answer).toEqual({
 				status: "invalid",
 				provider: "stuck",
 				reason: "invalid_state",
 				configReferenceReason: "timed-out",
 			});
+		});
+
+		it("answers ready in auth check for a file that is slower than a poll may wait", async () => {
+			declare(location, ["slow"]);
+			const { firstHangs, release } = keyFiles(["slow"], ["slow"]);
+			const check = runAuthCheck(parseArgs(["--provider", "slow"]), {
+				refresh: false,
+				json: true,
+				credential: false,
+			});
+			await firstHangs;
+			await vi.advanceTimersByTimeAsync(FILE_STORAGE_SYNC_LOCK_BUDGET_MS * 2);
+			release();
+			expect((await check).result).toMatchObject({ status: "ready", provider: "slow" });
 		});
 	});
 

@@ -219,9 +219,9 @@ export class ModelRegistry {
 
 	/** `ModelRuntime.apiKeyReferenceRefusal`, answered from the credentials already loaded. */
 	apiKeyReferenceRefusal(provider: string): Promise<KeyReferenceProblem | undefined> {
-		return this.runtime.apiKeyReferenceRefusal(provider, (readFile) =>
-			this.authStorage.readForStatus(provider, readFile),
-		);
+		return this.runtime.apiKeyReferenceRefusal(provider, {
+			readStored: (readFile) => this.authStorage.readForStatus(provider, readFile),
+		});
 	}
 
 	getProvider(provider: string): Provider | undefined {

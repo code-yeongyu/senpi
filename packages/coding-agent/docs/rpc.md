@@ -9000,7 +9000,7 @@ The value `timed-out` is not a refusal: the file did not answer within one secon
 {"id": "proxy-box", "name": "proxy-box", "authType": "api_key", "status": {"configured": true, "source": "models_json_key", "configReferenceReason": "unsafe-permissions"}}
 ```
 
-`senpi auth check --json` answers the same refusal with `"status": "invalid"`, `"reason": "invalid_state"` and the same `configReferenceReason`, and exits with code 2. After `timed-out` the answer is printed at once, but the process ends only when the blocked read does.
+`senpi auth check --json` answers the same refusal with `"status": "invalid"`, `"reason": "invalid_state"` and the same `configReferenceReason`, and exits with code 2. It waits up to 10 seconds for a key file, because it asks about one provider and is not polled. After `timed-out` the answer is printed at once, but the process ends only when the blocked read does.
 
 `get_auth_providers` API-key rows carry `keyHint`, the last four characters of a literal key the app stored when it is at least 12 characters long. OAuth rows, `!command` and `$ENV` references, and short keys have none.
 

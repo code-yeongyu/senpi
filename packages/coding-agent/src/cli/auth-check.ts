@@ -5,6 +5,7 @@ import { type CredentialAccountSummary, summarizeCredentialAccounts } from "../c
 import { resolveCliModel } from "../core/model-resolver.ts";
 import { ModelRuntime } from "../core/model-runtime.ts";
 import { InMemoryCodingAgentModelsStore } from "../core/models-store.ts";
+import { AUTH_CHECK_FILE_WAIT_MS } from "../core/status-reference-reader.ts";
 import type { Args } from "./args.ts";
 import { AuthCommandError, getAuthCredential, validateAuthCommandArgs } from "./auth-command.ts";
 
@@ -46,7 +47,9 @@ export async function checkProviderAuth(
 		return { status: "not_ready", provider, reason: "provider_not_found" };
 	}
 	try {
-		const configReferenceReason = await modelRuntime.apiKeyReferenceRefusal(provider);
+		const configReferenceReason = await modelRuntime.apiKeyReferenceRefusal(provider, {
+			fileWaitMs: AUTH_CHECK_FILE_WAIT_MS,
+		});
 		if (configReferenceReason) {
 			return { status: "invalid", provider, reason: "invalid_state", configReferenceReason };
 		}

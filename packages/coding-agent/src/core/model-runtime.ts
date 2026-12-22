@@ -1052,11 +1052,12 @@ export class ModelRuntime implements Models {
 	 */
 	async apiKeyReferenceRefusal(
 		providerId: string,
-		readStored: ReadStoredForStatus = (readFile) => this.credentials.readForStatus(providerId, readFile),
+		options: { readonly readStored?: ReadStoredForStatus; readonly fileWaitMs?: number } = {},
 	): Promise<KeyReferenceProblem | undefined> {
 		if (this.credentials.hasRuntimeApiKey(providerId)) return undefined;
 		return apiKeyReferenceRefusal({
-			readStored,
+			readStored: options.readStored ?? ((readFile) => this.credentials.readForStatus(providerId, readFile)),
+			fileWaitMs: options.fileWaitMs,
 			configuredKey: () =>
 				configuredApiKey(this.config.getProvider(providerId), this.extensionProviders.get(providerId)),
 			usesPool: () =>

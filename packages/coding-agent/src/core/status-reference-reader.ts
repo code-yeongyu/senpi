@@ -10,12 +10,23 @@ import { FILE_STORAGE_SYNC_LOCK_BUDGET_MS } from "./lockfile-policy.ts";
 /** A read that hangs keeps its file thread, and Node has four for the whole process: status answers risk two of them. */
 const MAX_READS = 2;
 
+/** `auth check` asks about one provider and nothing polls it, so a share that is slow on first access may take longer. */
+export const AUTH_CHECK_FILE_WAIT_MS = 10_000;
+
 /** Plain data, because a poll may join a read that another engine copy in the realm started. */
 type ReadOutcome = { readonly text: string } | { readonly reason: ConfigReferenceReason };
 
 interface StatusReadGate {
-	/** The outcome of the one read of `path` in flight, started when there is none; undefined when it takes too long. */
-	outcome(path: string, read: () => Promise<ReadOutcome>, deadline: number): Promise<ReadOutcome | undefined>;
+	/**
+	 * The outcome of the one read of `path` in flight, started when there is none; undefined once that read is `waitMs`
+	 * old or `deadline` has passed.
+	 */
+	outcome(
+		path: string,
+		read: () => Promise<ReadOutcome>,
+		waitMs: number,
+		deadline: number,
+	): Promise<ReadOutcome | undefined>;
 }
 
 /**
@@ -49,9 +60,9 @@ function createStatusReadGate(): StatusReadGate {
 		return entry;
 	};
 	return {
-		outcome: (path, read, deadline) => {
+		outcome: (path, read, waitMs, deadline) => {
 			const { since, outcome } = join(path, read);
-			const left = Math.min(deadline, since + FILE_STORAGE_SYNC_LOCK_BUDGET_MS) - performance.now();
+			const left = Math.min(deadline, since + waitMs) - performance.now();
 			if (left <= 0) return Promise.resolve(undefined);
 			return new Promise((resolve, reject) => {
 				const limit = setTimeout(resolve, left, undefined);
@@ -77,11 +88,12 @@ export class ReferenceCheckTimeoutError extends Error {
 }
 
 /**
- * Reads the files of one reference for a status answer, in the time that answer already allows a locked auth.json.
+ * Reads the files of one reference for a status answer, by default in the time that answer already allows a locked
+ * auth.json.
  * A request still reads with `readConfigReferenceFile` and waits for its file.
  */
-export function createStatusReferenceReader(): ConfigReferenceFileReader {
-	const deadline = performance.now() + FILE_STORAGE_SYNC_LOCK_BUDGET_MS;
+export function createStatusReferenceReader(waitMs = FILE_STORAGE_SYNC_LOCK_BUDGET_MS): ConfigReferenceFileReader {
+	const deadline = performance.now() + waitMs;
 	return async (input) => {
 		const read = async (): Promise<ReadOutcome> => {
 			try {
@@ -91,7 +103,7 @@ export function createStatusReferenceReader(): ConfigReferenceFileReader {
 				throw error;
 			}
 		};
-		const outcome = await statusReadGate().outcome(configReferencePath(input), read, deadline);
+		const outcome = await statusReadGate().outcome(configReferencePath(input), read, waitMs, deadline);
 		if (outcome === undefined) throw new ReferenceCheckTimeoutError(input.field);
 		if ("reason" in outcome) throw new ConfigReferenceError(input.field, input.reference, outcome.reason);
 		return outcome.text;
