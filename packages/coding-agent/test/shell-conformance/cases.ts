@@ -5,6 +5,8 @@ export type ConformanceCase = {
 	script: string;
 	transport: CaseTransport;
 	expect: { stdout: string; exit: number };
+	/** What the bundled shell prints where it spells the same location differently. */
+	exeExpect?: { stdout: string; reason: string };
 	legs: readonly ConformanceLeg[];
 	oracle: boolean;
 	platform?: "win32";
@@ -31,6 +33,8 @@ const windows = (id: string, script: string, stdout: string, compare = false): C
 	...row(id, script, stdout, compare ? both : win, compare),
 	platform: "win32",
 });
+// Frozen from the first artifact run: https://github.com/code-yeongyu/senpi/actions/runs/51016543858
+const nativePwd = "cd resolves a drive path to its native Windows spelling, which pwd prints";
 const exchange = "echo ready; read l; echo got:$l";
 export const conformanceCases: readonly ConformanceCase[] = [
 	row("C01", "false; echo $?; (exit 7); echo $?", "1\n7\n"),
@@ -68,25 +72,32 @@ wc -l < data`,
 		"type cat ls grep sed awk find xargs env sort head tail wc tr cut jq rg fd tar perl rsync sleep mkdir rm mv cp touch date uname basename dirname tee diff >/dev/null && perl -e 'print 6*7' && echo && printf x > f.txt && tar -cf a.tar f.txt && tar -tf a.tar && printf '{\"a\":\"b\"}' | jq -r .a",
 		"42\nf.txt\nb\n",
 	),
+	// The line holding quotes tells a lost or doubled "" argument from an empty one. How many lines find.exe sees in the
+	// LF copy is its own behavior, so that count is compared with find.exe started directly on the same file.
 	windows(
 		"W03",
 		`set -eo pipefail
 printf 'b\\na\\n' | sort | head -1
 touch x.txt; find . -maxdepth 1 -name x.txt
-printf '1\\n2\\n3\\n' > three-lines.txt; find /c /v "" < three-lines.txt`,
-		"a\n./x.txt\n3\n",
+find /c /v "" < crlf.txt; echo "lf:$(find /c /v "" < lf.txt)"`,
+		"a\n./x.txt\n3\nlf:as find.exe\n",
 	),
 	// The batch file hands %* to a program that prints its arguments. `echo %~2` shows cmd's own quoting instead: a""b
 	// from the engine (crates/shell/src/sys/cmdline.rs append_bat_arg), a\"b from Git Bash (MSYS2 linebuf::fromargv).
 	windows("W04", `cmd.exe /c echo hi && ./args.cmd 'two words' 'a"b'`, 'hi\ntwo words\na"b\n', true),
-	// Todo 10 freezes the Windows path spellings from the first artifact run.
-	windows(
-		"W05",
-		`set -e; cd "C:/Program Files" && pwd; cd ~ && pwd; echo x > /dev/null; cmd.exe /c dir 'C:\\Windows' > /dev/null`,
-		"C:/Program Files\nC:/Windows\n",
-	),
+	{
+		...windows(
+			"W05",
+			`set -e; cd "C:/Program Files" && pwd; cd ~ && pwd; echo x > /dev/null; cmd.exe /c dir 'C:\\Windows' > /dev/null`,
+			"C:/Program Files\nC:/Windows\n",
+		),
+		exeExpect: { stdout: "C:\\Program Files\nC:\\Windows\n", reason: nativePwd },
+	},
 	windows("W06", "echo x >nul 2>nul; ls", "", true),
-	windows("W07", `set -e; FOO=1 cmd.exe /c echo %FOO%; cd ~ && pwd; mktemp`, "1\nC:/Windows\n"),
+	{
+		...windows("W07", `set -e; FOO=1 cmd.exe /c echo %FOO%; cd ~ && pwd; mktemp`, "1\nC:/Windows\n"),
+		exeExpect: { stdout: "1\nC:\\Windows\n", reason: nativePwd },
+	},
 	windows("W08", "cmd.exe /c ping -n 300 127.0.0.1 > NUL & cmd.exe /c ping -n 300 127.0.0.1 > NUL & wait", ""),
 	windows("W09", exchange, "ready\ngot:x\n"),
 	windows("W10", "ping -n 300 127.0.0.1", ""),

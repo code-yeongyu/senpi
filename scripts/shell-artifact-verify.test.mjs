@@ -1,65 +1,33 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { copyFileSync, writeFileSync } from "node:fs";
-import { basename, delimiter, join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
-import { packShells } from "./shell-pack.mjs";
 import {
-	COMMIT, candidatePin, editJson, OTHER_COMMIT, tempDir, writeArtifacts, writeCheckout, writeFakeCommand,
+	COMMIT, candidatePin, editJson, npmServing, OTHER_COMMIT, publish, tamper, tempDir, writeCheckout,
 } from "./shell-package.test-support.mjs";
 import { verifyPublishedShells } from "./shell-artifact-verify.mjs";
 import { describeFile } from "./shell-pin.mjs";
 
 const SCRIPTS = ["shell-artifact-verify.mjs", "shell-pin.mjs", "npm-pack-json.mjs"];
 
-/** Pack fixture artifacts; returns the pin's `published` record for them and the tarball npm serves per package name. */
-function publish(t) {
-	const dir = tempDir(t);
-	const rows = packShells({ artifacts: writeArtifacts(join(dir, "artifacts")), out: join(dir, "npm"), pin: candidatePin });
-	return {
-		published: { ...candidatePin.candidate, artifacts: Object.fromEntries(rows.map(({ arch, files }) => [arch, { files }])) },
-		tarballs: Object.fromEntries(rows.map(({ name, tarball }) => [name, tarball])),
-	};
-}
-
-/** Replace the served tarball of `target` with one whose package directory was changed. */
-function tamper(t, tarballs, target, change) {
-	const dir = tempDir(t);
-	const name = `@code-yeongyu/senpi-shell-${target}`;
-	execFileSync("tar", ["-xzf", tarballs[name], "-C", dir]);
-	change(join(dir, "package"));
-	execFileSync("tar", ["-czf", tarballs[name], "-C", dir, "package"]);
-}
-
-const serve = (tarballs) => ({ name, dir }) => {
-	const copy = join(dir, basename(tarballs[name]));
-	copyFileSync(tarballs[name], copy);
-	return { tarball: copy, hasProvenance: true };
-};
-
 /** Run the command in a checkout that pins `published`, with an npm on PATH that serves `tarballs`. */
-function runVerify(t, { published, tarballs, unattested = "none" }) {
+function runVerify(t, { published, tarballs, unattested }) {
 	const dir = tempDir(t);
 	const checkout = writeCheckout(dir, SCRIPTS, { ...candidatePin, candidate: null, published });
-	writeFakeCommand(join(dir, "bin"), "npm", `
-const { basename, join } = require("node:path");
-const [command, spec, ...rest] = process.argv.slice(2);
-const at = spec.lastIndexOf("@");
-const tarball = ${JSON.stringify(tarballs)}[spec.slice(0, at)];
-if (spec.slice(at + 1) !== "1.2.3" || !tarball) { console.error("npm error code E404"); process.exit(1); }
-if (command === "view") { if (!spec.includes("${unattested}")) console.log("{}"); process.exit(0); }
-require("node:fs").copyFileSync(tarball, join(rest[rest.indexOf("--pack-destination") + 1], basename(tarball)));
-console.log(JSON.stringify([{ filename: basename(tarball) }]));
-`);
 	return spawnSync(process.execPath, [join(checkout, "scripts/shell-artifact-verify.mjs")], {
 		encoding: "utf8",
-		env: { ...process.env, PATH: `${join(dir, "bin")}${delimiter}${process.env.PATH}` },
+		env: { ...process.env, PATH: npmServing({ dir, tarballs, unattested }) },
 	});
 }
 
 test("returns each target's extracted package when the registry serves the pinned bytes", (t) => {
 	const { published, tarballs } = publish(t);
-	const dirs = verifyPublishedShells({ published, dir: tempDir(t), fetchPackage: serve(tarballs) });
+	const fetchPackage = ({ name, dir }) => {
+		copyFileSync(tarballs[name], join(dir, basename(tarballs[name])));
+		return { tarball: join(dir, basename(tarballs[name])), hasProvenance: true };
+	};
+	const dirs = verifyPublishedShells({ published, dir: tempDir(t), fetchPackage });
 	assert.deepEqual(Object.keys(dirs), ["win32-x64", "win32-arm64"]);
 	for (const [target, dir] of Object.entries(dirs)) {
 		assert.deepEqual(describeFile(join(dir, "bash.exe")), published.artifacts[target].files["bash.exe"]);

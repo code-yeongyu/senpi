@@ -12,6 +12,21 @@
 
 ### Removed
 
+## [2026.12.22-6] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Preserve fullscreen Kitty images when covered rows or same-row text are redrawn ([#7089](https://github.com/code-yeongyu/senpi/pull/7089)).
+- The hardware cursor stays visible when it moves inside the prompt text with `showHardwareCursor` enabled ([#9016](https://github.com/code-yeongyu/senpi/pull/9016))
+
+### Removed
+
 ## [2026.12.22-5] - 2026-12-22
 
 ### Breaking Changes

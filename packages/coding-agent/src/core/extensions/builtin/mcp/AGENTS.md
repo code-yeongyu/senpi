@@ -1,52 +1,58 @@
 # packages/coding-agent/src/core/extensions/builtin/mcp
 
-Fork-native builtin MCP client. Registration #39 in `builtin/index.ts` — kept last so its provider-payload tap observes all co-resident builtin mutations. Entry: `index.ts` exports `default function mcpExtension(pi: ExtensionAPI): void`. `changes.md` is the active fork ledger; every divergence from upstream MCP SDK behavior goes there.
+Fork-native MCP client. It stays last in `builtin/index.ts` so its provider-payload tap observes every other builtin's changes. `changes.md` is the fork ledger; every divergence from upstream MCP SDK behavior is recorded there.
 
 ## SUBTREES
 
-- `auth/` OAuth 2.1: discovery, PKCE S256, RFC 8707 resource binding, loopback callback or paste flow. Token store in `auth/token-store.ts`: `<agentDir>/mcp-auth/<sha256(serverUrl)>/tokens.json`, dir 0700, files 0600, cross-process lock via `proper-lockfile`.
-- `expose/` Tool naming (`naming.ts`), exposure policy (`policy.ts`), pagination, BM25 search, proxy gateway, schema compat. Tool names: `mcp_<server>_<tool>`, sanitized, 64-char hard cap (`MCP_TOOL_NAME_MAX_LENGTH = 64`): a longer name keeps 55 chars plus `_` and an 8-hex sha256 suffix, never `...`; hash suffix on collision; `assertMcpToolNames` enforces `[A-Za-z0-9_-]{1,64}` and uniqueness.
-- `guard/output-guard.ts` Output size limits + spill file creation.
+- `auth/`: OAuth 2.1 with discovery, PKCE S256, RFC 8707 resource binding, and loopback or paste callback. `auth/token-store.ts` keeps tokens at `<agentDir>/mcp-auth/<sha256(serverName \0 serverUrl)>/tokens.json`, directories 0700, files 0600, under a cross-process lock.
+- `expose/`: tool naming, exposure policy, registration, search tier and the proxy gateway.
+- `modern/`: modern-protocol connections, elicitation forms and URL consent.
+- `guard/output-guard.ts`: output size limits and spill files.
 
 ## CONFIG
 
-TypeBox schema in `config-schema.ts`. Config loader in `config.ts`: reads global `<agentDir>/mcp.json`, project `.senpi/mcp.json`, and optional Claude `.mcp.json` (only when `importConfigs` includes `"claude"`). Skill MCP sidecars are a fourth source.
-
-Validation is per entry (`config-entries.ts`): a bad entry becomes `state: "invalid"` with a `problem`, unknown keys and settings are ignored with a diagnostic, and only a broken envelope (not an object, or `settings`/`mcpServers` not objects) throws `McpConfigValidationError`. pi's keys are mapped in `applyPiServerAliases` (`config-normalize.ts`). A project or Claude-import entry without `command`, `url` and `type` overrides only `enabled`, `exposure`, `directTools`, `includeTools`, `excludeTools` of the server defined above it.
-
-`${VAR}` interpolation only; nothing in config is ever executed. The one refusal is a whole `env.*` or `headers.*` value starting with `!` (pi would run it): that entry is invalid. Everywhere else `!` and `$(` are literal text.
+- `config.ts` merges global `<agentDir>/mcp.json`, then Claude `.mcp.json` (only when `importConfigs` includes `"claude"`), then project `.senpi/mcp.json`. Project and Claude files count only in a trusted project.
+- Skill sidecars (`skill-server.ts`) and extension declarations (`config-extension.ts`) are further sources. A trusted file entry wins over an extension declaration of the same name.
+- Validation is per entry (`config-entries.ts`): a bad entry becomes `state: "invalid"` with a `problem`, and unknown keys are ignored with a diagnostic. Only unparseable JSON in a trusted file or a broken envelope throws `McpConfigValidationError`.
+- An entry without `command`, `url` and `type` in a project or Claude file only overrides the exposure fields in `MCP_OVERRIDE_KEYS`; the source and credentials stay the base entry's.
+- Nothing in config is ever executed. Strings support `${VAR}` and `${VAR:-default}`, and a trusted file may hold `{"$env": ...}` or `{"$file": ...}` references.
+- A whole `env.*` or `headers.*` value starting with `!` makes the entry invalid, because pi would run it. Everywhere else `!` and `$(` are literal text.
+- pi's own keys are mapped in `applyPiServerAliases` (`config-normalize.ts`).
 
 ## COMMANDS AND TRANSPORT
 
-`/mcp` command namespace lives in `commands.ts` (`login` is an alias of `auth`). The shell command `senpi mcp add|remove|list|login|logout` is `cli.ts` (`cli-args.ts`, `cli-list.ts`), routed from `src/main.ts`; it shares `config-edit.ts` writes and the auth runners with `/mcp`. Transport in `transport.ts`: stdio + Streamable HTTP. Stdio command is never shell-evaluated; child spawned with explicit env. Shutdown sequences `reapProcessTree` to reap descendant processes.
+- `/mcp` lives in `commands.ts`. The shell command `senpi mcp add|remove|list|login|logout` lives in `cli.ts` and is routed from `packages/coding-agent/src/main.ts`; both share `config-edit.ts` and the auth runners.
+- `transport.ts` supports stdio and Streamable HTTP. A stdio command is never shell-evaluated, and the child gets an explicit environment.
+- Shutdown collects the process tree before closing the transport and then reaps it (`process-tree.ts`), because a root that exits first orphans its descendants.
 
-## EXPOSURE MODES
+## TOOL NAMES AND EXPOSURE
 
-Three modes: `direct` (tools register immediately), `search` (full catalog in tier-B, only `directTools` active, the shared `tool_search` promotes on demand), `proxy` (single gateway tool, catalog hidden). `auto` never selects `proxy`; spec evidence: -27.3pp GSM8K structured-output regression (see `policy.ts` comment).
+- Names are `mcp_<server>_<tool>`, sanitized and capped at 64 characters. A longer name keeps its head plus `_` and a sha256 suffix, and collisions get a hash suffix. `assertMcpToolNames` enforces the shape and uniqueness.
+- `direct` registers and activates the tools. `search` registers the full catalog but activates only `directTools`; the shared `tool_search` promotes the rest. `proxy` hides the catalog behind one gateway tool.
+- An unset exposure picks `direct` or `search` by catalog size. It never picks `proxy`, which measurably hurt structured output (see `expose/policy.ts`); `proxy` is opt-in per server.
 
-## ATTACH AND SESSION LIFECYCLE
+## ATTACH AND CATALOG CHANGES
 
-Attach is **single-flight**: `attachPromise` memoizes the in-flight `attachSession` so `before_agent_start` awaits the original promise rather than starting a second attach that would collect an empty catalog.
-
-**Resumed sessions**: `#rehydrateFromSessionHistory` runs at attach time so the first wire payload already carries previously promoted tools. `maybeRehydrateFromHistory` on the `context` event is a safety-net replay.
-
-**`list_changed`**: Added tools enter INACTIVE (rug-pull defense). Removed tools are force-dropped and tombstoned; stale `execute()` returns a clean `isError`. See `notifications.ts`.
+- Attach is single-flight. `session_start` starts it without blocking first paint, and `before_agent_start` awaits the same promise instead of starting a second attach that would see an empty catalog.
+- Attach replays session history (`#rehydrateFromSessionHistory`) so a resumed session's first payload already carries previously promoted tools. The `context` event replays again as a safety net.
+- On `list_changed`, added tools enter inactive as a rug-pull defense. Removed tools are dropped and tombstoned, so a stale call fails cleanly (`notifications.ts`).
 
 ## ELICITATION
 
-Legacy `elicitation.ts` runs forms through the modern collector (`modern/elicitation.ts` `collectMrtrForm`) and URL requests through `modern/url-elicitation.ts`, over TUI/RPC primitives; print/json processes omit its capability. Every prompt names the configured server. Results: Submit or Open is accept, Decline is decline, dismissal, Cancel and the timeout are cancel. A missing UI provider (including `ctx.hasUI` false) throws a processing error without calling primitives. Automated boolean answers yes/no/y/n keep their typed meaning; anything else re-prompts. URL mode is declared (`{ form: {}, url: {} }`) only where a host UI can show the consent dialog; private RPC form presenters declare form mode only. `elicitation-url-required.ts` answers a legacy `-32042` tool error with the same consent dialog.
-
-Modern MRTR lives in `modern/request.ts` and `modern/elicitation.ts`: binding-owned TUI forms require explicit submission; no human means local termination, never a fabricated decline. Origins, human capability, and continuation state remain private and request-local, independent of the legacy connection capability.
+- Legacy and modern connections share the collectors in `modern/elicitation.ts` and `modern/url-elicitation.ts`. Every prompt names the configured server.
+- Submit or Open is accept and Decline is decline. Dismissal, Cancel and the timeout are cancel.
+- With no human available the request fails with a processing error or terminates locally. Never fabricate a decline.
+- Use sequential `ctx.ui` primitives, never `ctx.ui.custom`, which is undefined in RPC mode.
+- URL mode is declared only where a host UI can show the consent dialog; private RPC form presenters declare form mode only.
+- Origins, human capability and continuation state stay private and request-local.
 
 ## TESTS AND DOCS
 
-Tests: `packages/coding-agent/test/mcp/` (40+ test files by feature).
-Docs: `packages/coding-agent/docs/mcp.md` — keep prose aligned with `config-schema.ts` fields.
+Tests are in `packages/coding-agent/test/mcp/`. Keep `packages/coding-agent/docs/mcp.md` aligned with the fields in `config-schema.ts`.
 
 ## ANTI-PATTERNS
 
-- No widened token or log permissions.
-- No raw secrets in config values; use `${ENV_VAR}` references.
-- Proxy mode is never selected automatically; opt-in only via `exposure: "proxy"`.
-- New tools from `list_changed` are never active by default; only `directTools` entries become active immediately.
-- Never import from `core/` directly; use `pi.*` API only.
+- Widening token or log file permissions.
+- Putting raw secrets in config values; use `${ENV_VAR}` or a reference.
+- Selecting proxy mode automatically.
+- Activating tools from `list_changed` by default; only `directTools` entries may become active immediately.

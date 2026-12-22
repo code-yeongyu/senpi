@@ -308,10 +308,35 @@ faults["shell-prebuild-gate"] = [
 	['gitFree.arm64 !== "full") return', 'gitFree.arm64 === "pending") return', "acceptedIsScannedAndConformed", "accept"],
 ];
 
+faults["shell-install"] = [
+	['if (promoted || npm !== "pinned") return', 'if (promoted || npm === "none") return', "installMatchesPin", "install"],
+	['  if (version !== (promoted ? "pinned" : "none")) return\n', "", "installMatchesPin", "install"],
+	['build = archive === expectedInArchive() ? "shipped" : "failed"', 'build = "shipped"', "shippedArchiveMatchesPin", "verifyArchive"],
+	['  if (platform === "posix" || !pinAtBuild) return\n', '  if (platform === "posix") return\n  if (!pinAtBuild) {\n    build = "failed"\n    return\n  }\n', "untamperedBuildShips", "stage"],
+	['if (shell !== "running" || first !== "none") return', 'if (shell === "none" || first !== "none") return', "upgradeBeganBesideShell", "installNext"],
+	['row = onDisk === "new" ? "passed" : "failed"', 'row = "passed"', "passedUpgradeIsInstalled", "observe"],
+	['  else if (aliveAfterFirst === "no") row = "failed"\n', "", "failedInstallKeptShell", "retry"],
+	['  if (shell !== "ended") return\n', "", "retryNeedsNoShell", "retry"],
+];
+
 faults["shell-timeout"] = [
 	['  if (step !== "assigned") return', '  if (step !== "spawned") return\n  shellInJob = false', "noDescendantOutlivesDeadline", "deadlinePasses"],
 	['    shell = "dead"\n    result = "internalFailure"', '    result = "internalFailure"', "failedStartRanNothing", "assign"],
 	['  if (step !== "waiting" || shell !== "exited") return', '  if (step !== "waiting") return', "statusNeedsAnExit", "reportStatus"],
+];
+
+faults["eval-turn-hold"] = [
+	['detachAt = onTimeout === "error" ? 2 : 1', 'detachAt = onTimeout === "error" ? 9 : 1', "turnFreeByWindow", "tick"],
+	['  if (slot === "free") detach()\n}', "}", "messageFreesTurn", "queueMessage"],
+	['  if (now === killAt) {', '  if (now === killAt && turn === "held") {', "deadlineStillKills", "tick"],
+	["  else notified++", "", "endsWithOneReport", "completes"],
+];
+
+faults["shell-conformance-case"] = [
+	['  verdict = errors === 0 ? "passed" : first', '  verdict = errors === 0 ? "passed" : first === "case" && errors > 1 ? "directory" : first', "firstErrorIsReported", "report"],
+	['  if (left) fail("directory")', "", "firstErrorIsReported", "report"],
+	['    child = child === "running" ? "dead" : child\n', "", "failedCaseEndsItsTree", "report"],
+	['  phase = "ending"', '  phase = "removing"', "failedCaseEndsItsTree", "report"],
 ];
 
 faults["shell-resolve"].push(

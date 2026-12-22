@@ -1,3 +1,60 @@
+## 2026-12-22 - Bundled shell install workflow and wider pin verification (senpi#9101)
+
+### What changed
+
+- `.github/workflows/shell-e2e.yml`: packs senpi on Linux, then installs and upgrades the shell packages with npm, bun and pnpm on Windows x64 and arm64. It runs on a push to `main` or a dispatch and stops after the pin check while nothing is published.
+- `.github/workflows/shell-pin-verify.yml`: also runs when senpi's `package.json` or a lockfile changes, and checks the lock entries and the staged tree.
+
+### Why
+
+- A dependency or lockfile change can choose another shell than the pin without touching the pin.
+
+### Why an extension could not handle it
+
+- These are GitHub Actions workflows.
+
+### Expected merge conflict zones
+
+- None: both workflows are fork-only.
+
+## 2026-12-22 - The bundled shell gate judges the scan and the legs, not their surroundings (senpi#9394)
+
+### What changed
+
+- `.github/workflows/shell-prebuild.yml`: a failed Defender signature update is recorded and the scan still runs; the job fails on a detection, on a scan that did not finish with "found no threats", and when the engine version, signature version or signature age is unknown. The three facts go to the log and the job summary.
+- `.github/workflows/shell-conformance.yml`: the git-free preflight accepts the WSL launcher in `%SystemRoot%\System32` as the only `bash` on PATH, prints it, and refuses every other match. Input checks and the final verdict come from `scripts/shell-conformance-summary.mjs`.
+
+### Why
+
+- `Update-MpSignature` failed with "The remote procedure call failed" and ended the step before the scan started, which read like a scan failure. Both git-free legs stopped on the launcher Windows ships, so no git-free case had ever run.
+
+### Why an extension could not handle it
+
+- GitHub Actions workflows are repository build infrastructure, not runtime extension hooks.
+
+### Expected merge conflict zones
+
+- LOW: both workflows are fork-only files.
+
+## 2026-12-22 - Publish the bundled Windows shell from publish-npm.yml (senpi#9103)
+
+### What changed
+
+- `.github/workflows/publish-npm.yml`: add the `shell_run_id` input and the `shell-release` job. It publishes `@code-yeongyu/senpi-shell-win32-x64` and `-arm64` from the artifacts of one green `shell-prebuild.yml` run on `main`, with provenance. `require-version`, `preflight` and `push-credential` do not start in this mode. The `shell-verify` job waits for npm's publish-time scan and can be re-run alone; it cannot publish.
+- `.github/workflows/shell-pin-verify.yml`: compare npm's bytes with `published` in `native/shell/pin.json` on the pull request that promotes a candidate.
+
+### Why
+
+- The packages must carry the bytes the conformance jobs ran, and `publish-npm.yml` is the only workflow npm trusts as a publisher.
+
+### Why an extension could not handle it
+
+- Package publication and pin verification are release infrastructure that runs before senpi is installed.
+
+### Expected merge conflict zones
+
+- LOW: the dispatch inputs and the three changed job conditions in `publish-npm.yml`; everything else is fork-only.
+
 ## 2026-12-21 - Dispatch the npm publish on the release tag (senpi#9344)
 
 ### What changed

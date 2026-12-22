@@ -1,6 +1,6 @@
 # test/mcp
 
-MCP transport, lifecycle, OAuth, exposure, and configuration coverage plus the fixture servers/workers that back it. 48 top-level files + `fixtures/` (15 modules, 2 schema JSON). Score 16 — the only test subtree that ships its own runnable MCP servers and fault-injection harness.
+MCP transport, lifecycle, OAuth, exposure, and configuration coverage plus the fixture servers/workers that back it.
 
 ## STRUCTURE
 
@@ -9,6 +9,7 @@ MCP transport, lifecycle, OAuth, exposure, and configuration coverage plus the f
                        idle, expiry), oauth-{headless,callback,provider,race,token-store},
                        exposure-tierb / tool-search activation, resources/prompts/
                        elicitation, logging/security, recovery
+config-test-helpers.ts shared config helpers
 fixtures/              runnable servers + shared attach/lifecycle helpers
 fixtures/schema/       nasty-input.schema.json + nasty-input.typebox.golden.json
 ```
@@ -31,7 +32,7 @@ fixtures/schema/       nasty-input.schema.json + nasty-input.typebox.golden.json
 - Fixture servers expose capabilities deliberately (tools, resources, prompts, logging, list-changed, subscriptions) and take argv flags for crashes, wedges, delays, expiry, counters, bearer tokens, huge output/schema, and list changes. Add new failure modes as flags in `fixtures/options.ts`, not as new servers.
 - Async waits go through named helpers (`waitForCondition`, `awaitMcpToolRegistration`, service/session attach helpers) — never inline timers.
 - The harness does **not** emit `session_start` automatically; attach and await the lifecycle signal before asserting.
-- Test names/comments carry numbered TODO tracks (todo 27, 29-42); coverage is split one file per concern.
+- Coverage is split one file per concern; issue-specific files start with the issue number.
 - JSON schema fixtures live beside their golden typebox output; regenerate both together.
 
 ## ANTI-PATTERNS
@@ -45,7 +46,9 @@ fixtures/schema/       nasty-input.schema.json + nasty-input.typebox.golden.json
 
 ## COMMANDS
 
+The `test` script already passes `--run`; Vitest rejects a second one.
+
 ```bash
-bun run --cwd packages/coding-agent test --run test/mcp/<file>.test.ts
-CI=1 bun run --cwd packages/coding-agent test --run test/mcp   # subprocess-heavy: one fork
+bun run --cwd packages/coding-agent test test/mcp/<file>.test.ts
+CI=1 bun run --cwd packages/coding-agent test test/mcp   # subprocess-heavy: CI caps it at two forks
 ```

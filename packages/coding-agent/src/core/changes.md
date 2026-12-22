@@ -1,3 +1,21 @@
+## 2026-12-22 - Config commands keep the platform shell unless the bundled one is asked for (senpi#9395)
+
+### What changed
+
+- `packages/coding-agent/src/core/resolve-config-command.ts`: resolves as the `config` caller. When `SENPI_WINDOWS_SHELL` asks for a shell that cannot be given, the command starts nothing, is not retried, and writes one `config_command_shell_unavailable` line to the session log.
+
+### Why
+
+- A `!` command written for cmd.exe would have changed meaning under bash, and an explicit choice silently fell back to the platform shell.
+
+### Why an extension could not handle it
+
+- Config values resolve before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `executeWithConfiguredShell` and `runConfigCommand`.
+
 ## 2026-12-22 - Opus 5.6 in the default models and fallback chains (senpi#9393)
 
 ### What changed

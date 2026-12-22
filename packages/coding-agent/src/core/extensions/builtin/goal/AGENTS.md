@@ -1,116 +1,61 @@
 # builtin/goal
 
-Builtin extension #30. Persistent per-thread **goal** tracking, ported from standalone
-`pi-goal` with **zero dependency on it** and **budget-driven behavior fully removed**.
-Registers codex-aligned `create_goal` / `update_goal` / `get_goal` plus `/goal`, persists one
-goal per thread, re-engages the agent via hidden continuation prompts. 34 `.ts` files, flat;
-`changes.md` is the fork tracker.
+One persistent goal per thread, ported from standalone `pi-goal`. Registers `create_goal`, `update_goal`, `get_goal`, `/goal` and `/goal-wake`, and re-engages the agent through hidden continuation prompts. It is inert until a goal exists. `changes.md` is the fork tracker.
 
-## FILES (by cluster)
+## FILES
 
-- **Entry/registration**: `index.ts` (441 LOC; lifecycle, accounting, UI),
-  `tool-registration.ts`, `command-registration.ts`, `command.ts`.
-- **Domain/persistence**: `types.ts` (Goal, statuses, inert `tokenBudget`), `store.ts`
-  (serialized mutations), `persistence.ts` (atomic writes, legacy migration),
-  `validation.ts`, `errors.ts`.
-- **Continuation**: `monitor-continuation.ts` (603 LOC — timers, wake sources, direct-input
-  holds, cache-warm scheduling, admission, recovery, disposal) plus `continuation.ts`,
-  `lifecycle-helpers.ts`, `direct-input-lifecycle.ts`, `agent-end-continuation.ts`,
-  `continuation-recovery.ts`, `reload-reengagement.ts`, `session-start-continuation.ts`
-  (trailing-continuation read plus the wake a goal gets when its session opens).
-- **Prompt/format**: `prompt.ts` (untrusted-objective + completion audit), `format.ts`,
-  `todo-gate.ts`, `todo-owed-backstop.ts` (no-goal turn-end backstop), `last-assistant-message.ts`,
-  `terminal-provider-error.ts`.
-- **UI/tickers**: `ui.ts` (footer segment), `elapsed-ticker.ts`, `wait-ticker.ts`,
-  `wait-progress.ts`, `cache-warm.ts`, `cache-warm-renderer.ts`.
+- **Entry**: `index.ts` (lifecycle, accounting, UI), `tool-registration.ts`, `command-registration.ts`, `command.ts`, `goal-wake.ts`, `goal-wake-command.ts`.
+- **Domain and persistence**: `types.ts`, `store.ts` (serialized mutations), `persistence.ts` (atomic writes, legacy migration), `goal-file-lock.ts`, `transitions.ts`, `validation.ts`.
+- **Admission**: `continuation.ts` (pure verdict, limits, progress fingerprints), `lifecycle-helpers.ts` (delivery and denial handling).
+- **Continuation runtime**: `monitor-continuation.ts` (timers, wake sources, direct-input holds, recovery), `agent-end-continuation.ts`, `continuation-recovery.ts`, `provider-retry.ts`, `terminal-provider-error.ts`, `direct-input-lifecycle.ts`.
+- **Session open and stop**: `session-start-continuation.ts`, `reload-reengagement.ts`, `parked-wait.ts`, `stop-pause.ts`.
+- **Prompts and gates**: `prompt.ts`, `todo-gate.ts`, `todo-owed-backstop.ts`.
+- **Turn-end reporting and UI**: `turn-end-liveness.ts`, `ui.ts`, `elapsed-ticker.ts`, `wait-ticker.ts`, `cache-warm.ts`, `renderers.ts`.
 
 ## NO BUDGET-DRIVEN BEHAVIOR
 
-The deliberate divergence from `pi-goal` / codex `ext/goal`. `Goal` may persist an optional
-`tokenBudget` **only** as inert legacy metadata; the tools neither
-create nor interpret it. No `budgetLimited`/`usageLimited` status, no budget-limit continuation,
-no budget-driven transition. `tokensUsed`/`timeUsedSeconds` are display-only. Status is
-`active | paused | blocked | complete`; `blocked` carries `blockedReason`/`blockedAt` and
-suppresses continuations.
+This is the deliberate divergence from `pi-goal` and codex. `tokenBudget` is inert metadata that the tools neither set nor interpret, and `tokensUsed` and `timeUsedSeconds` are display-only. Do not add a budget-limited status or a budget-driven transition. Status is `active | paused | blocked | complete`.
 
-## CONTINUATION POLICY
+## ADMISSION GUARDS
 
-Admission guards: consecutive-continuation cap of 8 (persisted), stale-signature check on
-immediate re-entry, single-flight latch, and the no-progress guard (60 counted continuations
-without a new successful tool effect (a call/result fingerprint unlike the last 256; results mask timestamps/durations/ids, non-mutating calls mask argument numbers), a todo change, or human input — typed or from a `human_input`
-monitor; persisted, monitor-delayed exempt). There is no fixed total cap (omo#10280). From the 3rd consecutive toolless turn the prompt
-gains a `<goal_stall_check>` prefix — monitor-flavored bullets while monitors are active,
-generic recovery bullets otherwise. Accepted direct input disarms a pending continuation; a
-clean accepted user turn arms a visible 10-second grace countdown before the Goal resumes.
-Mechanically blocked Goals reactivate on accepted input, including admitted steering. A
-`length` stop gets exactly one truncation recovery, then blocks.
-A turn whose tool calls all fail (every grep finds nothing, every test run errors) counts toward the
-no-progress guard on purpose: failing is never progress (senpi#3580). The result-noise mask and the tool-kind
-argument rule are documented next to `VOLATILE_RESULT_TOKEN` and `MUTATING_TOOL_NAMES` in `continuation.ts`.
+`evaluateGoalContinuation` in `continuation.ts` decides every continuation; its constants and comments hold the exact limits and the measurements behind them.
 
-A terminal (`willRetry` false, not system-owned) provider error keeps the Goal active and
-queues one guarded `providerRecovery` continuation after `agent_settled`, except a terminal
-401/403 (`terminalProviderAuthFailure`, #2293) or policy rejection (#1520): those block on the
-first hit. The auth block is mechanical (a new user message resumes after the user fixes the
-login); the policy block is not. `fallbackExhausted` replaces recovery only after limit-shaped
-ladder exhaustion (senpi#3709): one `providerRetry` at the soonest future reset, plus 1 s
-(no 6 h cap). Outage-only exhaustion retains immediate recovery and provider backoff.
+- It denies on a stopped or inactive goal, a continuation already in flight, repeated output, a run of idle replies, an unanswered question, the no-progress budget, the consecutive cap, a stale signature, or a repeated `length` stop.
+- `stale`, `idle` and `awaiting-input` stop the continuation but leave the goal `active` with `continuationStoppedAt` set. The cap, repetition, no-progress, truncation and context-overflow guards block the goal.
+- There is no fixed total cap (omo#10280).
+- Progress means a new successful tool effect, a todo change or human input. A turn whose tool calls all fail is never progress (senpi#3580), and varied narration is not progress.
+- The result-noise mask and the per-tool argument rule are documented next to `VOLATILE_RESULT_TOKEN` and `MUTATING_TOOL_NAMES`.
+- Monitor-delayed wakes are exempt from the no-progress budget, because waiting is by design there.
+- Repeated toolless turns add a `<goal_stall_check>` prefix to the prompt.
+- Accepted input disarms a pending continuation; a clean user turn then arms a visible grace countdown before the goal resumes.
 
-A refusal for a usage or rate limit (`isLimitRefusal`: a `rate_limit`/`quota` diagnostic or a
-status-only 429) and every limit-exhausted ladder is a **limit wait** (senpi#4085). The refused
-turn ran no model work, so its wake neither counts toward nor is denied by the consecutive cap
-and the no-progress guard. Each re-check waits for the stated reset (a lane refusal's wake is
-capped at 6 h, an exhausted ladder's is not) but never less than the provider backoff, 15 s
-doubling to 30 min; a ladder that named no reset waits the backoff alone and no longer parks
-until input. After `GOAL_LIMIT_WAIT_WAKE_LIMIT` (48) re-checks in a row the goal stays `active`
-but parks (`goal_limit_wait_parked`) until a sign-in, an account block reset or input.
-`accounts_changed` with a `login`/`reset` remedy fires an armed or parked limit wait at once.
+## BLOCKS AND RECOVERY
 
-A terminal *system* error preserves the active Goal: schedule the live monitor wait, or queue a
-guarded hidden `systemRecovery` continuation after `agent_settled` (staging preserves late user
-cancellation; canceling releases the single-flight latch for `/goal resume`). Intentional
-blocks — user interrupt or a model-declared `update_goal` block — stay non-recoverable.
-Resuming with 8+ trailing continuation entries whose turn ran suppresses session-start
-auto-resume (startup, resume and reload alike). A fork inherits a limit wait from its copied branch;
-a new session without that history has no wait to inherit. Releasing a held wake rechecks the current branch.
-A continuation whose fallback ladder ended in a limit refusal without running a model turn
-is not one of them, and a session opened in the middle of a limit wait re-checks that limit with
-a wake that spends no continuation budget (`session-start-continuation.ts`, senpi#4085). On
-`session_start` reason `resume`, an idle TUI session with a stopped-but-unfinished goal
-(`paused`/`blocked`) prompts first (`isResumeOfStoppedGoal`); accepting flips to `active` as
-a `"user"` mutation. `active`/`complete` never prompt, except an `active` goal reopened over an
-interrupted run (its process died mid-turn): it is first stopped as interrupted, as a quit
-would have, so it prompts too, on `resume` and on a `startup` that opens it (`--continue`,
-`--session`) alike (senpi#5755). RPC binds a UI context, so the same stop applies there, but
-RPC never prompts: the goal stays `blocked` (resuming the interrupted run answers one turn, no
-continuation) until the client resumes the goal explicitly.
+- **Mechanical blocks** (cap, repetition, no progress, repeated truncation, provider error, context overflow, rejected credentials) clear when the user's next message is accepted. The list is `MECHANICAL_CONTINUATION_BLOCKS` in `continuation-recovery.ts`.
+- **Intentional blocks** (a user interrupt, a model-declared `update_goal` block, a provider policy rejection) need an explicit resume.
+- **Terminal provider error**: the goal stays `active` and one recovery continuation is staged for `agent_settled`, with backoff on repeats. A terminal 401/403 (#2293) or policy rejection (#1520) blocks on the first hit instead.
+- **Terminal system abort**: the goal stays `active` and waits on live monitors, or stages one `systemRecovery` continuation for `agent_settled`, so a late user cancellation still wins.
+- **Limit wait** (senpi#4085): a usage or rate-limit refusal, and every exhausted fallback ladder, ran no model work, so its wake spends neither the consecutive cap nor the no-progress budget.
+  - Each re-check waits for the stated reset, never less than the provider backoff. An exhausted ladder's wake has no 6-hour cap (senpi#3709).
+  - After `GOAL_LIMIT_WAIT_WAKE_LIMIT` re-checks the goal parks, still `active`, until a sign-in, an account block reset or input.
+
+## SESSION OPEN, STOP AND CLOSE
+
+- A trailing run of counted continuations suppresses auto-resume on open until the user sends a message. Limit-refused continuations do not count toward it.
+- A run that ended on a provider error resumes its remaining backoff on restart instead of asking again at once (senpi#7449).
+- `session_start` with reason `resume` prompts in the TUI when the goal is `paused` or `blocked`. An `active` goal whose process died mid-turn is stopped as interrupted first, so it prompts too, on `startup` as well (senpi#5755).
+- RPC never prompts: the goal stays stopped until the client resumes it explicitly.
+- A user Stop pauses the goal and releasing it resumes the goal (`stop-pause.ts`). `session_stop` clears the goal; a graceful close leaves it `paused`.
 
 ## CONVENTIONS
 
-- **Single goal per thread.** `create_goal` fails while an UNFINISHED goal exists; over a
-  `complete` goal it replaces, archiving to `<threadId>.history.jsonl`. `update_goal` marks
-  `complete` or `blocked` (blocked requires a `reason`). `/goal <objective>` replaces with a
-  UI confirm.
-- **Tool errors are THROWN, never returned.** `AgentToolResult` has no `isError` field; the
-  agent loop marks an error only when `execute()` throws (`agent-loop.ts`
-  `executePreparedToolCall`). A returned `isError` property is silently ignored.
-- **Persistence**: `GoalFile{version:1, goal}` at `<sessionDir>/extensions/goal/<threadId>.json`,
-  falling back to `getAgentDir()/extensions/goal/no-session/<sha256(cwd)[:24]>/` when the
-  session has no file. Writes are atomic, mutations serialize per goal path via the in-process promise tail
-  plus a cross-process proper-lockfile lock (`goal-file-lock.ts`, senpi#2499),
-  and legacy `pi-goal` stores/status spellings migrate on read. Objectives trim and cap at
-  4,000 code points with a truncation marker plus full-text sidecar.
-- **Continuation is opt-in by state**: hidden prompts queue only while the goal is `active`,
-  the agent is idle, and no messages are pending. The todo-owed backstop
-  (`todo-owed-backstop.ts`) is the no-goal mirror: it queues its hidden followUp only when
-  nothing else owns the turn end, at most two per chain of unattended turns (the chain
-  resets on accepted direct input, `session_start`, `session_tree`), never in print/json.
-- **Live footer is ticker-driven**: `refreshGoalUi` drives `GoalElapsedTicker` once per second
-  while a goal is `active` with an open accounting window; `GoalWaitTicker` independently
-  refreshes the continuation countdown while a monitor or user-grace timer is armed. Both
-  require a TUI context and stop on their owning lifecycle cleanup.
-- Inert until a goal exists; `loop` (#31) and later builtins register after it. Tests:
-  `test/suite/goal-{store,modules,extension,elapsed-ticker,wait-progress}.test.ts`
-  (faux/mocked `pi`, temp-file store, no real APIs), plus
-  `test/suite/goal-todo-stale-reminder.test.ts` and
-  `test/suite/goal-todo-owed-backstop.test.ts` (harness + faux provider).
+- `create_goal` fails while an unfinished goal exists. Over a `complete` goal it replaces it and archives the old one to `<threadId>.history.jsonl`. `update_goal` accepts only `complete` (rejected while todo tasks are open) or `blocked` (requires a `reason`).
+- Goal tools report failure by throwing.
+- The goal file is `<sessionDir>/extensions/goal/<threadId>.json`, or lives under `<agentDir>/extensions/goal/no-session/<cwd hash>/` when the session has no file. Write it only through `store.ts`: mutations need both the in-process queue and the cross-process lock (senpi#2499).
+- Over-long objectives are truncated with a marker and the full text is saved to a side file, never rejected.
+- The todo-owed backstop is the no-goal mirror: at most `TODO_OWED_CHAIN_LIMIT` nudges per unattended chain, only when nothing else owns the turn end, and never in `print` or `json` mode.
+- Tickers require a UI and must stop on their owning lifecycle cleanup.
+
+## TESTS
+
+`packages/coding-agent/test/suite/goal-*.test.ts` plus goal regressions under `test/suite/regressions/`. They use a fake `pi` or the faux-provider harness with temporary stores, never real APIs.

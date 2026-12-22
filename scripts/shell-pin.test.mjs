@@ -11,6 +11,7 @@ import test from "node:test";
 const root = join(import.meta.dirname, "..");
 const script = join(root, "scripts/shell-pin.mjs");
 const pinPath = join(root, "native/shell/pin.json");
+const SENPI_MANIFEST = "packages/coding-agent/package.json";
 const GENERATED = "packages/coding-agent/src/utils/bundled-shell-pin.generated.ts";
 const tmp = process.env.TMPDIR ?? tmpdir();
 const ARCHES = ["win32-x64", "win32-arm64"];
@@ -25,7 +26,7 @@ const runPin = (dir, ...args) => spawnSync(process.execPath, [join(dir, "scripts
 
 function copyRepo(t) {
 	const dir = mkdtempSync(join(tmp, "shell-pin-"));
-	for (const path of ["scripts/shell-pin.mjs", "native/shell/pin.json", "native/shell/overlay", GENERATED]) {
+	for (const path of ["scripts/shell-pin.mjs", "native/shell/pin.json", "native/shell/overlay", GENERATED, SENPI_MANIFEST]) {
 		cpSync(join(root, path), join(dir, path), { recursive: true });
 	}
 	if (existsSync(join(root, "node_modules"))) symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "junction");
@@ -33,13 +34,21 @@ function copyRepo(t) {
 	return dir;
 }
 
-/** A checkout whose pin holds one candidate, then `change(pin)`, with the constant regenerated to match. */
+const shellPackages = (version) => Object.fromEntries(ARCHES.map((arch) => [`@code-yeongyu/senpi-shell-${arch}`, version]));
+
+/** Make senpi in checkout `dir` depend on `optionalDependencies` and `dependencies` alone. */
+function writeSenpiDependencies(dir, optionalDependencies, dependencies = {}) {
+	writeFileSync(join(dir, SENPI_MANIFEST), JSON.stringify({ dependencies, optionalDependencies }));
+}
+
+/** A checkout whose pin holds one candidate, then `change(pin)`, with the constant and senpi's dependencies to match. */
 function copyWithPin(t, change) {
 	const dir = copyRepo(t);
 	const pin = { ...readPin(dir), published: null, candidate: { commit: "a".repeat(40), tag: "v1", version: "1.0.0" } };
 	change(pin);
 	writeFileSync(join(dir, "native/shell/pin.json"), JSON.stringify(pin));
 	writeFileSync(join(dir, GENERATED), constantFor(pin.published ?? null));
+	writeSenpiDependencies(dir, pin.published ? shellPackages(pin.published.version) : {});
 	return dir;
 }
 
@@ -117,6 +126,24 @@ test("--check accepts a published record, alone and below a newer candidate", (t
 	]) {
 		const result = runPin(copyWithPin(t, change), "--check");
 		assert.equal(result.status, 0, result.stderr);
+	}
+});
+
+test("--check refuses senpi dependencies that are not the published shell", (t) => {
+	const x64 = "@code-yeongyu/senpi-shell-win32-x64";
+	const publishedPin = (pin) => Object.assign(pin, { published: publishedRecord("1.0.0"), candidate: null });
+	for (const [change, optional, required, message] of [
+		[publishedPin, { ...shellPackages("1.0.0"), [x64]: "0.9.0" }, {}, /senpi-shell-win32-x64 is 0\.9\.0, native\/shell\/pin\.json publishes 1\.0\.0/],
+		[publishedPin, { ...shellPackages("1.0.0"), [x64]: "^1.0.0" }, {}, /senpi-shell-win32-x64 is \^1\.0\.0/],
+		[publishedPin, { [x64]: "1.0.0" }, {}, /senpi-shell-win32-arm64 is absent, native\/shell\/pin\.json publishes 1\.0\.0/],
+		[publishedPin, shellPackages("1.0.0"), { [x64]: "1.0.0" }, /senpi-shell-win32-x64 must be an optional dependency/],
+		[() => {}, shellPackages("1.0.0"), {}, /senpi-shell-win32-x64 is 1\.0\.0, native\/shell\/pin\.json publishes none/],
+	]) {
+		const dir = copyWithPin(t, change);
+		writeSenpiDependencies(dir, optional, required);
+		const result = runPin(dir, "--check");
+		assert.equal(result.status, 1);
+		assert.match(result.stderr, message);
 	}
 });
 

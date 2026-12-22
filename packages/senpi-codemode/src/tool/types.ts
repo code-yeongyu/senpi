@@ -48,7 +48,7 @@ function timeoutFieldDescription(deadlines: EvalDeadlineSeconds): string {
 }
 
 function onTimeoutFieldDescription(deadlines: EvalDeadlineSeconds): string {
-	return `'detach' (interactive default): the call returns after ${deadlines.detachAfterSeconds}s of the cell's own work (a host tool call in flight can hold it up to the ${deadlines.foregroundWindowSeconds}s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it.`;
+	return `'detach' (interactive default): the call returns after ${deadlines.detachAfterSeconds}s of the cell's own work (a host tool call in flight can hold it up to the ${deadlines.foregroundWindowSeconds}s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it, but an interactive call still detaches at the ${deadlines.foregroundWindowSeconds}s window. A queued message detaches an interactive call at once.`;
 }
 
 export interface EvalToolInput {
