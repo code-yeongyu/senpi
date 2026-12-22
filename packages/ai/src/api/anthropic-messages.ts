@@ -82,7 +82,12 @@ import {
 } from "../utils/server-fallback-receipt.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import { normalizeToolCallId } from "../utils/tool-call-id.ts";
-import { primeStreamUntilContent, sendWithForcedToolChoiceFallback } from "../utils/tool-choice-fallback.ts";
+import {
+	observeStreamErrors,
+	primeStreamUntilContent,
+	recordForcedToolChoiceStreamError,
+	sendWithForcedToolChoiceFallback,
+} from "../utils/tool-choice-fallback.ts";
 import { resolveRootObjectSchema } from "../utils/tool-schema-compat.ts";
 import {
 	getCurrentTools,
@@ -1372,6 +1377,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 		let serverFallbackReceipt: ServerFallbackReceipt | undefined;
 		const combinedAbort = combineAbortSignals([options?.signal, serverFallbackAbort.signal]);
 		const requestSignal = combinedAbort.signal;
+		let sentForcedToolChoice = false;
+		let providerStreamError = false;
 		try {
 			let client: Anthropic;
 			let usageModel = model;
@@ -1571,6 +1578,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				throw error;
 			}
 			const { params: sentParams, response } = requestOutcome;
+			sentForcedToolChoice = isForcedAnthropicToolChoice(sentParams.tool_choice);
 			// senpi#3399: with `thinking.display: "summarized"` a streamed thinking block is the
 			// summary, not the billed reasoning itself, which ran before the first summary chunk.
 			// The sent params are the contract: only a request that asked for summaries earns the marker.
@@ -1588,7 +1596,19 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			const blocks = output.content as Block[];
 
 			const onBytes = responsesReportingOwnActivity.has(response) ? undefined : options?.onTransportActivity;
-			for await (const event of iterateAnthropicEvents(response, requestSignal, onBytes)) {
+			for await (const event of observeStreamErrors(
+				iterateAnthropicEvents(response, requestSignal, onBytes),
+				(streamError) => {
+					if (
+						!(
+							streamError instanceof Error &&
+							streamError.message === "Anthropic stream ended before message_stop"
+						)
+					) {
+						providerStreamError = true;
+					}
+				},
+			)) {
 				await options?.onProviderStreamEvent?.(event, model);
 				if (event.type === "message_start") {
 					output.responseId = event.message.id;
@@ -1934,6 +1954,9 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			});
 			const providerDiagnostic = output.stopReason === "error" ? readProviderDiagnostic(error) : undefined;
 			if (providerDiagnostic !== undefined) output.providerDiagnostic = providerDiagnostic;
+			if (providerStreamError) {
+				recordForcedToolChoiceStreamError(output, sentForcedToolChoice, error);
+			}
 			output.errorMessage = withGitHubCopilotFailureNote(
 				formatGitHubCopilotToolLimitError(output, errorMessage),
 				model.provider,

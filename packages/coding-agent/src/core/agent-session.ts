@@ -5093,7 +5093,9 @@ export class AgentSession {
 					// Mid-turn Cursor errors may retain unpaired tool calls; forced tool_choice stream
 					// failures leave partial non-tool output on the failed leaf. Remove the failed
 					// assistant before retrying so replay stays valid.
-					if (forcedToolChoiceRecover && this.model) this._forcedToolChoiceRecovery.begin(this.model);
+					if (forcedToolChoiceRecover && this.model) {
+						this._forcedToolChoiceRecovery.begin(this.model, msg.errorMessage);
+					}
 					this._retireFailedRetryAssistant(msg);
 					retryOutcome = await this._handleRetryableError(
 						msg,

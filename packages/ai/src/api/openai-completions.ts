@@ -1101,7 +1101,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			const providerDiagnostic = output.stopReason === "error" ? readProviderDiagnostic(error) : undefined;
 			if (providerDiagnostic !== undefined) output.providerDiagnostic = providerDiagnostic;
 			if (providerStreamError) {
-				recordForcedToolChoiceStreamError(output, sentForcedToolChoice);
+				recordForcedToolChoiceStreamError(output, sentForcedToolChoice, error);
 			}
 			output.errorMessage = withGitHubCopilotFailureNote(
 				formatGitHubCopilotToolLimitError(output, formatProviderError(normalizeProviderError(error))),

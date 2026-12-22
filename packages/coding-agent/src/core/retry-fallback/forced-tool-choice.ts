@@ -13,9 +13,17 @@ import {
 } from "@earendil-works/pi-ai/utils/tool-choice-fallback";
 import { TURN_RETRY_SUPPRESSION_PREFIX } from "../turn-retry-eligibility.ts";
 import { isBillingErrorMessage } from "./billing.ts";
+import { fallbackClassificationText } from "./classification-text.ts";
 import { isModelConfigFailure } from "./model-config-error.ts";
+import { usageLimitScope } from "./usage-limit.ts";
 
 export type ForcedToolChoiceRecoveryDecision = "recover" | "not-forced-tool-choice";
+
+const RATE_LIMIT_ERROR_PATTERN =
+	/rate.?limit|(?:^429(?=\s+\{)|(?:\bHTTP\/1\.[01]\s+|\bHTTP\s+|\bstatus(?:\s+code)?\s+|\berror\s+|\bcode\s+)429\b)|too many requests|resource.?exhausted/i;
+
+const AUTH_ERROR_PATTERN =
+	/\b(?:authentication_error|invalid_api_key|permission_error|unauthorized)\b|invalid\s+api\s+key|(?:^40[13](?=\s+\{)|(?:\bHTTP\/1\.[01]\s+|\bHTTP\s+|\bstatus(?:\s+code)?\s+|\berror\s+|\bcode\s+)40[13]\b)/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
@@ -27,9 +35,21 @@ function isForcedToolChoiceValue(value: unknown): boolean {
 	return true;
 }
 
+function isExcludedDiagnosticCategory(message: AssistantMessage): boolean {
+	const category = message.providerDiagnostic?.category;
+	return (
+		category === "network" ||
+		category === "auth" ||
+		category === "quota" ||
+		category === "rate_limit" ||
+		category === "context_limit"
+	);
+}
+
 export class ForcedToolChoiceRecovery {
 	private attempted = false;
 	private pendingTarget: ForcedToolChoiceTarget | undefined;
+	private rememberOnSuccess = true;
 
 	decide(
 		message: AssistantMessage,
@@ -51,7 +71,13 @@ export class ForcedToolChoiceRecovery {
 		if (message.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX)) {
 			return "not-forced-tool-choice";
 		}
+		const text = fallbackClassificationText(message.errorMessage) ?? "";
 		if (
+			isExcludedDiagnosticCategory(message) ||
+			message.errorCause?.type === "usage_limit" ||
+			usageLimitScope(message) !== undefined ||
+			RATE_LIMIT_ERROR_PATTERN.test(text) ||
+			AUTH_ERROR_PATTERN.test(text) ||
 			isModelConfigFailure(message) ||
 			isContextOverflow(message, model.contextWindow) ||
 			isClassifierRefusal(message) ||
@@ -64,8 +90,9 @@ export class ForcedToolChoiceRecovery {
 		return "recover";
 	}
 
-	begin(model: ForcedToolChoiceTarget): void {
+	begin(model: ForcedToolChoiceTarget, errorMessage?: string): void {
 		this.attempted = true;
+		this.rememberOnSuccess = !/thinking/i.test(errorMessage ?? "");
 		this.pendingTarget = {
 			api: model.api,
 			provider: model.provider,
@@ -93,21 +120,26 @@ export class ForcedToolChoiceRecovery {
 
 	recordSuccess(model: ForcedToolChoiceTarget | undefined): boolean {
 		const target = this.pendingTarget;
+		const shouldRemember = this.rememberOnSuccess;
 		if (target === undefined || !this.isRecovering(model)) {
 			this.reset();
 			return false;
 		}
 		this.reset();
-		rememberForcedToolChoiceRefusal(target);
-		return true;
+		if (shouldRemember) {
+			rememberForcedToolChoiceRefusal(target);
+		}
+		return shouldRemember;
 	}
 
 	clearPending(): void {
 		this.pendingTarget = undefined;
+		this.rememberOnSuccess = true;
 	}
 
 	reset(): void {
 		this.attempted = false;
 		this.pendingTarget = undefined;
+		this.rememberOnSuccess = true;
 	}
 }

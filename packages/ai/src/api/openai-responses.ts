@@ -53,7 +53,11 @@ import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { isSiwcMissingResponsesScope, SIWC_MISSING_RESPONSES_SCOPE_GUIDANCE } from "../utils/siwc-errors.ts";
 import { UnissuedReasoningReplay } from "./openai-responses-unissued-reasoning.ts";
 import { primeResponsesStream } from "./openai-responses-forced-choice-prime.ts";
-import { sendWithForcedToolChoiceFallback } from "../utils/tool-choice-fallback.ts";
+import {
+	observeStreamErrors,
+	recordForcedToolChoiceStreamError,
+	sendWithForcedToolChoiceFallback,
+} from "../utils/tool-choice-fallback.ts";
 import { getDeclaredTools, normalizeContext, resolveTranscript } from "../utils/transcript.ts";
 import { withTransportActivity } from "../utils/transport-activity-fetch.ts";
 import { isCloudflareProvider, resolveCloudflareBaseUrl } from "./cloudflare.ts";
@@ -400,6 +404,8 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			timestamp: Date.now(),
 		};
 
+		let sentForcedToolChoice = false;
+		let providerStreamError = false;
 		try {
 			const clientAuth = resolveOpenAIClientAuth(model.provider, options?.apiKey, options?.headers);
 			const cacheRetention = resolveCacheRetention(options?.cacheRetention, options?.env);
@@ -548,17 +554,30 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				maxRetryDelayMs: options?.maxRetryDelayMs,
 				signal: options?.signal,
 			});
+			sentForcedToolChoice = isForcedOpenAIResponsesToolChoice(params.tool_choice);
 			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
 			// A WebSocket attempt that fell through after its refusal already pushed `start`.
 			if (!refusedAllowedToolsOverWebSocket) stream.push({ type: "start", partial: output });
 
-			await processResponsesStream(openaiStream, output, stream, model, {
-				siwc: compat.siwc,
-				onProviderStreamEvent: options?.onProviderStreamEvent,
-				serviceTier: options?.serviceTier,
-				grammarToolInputProperties,
-				applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
-			});
+			await processResponsesStream(
+				observeStreamErrors(
+					openaiStream,
+					() => {
+						providerStreamError = true;
+					},
+					(event) => event.type === "error" || event.type === "response.failed",
+				),
+				output,
+				stream,
+				model,
+				{
+					siwc: compat.siwc,
+					onProviderStreamEvent: options?.onProviderStreamEvent,
+					serviceTier: options?.serviceTier,
+					grammarToolInputProperties,
+					applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
+				},
+			);
 
 			if (options?.signal?.aborted) {
 				throw new Error("Request was aborted");
@@ -589,6 +608,9 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 							: openAICompatibleProviderDiagnosticFromError(error)))
 					: undefined;
 			if (providerDiagnostic !== undefined) output.providerDiagnostic = providerDiagnostic;
+			if (providerStreamError) {
+				recordForcedToolChoiceStreamError(output, sentForcedToolChoice, error);
+			}
 			output.errorMessage = withGitHubCopilotFailureNote(
 				formatGitHubCopilotToolLimitError(
 					output,

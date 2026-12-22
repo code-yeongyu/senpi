@@ -12,7 +12,10 @@ import {
 	rememberForcedToolChoiceRefusal,
 } from "../src/utils/tool-choice-fallback.ts";
 
-const FORCED_TODO = { type: "function", function: { name: "todo" } } as const;
+const FORCED_COMPLETIONS_TODO = { type: "function", function: { name: "todo" } } as const;
+const FORCED_RESPONSES_TODO = { type: "function", name: "todo" } as const;
+const FORCED_ANTHROPIC_TODO = { type: "tool", name: "todo" } as const;
+
 const UPSTREAM_ERROR_EVENT = JSON.stringify({
 	error: {
 		message: "The provider failed to complete the request.",
@@ -22,7 +25,9 @@ const UPSTREAM_ERROR_EVENT = JSON.stringify({
 	},
 });
 
-function textChunk(content: string): string {
+const TODO_TOOLS = [{ name: "todo", description: "Todo", parameters: Type.Object({ op: Type.String() }) }];
+
+function completionsTextChunk(content: string): string {
 	return JSON.stringify({
 		id: "chatcmpl-9386",
 		object: "chat.completion.chunk",
@@ -30,7 +35,7 @@ function textChunk(content: string): string {
 	});
 }
 
-function toolCallChunk(): string {
+function completionsToolCallChunk(): string {
 	return JSON.stringify({
 		id: "chatcmpl-9386-tool",
 		object: "chat.completion.chunk",
@@ -46,10 +51,10 @@ function toolCallChunk(): string {
 	});
 }
 
-function writeSse(response: ServerResponse, payloads: readonly string[]): void {
+function writeSse(response: ServerResponse, frames: readonly string[]): void {
 	response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-	for (const payload of payloads) {
-		response.write(`data: ${payload}\n\n`);
+	for (const frame of frames) {
+		response.write(frame.includes("\n") ? `${frame}\n\n` : `data: ${frame}\n\n`);
 	}
 	response.end();
 }
@@ -67,7 +72,7 @@ async function startServer(handler: (response: ServerResponse) => void): Promise
 	};
 }
 
-function makeModel(baseUrl: string): Model<"openai-completions"> {
+function makeCompletionsModel(baseUrl: string): Model<"openai-completions"> {
 	return {
 		id: "antigravity-acp/gemini-helium",
 		name: "Gemini Helium",
@@ -82,8 +87,45 @@ function makeModel(baseUrl: string): Model<"openai-completions"> {
 	};
 }
 
+function makeResponsesModel(baseUrl: string): Model<"openai-responses"> {
+	return {
+		id: "gateway-responses-model",
+		name: "Gateway Responses",
+		api: "openai-responses",
+		provider: "opencodex",
+		baseUrl,
+		reasoning: false,
+		input: ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 128_000,
+		maxTokens: 8192,
+	};
+}
+
+function makeAnthropicModel(baseUrl: string): Model<"anthropic-messages"> {
+	return {
+		id: "claude-opus-5",
+		name: "Claude Opus 5",
+		api: "anthropic-messages",
+		provider: "anthropic",
+		baseUrl,
+		reasoning: false,
+		input: ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 200_000,
+		maxTokens: 8192,
+	};
+}
+
+function userContext() {
+	return {
+		messages: [{ role: "user" as const, content: "Write a sentence.", timestamp: Date.now() }],
+		tools: TODO_TOOLS,
+	};
+}
+
 // senpi#9386
-describe("openai-completions forced tool_choice post-content stream error diagnostic (senpi#9386)", () => {
+describe("forced tool_choice post-content stream error diagnostics (senpi#9386)", () => {
 	const closers: Array<() => Promise<void>> = [];
 
 	beforeEach(() => clearForcedToolChoiceRefusals());
@@ -93,54 +135,121 @@ describe("openai-completions forced tool_choice post-content stream error diagno
 		while (closers.length > 0) await closers.pop()?.();
 	});
 
-	it("marks forced_tool_choice_stream_error when a forced request streams text then ends with a provider error", async () => {
-		const server = await startServer((res) => writeSse(res, [textChunk("Full text answer."), UPSTREAM_ERROR_EVENT]));
+	it("marks forced_tool_choice_stream_error on openai-completions after text and an upstream server error", async () => {
+		const server = await startServer((res) =>
+			writeSse(res, [completionsTextChunk("Full text answer."), UPSTREAM_ERROR_EVENT]),
+		);
 		closers.push(server.close);
-		const model = makeModel(server.baseUrl);
 
-		const message = await stream(
-			model,
-			{
-				messages: [{ role: "user", content: "Write a sentence.", timestamp: Date.now() }],
-				tools: [{ name: "todo", description: "Todo", parameters: Type.Object({ op: Type.String() }) }],
-			},
-			{ apiKey: "test", toolChoice: FORCED_TODO },
-		).result();
+		const message = await stream(makeCompletionsModel(server.baseUrl), userContext(), {
+			apiKey: "test",
+			toolChoice: FORCED_COMPLETIONS_TODO,
+		}).result();
 
 		expect(message.stopReason).toBe("error");
 		expect(hasForcedToolChoiceStreamError(message)).toBe(true);
 		expect(message.diagnostics?.map((d) => d.type)).toContain(FORCED_TOOL_CHOICE_STREAM_ERROR_DIAGNOSTIC);
 	});
 
-	it("does not mark unforced requests, streams with a tool call, or premature EOF truncations", async () => {
-		const unforcedServer = await startServer((res) => writeSse(res, [textChunk("Unforced."), UPSTREAM_ERROR_EVENT]));
-		const toolCallServer = await startServer((res) => writeSse(res, [toolCallChunk(), UPSTREAM_ERROR_EVENT]));
-		const eofServer = await startServer((res) => writeSse(res, [textChunk("Truncated without finish_reason.")]));
-		closers.push(unforcedServer.close, toolCallServer.close, eofServer.close);
+	it("does not mark unforced requests, tool-call streams, premature EOF, or rate/usage/auth SSE errors on openai-completions", async () => {
+		const makeErrorEvent = (type: string, message: string) =>
+			JSON.stringify({ error: { message, type, param: null, code: null } });
+		const servers = await Promise.all([
+			startServer((res) => writeSse(res, [completionsTextChunk("Unforced."), UPSTREAM_ERROR_EVENT])),
+			startServer((res) => writeSse(res, [completionsToolCallChunk(), UPSTREAM_ERROR_EVENT])),
+			startServer((res) => writeSse(res, [completionsTextChunk("Truncated without finish_reason.")])),
+			startServer((res) =>
+				writeSse(res, [completionsTextChunk("Text."), makeErrorEvent("rate_limit_error", "Rate limit exceeded")]),
+			),
+			startServer((res) =>
+				writeSse(res, [
+					completionsTextChunk("Text."),
+					makeErrorEvent("usage_limit_error", "Monthly usage limit reached"),
+				]),
+			),
+			startServer((res) =>
+				writeSse(res, [completionsTextChunk("Text."), makeErrorEvent("authentication_error", "Invalid API key")]),
+			),
+		]);
+		closers.push(...servers.map((s) => s.close));
 
-		const todoTools = [{ name: "todo", description: "Todo", parameters: Type.Object({ op: Type.String() }) }];
-		const ctx = {
-			messages: [{ role: "user" as const, content: "Write a sentence.", timestamp: Date.now() }],
-			tools: todoTools,
-		};
+		const results = await Promise.all([
+			stream(makeCompletionsModel(servers[0].baseUrl), userContext(), { apiKey: "test" }).result(),
+			...servers.slice(1).map((s) =>
+				stream(makeCompletionsModel(s.baseUrl), userContext(), {
+					apiKey: "test",
+					toolChoice: FORCED_COMPLETIONS_TODO,
+				}).result(),
+			),
+		]);
 
-		const unforced = await stream(makeModel(unforcedServer.baseUrl), ctx, { apiKey: "test" }).result();
-		const withTool = await stream(makeModel(toolCallServer.baseUrl), ctx, {
-			apiKey: "test",
-			toolChoice: FORCED_TODO,
-		}).result();
-		const eof = await stream(makeModel(eofServer.baseUrl), ctx, {
-			apiKey: "test",
-			toolChoice: FORCED_TODO,
-		}).result();
+		expect(results.map((message) => hasForcedToolChoiceStreamError(message))).toEqual([
+			false,
+			false,
+			false,
+			false,
+			false,
+			false,
+		]);
+	});
 
-		expect(hasForcedToolChoiceStreamError(unforced)).toBe(false);
-		expect(hasForcedToolChoiceStreamError(withTool)).toBe(false);
+	it("marks forced_tool_choice_stream_error on openai-responses after text and response.failed, but not on premature EOF", async () => {
+		const textFrames = [
+			`event: response.output_item.added\ndata: ${JSON.stringify({ type: "response.output_item.added", output_index: 0, item: { type: "message", id: "msg_1", role: "assistant", status: "in_progress", content: [] } })}`,
+			`event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "Streamed answer." })}`,
+		];
+		const failedFrame = `event: response.failed\ndata: ${JSON.stringify({ type: "response.failed", response: { id: "resp_1", status: "failed", error: { code: "upstream_server_error", message: "The provider failed to complete the request." } } })}`;
+		const failedServer = await startServer((res) => writeSse(res, [...textFrames, failedFrame]));
+		const eofServer = await startServer((res) => writeSse(res, textFrames));
+		closers.push(failedServer.close, eofServer.close);
+
+		const [failed, eof] = await Promise.all([
+			stream(makeResponsesModel(failedServer.baseUrl), userContext(), {
+				apiKey: "test",
+				toolChoice: FORCED_RESPONSES_TODO,
+			}).result(),
+			stream(makeResponsesModel(eofServer.baseUrl), userContext(), {
+				apiKey: "test",
+				toolChoice: FORCED_RESPONSES_TODO,
+			}).result(),
+		]);
+
+		expect(failed.stopReason).toBe("error");
+		expect(hasForcedToolChoiceStreamError(failed)).toBe(true);
+		expect(eof.stopReason).toBe("error");
+		expect(hasForcedToolChoiceStreamError(eof)).toBe(false);
+	});
+
+	it("marks forced_tool_choice_stream_error on anthropic-messages after text and event: error, but not on premature EOF", async () => {
+		const textFrames = [
+			`event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: "claude-opus-5", content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 0 } } })}`,
+			`event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } })}`,
+			`event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Streamed answer." } })}`,
+		];
+		const errorFrame = `event: error\ndata: ${JSON.stringify({ type: "error", error: { type: "api_error", message: "The provider failed to complete the request." } })}`;
+		const failedServer = await startServer((res) => writeSse(res, [...textFrames, errorFrame]));
+		const eofServer = await startServer((res) => writeSse(res, textFrames));
+		closers.push(failedServer.close, eofServer.close);
+
+		const [failed, eof] = await Promise.all([
+			stream(makeAnthropicModel(failedServer.baseUrl), userContext(), {
+				apiKey: "test",
+				toolChoice: FORCED_ANTHROPIC_TODO,
+			}).result(),
+			stream(makeAnthropicModel(eofServer.baseUrl), userContext(), {
+				apiKey: "test",
+				toolChoice: FORCED_ANTHROPIC_TODO,
+			}).result(),
+		]);
+
+		expect(failed.stopReason).toBe("error");
+		expect(hasForcedToolChoiceStreamError(failed)).toBe(true);
+		expect(eof.stopReason).toBe("error");
 		expect(hasForcedToolChoiceStreamError(eof)).toBe(false);
 	});
 
 	it("remembers a model via rememberForcedToolChoiceRefusal", () => {
-		const target = makeModel("http://127.0.0.1:9999/v1");
+		const target = makeCompletionsModel("http://127.0.0.1:9999/v1");
 		expect(hasRefusedForcedToolChoice(target)).toBe(false);
 		rememberForcedToolChoiceRefusal(target);
 		expect(hasRefusedForcedToolChoice(target)).toBe(true);

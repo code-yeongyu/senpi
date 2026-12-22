@@ -213,18 +213,37 @@ export function hasForcedToolChoiceStreamError(message: Pick<AssistantMessage, "
 	);
 }
 
-export async function* observeStreamErrors<T>(source: AsyncIterable<T>, onError: () => void): AsyncGenerator<T> {
+export async function* observeStreamErrors<T>(
+	source: AsyncIterable<T>,
+	onError: (error: unknown) => void,
+	isErrorEvent?: (event: T) => boolean,
+): AsyncGenerator<T> {
 	try {
-		yield* source;
+		for await (const event of source) {
+			if (isErrorEvent?.(event)) onError(event);
+			yield event;
+		}
 	} catch (error) {
-		onError();
+		onError(error);
 		throw error;
 	}
+}
+
+const NON_FORCED_TOOL_CHOICE_ERROR_TOKEN =
+	/^(?:rate_limit_(?:error|exceeded)|usage_limit_(?:error|reached)|usage_not_included|insufficient_quota|exceeded_current_quota_error|authentication_error|invalid_api_key|permission_error|billing_error|context_length_exceeded)$/;
+
+function hasNonForcedToolChoiceErrorToken(error: unknown): boolean {
+	if (!isRecord(error)) return false;
+	const nested = isRecord(error.error) ? error.error : undefined;
+	return [error.type, error.code, nested?.type, nested?.code].some(
+		(candidate) => typeof candidate === "string" && NON_FORCED_TOOL_CHOICE_ERROR_TOKEN.test(candidate),
+	);
 }
 
 export function recordForcedToolChoiceStreamError(
 	output: Pick<AssistantMessage, "stopReason" | "content" | "providerDiagnostic" | "diagnostics">,
 	sentForcedToolChoice: boolean,
+	error?: unknown,
 ): void {
 	if (!sentForcedToolChoice || output.stopReason !== "error") return;
 	const category = output.providerDiagnostic?.category;
@@ -237,6 +256,7 @@ export function recordForcedToolChoiceStreamError(
 	) {
 		return;
 	}
+	if (hasNonForcedToolChoiceErrorToken(error)) return;
 	const hasNonToolOutput = output.content.some((block) => block.type === "text" || block.type === "thinking");
 	const hasToolCall = output.content.some((block) => block.type === "toolCall");
 	if (!hasNonToolOutput || hasToolCall) return;
