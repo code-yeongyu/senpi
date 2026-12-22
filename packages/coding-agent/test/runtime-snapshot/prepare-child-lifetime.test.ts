@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -81,7 +81,13 @@ function createTrialFiles() {
 		socketPath: join(dir, "probe.sock"),
 		workedPath: join(dir, "worked"),
 		agentDir: join(dir, "agent"),
+		compileCacheDir: join(dir, "compile-cache"),
 	};
+}
+
+function filesIn(dir: string): string[] {
+	if (!existsSync(dir)) return [];
+	return readdirSync(dir, { recursive: true, withFileTypes: true }).flatMap((e) => (e.isFile() ? [e.name] : []));
 }
 
 describe.skipIf(process.platform === "win32")("prepare-child parent lifetime binding (#9254)", () => {
@@ -122,6 +128,7 @@ const conn = createConnection(${JSON.stringify(files.socketPath)}, () => {
 		// #9418: Node has no guard but the watchdog, so binding must not return before it is armed. The parent is dead
 		// and reaped before the child binds, which makes the order certain. The child withholds the parent's pid, so
 		// that only the watchdog can notice: a parent that dies right after the first ppid check looks the same.
+		// Node writes an enabled compile cache even when a process kills itself, so that would count as work too.
 		it("under node: a parent that dies before the watchdog is armed leaves a child that never starts to work", () => {
 			const files = createTrialFiles();
 			writeFileSync(
@@ -138,7 +145,12 @@ conn.once("data", () => {
 });
 `,
 			);
-			const trial = runParentSigkillTrial({ runtime: "node", ...files });
+			const trial = runParentSigkillTrial({
+				runtime: "node",
+				...files,
+				env: { NODE_COMPILE_CACHE: files.compileCacheDir },
+			});
+			expect(filesIn(files.compileCacheDir)).toEqual([]);
 			expect({ worked: existsSync(files.workedPath), ...trial }).toEqual({
 				worked: false,
 				childSignal: 9,
@@ -157,6 +169,7 @@ conn.once("data", () => {
 		async ({ execArgv, beforeBind }) => {
 			const files = createTrialFiles();
 			vi.stubEnv(ENV_AGENT_DIR, files.agentDir);
+			vi.stubEnv("NODE_COMPILE_CACHE", files.compileCacheDir);
 			onTestFinished(() => void vi.unstubAllEnvs());
 			writeFileSync(
 				files.childEntry,
@@ -169,6 +182,7 @@ writeFileSync(${JSON.stringify(files.workedPath)}, "");
 			);
 			expect(await runPrepareChild(files.childEntry, [], { execArgv })).toBe("failed");
 			expect(existsSync(files.workedPath)).toBe(false);
+			expect(filesIn(files.compileCacheDir)).toEqual([]);
 			expect(existsSync(getDebugLogPath())).toBe(true);
 		},
 	);

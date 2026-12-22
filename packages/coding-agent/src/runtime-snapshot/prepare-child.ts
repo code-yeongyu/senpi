@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { fstatSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { preparesCompileCacheInChild, type RuntimeVersions } from "../compile-cache.ts";
@@ -16,6 +16,9 @@ export const RUNTIME_PREPARE_PARENT_PID_ENV = "SENPI_RUNTIME_PREPARE_PARENT_PID"
 /** Inherited pipe descriptor held open by the parent launch; EOF means the parent died (even via SIGKILL). */
 export const RUNTIME_PREPARE_LIFETIME_FD_ENV = "SENPI_RUNTIME_PREPARE_LIFETIME_FD";
 
+/** The launch's `NODE_COMPILE_CACHE`, which a prepare child takes over only once it is bound (see `runPrepareChild`). */
+const RUNTIME_PREPARE_COMPILE_CACHE_ENV = "SENPI_RUNTIME_PREPARE_COMPILE_CACHE";
+
 export const PREPARE_CHILD_TIMEOUT_MS = 30_000;
 
 /**
@@ -25,8 +28,8 @@ export const PREPARE_CHILD_TIMEOUT_MS = 30_000;
 const WATCHDOG_ARM_TIMEOUT_MS = 2_000;
 
 /**
- * Ends a prepare child whose watchdog did not arm. A signal, unlike `process.exit()`, runs no exit step, so the
- * inherited compile cache is not written either; one other than SIGKILL tells the parent launch why the child ended.
+ * Ends a prepare child whose watchdog did not arm. A signal other than SIGKILL tells the parent launch why. Windows has
+ * no such signal: the child ends by SIGKILL there, and the launch sees only that preparing failed.
  */
 const WATCHDOG_NOT_ARMED_SIGNAL: NodeJS.Signals = "SIGALRM";
 
@@ -102,7 +105,7 @@ function endUnprotectedChild(): never {
 	try {
 		process.kill(process.pid, WATCHDOG_NOT_ARMED_SIGNAL);
 	} catch {
-		// no-excuse-ok: catch - Windows cannot send this signal; the SIGKILL below ends the child there.
+		// no-excuse-ok: catch - Windows does not know this signal; the SIGKILL below ends the child there.
 	}
 	killSelfUncatchably();
 }
@@ -169,6 +172,12 @@ export function bindPrepareChildToParentLifetime(env: NodeJS.ProcessEnv = proces
 		killSelfUncatchably();
 	}
 	if (!mayWork) endUnprotectedChild();
+
+	const compileCache = env[RUNTIME_PREPARE_COMPILE_CACHE_ENV];
+	if (compileCache !== undefined) {
+		env.NODE_COMPILE_CACHE = compileCache;
+		delete env[RUNTIME_PREPARE_COMPILE_CACHE_ENV];
+	}
 }
 
 /** Loaded only for this rare entry: the log's redaction would otherwise join the launcher's static import graph. */
@@ -203,6 +212,8 @@ export function prepareInChild(
  * 0-2 on the null device, inherits an extra parent-death sentinel pipe on fd 3 (so even an uncatchable parent SIGKILL
  * terminates the child immediately), and gets neither the OSC 7577 token nor a coordinated start's hand-off.
  * On catchable endings (SIGINT, SIGTERM, SIGHUP), the child is killed and joined before the signal is re-raised.
+ * The child starts without `NODE_COMPILE_CACHE`: Node writes an enabled cache even when a process kills itself, so a
+ * child that ends because its parent is gone would write then (#9418). Binding hands the directory over.
  */
 export async function runPrepareChild(
 	entryPath: string,
@@ -216,6 +227,10 @@ export async function runPrepareChild(
 		[RUNTIME_PREPARE_LIFETIME_FD_ENV]: String(LIFETIME_PIPE_FD),
 		PI_OFFLINE: "1",
 	};
+	if (env.NODE_COMPILE_CACHE !== undefined) {
+		env[RUNTIME_PREPARE_COMPILE_CACHE_ENV] = env.NODE_COMPILE_CACHE;
+		delete env.NODE_COMPILE_CACHE;
+	}
 	await takeProgramResumeToken(env);
 	delete env[HOST_STARTUP_EVENTS_ENV];
 	return await new Promise<PrepareChildOutcome>((resolve) => {
@@ -223,18 +238,9 @@ export async function runPrepareChild(
 		let settled = false;
 		let endingSignal: NodeJS.Signals | undefined;
 		let joinFallbackTimer: ReturnType<typeof setTimeout> | undefined;
-		const child = spawn(process.execPath, [...(options.execArgv ?? []), entryPath, ...args], {
-			env,
-			stdio: ["ignore", "ignore", "ignore", "pipe"],
-			windowsHide: true,
-		});
-		const lifetimePipe = child.stdio[LIFETIME_PIPE_FD];
-		if (lifetimePipe && "on" in lifetimePipe && typeof lifetimePipe.on === "function") {
-			lifetimePipe.on("error", () => {
-				// no-excuse-ok: catch - child may exit and close fd 3 while parent still holds write end.
-			});
-		}
+		let child: ChildProcess;
 		const closeLifetimePipe = (): void => {
+			const lifetimePipe = child.stdio[LIFETIME_PIPE_FD];
 			if (lifetimePipe && "destroy" in lifetimePipe && typeof lifetimePipe.destroy === "function") {
 				lifetimePipe.destroy();
 			}
@@ -270,7 +276,28 @@ export async function runPrepareChild(
 			joinFallbackTimer = setTimeout(() => settle("failed"), SIGNAL_JOIN_FALLBACK_MS);
 			joinFallbackTimer.unref();
 		};
+		// Before the spawn: a signal that arrives as soon as the child runs must find the handler, or its default action
+		// ends this process and leaves the child (#9418). Handlers run on the event loop, so `child` is assigned by then.
 		for (const signal of ENDING_SIGNALS) process.on(signal, onSignal);
+		try {
+			child = spawn(process.execPath, [...(options.execArgv ?? []), entryPath, ...args], {
+				env,
+				stdio: ["ignore", "ignore", "ignore", "pipe"],
+				windowsHide: true,
+			});
+		} catch {
+			// no-excuse-ok: catch - failing to start is an outcome the launch ignores, like the "error" event below.
+			clearTimeout(timer);
+			for (const signal of ENDING_SIGNALS) process.off(signal, onSignal);
+			resolve("failed");
+			return;
+		}
+		const lifetimePipe = child.stdio[LIFETIME_PIPE_FD];
+		if (lifetimePipe && "on" in lifetimePipe && typeof lifetimePipe.on === "function") {
+			lifetimePipe.on("error", () => {
+				// no-excuse-ok: catch - child may exit and close fd 3 while parent still holds write end.
+			});
+		}
 		child.once("error", () => settle("failed"));
 		child.once("exit", (code, signal) => {
 			if (signal === WATCHDOG_NOT_ARMED_SIGNAL && endingSignal === undefined) {
