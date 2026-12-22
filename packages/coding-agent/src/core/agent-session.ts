@@ -519,7 +519,8 @@ import { restoreMovedState } from "./session-move/extension-state.ts";
 import type { SessionRelocationHost } from "./session-relocation.ts";
 import { generateSessionTitle, sessionTitleRetryPolicy, shouldSkipSessionTitle } from "./session-title-generator.ts";
 import { SessionWorkBarrier } from "./session-work-barrier.ts";
-import { DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS,
+import {
+	DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS,
 	DEFAULT_STREAM_START_TIMEOUT_MS,
 	DEFAULT_TOOL_NAMES,
 	type SettingsManager,

@@ -118,50 +118,112 @@ describe("a prompt start held by its preflight (senpi#9470)", () => {
 		});
 	});
 
-	it("reports no idle session while an input is still being recorded as its run ends", async () => {
-		const recorded = Promise.withResolvers<void>();
-		const written = Promise.withResolvers<void>();
-		release = written.resolve;
-		let second: Promise<void> | undefined;
+	it.each<PreflightEvent>(["input", "before_agent_start"])(
+		"records an idle session once a prompt is cancelled while its %s handler still runs",
+		async (event) => {
+			let calls = 0;
+			const entered = Promise.withResolvers<void>();
+			const held = Promise.withResolvers<void>();
+			release = held.resolve;
+			const holdSecond = async (): Promise<void> => {
+				calls += 1;
+				if (calls !== 2) return;
+				entered.resolve();
+				await held.promise;
+			};
+			harness = await createHarness({
+				persistSession: true,
+				extensionFactories: [
+					(pi) => {
+						if (event === "input") pi.on("input", holdSecond);
+						else pi.on("before_agent_start", holdSecond);
+					},
+				],
+			});
+			harness.setResponses([fauxAssistantMessage("first")]);
+			await harness.session.prompt("hello");
+			const cancel = new AbortController();
+			const cancelled = harness.session
+				.prompt("cancelled", { signal: cancel.signal, source: "extension" })
+				.catch((error: unknown) => error);
+			await entered.promise;
+			harness.session.refreshLifecycle();
+			expect(harness.session.lifecycle.state).toBe("running");
+
+			const done = new Promise<void>((resolve) => {
+				harness.session.subscribe((change) => {
+					if (change.type === "session_lifecycle" && change.lifecycle.state === "done") resolve();
+				});
+			});
+			cancel.abort();
+			await done;
+
+			expect(harness.session.isSessionBusy).toBe(false);
+			release();
+			expect(await cancelled).toMatchObject({ name: "AbortError" });
+		},
+	);
+
+	it("reports no idle session while an input that gave up its start claim is still being recorded", async () => {
+		const compacting = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
 		harness = await createHarness({
 			persistSession: true,
+			settings: { compaction: { keepRecentTokens: 1 } },
 			extensionFactories: [
 				(pi) => {
-					pi.on("agent_end", async () => {
-						if (second !== undefined) return;
-						const { sessionManager } = harness;
-						const persistHeader = sessionManager.persistHeaderNow.bind(sessionManager);
-						sessionManager.persistHeaderNow = async () => {
-							sessionManager.persistHeaderNow = persistHeader;
-							recorded.resolve();
-							await written.promise;
-							await persistHeader();
-						};
-						second = harness.session.prompt("second", {
-							streamingBehavior: "followUp",
-							clientMessageId: "m-9470",
-						});
-						await recorded.promise;
+					pi.on("session_before_compact", async ({ preparation }) => {
+						compacting.resolve();
+						await finish.promise;
+						const { firstKeptEntryId, tokensBefore } = preparation;
+						return { compaction: { summary: "summary", firstKeptEntryId, tokensBefore } };
 					});
 				},
 			],
 		});
-		harness.setResponses([fauxAssistantMessage("first answer"), fauxAssistantMessage("second answer")]);
+		const { session, sessionManager } = harness;
+		harness.setResponses(["one", "two", "three"].map((text) => fauxAssistantMessage(text)));
+		await session.prompt("first");
+		await session.prompt("second");
+		const compact: unknown = Reflect.get(session, "_runAutoCompaction");
+		if (typeof compact !== "function") throw new Error("Expected AgentSession._runAutoCompaction");
+		const compaction = Promise.resolve(compact.call(session, "threshold", false));
+		await compacting.promise;
+		const recording = Promise.withResolvers<void>();
+		const written = Promise.withResolvers<void>();
+		release = () => {
+			finish.resolve();
+			written.resolve();
+		};
+		const persistHeader = sessionManager.persistHeaderNow.bind(sessionManager);
+		sessionManager.persistHeaderNow = async () => {
+			sessionManager.persistHeaderNow = persistHeader;
+			recording.resolve();
+			await written.promise;
+			await persistHeader();
+		};
 		const edges: string[] = [];
-		harness.session.subscribe((event) => {
+		session.subscribe((event) => {
 			if (event.type === "agent_start") edges.push("run");
 			else if (event.type === "session_lifecycle" && event.lifecycle.state === "done") edges.push("done");
 		});
 
-		await harness.session.prompt("first");
-		await harness.session.waitForIdle();
+		const third = session.prompt("third", {
+			streamingBehavior: "followUp",
+			clientMessageId: "m-9470",
+			source: "extension",
+		});
+		await recording.promise;
+		finish.resolve();
+		await compaction;
+		await session.waitForSessionWork();
+		expect(edges).toEqual([]);
 		written.resolve();
-		await second;
-		await harness.session.waitForIdle();
-		await harness.session.waitForSessionWork();
+		await third;
+		await session.waitForIdle();
 
-		expect(edges.slice(0, 2)).toEqual(["run", "run"]);
-		expect(getUserTexts(harness)).toEqual(["first", "second"]);
+		expect(edges[0]).toBe("run");
+		expect(getUserTexts(harness).at(-1)).toBe("third");
 	});
 
 	it("records an idle session again after an extension handled the input", async () => {
