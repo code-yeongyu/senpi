@@ -10,6 +10,7 @@ import {
 	type MovedPath,
 	readJsonFileAsync,
 } from "./breadcrumb-trust.ts";
+import { isTooLong, locationOfImpossibleName } from "./impossible-name.ts";
 import { currentPathPlatform, type PathPlatform } from "./path-match.ts";
 import { networkRoot } from "../../../../utils/network-root.ts";
 import { offThisMachine } from "./resolve.ts";
@@ -51,9 +52,20 @@ async function folderAsync(dir: string, follow: boolean): Promise<FolderReply> {
 	return { stats: await lstat(real), bound: true, breadcrumbIdentity: await fileIdentityAsync(breadcrumbFile(real)) };
 }
 
+async function location(path: string): Promise<string> {
+	try {
+		return await canonicalizeFilesystemPath(path);
+	} catch (error) {
+		const impossible = isTooLong(error) ? await locationOfImpossibleName(path) : undefined;
+		if (impossible === undefined) throw error;
+		return impossible;
+	}
+}
+
 /**
  * One walk step answered with asynchronous I/O; exported so a test can drive the walk step by step (senpi#2934). A step
- * that fails throws: only a missing breadcrumb or `.git` is an answer.
+ * that fails throws: the only failures that are answers are a missing breadcrumb or `.git`, and a name no file system
+ * can hold.
  */
 export async function answer(step: ResolverStep, platform: PathPlatform): Promise<unknown> {
 	// A moved data folder lies on this machine, so a network root or an unmounted automount is told apart from one without
@@ -62,7 +74,7 @@ export async function answer(step: ResolverStep, platform: PathPlatform): Promis
 		return failedReply(step);
 	switch (step.op) {
 		case "canonical":
-			return canonicalizeFilesystemPath(step.path);
+			return location(step.path);
 		case "json":
 			return readJsonFileAsync(step.file);
 		case "home":

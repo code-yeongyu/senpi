@@ -90,7 +90,8 @@ async function refusal(list: readonly Target[]): Promise<string | undefined> {
 	let stopped = false;
 	const checkTarget = async (target: Target): Promise<void> => {
 		try {
-			if (!target.onlyIfMissing || !(await pathExists(target.path))) {
+			// When the existence test itself fails, the full check below decides.
+			if (!target.onlyIfMissing || !(await pathExists(target.path).catch(() => false))) {
 				const found = await check(target.path);
 				if (found) moved ??= movedPathReason(found);
 			}
