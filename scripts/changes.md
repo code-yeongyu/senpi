@@ -1,3 +1,95 @@
+## 2026-12-22 - A shared directory no longer closes an open revert (senpi#9478)
+
+### What changed
+
+- `scripts/auto-revert-staleness.mjs`: a later commit counts as the repair of a reverted one only by a reference, a fix-forward mark or a file both changed, no longer by a shared directory.
+
+### Why
+
+- Any merge that touched `scripts/` would have closed the revert of an unrelated change while main was still red.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- LOW: `isFixForwardCommit` in `scripts/auto-revert-staleness.mjs`.
+
+## 2026-12-22 - A pinned release merges back over a dependency change on main (senpi#9462)
+
+### What changed
+
+- `scripts/release-pin.mjs`: when main changed a manifest or lockfile after the merge base, `syncPinnedReleaseIntoMain` takes these files from main and lets the caller stamp the version again and rebuild the lockfiles.
+- `scripts/release.mjs`: passes its own stamping steps for that.
+
+### Why
+
+- The version stamp and a dependency change edit the same lines, so the merge conflicted and release 2026.12.22-8 failed after all its tests had passed.
+
+### Why an extension could not handle it
+
+- This is release tooling.
+
+### Expected merge conflict zones
+
+- LOW: `syncPinnedReleaseIntoMain` in `scripts/release-pin.mjs`.
+
+## 2026-12-22 - The Windows suite list names the kill_bash report tests (senpi#9454)
+
+### What changed
+
+- `scripts/ci-macos-combined.test.mjs`: the expected command of the `terminal_extension` step contains the added file.
+
+### Why
+
+- The list pins what each Windows step runs.
+
+### Why an extension could not handle it
+
+- Repository validation scripts.
+
+### Expected merge conflict zones
+
+- LOW: the `terminal-cross-os` entry.
+
+## 2026-12-22 - Faults for the Windows stop report model (senpi#9454)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: nine faults for `windows-stop-report`, each tied to the invariant it breaks.
+- `scripts/windows-process-tree.test.mjs`: an identified root's unknown tree is `undefined`, not an empty list.
+
+### Why
+
+- The stop can only be honest when "nothing left" and "could not find out" differ.
+
+### Why an extension could not handle it
+
+- Repository validation scripts.
+
+### Expected merge conflict zones
+
+- LOW: `scripts/check-tla-mutations.mjs` where another model's faults are added.
+
+## 2026-12-22 - Any red "Check and test" on the commit refuses the release (senpi#9425, PR #9429)
+
+### What changed
+
+- `scripts/release-test-gate.mjs`: `planCiEvidence` looks at every "Check and test" run of the commit; a red one stops the release whichever run is newer.
+
+### Why
+
+- A push run and a checkpoint run test the same commit, and a newer green one hid a red one.
+
+### Why an extension could not handle it
+
+- This is repository release tooling.
+
+### Expected merge conflict zones
+
+- LOW: fork-only script.
+
 ## 2026-12-22 - The Claude Code model check reads the current binary format (PR #9451)
 
 ### What changed

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.22-9] - 2026-12-22
 
 ### Breaking Changes
 
@@ -9,6 +9,12 @@
 ### Changed
 
 ### Fixed
+
+- Ignore blank and whitespace-only `source`, `group`, and `server` filters in `tool_search` instead of matching no tools ([#9370](https://github.com/code-yeongyu/senpi/pull/9370), thanks @dev-zero).
+- A tool call could still write into a data folder the desktop app had moved when the check was slow, went through a symlink, or came late in a call with many paths. A call that cannot be checked completely within 2 seconds is now refused, and the message says which path and why ([#9428](https://github.com/code-yeongyu/senpi/pull/9428))
+- `kill_bash` on Windows without the native PTY module now says that programs may still be running, with the shell's process id and the command, when senpi could not look for or end what the session started ([#9454](https://github.com/code-yeongyu/senpi/issues/9454))
+- A command that names `link/../file` is now checked where the link really leads, so it can no longer write into a folder that moved ([#9461](https://github.com/code-yeongyu/senpi/pull/9461))
+- Stopping an RPC host no longer leaves a stuck worker behind when the host was started from plain Node with Bun installed or with runtime flags ([#9472](https://github.com/code-yeongyu/senpi/pull/9472))
 
 ### Removed
 
