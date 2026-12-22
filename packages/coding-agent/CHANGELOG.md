@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.22-4] - 2026-12-22
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Windows shell prebuilds now augment cargo-about notices with target-only transitive crates before verification.
 
 ### Removed
 
