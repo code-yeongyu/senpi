@@ -275,4 +275,28 @@ describe("senpi#9420 silent provider wait before fallback", () => {
 
 		expect(await runTurn(harness)).toBe(STREAM_START_MS);
 	});
+
+	it("does not count a tool that outlasts the wait budget as attempt time", async () => {
+		const slowTool: AgentTool = {
+			name: "slow",
+			label: "Slow",
+			description: "Runs longer than the wait budget",
+			parameters: Type.Object({}),
+			execute: async () => {
+				await waitOnClock(STREAM_START_MS * 2);
+				return { content: [{ type: "text", text: "done" }], details: {} };
+			},
+		};
+		const harness = await open({ tools: [slowTool] });
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("slow", {})], { stopReason: "toolUse" }),
+			failsAfter(0, OVERLOADED),
+			fauxAssistantMessage("primary answer"),
+		]);
+
+		await runTurn(harness);
+
+		expect(calledModels(harness)).toEqual(["faux-1", "faux-1", "faux-1"]);
+		expect(getAssistantTexts(harness).at(-1)).toBe("primary answer");
+	});
 });
