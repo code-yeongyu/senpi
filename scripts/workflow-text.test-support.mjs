@@ -142,7 +142,7 @@ export function runnerFor(job, context) {
 /**
  * The runner contexts a job's `runs-on` is resolved in: this repository's push, dispatch and schedule runs, a pull
  * request from a branch of this repository, and a pull request from a fork. Only the fork pull request is untrusted:
- * the public repository runs its jobs on InstaBox for the first four and on GitHub-hosted runners for the last.
+ * it always runs on GitHub-hosted runners, while the first four may use another pool.
  */
 export const REPOSITORY = "code-yeongyu/senpi";
 export const RUNNER_CONTEXTS = {
