@@ -1,7 +1,7 @@
 name: Release
 # senpi#7469: the version is in the run title, so the draft cleanup and the publisher guard can see which run published it.
 # Only a "publish-only" run that is not a "dry-run" publishes; the stamp run and dry runs carry the version too.
-run-name: Release ${{ inputs.version || 'auto' }}${{ inputs.publish-only && ' publish-only' || '' }}${{ inputs.hotfix_prs && ' hotfix' || '' }}${{ inputs.dry_run && ' dry-run' || '' }}
+run-name: Release ${{ inputs.version || 'auto' }}${{ inputs.publish-only && ' publish-only' || '' }}${{ inputs.hotfix_prs && ' hotfix' || '' }}${{ inputs.dry_run && ' dry-run' || '' }}${{ inputs.shell_run_id && ' shell' || '' }}
 
 'on':
   workflow_dispatch:
@@ -58,6 +58,12 @@ run-name: Release ${{ inputs.version || 'auto' }}${{ inputs.publish-only && ' pu
         required: false
         type: string
         default: ''
+      # senpi#9103: the shell mode. Only the shell-release job runs; scripts/shell-release-guard.mjs admits the dispatch.
+      shell_run_id:
+        description: 'Publish the bundled Windows shell packages from this green shell-prebuild run on main; leave every other release input empty.'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   actions: read
@@ -71,7 +77,7 @@ jobs:
   require-version:
     # Runs before everything else in publish-only, so an empty version fails here with a clear message instead of as a
     # checkout of refs/tags/v in native-prebuilds (which would also skip the release job and any later guard).
-    if: ${{ inputs.publish-only == true }}
+    if: ${{ inputs.publish-only == true && inputs.shell_run_id == '' }}
     runs-on: instabox-small
     # 3-5 s in its recent runs.
     timeout-minutes: 5
@@ -440,6 +446,87 @@ jobs:
             echo "| Commit | $commit |"
             echo "| Tarball manifest sha256 | ${{ needs.pack.outputs.manifest_sha256 }} |"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # senpi#9103: the bundled Windows shell packages, versioned apart from the lockstep set. The job publishes the bytes one
+  # shell-prebuild run built, scanned and tested; it never rebuilds them. It stops at the first failed publish: a version
+  # npm has for one arch only is abandoned, and the guard refuses its next dispatch (specs/tla/shell-pin-chain.tla.ts).
+  shell-release:
+    name: Bundled shell release
+    if: ${{ inputs.shell_run_id != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    timeout-minutes: 60
+    env:
+      SHELL_RUN_ID: ${{ inputs.shell_run_id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            native/shell
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org/'
+          package-manager-cache: false
+
+      - name: Admit the shell publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH_INPUTS: ${{ toJSON(inputs) }}
+        run: node scripts/shell-release-guard.mjs --run "$SHELL_RUN_ID"
+
+      - name: Download the tested artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for target in win32-x64 win32-arm64; do
+            gh run download "$SHELL_RUN_ID" --name "senpi-shell-$target" --dir "$RUNNER_TEMP/shell-artifacts/$target"
+          done
+
+      - name: Pack both arches
+        run: |
+          set -euo pipefail
+          node scripts/shell-pack.mjs --artifacts "$RUNNER_TEMP/shell-artifacts" --out "$RUNNER_TEMP/shell-packages" > "$RUNNER_TEMP/shell-packages.jsonl"
+          cat "$RUNNER_TEMP/shell-packages.jsonl"
+
+      - name: Publish both arches
+        if: inputs.dry_run != true
+        run: |
+          set -euo pipefail
+          tarballs="$(jq -r .tarball "$RUNNER_TEMP/shell-packages.jsonl")"
+          for tarball in $tarballs; do
+            npm publish "$tarball" --provenance --access public --tag latest --ignore-scripts
+          done
+
+      # npm can serve a new version minutes later, so the readback polls; it never publishes again.
+      - name: Read both arches back with their provenance
+        if: inputs.dry_run != true
+        env:
+          NPM_PUBLISH_READBACK_DEADLINE_MS: ${{ vars.NPM_PUBLISH_READBACK_DEADLINE_MS || '2700000' }}
+        run: |
+          set -euo pipefail
+          node scripts/verify-npm-publish.mjs --packages "$(jq -rs 'map(.name) | join(",")' "$RUNNER_TEMP/shell-packages.jsonl")" \
+            --version "$(jq -rs '.[0].version' "$RUNNER_TEMP/shell-packages.jsonl")" --git-commit "$GITHUB_SHA"
+          # npm must not read the list, so it is on its own descriptor.
+          while read -r -u 3 packed; do
+            spec="$(jq -r '"\(.name)@\(.version)"' <<< "$packed")"
+            served="$(npm view "$spec" dist.integrity dist.attestations --json --prefer-online)"
+            echo "$spec $served"
+            jq -e --argjson packed "$packed" '."dist.integrity" == $packed.integrity and ."dist.attestations".provenance != null' <<< "$served" > /dev/null || {
+              echo "::error::npm does not serve the packed bytes of $spec with provenance" >&2
+              exit 1
+            }
+          done 3< "$RUNNER_TEMP/shell-packages.jsonl"
 
   # Verify npm propagation separately from the publisher so a retry never republishes (npm returns E403).
   verify-npm-readback:
@@ -839,7 +926,7 @@ jobs:
   # A missing token fails the run here while the stamp runs; push-release, which needs this job, then never pushes.
   push-credential:
     name: Release push credential
-    if: ${{ inputs.publish-only != true && inputs.dry_run != true && github.ref == 'refs/heads/main' }}
+    if: ${{ inputs.publish-only != true && inputs.dry_run != true && github.ref == 'refs/heads/main' && inputs.shell_run_id == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions: {}
@@ -896,7 +983,7 @@ jobs:
   # set is checked by push-credential, on GitHub-hosted Ubuntu (senpi#7894).
   preflight:
     name: Release preflight
-    if: ${{ inputs.publish-only != true }}
+    if: ${{ inputs.publish-only != true && inputs.shell_run_id == '' }}
     runs-on: instabox-small
     timeout-minutes: 5
     permissions:
