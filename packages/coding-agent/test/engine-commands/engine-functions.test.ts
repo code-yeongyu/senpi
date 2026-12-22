@@ -72,7 +72,7 @@ describe("engine.packages runs each leaf", () => {
 describe("engine.models runs each leaf", () => {
 	it("refreshes the catalogs and answers a refresh failure as a refusal", async () => {
 		const refresh = vi.fn(async () => ({ aborted: false, errors: new Map<string, Error>() }));
-		vi.spyOn(ModelRuntime, "create").mockResolvedValue({ refresh } as unknown as ModelRuntime);
+		vi.spyOn(ModelRuntime, "create").mockResolvedValue({ refresh, registerProvider: vi.fn() } as unknown as ModelRuntime);
 		expect(await engine.models.update()).toMatchObject({ kind: "ok" });
 		refresh.mockResolvedValueOnce({ aborted: false, errors: new Map([["acme", new Error("offline")]]) });
 		expect(await engine.models.update()).toMatchObject({
