@@ -80,9 +80,11 @@ test("the identity query and the listings load no cmdlet module and convert crea
 		const cmdlets = query.match(/\b[a-z]+-[a-z]+\b/giu) ?? [];
 		assert.deepEqual(cmdlets.filter((name) => !["ForEach-Object", "Where-Object"].includes(name)), []);
 		assert.match(query, /^\(\[wmisearcher\]'SELECT [^']*\bCreationDate\b[^']* FROM Win32_Process\b/u);
+		// Off by the zone offset, which a Windows runner on UTC cannot show.
+		assert.doesNotMatch(query, /ManagementDateTimeConverter/u);
 		return query.match(/\$c = if .*?\.ToFileTimeUtc\(\) \} else \{ 0 \}/u)?.[0];
 	});
-	assert.match(conversions[0] ?? "", /ManagementDateTimeConverter\]::ToDateTime\(/u);
+	assert.match(conversions[0] ?? "", /\.AddMinutes\(-\[int\]\$d\.Substring\(21\)\), 'Utc'\)/u);
 	assert.deepEqual(conversions, Array(3).fill(conversions[0]));
 	assert.match(queries[0], / WHERE ProcessId=100'/u);
 	for (const listing of queries.slice(1)) assert.match(listing, /-ne \$PID\b/u);
