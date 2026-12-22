@@ -1,4 +1,3 @@
-import { MachineOpError } from "@code-yeongyu/senpi-machine-ops";
 import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import type { ExtensionAPI, ToolCallEventResult } from "../../types.ts";
 import { extractPatchedPaths } from "../gpt-apply-patch/text.ts";
@@ -6,9 +5,9 @@ import { movedPathReason } from "./breadcrumb-trust.ts";
 import { absoluteAsWritten, commandPaths } from "./command-paths.ts";
 import { logGuardEvent } from "./guard-log.ts";
 import { knownMove } from "./known-moves.ts";
+import { lookupFailure } from "./lookups.ts";
 import { CALL_DEADLINE_MS, createMovedPathProbe } from "./resolve-async.ts";
 import { networkPathProblem } from "./network-paths.ts";
-import { currentPathPlatform } from "./path-match.ts";
 import { MOVED_PATH_TOOL_CLASSES } from "./tool-classes.ts";
 
 /** Paths checked at once. Their lookups still run one after the other (`lookup-gate.ts`). */
@@ -75,12 +74,6 @@ function uncheckedReason(path: string, why: string): string {
 		: `Could not check whether ${path} is in a folder that moved: ${why}. Nothing was run.`;
 }
 
-const failure = (error: unknown): string => {
-	if (error instanceof MachineOpError) return error.message;
-	const code = (error as { code?: unknown } | null)?.code;
-	return `the lookup failed with ${typeof code === "string" ? code : String(error)}`;
-};
-
 /**
  * Why the call must not run, or `undefined` when it may. The one rule (senpi#9424): it may only when every path it names
  * was checked to the end within `CALL_DEADLINE_MS` and none has moved. There is no limit on the number of paths; one
@@ -89,17 +82,10 @@ const failure = (error: unknown): string => {
 async function refusal(list: readonly Target[]): Promise<string | undefined> {
 	const { resolve: whereMoved, exists, hasMovedFolder, waitsFor, close } = createMovedPathProbe();
 	try {
-		let network: Awaited<ReturnType<typeof networkPathProblem>>;
-		try {
-			network = await networkPathProblem(
-				list.map(({ path }) => path),
-				currentPathPlatform(),
-				undefined,
-				hasMovedFolder,
-			);
-		} catch (error) {
-			return uncheckedReason(list[0]?.path ?? "", failure(error));
-		}
+		const network = await networkPathProblem(
+			list.map(({ path }) => path),
+			hasMovedFolder,
+		);
 		if (network) return uncheckedReason(network.path, network.why);
 		const open = new Set(list);
 		let moved: string | undefined;
@@ -112,7 +98,7 @@ async function refusal(list: readonly Target[]): Promise<string | undefined> {
 					if (found) moved ??= movedPathReason(found);
 				}
 			} catch (error) {
-				failed ??= uncheckedReason(target.path, failure(error));
+				failed ??= uncheckedReason(target.path, lookupFailure(error));
 			}
 			open.delete(target);
 		};

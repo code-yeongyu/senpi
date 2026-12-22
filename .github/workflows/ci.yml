@@ -843,7 +843,7 @@ jobs:
           SENPI_TEST_HOSTS_ALIAS: senpi-own-alias
         run: |
           printf '\r\n127.0.0.1 %s\r\n' "$SENPI_TEST_HOSTS_ALIAS" >> /c/Windows/System32/drivers/etc/hosts
-          node ../../scripts/run-tests.mjs vitest run test/suite/regressions/9445-moved-path-guard-network-paths.test.ts --reporter=verbose
+          node ../../scripts/run-tests.mjs vitest run test/suite/regressions/9445-moved-path-guard-network-paths.test.ts test/suite/regressions/9445-network-path-rule.test.ts --reporter=verbose
         working-directory: packages/coding-agent
 
       - name: Check OS temp after tests

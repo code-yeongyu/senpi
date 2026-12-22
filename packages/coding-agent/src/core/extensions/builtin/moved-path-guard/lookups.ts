@@ -1,6 +1,6 @@
 import { constants, type Stats } from "node:fs";
 import { access, lstat, open, realpath, stat } from "node:fs/promises";
-import { type FileFacts, type LookupAnswers, type SmallFile } from "@code-yeongyu/senpi-machine-ops";
+import { type FileFacts, type LookupAnswers, MachineOpError, type SmallFile } from "@code-yeongyu/senpi-machine-ops";
 import { resolveFilesystemPath } from "../../../tools/filesystem-policy.ts";
 import { lookupGate } from "./lookup-gate.ts";
 
@@ -17,6 +17,13 @@ export interface CallLookups {
 	waitsFor(): string | undefined;
 	close(): void;
 }
+
+/** Why a lookup gave no answer, for the refusal of the call. */
+export const lookupFailure = (error: unknown): string => {
+	if (error instanceof MachineOpError) return error.message;
+	const code = (error as { code?: unknown } | null)?.code;
+	return `the lookup failed with ${typeof code === "string" ? code : String(error)}`;
+};
 
 export const fileFacts = (stats: Stats): FileFacts => ({
 	file: stats.isFile(),

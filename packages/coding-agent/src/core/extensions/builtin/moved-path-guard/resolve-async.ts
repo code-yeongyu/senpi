@@ -123,7 +123,7 @@ export async function answer(
 		case "canonical": {
 			const canonical = await location(step.path, ask);
 			// A local link can lead onto the network too (senpi#9445).
-			const network = await networkPathProblem([canonical], platform, undefined, hasMovedFolder);
+			const network = await networkPathProblem([canonical], hasMovedFolder, platform);
 			if (network) throw new MachineOpError("policy_denied", network.why);
 			return canonical;
 		}

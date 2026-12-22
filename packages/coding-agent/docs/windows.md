@@ -128,7 +128,7 @@ Whenever the `eval` tool is available, `bash`, `powershell` and `grep` run only 
 
 ## Network Paths
 
-After the OmO desktop app has moved its data folder, senpi refuses commands and file tools that name the old place. A network path could reach the same folder unseen, so these are refused:
+After the OmO desktop app has moved its data folder, senpi refuses commands and file tools that name the old place. A network path could reach the same folder unseen, so after such a move these are refused too, also when a local link leads to them:
 
 - a server that is this computer: `\\localhost\...`, `\\127.0.0.1\...`, its own name or address, or an alias of it;
 - administrative shares such as `C$` and `ADMIN$`, on any server;
@@ -136,7 +136,11 @@ After the OmO desktop app has moved its data folder, senpi refuses commands and 
 
 Use the plain local path instead. Ordinary shares of other servers work. senpi does not see when such a server leads back to a folder of this computer.
 
-Device paths, administrative shares and servers whose name or address is already this computer (`localhost`, `127.x`, `::1`, its own name and addresses) need no lookup and are still refused when no folder moved. Other server names, including aliases in your hosts file or DNS, are looked up only after the desktop app has moved its data folder: without a moved data folder, senpi does not look a server name up, so a command such as `//foo/bar` neither waits nor is refused because of the name. After a move, senpi asks Windows about a server name it does not know, for up to 5 seconds. A name that does not exist passes; one without an answer is refused, and the message names the server.
+If the desktop app has not moved its data folder, senpi refuses none of these paths and looks no server name up.
+
+After a move, senpi asks Windows about a server name it does not know, for up to 5 seconds. A name that does not exist passes; one without a clear answer is refused, and the message names the server. Text such as `//foo/bar` in a command reads like a server name too.
+
+If senpi cannot find out within 2 seconds whether the data folder has moved, it refuses the network path.
 
 ## Bash in Eval Cells
 

@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
 import { type HostAnswer, lookUpHosts } from "@code-yeongyu/senpi-machine-ops";
+import { lookupFailure } from "./lookups.ts";
 import { currentPathPlatform, type PathPlatform } from "./path-match.ts";
 
 /**
@@ -47,6 +48,11 @@ function withoutLookup(host: string): readonly string[] | undefined {
 	return isIP(literal) === 0 ? undefined : [literal];
 }
 
+interface PathProblem {
+	readonly path: string;
+	readonly why: string;
+}
+
 /** The server of an ordinary share, or what is wrong with the path without asking who the server is. */
 function serverOf(path: string): { readonly host: string } | { readonly why: string } | undefined {
 	if (/^[\\/]{2}(?:\.[\\/]|\?[\\/]UNC[\\/])/i.test(path)) return { why: `${path} is a device path` };
@@ -60,44 +66,52 @@ function serverOf(path: string): { readonly host: string } | { readonly why: str
 /**
  * Why one of `paths` must not be used, or `undefined`. A Windows network path can reach this computer's own disks past
  * the guard, which judges local paths (senpi#9445). So device paths, administrative shares of any server and hosts that
- * are this computer are refused. Server names are looked up only while this computer has a folder the desktop moved
- * (`hasMovedFolder`): without one, no command waits for a name lookup or is refused because of one. With one, a host is
- * refused when nobody can say who it is, and only "does not exist" passes. An ordinary share of another server passes;
- * if that server shares a folder of this computer again, the guard does not see it.
+ * are this computer are refused, but only while this computer has a folder the desktop moved (`hasMovedFolder`): without
+ * one there is nothing to protect, and no command is refused or waits for a name lookup. When that question has no
+ * answer, the path is refused. A host is refused too when nobody can say who it is; only "does not exist"
+ * passes. An ordinary share of another server passes; if that server shares a folder of this computer again, the guard
+ * does not see it.
  */
 export async function networkPathProblem(
 	paths: readonly string[],
+	hasMovedFolder: () => Promise<boolean>,
 	platform: PathPlatform = currentPathPlatform(),
 	hosts: HostLookup = lookUp,
-	hasMovedFolder: boolean | (() => Promise<boolean>) = true,
-): Promise<{ readonly path: string; readonly why: string } | undefined> {
+): Promise<PathProblem | undefined> {
 	if (platform !== "win32") return undefined;
-	const pathOf = new Map<string, string>();
-	for (const path of paths) {
+	const servers = paths.flatMap((path) => {
 		const server = serverOf(path);
-		if (server === undefined) continue;
-		if ("why" in server) return { path, why: server.why };
-		if (!pathOf.has(server.host)) pathOf.set(server.host, path);
+		return server === undefined ? [] : [{ path, ...server }];
+	});
+	if (servers[0] === undefined) return undefined;
+	try {
+		return (await hasMovedFolder()) ? await serverProblem(servers, hosts) : undefined;
+	} catch (error) {
+		return { path: servers[0].path, why: lookupFailure(error) };
+	}
+}
+
+/** The first of `servers` that must not be used, on a computer with a moved folder. */
+async function serverProblem(
+	servers: readonly (PathProblem | { readonly path: string; readonly host: string })[],
+	hosts: HostLookup,
+): Promise<PathProblem | undefined> {
+	const pathOf = new Map<string, string>();
+	for (const server of servers) {
+		if ("why" in server) return server;
+		if (!pathOf.has(server.host)) pathOf.set(server.host, server.path);
 	}
 	const addresses = new Map<string, readonly string[]>();
 	for (const host of pathOf.keys()) {
-		const known = withoutLookup(host);
+		const kept = certain.get(host);
+		const known = withoutLookup(host) ?? (kept && kept.until > Date.now() ? kept.addresses : undefined);
 		if (known !== undefined) addresses.set(host, known);
 	}
-	const named = [...pathOf.keys()].filter((host) => !addresses.has(host));
-	const moved =
-		named.length === 0 ? false : typeof hasMovedFolder === "boolean" ? hasMovedFolder : await hasMovedFolder();
-	if (moved)
-		for (const host of named) {
-			const kept = certain.get(host);
-			if (kept && kept.until > Date.now()) addresses.set(host, kept.addresses);
-		}
-	const unknown = moved ? named.filter((host) => !addresses.has(host)) : [];
+	const unknown = [...pathOf.keys()].filter((host) => !addresses.has(host));
 	const answers = unknown.length === 0 ? undefined : await hosts(unknown);
 	for (const [host, path] of pathOf) {
 		let found = addresses.get(host);
 		if (found === undefined) {
-			if (!moved) continue;
 			const answer = answers?.get(host);
 			if (answer === undefined)
 				return {

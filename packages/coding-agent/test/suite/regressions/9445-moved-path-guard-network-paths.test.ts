@@ -1,143 +1,18 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { hostname, networkInterfaces, tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { type HostAnswer, lookUpHosts } from "@code-yeongyu/senpi-machine-ops";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { lookUpHosts } from "@code-yeongyu/senpi-machine-ops";
+import { afterEach, describe, expect, it } from "vitest";
 import { builtinExtensions } from "../../../src/core/extensions/builtin/index.ts";
-import {
-	type HostLookup,
-	networkPathProblem,
-} from "../../../src/core/extensions/builtin/moved-path-guard/network-paths.ts";
 import { createHarness, type Harness } from "../harness.ts";
 import { createMovedLayout, type MovedLayout, runTool } from "../moved-path-guard-fixtures.ts";
 
 // code-yeongyu/senpi#9445: a Windows network path can name this computer's own disks past the guard.
-const ownAddress = Object.values(networkInterfaces())
-	.flatMap((entries) => entries ?? [])
-	.find((entry) => !entry.internal && entry.family === "IPv4")?.address;
 const NEVER = "setInterval(() => {}, 1000);";
 /** The installed Bun, which runs the lookup program in the released binary; empty when there is none. */
 const bun = spawnSync("bun", ["-p", "process.execPath"], { encoding: "utf8" }).stdout?.trim() ?? "";
-
-describe("the rule for Windows network paths (#9445)", () => {
-	const names: Record<string, HostAnswer> = {
-		"alias.example": { addresses: ["::ffff:127.0.0.1"] },
-		...(ownAddress === undefined ? {} : { "pc.example": { addresses: [ownAddress] } }),
-		other: { addresses: ["203.0.113.7"] },
-		broken: { code: "EAI_AGAIN" },
-	};
-	const hosts: HostLookup = async (asked) =>
-		new Map(asked.map((host) => [host, names[host] ?? { code: "ENOTFOUND" }]));
-
-	it.each([
-		[String.raw`\\localhost\share\x`, "this computer"],
-		[String.raw`\\LOCALHOST@SSL@8443\share\x`, "this computer"],
-		["//localhost/share/x", "this computer"],
-		[String.raw`\\127.8.9.1\x\y`, "this computer"],
-		[String.raw`\\0--1.ipv6-literal.net\x\y`, "this computer"],
-		[`\\\\${hostname()}\\share`, "this computer"],
-		[String.raw`\\alias.example\share\x`, "alias.example is this computer"],
-		...(ownAddress === undefined ? [] : [[String.raw`\\pc.example\share\x`, "pc.example is this computer"]]),
-		[String.raw`\\other\C$\x`, "administrative share"],
-		[String.raw`\\other\ADMIN$`, "administrative share"],
-		[String.raw`\\?\UNC\other\share\x`, "device path"],
-		[String.raw`\\.\C:\x`, "device path"],
-		[String.raw`\\broken\share\x`, "broken failed with EAI_AGAIN"],
-	])("refuses %s: %s", async (path = "", why) => {
-		expect((await networkPathProblem([path], "win32", hosts))?.why).toContain(why);
-	});
-
-	it.each([
-		String.raw`\\other\share\x`,
-		String.raw`\\unknown\share\x`,
-		"//foo/bar",
-		"//word",
-		String.raw`C:\x`,
-		String.raw`\\?\C:\x`,
-	])("allows %s", async (path) => {
-		await expect(networkPathProblem([path], "win32", hosts)).resolves.toBeUndefined();
-	});
-
-	it("asks nothing on other systems, and nothing about names it knows", async () => {
-		const asked = vi.fn(hosts);
-
-		await networkPathProblem(["//other/share"], "posix", asked);
-		await networkPathProblem([String.raw`\\localhost\share`], "win32", asked);
-
-		expect(asked).not.toHaveBeenCalled();
-	});
-
-	it("asks for all names of a call at once, and keeps certain answers for a minute only", async () => {
-		vi.useFakeTimers();
-		try {
-			const asked = vi.fn(hosts);
-			const paths = [String.raw`\\one\a\1`, String.raw`\\one\a\2`, String.raw`\\two\a`];
-			await networkPathProblem(paths, "win32", asked);
-			await networkPathProblem(paths, "win32", asked);
-			expect(asked.mock.calls).toEqual([[["one", "two"]]]);
-
-			vi.advanceTimersByTime(60_001);
-			await networkPathProblem(paths, "win32", asked);
-			expect(asked).toHaveBeenCalledTimes(2);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it("looks no server name up, so no command waits or is refused for one, without a moved folder", async () => {
-		const asked = vi.fn(hosts);
-
-		await expect(networkPathProblem(["//foo/bar"], "win32", asked, false)).resolves.toBeUndefined();
-		await expect(
-			networkPathProblem(
-				[String.raw`\\unresolved-name\share`, String.raw`\\unclear-name\share`],
-				"win32",
-				asked,
-				false,
-			),
-		).resolves.toBeUndefined();
-		expect(asked).not.toHaveBeenCalled();
-	});
-
-	it("keeps refusing what needs no lookup without a moved folder", async () => {
-		const asked = vi.fn(hosts);
-
-		expect((await networkPathProblem([String.raw`\\localhost\share\x`], "win32", asked, false))?.why).toContain(
-			"this computer",
-		);
-		expect((await networkPathProblem([String.raw`\\other\C$\x`], "win32", asked, false))?.why).toContain(
-			"administrative share",
-		);
-		expect((await networkPathProblem([String.raw`\\?\UNC\other\share\x`], "win32", asked, false))?.why).toContain(
-			"device path",
-		);
-		expect(asked).not.toHaveBeenCalled();
-	});
-
-	it("asks whether a folder moved only when a name needs a lookup", async () => {
-		const asked = vi.fn(hosts);
-		const moved = vi.fn(async () => false);
-
-		expect((await networkPathProblem([String.raw`\\localhost\share\x`], "win32", asked, moved))?.why).toContain(
-			"this computer",
-		);
-		expect(moved).not.toHaveBeenCalled();
-
-		await networkPathProblem(["//foo/bar"], "win32", asked, moved);
-		expect(moved).toHaveBeenCalledTimes(1);
-		expect(asked).not.toHaveBeenCalled();
-	});
-
-	it("refuses a server that gave no answer, names it, and asks again the next time", async () => {
-		const asked = vi.fn<HostLookup>().mockResolvedValueOnce(new Map()).mockImplementationOnce(hosts);
-
-		const problem = await networkPathProblem([String.raw`\\silent\share`], "win32", asked);
-		expect(problem?.why).toBe("the name of the server silent did not resolve within 5 seconds");
-		await expect(networkPathProblem([String.raw`\\silent\share`], "win32", asked)).resolves.toBeUndefined();
-	});
-});
 
 const guard = builtinExtensions.find((entry) => entry.id === "moved-path-guard");
 
@@ -232,6 +107,18 @@ describe("moved-path-guard while names are looked up (#9445)", () => {
 				expect((await run(join(layout.oldWorktree, "x"))).outcome).toBe("blocked");
 				expect((await run(`${share}\\x`)).outcome).toBe("blocked");
 				expect((await run(join(project, "net", "x"))).outcome).toBe("blocked");
+			},
+		);
+
+		it.each(["localhost", "127.0.0.1", hostname()])(
+			"lets the old folder pass through %s, and through a link, while no folder moved (#9463)",
+			async (host) => {
+				const { layout, project, run } = await setup({ breadcrumb: false });
+				const share = `\\\\${host}\\${layout.oldRoot.replace(":", "$")}`;
+				symlinkSync(share, join(project, "net"), "dir");
+
+				expect((await run(`${share}\\x`)).outcome).toBe("ok");
+				expect((await run(join(project, "net", "x"))).outcome).toBe("ok");
 			},
 		);
 
