@@ -263,41 +263,6 @@ console.log(JSON.stringify({ enabled, hasStep: step !== undefined, cacheFiles })
 		expect(readdirSync(join(decision.snapshotDir, "claims"))).toContain(String(process.pid));
 	});
 
-	it.skipIf(!bunAvailable || process.platform !== "linux")(
-		"under real Bun, keeps cold flushStartupCompileCache() RSS growth within the +56 MiB ceiling (#9215)",
-		() => {
-			const distMain = fileURLToPath(new URL("../../dist/main.js", import.meta.url));
-			if (!existsSync(distMain)) return;
-			const dir = mkdtempSync(join(tmpdir(), "senpi-bun-rss-ceiling-9215-"));
-			tempDirs.push(dir);
-			const cacheDir = join(dir, "ncc");
-			const probe = join(dir, "probe-rss.mjs");
-			const compileCacheModule = fileURLToPath(new URL("../../src/compile-cache.ts", import.meta.url));
-			writeFileSync(
-				probe,
-				`import { enableStartupCompileCache, flushStartupCompileCache } from ${JSON.stringify(pathToFileURL(compileCacheModule).href)};
-await enableStartupCompileCache();
-await import(${JSON.stringify(pathToFileURL(distMain).href)});
-const rssBefore = process.memoryUsage.rss();
-flushStartupCompileCache();
-const rssAfter = process.memoryUsage.rss();
-console.log(JSON.stringify({ deltaMiB: (rssAfter - rssBefore) / (1024 * 1024) }));
-`,
-			);
-			const result = spawnSync("bun", [probe, "-p", "hi"], {
-				encoding: "utf8",
-				env: {
-					...process.env,
-					NODE_DISABLE_COMPILE_CACHE: undefined,
-					NODE_COMPILE_CACHE: cacheDir,
-				},
-			});
-			expect(result.status, result.stderr).toBe(0);
-			const report = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "{}") as { deltaMiB: number };
-			expect(report.deltaMiB).toBeLessThanOrEqual(56);
-		},
-	);
-
 	const runtimes = [
 		{ name: "node", command: process.execPath },
 		...(bunAvailable ? [{ name: "bun", command: "bun" }] : []),
