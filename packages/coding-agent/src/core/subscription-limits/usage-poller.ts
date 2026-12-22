@@ -148,9 +148,12 @@ export class UsagePoller {
 							},
 				);
 			}
-			// At the reading's own time, so what a turn has reported since then wins.
-			if (reading.tokenExpired)
-				this.#deps.store.report(account.provider, account.account, { error: TOKEN_EXPIRED, reportedAt });
+			// At the time of the look, so it shows beside an earlier turn's windows and what a turn reports later wins.
+			if (reading.tokenExpiredAt !== undefined)
+				this.#deps.store.report(account.provider, account.account, {
+					error: TOKEN_EXPIRED,
+					reportedAt: new Date(reading.tokenExpiredAt),
+				});
 		}
 	}
 
@@ -163,12 +166,11 @@ export class UsagePoller {
 			// raising a macOS Keychain prompt, after the longest backoff.
 			const keychainUnreadable =
 				credential !== undefined && "keychainUnreadable" in credential ? credential.keychainUnreadable : undefined;
-			const tokenExpired =
-				credential !== undefined && "tokenExpired" in credential ? credential.tokenExpired : undefined;
+			const tokenExpiredAt = credential !== undefined && "tokenExpired" in credential ? now : undefined;
 			return {
 				...(previous ?? { windows: [], updatedAt: now, pending: true }),
 				keychainUnreadable,
-				tokenExpired,
+				tokenExpiredAt,
 				nextAt: now + (keychainUnreadable ? MAX_BACKOFF_MS : interval),
 			};
 		}
@@ -200,7 +202,7 @@ function isBlankDue(cache: UsageCacheFile, key: string, now: number, provider: U
 	if (reading === undefined || reading.keychainUnreadable || isClaimed(cache, key, now)) return false;
 	const interval = POLL_INTERVAL_MS[provider];
 	const postponed = reading.windows.length === 0 || now - reading.updatedAt >= interval;
-	if (!reading.tokenExpired && (reading.error !== undefined || !postponed)) return false;
+	if (reading.tokenExpiredAt === undefined && (reading.error !== undefined || !postponed)) return false;
 	return now >= reading.nextAt - interval + FILL_MIN_AGE_MS;
 }
 

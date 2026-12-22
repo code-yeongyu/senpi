@@ -28,8 +28,11 @@ export interface CachedReading extends UsageReading {
 	 * re-read may then bring one look forward.
 	 */
 	readonly keychainUnreadable?: true;
-	/** The last look found an expired access token. Not an `error`, which would hold back the look after a turn. */
-	readonly tokenExpired?: true;
+	/**
+	 * When a look last found the access token expired, absent once it finds a live one. Not an `error`, which would
+	 * hold back the look after a turn.
+	 */
+	readonly tokenExpiredAt?: number;
 }
 
 interface FetchClaim {
@@ -166,6 +169,7 @@ function sanitize(value: unknown): UsageCacheFile {
 		if (updatedAt === undefined || nextAt === undefined) continue;
 		const plan = text(reading?.plan);
 		const error = text(reading?.error);
+		const tokenExpiredAt = finite(reading?.tokenExpiredAt);
 		accounts[key] = {
 			windows: (Array.isArray(reading?.windows) ? reading.windows : []).flatMap(sanitizeWindow),
 			updatedAt,
@@ -175,7 +179,7 @@ function sanitize(value: unknown): UsageCacheFile {
 			...(reading?.codexPlanAllowed === true ? { codexPlanAllowed: true as const } : {}),
 			...(reading?.pending === true ? { pending: true as const } : {}),
 			...(reading?.keychainUnreadable === true ? { keychainUnreadable: true as const } : {}),
-			...(reading?.tokenExpired === true ? { tokenExpired: true as const } : {}),
+			...(tokenExpiredAt === undefined ? {} : { tokenExpiredAt }),
 		};
 	}
 	const fetching: Record<string, FetchClaim> = {};

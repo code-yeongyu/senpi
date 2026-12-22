@@ -211,11 +211,30 @@ describe("the usage poll of a claude CLI account on macOS (senpi#6361)", () => {
 
 		const turn = [{ id: "claude:5h", label: "5h", usedPercent: 55 }];
 		store.record(PROVIDER, "my", turn, new Date(clock.now + 1));
-		clock.now += INTERVAL_MS;
+		clock.now += INTERVAL_MS - 1;
 		await poller.pollOnce();
 
 		expect(store.snapshot()[0]?.error).toBeUndefined();
 		expect(store.snapshot()[0]?.windows).toEqual([expect.objectContaining({ usedPercent: 55 })]);
+	});
+
+	it("says that a token expired after the last turn, beside that turn's windows", async () => {
+		const { poller, clock, store } = pollerFor(agentDirWith());
+		await poller.pollOnce();
+		const turnAt = NOW + 60_000;
+		store.record(PROVIDER, "my", [{ id: "claude:5h", label: "5h", usedPercent: 55 }], new Date(turnAt));
+
+		security.secret = login("dummy-expired", NOW);
+		clock.now = NOW + 8 * HOUR_MS;
+		await poller.pollOnce();
+
+		expect(store.snapshot()).toEqual([
+			expect.objectContaining({
+				windows: [expect.objectContaining({ usedPercent: 55 })],
+				reportedAt: new Date(turnAt).toISOString(),
+				error: TOKEN_EXPIRED,
+			}),
+		]);
 	});
 
 	it("still finds a renewed login as soon as a person's turn forces a re-read", async () => {

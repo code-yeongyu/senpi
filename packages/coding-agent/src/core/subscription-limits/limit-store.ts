@@ -54,7 +54,7 @@ type MirrorListener = (limits: MirroredLimits) => void;
 
 export class SubscriptionLimitStore {
 	readonly #accounts = new Map<string, MirroredLimits>();
-	/** When each window this store wrote itself was last reported; a turn names only some of an account's windows. */
+	/** When each held window was last reported, as far as this store knows; a turn names only some of them. */
 	readonly #windowTimes = new Map<string, Map<string, string>>();
 	readonly #listeners = new Set<Listener>();
 	readonly #mirrorListeners = new Set<MirrorListener>();
@@ -134,6 +134,16 @@ export class SubscriptionLimitStore {
 		this.#windowTimes.set(key, times);
 	}
 
+	/** A mirrored record does not say which windows its writer reported: those that differ from the held ones. */
+	#noteChanges(key: string, held: readonly LimitWindow[], next: MirroredLimits): void {
+		const before = new Map(held.map((window) => [window.id, canonical(window)]));
+		const changed = next.windows.filter((window) => before.get(window.id) !== canonical(window));
+		const kept = new Set(next.windows.map((window) => window.id));
+		const times = this.#windowTimes.get(key);
+		for (const id of before.keys()) if (!kept.has(id)) times?.delete(id);
+		this.#noteTimes(key, changed, changedAtOf(next));
+	}
+
 	/**
 	 * A poll that a later turn overtook is still the newest word on the account's model limits, which a turn does not
 	 * name. Its account windows stay out: under the turn's `reportedAt` they would pass for newer than they are, and
@@ -192,6 +202,7 @@ export class SubscriptionLimitStore {
 	#offer(key: string, limits: MirroredLimits): void {
 		const previous = this.#accounts.get(key);
 		if (previous === undefined) {
+			this.#noteChanges(key, [], limits);
 			this.#publish(key, limits);
 			return;
 		}
@@ -200,10 +211,13 @@ export class SubscriptionLimitStore {
 		if (canonical(limits) === canonical(previous)) return;
 		if (changedAtOf(limits) === changedAtOf(previous) && (limits.revision ?? 0) === (previous.revision ?? 0)) {
 			const combined = combineConcurrent(previous, limits);
-			if (canonical(combined) !== canonical(previous)) this.#publish(key, combined);
+			if (canonical(combined) === canonical(previous)) return;
+			this.#noteChanges(key, previous.windows, combined);
+			this.#publish(key, combined);
 			return;
 		}
 		if (compareRecords(limits, previous) <= 0) return;
+		this.#noteChanges(key, previous.windows, limits);
 		this.#publish(key, limits);
 	}
 

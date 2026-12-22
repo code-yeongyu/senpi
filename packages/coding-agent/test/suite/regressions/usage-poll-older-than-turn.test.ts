@@ -59,3 +59,25 @@ it("never takes an account window from it, which would pass for as new as the tu
 
 	expect(shares(store)).toEqual({ "5h": 12, "7d fable": 30 });
 });
+
+it("leaves a model limit another isolate's turn reported since, and still renews the one it did not touch", () => {
+	const store = new SubscriptionLimitStore();
+	store.report(PROVIDER, "my", {
+		windows: [window("5h", 1), window("7d fable", 30), window("7d sonnet", 10)],
+		reportedAt: at(0),
+	});
+	const [held] = store.mirrorSnapshot();
+	if (held === undefined) throw new Error("the store holds no record");
+	store.adopt({
+		...held,
+		windows: [window("5h", 20), window("7d fable", 100), window("7d sonnet", 10)],
+		reportedAt: at(310).toISOString(),
+	});
+
+	store.report(PROVIDER, "my", {
+		windows: [window("5h", 19), window("7d fable", 44), window("7d sonnet", 15)],
+		reportedAt: at(300),
+	});
+
+	expect(shares(store)).toEqual({ "5h": 20, "7d fable": 100, "7d sonnet": 15 });
+});
