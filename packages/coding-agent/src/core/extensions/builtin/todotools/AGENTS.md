@@ -1,78 +1,41 @@
 # builtin/todotools
 
-Builtin extension #8 (id `todowrite`). The op-based phased **todo** tool ported from
-oh-my-pi, plus the `/todo` command suite and the `todo-sidebar` widget. Fully diverged from
-`../pi-extensions/pi-todotools`; `changes.md` is the fork tracker.
+The `todowrite` builtin: the op-based phased `todo` tool ported from oh-my-pi, the `/todo` command and the `todo-sidebar` widget. It has fully diverged from the vendored `pi-todotools`. `changes.md` is the fork tracker.
 
-## FILES (by cluster)
+## FILES
 
-- **Entry/registration**: `index.ts` (in-memory `currentState = { phases, ask }`, session
-  resync, Cursor native-todo mirror, `Task_Management` system-prompt section),
-  `tools/todo.ts` (schema, `execute`, renderers), `commands.ts` (`/todo` verbs).
-- **State**: `todo-types.ts`, `todo-storage.ts` (branch readers, parsers, type guards),
-  `todo-operations.ts`, `todo-query.ts`, `todo-resolution.ts`, `fuzzy-match.ts`,
-  `normalize.ts` (malformed-call auto-correction), `todo-ask.ts` (Ask capture);
-  `state.ts` is the re-export barrel other builtins import.
-- **Format/prompt**: `todo-format.ts` (`formatSummary`, `describeAskNowNext`),
-  `prompt.ts` (`TODO_TOOL_DESCRIPTION`, `TASK_MANAGEMENT_SECTION`), `markdown.ts`.
-- **First turn**: `first-turn.ts` (gate, named tool_choice wire shapes, `FIRST_TURN_REMINDER`).
-- **UI**: `todo-widget.ts` (10-line window model), `todo-widget-component.ts`
-  (completion strike animation), `native-todo-mirror.ts`, `session-working.ts` (reads whether the
-  session is working from the session's one liveness watcher, `../session-liveness/`, the same
-  answer the herdr pane report publishes; while it is not, the widget draws no active item and its
-  title reads paused with the open count of the whole list, senpi#1146; stored state is unchanged;
-  with no watcher bound every item draws as before).
+- **Entry**: `index.ts` (in-memory state, session resync, Cursor native-todo mirror, `Task_Management` prompt section), `tools/todo.ts` (schema, `execute`, renderers), `commands.ts` (`/todo`).
+- **Call resolution**: `todo-call-*.ts` turn any call shape into one command (`resolveTodoCall`), and `todo-near-match.ts` matches near-miss names. Repair and inference belong here, not in the schema: the registered validator accepts everything so that a malformed call still reaches the resolver.
+- **State**: `todo-types.ts`, `todo-storage.ts` (branch readers and parsers), `todo-query.ts`, `todo-ask.ts`. `state.ts` is the barrel other builtins import.
+- **Text**: `todo-format.ts`, `prompt.ts`, `markdown.ts`.
+- **First turn**: `first-turn.ts`.
+- **UI**: `todo-widget.ts`, `todo-widget-component.ts`, `native-todo-mirror.ts`, `session-working.ts`.
 
 ## ASK / NOW / NEXT
 
-Every todo result (success and thrown error) opens with `Ask:`, `Now:`, `Next:` lines and a
-blank line before the list summary. The provider sees a mutating call's compact receipt instead
-(`details.todoReceipt`: `NOW:`, `NEXT:`, one progress line), which keeps the `Ask:` line only at a
-handoff moment (list created, phase closed, all closed); `view` and errors keep the full text
-(senpi#9355). The Ask is captured mechanically, never from a model
-parameter: a list-creating call (`init`, or `append` into an empty list) anchors to the
-branch's first user message when no `senpi.todo-state` entry exists yet, otherwise to the
-newest user message (a mid-task `init` is an explicit redirect). Ask-user answer frames are
-skipped. `start` / `done` / `drop` / `rm` / `append` keep the anchor. A compaction restore
-request (`compaction.todo-restore-request`) newer than the last list and the last user
-message re-emits its snapshot's ask. Now is `nextActionableTask`; Next is the first pending
-task in phase order that is not Now.
+- Every todo result, success or thrown error, opens with `Ask:`, `Now:` and `Next:` lines before the summary.
+- The provider sees a mutating call's compact receipt instead (`details.todoReceipt`, projected by `core/todo-model-result.ts`). The receipt keeps `Ask:` only at a handoff moment: list created, phase closed or all closed. `view` and errors keep the full text (senpi#9355).
+- The Ask is captured mechanically, never taken from a model parameter. The branch's first list anchors to its first user message; a later list-creating call (`init`, or `append` into an empty list) is a redirect and anchors to the newest one. Ask-user answer frames are skipped.
+- Every other op keeps the existing ask. A compaction restore request newer than both the last list and the last user message brings back its snapshot's ask.
 
 ## FIRST-TURN PLAN OPENER
 
-`first-turn.ts` arms on a session's first work request, whether it is a typed prompt or an
-admitted `session_control_delivery` (not a preview, not a `?`/`!` question, not an ask-user
-answer frame, no earlier prompt or delivery request on the branch (answer frames do not count,
-senpi#2419), `todo` active, not `print`/`json`, not another extension-triggered turn,
-`todo.firstTurnPlan` not `off`; unset, it is `off` under a GPT prompt preset or `deepseek-v4-1-flash` and `force` elsewhere,
-`presetFirstTurnPlanDefault` in `../prompt-preset/contract.ts`, senpi#7101, senpi#7100). `before_agent_start` then adds the hidden
-`senpi.todo-first-turn` reminder; under `force`, `before_provider_request` names `todo` in
-`tool_choice` on that run's requests until the first assistant `message_end` (or
-`agent_end` / abort / session change), only where the resolved compat allows a forced
-choice and the model has not refused one earlier in the process (senpi#2218), the payload declares `todo` with no `tool_choice` of its own, and Anthropic thinking
-is off. The todo call forms and behavior rules have one home, `TODO_TOOL_DESCRIPTION` (senpi#9355);
-`TASK_MANAGEMENT_SECTION` and `promptSnippet` point at the tool without restating them, and the
-first-turn reminder repeats only the trigger (work that changes or runs something gets a list). A preset whose core states the todo rules itself
-is listed in `presetOwnsTodoRules` (`../prompt-preset/contract.ts`, today `gpt-6.3`, `gpt-6.2` and `deepseek-v4-1-flash`), and `index.ts` appends
-no `Task_Management` block after it: the rule keeps one home either way.
+- `shouldArmFirstTurn` arms only on a session's first work request, typed or delivered by session control. It never arms for a preview, a question, an ask-user answer (senpi#2419), or a `print` or `json` run.
+- Arming adds the hidden `senpi.todo-first-turn` reminder. Under `force`, requests also name `todo` in `tool_choice` until the first assistant message ends.
+- The forced choice is sent only where the model supports it and has not refused one in this process (senpi#2218), the payload has no `tool_choice` of its own, and Anthropic thinking is off.
+- An unset `todo.firstTurnPlan` follows `presetFirstTurnPlanDefault` in `../prompt-preset/contract.ts`: `off` for presets that plan after reading, `force` elsewhere.
 
 ## CONVENTIONS
 
-- **Persistence**: `senpi.todo-state` custom entries, schema `v2`, carrying `phases` and the
-  optional `ask`; the latest entry on the branch wins (`getLatestTodoStateFromBranchEntries`).
-  Every writer (tool, `/todo`, native mirror) carries the current ask forward.
-- **Tool errors are THROWN, never returned** (the agent loop ignores a returned `isError`).
-  The thrown message keeps the header and the full remaining-items echo.
-- **Tasks are content-keyed**; no generated ids. Keep `details.op` / `details.phases`
-  stable - `goal/todo-gate.ts` and `compaction/todo-bridge.ts` read them.
-- The widget stays within its 10-line budget; the Ask line renders only in the tool result
-  and the `/todo` view.
+- Todo call forms and behavior rules have one home, `TODO_TOOL_DESCRIPTION`. `Task_Management` and `promptSnippet` point at the tool without restating them.
+- Presets listed in `presetOwnsTodoRules` state the rules in their own core, so `index.ts` appends no `Task_Management` block after them.
+- State persists as `senpi.todo-state` custom entries (schema `v2`: `phases` and an optional `ask`), and the latest entry on the branch wins. Every writer (tool, `/todo`, native mirror) must carry the current ask forward.
+- Tool errors are thrown, and the message keeps the header and the full list of remaining items.
+- Tasks are keyed by content; there are no generated ids.
+- `goal/todo-gate.ts` and `compaction/todo-bridge.ts` read todo state through `state.ts`, and a call that ran in another process is adopted from its `details`. Keep `details.op`, `details.phases` and the entry schema stable.
+- The widget stays within its line budget (`TODO_WIDGET_MAX_LINES`).
+- While the session is not working the widget draws no active item and its title reads paused; stored state does not change. The answer comes from `../session-liveness/` and is read only where a UI exists.
 
 ## TESTS
 
-`test/suite/todo-*.test.ts` (faux harness from `test/suite/harness.ts` or a captured
-`registerTodoTool` / `registerTodoCommand` with a fake `pi`): `todo-ask-now-next.test.ts`
-covers the Ask/Now/Next contract and `todo-first-turn.test.ts` the first-turn gate and
-tool_choice injection (handlers driven through the faux `pi` in `todo-first-turn-harness.ts`, shared
-with `regressions/2419-first-turn-answer-frame.test.ts`). `test/compaction/todo-*.test.ts`
-covers the snapshot bridge. No real providers.
+`packages/coding-agent/test/suite/todo-*.test.ts` and `test/compaction/todo-*.test.ts` (snapshot bridge). `todo-ask-now-next.test.ts` owns the Ask/Now/Next contract, `todo-first-turn.test.ts` the first-turn gate, and `todo-call-resolver-*.test.ts` call resolution. No real providers.
