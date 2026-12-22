@@ -57,6 +57,7 @@ const FULL_PRESETS: readonly PromptPresetName[] = [
 	"claude-fable-5",
 	"claude-fable-5-1",
 	"claude-fable-5-2",
+	"claude-opus-5-6",
 	"claude-opus-5-5",
 	"claude-opus-5",
 	"claude-opus-4-8",

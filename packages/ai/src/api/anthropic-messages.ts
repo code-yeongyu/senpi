@@ -123,6 +123,7 @@ import {
 import { resolveCloudflareBaseUrl } from "./cloudflare.ts";
 import {
 	getJsonSchemaToolParameters,
+	prefersJsonSchemaStrictSampling,
 	resolveJsonSchemaStrictSampling,
 	type UnsupportedStrictSchemaKeywordCheck,
 } from "./constrained-sampling.ts";
@@ -134,6 +135,11 @@ import {
 	buildBaseOptions,
 	clampMaxTokensToContext,
 } from "./simple-options.ts";
+import {
+	haveStrictToolsBeenRejected,
+	markStrictToolsRejected,
+	strictToolRejectionReason,
+} from "./strict-tool-rejections.ts";
 import { transformMessages } from "./transform-messages.ts";
 
 export { getAnthropicCompat } from "../utils/prompt-cache-ttl.ts";
@@ -287,7 +293,7 @@ const NATIVE_XHIGH_EFFORT_MODEL_MARKERS = [
 	"mythos-5",
 ] as const;
 /**
- * Families senpi never sends `thinking: {type: "disabled"}` to. Fable 5, Opus 5.5 and Sonnet 5.5 reject it
+ * Families senpi never sends `thinking: {type: "disabled"}` to. Fable 5, Opus 5.5/5.6 and Sonnet 5.5/5.6 reject it
  * outright (verified live 400: `"thinking.type.disabled" is not supported for this model`); Mythos 5 is
  * listed by family with Fable. Claude Haiku 5.5 is listed by choice, not because it rejects `disabled`: its
  * effort docs accept `disabled` at effort `high` or below (400 only at `xhigh` / `max`) and reject a
@@ -302,8 +308,12 @@ const DISABLED_THINKING_REJECTING_MODEL_MARKERS = [
 	"mythos-5",
 	"opus-5-5",
 	"opus-5.5",
+	"opus-5-6",
+	"opus-5.6",
 	"sonnet-5-5",
 	"sonnet-5.5",
+	"sonnet-5-6",
+	"sonnet-5.6",
 	"haiku-5-5",
 	"haiku-5.5",
 ] as const;
@@ -1344,6 +1354,12 @@ export function appendAnthropicToolCallArguments(
 	return block.arguments;
 }
 
+// Stop reason of Claude 5.6 and later when its output cannot match a strict tool schema. The reply holds only
+// thinking, text before the failure, or nothing; Anthropic advises discarding it and sending the request again.
+// https://platform.claude.com/docs/en/build-with-claude/structured-outputs/output-that-never-matches
+const SCHEMA_ENFORCEMENT_FAILED = "schema_enforcement_failed";
+const STRICT_TOOLS_FALLBACK_DIAGNOSTIC = "anthropic_strict_tools_fallback";
+
 export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 	model: Model<"anthropic-messages">,
 	context: TranscriptContext,
@@ -1444,13 +1460,23 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				}
 			}
 			const thinkingRecovery = new ThinkingBindingRecovery(fallbackKey);
+			let disablePreferredStrictTools = haveStrictToolsBeenRejected(options?.sessionId);
+			let sentPreferredStrictTools = false;
 			let lastSentParams: MessageCreateParamsStreaming | undefined;
 			const createRequest = async (): Promise<{ params: MessageCreateParamsStreaming; response: Response }> => {
+				sentPreferredStrictTools = false;
 				const replay = thinkingRecovery.strip(normalizedContext);
-				let params = buildParams(model, replay.context, options, unsignedThinkingReplay, {
-					bindReplayedThinking: thinkingRecovery.bindingAllowed,
-					replayedThinkingRemoved: replay.removed,
-				});
+				let params = buildParams(
+					model,
+					replay.context,
+					options,
+					unsignedThinkingReplay,
+					{
+						bindReplayedThinking: thinkingRecovery.bindingAllowed,
+						replayedThinkingRemoved: replay.removed,
+					},
+					disablePreferredStrictTools,
+				);
 				const nextParams = await options?.onPayload?.(params, model);
 				if (nextParams !== undefined) {
 					params = nextParams as MessageCreateParamsStreaming;
@@ -1471,6 +1497,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					params = { ...params, tools: limitedTools.tools };
 					recordGitHubCopilotToolLimit(output, limitedTools.omittedCount);
 				}
+				sentPreferredStrictTools = hasPreferredStrictTools(replay.context, params);
 				const requestOptions = {
 					...(requestSignal ? { signal: requestSignal } : {}),
 					...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
@@ -1506,6 +1533,30 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					if (expiredSearchPrefix !== undefined) expiredWebSearchReplays.add(expiredSearchPrefix + id);
 				}
 				return newlyExpired.length > 0;
+			};
+			// Claude refused this request's strict tools: the rebuild sends its `strict: "prefer"` tools non-strict.
+			const rejectPreferredStrictTools = (error: unknown): boolean => {
+				if (
+					disablePreferredStrictTools ||
+					!sentPreferredStrictTools ||
+					!(error instanceof Anthropic.APIError) ||
+					error.status !== 400 ||
+					error.type !== "invalid_request_error"
+				) {
+					return false;
+				}
+				const reason = strictToolRejectionReason(error.message);
+				if (reason === undefined) return false;
+				disablePreferredStrictTools = true;
+				markStrictToolsRejected(options?.sessionId);
+				appendAssistantMessageDiagnostic(output, {
+					type: STRICT_TOOLS_FALLBACK_DIAGNOSTIC,
+					timestamp: Date.now(),
+					error: { message: error.message },
+					details: { reason },
+				});
+				logAnthropicRecovery(model, reason, {});
+				return true;
 			};
 			const thinkingBindingFailure = (error: Error): Error =>
 				attachProviderDiagnostic(
@@ -1552,7 +1603,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						) {
 							demoteReferenceReplay = true;
 							if (fallbackKey) toolReferenceReplayFallbacks.add(fallbackKey);
-						} else if (!markNewlyExpiredSearches(error)) {
+						} else if (!rejectPreferredStrictTools(error) && !markNewlyExpiredSearches(error)) {
 							throw error;
 						}
 					}
@@ -1877,6 +1928,16 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 
 			if (output.stopReason === "pending") {
 				throw new Error("Anthropic stream ended without a stop reason");
+			}
+			if (output.rawStopReason === SCHEMA_ENFORCEMENT_FAILED && sentPreferredStrictTools) {
+				// The reply is unusable and must be sent again (the error is retryable). The session's preferred strict
+				// tools go non-strict from now on, so the next attempt cannot fail the same way.
+				markStrictToolsRejected(options?.sessionId);
+				appendAssistantMessageDiagnostic(output, {
+					type: STRICT_TOOLS_FALLBACK_DIAGNOSTIC,
+					timestamp: Date.now(),
+					details: { reason: SCHEMA_ENFORCEMENT_FAILED },
+				});
 			}
 			if (output.stopReason === "aborted" || output.stopReason === "error") {
 				throw new Error(output.errorMessage || "An unknown error occurred");
@@ -2370,6 +2431,7 @@ function buildParams(
 	options?: AnthropicOptions,
 	unsignedThinkingReplay = getAnthropicCompat(model).unsignedThinkingReplay,
 	replay = { bindReplayedThinking: false, replayedThinkingRemoved: false },
+	disablePreferredStrictTools = haveStrictToolsBeenRejected(options?.sessionId),
 ): MessageCreateParamsStreamingWithFallbacks {
 	const compat = getAnthropicCompat(model);
 	const { cacheControl } = getCacheControl(model, options?.cacheRetention ?? model.cacheRetention, options?.env);
@@ -2511,6 +2573,7 @@ function buildParams(
 				initialTools,
 				compat.supportsEagerToolInputStreaming,
 				compat.supportsStrictTools,
+				disablePreferredStrictTools,
 				toolCacheControl,
 			),
 			DEFERRED_TOOL_PLACEHOLDER,
@@ -2518,6 +2581,7 @@ function buildParams(
 				laterTools,
 				compat.supportsEagerToolInputStreaming,
 				compat.supportsStrictTools,
+				disablePreferredStrictTools,
 				undefined,
 				true,
 			),
@@ -2528,12 +2592,14 @@ function buildParams(
 				immediateTools,
 				compat.supportsEagerToolInputStreaming,
 				compat.supportsStrictTools,
+				disablePreferredStrictTools,
 				toolCacheControl,
 			),
 			...convertTools(
 				deferredTools,
 				compat.supportsEagerToolInputStreaming,
 				compat.supportsStrictTools,
+				disablePreferredStrictTools,
 				undefined,
 				true,
 			),
@@ -3102,17 +3168,34 @@ const isAnthropicStrictUnsupportedKeyword: UnsupportedStrictSchemaKeywordCheck =
 	return false;
 };
 
+/** True when a built request carries a strict tool that only prefers strict sampling, so it can be sent non-strict. */
+function hasPreferredStrictTools(context: TranscriptContext, params: MessageCreateParamsStreaming): boolean {
+	const strictNames = new Set(
+		(params.tools ?? []).flatMap((tool) => ("strict" in tool && tool.strict === true ? [tool.name] : [])),
+	);
+	return (
+		strictNames.size > 0 &&
+		getDeclaredTools(context.messages).some(
+			(tool) => strictNames.has(tool.name) && prefersJsonSchemaStrictSampling(tool),
+		)
+	);
+}
+
 function convertTools(
 	tools: Tool[],
 	supportsEagerToolInputStreaming: boolean,
 	supportsStrictTools: boolean,
+	disablePreferredStrictTools: boolean,
 	cacheControl?: CacheControlEphemeral,
 	deferLoading = false,
 ): BetaTool[] {
 	if (!tools) return [];
 
 	return tools.map((tool, index) => {
-		const strict = resolveJsonSchemaStrictSampling(tool, supportsStrictTools, isAnthropicStrictUnsupportedKeyword);
+		const strict =
+			disablePreferredStrictTools && prefersJsonSchemaStrictSampling(tool)
+				? undefined
+				: resolveJsonSchemaStrictSampling(tool, supportsStrictTools, isAnthropicStrictUnsupportedKeyword);
 		const parameters = getJsonSchemaToolParameters(tool, strict);
 		// A root union carries no top-level properties, so reading them directly
 		// would advertise the tool to the model as taking no arguments at all.
@@ -3172,6 +3255,11 @@ function mapStopReason(
 				stopReason: "error",
 				errorMessage: "Provider stopped with: sensitive",
 				stopDetails: { type: "sensitive" },
+			};
+		case SCHEMA_ENFORCEMENT_FAILED:
+			return {
+				stopReason: "error",
+				errorMessage: `Claude's output did not match a strict schema (${SCHEMA_ENFORCEMENT_FAILED}); the request can be sent again`,
 			};
 		default:
 			// Handle unknown stop reasons gracefully (API may add new values)
