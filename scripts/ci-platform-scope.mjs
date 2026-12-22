@@ -28,6 +28,10 @@ export const PLATFORM_JOBS = [
 const CODING_AGENT_JOBS = ["build-coding-agent", "test-coding-agent", "test-workspaces"];
 export const HEAVY_JOBS = ["codemode-tests", ...CODING_AGENT_JOBS, "fused-equivalence"];
 
+// Runs the installed bundled shell on Windows x64 and arm64. A pull request that reaches the shell runs it on a light run
+// too (senpi#9103).
+export const BUNDLED_SHELL_JOB = "bundled-shell-windows";
+
 const PULL_REQUEST_EVENTS = new Set(["pull_request", "pull_request_target", "merge_group"]);
 
 /**
@@ -47,11 +51,14 @@ export function classify({ event }) {
  *   fused-equivalence run on a light run too (senpi#8311)
  * @param {string} [codingAgent]  prompt-eq-scope's `coding_agent` output; "true" requires the coding-agent shards and
  *   the workspace tests on a light run too (senpi#9070)
+ * @param {string} [bundledShell]  prompt-eq-scope's `bundled_shell` output; anything but "false" requires the bundled
+ *   shell proof on a light run too (senpi#9103)
  * @returns {string[]} one error per job that blocks the gate
  */
-export function verifyNeeds(needs, full, heavy = "true", eqCases = "", codingAgent = "false") {
+export function verifyNeeds(needs, full, heavy = "true", eqCases = "", codingAgent = "false", bundledShell = "true") {
 	// An unknown job is required. Only an explicit scope exclusion permits a skip.
 	const excluded = new Set(full === "false" ? PLATFORM_JOBS : []);
+	if (full === "false" && bundledShell === "false") excluded.add(BUNDLED_SHELL_JOB);
 	if (heavy === "false") {
 		excluded.add("codemode-tests");
 		if (eqCases === "") excluded.add("fused-equivalence");
@@ -83,7 +90,8 @@ function main(argv) {
 		const eqCases = rest.includes("--eq-cases") ? argument(rest, "eq-cases") : "";
 		for (const [name, { result }] of Object.entries(needs)) console.log(`${name}: ${result}`);
 		const codingAgent = rest.includes("--coding-agent") ? argument(rest, "coding-agent") : "false";
-		const errors = verifyNeeds(needs, full, heavy, eqCases, codingAgent);
+		const bundledShell = rest.includes("--bundled-shell") ? argument(rest, "bundled-shell") : "true";
+		const errors = verifyNeeds(needs, full, heavy, eqCases, codingAgent, bundledShell);
 		for (const error of errors) console.log(`::error::a required CI job ${error}`);
 		return errors.length === 0 ? 0 : 1;
 	}

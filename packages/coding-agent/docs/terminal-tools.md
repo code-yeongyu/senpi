@@ -254,12 +254,10 @@ Configure the suite under `terminal` in `settings.json` (global
 
 ## Windows
 
-The PTY runs natively on Windows via ConPTY. Shell resolution:
+The PTY runs natively on Windows via ConPTY. Sessions use the same shell as
+the `bash` tool; [Windows Setup](windows.md#which-shell-runs) lists the order. Git for
+Windows is optional.
 
-- Set `SENPI_GIT_BASH_PATH` to point at a specific `bash.exe` — it wins over the
-  Git Bash auto-detection.
-- An explicit shell path (`shellPath` in settings, or `SENPI_GIT_BASH_PATH`) is
-  resolved by kind: `cmd.exe` uses `/c`, PowerShell/`pwsh` use `-NoProfile -Command`,
-  and bash/sh use `-c` (or WSL bash `-s` via stdin).
-
-No shell is bundled; install Git for Windows or point senpi at your shell.
+An explicit shell path (`shellPath` in settings, or `SENPI_GIT_BASH_PATH`) is
+resolved by kind: `cmd.exe` uses `/c`, PowerShell/`pwsh` use `-NoProfile -Command`,
+and bash/sh use `-c` (or WSL bash `-s` via stdin).

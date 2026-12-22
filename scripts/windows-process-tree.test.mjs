@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { windowsProcessCreatedAtAsync, windowsTreeKillArgs } from "./windows-process-tree.mjs";
+import { windowsProcessCreatedAtAsync, windowsTreeKillArgs, windowsTreeKillArgsAsync } from "./windows-process-tree.mjs";
 
 const argsFor = (rows, selfPid = 900) => windowsTreeKillArgs(100, () => ({ status: 0, stdout: rows }), selfPid);
 
@@ -60,4 +60,32 @@ test("the creation-time reader accepts only a positive FILETIME", async () => {
 	assert.equal(await reading(""), undefined);
 	assert.equal(await reading("0"), undefined);
 	assert.equal(await reading("x", new Error("denied")), undefined);
+});
+
+// senpi#9439: loading a cmdlet module can outlast the lookup limits, and the creation times are compared for equality.
+test("the identity query and the listings load no cmdlet module and convert creation times alike", async () => {
+	const queries = [];
+	const runAsync = (_file, args, _options, cb) => {
+		queries.push(args.at(-1));
+		cb(null, "");
+	};
+	await windowsProcessCreatedAtAsync(100, runAsync);
+	await windowsTreeKillArgsAsync(100, runAsync, 900, 200n);
+	windowsTreeKillArgs(100, (_file, args) => {
+		queries.push(args.at(-1));
+		return { status: 1 };
+	});
+	assert.equal(queries.length, 3);
+	const conversions = queries.map((query) => {
+		const cmdlets = query.match(/\b[a-z]+-[a-z]+\b/giu) ?? [];
+		assert.deepEqual(cmdlets.filter((name) => !["ForEach-Object", "Where-Object"].includes(name)), []);
+		assert.match(query, /^\(\[wmisearcher\]'SELECT [^']*\bCreationDate\b[^']* FROM Win32_Process\b/u);
+		// Off by the zone offset, which a Windows runner on UTC cannot show.
+		assert.doesNotMatch(query, /ManagementDateTimeConverter/u);
+		return query.match(/\$c = if .*?\.ToFileTimeUtc\(\) \} else \{ 0 \}/u)?.[0];
+	});
+	assert.match(conversions[0] ?? "", /\.AddMinutes\(-\[int\]\$d\.Substring\(21\)\), 'Utc'\)/u);
+	assert.deepEqual(conversions, Array(3).fill(conversions[0]));
+	assert.match(queries[0], / WHERE ProcessId=100'/u);
+	for (const listing of queries.slice(1)) assert.match(listing, /-ne \$PID\b/u);
 });

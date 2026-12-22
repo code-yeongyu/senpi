@@ -1,5 +1,4 @@
-import { ChildProcess } from "node:child_process";
-import { channel } from "node:diagnostics_channel";
+import type { ChildProcess } from "node:child_process";
 import { readdir, readFile, rm, stat, watch, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
@@ -9,7 +8,7 @@ import { createHostDaemonPaths, ensureHost } from "../src/modes/rpc/host-ensure.
 import { handoffHost } from "../src/modes/rpc/host-handoff.ts";
 import { signalGeneration, stopHost } from "../src/modes/rpc/host-stop.ts";
 import { processStartTimeMs, readProcessStartTime, sameProcessStartMs } from "../src/utils/process-identity.ts";
-import { waitForFixtureExit } from "./helpers/fixture-ready.ts";
+import { expectSupervisorExit, observeSupervisor } from "./helpers/observed-supervisor.ts";
 import {
 	GENERATION_HOST_ARGS,
 	type GenerationScratch,
@@ -26,7 +25,6 @@ import { type FakeModelServer, startFakeModelServer } from "./helpers/rpc-fake-m
 import { writeRpcModelsJson } from "./helpers/rpc-hermetic.ts";
 import { processAlive, waitForPidGone } from "./helpers/spawned-host-reaper.ts";
 import { probeSandboxHost } from "./helpers/rpc-sandbox-host.ts";
-import { runBounded } from "./suite/regressions/8345-stall-report-support.ts";
 
 const scratches: GenerationScratch[] = [];
 const peers: JsonlPeer[] = [];
@@ -347,60 +345,25 @@ async function generation(
 		scratches.push(qa);
 		writeRpcModelsJson(qa.agentDir, modelOrigin ?? "http://127.0.0.1:1");
 	}
-	// senpi#8004: ensureHost unrefs the supervisor and returns only its PID.
-	// Observe this launch, not a later process that happens to have the same PID.
-	const children: ChildProcess[] = [];
-	const spawns = channel("child_process");
-	const observe = (message: unknown) => {
-		if (
-			typeof message === "object" &&
-			message !== null &&
-			"process" in message &&
-			message.process instanceof ChildProcess
-		)
-			children.push(message.process);
-	};
-	spawns.subscribe(observe);
-	try {
-		const ensured = await ensureHost({
-			socket: qa.socket,
-			agentDir: qa.agentDir,
-			// Long enough that only the drain under test can end this generation.
-			policy: { idleExitMs: 600_000 },
-			hostArgs: [...hostArgs],
-			env: generationEnv(qa),
-			_test: { readinessTimeoutMs: 60_000, launch: supervisorLaunch },
-		});
-		supervisors.set(ensured.pid, await readProcessStartTime(ensured.pid));
-		const supervisor = children.find((child) => child.pid === ensured.pid);
-		if (!supervisor) throw new Error("did not observe the predecessor supervisor spawn");
-		return { ...qa, supervisor };
-	} finally {
-		spawns.unsubscribe(observe);
-	}
+	const { started, supervisor } = await observeSupervisor(
+		() =>
+			ensureHost({
+				socket: qa.socket,
+				agentDir: qa.agentDir,
+				// Long enough that only the drain under test can end this generation.
+				policy: { idleExitMs: 600_000 },
+				hostArgs: [...hostArgs],
+				env: generationEnv(qa),
+				_test: { readinessTimeoutMs: 60_000, launch: supervisorLaunch },
+			}),
+		(ensured) => ensured.pid,
+	);
+	supervisors.set(started.pid, await readProcessStartTime(started.pid));
+	return { ...qa, supervisor };
 }
 
-async function expectPredecessorExit({ supervisor }: ObservedGeneration, signal: "SIGKILL" | null = null) {
-	const started = performance.now();
-	const output = () => `pid=${supervisor.pid} elapsed=${Math.round(performance.now() - started)}ms`;
-	try {
-		// Also handles an exit already delivered while the client checked the successor.
-		await waitForFixtureExit(supervisor, { timeoutMs: 45_000, output }, "predecessor supervisor");
-	} catch (cause) {
-		// Diagnostics only: no argv, environment or log contents. A failed probe cannot hide the timeout.
-		const states = await runBounded("ps", ["-eo", "pid,ppid,stat,etime"], 2_000).catch(() => "");
-		const related = states.split("\n").filter((line) => {
-			const [pid, parent] = line.trim().split(/\s+/).map(Number);
-			return pid === supervisor.pid || parent === supervisor.pid;
-		});
-		throw new Error(
-			`${output()} predecessor did not exit; PID PPID STAT ELAPSED\n${related.join("\n") || "unavailable"}`,
-			{ cause },
-		);
-	}
-	// The watchdog can prove its child gone before the exit event (#3054).
-	// An unexpected signal, however, is never a successful drain.
-	expect(supervisor.signalCode, output()).toBe(signal);
+function expectPredecessorExit({ supervisor }: ObservedGeneration, signal: "SIGKILL" | null = null): Promise<void> {
+	return expectSupervisorExit(supervisor, { timeoutMs: 45_000, signal });
 }
 
 async function handoff(

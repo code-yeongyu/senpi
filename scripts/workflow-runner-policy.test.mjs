@@ -93,6 +93,8 @@ const HOSTED_ALLOWED = {
 	"ci.yml#windows-combined": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
 	"shell-conformance.yml#conformance": "Windows: native PTY and Git Bash require a Windows runner; trusted x64 jobs follow SENPI_WINDOWS_RUNNER (senpi#9097)",
 	"ci.yml#windows-combined-build": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
+	"ci.yml#bundled-shell-windows@x64": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
+	"ci.yml#bundled-shell-windows@arm64": "Windows arm64: GitHub-hosted is the only arm64 Windows pool, and the job exists to execute the arm64 shell (senpi#9101)",
 	"ci.yml#socket-secret-native-windows": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
 	"ci.yml#python-kernel-windows": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
 	"ci.yml#webview-kernel@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
