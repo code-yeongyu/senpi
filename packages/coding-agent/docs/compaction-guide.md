@@ -153,7 +153,7 @@ Senpi does more than summarize at the limit. Each behaviour below is on by defau
 | Reserve scaling | `reserveScalingEnabled` | Room for long responses on large context windows | Up to 49152 tokens of the window held back instead of 16384 | You chose `reserveTokens` on purpose and want exactly that value |
 | Restoration | `restorationEnabled` | After a compaction the model knows which files and skills to open again | A hidden note of paths and names in the next prompt, capped by the `restoration*` limits | Nothing should be added to the prompt after a compaction |
 
-To make every summary cheaper without turning anything off, set `compaction.model` to a cheaper `"provider/modelId"`. The session model is used again whenever that model cannot serve.
+To make every summary cheaper without turning anything off, set `compaction.model` to a cheaper `"provider/modelId"`. The session model is used again whenever that model cannot serve. A session opened with its own fallback chain, such as a task child, uses it only if it is in that chain.
 
 ### Branch Summary Settings
 

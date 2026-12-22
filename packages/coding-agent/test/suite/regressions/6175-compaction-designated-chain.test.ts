@@ -12,7 +12,10 @@ describe("senpi#6175 compaction stays inside a designated session fallback profi
 		for (const harness of harnesses.splice(0)) await harness.cleanup();
 	});
 
-	async function spentSession(profile: Record<string, unknown> | undefined): Promise<{
+	async function openSession(
+		profile: Record<string, unknown> | undefined,
+		{ spent = true, compactionModel }: { spent?: boolean; compactionModel?: string } = {},
+	): Promise<{
 		harness: Harness;
 		requests: string[];
 		compact: () => Promise<void>;
@@ -20,7 +23,7 @@ describe("senpi#6175 compaction stays inside a designated session fallback profi
 		const harness = await createHarness({
 			models: [{ id: "primary", contextWindow: 1_000_000, maxTokens: 32_000 }],
 			tools: [],
-			settings: { compaction: { keepRecentTokens: 1 }, retry: { enabled: true } },
+			settings: { compaction: { keepRecentTokens: 1, model: compactionModel }, retry: { enabled: true } },
 			fallbackNow: () => 0,
 		});
 		harnesses.push(harness);
@@ -51,8 +54,12 @@ describe("senpi#6175 compaction stays inside a designated session fallback profi
 			],
 		});
 		if (profile !== undefined) harness.settingsManager.applyOverrides({ retry: profile });
-		harness.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: accountLimit })]);
-		await harness.session.prompt("hit the account limit");
+		harness.setResponses([
+			spent
+				? fauxAssistantMessage("", { stopReason: "error", errorMessage: accountLimit })
+				: fauxAssistantMessage("first answer"),
+		]);
+		await harness.session.prompt("first turn");
 
 		for (const text of ["large live context ".repeat(30_000), "continue"]) {
 			harness.sessionManager.appendMessage({ role: "user", content: [{ type: "text", text }], timestamp: 1 });
@@ -76,7 +83,7 @@ describe("senpi#6175 compaction stays inside a designated session fallback profi
 	}
 
 	it("fails typed instead of compacting on an outside model when the designated chain is empty", async () => {
-		const { harness, requests, compact } = await spentSession({
+		const { harness, requests, compact } = await openSession({
 			modelFallback: false,
 			fallbackChains: { "faux/primary": [] },
 		});
@@ -87,7 +94,7 @@ describe("senpi#6175 compaction stays inside a designated session fallback profi
 	});
 
 	it("compacts on the designated chain rung instead of an outside model", async () => {
-		const { harness, requests, compact } = await spentSession({
+		const { harness, requests, compact } = await openSession({
 			modelFallback: true,
 			fallbackChains: { "faux/primary": ["other/chain-rung"] },
 		});
@@ -100,8 +107,22 @@ describe("senpi#6175 compaction stays inside a designated session fallback profi
 		).toMatchObject({ summary: expect.stringContaining("a summary") });
 	});
 
+	it.each([
+		{
+			session: "a designated session ignores",
+			profile: { modelFallback: false, fallbackChains: { "faux/primary": [] } },
+			used: "faux/primary",
+		},
+		{ session: "an unpinned session uses", profile: undefined, used: "other/outside" },
+	])("$session a compaction.model outside its chain while its own account is healthy", async ({ profile, used }) => {
+		const { requests, compact } = await openSession(profile, { spent: false, compactionModel: "other/outside" });
+
+		await expect(compact()).resolves.toBeUndefined();
+		expect(requests[0]).toBe(used);
+	});
+
 	it("keeps an unpinned session's existing outside-model compaction", async () => {
-		const { requests, compact } = await spentSession(undefined);
+		const { requests, compact } = await openSession(undefined);
 
 		await expect(compact()).resolves.toBeUndefined();
 		expect(requests[0]).toBe("other/outside");
