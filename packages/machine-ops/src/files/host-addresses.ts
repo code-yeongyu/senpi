@@ -32,7 +32,8 @@ export function lookUpHosts(
 	if (hosts.length === 0) return Promise.resolve(answers);
 	return new Promise((resolve, reject) => {
 		const { SystemRoot } = process.env;
-		const child = spawn(process.execPath, ["-e", options.program ?? HOST_PROGRAM, ...hosts], {
+		// The names come from paths; after `--` one that starts with `-` is a name too, never an option of the runtime.
+		const child = spawn(process.execPath, ["-e", options.program ?? HOST_PROGRAM, "--", ...hosts], {
 			stdio: ["ignore", "pipe", "ignore"],
 			// One thread per name, or the fifth would wait for the first.
 			env: {

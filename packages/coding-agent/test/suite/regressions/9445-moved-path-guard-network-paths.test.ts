@@ -1,6 +1,7 @@
-import { mkdirSync, symlinkSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { hostname, networkInterfaces } from "node:os";
+import { hostname, networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { type HostAnswer, lookUpHosts } from "@code-yeongyu/senpi-machine-ops";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +18,8 @@ const ownAddress = Object.values(networkInterfaces())
 	.flatMap((entries) => entries ?? [])
 	.find((entry) => !entry.internal && entry.family === "IPv4")?.address;
 const NEVER = "setInterval(() => {}, 1000);";
+/** The installed Bun, which runs the lookup program in the released binary; empty when there is none. */
+const bun = spawnSync("bun", ["-p", "process.execPath"], { encoding: "utf8" }).stdout?.trim() ?? "";
 
 describe("the rule for Windows network paths (#9445)", () => {
 	const names: Record<string, HostAnswer> = {
@@ -192,6 +195,31 @@ describe("moved-path-guard while names are looked up (#9445)", () => {
 		expect(answers.get("localhost")).toHaveProperty("addresses");
 		expect(answers.get("no-such-host.invalid")).toHaveProperty("code");
 	});
+
+	it.each([["this runtime", process.execPath], ...(bun === "" ? [] : [["Bun", bun]])])(
+		"passes a name that reads like an option on as a name, under %s (#9463)",
+		async (_runtime, execPath) => {
+			const dir = mkdtempSync(join(tmpdir(), "senpi-host-name-"));
+			const own = process.execPath;
+			try {
+				Object.defineProperty(process, "execPath", { value: execPath, configurable: true, writable: true });
+				const marker = join(dir, "marker");
+				const names = [`--eval=require("node:fs").writeFileSync(${JSON.stringify(marker)}, "")`, "-p", "plain"];
+
+				const answers = await lookUpHosts(names, {
+					deadlineMs: 5000,
+					program:
+						"for (const host of process.argv.slice(1)) console.log(JSON.stringify([host, { addresses: [] }]));",
+				});
+
+				expect(existsSync(marker), "the name was run as a program").toBe(false);
+				expect([...answers.keys()]).toEqual(names);
+			} finally {
+				Object.defineProperty(process, "execPath", { value: own, configurable: true, writable: true });
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
 
 	describe.runIf(process.platform === "win32")("on Windows itself", () => {
 		it.each(["localhost", "127.0.0.1", hostname()])(
