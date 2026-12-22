@@ -70,6 +70,8 @@ const HOSTED_ALLOWED = {
 	"pty-prebuild-refresh.yml#build": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
 	"shell-prebuild.yml#build@windows-latest": "Windows shell build: hosted until SENPI_WINDOWS_RUNNER names another pool (senpi#3457)",
 	"shell-prebuild.yml#build@windows-11-arm": "Windows arm64 shell build: hosted arm image required",
+	"shell-e2e.yml#install-matrix@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
+	"shell-e2e.yml#install-matrix@windows-11-arm": "Windows arm64 installs: hosted arm image required",
 };
 
 // Key jobs that still break a rule, each with the pull request that removes the exception.

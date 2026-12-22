@@ -1,0 +1,126 @@
+name: Shell e2e
+
+# senpi#9101: installs senpi and upgrades the shell packages with npm, bun and pnpm on both Windows architectures. It runs
+# after a merge or by hand, never for a pull request (.github/AGENTS.md).
+on:
+  workflow_dispatch:
+    inputs:
+      windows_runner:
+        description: Windows runner override for x64 (empty uses SENPI_WINDOWS_RUNNER)
+        required: false
+        type: string
+        default: ''
+  push:
+    branches: [main]
+    paths:
+      - native/shell/pin.json
+      - scripts/stage-bundled-shell.mjs
+      - scripts/shell-install-matrix.mjs
+      - scripts/generate-senpi-shell-platform-lock.mjs
+      - .github/workflows/shell-e2e.yml
+
+concurrency:
+  group: shell-e2e-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  pack:
+    name: Pack senpi and fetch the shell packages
+    runs-on: instabox-large
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      published: ${{ steps.pin.outputs.published }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Read what the pin publishes
+        id: pin
+        run: echo "published=$(node scripts/shell-pin.mjs --print published)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Bun
+        if: steps.pin.outputs.published != 'null'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.5.0'
+
+      - name: Build and pack
+        if: steps.pin.outputs.published != 'null'
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          node scripts/shell-install-matrix.mjs --pack "$RUNNER_TEMP/packed"
+
+      - name: Upload the tarballs
+        if: steps.pin.outputs.published != 'null'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: shell-install-tarballs
+          path: |
+            ${{ runner.temp }}/packed/manifest.json
+            ${{ runner.temp }}/packed/**/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  install-matrix:
+    name: Install matrix (${{ matrix.runner }})
+    needs: pack
+    if: needs.pack.outputs.published != 'null'
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.runner == 'windows-latest' && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.5.0'
+
+      - name: Install pnpm
+        run: |
+          npm install --global --ignore-scripts pnpm@12.26.0
+          pnpm --version
+
+      - name: Download the tarballs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: shell-install-tarballs
+          path: packed
+
+      - name: Install and upgrade with npm, bun and pnpm
+        run: node scripts/shell-install-matrix.mjs --packed packed --logs shell-install-logs
+
+      - name: Upload the installer messages
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: shell-install-logs-${{ matrix.runner }}
+          path: shell-install-logs
+          retention-days: 30
