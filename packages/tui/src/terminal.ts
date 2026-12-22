@@ -514,7 +514,10 @@ export class ProcessTerminal implements Terminal {
 
 	private installExternalStdoutGuard(): void {
 		const handler = this.onExternalStdoutWrite;
-		if ((!handler && this.externalWriteObservers.size === 0) || this.originalStdoutWrite) {
+		if (
+			(!handler && this.externalWriteObservers.size === 0 && !this.backpressure.hasPrivateStream()) ||
+			this.originalStdoutWrite
+		) {
 			return;
 		}
 		this.originalStdoutWrite = process.stdout.write;
@@ -530,11 +533,13 @@ export class ProcessTerminal implements Terminal {
 			const encoding = typeof encodingOrCallback === "string" ? encodingOrCallback : undefined;
 			const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString(encoding);
 			if (/^\x1b]52;c;(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?\x07(?![\s\S])/.test(text)) {
-				return rawWrite(text, cb);
+				const accepted = this.backpressure.write(text, (chunk) => rawWrite(chunk));
+				cb?.(null);
+				return accepted;
 			}
 			if (!handler || this.forwardingExternalWrite) {
 				this.noteExternalWrite();
-				rawWrite(text);
+				this.backpressure.write(text, (chunk) => rawWrite(chunk));
 				cb?.(null);
 				return true;
 			}
@@ -543,7 +548,7 @@ export class ProcessTerminal implements Terminal {
 				handler(text);
 			} catch {
 				this.noteExternalWrite();
-				rawWrite(text);
+				this.backpressure.write(text, (chunk) => rawWrite(chunk));
 			} finally {
 				this.forwardingExternalWrite = false;
 			}

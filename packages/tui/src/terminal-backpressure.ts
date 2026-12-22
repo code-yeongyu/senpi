@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
 
@@ -5,13 +6,12 @@ export interface DrainableStream {
 	write(chunk: string): boolean;
 	once(event: "drain", listener: () => void): unknown;
 	off(event: "drain", listener: () => void): unknown;
+	emit(event: "error", error: Error): boolean;
 }
 
 interface BlockingHandle {
 	setBlocking?: (blocking: boolean) => void;
 }
-
-const DEAD_SOCKET_ERROR_CODES = new Set(["EIO", "EPIPE", "ENOTCONN", "EBADF"]);
 
 function getBlockingHandle(stream: object): BlockingHandle | undefined {
 	const handle = Reflect.get(stream, "_handle");
@@ -23,6 +23,69 @@ function getBlockingHandle(stream: object): BlockingHandle | undefined {
 
 function isRunningOnBun(): boolean {
 	return "Bun" in globalThis;
+}
+
+function resolveStdoutTtyPath(): string | undefined {
+	if (process.platform === "linux") {
+		try {
+			const target = fs.readlinkSync("/proc/self/fd/1");
+			if (!target.startsWith("/") || target.endsWith(" (deleted)")) return undefined;
+			return target;
+		} catch (error) {
+			if (!(error instanceof Error)) throw error;
+			return undefined;
+		}
+	}
+	if (process.platform === "darwin") {
+		try {
+			const output = execFileSync("/usr/bin/tty", [], {
+				stdio: [1, "pipe", "ignore"],
+				encoding: "utf8",
+				timeout: 1000,
+			}).trim();
+			return output.startsWith("/") ? output : undefined;
+		} catch (error) {
+			if (!(error instanceof Error)) throw error;
+			return undefined;
+		}
+	}
+	return undefined;
+}
+
+function openPrivateStdoutTtyFd(): number | undefined {
+	let fd1Stat: fs.Stats;
+	try {
+		fd1Stat = fs.fstatSync(1);
+	} catch (error) {
+		if (!(error instanceof Error)) throw error;
+		return undefined;
+	}
+	if (!fd1Stat.isCharacterDevice()) return undefined;
+
+	const ttyPath = resolveStdoutTtyPath();
+	if (!ttyPath) return undefined;
+
+	let fd: number;
+	try {
+		fd = fs.openSync(ttyPath, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
+	} catch (error) {
+		if (!(error instanceof Error)) throw error;
+		return undefined;
+	}
+	try {
+		const privStat = fs.fstatSync(fd);
+		if (!privStat.isCharacterDevice() || privStat.rdev !== fd1Stat.rdev) {
+			fs.closeSync(fd);
+			return undefined;
+		}
+		return fd;
+	} catch (error) {
+		try {
+			fs.closeSync(fd);
+		} catch {}
+		if (!(error instanceof Error)) throw error;
+		return undefined;
+	}
 }
 
 export class WriteBackpressureTracker {
@@ -46,18 +109,22 @@ export class WriteBackpressureTracker {
 
 		if (isRunningOnBun() && process.platform !== "win32") {
 			// Bun mutates O_NONBLOCK directly on inherited fd 1 (shared with the parent shell's
-			// open file description). Opening /dev/tty creates a private open file description so
-			// SIGKILL, Ctrl-Z, or backpressured exit can never leave the parent shell non-blocking.
+			// open file description). Reopen fd 1's exact terminal device (verified by st_rdev)
+			// into a private open file description so SIGKILL/Ctrl-Z/backpressured exit cannot
+			// mutate the parent shell and redirected stdout never writes to the wrong tty.
+			const fd = openPrivateStdoutTtyFd();
+			if (fd === undefined) return;
 			try {
-				const fd = fs.openSync("/dev/tty", fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
 				const socket = new net.Socket({ fd, writable: true, readable: false });
-				socket.on("error", (error: NodeJS.ErrnoException) => {
-					if (error.code && DEAD_SOCKET_ERROR_CODES.has(error.code)) return;
-					throw error;
+				socket.on("error", (error: Error) => {
+					this.defaultStream.emit("error", error);
 				});
 				this.privateSocket = socket;
 				this.activeStream = socket;
 			} catch (error) {
+				try {
+					fs.closeSync(fd);
+				} catch {}
 				if (!(error instanceof Error)) throw error;
 			}
 			return;
@@ -73,9 +140,14 @@ export class WriteBackpressureTracker {
 		}
 	}
 
-	write(data: string, fallbackWriter: (chunk: string) => boolean): void {
+	hasPrivateStream(): boolean {
+		return this.privateSocket !== undefined;
+	}
+
+	write(data: string, fallbackWriter: (chunk: string) => boolean): boolean {
 		const accepted = this.privateSocket ? this.privateSocket.write(data) : fallbackWriter(data);
 		if (accepted === false) this.recordWriteResult(false);
+		return accepted;
 	}
 
 	recordWriteResult(accepted: boolean): void {

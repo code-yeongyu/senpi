@@ -13064,10 +13064,6 @@
       "class": "per-copy-safe",
       "reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
     },
-    "packages/tui/src/terminal-backpressure.ts#DEAD_SOCKET_ERROR_CODES": {
-      "class": "constant",
-      "reason": "lookup collection filled at load; never written after load"
-    },
     "packages/tui/src/terminal.ts#DEAD_TERMINAL_ERRNOS": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
