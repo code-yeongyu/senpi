@@ -2015,7 +2015,7 @@ export class AgentSession {
 	// Retry state
 	private _retryAbortController: AbortController | undefined = undefined;
 	private _retryAttempt = 0;
-	/** Attempt time spent on the current same-model retry sequence and the model it ran on (senpi#9420). */
+	/** Attempt time spent on the current same-model retry sequence and the rung (model and thinking level) it ran on (senpi#9420). */
 	private _sameModelAttemptTimeMs = 0;
 	private _sameModelAttemptSelector: string | undefined = undefined;
 	private _sameModelAttemptStartedAt: number | undefined = undefined;
@@ -3065,13 +3065,13 @@ export class AgentSession {
 			this._failedResponse = undefined;
 			const previous = (await previousPrepareRequest?.(request, signal)) ?? undefined;
 			const model = previous?.model ?? this.agent.state.model;
-			this._noteModelRequestStarted(model);
+			const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
+			this._noteModelRequestStarted(model, thinkingLevel);
 			this._requestSelectedModel = selectedModelOf(
 				this._retryFallback.activeState?.originalSelector,
 				this._modelRegistry,
 				model,
 			);
-			const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
 			if (!isVirtualModel(model)) {
 				// A request after a routed one in the same run still names the routed model.
 				return request.model === model ? previous : { ...previous, model, thinkingLevel };
@@ -4825,17 +4825,25 @@ export class AgentSession {
 	}
 
 	/**
-	 * Opens the current same-model retry sequence on the first request for `model` and marks the
-	 * start of this attempt (senpi#9420). A retry of the same model keeps the accumulated attempt
-	 * time; a model switch or a completed exchange starts a fresh sequence.
+	 * Opens the current same-model retry sequence on the first request for this rung and marks the
+	 * start of this attempt (senpi#9420). A retry of the same rung keeps the accumulated attempt
+	 * time; another model or thinking level, or a completed exchange, starts a fresh sequence.
 	 */
-	private _noteModelRequestStarted(model: Model<Api>): void {
-		const selector = formatSelector(model);
+	private _noteModelRequestStarted(model: Model<Api>, thinkingLevel: ThinkingLevel): void {
+		const selector = formatSelector(model, thinkingLevel);
 		if (this._retryAttempt === 0 || selector !== this._sameModelAttemptSelector) {
-			this._sameModelAttemptTimeMs = 0;
+			this._resetSameModelAttemptTime();
 			this._sameModelAttemptSelector = selector;
 		}
 		this._sameModelAttemptStartedAt = this._fallbackNow();
+	}
+
+	/**
+	 * Gives the next failure a full same-model wait budget (senpi#9420). An attempt already in flight
+	 * keeps its start time, so a reset that lands after its request began still counts its duration.
+	 */
+	private _resetSameModelAttemptTime(): void {
+		this._sameModelAttemptTimeMs = 0;
 	}
 
 	/**
@@ -5441,6 +5449,7 @@ export class AgentSession {
 		this._probePhase = "idle";
 		this._hintDeadlineMs = undefined;
 		this._cumulativeHintedWaitMs = 0;
+		this._resetSameModelAttemptTime();
 	}
 
 	private _isCircuitProbeOnCurrentModel(): boolean {
@@ -15778,7 +15787,12 @@ export class AgentSession {
 				error: errorMessage,
 			});
 			try {
-				return await this._retryFallback.tryFallback(reason, { ...failure, errorCause: message.errorCause });
+				const switched = await this._retryFallback.tryFallback(reason, {
+					...failure,
+					errorCause: message.errorCause,
+				});
+				if (switched) this._resetSameModelAttemptTime();
+				return switched;
 			} catch (error) {
 				if (error instanceof ModelUsabilityBudgetError) {
 					this._resolveRetry();

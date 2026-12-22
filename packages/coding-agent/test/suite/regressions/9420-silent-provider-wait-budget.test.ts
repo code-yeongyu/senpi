@@ -152,4 +152,69 @@ describe("senpi#9420 silent provider wait before fallback", () => {
 		expect(calledModels(harness)).toEqual(["faux-1", "faux-1"]);
 		expect(harness.eventsOfType("retry_fallback_applied")).toEqual([]);
 	});
+
+	it("gives the next rung a fresh wait budget after a hop to another model", async () => {
+		const harness = await open({
+			models: [{ id: "faux-1" }, { id: "faux-2" }, { id: "faux-3" }],
+			settings: { retry: { enabled: true, fallbackChains: { [primary]: [fallback, "faux/faux-3"] } } },
+		});
+		harness.setResponses([
+			failsAfter(SLOW_FAILURE_MS, OVERLOADED),
+			failsAfter(SLOW_FAILURE_MS, OVERLOADED),
+			failsAfter(SLOW_FAILURE_MS, OVERLOADED),
+			fauxAssistantMessage("second rung answer"),
+		]);
+
+		await runTurn(harness);
+
+		expect(calledModels(harness)).toEqual(["faux-1", "faux-1", "faux-2", "faux-2"]);
+	});
+
+	it("gives the same model at another thinking level a fresh wait budget", async () => {
+		const rungs: string[] = [];
+		const harness = await open({
+			models: [{ id: "faux-1", reasoning: true }, { id: "faux-2" }],
+			settings: { retry: { enabled: true, fallbackChains: { [primary]: ["faux/faux-1:low", fallback] } } },
+		});
+		harness.session.setThinkingLevel("high");
+		const steps = [
+			failsAfter(SLOW_FAILURE_MS, OVERLOADED),
+			// A hard error parks only the failing level, so the walk may stay on this model.
+			failsAfter(0, "400 invalid_request_error: unsupported value"),
+			failsAfter(SLOW_FAILURE_MS, OVERLOADED),
+			() => fauxAssistantMessage("answer"),
+		];
+		harness.setResponses(
+			steps.map((step): FauxResponseFactory => (context, options, state, model) => {
+				rungs.push(`${model.id}:${harness.session.thinkingLevel}`);
+				return step(context, options, state, model);
+			}),
+		);
+
+		await runTurn(harness);
+
+		expect(rungs).toEqual(["faux-1:high", "faux-1:high", "faux-1:low", "faux-1:low"]);
+	});
+
+	it("gives a model the user picks again a fresh wait budget", async () => {
+		const harness = await open();
+		const pick = async (id: string) => {
+			const model = harness.getModel(id);
+			if (!model) throw new Error(`missing ${id}`);
+			await harness.session.setModel(model);
+		};
+		harness.setResponses([
+			async (context, options, state, model) => {
+				await pick("faux-2");
+				await pick("faux-1");
+				return failsAfter(SLOW_FAILURE_MS, OVERLOADED)(context, options, state, model);
+			},
+			failsAfter(SLOW_FAILURE_MS, OVERLOADED),
+			fauxAssistantMessage("picked model answer"),
+		]);
+
+		await runTurn(harness);
+
+		expect(calledModels(harness)).toEqual(["faux-1", "faux-1", "faux-1"]);
+	});
 });
