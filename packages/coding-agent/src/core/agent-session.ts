@@ -7664,8 +7664,13 @@ export class AgentSession {
 			}
 			titlePrompt = options?.sessionTitlePrompt === false ? undefined : (options?.sessionTitlePrompt ?? text);
 
-			// If streaming, queue via steer() or followUp() based on option
-			if (this.isStreaming) {
+			// Queue via steer() or followUp() based on option:
+			// - while a run is active;
+			// - when input was accepted during a run that ended since, while extension input handling or template expansion
+			//   was pending: starting a fresh prompt here would let it overtake the held continuation;
+			// - while auto-compaction owns the session, which it does without claiming the admission controller: a turn must
+			//   not start against a context that is still being compacted.
+			if (this.isStreaming || canQueueWhileStreaming || canQueueDuringAutoCompaction) {
 				if (!queueBehavior) {
 					throw new AgentBusyError(
 						"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
@@ -7682,32 +7687,12 @@ export class AgentSession {
 					await this._queueSteer(expandedText, currentImages, { ...options, inputId });
 				}
 				noteJoined();
-				emitPendingCommandInvocation();
-				await this._queuedInputDispositions.queued(inputId);
-				promptDisposition?.("queued");
-				preflightResult?.(true);
-				return;
-			}
-
-			// Input accepted while a run was active remains queued even if that run
-			// ends while extension input handling or template expansion is pending.
-			// Starting a fresh prompt here would let it overtake the held continuation.
-			if (canQueueWhileStreaming && !this.isStreaming) {
-				if (options?.thinkingLevel !== undefined) {
-					throw new Error("Cannot set thinkingLevel on a queued prompt; set it after the current turn completes.");
-				}
-				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
-				releaseStart(false);
-				if (queueBehavior === "followUp") {
-					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
-				} else {
-					await this._queueSteer(expandedText, currentImages, { ...options, inputId });
-				}
-				noteJoined();
-				// The run this input was meant for settled while it was being admitted and no continuation holds the queue:
-				// nothing else would ever drain it, so it starts its own turn (senpi#8002). A pending prompt start or
-				// active wake turn takes the queue itself when it runs, so the guard leaves it alone rather than racing it into a second run.
+				// The run or compaction this input was meant for can end while hooks run or its record is written. When nothing
+				// else holds the queue then, nobody would ever drain it, so it starts its own turn (senpi#8002, senpi#9466).
+				// A pending prompt start or active wake turn takes the queue itself when it runs, so the guard leaves it alone
+				// rather than racing it into a second run.
 				if (
+					!this.isCompacting &&
 					!this._sessionWorkBarrier.hasActiveWork &&
 					!this._promptStartPending &&
 					this._activeWakeTurnClaim === undefined &&
@@ -7721,62 +7706,6 @@ export class AgentSession {
 				promptDisposition?.("queued");
 				preflightResult?.(true);
 				return;
-			}
-
-			// Auto-compaction owns the session without claiming the admission controller,
-			// so a queueable submission reaches here with no branch above matching and
-			// would fall through neither queued nor started. Queue it instead of starting
-			// a turn against a context that is still being compacted.
-			if (canQueueDuringAutoCompaction && !this.isStreaming) {
-				if (options?.thinkingLevel !== undefined) {
-					throw new Error("Cannot set thinkingLevel on a queued prompt; set it after the current turn completes.");
-				}
-				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
-				releaseStart(false);
-				if (queueBehavior === "followUp") {
-					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
-				} else {
-					await this._queueSteer(expandedText, currentImages, { ...options, inputId });
-				}
-				noteJoined();
-				emitPendingCommandInvocation();
-				await this._queuedInputDispositions.queued(inputId);
-				promptDisposition?.("queued");
-				preflightResult?.(true);
-				return;
-			}
-
-			// The queue-while-streaming bypass above skipped the settled-work wait. If
-			// the run ended while input was being expanded, serialize with remaining
-			// session work before sending a fresh prompt, and re-queue if a scheduled
-			// continuation started a new run in the meantime.
-			if (
-				canQueueWhileStreaming &&
-				shouldWaitForSessionWork &&
-				(this.isCompacting || this._sessionWorkBarrier.hasActiveWork)
-			) {
-				await this._waitForSettledSessionWork();
-				throwIfCancelled();
-				if (this.isStreaming) {
-					if (options?.thinkingLevel !== undefined) {
-						throw new Error(
-							"Cannot set thinkingLevel on a queued prompt; set it after the current turn completes.",
-						);
-					}
-					// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
-					releaseStart(false);
-					if (queueBehavior === "followUp") {
-						await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
-					} else {
-						await this._queueSteer(expandedText, currentImages, { ...options, inputId });
-					}
-					noteJoined();
-					emitPendingCommandInvocation();
-					await this._queuedInputDispositions.queued(inputId);
-					promptDisposition?.("queued");
-					preflightResult?.(true);
-					return;
-				}
 			}
 
 			// A background extension prompt that arrived during a manual compaction
