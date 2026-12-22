@@ -91,8 +91,8 @@ jobs:
       - name: Install and require native PTY
         run: |
           $target = node -p 'process.platform + "-" + process.arch'
-          $source = @(Get-ChildItem crates/senpi-pty -Filter 'senpi_pty.*.node')
-          if ($source.Count -ne 1) { throw 'Expected one native PTY addon' }
+          $source = @(Get-ChildItem crates/senpi-pty -Filter "senpi_pty.$target*.node")
+          if ($source.Count -ne 1) { throw "Expected one native PTY addon for $target, found $($source.Count)" }
           $destination = "packages/pty/native/prebuilds/$target"
           New-Item -ItemType Directory -Force $destination | Out-Null
           Copy-Item $source[0].FullName "$destination/senpi_pty.$target.node" -Force
