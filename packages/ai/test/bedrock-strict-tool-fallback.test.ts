@@ -1,52 +1,15 @@
+import { BedrockRuntimeClient, BedrockRuntimeServiceException } from "@aws-sdk/client-bedrock-runtime";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-const bedrockMock = vi.hoisted(() => ({
-	inputs: [] as unknown[],
-	respond: undefined as ((attempt: number) => Promise<unknown>) | undefined,
-}));
-
-vi.mock("@aws-sdk/client-bedrock-runtime", () => {
-	class BedrockRuntimeServiceException extends Error {
-		constructor(options: { name: string; message: string }) {
-			super(options.message);
-			this.name = options.name;
-		}
-	}
-
-	class BedrockRuntimeClient {
-		send(command: { input: unknown }): Promise<unknown> {
-			bedrockMock.inputs.push(structuredClone(command.input));
-			return bedrockMock.respond!(bedrockMock.inputs.length);
-		}
-	}
-
-	class ConverseStreamCommand {
-		readonly input: unknown;
-
-		constructor(input: unknown) {
-			this.input = input;
-		}
-	}
-
-	return {
-		BedrockRuntimeClient,
-		BedrockRuntimeServiceException,
-		ConverseStreamCommand,
-		StopReason: { END_TURN: "end_turn" },
-		CachePointType: { DEFAULT: "default" },
-		CacheTTL: { ONE_HOUR: "ONE_HOUR" },
-		ConversationRole: { ASSISTANT: "assistant", USER: "user" },
-		ImageFormat: { JPEG: "jpeg", PNG: "png", GIF: "gif", WEBP: "webp" },
-		ToolResultStatus: { ERROR: "error", SUCCESS: "success" },
-	};
-});
-
-import { BedrockRuntimeServiceException } from "@aws-sdk/client-bedrock-runtime";
 import { stream as streamBedrock } from "../src/api/bedrock-converse-stream.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { Model, Tool } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
+
+const sent = {
+	inputs: [] as unknown[],
+	respond: (_attempt: number): Promise<unknown> => Promise.reject(new Error("no response configured")),
+};
 
 const model: Model<"bedrock-converse-stream"> = {
 	id: "us.anthropic.claude-opus-5-5",
@@ -101,21 +64,26 @@ function run(tools: Tool[], onPayload?: (payload: unknown) => unknown, sessionId
 }
 
 function strictFlags(): (boolean | undefined)[][] {
-	return (bedrockMock.inputs as CommandInput[]).map((input) =>
-		input.toolConfig.tools.map((tool) => tool.toolSpec.strict),
-	);
+	return (sent.inputs as CommandInput[]).map((input) => input.toolConfig.tools.map((tool) => tool.toolSpec.strict));
 }
 
 // Regression tests for https://github.com/earendil-works/pi/issues/11416.
 describe("Bedrock preferred strict tool fallback", () => {
 	beforeEach(() => {
-		bedrockMock.inputs = [];
+		sent.inputs = [];
+		vi.spyOn(BedrockRuntimeClient.prototype, "send").mockImplementation((command: { input: unknown }) => {
+			sent.inputs.push(structuredClone(command.input));
+			return sent.respond(sent.inputs.length);
+		});
 	});
 
-	afterEach(() => cleanupSessionResources());
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanupSessionResources();
+	});
 
 	it("retries a strict tool limit rejection with preferred tools non-strict and keeps required tools strict", async () => {
-		bedrockMock.respond = (attempt) =>
+		sent.respond = (attempt) =>
 			attempt === 1 ? Promise.reject(sdkError("ValidationException", unionLimitMessage)) : successResponse();
 		const onPayload = vi.fn((payload: unknown) => ({ ...(payload as object), requestMetadata: { team: "a" } }));
 
@@ -123,7 +91,7 @@ describe("Bedrock preferred strict tool fallback", () => {
 
 		expect(result.stopReason).toBe("stop");
 		expect(onPayload).toHaveBeenCalledTimes(2);
-		const [first, second] = bedrockMock.inputs as CommandInput[];
+		const [first, second] = sent.inputs as CommandInput[];
 		expect(first.toolConfig.tools[0].toolSpec).toMatchObject({
 			strict: true,
 			inputSchema: {
@@ -153,35 +121,35 @@ describe("Bedrock preferred strict tool fallback", () => {
 	});
 
 	it("does not retry without preferred strict tools", async () => {
-		bedrockMock.respond = () => Promise.reject(sdkError("ValidationException", unionLimitMessage));
+		sent.respond = () => Promise.reject(sdkError("ValidationException", unionLimitMessage));
 
 		const result = await run([tool("required", "require"), tool("ordinary")]);
 
 		expect(result.stopReason).toBe("error");
 		expect(result.errorMessage).toBe(`Validation error: ${unionLimitMessage}`);
-		expect(bedrockMock.inputs).toHaveLength(1);
+		expect(sent.inputs).toHaveLength(1);
 	});
 
 	it("does not retry other validation errors", async () => {
-		bedrockMock.respond = () => Promise.reject(sdkError("ValidationException", "messages: field required"));
+		sent.respond = () => Promise.reject(sdkError("ValidationException", "messages: field required"));
 
 		const result = await run([tool("preferred", "prefer")]);
 
 		expect(result.stopReason).toBe("error");
-		expect(bedrockMock.inputs).toHaveLength(1);
+		expect(sent.inputs).toHaveLength(1);
 	});
 
 	it("retries only once", async () => {
-		bedrockMock.respond = () => Promise.reject(sdkError("ValidationException", unionLimitMessage));
+		sent.respond = () => Promise.reject(sdkError("ValidationException", unionLimitMessage));
 
 		const result = await run([tool("preferred", "prefer")]);
 
 		expect(result.stopReason).toBe("error");
-		expect(bedrockMock.inputs).toHaveLength(2);
+		expect(sent.inputs).toHaveLength(2);
 	});
 
 	it("does not remember a rejection without a session", async () => {
-		bedrockMock.respond = (attempt) =>
+		sent.respond = (attempt) =>
 			attempt === 1 ? Promise.reject(sdkError("ValidationException", unionLimitMessage)) : successResponse();
 
 		await run([tool("preferred", "prefer")]);
@@ -192,7 +160,7 @@ describe("Bedrock preferred strict tool fallback", () => {
 
 	// Regression tests for https://github.com/earendil-works/pi/issues/11626.
 	it("sends preferred tools non-strict right away on later requests of a rejected session", async () => {
-		bedrockMock.respond = (attempt) =>
+		sent.respond = (attempt) =>
 			attempt === 1 ? Promise.reject(sdkError("ValidationException", unionLimitMessage)) : successResponse();
 		const tools = [tool("preferred", "prefer"), tool("required", "require")];
 
@@ -211,7 +179,7 @@ describe("Bedrock preferred strict tool fallback", () => {
 	});
 
 	it("tries strict sampling again after the session's resources are cleaned up", async () => {
-		bedrockMock.respond = (attempt) =>
+		sent.respond = (attempt) =>
 			attempt === 1 ? Promise.reject(sdkError("ValidationException", unionLimitMessage)) : successResponse();
 
 		await run([tool("preferred", "prefer")], undefined, "cleaned");
