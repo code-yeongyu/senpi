@@ -13,10 +13,13 @@ describe("next turn after a fallback on a circuit-open primary", () => {
 		vi.useRealTimers();
 	});
 
-	async function setup(settings: HarnessOptions["settings"]): Promise<Harness> {
+	async function setup(
+		settings: HarnessOptions["settings"],
+		models: HarnessOptions["models"] = [{ id: "faux-1" }, { id: "faux-2" }],
+	): Promise<Harness> {
 		vi.useFakeTimers();
 		const harness = await createHarness({
-			models: [{ id: "faux-1" }, { id: "faux-2" }],
+			models,
 			settings: { retry: { enabled: true, fallbackChains: { [primary]: [fallback] } }, ...settings },
 			fallbackNow: () => Date.now(),
 			fallbackWallNow: () => Date.now(),
@@ -68,6 +71,39 @@ describe("next turn after a fallback on a circuit-open primary", () => {
 		expect(harness.eventsOfType("retry_fallback_applied")).toHaveLength(1);
 		expect(harness.session.model && `${harness.session.model.provider}/${harness.session.model.id}`).toBe(primary);
 		expect(getAssistantTexts(harness).at(-1)).toBe("primary recovered");
+	});
+
+	it("keeps retrying the reverted primary when the only fallback refuses the switch", async () => {
+		const harness = await setup(undefined, [
+			{ id: "faux-1", contextWindow: 200_000 },
+			{ id: "faux-2", contextWindow: 5_120 },
+		]);
+		const requested: string[] = [];
+		let primaryFailures = Number.POSITIVE_INFINITY;
+		const responses: FauxResponseFactory = (_context, _options, _state, model) => {
+			requested.push(`${model.provider}/${model.id}`);
+			if (model.id !== "faux-1") return fauxAssistantMessage("fallback answer");
+			return primaryFailures-- > 0
+				? fauxAssistantMessage("", { stopReason: "error", errorMessage: transient })
+				: fauxAssistantMessage("primary answer");
+		};
+		harness.setResponses(Array.from({ length: 20 }, () => responses));
+
+		await promptAndSettle(harness, "turn 1");
+		harness.sessionManager.appendMessage({
+			role: "user",
+			content: [{ type: "text", text: "context ".repeat(3_000) }],
+			timestamp: Date.now(),
+		});
+		const afterTurn1 = requested.length;
+		const rejectedInTurn1 = harness.eventsOfType("model_change_rejected").length;
+		primaryFailures = 2;
+		await promptAndSettle(harness, "turn 2");
+
+		const rejectedInTurn2 = harness.eventsOfType("model_change_rejected").slice(rejectedInTurn1);
+		expect(rejectedInTurn2.map((event) => event.model.id)).toEqual(["faux-2"]);
+		expect(requested.slice(afterTurn1)).toEqual([primary, primary, primary]);
+		expect(getAssistantTexts(harness).at(-1)).toBe("primary answer");
 	});
 });
 
