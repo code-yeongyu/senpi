@@ -58,13 +58,11 @@ const HOSTED_ALLOWED = {
 	"ci.yml#python-kernel-windows": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
 	"ci.yml#webview-kernel@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
 	"read-summary-binary-parity.yml#parity@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
-	"session-worker-compile.yml#relocated-worker@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
 	"build-binaries.yml#smoke-test-binaries@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
 	"native-prebuilds.yml#build@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
 	// macOS legs: hosted by default; SENPI_MACOS_RUNNER=instabox-macos moves them once InstaBox has Mac capacity (senpi#3457).
 	"ci.yml#macos-combined": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
 	"read-summary-binary-parity.yml#parity@macos-latest": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
-	"session-worker-compile.yml#relocated-worker@macos-latest": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
 	"build-binaries.yml#smoke-test-binaries@macos-latest": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
 	"native-prebuilds.yml#build@macos-latest": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
 	"pty-prebuild-refresh.yml#build": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
