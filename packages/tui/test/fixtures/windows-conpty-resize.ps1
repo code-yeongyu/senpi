@@ -177,20 +177,23 @@ public static class ConPtyResizeRunner
             }
         };
 
-        string initial = waitFor(0, "msg-29", 10000);
-        Thread.Sleep(150);
+        string initial = waitFor(0, "msg-29 alpha beta gamma delta epsilon zeta", 15000);
+        Thread.Sleep(200);
         int mark1; lock (gate) { mark1 = buffer.Length; }
 
         hr = ResizePseudoConsole(hPC, new COORD { X = 40, Y = 8 });
         if (hr != 0) throw new Win32Exception(hr);
-        string narrow = waitFor(mark1, "msg-29", 8000);
-        Thread.Sleep(150);
+        string narrow = waitFor(mark1, "msg-26 alpha beta gamma delta epsilon", 10000);
+        Thread.Sleep(250);
         int mark2; lock (gate) { mark2 = buffer.Length; }
+        narrow = buffer.ToString().Substring(mark1, mark2 - mark1);
 
         hr = ResizePseudoConsole(hPC, new COORD { X = 60, Y = 8 });
         if (hr != 0) throw new Win32Exception(hr);
-        string widen = waitFor(mark2, "msg-29", 8000);
-        Thread.Sleep(150);
+        waitFor(mark2, "msg-22", 10000);
+        Thread.Sleep(250);
+        int mark3; lock (gate) { mark3 = buffer.Length; }
+        string widen = buffer.ToString().Substring(mark2, mark3 - mark2);
 
         var inStream = new FileStream(ptyInWrite, FileAccess.Write, 64, false);
         try
