@@ -294,6 +294,20 @@ faults["startup-prepare-lifecycle"] = [
 	['extIdentityStable = !extFresh || extSourceKind === "finalized-snapshot";', 'extIdentityStable = !extFresh;', "finalizedSnapshotAlwaysStable", "startMode"],
 ];
 
+faults["shell-prebuild-gate"] = [
+	['build[arch] = scan[arch] === "clean" && facts[arch] === "known" ?', 'build[arch] = scan[arch] !== "detected" ?', "uploadNeedsCleanScan", "finishBuild"],
+	["  update[arch] = outcome\n", '  update[arch] = outcome\n  if (outcome === "failed") build[arch] = "failed"\n', "scanAlwaysRuns", "updateSignatures"],
+	['bash !== "other" && installed', 'bash === "none" && installed', "wslLauncherIsNotGit", "checkMachine"],
+	['bash !== "other" && installed', "installed", "gitFreeLegHasNoGit", "runGitFree"],
+	['gitFree.arm64 !== "full") return', 'gitFree.arm64 === "pending") return', "acceptedIsScannedAndConformed", "accept"],
+];
+
+faults["shell-timeout"] = [
+	['  if (step !== "assigned") return', '  if (step !== "spawned") return\n  shellInJob = false', "noDescendantOutlivesDeadline", "deadlinePasses"],
+	['    shell = "dead"\n    result = "internalFailure"', '    result = "internalFailure"', "failedStartRanNothing", "assign"],
+	['  if (step !== "waiting" || shell !== "exited") return', '  if (step !== "waiting") return', "statusNeedsAnExit", "reportStatus"],
+];
+
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
 faults["longsession-memory-and-rpc-liveness"] = [
