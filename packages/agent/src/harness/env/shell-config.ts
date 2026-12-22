@@ -2,8 +2,10 @@ import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { ExecutionError, err, ok, type Result } from "../types.ts";
 import {
+	type BashShellConfig,
 	type BundledShellResult,
 	explicitWindowsShell,
+	getBashShellConfig,
 	gitBashCandidates,
 	noBashShellMessage,
 } from "./windows-bash.ts";
@@ -33,12 +35,6 @@ async function findBashOnPath(pathExists: typeof defaultPathExists, runCommand: 
 	return firstMatch && (await pathExists(firstMatch)) ? firstMatch : null;
 }
 
-interface ShellConfig {
-	shell: string;
-	args: string[];
-	commandTransport?: "argv" | "stdin";
-}
-
 /** Finds the bundled Windows shell. The package that depends on the shell packages supplies it with their pin. */
 export type BundledShellLocator = () => BundledShellResult;
 
@@ -57,21 +53,12 @@ export function getShellEnv(
 	};
 }
 
-function isLegacyWslBashPath(path: string): boolean {
-	const normalized = path.replace(/\//g, "\\").toLowerCase();
-	return /^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized);
-}
-
-function getBashShellConfig(shell: string): ShellConfig {
-	return isLegacyWslBashPath(shell) ? { shell, args: ["-s"], commandTransport: "stdin" } : { shell, args: ["-c"] };
-}
-
 export async function getShellConfig(
 	runCommand: RunCommand,
 	customShellPath?: string,
 	pathExists = defaultPathExists,
 	locateBundled = noBundledShell,
-): Promise<Result<ShellConfig, ExecutionError>> {
+): Promise<Result<BashShellConfig, ExecutionError>> {
 	if (customShellPath) {
 		if (await pathExists(customShellPath)) {
 			return ok(getBashShellConfig(customShellPath));

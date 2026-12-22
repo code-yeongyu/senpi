@@ -16,6 +16,21 @@ export function gitBashCandidates(env: NodeJS.ProcessEnv): string[] {
 	return paths;
 }
 
+export interface BashShellConfig {
+	shell: string;
+	args: string[];
+	commandTransport?: "argv" | "stdin";
+}
+
+function isLegacyWslBashPath(path: string): boolean {
+	const normalized = path.replace(/\//g, "\\").toLowerCase();
+	return /^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized);
+}
+
+export function getBashShellConfig(shell: string): BashShellConfig {
+	return isLegacyWslBashPath(shell) ? { shell, args: ["-s"], commandTransport: "stdin" } : { shell, args: ["-c"] };
+}
+
 type Host = "win32-x64" | "win32-arm64";
 export function bundledShellHost(platform: string, arch: string): Host | undefined {
 	if (platform !== "win32" || (arch !== "x64" && arch !== "arm64")) return undefined;
