@@ -1,3 +1,23 @@
+## 2026-12-22 - Claude 5.6 sampling, forced tool choice and retry rules (senpi#9393)
+
+### What changed
+
+- `packages/ai/src/utils/claude-sampling.ts`: Sonnet 5.6 rejects sampling parameters.
+- `packages/ai/src/utils/prompt-cache-ttl.ts`: Opus 5.6 and Sonnet 5.6 reject forced tool use.
+- `packages/ai/src/utils/retry.ts`: `schema_enforcement_failed` is retryable.
+
+### Why
+
+- Each of these requests returns 400 on 5.6, or can succeed on a new attempt.
+
+### Why an extension could not handle it
+
+- These helpers decide the request body and the retry class inside the provider layer.
+
+### Expected merge conflict zones
+
+- LOW: one predicate or pattern in each file.
+
 ## 2026-12-21 - Forced tool_choice stream-error diagnostic and refusal memory export (senpi#9386)
 
 ### What changed

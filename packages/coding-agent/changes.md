@@ -1,3 +1,22 @@
+## 2026-12-22 - Claude Agent SDK 0.3.355 (senpi#9393)
+
+### What changed
+
+- `packages/coding-agent/package.json`, `packages/coding-agent/install-lock/package-lock.json`: `@anthropic-ai/claude-agent-sdk` 0.3.337 to 0.3.355.
+- `packages/coding-agent/docs/settings.md`: document the new default chains.
+
+### Why
+
+- The bundled Claude Code must know `claude-opus-5-6` for the subscription lane.
+
+### Why an extension could not handle it
+
+- A package dependency.
+
+### Expected merge conflict zones
+
+- LOW: the SDK version line and generated locks.
+
 ## 2026-12-21 - Resolve shared append-only compaction chunks in builds (senpi#9268)
 
 ### What changed

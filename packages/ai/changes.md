@@ -1,3 +1,21 @@
+## 2026-12-22 - Generate Claude 5.6 rows with the 5.5 request contract (senpi#9393)
+
+### What changed
+
+- `packages/ai/scripts/generate-models.ts`: Opus 5.6 and Sonnet 5.6 rows get adaptive-only thinking, per-message effort, mid-conversation system messages and tool changes, server-side fallback models and (Bedrock Opus) inference-profile-only ids. GitHub Copilot Opus 5.6 gets the extended context window.
+
+### Why
+
+- The rows were listed without these flags, so senpi sent `thinking: disabled` and the API answered 400.
+
+### Why an extension could not handle it
+
+- The built-in catalog is generated before any extension loads.
+
+### Expected merge conflict zones
+
+- MEDIUM: the model-id predicates in `packages/ai/scripts/generate-models.ts`.
+
 ## 2026-12-21 - Export the legacy provider-id helpers as a leaf subpath (senpi#9150)
 
 ### What changed

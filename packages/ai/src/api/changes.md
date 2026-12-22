@@ -1,3 +1,24 @@
+## 2026-12-22 - Claude 5.6 thinking rule and recovery from refused strict tools (senpi#9393)
+
+### What changed
+
+- `packages/ai/src/api/anthropic-messages.ts`: Opus 5.6 and Sonnet 5.6 never receive `thinking: disabled`. A 400 that refuses strict tools is retried once with the `strict: "prefer"` tools sent non-strict, and the session stays non-strict. The `schema_enforcement_failed` stop reason becomes a retryable error.
+- `packages/ai/src/api/bedrock-converse-stream.ts`: the same thinking rule and strict-tool retry.
+- `packages/ai/src/api/constrained-sampling.ts`: add `prefersJsonSchemaStrictSampling`.
+- `packages/ai/src/api/strict-tool-rejections.ts`: new; classifies the refusal and remembers it per session.
+
+### Why
+
+- Claude 5.6 rejects strict schemas with keywords outside JSON Schema and can stop with `schema_enforcement_failed`; both ended the turn.
+
+### Why an extension could not handle it
+
+- Request building and stop-reason mapping run inside the provider adapters.
+
+### Expected merge conflict zones
+
+- MEDIUM: `convertTools`, `createRequest` and the retry loop in `packages/ai/src/api/anthropic-messages.ts`; the send loop in `packages/ai/src/api/bedrock-converse-stream.ts`.
+
 ## 2026-12-21 - Forced tool_choice post-content stream errors carry a typed diagnostic (senpi#9386)
 
 ### What changed

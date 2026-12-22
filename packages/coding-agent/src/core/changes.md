@@ -1,3 +1,22 @@
+## 2026-12-22 - Opus 5.6 in the default models and fallback chains (senpi#9393)
+
+### What changed
+
+- `packages/coding-agent/src/core/model-resolver.ts`: `anthropic`, `anthropic-subscription` and `radius` default to `claude-opus-5-6`.
+- `packages/coding-agent/src/core/retry-fallback/settings.ts`: Opus 5.6 falls back to Fable 5.2 medium, then Kimi K3.1 Pro max. Fable and GPT Astra chains try Opus 5.6 before Opus 5.5.
+
+### Why
+
+- 5.6 had no chain, so a usage limit ended the turn.
+
+### Why an extension could not handle it
+
+- Default model and default chain tables are core data read before extensions run.
+
+### Expected merge conflict zones
+
+- LOW: the two default tables.
+
 ## 2026-12-22 - The usage poll reads a macOS claude CLI account from its Keychain item (senpi#6361)
 
 ### What changed

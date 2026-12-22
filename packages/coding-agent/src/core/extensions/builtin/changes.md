@@ -1,3 +1,23 @@
+## 2026-12-22 - Slow-command reminder and recommended model for Opus 5.6 (senpi#9393)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/slow-command-reminder/index.ts`: new; on Opus 5.6, a command over 15 seconds adds Anthropic's reminder, at most once a minute.
+- `packages/coding-agent/src/core/extensions/builtin/index.ts`: register it.
+- `packages/coding-agent/src/core/extensions/builtin/recommended-models/index.ts`: recommend `claude-opus-5-6` at medium first.
+
+### Why
+
+- Anthropic measured a larger time saving from the reminder after the command than from the same text in the system prompt.
+
+### Why an extension could not handle it
+
+- It is a built-in extension.
+
+### Expected merge conflict zones
+
+- LOW: one registration line in `packages/coding-agent/src/core/extensions/builtin/index.ts`.
+
 ## 2026-12-21 - Add /redraw (senpi#9302)
 
 ### What changed

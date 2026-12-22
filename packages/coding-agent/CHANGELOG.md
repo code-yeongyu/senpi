@@ -1,14 +1,20 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.22-5] - 2026-12-22
 
 ### Breaking Changes
 
 ### Added
 
+- Claude Opus 5.6 has its own system prompt, slow-command reminder and fallback chain ([#9396](https://github.com/code-yeongyu/senpi/pull/9396))
+
 ### Changed
 
+- Claude Opus 5.6 is the default and first recommended Anthropic model ([#9396](https://github.com/code-yeongyu/senpi/pull/9396))
+
 ### Fixed
+
+- Windows bundled-shell prebuild notice verification now checks package-scoped `cargo tree` dependencies directly and runs on pull requests via `Shell notices` ([#9392](https://github.com/code-yeongyu/senpi/pull/9392))
 
 ### Removed
 
