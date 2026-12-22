@@ -220,6 +220,15 @@
       "description": "The bundled shell's timeout puts the suspended command in its job before resuming it, so no descendant outlives the deadline"
     },
     {
+      "id": "shell-conformance-case",
+      "spec": "specs/tla/shell-conformance-case.tla.ts",
+      "watch": [
+        "packages/coding-agent/test/shell-conformance/run-case.ts",
+        "packages/coding-agent/test/shell-conformance/case-processes.ts"
+      ],
+      "description": "A failed shell conformance case reports its first error and ends its whole process tree"
+    },
+    {
       "id": "tui-lifecycle",
       "spec": "specs/tla/tui-lifecycle.tla.ts",
       "watch": [

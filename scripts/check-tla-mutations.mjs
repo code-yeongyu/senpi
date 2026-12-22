@@ -325,6 +325,13 @@ faults["shell-timeout"] = [
 	['  if (step !== "waiting" || shell !== "exited") return', '  if (step !== "waiting") return', "statusNeedsAnExit", "reportStatus"],
 ];
 
+faults["shell-conformance-case"] = [
+	['  verdict = errors === 0 ? "passed" : first', '  verdict = errors === 0 ? "passed" : first === "case" && errors > 1 ? "directory" : first', "firstErrorIsReported", "report"],
+	['  if (left) fail("directory")', "", "firstErrorIsReported", "report"],
+	['    child = child === "running" ? "dead" : child\n', "", "failedCaseEndsItsTree", "report"],
+	['  phase = "ending"', '  phase = "removing"', "failedCaseEndsItsTree", "report"],
+];
+
 faults["shell-resolve"].push(
 	['if (bundled !== "absent" && starts === 0) starts++', 'if (bundled !== "absent") starts++', "startProbedOnce", "attempt"],
 	['  if (now === "error") {\n    reports++', '  if (now === "error") {\n    attempts++\n    reports++', "unavailableShellRunsNothing", "attempt"],
