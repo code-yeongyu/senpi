@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { isAbsolute, sep } from "node:path";
+import { isAbsolute, parse, resolve, sep } from "node:path";
 
 // oxlint-disable-next-line eslint/no-template-curly-in-string -- literal shell spellings of the home directory, not a template.
 const HOME_ANCHORS = ["~", "$HOME", "${HOME}", "%USERPROFILE%", "$env:USERPROFILE"] as const;
@@ -123,15 +123,20 @@ function segments(command: string): string[] {
 	return [...parts, current];
 }
 
-/** `word` below `cwd`, with every `..` kept: where one leads depends on the links before it (senpi#9448). */
-const below = (cwd: string, word: string): string => `${cwd}${sep}${word}`;
+/** `path` made absolute from `cwd`, with every `..` kept: where one leads depends on the links before it (senpi#9448). */
+export function absoluteAsWritten(cwd: string, path: string): string {
+	const { root } = parse(path);
+	// On Windows a root can lack its drive (`\\x`) or name only the drive (`C:x`); `cwd` supplies the rest.
+	const start = root === "" ? cwd : resolve(cwd, root);
+	return `${start.endsWith(sep) ? start : start + sep}${path.slice(root.length)}`;
+}
 
 /** The working directory a leading `cd`/`pushd` moves to, from `cwd`. */
 function cdTarget(segment: string, cwd: string): string | undefined {
 	const match = /^\s*(?:cd|pushd|Set-Location|sl)\s+("[^"]*"|'[^']*'|\S+)\s*$/.exec(segment);
 	if (!match?.[1]) return undefined;
 	const target = match[1].replace(/^["']|["']$/g, "");
-	return anchoredPath(target) ?? below(cwd, target);
+	return anchoredPath(target) ?? absoluteAsWritten(cwd, target);
 }
 
 /**
@@ -154,7 +159,8 @@ export function commandPaths(command: string, cwd: string): string[] {
 		for (const word of words(segment)) {
 			const anchored = anchoredPath(word);
 			if (anchored !== undefined) paths.add(anchored);
-			else if (word.includes("/") || word.includes("\\") || word.startsWith(".")) paths.add(below(current, word));
+			else if (word.includes("/") || word.includes("\\") || word.startsWith("."))
+				paths.add(absoluteAsWritten(current, word));
 		}
 	}
 	return [...paths];

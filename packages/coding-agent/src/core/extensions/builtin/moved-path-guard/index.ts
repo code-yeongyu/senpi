@@ -1,10 +1,9 @@
-import { isAbsolute, sep } from "node:path";
 import { MachineOpError } from "@code-yeongyu/senpi-machine-ops";
 import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import type { ExtensionAPI, ToolCallEventResult } from "../../types.ts";
 import { extractPatchedPaths } from "../gpt-apply-patch/text.ts";
 import { movedPathReason } from "./breadcrumb-trust.ts";
-import { commandPaths } from "./command-paths.ts";
+import { absoluteAsWritten, commandPaths } from "./command-paths.ts";
 import { logGuardEvent } from "./guard-log.ts";
 import { knownMove } from "./known-moves.ts";
 import { CALL_DEADLINE_MS, createMovedPathProbe } from "./resolve-async.ts";
@@ -39,7 +38,7 @@ function stringsOf(value: unknown): string[] {
 function targets(toolName: string, input: Record<string, unknown>, cwd: string): Target[] | undefined {
 	const toolClass = MOVED_PATH_TOOL_CLASSES[toolName];
 	const of = (paths: readonly string[], onlyIfMissing = false): Target[] =>
-		paths.map((path) => ({ path: isAbsolute(path) ? path : `${cwd}${sep}${path}`, onlyIfMissing }));
+		paths.map((path) => ({ path: absoluteAsWritten(cwd, path), onlyIfMissing }));
 	switch (toolClass?.kind) {
 		case "patch":
 			return of(extractPatchedPaths(stringsOf(input.input).join("\n")));

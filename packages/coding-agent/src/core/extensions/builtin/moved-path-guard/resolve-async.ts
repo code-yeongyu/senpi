@@ -165,7 +165,9 @@ export function createMovedPathProbe(
 		const { root } = parse(path);
 		let at = root;
 		for (const name of namesBelow(root, path)) {
-			at = name === ".." ? dirname((await shared({ op: "canonical", path: at })) as string) : join(at, name);
+			if (name !== "..") at = join(at, name);
+			// A network root has no answer here and keeps its text.
+			else at = dirname(((await shared({ op: "canonical", path: at })) as string | undefined) ?? at);
 		}
 		return at;
 	};
