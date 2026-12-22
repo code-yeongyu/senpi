@@ -4835,7 +4835,7 @@ export class AgentSession {
 			this._sameModelAttemptTimeMs = 0;
 			this._sameModelAttemptSelector = selector;
 		}
-		this._sameModelAttemptStartedAt = this._fallbackWallNow();
+		this._sameModelAttemptStartedAt = this._fallbackNow();
 	}
 
 	/**
@@ -4848,7 +4848,7 @@ export class AgentSession {
 		if (startedAt === undefined) return;
 		this._sameModelAttemptStartedAt = undefined;
 		if (message.stopReason !== "error") return;
-		this._sameModelAttemptTimeMs += Math.max(0, this._fallbackWallNow() - startedAt);
+		this._sameModelAttemptTimeMs += this._fallbackNow() - startedAt;
 	}
 
 	/**
