@@ -2116,7 +2116,9 @@ export class SettingsManager {
 	 */
 	getSameModelRetryBudgetMs(): number {
 		const configured = this.settings.retry?.maxSameModelWaitMs;
-		return typeof configured === "number" && configured >= 0 ? configured : DEFAULT_MAX_SAME_MODEL_WAIT_MS;
+		return typeof configured === "number" && Number.isFinite(configured) && configured >= 0
+			? configured
+			: DEFAULT_MAX_SAME_MODEL_WAIT_MS;
 	}
 
 	getRetrySettings(): {

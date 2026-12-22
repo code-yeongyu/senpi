@@ -264,4 +264,15 @@ describe("senpi#9420 silent provider wait before fallback", () => {
 		expect(calledModels(harness)).toEqual(["faux-1", "faux-1", "faux-1"]);
 		expect(harness.eventsOfType("agent_end").map((event) => event.willRetry)).toEqual([true, true, false]);
 	});
+
+	it("uses the default wait budget when the configured one is not finite", async () => {
+		// JSON has no Infinity, but a number past the double range parses to it.
+		const harness = await open({
+			fileSettings: true,
+			settingsContent: `{"retry":{"enabled":true,"maxSameModelWaitMs":1e999,"fallbackChains":{"${primary}":["${fallback}"]}}}`,
+		});
+		harness.setResponses(Array.from({ length: 8 }, () => silentPrimaryOnly));
+
+		expect(await runTurn(harness)).toBe(STREAM_START_MS);
+	});
 });
