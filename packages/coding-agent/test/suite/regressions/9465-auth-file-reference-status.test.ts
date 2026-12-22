@@ -194,6 +194,20 @@ describe("auth status of a key read through a config reference (senpi#9465)", ()
 		expect(await engine().status()).toMatchObject({ configReferenceReason: "missing" });
 	});
 
+	it.each(["models.json", "auth.json"] as const)(
+		"names an unset $env reference in %s in both answers",
+		async (location) => {
+			declareKey(location, { $env: "SENPI_TEST_9465_UNSET" });
+			expect((await authCheck()).result).toEqual({
+				status: "invalid",
+				provider: PROVIDER,
+				reason: "invalid_state",
+				configReferenceReason: "unset",
+			});
+			expect(await engine().status()).toMatchObject({ configReferenceReason: "unset" });
+		},
+	);
+
 	it("leaves a runtime key's status alone, which a turn uses instead of the refused file", async () => {
 		declareKey("models.json");
 		const { session, status } = engine();
