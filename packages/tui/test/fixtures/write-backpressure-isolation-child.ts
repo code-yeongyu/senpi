@@ -42,6 +42,7 @@ if (scenario === "two-pty" || scenario === "no-ctty") {
 		setImmediate(() => process.exit(0));
 	});
 } else if (scenario === "closed-terminal-detection") {
+	process.on("SIGHUP", () => {});
 	const terminal = new ProcessTerminal();
 	let detectedCode = "";
 	process.stdout.on("error", (error: NodeJS.ErrnoException) => {
