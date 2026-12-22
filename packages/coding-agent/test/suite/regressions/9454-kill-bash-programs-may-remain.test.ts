@@ -1,8 +1,12 @@
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import process from "node:process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { makeTempDir } from "../../../../../scripts/vitest-temp.ts";
 import { TerminalManager } from "../../../src/core/extensions/builtin/terminal/manager.ts";
 import type { TerminalToolContext } from "../../../src/core/extensions/builtin/terminal/tools/context.ts";
 import { createKillBashTool } from "../../../src/core/extensions/builtin/terminal/tools/kill-bash.ts";
@@ -135,6 +139,11 @@ let manager: TerminalManager;
 beforeEach(() => {
 	Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
 	vi.stubEnv("SENPI_PTY_FORCE_PIPE", "1");
+	// cscript.exe is only started by its full path.
+	const systemRoot = makeTempDir(join(tmpdir(), "senpi-9454-"));
+	mkdirSync(join(systemRoot, "System32"));
+	writeFileSync(join(systemRoot, "System32", "cscript.exe"), "");
+	vi.stubEnv("SystemRoot", systemRoot);
 	host = new FakeWindowsHost();
 	vi.spyOn(childProcess, "execFile").mockImplementation(host.execFile as unknown as typeof childProcess.execFile);
 	vi.spyOn(childProcess, "spawn").mockImplementation(host.spawn as unknown as typeof childProcess.spawn);

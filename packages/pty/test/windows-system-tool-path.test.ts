@@ -86,16 +86,17 @@ describe("Windows system programs of a tree kill", () => {
 		expect(programOfSyncListing()).toBe(powershell);
 	});
 
+	// senpi#9474: a bare cscript.exe could be a file of the project the session runs in, so PowerShell is asked instead.
 	it.each([
 		["the file does not exist", true],
 		["SystemRoot is unset", false],
-	])("start by bare name when %s", async (_name, set) => {
+	])("start by bare name, but never cscript.exe, when %s", async (_name, set) => {
 		vi.stubEnv("SYSTEMROOT", undefined);
 		vi.stubEnv("SystemRoot", set ? root : undefined);
 
 		expect(await programsOfOneStop()).toEqual([
-			{ step: "identity", file: "cscript.exe" },
-			{ step: "listing", file: "cscript.exe" },
+			{ step: "identity", file: "powershell.exe" },
+			{ step: "listing", file: "powershell.exe" },
 			{ step: "taskkill", file: "taskkill.exe" },
 		]);
 		expect(programOfSyncListing()).toBe("powershell.exe");

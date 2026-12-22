@@ -86,6 +86,8 @@ function outputOf(run, program, args, limitMs) {
 async function askWindows(run, condition, query, limitMs) {
 	let refusal;
 	try {
+		// Windows looks for a bare name in the current folder first, which can be an untrusted project.
+		if (windowsSystemTool("cscript.exe") === "cscript.exe") throw new Error("cscript.exe is not in System32");
 		const args = ["//NoLogo", "//E:JScript", processListScript(), ...condition];
 		const answer = await outputOf(run, "cscript.exe", args, SCRIPT_HOST_LIMIT_MS);
 		if (/^\d/u.test(answer)) return answer;
