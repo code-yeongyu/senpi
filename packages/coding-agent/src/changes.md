@@ -1,3 +1,22 @@
+## 2026-12-22 - Experimental sessions pass the bundled Windows shell locator (senpi#9395)
+
+### What changed
+
+- `packages/coding-agent/src/experimental/server.ts`, `packages/coding-agent/src/experimental/session-worker.ts`, `packages/coding-agent/src/experimental/micro/runtime.ts`: construct `NodeExecutionEnv` with `locateBundledWindowsShell`.
+- `packages/coding-agent/src/index.ts`: export `locateBundledWindowsShell`, `shellFailureLogFields`, `explicitWindowsShell` and `createSessionLogger` for the eval extension.
+
+### Why
+
+- The harness package does not depend on the shell packages, so its host supplies the locator.
+
+### Why an extension could not handle it
+
+- These are the construction sites of the execution environment.
+
+### Expected merge conflict zones
+
+- LOW: one import and one constructor call per file.
+
 ## 2026-12-21 - Bind runtime-snapshot prepare-child lifetime to parent launch (senpi#9254)
 
 ### What changed

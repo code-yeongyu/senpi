@@ -13,11 +13,11 @@ workflows/     Grouped by purpose:
                session-worker-compile.yml + read-summary-binary-parity.yml (native/runtime),
                publish-npm.yml + npm-dist-tag.yml + publish-model-catalog.yml +
                model-catalog-refresh.yml + opengateway-catalog-refresh.yml +
-               registry-packages-published.yml + releasability.yml (release/catalog),
+               registry-packages-published.yml (release/catalog),
                shell-prebuild.yml + shell-conformance.yml + shell-notices.yml +
                shell-pin-verify.yml + shell-e2e.yml (bundled Windows shell),
                changelog-gate.yml + verify-package-managers.yml + npm-audit.yml (gates),
-               review-evidence.yml + perf-trend.yml (review/measurement),
+               review-evidence.yml (review),
                issue-analysis.yml + issue-triage-labels.yml + remove-inprogress-on-close.yml +
                auto-revert.yml (issue and recovery automation)
 actions/       Local composite actions for the CI npm tree and system packages
@@ -34,10 +34,11 @@ upstream.json  Accepted upstream baseline recorded by merges (read by scripts)
 | npm publish path | `workflows/publish-npm.yml` (the ONLY publisher). `build-binaries.yml` dispatches its `publish-only` mode after building the release tag. Its shell mode publishes `@code-yeongyu/senpi-shell-win32-x64` and `-arm64`: dispatch on `main` with only `shell_run_id` set to a green `shell-prebuild.yml` run on `main`, first with `dry_run`. `shell-release` publishes; `shell-verify` waits for npm's scan, and re-running it alone resumes a pending version |
 | Bundled Windows shell pin | `workflows/shell-pin-verify.yml` (`pin-verify`: `scripts/shell-pin.mjs --check`, then npm's bytes against `published` in `native/shell/pin.json`; a promotion never merges while it is red or missing). It also runs when senpi's `package.json` or a lockfile changes, and checks the lock entries and the staged tree |
 | Bundled Windows shell installs | `workflows/shell-e2e.yml` (`scripts/shell-install-matrix.mjs`: npm, bun and pnpm install senpi and upgrade the shell beside a running one, x64 and arm64; push to `main` or dispatch, never a pull request; skipped while the pin publishes nothing) |
+| Bundled Windows shell end to end | `workflows/ci.yml`, job `bundled-shell-windows` (checks `Bundled shell (Windows x64)` and `Bundled shell (Windows arm64)`): runs `packages/coding-agent/test/suite/regressions/9094-bundled-shell-windows.test.ts` against the packages `npm ci` installs; `scripts/vitest-executed-count.mjs` fails the job unless all six cases ran. It runs in the full set and on a pull request that reaches the shell (`BUNDLED_SHELL_PATHS` in `scripts/ci-prompt-eq-scope.mjs`, or a shell package's entry in a lockfile), and `Check and test` then refuses a skipped or failed run. Add a new resolver or packaging file to that list |
 | Roll back or move an npm dist-tag | `workflows/npm-dist-tag.yml` (`scripts/npm-dist-tag.mjs`; `latest` needs confirm, reason, main, admin/maintain; writes use the `NPM_TOKEN` secret) |
 | Binary/native builds | `workflows/build-binaries.yml`, `workflows/native-prebuilds.yml`, `workflows/pty-prebuild-refresh.yml`, `workflows/session-worker-compile.yml`, `workflows/read-summary-binary-parity.yml` |
 | PR changelog gate | `workflows/changelog-gate.yml` (drives `scripts/check-pr-changelog.mjs`) |
-| macOS/Windows coverage | The CI event decides the set (`scripts/ci-platform-scope.mjs`): a pull request runs the light Linux checks; a push to `main`, a release call or a dispatch runs the full set with the macOS/Windows legs. The diff widens a pull request's set (`scripts/ci-prompt-eq-scope.mjs`): a change to a workflow or a `scripts/ci-*-scope.mjs` file runs the full set, a change under `packages/coding-agent` adds its shards and the workspace tests, and any path not proven irrelevant adds `Fused equivalence`. No label changes it. A newer push replaces a main run still queued (senpi#7910), so a red run covers every commit since the last green one. |
+| macOS/Windows coverage | The CI event decides the set (`scripts/ci-platform-scope.mjs`): a pull request runs the light Linux checks; a push to `main`, a release call or a dispatch runs the full set with the macOS/Windows legs. The diff widens a pull request's set (`scripts/ci-prompt-eq-scope.mjs`): a change to a workflow or a `scripts/ci-*-scope.mjs` file runs the full set, a change under `packages/coding-agent` adds its shards and the workspace tests, a change that reaches the bundled Windows shell adds its Windows proof on x64 and arm64, and any path not proven irrelevant adds `Fused equivalence`. No label changes it. A newer push replaces a main run still queued (senpi#7910), so a red run covers every commit since the last green one. |
 | Red `main` after a merge | `workflows/auto-revert.yml` (`scripts/auto-revert.mjs`): a failed `CI` push or dispatch run on `main` opens one revert PR of the culprit merge (the only PR merge since the last green run, else the newest), comments on the original PR and auto-merges the revert when its CI is green. It never reverts a revert and never opens a second revert for the same merge, and it closes an open revert PR once a fix-forward commit or a green main run supersedes it. |
 | Merge agent procedure | `agent/README.md`, `agent/merge-driver.md`, `agent/skills/merge-upstream/` |
 | Release audit agent | `agent/release-driver.md`, `agent/skills/release-publish/` |
@@ -47,7 +48,7 @@ upstream.json  Accepted upstream baseline recorded by merges (read by scripts)
 
 - GitHub Actions are pinned by full commit SHA (for example, `actions/checkout@3d3c42e5...`); never reference floating tags. Local `./.github/` actions and reusable workflows are the only unpinned `uses:`.
 - `scripts/workflow-runner-policy.test.mjs` enforces where each job runs:
-  - Trusted Linux compute runs on `instabox-*` runners; fork pull requests, issues and issue comments never reach a non-hosted runner.
+  - Trusted Linux compute runs on `instabox-*` runners, except the release path (`publish-npm.yml`, `build-binaries.yml`, `native-prebuilds.yml`), which is GitHub-hosted; fork pull requests, issues and issue comments never reach a non-hosted runner.
   - A job that holds a publishing, storage, model-auth or repository-push credential runs on a GitHub-hosted runner and does no install, build or test.
   - macOS and Windows jobs follow the `SENPI_MACOS_RUNNER` / `SENPI_WINDOWS_RUNNER` switch.
 - Every install passes `--ignore-scripts`: most jobs use `npm ci`, some use `bun install --frozen-lockfile`. The `Test (scripts)` job runs `test:scripts` under both npm and Bun.
@@ -79,7 +80,8 @@ request. A lane that wants more than PR CI runs it elsewhere:
   every shard passed; 1 a shard failed; 78 the run was refused before any box started (read its line).
   The same EQ command runs on any Linux machine of your own; the harness builds its own sandbox and fake model server
   (`.agents/skills/senpi-qa`).
-- **macOS and Windows legs:** do not dispatch them for a pull request. They run on the push to `main` after the merge,
+- **macOS and Windows legs:** do not dispatch them for a pull request. The bundled shell proof starts by itself when the
+  diff reaches the shell; the others run on the push to `main` after the merge,
   and `auto-revert.yml` reverts the culprit when that run is red. A platform-specific change is checked on a machine of
   that platform with the job's own commands.
 - **A rerun of a red hosted job:** rerun only the failed jobs of the PR's own run (`gh run rerun <id> --failed`), never a

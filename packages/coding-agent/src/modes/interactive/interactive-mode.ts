@@ -7678,7 +7678,11 @@ export class InteractiveMode {
 
 		const resumeCommand = formatResumeCommand(this.sessionManager);
 		if (resumeCommand) {
-			process.stdout.write(`${chalk.dim("To resume this session:")} ${resumeCommand}\n`);
+			try {
+				process.stdout.write(`${chalk.dim("To resume this session:")} ${resumeCommand}\n`);
+			} catch (error) {
+				if (!isDeadTerminalError(error)) throw error;
+			}
 		}
 
 		process.exit(0);
@@ -7827,6 +7831,7 @@ export class InteractiveMode {
 
 		const terminalErrorHandler = (error: Error) => {
 			if (isDeadTerminalError(error)) {
+				if (this.isShuttingDown) return;
 				this.emergencyTerminalExit({ origin: "dead-terminal stdio error", error });
 			}
 			throw error;

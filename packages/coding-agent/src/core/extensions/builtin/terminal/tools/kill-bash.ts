@@ -1,5 +1,6 @@
 import { type Static, Type } from "typebox";
 import { removeMonitorStateDir, terminalStateDir } from "../monitor-state-dir.ts";
+import type { TerminalRuntimeSession } from "../runtime-session.ts";
 import { TERMINAL_KILL_TOOL } from "../shared.ts";
 import { stopAllTerminalWork } from "../stop-all.ts";
 import {
@@ -17,6 +18,11 @@ const killBashSchema = Type.Object({
 
 export type KillBashInput = Static<typeof killBashSchema>;
 
+/** What the model needs to look for the programs itself; senpi does not know which ones they are (senpi#9454). */
+function programsMayRemainText(runtime: TerminalRuntimeSession, shell: "was ended" | "had already ended"): string {
+	return `Programs it started may still be running: its shell (process id ${runtime.session.pid}) ${shell}, but senpi could not look for the programs that shell started, or could not end them. The command was: ${runtime.requestedCommand}`;
+}
+
 export function createKillBashTool(ctx: TerminalToolContext) {
 	return {
 		name: TERMINAL_KILL_TOOL,
@@ -33,9 +39,12 @@ export function createKillBashTool(ctx: TerminalToolContext) {
 					await removeMonitorStateDir(terminalDir, monitorId);
 			};
 			if (input.all) {
-				const { killed, failed } = await stopAllTerminalWork(ctx);
+				const { killed, failed, programsMayRemain } = await stopAllTerminalWork(ctx);
 				const leftovers = failed.map((item) => `- ${item.id}: ${item.reason}`);
-				return textResult([`Killed ${killed} session(s).`, ...leftovers].join("\n"));
+				const doubts = programsMayRemain.map(
+					({ id, runtime }) => `- ${id}: ${programsMayRemainText(runtime, "was ended")}`,
+				);
+				return textResult([`Killed ${killed} session(s).`, ...leftovers, ...doubts].join("\n"));
 			}
 			if (!input.bash_id) return errorResult("Provide `bash_id` or set `all:true`.");
 			const sessionId = resolveTerminalId(ctx.manager, input.bash_id);
@@ -46,9 +55,11 @@ export function createKillBashTool(ctx: TerminalToolContext) {
 			}
 			const runtime = ctx.manager.get(sessionId);
 			if (!runtime) return errorResult(`No terminal session found with id: ${input.bash_id}`);
+			const shell = runtime.exited ? "had already ended" : "was ended";
 			await ctx.manager.stop(sessionId);
 			await dropStateDir(monitorId);
-			return textResult(`Killed ${input.bash_id}.`);
+			const killed = `Killed ${input.bash_id}.`;
+			return textResult(runtime.programsMayRemain ? `${killed} ${programsMayRemainText(runtime, shell)}` : killed);
 		},
 	};
 }

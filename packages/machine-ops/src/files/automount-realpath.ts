@@ -16,10 +16,12 @@ export interface AutomountRealpathOptions {
 	readonly onSpawn?: (child: ChildProcess) => void;
 }
 
-// The child's whole program: `canonicalizeByOpening` (policy/filesystem.ts), synchronous, answering one JSON line. It
-// runs on this process's own executable: `-e` works the same under node, bun, Electron (ELECTRON_RUN_AS_NODE) and a
-// compiled senpi binary (BUN_BE_BUN), and the path arrives as the only argument.
-const RESOLVER = `
+// The child's whole program, shared by the one-shot automount resolver below and the lookup helper (`lookup-helper.ts`):
+// `canonicalizeByOpening` (policy/filesystem.ts) and a few single lookups, all synchronous. With a path as its argument it
+// answers one JSON line and ends; without one it answers a line per request from stdin until stdin closes. It runs on
+// this process's own executable: `-e` works the same under node, bun, Electron (ELECTRON_RUN_AS_NODE) and a compiled
+// senpi binary (BUN_BE_BUN).
+export const LOOKUP_PROGRAM = `
 const fs = require("node:fs");
 const path = require("node:path");
 const missing = (error) => error && (error.code === "ENOENT" || error.code === "ENOTDIR");
@@ -46,18 +48,100 @@ function canonical(filePath, links) {
 		current = parent;
 	}
 }
-let answer;
-try {
-	answer = { path: canonical(process.argv[1], 0) };
-} catch (error) {
-	answer = { code: String((error && error.code) || "EIO") };
+const codeOf = (error) => String((error && error.code) || "EIO");
+const facts = (stats) => ({
+	file: stats.isFile(), directory: stats.isDirectory(), uid: stats.uid, mode: stats.mode,
+	size: stats.size, mtimeMs: stats.mtimeMs, ino: stats.ino, dev: stats.dev,
+});
+function read(file, maxBytes) {
+	const before = fs.lstatSync(file);
+	if (!before.isFile()) return { facts: facts(before) };
+	const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants;
+	const fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+	try {
+		const stats = fs.fstatSync(fd);
+		if (!stats.isFile() || stats.size > maxBytes) return { facts: facts(stats) };
+		const buffer = Buffer.alloc(stats.size);
+		return { facts: facts(stats), text: buffer.toString("utf8", 0, fs.readSync(fd, buffer, 0, stats.size, 0)) };
+	} finally {
+		fs.closeSync(fd);
+	}
 }
-process.stdout.write(JSON.stringify(answer));
+const say = (message) => fs.writeSync(1, JSON.stringify(message) + "\\n");
+const fold = (text) => (process.platform === "linux" ? text : text.normalize("NFC").toLowerCase());
+const within = (root, file) => {
+	const base = fold(root);
+	return fold(file) === base || fold(file).startsWith(base.endsWith(path.sep) ? base : base + path.sep);
+};
+// Touches the names on the way one by one and says which one is next, so the parent knows where a lookup hangs. Links are
+// read here and their target is compared first: the mount in request.dead that the path leads into is never touched.
+function firstDead(request) {
+	const split = (text) => text.split(process.platform === "win32" ? /[\\\\/]+/ : "/").filter((name) => name && name !== ".");
+	const follow = request.op !== "lstat" && request.op !== "read";
+	const rest = (file) => split(file.slice(path.parse(file).root.length));
+	let at = path.parse(request.path).root;
+	let todo = rest(request.path);
+	for (let links = 0; todo.length > 0; ) {
+		const name = todo.shift();
+		const next = path.join(at, name);
+		const dead = request.dead.find((root) => within(root, next));
+		if (dead !== undefined) return dead;
+		say({ at: next });
+		let target;
+		try {
+			if (fs.lstatSync(next).isSymbolicLink() && (follow || todo.length > 0)) target = fs.readlinkSync(next);
+		} catch {
+			return undefined; // The lookup itself reports it.
+		}
+		if (target === undefined) at = next;
+		else {
+			if (++links > 40) return undefined;
+			if (path.isAbsolute(target)) at = path.parse(target).root;
+			todo = [...(path.isAbsolute(target) ? rest(target) : split(target)), ...todo];
+		}
+	}
+	return undefined;
+}
+const lookups = {
+	canonical: (request) => canonical(request.path, 0),
+	realpath: (request) => fs.realpathSync.native(request.path),
+	access: (request) => (fs.accessSync(request.path), true),
+	stat: (request) => facts(fs.statSync(request.path)),
+	lstat: (request) => facts(fs.lstatSync(request.path)),
+	read: (request) => read(request.path, request.maxBytes),
+};
+if (process.argv[1] !== undefined) {
+	let answer;
+	try {
+		answer = { path: canonical(process.argv[1], 0) };
+	} catch (error) {
+		answer = { code: codeOf(error) };
+	}
+	process.stdout.write(JSON.stringify(answer));
+} else {
+	let pending = "";
+	process.stdin.setEncoding("utf8");
+	process.stdin.on("data", (chunk) => {
+		pending += chunk;
+		for (let end = pending.indexOf("\\n"); end >= 0; end = pending.indexOf("\\n")) {
+			const request = JSON.parse(pending.slice(0, end));
+			pending = pending.slice(end + 1);
+			let answer;
+			try {
+				const dead = firstDead(request);
+				answer = dead === undefined ? { value: lookups[request.op](request) } : { dead };
+			} catch (error) {
+				answer = { code: codeOf(error) };
+			}
+			say(answer);
+		}
+	});
+}
 `;
 
 const resolverCommand = (path: string): { command: string; args: readonly string[] } => ({
 	command: process.execPath,
-	args: ["-e", RESOLVER, path],
+	args: ["-e", LOOKUP_PROGRAM, path],
 });
 
 function parseAnswer(text: string): AutomountRealpath {

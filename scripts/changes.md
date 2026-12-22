@@ -1,3 +1,126 @@
+## 2026-12-22 - The Claude Code model check reads the current binary format (PR #9451)
+
+### What changed
+
+- `scripts/check-claude-code-model-support.mjs`: `--strict` finds ids stored without separators and dated ids in their Vertex spelling; `--sdk-currency` fails when a newer SDK has been out for more than 28 days, and at once on a security advisory for the pinned SDK or its Claude Code.
+
+### Why
+
+- The check called 5 known ids unknown, and requiring the pin to be npm's latest would have been red on 80 of 83 nights.
+
+### Why an extension could not handle it
+
+- Repository tooling, outside the runtime.
+
+### Expected merge conflict zones
+
+- LOW: `checkCatalog` and `checkSdkCurrency`.
+
+## 2026-12-22 - A pull request that reaches the bundled shell must pass its Windows proof (senpi#9101, senpi#9103, PR #9426)
+
+### What changed
+
+- `scripts/ci-prompt-eq-scope.mjs`: writes `bundled_shell`, true when the diff changes the shell's pin or packages, their entry in a lockfile, or the code that finds the shell.
+- `scripts/ci-platform-scope.mjs`: the fan-in accepts a skipped `bundled-shell-windows` only when `bundled_shell` is `false` and the run is not full.
+- `scripts/check-tla-mutations.mjs`: faults for the new model `specs/tla/shell-proof-gate.tla.ts`.
+
+### Why
+
+- Only Windows can run the shell, and a pull request ran no Windows job, so a broken shell showed up after the merge.
+
+### Why an extension could not handle it
+
+- It selects CI jobs.
+
+### Expected merge conflict zones
+
+- LOW: the selection output and the fan-in's exclusions.
+
+## 2026-12-22 - The conformance case model has registered faults (senpi#9394)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: faults of the new `shell-conformance-case` model.
+
+### Why
+
+- The runner of the bundled shell cases hid a case's first error and left its processes running; the model states both rules.
+
+### Why an extension could not handle it
+
+- It checks a repository specification.
+
+### Expected merge conflict zones
+
+- LOW: the fault table before the manifest is read.
+
+## 2026-12-22 - Installs and Windows archives carry the pinned bundled shell (senpi#9101)
+
+### What changed
+
+- `scripts/build-binaries.sh`: each Windows archive gets the bundled shell in `native/shell/win32-<arch>/` at the bytes `native/shell/pin.json` records, the extracted archive is checked against the pin, and the Windows host smoke runs `bash.exe` and `sh.exe`. Any other archive that holds a `native/shell` fails the build. While the pin publishes no shell, the archives ship without one.
+- `scripts/stage-bundled-shell.mjs`: stages the shell from npm or an installed package, and `--verify` compares a tree with the pin.
+- `scripts/generate-senpi-shell-platform-lock.mjs`: locks both shell packages on every platform; `--check` refuses another version or a stale entry.
+- `scripts/shell-install-matrix.mjs`: installs senpi with npm, bun and pnpm on Windows and measures an upgrade beside a running shell. `scripts/shell-pack.mjs --restamp` makes its next version.
+- `scripts/registry-packages.mjs`: `independentlyPublishedPackages` lets senpi depend on the two shell packages without adding them to the lockstep release.
+- `scripts/shell-pin.mjs` and `scripts/senpi-publish-pack-checks.mjs`: senpi's optional dependencies must be exactly the published shell version, or absent while nothing is published.
+- `scripts/check-tla-mutations.mjs`: faults of the new `shell-install` model.
+- `scripts/vitest-executed-count.mjs`: exits 1 unless one test file of a vitest JSON report has exactly the expected number of results, all of them passed.
+
+### Why
+
+- A Windows install or archive must carry the exact shell that passed the conformance run, or none.
+- The bundled Windows shell regression skips itself off Windows, and vitest exits 0 for a fully skipped file, so a green step would not show that the shell ran.
+
+### Why an extension could not handle it
+
+- This is packaging and release tooling.
+
+### Expected merge conflict zones
+
+- LOW: the native helper copy, the extraction loop and the end of the host smoke in `scripts/build-binaries.sh`.
+
+## 2026-12-22 - One script decides whether a bundled shell conformance leg is complete (senpi#9394)
+
+### What changed
+
+- `scripts/shell-conformance-summary.mjs`: new; fails on a missing, repeated, short, empty, failed or wrong-leg `CONFORMANCE` line, and refuses a git-free leg without an artifact.
+- `scripts/shell-workflows.test.mjs`: covers the signature update, the preflight, the summary call, action pins and Windows runners on pull requests.
+
+### Why
+
+- The check lived as an inline pattern in the workflow, where nothing could test it.
+
+### Why an extension could not handle it
+
+- CI verdict scripts run outside the product.
+
+### Expected merge conflict zones
+
+- LOW: fork-only scripts.
+
+## 2026-12-22 - Pack, admit and verify the bundled Windows shell packages (senpi#9103)
+
+### What changed
+
+- `scripts/shell-pack.mjs`: pack both arches of one prebuild run; refuse another commit, overlay, size, digest or a missing arch.
+- `scripts/shell-release-guard.mjs`: refuse a shell dispatch that is not on `main`, sets another input, names a run that did not test today's candidate, or repeats a version an earlier run published, also while npm still answers 404 for it.
+- `scripts/shell-availability.mjs`: wait for both arches with one deadline; pending (exit 75) is distinct from a registry error or other bytes (exit 1).
+- `scripts/shell-artifact-verify.mjs`: download the published packages, compare them with the pin and require npm's provenance.
+- `scripts/shell-pin.mjs`: same commands, rewritten as a readable module the three scripts above import.
+
+### Why
+
+- A release with one arch, untested bytes or a promotion before verification must be unreachable (`specs/tla/shell-pin-chain.tla.ts`).
+
+### Why an extension could not handle it
+
+- These are repository release scripts, not runtime behavior.
+
+### Expected merge conflict zones
+
+- LOW: all four scripts are fork-only.
+
 ## 2026-12-22 - Find the Claude Agent SDK lock entry when npm hoists it (senpi#9393)
 
 ### What changed

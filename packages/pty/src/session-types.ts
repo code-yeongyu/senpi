@@ -79,6 +79,8 @@ export interface TerminalSessionHandle {
 	/** After the settle, whether processes the command started are still in its process group (pipe fallback only). */
 	readonly leftoverAlive?: () => boolean;
 	readonly waitLeftoverGone?: (graceMs: number) => Promise<boolean>;
+	/** False when the last kill could not account for the programs the command started (pipe fallback on Windows only). */
+	readonly programsEnded?: () => Promise<boolean>;
 }
 
 export type CreateNativeTerminalSession = (
