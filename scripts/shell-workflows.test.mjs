@@ -28,6 +28,13 @@ function verifyBuild(text) {
 	const scan = steps.findIndex(step => step.run?.includes("MpCmdRun.exe"));
 	const upload = steps.findIndex(step => step.uses?.startsWith("actions/upload-artifact@"));
 	assert.ok(scan > cargo && upload > scan, "Defender must scan before upload");
+	assert.match(
+		steps[scan].run,
+		/try \{ Update-MpSignature -ErrorAction Stop \} catch \{ \$update = .*\}\n[\s\S]*MpCmdRun\.exe/,
+		"a failed signature update must not stop the scan",
+	);
+	assert.match(steps[scan].run, /\$code -ne 0 -or -not \(\$output -match 'found no threats'\)/, "only a finished clean scan passes");
+	assert.match(steps[scan].run, /AMEngineVersion[\s\S]*AntivirusSignatureVersion[\s\S]*AntivirusSignatureAge[\s\S]*throw "Defender engine or signature unknown/);
 	const noticesStep = steps.find(step => step.name === "Generate and verify notices");
 	assert.ok(noticesStep, "notices verification step must exist");
 	assert.match(noticesStep.run, /cargo tree --locked -p omp-shell --edges normal,build --target \$env:TARGET --format "\{p\}" --prefix none/);
@@ -59,12 +66,50 @@ function verifyConformanceGate(text) {
 	assert.equal(gate.permissions.contents, "read");
 }
 
+function verifyShellWorkflow(text) {
+	const { on, jobs } = parse(text);
+	for (const [id, job] of Object.entries(jobs)) {
+		if ("pull_request" in on) assert.doesNotMatch(JSON.stringify([job["runs-on"], job.strategy]), /windows|macos/i, `${id}: no Windows or macOS runner on a pull request`);
+		for (const { uses } of job.steps ?? []) if (uses) assert.match(uses, /@[0-9a-f]{40}$/, `${id}: actions are pinned by commit`);
+	}
+}
+
+function verifyConformanceSteps(text) {
+	const { steps } = parse(text).jobs.conformance;
+	const inputs = steps.findIndex(step => step.run?.includes("shell-conformance-summary.mjs --check-inputs"));
+	const suite = steps.findIndex(step => step.run?.includes("conformance.test.ts"));
+	assert.ok(inputs >= 0 && suite > inputs, "inputs are checked before the suite");
+	const { run } = steps[suite];
+	assert.ok(run.indexOf("shell-conformance-summary.mjs --log $log") > run.indexOf("conformance.test.ts"), "each leg must run the summary script");
+	assert.match(run, /if \(\$match -ne \$launcher\) \{ throw/, "only the WSL launcher may answer where.exe bash");
+	for (const step of steps) assert.equal(step["continue-on-error"], undefined);
+}
+
+test("shell workflows pin actions and keep Windows runners off pull requests", () => {
+	for (const text of [source, conformanceWorkflowSource, noticesWorkflowSource]) verifyShellWorkflow(text);
+	const job = { "runs-on": "windows-latest", steps: [] };
+	assert.throws(() => verifyShellWorkflow(stringify({ on: { pull_request: {} }, jobs: { job } })), /no Windows or macOS runner/);
+	job.steps = [{ uses: "actions/checkout@v7" }];
+	assert.throws(() => verifyShellWorkflow(stringify({ on: { push: {} }, jobs: { job } })), /pinned by commit/);
+});
+
+test("each conformance leg checks its inputs and ends with the summary script", () => {
+	verifyConformanceSteps(conformanceWorkflowSource);
+	const without = conformanceWorkflowSource.replace(/^.*shell-conformance-summary\.mjs --log.*\n/m, "");
+	assert.throws(() => verifyConformanceSteps(without), /each leg must run the summary script/);
+});
+
+test("rejects a signature update that can stop the scan", () => {
+	const bare = source.replace(/try \{ Update-MpSignature -ErrorAction Stop \} catch .*/, "Update-MpSignature");
+	assert.throws(() => verifyBuild(bare), /must not stop the scan/);
+});
+
 test("prebuild only runs manually or on relevant pushes to main", () => {
 	const { on } = parse(source);
 	assert.deepEqual(Object.keys(on).sort(), ["push", "workflow_dispatch"]);
 	assert.deepEqual(on.push, {
 		branches: ["main"],
-		paths: ["native/shell/**", "scripts/shell-pin.mjs", "scripts/shell-notices-check.mjs",
+		paths: ["native/shell/**", "scripts/shell-pin.mjs", "scripts/shell-notices-check.mjs", "scripts/shell-conformance-summary.mjs",
 			".github/workflows/shell-prebuild.yml", ".github/workflows/shell-conformance.yml",
 			"packages/coding-agent/test/shell-conformance/**"],
 	});
