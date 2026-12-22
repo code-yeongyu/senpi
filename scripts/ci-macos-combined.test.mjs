@@ -79,10 +79,10 @@ test("shared setup preserves the toolchain pins and installs and builds once", (
 
 test("all original commands and execution guards remain with WebView last", () => {
 	assert.deepEqual(suites.map((step) => step.id),
-		["process", "rpc", "terminal_pty", "terminal_extension", "agent_dir_guard", "inspector", "webview", "webview_launch"]);
+		["process", "rpc", "terminal_pty", "terminal_extension", "agent_dir_guard", "tui_backpressure_macos", "inspector", "webview", "webview_launch"]);
 	// Keep the macOS suite budgets from #3939 until #7192; the Linux/Windows caps can change independently.
 	// webview_launch: the senpi#4174 launch file alone, after the other WebView files (senpi#7984).
-	const macosSuiteCaps = { process: 12, rpc: 15, terminal_pty: 15, terminal_extension: 15, agent_dir_guard: 5, inspector: 20, webview: 12, webview_launch: 5 };
+	const macosSuiteCaps = { process: 12, rpc: 15, terminal_pty: 15, terminal_extension: 15, agent_dir_guard: 5, tui_backpressure_macos: 5, inspector: 20, webview: 12, webview_launch: 5 };
 	for (const steps of Object.values(originals)) {
 		for (const step of steps.filter((candidate) =>
 			/run-tests\.mjs|npm run test/.test(candidate.run ?? ""))) {
@@ -161,6 +161,7 @@ const WINDOWS_PARTS = {
 		] },
 		"tui-mouse-windows": { suites: [
 			{ id: "tui_main_screen_mouse", cap: 2, dir: "packages/tui", run: "node ../../scripts/run-tests.mjs node --test --import tsx --import ./test/setup-multiplexer-env.mjs test/tui-main-screen-mouse.test.ts" },
+			{ id: "tui_windows_resize_conpty", cap: 2, dir: "packages/tui", run: "node ../../scripts/run-tests.mjs node --test --import tsx --import ./test/setup-multiplexer-env.mjs test/windows-resize-pty.test.ts" },
 			{ id: "tui_ask_user_mouse", cap: 2, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/suite/ask-user-widget-mouse.test.ts" },
 		] },
 		"claude-executable-windows": { suites: [
