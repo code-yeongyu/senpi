@@ -294,6 +294,12 @@ faults["startup-prepare-lifecycle"] = [
 	['extIdentityStable = !extFresh || extSourceKind === "finalized-snapshot";', 'extIdentityStable = !extFresh;', "finalizedSnapshotAlwaysStable", "startMode"],
 ];
 
+faults["shell-resolve"].push(
+	['if (bundled !== "absent" && starts === 0) starts++', 'if (bundled !== "absent") starts++', "startProbedOnce", "attempt"],
+	['  if (now === "error") {\n    reports++', '  if (now === "error") {\n    attempts++\n    reports++', "unavailableShellRunsNothing", "attempt"],
+	['    finished = "yes"\n    return', "    return", "unavailableShellReportedOnce", "attempt"],
+);
+
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
 faults["longsession-memory-and-rpc-liveness"] = [
