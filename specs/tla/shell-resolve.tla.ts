@@ -3,6 +3,9 @@
 // kernel = packages/senpi-codemode/src/extension/kernel-path-env.ts resolveKernelBash,
 // config = packages/coding-agent/src/core/resolve-config-command.ts executeCommandOnce.
 // next() adds the bundled shell. Each setup step chooses a group of machine facts; resolve runs both.
+// "corrupt" is a bundled shell that is present but unusable: a wrong size, a missing file or a start the operating
+// system refused. An unknown SENPI_WINDOWS_SHELL value is an explicit choice nobody can serve, so it answers as mode
+// "bundled" with an unusable shell does.
 type Caller = "tool" | "harness" | "kernel" | "config"
 type Platform = "win32" | "posix"
 type PathState = "unset" | "ok" | "missing"
@@ -22,6 +25,10 @@ let bundled = "absent"
 let mode = "auto"
 let was = "pending"
 let now = "pending"
+let starts = 0
+let attempts = 0
+let reports = 0
+let finished = "no"
 
 // What each caller does when it has no shell: the tool and the harness report an error, the kernel names
 // nothing, a config command runs through the platform shell.
@@ -32,8 +39,10 @@ function nothing() {
 }
 
 // The explicit path a caller honours: the kernel reads shellPath or else the override as one configured path,
-// the harness reads only shellPath, a config command reads only the override.
+// the harness reads only shellPath, a config command reads only the override. The kernel and a config command read
+// theirs only on Windows: elsewhere the kernel names nothing and the command runs through the platform shell.
 function explicit() {
+  if (platform === "posix" && (caller === "kernel" || caller === "config")) return "unset"
   if (caller === "kernel") return custom !== "unset" ? custom : override
   if (caller === "harness") return custom
   if (caller === "config") return override
@@ -72,6 +81,14 @@ function next() {
   return installed(caller !== "config")
 }
 
+// A caller asks the one shared locator only when nothing before the bundled shell answers. The locator starts a
+// present artifact to see whether the system allows it, once per process, and keeps the answer.
+function locate() {
+  if (explicit() !== "unset" || platform === "posix") return
+  if (mode === "auto" && (caller === "config" || installed(false) !== nothing())) return
+  if (bundled !== "absent" && starts === 0) starts++
+}
+
 // Choose independent facts separately so the checker need not try the entire Cartesian product
 // at every state. The initial values are valid choices, so any setup can resolve immediately.
 export function setup(who: Caller, p: Platform, m: Mode) {
@@ -94,7 +111,22 @@ export function resolve() {
   if (phase !== 1) return
   was = legacy()
   now = next()
+  locate()
   phase = 2
+}
+
+// A config command resolves its shell again on each of its three tries. Without a usable answer it reports the
+// failure and stops: it neither tries again nor runs through another shell.
+export function attempt(succeeds: Flag) {
+  if (phase !== 2 || caller !== "config" || finished === "yes") return
+  locate()
+  if (now === "error") {
+    reports++
+    finished = "yes"
+    return
+  }
+  attempts++
+  if (succeeds === "yes" || attempts === 3) finished = "yes"
 }
 
 const done = () => phase === 2
@@ -113,3 +145,9 @@ export const explicitPathKeepsItsMeaning = () => !done() || explicit() === "unse
 export const explicitModeIsHonest = () => !done() || mode !== "bundled" || explicit() !== "unset" || platform !== "win32" || now === (bundled === "ok" ? "bundled" : "error")
 // In auto mode the tool and the harness report an error only when the machine has no shell at all.
 export const errorOnlyWithoutAnyShell = () => !done() || mode !== "auto" || explicit() !== "unset" || now !== "error" || (platform === "win32" && gitBash === "no" && pathBash === "none" && bundled !== "ok")
+// The bundled shell is started as a probe at most once per process, however often a shell is resolved.
+export const startProbedOnce = () => starts <= 1
+// A config command whose explicit shell is unavailable starts nothing.
+export const unavailableShellRunsNothing = () => now !== "error" || attempts === 0
+// That failure is reported exactly once.
+export const unavailableShellReportedOnce = () => reports <= 1 && (finished === "no" || now !== "error" || reports === 1)
