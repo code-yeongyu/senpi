@@ -1,16 +1,142 @@
 #!/usr/bin/env node
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
-const root=fileURLToPath(new URL('..', import.meta.url)); const pinPath=join(root,'native/shell/pin.json');
-const pin=JSON.parse(readFileSync(pinPath,'utf8')); const hex=/^[0-9a-f]{40}$/; const ver=/^\d+\.\d+\.\d+$/; const arches=['win32-x64','win32-arm64']; const files=['bash.exe','sh.exe','tools/timeout.exe'];
-function fail(message){console.error(message);process.exitCode=1;throw new Error(message)}
-function overlayDigest(){const dir=join(root,pin.overlay.dir); const rows=[]; function walk(d){for(const n of readdirSync(d).sort()){const p=join(d,n); if(statSync(p).isDirectory())walk(p); else rows.push(`${relative(root,p).replaceAll('\\','/')}\t${createHash('sha256').update(readFileSync(p)).digest('hex')}\n`)}} walk(dir); return createHash('sha256').update(rows.join('')).digest('hex')}
-function check(){if(!pin.upstream?.repo)fail('upstream.repo missing'); for(const [name,v] of [['candidate',pin.candidate],['published',pin.published]]) if(v){if(typeof v!=='object'||!hex.test(v.commit))fail(`${name}.commit invalid`); if(!ver.test(v.version??''))fail(`${name}.version invalid`)} if(pin.overlay.sha256!==overlayDigest())fail('overlay.sha256 mismatch'); if(!pin.candidate&&!pin.published)fail('candidate or published required'); if(pin.published){if(!pin.published.artifacts||Object.keys(pin.published.artifacts).sort().join(',')!==arches.slice().sort().join(','))fail('published.artifacts arches invalid'); for(const a of arches){const f=pin.published.artifacts[a]?.files;if(!f||Object.keys(f).sort().join(',')!==files.join(','))fail(`published.artifacts.${a}.files invalid`); for(const file of files){const meta=f[file]; if(!meta||typeof meta!=='object'||!/^[0-9a-f]{64}$/.test(meta.sha256??'')||!Number.isInteger(meta.size)||meta.size<0)fail(`published.artifacts.${a}.files.${file} metadata invalid`)}}} if(pin.candidate&&pin.published&&compare(pin.candidate.version,pin.published.version)<=0)fail('candidate.version must exceed published.version'); const generated=join(root,'packages/coding-agent/src/utils/bundled-shell-pin.generated.ts'); const expected=`export const BUNDLED_SHELL_PIN = ${JSON.stringify(pin.published??null)};\n`; if(readFileSync(generated,'utf8')!==expected)fail('generated constant differs from published');}
-function compare(a,b){const x=a.split('.').map(Number),y=b.split('.').map(Number); return x[0]-y[0]||x[1]-y[1]||x[2]-y[2]}
-function print(field){let v=pin; for(const p of field.split('.'))v=v?.[p]; if(v===undefined)fail(`unknown field ${field}`); console.log(typeof v==='string'?v:JSON.stringify(v))}
-function writeManifest(dir,target){if(!arches.includes(target))fail('invalid target'); const out={name:'senpi-bash',target,upstream:{repo:pin.upstream.repo,commit:buildTarget()},overlaySha256:pin.overlay.sha256,files:{}}; for(const f of files){const p=join(dir,f);if(!existsSync(p))fail(`missing ${f}`);out.files[f]={sha256:createHash('sha256').update(readFileSync(p)).digest('hex'),size:statSync(p).size}} writeFileSync(join(dir,'manifest.json'),JSON.stringify(out,null,2)+'\n')}
-function buildTarget(){return pin.candidate?.commit??pin.published?.commit}
-const args=process.argv.slice(2); try {if(args[0]==='--check')check(); else if(args[0]==='--print')print(args[1]); else if(args[0]==='--build-target')console.log(buildTarget()); else if(args[0]==='--assert-checkout'){const got=execFileSync('git',['-C',args[1],'rev-parse','HEAD'],{encoding:'utf8'}).trim();if(got!==buildTarget())fail(`checkout ${got} does not match ${buildTarget()}`)} else if(args[0]==='--write-manifest')writeManifest(args[args.indexOf('--dir')+1],args[args.indexOf('--target')+1]); else if(args[0]==='--write-constant'){writeFileSync(join(root,'packages/coding-agent/src/utils/bundled-shell-pin.generated.ts'),`export const BUNDLED_SHELL_PIN = ${JSON.stringify(pin.published??null)};\n`)} else fail('usage')} catch {if(process.exitCode===undefined)process.exitCode=1}
+
+// The pin of the bundled Windows shell (native/shell/pin.json): `candidate` is what shell-prebuild.yml builds,
+// `published` is what senpi ships. Imports node built-ins only, because the Windows build runs it before any install.
+
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const GENERATED_CONSTANT = join(root, "packages/coding-agent/src/utils/bundled-shell-pin.generated.ts");
+const COMMIT = /^[0-9a-f]{40}$/;
+const SHA256 = /^[0-9a-f]{64}$/;
+const VERSION = /^\d+\.\d+\.\d+$/;
+
+export const SHELL_TARGETS = ["win32-x64", "win32-arm64"];
+export const SHELL_EXECUTABLES = ["bash.exe", "sh.exe", "tools/timeout.exe"];
+
+export const shellPackageName = (target) => `@code-yeongyu/senpi-shell-${target}`;
+export const readShellPin = () => JSON.parse(readFileSync(join(root, "native/shell/pin.json"), "utf8"));
+export const shellBuildTarget = (pin) => pin.candidate?.commit ?? pin.published?.commit;
+
+/** True when `moduleUrl` is the script node was started with, also through a symlinked directory. */
+export const isMainScript = (moduleUrl) => Boolean(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(moduleUrl);
+
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+export const describeFile = (path) => ({ sha256: sha256(readFileSync(path)), size: statSync(path).size });
+
+const sameNames = (record, names) => Object.keys(record ?? {}).sort().join() === [...names].sort().join();
+const constantSource = (pin) => `export const BUNDLED_SHELL_PIN = ${JSON.stringify(pin.published ?? null)};\n`;
+
+function filesBelow(dir) {
+	return readdirSync(dir).sort().flatMap((name) => {
+		const path = join(dir, name);
+		return statSync(path).isDirectory() ? filesBelow(path) : [path];
+	});
+}
+
+function overlayDigest(pin) {
+	const rows = filesBelow(join(root, pin.overlay.dir)).map(
+		(path) => `${relative(root, path).replaceAll("\\", "/")}\t${describeFile(path).sha256}\n`,
+	);
+	return sha256(rows.join(""));
+}
+
+function compareVersions(left, right) {
+	const a = left.split(".").map(Number);
+	const b = right.split(".").map(Number);
+	return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+}
+
+function checkArtifacts(artifacts) {
+	if (!sameNames(artifacts, SHELL_TARGETS)) throw new Error("published.artifacts arches invalid");
+	for (const target of SHELL_TARGETS) {
+		const files = artifacts[target]?.files;
+		if (!sameNames(files, SHELL_EXECUTABLES)) throw new Error(`published.artifacts.${target}.files invalid`);
+		for (const file of SHELL_EXECUTABLES) {
+			const meta = files[file];
+			if (!SHA256.test(meta?.sha256 ?? "") || !Number.isInteger(meta.size) || meta.size < 0) {
+				throw new Error(`published.artifacts.${target}.files.${file} metadata invalid`);
+			}
+		}
+	}
+}
+
+function checkPin(pin) {
+	if (!pin.upstream?.repo) throw new Error("upstream.repo missing");
+	for (const name of ["candidate", "published"]) {
+		const record = pin[name];
+		if (!record) continue;
+		if (!COMMIT.test(record.commit)) throw new Error(`${name}.commit invalid`);
+		if (!VERSION.test(record.version ?? "")) throw new Error(`${name}.version invalid`);
+	}
+	if (pin.overlay.sha256 !== overlayDigest(pin)) throw new Error("overlay.sha256 mismatch");
+	if (!pin.candidate && !pin.published) throw new Error("candidate or published required");
+	if (pin.published) checkArtifacts(pin.published.artifacts);
+	if (pin.candidate && pin.published && compareVersions(pin.candidate.version, pin.published.version) <= 0) {
+		throw new Error("candidate.version must exceed published.version");
+	}
+	if (readFileSync(GENERATED_CONSTANT, "utf8") !== constantSource(pin)) {
+		throw new Error("generated constant differs from published");
+	}
+}
+
+function printField(pin, field) {
+	const value = field.split(".").reduce((record, key) => record?.[key], pin);
+	if (value === undefined) throw new Error(`unknown field ${field}`);
+	console.log(typeof value === "string" ? value : JSON.stringify(value));
+}
+
+function assertCheckout(pin, dir) {
+	const head = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+	const wanted = shellBuildTarget(pin);
+	if (head !== wanted) throw new Error(`checkout ${head} does not match ${wanted}`);
+}
+
+function writeManifest(pin, dir, target) {
+	if (!SHELL_TARGETS.includes(target)) throw new Error("invalid target");
+	const missing = SHELL_EXECUTABLES.find((file) => !existsSync(join(dir, file)));
+	if (missing) throw new Error(`missing ${missing}`);
+	const manifest = {
+		name: "senpi-bash",
+		target,
+		upstream: { repo: pin.upstream.repo, commit: shellBuildTarget(pin) },
+		overlaySha256: pin.overlay.sha256,
+		files: Object.fromEntries(SHELL_EXECUTABLES.map((file) => [file, describeFile(join(dir, file))])),
+	};
+	writeFileSync(join(dir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+}
+
+function main(argv) {
+	const [command, operand] = argv;
+	const valueOf = (flag) => argv[argv.indexOf(flag) + 1];
+	const pin = readShellPin();
+	switch (command) {
+		case "--check":
+			return checkPin(pin);
+		case "--print":
+			return printField(pin, operand);
+		case "--build-target":
+			return console.log(shellBuildTarget(pin));
+		case "--assert-checkout":
+			return assertCheckout(pin, operand);
+		case "--write-manifest":
+			return writeManifest(pin, valueOf("--dir"), valueOf("--target"));
+		case "--write-constant":
+			return writeFileSync(GENERATED_CONSTANT, constantSource(pin));
+		default:
+			throw new Error("usage");
+	}
+}
+
+if (isMainScript(import.meta.url)) {
+	try {
+		main(process.argv.slice(2));
+	} catch (error) {
+		console.error(error.message);
+		process.exitCode = 1;
+	}
+}
