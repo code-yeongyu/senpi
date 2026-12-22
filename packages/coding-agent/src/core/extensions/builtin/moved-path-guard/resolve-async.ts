@@ -120,9 +120,15 @@ export async function answer(step: ResolverStep, platform: PathPlatform, ask: Lo
 const stepKey = (step: ResolverStep): string =>
 	step.op === "json" ? `json\0${step.file}` : step.op === "home" ? "home" : `${step.op}\0${step.path}`;
 
-const SEPARATORS = process.platform === "win32" ? /[\\/]+/ : /\/+/;
-/** A `..` after a name; before one there is no link it could leave. */
-const GOES_UP = process.platform === "win32" ? /[^\\/][\\/]+\.\.(?:[\\/]|$)/ : /[^/]\/+\.\.(?:\/|$)/;
+/** The names in `path` below `root`. */
+const namesBelow = (root: string, path: string): string[] =>
+	path
+		.slice(root.length)
+		.split(process.platform === "win32" ? /[\\/]/ : "/")
+		.filter((name) => name !== "" && name !== ".");
+
+/** Whether a `..` comes after a name; before one there is no link it could leave. */
+const goesUp = (path: string): boolean => namesBelow(parse(path).root, path).indexOf("..") > 0;
 
 /** The check of one tool call's paths. */
 export interface MovedPathProbe {
@@ -154,26 +160,26 @@ export function createMovedPathProbe(
 		answers.set(key, asked);
 		return asked;
 	};
-	const whereMoved = async (path: string): Promise<MovedPath | undefined> => {
-		const walk = movedPathWalk(path, platform);
-		let step = walk.next();
-		while (!step.done) step = walk.next(await shared(step.value));
-		return step.value;
-	};
 	/** `path` as the kernel takes it: a `..` leaves the folder the names before it lead to, links followed (senpi#9448). */
 	const followed = async (path: string): Promise<string> => {
 		const { root } = parse(path);
 		let at = root;
-		for (const name of path.slice(root.length).split(SEPARATORS)) {
-			if (name === "..") at = dirname((await shared({ op: "canonical", path: at })) as string);
-			else if (name !== "" && name !== ".") at = join(at, name);
+		for (const name of namesBelow(root, path)) {
+			at = name === ".." ? dirname((await shared({ op: "canonical", path: at })) as string) : join(at, name);
 		}
 		return at;
 	};
 	return {
-		// Programs that tidy a path first see the folded text, the kernel sees the other: neither may have moved.
-		resolve: async (path) =>
-			(await whereMoved(resolve(path))) ?? (GOES_UP.test(path) ? await whereMoved(await followed(path)) : undefined),
+		resolve: async (path) => {
+			// Programs that tidy a path first see the folded text, the kernel sees the other: neither may have moved.
+			for (const reading of goesUp(path) ? [resolve, followed] : [resolve]) {
+				const walk = movedPathWalk(await reading(path), platform);
+				let step = walk.next();
+				while (!step.done) step = walk.next(await shared(step.value));
+				if (step.value) return step.value;
+			}
+			return undefined;
+		},
 		exists: (path) => pathExists(path, ask).catch(() => false),
 		waitsFor,
 		close,
