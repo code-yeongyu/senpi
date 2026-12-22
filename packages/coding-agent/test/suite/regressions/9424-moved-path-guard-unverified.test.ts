@@ -15,7 +15,7 @@ function firstCall(scenario: "moved" | "never-moved" | "unrelated", slowReads: n
 	const child = spawnSync(process.execPath, ["--import", "tsx", fixture, scenario, String(slowReads)], {
 		encoding: "utf8",
 		env: { ...process.env, SENPI_CODING_AGENT_DIR: agentDir },
-		timeout: 60_000,
+		timeout: 20_000,
 	});
 	expect(child.status, child.stderr).toBe(0);
 	return JSON.parse(child.stdout) as { blocked: boolean; reason: string; opens: number; newWorktree: string };
@@ -27,20 +27,20 @@ describe("moved-path-guard refuses what it could not verify (#9424)", () => {
 
 		expect(result.blocked).toBe(true);
 		expect(result.reason).toContain(join(result.newWorktree, "a.txt"));
-	}, 90_000);
+	});
 
 	it("refuses with the reason when the breadcrumb read stays slow", () => {
 		const result = firstCall("moved", 100);
 
 		expect(result.blocked).toBe(true);
 		expect(result.reason).toContain("Could not check");
-	}, 90_000);
+	});
 
 	it("allows an old data folder that was never moved after one slow read", () => {
 		expect(firstCall("never-moved", 1).blocked).toBe(false);
-	}, 90_000);
+	});
 
 	it("neither refuses nor checks again a path outside the old data folders", () => {
 		expect(firstCall("unrelated", 100)).toMatchObject({ blocked: false, opens: 1 });
-	}, 90_000);
+	});
 });
