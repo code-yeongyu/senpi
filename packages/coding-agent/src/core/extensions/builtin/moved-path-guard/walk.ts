@@ -1,6 +1,5 @@
 import { homedir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
-import type { MovedBreadcrumb } from "./breadcrumb.ts";
 import {
 	breadcrumbFile,
 	type FolderReply,
@@ -27,8 +26,9 @@ export type ResolverStep =
 	| { readonly op: "home" };
 
 /**
- * The answer to a step whose I/O failed or timed out. A path whose own canonicalization fails is walked by its
- * spelling instead, so a moved prefix is still recognized through its breadcrumb and an unrelated path still is not.
+ * The synchronous resolver's answer to a step whose I/O failed: it only looks for where a session's files live now, so
+ * "unknown" may mean "not moved" there. The guard's check does not use it for a failure; there the step throws and the
+ * call is refused (senpi#9424). Both use it for a path that is not on this machine.
  */
 export function failedReply(_step: ResolverStep): unknown {
 	return undefined;
@@ -67,9 +67,7 @@ function calledSpelling(
 	return isLegacyRoot(called, homes, platform) ? called : undefined;
 }
 
-type OnReused = (oldRoot: string, breadcrumb: MovedBreadcrumb, prefix: readonly string[]) => void;
-
-function* movedOnce(path: string, platform: PathPlatform, onReused?: OnReused): Walk<MovedPath | undefined> {
+function* movedOnce(path: string, platform: PathPlatform): Walk<MovedPath | undefined> {
 	const canonical = ((yield { op: "canonical", path }) as string | undefined) ?? resolve(path);
 	const stop = dirname(homedir());
 	for (let dir = dirname(canonical); ; dir = dirname(dir)) {
@@ -109,7 +107,6 @@ function* movedOnce(path: string, platform: PathPlatform, onReused?: OnReused): 
 				if (typeof answer === "boolean") rememberReused(key, answer);
 				reused = typeof answer === "boolean" ? answer : (rememberedReused(key) ?? false);
 			}
-			if (reused) onReused?.(dir, breadcrumb, match.prefix);
 			rememberTrustedBreadcrumb(
 				dir,
 				calledSpelling(path, canonical, dir, homes, platform),
@@ -126,12 +123,12 @@ function* movedOnce(path: string, platform: PathPlatform, onReused?: OnReused): 
 /**
  * The single decision both resolvers drive (senpi#2898): canonicalize the path, walk its ancestors for a breadcrumb
  * listing it, trust that breadcrumb only when its home's marker matches, and follow up to `MAX_HOPS` moves. Every I/O
- * is a yielded step, so the sync and async resolvers cannot disagree on order or on what a failure means.
+ * is a yielded step, so the sync and async resolvers cannot disagree on the order. They differ on a failure, see `failedReply`.
  */
-export function* movedPathWalk(path: string, platform: PathPlatform, onReused?: OnReused): Walk<MovedPath | undefined> {
+export function* movedPathWalk(path: string, platform: PathPlatform): Walk<MovedPath | undefined> {
 	let found: MovedPath | undefined;
 	for (let hop = 0; hop < MAX_HOPS; hop++) {
-		const next = yield* movedOnce(found?.mappedPath ?? path, platform, onReused);
+		const next = yield* movedOnce(found?.mappedPath ?? path, platform);
 		if (!next) break;
 		found = found ? { ...next, oldRoot: found.oldRoot } : next;
 	}
