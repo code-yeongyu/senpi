@@ -33,11 +33,11 @@
 		"access": "public"
 	},
 	"dependencies": {
-		"@babel/parser": "8.1.8",
+		"@babel/parser": "8.1.9",
 		"@earendil-works/pi-ai": "^2026.12.22-7",
 		"@earendil-works/pi-realm-registry": "^2026.12.22-7",
 		"quickjs-wasi": "3.6.2",
-		"typebox": "1.4.10"
+		"typebox": "1.4.11"
 	},
 	"peerDependencies": {
 		"@code-yeongyu/senpi": "*"
