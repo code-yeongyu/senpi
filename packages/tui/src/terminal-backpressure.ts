@@ -43,11 +43,8 @@ export class WriteBackpressureTracker {
 		if (!isTty) return;
 
 		if (isRunningOnBun() && process.platform !== "win32") {
-			// Bun mutates O_NONBLOCK directly on inherited fd 1 (shared with the parent shell's
-			// open file description), and Bun's net.Socket({ fd }) blocks on macOS PTY char devices.
-			// Reopen fd 1's exact terminal device (verified by st_rdev) into a private non-blocking
-			// writer with lazy async threadpool drain so SIGKILL/Ctrl-Z/exit cannot mutate the
-			// parent shell and redirected stdout never writes to the wrong tty.
+			// O_NONBLOCK on inherited fd 1 would also apply to the parent shell, which shares the open file description,
+			// and would outlive a SIGKILL. The writer opens its own description of the same terminal instead.
 			const writer = PrivateTtyWriter.openForStdout((error) => {
 				this.defaultStream.emit("error", error);
 			});
