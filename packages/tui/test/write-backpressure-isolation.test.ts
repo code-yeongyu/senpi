@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { constants, statSync } from "node:fs";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { closeFdQuietly, openVerifiedTtyFd } from "../src/stdout-tty.ts";
 
 const fixturePath = fileURLToPath(new URL("./fixtures/write-backpressure-isolation-child.ts", import.meta.url));
 
@@ -101,7 +103,7 @@ const ISOLATION_DRIVER = [
 	"    sys.stdout.write(json.dumps({'rc': rc, 'ctrl': ctrl_buf.decode('utf-8','replace'), 'stderr': err}))",
 ].join("\n");
 
-// On macOS the child runs in a sandbox that refuses /usr/bin/tty, so only the device-number lookup can succeed.
+// On macOS the child runs in a sandbox that refuses /usr/bin/tty, so starting it would fail the lookup.
 const STDOUT_TTY_DRIVER = [
 	"import json, os, pty, subprocess, sys",
 	"m, s = pty.openpty()",
@@ -166,6 +168,14 @@ describe("senpi#3926 private stdout TTY isolation, ordering, and closed-terminal
 				assert.match(String(out.ctrl), /STDOUT_ERROR=(?:EIO|EPIPE)/);
 			});
 		}
+
+		it("refuses a terminal path whose device number does not match, so output stays on the ordinary path", () => {
+			const { rdev } = statSync("/dev/null");
+			const fd = openVerifiedTtyFd("/dev/null", rdev, constants.O_WRONLY);
+			assert.notEqual(fd, undefined);
+			closeFdQuietly(fd);
+			assert.equal(openVerifiedTtyFd("/dev/zero", rdev, constants.O_WRONLY), undefined);
+		});
 
 		if (runtimes.includes("bun")) {
 			it("reopens the terminal behind fd 1 without starting /usr/bin/tty (bun)", (t) => {
