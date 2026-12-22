@@ -1437,6 +1437,8 @@ pi.on("input", async (event, ctx) => {
 - `transform` - modify text/images, then continue to expansion
 - `handled` - skip agent entirely (first handler to return this wins)
 
+The prompt waits for its `input` and `before_agent_start` handlers, so keep them short. A handler still running after `extensionEventHandlerWarnMs` (default 60000) is reported to the user and in `session.log`; from then on, a person's next message makes the prompt go on without that handler's result. At `extensionEventHandlerTimeoutMs` (default 1200000) the prompt goes on by itself and senpi reports an extension error. Both thresholds are settings; `0` disables either one.
+
 #### input_disposition
 
 Fired once the session has decided what happens to an input an `input` handler saw. `event.inputId` matches that `input` event; `event.disposition` is `"handled"` (a handler or command consumed it), `"rejected"`, `"started"` (it began a turn) or `"queued"` (it waits as a steer or follow-up). An input queued while a turn runs gets `"queued"` when it is queued and then `"started"` when its message is delivered into a turn, always in that order.
