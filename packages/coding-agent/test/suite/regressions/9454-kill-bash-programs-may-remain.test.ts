@@ -134,7 +134,8 @@ const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 const toolContext = (): TerminalToolContext => ({
 	manager,
 	cwd: "/",
-	shellPath: "/bin/bash",
+	// Never started, but senpi refuses a shell path that does not exist, and Windows has no /bin/bash.
+	shellPath: process.execPath,
 	defaultCols: 80,
 	defaultRows: 24,
 	getEnv: () => ({}),

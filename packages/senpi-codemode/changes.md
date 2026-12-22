@@ -1,5 +1,23 @@
 # senpi-codemode fork changes
 
+## 2026-12-22 - Refresh non-major dependencies in packages/senpi-codemode (senpi#9416)
+
+### What changed
+
+- `packages/senpi-codemode/package.json`: bumped `@babel/parser` (`8.1.8` -> `8.1.9`) and `typebox` (`1.4.10` -> `1.4.11`).
+
+### Why
+
+- Keep parser and schema dependencies aligned across the workspace after #9189.
+
+### Why an extension could not handle it
+
+- Codemode package dependencies are declared in `packages/senpi-codemode/package.json`.
+
+### Expected merge conflict zones
+
+- LOW: `dependencies` in `packages/senpi-codemode/package.json`.
+
 ## 2026-12-22 - An on_timeout "error" eval call no longer holds an interactive turn (senpi#9412)
 
 ### What changed

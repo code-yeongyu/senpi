@@ -1,3 +1,57 @@
+## 2026-12-22 - Comments no longer name a deleted workflow (PR #9451)
+
+### What changed
+
+- `packages/ai/scripts/model-data.ts`: comment only.
+
+### Why
+
+- The Releasability gate is deleted.
+
+### Why an extension could not handle it
+
+- Repository tooling, outside the runtime.
+
+### Expected merge conflict zones
+
+- LOW: the comment above `stableGeneratedAt`.
+
+## 2026-12-22 - google-auth-library 10.9.1 (senpi#9419)
+
+### What changed
+
+- `packages/ai/package.json`: `google-auth-library` 10.6.2 -> 10.9.1, the newest 10.x. `@google/genai` accepts it (`^10.3.0`), so the locks keep one shared copy.
+
+### Why
+
+- The pin was three minors behind. The 11.x move waits for the `@google/genai` migration (#9411).
+
+### Why an extension could not handle it
+
+- The Vertex credential chain is part of `packages/ai`; an extension cannot replace that package's dependencies.
+
+### Expected merge conflict zones
+
+- LOW: the `google-auth-library` line in `packages/ai/package.json` `dependencies`.
+
+## 2026-12-22 - Refresh non-major dependencies in packages/ai (senpi#9416)
+
+### What changed
+
+- `packages/ai/package.json`: bumped `@aws-sdk/client-bedrock-runtime` (`3.1194.0` -> `3.1195.0`) and `typebox` (`1.4.10` -> `1.4.11`). Major provider SDK bumps are tracked separately in #7169, #7162, #9410, and #9411.
+
+### Why
+
+- Keep patch-level provider and schema dependencies current as part of the post-TS-7.1 dependency refresh without mixing in breaking major SDK upgrades.
+
+### Why an extension could not handle it
+
+- Provider SDK and schema dependency pins live in `packages/ai/package.json`.
+
+### Expected merge conflict zones
+
+- LOW: `dependencies` entries in `packages/ai/package.json`.
+
 ## 2026-12-22 - Generate Claude 5.6 rows with the 5.5 request contract (senpi#9393)
 
 ### What changed

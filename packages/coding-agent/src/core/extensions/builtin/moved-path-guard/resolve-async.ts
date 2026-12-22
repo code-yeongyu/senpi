@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, parse, relative, resolve } from "node:path";
 import {
 	breadcrumbFile,
 	fileIdentityAsync,
@@ -120,6 +120,16 @@ export async function answer(step: ResolverStep, platform: PathPlatform, ask: Lo
 const stepKey = (step: ResolverStep): string =>
 	step.op === "json" ? `json\0${step.file}` : step.op === "home" ? "home" : `${step.op}\0${step.path}`;
 
+/** The names in `path` below `root`. */
+const namesBelow = (root: string, path: string): string[] =>
+	path
+		.slice(root.length)
+		.split(process.platform === "win32" ? /[\\/]/ : "/")
+		.filter((name) => name !== "" && name !== ".");
+
+/** Whether a `..` comes after a name; before one there is no link it could leave. */
+const goesUp = (path: string): boolean => namesBelow(parse(path).root, path).indexOf("..") > 0;
+
 /** The check of one tool call's paths. */
 export interface MovedPathProbe {
 	/** The move, or `undefined` when the path did not move. Rejects when a step has no answer (senpi#9424). */
@@ -150,12 +160,27 @@ export function createMovedPathProbe(
 		answers.set(key, asked);
 		return asked;
 	};
+	/** `path` as the kernel takes it: a `..` leaves the folder the names before it lead to, links followed (senpi#9448). */
+	const followed = async (path: string): Promise<string> => {
+		const { root } = parse(path);
+		let at = root;
+		for (const name of namesBelow(root, path)) {
+			if (name !== "..") at = join(at, name);
+			// A network root has no answer here and keeps its text.
+			else at = dirname(((await shared({ op: "canonical", path: at })) as string | undefined) ?? at);
+		}
+		return at;
+	};
 	return {
 		resolve: async (path) => {
-			const walk = movedPathWalk(path, platform);
-			let step = walk.next();
-			while (!step.done) step = walk.next(await shared(step.value));
-			return step.value;
+			// Programs that tidy a path first see the folded text, the kernel sees the other: neither may have moved.
+			for (const reading of goesUp(path) ? [resolve, followed] : [resolve]) {
+				const walk = movedPathWalk(await reading(path), platform);
+				let step = walk.next();
+				while (!step.done) step = walk.next(await shared(step.value));
+				if (step.value) return step.value;
+			}
+			return undefined;
 		},
 		exists: (path) => pathExists(path, ask).catch(() => false),
 		waitsFor,

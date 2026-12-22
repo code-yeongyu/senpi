@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { isAbsolute, resolve, sep } from "node:path";
+import { isAbsolute, parse, resolve, sep } from "node:path";
 
 // oxlint-disable-next-line eslint/no-template-curly-in-string -- literal shell spellings of the home directory, not a template.
 const HOME_ANCHORS = ["~", "$HOME", "${HOME}", "%USERPROFILE%", "$env:USERPROFILE"] as const;
@@ -123,18 +123,26 @@ function segments(command: string): string[] {
 	return [...parts, current];
 }
 
+/** `path` made absolute from `cwd`, with every `..` kept: where one leads depends on the links before it (senpi#9448). */
+export function absoluteAsWritten(cwd: string, path: string): string {
+	const { root } = parse(path);
+	// On Windows a root can lack its drive (`\\x`) or name only the drive (`C:x`); `cwd` supplies the rest.
+	const start = root === "" ? cwd : resolve(cwd, root);
+	return `${start.endsWith(sep) ? start : start + sep}${path.slice(root.length)}`;
+}
+
 /** The working directory a leading `cd`/`pushd` moves to, from `cwd`. */
 function cdTarget(segment: string, cwd: string): string | undefined {
 	const match = /^\s*(?:cd|pushd|Set-Location|sl)\s+("[^"]*"|'[^']*'|\S+)\s*$/.exec(segment);
 	if (!match?.[1]) return undefined;
 	const target = match[1].replace(/^["']|["']$/g, "");
-	return anchoredPath(target) ?? resolve(cwd, target);
+	return anchoredPath(target) ?? absoluteAsWritten(cwd, target);
 }
 
 /**
  * The paths a shell command names (senpi#2898): every anchored path embedded anywhere in the text (inline code,
  * flag values, quote-concatenated words), whole quoted strings that are paths (spaces included), and relative words
- * that contain a separator, resolved against the directory the latest `cd` in the same text moved to, else `cwd`.
+ * that contain a separator, below the directory the latest `cd` in the same text moved to, else `cwd`. A `..` stays.
  * A path the command assembles at run time is not seen.
  */
 export function commandPaths(command: string, cwd: string): string[] {
@@ -151,7 +159,8 @@ export function commandPaths(command: string, cwd: string): string[] {
 		for (const word of words(segment)) {
 			const anchored = anchoredPath(word);
 			if (anchored !== undefined) paths.add(anchored);
-			else if (word.includes("/") || word.includes("\\") || word.startsWith(".")) paths.add(resolve(current, word));
+			else if (word.includes("/") || word.includes("\\") || word.startsWith("."))
+				paths.add(absoluteAsWritten(current, word));
 		}
 	}
 	return [...paths];
