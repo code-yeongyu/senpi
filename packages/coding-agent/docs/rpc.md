@@ -6255,7 +6255,7 @@ same id again. A transcript that cannot be read is refused with
 
 Account-scoped usage failures are projected as recovery advice with `errorCause: {"type":"usage_limit","scope":"account"}` in `message_*`, `agent_end`, `entry_appended`, `get_messages`, `get_entries`, and `get_tree`. The engine message and session file retain the original provider error for diagnostics; these raw stored messages are not the user-facing RPC representation. Entry ids, parent links, timestamps, tree labels, and provider diagnostics are preserved by the projection.
 
-`errorCause` is optional on assistant messages. `usage_limit.scope` is `"account"` or `"model"`. A `model_config` cause carries `model`, the provider/model selector the route does not serve. A `sign_in_required` cause carries `accountNames`, an array of affected local account labels (for example, `{"type":"sign_in_required","accountNames":["work"]}`). Clients can offer sign-in from this typed cause without parsing `errorMessage`. A `config_reference` cause carries `reason`, one of the `configReferenceReason` values of `get_auth_providers`: no request was sent, because the engine refused a config reference the request needs (for example, `{"type":"config_reference","reason":"missing"}`).
+`errorCause` is optional on assistant messages. `usage_limit.scope` is `"account"` or `"model"`. A `model_config` cause carries `model`, the provider/model selector the route does not serve. A `sign_in_required` cause carries `accountNames`, an array of affected local account labels (for example, `{"type":"sign_in_required","accountNames":["work"]}`). Clients can offer sign-in from this typed cause without parsing `errorMessage`. A `config_reference` cause carries `reason`, one of the `configReferenceReason` values of `get_auth_providers` except `timed-out`: no request was sent, because the engine refused a config reference the request needs (for example, `{"type":"config_reference","reason":"missing"}`).
 
 Get all messages in the conversation.
 
@@ -8992,13 +8992,15 @@ When `auth.json` exists but cannot be loaded, `get_auth_providers` `data` also c
 
 While another process holds `auth.json`'s lock, `get_auth_providers` `data` also carries `storeBusy: true`. The request still answers within about a second: the rows come from `auth.json` read without its lock, so a stored sign-in stays configured instead of reading as missing. A client can say the sign-in store is busy and read again; `storeBusy` is absent once the store has been read under its lock.
 
-An API-key row's `status` carries `configReferenceReason` when the engine refuses the config reference (`$file`, `$env` or `$concat`) that holds the key, in models.json or `auth.json`, so a client can say what to repair before a turn fails. Reading the file finds `missing`, `unreadable`, `empty`, `oversize`, `invalid-utf8`, `non-regular`, `unsafe-owner`, `unsafe-permissions` or `changed`; the other reasons are `unset` (an environment variable that is not set), `malformed` and `forbidden`. `configured` and `source` keep saying that a key is set and where. The reference is read again for every request, so the field is absent once the key is repaired. It never holds the path or the key:
+An API-key row's `status` carries `configReferenceReason` when the engine refuses the config reference (`$file`, `$env` or `$concat`) that holds the key, in models.json or `auth.json`, so a client can say what to repair before a turn fails. Reading the file finds `missing`, `unreadable`, `empty`, `oversize`, `invalid-utf8`, `non-regular`, `unsafe-owner`, `unsafe-permissions` or `changed`; the other reasons are `unset` (an environment variable that is not set), `malformed` and `forbidden`. `configured` and `source` keep saying that a key is set and where. The field never holds the path or the key.
+
+The value `timed-out` is not a refusal: the file did not answer within one second, for example because its mount hangs, so the engine cannot say whether the key is usable. Show such a key as not checked, not as ready. The other rows arrive in the same answer, at most about a second late. While that read is still blocked, later polls report `timed-out` from it and start no second read of the file. The engine gives status checks at most two reads at a time, so while two files hang, every other row whose key is in a file reads `timed-out` too. No result is kept once a read has ended: the next poll reads the file again, and the field is absent once the key is repaired. For example:
 
 ```json
 {"id": "proxy-box", "name": "proxy-box", "authType": "api_key", "status": {"configured": true, "source": "models_json_key", "configReferenceReason": "unsafe-permissions"}}
 ```
 
-`senpi auth check --json` answers the same refusal with `"status": "invalid"`, `"reason": "invalid_state"` and the same `configReferenceReason`, and exits with code 2.
+`senpi auth check --json` answers the same refusal with `"status": "invalid"`, `"reason": "invalid_state"` and the same `configReferenceReason`, and exits with code 2. After `timed-out` the answer is printed at once, but the process ends only when the blocked read does.
 
 `get_auth_providers` API-key rows carry `keyHint`, the last four characters of a literal key the app stored when it is at least 12 characters long. OAuth rows, `!command` and `$ENV` references, and short keys have none.
 
