@@ -12,7 +12,8 @@ export const withoutSystemLinks = (path: string, platform: PathPlatform): string
 	platform === "darwin" ? path.replace(/^\/(?:tmp|var|etc)(?=\/|$)/i, "/private$&") : path;
 
 /**
- * The paths a symlink may lead somewhere else, among paths whose own resolution did not finish (senpi#9430): one of the
+ * The paths a symlink may lead somewhere else, among paths that were not resolved: the lookup did not finish
+ * (senpi#9430) or the call names more paths than are resolved one by one (senpi#9433). Such a path counts when one of the
  * folders on the way is a link, or did not answer within `deadlineMs`. Without a link the spelling is the location, so
  * the text checks already decided it. A folder that is missing or may not be searched holds nothing the call could reach.
  * A path on a network root or an unmounted automount is left out, as every other probe leaves it (senpi#7157).

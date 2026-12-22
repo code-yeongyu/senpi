@@ -21,11 +21,13 @@ import { MOVED_PATH_TOOL_CLASSES } from "./tool-classes.ts";
  * Bounds on one call's check (senpi#2898): at most `MAX_PROBED_PATHS` paths get filesystem resolution, within
  * `CALL_DEADLINE_MS`. Neither fails open: paths past the cap, and every path when the deadline passes, are still
  * refused by text when they lie under a prefix of a breadcrumb trusted earlier in this process. A path under a legacy
- * data root that no trusted breadcrumb covers yet is checked once more and refused if that does not finish either
+ * data root, or through a symlink, that no trusted breadcrumb covers yet is checked once more and refused if that does not finish either
  * (senpi#9424), so the worst case for such a path is two call deadlines.
  */
 const MAX_PROBED_PATHS = 64;
 const CALL_DEADLINE_MS = 4 * STEP_DEADLINE_MS;
+/** Paths the repeat check resolves at once: enough to share the wait, few enough that queueing causes no step timeout. */
+const RECHECK_BATCH = 16;
 /** Strings an unclassified tool's arguments contribute; text scanning only, no filesystem work per string. */
 const MAX_ARGUMENT_STRINGS = 4096;
 
@@ -105,19 +107,24 @@ async function unverifiedTargets(
 	const unresolved = open
 		.map(({ path }) => path)
 		.filter((path) => probe.spellings(path).length === 1 && !legacy(path));
-	const linked = await maybeLinked(unresolved.slice(0, MAX_PROBED_PATHS), platform, STEP_DEADLINE_MS);
+	const linked = await maybeLinked(unresolved, platform, STEP_DEADLINE_MS);
 	return open.filter(({ path }) => legacy(path) || linked.has(path));
 }
 
 /** The one repeat check of targets the first check could not verify; whatever stays unknown is refused. */
 async function recheck(list: readonly Target[]): Promise<string | undefined> {
 	const probe = createMovedPathProbe();
+	const check = async ({ path, onlyIfMissing }: Target): Promise<string | undefined> => {
+		if (onlyIfMissing && (await pathExists(path))) return undefined;
+		const moved = await probe.resolve(path);
+		if (moved) return movedPathReason(moved);
+		return probe.verified(path) ? undefined : unverifiedPathReason(path);
+	};
 	const checking = (async () => {
-		for (const { path, onlyIfMissing } of list) {
-			if (onlyIfMissing && (await pathExists(path))) continue;
-			const moved = await probe.resolve(path);
-			if (moved) return movedPathReason(moved);
-			if (!probe.verified(path)) return unverifiedPathReason(path);
+		for (let start = 0; start < list.length && !probe.stopped; start += RECHECK_BATCH) {
+			const reasons = await Promise.all(list.slice(start, start + RECHECK_BATCH).map(check));
+			const reason = reasons.find((found) => found !== undefined);
+			if (reason !== undefined) return reason;
 		}
 		return undefined;
 	})();
