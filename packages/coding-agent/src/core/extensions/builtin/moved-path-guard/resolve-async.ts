@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { dirname, join, parse, resolve } from "node:path";
 import {
 	breadcrumbFile,
 	fileIdentityAsync,
@@ -86,6 +87,10 @@ export async function answer(step: ResolverStep, platform: PathPlatform, ask: Lo
 const stepKey = (step: ResolverStep): string =>
 	step.op === "json" ? `json\0${step.file}` : step.op === "home" ? "home" : `${step.op}\0${step.path}`;
 
+const SEPARATORS = process.platform === "win32" ? /[\\/]+/ : /\/+/;
+/** A `..` after a name; before one there is no link it could leave. */
+const GOES_UP = process.platform === "win32" ? /[^\\/][\\/]+\.\.(?:[\\/]|$)/ : /[^/]\/+\.\.(?:\/|$)/;
+
 /** The check of one tool call's paths. */
 export interface MovedPathProbe {
 	/** The move, or `undefined` when the path did not move. Rejects when a step has no answer (senpi#9424). */
@@ -116,13 +121,26 @@ export function createMovedPathProbe(
 		answers.set(key, asked);
 		return asked;
 	};
+	const whereMoved = async (path: string): Promise<MovedPath | undefined> => {
+		const walk = movedPathWalk(path, platform);
+		let step = walk.next();
+		while (!step.done) step = walk.next(await shared(step.value));
+		return step.value;
+	};
+	/** `path` as the kernel takes it: a `..` leaves the folder the names before it lead to, links followed (senpi#9448). */
+	const followed = async (path: string): Promise<string> => {
+		const { root } = parse(path);
+		let at = root;
+		for (const name of path.slice(root.length).split(SEPARATORS)) {
+			if (name === "..") at = dirname((await shared({ op: "canonical", path: at })) as string);
+			else if (name !== "" && name !== ".") at = join(at, name);
+		}
+		return at;
+	};
 	return {
-		resolve: async (path) => {
-			const walk = movedPathWalk(path, platform);
-			let step = walk.next();
-			while (!step.done) step = walk.next(await shared(step.value));
-			return step.value;
-		},
+		// Programs that tidy a path first see the folded text, the kernel sees the other: neither may have moved.
+		resolve: async (path) =>
+			(await whereMoved(resolve(path))) ?? (GOES_UP.test(path) ? await whereMoved(await followed(path)) : undefined),
 		exists: (path) => pathExists(path, ask).catch(() => false),
 		waitsFor,
 		close,

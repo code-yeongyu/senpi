@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { isAbsolute, sep } from "node:path";
 import { MachineOpError } from "@code-yeongyu/senpi-machine-ops";
 import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import type { ExtensionAPI, ToolCallEventResult } from "../../types.ts";
@@ -39,7 +39,7 @@ function stringsOf(value: unknown): string[] {
 function targets(toolName: string, input: Record<string, unknown>, cwd: string): Target[] | undefined {
 	const toolClass = MOVED_PATH_TOOL_CLASSES[toolName];
 	const of = (paths: readonly string[], onlyIfMissing = false): Target[] =>
-		paths.map((path) => ({ path: resolve(cwd, path), onlyIfMissing }));
+		paths.map((path) => ({ path: isAbsolute(path) ? path : `${cwd}${sep}${path}`, onlyIfMissing }));
 	switch (toolClass?.kind) {
 		case "patch":
 			return of(extractPatchedPaths(stringsOf(input.input).join("\n")));
