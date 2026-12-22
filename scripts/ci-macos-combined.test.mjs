@@ -179,7 +179,7 @@ const WINDOWS_PARTS = {
 		] },
 		"terminal-cross-os": { suites: [
 			{ id: "terminal_pty", cap: 2, run: "npm run test --workspace @earendil-works/pi-pty" },
-			{ id: "terminal_extension", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts" },
+			{ id: "terminal_extension", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts test/suite/regressions/9454-kill-bash-programs-may-remain.test.ts" },
 			// senpi#8526: the guard's case-variant and directory-link cases need a case-insensitive file system.
 			{ id: "agent_dir_guard", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/regressions/6246-project-settings-real-home.test.ts test/suite/regressions/4753-agent-directory-command.test.ts" },
 		] },

@@ -51,7 +51,14 @@ test("with a recorded root identity the root is never listed and its descendants
 test("with a recorded root identity a stranger on the reused PID and its children are skipped", () => {
 	const reused = "100 1 300 stranger.exe\n105 100 310 stranger-child.exe\n101 100 210 node.exe";
 	assert.deepEqual(identified(reused), ["/F", "/PID", "101"]);
-	assert.deepEqual(windowsTreeKillArgs(100, () => ({ error: new Error("no listing") }), 900, 200n), []);
+});
+
+// senpi#9454: "nothing to end" and "could not find out" must not look alike to the stop that reports it.
+test("with a recorded root identity an unknown tree is told apart from an empty one", () => {
+	assert.deepEqual(identified("900 1 100 bun.exe"), []);
+	assert.equal(identified("bad output"), undefined);
+	assert.equal(identified("101 100 210 lsass.exe"), undefined);
+	assert.equal(windowsTreeKillArgs(100, () => ({ error: new Error("no listing") }), 900, 200n), undefined);
 });
 
 test("the creation-time reader accepts only a positive FILETIME", async () => {

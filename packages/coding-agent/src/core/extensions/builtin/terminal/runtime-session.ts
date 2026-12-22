@@ -20,6 +20,8 @@ export interface TerminalRuntimeOptions extends TerminalSessionOptions {
 	readonly redactSecretsInOutput?: boolean;
 	/** The go-line a gated command waits for (`tools/spawn.ts`); its echo is not output (`GoLineEchoFilter`). */
 	readonly goLine?: string;
+	/** What the caller asked to run; the session's own command is the shell that runs it. */
+	readonly requestedCommand?: string;
 	readonly onTreeKillFallback?: TerminalSessionDependencies["onTreeKillFallback"];
 }
 
@@ -48,6 +50,7 @@ const RELEASED_SCREEN: TerminalScreenSnapshot = {
 export class TerminalRuntimeSession {
 	readonly session: TerminalSession;
 	readonly command: string;
+	readonly requestedCommand: string;
 	readonly startedAtMs: number;
 	private readonly argv: readonly string[];
 	private screen: TerminalScreen | null;
@@ -73,6 +76,7 @@ export class TerminalRuntimeSession {
 		this.redactor = options.redactSecretsInOutput === true ? new SecretOutputRedactor() : undefined;
 		this.goLineEcho = options.goLine === undefined ? undefined : new GoLineEchoFilter(options.goLine);
 		this.command = command;
+		this.requestedCommand = options.requestedCommand ?? command;
 		this.argv = [options.command ?? command, ...(options.args ?? [])];
 		this.screen = new pty.TerminalScreen({
 			cols: options.cols,
@@ -157,6 +161,11 @@ export class TerminalRuntimeSession {
 
 	get exitResult(): TerminalSessionExit | null {
 		return this.session.exitResult;
+	}
+
+	/** After a stop: senpi could not account for every program the command started (Windows pipe fallback). */
+	get programsMayRemain(): boolean {
+		return this.session.programsMayRemain;
 	}
 
 	/** Total decoded chars produced so far (including any dropped from the front). */

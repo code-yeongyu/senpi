@@ -2662,7 +2662,6 @@
     "senpi-testing/no-module-mock": 1
   },
   "packages/coding-agent/test/suite/moved-path-guard-deadlines.test.ts": {
-    "senpi-testing/no-fixed-sleep": 1,
     "senpi-testing/no-module-mock": 1
   },
   "packages/coding-agent/test/suite/moved-path-guard-home-alias.test.ts": {

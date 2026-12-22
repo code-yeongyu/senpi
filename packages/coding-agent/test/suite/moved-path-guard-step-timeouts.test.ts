@@ -2,23 +2,27 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { builtinExtensions } from "../../src/core/extensions/builtin/index.ts";
-import { pathExists } from "../../src/core/extensions/builtin/moved-path-guard/resolve-async.ts";
 import { createHarness, type Harness } from "./harness.ts";
 import { createMovedLayout, type MovedLayout, runTool } from "./moved-path-guard-fixtures.ts";
 
-// code-yeongyu/senpi#2898 fourth review M-d: when a breadcrumb read or a .git check times out, the guard decides the
-// way its text fallback does: a moved prefix trusted earlier is still refused, and a worktree the probe found re-used
-// is still allowed. The slow steps never settle, so the guard's own deadlines decide.
+// code-yeongyu/senpi#2898 fourth review M-d: and senpi#9424: when a breadcrumb read or a .git check times out, the
+// call is refused. The refusal names the new location of a prefix trusted earlier, and never calls a re-used worktree
+// moved. The slow steps never settle, so the guard's own deadlines decide.
 
-const stall = vi.hoisted(() => ({ breadcrumb: "", git: false, gitError: "" }));
+const stall = vi.hoisted(() => ({
+	breadcrumb: "",
+	git: false,
+	gitError: "",
+	release: [] as Array<(error: Error) => void>,
+}));
 
 vi.mock("../../src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts", async (importOriginal) => {
 	const actual =
 		await importOriginal<typeof import("../../src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts")>();
 	return {
 		...actual,
-		readJsonFileAsync: (file: string) =>
-			file === stall.breadcrumb ? new Promise<unknown>(() => {}) : actual.readJsonFileAsync(file),
+		readJsonFileAsync: (...args: Parameters<typeof actual.readJsonFileAsync>) =>
+			args[0] === stall.breadcrumb ? new Promise<unknown>(() => {}) : actual.readJsonFileAsync(...args),
 	};
 });
 
@@ -28,7 +32,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 		...actual,
 		access: (path: string, mode?: number) => {
 			if (!String(path).endsWith(".git")) return actual.access(path, mode);
-			if (stall.git) return new Promise<void>(() => {});
+			if (stall.git) return new Promise<void>((_resolve, reject) => stall.release.push(reject));
 			if (stall.gitError) return Promise.reject(Object.assign(new Error(stall.gitError), { code: stall.gitError }));
 			return actual.access(path, mode);
 		},
@@ -42,6 +46,7 @@ describe("moved-path-guard step timeouts on breadcrumb and .git (#2898)", () => 
 	const harnesses: Harness[] = [];
 
 	afterEach(() => {
+		for (const release of stall.release.splice(0)) release(new Error("the mount answered"));
 		stall.breadcrumb = "";
 		stall.git = false;
 		stall.gitError = "";
@@ -77,7 +82,7 @@ describe("moved-path-guard step timeouts on breadcrumb and .git (#2898)", () => 
 		expect(result.text).toContain(join(layout.newWorktree, "b"));
 	});
 
-	it("allows a re-used worktree whose .git check times out", async () => {
+	it("refuses a re-used worktree while its .git check times out, without calling it moved", async () => {
 		const { harness } = await setup((moved) => {
 			mkdirSync(join(moved.oldWorktree, "src"), { recursive: true });
 			writeFileSync(join(moved.oldWorktree, ".git"), "gitdir: /elsewhere/.git/worktrees/w1\n");
@@ -88,41 +93,32 @@ describe("moved-path-guard step timeouts on breadcrumb and .git (#2898)", () => 
 
 		const result = await runTool(harness, "bash", { command: "touch src/b.ts" });
 
-		expect(result.outcome).toBe("ok");
+		expect(result.outcome).toBe("blocked");
+		expect(result.text).toContain("Could not check");
 	});
 
-	// Fifth review M-1: a timed-out breadcrumb read never reaches the .git step, so the text fallback itself must honour
-	// the re-used decision this process already holds for the prefix.
-	it("allows a re-used worktree whose breadcrumb read times out after it was found re-used", async () => {
+	// Fifth review M-1: a timed-out breadcrumb read never reaches the .git step, so the refusal's text must honour the
+	// re-used decision this process already holds for the prefix.
+	it("refuses a re-used worktree while its breadcrumb read times out, without calling it moved", async () => {
 		const { layout, harness } = await reusedWorktreeSetup();
 		expect(await runTool(harness, "bash", { command: "touch src/a.ts" })).toMatchObject({ outcome: "ok" });
 		stall.breadcrumb = join(layout.oldRoot, "omo-desktop-moved.json");
 
 		const result = await runTool(harness, "bash", { command: "touch src/b.ts" });
 
-		expect(result.outcome).toBe("ok");
+		expect(result.outcome).toBe("blocked");
+		expect(result.text).toContain("Could not check");
 	});
 
-	// Fifth review nit: only a real absence (ENOENT, ENOTDIR) is "not re-used"; any other access error is unknown and
-	// keeps the remembered answer instead of overwriting it.
-	it("allows a re-used worktree whose .git check fails with EACCES after it was found re-used", async () => {
+	it("refuses a re-used worktree while its .git check fails with EACCES", async () => {
 		const { harness } = await reusedWorktreeSetup();
 		expect(await runTool(harness, "bash", { command: "touch src/a.ts" })).toMatchObject({ outcome: "ok" });
 		stall.gitError = "EACCES";
 
 		const result = await runTool(harness, "bash", { command: "touch src/b.ts" });
 
-		expect(result.outcome).toBe("ok");
-	});
-
-	it("reports a missing path as absent and any other access error as unknown", async () => {
-		const { layout } = await setup();
-		stall.gitError = "EACCES";
-
-		expect(await pathExists(join(layout.oldRoot, "nope", ".git"))).toBeUndefined();
-		stall.gitError = "";
-		expect(await pathExists(join(layout.oldRoot, "nope", ".git"))).toBe(false);
-		expect(await pathExists(join(layout.oldRoot, "omo-desktop-moved.json", ".git"))).toBe(false);
+		expect(result.outcome).toBe("blocked");
+		expect(result.text).toContain("EACCES");
 	});
 
 	function reusedWorktreeSetup() {

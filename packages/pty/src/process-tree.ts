@@ -57,12 +57,16 @@ export function recordWindowsRootIdentity(
 	);
 }
 
-export function terminateWindowsTree(
+/**
+ * Resolves true when the listing was read and every descendant it proved was handed to taskkill (or there was none),
+ * and false when any step of that failed: programs may still be running then (senpi#9454).
+ */
+export async function terminateWindowsTree(
 	child: Pick<ChildProcess, "exitCode" | "signalCode" | "kill">,
 	pid: number,
 	signal: NodeJS.Signals,
 	rootIdentity: Promise<bigint | undefined>,
-): string {
+): Promise<boolean> {
 	const direct = () => {
 		if (child.exitCode === null && child.signalCode === null) child.kill(signal);
 	};
@@ -70,22 +74,24 @@ export function terminateWindowsTree(
 	// listing can take seconds). Descendants are anchored on the root's recorded creation time, so they are still
 	// selected after the root exits; one whose identity was not recorded yet is left alone (fail-closed).
 	if (signal === "SIGKILL") direct();
-	void rootIdentity
-		.then(async (createdAt) => {
-			// Descendants only when the root's identity was recorded; the root itself only through the owned handle,
-			// because its PID can be reused once that handle closes.
-			if (createdAt !== undefined) {
-				const args = await windowsTreeKillArgsAsync(pid, undefined, undefined, createdAt);
-				if (args.length > 0)
-					spawn(windowsSystemTool("taskkill.exe"), args, { stdio: "ignore", windowsHide: true }).once(
-						"error",
-						() => {},
-					);
-			}
-			direct();
-		})
-		.catch(direct);
-	return `Requested termination of child_process pipe fallback process tree (pid ${pid}).`;
+	try {
+		// Descendants only when the root's identity was recorded; the root itself only through the owned handle,
+		// because its PID can be reused once that handle closes.
+		const createdAt = await rootIdentity;
+		if (createdAt === undefined) return false;
+		const args = await windowsTreeKillArgsAsync(pid, undefined, undefined, createdAt);
+		if (args === undefined) return false;
+		if (args.length === 0) return true;
+		const taskkill = spawn(windowsSystemTool("taskkill.exe"), args, { stdio: "ignore", windowsHide: true });
+		return new Promise((resolve) => {
+			taskkill.once("spawn", () => resolve(true)).once("error", () => resolve(false));
+		});
+	} catch {
+		// spawn() itself threw: taskkill did not start.
+		return false;
+	} finally {
+		direct();
+	}
 }
 
 /** Whether process group `pgid` has a member. Only ESRCH means empty: EPERM still names a live group. */
