@@ -187,6 +187,9 @@ describe("moved-path-guard called spelling of an old root (#2898)", () => {
 
 		const result = await runTool(harness, "bash", { command: `touch ~/elsewhere/${MOVED_WORKTREE}/SLOW` });
 
-		expect(result.outcome).toBe("ok");
+		// Refused because the link stayed unresolved (senpi#9430), not because the breadcrumb behind it was believed.
+		expect(result.outcome).toBe("blocked");
+		expect(result.text).toContain("Could not check");
+		expect(result.text).not.toContain(layout.newRoot);
 	});
 });

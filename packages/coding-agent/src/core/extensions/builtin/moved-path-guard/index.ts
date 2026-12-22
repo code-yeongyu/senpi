@@ -5,6 +5,7 @@ import { extractPatchedPaths } from "../gpt-apply-patch/text.ts";
 import { type MovedPath, movedPathReason, unverifiedPathReason } from "./breadcrumb-trust.ts";
 import { commandPaths } from "./command-paths.ts";
 import { logGuardEvent } from "./guard-log.ts";
+import { maybeLinked } from "./link-check.ts";
 import { knownMove, knownPrefixKeys, looksMoved, underLegacyRoot, underTrustedRoot } from "./known-moves.ts";
 import {
 	createMovedPathProbe,
@@ -81,7 +82,10 @@ function firstKnownMove(list: readonly Target[], probe: MovedPathProbe): MovedPa
 	return undefined;
 }
 
-/** The targets whose missing answer could hide a move: under a legacy root, and no trusted breadcrumb covers them. */
+/**
+ * The targets whose missing answer could hide a move: no trusted breadcrumb covers them, and they lie under a legacy
+ * root or go through a symlink that was not resolved and may lead into one (senpi#9430).
+ */
 async function unverifiedTargets(
 	list: readonly Target[],
 	settled: ReadonlySet<Target>,
@@ -92,7 +96,12 @@ async function unverifiedTargets(
 	);
 	if (open.length === 0) return [];
 	const homes = await homeSpellingsAsync();
-	return open.filter(({ path }) => probe.spellings(path).some((spelling) => underLegacyRoot(spelling, homes)));
+	const legacy = (path: string) => probe.spellings(path).some((spelling) => underLegacyRoot(spelling, homes));
+	const unresolved = open
+		.map(({ path }) => path)
+		.filter((path) => probe.spellings(path).length === 1 && !legacy(path));
+	const linked = await maybeLinked(unresolved.slice(0, MAX_PROBED_PATHS), STEP_DEADLINE_MS);
+	return open.filter(({ path }) => legacy(path) || linked.has(path));
 }
 
 /** The one repeat check of targets the first check could not verify; whatever stays unknown is refused. */
