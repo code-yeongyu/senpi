@@ -1851,6 +1851,7 @@ jobs:
           node scripts/run-tests.mjs bun test scripts/node-bundle-reinstall.test.ts
           node scripts/run-tests.mjs bun test scripts/packed-global-default-extensions.test.ts
           node scripts/run-tests.mjs bun test scripts/bun-bundle-provider-coverage.test.ts
+          node scripts/run-tests.mjs bun test scripts/standalone-bundled-session-worker.test.ts
           node scripts/run-tests.mjs bun test scripts/compiled-provider-probe.test.ts
           node scripts/run-tests.mjs bun test scripts/compiled-global-default-extensions.test.ts
 
