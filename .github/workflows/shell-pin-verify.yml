@@ -1,20 +1,33 @@
 name: Shell pin verify
 
 # senpi#9103: the pull request that promotes a bundled-shell candidate records digests by hand. This check downloads both
-# published packages and compares them with that record, so the pin cannot name bytes npm does not serve.
+# published packages and compares them with that record, so the pin cannot name bytes npm does not serve. It also runs
+# when senpi's dependencies or a lockfile change, because those choose the shell an install gets (senpi#9101).
 on:
   pull_request:
     paths:
       - 'native/shell/pin.json'
       - 'scripts/shell-pin.mjs'
+      - 'packages/coding-agent/package.json'
+      - 'packages/coding-agent/install-lock/**'
+      - 'package-lock.json'
+      - 'bun.lock'
       - 'scripts/shell-artifact-verify.mjs'
+      - 'scripts/stage-bundled-shell.mjs'
+      - 'scripts/generate-senpi-shell-platform-lock.mjs'
       - '.github/workflows/shell-pin-verify.yml'
   push:
     branches: [main]
     paths:
       - 'native/shell/pin.json'
       - 'scripts/shell-pin.mjs'
+      - 'packages/coding-agent/package.json'
+      - 'packages/coding-agent/install-lock/**'
+      - 'package-lock.json'
+      - 'bun.lock'
       - 'scripts/shell-artifact-verify.mjs'
+      - 'scripts/stage-bundled-shell.mjs'
+      - 'scripts/generate-senpi-shell-platform-lock.mjs'
       - '.github/workflows/shell-pin-verify.yml'
 
 permissions:
@@ -29,7 +42,7 @@ concurrency:
 jobs:
   pin-verify:
     runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,7 +50,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
@@ -46,3 +59,11 @@ jobs:
 
       - name: npm serves the published bytes the pin records
         run: node scripts/shell-artifact-verify.mjs
+
+      - name: The lockfile names the pinned packages
+        run: node scripts/generate-senpi-shell-platform-lock.mjs --check
+
+      - name: The staged tree a consumer gets equals the pin
+        run: |
+          node scripts/stage-bundled-shell.mjs --dest "$RUNNER_TEMP/pin" --targets win32-x64,win32-arm64 --from-registry
+          node scripts/stage-bundled-shell.mjs --dest "$RUNNER_TEMP/pin" --targets win32-x64,win32-arm64 --verify

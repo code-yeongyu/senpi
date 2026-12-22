@@ -1,7 +1,5 @@
 # packages/tui/src
 
-Score: 34 (33 files, barrel at `index.ts`, highest reference centrality in the package).
-
 Rendering engine, input/terminal protocol modules, and the fork-delta ledger. The package-level rendering contract and ownership rules live in `../AGENTS.md`; this file covers module-level operations.
 
 ## WHERE TO LOOK
@@ -16,12 +14,10 @@ Rendering engine, input/terminal protocol modules, and the fork-delta ledger. Th
 | Autocomplete provider contracts, `$`/`/` mixing | `autocomplete.ts` (`CombinedAutocompleteProvider`) |
 | Image/paste marker registries, canonicalization | `image-markers.ts`, `paste-markers.ts` |
 | Editor primitives shared with the component `Editor` | `kill-ring.ts`, `undo-stack.ts`, `word-navigation.ts` |
-| Public API surface | `index.ts` — barrel; the coupling point for `coding-agent` and `senpi-codemode` |
+| Public API surface | `index.ts`, the barrel. `coding-agent` depends on it directly; `senpi-codemode` sources reach width helpers through `@code-yeongyu/senpi` |
 | Fork render-behavior history | `changes.md` |
 
-Public exports include `VStack`, `HStack`, `ScrollView`, `Spacer`, `TuiAltScreen`, `TuiMainScreen`, `Container`, `CURSOR_MARKER`, `isViewportTUI`, and `ViewportTUI`.
-
-Design doc for the alternate-screen layout system (landed 2026-07-31): root `tui-plan.md`.
+Root `tui-plan.md` records the design decisions behind the alternate-screen layout system.
 
 ## CONVENTIONS
 
@@ -29,7 +25,7 @@ Design doc for the alternate-screen layout system (landed 2026-07-31): root `tui
 - Markers (paste, image) are atomic, registry-backed, and canonicalized/renumbered on every mutation; they transfer through the paired optional state APIs.
 - Terminal protocols are modeled explicitly: Kitty keyboard, legacy sequences, modifyOtherKeys level detection, tmux focus/passthrough, OSC color queries (`terminal-capabilities.ts`, `native-modifiers.ts`, `tmux-focus.ts`).
 - Native capabilities load lazily and degrade to `undefined`; never a hard dependency.
-- All width/wrap/segment math goes through `utils.ts` primitives (`visibleWidth`, `wrapTextWithAnsi`, `sliceByColumn`, `extractSegments`) — never hand-rolled string slicing.
+- All width/wrap/segment math goes through `utils.ts` primitives (`visibleWidth`, `wrapTextWithAnsi`, `sliceByColumn`, `extractSegments`), never hand-rolled string slicing.
 - `utils.ts` uses a bounded/rotating width cache and a pooled ANSI style tracker; `__widthCacheStats()` exposes cache diagnostics for tests.
 
 ## ANTI-PATTERNS

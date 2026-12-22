@@ -26,7 +26,6 @@ Permission-system coverage: parsers, evaluation, presets, config merge/expand, s
 
 ## ANTI-PATTERNS
 
-- The fixture action string `"always"` and settings values `revertPolicy: "never"` / `defaultProjectTrust: "never"` are product data — do not read them as coding directives.
 - Do not assert permission outcomes by timing; the pipeline is synchronous evaluation plus event-driven reply, so subscribe before asking and await the reply.
 - Do not bypass the parser registry when adding a rule form; new syntax is registered, then evaluated, then persisted, and all three layers have tests.
 - Do not weaken defensive-copy or insertion-order guarantees in `service.test.ts` to accommodate an implementation change.

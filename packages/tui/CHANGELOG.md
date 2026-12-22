@@ -12,6 +12,36 @@
 
 ### Removed
 
+## [2026.12.22-7] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Guarded `ProcessTerminal` stdout writes and stream errors against dead-terminal `EIO`/`EPIPE`/`ENOTCONN` failures during shutdown and `setTitle()` ([#9400](https://github.com/code-yeongyu/senpi/pull/9400))
+- Detected herdr (`HERDR_PANE_ID` / `HERDR_ENV=1`) and Herdr.app (`HC_TERMINAL_ID`) panes as multiplexer sessions so pane resizes repaint only the viewport without full-clear flicker ([#9401](https://github.com/code-yeongyu/senpi/pull/9401))
+
+### Removed
+
+## [2026.12.22-6] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Preserve fullscreen Kitty images when covered rows or same-row text are redrawn ([#7089](https://github.com/code-yeongyu/senpi/pull/7089)).
+- The hardware cursor stays visible when it moves inside the prompt text with `showHardwareCursor` enabled ([#9016](https://github.com/code-yeongyu/senpi/pull/9016))
+
+### Removed
+
 ## [2026.12.22-5] - 2026-12-22
 
 ### Breaking Changes

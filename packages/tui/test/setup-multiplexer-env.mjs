@@ -35,3 +35,4 @@ if (process.env.TERM_PROGRAM === "herdr") {
 }
 delete process.env.HERDR_ENV;
 delete process.env.HERDR_PANE_ID;
+delete process.env.HC_TERMINAL_ID;

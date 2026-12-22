@@ -1,21 +1,21 @@
 # test/compaction
 
-Compaction mechanics and policy: blocking, speculative, idle/warm, pruning, routing, retry/degradation, tool-pair repair, and OpenAI remote compaction. 57 files / ~13,100 LOC, ~612 test call sites. Score 15 — distinct policy domain with numeric constants pinned as contracts.
+Compaction mechanics and policy: blocking, speculative, idle/warm, pruning, routing, retry/degradation, tool-pair repair, and OpenAI remote compaction. Numeric policy constants are pinned here as contracts. File-based fixtures live in `../fixtures/compaction/`.
 
 ## WHERE TO LOOK
 
 | Task | Location |
 |------|----------|
 | Extension wiring / handlers | `*-characterization.test.ts`, tests importing `src/core/extensions/builtin/compaction/index.ts` |
-| Speculative warm-start | `speculative-compaction.test.ts` (848 LOC), `speculative-budget-handoff.test.ts`, `stale-context-idle-warmup.test.ts`, `stale-warm-blocking-repro.test.ts` |
-| OpenAI remote route | `openai-remote-compaction.test.ts` (1,160 LOC), `openai-remote-abort-standdown.test.ts`, shared fixtures in `openai-remote-test-models.ts` |
-| Checkpoint provenance | `canonical-routes.test.ts` (1,017 LOC) |
+| Speculative warm-start | `speculative-compaction.test.ts`, `speculative-budget-handoff.test.ts`, `stale-context-idle-warmup.test.ts`, `stale-warm-blocking-repro.test.ts` |
+| OpenAI remote route | `openai-remote-compaction.test.ts`, `openai-remote-abort-standdown.test.ts`, shared fixtures in `openai-remote-test-models.ts` |
+| Checkpoint provenance | `canonical-routes.test.ts` |
 | Deterministic degradation | `required-compaction-deterministic-fallback.test.ts`, `summarization-body-too-large.test.ts` |
 | Thresholds / budgets | `adaptive-threshold.test.ts`, `context-reduction.test.ts`, `hard-limit-emergency.test.ts`, `idle-compaction.test.ts` |
 | Tool-call pairing | `tool-pair-repair.test.ts`, `todo-preservation.test.ts` |
 | Restoration bookkeeping | `restoration-tracker.test.ts` |
 
-`openai-remote-test-models.ts` is the only shared module: it exports `OPENAI_NATIVE_LEGACY_MODEL` (Responses/WebSocket, `supportsRemoteCompactionV2`) and `OPENAI_CANONICAL_LEGACY_MODEL` (canonical endpoint/base URL derivation).
+`openai-remote-test-models.ts` is the only shared module. Both of its models set `supportsRemoteCompactionV2: false`: `OPENAI_NATIVE_LEGACY_MODEL` uses the real OpenAI base URL, and `OPENAI_CANONICAL_LEGACY_MODEL` derives from it with a test base URL and a small context window.
 
 ## CONVENTIONS
 
@@ -36,7 +36,9 @@ Compaction mechanics and policy: blocking, speculative, idle/warm, pruning, rout
 
 ## COMMANDS
 
+The `test` script already passes `--run`; Vitest rejects a second one.
+
 ```bash
-bun run --cwd packages/coding-agent test --run test/compaction/<file>.test.ts
-bun run --cwd packages/coding-agent test --run test/compaction
+bun run --cwd packages/coding-agent test test/compaction/<file>.test.ts
+bun run --cwd packages/coding-agent test test/compaction
 ```

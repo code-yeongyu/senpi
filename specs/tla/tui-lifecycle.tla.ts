@@ -1,4 +1,4 @@
-// Two acquisitions of a writable terminal. Uncatchable exits and failed I/O are outside this model.
+// Two acquisitions of a writable terminal, plus dead-terminal teardown (#8006).
 // Kitty pushes belong to a screen, not the process. Draining may pop before stop runs.
 type Stop = "normal" | "ctrlZ" | "SIGTSTP"
 type Exit = "exit" | "SIGINT" | "SIGTERM" | "exception"
@@ -21,6 +21,9 @@ let leaves = 0
 let releases = 0
 let resumeAlt = false
 let reason = "none"
+let terminalDead = false
+let stdoutGuardArmed = false
+let uncaughtDeadWrite = false
 
 function acquire(fullscreen: boolean) {
   generation++
@@ -33,6 +36,7 @@ function acquire(fullscreen: boolean) {
   hidden = true
   raw = true
   keyboard = "probing"
+  stdoutGuardArmed = true
   pops = 0
   leaves = 0
   reason = "none"
@@ -112,6 +116,23 @@ export function sigcont(token: 1 | 2) {
   acquire(resumeAlt)
 }
 
+export function detachTerminal() {
+  if (terminalDead) return
+  terminalDead = true
+}
+
+export function expireGuard() {
+  if (owns || !stdoutGuardArmed) return
+  stdoutGuardArmed = false
+}
+
+export function postStopSetTitle() {
+  if (phase !== "shell" && phase !== "exited") return
+  // ProcessTerminal.rawWrite arms the dead-terminal stdout guard before writing even after stop().
+  stdoutGuardArmed = true
+  if (terminalDead && !stdoutGuardArmed) uncaughtDeadWrite = true
+}
+
 function restored() {
   return !owns && raw === savedRaw && !alt && !mouse && !paste && !hidden && !noWrap && !sync && keyboard === "off"
 }
@@ -121,3 +142,4 @@ export const suspendRestored = () => phase !== "suspended" || restored()
 export const kittyScreenOrder = () => !wrongScreen
 export const noDoubleRelease = () => pops <= 1 && leaves <= 1 && releases === generation - (owns ? 1 : 0)
 export const resumeOnce = () => (phase === "suspended" ? pendingResume === generation : pendingResume === 0)
+export const deadTerminalWritesSafe = () => !uncaughtDeadWrite

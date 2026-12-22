@@ -114,7 +114,7 @@ jobs:
           ref: ${{ inputs.ref || '' }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -209,7 +209,7 @@ jobs:
 
       - name: Upload reused native-prebuild-win32-x64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-win32-x64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-win32-x64
           path: .native-prebuild-cache/native-prebuild-win32-x64
@@ -218,7 +218,7 @@ jobs:
 
       - name: Upload reused native-prebuild-win32-arm64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-win32-arm64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-win32-arm64
           path: .native-prebuild-cache/native-prebuild-win32-arm64
@@ -227,7 +227,7 @@ jobs:
 
       - name: Upload reused native-prebuild-darwin-x64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-darwin-x64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-darwin-x64
           path: .native-prebuild-cache/native-prebuild-darwin-x64
@@ -236,7 +236,7 @@ jobs:
 
       - name: Upload reused native-prebuild-darwin-arm64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-darwin-arm64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-darwin-arm64
           path: .native-prebuild-cache/native-prebuild-darwin-arm64
@@ -245,7 +245,7 @@ jobs:
 
       - name: Upload reused native-prebuild-linux-x64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-linux-x64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-linux-x64
           path: .native-prebuild-cache/native-prebuild-linux-x64
@@ -254,7 +254,7 @@ jobs:
 
       - name: Upload reused native-prebuild-linux-arm64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-linux-arm64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-linux-arm64
           path: .native-prebuild-cache/native-prebuild-linux-arm64
@@ -305,7 +305,7 @@ jobs:
           ref: ${{ inputs.ref || '' }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -329,7 +329,7 @@ jobs:
 
       # One cache per target: rows sharing a runner OS would otherwise restore each other's target dir.
       - name: Cache Rust
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: native-${{ matrix.rust_target }}
 
@@ -536,7 +536,7 @@ jobs:
           node scripts/native-prebuild-reuse.mjs record --artifact-dir "${RUNNER_TEMP}/native-prebuild-artifact"
 
       - name: Upload native prebuild
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
           path: ${{ runner.temp }}/native-prebuild-artifact
@@ -564,13 +564,13 @@ jobs:
           ref: ${{ inputs.ref || '' }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
       - name: Download built prebuilds
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: native-prebuild-*
           path: .native-prebuild-download

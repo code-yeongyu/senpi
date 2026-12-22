@@ -14,7 +14,12 @@ import {
 	parseKittyGraphicsProbeResponse,
 } from "./kitty-graphics-probe.ts";
 import { MainScreenKittyCache } from "./main-screen-kitty-cache.ts";
-import { isMultiplexerSession, useLegacyMuxRender, viewportRenderEnabled } from "./mux.ts";
+import {
+	isMultiplexerSession,
+	shouldPreserveScrollbackOnResize,
+	useLegacyMuxRender,
+	viewportRenderEnabled,
+} from "./mux.ts";
 import { prepareOverlayImages } from "./overlay-images.ts";
 import { encodeProgramStatus, type ProgramStatus } from "./program-status.ts";
 import { deferLineSources } from "./selection-source.ts";
@@ -3506,6 +3511,8 @@ export abstract class TuiBase extends Container {
 			return;
 		}
 
+		const preserveScrollbackOnResize = shouldPreserveScrollbackOnResize(preserveMuxScrollback);
+
 		// Width changes always need a full re-render because wrapping changes.
 		if (widthChanged) {
 			// A width change (or a forced render) repaints everything below; a focus repaint queued in the
@@ -3515,7 +3522,7 @@ export abstract class TuiBase extends Container {
 			// In a multiplexer only the re-wrapped viewport is repainted: re-emitting every line of the buffer scrolled a
 			// copy of the whole transcript into the pane's history on each width change (senpi#1704). Rows already in
 			// that history keep their old wrapping. The pane re-wrapped the screen itself, so the repaint homes there.
-			if (preserveMuxScrollback && this.previousWidth > 0) {
+			if (preserveScrollbackOnResize && this.previousWidth > 0) {
 				if (this.renderMuxViewportRepaint(newLines, rawLines, cursorPos, width, height, undefined, "absolute"))
 					return;
 			}
@@ -3547,7 +3554,7 @@ export abstract class TuiBase extends Container {
 		// In that environment, a full redraw causes the entire history to replay on every toggle.
 		if (heightChanged && !isTermuxSession()) {
 			logRedraw(`terminal height changed (${this.previousHeight} -> ${height})`);
-			if (preserveMuxScrollback) {
+			if (preserveScrollbackOnResize) {
 				if (!this.renderMuxViewportRepaint(newLines, rawLines, cursorPos, width, height)) {
 					fullRender(true, false);
 				}

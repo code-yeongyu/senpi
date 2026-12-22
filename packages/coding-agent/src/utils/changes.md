@@ -1,5 +1,25 @@
 # changes
 
+## 2026-12-22 - One locator for the bundled Windows shell, with a start probe (senpi#9395)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-shell.ts`: new `locateBundledWindowsShell`, used by the bash tool, terminal sessions, `!` commands, the harness and eval kernels. It starts the shell once per path and process to learn whether the system refuses it; a slow start is not a refusal.
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: takes the caller, throws `BundledShellUnavailableError` when an explicit `SENPI_WINDOWS_SHELL` cannot be served, and no longer inspects the shell directory at module load.
+- `packages/coding-agent/src/utils/shell.ts`: `getShellConfig` accepts `{ caller: "config" }`.
+
+### Why
+
+- Three copies of the locator existed and none supplied the start probe, so a shell blocked by antivirus software or Smart App Control was reported as usable.
+
+### Why an extension could not handle it
+
+- Shell resolution runs below the tools and commands an extension can replace.
+
+### Expected merge conflict zones
+
+- LOW: the win32 branch of `getShellConfig` in `shell.ts`.
+
 ## 2026-12-20 - Extract Windows Bash selection (senpi#9098)
 
 ### What changed

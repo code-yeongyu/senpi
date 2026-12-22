@@ -1,54 +1,31 @@
 # packages/ai/src/utils
 
-Generated: 2026-08-24. Commit `baf15a54d`.
-
-Cross-provider behavior choke points: retry classification, prompt-cache compatibility, overflow detection, tool-schema normalization, stream primitives. 33 files, ~3.5k LOC, no barrel — import each module by explicit path. Scored 12 (33 files, >300 import sites across `src/` and `packages/coding-agent`); it earns its own file because a change here silently reshapes every provider.
-
-## FILE MAP
-
-```text
-retry.ts                 Assistant/transient retry policy; NON_RETRYABLE_PROVIDER_ERROR_PATTERN is the allowlist-by-exclusion of permanent failures
-provider-retry.ts        HTTP-status/header-driven provider backoff (Retry-After parsing)
-retry-hint.ts            Retry-after marker encode/decode carried through error messages
-prompt-cache-ttl.ts      Per-provider cache TTL + capability matrix (getAnthropicCompat, getOpenAICompletionsCompat)
-overflow.ts              Context-overflow / recoverable-length error patterns per provider
-tool-schema-compat.ts    JSON-schema normalization for OpenAI-compat and Moonshot
-tool-pair-repair.ts      Orphaned tool_result repair
-tool-call-id.ts          Tool-call id shaping
-tool-choice-fallback.ts  Tool-choice degradation when a provider rejects the requested mode
-deferred-tools.ts        splitDeferredTools
-event-stream.ts          EventStream<T,R> — the async-iteration primitive behind every provider stream
-json-parse.ts            repairJson / parseJsonWithRepair / parseStreamingJson
-provider-env.ts          getProviderEnvValue — the only sanctioned ProviderEnv read
-node-http-proxy.ts       Proxy URL resolution from env (no Node imports; pure URL logic)
-chatgpt-subscription-auth.ts     Codex auth helpers shared by api/ and auth/
-error-body.ts, stop-details.ts, estimate.ts, diagnostics.ts, validation.ts,
-sanitize-unicode.ts, visible-text.ts, text.ts, block-symbols.ts, headers.ts,
-hash.ts, uuid.ts, abort.ts, abort-signals.ts, pi-user-agent.ts,
-server-fallback-receipt.ts, typebox-helpers.ts, unavailable-tool-text.ts
-```
-
-## CONVENTIONS
-
-- Browser-safe by default. `node-http-proxy.ts` resolves proxies from `ProviderEnv` values only; it does not import `node:*`. Anything needing Node goes through an injected boundary in `../auth/` instead.
-- Provider quirks are encoded as explicit named patterns/constants with a comment naming the provider and the observed error text (see `retry.ts`, `overflow.ts`). Do not add a bare regex without the wire evidence that motivated it.
-- Compatibility detection is layered: provider id / base URL / model id heuristic first, then explicit per-model `compat` overrides win.
-- `tool-schema-compat.ts` deliberately strips JSON-schema `deprecated` annotations during normalization — providers reject the keyword.
-- Retry classification is exclusion-based: everything is retryable unless it matches a permanent-failure pattern (quota, credits, malformed request shape). Adding a pattern makes failures terminal for every provider.
+Cross-provider behavior choke points. There is no barrel; import each module by explicit path. A change here silently reshapes every provider that shares the module, and `package.json` publishes each file through `./utils/*`.
 
 ## WHERE TO LOOK
 
 | Task | File |
 |---|---|
-| A transient failure is being treated as permanent (or vice versa) | `retry.ts` classification patterns |
+| A transient failure is treated as permanent, or the reverse | `retry.ts` (`classifyErrorMessage`), `retry-profile/classifiers.ts` |
+| Retry backoff schedules and per-stage policy | `retry-profile/` |
 | Provider returns 429 with a Retry-After we ignore | `provider-retry.ts`, `retry-hint.ts` |
-| Cache TTL / cache-write accounting wrong for a model | `prompt-cache-ttl.ts` |
-| "Context length exceeded" not detected for a new provider | `overflow.ts` |
-| Provider rejects a tool schema | `tool-schema-compat.ts` |
-| Stream backpressure / iteration semantics | `event-stream.ts` (also the `bench/event-stream.ts` fixture) |
+| Provider error text, redaction, model-config errors | `provider-error.ts`, `secret-redaction.ts` |
+| Cache TTL and the per-provider capability matrix | `prompt-cache-ttl.ts` (`getAnthropicCompat`, `getOpenAICompletionsCompat`) |
+| Context overflow not detected for a provider | `overflow.ts` |
+| Provider rejects a tool schema or a forced tool choice | `tool-schema-compat.ts`, `tool-choice-fallback.ts` |
+| Orphaned tool results, tool-call ids | `tool-pair-repair.ts`, `tool-call-id.ts` |
+| Prompt and tools read from a transcript | `transcript.ts` |
+| Stream iteration and idle tracking | `event-stream.ts` (benchmark: `packages/ai/bench/event-stream.ts`) |
+| Partial tool-call JSON | `json-parse.ts` |
+| State shared by every bundled copy of a module | `process-singleton.ts` |
 
-## ANTI-PATTERNS
+## CONVENTIONS
 
-- Adding a top-level `node:*` import here — these modules are reachable from the browser-safe package root.
-- Duplicating a provider quirk in an adapter under `../api/` when it belongs in the shared matrix here.
-- Widening a retry pattern to "fix" one provider without checking the other providers that share the classifier.
+- Browser-safe by default: do not add a runtime top-level `node:*` import. `cursor-context-limit.ts` is the Node-only exception and must stay out of the package root graph. Modules that need an optional builtin use `process.getBuiltinModule` behind a runtime check.
+- Read provider credentials and settings through `getProviderEnvValue` (`provider-env.ts`). It applies scoped overrides first and covers Bun sandboxes that expose an empty `process.env`.
+- `AssistantMessageEventStream` runs `sanitizeProviderErrorMessage` on every partial, terminal event and final result. Publish provider errors through it so a raw body with credentials never reaches a consumer.
+- Message classification in `retry.ts` has three outcomes. A non-retryable match wins, then a retryable match, and unmatched text is `unknown`, which is not retried on its own. Adding a pattern changes the verdict for every provider, so check the others that share the classifier.
+- Encode a provider quirk as a named pattern or constant with a comment naming the provider and the observed error text. Do not add a bare regex without that wire evidence.
+- Compatibility detection is layered: heuristics on provider id, base URL and model id come first, then explicit per-model `compat` values win.
+- Moonshot schema normalization strips annotation keywords such as `deprecated` and `examples`; the general OpenAI-compatible path does not.
+- Put a quirk that several adapters share here instead of duplicating it under `../api/`.
