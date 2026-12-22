@@ -371,6 +371,22 @@ faults["shell-resolve"].push(
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
+faults["compaction-designated-chain"] = [
+	["const outsideAllowed = () => !sessionPolicy", "const outsideAllowed = () => true", "designatedNeverUsesOutside", "resolve"],
+	["const outsideAllowed = () => !sessionPolicy", "const outsideAllowed = () => false", "unpinnedKeepsOutsideModel", "resolve"],
+	[
+		"else if (!outsideAllowed() && chainUsable) {",
+		"else if (!outsideAllowed() && chainUsable && false) {",
+		"designatedUsesUsableChainRung",
+		"resolve",
+	],
+	[
+		"else if (!outsideAllowed() && chainUsable) {",
+		"else if (!outsideAllowed() && true) {",
+		"designatedFailsTypedWithoutChain",
+		"resolve",
+	],
+];
 faults["longsession-memory-and-rpc-liveness"] = [
 	["\tmcpInFlight--\n\tcallerListeners--", "\tmcpInFlight--", "mcpListenersMatchInFlight", "finishMcpCall"],
 	["\tgetStateInFlight--", "\tgetStateInFlight--\n\trehydratedByRead = true\n\tresidentBlobs = 2", "readOnlyProbeNeverRehydrates", "finishGetState"],
