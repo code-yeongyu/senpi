@@ -1943,6 +1943,7 @@ export function createRpcConnectionHandler(
 						RPC_ERROR_INVALID_ARGUMENT,
 					);
 				}
+				await session.modelRuntime.refreshIfCredentialsChanged();
 				const models = await session.modelRegistry.getAvailable();
 				const model = models.find((m) => m.provider === command.provider && m.id === command.modelId);
 				if (!model) {
@@ -2601,6 +2602,7 @@ export function createRpcConnectionHandler(
 			case "get_auth_providers": {
 				const modelRegistry = session.modelRegistry;
 				await modelRegistry.authStorage.readWhileBusy();
+				await session.modelRuntime.refreshIfCredentialsChanged();
 				const oauthInfos = buildLoginProviderInfos(modelRegistry, "oauth");
 				const apiKeyInfos = buildLoginProviderInfos(modelRegistry, "api_key");
 				const providers: RpcAuthProvider[] = [...oauthInfos, ...apiKeyInfos].map((info) => {

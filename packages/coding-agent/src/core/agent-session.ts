@@ -13319,6 +13319,7 @@ export class AgentSession {
 		if (!this.model) {
 			throw new ModelNotReadyError(formatNoModelSelectedMessage(), "no_model_selected");
 		}
+		await this._modelRuntime.refreshIfCredentialsChanged();
 		const hasConfiguredAuth =
 			this._modelRuntime.hasConfiguredAuth(this.model.provider) ||
 			(await this._modelRuntime.checkAuth(this.model.provider)) !== undefined;
