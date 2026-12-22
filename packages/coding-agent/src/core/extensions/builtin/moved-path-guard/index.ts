@@ -5,7 +5,8 @@ import { extractPatchedPaths } from "../gpt-apply-patch/text.ts";
 import { type MovedPath, movedPathReason, unverifiedPathReason } from "./breadcrumb-trust.ts";
 import { commandPaths } from "./command-paths.ts";
 import { logGuardEvent } from "./guard-log.ts";
-import { maybeLinked } from "./link-check.ts";
+import { currentPathPlatform } from "./path-match.ts";
+import { maybeLinked, withoutSystemLinks } from "./link-check.ts";
 import { knownMove, knownPrefixKeys, looksMoved, underLegacyRoot, underTrustedRoot } from "./known-moves.ts";
 import {
 	createMovedPathProbe,
@@ -96,11 +97,15 @@ async function unverifiedTargets(
 	);
 	if (open.length === 0) return [];
 	const homes = await homeSpellingsAsync();
-	const legacy = (path: string) => probe.spellings(path).some((spelling) => underLegacyRoot(spelling, homes));
+	const platform = currentPathPlatform();
+	const legacy = (path: string) =>
+		[...probe.spellings(path), withoutSystemLinks(path, platform)].some((spelling) =>
+			underLegacyRoot(spelling, homes, platform),
+		);
 	const unresolved = open
 		.map(({ path }) => path)
 		.filter((path) => probe.spellings(path).length === 1 && !legacy(path));
-	const linked = await maybeLinked(unresolved.slice(0, MAX_PROBED_PATHS), STEP_DEADLINE_MS);
+	const linked = await maybeLinked(unresolved.slice(0, MAX_PROBED_PATHS), platform, STEP_DEADLINE_MS);
 	return open.filter(({ path }) => legacy(path) || linked.has(path));
 }
 

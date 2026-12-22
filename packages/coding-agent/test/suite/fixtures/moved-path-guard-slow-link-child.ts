@@ -31,7 +31,9 @@ const target =
 		? join(project, "old-data", "worktrees", "app", "w1", "a.txt")
 		: scenario === "link-elsewhere"
 			? join(project, "other", "a.txt")
-			: join(project, "plain", "a.txt");
+			: scenario === "system-link"
+				? "/tmp/senpi-9430/a.txt"
+				: join(project, "plain", "a.txt");
 
 let lookups = 0;
 const realRealpath = fsPromises.realpath;
