@@ -75,6 +75,7 @@ import type {
 	UserMessage,
 } from "@earendil-works/pi-ai/compat";
 import {
+	captureApiProviders,
 	cleanupSessionResources,
 	cursorOverflowCompactionSettings,
 	describeProviderFailureForUser,
@@ -15215,6 +15216,7 @@ export class AgentSession {
 			if (entry) previousActiveToolRegistrationIds.set(name, deriveExtensionRegistrationId(entry.sourceInfo, name));
 		}
 		let retired = false;
+		let restoreRunningApiProviders: (() => void) | undefined;
 		let addedDefaultTools: string[];
 		let requestedActiveToolNamesBeforeRebuild: string[];
 		try {
@@ -15240,6 +15242,7 @@ export class AgentSession {
 			// Re-resolve fixed and declared policy (or SDK override); the registry rebuild refreshes declarations again.
 			this._evalOnlyToolNames = this._resolveEvalOnlyToolNames();
 			this.syncQueueModesFromSettings();
+			restoreRunningApiProviders = captureApiProviders();
 			resetApiProviders();
 			time("settings", "reload");
 			await this._modelRuntime.reloadConfig();
@@ -15279,16 +15282,21 @@ export class AgentSession {
 				if (retired) break;
 				time("resources", "reload");
 				// The next extensions are loaded, so the running ones can go: a load that failed above left them untouched
-				// (senpi#9485). Trust can move while they shut down, so the loop checks it once more.
+				// (senpi#9485). Trust can move while they shut down, so the loop checks it once more. They shut down with
+				// their own API providers in place, so removing those cannot remove what the next ones registered.
+				const installNextApiProviders = captureApiProviders();
+				restoreRunningApiProviders();
 				await emitSessionShutdownEvent(oldExtensionRunner, {
 					type: "session_shutdown",
 					reason: "reload",
 				});
+				installNextApiProviders();
 				retired = true;
 				time("shutdown", "reload");
 			}
 			this.securityNotices.setResources(this._resourceLoader.getSkills().diagnostics);
 		} catch (error) {
+			restoreRunningApiProviders?.();
 			// Only the load repeated after the shutdown can fail here with the old extensions already shut down.
 			if (retired && this._extensionRunner === oldExtensionRunner) {
 				const settleSessionStart = this._beginSessionStartSettlement();
