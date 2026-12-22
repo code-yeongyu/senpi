@@ -2177,6 +2177,12 @@ Use `promptSnippet` to opt a custom tool into a one-line entry in `Available too
 
 Use `kernelPrelude` to give the `eval` kernels globals that call your tool while it is active. It takes `javascript` and `python` statements, one `documentation` line for the eval prompt's helper list, and the `exports` those statements define. Each snippet runs before a cell only when one of its exports is missing, and a deactivated tool's exports are removed before the next cell. Exports must not shadow built-in kernel helpers such as `display` or `tool`.
 
+For a standalone global, call `registerEvalBinding({ name, documentation, javascript, python, dispatch })` during extension load. Both snippets must define the same `name`. The host rejects duplicate names, reserved helpers, and collisions with extension tools or their declared exports. Unlike `kernelPrelude`, the binding lasts for the extension runtime and has no tool schema, search entry, or `executeTool` route.
+
+`getEvalBindings()` returns bootstrap metadata without callbacks. A trusted host adapter can call `dispatchEvalBinding(name, input, scope)` with JSON input and an `EvalBindingScope` from the live cell. The adapter owns cell, generation, turn and scope validation; never accept scope fields from cell arguments. The host checks session identity and combines the cell signal with runtime retirement. The callback receives `(input, scope)` and returns a promise of JSON or image content. Registration alone does not install a kernel-to-host transport.
+
+Use matching Senpi and `@code-yeongyu/senpi-codemode` releases. On older hosts, check that `registerEvalBinding`, `getEvalBindings`, and `dispatchEvalBinding` are functions before registering. If any is missing, leave the feature disabled. Never substitute a tool, even an eval-only tool. Codemode needs both listing and dispatch to advertise or install standalone globals. If your binding requires resource lifetimes, reject calls without `scope.lifecycle` before acquiring resources; `scope.signal` covers only the current call.
+
 Use `permissionParser` to classify your tool's calls for the permission system. It receives the call input and the working directory and returns requests (`permission`, `patterns`, `always`), so a rule like `my_tool:read=allow` can grant one tier while another stays gated. Without it, every call is one request named after the tool. A built-in parser for the same tool name always wins.
 
 ```typescript

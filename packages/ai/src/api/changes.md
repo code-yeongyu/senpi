@@ -1,3 +1,188 @@
+## 2026-12-22 - Claude 5.6 thinking rule and recovery from refused strict tools (senpi#9393)
+
+### What changed
+
+- `packages/ai/src/api/anthropic-messages.ts`: Opus 5.6 and Sonnet 5.6 never receive `thinking: disabled`. A 400 that refuses strict tools is retried once with the `strict: "prefer"` tools sent non-strict, and the session stays non-strict. The `schema_enforcement_failed` stop reason becomes a retryable error.
+- `packages/ai/src/api/bedrock-converse-stream.ts`: the same thinking rule and strict-tool retry.
+- `packages/ai/src/api/constrained-sampling.ts`: add `prefersJsonSchemaStrictSampling`.
+- `packages/ai/src/api/strict-tool-rejections.ts`: new; classifies the refusal and remembers it per session.
+
+### Why
+
+- Claude 5.6 rejects strict schemas with keywords outside JSON Schema and can stop with `schema_enforcement_failed`; both ended the turn.
+
+### Why an extension could not handle it
+
+- Request building and stop-reason mapping run inside the provider adapters.
+
+### Expected merge conflict zones
+
+- MEDIUM: `convertTools`, `createRequest` and the retry loop in `packages/ai/src/api/anthropic-messages.ts`; the send loop in `packages/ai/src/api/bedrock-converse-stream.ts`.
+
+## 2026-12-21 - Forced tool_choice post-content stream errors carry a typed diagnostic (senpi#9386)
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts`, `packages/ai/src/api/openai-responses.ts`, `packages/ai/src/api/anthropic-messages.ts`: track whether the sent request actually carried a forced `tool_choice` and wrap stream iteration with `observeStreamErrors` so provider stream errors (and explicit `finish_reason: "error"`, Responses `error`/`response.failed`, and Anthropic `event: error`, excluding premature EOFs) after non-tool output with zero tool calls stamp `forced_tool_choice_stream_error` via `recordForcedToolChoiceStreamError`.
+
+### Why
+
+- OpenAI-compatible gateways that cannot enforce a forced `tool_choice` (such as OpenCodex `antigravity-acp/gemini-*`) answer 200, stream text, and then end the stream with `upstream_server_error` because no tool was called. Because content had already streamed, `primeStreamUntilContent` had already completed, so the session layer had no structured signal that a forced choice was active and no tool call had been emitted.
+
+### Why an extension could not handle it
+
+- Whether the wire request kept a forced `tool_choice` (after `sendWithForcedToolChoiceFallback`) and whether the failure originated from the provider stream rather than a premature EOF, abort, or consumer callback are only known inside the `openai-completions` stream loop.
+
+### Expected merge conflict zones
+
+- LOW: the `observeStreamErrors` wrappers on the stream loops and the `recordForcedToolChoiceStreamError` calls in the `catch` blocks of `packages/ai/src/api/openai-completions.ts`, `packages/ai/src/api/openai-responses.ts`, and `packages/ai/src/api/anthropic-messages.ts`.
+
+## 2026-12-21 - Clone providerNative web_search_call items before attaching context provenance (senpi#9385)
+
+### What changed
+
+- `packages/ai/src/api/openai-responses-shared.ts`: shallow-copy `providerNative` `web_search_call` `raw` objects before pushing them to `output` in `convertResponsesMessages`, and define `CONTEXT_PROVENANCE_FIELD` in `withContextProvenance` as writable and configurable (cloning non-extensible or readonly-descriptor items before defining).
+
+### Why
+
+- Because `<builtin:compaction>` and all other builtin `context` hooks declare `{ mutatesMessages: false }`, `dispatchContextMessages` shares the live transcript objects across passes. Pushing `block.raw` directly and calling `Object.defineProperty` without `writable: true, configurable: true` permanently stamped a readonly `__piContextProvenance` property onto the live `block.raw` on the first pass, causing the second `markOpenAiRemoteReplayBoundary` pass to crash with `TypeError: Attempting to change value of a readonly property.` (code-yeongyu/oh-my-openagent#17587).
+
+### Why an extension could not handle it
+
+- `convertResponsesMessages` and `withContextProvenance` live inside `@earendil-works/pi-ai` and own the Responses wire conversion called by both `<builtin:compaction>` and the Responses transport.
+
+### Expected merge conflict zones
+
+- LOW: `withContextProvenance` and the `providerNative` `web_search_call` branch of `convertResponsesMessages` in `packages/ai/src/api/openai-responses-shared.ts`.
+
+## 2026-12-21 - Keep streaming parse buffers off emitted tool-call blocks (senpi#9324)
+
+### What changed
+
+- packages/ai/src/api/openai-completions.ts: keep `partialArgs`, `customInput` and `streamIndex` in per-stream side maps keyed by the tool-call block instead of on the block itself.
+- packages/ai/src/api/mistral-conversations.ts: keep streamed argument JSON in a per-stream map keyed by tool-call key instead of a `partialArgs` field on the block.
+
+### Why
+
+- Every stream event carries the live assistant message, so a scratch field on a block reached whatever serialized that event, depending on when it ran relative to the provider's cleanup. Two sessions on one RPC host serialized later than one alone, so fused-equivalence E30 saw scratch fields in solo runs but not in concurrent ones.
+
+### Why an extension could not handle it
+
+- The fields are written and read inside the built-in provider stream state machines, before any extension or RPC consumer sees the event.
+
+### Expected merge conflict zones
+
+- LOW: tool-call delta accumulation in the openai-completions and mistral-conversations stream loops.
+
+## 2026-12-21 - Preserve active OpenAI WebSocket cache entries across concurrent routing and release races (senpi#9297)
+
+### What changed
+
+- packages/ai/src/api/openai-codex-responses.ts: guard WebSocket cache eviction with exact entry identity and keep busy sockets alive across routing-hint changes.
+- packages/ai/src/api/openai-responses.ts: guard WebSocket cache eviction with exact entry identity and register symmetric session cleanup.
+
+### Why
+
+- A concurrent request or stale timer could close or remove a newer live socket, interrupting an active stream or discarding the cache entry needed by the newer request.
+
+### Why an extension could not handle it
+
+- The race occurs inside the built-in provider WebSocket cache lifecycle before extension consumers receive stream events.
+
+### Expected merge conflict zones
+
+- LOW: OpenAI Responses WebSocket cache lifecycle and its focused regression tests.
+
+## 2026-12-21 - Preserve append-only cache boundaries in provider adapters (senpi#9268)
+
+### What changed
+
+- `packages/ai/src/api/anthropic-messages.ts` and `packages/ai/src/api/pi-messages.ts`: preserve request-local cache-breakpoint metadata for sealed append-only summaries while stripping unsupported hints from pi wire messages.
+
+### Why
+
+- Provider adapters must keep the immutable summary prefix cacheable without leaking internal metadata to providers that do not support it.
+
+### Why an extension could not handle it
+
+- Cache breakpoint serialization is implemented at the provider adapter boundary.
+
+### Expected merge conflict zones
+
+- LOW: request message mapping and cache-control metadata in the Anthropic and pi adapters.
+
+## 2026-12-21 - Stream tool-call arguments incrementally across providers (senpi#9314)
+
+### What changed
+
+- packages/ai/src/api/anthropic-messages.ts, packages/ai/src/api/bedrock-converse-stream.ts, and packages/ai/src/api/cursor-agent.ts: reuse the shared incremental JSON accumulator for streamed tool-call argument deltas instead of reparsing the full growing buffer.
+
+### Why
+
+- Long streamed tool-call arguments performed quadratic parse work and increased producer CPU and visible turn latency.
+
+### Why an extension could not handle it
+
+- Provider delta decoding and argument accumulation occur inside the built-in adapters before extension consumers receive tool-call events.
+
+### Expected merge conflict zones
+
+- LOW: streamed tool-call block creation, argument-delta handling, and terminal finalization in the three provider adapters.
+
+## 2026-12-21 - Compose Anthropic replay repairs (senpi#9298)
+
+### What changed
+
+- `packages/ai/src/api/anthropic-messages.ts` checks every pre-stream rebuild for a new repair. A refused binding control is removed together with its beta while managed effort stays active.
+
+### Why
+
+- A gateway can reject binding controls first and a replayed thinking block second. Direct retries let the second 400 escape and strand the session.
+
+### Why an extension could not handle it
+
+- The provider owns the outgoing request, session replay decisions and pre-stream transport errors.
+
+### Expected merge conflict zones
+
+- MEDIUM: Anthropic request creation, managed effort and beta selection.
+
+## 2026-12-21 - Bound Responses function-call prefix parsing (senpi#9147)
+
+### What changed
+
+- `packages/ai/src/api/openai-responses-shared.ts`: retain a per-call incremental parser for the common plain-string argument shape instead of reparsing the complete prefix on every delta, with fallback to the existing parser for unsupported syntax.
+
+### Why
+
+- Long streamed tool arguments performed quadratic parse work, increasing visible turn latency and producer CPU.
+
+### Why an extension could not handle it
+
+- Responses delta decoding occurs inside the shared provider adapter before extension consumers receive tool-call events.
+
+### Expected merge conflict zones
+
+- LOW: function-call slot creation and argument-delta handling.
+
+## 2026-12-21 - Keep healthy ChatGPT WebSocket traffic alive (senpi#9277)
+
+### What changed
+
+- `packages/ai/src/api/openai-codex-responses.ts` and `packages/ai/src/api/websocket-liveness.ts`: report WebSocket ping/pong frames as provider transport activity.
+
+### Why
+
+- Long GPT-6.x reasoning turns can otherwise be cancelled by the 60-second transport-silence watchdog while the connection remains healthy.
+
+### Why an extension could not handle it
+
+- The provider transport owns the WebSocket liveness events and watchdog state before extension hooks run.
+
+### Expected merge conflict zones
+
+- LOW: ChatGPT Responses WebSocket liveness handling and transport activity callbacks.
+
 ## 2026-12-18 - openai-completions drops sampling for models that reject it (senpi#2928)
 
 ### What changed

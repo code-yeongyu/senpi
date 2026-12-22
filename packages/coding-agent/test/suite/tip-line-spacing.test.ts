@@ -60,17 +60,14 @@ function showWorkingTip(embedWorkingStatus: boolean, indicator: StatusIndicator)
 describe("tip line spacing", () => {
 	it("separates the startup tip from the header with exactly one blank line", () => {
 		const container = new Container();
-		appendStartupHeader(container, new Text("pi v2026.7.27\nctrl+c to interrupt", 1, 0), TIP_LINE);
+		const setVisible = appendStartupHeader(container, new Text("pi v2026.7.27\nctrl+c to interrupt", 1, 0), TIP_LINE);
 
-		expect(renderedLines(container)).toEqual([
-			"",
-			"pi v2026.7.27",
-			"ctrl+c to interrupt",
-			"",
-			TIP_BODY,
-			TIP_POINTER,
-			"",
-		]);
+		const visible = ["", "pi v2026.7.27", "ctrl+c to interrupt", "", TIP_BODY, TIP_POINTER, ""];
+		expect(renderedLines(container)).toEqual(visible);
+		setVisible?.(false);
+		expect(renderedLines(container)).toEqual(["", "pi v2026.7.27", "ctrl+c to interrupt", ""]);
+		setVisible?.(true);
+		expect(renderedLines(container)).toEqual(visible);
 	});
 
 	it("adds no blank line to the startup header when there is no tip", () => {

@@ -1,6 +1,6 @@
 {
 	"name": "@earendil-works/pi-protocol",
-	"version": "2026.12.20-6",
+	"version": "2026.12.22-8",
 	"description": "Transport-neutral CBOR protocol for remote pi sessions",
 	"type": "module",
 	"main": "./dist/index.js",
@@ -40,7 +40,7 @@
 	},
 	"dependencies": {
 		"@earendil-works/chord": "0.99.1",
-		"typebox": "1.4.10"
+		"typebox": "1.4.11"
 	},
 	"devDependencies": {
 		"shx": "0.4.0",

@@ -15,7 +15,7 @@ concurrency:
   group: verify-package-managers
   cancel-in-progress: false
 
-# Runners (senpi#9084): routine work runs on GitHub-hosted Ubuntu for every run, fork pull requests included; Windows
+# Runners (senpi#7894): InstaBox for this repository's own runs, GitHub-hosted Ubuntu for a fork pull request; Windows
 # and macOS rows keep their own label (scripts/workflow-runner-policy.test.mjs).
 jobs:
   verify:
@@ -32,7 +32,7 @@ jobs:
           bun-version: "1.5.0"
 
       - name: Setup Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -46,11 +46,3 @@ jobs:
 
       - name: Verify npm, bun and pnpm install + build
         run: node scripts/verify-package-managers.mjs
-
-      - name: Report runner and result
-        if: always()
-        shell: bash
-        env:
-          RESULT: ${{ job.status }}
-        run: |
-          printf '### %s\nRunner: %s / %s  \nResult: %s\n' "$GITHUB_JOB" "$RUNNER_OS" "$RUNNER_ARCH" "$RESULT" >> "$GITHUB_STEP_SUMMARY"

@@ -2402,9 +2402,6 @@
   "packages/coding-agent/test/session-selector-path-delete.test.ts": {
     "typescript/no-non-null-assertion": 5
   },
-  "packages/coding-agent/test/session-selector-rename.test.ts": {
-    "typescript/no-non-null-assertion": 1
-  },
   "packages/coding-agent/test/settings-lock-cpu-spin.test.ts": {
     "senpi-testing/no-module-mock": 1
   },
@@ -2418,7 +2415,7 @@
     "senpi-testing/no-module-mock": 1
   },
   "packages/coding-agent/test/socket-event-fanout.test.ts": {
-    "senpi-testing/no-fixed-sleep": 5
+    "senpi-testing/no-fixed-sleep": 3
   },
   "packages/coding-agent/test/startup-thinking-resolution.test.ts": {
     "senpi-testing/no-literal-catalog-lookup": 1,
@@ -2665,7 +2662,6 @@
     "senpi-testing/no-module-mock": 1
   },
   "packages/coding-agent/test/suite/moved-path-guard-deadlines.test.ts": {
-    "senpi-testing/no-fixed-sleep": 1,
     "senpi-testing/no-module-mock": 1
   },
   "packages/coding-agent/test/suite/moved-path-guard-home-alias.test.ts": {
@@ -4733,7 +4729,7 @@
     "typescript/no-non-null-assertion": 5
   },
   "packages/tui/src/terminal.ts": {
-    "typescript/no-non-null-assertion": 4
+    "typescript/no-non-null-assertion": 3
   },
   "packages/tui/src/tui-alt-screen.ts": {
     "typescript/no-non-null-assertion": 6
@@ -4742,7 +4738,7 @@
     "typescript/no-non-null-assertion": 3
   },
   "packages/tui/src/utils.ts": {
-    "typescript/no-non-null-assertion": 3
+    "typescript/no-non-null-assertion": 1
   },
   "packages/tui/src/word-navigation.ts": {
     "typescript/no-non-null-assertion": 2

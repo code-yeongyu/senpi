@@ -1,8 +1,6 @@
 # src/kernels
 
-Persistent kernels for four runtimes plus shared subprocess lifecycle. Earned
-by score 13 — distinct multi-runtime domain (31 files, TS hosts plus embedded
-runner/prelude assets).
+Persistent kernels for four runtimes plus shared subprocess lifecycle.
 
 ## WHERE TO LOOK
 
@@ -24,12 +22,17 @@ runner/prelude assets).
 - Each language dir pairs a typed TS host/controller with an embedded runner or
   prelude asset; `shared/runtime-asset.ts` ships them.
 - Transport messages are discriminated by string `type` (`ready`, `result`,
-  `tool-call`, `closed`, `init-failed`, ...) exchanged as framed bridge
-  messages, one JSON line per frame.
+  `tool-call`, `closed`, `init-failed`, ...) exchanged as bridge
+  messages. Subprocess kernels frame each message as one JSON line.
 - JS persistent cell bindings are rewritten onto `globalThis`; imports are
   AST-parsed (Babel) and rewritten to bridge-compatible dynamic imports.
-- JS runs on worker threads with an inline-worker fallback; py/rb/jl run as
-  framed subprocesses through `shared/`.
+- JS runs in a worker thread or in its own process (the `isolation.js` setting,
+  resolved in `../config/feature-settings.ts`). A macOS or Linux host whose executable is `bun`
+  defaults to `process`, because a Bun worker crash can take the host down; other
+  hosts default to `worker`.
+- Worker mode falls back to an inline worker when it cannot start. Process mode
+  never falls back, so a failed start stays visible.
+- py/rb/jl run as framed subprocesses through `shared/`.
 - Each language keeps one serial FIFO kernel. Queued cancellation removes only
   that cell; active interruption and runtime recovery stay in the kernel layer.
 - Every kernel exposes the active session's `PI_*` environment (`session-env.ts`):
@@ -41,13 +44,13 @@ runner/prelude assets).
 - Every kernel runs in the session cwd. py/rb/jl spawn there; the JS worker cannot
   chdir, so `js/worker-cwd.js` applies the cwd to `process.cwd`, `path.resolve`,
   `fs`, `child_process`, and `Bun.file`/`write`/`$`/`spawn`/`Glob` at init. The
-  session manager rejects a cell whose cwd is missing (`extension/session-cwd.ts`).
+  session manager rejects a cell whose cwd is missing (`../extension/session-cwd.ts`).
 
 ## ANTI-PATTERNS
 
 - Never treat arbitrary objects as bridge messages without discriminant
   validation.
-- Never rewrite imports by filename/regex — `rewrite-imports.ts` applies
+- Never rewrite imports by filename/regex: `rewrite-imports.ts` applies
   source-position edits from the parsed program.
 - An optional interpreter being absent (py/rb/jl not installed) is a capability
   gap, not an installation failure or error path.

@@ -1,3 +1,116 @@
+## 2026-12-22 - The Node harness finds the bundled Windows shell (senpi#9395)
+
+### What changed
+
+- `packages/agent/src/harness/env/nodejs.ts`: `NodeExecutionEnv` takes a `locateBundled` option and hands it to the shell lookup; `getShellEnv` moved to `shell-config.ts`.
+- `packages/agent/src/harness/env/shell-config.ts`: follows the harness order of `specs/tla/shell-resolve.tla.ts`. It no longer reads `SENPI_GIT_BASH_PATH`, uses the supplied locator, and returns an unknown `SENPI_WINDOWS_SHELL` value as `shell_unavailable` instead of throwing.
+- `packages/agent/src/harness/env/windows-bash.ts`: new `explicitWindowsShell`, the one place that answers an explicit `SENPI_WINDOWS_SHELL` for every caller.
+
+### Why
+
+- The harness passed no pin, so it could never find the bundled shell, and it had started to read an override it never read before.
+
+### Why an extension could not handle it
+
+- The harness resolves its shell below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: the `NodeExecutionEnv` constructor and the removed `getShellEnv` in `nodejs.ts`.
+
+## 2026-12-21 - Add append-only structured compaction chunks (senpi#9268)
+
+### What changed
+
+- `packages/agent/src/harness/compaction/`: added the six-slot append-only chunk path and structured log persistence.
+- `packages/agent/src/index.ts`: exports the append-only compaction harness contracts and structured chunk helpers.
+- `packages/agent/package.json`: exports the shared append-only chunk core, schema and log modules.
+
+### Why
+
+- Keep harness summaries append-only and independently verifiable.
+
+### Why an extension could not handle it
+
+- The harness owns its compaction state and storage boundary.
+
+### Expected merge conflict zones
+
+- MEDIUM: harness compaction preparation and summary generation.
+
+## 2026-12-20 - Accept native completion after confirmed delivery (#9080)
+
+### What changed
+
+- `packages/agent/src/empty-assistant-recovery.ts` accepts an empty Anthropic `end_turn` immediately after a successful `send_message` result with a completed send receipt.
+
+### Why
+
+- Retrying a turn whose answer was already delivered could produce a false empty-response error. A pending receipt does not confirm delivery.
+
+### Why an extension could not handle it
+
+- The agent retries inside the stream wrapper before subscribers see the terminal event.
+
+### Expected merge conflict zones
+
+- The empty-stop predicate and per-request policy in `packages/agent/src/empty-assistant-recovery.ts`.
+
+## 2026-12-21 - Complete Windows bundled shell resolution in the Node harness (senpi#9271)
+
+### What changed
+
+- `packages/agent/src/harness/env/shell-config.ts` and `packages/agent/src/harness/env/windows-bash.ts` now resolve the verified bundled shell with deterministic precedence and diagnostics.
+
+### Why
+
+- Node harness callers need the bundled shell fallback to behave consistently with the bash tool.
+
+### Why an extension could not handle it
+
+- Shell selection occurs inside the Node execution environment before extension code can run.
+
+### Expected merge conflict zones
+
+- LOW: Windows shell resolution in `harness/env/shell-config.ts` and `harness/env/windows-bash.ts`.
+
+## 2026-12-21 - Resolve Windows bundled shells in the Node harness (senpi#9105)
+
+### What changed
+
+- `packages/agent/src/harness/env/shell-config.ts` now honors `SENPI_WINDOWS_SHELL=bundled`, resolves the verified bundled shell after Git Bash and PATH, and reports searched paths when resolution fails.
+
+### Why
+
+- Node harness callers need the same deterministic Windows shell precedence as the bash tool.
+
+### Why an extension could not handle it
+
+- Shell selection occurs inside the Node execution environment before extensions run.
+
+### Expected merge conflict zones
+
+- LOW: Windows shell resolution in `harness/env/shell-config.ts`.
+
+## 2026-12-20 - Isolate Node shell selection and share Windows discovery (senpi#9098)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts` checks the host, manifest and pinned executable sizes before an optional start probe. `packages/agent/src/node.ts` exports the helpers.
+- `packages/agent/src/harness/env/nodejs.ts` delegates shell selection to `packages/agent/src/harness/env/shell-config.ts` without activating the bundled shell.
+
+### Why
+
+- Share Windows discovery while preserving the harness error shape and WSL stdin transport.
+
+### Why an extension could not handle it
+
+- The Node execution environment selects a shell below the extension layer.
+
+### Expected merge conflict zones
+
+- LOW: Node exports and harness shell lookup.
+
 ## 2026-12-17 - Persistent selection (#8840)
 ### What changed
 - `packages/agent/src/types.ts` accepts persistent thinking.

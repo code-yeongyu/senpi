@@ -9,7 +9,7 @@ import {
 	isTerminalSessionExited,
 	sessionIdPrefix,
 	stopTerminalSession,
-	waitForTerminalSessionExit,
+	waitForTerminalSessionStop,
 } from "./registry-session.ts";
 import type {
 	MaybePromise,
@@ -55,6 +55,7 @@ export class SessionRegistry<TSession extends SessionRegistrySession = SessionRe
 	private readonly now: () => number;
 	private readonly platform: string;
 	private sequence = 0;
+	private pendingCreates = 0;
 	readonly maxSessions: number;
 	private readonly idScope: string | undefined;
 	private readonly stopExitGraceMs: number;
@@ -103,21 +104,30 @@ export class SessionRegistry<TSession extends SessionRegistrySession = SessionRe
 	}
 
 	async create(options: SessionRegistryCreateOptions<TSession> = {}): Promise<SessionRegistryEntry<TSession>> {
-		await this.enforceCapacityForCreate();
-		const command = options.command ?? options.session?.command ?? DEFAULT_COMMAND;
-		const id = this.allocateId(command);
-		const session =
-			options.session ??
-			(await this.createSessionWithFactory({
-				id,
-				command,
-				args: options.args,
-				cwd: options.cwd,
-				env: options.env,
-				cols: options.cols,
-				rows: options.rows,
-			}));
-		return this.addEntry(id, session, command);
+		this.refreshExitedStates();
+		if (this.liveEntryCount() + this.pendingCreates >= this.maxSessions) {
+			throw new SessionRegistryCapacityError(this.maxSessions);
+		}
+		this.pendingCreates += 1;
+		try {
+			await this.enforceCapacityForCreate();
+			const command = options.command ?? options.session?.command ?? DEFAULT_COMMAND;
+			const id = this.allocateId(command);
+			const session =
+				options.session ??
+				(await this.createSessionWithFactory({
+					id,
+					command,
+					args: options.args,
+					cwd: options.cwd,
+					env: options.env,
+					cols: options.cols,
+					rows: options.rows,
+				}));
+			return this.addEntry(id, session, command);
+		} finally {
+			this.pendingCreates -= 1;
+		}
 	}
 
 	async sweepExited(options: SessionRegistrySweepOptions = {}): Promise<readonly string[]> {
@@ -144,18 +154,30 @@ export class SessionRegistry<TSession extends SessionRegistrySession = SessionRe
 	}
 
 	async stopAll(): Promise<void> {
-		await Promise.all([...this.entries.keys()].map((id) => this.stop(id)));
+		const errors = await this.stopEntries();
+		if (errors.length > 0) throw new AggregateError(errors, "Failed to stop one or more terminal sessions.");
 	}
 
 	async teardown(): Promise<void> {
-		await this.stopAll();
+		const errors = await this.stopEntries();
 		// Dropping an entry is the registry forgetting the process exists, so no entry
 		// leaves here without having been escalated to SIGKILL first.
 		for (const entry of [...this.entries.values()]) {
-			this.refreshEntryState(entry);
-			if (entry.state !== "exited") await this.forceKillEntry(entry);
+			try {
+				this.refreshEntryState(entry);
+				if (entry.state !== "exited") await this.forceKillEntry(entry);
+			} catch (error) {
+				errors.push(error);
+			} finally {
+				this.removeEntry(entry.id);
+			}
 		}
-		for (const id of [...this.entries.keys()]) this.removeEntry(id);
+		if (errors.length > 0) throw new AggregateError(errors, "Failed to teardown one or more terminal sessions.");
+	}
+
+	private async stopEntries(): Promise<unknown[]> {
+		const results = await Promise.allSettled([...this.entries.keys()].map((id) => this.stop(id)));
+		return results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
 	}
 
 	private async createSessionWithFactory(options: SessionRegistryCreateContext): Promise<TSession> {
@@ -197,10 +219,20 @@ export class SessionRegistry<TSession extends SessionRegistrySession = SessionRe
 		await this.cleanupDetachedChildren(entry);
 	}
 
+	private liveEntryCount(): number {
+		let count = 0;
+		for (const entry of this.entries.values()) {
+			if (entry.state !== "exited") count += 1;
+		}
+		return count;
+	}
+
 	private async enforceCapacityForCreate(): Promise<void> {
 		this.refreshExitedStates();
-		await this.pruneExitedUntilAtMost(this.maxSessions - 1);
-		if (this.entries.size >= this.maxSessions) throw new SessionRegistryCapacityError(this.maxSessions);
+		await this.pruneExitedUntilAtMost(this.maxSessions - this.pendingCreates);
+		if (this.entries.size + this.pendingCreates > this.maxSessions) {
+			throw new SessionRegistryCapacityError(this.maxSessions);
+		}
 	}
 
 	private async pruneExitedUntilAtMost(maxSize: number): Promise<void> {
@@ -225,13 +257,39 @@ export class SessionRegistry<TSession extends SessionRegistrySession = SessionRe
 
 	private async stopEntry(entry: StoredSessionRegistryEntry<TSession>): Promise<boolean> {
 		this.refreshEntryState(entry);
-		await this.cleanupDetachedChildren(entry);
-		if (entry.state !== "exited") {
-			await stopTerminalSession(entry.session);
-			if (await waitForTerminalSessionExit(entry.session, this.stopExitGraceMs)) this.markExited(entry);
-			else await this.forceKillEntry(entry);
+		let stopError: unknown = undefined;
+		let hasStopError = false;
+		const cleanupErrors: unknown[] = [];
+		try {
+			if (entry.state !== "exited") {
+				await stopTerminalSession(entry.session);
+				if (await waitForTerminalSessionStop(entry.session, this.stopExitGraceMs)) this.markExited(entry);
+				else await this.forceKillEntry(entry);
+			} else await entry.session.settlePrograms?.(this.stopExitGraceMs);
+		} catch (error) {
+			stopError = error;
+			hasStopError = true;
+		} finally {
+			try {
+				await this.cleanupDetachedChildren(entry);
+			} catch (error) {
+				cleanupErrors.push(error);
+			}
+			try {
+				await entry.session.stopLeftover?.();
+			} catch (error) {
+				cleanupErrors.push(error);
+			}
 		}
-		await entry.session.stopLeftover?.();
+		if (hasStopError && cleanupErrors.length > 0) {
+			throw new AggregateError([stopError, ...cleanupErrors], "Session stop and detached cleanup failed.");
+		}
+		if (hasStopError) throw stopError;
+		if (cleanupErrors.length > 0) {
+			throw cleanupErrors.length === 1
+				? cleanupErrors[0]
+				: new AggregateError(cleanupErrors, "Session teardown cleanup failed.");
+		}
 		return true;
 	}
 
@@ -244,7 +302,7 @@ export class SessionRegistry<TSession extends SessionRegistrySession = SessionRe
 		if (!entry.forceKilled) {
 			entry.forceKilled = true;
 			const delivered = await forceKillTerminalSession(entry.session);
-			if (delivered && (await waitForTerminalSessionExit(entry.session, this.forcedExitGraceMs))) {
+			if (delivered && (await waitForTerminalSessionStop(entry.session, this.forcedExitGraceMs))) {
 				this.markExited(entry);
 				return;
 			}

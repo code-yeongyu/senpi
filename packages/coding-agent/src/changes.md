@@ -1,3 +1,189 @@
+## 2026-12-22 - Experimental sessions pass the bundled Windows shell locator (senpi#9395)
+
+### What changed
+
+- `packages/coding-agent/src/experimental/server.ts`, `packages/coding-agent/src/experimental/session-worker.ts`, `packages/coding-agent/src/experimental/micro/runtime.ts`: construct `NodeExecutionEnv` with `locateBundledWindowsShell`.
+- `packages/coding-agent/src/index.ts`: export `locateBundledWindowsShell`, `shellFailureLogFields`, `explicitWindowsShell` and `createSessionLogger` for the eval extension.
+
+### Why
+
+- The harness package does not depend on the shell packages, so its host supplies the locator.
+
+### Why an extension could not handle it
+
+- These are the construction sites of the execution environment.
+
+### Expected merge conflict zones
+
+- LOW: one import and one constructor call per file.
+
+## 2026-12-21 - Bind runtime-snapshot prepare-child lifetime to parent launch (senpi#9254)
+
+### What changed
+
+- `packages/coding-agent/src/runtime-snapshot/prepare-child.ts`: pass an inherited lifetime pipe on fd 3 (`stdio: ["ignore", "ignore", "ignore", "pipe"]`) and `SENPI_RUNTIME_PREPARE_PARENT_PID`, add `bindPrepareChildToParentLifetime()` (Linux/Bun `prctl(PR_SET_PDEATHSIG, SIGKILL)` + immediate `ppid` re-check + cross-platform unref'd fd-3 EOF socket watcher), and wait for child exit before re-raising catchable `SIGINT`/`SIGTERM`/`SIGHUP`.
+- `packages/coding-agent/src/cli.ts`: call `bindPrepareChildToParentLifetime()` at startup before `ensureAgentDir()` so a killed CLI cannot leave an orphan preparation child writing into the agent or temp directory.
+
+### Why
+
+- Under uncatchable parent `SIGKILL` or fast catchable termination, a runtime-snapshot preparation child could outlive the parent CLI and race temporary-directory cleanup (`ENOTEMPTY`).
+
+### Why an extension could not handle it
+
+- Runtime-snapshot preparation runs in the CLI launcher before the engine or any extension is loaded.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/runtime-snapshot/prepare-child.ts`, `packages/coding-agent/src/cli.ts`.
+
+## 2026-12-21 - Skip serialized Bun prepare child and flush compile cache before mode startup (senpi#9368)
+
+### What changed
+
+- `packages/coding-agent/src/compile-cache.ts`: add `preparesCompileCacheInChild()` (true on Node, false on Bun) and `flushStartupCompileCache()` (explicitly flushes Bun's compile cache before mode startup and reclaims transient native serialization buffers via `Bun.gc(true)` + `Bun.shrink()` when a cold flush grows RSS by >4 MiB).
+- `packages/coding-agent/src/runtime-snapshot/prepare-child.ts`: return `undefined` from `prepareInChild()` when `!preparesCompileCacheInChild(versions)`, preserving Node's child-preparation path unchanged.
+- `packages/coding-agent/src/main.ts`: call `flushStartupCompileCache()` before starting RPC, interactive, and print modes so Bun's cold compile-cache flush does not shift into process exit.
+
+### Why
+
+- Under Bun, `node:module` compile-cache entries persist only on explicit flush or process exit, so spawning a synchronous prepare child serialized a full second engine load plus exit flush in front of the first usable prompt (#9215). Flushing in-process before mode startup with cold-only GC/shrink reclamation cuts cold wall time (-321.8 ms p50, -749.1 ms p95), cold CPU (-449.8 ms), cold exit time (-25.1 ms), and peak process-tree RSS (-46.9 MiB) while keeping Node launches unchanged.
+
+### Why an extension could not handle it
+
+- Snapshot preparation and startup compile-cache flushing run in the CLI launcher and `main()` before extensions or session modes start.
+
+### Expected merge conflict zones
+
+- LOW: `prepareInChild()` in `prepare-child.ts`, the helper additions in `compile-cache.ts`, and the three `flushStartupCompileCache()` calls in `main.ts`.
+
+## 2026-12-21 - Harden the Windows bundled shell resolver (senpi#9271)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts` keeps the bundled-shell fallback result type mutable and build-safe while preserving deterministic shell resolution.
+
+### Why
+
+- The resolver must compile cleanly and retain the verified bundled shell behavior on non-Windows hosts.
+
+### Why an extension could not handle it
+
+- The bash tool resolves its process shell before extension code can run.
+
+### Expected merge conflict zones
+
+- LOW: Windows shell resolution in `packages/coding-agent/src/utils/windows-bash-shell.ts`.
+
+## 2026-12-21 - Add bundled Windows shell fallback (senpi#9105)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts` supports forced bundled mode and bundled fallback after Git Bash and `bash.exe` on PATH, with deterministic diagnostics for missing or invalid bundles.
+
+### Why
+
+- Windows installations without Git Bash should still have a verified shell while preserving existing resolver precedence.
+
+### Why an extension could not handle it
+
+- The bash tool resolves its process shell before extension code can run.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/utils/windows-bash-shell.ts` Windows resolver.
+
+## 2026-12-21 - Export bundled Windows shell discovery for eval kernels (senpi#9104)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: re-exports the shared Windows shell discovery helpers and generated bundled-shell pin through the public `@code-yeongyu/senpi` package used by `senpi-codemode`.
+
+### Why
+
+- The eval extension must consume the same validated shell locator and release pin as the host and bash tool instead of maintaining a second implementation.
+
+### Why an extension could not handle it
+
+- The public package export is the only supported dependency boundary for the source-only eval extension to share the host's shell resolver.
+
+### Expected merge conflict zones
+
+- LOW: the public export list in `packages/coding-agent/src/index.ts`.
+
+## 2026-12-20 - Keep cold snapshots on the install volume (senpi#9254)
+
+### What changed
+
+- `packages/coding-agent/src/runtime-snapshot/enter.ts` and `location.ts`: keep the existing registry when the install and agent home share a volume. Otherwise prefer a private registry outside the installed dependency tree, keyed by install and agent home. Keep full preparation on the launch path.
+- `packages/coding-agent/src/runtime-snapshot/file-copier.ts`: create new fallback copies exclusively.
+- `packages/coding-agent/src/runtime-snapshot/registry.ts`: keep idle snapshots of other existing agent homes. Record the canonical home in shared snapshot markers before publication.
+
+### Why
+
+- Cross-device clones and hardlinks fell back to copying hundreds of megabytes before the first prompt. Unwritable or shared prefixes still use the complete agent-local copy.
+
+### Why an extension could not handle it
+
+- Snapshot selection and copying happen before the extension loader runs.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/runtime-snapshot/enter.ts`: registry selection and claims.
+
+## 2026-12-20 - Release CLI startup state during interactive input
+
+### What changed
+
+- `packages/coding-agent/src/main.ts`: return the interactive loop's promise directly instead of suspending the startup frame for the loop's lifetime.
+
+### Why
+
+- `packages/coding-agent/src/main.ts`: the suspended frame retained the initial session and its services after the user switched conversations.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/main.ts`: only the CLI owns the launch frame and the handoff to interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/main.ts`, interactive dispatch after startup timing.
+
+## 2026-12-20 - Export eval binding contracts
+
+### What changed
+
+- `packages/coding-agent/src/index.ts` exports the binding, bootstrap metadata, scope and typed error.
+
+### Why
+
+- Extension authors and host adapters need the same public dispatch contract.
+
+### Why an extension could not handle it
+
+- The engine owns its package exports.
+
+### Expected merge conflict zones
+
+- LOW: the export list next to eval handles in `index.ts`.
+
+## 2026-12-20 - Export the session spawn wire types (senpi#3529)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts` and `packages/coding-agent/src/modes/index.ts` export the snapshot, receipt and event types alongside the RPC client.
+
+### Why
+
+- Callers need to distinguish pending, unavailable and verified identities without copying the wire schema.
+
+### Why an extension could not handle it
+
+- These are public package exports, not session tools.
+
+### Expected merge conflict zones
+
+- Re-exports of RPC types in the two entry points.
+
 ## 2026-12-19 - Keep an empty trust generation out of the native CA reader (senpi#9036)
 
 ### What changed

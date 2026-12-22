@@ -14,6 +14,7 @@ import {
 	ConversationRole,
 	ConverseStreamCommand,
 	type ConverseStreamCommandInput,
+	type ConverseStreamCommandOutput,
 	type ConverseStreamMetadataEvent,
 	ImageFormat,
 	type Message,
@@ -55,7 +56,7 @@ import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
-import { parseStreamingJson } from "../utils/json-parse.ts";
+import { parseStreamingJson, StreamingJsonAccumulator } from "../utils/json-parse.ts";
 import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.ts";
 import {
 	getBedrockModelMatchCandidates as getModelMatchCandidates,
@@ -74,7 +75,11 @@ import {
 	type TranscriptContext,
 	withoutInitialSystemMessage,
 } from "../utils/transcript.ts";
-import { getJsonSchemaToolParameters, resolveJsonSchemaStrictSampling } from "./constrained-sampling.ts";
+import {
+	getJsonSchemaToolParameters,
+	prefersJsonSchemaStrictSampling,
+	resolveJsonSchemaStrictSampling,
+} from "./constrained-sampling.ts";
 import {
 	adjustMaxTokensForThinking,
 	applyExtraBody,
@@ -83,6 +88,11 @@ import {
 	clampMaxTokensToContext,
 	clampReasoning,
 } from "./simple-options.ts";
+import {
+	haveStrictToolsBeenRejected,
+	markStrictToolsRejected,
+	strictToolRejectionReason,
+} from "./strict-tool-rejections.ts";
 import { transformMessages } from "./transform-messages.ts";
 
 export { supportsPromptCaching } from "../utils/prompt-cache-ttl.ts";
@@ -126,6 +136,7 @@ export interface BedrockOptions extends StreamOptions {
 type Block = (TextContent | ThinkingContent | ToolCall) & {
 	index?: number;
 	partialJson?: string;
+	argumentParser?: StreamingJsonAccumulator<ToolCall["arguments"]>;
 	/** Scratch buffer for encrypted reasoning deltas, joined into `thinkingSignature`. */
 	redactedChunks?: Uint8Array[];
 };
@@ -274,33 +285,60 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 			const inferenceMaxTokens = options.maxTokens ?? (isAnthropicClaudeModel(model) ? model.maxTokens : undefined);
 			const initialSystemMessage = getInitialSystemMessage(normalizedContext.messages);
 			const initialSystemPrompt = initialSystemMessage ? getSystemMessageText(initialSystemMessage) : undefined;
-			let commandInput: ConverseStreamCommandInput & Record<string, unknown> = {
-				modelId: model.id,
-				messages: convertMessages(normalizedContext, model, cacheRetention, {
-					preserveThinking: options.reasoning !== undefined,
-					env: options.env,
-				}),
-				system: buildSystemPrompt(initialSystemPrompt, model, cacheRetention, options.env),
-				inferenceConfig: {
-					...(inferenceMaxTokens !== undefined && { maxTokens: inferenceMaxTokens }),
-					...(options.temperature !== undefined && { temperature: options.temperature }),
-				},
-				toolConfig: convertToolConfig(
+			let disablePreferredStrictTools = haveStrictToolsBeenRejected(options.sessionId);
+			let response: ConverseStreamCommandOutput;
+			for (;;) {
+				const tools = convertToolConfig(
 					getCurrentTools(normalizedContext.messages),
 					options.toolChoice,
 					supportsStrictMode,
-				),
-				additionalModelRequestFields: buildAdditionalModelRequestFields(model, options),
-				...(options.requestMetadata !== undefined && { requestMetadata: options.requestMetadata }),
-			};
-			applyExtraBody(commandInput, options.extraBody, BEDROCK_RESERVED_BODY_KEYS);
-			const nextCommandInput = await options?.onPayload?.(commandInput, model);
-			if (nextCommandInput !== undefined) {
-				commandInput = nextCommandInput as typeof commandInput;
+					disablePreferredStrictTools,
+				);
+				let commandInput: ConverseStreamCommandInput & Record<string, unknown> = {
+					modelId: model.id,
+					messages: convertMessages(normalizedContext, model, cacheRetention, {
+						preserveThinking: options.reasoning !== undefined,
+						env: options.env,
+					}),
+					system: buildSystemPrompt(initialSystemPrompt, model, cacheRetention, options.env),
+					inferenceConfig: {
+						...(inferenceMaxTokens !== undefined && { maxTokens: inferenceMaxTokens }),
+						...(options.temperature !== undefined && { temperature: options.temperature }),
+					},
+					toolConfig: tools.toolConfig,
+					additionalModelRequestFields: buildAdditionalModelRequestFields(model, options),
+					...(options.requestMetadata !== undefined && { requestMetadata: options.requestMetadata }),
+				};
+				applyExtraBody(commandInput, options.extraBody, BEDROCK_RESERVED_BODY_KEYS);
+				const nextCommandInput = await options?.onPayload?.(commandInput, model);
+				if (nextCommandInput !== undefined) {
+					commandInput = nextCommandInput as typeof commandInput;
+				}
+				try {
+					response = await client.send(new ConverseStreamCommand(commandInput), { abortSignal: options.signal });
+					break;
+				} catch (error) {
+					// Claude refused this request's strict tools: rebuild with its `strict: "prefer"` tools non-strict.
+					if (
+						disablePreferredStrictTools ||
+						!tools.hasPreferredStrictTools ||
+						!(error instanceof BedrockRuntimeServiceException) ||
+						error.name !== "ValidationException"
+					) {
+						throw error;
+					}
+					const reason = strictToolRejectionReason(error.message);
+					if (reason === undefined) throw error;
+					disablePreferredStrictTools = true;
+					markStrictToolsRejected(options.sessionId);
+					appendAssistantMessageDiagnostic(output, {
+						type: "bedrock_strict_tools_fallback",
+						timestamp: Date.now(),
+						error: { message: error.message },
+						details: { reason },
+					});
+				}
 			}
-			const command = new ConverseStreamCommand(commandInput);
-
-			const response = await client.send(command, { abortSignal: options.signal });
 			responseRequestId = normalizeDiagnosticValue(response.$metadata.requestId);
 			if (!observedRawResponse && response.$metadata.httpStatusCode !== undefined) {
 				const responseHeaders: Record<string, string> = {};
@@ -632,11 +670,21 @@ function handleContentBlockStart(
 			name: start.toolUse.name || "",
 			arguments: {},
 			partialJson: "",
+			argumentParser: new StreamingJsonAccumulator<ToolCall["arguments"]>(),
 			index,
 		};
 		output.content.push(block);
 		stream.push({ type: "toolcall_start", contentIndex: blocks.length - 1, partial: output });
 	}
+}
+
+export function appendBedrockToolCallArguments(
+	block: ToolCall & { partialJson?: string; argumentParser?: StreamingJsonAccumulator<ToolCall["arguments"]> },
+	input: string,
+): ToolCall["arguments"] {
+	block.partialJson = (block.partialJson || "") + input;
+	block.arguments = block.argumentParser?.append(input) ?? parseStreamingJson(block.partialJson);
+	return block.arguments;
 }
 
 function handleContentBlockDelta(
@@ -664,8 +712,8 @@ function handleContentBlockDelta(
 			stream.push({ type: "text_delta", contentIndex: index, delta: delta.text, partial: output });
 		}
 	} else if (delta?.toolUse && block?.type === "toolCall") {
-		block.partialJson = (block.partialJson || "") + (delta.toolUse.input || "");
-		block.arguments = parseStreamingJson(block.partialJson);
+		const input = delta.toolUse.input || "";
+		appendBedrockToolCallArguments(block, input);
 		stream.push({ type: "toolcall_delta", contentIndex: index, delta: delta.toolUse.input || "", partial: output });
 	} else if (delta?.reasoningContent) {
 		let thinkingBlock = block;
@@ -789,10 +837,12 @@ function handleContentBlockStop(
 			stream.push({ type: "thinking_end", contentIndex: index, content: block.thinking, partial: output });
 			break;
 		case "toolCall":
-			block.arguments = parseStreamingJson(block.partialJson);
+			block.arguments =
+				block.argumentParser?.replace(block.partialJson ?? "") ?? parseStreamingJson(block.partialJson);
 			// Finalize in-place and strip the scratch buffer so replay only
 			// carries parsed arguments.
 			delete (block as Block).partialJson;
+			delete (block as Block).argumentParser;
 			stream.push({ type: "toolcall_end", contentIndex: index, toolCall: block, partial: output });
 			break;
 	}
@@ -847,6 +897,10 @@ function rejectsDisabledThinking(model: Model<"bedrock-converse-stream">): boole
 			s.includes("mythos-5") ||
 			s.includes("opus-5-5") ||
 			s.includes("opus-5.5") ||
+			s.includes("opus-5-6") ||
+			s.includes("opus-5.6") ||
+			s.includes("sonnet-5-6") ||
+			s.includes("sonnet-5.6") ||
 			s.includes("sonnet-5-5") ||
 			s.includes("sonnet-5.5") ||
 			s.includes("haiku-5-5") ||
@@ -1184,13 +1238,19 @@ function convertToolConfig(
 	tools: Tool[] | undefined,
 	toolChoice: BedrockOptions["toolChoice"],
 	supportsStrictMode: boolean,
-): ToolConfiguration | undefined {
-	if (!tools?.length) return undefined;
-	if (toolChoice === "none") return undefined;
+	disablePreferredStrictTools: boolean,
+): { toolConfig: ToolConfiguration | undefined; hasPreferredStrictTools: boolean } {
+	if (!tools?.length || toolChoice === "none") return { toolConfig: undefined, hasPreferredStrictTools: false };
 
+	let hasPreferredStrictTools = false;
 	const bedrockTools: BedrockTool[] = tools.map((tool) => {
 		const wireTool = { ...tool, parameters: normalizeToolParametersForObjectRoot({ ...tool.parameters }) };
-		const strict = resolveJsonSchemaStrictSampling(wireTool, supportsStrictMode);
+		const preferred = prefersJsonSchemaStrictSampling(tool);
+		const strict =
+			disablePreferredStrictTools && preferred
+				? undefined
+				: resolveJsonSchemaStrictSampling(wireTool, supportsStrictMode);
+		if (strict === true && preferred) hasPreferredStrictTools = true;
 		return {
 			toolSpec: {
 				name: tool.name,
@@ -1215,7 +1275,7 @@ function convertToolConfig(
 			}
 	}
 
-	return { tools: bedrockTools, toolChoice: bedrockToolChoice };
+	return { toolConfig: { tools: bedrockTools, toolChoice: bedrockToolChoice }, hasPreferredStrictTools };
 }
 
 function toDocumentType(value: Tool["parameters"]): DocumentType {

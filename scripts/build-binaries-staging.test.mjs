@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join } from "node:path";
 import { it } from "node:test";
+import { releaseDriver, runReleaseDriver, writeReleaseInputs } from "./build-binaries-staging.test-support.mjs";
 
 const PTY = "native/prebuilds/darwin-arm64/senpi_pty.darwin-arm64.node";
 const GREP = "native/prebuilds/darwin-arm64/senpi_grep.darwin-arm64.node";
@@ -16,58 +17,14 @@ const sha256 = (path) => createHash("sha256").update(readFileSync(path)).digest(
 // reads it is caught.
 function stage({ artifactPty, artifactGrep = "ci-built grep addon" }) {
 	const root = mkdtempSync(join(tmpdir(), "senpi-release-staging-"));
-	const agent = join(root, "packages/coding-agent");
-	function file(path, content) {
-		mkdirSync(join(root, path, ".."), { recursive: true });
-		writeFileSync(join(root, path), content);
-	}
-	file("packages/coding-agent/package.json", JSON.stringify({ name: "release-fixture", version: "1.0.0" }));
-	for (const path of [
-		"packages/coding-agent/README.md", "packages/coding-agent/CHANGELOG.md",
-		"packages/coding-agent/dist/modes/interactive/theme/theme.json",
-		"packages/coding-agent/dist/modes/interactive/assets/icon.png",
-		"packages/coding-agent/dist/core/export-html/template.html",
-		"packages/coding-agent/dist/core/extensions/builtin/imagegen/skill/SKILL.md",
-		"packages/coding-agent/docs/doc.md", "packages/coding-agent/examples/example.js",
-		"node_modules/@silvia-odwyer/photon-node/photon_rs_bg.wasm",
-		"packages/tui/native/darwin/prebuilds/darwin-arm64/helper",
-	]) {
-		file(path, "fixture");
-	}
+	const file = writeReleaseInputs(root, "darwin-arm64");
 	file(`packages/pty/${PTY}`, "checked-in pty addon");
 	if (artifactPty !== undefined) file(`artifacts/${PTY}`, artifactPty);
 	if (artifactGrep !== null) file(`artifacts/${GREP}`, artifactGrep);
-	file("packages/senpi-codemode/package.json", JSON.stringify({
-		name: "@code-yeongyu/senpi-codemode", files: ["index.js"], dependencies: { payload: "1.0.0" },
-	}));
-	file("packages/senpi-codemode/index.js", "module.exports = require('payload');");
-	file("node_modules/payload/package.json", JSON.stringify({ name: "payload", version: "1.0.0" }));
-	file("node_modules/payload/index.js", "module.exports = 'loaded payload';");
-	const esbuild = dirname(createRequire(import.meta.url).resolve("esbuild/package.json"));
-	symlinkSync(esbuild, join(root, "node_modules/esbuild"), "junction");
-	for (const script of ["copy-codemode-sidecar.mjs", "prepare-codemode-judge.mjs", "copy-native-pty-prebuilds.mjs", "native-prebuild-key.mjs", "native-prebuild-targets.json"]) {
-		file(`scripts/${script}`, readFileSync(resolve("scripts", script)));
-	}
-	// The copier's real inputs from the checkout: the loader's table and the table it spreads in (senpi#7657).
-	for (const input of ["loader.ts", "senpi-subpath-modules.ts"]) {
-		const path = `packages/coding-agent/src/core/extensions/${input}`;
-		file(path, readFileSync(resolve(path), "utf8"));
-	}
-	const driver = readFileSync(resolve("scripts/build-binaries.sh"), "utf8");
-	const start = driver.indexOf("# Copy shared files");
-	const end = driver.indexOf("# Create archives");
-	assert.ok(start !== -1 && end > start, "build-binaries.sh staging markers moved");
-	const staging = driver.slice(start, end);
-	const copier = staging.indexOf("node \"../../scripts/copy-codemode-sidecar.mjs\" \"$OUTPUT_DIR/$platform\"");
+	const copier = releaseDriver.indexOf("node \"../../scripts/copy-codemode-sidecar.mjs\" \"$OUTPUT_DIR/$platform\"");
 	assert.ok(copier !== -1, "staging block no longer runs the codemode sidecar copier");
-	assert.ok(copier < staging.indexOf("cp package.json \"$OUTPUT_DIR/$platform/\""), "package.json is copied before the sidecar");
-	mkdirSync(join(root, "release/darwin-arm64"), { recursive: true });
-	const posix = (path) => path.replaceAll("\\", "/");
-	const result = spawnSync("bash", [
-		"-c", `set -euo pipefail\nOUTPUT_DIR="$1"\nNATIVE_PREBUILDS="$2"\nPLATFORMS=(darwin-arm64)\n${staging}`,
-		"staging", posix(join(root, "release")), posix(join(root, "artifacts")),
-	], { cwd: agent, encoding: "utf8", env: { ...process.env, SENPI_SIDECAR_EXCLUDE: "" } });
-	assert.equal(result.error, undefined, `bash is required to run the release staging block: ${result.error?.message}`);
+	assert.ok(copier < releaseDriver.indexOf("cp package.json \"$OUTPUT_DIR/$platform/\""), "package.json is copied before the sidecar");
+	const result = runReleaseDriver(root, { platform: "darwin-arm64", until: "# Create archives", artifacts: join(root, "artifacts") });
 	return { root, result, output: join(root, "release/darwin-arm64") };
 }
 

@@ -25,6 +25,9 @@ export const kStreamingBlockIndex = Symbol.for("provider.block.index");
 /** Stores the last parsed argument prefix length for throttled streaming JSON parsing. */
 export const kStreamingLastParseLen = Symbol.for("provider.block.lastParseLen");
 
+/** Reuses the shared incremental JSON parser for streamed tool-call arguments. */
+export const kStreamingJsonAccumulator = Symbol.for("provider.block.jsonAccumulator");
+
 /**
  * The Cursor interaction envelope's `call_id` for a streamed tool-call block.
  *

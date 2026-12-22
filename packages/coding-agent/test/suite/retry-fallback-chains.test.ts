@@ -160,8 +160,8 @@ describe("fallback chain selectors", () => {
 		expect(resolved.chains["*"]).toBeUndefined();
 	});
 
-	it("ships the fable family an opus-only ladder led by Opus 5.5 without overriding thinking effort", () => {
-		const ladder = ["claude-opus-5-5", "claude-opus-5"];
+	it("ships the fable family an opus-only ladder led by Opus 5.6 without overriding thinking effort", () => {
+		const ladder = ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"];
 		const resolved = resolveRetryFallbackSettings(undefined);
 
 		expect(resolved.chains["claude-fable-5-1"]).toEqual(ladder);
@@ -170,11 +170,14 @@ describe("fallback chain selectors", () => {
 	});
 
 	// Owner's order, Slack C0C50M2NFU5 ts 1794719178.424289 / 1794719397.623049 (senpi#6699).
-	it("ships Opus 5.5 Fable 5.2 at medium, then Kimi K3.1 Pro at max, and nothing else (senpi#6699)", () => {
-		const resolved = resolveRetryFallbackSettings(undefined);
+	it.each(["claude-opus-5-5", "claude-opus-5-6"])(
+		"ships %s Fable 5.2 at medium, then Kimi K3.1 Pro at max, and nothing else (senpi#6699)",
+		(opus) => {
+			const resolved = resolveRetryFallbackSettings(undefined);
 
-		expect(resolved.chains["claude-opus-5-5"]).toEqual(["claude-fable-5-2:medium", "kimi-k3.1-pro:max"]);
-	});
+			expect(resolved.chains[opus]).toEqual(["claude-fable-5-2:medium", "kimi-k3.1-pro:max"]);
+		},
+	);
 
 	it("keeps every shipped Fable rung on a bare anthropic claude model", () => {
 		const fableChains = Object.entries(DEFAULT_FALLBACK_CHAINS).filter(([key]) => key.startsWith("claude-fable-"));

@@ -1,4 +1,5 @@
 import type { AgentToolResult, EvalHandleHost, SecretFillRequest, SecretFillResolution } from "@code-yeongyu/senpi";
+import { BINDING_CALL, type BindingCell, dispatchBinding } from "../bridge/host-call-contract.ts";
 import {
 	RESERVED_AGENT_TOOL,
 	RESERVED_OUTPUT_TOOL,
@@ -15,6 +16,8 @@ import { type MarshalledToolResult, type OutputExecuteTool, runEvalOutput } from
 import { type EvalSchemaToolInfo, runEvalSchema } from "./schema-bridge.ts";
 
 export interface ReservedDispatchContext {
+	readonly bindingCell?: BindingCell | undefined;
+	readonly cellToken?: string | undefined;
 	readonly callId: string;
 	readonly args: unknown;
 	readonly executeTool: AgentExecuteTool & OutputExecuteTool & ExecuteTool;
@@ -44,6 +47,7 @@ class SchemaUnavailableError extends Error {
 
 export function isReservedToolName(toolName: string): boolean {
 	return (
+		toolName === BINDING_CALL ||
 		toolName === RESERVED_AGENT_TOOL ||
 		toolName === RESERVED_OUTPUT_TOOL ||
 		toolName === RESERVED_SCHEMA_TOOL ||
@@ -54,6 +58,8 @@ export function isReservedToolName(toolName: string): boolean {
 }
 
 export async function runReservedTool(toolName: string, context: ReservedDispatchContext): Promise<unknown> {
+	if (toolName === BINDING_CALL)
+		return await dispatchBinding(context.bindingCell, context.cellToken, context.args, context.signal);
 	if (isHandleToolName(toolName)) {
 		return await runHandleTool(toolName, context.args, {
 			registry: context.handles,

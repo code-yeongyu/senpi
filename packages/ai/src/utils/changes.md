@@ -1,3 +1,169 @@
+## 2026-12-22 - Claude 5.6 sampling, forced tool choice and retry rules (senpi#9393)
+
+### What changed
+
+- `packages/ai/src/utils/claude-sampling.ts`: Sonnet 5.6 rejects sampling parameters.
+- `packages/ai/src/utils/prompt-cache-ttl.ts`: Opus 5.6 and Sonnet 5.6 reject forced tool use.
+- `packages/ai/src/utils/retry.ts`: `schema_enforcement_failed` is retryable.
+
+### Why
+
+- Each of these requests returns 400 on 5.6, or can succeed on a new attempt.
+
+### Why an extension could not handle it
+
+- These helpers decide the request body and the retry class inside the provider layer.
+
+### Expected merge conflict zones
+
+- LOW: one predicate or pattern in each file.
+
+## 2026-12-21 - Forced tool_choice stream-error diagnostic and refusal memory export (senpi#9386)
+
+### What changed
+
+- `packages/ai/src/utils/tool-choice-fallback.ts`: added `FORCED_TOOL_CHOICE_STREAM_ERROR_DIAGNOSTIC`, `observeStreamErrors`, `recordForcedToolChoiceStreamError`, `hasForcedToolChoiceStreamError`, and `rememberForcedToolChoiceRefusal`.
+
+### Why
+
+- Session-layer recovery needs to identify forced-`tool_choice` post-content stream failures without regex-guessing generic server error text, and to remember the model in `forcedToolChoiceRefusals` only after an unforced same-model retry succeeds.
+
+### Why an extension could not handle it
+
+- `forcedToolChoiceRefusals` and the forced-choice fallback contract live in `packages/ai/src/utils/tool-choice-fallback.ts`, shared by all provider adapters and `todotools`.
+
+### Expected merge conflict zones
+
+- LOW: additive exports in `packages/ai/src/utils/tool-choice-fallback.ts`.
+
+## 2026-12-21 - Cache validators for TypeBox Unsafe tool schemas across sessions (senpi#9350)
+
+### What changed
+
+- `packages/ai/src/utils/validation.ts`: `structuralSchemaKey()` now accepts the declarative `~unsafe` metadata marker when its value is `null` (matching `TypeBox.IsUnsafe`) and encodes it into the canonical key; `~refine`, `~codec`, `Transform`, non-null `~unsafe` values and unknown symbols/non-enumerable keys remain excluded.
+
+### Why
+
+- `Type.Unsafe()` adds non-enumerable `~unsafe: null` to otherwise ordinary schemas (the codemode `eval` schema clone and legacy MCP tool schemas). Rejecting that marker forced the validator cache to object identity, so every session compiled a fresh TypeBox validator and its `check_0` code/functions instead of sharing one; the structural cache now returns one validator per schema shape across sessions.
+
+### Why an extension could not handle it
+
+- Tool argument validation and the structural validator cache live in `@earendil-works/pi-ai` core.
+
+### Expected merge conflict zones
+
+- LOW: `SAFE_TYPEBOX_META_KEYS` and `structuralSchemaKey()` in `packages/ai/src/utils/validation.ts`.
+
+## 2026-12-21 - Encode safe TypeBox structural metadata in validator cache key (senpi#9342)
+
+### What changed
+
+- `packages/ai/src/utils/validation.ts`: allowlist and encode primitive declarative TypeBox metadata (`~kind`, `~optional`, `~readonly` and symbol equivalents) into `structuralSchemaKey()` while still excluding `~refine`, `~codec`, `Transform`, functions, and unknown symbols/non-enumerable keys.
+
+### Why
+
+- Restores structural validator cache hits for built-in TypeBox v1 tool schemas (`read`, `bash`, `edit`, `write`) whose nodes carry non-enumerable `~kind`/`~optional` properties while keeping `Type.Refine` and custom-symbol schemas collision-free.
+
+### Why an extension could not handle it
+
+- Tool argument validation lives in `@earendil-works/pi-ai` core.
+
+### Expected merge conflict zones
+
+- LOW: `structuralSchemaKey()` in `packages/ai/src/utils/validation.ts`.
+
+## 2026-12-21 - Harden structural TypeBox validator cache key against symbols, non-enumerable metadata, and key order (senpi#9339)
+
+### What changed
+
+- `packages/ai/src/utils/validation.ts`: replace plain `JSON.stringify` in `structuralSchemaKey()` with a recursive key-sorted encoder that returns `undefined` (falling back to `WeakMap` object identity) for any schema containing symbols, non-enumerable properties, `~`-prefixed TypeBox metadata (`~refine`, `~codec`), functions, non-plain objects, or cycles.
+
+### Why
+
+- `JSON.stringify` silently drops Symbol keys, non-enumerable properties (such as TypeBox v1 `~refine`), and functions, allowing two schemas with identical JSON output but different validation rules to collide in the structural cache.
+
+### Why an extension could not handle it
+
+- Tool argument validation lives in `@earendil-works/pi-ai` core.
+
+### Expected merge conflict zones
+
+- LOW: `structuralSchemaKey()` in `packages/ai/src/utils/validation.ts`.
+
+## 2026-12-21 - Deduplicate compiled TypeBox tool validators across sessions (senpi#9332)
+
+### What changed
+
+- `packages/ai/src/utils/validation.ts`: add a bounded 512-entry canonical-JSON `structuralValidatorCache` behind the object-identity `WeakMap` in `getValidator()`.
+
+### Why
+
+- Fresh tool schema object literals created on each session open missed the object-identity `WeakMap` and recompiled TypeBox `new Function("const check_0 = ...")` validators on every session open, accumulating `FunctionCodeBlock` memory across waves.
+
+### Why an extension could not handle it
+
+- Tool argument validation lives in `@earendil-works/pi-ai` core.
+
+### Expected merge conflict zones
+
+- LOW: `getValidator()` in `packages/ai/src/utils/validation.ts`.
+
+## 2026-12-21 - Make StreamingJsonAccumulator truly O(N) for general objects and escapes (senpi#9319)
+
+### What changed
+
+- `packages/ai/src/utils/json-parse.ts`: replaced the single-key unescaped fast path with a stack-based incremental streaming JSON parser for general objects, arrays, numbers/booleans/null, and cross-delta escapes.
+- `packages/ai/test/streaming-tool-argument-parsing.test.ts` & `streaming-json-accumulator.test.ts`: added non-vacuous parsed-character linearity gates across plain, escaped-code, and multi-key edit shapes.
+
+### Why
+
+- Tool calls with escapes (`\n` in code) or multiple keys (`edit`/`write` args) still fell back to O(N²) full-buffer reparsing per delta (~400–750 ms per 64 KiB payload).
+
+### Why an extension could not handle it
+
+- Streaming tool-call argument accumulation lives in `packages/ai/src/utils/json-parse.ts`.
+
+### Expected merge conflict zones
+
+- LOW: `StreamingJsonAccumulator` in `packages/ai/src/utils/json-parse.ts`.
+
+## 2026-12-21 - Bound Responses function-call prefix parsing (senpi#9147)
+
+### What changed
+
+- `packages/ai/src/utils/json-parse.ts`: add a narrow incremental accumulator that preserves partial-json semantics and falls back to the existing parser for unsupported syntax.
+
+### Why
+
+- The shared Responses adapter repeatedly parsed growing argument strings for each streamed fragment.
+
+### Why an extension could not handle it
+
+- The parser is a provider-neutral runtime helper called from the built-in Responses implementation.
+
+### Expected merge conflict zones
+
+- LOW: streaming JSON helper exports and partial parsing behavior.
+
+## 2026-12-20 - Memoize unchanged tool declaration reconciliation (senpi#9151)
+
+### What changed
+
+- `packages/ai/src/utils/transcript.ts`: reuse one model-visible declaration fingerprint per tool during a reconciliation checkpoint instead of repeating JSON normalization in both comparison directions.
+- `packages/ai/test/system-message-replay.test.ts`: add work-count and constrained-sampling regression coverage.
+
+### Why
+
+- Agent turns repeatedly compared unchanged tool declarations, performing redundant serialization and parsing work before each provider request.
+
+### Why an extension could not handle it
+
+- Tool-state reconciliation runs inside the core transcript utility before provider adapters and extensions receive the request.
+
+### Expected merge conflict zones
+
+- LOW: declaration comparison helpers and system-message replay tests.
+
 ## 2026-12-20 - Retry transient provider-busy API errors (senpi#9062)
 
 ### What changed

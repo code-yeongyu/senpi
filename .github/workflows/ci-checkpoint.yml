@@ -16,7 +16,7 @@ concurrency:
   group: ci-checkpoint
   cancel-in-progress: false
 
-# Runners (senpi#9084): routine work runs on GitHub-hosted Ubuntu for every run, fork pull requests included; Windows
+# Runners (senpi#7894): InstaBox for this repository's own runs, GitHub-hosted Ubuntu for a fork pull request; Windows
 # and macOS rows keep their own label (scripts/workflow-runner-policy.test.mjs).
 jobs:
   checkpoint:
@@ -39,11 +39,3 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/ci-checkpoint.mjs
-
-      - name: Report runner and result
-        if: always()
-        shell: bash
-        env:
-          RESULT: ${{ job.status }}
-        run: |
-          printf '### %s\nRunner: %s / %s  \nResult: %s\n' "$GITHUB_JOB" "$RUNNER_OS" "$RUNNER_ARCH" "$RESULT" >> "$GITHUB_STEP_SUMMARY"

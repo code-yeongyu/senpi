@@ -20,7 +20,6 @@
  * (`host-launch-spec.ts`). The environment the daemon is spawned with is an allowlist of NAMES
  * (`host-daemon-env.ts`), never this process's whole environment.
  */
-import { writeSync } from "node:fs";
 import { APP_NAME } from "../config.ts";
 import { type HostOperation, runHostOperation } from "../engine/host.ts";
 import {
@@ -31,7 +30,7 @@ import {
 	HOST_EXIT_USAGE,
 } from "../modes/rpc/host-runner.ts";
 import { type ParsedHostArgs, parseHostArgs } from "./host-command-args.ts";
-import { emit } from "./host-emit.ts";
+import { emit, writeStdoutSync } from "./host-emit.ts";
 
 export { parseHostArgs } from "./host-command-args.ts";
 
@@ -74,7 +73,7 @@ export async function runHostCommand(args: readonly string[]): Promise<number> {
 	const payload = result.kind === "ok" ? result.value.payload : result.error.details?.payload;
 	const line = typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : {};
 	if (parsed.subcommand === "shard-path" && !parsed.json && result.kind === "ok")
-		writeSync(1, `${String(line.socket)}\n`);
+		writeStdoutSync(`${String(line.socket)}\n`);
 	else emit(line);
 	return exitCode(result);
 }

@@ -24,4 +24,12 @@ describe("assertLiveRunOnMain", () => {
 		assert.doesNotThrow(() => assertLiveRunOnMain({ dryRun: true, env: actions("refs/heads/feature"), what: "the release" }));
 		assert.doesNotThrow(() => assertLiveRunOnMain({ dryRun: false, env: { GITHUB_REF: "refs/heads/feature" }, what: "the release" }));
 	});
+
+	it("locks a live run to the one ref it names, so the npm publish runs only on its release tag (senpi#9326)", () => {
+		const tag = "refs/tags/v2026.12.21-8";
+		assert.doesNotThrow(() => assertLiveRunOnMain({ dryRun: false, env: actions(tag), what: "npm publish", ref: tag }));
+		for (const ref of ["refs/heads/main", "refs/tags/v2026.12.21-7"]) {
+			assert.throws(() => assertLiveRunOnMain({ dryRun: false, env: actions(ref), what: "npm publish", ref: tag }), /refs\/tags\/v2026\.12\.21-8/);
+		}
+	});
 });

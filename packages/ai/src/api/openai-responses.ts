@@ -13,6 +13,7 @@ import {
 } from "../models.ts";
 import { supportsAllowedToolChoice } from "../openai-responses-compat.ts";
 import { readProviderDiagnostic } from "../provider-diagnostic.ts";
+import { registerSessionResourceCleanup } from "../session-resources.ts";
 import {
 	isSharedSubscriptionItemLimitMessage,
 	sharedSubscriptionItemLimitMessage,
@@ -52,7 +53,11 @@ import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { isSiwcMissingResponsesScope, SIWC_MISSING_RESPONSES_SCOPE_GUIDANCE } from "../utils/siwc-errors.ts";
 import { UnissuedReasoningReplay } from "./openai-responses-unissued-reasoning.ts";
 import { primeResponsesStream } from "./openai-responses-forced-choice-prime.ts";
-import { sendWithForcedToolChoiceFallback } from "../utils/tool-choice-fallback.ts";
+import {
+	observeStreamErrors,
+	recordForcedToolChoiceStreamError,
+	sendWithForcedToolChoiceFallback,
+} from "../utils/tool-choice-fallback.ts";
 import { getDeclaredTools, normalizeContext, resolveTranscript } from "../utils/transcript.ts";
 import { withTransportActivity } from "../utils/transport-activity-fetch.ts";
 import { isCloudflareProvider, resolveCloudflareBaseUrl } from "./cloudflare.ts";
@@ -399,6 +404,8 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			timestamp: Date.now(),
 		};
 
+		let sentForcedToolChoice = false;
+		let providerStreamError = false;
 		try {
 			const clientAuth = resolveOpenAIClientAuth(model.provider, options?.apiKey, options?.headers);
 			const cacheRetention = resolveCacheRetention(options?.cacheRetention, options?.env);
@@ -547,17 +554,50 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				maxRetryDelayMs: options?.maxRetryDelayMs,
 				signal: options?.signal,
 			});
+			sentForcedToolChoice = isForcedOpenAIResponsesToolChoice(params.tool_choice);
 			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
 			// A WebSocket attempt that fell through after its refusal already pushed `start`.
 			if (!refusedAllowedToolsOverWebSocket) stream.push({ type: "start", partial: output });
 
-			await processResponsesStream(openaiStream, output, stream, model, {
-				siwc: compat.siwc,
-				onProviderStreamEvent: options?.onProviderStreamEvent,
-				serviceTier: options?.serviceTier,
-				grammarToolInputProperties,
-				applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
-			});
+			let streamEventCallbackThrew = false;
+			const onProviderStreamEvent = options?.onProviderStreamEvent
+				? async (event: unknown, eventModel: Model<Api>) => {
+						try {
+							await options.onProviderStreamEvent?.(event, eventModel);
+						} catch (callbackError) {
+							streamEventCallbackThrew = true;
+							throw callbackError;
+						}
+					}
+				: undefined;
+			try {
+				await processResponsesStream(
+					observeStreamErrors(openaiStream, () => {
+						providerStreamError = true;
+					}),
+					output,
+					stream,
+					model,
+					{
+						siwc: compat.siwc,
+						onProviderStreamEvent,
+						serviceTier: options?.serviceTier,
+						grammarToolInputProperties,
+						applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
+					},
+				);
+			} catch (streamError) {
+				if (
+					!streamEventCallbackThrew &&
+					!(
+						streamError instanceof Error &&
+						streamError.message === "OpenAI Responses stream ended before a terminal response event"
+					)
+				) {
+					providerStreamError = true;
+				}
+				throw streamError;
+			}
 
 			if (options?.signal?.aborted) {
 				throw new Error("Request was aborted");
@@ -588,6 +628,9 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 							: openAICompatibleProviderDiagnosticFromError(error)))
 					: undefined;
 			if (providerDiagnostic !== undefined) output.providerDiagnostic = providerDiagnostic;
+			if (providerStreamError) {
+				recordForcedToolChoiceStreamError(output, sentForcedToolChoice, error);
+			}
 			output.errorMessage = withGitHubCopilotFailureNote(
 				formatGitHubCopilotToolLimitError(
 					output,
@@ -964,18 +1007,39 @@ export function scheduleSessionWebSocketExpiry(sessionId: string, entry: CachedW
 		if (entry.busy) {
 			if (!isWebSocketReusable(entry.socket)) {
 				closeWebSocketSilently(entry.socket, 1000, "idle_timeout_dead");
-				websocketSessionCache.delete(sessionId);
+				if (websocketSessionCache.get(sessionId) === entry) {
+					websocketSessionCache.delete(sessionId);
+				}
 				return;
 			}
 			scheduleSessionWebSocketExpiry(sessionId, entry);
 			return;
 		}
 		closeWebSocketSilently(entry.socket, 1000, "idle_timeout");
-		websocketSessionCache.delete(sessionId);
+		if (websocketSessionCache.get(sessionId) === entry) {
+			websocketSessionCache.delete(sessionId);
+		}
 	}, SESSION_WEBSOCKET_CACHE_TTL_MS);
 	const unref = (entry.idleTimer as { unref?: () => void }).unref;
 	if (unref) unref.call(entry.idleTimer);
 }
+
+export function closeOpenAIResponsesWebSocketSessions(sessionId?: string): void {
+	const closeEntry = (entry: CachedWebSocketConnection) => {
+		if (entry.idleTimer) clearTimeout(entry.idleTimer);
+		closeWebSocketSilently(entry.socket, 1000, "debug_close");
+	};
+	if (sessionId) {
+		const entry = websocketSessionCache.get(sessionId);
+		if (entry) closeEntry(entry);
+		websocketSessionCache.delete(sessionId);
+		return;
+	}
+	for (const entry of websocketSessionCache.values()) closeEntry(entry);
+	websocketSessionCache.clear();
+}
+
+registerSessionResourceCleanup(closeOpenAIResponsesWebSocketSessions);
 
 /** Number of sessions holding a cached websocket (diagnostics). */
 export function getOpenAIResponsesWebSocketCacheSize(): number {
@@ -1066,7 +1130,9 @@ async function acquireWebSocket(
 				release: ({ keep } = {}) => {
 					if (!keep || !isWebSocketReusable(cached.socket)) {
 						closeWebSocketSilently(cached.socket);
-						websocketSessionCache.delete(sessionId);
+						if (websocketSessionCache.get(sessionId) === cached) {
+							websocketSessionCache.delete(sessionId);
+						}
 						return;
 					}
 					cached.busy = false;
@@ -1076,7 +1142,9 @@ async function acquireWebSocket(
 		}
 		if (!cached.busy) {
 			closeWebSocketSilently(cached.socket);
-			websocketSessionCache.delete(sessionId);
+			if (websocketSessionCache.get(sessionId) === cached) {
+				websocketSessionCache.delete(sessionId);
+			}
 		}
 	}
 

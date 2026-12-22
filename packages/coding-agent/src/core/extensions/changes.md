@@ -1,3 +1,95 @@
+## 2026-12-21 - Treat finalized runtime snapshots as stat-identity settled on first launch (senpi#9368)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/extension-source-identity.ts`: add `isInFinalizedRuntimeSnapshot()` (memoized ancestor check for a valid `runtime-snapshot.json` marker outside `.tmp-*` staging directories) so freshly materialized files inside a finalized immutable runtime snapshot settle immediately for stat-identity caching while preserving `RACY_TIMESTAMP_MS` (2,000 ms) for user-edited and staging files.
+- `scripts/realm-census.json`: classify `extension-source-identity.ts#finalizedSnapshotDir` as `per-copy-safe`.
+
+### Why
+
+- Once cold Bun startup completes in under 2 seconds, newly materialized snapshot files were still within `RACY_TIMESTAMP_MS`, causing all 250 `cache/extension-modules/*.json` entries to omit `identity` on cold launch and be re-hashed and rewritten on Warm #1 (+39.9 ms). Finalized snapshots are atomically renamed and immutable, so settling their stat identity immediately eliminates all 250 Warm #1 cache rewrites without weakening staleness detection for user-edited files (#9215).
+
+### Why an extension could not handle it
+
+- `extension-source-identity.ts` runs inside the extension loader's prepared-source cache before extension factories execute.
+
+### Expected merge conflict zones
+
+- LOW: `sourceIdentityOf()` and `forgetVerifiedSources()` in `extension-source-identity.ts`, plus one entry in `scripts/realm-census.json`.
+
+## 2026-12-21 - Reserve Python builtins and scope in eval bindings (senpi#9357)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/kernel-prelude.ts`: `isKernelGlobalReserved` reserves public Python 3 builtins and the opt-in JS `scope` helper, so standalone eval bindings and tool kernel preludes cannot shadow them.
+
+### Why
+
+- A binding or prelude named `len`, `open`, `list`, `Exception` or `scope` was accepted and silently replaced the Python builtin in every Python cell or the JS `scope()` helper.
+
+### Why an extension could not handle it
+
+- Only the host's eval-binding registry and kernel-prelude projection own the reserved-name check for every language.
+
+### Expected merge conflict zones
+
+- LOW: the reserved-name sets and `isKernelGlobalReserved` in `packages/coding-agent/src/core/extensions/kernel-prelude.ts`.
+
+## 2026-12-20 - Assemble Bun import replacements once (senpi#9247)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/bun-extension-importer.ts` walks sorted import edits from left to right and joins the untouched source spans with their replacements.
+
+### Why
+
+- Rebuilding the entire module around each import delayed the first editable prompt for large extensions.
+
+### Why an extension could not handle it
+
+- The Bun importer prepares the module before extension code runs.
+
+### Expected merge conflict zones
+
+- LOW: edit assembly in `prepare`. Keep all offsets relative to the original source and strip the shebang after the join.
+
+## 2026-12-20 - Expose resource lifetimes to eval bindings
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/eval-bindings.ts` adds optional lifecycle signals to the host-issued scope. The dispatch signal still governs one call.
+
+### Why
+
+- Bindings need to distinguish work owned by a cell from handles shared across calls and cells in the same turn.
+
+### Why an extension could not handle it
+
+- Extensions consume the public dispatch scope and cannot define the host's lifetime contract.
+
+### Expected merge conflict zones
+
+- LOW: `EvalBindingScope` in `packages/coding-agent/src/core/extensions/eval-bindings.ts`.
+
+## 2026-12-20 - Session-local eval binding registry
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` declares registration, metadata lookup and scoped dispatch. `packages/coding-agent/src/core/extensions/eval-bindings.ts` validates names and tracks owners, sharing the reserved helper check in `packages/coding-agent/src/core/extensions/kernel-prelude.ts`.
+- `packages/coding-agent/src/core/extensions/loader.ts` stages bindings until factory success and cancels dispatch on invalidation. `packages/coding-agent/src/core/extensions/runner.ts` selects the final owners.
+
+### Why
+
+- A standalone kernel global needs neither an executable tool nor a searchable schema. A failed or filtered extension must not publish a callback.
+
+### Why an extension could not handle it
+
+- Only the loader and runner know the committed factory set, session identity and retirement boundary shared by extensions.
+
+### Expected merge conflict zones
+
+- MEDIUM: tool registration in `types.ts` and `loader.ts`, runtime invalidation and the runner constructor. LOW: the reserved helper predicate in `kernel-prelude.ts` and the new registry.
+
 ## 2026-12-18 - Drop retired-runner stale-context handler reports (senpi#3149)
 
 ### What changed

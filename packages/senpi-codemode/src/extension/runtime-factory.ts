@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -35,8 +34,7 @@ import { sessionEnvironmentFrom } from "../kernels/session-env.ts";
 import { resolveSessionArtifactsDir } from "../output/streaming-output.ts";
 import { toolResultIsError } from "../tool/tool-result-marshal.ts";
 import type { EnabledEvalLanguages, EvalLanguage, EvalRuntimeInfo, EvalRuntimes } from "../tool/types.ts";
-import { createGitRunner, createNodeFsAccess } from "../written-files/scan-boundaries.ts";
-import { WrittenFiles } from "../written-files/written-files.ts";
+import { createSessionWrittenFiles, type WrittenFiles } from "../written-files/written-files.ts";
 import { kernelShellEnv, sessionShellPath } from "./kernel-path-env.ts";
 import { reachableToolNames } from "./reachable-tools.ts";
 import { jsRuntimeInfo, runtimeInfoFromDetected, runtimesFromAvailability } from "./runtime-info.ts";
@@ -59,6 +57,7 @@ export interface RuntimeFactoryOptions {
 	readonly createSessionManager?: (
 		options: CreateCodemodeSessionManagerOptions,
 	) => CodemodeSessionManager | Promise<CodemodeSessionManager>;
+	readonly onKernelStarted?: (language: EvalLanguage) => void;
 }
 
 export type SessionRuntime = {
@@ -133,16 +132,13 @@ export async function createRuntime(
 	const activeTools = reachableToolNames(pi);
 	// Kernels and their children never see the RPC host's supervisor hand-off (senpi#5635) or an engine-only name.
 	const inheritedEnv = () => agentChildEnvironmentOf(process.env);
-	const writtenFiles = new WrittenFiles({
-		cwd: ctx.cwd,
-		artifactsDir: artifacts.dir,
-		git: createGitRunner(inheritedEnv),
-		fs: createNodeFsAccess(),
-		...(typeof ctx.agentDir === "string" && ctx.agentDir !== "" && existsSync(ctx.agentDir)
-			? { cwdCachePath: join(ctx.agentDir, "cache", "codemode-written-files-cwd.json") }
-			: {}),
-		hooksRunHere: () => pi.isLoopRemote?.() !== true,
-	});
+	const writtenFiles = createSessionWrittenFiles(
+		ctx,
+		artifacts.dir,
+		settings,
+		inheritedEnv,
+		() => pi.isLoopRemote?.() !== true,
+	);
 	const executeTool = createExecuteTool(pi, activeTools, (toolName, params) =>
 		writtenFiles.noteToolCall(toolName, params),
 	);
@@ -150,7 +146,7 @@ export async function createRuntime(
 	const sessionId = sessionIdFrom(event);
 	const killGuard = readKillGuardSetting(ctx.cwd, ctx.agentDir) === "on";
 	// The bundled bun directory, and on win32 the bash tool's Git Bash ahead of System32's WSL launcher (omo#10894).
-	const shellEnv = kernelShellEnv({ readShellPath: () => sessionShellPath(ctx) });
+	const shellEnv = kernelShellEnv({ readShellPath: () => sessionShellPath(ctx), agentDir: ctx.agentDir });
 	// The kill guard's runtime layer (senpi#5349): kernels and their children get the shims first on PATH and
 	// bash's BASH_ENV wrapper, as the bash tool does.
 	const killGuardEnv = killGuard ? activeKillGuardEnvironment({ ...process.env, ...shellEnv }, ctx.agentDir) : {};
@@ -205,6 +201,7 @@ export async function createRuntime(
 		complete,
 		...(handles === undefined ? {} : { handles }),
 		...(pythonEnvironments === undefined ? {} : { environments: { python: pythonEnvironments } }),
+		...(options.onKernelStarted === undefined ? {} : { onKernelStarted: options.onKernelStarted }),
 	});
 	return {
 		sessionId,

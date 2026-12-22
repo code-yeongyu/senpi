@@ -113,6 +113,12 @@ export {
 // Job widgets: hosts register background jobs and their widget-author model route
 export * from "./core/extensions/builtin/job-widgets/public.ts";
 export {
+	type EvalBinding,
+	EvalBindingError,
+	type EvalBindingInfo,
+	type EvalBindingScope,
+} from "./core/extensions/eval-bindings.ts";
+export {
 	type CancelReceipt,
 	EVAL_HANDLE_ERROR_CODES,
 	EvalHandleError,
@@ -787,3 +793,17 @@ export { convertToPng } from "./utils/image-convert.ts";
 export { formatDimensionNote, type ResizedImage, resizeImage } from "./utils/image-resize.ts";
 export { detectSupportedImageMimeTypeFromFile } from "./utils/mime.ts";
 export { getPowerShellConfig, getShellConfig } from "./utils/shell.ts";
+
+export { createSessionLogger } from "./core/session-log.ts";
+export { locateBundledWindowsShell, shellFailureLogFields } from "./utils/bundled-shell.ts";
+export { BUNDLED_SHELL_PIN } from "./utils/bundled-shell-pin.generated.ts";
+export {
+	bundledShellBlockedHint,
+	bundledShellHost,
+	explicitWindowsShell,
+	gitBashCandidates,
+	locateBundledShell,
+	noBashShellMessage,
+	readWindowsShellMode,
+	WINDOWS_SHELL_MODE_ENV,
+} from "@earendil-works/pi-agent-core/node";

@@ -1,3 +1,260 @@
+## 2026-12-22 - Keep dead-terminal stdio errors from aborting in-progress shutdown (senpi#8006, PR #9400)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `terminalErrorHandler` returns cleanly instead of calling `emergencyTerminalExit(129)` when `this.isShuttingDown` is already true on a dead-terminal stdio error, and the final resume hint writes through `this.ui.terminal.write()`.
+
+### Why
+
+- A dead-terminal `EIO` emitted while `shutdown()` was already running aborted `dispose()` / `settingsManager.flush()` and changed the process exit code to 129 with an uncaught-crash log entry.
+
+### Why an extension could not handle it
+
+- Signal/stdio error registration and shutdown sequencing are owned directly by `InteractiveMode`.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/interactive/interactive-mode.ts` around `shutdown()` and `registerSignalHandlers()`.
+
+## 2026-12-21 - Repaint in full on theme and light/dark changes (senpi#9302)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/theme/theme-controller.ts`: Committing a theme (`setThemeSetting`, `setThemeName`, `setThemeInstance`) invalidates every component and requests a forced render; previews keep the differential render. A color report after the first one, or a light/dark notification, also forces one full render, including when the terminal reports no colors. Light/dark notifications (DEC 2031) stay on while the controller applies a theme instead of only for the system theme or a theme pair; `disableAutoSync()` still turns them off before the terminal is handed back.
+
+### Why
+
+- A differential render rewrote only the lines it saw as changed, so lines already in the scrollback kept the old colors, and a fixed theme ignored a light/dark switch.
+
+### Why an extension could not handle it
+
+- The theme controller owns the terminal color query, the DEC 2031 subscription and the moment a theme is committed; an extension sees none of them.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/theme/theme-controller.ts`: `applyTerminalColors`, `applyTerminalColorSchemeChange`, `setAutoSync` and the theme setters.
+
+## 2026-12-21 - Release tool card image conversions and payloads on dispose (senpi#9313)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts`: remove unbounded per-card `shownConversions` retention so PNG conversions obey the 8 MiB `convertedImages` `BoundedCache`, dispose child `Image` instances on `rebuild()`, and clear `result`, `requestedConversions`, and children on `dispose()`.
+- `packages/coding-agent/src/modes/interactive/components/tool-execution.ts`: clear `result` on `dispose()`.
+
+### Why
+
+- Per-card `shownConversions` bypassed the shared `BoundedCache` and kept both source and converted base64 image payloads alive for the life of every tool card.
+
+### Why an extension could not handle it
+
+- `ToolExecutionComponent` and `ToolExecutionImages` are built-in interactive transcript components.
+
+### Expected merge conflict zones
+
+- LOW: `ToolExecutionComponent.dispose()`, `ToolExecutionImages`.
+
+## 2026-12-20 - Release replaced session controls (senpi#9235)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: Avoid retaining startup settings in the input loop.
+- `packages/coding-agent/src/modes/interactive/session-control-endpoint.ts`, `packages/coding-agent/src/modes/interactive/session-control-host.ts`, `packages/coding-agent/src/modes/interactive/session-control-lifecycle.ts`: Release control subscriptions and generation handles even when teardown fails.
+
+### Why
+
+- The long-lived terminal could retain a previous session after switching conversations.
+
+### Why an extension could not handle it
+
+- The terminal owns the input loop and control endpoint teardown.
+
+### Expected merge conflict zones
+
+- Interactive startup and control endpoint replacement.
+
+## 2026-12-20 - Toggle startup and working tips in /settings
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/settings-selector.ts` adds Show tips next to Quiet startup.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` applies the preference without restarting the working indicator or choosing another tip for the same turn.
+- `packages/coding-agent/src/modes/interactive/tips/startup-header.ts` and `packages/coding-agent/src/modes/interactive/tips/tip-line.ts` let the header hide and restore both the tip and its spacer.
+
+### Why
+
+- Users can hide tips without losing the rest of the startup header or working status.
+
+### Why an extension could not handle it
+
+- The built-in settings list, header siblings and working indicator belong to interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the settings rows and callbacks near Quiet startup and the layout of the working status row.
+
+## 2026-12-20 - Keep working-tip persistence off the first answer path (senpi#9250)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: Exclude the shown tip immediately and save its display timestamp once at agent end, the next run boundary or shutdown. Startup tips and transcript writes keep their existing order.
+
+### Why
+
+- Recording a working tip queued a synchronous state-file write and rename ahead of the first visible answer. An interrupted process can now lose the pending tip if it cannot shut down normally.
+
+### Why an extension could not handle it
+
+- The interactive controller owns working-tip selection and the run boundaries. Extensions cannot reschedule its settings write.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: working-tip cache, agent boundaries and shutdown.
+
+## 2026-12-20 - Restore the terminal on interrupt and resume only in foreground (senpi#9202, senpi#2492)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/tui-renderer.ts`, `packages/coding-agent/src/modes/interactive/terminal-foreground.ts`: Bind interrupt and suspend handlers to acquisition of the default POSIX terminal. Restore through the existing shutdown and suspend paths. Check the foreground process group before restarting input on continue. If neither procfs nor `ps` can determine ownership, resume rather than stopping again on every `fg`.
+- Initial suspend sends `SIGTSTP` to the process group. After a confirmed background `SIGCONT`, the TUI intentionally sends `SIGTSTP` only to `process.pid`. This keeps the TUI off the shell’s terminal while allowing children continued by `bg` to keep running until `fg`.
+
+### Why
+
+- External interrupt and suspend bypassed terminal release. Continue unconditionally reclaimed input even if the shell still owned the terminal.
+
+### Why an extension could not handle it
+
+- The interactive host owns shutdown and transfer of terminal control to a foreground job.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/tui-renderer.ts`, `packages/coding-agent/src/modes/interactive/terminal-foreground.ts`: interactive signal registration and cleanup.
+
+## 2026-12-20 - Show the first answer glyph before the smoothing reserve fills (senpi#9209)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/streaming-reveal.ts`: Display the prefix through the first non-whitespace answer grapheme on the existing delta frame. Keep the 80 ms reserve, pacing credit, timer and single writer unchanged. Visible reasoning stays ahead of the answer.
+
+### Why
+
+- The first delta already requested a render, but the display slice stayed empty until the pacing clock advanced.
+
+### Why an extension could not handle it
+
+- The interactive controller owns the paced message slice. Another writer could overwrite that slice.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/streaming-reveal.ts`: display units for the initial answer.
+
+## 2026-12-20 - Avoid clearing the resumed fullscreen frame twice (senpi#9194)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/extension-editor.ts`, `packages/coding-agent/examples/extensions/interactive-shell.ts`: Keep the frame painted on fullscreen restart after a suspend, external editor, extension editor or interactive shell. Keep regular redraws and explicit forced refreshes.
+
+### Why
+
+- The host requested a second full redraw immediately after fullscreen startup had already painted the restored viewport.
+
+### Why an extension could not handle it
+
+- Only the interactive host knows when it restarts a renderer.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/extension-editor.ts`, `packages/coding-agent/examples/extensions/interactive-shell.ts`: resume after handoff or suspend.
+
+## 2026-12-20 - Route paging keys to focused lists before the transcript (senpi#9129)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/custom-editor.ts`, `packages/coding-agent/src/modes/interactive/components/session-selector.ts`, `packages/coding-agent/src/modes/interactive/components/tree-selector.ts`: Give session and tree lists page navigation while active. Prioritize remapped completion paging.
+
+### Why
+
+- The viewport intercepted selector keys and application shortcuts could preempt autocomplete.
+
+### Why an extension could not handle it
+
+- Keyboard interception precedes component dispatch inside the built-in viewport.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/components/custom-editor.ts`, `packages/coding-agent/src/modes/interactive/components/session-selector.ts`, `packages/coding-agent/src/modes/interactive/components/tree-selector.ts`: page routing and active list state.
+
+## 2026-12-20 - Publish the fullscreen transcript only at final exit (senpi#9124)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/extension-editor.ts`: Preserve the screen on temporary fullscreen stops for suspend, the main external editor and the extension editor. Keep regular cursor advance and the final exit policy unchanged.
+
+### Why
+
+- Temporary handoffs used the final stop path, copying the transcript into shell history on every restart.
+
+### Why an extension could not handle it
+
+- The interactive host owns both the editor and suspend lifecycle.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/extension-editor.ts`: temporary stop calls.
+
+## 2026-12-20 - Keep fullscreen readers on the same message across reflow (senpi#9110)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts`, `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: Retain the projected child and the new viewport height during reflow.
+
+### Why
+
+- Retention used the old row window and left placeholders visible in the first resized frame.
+
+### Why an extension could not handle it
+
+- Only the layout and retention owners can address the previous painted child before it reflows.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts`, `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: scroll layout preparation, measured child spans and reading address.
+
+## 2026-12-20 - Continue typing after prefilled single-line input (senpi#9131)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/extension-input.ts`: Correct the explanation of initial input filtering.
+
+### Why
+
+- The shared input now places the cursor after a prefill. Extension prompts still use typed input to filter control characters.
+
+### Why an extension could not handle it
+
+- The built-in prompt sets up input before extension code receives the response.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/components/extension-input.ts`: ExtensionInputComponent initialValue handling.
+
+## 2026-12-20 - Separate TUI callbacks from retired conversations
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: bind private answers to the owning session without capturing it in project trust dialogs, isolate themed status callbacks from prior rows, and consume startup credential notices outside the input loop.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: retaining an old session in a trust callback could keep every preceding session reachable. Startup notices and status rows could also hold on to providers and replay segments.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the host constructs the trust UI, owns authenticated presentation, and manages the lifetime of transcript rows.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, startup warnings, status rows and presenter registration.
+
 ## 2026-12-19 - Preserve the active terminal report when changing renderers (senpi#9046)
 
 ### What changed

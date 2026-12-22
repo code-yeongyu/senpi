@@ -12,7 +12,7 @@ concurrency:
   group: changelog-gate-${{ github.ref }}
   cancel-in-progress: true
 
-# Runners (senpi#9084): routine work runs on GitHub-hosted Ubuntu for every run, fork pull requests included; Windows
+# Runners (senpi#7894): InstaBox for this repository's own runs, GitHub-hosted Ubuntu for a fork pull request; Windows
 # and macOS rows keep their own label (scripts/workflow-runner-policy.test.mjs).
 jobs:
   # User-facing PRs must ship a package CHANGELOG.md fragment block (or carry the
@@ -32,7 +32,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 

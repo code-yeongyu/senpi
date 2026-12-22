@@ -733,6 +733,14 @@
 				}
 			]
 		},
+		"bare-session-dispose": {
+			"additions": [
+				"legacyContracts/test/extension.test.ts/senpi-codemode extension factory disposes the manager once even when the final wake notification throws",
+				"legacyContracts/test/extension.test.ts/senpi-codemode extension factory lets Node exit after bare AgentSession disposal with live eval kernels"
+			],
+			"reason": "Check that failed wake publication preserves the original error and still disposes once, and that a real Node host exits after bare disposal with JavaScript and, when available, Python.",
+			"changes": []
+		},
 		"senpi#8075": {
 			"additions": [
 				"legacyContracts/test/bench/hooked-roundtrip.test.ts/witnesses each nested read in the target session's pre- and post-tool hooks",
@@ -8669,6 +8677,187 @@
 			],
 			"reason": "Run a real compiled host with and without a user Bun. The process kernel runs a cell without leaking the Bun launch flag into the cell or its child.",
 			"changes": []
+		},
+		"senpi#9093": {
+			"additions": [
+				"imports/extension/node:buffer",
+				"imports/extension/packages/senpi-codemode/src/bridge/host-call-contract.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/bridge/host-call-contract.ts",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime rejects another cell's token, a repeated turn index and a replaced session before dispatch",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime stops waiting for an uncooperative binding when the transport closes",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime limits binding time independently of the input",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime rejects invalid or oversized image 0",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime rejects invalid or oversized image 1"
+			],
+			"reason": "The extension creates a binding session and the first kernel shares its dispatch contract. The contract uses node:buffer to count JSON bytes and decode images. Five tests cover stale scopes, disconnects, the deadline and invalid or oversized images.",
+			"changes": []
+		},
+		"senpi#9193": {
+			"additions": [
+				"legacyContracts/test/eval-prelude-contribution.test.ts/kernel prelude contribution in the js kernel omits standalone bindings without dispatch and never registers a substitute tool",
+				"legacyContracts/test/eval-prelude-contribution.test.ts/kernel prelude contribution in the py kernel omits standalone bindings without dispatch and never registers a substitute tool"
+			],
+			"reason": "The JavaScript and Python kernels omit standalone bindings and their documentation when the host cannot dispatch them. Neither registers a substitute tool.",
+			"changes": []
+		},
+		"senpi#9104": {
+			"additions": [
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) names and promotes the validated bundled shell when no Git Bash is available",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) honors bundled mode and does not fall through to Git Bash",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) does not promote a bundled shell directory that would shadow System32 tools"
+			],
+			"reason": "The Windows bundled-shell resolver adds three deterministic kernel environment contracts covering bundled selection, explicit bundled mode and System32 collision safety.",
+			"changes": []
+		},
+		"senpi#9395": {
+			"additions": [
+				"legacyContracts/test/kernel-path-env.test.ts/answers as the shell-resolve model for all 648 kernel machines (senpi#9395)",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) does not promote a bundled shell directory without sh.exe",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) in bundled mode throws the searched paths, or the hint for a refused start",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) in auto mode names nothing for a refused start and logs the hint once",
+				"legacyContracts/test/extension-reload-recovery.test.ts/codemode start without the shell the user asked for (senpi#9395) SENPI_WINDOWS_SHELL=bundled fails the eval call with the reason and creates no kernel manager",
+				"legacyContracts/test/extension-reload-recovery.test.ts/codemode start without the shell the user asked for (senpi#9395) SENPI_WINDOWS_SHELL=Bundled fails the eval call with the reason and creates no kernel manager"
+			],
+			"reason": "senpi#9395: the kernel resolver follows specs/tla/shell-resolve.tla.ts. The 648-machine contract takes its expected answers from the model and replaces the matrix that expected an empty bash where the model says error. The other cases pin that an explicit SENPI_WINDOWS_SHELL that cannot be served fails the eval call with the reason and starts no kernel, that a refused start is logged once in auto mode, and that a bundled directory without sh.exe is never put on PATH. No prompt or schema change.",
+			"changes": []
+		},
+		"senpi#9318": {
+			"additions": [
+				"imports/extension/node:string_decoder",
+				"imports/extension/packages/senpi-codemode/src/kernels/py/stdout-line-buffer.ts",
+				"imports/firstKernel/node:string_decoder",
+				"imports/firstKernel/packages/senpi-codemode/src/kernels/py/stdout-line-buffer.ts",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer preserves frame parity for single chunk",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer preserves frame parity for split chunks",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer preserves frame parity for multiple frames per chunk",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer emits an empty line for the caller to reject",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer preserves a frame when UTF-8 bytes split inside a code point and CRLF is present",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer discards a partial trailing frame on reset and accepts the next frame",
+				"legacyContracts/test/stdout-line-buffer.test.ts/PythonStdoutLineBuffer scans each incoming character once regardless of chunk size"
+			],
+			"reason": "senpi#9318 (fixes #9292): Python transport stdout framing moves to an incremental chunk queue (kernels/py/stdout-line-buffer.ts) that imports only the Node builtin node:string_decoder in both the extension and firstKernel scopes, so multi-MiB frames scan linearly (452x faster at 8 MiB / 4 KiB). No external or host runtime module enters either scope, and the seven contract tests pin framing, UTF-8/CRLF split parity, empty-line handling, linear scanning, and reset behavior.",
+			"changes": []
+		},
+		"senpi#9334": {
+			"additions": [
+				"legacyContracts/test/eval-argument-validator.test.ts/eval argument validator runs a call that carries an empty cell_id, dropping the field"
+			],
+			"reason": "senpi#9334 (fixes #9330): a run call that carries an empty cell_id validates with the field dropped, while peek and stop still refuse one. One new validator contract; no prompt cell or baseline entry moves.",
+			"changes": []
+		},
+		"senpi#9338": {
+			"additions": [
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage fills \"1 + 1\" as the session's only language, js",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage fills \"print(result)\" as the session's only language, py",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage fills \"total += 1;\" as the session's only language, js",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage leaves an ambiguous cell unfilled when no language has run yet",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage leaves an ambiguous cell unfilled when both languages have run",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage leaves an ambiguous cell unfilled when the code shows a Python sign in a js session",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage leaves an ambiguous cell unfilled when the code shows a JS sign in a py session",
+				"legacyContracts/test/eval-language-inference.test.ts/inferEvalLanguage prefers the code markers over the session language",
+				"legacyContracts/test/eval-language-inference.test.ts/parseEvalRequest language inference fills an ambiguous cell with the session's only language and says so",
+				"legacyContracts/test/eval-language-inference.test.ts/parseEvalRequest language inference ignores an inference marker the caller sent",
+				"legacyContracts/test/eval-language-inference.test.ts/eval argument validation language inference accepts a run that omits the only enabled language and leaves the language to execution",
+				"legacyContracts/test/eval-language-inference.test.ts/eval argument validation language inference accepts \"from os import path\\npath.sep\", whose markers decide the language, and leaves the language to execution",
+				"legacyContracts/test/eval-language-inference.test.ts/eval argument validation language inference accepts \"const sep = '/'\\nsep\", whose markers decide the language, and leaves the language to execution",
+				"legacyContracts/test/eval-language-inference.test.ts/eval argument validation language inference accepts an ambiguous run only while the session has run one language",
+				"legacyContracts/test/eval-language-inference.test.ts/eval argument validation language inference never changes an explicit language",
+				"legacyContracts/test/eval-language-inference.test.ts/eval tool reports an inferred language leads the result with the inference line when the only enabled language was omitted",
+				"legacyContracts/test/eval-language-inference.test.ts/eval tool reports an inferred language leads the result with the inference line when the code markers decided the language",
+				"legacyContracts/test/eval-language-inference.test.ts/eval tool reports an inferred language runs an ambiguous cell in the session's only language and leads the result with the inference line",
+				"legacyContracts/test/eval-language-inference.test.ts/eval tool reports an inferred language adds no inference line when the caller sent its own inference marker",
+				"legacyContracts/test/session-manager-proxy.test.ts/session manager proxy teardown answers started languages from the current manager only",
+				"legacyContracts/test/session-manager.test.ts/codemode session manager kernel reuse reports the languages a cell has asked a kernel for"
+			],
+			"reason": "senpi#9338 and senpi#9333: an eval run that omits language is inferred at execution only, so the inference line survives the copy of the arguments that runs, and an ambiguous cell falls back to the only language the session has run. Contract tests for the session-language basis, the validator leaving an inferable language absent, the inference line on copied arguments, and the kernel manager and proxy reporting started languages. No prompt cell or baseline entry moves.",
+			"changes": []
+		},
+		"senpi#9358": {
+			"additions": [
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime rotates a language's kernel lifecycle signal on reset without touching the other language",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime ignores a kernel reset once the session is closed",
+				"legacyContracts/test/py-kernel-lifecycle.test.ts/PythonKernel lifecycle regressions notifies for every fresh interpreter spawn, including reset",
+				"legacyContracts/test/session-manager-idle-park.test.ts/session manager with idle park Given a parked Python kernel when the next cell restarts it then onKernelStarted reports the replacement before the cell runs"
+			],
+			"reason": "Four regression tests for #9351 proving lifecycle.kernel invalidation across per-language resets, closed sessions, interpreter respawn, and idle-park kernel replacement.",
+			"changes": []
+		},
+		"senpi#9317": {
+			"additions": [
+				"legacyContracts/test/idle-parking-kernel.test.ts/IdleParkingKernel returns a rejected promise and parks after a synchronous current-kernel throw",
+				"legacyContracts/test/idle-parking-kernel.test.ts/IdleParkingKernel settles a waiting cell when the replacement kernel throws synchronously"
+			],
+			"reason": "senpi#9317 (Fixes #9291): IdleParkingKernel catches synchronous kernel throws through the promise boundary so in-flight accounting parks and queued waiting cells settle. Two deterministic contracts cover a synchronous current-kernel throw and a synchronous replacement-kernel throw. No prompt, schema or import changes.",
+			"changes": []
+		},
+		"omo#17583": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/config/written-files-settings.ts",
+				"imports/extension/packages/senpi-codemode/src/written-files/py-fstring.ts",
+				"imports/extension/packages/senpi-codemode/src/written-files/scan-budget.ts",
+				"imports/extension/packages/senpi-codemode/src/written-files/tracker-window.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/config/written-files-settings.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/written-files/py-fstring.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/written-files/scan-budget.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/written-files/tracker-window.ts",
+				"legacyContracts/test/written-files-config.test.ts/written-files scan settings and exclusions (oh-my-openagent#17583) honors writtenFiles.scan=false and SENPI_CODEMODE_WRITTEN_FILES_SCAN=off while still hooking prelude write()",
+				"legacyContracts/test/written-files-config.test.ts/written-files scan settings and exclusions (oh-my-openagent#17583) excludes configured subtrees from git status pathspecs and scan candidates",
+				"legacyContracts/test/written-files-config.test.ts/written-files scan settings and exclusions (oh-my-openagent#17583) separates cwd cache verdicts when exclude or budget settings change",
+				"legacyContracts/test/written-files-scan-block.test.ts/written-files scan bounding (oh-my-openagent#17583) bounds slow settlement sniffing under the shared scan budget so a follow-up cell's ready does not stall",
+				"legacyContracts/test/written-files-scan-block.test.ts/written-files scan bounding (oh-my-openagent#17583) skips workspace scanning for trivial Python f-string print cells while still catching unsafe f-string calls",
+				"legacyContracts/test/written-files-scan-block.test.ts/written-files scan bounding (oh-my-openagent#17583) attaches a rejection handler when ScanDeadline.race is called after expiry",
+				"legacyContracts/test/written-files-scan-block.test.ts/written-files scan bounding (oh-my-openagent#17583) deduplicates realpath lookups across a single workspace scan pass"
+			],
+			"reason": "oh-my-openagent#17583: share one scan deadline across git scan, diff stat, and changed-file sniffing so slow settlements cannot stall follow-up cells; deduplicate per-scan realpath lookups; inspect Python f-string interpolations so safe print(f'...') cells skip workspace scanning; add writtenFiles settings (scan, timeoutMs, pathLimit, exclude) and SENPI_CODEMODE_WRITTEN_FILES_SCAN env override. No prompt, schema, or helper surface changes.",
+			"changes": []
+		},
+		"senpi#9412": {
+			"additions": [
+				"legacyContracts/test/eval-foreground-window.test.ts/eval foreground window detaches an interactive on_timeout:error cell at the foreground window, and its timeout still kills it",
+				"legacyContracts/test/eval-foreground-window.test.ts/eval foreground window holds a print run until its deadline, because no later turn could receive a notification",
+				"legacyContracts/test/eval-foreground-window.test.ts/eval foreground window reports a deadline inside the foreground window as the on_timeout:error call's own error",
+				"legacyContracts/test/eval-steering-detach.test.ts/foreground eval steering detaches immediately on steering without cancelling or releasing its language slot (on_timeout: undefined)",
+				"legacyContracts/test/eval-steering-detach.test.ts/foreground eval steering detaches immediately on steering without cancelling or releasing its language slot (on_timeout: error)"
+			],
+			"reason": "An interactive on_timeout error call frees its turn at the foreground window or on a queued message. No prompt, import or helper changes.",
+			"changes": [
+				{
+					"key": "schemas/js",
+					"reason": "senpi#9412: the on_timeout description states that an interactive error call still detaches at the window and that a queued message detaches an interactive call."
+				},
+				{
+					"key": "schemas/js+sandbox",
+					"reason": "senpi#9412: the on_timeout description states that an interactive error call still detaches at the window and that a queued message detaches an interactive call."
+				},
+				{
+					"key": "schemas/js+py",
+					"reason": "senpi#9412: the on_timeout description states that an interactive error call still detaches at the window and that a queued message detaches an interactive call."
+				},
+				{
+					"key": "schemas/js+py+sandbox",
+					"reason": "senpi#9412: the on_timeout description states that an interactive error call still detaches at the window and that a queued message detaches an interactive call."
+				},
+				{
+					"key": "schemas/all",
+					"reason": "senpi#9412: the on_timeout description states that an interactive error call still detaches at the window and that a queued message detaches an interactive call."
+				},
+				{
+					"key": "schemas/all+sandbox",
+					"reason": "senpi#9412: the on_timeout description states that an interactive error call still detaches at the window and that a queued message detaches an interactive call."
+				},
+				{
+					"key": "legacyContracts/test/eval-foreground-window.test.ts/eval foreground window keeps an explicit on_timeout:error run budget unclamped by the foreground window",
+					"reason": "senpi#9412: the window now ends an interactive error call's hold; successors pin the detach, the later kill, a deadline inside the window and the print run."
+				},
+				{
+					"key": "legacyContracts/test/eval-steering-detach.test.ts/foreground eval steering detaches immediately on steering without cancelling or releasing its language slot",
+					"reason": "senpi#9412: the row now runs for the default and for an explicit on_timeout error; same assertions."
+				},
+				{
+					"key": "legacyContracts/test/eval-steering-detach.test.ts/foreground eval steering preserves foreground behavior for explicit-error",
+					"reason": "senpi#9412: an explicit on_timeout error no longer ignores a queued message; the parametrized detach row asserts the new behavior."
+				}
+			]
 		}
 	}
 }

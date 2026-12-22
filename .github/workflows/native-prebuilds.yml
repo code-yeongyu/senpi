@@ -12,22 +12,22 @@ on:
         required: false
         type: string
         default: ''
-      macos_runner:
-        description: 'macOS runner a release picked for this run (empty: the SENPI_MACOS_RUNNER repository variable, else macos-latest); read on a release path only'
-        required: false
-        type: string
-        default: ''
-      windows_runner:
-        description: 'Windows runner a release picked for this run (empty: the SENPI_WINDOWS_RUNNER repository variable, else windows-latest); read on a release path only'
-        required: false
-        type: string
-        default: ''
     outputs:
       ready:
         description: "'true' when every target's prebuild was reused or built in this run (see job ready)"
         value: ${{ jobs.ready.outputs.ready }}
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: 'macOS runner for this run only (empty: the SENPI_MACOS_RUNNER repository variable, else macos-latest)'
+        required: false
+        type: string
+        default: ''
+      windows_runner:
+        description: 'Windows runner for this run only (empty: the SENPI_WINDOWS_RUNNER repository variable, else windows-latest)'
+        required: false
+        type: string
+        default: ''
       native_package_dir:
         description: 'Directory containing the native package Cargo.toml and package.json'
         required: false
@@ -92,11 +92,8 @@ jobs:
   # branch's, so a pull request (including a fork) can never write an entry a release on main reads.
   plan:
     name: Plan native prebuilds
-    # A reusable workflow sees its caller's github context. Only a release path uses InstaBox: a workflow_dispatch of
-    # this repository's publish-npm.yml or build-binaries.yml, or build-binaries.yml on a v* tag push, matched by the
-    # caller's workflow_ref and event. Every other run (any pull request, a push, a dispatch of this workflow, an
-    # unrecognised event) uses GitHub-hosted Ubuntu (senpi#9084).
-    runs-on: ${{ (github.repository == 'code-yeongyu/senpi' && (github.event_name == 'workflow_dispatch' && (startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/publish-npm.yml@') || startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@')) || github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@'))) && 'instabox-small' || 'ubuntu-latest' }}
+    # GitHub-hosted for every caller: a release calls this workflow and must not wait for InstaBox.
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
@@ -116,7 +113,7 @@ jobs:
           ref: ${{ inputs.ref || '' }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -211,7 +208,7 @@ jobs:
 
       - name: Upload reused native-prebuild-win32-x64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-win32-x64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-win32-x64
           path: .native-prebuild-cache/native-prebuild-win32-x64
@@ -220,7 +217,7 @@ jobs:
 
       - name: Upload reused native-prebuild-win32-arm64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-win32-arm64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-win32-arm64
           path: .native-prebuild-cache/native-prebuild-win32-arm64
@@ -229,7 +226,7 @@ jobs:
 
       - name: Upload reused native-prebuild-darwin-x64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-darwin-x64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-darwin-x64
           path: .native-prebuild-cache/native-prebuild-darwin-x64
@@ -238,7 +235,7 @@ jobs:
 
       - name: Upload reused native-prebuild-darwin-arm64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-darwin-arm64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-darwin-arm64
           path: .native-prebuild-cache/native-prebuild-darwin-arm64
@@ -247,7 +244,7 @@ jobs:
 
       - name: Upload reused native-prebuild-linux-x64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-linux-x64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-linux-x64
           path: .native-prebuild-cache/native-prebuild-linux-x64
@@ -256,7 +253,7 @@ jobs:
 
       - name: Upload reused native-prebuild-linux-arm64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-linux-arm64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-linux-arm64
           path: .native-prebuild-cache/native-prebuild-linux-arm64
@@ -267,16 +264,14 @@ jobs:
     name: Build ${{ matrix.artifact }}
     needs: plan
     if: ${{ needs.plan.outputs.missing_count != '0' }}
-    # PRs only build Linux. On a release path (see plan) the Linux rows build on InstaBox and macOS/Windows follow the
-    # SENPI_MACOS_RUNNER / SENPI_WINDOWS_RUNNER switch (or the runner the calling release passed in). Everything else resolves to one of
-    # the three GitHub-hosted labels: matrix data comes from the checkout, so it can never name another runner (senpi#9084).
+    # PRs only build Linux. A fork pull request's runner never depends on matrix data from its checkout: it is always
+    # GitHub-hosted Ubuntu. Every other run builds the Linux rows there too and the others on their row's runner.
     runs-on: >-
-      ${{ matrix.linux && (github.repository == 'code-yeongyu/senpi' && (github.event_name == 'workflow_dispatch' && (startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/publish-npm.yml@') || startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@')) || github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@'))) && 'instabox-large' ||
-          matrix.runner == 'macos-latest' && (github.repository == 'code-yeongyu/senpi' && (github.event_name == 'workflow_dispatch' && (startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/publish-npm.yml@') || startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@')) || github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@'))) && (inputs.macos_runner || vars.SENPI_MACOS_RUNNER) ||
-          matrix.runner == 'windows-latest' && (github.repository == 'code-yeongyu/senpi' && (github.event_name == 'workflow_dispatch' && (startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/publish-npm.yml@') || startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@')) || github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@'))) && (inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) ||
-          !matrix.linux && matrix.runner == 'macos-latest' && 'macos-latest' ||
-          !matrix.linux && matrix.runner == 'windows-latest' && 'windows-latest' ||
-          'ubuntu-latest' }}
+      ${{ (github.event.pull_request.head.repo.full_name || github.repository) != github.repository && 'ubuntu-latest' ||
+          matrix.linux && 'ubuntu-latest' ||
+          matrix.runner == 'macos-latest' && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) ||
+          matrix.runner == 'windows-latest' && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) ||
+          matrix.runner }}
     continue-on-error: ${{ matrix.best_effort }}
     timeout-minutes: 75
     strategy:
@@ -309,7 +304,7 @@ jobs:
           ref: ${{ inputs.ref || '' }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -333,7 +328,7 @@ jobs:
 
       # One cache per target: rows sharing a runner OS would otherwise restore each other's target dir.
       - name: Cache Rust
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: native-${{ matrix.rust_target }}
 
@@ -540,7 +535,7 @@ jobs:
           node scripts/native-prebuild-reuse.mjs record --artifact-dir "${RUNNER_TEMP}/native-prebuild-artifact"
 
       - name: Upload native prebuild
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
           path: ${{ runner.temp }}/native-prebuild-artifact
@@ -555,8 +550,7 @@ jobs:
     # Runs after a partly failed build too, so the rows that did build are saved; a target that was
     # not built has no artifact and is skipped.
     if: ${{ !cancelled() && needs.plan.outputs.missing_count != '0' && needs.build.result != 'skipped' }}
-    # Same release-path rule as plan (senpi#9084).
-    runs-on: ${{ (github.repository == 'code-yeongyu/senpi' && (github.event_name == 'workflow_dispatch' && (startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/publish-npm.yml@') || startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@')) || github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@'))) && 'instabox-small' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
@@ -569,13 +563,13 @@ jobs:
           ref: ${{ inputs.ref || '' }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
       - name: Download built prebuilds
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: native-prebuild-*
           path: .native-prebuild-download
@@ -637,8 +631,7 @@ jobs:
     name: Native prebuilds ready
     needs: [plan, build]
     if: ${{ always() }}
-    # Same release-path rule as plan (senpi#9084).
-    runs-on: ${{ (github.repository == 'code-yeongyu/senpi' && (github.event_name == 'workflow_dispatch' && (startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/publish-npm.yml@') || startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@')) || github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && startsWith(github.workflow_ref, 'code-yeongyu/senpi/.github/workflows/build-binaries.yml@'))) && 'instabox-small' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       ready: ${{ steps.result.outputs.ready }}
@@ -660,11 +653,3 @@ jobs:
             test "${BUILD_RESULT}" = success || { echo "::error::build did not succeed"; exit 1; }
           fi
           echo "ready=true" >> "${GITHUB_OUTPUT}"
-
-      - name: Report runner and result
-        if: always()
-        shell: bash
-        env:
-          RESULT: ${{ job.status }}
-        run: |
-          printf '### %s\nRunner: %s / %s  \nResult: %s\n' "$GITHUB_JOB" "$RUNNER_OS" "$RUNNER_ARCH" "$RESULT" >> "$GITHUB_STEP_SUMMARY"

@@ -22,6 +22,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
 import { findInitialModel } from "../../../core/model-resolver.ts";
 import { ModelRuntime } from "../../../core/model-runtime.ts";
 import { SettingsManager } from "../../../core/settings-manager.ts";
+import { locateBundledWindowsShell } from "../../../utils/bundled-shell.ts";
 import { Lane, Models, Worker } from "../shared/protocol.ts";
 import { createPeer } from "../shared/rpc.ts";
 import { parentConnection } from "../shared/transport.ts";
@@ -61,7 +62,7 @@ export async function runSessionWorker(options: {
 	const { model, thinkingLevel } = await findInitialModel({ scopedModels: [], isContinuing: false, modelRuntime });
 	if (!model) throw new Error("No model available. Configure credentials with `pi` first.");
 
-	const executionEnv = new NodeExecutionEnv({ cwd });
+	const executionEnv = new NodeExecutionEnv({ cwd, locateBundled: locateBundledWindowsShell });
 	const repo = new JsonlSessionRepo({ fileSystem: executionEnv, sessionsRoot: options.sessionsRoot });
 	const session = await openSession(repo, options.sessionId, cwd, context);
 	const { harness, open } = await AgentHarness.create(

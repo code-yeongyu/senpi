@@ -1,3 +1,78 @@
+## 2026-12-22 - Slow-command reminder and recommended model for Opus 5.6 (senpi#9393)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/slow-command-reminder/index.ts`: new; on Opus 5.6, a command over 15 seconds adds Anthropic's reminder, at most once a minute.
+- `packages/coding-agent/src/core/extensions/builtin/index.ts`: register it.
+- `packages/coding-agent/src/core/extensions/builtin/recommended-models/index.ts`: recommend `claude-opus-5-6` at medium first.
+
+### Why
+
+- Anthropic measured a larger time saving from the reminder after the command than from the same text in the system prompt.
+
+### Why an extension could not handle it
+
+- It is a built-in extension.
+
+### Expected merge conflict zones
+
+- LOW: one registration line in `packages/coding-agent/src/core/extensions/builtin/index.ts`.
+
+## 2026-12-21 - Add /redraw (senpi#9302)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/redraws.ts`: Register `/redraw`, which invalidates every component and forces a render from a cleared screen and scrollback. `/tui` shares the helper that borrows the running TUI.
+- `packages/coding-agent/src/core/extensions/builtin/command-names.ts`: List `redraw` among the builtin command names.
+
+### Why
+
+- A user had no way to repaint a screen left with stale cells short of resizing the terminal.
+
+### Why an extension could not handle it
+
+- It is an extension; it lives beside `/tui` in the `redraws` builtin.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/builtin/redraws.ts`, `packages/coding-agent/src/core/extensions/builtin/command-names.ts`.
+
+## 2026-12-20 - Ignore handoff events after shutdown (senpi#9235)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/handoff-hint/index.ts`: Prevent late events from restarting a retired hint timer.
+
+### Why
+
+- A pending event could rearm the timer after cleanup.
+
+### Why an extension could not handle it
+
+- The built-in hint owns the timer and its callbacks.
+
+### Expected merge conflict zones
+
+- Handoff hint shutdown and reload.
+
+## 2026-12-20 - Complete goal-wake registration (senpi#9225)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/command-names.ts`: Include goal-wake in the public list of reserved commands.
+
+### Why
+
+- The registered command could be shadowed because embedders did not see its name.
+
+### Why an extension could not handle it
+
+- The builtin owns its registration before external extensions run.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/builtin/command-names.ts`: builtin name inventory.
+
 ## 2026-12-18 - Keep resume state across the compaction boundary (senpi#8934)
 
 ### What changed

@@ -1,3 +1,61 @@
+## 2026-12-22 - Dedicated Claude Opus 5.6 prompt (senpi#9393)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/claude-opus-5-6.ts`: new full-core preset, the 5.5 core with the deltas listed at the top of the file.
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/{contract,matchers,presets,settings}.ts`: register `claude-opus-5-6`.
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/execution-tooling.ts`: a preset can omit the "an extra read is cheap" rationale.
+
+### Why
+
+- 5.6 matched the generic `opus-5` marker and ran on the older Opus 5 prompt.
+- Anthropic's guide keeps the 5.5 prompt and changes only the behaviors it describes.
+
+### Why an extension could not handle it
+
+- This is the built-in prompt-preset extension.
+
+### Expected merge conflict zones
+
+- LOW: fork-only files.
+
+## 2026-12-21 - Honor empty --system-prompt overrides in prompt-preset (senpi#9381)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/active-preset.ts`: export `hasUserSystemPrompt` checking `options?.customPrompt !== undefined` and use it inside `resolveActivePresetName` instead of truthiness (`if (ctx.getSystemPromptOptions?.()?.customPrompt)`).
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/index.ts`: reuse `hasUserSystemPrompt` from `./active-preset.ts` for `before_agent_start` and `model_select`, removing the duplicate `Boolean(options?.customPrompt)` helper.
+
+### Why
+
+- A zero-byte `--system-prompt` file resolves to `""` in `DefaultResourceLoader`, which `buildDynamicSystemPromptParts` already treats as an explicit custom override (`customPrompt !== undefined`). Truthiness checks in `prompt-preset` treated `""` as omitted and unexpectedly restored the model preset on startup, first turn, and model switches (senpi#9381).
+
+### Why an extension could not handle it
+
+- `prompt-preset` is the builtin extension that owns preset resolution and override precedence.
+
+### Expected merge conflict zones
+
+- LOW: `hasUserSystemPrompt` and `resolveActivePresetName` in `active-preset.ts` and the import in `index.ts` (fork-only files).
+
+## 2026-12-21 - Align todo-fresh rule in gpt-6.2, gpt-6.3 and deepseek-v4-1-flash with batching (senpi#9355)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/{gpt-6.2,gpt-6.3,deepseek-v4-1-flash}-rules.ts`: add one sentence to `todo-fresh` telling models to batch `todo` calls with real work in the same response instead of spending a turn on `todo` alone.
+
+### Why
+
+- Recorded sessions showed a high rate of solo `todo` turns under presets that own their own todo rules; aligning `todo-fresh` with the tool description closes that gap.
+
+### Why an extension could not handle it
+
+- These rule tables are owned by the built-in `prompt-preset` extension.
+
+### Expected merge conflict zones
+
+- LOW: `todo-fresh` directive in the three rule files and the 9 corresponding hashes in `prompt-presets-native-baseline.json`.
+
 ## 2026-11-23 - Use the compact GPT-6 prompt core for Astra
 
 ### What changed

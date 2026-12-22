@@ -1,5 +1,41 @@
 # changes — evals
 
+## 2026-12-22 - Refresh non-major eval dependencies in packages/evals (senpi#9416)
+
+### What changed
+
+- `packages/evals/package.json`: bumped `@vitest-evals/core` (`0.17.0` -> `0.19.0`), `vitest-evals` (`0.17.0` -> `0.19.0`), and `autoevals` (`0.3.0` -> `0.6.2`).
+
+### Why
+
+- Bring eval harness dependencies to their latest compatible 0.x releases alongside the TS 7.1 tooling refresh (#9189).
+
+### Why an extension could not handle it
+
+- Eval runner dependencies are declared in `packages/evals/package.json`.
+
+### Expected merge conflict zones
+
+- LOW: `devDependencies` in `packages/evals/package.json`.
+
+## 2026-12-20 - TypeScript 7.1 toolchain refresh (senpi#9189)
+
+### What changed
+
+- `packages/evals/package.json`: upgraded the workspace TypeScript devDependency from 7.0.2 to 7.1.2.
+
+### Why
+
+- Keep the eval workspace aligned with the root TypeScript 7.1 compiler.
+
+### Why an extension could not handle it
+
+- Workspace dependency resolution occurs before runtime extensions load.
+
+### Expected merge conflict zones
+
+- MEDIUM: `packages/evals/package.json` development dependency pins.
+
 ## 2026-12-19 - Align evals pins with Bun 1.5 (senpi#9020)
 
 ### What changed

@@ -4,7 +4,7 @@
  */
 
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { legacyProviderIdRejection } from "@earendil-works/pi-ai";
+import { legacyProviderIdRejection } from "@earendil-works/pi-ai/legacy-provider-ids";
 import chalk from "chalk";
 import { APP_NAME, CONFIG_DIR_NAME, ENV_AGENT_DIR, ENV_SESSION_DIR } from "../config.ts";
 import type { ExtensionFlag } from "../core/extensions/types.ts";

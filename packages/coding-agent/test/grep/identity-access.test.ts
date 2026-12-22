@@ -55,6 +55,33 @@ for (const kind of ["rg", "native"] as const) {
 			);
 		},
 	);
+	// senpi#9375: the shared .omo parent stays walkable; only its identity files and dedicated roots are pruned.
+	it.skipIf(kind === "native" && !process.env.SENPI_GREP_NATIVE_PATH)(
+		`${kind}: walks $HOME and shared .omo without reaching identity files`,
+		async () => {
+			const repo = join(home, ".omo/memory/agents/a/repo");
+			mkdirSync(repo, { recursive: true });
+			mkdirSync(join(home, ".omo/device-service"));
+			writeFileSync(join(repo, "notes.md"), "fixture-marker\n");
+			for (const f of [
+				".omo/device-identity.json",
+				".omo/device-identity.json.rotated.1",
+				".omo/device-service/device-identity.json",
+			])
+				writeFileSync(join(home, f), "fixture-marker\n");
+			const engine = await resolveGrepEngine({ env: { ...process.env, SENPI_GREP_ENGINE: kind } });
+			for (const root of [home, join(home, ".omo"), repo]) {
+				const result = await engine.search({
+					cwd: home,
+					paths: [root],
+					pattern: "fixture-marker",
+					hidden: true,
+					gitignore: false,
+				});
+				expect(result.matches.map((m) => m.path)).toEqual([".omo/memory/agents/a/repo/notes.md"]);
+			}
+		},
+	);
 	it.skipIf(kind === "native" && !process.env.SENPI_GREP_NATIVE_PATH)(
 		`${kind}: recursive discovery refuses an identity hard link at content access`,
 		async () => {

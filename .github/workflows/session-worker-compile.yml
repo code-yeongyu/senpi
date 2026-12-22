@@ -29,6 +29,17 @@ on:
       - '**/*.lock.json'
       - .github/workflows/session-worker-compile.yml
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: 'macOS runner for this run only (empty: the SENPI_MACOS_RUNNER repository variable, else macos-latest)'
+        required: false
+        type: string
+        default: ''
+      windows_runner:
+        description: 'Windows runner for this run only (empty: the SENPI_WINDOWS_RUNNER repository variable, else windows-latest)'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -39,7 +50,7 @@ concurrency:
   group: session-worker-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Runners (senpi#9084): routine work runs on GitHub-hosted Ubuntu for every run, fork pull requests included; Windows
+# Runners (senpi#7894): InstaBox for this repository's own runs, GitHub-hosted Ubuntu for a fork pull request; Windows
 # and macOS rows keep their own label (scripts/workflow-runner-policy.test.mjs).
 jobs:
   platform-scope:
@@ -72,14 +83,14 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.platform-scope.outputs.full == 'true' && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
-    runs-on: ${{ matrix.os == 'macos-latest' && github.event_name == 'pull_request' && github.repository == 'code-yeongyu/senpi' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login && contains(format(',{0},', vars.SENPI_TEAM_PR_RUNNER_AUTHORS), format(',{0},', github.event.pull_request.user.login)) && contains(fromJSON('["instabox-macos","blacksmith-6vcpu-macos-15","blacksmith-6vcpu-macos-26"]'), vars.SENPI_MACOS_RUNNER) && vars.SENPI_MACOS_RUNNER || matrix.os == 'windows-latest' && github.event_name == 'pull_request' && github.repository == 'code-yeongyu/senpi' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login && contains(format(',{0},', vars.SENPI_TEAM_PR_RUNNER_AUTHORS), format(',{0},', github.event.pull_request.user.login)) && contains(fromJSON('["blacksmith-4vcpu-windows-2025","blacksmith-8vcpu-windows-2025"]'), vars.SENPI_WINDOWS_RUNNER) && vars.SENPI_WINDOWS_RUNNER || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) || matrix.os == 'windows-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.5.0"
       - name: Install locked dependencies without lifecycle scripts
@@ -88,11 +99,3 @@ jobs:
         run: node --test scripts/build-binaries-flags.test.mjs
       - name: Compile and relocate the production worker client
         run: bun test scripts/session-worker-compile.test.ts
-
-      - name: Report runner and result
-        if: always()
-        shell: bash
-        env:
-          RESULT: ${{ job.status }}
-        run: |
-          printf '### %s\nRunner: %s / %s  \nResult: %s\n' "$GITHUB_JOB" "$RUNNER_OS" "$RUNNER_ARCH" "$RESULT" >> "$GITHUB_STEP_SUMMARY"

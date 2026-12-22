@@ -12,6 +12,396 @@
 
 ### Removed
 
+## [2026.12.22-8] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-7] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- An interactive `eval` call with `on_timeout: "error"` no longer holds the turn until its cell ends. It detaches after the foreground window (60 s by default), or at once when a message is queued, and the cell keeps running under its `timeout` ([#9412](https://github.com/code-yeongyu/senpi/issues/9412)).
+
+### Removed
+
+## [2026.12.22-6] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-5] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-4] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-3] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-2] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-1] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-13] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-12] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+- Added `writtenFiles` settings (`scan`, `timeoutMs`, `pathLimit`, `exclude`) and `SENPI_CODEMODE_WRITTEN_FILES_SCAN` to disable or narrow written-files workspace scanning while keeping write hooks for explicit `write()` / `tool.write` / `tool.edit` calls ([#9384](https://github.com/code-yeongyu/senpi/pull/9384))
+
+### Changed
+
+### Fixed
+
+- Bounded written-files settlement diffing and source-file sniffing under the shared scan deadline so slow settlements cannot stall follow-up eval cells on `"reading the workspace's files"`, deduplicated per-scan `realpath` lookups, and allowed read-only Python f-string cells (`print(f"...")`) to skip workspace scanning ([#9384](https://github.com/code-yeongyu/senpi/pull/9384))
+
+### Removed
+
+## [2026.12.21-11] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-10] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-9] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Closed subprocess kernel runs now reject asynchronously so idle parking releases in-flight state and queued cells settle cleanly ([#9317](https://github.com/code-yeongyu/senpi/pull/9317))
+
+### Removed
+
+## [2026.12.21-8] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+- An `eval` run that omits `language` and whose code fits both js and py now runs in the only language the session has run so far, instead of being refused ([#9340](https://github.com/code-yeongyu/senpi/pull/9340))
+
+### Changed
+
+### Fixed
+
+- Python kernel stdout frame parsing now scans each incoming character once instead of rescanning the accumulated buffer ([#9318](https://github.com/code-yeongyu/senpi/pull/9318))
+- An `eval` run call that carries an empty `cell_id` now runs instead of failing argument validation; `peek` and `stop` still require a non-empty `cell_id` ([#9334](https://github.com/code-yeongyu/senpi/pull/9334))
+- The result of an `eval` run whose language was inferred now leads with a line naming the language that ran; the line was lost between validation and execution ([#9340](https://github.com/code-yeongyu/senpi/pull/9340))
+- Eval bindings now see `scope.lifecycle.kernel` abort and a fresh signal issue whenever a language's kernel is reset or implicitly replaced (crash/exit, idle-park wake, JS worker recovery) ([#9358](https://github.com/code-yeongyu/senpi/pull/9358))
+
+### Removed
+
+## [2026.12.21-7] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-6] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-5] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled `bun` skill says where a result is platform-specific: on Windows `proc.kill()` ends a child without running its SIGTERM handler, and `bun compile --trim` removes little there ([#9301](https://github.com/code-yeongyu/senpi/pull/9301))
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-4] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled `bun` skill covers Bun 1.5 (`bun compile`, `bun lint`, Vitest files under `bun test`, `Bun.diff`, zip archives, `bun build --dts`, the production defaults of `Bun.serve()` and `bun build`), drops traps that no longer reproduce, and is 10% smaller to read ([#9294](https://github.com/code-yeongyu/senpi/pull/9294))
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-3] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-2] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Eval kernels use the validated bundled Windows shell on Windows while preserving existing shell precedence ([#9104](https://github.com/code-yeongyu/senpi/pull/9104))
+
+### Fixed
+
+### Removed
+
+## [2026.12.21] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-15] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-14] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-13] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-12] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Omit standalone eval globals and their prompt documentation when the host lacks binding dispatch.
+- Disposing an agent session after a JavaScript or Python eval no longer keeps Node running when the final wake notification fails.
+
+### Removed
+
+## [2026.12.20-11] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+- JavaScript and Python bindings receive one-shot cleanup signals and can discard cached observations after accepted compaction without losing turn handles.
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-10] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+- Standalone JavaScript and Python bindings can call the host with `tool.__eval_binding__({name, input})` and `tool["__eval_binding__"](name=name, input=value)` respectively. Calls accept JSON and return JSON (1 MiB) or a validated image (4 MiB encoded), with a 55-second deadline.
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-9] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+- Eval includes standalone binding documentation and JavaScript and Python bootstraps alongside active tool preludes.
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-7] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.20-6] - 2026-12-20
 
 ### Breaking Changes

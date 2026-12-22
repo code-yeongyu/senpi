@@ -93,6 +93,10 @@ export class ExplorationTranscriptContainer extends Container implements Transcr
 		this.display.setRetention(materializer === undefined ? undefined : this);
 	}
 
+	override renderedChildren(width: number) {
+		return this.display.renderedChildren(width);
+	}
+
 	override render(width: number): string[] {
 		this.display.children = this.project();
 		return renderAtFrameRow(this.display, width, claimFrameRow(this));

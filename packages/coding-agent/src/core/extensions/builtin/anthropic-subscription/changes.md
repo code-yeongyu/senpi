@@ -1,3 +1,62 @@
+## 2026-12-22 - Pin the legacy long-context ids by running the bundled Claude Code (senpi#9393)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/context-window.ts`: comment only. The senpi#3801 regression test now runs the bundled binary against a local server and reads each model's window.
+
+### Why
+
+- Claude Code 2.1.355 ships compiled bytecode, so the test can no longer read the model table from the binary. Measured on 2.1.337 and 2.1.355, the windows are the same.
+
+### Why an extension could not handle it
+
+- It is a built-in extension.
+
+### Expected merge conflict zones
+
+- LOW: one comment.
+
+## 2026-12-22 - The usage poll reads the login kind itself (senpi#6361)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/claude-cli-account-dir.ts`: `readClaudeCliAccessToken` is removed. Its one caller, the usage poll, now calls `readClaudeCliLogin`.
+
+### Why
+
+- The poll has to tell a missing credential file (look in the Keychain) from a refused one (do not); the removed helper answered `undefined` for both.
+
+### Why an extension could not handle it
+
+- This is the builtin's own credential path.
+
+### Expected merge conflict zones
+
+- LOW: the removed function after `parseClaudeCliLogin`.
+
+## 2026-12-21 - An ended session's continuity state is released (senpi#9269)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-reattach.ts`: `forgetEndedSession` drops the session's binding and pending invalidation and marks its live entry ended in a `WeakSet`; `isEndedEntry` reads that mark.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-registry-wiring.ts`: a non-reload `session_shutdown` calls `forgetEndedSession` and `resetPresetAppendDeprecation` before it closes the session. `session_extensions_removed` for a replacement clears the in-memory invalidation it just persisted; for a reload it keeps it.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-turn-attempt.ts`: `publishBinding` and `rememberUnansweredAttempt` record nothing for an ended entry.
+- `scripts/realm-census.json`: classifies `session-reattach.ts#endedEntries` as per-copy-safe.
+
+### Why
+
+- A multi-session process kept one binding, invalidation and preset-append arm per ended session for its whole life. Measured over 50 sessions: 50 entries in each map on main, 0 after the change. An attempt settling after the shutdown re-inserted the binding (50 of 50 on main).
+- The fence is the ended entry, not `isCurrentGeneration`: a failover attempt runs on a replaced generation and must still record its retry checkpoint or served lineage (senpi#4304).
+
+### Why an extension could not handle it
+
+- This is the extension's own module state.
+
+### Expected merge conflict zones
+
+- LOW: the `session_shutdown` and `session_extensions_removed` handlers in `session-registry-wiring.ts`.
+- LOW: `publishBinding` and `rememberUnansweredAttempt` in `session-turn-attempt.ts`.
+
 ## 2026-12-20 - Limit a model refusal to the affected family (senpi#9060)
 
 ### What changed

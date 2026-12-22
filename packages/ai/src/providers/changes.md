@@ -1,3 +1,21 @@
+## 2026-12-22 - Regenerate the catalog for Claude 5.6 (senpi#9393)
+
+### What changed
+
+- `packages/ai/src/providers/data/*.json`: regenerated. Claude 5.6 rows change on every provider that lists them, Copilot and Cloudflare AI Gateway gain them, and a few unrelated rows carry the current models.dev prices.
+
+### Why
+
+- The shipped rows come from the generator.
+
+### Why an extension could not handle it
+
+- Built-in catalog data is loaded before extensions.
+
+### Expected merge conflict zones
+
+- LOW: generated data; regenerate instead of merging.
+
 ## 2026-12-19 - Preserve inferred JSON catalog types under Bun 1.5 (senpi#9022)
 
 ### What changed

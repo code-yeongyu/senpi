@@ -1,3 +1,42 @@
+## 2026-12-21 - Flush inherited Bun compile cache before CLI stdout and exit (senpi#9380)
+
+### What changed
+
+- `packages/coding-agent/src/cli/print-then-exit.ts`: call `flushStartupCompileCache()` inside `exitAfterOutput()` before delivering stdout.
+- `packages/coding-agent/src/cli/host-emit.ts` and `packages/coding-agent/src/cli/host-command.ts`: route synchronous host stdout writes (`emit` and `shard-path`) through `writeStdoutSync()`, which calls `flushStartupCompileCache()` before writing to fd 1.
+- `packages/coding-agent/src/modes/rpc/host-ensure-start.ts`: overlap `flushStartupCompileCache()` with newly spawned host daemon boot in production `startHost()` calls.
+- `specs/tla/startup-prepare-lifecycle.tla.ts`, `specs/tla/manifest.json`, `specs/tla/MUTATIONS.md`, `scripts/check-tla-mutations.mjs`: model `oneShotOutput` + inherited `NODE_COMPILE_CACHE` and prove `bunNeverFlushesAfterOutput` (3,840 distinct states, 6/6 mutations killed).
+
+### Why
+
+- Under Bun 1.5.0 with an explicitly inherited `NODE_COMPILE_CACHE`, `senpi host session open` and other one-shot CLI commands flushed the entire loaded module graph at `process.exit(0)` *after* writing stdout (~2.6 s wall, ~3.6 s CPU, +98 MiB RSS; fixes senpi#9252).
+
+### Why an extension could not handle it
+
+- Host CLI dispatch and `exitAfterOutput` run in the core coding-agent entry boundary without loading extensions.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/cli/print-then-exit.ts`, `packages/coding-agent/src/cli/host-emit.ts`, `packages/coding-agent/src/cli/host-command.ts`, `packages/coding-agent/src/modes/rpc/host-ensure-start.ts`, `specs/tla/startup-prepare-lifecycle.tla.ts`.
+
+## 2026-12-21 - CLI argument parsing stops importing the pi-ai package root (senpi#9150)
+
+### What changed
+
+- `packages/coding-agent/src/cli/args.ts`: load `legacyProviderIdRejection` from `@earendil-works/pi-ai/legacy-provider-ids` instead of the `@earendil-works/pi-ai` package root, so parsing CLI arguments (including `--help`) no longer evaluates the root index and its provider/API graph.
+
+### Why
+
+- The help fast path (`dist/cli/help-fast-path.js`) imports argument parsing before the engine; the root import pulled 157 pi-ai JS modules into every help launch. Paired benchmark on the built bundle: `--help --no-extensions` wall p50 71.47 -> 36.95 ms, peak RSS p50 69.00 -> 42.25 MiB.
+
+### Why an extension could not handle it
+
+- CLI argument parsing runs before extensions are discovered or loaded; `legacyProviderIdRejection` is a core argument-validation boundary.
+
+### Expected merge conflict zones
+
+- LOW: the `legacyProviderIdRejection` import and its `--provider` branch in `packages/coding-agent/src/cli/args.ts`.
+
 ## 2026-12-17 - Media file references (#8841)
 ### What changed
 - `packages/coding-agent/src/cli/file-processor.ts` reads audio and video as binary. `packages/coding-agent/src/cli/held-session-attach.ts` carries those parts into an attached session.

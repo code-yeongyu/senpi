@@ -219,6 +219,7 @@ export function getSessionContextEntryId(message: AgentMessage): string | undefi
  * the clone path — the source is only read, never written (senpi#2525).
  */
 export function inheritSessionContextEntryId<T extends AgentMessage>(derived: T, source: AgentMessage): T {
+	if (derived === source) return derived;
 	const fromProperty = Object.getOwnPropertyDescriptor(source, SESSION_CONTEXT_ENTRY_ID)?.value;
 	const entryId = getSessionContextEntryId(source) ?? (typeof fromProperty === "string" ? fromProperty : undefined);
 	if (entryId === undefined) return derived;
@@ -1733,6 +1734,8 @@ export class SessionManager {
 		};
 		this.deferredMigration = undefined;
 		this.fileEntries = [header];
+		this.writeGuard.reset();
+		this.compactEntriesCache = null;
 		this.callKeys.clear();
 		this.transcriptFile.reset();
 		this.transcriptBytes = new WeakMap();
@@ -3016,6 +3019,8 @@ export class SessionManager {
 		unregisterSessionWriter(this);
 		// A spill still writing could recreate the directory after it is removed here: stop it, remove now, and
 		// remove again once it has settled, so the session's directory is final when whenBlobsReleased() resolves.
+		this.writeGuard.reset();
+		this.compactEntriesCache = null;
 		this.residentStore.stopSpills();
 		this._releaseBlobsDirUnlessShared();
 		this.blobsReleased = this.residentStore.whenSpillsSettled().then(() => this._releaseBlobsDirUnlessShared());
@@ -3110,6 +3115,8 @@ export class SessionManager {
 		this.fileEntries = [header, ...retained]
 			.filter((entry): entry is FileEntry => entry !== undefined)
 			.map((entry) => this._resident(entry));
+		this.writeGuard.reset();
+		this.compactEntriesCache = null;
 		runSync(this._buildIndex());
 		this.mutationCount++;
 	}

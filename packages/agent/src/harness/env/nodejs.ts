@@ -37,6 +37,7 @@ import {
 	toError,
 } from "../types.ts";
 import { OutputCapture } from "../utils/output-capture.ts";
+import { type BundledShellLocator, getShellConfig, getShellEnv } from "./shell-config.ts";
 import { listWindowsProcessRowsSync, type WindowsProcessRow, windowsTreeKillArgs } from "./windows-process-tree.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
@@ -135,15 +136,6 @@ function abortResult<TValue>(signal: AbortSignal | undefined, path?: string): Re
 	return signal?.aborted ? err(new FileError("aborted", "aborted", path)) : undefined;
 }
 
-async function pathExists(path: string): Promise<boolean> {
-	try {
-		await access(path, constants.F_OK);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
 async function runCommand(
 	command: string,
 	args: string[],
@@ -177,88 +169,6 @@ async function runCommand(
 			resolve({ stdout, status });
 		});
 	});
-}
-
-async function findBashOnPath(): Promise<string | null> {
-	const result =
-		process.platform === "win32"
-			? await runCommand("where", ["bash.exe"], 5000)
-			: await runCommand("which", ["bash"], 5000);
-	if (result.status !== 0 || !result.stdout) return null;
-	const firstMatch = result.stdout.trim().split(/\r?\n/)[0];
-	return firstMatch && (await pathExists(firstMatch)) ? firstMatch : null;
-}
-
-interface ShellConfig {
-	shell: string;
-	args: string[];
-	commandTransport?: "argv" | "stdin";
-}
-
-function isLegacyWslBashPath(path: string): boolean {
-	const normalized = path.replace(/\//g, "\\").toLowerCase();
-	return /^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized);
-}
-
-function getBashShellConfig(shell: string): ShellConfig {
-	return isLegacyWslBashPath(shell) ? { shell, args: ["-s"], commandTransport: "stdin" } : { shell, args: ["-c"] };
-}
-
-async function getShellConfig(customShellPath?: string): Promise<Result<ShellConfig, ExecutionError>> {
-	if (customShellPath) {
-		if (await pathExists(customShellPath)) {
-			return ok(getBashShellConfig(customShellPath));
-		}
-		return err(new ExecutionError("shell_unavailable", `Custom shell path not found: ${customShellPath}`));
-	}
-	if (process.platform === "win32") {
-		const candidates: string[] = [];
-		const programFiles = process.env.ProgramFiles;
-		if (programFiles) candidates.push(`${programFiles}\\Git\\bin\\bash.exe`);
-		const programFilesX86 = process.env["ProgramFiles(x86)"];
-		if (programFilesX86) candidates.push(`${programFilesX86}\\Git\\bin\\bash.exe`);
-		for (const candidate of candidates) {
-			if (await pathExists(candidate)) {
-				return ok(getBashShellConfig(candidate));
-			}
-		}
-		const bashOnPath = await findBashOnPath();
-		if (bashOnPath) {
-			return ok(getBashShellConfig(bashOnPath));
-		}
-		return err(
-			new ExecutionError(
-				"shell_unavailable",
-				`No bash shell found. Options:\n` +
-					`  1. Install Git for Windows: https://git-scm.com/download/win\n` +
-					`  2. Add your bash to PATH (Cygwin, MSYS2, etc.)\n` +
-					"  3. Configure an explicit shellPath\n\n" +
-					`Searched Git Bash in:\n${candidates.map((path) => `  ${path}`).join("\n")}`,
-			),
-		);
-	}
-
-	if (await pathExists("/bin/bash")) {
-		return ok(getBashShellConfig("/bin/bash"));
-	}
-	const bashOnPath = await findBashOnPath();
-	if (bashOnPath) {
-		return ok(getBashShellConfig(bashOnPath));
-	}
-	return ok({ shell: "sh", args: ["-c"] });
-}
-
-function getShellEnv(
-	baseEnv?: NodeJS.ProcessEnv,
-	extraEnv?: Record<string, string>,
-	inheritEnv = true,
-): NodeJS.ProcessEnv {
-	if (!inheritEnv) return { ...extraEnv };
-	return {
-		...process.env,
-		...baseEnv,
-		...extraEnv,
-	};
 }
 
 /**
@@ -517,12 +427,20 @@ export class NodeExecutionEnv implements ExecutionEnv {
 	cwd: string;
 	private shellPath?: string;
 	private shellEnv?: NodeJS.ProcessEnv;
+	private locateBundled?: BundledShellLocator;
 	private activeChildPids = new Set<number>();
 
-	constructor(options: { cwd: string; shellPath?: string; shellEnv?: NodeJS.ProcessEnv }) {
+	constructor(options: {
+		cwd: string;
+		shellPath?: string;
+		shellEnv?: NodeJS.ProcessEnv;
+		/** Finds the bundled Windows shell; without it only installed shells are used. */
+		locateBundled?: BundledShellLocator;
+	}) {
 		this.cwd = options.cwd;
 		this.shellPath = options.shellPath;
 		this.shellEnv = options.shellEnv;
+		this.locateBundled = options.locateBundled;
 	}
 
 	async absolutePath(path: string, _context: Context): Promise<Result<string, FileError>> {
@@ -545,7 +463,7 @@ export class NodeExecutionEnv implements ExecutionEnv {
 		const timeoutMs = timeoutMsResult.value;
 
 		const cwd = options?.cwd ? resolvePath(this.cwd, options.cwd) : this.cwd;
-		const shellConfig = await getShellConfig(this.shellPath);
+		const shellConfig = await getShellConfig(runCommand, this.shellPath, undefined, this.locateBundled);
 		if (!shellConfig.ok) return shellConfig;
 		try {
 			await access(cwd, constants.F_OK);

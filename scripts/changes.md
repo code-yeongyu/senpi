@@ -1,3 +1,324 @@
+## 2026-12-22 - The Claude Code model check reads the current binary format (PR #9451)
+
+### What changed
+
+- `scripts/check-claude-code-model-support.mjs`: `--strict` finds ids stored without separators and dated ids in their Vertex spelling; `--sdk-currency` fails when a newer SDK has been out for more than 28 days, and at once on a security advisory for the pinned SDK or its Claude Code.
+
+### Why
+
+- The check called 5 known ids unknown, and requiring the pin to be npm's latest would have been red on 80 of 83 nights.
+
+### Why an extension could not handle it
+
+- Repository tooling, outside the runtime.
+
+### Expected merge conflict zones
+
+- LOW: `checkCatalog` and `checkSdkCurrency`.
+
+## 2026-12-22 - A pull request that reaches the bundled shell must pass its Windows proof (senpi#9101, senpi#9103, PR #9426)
+
+### What changed
+
+- `scripts/ci-prompt-eq-scope.mjs`: writes `bundled_shell`, true when the diff changes the shell's pin or packages, their entry in a lockfile, or the code that finds the shell.
+- `scripts/ci-platform-scope.mjs`: the fan-in accepts a skipped `bundled-shell-windows` only when `bundled_shell` is `false` and the run is not full.
+- `scripts/check-tla-mutations.mjs`: faults for the new model `specs/tla/shell-proof-gate.tla.ts`.
+
+### Why
+
+- Only Windows can run the shell, and a pull request ran no Windows job, so a broken shell showed up after the merge.
+
+### Why an extension could not handle it
+
+- It selects CI jobs.
+
+### Expected merge conflict zones
+
+- LOW: the selection output and the fan-in's exclusions.
+
+## 2026-12-22 - The conformance case model has registered faults (senpi#9394)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: faults of the new `shell-conformance-case` model.
+
+### Why
+
+- The runner of the bundled shell cases hid a case's first error and left its processes running; the model states both rules.
+
+### Why an extension could not handle it
+
+- It checks a repository specification.
+
+### Expected merge conflict zones
+
+- LOW: the fault table before the manifest is read.
+
+## 2026-12-22 - Installs and Windows archives carry the pinned bundled shell (senpi#9101)
+
+### What changed
+
+- `scripts/build-binaries.sh`: each Windows archive gets the bundled shell in `native/shell/win32-<arch>/` at the bytes `native/shell/pin.json` records, the extracted archive is checked against the pin, and the Windows host smoke runs `bash.exe` and `sh.exe`. Any other archive that holds a `native/shell` fails the build. While the pin publishes no shell, the archives ship without one.
+- `scripts/stage-bundled-shell.mjs`: stages the shell from npm or an installed package, and `--verify` compares a tree with the pin.
+- `scripts/generate-senpi-shell-platform-lock.mjs`: locks both shell packages on every platform; `--check` refuses another version or a stale entry.
+- `scripts/shell-install-matrix.mjs`: installs senpi with npm, bun and pnpm on Windows and measures an upgrade beside a running shell. `scripts/shell-pack.mjs --restamp` makes its next version.
+- `scripts/registry-packages.mjs`: `independentlyPublishedPackages` lets senpi depend on the two shell packages without adding them to the lockstep release.
+- `scripts/shell-pin.mjs` and `scripts/senpi-publish-pack-checks.mjs`: senpi's optional dependencies must be exactly the published shell version, or absent while nothing is published.
+- `scripts/check-tla-mutations.mjs`: faults of the new `shell-install` model.
+- `scripts/vitest-executed-count.mjs`: exits 1 unless one test file of a vitest JSON report has exactly the expected number of results, all of them passed.
+
+### Why
+
+- A Windows install or archive must carry the exact shell that passed the conformance run, or none.
+- The bundled Windows shell regression skips itself off Windows, and vitest exits 0 for a fully skipped file, so a green step would not show that the shell ran.
+
+### Why an extension could not handle it
+
+- This is packaging and release tooling.
+
+### Expected merge conflict zones
+
+- LOW: the native helper copy, the extraction loop and the end of the host smoke in `scripts/build-binaries.sh`.
+
+## 2026-12-22 - One script decides whether a bundled shell conformance leg is complete (senpi#9394)
+
+### What changed
+
+- `scripts/shell-conformance-summary.mjs`: new; fails on a missing, repeated, short, empty, failed or wrong-leg `CONFORMANCE` line, and refuses a git-free leg without an artifact.
+- `scripts/shell-workflows.test.mjs`: covers the signature update, the preflight, the summary call, action pins and Windows runners on pull requests.
+
+### Why
+
+- The check lived as an inline pattern in the workflow, where nothing could test it.
+
+### Why an extension could not handle it
+
+- CI verdict scripts run outside the product.
+
+### Expected merge conflict zones
+
+- LOW: fork-only scripts.
+
+## 2026-12-22 - Pack, admit and verify the bundled Windows shell packages (senpi#9103)
+
+### What changed
+
+- `scripts/shell-pack.mjs`: pack both arches of one prebuild run; refuse another commit, overlay, size, digest or a missing arch.
+- `scripts/shell-release-guard.mjs`: refuse a shell dispatch that is not on `main`, sets another input, names a run that did not test today's candidate, or repeats a version an earlier run published, also while npm still answers 404 for it.
+- `scripts/shell-availability.mjs`: wait for both arches with one deadline; pending (exit 75) is distinct from a registry error or other bytes (exit 1).
+- `scripts/shell-artifact-verify.mjs`: download the published packages, compare them with the pin and require npm's provenance.
+- `scripts/shell-pin.mjs`: same commands, rewritten as a readable module the three scripts above import.
+
+### Why
+
+- A release with one arch, untested bytes or a promotion before verification must be unreachable (`specs/tla/shell-pin-chain.tla.ts`).
+
+### Why an extension could not handle it
+
+- These are repository release scripts, not runtime behavior.
+
+### Expected merge conflict zones
+
+- LOW: all four scripts are fork-only.
+
+## 2026-12-22 - Find the Claude Agent SDK lock entry when npm hoists it (senpi#9393)
+
+### What changed
+
+- `scripts/generate-claude-agent-sdk-platform-lock.mjs`: read the SDK entry from the nested or the hoisted path.
+- `scripts/realm-census.json`: classify five new module-scope bindings.
+
+### Why
+
+- npm hoisted the SDK when the version changed and the script stopped at the old path.
+
+### Why an extension could not handle it
+
+- Repository build tooling.
+
+### Expected merge conflict zones
+
+- LOW: fork-only scripts.
+
+## 2026-12-22 - Verify Windows shell notices against package-scoped cargo tree and gate in PR CI (senpi#9392)
+
+### What changed
+
+- `scripts/shell-notices-check.mjs`: add `--tree <file>` mode to verify `THIRD-PARTY-NOTICES.txt` against `cargo tree --locked -p omp-shell --edges normal,build --target <target> --format "{p}" --prefix none` output (handling UTF-8 BOM, CRLF, Windows path suffixes, `(proc-macro)`, and `(*)` markers while failing closed on malformed lines or missing `omp-shell`).
+- `scripts/shell-notices-augment.mjs`: remove the broken PR #9280 workaround that failed silently on Windows (`import.meta.url === file://${process.argv[1]}`).
+- `.github/workflows/shell-prebuild.yml`: switch notice verification from workspace-unified `cargo metadata` plus `shell-notices-augment.mjs` to package-scoped `cargo tree` plus `shell-notices-check.mjs --tree`, and include `scripts/shell-notices-check.mjs` in `on.push.paths`.
+- `.github/workflows/shell-notices.yml`: add a PR-time CI workflow verifying Windows x64 and arm64 shell notices on Linux whenever `Cargo.lock`, `native/shell/**`, `scripts/shell-notices-*`, `scripts/shell-pin.mjs`, or the shell workflows change.
+- `.github/workflows/shell-conformance.yml`: scope the native PTY addon glob to `senpi_pty.$target*.node` so Windows conformance jobs do not collide with the checked-in `crates/senpi-pty/senpi_pty.darwin-arm64.node`.
+
+### Why
+
+- `cargo metadata` applies workspace-wide feature unification across all upstream workspace members, pulling 63 unshipped crates (`wasmtime`, `cranelift-*`, `addr2line`, `defmt`, etc.) into `omp-shell`'s check closure even though `cargo build -p omp-shell` and `cargo about generate --manifest-path crates/shell/Cargo.toml` both resolve the exact 419 (x64) / 418 (arm64) crates that ship.
+- PR #9280 passed all PR CI checks and failed only post-merge in `Shell prebuild`; adding a fast Linux PR-time `Shell notices` workflow closes that gate gap without waiting for a full Windows build.
+
+### Why an extension could not handle it
+
+- Third-party notice verification and GitHub Actions workflow gating are repository build/CI infrastructure, not runtime extension hooks.
+
+### Expected merge conflict zones
+
+- LOW: `scripts/shell-notices-check.mjs`, `.github/workflows/shell-prebuild.yml`, and `.github/workflows/shell-notices.yml` are fork-only shell prebuild files.
+
+## 2026-12-21 - Entry-graph budgets cover the new pi-ai leaf subpath (senpi#9150)
+
+### What changed
+
+- `scripts/check-entry-graphs.mjs`: add the `packages/ai` `./legacy-provider-ids` budget (`maxFiles: 1`) beside the existing `./models` and `./utils/*` budgets.
+
+### Why
+
+- The new public subpath must fail the entry-graph check if a future edit makes it reach the root index or provider/API graph again.
+
+### Why an extension could not handle it
+
+- Entry-point budgets are enforced by the repository's workspace check script, not by extensions.
+
+### Expected merge conflict zones
+
+- LOW: the `BUDGETS["packages/ai"]` object in `scripts/check-entry-graphs.mjs`.
+
+## 2026-12-21 - Make CI equivalence and release publication fail closed (senpi#9344)
+
+### What changed
+
+- `scripts/ci-prompt-eq-scope.mjs`: select fused equivalence by deny-list, running all EQ cases unless every changed path is proven unable to affect an observation.
+- `scripts/release-resync.mjs`: rerun `syncPinnedReleaseIntoMain` in the push-release job right after it fetches main, so main advancing between the stamp and the push is merged in instead of rejecting the push.
+- `.github/workflows/publish-npm.yml`: push-release fetches main, resyncs and pushes main and the tag with one `git push --atomic` (one retry); publish-only publishes live only on `refs/tags/v<version>`; the readback checks every package's provenance `gitCommit` against the tag commit.
+- `.github/workflows/build-binaries.yml`: dispatch publish-only with `--ref` set to the release tag.
+- `scripts/release-ref-guard.mjs`: `assertLiveRunOnMain` takes the one ref a live run may use (main by default).
+- `scripts/publish-tarballs.mjs`: a live npm publish runs only on its release tag ref.
+- `scripts/verify-npm-publish.mjs`: fail when a published version's SLSA provenance names a commit other than the release tag's.
+- `.github/workflows/auto-revert.yml`: also act on failed checkpoint-dispatched main CI runs.
+
+### Why
+
+- Session, RPC and work-custody changes were outside the prompt-only allow-list, allowing a PR to merge with EQ skipped before main failed.
+- A release could fail after main advanced between stamping and pushing (v2026.12.21-7), and a separate branch/tag push could leave partial release refs.
+- publish-only ran on main, so npm provenance attested main's head instead of the tagged commit (v2026.12.21-6 and -7).
+- Failed checkpoint-dispatched main CI did not trigger auto-revert because the workflow only accepted push events.
+
+### Why an extension could not handle it
+
+- These are repository CI, release, and publication workflow contracts.
+
+### Expected merge conflict zones
+
+- LOW: `scripts/ci-prompt-eq-scope.mjs`, `scripts/verify-npm-publish.mjs`, and the publish-npm.yml publish-only ref guards and push-release step.
+
+## 2026-12-20 - Check import edit cursor mutations (senpi#9247)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs` checks that the extension import model rejects swapped source and replacement widths.
+
+### Why
+
+- A length-changing replacement must not shift the source cursor or misplace the next output span.
+
+### Why an extension could not handle it
+
+- The repository mutation runner owns the finite model checks.
+
+### Expected merge conflict zones
+
+- LOW: the shared mutation registry. Retain both cursor cases alongside new entries.
+
+## 2026-12-21 - Register long-session compaction/retry/RPC TLA-ts mutation checks (senpi#9320)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: register 6 mutation counterexample checks for `specs/tla/longsession-compaction-retry-rpc.tla.ts`.
+
+### Why
+
+- Ensures the new formal model stays guarded against vacuous invariants in CI.
+
+### Why an extension could not handle it
+
+- `scripts/check-tla-mutations.mjs` is a repository CI verification script.
+
+### Expected merge conflict zones
+
+- LOW: `faults` table in `scripts/check-tla-mutations.mjs`.
+
+## 2026-12-20 - npm publish waits for registry readback before release finalization (senpi#9258)
+
+### What changed
+
+- `.github/workflows/publish-npm.yml`: verify every published package/version is served by the npm registry and has the requested dist-tag before `finalize-github-release` can run.
+- `scripts/verify-npm-publish.mjs`: add a cache-busted, configurable, fail-closed registry readback poller.
+- `scripts/verify-npm-publish.test.mjs`: cover timeout failure, delayed success, and workflow ordering against a real local HTTP server.
+
+### Why
+
+- npm can report a successful publish while registry propagation still serves 404 or a stale `latest`, causing a public GitHub Release to finish before consumers can install the version.
+
+### Why an extension could not handle it
+
+- This is release workflow orchestration and npm registry verification, which must run in the GitHub Actions publisher itself.
+
+### Expected merge conflict zones
+
+- LOW: `.github/workflows/publish-npm.yml` release job and `scripts/verify-npm-publish.mjs`; future release-gate changes may touch the same sections.
+
+## 2026-12-20 - Account for the two extracted harness modules (senpi#9098)
+
+### What changed
+
+- `scripts/check-entry-graphs.mjs` raises the Node harness file budget from six to eight without changing forbidden imports.
+
+### Why
+
+- Shell selection and Windows discovery now live in separate files.
+
+### Why an extension could not handle it
+
+- The repository checks the entry graph at build time.
+
+### Expected merge conflict zones
+
+- LOW: Node harness graph budget.
+
+## 2026-12-20 - Check shell build ordering and crate credits (senpi#9172)
+
+### What changed
+
+- `scripts/shell-notices-check.mjs` checks normal and build dependencies against generated credits. The pin CLI resolves native filesystem paths. Workflow tests cover both required runners and scan ordering.
+
+### Why
+
+- Windows drive paths must resolve correctly, and missing dependency credits must prevent upload.
+
+### Why an extension could not handle it
+
+- These checks run before distribution, outside the agent process.
+
+### Expected merge conflict zones
+
+- LOW: runner policy entries and the shell pin CLI.
+
+## 2026-12-20 - Share the scope observer across engine copies (senpi#3529)
+
+### What changed
+
+- `scripts/realm-census.json` records the session spawn observer registry.
+
+### Why
+
+- A bundled tool and the socket host can load separate copies of the engine in one realm but must resolve the same opening.
+
+### Why an extension could not handle it
+
+- The registry belongs to the engine; a per-extension table would lose launches from the other copy.
+
+### Expected merge conflict zones
+
+- The realm registry census.
+
 ## 2026-12-20 - Select the coding-agent shards from a pull request's diff (senpi#9073)
 
 ### What changed

@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/pi-agent-core/harness/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-agent-core/harness/env/nodejs";
 import { JsonlSessionRepo } from "@earendil-works/pi-agent-core/harness/session";
+import { locateBundledWindowsShell } from "../../../utils/bundled-shell.ts";
 import { signalSpawnedChild } from "../../../utils/child-signal.ts";
 import { runtimeExecArgv } from "../../../utils/runtime-exec-argv.ts";
 import { type SessionSummary, Sessions, type SessionsServiceApi, Worker } from "../shared/protocol.ts";
@@ -36,7 +37,7 @@ interface Route {
 }
 
 async function listSessions(sessionsRoot: string): Promise<SessionSummary[]> {
-	const executionEnv = new NodeExecutionEnv({ cwd: process.cwd() });
+	const executionEnv = new NodeExecutionEnv({ cwd: process.cwd(), locateBundled: locateBundledWindowsShell });
 	const repo = new JsonlSessionRepo({ fileSystem: executionEnv, sessionsRoot });
 	try {
 		return (await repo.list(undefined, BACKGROUND_CONTEXT)).map((metadata) => ({

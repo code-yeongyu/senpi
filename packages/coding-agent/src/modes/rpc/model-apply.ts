@@ -83,6 +83,13 @@ function waitForIdle(
 		if (current()) cancel(EFFECT_OUTCOMES.setModelSuperseded);
 	};
 	const removeDispose = session.onDispose(clear);
+	const wake = () => {
+		void ledger.orderModel(async () => {
+			if (ledger.waitingModel !== supersede) return;
+			clear();
+			if (current()) await resume();
+		});
+	};
 	const unsubscribe = session.subscribe((event) => {
 		if (
 			event.type === "session_abort" ||
@@ -93,12 +100,24 @@ function waitForIdle(
 		} else if (event.type === "model_changed" || event.type === "model_change_pending") {
 			supersede();
 		} else if (event.type === "agent_idle") {
-			void ledger.orderModel(async () => {
-				if (ledger.waitingModel !== supersede) return;
-				clear();
-				if (current()) await resume();
-			});
+			wake();
 		}
 	});
 	ledger.waitingModel = supersede;
+	// Compaction settling without an active streaming turn does not emit agent_idle (senpi#3931).
+	// Waiting on session work means a set_model deferred during compaction applies once compaction
+	// AND any continuation holding _sessionWorkBarrier settle (preserving applyIdleSessionModel's
+	// busy-while-hasSessionWork contract from senpi#8771).
+	if (!session.isStreaming && session.isCompacting) {
+		void session.waitForSessionWork().then(
+			() => {
+				if (ledger.waitingModel === supersede) wake();
+			},
+			() => {
+				if (ledger.waitingModel !== supersede) return;
+				clear();
+				if (current()) cancel({ kind: "error" });
+			},
+		);
+	}
 }

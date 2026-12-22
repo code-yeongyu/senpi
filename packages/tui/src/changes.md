@@ -1,3 +1,534 @@
+## 2026-12-22 - Coalesce scheduled TUI frames under stdout write backpressure (senpi#3926, PR #9405)
+
+### What changed
+
+- `packages/tui/src/terminal-backpressure.ts`: added `WriteBackpressureTracker` to record `false` returns from terminal writes, wait for a single `drain` event, and clean up on `dispose()`.
+- `packages/tui/src/private-tty-writer.ts`: new; on Bun/POSIX it writes to its own descriptor of the terminal behind fd 1 without blocking and hands the rest to an async `fs.write` once the terminal is full. If the terminal cannot be reopened, the ordinary blocking path stays.
+- `packages/tui/src/stdout-tty.ts`: new; finds and reopens that terminal and checks it by `st_rdev`. macOS derives `/dev/ttysNNN` from the device number. No process is started; when the path does not match, the ordinary blocking path stays.
+- `packages/tui/src/terminal.ts`: added optional `isWriteBackpressured()`, `onWriteDrain()` and `waitForWriteDrain()` to `Terminal`, wired `WriteBackpressureTracker` into `ProcessTerminal.rawWrite()`, the external stdout guard and `stop()`. `stop()` restores raw mode only after the drain while output is blocked, because `setRawMode()` waits for the output queue.
+- `packages/tui/src/tui.ts`: deferred `scheduleRender()` and `commitExpeditedRender()` while stdout is backpressured and flushed one coalesced frame on `drain`; cancelled pending drain waits in `stop()`.
+
+### Why
+
+- After #7353 removed `ESC[3J` from Windows catch-up replay, `ProcessTerminal.rawWrite()` still discarded `process.stdout.write() === false`, letting streaming updates queue unbounded superseded frames into a stalled stdout/ConPTY stream.
+
+### Why an extension could not handle it
+
+- Frame scheduling and stdout write backpressure live inside `ProcessTerminal` and `TuiBase`.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/terminal.ts` around `rawWrite` and `stop`; `packages/tui/src/tui.ts` around `scheduleRender`, `commitExpeditedRender`, and `stop`.
+
+## 2026-12-22 - Reuse uploaded Kitty image data during main-screen scrollback replay (senpi#8496, PR #9404)
+
+### What changed
+
+- `packages/tui/src/terminal-image.ts`: added `deleteKittyImagePlacement(imageId)` (`a=d,d=i`) to remove visible Kitty placements without freeing uploaded image data.
+- `packages/tui/src/main-screen-kitty-cache.ts`: added `MainScreenKittyCache` to track uploaded `(imageId, transmissionGeneration)` entries on the main screen and emit placement-only `a=p` commands for retained images during scrollback replay while freeing removed images with `a=d,d=I`.
+- `packages/tui/src/tui.ts`: wired `MainScreenKittyCache` into `renderScrollbackReplay()`, `fullRender()`, `deleteKittyImages()`, `resetForcedRenderState()`, and `stop()`.
+
+### Why
+
+- `renderScrollbackReplay()` unconditionally emitted `a=d,d=I` and retransmitted every image's full base64 `a=T` payload, amplifying image-heavy session replays to ~208 MB per replay.
+
+### Why an extension could not handle it
+
+- Scrollback replay and Kitty image lifecycle commands are assembled inside `TuiBase`.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/tui.ts` around `renderScrollbackReplay`, `deleteKittyImages`, `fullRender`, and `stop`; `packages/tui/src/terminal-image.ts` next to `deleteKittyImage`.
+
+## 2026-12-22 - Repaint only the viewport on non-mux Windows terminal resize (senpi#3405, PR #9402)
+
+### What changed
+
+- `packages/tui/src/mux.ts`: added `shouldPreserveScrollbackOnResize(preserveMuxScrollback, platform)` returning `true` for multiplexer sessions and `win32`.
+- `packages/tui/src/tui.ts`: width-change and height-change branches in `doRender()` use `shouldPreserveScrollbackOnResize(preserveMuxScrollback)` so non-multiplexer Windows resizes take `renderMuxViewportRepaint` instead of `fullRender`.
+
+### Why
+
+- Because `fullRender` skips `ESC[3J` on `win32`, every width or height resize in bare Windows Terminal emitted `ESC[2J ESC[H` followed by the entire transcript, appending another full copy to scrollback on every resize.
+
+### Why an extension could not handle it
+
+- Resize handling is internal to `TuiBase.doRender()` and is not exposed to extensions.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/tui.ts` width-change and height-change branches of `doRender()`, and `packages/tui/src/mux.ts`.
+
+## 2026-12-22 - Recognize herdr and Herdr.app panes as multiplexer sessions (senpi#6247, PR #9401)
+
+### What changed
+
+- `packages/tui/src/mux.ts`: `isMultiplexerSession()` now returns `true` when `HERDR_PANE_ID`, `HC_TERMINAL_ID`, or `HERDR_ENV === "1"` is set, routing herdr and Herdr.app resizes through viewport repaint instead of full screen/scrollback clear.
+
+### Why
+
+- Resizing a split or side panel in herdr or Herdr.app triggered `fullRender(true, true)` (`ESC[2J` + `ESC[3J`), causing visible flicker and wiping scrollback.
+
+### Why an extension could not handle it
+
+- Multiplexer detection runs inside `@earendil-works/pi-tui`'s core render loop before extension hooks.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/mux.ts` (`isMultiplexerSession`).
+
+## 2026-12-22 - Guard dead-terminal stdout writes during shutdown and setTitle (senpi#8006, PR #9400)
+
+### What changed
+
+- `packages/tui/src/terminal-dead-io.ts`: extracted dead-terminal error classification (`EIO`, `EPIPE`, `ENOTCONN`, numeric errnos 5/32, and Bun message fallback), ref-counted stdin/stdout dead-terminal error dispatchers, and `writeTerminalOutput()`.
+- `packages/tui/src/terminal.ts`: routed `ProcessTerminal.rawWrite()` through `writeTerminalOutput()` and armed the ref-counted `process.stdout` dead-terminal error dispatcher across `start()`, the post-`stop()` grace window, and post-`stop()` writes (`setTitle()`), while keeping non-dead errors (`EBADF`, `EINVAL`) propagating; guarded `restoreOnExit()` raw-mode restoration.
+
+### Why
+
+- Closing a controlling PTY (for example a VS Code terminal or tmux pane) during shutdown/dispose caused `setTitle()` -> `rawWrite()` -> `process.stdout.write()` to raise an unhandled `EIO` (`uncaughtException` on Node, `unhandledRejection` on Bun) after `InteractiveMode.stop()` had already unregistered its stdio error handler.
+
+### Why an extension could not handle it
+
+- `ProcessTerminal.rawWrite()` and stream error dispatchers live inside the core terminal transport; extensions cannot intercept or wrap internal terminal writes.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/terminal.ts` around `rawWrite`, `start`, `stop`, and `restoreOnExit`.
+
+## 2026-12-19 - Keep the cursor marker inside text with the hardware cursor shown (senpi#9016)
+
+### What changed
+
+- `packages/tui/src/components/editor-line-render.ts`: `renderEditorLine()` makes the cursor grapheme its own fragment whenever the cursor is inside the text, so `cursor.marker` is emitted there with or without a fake cursor; reverse video is applied only when a fake cursor is drawn.
+
+### Why
+
+- With `showHardwareCursor: true` the editor passes `drawFakeCursor: false`, an interior cursor position was not a cut point, no marker was written and the frame hid the hardware cursor (#6890). Terminals that place the IME window at the hardware cursor lost that position too.
+
+### Why an extension could not handle it
+
+- Row composition and cursor-marker placement happen inside the `Editor` render path in `packages/tui`; extensions only see the rendered rows.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/components/editor-line-render.ts` is fork-only and only `renderEditorLine()` changed.
+
+## 2026-11-19 - Preserve fullscreen Kitty images on redraw (senpi#6968)
+
+### What changed
+
+- `packages/tui/src/tui-alt-screen.ts`: redraw Kitty placements after text and invalidate images when a covered row changes. Split complete cursor-stationary physical placements from safely measurable row text, including composed OSC 8 hyperlinks, preserving their anchor and contiguous transfer chunks.
+
+### Why
+
+- `packages/tui/src/tui-alt-screen.ts`: later row writes, including text after a stationary placement on its own row, could erase parts of a Kitty image.
+
+### Why an extension could not handle it
+
+- `packages/tui/src/tui-alt-screen.ts`: fullscreen frame ordering and image invalidation are owned by the renderer.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui-alt-screen.ts`: fullscreen image redraw detection and frame output.
+
+## 2026-12-21 - Cut Intl.Segmenter and rescan overhead from visibleWidth and wrapTextWithAnsi (senpi#9360)
+
+### What changed
+
+- `packages/tui/src/utils.ts`: delegate grapheme-window width measurement to `grapheme-width-cache.ts`, add a single-pass printable-ASCII wrap fast path (`wrap-ascii.ts`), replace string-slicing tokenization with index-based `tokenizeLineWithAnsi` (`wrap-tokens.ts`) so each wrapped row slices once without building intermediate word ropes, cache `AnsiCodeTracker.getActiveCodes()`, parse SGR parameters without regex allocations, and remove intermediate segment arrays in `breakLongWord`.
+- `packages/tui/src/grapheme-width-cache.ts`, `packages/tui/src/wrap-ascii.ts`, `packages/tui/src/wrap-tokens.ts`: cohesive fast-path helpers extracted from `utils.ts` for bounded BMP/astral width, joining, and CJK-break caches, single-pass printable-ASCII wrapping, and allocation-free ANSI token indexing.
+
+### Why
+
+- `visibleWidth` and `wrapTextWithAnsi` accounted for ~40% of CPU samples on 5,000-line mixed transcripts due to per-character `Intl.Segmenter` calls, character-by-character token concatenation, and repeated width rescans.
+
+### Why an extension could not handle it
+
+- Width measurement and ANSI-aware line wrapping are core TUI layout primitives executed on every transcript frame and resize.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/utils.ts` (net -13 pure LOC vs base; new fast-path helpers live in dedicated fork modules) and its parity tests.
+
+## 2026-12-21 - Bound rendered image lines in a shared BoundedCache and release on dispose (senpi#9313)
+
+### What changed
+
+- `packages/tui/src/components/image.ts`: move per-instance `cachedLines` into a shared `BoundedCache` (`image.rendered-lines`, 8 MiB / 16 entries) charged to `boundedCacheTotals()` and add `dispose()` to release cached lines and `base64Data`.
+
+### Why
+
+- Multi-day TUI sessions with frequent screenshot tool results retained unbounded Kitty/iTerm2 encoded escape sequences per `Image` instance.
+
+### Why an extension could not handle it
+
+- `Image` is a core `@earendil-works/pi-tui` rendering component.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/components/image.ts`.
+
+## 2026-12-20 - Keep Kitty images in history when a panel covers their visible tail (senpi#9211)
+
+### What changed
+
+- `packages/tui/src/terminal-image.ts`, `packages/tui/src/components/image.ts`, `packages/tui/src/tmux-image-probe.ts`, `packages/tui/src/tui.ts`: Use Unicode placeholders for regular-screen images on Kitty and eligible RGB tmux clients. Clip the text cells and keep the backing upload out of physical placement cleanup. Refresh cached rows when terminal capabilities change.
+
+### Why
+
+- A physical placement starting above the viewport could cover panel text. Deleting it would erase the part already in scrollback.
+
+### Why an extension could not handle it
+
+- The renderer owns the image upload, terminal detection and overlay diff.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/terminal-image.ts`, `packages/tui/src/components/image.ts`, `packages/tui/src/tmux-image-probe.ts`, `packages/tui/src/tui.ts`: regular image capabilities, cached rows and virtual uploads.
+
+## 2026-12-20 - Keep overlays visible across terminal images (senpi#9203)
+
+### What changed
+
+- `packages/tui/src/tui.ts`, `packages/tui/src/terminal-image.ts`, `packages/tui/src/overlay-images.ts`: Suppress intersecting physical placements before diffing. For adjacent images on the same row, compose text first and restore the placement at its display column. Keep multiplexed uploads and deletes wrapped.
+
+### Why
+
+- An image command could bypass the overlay on its anchor row or remain visible through a panel on a lower row.
+
+### Why an extension could not handle it
+
+- Only the compositor sees both panel bounds and the terminal image footprint.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui.ts`, `packages/tui/src/terminal-image.ts`, `packages/tui/src/overlay-images.ts`: overlay composition and physical image placement.
+
+## 2026-12-20 - Generate Kitty image IDs in the positive signed range (senpi#9204)
+
+### What changed
+
+- `packages/tui/src/terminal-image.ts`: Limit generated IDs to 1 through 2147483647 without rewriting IDs supplied by callers.
+
+### Why
+
+- The upper half of the generated range overflowed terminals that parse Kitty IDs as signed 32-bit integers.
+
+### Why an extension could not handle it
+
+- The shared allocator chooses protocol identifiers before any terminal writes.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/terminal-image.ts`: allocateImageId.
+
+## 2026-12-20 - Present the fullscreen switch and first frame together (senpi#9125)
+
+### What changed
+
+- `packages/tui/src/tui-alt-screen.ts`, `packages/tui/src/tui.ts`, `packages/tui/src/terminal.ts`: Prepare the first layout before switching buffers. Acquire raw input before writing the switch and frame in one synchronized update. Preserve the inherited input mode through restart and restore it on stop.
+
+### Why
+
+- Entering fullscreen separately exposed an empty screen before the prompt. Painting before raw input was active could also swallow the first Ctrl+D as terminal EOF.
+
+### Why an extension could not handle it
+
+- The screen and terminal owners control input acquisition and the first buffer switch.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui-alt-screen.ts`, `packages/tui/src/tui.ts`, `packages/tui/src/terminal.ts`: fullscreen startup and raw mode ownership.
+
+## 2026-12-20 - Anchor regular resize to live tmux rows (senpi#9137)
+
+### What changed
+
+- `packages/tui/src/tui.ts`, `packages/tui/src/tmux-reflow.ts`, `packages/tui/src/terminal.ts`: Use the visible pane and real cursor to locate the live suffix after native reflow. Carry that boundary through focus repaints and reject clicks on padding. Leave plain terminals and fullscreen alone.
+
+### Why
+
+- tmux reflows its grid before delivering the resize. Repainting the last screenful by row count could overwrite a live line or print committed history again.
+
+### Why an extension could not handle it
+
+- Only the renderer can correlate the previous cursor and hard rows with the pane after native reflow.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui.ts`, `packages/tui/src/tmux-reflow.ts`, `packages/tui/src/terminal.ts`: tmux resize sampling and viewport repaint.
+
+## 2026-12-20 - Synchronize the recovery scroll after an external write (senpi#9126)
+
+### What changed
+
+- `packages/tui/src/tui-main-screen.ts`, `packages/tui/src/tui.ts`: Include the recovery newline in the first non-clearing frame. Cancel queued or deferred catch-up of the displaced geometry without releasing active replay holds.
+
+### Why
+
+- A standalone newline moved the screen before the new frame. A stale replay could also erase the diagnostic and earlier history.
+
+### Why an extension could not handle it
+
+- Only the screen renderer owns diagnostic invalidation and pending transcript replay.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui-main-screen.ts`, `packages/tui/src/tui.ts`: external-write recovery and first paint.
+
+## 2026-12-20 - Route paging keys to focused lists before the transcript (senpi#9129)
+
+### What changed
+
+- `packages/tui/src/tui.ts`, `packages/tui/src/components/editor.ts`, `packages/tui/src/components/select-list.ts`, `packages/tui/src/tui-alt-screen.ts`: Let focused components claim keyboard navigation and page autocomplete by its visible size. Preserve wheel, search and overlay routing.
+
+### Why
+
+- Fullscreen handled page shortcuts before the active selector could see them. Remapping could also run an application shortcut instead of paging.
+
+### Why an extension could not handle it
+
+- Keyboard interception precedes component dispatch inside the built-in viewport.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui.ts`, `packages/tui/src/components/editor.ts`, `packages/tui/src/components/select-list.ts`, `packages/tui/src/tui-alt-screen.ts`: page routing and active list state.
+
+## 2026-12-20 - Keep fullscreen selections attached to their source across reflow (senpi#9123)
+
+### What changed
+
+- `packages/tui/src/tui-alt-screen.ts`, `packages/tui/src/components/markdown.ts`, `packages/tui/src/components/text.ts`, `packages/tui/src/selection-range.ts`, `packages/tui/src/selection-source.ts`: Remap grapheme endpoints through the selected source document, preserving direction and copy text. Report unavailable source instead of guessing a replacement.
+
+### Why
+
+- After wrapping or transcript movement, saved cell coordinates could refer to a different word or an identical-looking message.
+
+### Why an extension could not handle it
+
+- Only the renderer knows the selected cells and their deferred document mappings.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui-alt-screen.ts`, `packages/tui/src/components/markdown.ts`, `packages/tui/src/components/text.ts`, `packages/tui/src/selection-range.ts`, `packages/tui/src/selection-source.ts`: selection projection and source mappings.
+
+## 2026-12-20 - Show unresolved Markdown destinations as text (senpi#9149)
+
+### What changed
+
+- `packages/tui/src/components/markdown.ts`: Use the visible fallback for links without a self-contained URL. Preserve file URLs and custom schemes.
+
+### Why
+
+- OSC 8 carries no Markdown base. A relative destination was hidden from readers behind an unusable target.
+
+### Why an extension could not handle it
+
+- The Markdown component emits terminal hyperlinks while resolving source spans.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/components/markdown.ts`: Markdown link rendering.
+
+## 2026-12-20 - Skip redundant frames after painting an empty screen (senpi#9133)
+
+### What changed
+
+- `packages/tui/src/tui.ts`: Use uninitialized geometry to identify the first paint, retaining the forced repaint sentinel.
+
+### Why
+
+- An empty committed document looked like an unpainted screen and emitted a row clear on every idle render.
+
+### Why an extension could not handle it
+
+- The renderer owns committed dimensions and frame scheduling.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui.ts`: first paint detection.
+
+## 2026-12-20 - Decode shifted input consistently across editor controls (senpi#9130)
+
+### What changed
+
+- `packages/tui/src/keys.ts`, `packages/tui/src/components/input.ts`, `packages/tui/src/components/editor.ts`, `packages/tui/src/keybindings.ts`: Use shared printable decoding, exclude DEL, C1 and unmapped Kitty functional keys after keypad mapping, and move shifted deletion to configurable defaults.
+
+### Why
+
+- The input lost xterm characters and accepted encoded controls as text. The editor bypassed remapped deletion bindings.
+
+### Why an extension could not handle it
+
+- Built-in components dispatch decoded keys and resolve defaults internally.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/keys.ts`, `packages/tui/src/components/input.ts`, `packages/tui/src/components/editor.ts`, `packages/tui/src/keybindings.ts`: printable key decoding and deletion bindings.
+
+## 2026-12-20 - Remove unconsumed cursor markers from terminal text (senpi#9127)
+
+### What changed
+
+- `packages/tui/src/tui.ts`: Strip remaining private markers at the three text normalization cache misses. Keep the active cursor decision and image handling unchanged.
+
+### Why
+
+- Cursor extraction consumes just the selected marker. Additional markers survived normalization and leaked into output and history.
+
+### Why an extension could not handle it
+
+- The final marker choice is made after component and overlay composition.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui.ts`: text normalization cache misses.
+
+## 2026-12-20 - Bound physical cursor columns to the last terminal cell (senpi#9128)
+
+### What changed
+
+- `packages/tui/src/tui.ts`, `packages/tui/src/tui-alt-screen.ts`: Clamp the physical column before encoding and caching it in both renderers. Keep logical insertion positions unchanged.
+
+### Why
+
+- An insertion point after a full row is valid in the editor but one column beyond the terminal when encoded as CHA or CUP.
+
+### Why an extension could not handle it
+
+- The renderer owns physical cursor movement and its cache.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui.ts`, `packages/tui/src/tui-alt-screen.ts`: CHA and CUP column bounds.
+
+## 2026-12-20 - Restore owned terminal modes on direct process exit (senpi#9122)
+
+### What changed
+
+- `packages/tui/src/tui.ts`, `packages/tui/src/tui-alt-screen.ts`, `packages/tui/src/terminal.ts`: Arm a synchronous exit handler before acquisition, track protocol ownership and leave it armed through transcript replay. Release the keyboard stack on its original screen and restore raw mode even if output fails.
+
+### Why
+
+- An exit or uncaught exception can skip normal stop entirely or interrupt a fullscreen handoff.
+
+### Why an extension could not handle it
+
+- Only the terminal and screen owners know which protocols and buffers to release.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui.ts`, `packages/tui/src/tui-alt-screen.ts`, `packages/tui/src/terminal.ts`: start, stop and synchronous exit restoration.
+
+## 2026-12-20 - Keep fullscreen readers on the same message across reflow (senpi#9110)
+
+### What changed
+
+- `packages/tui/src/components/scroll-view.ts`, `packages/tui/src/components/reading-anchor.ts`, `packages/tui/src/layout.ts`, `packages/tui/src/tui.ts`: Keep a child address and logical text offset across width changes. Reuse the painted child spans and retain the projected viewport before painting the first resized frame. Explicit movement replaces the anchor.
+
+### Why
+
+- A physical row offset points at different text after wrapping changes. Clamping could also turn tail following back on.
+
+### Why an extension could not handle it
+
+- Only the layout and retention owners can address the previous painted child before it reflows.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/components/scroll-view.ts`, `packages/tui/src/components/reading-anchor.ts`, `packages/tui/src/layout.ts`, `packages/tui/src/tui.ts`: scroll layout preparation, measured child spans and reading address.
+
+## 2026-12-20 - Continue typing after prefilled single-line input (senpi#9131)
+
+### What changed
+
+- `packages/tui/src/components/input.ts`: Place the cursor at the end of the prefill and separate subsequent edits from earlier typing, kills and yanks. Save changed ordinary values for undo, not programmatic secret replacements.
+
+### Why
+
+- Clamping the old cursor often put it at the start of a new value. The previous edit state also leaked across replacements.
+
+### Why an extension could not handle it
+
+- Only Input owns the cursor, undo history and kill or yank state.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/components/input.ts`: Input.setValue and undo boundaries.
+
+## 2026-12-20 - End bare Markdown links before CJK punctuation (senpi#9132)
+
+### What changed
+
+- `packages/tui/src/components/markdown.ts`: Re-lex the bare URL prefix before the first CJK separator. Let the same tokenizer handle ASCII punctuation and www normalization, following pi 58df9e53.
+
+### Why
+
+- The default tokenizer consumed punctuation and following prose into the link, preventing the remaining Markdown from being parsed.
+
+### Why an extension could not handle it
+
+- The inline lexer has already consumed the suffix by the time link styling runs.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/components/markdown.ts`: MarkdownTokenizer.url and punctuation handling.
+
+## 2026-12-20 - Avoid repeating oversized hyperlink targets on wrapped rows (senpi#9120)
+
+### What changed
+
+- `packages/tui/src/terminal-image.ts`: Keep the styled label but omit OSC 8 for destinations longer than 8,192 UTF-16 units, following pi 58df9e53.
+
+### Why
+
+- Each wrapped row reopens its hyperlink. Repeating the full destination on every row makes a long bare URL produce quadratic terminal output.
+
+### Why an extension could not handle it
+
+- Components share one OSC 8 emitter. A caller cannot intercept target reopening during wrapping.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/terminal-image.ts`: hyperlink and the OSC 8 delimiters.
+
+## 2026-12-20 - Restore the shell when fullscreen transcript rendering throws (senpi#9121)
+
+### What changed
+
+- `packages/tui/src/tui-alt-screen.ts`: Prepare a minimal synchronized shell restore and substitute the transcript only after rendering succeeds. Restore the saved capabilities and write once on either path.
+
+### Why
+
+- The screen was marked inactive before the exit transcript was built. A throwing layout root skipped the only buffer restore and retry could no longer release it.
+
+### Why an extension could not handle it
+
+- Only the fullscreen owner can restore the saved terminal capabilities and select the normal buffer.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui-alt-screen.ts`: afterTerminalStop and exit transcript construction.
+
+## 2026-12-20 - Preserve emoji at bounded terminal write boundaries (senpi#9109)
+
+### What changed
+
+- `packages/tui/src/tui.ts`: Advance to the end of the slice actually written. The size cap and synchronized frame boundaries stay unchanged.
+
+### Why
+
+- When a boundary fell between surrogate halves, the first slice backed up but the next still advanced by a full chunk. That skipped the high surrogate.
+
+### Why an extension could not handle it
+
+- Extensions supply complete lines; only the renderer knows which slice reached the terminal.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui.ts`: writeBounded and its chunk-size limit.
+
 ## 2026-12-19 - Restore a transient terminal report after the last prompt in a frame (senpi#9046)
 
 ### What changed

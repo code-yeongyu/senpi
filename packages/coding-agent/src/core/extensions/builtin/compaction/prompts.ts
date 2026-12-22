@@ -1,4 +1,4 @@
-export type MergedCompactionPromptVariant = "default" | "update" | "branch" | "turn_prefix";
+export type MergedCompactionPromptVariant = "default" | "update" | "branch" | "turn_prefix" | "append-only";
 
 export type BuildMergedCompactionPromptOptions = {
 	variant: MergedCompactionPromptVariant;
@@ -20,6 +20,17 @@ const TASK_INTENT_UPDATE_ACQUIRE_GPT = `Write one <task-intent> block with ORIGI
 
 const TASK_INTENT_UPDATE_ANCHOR_SUFFIX = `Immutable provenance of the original task. Do not rewrite it. Newer explicit user steering overrides it.
 </task-intent>`;
+
+const APPEND_ONLY_COMPACTION_PROMPT = `[USER]
+[INTERNAL APPEND-ONLY COMPACTION INSTRUCTION: NOT CONVERSATION HISTORY]
+Summarize only the messages in this request. Earlier summary chunks are already sealed and are not included.
+Return exactly one JSON object with these keys and no others:
+{"goal":["string"],"decisions":[{"key":"topic","decision":"choice","why":"reason"}],"facts":["verbatim fact with literals in backticks"],"done":[{"id":"todo-id"}],"todo":["open work"],"forbidden":["verbatim user constraint"]}
+Rules:
+- Preserve exact paths, identifiers, errors, hashes, and user constraints from the messages.
+- Facts must quote every literal in backticks exactly as it appears in the messages.
+- Use only todo ids supplied in the messages; code assigns ids when absent.
+- Do not include markdown fences or explanatory text.`;
 
 const MERGED_COMPACTION_PROMPT_SYSTEM = `[SYSTEM DIRECTIVE: OH-MY-OPENCODE - COMPACTION CONTEXT]
 
@@ -235,6 +246,8 @@ function buildUserPrompt(options: BuildMergedCompactionPromptOptions): string {
 		}
 		case "branch":
 			return MERGED_COMPACTION_PROMPT_BRANCH;
+		case "append-only":
+			return APPEND_ONLY_COMPACTION_PROMPT;
 		case "turn_prefix":
 			return options.taskIntent
 				? MERGED_COMPACTION_PROMPT_TURN_PREFIX

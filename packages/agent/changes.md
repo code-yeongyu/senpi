@@ -1,3 +1,57 @@
+## 2026-12-22 - Refresh non-major dependencies in packages/agent (senpi#9416)
+
+### What changed
+
+- `packages/agent/package.json`: bumped `typebox` (`1.4.10` -> `1.4.11`) and `@types/bun` (`1.4.5` -> `1.5.0`). Held `web-tree-sitter` at `0.27.0` per #1685 provenance pinning.
+
+### Why
+
+- Keep schema validation and Bun type definitions aligned with Bun 1.5 and the TS 7.1 toolchain refresh (#9189).
+
+### Why an extension could not handle it
+
+- Package dependency versions are declared in `packages/agent/package.json`.
+
+### Expected merge conflict zones
+
+- LOW: `dependencies.typebox` and `devDependencies.@types/bun` in `packages/agent/package.json`.
+
+## 2026-12-21 - Export shared append-only compaction chunk contracts (senpi#9268)
+
+### What changed
+
+- `packages/agent/package.json`: exports the shared append-only chunk core, schema and log modules.
+
+### Why
+
+- `packages/coding-agent` and tla-ts specs must consume one physically shared chunk implementation.
+
+### Why an extension could not handle it
+
+- Package export maps are part of the core package boundary.
+
+### Expected merge conflict zones
+
+- LOW: package export map.
+
+## 2026-12-20 - TypeScript 7.1 toolchain refresh (senpi#9189)
+
+### What changed
+
+- `packages/agent/package.json`: upgraded the workspace TypeScript devDependency from 7.0.2 to 7.1.2.
+
+### Why
+
+- Keep the agent workspace aligned with the root TypeScript 7.1 compiler.
+
+### Why an extension could not handle it
+
+- Workspace dependency resolution occurs before runtime extensions load.
+
+### Expected merge conflict zones
+
+- MEDIUM: `packages/agent/package.json` development dependency pins.
+
 ## 2026-12-19 - Align agent pins with Bun 1.5 (senpi#9020)
 
 ### What changed

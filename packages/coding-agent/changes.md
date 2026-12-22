@@ -1,3 +1,131 @@
+## 2026-12-22 - senpi depends on the bundled Windows shell (senpi#9103, PR #9426)
+
+### What changed
+
+- `packages/coding-agent/package.json`: `optionalDependencies` names `@code-yeongyu/senpi-shell-win32-x64` and `@code-yeongyu/senpi-shell-win32-arm64` at exactly 1.0.0.
+
+### Why
+
+- A Windows machine without any bash had no working `bash` tool.
+
+### Why an extension could not handle it
+
+- Package managers read the dependency before senpi runs.
+
+### Expected merge conflict zones
+
+- LOW: the new `optionalDependencies` block.
+
+## 2026-12-22 - Refresh non-major dependencies in packages/coding-agent (senpi#9416)
+
+### What changed
+
+- `packages/coding-agent/package.json`: bumped `@modelcontextprotocol/sdk` (`1.32.2` -> `1.32.3`), `typebox` (`1.4.10` -> `1.4.11`), and `minimatch` (`11.0.13` -> `11.0.19`). Held `marked` at `18.0.13` because `18.4.2` breaks `packages/tui/test/markdown-selection-copy.test.ts`.
+
+### Why
+
+- Keep MCP SDK, schema validation, and glob matching dependencies current after #9189 without regressing TUI markdown rendering.
+
+### Why an extension could not handle it
+
+- Core runtime dependency pins and installer lockfile generation belong to `packages/coding-agent`.
+
+### Expected merge conflict zones
+
+- LOW: `dependencies` and `devDependencies` entries in `packages/coding-agent/package.json`.
+
+## 2026-12-22 - Claude Agent SDK 0.3.355 (senpi#9393)
+
+### What changed
+
+- `packages/coding-agent/package.json`, `packages/coding-agent/install-lock/package-lock.json`: `@anthropic-ai/claude-agent-sdk` 0.3.337 to 0.3.355.
+- `packages/coding-agent/docs/settings.md`: document the new default chains.
+
+### Why
+
+- The bundled Claude Code must know `claude-opus-5-6` for the subscription lane.
+
+### Why an extension could not handle it
+
+- A package dependency.
+
+### Expected merge conflict zones
+
+- LOW: the SDK version line and generated locks.
+
+## 2026-12-21 - Resolve shared append-only compaction chunks in builds (senpi#9268)
+
+### What changed
+
+- `packages/coding-agent/tsconfig.build.json`: resolves the shared chunk declarations emitted by `packages/agent`.
+
+### Why
+
+- Production builds must typecheck against the same chunk core used by runtime and tla-ts.
+
+### Why an extension could not handle it
+
+- Build-time TypeScript configuration is repository-owned.
+
+### Expected merge conflict zones
+
+- LOW: coding-agent build path mappings.
+
+## 2026-12-20 - TypeScript 7.1 toolchain refresh (senpi#9189)
+
+### What changed
+
+- `packages/coding-agent/package.json`: upgraded the workspace TypeScript devDependency from 7.0.2 to 7.1.2.
+
+### Why
+
+- Keep the CLI workspace aligned with the root TypeScript 7.1 compiler.
+
+### Why an extension could not handle it
+
+- Workspace dependency resolution occurs before runtime extensions load.
+
+### Expected merge conflict zones
+
+- MEDIUM: `packages/coding-agent/package.json` development dependency pins.
+
+## 2026-12-20 - Add bundled shell conformance workflow (senpi#9097)
+
+### What changed
+
+- `packages/coding-agent/test/shell-conformance/`: adds a bounded, explicit executable conformance suite covering neutral shell behavior and Windows-specific cases.
+- `packages/coding-agent/vitest.config.ts` excludes the suite unless invoked by path.
+
+### Why
+
+- The bundled Windows shell needs a repeatable gate that compares neutral behavior with Git Bash and proves the git-free path without weakening existing shell resolution.
+
+### Why an extension could not handle it
+
+- The suite must control the runner, registry state, executable artifact, native PTY addon and workflow environment before the shell starts.
+
+### Expected merge conflict zones
+
+- LOW: the new conformance test directory and workflow file are isolated from existing shell resolution code.
+
+## 2026-12-20 - Include the subprocess watch in the socket examples (senpi#3529)
+
+### What changed
+
+- `packages/coding-agent/scripts/rpc-inbound-samples.ts` supplies a watch request for the generated socket fixture.
+
+### Why
+
+- The request needs an attached session and an optional boolean, not a process ID.
+
+### Why an extension could not handle it
+
+- Protocol fixtures are compiled from the engine's method table before any extension runs.
+
+### Expected merge conflict zones
+
+- The host request samples and generated socket corpus.
+
 ## 2026-12-19 - Keep subscription catalog verification intact (senpi#9030)
 
 ### What changed

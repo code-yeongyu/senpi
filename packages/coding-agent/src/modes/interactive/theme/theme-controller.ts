@@ -66,6 +66,8 @@ export class InteractiveThemeController {
 	private terminalColors: TerminalColors | undefined;
 	private activeThemeName: string | undefined;
 	private autoSyncEnabled = false;
+	// Light/dark notifications stay on while the controller applies a theme, so any theme redraws on a switch.
+	private colorSchemeNotifications = false;
 	private terminalColorSchemeUnsubscribe: (() => void) | undefined;
 	// Settles when the latest color query completed or timed out, and its colors applied.
 	private terminalColorQuery: Promise<void> = Promise.resolve();
@@ -99,7 +101,7 @@ export class InteractiveThemeController {
 	rebindTui(): void {
 		this.terminalColorSchemeUnsubscribe?.();
 		this.bindTerminalColorSchemeListener();
-		this.ui.setTerminalColorSchemeNotifications(this.autoSyncEnabled);
+		this.ui.setTerminalColorSchemeNotifications(this.colorSchemeNotifications);
 	}
 
 	/**
@@ -110,6 +112,7 @@ export class InteractiveThemeController {
 		const themeSetting = this.getThemeSetting();
 		const themeName = this.resolveThemeName();
 		this.setAutoSync(parseAutoThemeSetting(themeSetting) !== undefined || themeName === SYSTEM_THEME_NAME);
+		this.setColorSchemeNotifications(true);
 		this.applyThemeName(themeName, themeSetting !== undefined);
 		this.queryTerminalColors();
 	}
@@ -133,12 +136,14 @@ export class InteractiveThemeController {
 		if (result.success) {
 			this.currentThemeSetting = themeName;
 		}
+		this.redrawAll();
 		return result;
 	}
 
 	setThemeSetting(themeSetting: string): void {
 		this.currentThemeSetting = themeSetting;
 		this.applyFromSettings();
+		this.redrawAll();
 	}
 
 	setThemeInstance(themeInstance: Theme): ThemeResult {
@@ -146,6 +151,7 @@ export class InteractiveThemeController {
 		setThemeInstance(themeInstance);
 		this.activeThemeName = "<in-memory>";
 		this.notifyChanged();
+		this.redrawAll();
 		return { success: true };
 	}
 
@@ -158,12 +164,14 @@ export class InteractiveThemeController {
 		}
 	}
 
+	/** Stop following the terminal and turn its light/dark notifications off, before handing the terminal back. */
 	disableAutoSync(): void {
 		this.setAutoSync(false);
+		this.setColorSchemeNotifications(false);
 	}
 
 	dispose(): void {
-		this.setAutoSync(false);
+		this.disableAutoSync();
 		this.terminalColorSchemeUnsubscribe?.();
 		this.terminalColorSchemeUnsubscribe = undefined;
 	}
@@ -192,15 +200,21 @@ export class InteractiveThemeController {
 	}
 
 	/** Query the terminal's colors without waiting for them; `waitForTerminalColors()` waits for this query. */
-	private queryTerminalColors(): void {
-		this.terminalColorQuery = requestTerminalColors(this.ui, (colors) => this.applyTerminalColors(colors));
+	private queryTerminalColors(appearanceChanged = false): void {
+		// Only the first answer of an appearance query forces a redraw; a late reply redraws only if it changes colors.
+		let redraw = appearanceChanged;
+		this.terminalColorQuery = requestTerminalColors(this.ui, (colors) => {
+			this.applyTerminalColors(colors, redraw);
+			redraw = false;
+		});
 	}
 
 	/**
 	 * Record reported colors: themes use the default colors for tokens set to "", the system theme is
-	 * generated from all of them, and light/dark detection uses them. Re-renders only when they changed.
+	 * generated from all of them, and light/dark detection uses them. Re-renders only when they changed, or
+	 * with `appearanceChanged`, once in full even when they did not.
 	 */
-	private applyTerminalColors(reported: TerminalColors): void {
+	private applyTerminalColors(reported: TerminalColors, appearanceChanged = false): void {
 		const previous = this.terminalColors;
 		const next: TerminalColors = {
 			foreground: reported.foreground ?? previous?.foreground,
@@ -208,13 +222,24 @@ export class InteractiveThemeController {
 			palette: reported.palette ?? previous?.palette,
 		};
 		// Re-rendering rebuilds every component, so skip it when nothing changed (including timeouts).
-		if (previous && sameTerminalColors(previous, next)) return;
+		if (previous && sameTerminalColors(previous, next)) {
+			if (appearanceChanged) this.redrawAll();
+			return;
+		}
 		this.terminalColors = next;
 		setTerminalColors(next);
 		if (next.background) writeTerminalThemeHint(getTerminalTheme());
 		this.reapplyForTerminal();
 		this.ui.invalidate();
-		this.ui.requestRender();
+		// The first report colors the startup frame. A later change also restyles lines already written to the
+		// scrollback, which only a full redraw repaints.
+		this.ui.requestRender(previous !== undefined || appearanceChanged);
+	}
+
+	/** Rebuild every component and repaint the screen and scrollback from scratch. */
+	private redrawAll(): void {
+		this.ui.invalidate();
+		this.ui.requestRender(true);
 	}
 
 	/**
@@ -230,8 +255,12 @@ export class InteractiveThemeController {
 	}
 
 	private setAutoSync(enabled: boolean): void {
-		if (this.autoSyncEnabled === enabled) return;
 		this.autoSyncEnabled = enabled;
+	}
+
+	private setColorSchemeNotifications(enabled: boolean): void {
+		if (this.colorSchemeNotifications === enabled) return;
+		this.colorSchemeNotifications = enabled;
 		this.ui.setTerminalColorSchemeNotifications(enabled);
 	}
 
@@ -243,15 +272,17 @@ export class InteractiveThemeController {
 
 	/**
 	 * The terminal reported a light/dark switch. Its colors changed too, so query them again: they decide
-	 * the appearance. The reported scheme only matters for terminals that do not report their background.
+	 * the appearance and the screen is redrawn once they settle, whatever the theme. The reported scheme only
+	 * matters for an auto theme on a terminal that does not report its background.
 	 */
 	private applyTerminalColorSchemeChange(terminalTheme: TerminalTheme): void {
-		if (!this.autoSyncEnabled) return;
-		const previous = getTerminalTheme();
-		setTerminalColorScheme(terminalTheme);
-		writeTerminalThemeHint(getTerminalTheme());
-		if (getTerminalTheme() !== previous) this.reapplyForTerminal();
-		this.queryTerminalColors();
+		if (this.autoSyncEnabled) {
+			const previous = getTerminalTheme();
+			setTerminalColorScheme(terminalTheme);
+			writeTerminalThemeHint(getTerminalTheme());
+			if (getTerminalTheme() !== previous) this.reapplyForTerminal();
+		}
+		this.queryTerminalColors(true);
 	}
 
 	private notifyChanged(): void {

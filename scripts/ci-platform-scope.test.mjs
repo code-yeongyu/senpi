@@ -2,14 +2,14 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import { classify, HEAVY_JOBS, PLATFORM_JOBS, verifyNeeds } from "./ci-platform-scope.mjs";
-import { alwaysLinux, RUNNER_CONTEXTS, runnerFor } from "./workflow-text.test-support.mjs";
+import { BUNDLED_SHELL_JOB, classify, HEAVY_JOBS, PLATFORM_JOBS, verifyNeeds } from "./ci-platform-scope.mjs";
+import { alwaysLinux, evaluateExpression, isTruthy, RUNNER_CONTEXTS, runnerFor, switchExpression } from "./workflow-text.test-support.mjs";
 
 const workflowDir = new URL("../.github/workflows/", import.meta.url);
 const workflow = (file) => parse(readFileSync(new URL(file, workflowDir), "utf8"));
@@ -25,14 +25,15 @@ const PLATFORM_WORKFLOWS = {
 	"session-worker-compile.yml": "Compiled session worker",
 };
 const LINUX_MATRIX = (job) => Array.isArray(job.strategy?.matrix?.os) && job.strategy.matrix.os.every((label) => /^ubuntu-/.test(label));
-// A matrix leg whose runs-on reads only matrix.os and, with no variable set, resolves every row to the row's own label
-// (the macOS/Windows switch is checked in workflow-runner-policy.test.mjs, senpi#9084).
-const MATRIX_OS = (job) => {
-	const runsOn = String(job["runs-on"]);
-	if (!/\bmatrix\.os\b/.test(runsOn) || /\bmatrix\.(?!os\b)\w+/.test(runsOn)) return false;
-	return ["ubuntu-latest", "macos-latest", "windows-latest"].every((os) =>
-		Object.values(RUNNER_CONTEXTS).every((github) => runnerFor(job, { github, matrix: { os } }) === os));
-};
+// A matrix leg's runner: the row's own label, or outside a fork pull request the macOS/Windows switch for those rows
+// (senpi#3457).
+const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const TRUSTED = "(github.event.pull_request.head.repo.full_name || github.repository) == github.repository";
+const MATRIX_OS = new RegExp(
+	"^\\$\\{\\{ " +
+		`(${escape(`matrix.os == 'macos-latest' && ${TRUSTED} && ${switchExpression("macos-latest")} || `)})?` +
+		`(${escape(`matrix.os == 'windows-latest' && ${TRUSTED} && ${switchExpression("windows-latest")} || `)})?matrix\\.os \\}\\}$`,
+);
 
 // Runs a workflow's own classify step (its run text and env expressions) the way the runner would, for one event.
 function decide(file, jobName, { event }) {
@@ -90,34 +91,34 @@ describe("pull request runners across every workflow (senpi#6834)", () => {
 	const LINUX = /^ubuntu-/;
 
 	it("PLATFORM_WORKFLOWS names exactly the pull request workflows that can reach a macOS/Windows runner", () => {
-		// A matrix job is probed with a macOS row too: its rows, not an empty matrix, decide the platform.
-		const MACOS_ROW = { os: "macos-latest", runner: "macos-latest" };
-		const platform = reachable.filter((file) => Object.values(workflow(file).jobs).some((job) =>
-			!job.uses && !LINUX_MATRIX(job) && (!alwaysLinux(job) || !alwaysLinux(job, MACOS_ROW))));
+		const platform = reachable.filter((file) => Object.values(workflow(file).jobs).some((job) => !job.uses && !alwaysLinux(job) && !LINUX_MATRIX(job)));
 		assert.deepEqual(platform, Object.keys(PLATFORM_WORKFLOWS).sort());
 		for (const [file, name] of Object.entries(PLATFORM_WORKFLOWS)) assert.equal(workflow(file).name, name, file);
 	});
 
 	for (const file of reachable) {
-		it(`${file} schedules macOS/Windows on a pull request only through the platform scope`, () => {
+		it(`${file} schedules macOS/Windows on a pull request only through the platform scope or the bundled shell selection`, () => {
 			const { jobs } = workflow(file);
 			for (const [name, job] of Object.entries(jobs)) {
 				if (job.uses) continue;
 				const runsOn = String(job["runs-on"]);
 				const native = file === "native-prebuilds.yml";
 				if (native) {
-					// Every pull request, fork or not, plans and builds on GitHub-hosted Ubuntu (senpi#9084).
-					for (const label of ["fork pull request", "same-repository pull request"]) {
-						const github = { ...RUNNER_CONTEXTS[label], workflow: PLATFORM_WORKFLOWS[file] };
-						assert.equal(runnerFor(job, { github, matrix: { linux: true, runner: "ubuntu-latest" } }), "ubuntu-latest", `${name} ${label}`);
-					}
+					// A pull request stays on GitHub-hosted Ubuntu (senpi#9084).
+					const github = { ...RUNNER_CONTEXTS["fork pull request"], workflow: PLATFORM_WORKFLOWS[file] };
+					assert.equal(runnerFor(job, { github }), "ubuntu-latest", name);
 					if (name !== "build") continue;
 				} else if (alwaysLinux(job)) continue;
 				const where = `${file}: ${name} (runs-on ${runsOn})`;
 				if (!native && !runsOn.includes("matrix.") && /macos|windows/.test(runsOn)) {
 					assert.equal(job.if, FULL_IF, where);
 					assert.ok([job.needs].flat().includes("platform-scope"), where);
-				} else if (MATRIX_OS(job)) {
+				} else if (file === "ci.yml" && name === BUNDLED_SHELL_JOB) {
+					// The diff can select this one on a pull request (senpi#9103); an unselected one starts no Windows job.
+					const outputs = { full: "false", bundled_shell: "false" };
+					const unselected = { needs: { "platform-scope": { outputs }, "prompt-eq-scope": { outputs } } };
+					assert.equal(isTruthy(evaluateExpression(job.if, unselected)), false, where);
+				} else if (MATRIX_OS.test(runsOn)) {
 					const os = job.strategy.matrix.os;
 					if (Array.isArray(os)) assert.ok(os.every((label) => LINUX.test(label)), where);
 					else {
@@ -153,7 +154,7 @@ describe("pull request runners across every workflow (senpi#6834)", () => {
 
 describe("Check and test fan-in", () => {
 	const needs = (override) => Object.fromEntries(
-		["check", "platform-scope", ...PLATFORM_JOBS, ...HEAVY_JOBS].map((name) => [name, { result: override[name] ?? "success" }]));
+		["check", "platform-scope", BUNDLED_SHELL_JOB, ...PLATFORM_JOBS, ...HEAVY_JOBS].map((name) => [name, { result: override[name] ?? "success" }]));
 
 	it("accepts skipped platform jobs only when the run was decided not full", () => {
 		const skipped = Object.fromEntries(PLATFORM_JOBS.map((name) => [name, "skipped"]));
@@ -204,6 +205,23 @@ describe("Check and test fan-in", () => {
 		assert.equal(run("").status, 1);
 	});
 
+	// senpi#9103: a pull request that reaches the bundled Windows shell must pass its proof.
+	it("refuses a skipped or failed bundled shell proof unless the diff was decided not to reach the shell", () => {
+		const verify = (result, ...flags) => spawnSync(process.execPath, [script, "verify", "--full", "false", "--heavy", "false", ...flags],
+			{ encoding: "utf8", env: { ...process.env, NEEDS_JSON: JSON.stringify(needs({ [BUNDLED_SHELL_JOB]: result })) } }).status;
+		assert.equal(verify("skipped", "--bundled-shell", "false"), 0);
+		assert.equal(verify("skipped", "--bundled-shell", "true"), 1);
+		assert.equal(verify("skipped", "--bundled-shell", ""), 1, "empty output");
+		assert.equal(verify("skipped"), 1, "no output passed");
+		assert.equal(verify("success", "--bundled-shell", "true"), 0);
+		for (const result of ["failure", "cancelled"]) {
+			for (const reached of ["true", "false"]) assert.equal(verify(result, "--bundled-shell", reached), 1, `${result} ${reached}`);
+		}
+		// The full set runs the proof whatever the diff reaches.
+		const skipped = [`${BUNDLED_SHELL_JOB} finished with result 'skipped'`];
+		assert.deepEqual(verifyNeeds(needs({ [BUNDLED_SHELL_JOB]: "skipped" }), "true", "false", "", "false", "false"), skipped);
+	});
+
 	it("rejects a skipped non-platform job and any failed or cancelled job", () => {
 		assert.deepEqual(verifyNeeds(needs({ check: "skipped" }), "false"), ["check finished with result 'skipped'"]);
 		for (const result of ["failure", "cancelled"]) {
@@ -239,12 +257,29 @@ describe("ci.yml wiring", () => {
 
 	it("feeds every gated job and the scope itself into the fan-in through the verifier", () => {
 		const fanIn = jobs["check-and-test"];
-		for (const name of ["platform-scope", ...PLATFORM_JOBS]) assert.ok(fanIn.needs.includes(name), name);
+		for (const name of ["platform-scope", BUNDLED_SHELL_JOB, ...PLATFORM_JOBS]) assert.ok(fanIn.needs.includes(name), name);
 		const verify = fanIn.steps.find((step) => step.run?.includes("ci-platform-scope.mjs verify"));
 		assert.ok(verify);
 		assert.equal(verify.env.NEEDS_JSON, "${{ toJSON(needs) }}");
 		assert.match(verify.run, /--full "\$\{\{ needs\.platform-scope\.outputs\.full \}\}"/);
 		assert.match(verify.run, /--heavy "\$\{\{ needs\.platform-scope\.outputs\.heavy \}\}"/);
+	});
+
+	// senpi#9101: the file skips itself off Windows and vitest exits 0 for that, so each arch must count what ran.
+	it("proves the bundled Windows shell on x64 and arm64 with one counted command", () => {
+		const job = jobs[BUNDLED_SHELL_JOB];
+		const { run, "working-directory": cwd } = job.steps.find((step) => step.id === "bundled_shell");
+		const [suite, count] = run.trim().split("\n");
+		const [, file, report] = suite.match(/ vitest run (\S+) .*--outputFile=(\S+)$/);
+		assert.ok(existsSync(join(repoRoot, cwd, file)), file);
+		assert.equal(count, `node ../../scripts/vitest-executed-count.mjs --report ${report} --file ${file} --expect 6`);
+		const runners = job.strategy.matrix.arch.map((arch) => [arch, runnerFor(job, { github: RUNNER_CONTEXTS.push, matrix: { arch } })]);
+		assert.deepEqual(runners, [["x64", "windows-latest"], ["arm64", "windows-11-arm"]]);
+		// Either would let the fan-in see success, or hide one architecture's result behind the other's failure.
+		assert.equal(job["continue-on-error"], undefined);
+		assert.equal(job.strategy["fail-fast"], false);
+		const owners = Object.keys(jobs).filter((name) => jobs[name].steps.some((step) => step.run?.includes(file)));
+		assert.deepEqual(owners, [BUNDLED_SHELL_JOB]);
 	});
 
 	it("runs the heavy Linux jobs on every event but a pull request, and on catalog refresh pull requests (senpi#7904, senpi#8035)", () => {

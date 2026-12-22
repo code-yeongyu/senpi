@@ -29,7 +29,7 @@ concurrency:
   group: read-summary-parity-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Runners (senpi#9084): routine work runs on GitHub-hosted Ubuntu for every run, fork pull requests included; Windows
+# Runners (senpi#7894): InstaBox for this repository's own runs, GitHub-hosted Ubuntu for a fork pull request; Windows
 # and macOS rows keep their own label (scripts/workflow-runner-policy.test.mjs).
 jobs:
   platform-scope:
@@ -59,7 +59,7 @@ jobs:
   parity:
     needs: platform-scope
     name: Read binary parity (${{ matrix.os }})
-    runs-on: ${{ matrix.os == 'macos-latest' && github.event_name == 'pull_request' && github.repository == 'code-yeongyu/senpi' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login && contains(format(',{0},', vars.SENPI_TEAM_PR_RUNNER_AUTHORS), format(',{0},', github.event.pull_request.user.login)) && contains(fromJSON('["instabox-macos","blacksmith-6vcpu-macos-15","blacksmith-6vcpu-macos-26"]'), vars.SENPI_MACOS_RUNNER) && vars.SENPI_MACOS_RUNNER || matrix.os == 'windows-latest' && github.event_name == 'pull_request' && github.repository == 'code-yeongyu/senpi' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login && contains(format(',{0},', vars.SENPI_TEAM_PR_RUNNER_AUTHORS), format(',{0},', github.event.pull_request.user.login)) && contains(fromJSON('["blacksmith-4vcpu-windows-2025","blacksmith-8vcpu-windows-2025"]'), vars.SENPI_WINDOWS_RUNNER) && vars.SENPI_WINDOWS_RUNNER || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) || matrix.os == 'windows-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -69,7 +69,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -99,17 +99,9 @@ jobs:
           bun scripts/qa/read-summary-smoke.mjs --binary "$binary" --out "$output"
       - name: Upload real read receipts
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: read-binary-parity-${{ matrix.os }}
           path: read-parity/**/*.json
           if-no-files-found: error
           retention-days: 14
-
-      - name: Report runner and result
-        if: always()
-        shell: bash
-        env:
-          RESULT: ${{ job.status }}
-        run: |
-          printf '### %s\nRunner: %s / %s  \nResult: %s\n' "$GITHUB_JOB" "$RUNNER_OS" "$RUNNER_ARCH" "$RESULT" >> "$GITHUB_STEP_SUMMARY"

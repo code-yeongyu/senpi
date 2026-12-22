@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { pathToFileURL } from "node:url";
 import * as NodeUtil from "node:util";
 
 const execFileAsync = NodeUtil.promisify(NodeChildProcess.execFile);
@@ -175,7 +176,9 @@ async function runSingleTlaModelViaNode(specPath, tlaModulePath, opts) {
     'const source = readFileSync(specPath, "utf8");',
     "const compiled = await mod.compile({ source, fileName: specPath });",
     "const checkOpts = { ...compiled, workers };",
-    "if (checkDeadlock) checkOpts.checkDeadlock = true;",
+    "if (checkDeadlock) {",
+    "  checkOpts.config = { ...mod.parseConfig(compiled.config), checkDeadlock: true };",
+    "}",
     "const res = await mod.check(checkOpts);",
     "const out = {",
     '  status: String(res.status ?? "error"),',
@@ -213,11 +216,15 @@ async function runSingleTlaModelViaNode(specPath, tlaModulePath, opts) {
   return JSON.parse(stdout);
 }
 
-async function evaluateModelEntry(entry, params, changedSet, normalizedChanged, tlaMod) {
+function matchModel(entry, changedSet, normalizedChanged) {
   const specChanged = changedSet.has(entry.spec);
   const matchedFiles = normalizedChanged.filter(
     (f) => f !== entry.spec && matchesAnyGlob(f, entry.watch),
   );
+  return { entry, specChanged, matchedFiles };
+}
+
+async function evaluateModelEntry({ entry, specChanged, matchedFiles }, params, tlaMod) {
   const shouldRun = params.runAll || specChanged || matchedFiles.length > 0;
   const drift = !params.runAll && matchedFiles.length > 0 && !specChanged;
 
@@ -260,7 +267,8 @@ async function evaluateModelEntry(entry, params, changedSet, normalizedChanged, 
       workers: entry.workers,
     });
     const durationMs = Date.now() - t0;
-    if (result.status === "success") {
+    // A vacuous Init or @constraint reaches no state, so its success checks nothing.
+    if (result.status === "success" && result.distinctStates > 0) {
       return {
         id: entry.id,
         spec: entry.spec,
@@ -306,7 +314,11 @@ async function evaluateModelEntry(entry, params, changedSet, normalizedChanged, 
       durationMs,
       drift,
       matchedFiles,
-      error: result.error ?? `TLA-ts exited with status: ${result.status}`,
+      error:
+        result.error ??
+        (result.status === "success"
+          ? `TLA-ts explored ${result.distinctStates} distinct states, so the model checked nothing`
+          : `TLA-ts exited with status: ${result.status}`),
     };
   } catch (err) {
     return {
@@ -323,6 +335,20 @@ async function evaluateModelEntry(entry, params, changedSet, normalizedChanged, 
       error: err instanceof Error ? err.message : String(err),
     };
   }
+}
+
+export async function evaluateModels(models, evaluate) {
+  // Each selected model starts a Node compiler. Refill a free slot as soon as it finishes.
+  const pending = models.entries();
+  const outcomes = new Array(models.length);
+  async function runWorker() {
+    for (const [index, model] of pending) {
+      outcomes[index] = await evaluate(model, index);
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(2, models.length) }, runWorker));
+  return outcomes;
 }
 
 async function runTlaVerification(params) {
@@ -349,15 +375,15 @@ async function runTlaVerification(params) {
   const changedSet = new Set(normalizedChanged);
   const tlaMod = params.tlaModulePath ?? process.env.TLA_PACKAGE_PATH ?? "tla";
 
-  const outcomes = await Promise.all(
-    manifest.models.map((entry) =>
-      evaluateModelEntry(entry, params, changedSet, normalizedChanged, tlaMod),
-    ),
-  );
+  const matches = manifest.models.map((entry) => matchModel(entry, changedSet, normalizedChanged));
+  // Select a real suite even for changes outside every watch list.
+  const runAll = params.runAll || !matches.some((m) => m.specChanged || m.matchedFiles.length > 0);
+  const evaluate = (match) => evaluateModelEntry(match, { cwd: params.cwd, runAll }, tlaMod);
+  const outcomes = await evaluateModels(matches, evaluate);
 
   return {
     manifestPath: params.manifestPath,
-    scope: params.runAll ? "all" : "changed",
+    scope: runAll ? "all" : "changed",
     models: outcomes,
     totalModels: outcomes.length,
     passed: outcomes.filter((m) => m.status === "pass").length,
@@ -450,14 +476,7 @@ function renderStickyCard(report) {
     report.tla.totalModels === 0
       ? "No `specs/tla/manifest.json` models registered"
       : `${report.tla.passed} pass, ${report.tla.violations} violation, ${report.tla.errors} error, ${report.tla.skipped} skipped (${report.tla.totalDistinctStates} distinct states, ${report.tla.driftCount} drift)`;
-  const tlaState =
-    report.tla.violations > 0 || report.tla.errors > 0
-      ? "FAIL"
-      : report.tla.driftCount > 0
-        ? "WARN"
-        : report.tla.totalModels === 0
-          ? "NONE"
-          : "PASS";
+  const tlaState = failedVerification(report.tla) ? "FAIL" : report.tla.driftCount > 0 ? "WARN" : "PASS";
   lines.push(`| TLA-ts Formal Check | ${tlaState} | ${tlaSummary} |`);
 
   if (report.perf) {
@@ -617,18 +636,17 @@ function runGit(cwd, args) {
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
   } catch {
-    return "";
+    return undefined;
   }
 }
 
+function failedVerification(tla) {
+  return tla.passed === 0 || tla.violations > 0 || tla.errors > 0;
+}
+
 function getChangedFiles(cwd, base, head) {
-  const range = `${base}...${head}`;
-  let filesOut = runGit(cwd, ["diff", "--name-only", range]);
-  if (!filesOut) {
-    filesOut = runGit(cwd, ["diff", "--name-only", base, head]);
-  }
-  return filesOut
-    .split("\n")
+  const filesOut = runGit(cwd, ["diff", "--name-only", `${base}...${head}`, "--"]);
+  return filesOut?.split("\n")
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
 }
@@ -638,6 +656,7 @@ async function runReviewEvidence(opts) {
   const treeSha = runGit(opts.cwd, ["rev-parse", `${opts.head}^{tree}`]) || "unknown";
   const changedFiles = getChangedFiles(opts.cwd, opts.base, opts.head);
   const runAll =
+    changedFiles === undefined ||
     opts.runAll ||
     opts.event === "push" ||
     opts.event === "schedule" ||
@@ -645,14 +664,14 @@ async function runReviewEvidence(opts) {
   const tla = await runTlaVerification({
     cwd: opts.cwd,
     manifestPath: opts.manifest,
-    changedFiles,
+    changedFiles: changedFiles ?? [],
     runAll,
     tlaModulePath: opts.tlaModule,
   });
   const perf = loadPerfSummary(
     opts.perfJson ? NodePath.resolve(opts.cwd, opts.perfJson) : undefined,
   );
-  const hasHardFailure = tla.violations > 0 || tla.errors > 0;
+  const hasHardFailure = failedVerification(tla);
   const hasWarn = tla.driftCount > 0 || (perf?.regressedCount ?? 0) > 0;
   const overallStatus = hasHardFailure ? "fail" : hasWarn ? "warn" : "pass";
 
@@ -684,7 +703,7 @@ async function runReviewEvidence(opts) {
   if (summaryPath) {
     NodeFS.appendFileSync(summaryPath, `${markdown}\n`, "utf8");
   }
-  const exitCode = opts.advisory ? 0 : tla.violations > 0 || tla.errors > 0 ? 1 : 0;
+  const exitCode = hasHardFailure && (!opts.advisory || tla.passed + tla.violations === 0) ? 1 : 0;
   return { report, markdown, exitCode };
 }
 
@@ -692,8 +711,9 @@ async function main() {
   const opts = parseCliArgs(process.argv.slice(2));
   try {
     const { report, exitCode } = await runReviewEvidence(opts);
+    const { errors, violations, skipped } = report.tla;
     console.log(
-      `review-evidence: status=${report.overallStatus} tla=${report.tla.passed}/${report.tla.totalModels} drift=${report.tla.driftCount}`,
+      `review-evidence: status=${report.overallStatus} tla=${report.tla.passed}/${report.tla.totalModels} drift=${report.tla.driftCount} errors=${errors} violations=${violations} skipped=${skipped}`,
     );
     process.exitCode = exitCode;
   } catch (err) {
@@ -702,4 +722,6 @@ async function main() {
   }
 }
 
-void main();
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  void main();
+}

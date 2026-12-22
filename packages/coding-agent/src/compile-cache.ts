@@ -21,6 +21,52 @@ import {
 // export the runtime does not provide is a link-time SyntaxError, which no runtime guard can catch.
 // The bun-compiled binary (dist/pi) runs this file, so the lookup has to stay late-bound.
 //
+/**
+ * Whether this runtime warms its compile cache in a child before the session starts (runtime-snapshot/prepare-child.ts).
+ * Node persists an entry while each module compiles, so its launch warms a child first and starts from compiled
+ * entries. Bun writes entries only at exit or on an explicit flush, so a child would serialize its whole engine
+ * initialization in front of the first prompt; a Bun launch loads once in-process and flushes before its mode starts.
+ */
+export type RuntimeVersions = Readonly<Record<string, string | undefined>>;
+
+export function preparesCompileCacheInChild(versions: RuntimeVersions = process.versions): boolean {
+	return typeof versions.bun !== "string";
+}
+
+/**
+ * Persists the compile cache a Bun launch populated itself, before the first prompt, so the cache write never moves
+ * into shutdown. Node entries persist while modules compile and its launches warm a child instead.
+ */
+const COLD_FLUSH_RECLAIM_THRESHOLD_BYTES = 4 * 1024 * 1024;
+
+function reclaimColdFlushMemory(): void {
+	const bunRuntime: unknown = Reflect.get(globalThis, "Bun");
+	if (typeof bunRuntime !== "object" || bunRuntime === null) return;
+	const gc: unknown = Reflect.get(bunRuntime, "gc");
+	if (typeof gc === "function") Reflect.apply(gc, bunRuntime, [true]);
+	const shrink: unknown = Reflect.get(bunRuntime, "shrink");
+	if (typeof shrink === "function") Reflect.apply(shrink, bunRuntime, []);
+}
+
+export function flushStartupCompileCache(versions: RuntimeVersions = process.versions): void {
+	if (preparesCompileCacheInChild(versions)) return;
+	const flush = (nodeModule as Partial<typeof nodeModule>).flushCompileCache;
+	if (typeof flush !== "function") return;
+	const rssBefore = process.memoryUsage.rss();
+	try {
+		flush();
+	} catch {
+		// no-excuse-ok: catch - startup must never fail because the code cache cannot be flushed.
+		return;
+	}
+	// Bun's compile-cache serialization spikes native RSS by ~80-100 MiB on a cold flush; reclaim
+	// transient buffers immediately when the flush actually grew resident memory, without paying
+	// a full GC on warm launches where flushCompileCache() is a no-op.
+	if (process.memoryUsage.rss() - rssBefore > COLD_FLUSH_RECLAIM_THRESHOLD_BYTES) {
+		reclaimColdFlushMemory();
+	}
+}
+
 // Resolves true when this process caches compiled code from here on: only such a launch prepares its first run of a
 // build in a child (runtime-snapshot/prepare-child.ts), so every exemption below never waits for one.
 export async function enableStartupCompileCache(): Promise<boolean> {

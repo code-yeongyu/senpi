@@ -6,23 +6,28 @@
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import type { UsageReading } from "./usage-endpoints.ts";
 import type { LimitWindow } from "./limit-windows.ts";
 
-export interface CachedReading {
-	readonly windows: readonly LimitWindow[];
-	readonly plan?: string;
+export interface CachedReading extends UsageReading {
 	readonly error?: string;
 	/** When the provider answered (or refused). */
 	readonly updatedAt: number;
 	/** Not asked again before this: the freshness window on success, the backoff on failure. */
 	readonly nextAt: number;
 	/**
-	 * No answer yet: there was nothing to ask with (a claude CLI account on macOS, an expired token). It only
+	 * No answer yet: there was nothing to ask with (an expired token, an unreadable macOS Keychain item). It only
 	 * schedules the next look and is never handed to the limit store, so it cannot blank windows a turn recorded.
 	 * Same-version scope (senpi#5768): a sibling from before this field rewrites the file without it, and a newer
 	 * process then reads that placeholder as a real empty reading until the next poll replaces it.
 	 */
 	readonly pending?: true;
+	/**
+	 * The last look found a macOS Keychain item it could not read; another try can raise the same access prompt.
+	 * Same-version scope, like `pending`: a sibling from before this field rewrites the file without it, and a forced
+	 * re-read may then bring one look forward.
+	 */
+	readonly keychainUnreadable?: true;
 }
 
 interface FetchClaim {
@@ -43,11 +48,16 @@ export function usageKey(provider: string, account: string): string {
 
 /**
  * Due at its scheduled time, or, given `minAgeMs`, once a healthy reading is that old. A failed reading keeps its
- * schedule, so an endpoint that asked to be left alone is never asked early. Never due while another claim is live.
+ * schedule, so an endpoint that asked to be left alone is never asked early, and so does an unreadable Keychain item
+ * (senpi#6361). Never due while another claim is live.
  */
 export function isDue(cache: UsageCacheFile, key: string, now: number, minAgeMs?: number): boolean {
 	const reading = cache.accounts[key];
-	const early = minAgeMs !== undefined && reading !== undefined && reading.error === undefined;
+	const early =
+		minAgeMs !== undefined &&
+		reading !== undefined &&
+		reading.error === undefined &&
+		reading.keychainUnreadable === undefined;
 	const nextAt =
 		reading === undefined ? 0 : early ? Math.min(reading.nextAt, reading.updatedAt + minAgeMs) : reading.nextAt;
 	if (now < nextAt) return false;
@@ -156,7 +166,9 @@ function sanitize(value: unknown): UsageCacheFile {
 			nextAt,
 			...(plan === undefined ? {} : { plan }),
 			...(error === undefined ? {} : { error }),
+			...(reading?.codexPlanAllowed === true ? { codexPlanAllowed: true as const } : {}),
 			...(reading?.pending === true ? { pending: true as const } : {}),
+			...(reading?.keychainUnreadable === true ? { keychainUnreadable: true as const } : {}),
 		};
 	}
 	const fetching: Record<string, FetchClaim> = {};

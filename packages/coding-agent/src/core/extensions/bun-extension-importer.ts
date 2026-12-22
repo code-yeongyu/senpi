@@ -208,8 +208,16 @@ export function createBunExtensionImporter(
 				}
 			}
 		}
-		for (const edit of edits.sort((a, b) => b.start - a.start)) {
-			contents = contents.slice(0, edit.start) + edit.text + contents.slice(edit.end);
+		if (edits.length > 0) {
+			// The lexer spans are disjoint and refer to the original source, not earlier replacements.
+			const parts: string[] = [];
+			let cursor = 0;
+			for (const edit of edits.sort((a, b) => a.start - b.start)) {
+				parts.push(contents.slice(cursor, edit.start), edit.text);
+				cursor = edit.end;
+			}
+			parts.push(contents.slice(cursor));
+			contents = parts.join("");
 		}
 		// A shebang is only a shebang on the first line, so it goes before any prologue.
 		contents = contents.replace(/^#![^\n]*\n/, "");

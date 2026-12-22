@@ -1,0 +1,115 @@
+import childProcess from "node:child_process";
+import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { bundledShellBlockedHint } from "@earendil-works/pi-agent-core/node";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as pin from "../../src/utils/bundled-shell-pin.generated.ts";
+import { createStartProbe, locateBundledWindowsShell, shellFailureLogFields } from "../../src/utils/bundled-shell.ts";
+import { getShellConfig } from "../../src/utils/shell.ts";
+
+const failure = (code: string) => ({ error: Object.assign(new Error(`spawn ${code}`), { code }) });
+
+describe("start probe (senpi#9395)", () => {
+	it.each(["EACCES", "UNKNOWN"])("counts a spawn error %s as a refusal", (code) => {
+		expect(createStartProbe(() => failure(code))("bash.exe")).toEqual({ ok: false, code });
+	});
+
+	it.each([
+		["a normal exit", {}],
+		["a slow first start", failure("ETIMEDOUT")],
+	])("does not count %s as a refusal", (_name, result) => {
+		expect(createStartProbe(() => result)("bash.exe")).toEqual({ ok: true });
+	});
+
+	it("starts each path once, hidden and with a deadline, and keeps its answer", () => {
+		const spawn = vi.fn((path: string) => (path === "a" ? failure("EACCES") : {}));
+		const probe = createStartProbe(spawn);
+		expect([probe("a"), probe("b"), probe("a"), probe("b")].map(({ ok }) => ok)).toEqual([false, true, false, true]);
+		const options = { timeout: 10_000, windowsHide: true, stdio: "ignore" };
+		expect(spawn.mock.calls).toEqual([
+			["a", ["-c", "exit 0"], options],
+			["b", ["-c", "exit 0"], options],
+		]);
+	});
+});
+
+describe("the production locator", () => {
+	const own = ["platform", "arch", "execPath"].map(
+		(key) => [key, Object.getOwnPropertyDescriptor(process, key)] as const,
+	);
+	let root: string | undefined;
+	afterEach(() => {
+		for (const [key, descriptor] of own) if (descriptor) Object.defineProperty(process, key, descriptor);
+		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
+		syncBuiltinESMExports();
+		if (root) rmSync(root, { recursive: true, force: true });
+	});
+
+	it("reports a shell directory the system does not let it read as missing instead of throwing", () => {
+		for (const [key, value] of Object.entries({ platform: "win32", arch: "x64" }))
+			Object.defineProperty(process, key, { configurable: true, value });
+		vi.spyOn(pin as { BUNDLED_SHELL_PIN: unknown }, "BUNDLED_SHELL_PIN", "get").mockReturnValue({
+			version: "1.0.0",
+			artifacts: {},
+		});
+		vi.spyOn(fs, "statSync").mockImplementation(() => {
+			throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+		});
+		syncBuiltinESMExports();
+		expect(locateBundledWindowsShell().kind).toBe("missing");
+	});
+
+	it("reports a start the system refuses to every caller with the hint, after one probe", () => {
+		root = mkdtempSync(join(tmpdir(), "bundled-shell-"));
+		const dir = join(root, "native", "shell", "win32-x64");
+		mkdirSync(join(dir, "tools"), { recursive: true });
+		const files = { "bash.exe": { size: 3 }, "sh.exe": { size: 2 }, "tools/timeout.exe": { size: 1 } };
+		// The generated pin stays null until the shell packages are published.
+		vi.spyOn(pin as { BUNDLED_SHELL_PIN: unknown }, "BUNDLED_SHELL_PIN", "get").mockReturnValue({
+			version: "1.0.0",
+			artifacts: { "win32-x64": { files } },
+		});
+		for (const [name, { size }] of Object.entries(files)) writeFileSync(join(dir, name), "x".repeat(size));
+		writeFileSync(join(dir, "manifest.json"), JSON.stringify({ target: "win32-x64", files }));
+		const windows = { platform: "win32", arch: "x64", execPath: join(root, "senpi.exe") };
+		for (const [key, value] of Object.entries(windows))
+			Object.defineProperty(process, key, { configurable: true, value });
+		vi.stubEnv("SENPI_GIT_BASH_PATH", undefined);
+		vi.stubEnv("SENPI_WINDOWS_SHELL", "bundled");
+		const spawnSync = vi.spyOn(childProcess, "spawnSync").mockImplementation(() => ({
+			...failure("EACCES"),
+			pid: 0,
+			status: null,
+			stdout: "",
+			stderr: "",
+			signal: null,
+			output: [],
+		}));
+		syncBuiltinESMExports();
+
+		const bash = join(dir, "bash.exe");
+		const messages = (["tool", "config"] as const).map((caller) => {
+			try {
+				return getShellConfig(undefined, { caller }).shell;
+			} catch (error) {
+				return error instanceof Error ? error.message : String(error);
+			}
+		});
+
+		expect(messages.map((message) => message.endsWith(bundledShellBlockedHint(bash)))).toEqual([true, true]);
+		expect(spawnSync.mock.calls.map(([file]) => file)).toEqual([bash]);
+	});
+});
+
+describe("shellFailureLogFields", () => {
+	it("keeps the way out apart from a cause that carries a long path", () => {
+		const hint = bundledShellBlockedHint(`C:\\${"d".repeat(200)}\\bash.exe`);
+		const { cause, action } = shellFailureLogFields(`No bash shell found.\n${hint}`);
+		expect(`${cause}; ${action}`).toBe(hint);
+		expect(action).toContain("shellPath");
+		expect(action?.length).toBeLessThan(200);
+	});
+});
