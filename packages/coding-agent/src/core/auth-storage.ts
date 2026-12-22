@@ -68,6 +68,7 @@ import { retireDuplicateAccountDirs } from "./extensions/builtin/anthropic-subsc
 import {
 	resolveReadOnlyCredential,
 	resolveStoredCredential,
+	resolveStoredKeyReference,
 	resolveStoredSlot,
 	validateReadOnlyAuthData,
 } from "./auth-credential-values.ts";
@@ -1014,8 +1015,9 @@ export class AuthStorage implements CredentialStore {
 		const runtimeKey = this.runtimeOverrides.get(provider);
 		if (runtimeKey) return { type: "api_key", key: runtimeKey };
 		const credential = this.get(provider);
-		if (credential?.type !== "api_key" || typeof credential.key === "string") return credential;
-		return resolveStoredCredential(credential, provider, this.authPath);
+		return credential?.type === "api_key"
+			? resolveStoredKeyReference(credential, provider, this.authPath)
+			: credential;
 	}
 
 	getProviderEnv(provider: string): Record<string, string> | undefined {

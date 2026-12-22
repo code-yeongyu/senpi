@@ -24,7 +24,6 @@ import {
 	type CredentialStore,
 	clampThinkingLevel,
 	createModels,
-	defaultProviderAuthContext,
 	type DeferredCancelOptions,
 	type DeferredFetchOptions,
 	type DeferredHandle,
@@ -92,7 +91,7 @@ import { retryOnceOnRejectedToken } from "./credential-pool/rejected-token-retry
 import type { RotationSources } from "./credential-pool/rotation-stream.ts";
 import { ModelConfig } from "./model-config.ts";
 import { FileModelsStore, InMemoryCodingAgentModelsStore } from "./models-store.ts";
-import { configuredApiKey, resolveConfiguredApiKey, type StoredProviderEnvReader } from "./provider-api-key-auth.ts";
+import { configuredApiKey, type StoredProviderEnvReader } from "./provider-api-key-auth.ts";
 import {
 	type AuthStatus,
 	type CompatibilityRequestConfig,
@@ -1057,21 +1056,14 @@ export class ModelRuntime implements Models {
 		readStored: () => Promise<Credential | undefined> = () => this.credentials.read(providerId),
 	): Promise<ConfigReferenceReason | undefined> {
 		if (this.credentials.hasRuntimeApiKey(providerId)) return undefined;
-		const target = { provider: providerId };
 		return apiKeyReferenceRefusal({
 			readStored,
 			configuredKey: () =>
 				configuredApiKey(this.config.getProvider(providerId), this.extensionProviders.get(providerId)),
-			usesPool: async () =>
-				this.couldRotateCredentials(target, undefined) &&
-				(await this.credentialRotationSources(target, undefined)) !== undefined,
-			resolveConfigured: (key, credential) =>
-				resolveConfiguredApiKey(
-					providerId,
-					key,
-					defaultProviderAuthContext(),
-					credential?.type === "api_key" ? credential.env : undefined,
-				),
+			usesPool: () =>
+				this.config.getProvider(providerId)?.credentials?.rotation !== false &&
+				!this.ownsAccountSelection(providerId) &&
+				this.declaresSlotPool(providerId, (name) => process.env[name]),
 		});
 	}
 
@@ -1223,10 +1215,7 @@ export class ModelRuntime implements Models {
 	 * costs a microtask hop, which would reorder an ordinary request's provider
 	 * call relative to the untouched `streamSimple` path.
 	 */
-	private couldRotateCredentials(
-		model: Pick<Model<Api>, "provider">,
-		options: CredentialRotationStreamOptions | undefined,
-	): boolean {
+	private couldRotateCredentials(model: Model<Api>, options: CredentialRotationStreamOptions | undefined): boolean {
 		if (options?.apiKey !== undefined) return false;
 		if (this.credentials.hasRuntimeApiKey(model.provider)) return false;
 		if (this.config.getProvider(model.provider)?.credentials?.rotation === false) return false;
@@ -1234,8 +1223,13 @@ export class ModelRuntime implements Models {
 		if (this.ownsAccountSelection(model.provider)) return false;
 		const env = (name: string) => options?.env?.[name] ?? process.env[name];
 		if (this.snapshot.storedProviders.has(model.provider)) return true;
-		const policySlots = this.config.getProvider(model.provider)?.credentials?.slots;
-		return discoverEnvSlots(model.provider, env).length + Object.keys(policySlots ?? {}).length > 1;
+		return this.declaresSlotPool(model.provider, env);
+	}
+
+	/** More than one environment or models.json slot, so requests rotate over those keys. */
+	private declaresSlotPool(providerId: string, env: (name: string) => string | undefined): boolean {
+		const policySlots = this.config.getProvider(providerId)?.credentials?.slots;
+		return discoverEnvSlots(providerId, env).length + Object.keys(policySlots ?? {}).length > 1;
 	}
 
 	private ownsAccountSelection(providerId: string): boolean {
@@ -1261,7 +1255,7 @@ export class ModelRuntime implements Models {
 	}
 
 	private async credentialRotationSources(
-		model: Pick<Model<Api>, "provider">,
+		model: Model<Api>,
 		options: CredentialRotationStreamOptions | undefined,
 	): Promise<RotationSources | undefined> {
 		const env = (name: string) => options?.env?.[name] ?? process.env[name];

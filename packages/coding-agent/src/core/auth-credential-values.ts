@@ -48,6 +48,19 @@ function resolveStoredReference(reference: ConfigReference, source: StoredRefere
 	return resolveConfigReference(reference, context, source.env && { ...process.env, ...source.env });
 }
 
+/** The credential with its key reference resolved. A string key stays as stored, so no key command runs. */
+export async function resolveStoredKeyReference(
+	credential: ApiKeyCredential,
+	providerId: string,
+	authPath: string | undefined,
+): Promise<ApiKeyCredential> {
+	const key: unknown = credential.key;
+	const field = `${providerId}.key`;
+	assertKeyShape(key, field);
+	if (!isConfigReference(key)) return credential;
+	return { ...credential, key: await resolveStoredReference(key, { field, authPath, env: credential.env }) };
+}
+
 export function validateReadOnlyAuthData(parsed: unknown): void {
 	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
 		throw new Error("Invalid auth.json: expected an object");
@@ -88,8 +101,7 @@ export async function resolveReadOnlyCredential(
 	if (!credential) return undefined;
 	const key: unknown = credential.type === "api_key" ? credential.key : undefined;
 	if (credential.type === "api_key" && isConfigReference(key)) {
-		const field = `${providerId}.key`;
-		return { ...credential, key: await resolveStoredReference(key, { field, authPath, env: credential.env }) };
+		return resolveStoredKeyReference(credential, providerId, authPath);
 	}
 	if (credential.type !== "api_key" || !credential.key || isCommandConfigValue(credential.key)) {
 		return structuredClone(credential);
@@ -106,10 +118,7 @@ export async function resolveStoredCredential(
 	assertCredentialReferences(providerId, credential);
 	if (credential.key === undefined) return credential;
 	const key: unknown = credential.key;
-	if (isConfigReference(key)) {
-		const field = `${providerId}.key`;
-		return { ...credential, key: await resolveStoredReference(key, { field, authPath, env: credential.env }) };
-	}
+	if (isConfigReference(key)) return resolveStoredKeyReference(credential, providerId, authPath);
 	return { ...credential, key: await resolveConfigValue(credential.key, credential.env) };
 }
 

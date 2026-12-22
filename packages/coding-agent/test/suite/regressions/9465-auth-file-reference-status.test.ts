@@ -1,7 +1,8 @@
 // senpi#9465: a key read through a config reference was reported as ready while the engine would refuse the
 // reference, so a client learned of the refusal only from the failed turn's error text.
 import { chmodSync, mkdirSync, rmSync } from "node:fs";
-import * as fs from "node:fs/promises";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseArgs } from "../../../src/cli/args.ts";
@@ -9,11 +10,6 @@ import { runAuthCheck } from "../../../src/cli/auth-check.ts";
 import { createRpcConnectionHandler } from "../../../src/modes/rpc/connection-handler.ts";
 import { makeHarness, makeSink } from "../rpc-connection-harness.ts";
 import { referenceRoot, SECRET } from "./3858-reference-support.ts";
-
-vi.mock("node:fs/promises", async (importOriginal) => {
-	const original = await importOriginal<typeof import("node:fs/promises")>();
-	return { ...original, open: vi.fn(original.open), lstat: vi.fn(original.lstat) };
-});
 
 const PROVIDER = "fixture";
 const KEY_FILE = "synthetic-key-file";
@@ -39,29 +35,25 @@ const REFUSALS: ReadonlyArray<{ reason: string; arrange: (files: Files, path: st
 		},
 		{ reason: "unsafe-permissions", arrange: (files) => files.file(KEY_FILE, SECRET, 0o666), supported: posix },
 		{
-			// Changing a file's owner needs root, so the owner the kernel reports is replaced instead.
+			// Giving a file to another user needs root, so the engine runs as another user instead.
 			reason: "unsafe-owner",
-			arrange: (files, path) => {
+			arrange: (files) => {
 				files.file(KEY_FILE);
-				const lstat = vi.mocked(fs.lstat).getMockImplementation();
-				vi.mocked(fs.lstat).mockImplementation(async (...args: Parameters<typeof fs.lstat>) => {
-					const stat = await Reflect.apply(lstat ?? fs.lstat, fs, args);
-					if (args[0] === path) Object.defineProperty(stat, "uid", { value: OTHER_USER });
-					return stat;
-				});
+				vi.spyOn(process, "getuid").mockReturnValue(OTHER_USER);
 			},
-			supported: posix,
+			supported: posix && process.getuid?.() !== 0,
 		},
 		{
 			// Another file takes the path between the checks and the open.
 			reason: "changed",
 			arrange: (files, path) => {
 				files.file(KEY_FILE);
-				const open = vi.mocked(fs.open).getMockImplementation();
-				vi.mocked(fs.open).mockImplementation(async (...args: Parameters<typeof fs.open>) => {
+				const open = fs.open;
+				vi.spyOn(fs, "open").mockImplementation(async (...args) => {
 					if (args[0] === path) await fs.rename(files.file("replacement"), path);
-					return Reflect.apply(open ?? fs.open, fs, args);
+					return open(...args);
 				});
+				syncBuiltinESMExports();
 			},
 			supported: posix,
 		},
@@ -79,8 +71,8 @@ describe("auth status of a key read through a config reference (senpi#9465)", ()
 	});
 	afterEach(async () => {
 		for (const close of closers.splice(0).reverse()) await close();
-		vi.mocked(fs.lstat).mockReset();
-		vi.mocked(fs.open).mockReset();
+		vi.restoreAllMocks();
+		syncBuiltinESMExports();
 		vi.unstubAllEnvs();
 		files.close();
 	});

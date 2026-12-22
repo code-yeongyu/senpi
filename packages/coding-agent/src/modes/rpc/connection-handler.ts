@@ -45,7 +45,7 @@ import type { AgentAbortSource } from "../../core/agent-abort-provenance.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import type { KeptPersonInput } from "../../core/stop-kept-person-input.ts";
 import type { AgentSessionRuntime } from "../../core/agent-session-runtime.ts";
-import { buildLoginProviderInfos, inspectAuthMethod } from "../../core/auth-providers.ts";
+import { authMethodStatus, buildLoginProviderInfos } from "../../core/auth-providers.ts";
 import { ContinueFromLeafError } from "../../core/continue-from-leaf.ts";
 import { listCredentialAccounts, orderCredentialAccounts } from "../../core/credential-account-order.ts";
 import { CredentialAccountNotFoundError, resetCredentialAccount } from "../../core/credential-account-reset.ts";
@@ -2606,11 +2606,14 @@ export function createRpcConnectionHandler(
 				const rows = [...oauthInfos, ...apiKeyInfos].map(async (info): Promise<RpcAuthProvider> => {
 					const origin = modelRegistry.getProviderOrigin(info.id);
 					const loginId = modelRegistry.authStorage.get(info.id)?.loginId;
+					const status = authMethodStatus(modelRegistry, info);
+					const configReferenceReason =
+						info.authType === "api_key" ? await modelRegistry.apiKeyReferenceRefusal(info.id) : undefined;
 					return {
 						id: info.id,
 						name: info.name,
 						authType: info.authType,
-						status: await inspectAuthMethod(modelRegistry, info),
+						status: configReferenceReason === undefined ? status : { ...status, configReferenceReason },
 						...storedKeyHint(modelRegistry, info),
 						...(origin === undefined ? {} : { origin }),
 						...(loginId === undefined ? {} : { loginId }),
