@@ -7,6 +7,7 @@ import { TerminalManager } from "../../../src/core/extensions/builtin/terminal/m
 import type { TerminalToolContext } from "../../../src/core/extensions/builtin/terminal/tools/context.ts";
 import { createKillBashTool } from "../../../src/core/extensions/builtin/terminal/tools/kill-bash.ts";
 import { spawnCommandSession } from "../../../src/core/extensions/builtin/terminal/tools/spawn.ts";
+import { DEFAULT_SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS } from "../../../src/core/settings-manager.ts";
 
 // senpi#9454: on the Windows pipe fallback a stop finds the programs of a session through PowerShell and ends them
 // through taskkill. When that failed, kill_bash still answered a bare "Killed bash_1.".
@@ -17,8 +18,7 @@ type Outcome = "works" | "fails" | "cut off" | "exits 1" | "held";
 
 /** Above Linux pid_max, so no pid here can name a real process. */
 const FIRST_SHELL_PID = 2 ** 22 + 100;
-/** The identity's limit plus the listing's. */
-const STOP_GRACE_MS = 15_000;
+const STOP_GRACE_MS = 8_500;
 const FORCED_GRACE_MS = 1_000;
 
 class FakeShell extends EventEmitter {
@@ -192,7 +192,7 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		[
 			"reading the shell's identity reached its limit",
 			() => void (host.outcomes.identity = "cut off"),
-			"reading the shell's start time failed: powershell.exe was stopped at its 12000 ms limit",
+			"reading the shell's start time failed: powershell.exe was stopped at its 8000 ms limit",
 		],
 		[
 			"the process listing reached its limit",
@@ -251,16 +251,16 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		expect(await killed).toBe(`Killed ${id}.`);
 	});
 
-	// senpi#9474: the first PowerShell start on a Windows arm64 machine took up to 5.2 s, and a listing on a busy one over
+	// senpi#9474: the first PowerShell start on a Windows arm64 machine took up to 5.5 s, and a listing on a busy one over
 	// 1 s. Both were cut off, and the program kept running.
 	it("ends the programs when PowerShell starts slowly", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-		host.delaysMs.identity = 8_000;
-		host.delaysMs.listing = 2_000;
+		host.delaysMs.identity = 6_500;
+		host.delaysMs.listing = 1_500;
 		const id = await openSession("npm run dev");
 		const killed = kill({ bash_id: id });
 
-		await vi.advanceTimersByTimeAsync(10_000);
+		await vi.advanceTimersByTimeAsync(8_000);
 
 		expect(await killed).toBe(`Killed ${id}.`);
 		expect(host.endedPids).toEqual([String(host.shell().pid + 1000)]);
@@ -282,6 +282,8 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		expect(host.shell().running).toBe(false);
 		await vi.advanceTimersByTimeAsync(FORCED_GRACE_MS);
 		expect(answered).toBe(true);
+		// A session that closes stops waiting then, and a stopping host exits: the shell must be ended before.
+		expect(STOP_GRACE_MS + FORCED_GRACE_MS).toBeLessThan(DEFAULT_SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS);
 
 		const reason = "reading the shell's start time did not finish within the stop's 1000 ms wait";
 		expectDoubt(await killed, host.shell(), "npm run dev", reason);

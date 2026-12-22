@@ -14,11 +14,15 @@ const CREATED =
 const PROCESS_ROWS = `([wmisearcher]'SELECT ProcessId, ParentProcessId, CreationDate, Name FROM Win32_Process').Get() |
 Where-Object { $_['ProcessId'] -ne $PID } | ForEach-Object { ${CREATED}
 '{0} {1} {2} {3}' -f $_['ProcessId'], $_['ParentProcessId'], $c, $_['Name'] }`;
-// The first PowerShell start on a machine took up to 5.2 s on Windows arm64, and a listing on a busy one over 1 s; the
-// queries themselves need 0.1 s (senpi#9474). A stop waits for both, so its programs do not outlive a slow start.
-const IDENTITY_LIMIT_MS = 12_000;
+// The first PowerShell start on a machine took up to 5.5 s on Windows arm64, and a listing on a busy one over 1 s; the
+// queries themselves need 0.1 s (senpi#9474).
+const IDENTITY_LIMIT_MS = 8_000;
 const IDENTIFIED_LISTING_LIMIT_MS = 3_000;
-export const WINDOWS_TREE_LOOKUP_LIMIT_MS = IDENTITY_LIMIT_MS + IDENTIFIED_LISTING_LIMIT_MS;
+/**
+ * How long a stop waits for both before it ends the shell by force. With the 1 s after that it stays below the 10 s a
+ * closing session and a stopping Windows host allow; past those the host exits and even the shell would keep running.
+ */
+export const WINDOWS_STOP_LOOKUP_MS = 8_500;
 /** Without a recorded identity the caller forwards a signal and must not hold it back. */
 const LISTING_LIMIT_MS = 1_000;
 const SYNC_LISTING_LIMIT_MS = 5_000;
