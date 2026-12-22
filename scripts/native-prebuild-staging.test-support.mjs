@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadTargets } from "./native-prebuild-key.mjs";
 import { parseNpmPackJson } from "./npm-pack-json.mjs";
+import { readShellPin, shellDependencies } from "./shell-pin.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const producerWorkflow = readFileSync(join(repoRoot, ".github/workflows/native-prebuilds.yml"), "utf8");
@@ -123,7 +124,7 @@ export function writePtyPackageFixture(packageDir) {
 // publish time), so npm decides what ships exactly as it does for the release tarball.
 export function writeCodingAgentPackageFixture(packageDir) {
 	const { files } = JSON.parse(readFileSync(join(repoRoot, "packages/coding-agent/package.json"), "utf8"));
-	const manifest = { name: "@code-yeongyu/senpi", version: "0.0.0", files: [...files, "vendor"] };
+	const manifest = { name: "@code-yeongyu/senpi", version: "0.0.0", files: [...files, "vendor"], optionalDependencies: shellDependencies(readShellPin().published) };
 	const shipped = ["dist/bundle/cli.js", "vendor/pi-client/index.js", "vendor/pi-client/index.d.ts", "vendor/pi-protocol/index.js", "vendor/pi-protocol/index.d.ts"];
 	shipped.push("vendor/senpi-machine-ops/index.js", "vendor/senpi-machine-ops/index.d.ts", "vendor/senpi-machine-ops/process/in-process-holder.js");
 	for (const path of shipped) {
