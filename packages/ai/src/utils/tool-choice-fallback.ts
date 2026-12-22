@@ -216,13 +216,9 @@ export function hasForcedToolChoiceStreamError(message: Pick<AssistantMessage, "
 export async function* observeStreamErrors<T>(
 	source: AsyncIterable<T>,
 	onError: (error: unknown) => void,
-	isErrorEvent?: (event: T) => boolean,
 ): AsyncGenerator<T> {
 	try {
-		for await (const event of source) {
-			if (isErrorEvent?.(event)) onError(event);
-			yield event;
-		}
+		yield* source;
 	} catch (error) {
 		onError(error);
 		throw error;

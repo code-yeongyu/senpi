@@ -559,25 +559,45 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			// A WebSocket attempt that fell through after its refusal already pushed `start`.
 			if (!refusedAllowedToolsOverWebSocket) stream.push({ type: "start", partial: output });
 
-			await processResponsesStream(
-				observeStreamErrors(
-					openaiStream,
-					() => {
+			let streamEventCallbackThrew = false;
+			const onProviderStreamEvent = options?.onProviderStreamEvent
+				? async (event: unknown, eventModel: Model<Api>) => {
+						try {
+							await options.onProviderStreamEvent?.(event, eventModel);
+						} catch (callbackError) {
+							streamEventCallbackThrew = true;
+							throw callbackError;
+						}
+					}
+				: undefined;
+			try {
+				await processResponsesStream(
+					observeStreamErrors(openaiStream, () => {
 						providerStreamError = true;
+					}),
+					output,
+					stream,
+					model,
+					{
+						siwc: compat.siwc,
+						onProviderStreamEvent,
+						serviceTier: options?.serviceTier,
+						grammarToolInputProperties,
+						applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
 					},
-					(event) => event.type === "error" || event.type === "response.failed",
-				),
-				output,
-				stream,
-				model,
-				{
-					siwc: compat.siwc,
-					onProviderStreamEvent: options?.onProviderStreamEvent,
-					serviceTier: options?.serviceTier,
-					grammarToolInputProperties,
-					applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
-				},
-			);
+				);
+			} catch (streamError) {
+				if (
+					!streamEventCallbackThrew &&
+					!(
+						streamError instanceof Error &&
+						streamError.message === "OpenAI Responses stream ended before a terminal response event"
+					)
+				) {
+					providerStreamError = true;
+				}
+				throw streamError;
+			}
 
 			if (options?.signal?.aborted) {
 				throw new Error("Request was aborted");
