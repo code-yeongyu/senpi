@@ -46,27 +46,58 @@ export function terminateChildTree(
  * pipe open — so 'close' never fires and waitExit() hangs teardown. Enumerate asynchronously and
  * select by creation time: a recycled parent PID alone does not establish descent.
  */
-/** The root's creation time, kept only when the handle was still open when it was read (so the PID was not reused). */
+/**
+ * The root's creation time, kept only when the handle was still open when it was read (so the PID was not reused);
+ * otherwise a rejection with the reason, which only a stop reads.
+ */
 export function recordWindowsRootIdentity(
 	child: Pick<ChildProcess, "exitCode" | "signalCode">,
 	pid: number,
-): Promise<bigint | undefined> {
-	return windowsProcessCreatedAtAsync(pid).then(
-		(createdAt) => (child.exitCode === null && child.signalCode === null ? createdAt : undefined),
-		() => undefined,
-	);
+): Promise<bigint> {
+	const identity = windowsProcessCreatedAtAsync(pid).then((createdAt) => {
+		if (child.exitCode === null && child.signalCode === null) return createdAt;
+		throw new Error("the shell ended before its start time was read");
+	});
+	identity.catch(() => {});
+	return identity;
 }
 
-/**
- * Resolves true when the listing was read and every descendant it proved was handed to taskkill (or there was none),
- * and false when any step of that failed: programs may still be running then (senpi#9454).
- */
-export async function terminateWindowsTree(
+export interface WindowsTreeStop {
+	/** What the stop is doing now, for a caller that stops waiting. */
+	readonly step: string;
+	/**
+	 * Undefined when the listing was read and every descendant it proved was handed to taskkill (or there was none);
+	 * otherwise the step that failed and why: programs may still be running then (senpi#9454, senpi#9474).
+	 */
+	readonly failure: Promise<string | undefined>;
+}
+
+export function terminateWindowsTree(
 	child: Pick<ChildProcess, "exitCode" | "signalCode" | "kill">,
 	pid: number,
 	signal: NodeJS.Signals,
-	rootIdentity: Promise<bigint | undefined>,
-): Promise<boolean> {
+	rootIdentity: Promise<bigint>,
+): WindowsTreeStop {
+	const progress = { step: "reading the shell's start time" };
+	const failure = endWindowsTree(child, pid, signal, rootIdentity, progress).then(
+		() => undefined,
+		(error: unknown) => `${progress.step} failed: ${error instanceof Error ? error.message : String(error)}`,
+	);
+	return {
+		get step() {
+			return progress.step;
+		},
+		failure,
+	};
+}
+
+async function endWindowsTree(
+	child: Pick<ChildProcess, "exitCode" | "signalCode" | "kill">,
+	pid: number,
+	signal: NodeJS.Signals,
+	rootIdentity: Promise<bigint>,
+	progress: { step: string },
+): Promise<void> {
 	const direct = () => {
 		if (child.exitCode === null && child.signalCode === null) child.kill(signal);
 	};
@@ -78,17 +109,14 @@ export async function terminateWindowsTree(
 		// Descendants only when the root's identity was recorded; the root itself only through the owned handle,
 		// because its PID can be reused once that handle closes.
 		const createdAt = await rootIdentity;
-		if (createdAt === undefined) return false;
+		progress.step = "listing the running programs";
 		const args = await windowsTreeKillArgsAsync(pid, undefined, undefined, createdAt);
-		if (args === undefined) return false;
-		if (args.length === 0) return true;
+		if (args.length === 0) return;
+		progress.step = "starting taskkill.exe";
 		const taskkill = spawn(windowsSystemTool("taskkill.exe"), args, { stdio: "ignore", windowsHide: true });
-		return new Promise((resolve) => {
-			taskkill.once("spawn", () => resolve(true)).once("error", () => resolve(false));
+		return new Promise((resolve, reject) => {
+			taskkill.once("spawn", resolve).once("error", reject);
 		});
-	} catch {
-		// spawn() itself threw: taskkill did not start.
-		return false;
 	} finally {
 		direct();
 	}

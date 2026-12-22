@@ -16,6 +16,7 @@ function usage(ctx: ExtensionCommandContext): void {
 }
 
 async function showAccounts(ctx: ExtensionCommandContext, provider: string): Promise<void> {
+	await ctx.modelRegistry.authStorage.readWhileBusy();
 	const accounts = await getCredentialAccounts(ctx.modelRegistry.authStorage, provider);
 	const lines = [`Credential accounts for ${provider}:`];
 	if (accounts.length === 0) lines.push("  (none)");

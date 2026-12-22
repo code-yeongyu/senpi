@@ -232,7 +232,7 @@ Context cuts, skipped files, and compacted or omitted skills share the "Context 
 | `compaction.reserveTokens` | number | `16384` | Tokens reserved for LLM response |
 | `compaction.keepRecentTokens` | number | `20000` | Recent tokens to keep (not summarized) |
 | `compaction.reserveScalingEnabled` | boolean | `true` | Raise the reserve on large windows to the larger of `reserveTokens` and 4% of the context window (at most 49152). `false` uses `reserveTokens` as written |
-| `compaction.model` | string | - | `"provider/modelId"` that writes the summary instead of the session model. An unknown, malformed, spent or credential-less value falls back to the session model |
+| `compaction.model` | string | - | `"provider/modelId"` that writes the summary instead of the session model. An unknown, malformed, spent or credential-less value falls back to the session model. A session opened with its own fallback chain also ignores a model outside that chain |
 | `compaction.speculativeEnabled` | boolean | `true` | Write the summary in the background shortly before the threshold, so compaction does not stop the turn to write it |
 | `compaction.speculativeLeadTokens` | number | 12.5% of the threshold | How many tokens before the threshold the background summary starts. Always held between 8192 and 32768 |
 | `compaction.speculativeCooldownMs` | number | `30000` | Minimum time after a background summary finishes before an idle session rebuilds one that no longer fits |

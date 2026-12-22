@@ -1,3 +1,41 @@
+## 2026-12-22 - The host supervisor starts the real worker directly (senpi#9422, PR #9472)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-child-runtime.ts` (new): decides, with the rules `cli.js` uses, which runtime the host child runs on and whether it must be told not to relaunch itself.
+- `packages/coding-agent/src/modes/rpc/host-lifecycle-launch.ts`, `host-lifecycle.ts`: the supervisor starts the child with that decision.
+- `packages/coding-agent/src/modes/rpc/host-daemon-env.ts`: a newly ensured host does not inherit the marker.
+
+### Why
+
+- From plain Node with Bun installed, or with runtime flags, `cli.js` started a second copy of itself. `host-child.pid` named the waiting copy, so a stuck worker survived a stop.
+
+### Why an extension could not handle it
+
+- The host starts its child before any extension is loaded.
+
+### Expected merge conflict zones
+
+- LOW: `spawnHostChild` and `hostChildEnvironment` in `host-lifecycle-launch.ts`.
+
+## 2026-12-22 - `open_session` uses the guard's new lookup (senpi#9424, PR #9428)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/open-session-folder.ts`: bounds the guard's probe by the call's deadline and closes it; without an answer it takes the registry's own walk, as before after a timeout.
+
+### Why
+
+- The guard's probe no longer has a deadline of its own and may hold a helper process.
+
+### Why an extension could not handle it
+
+- The RPC host decides a session's folder before extensions run.
+
+### Expected merge conflict zones
+
+- LOW: fork-only file.
+
 ## 2026-12-21 - Decouple session-router-errors.ts from session-registry.ts (senpi#9368)
 
 ### What changed
