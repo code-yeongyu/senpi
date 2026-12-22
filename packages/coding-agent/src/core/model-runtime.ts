@@ -70,7 +70,6 @@ import {
 import { isLinkedSignInStore } from "./linked-sign-in.ts";
 import { isSignedOutRegistration, type PooledCredential } from "@earendil-works/pi-ai/auth/pool/slots";
 import * as builtinProviderCatalog from "@earendil-works/pi-ai/providers/all";
-import type { ConfigReferenceReason } from "@earendil-works/pi-ai/utils/config-reference";
 import { setOAuthPageBrand } from "@earendil-works/pi-ai/utils/oauth-page";
 import {
 	assertChatModel,
@@ -81,7 +80,7 @@ import {
 } from "@earendil-works/pi-ai/utils/model-operations";
 import { APP_NAME, BRAND, getAgentDir } from "../config.ts";
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
-import { apiKeyReferenceRefusal } from "./api-key-reference-refusal.ts";
+import { apiKeyReferenceRefusal, type KeyReferenceProblem, type ReadStoredForStatus } from "./api-key-reference-refusal.ts";
 import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
 import { envValue } from "./brand.ts";
 import { signOutClaudeCliSlotsForLogout } from "./credential-accounts-logout.lazy.ts";
@@ -1053,8 +1052,8 @@ export class ModelRuntime implements Models {
 	 */
 	async apiKeyReferenceRefusal(
 		providerId: string,
-		readStored: () => Promise<Credential | undefined> = () => this.credentials.read(providerId),
-	): Promise<ConfigReferenceReason | undefined> {
+		readStored: ReadStoredForStatus = (readFile) => this.credentials.readForStatus(providerId, readFile),
+	): Promise<KeyReferenceProblem | undefined> {
 		if (this.credentials.hasRuntimeApiKey(providerId)) return undefined;
 		return apiKeyReferenceRefusal({
 			readStored,

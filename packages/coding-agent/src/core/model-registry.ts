@@ -21,8 +21,8 @@ import type {
 	Provider,
 	ProviderHeaders,
 } from "@earendil-works/pi-ai";
-import type { ConfigReferenceReason } from "@earendil-works/pi-ai/utils/config-reference";
 import { getAgentDir } from "../config.ts";
+import type { KeyReferenceProblem } from "./api-key-reference-refusal.ts";
 import { AuthStorage } from "./auth-storage.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { ModelRuntime as DefaultModelRuntime } from "./model-runtime.ts";
@@ -218,8 +218,10 @@ export class ModelRegistry {
 	}
 
 	/** `ModelRuntime.apiKeyReferenceRefusal`, answered from the credentials already loaded. */
-	apiKeyReferenceRefusal(provider: string): Promise<ConfigReferenceReason | undefined> {
-		return this.runtime.apiKeyReferenceRefusal(provider, () => this.authStorage.getWithResolvedReference(provider));
+	apiKeyReferenceRefusal(provider: string): Promise<KeyReferenceProblem | undefined> {
+		return this.runtime.apiKeyReferenceRefusal(provider, (readFile) =>
+			this.authStorage.readForStatus(provider, readFile),
+		);
 	}
 
 	getProvider(provider: string): Provider | undefined {

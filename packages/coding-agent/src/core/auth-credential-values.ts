@@ -6,8 +6,9 @@ import {
 	ConfigReferenceError,
 	isConfigReference,
 } from "@earendil-works/pi-ai/utils/config-reference";
+import type { ConfigReferenceFileReader } from "./config-reference-file.ts";
 import { resolveConfigReference } from "./config-reference-resolver.ts";
-import { isCommandConfigValue, resolveConfigValue } from "./resolve-config-value.ts";
+import { isCommandConfigValue, isConfigValueConfigured, resolveConfigValue } from "./resolve-config-value.ts";
 
 export interface StoredSlotRead {
 	readonly providerId: string;
@@ -40,25 +41,45 @@ function assertCredentialReferences(providerId: string, credential: object): voi
 }
 
 /** auth.json is trusted user configuration, so a reference resolves against the file that declares it. */
-function resolveStoredReference(reference: ConfigReference, source: StoredReference): Promise<string> {
+function resolveStoredReference(
+	reference: ConfigReference,
+	source: StoredReference,
+	readFile?: ConfigReferenceFileReader,
+): Promise<string> {
 	const context =
 		source.authPath === undefined
 			? undefined
 			: { origin: source.authPath, baseDir: dirname(source.authPath), authority: "trusted", field: source.field };
-	return resolveConfigReference(reference, context, source.env && { ...process.env, ...source.env });
+	return resolveConfigReference(reference, context, source.env && { ...process.env, ...source.env }, readFile);
 }
 
 /** The credential with its key reference resolved. A string key stays as stored, so no key command runs. */
-export async function resolveStoredKeyReference(
+async function resolveStoredKeyReference(
 	credential: ApiKeyCredential,
 	providerId: string,
 	authPath: string | undefined,
+	readFile?: ConfigReferenceFileReader,
 ): Promise<ApiKeyCredential> {
 	const key: unknown = credential.key;
 	const field = `${providerId}.key`;
 	assertKeyShape(key, field);
 	if (!isConfigReference(key)) return credential;
-	return { ...credential, key: await resolveStoredReference(key, { field, authPath, env: credential.env }) };
+	return { ...credential, key: await resolveStoredReference(key, { field, authPath, env: credential.env }, readFile) };
+}
+
+/** A stored credential for a status answer: `readFile` reads its key reference, and no key command runs. */
+export async function inspectStoredCredential(
+	credential: Credential | undefined,
+	providerId: string,
+	authPath: string | undefined,
+	readFile: ConfigReferenceFileReader,
+): Promise<Credential | undefined> {
+	if (credential?.type !== "api_key") return credential;
+	// A request reads a key whose variable is not set as no key at all.
+	if (typeof credential.key === "string" && !isConfigValueConfigured(credential.key, credential.env)) {
+		return { ...credential, key: undefined };
+	}
+	return resolveStoredKeyReference(credential, providerId, authPath, readFile);
 }
 
 export function validateReadOnlyAuthData(parsed: unknown): void {

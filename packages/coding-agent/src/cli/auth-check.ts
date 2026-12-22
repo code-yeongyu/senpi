@@ -1,5 +1,5 @@
 import type { CredentialStore } from "@earendil-works/pi-ai";
-import type { ConfigReferenceReason } from "@earendil-works/pi-ai/utils/config-reference";
+import type { KeyReferenceProblem } from "../core/api-key-reference-refusal.ts";
 import { AuthStorage, ReadOnlyAuthStorage } from "../core/auth-storage.ts";
 import { type CredentialAccountSummary, summarizeCredentialAccounts } from "../core/credential-accounts.ts";
 import { resolveCliModel } from "../core/model-resolver.ts";
@@ -20,8 +20,8 @@ export interface AuthCheckResult {
 	provider: string;
 	reason?: AuthCheckReason;
 	authType?: "api_key" | "oauth";
-	/** With `invalid_state`: why the engine refuses the config reference that holds the API key (senpi#9465). */
-	configReferenceReason?: ConfigReferenceReason;
+	/** With `invalid_state`: why the config reference that holds the API key is not usable (senpi#9465). */
+	configReferenceReason?: KeyReferenceProblem;
 }
 
 export async function checkProviderAuth(
