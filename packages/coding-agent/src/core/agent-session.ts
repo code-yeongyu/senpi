@@ -2642,7 +2642,9 @@ export class AgentSession {
 	 * SDK-owned lane (anthropic-subscription) compact on a cheaper/different model.
 	 * Unset, malformed, unknown, spent, or credential-less overrides keep a usable session model;
 	 * a set override that cannot serve logs why the session model was used.
-	 * A spent account instead uses the held target or another authenticated model.
+	 * A spent account instead uses the held target or another authenticated model. A session with its
+	 * own retry-fallback profile (senpi#4673) compacts only on its session model or a designated chain
+	 * rung and fails typed when none can serve (senpi#6175).
 	 */
 	private _resolveCompactionModel(sessionModel: Model<any>): Model<any> {
 		const override = this._getCompactionSettings().model;
@@ -2652,6 +2654,13 @@ export class AgentSession {
 				? this._modelRuntime.getModel(override.slice(0, slash), override.slice(slash + 1))
 				: undefined;
 		const usable = (model: Model<any>): boolean => !this._retryFallback.isSpent(model);
+		const designatedPolicy = this.settingsManager.getRetryFallbackSettings().sessionPolicy;
+		const inDesignatedChain = (model: Model<Api>): boolean =>
+			!designatedPolicy ||
+			(model.provider === sessionModel.provider && model.id === sessionModel.id) ||
+			this._retryFallback
+				.compactionFallbackCandidates(sessionModel, this.thinkingLevel, Number.MAX_SAFE_INTEGER)
+				.some((candidate) => candidate.provider === model.provider && candidate.id === model.id);
 		// Preserve the explicit override and original-model geometry on healthy sessions.
 		// A held downswitch uses its target only when the original account cannot serve.
 		if (usable(sessionModel)) {
@@ -2662,13 +2671,15 @@ export class AgentSession {
 					: "malformed"
 				: !usable(configured)
 					? "provider_spent"
-					: this._modelRuntime.hasFreshAvailabilitySnapshot() &&
-							!this._modelRuntime.hasConfiguredAuth(configured.provider)
-						? // Only a published availability pass can say "no credentials": before it (or
-							// after a busy store read) the answer is unknown, the override is kept, and
-							// request-time auth decides.
-							"no_credentials"
-						: undefined;
+					: !inDesignatedChain(configured)
+						? "outside_designated_chain"
+						: this._modelRuntime.hasFreshAvailabilitySnapshot() &&
+								!this._modelRuntime.hasConfiguredAuth(configured.provider)
+							? // Only a published availability pass can say "no credentials": before it (or
+								// after a busy store read) the answer is unknown, the override is kept, and
+								// request-time auth decides.
+								"no_credentials"
+							: undefined;
 			if (configured && fallbackReason === undefined) {
 				this._compactionModelFallbackNotice = undefined;
 				return configured;
@@ -2678,18 +2689,22 @@ export class AgentSession {
 		}
 		const pending = this._pendingModelSwitch?.model;
 		if (pending && usable(pending)) return pending;
-		if (configured && usable(configured)) return configured;
+		if (configured && usable(configured) && inDesignatedChain(configured)) return configured;
 		const requiredContextWindow =
 			estimateMessagesTokens(filterContextExcludedMessages(this._runtimeMessages())) +
 			this._getCompactionSettings().reserveTokens;
-		const available = this._modelRuntime
-			.getModels()
-			.find(
-				(model) =>
-					usable(model) &&
-					model.contextWindow >= requiredContextWindow &&
-					this._modelRuntime.hasConfiguredAuth(model.provider),
-			);
+		const available = designatedPolicy
+			? this._retryFallback
+					.compactionFallbackCandidates(sessionModel, this.thinkingLevel, Number.MAX_SAFE_INTEGER)
+					.find((model) => model.contextWindow >= requiredContextWindow)
+			: this._modelRuntime
+					.getModels()
+					.find(
+						(model) =>
+							usable(model) &&
+							model.contextWindow >= requiredContextWindow &&
+							this._modelRuntime.hasConfiguredAuth(model.provider),
+					);
 		if (available) return available;
 		throw new AccountUsageLimitError(
 			sessionModel.provider,
@@ -2701,7 +2716,7 @@ export class AgentSession {
 
 	private _logCompactionModelFallback(
 		override: string,
-		reason: "malformed" | "unknown_model" | "provider_spent" | "no_credentials",
+		reason: "malformed" | "unknown_model" | "provider_spent" | "no_credentials" | "outside_designated_chain",
 		sessionModel: Model<any>,
 	): void {
 		const notice = `${override}\u0000${reason}`;
