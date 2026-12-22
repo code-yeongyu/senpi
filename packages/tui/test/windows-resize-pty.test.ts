@@ -1,0 +1,94 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const fixturePath = fileURLToPath(new URL("./fixtures/windows-resize-pty.ts", import.meta.url));
+
+const PTY_RESIZE_DRIVER = [
+	"import fcntl, json, os, pty, select, signal, struct, subprocess, sys, termios, time",
+	"runtime, fixture, resizes_json = sys.argv[1], sys.argv[2], sys.argv[3]",
+	"resizes = json.loads(resizes_json)",
+	"master, slave = pty.openpty()",
+	"init_cols, init_rows = resizes[0]",
+	"fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', init_rows, init_cols, 0, 0))",
+	"env = {k: v for k, v in os.environ.items() if k not in ('TMUX', 'TMUX_PANE', 'STY', 'ZELLIJ', 'HERDR_PANE_ID', 'HC_TERMINAL_ID', 'HERDR_ENV', 'TERM_PROGRAM')}",
+	"env.update({'TERM': 'xterm-256color', 'PI_TUI_KEYBOARD_PROTOCOL': '0', 'WT_SESSION': 'wt-resize-test'})",
+	"cmd = ['bun', fixture, '30'] if runtime == 'bun' else [sys.argv[4], '--import', 'tsx', fixture, '30']",
+	"def preexec():",
+	"    os.setsid()",
+	"    fcntl.ioctl(0, termios.TIOCSCTTY, 0)",
+	"proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=subprocess.PIPE, close_fds=True, preexec_fn=preexec, env=env)",
+	"os.close(slave)",
+	"def read_until(marker, timeout=8.0):",
+	"    buf = bytearray()",
+	"    deadline = time.monotonic() + timeout",
+	"    while marker not in buf and time.monotonic() < deadline:",
+	"        r, _, _ = select.select([master], [], [], max(0.05, deadline - time.monotonic()))",
+	"        if not r: continue",
+	"        chunk = os.read(master, 65536)",
+	"        if not chunk: break",
+	"        buf.extend(chunk)",
+	"    return bytes(buf)",
+	"initial = read_until(b'\\x1b[?2026l')",
+	"frames = []",
+	"for cols, rows in resizes[1:]:",
+	"    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))",
+	"    os.killpg(os.getpgid(proc.pid), signal.SIGWINCH)",
+	"    frames.append(read_until(b'\\x1b[?2026l').decode('utf-8', 'replace'))",
+	"proc.send_signal(signal.SIGUSR1)",
+	"rc = proc.wait(timeout=8)",
+	"os.close(master)",
+	"sys.stdout.write(json.dumps({'rc': rc, 'initial': initial.decode('utf-8', 'replace'), 'frames': frames}))",
+].join("\n");
+
+function runWinResizePty(runtime: "node" | "bun", resizes: Array<[number, number]>) {
+	const result = spawnSync(
+		"python3",
+		["-c", PTY_RESIZE_DRIVER, runtime, fixturePath, JSON.stringify(resizes), process.execPath],
+		{ encoding: "utf8", timeout: 20_000 },
+	);
+	assert.equal(result.status, 0, `driver failed: ${result.stderr}`);
+	return JSON.parse(result.stdout) as { rc: number; initial: string; frames: string[] };
+}
+
+function hasBinary(name: string): boolean {
+	return spawnSync(name, ["--version"], { encoding: "utf8", timeout: 5_000 }).status === 0;
+}
+
+describe("senpi#3405 Windows non-mux real PTY resize", () => {
+	if (process.platform !== "win32" && hasBinary("python3")) {
+		const runtimes: Array<"node" | "bun"> = hasBinary("bun") ? ["node", "bun"] : ["node"];
+		for (const runtime of runtimes) {
+			it(`repaints only the viewport on real width and height SIGWINCH resizes (${runtime})`, () => {
+				const run = runWinResizePty(runtime, [
+					[40, 8],
+					[55, 8],
+					[55, 6],
+					[40, 6],
+				]);
+				assert.equal(run.rc, 0);
+				for (const [index, frame] of run.frames.entries()) {
+					assert.ok(frame.includes("\x1b[?2026h"), `frame ${index}: missing sync begin`);
+					assert.ok(frame.includes("\x1b[?2026l"), `frame ${index}: missing sync end`);
+					assert.equal(
+						frame.includes("\x1b[2J"),
+						false,
+						`frame ${index}: must not clear screen on Windows resize`,
+					);
+					assert.equal(
+						frame.includes("\x1b[3J"),
+						false,
+						`frame ${index}: must not clear scrollback on Windows resize`,
+					);
+					assert.equal(
+						frame.includes("transcript line 0"),
+						false,
+						`frame ${index}: must not re-emit offscreen transcript line 0 into scrollback`,
+					);
+					assert.ok(frame.includes("transcript line 29"), `frame ${index}: visible tail row must be repainted`);
+				}
+			});
+		}
+	}
+});
