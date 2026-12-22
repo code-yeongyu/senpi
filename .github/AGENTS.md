@@ -7,13 +7,15 @@ prescriptive rules here are load-bearing for agents running in Actions.
 ## STRUCTURE
 
 ```text
-workflows/     24 workflows, grouped by purpose:
+workflows/     28 workflows, grouped by purpose:
                ci.yml + ci-pr.yml + ci-checkpoint.yml (required CI and pull-request wrapper),
                build-binaries.yml + native-prebuilds.yml + pty-prebuild-refresh.yml +
                session-worker-compile.yml + read-summary-binary-parity.yml (native/runtime),
                publish-npm.yml + npm-dist-tag.yml + publish-model-catalog.yml +
                model-catalog-refresh.yml + opengateway-catalog-refresh.yml +
                registry-packages-published.yml + releasability.yml (release/catalog),
+               shell-prebuild.yml + shell-conformance.yml + shell-notices.yml +
+               shell-pin-verify.yml (bundled Windows shell),
                changelog-gate.yml + verify-package-managers.yml + npm-audit.yml (gates),
                review-evidence.yml + perf-trend.yml (review/measurement),
                issue-analysis.yml + issue-triage-labels.yml + remove-inprogress-on-close.yml +
@@ -28,7 +30,8 @@ upstream.json  Accepted upstream baseline recorded by merges (read by scripts)
 | Task | Path |
 |---|---|
 | CI parity for local checks | `workflows/ci.yml` and `workflows/ci-pr.yml` (Node 24, `npm ci --ignore-scripts`, Bun 1.5.0 in Bun jobs, fan-in job named exactly `Check and test`) |
-| npm publish path | `workflows/publish-npm.yml` (the ONLY publisher; triggered after release tag) |
+| npm publish path | `workflows/publish-npm.yml` (the ONLY publisher; triggered after release tag). Its shell mode publishes `@code-yeongyu/senpi-shell-win32-x64` and `-arm64`: dispatch on `main` with only `shell_run_id` set to a green `shell-prebuild.yml` run on `main`, first with `dry_run`; the `shell-release` job runs alone |
+| Bundled Windows shell pin | `workflows/shell-pin-verify.yml` (`pin-verify`: `scripts/shell-pin.mjs --check`, then npm's bytes against `published` in `native/shell/pin.json`; a promotion never merges while it is red or missing) |
 | Roll back or move an npm dist-tag | `workflows/npm-dist-tag.yml` (`scripts/npm-dist-tag.mjs`; `latest` needs confirm, reason, main, admin/maintain; writes use the `NPM_TOKEN` secret) |
 | Binary/native builds | `workflows/build-binaries.yml`, `workflows/native-prebuilds.yml`, `workflows/pty-prebuild-refresh.yml`, `workflows/session-worker-compile.yml`, `workflows/read-summary-binary-parity.yml` |
 | PR changelog gate | `workflows/changelog-gate.yml` (drives `scripts/check-pr-changelog.mjs`) |

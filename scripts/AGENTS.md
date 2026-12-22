@@ -50,6 +50,11 @@ cell grid. Prefixes encode role:
   `local-release.mjs` smoke-tests a release to a temp dir without pushing tags.
   `build-binaries.sh` mirrors `.github/workflows/build-binaries.yml` locally;
   `prepare-bun-compile-assets.mjs` + `smoke-standalone-binary.mjs` cover standalone binaries.
+- Bundled Windows shell (senpi#9103; `specs/tla/shell-pin-chain.tla.ts` is the contract): `shell-pin.mjs` validates
+  `native/shell/pin.json` and owns the target and file lists; `shell-release-guard.mjs` admits a shell dispatch of
+  `publish-npm.yml`; `shell-pack.mjs` packs one prebuild run's artifacts; `shell-artifact-verify.mjs` compares npm's
+  bytes with the pin. The two packages have their own version and stay out of `registryPackageNames`, which drives the
+  lockstep release.
 - Lock plumbing: `generate-coding-agent-install-lock.mjs`,
   `generate-claude-agent-sdk-platform-lock.mjs`, `hydrate-lock-registry-metadata.mjs`,
   `npm-pack-json.mjs`, helpers in `install-lock-*.mjs`;
@@ -77,6 +82,14 @@ runs `node scripts/npm-registry.mjs` on a PR that changes the publish set and on
 2. Attach the trusted publisher: `npm trust github <name> --repo code-yeongyu/senpi --file publish-npm.yml
    --allow-publish` (or the package's access page on npmjs.com: GitHub Actions, user `code-yeongyu`,
    repository `senpi`, workflow `publish-npm.yml`, no environment).
+
+The bundled Windows shell packages, `@code-yeongyu/senpi-shell-win32-x64` and `@code-yeongyu/senpi-shell-win32-arm64`, are
+reserved with the same two steps, but `npm-registry.mjs` does not list them: their check is `shell-release-guard.mjs`,
+which refuses a shell dispatch while either name is unknown. The placeholder holds no program. Every version that does
+is published by the shell mode: `publish-npm.yml` on `main` with `shell_run_id` set to a green `shell-prebuild.yml` run
+there, first with `dry_run`. If one arch publishes and the other fails, that version is abandoned: do not promote it,
+set `candidate.version` in `native/shell/pin.json` to the next patch version and start from a new prebuild run. If both
+published and only the readback failed, nothing is published again: rerun `verify-npm-publish.mjs` by hand.
 
 Both steps ask for the npm account's second factor (a CLI web login and the package settings page both stop
 at it), so they need the account owner present; the settings page form is the alternative to `npm trust`.
