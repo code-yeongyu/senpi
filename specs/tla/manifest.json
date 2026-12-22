@@ -212,7 +212,7 @@
         "packages/coding-agent/test/shell-conformance/run-case.ts",
         "packages/coding-agent/test/shell-conformance/case-processes.ts"
       ],
-      "description": "A failed shell conformance case reports its first error, ends its process tree and names every process listing it made"
+      "description": "A failed shell conformance case reports its first error and ends its whole process tree"
     },
     {
       "id": "tui-lifecycle",

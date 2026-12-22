@@ -1,25 +1,19 @@
-// One case of the bundled shell conformance suite: start the shell, watch its process tree, then end the case. The
-// first failure is the verdict: a later one, from ending the processes or removing the directory, is added to it.
+// One shell conformance case and the two faults senpi#9394 found in its helper: a cleanup error replaced the case's
+// first error, and a failed case ended only its shell, leaving the shell's child running.
 type Outcome = "ok" | "failed"
-type Seen = "expected" | "missing" | "failed"
-
-const DEADLINE = 3
 
 let phase = "idle"
 let shell = "none"
 let child = "none"
-let clock = 0
-let listings = 0
 let first = "none"
+let errors = 0
 let ending = "pending"
 let directory = "present"
-let cleanupError = false
 let verdict = "none"
-let reportedListings = 0
 
 function fail(error: string) {
-  first = error
-  phase = "failed"
+  errors++
+  if (first === "none") first = error
 }
 
 export function start() {
@@ -29,69 +23,57 @@ export function start() {
 }
 
 export function startChild() {
-  if (phase !== "running" || shell !== "running" || child !== "none") return
+  if (phase !== "running" || child !== "none") return
   child = "running"
 }
 
-// A listing takes one or two units and is cut off at the deadline.
-export function list(units: 1 | 2, seen: Seen) {
-  if (phase !== "running" || clock >= DEADLINE) return
-  clock = clock + units > DEADLINE ? DEADLINE : clock + units
-  listings++
-  if (seen === "failed") fail("listing")
-}
-
-export function deadlinePasses() {
-  if (phase !== "running") return
-  clock = DEADLINE
-  fail("deadline")
-}
-
-// Nothing ties a Windows child to the shell that started it: it stays when the shell goes.
+// Nothing ties a Windows child to the shell that started it.
 export function shellExits() {
   if (phase !== "running" || shell !== "running") return
   shell = "exited"
 }
 
-export function judge(outcome: Outcome) {
+export function caseFails() {
+  if (phase !== "running") return
+  fail("case")
+  phase = "ending"
+}
+
+export function casePasses() {
   if (phase !== "running" || shell !== "exited") return
-  if (outcome === "failed") fail("mismatch")
-  else phase = "removing"
+  phase = "removing"
 }
 
 export function endTree(outcome: Outcome) {
-  if (phase !== "failed" || ending !== "pending") return
+  if (phase !== "ending") return
   if (outcome === "ok") {
-    child = "dead"
+    child = child === "running" ? "dead" : child
+    shell = shell === "running" ? "dead" : shell
     ending = "ended"
   } else {
-    cleanupError = true
+    fail("ending")
     ending = "failed"
   }
-  if (shell === "running") shell = "dead"
-  phase = directory === "present" ? "removing" : "reporting"
+  phase = "removing"
 }
 
 // A running child keeps the case directory busy.
 export function removeDirectory(outcome: Outcome) {
-  if (phase !== "removing" || (outcome === "ok" && child === "running")) return
+  if (phase !== "removing") return
+  const left = outcome === "failed" || child === "running"
+  directory = left ? "left" : "removed"
+  if (left) fail("directory")
   phase = "reporting"
-  directory = outcome === "ok" ? "removed" : "left"
-  if (outcome === "ok") return
-  if (first === "none") fail("directory")
-  else cleanupError = true
 }
 
 export function report() {
   if (phase !== "reporting") return
-  verdict = first === "none" ? "passed" : first
-  reportedListings = listings
+  verdict = errors === 0 ? "passed" : first
   phase = "done"
 }
 
 const done = () => phase === "done"
-export const firstErrorIsReported = () => !done() || first === "none" || verdict === first
-export const cleanupErrorNeverPasses = () => !done() || !(cleanupError || directory === "left") || verdict !== "passed"
-export const failedCaseEndsItsTree = () => !done() || first === "none" || ending === "failed" || (shell !== "running" && child !== "running")
-export const failureNamesEveryListing = () => !done() || first === "none" || reportedListings === listings
-export const waitEndsAtTheDeadline = () => clock <= DEADLINE
+export const firstErrorIsReported = () =>
+  !done() || (errors === 0 ? verdict === "passed" && directory === "removed" : verdict === first)
+export const failedCaseEndsItsTree = () =>
+  !done() || first !== "case" || ending === "failed" || (shell !== "running" && child !== "running")

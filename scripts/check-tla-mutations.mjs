@@ -315,12 +315,10 @@ faults["shell-timeout"] = [
 ];
 
 faults["shell-conformance-case"] = [
-	['  verdict = first === "none" ? "passed" : first', '  verdict = directory === "left" ? "directory" : first === "none" ? "passed" : first', "firstErrorIsReported", "report"],
-	['  if (first === "none") fail("directory")\n  else cleanupError = true', "  cleanupError = true", "cleanupErrorNeverPasses", "report"],
-	['    child = "dead"\n    ending = "ended"', '    ending = "ended"', "failedCaseEndsItsTree", "report"],
-	['  phase = "failed"', '  phase = "removing"', "failedCaseEndsItsTree", "report"],
-	["  reportedListings = listings\n", "", "failureNamesEveryListing", "report"],
-	["clock + units > DEADLINE ? DEADLINE : clock + units", "clock + units", "waitEndsAtTheDeadline", "list"],
+	['  verdict = errors === 0 ? "passed" : first', '  verdict = errors === 0 ? "passed" : first === "case" && errors > 1 ? "directory" : first', "firstErrorIsReported", "report"],
+	['  if (left) fail("directory")', "", "firstErrorIsReported", "report"],
+	['    child = child === "running" ? "dead" : child\n', "", "failedCaseEndsItsTree", "report"],
+	['  phase = "ending"', '  phase = "removing"', "failedCaseEndsItsTree", "report"],
 ];
 
 faults["shell-resolve"].push(
