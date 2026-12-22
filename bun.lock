@@ -156,6 +156,10 @@
         "vitest": "5.1.2",
         "yaml": "2.9.1",
       },
+      "optionalDependencies": {
+        "@code-yeongyu/senpi-shell-win32-arm64": "1.0.0",
+        "@code-yeongyu/senpi-shell-win32-x64": "1.0.0",
+      },
     },
     "packages/coding-agent/examples/extensions/custom-provider-anthropic": {
       "name": "pi-extension-custom-provider-anthropic",
@@ -449,6 +453,10 @@
     "@code-yeongyu/senpi-machine-ops": ["@code-yeongyu/senpi-machine-ops@workspace:packages/machine-ops"],
 
     "@code-yeongyu/senpi-server": ["@code-yeongyu/senpi-server@workspace:packages/server"],
+
+    "@code-yeongyu/senpi-shell-win32-arm64": ["@code-yeongyu/senpi-shell-win32-arm64@1.0.0", "", { "os": "win32", "cpu": "arm64" }, "sha512-2F7XLhPLPmUhJiW88BJO5qGp+Kfu9hqwbhyyOdcwPqzopGby7RB/E7Q8y1qIi689pTfojcX9W869vB3N6f+mhg=="],
+
+    "@code-yeongyu/senpi-shell-win32-x64": ["@code-yeongyu/senpi-shell-win32-x64@1.0.0", "", { "os": "win32", "cpu": "x64" }, "sha512-4+n7IKEyYZ4ZjgZJZC8Fur1/d161AynixcVCP1Qd8FI9iiorI837glU0pz0DsD86b5hDEpYPD9jXm4g1uAgPxQ=="],
 
     "@cto.af/wtf8": ["@cto.af/wtf8@0.0.5", "", {}, "sha512-LfUFi+Vv4eDzj+XAtR89e3wwjXA/NZjUSwU5NhwbBrLecxPaBYFy3exCuc1j+D4UZeOVdqlsl8G7LmOt18V0tg=="],
 

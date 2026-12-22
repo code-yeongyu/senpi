@@ -277,5 +277,9 @@
 	"engines": {
 		"node": ">=24.0.0"
 	},
-	"private": true
+	"private": true,
+	"optionalDependencies": {
+		"@code-yeongyu/senpi-shell-win32-arm64": "1.0.0",
+		"@code-yeongyu/senpi-shell-win32-x64": "1.0.0"
+	}
 }
