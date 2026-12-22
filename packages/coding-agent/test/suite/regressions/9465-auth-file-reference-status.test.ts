@@ -187,6 +187,13 @@ describe("auth status of a key read through a config reference (senpi#9465)", ()
 		});
 	});
 
+	it("names the refused models.json file in both answers when the stored key's variable is not set", async () => {
+		declareKey("models.json");
+		files.file("auth.json", JSON.stringify({ [PROVIDER]: { type: "api_key", key: "$SENPI_TEST_9465_UNSET" } }));
+		expect((await authCheck()).result).toMatchObject({ status: "invalid", configReferenceReason: "missing" });
+		expect(await engine().status()).toMatchObject({ configReferenceReason: "missing" });
+	});
+
 	it("leaves a runtime key's status alone, which a turn uses instead of the refused file", async () => {
 		declareKey("models.json");
 		const { session, status } = engine();

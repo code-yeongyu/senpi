@@ -65,6 +65,7 @@ import {
 	relinkAfterStaleWrite,
 } from "./extensions/builtin/anthropic-subscription/claude-cli-account-link.ts";
 import { retireDuplicateAccountDirs } from "./extensions/builtin/anthropic-subscription/claude-cli-account-retire.ts";
+import { isConfigValueConfigured } from "./resolve-config-value.ts";
 import {
 	resolveReadOnlyCredential,
 	resolveStoredCredential,
@@ -1015,9 +1016,12 @@ export class AuthStorage implements CredentialStore {
 		const runtimeKey = this.runtimeOverrides.get(provider);
 		if (runtimeKey) return { type: "api_key", key: runtimeKey };
 		const credential = this.get(provider);
-		return credential?.type === "api_key"
-			? resolveStoredKeyReference(credential, provider, this.authPath)
-			: credential;
+		if (credential?.type !== "api_key") return credential;
+		// A request reads a key whose variable is not set as no key at all.
+		if (typeof credential.key === "string" && !isConfigValueConfigured(credential.key, credential.env)) {
+			return { ...credential, key: undefined };
+		}
+		return resolveStoredKeyReference(credential, provider, this.authPath);
 	}
 
 	getProviderEnv(provider: string): Record<string, string> | undefined {
