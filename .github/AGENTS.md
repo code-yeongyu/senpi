@@ -30,7 +30,7 @@ upstream.json  Accepted upstream baseline recorded by merges (read by scripts)
 | Task | Path |
 |---|---|
 | CI parity for local checks | `workflows/ci.yml` and `workflows/ci-pr.yml` (Node 24, `npm ci --ignore-scripts`, Bun 1.5.0 in Bun jobs, fan-in job named exactly `Check and test`) |
-| npm publish path | `workflows/publish-npm.yml` (the ONLY publisher; triggered after release tag). Its shell mode publishes `@code-yeongyu/senpi-shell-win32-x64` and `-arm64`: dispatch on `main` with only `shell_run_id` set to a green `shell-prebuild.yml` run on `main`, first with `dry_run`; the `shell-release` job runs alone |
+| npm publish path | `workflows/publish-npm.yml` (the ONLY publisher; triggered after release tag). Its shell mode publishes `@code-yeongyu/senpi-shell-win32-x64` and `-arm64`: dispatch on `main` with only `shell_run_id` set to a green `shell-prebuild.yml` run on `main`, first with `dry_run`. `shell-release` publishes; `shell-verify` waits for npm's scan, and re-running it alone resumes a pending version |
 | Bundled Windows shell pin | `workflows/shell-pin-verify.yml` (`pin-verify`: `scripts/shell-pin.mjs --check`, then npm's bytes against `published` in `native/shell/pin.json`; a promotion never merges while it is red or missing) |
 | Roll back or move an npm dist-tag | `workflows/npm-dist-tag.yml` (`scripts/npm-dist-tag.mjs`; `latest` needs confirm, reason, main, admin/maintain; writes use the `NPM_TOKEN` secret) |
 | Binary/native builds | `workflows/build-binaries.yml`, `workflows/native-prebuilds.yml`, `workflows/pty-prebuild-refresh.yml`, `workflows/session-worker-compile.yml`, `workflows/read-summary-binary-parity.yml` |
