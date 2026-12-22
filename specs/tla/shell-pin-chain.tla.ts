@@ -4,9 +4,10 @@
 //
 // In the repository: pinned and version = `candidate` in native/shell/pin.json; publish = the artifact upload;
 // conform = the conformance jobs; reserveName = the `0.0.0-reserve.0` placeholder; dispatch = a publish-npm.yml
-// dispatch with shell_run_id, admitted by scripts/shell-release-guard.mjs; npmPublish = one `npm publish` of its
-// shell-release job; verifyPublished and the commit check in mergePin = scripts/shell-artifact-verify.mjs, run by
-// shell-pin-verify.yml on the promotion PR.
+// dispatch with shell_run_id, admitted by scripts/shell-release-guard.mjs; npmPublish = one `npm publish` that its
+// shell-release job had accepted; scanPasses, scanHolds and scanBlocks = npm's publish-time scan, which
+// scripts/shell-availability.mjs waits for without publishing; verifyPublished and the commit check in mergePin =
+// scripts/shell-artifact-verify.mjs, run by shell-pin-verify.yml on the promotion PR.
 type Arch = "x64" | "arm64"
 type Commit = "a" | "b"
 type Run = "first" | "second"
@@ -29,8 +30,13 @@ let named = { x64: false, arm64: false }
 let publisher = "idle"
 let picked = "none"
 let wentLive = false
-// The run whose bytes npm holds at the current version.
+let sent = { x64: false, arm64: false }
+// The run whose bytes npm accepted at the current version, how often it did, and what the scan made of them. npm answers
+// 404 for every scan state but "available", so a 404 says nothing about whether the version was published.
 let npm = { x64: "none", arm64: "none" }
+let accepted = { x64: 0, arm64: 0 }
+let scan = { x64: "none", arm64: "none" }
+let droppedPending = false
 
 let verified = false
 let promoted = "none"
@@ -83,6 +89,7 @@ export function dispatch(from: Run, mode: Mode) {
   if (npm.x64 !== "none" || npm.arm64 !== "none") return
   publisher = mode
   picked = from
+  sent = { x64: false, arm64: false }
   if (mode === "live") wentLive = true
 }
 
@@ -92,9 +99,12 @@ export function finishDryRun() {
 }
 
 export function npmPublish(arch: Arch) {
-  if (publisher !== "live" || npm[arch] !== "none") return
+  if (publisher !== "live" || sent[arch]) return
+  sent[arch] = true
   npm[arch] = picked
-  if (npm.x64 !== "none" && npm.arm64 !== "none") publisher = "idle"
+  accepted[arch]++
+  scan[arch] = "scanning"
+  if (sent.x64 && sent.arm64) publisher = "idle"
 }
 
 // The publisher stops at the first failed `npm publish`, before or after the other arch went out.
@@ -103,13 +113,35 @@ export function npmPublishFails() {
   publisher = "idle"
 }
 
-// One arch on npm: the version is abandoned. Its bytes stay there, and the next candidate has the next version, a new
-// prebuild run and nothing on npm.
+export function scanPasses(arch: Arch) {
+  if (scan[arch] !== "scanning" && scan[arch] !== "held") return
+  scan[arch] = "available"
+}
+
+// A manual review ends in scanPasses or scanBlocks.
+export function scanHolds(arch: Arch) {
+  if (scan[arch] !== "scanning") return
+  scan[arch] = "held"
+}
+
+export function scanBlocks(arch: Arch) {
+  if (scan[arch] !== "scanning" && scan[arch] !== "held") return
+  scan[arch] = "blocked"
+}
+
+const onlyOneAccepted = () => (npm.x64 === "none") !== (npm.arm64 === "none")
+const oneBlocked = () => scan.x64 === "blocked" || scan.arm64 === "blocked"
+
+// A version with one accepted arch or a blocked one is abandoned. Its bytes stay with npm, and the next candidate has
+// the next version, a new prebuild run and nothing on npm. A held version is still pending.
 export function nextVersion() {
   if (publisher !== "idle" || run === "second") return
-  if ((npm.x64 === "none") === (npm.arm64 === "none")) return
+  if (!onlyOneAccepted() && !oneBlocked()) return
+  if (npm.x64 !== "none" && npm.arm64 !== "none" && scan.x64 !== "blocked" && scan.arm64 !== "blocked") droppedPending = true
   version++
   npm = { x64: "none", arm64: "none" }
+  accepted = { x64: 0, arm64: 0 }
+  scan = { x64: "none", arm64: "none" }
   startRun()
 }
 
@@ -117,7 +149,7 @@ const npmRun = (arch: Arch) => (npm[arch] === "first" ? "first" : "second")
 const testedOn = (arch: Arch) => (npm[arch] === "none" ? "none" : green[npmRun(arch)])
 
 export function verifyPublished() {
-  if (npm.x64 === "none" || npm.arm64 === "none") return
+  if (scan.x64 !== "available" || scan.arm64 !== "available") return
   verified = true
 }
 
@@ -146,8 +178,14 @@ export const versionIsOneRun = () => npm.x64 === "none" || npm.arm64 === "none" 
 export const placeholderComesFirst = () => (npm.x64 === "none" || named.x64) && (npm.arm64 === "none" || named.arm64)
 // A dry run leaves npm as it was.
 export const dryRunPublishesNothing = () => wentLive || (npm.x64 === "none" && npm.arm64 === "none")
+// npm accepts each arch of a version once, however long it answers 404.
+export const publishedOnce = () => accepted.x64 <= 1 && accepted.arm64 <= 1
+// A version whose arches were both accepted and not blocked is waited for, not replaced.
+export const pendingVersionIsKept = () => !droppedPending
 // The pin moves only after the registry's bytes were checked against it.
-export const promotionIsVerified = () => promoted === "none" || (verified && npm.x64 !== "none" && npm.arm64 !== "none")
+export const promotionIsVerified = () => promoted === "none" || verified
+// Neither a scanning, a held nor a blocked arch can be promoted.
+export const promotionNeedsBothAvailable = () => promoted === "none" || (scan.x64 === "available" && scan.arm64 === "available")
 // The commit the promotion records is the commit that was built, tested and published.
 export const promotionRecordsTestedCommit = () => promoted === "none" || (promoted === testedOn("x64") && promoted === testedOn("arm64"))
 // A release ships both arches from the recorded commit.
