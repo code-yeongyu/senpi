@@ -136,6 +136,7 @@ async function showAccounts(
 	settings: AnthropicSubscriptionProviderSettings,
 	environment: CommandEnvironment,
 ): Promise<void> {
+	await ctx.modelRegistry.authStorage.readWhileBusy();
 	const { credential, accounts } = readAccounts(ctx, environment);
 	const cliPin = getSessionClaudeAccountPin(ctx.sessionManager.getSessionId());
 	const pinned = resolveClaudeAccountPin(cliPin, settings.pinnedAccount, credential?.pinned);

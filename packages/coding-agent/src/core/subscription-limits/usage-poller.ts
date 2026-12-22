@@ -219,14 +219,17 @@ export function startSubscriptionUsagePolling(options: {
 	const poller = new UsagePoller({
 		store: subscriptionLimits,
 		cachePath: join(options.agentDir, "subscription-usage.json"),
-		listAccounts: () =>
-			listPollAccounts({
+		listAccounts: async () => {
+			// A poll only reads, so another process holding auth.json's lock must not hide the accounts (senpi#9434).
+			await storage.readWhileBusy();
+			return listPollAccounts({
 				store: storage,
 				env: (name) => process.env[name],
 				now: Date.now,
 				agentDir: options.agentDir,
 				readClaudeCliKeychain: readClaudeCliKeychainToken,
-			}),
+			});
+		},
 		fetch: fetchUsageJson,
 		now: Date.now,
 	});

@@ -1252,7 +1252,8 @@ export class AuthStorage implements CredentialStore {
 				options?.signal?.throwIfAborted();
 				this.loadError = describeAuthStoreLoadFailure(error) ?? this.loadError;
 				this.noteBusyFallback(error);
-				return this.readState.data;
+				// A store that never loaded has only what `readWhileBusy()` read, or nothing (senpi#9434).
+				return this.readState.loaded ? this.readState.data : this.data;
 			}
 		} finally {
 			reload.readers--;
