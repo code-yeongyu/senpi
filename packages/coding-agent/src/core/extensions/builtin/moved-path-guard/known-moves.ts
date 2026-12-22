@@ -75,6 +75,18 @@ export function rememberTrustedBreadcrumb(
 	for (const spelling of spellings) known.set(spelling, { root, breadcrumb });
 }
 
+/** Whether `path` lies, by text, under a legacy data root of one of the user's home spellings. */
+export const underLegacyRoot = (
+	path: string,
+	homes: readonly string[],
+	platform: PathPlatform = currentPathPlatform(),
+): boolean =>
+	homes.some((home) => LEGACY_ROOT_NAMES.some((name) => matchMovedPrefix(path, join(home, name), [[]], platform)));
+
+/** Whether a breadcrumb trusted earlier covers `path`'s old root, so the text checks can tell moved from not moved. */
+export const underTrustedRoot = (path: string, platform: PathPlatform = currentPathPlatform()): boolean =>
+	[...known.keys()].some((root) => matchMovedPrefix(path, root, [[]], platform));
+
 export function looksMoved(path: string, platform: PathPlatform = currentPathPlatform()): boolean {
 	return (
 		legacyRoots().some((root) => matchMovedPrefix(path, root, [[]], platform)) ||

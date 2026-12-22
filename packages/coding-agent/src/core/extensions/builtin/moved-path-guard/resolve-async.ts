@@ -23,6 +23,10 @@ export interface MovedPathProbe {
 	resolve(path: string): Promise<MovedPath | undefined>;
 	/** Whether any filesystem step of this probe hit `STEP_DEADLINE_MS`. */
 	readonly timedOut: boolean;
+	/** Whether `resolve(path)` got every answer in time. Without that, no result means unknown, not "not moved". */
+	verified(path: string): boolean;
+	/** `path` as given, plus its canonical spelling when the lookup got that far. */
+	spellings(path: string): readonly string[];
 	/** Whether `path` lies under a listed prefix this probe found re-used (its own `.git`): never moved. */
 	cleared(path: string): boolean;
 	/** After this, every remaining step answers `failedReply` without filesystem work (the call's deadline passed). */
@@ -55,6 +59,12 @@ function realHome(): Promise<string | undefined> {
 		realHomes.set(home, real);
 	}
 	return real;
+}
+
+/** The user's home as spelled and, when it answers within one step deadline, its realpath. */
+export async function homeSpellingsAsync(): Promise<readonly string[]> {
+	const real = await withResolutionDeadline(realHome(), STEP_DEADLINE_MS);
+	return typeof real === "string" ? [homedir(), real] : [homedir()];
 }
 
 /** The walked folder at its realpath plus the breadcrumb found there (senpi#2934); see `FolderReply`. */
@@ -100,11 +110,10 @@ export function createMovedPathProbe(platform: PathPlatform = currentPathPlatfor
 	let timedOut = false;
 	let stopped = false;
 	const reused = new Set<string>();
+	const complete = new Set<string>();
+	const canonicals = new Map<string, string>();
 	const onReused = (oldRoot: string, breadcrumb: MovedBreadcrumb, prefix: readonly string[]) =>
 		reused.add(prefixKey(oldRoot, breadcrumb, prefix));
-	const onTimeout = () => {
-		timedOut = true;
-	};
 	return {
 		get timedOut() {
 			return timedOut;
@@ -115,14 +124,27 @@ export function createMovedPathProbe(platform: PathPlatform = currentPathPlatfor
 		stop() {
 			stopped = true;
 		},
+		verified: (path) => complete.has(path),
+		spellings: (path) => [path, ...(canonicals.has(path) ? [canonicals.get(path) as string] : [])],
 		cleared(path) {
 			return knownPrefixKeys(path, platform).some((key) => reused.has(key));
 		},
 		async resolve(path) {
 			const walk = movedPathWalk(path, platform, onReused);
+			let inTime = true;
+			const onTimeout = () => {
+				timedOut = true;
+				inTime = false;
+			};
 			let step = walk.next();
-			while (!step.done)
-				step = walk.next(stopped ? failedReply(step.value) : await answer(step.value, onTimeout, platform));
+			while (!step.done) {
+				if (stopped) inTime = false;
+				const reply = stopped ? failedReply(step.value) : await answer(step.value, onTimeout, platform);
+				if (step.value.op === "canonical" && typeof reply === "string" && !canonicals.has(path))
+					canonicals.set(path, reply);
+				step = walk.next(reply);
+			}
+			if (inTime) complete.add(path);
 			return step.value;
 		},
 	};

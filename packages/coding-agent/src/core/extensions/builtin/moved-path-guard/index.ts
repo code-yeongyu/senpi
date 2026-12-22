@@ -2,17 +2,25 @@ import { resolve } from "node:path";
 import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import type { ExtensionAPI, ToolCallEventResult } from "../../types.ts";
 import { extractPatchedPaths } from "../gpt-apply-patch/text.ts";
-import { type MovedPath, movedPathReason } from "./breadcrumb-trust.ts";
+import { type MovedPath, movedPathReason, unverifiedPathReason } from "./breadcrumb-trust.ts";
 import { commandPaths } from "./command-paths.ts";
 import { logGuardEvent } from "./guard-log.ts";
-import { knownMove, knownPrefixKeys, looksMoved } from "./known-moves.ts";
-import { createMovedPathProbe, type MovedPathProbe, pathExists, STEP_DEADLINE_MS } from "./resolve-async.ts";
+import { knownMove, knownPrefixKeys, looksMoved, underLegacyRoot, underTrustedRoot } from "./known-moves.ts";
+import {
+	createMovedPathProbe,
+	homeSpellingsAsync,
+	type MovedPathProbe,
+	pathExists,
+	STEP_DEADLINE_MS,
+} from "./resolve-async.ts";
 import { MOVED_PATH_TOOL_CLASSES } from "./tool-classes.ts";
 
 /**
  * Bounds on one call's check (senpi#2898): at most `MAX_PROBED_PATHS` paths get filesystem resolution, within
  * `CALL_DEADLINE_MS`. Neither fails open: paths past the cap, and every path when the deadline passes, are still
- * refused by text when they lie under a prefix of a breadcrumb trusted earlier in this process.
+ * refused by text when they lie under a prefix of a breadcrumb trusted earlier in this process. A path under a legacy
+ * data root that no trusted breadcrumb covers yet is checked once more and refused if that does not finish either
+ * (senpi#9424), so the worst case for such a path is two call deadlines.
  */
 const MAX_PROBED_PATHS = 64;
 const CALL_DEADLINE_MS = 4 * STEP_DEADLINE_MS;
@@ -73,7 +81,40 @@ function firstKnownMove(list: readonly Target[], probe: MovedPathProbe): MovedPa
 	return undefined;
 }
 
-async function checkTargets(list: readonly Target[]): Promise<MovedPath | undefined> {
+/** The targets whose missing answer could hide a move: under a legacy root, and no trusted breadcrumb covers them. */
+async function unverifiedTargets(
+	list: readonly Target[],
+	settled: ReadonlySet<Target>,
+	probe: MovedPathProbe,
+): Promise<Target[]> {
+	const open = list.filter(
+		(target) => !settled.has(target) && !probe.cleared(target.path) && !underTrustedRoot(target.path),
+	);
+	if (open.length === 0) return [];
+	const homes = await homeSpellingsAsync();
+	return open.filter(({ path }) => probe.spellings(path).some((spelling) => underLegacyRoot(spelling, homes)));
+}
+
+/** The one repeat check of targets the first check could not verify; whatever stays unknown is refused. */
+async function recheck(list: readonly Target[]): Promise<string | undefined> {
+	const probe = createMovedPathProbe();
+	const checking = (async () => {
+		for (const { path, onlyIfMissing } of list) {
+			if (onlyIfMissing && (await pathExists(path))) continue;
+			const moved = await probe.resolve(path);
+			if (moved) return movedPathReason(moved);
+			if (!probe.verified(path)) return unverifiedPathReason(path);
+		}
+		return undefined;
+	})();
+	const result = await withResolutionDeadline(checking, CALL_DEADLINE_MS);
+	if (result !== RESOLUTION_TIMED_OUT) return result;
+	probe.stop();
+	return unverifiedPathReason((list[0] as Target).path);
+}
+
+/** Why the call must not run, or `undefined` when it may. */
+async function refusal(list: readonly Target[]): Promise<string | undefined> {
 	// Probe order: targets under a listed prefix trusted earlier, then ones only under a legacy root, then the rest, so
 	// unlisted legacy paths cannot push a known prefix (re-used or moved) past the probe budget.
 	const rank = (target: Target) => (knownPrefixKeys(target.path).length > 0 ? 0 : looksMoved(target.path) ? 1 : 2);
@@ -83,6 +124,7 @@ async function checkTargets(list: readonly Target[]): Promise<MovedPath | undefi
 		.map((entry) => entry.target);
 	const probe = createMovedPathProbe();
 	const unprobed: Target[] = [];
+	const settled = new Set<Target>();
 	let probes = 0;
 	const probing = (async () => {
 		for (const target of ordered) {
@@ -94,9 +136,13 @@ async function checkTargets(list: readonly Target[]): Promise<MovedPath | undefi
 				continue;
 			}
 			probes++;
-			if (target.onlyIfMissing && (await pathExists(target.path))) continue;
+			if (target.onlyIfMissing && (await pathExists(target.path))) {
+				settled.add(target);
+				continue;
+			}
 			const moved = await probe.resolve(target.path);
 			if (moved) return moved;
+			if (probe.verified(target.path)) settled.add(target);
 		}
 		return undefined;
 	})();
@@ -106,9 +152,15 @@ async function checkTargets(list: readonly Target[]): Promise<MovedPath | undefi
 	if (unprobed.length > 0)
 		logGuardEvent("debug", "call_bound_reached", { bound: "paths", count: String(ordered.length) });
 	// After any step timeout the probed targets' answers are incomplete too, so all of them get the text check.
-	if (result !== RESOLUTION_TIMED_OUT) return result ?? firstKnownMove(probe.timedOut ? ordered : unprobed, probe);
-	logGuardEvent("debug", "call_bound_reached", { bound: "deadline", count: String(ordered.length) });
-	return firstKnownMove(ordered, probe);
+	if (result === RESOLUTION_TIMED_OUT)
+		logGuardEvent("debug", "call_bound_reached", { bound: "deadline", count: String(ordered.length) });
+	const moved =
+		result === RESOLUTION_TIMED_OUT
+			? firstKnownMove(ordered, probe)
+			: (result ?? firstKnownMove(probe.timedOut ? ordered : unprobed, probe));
+	if (moved) return movedPathReason(moved);
+	const open = await unverifiedTargets(ordered, settled, probe);
+	return open.length > 0 ? recheck(open) : undefined;
 }
 
 /**
@@ -120,13 +172,13 @@ async function checkTargets(list: readonly Target[]): Promise<MovedPath | undefi
 export default function movedPathGuardExtension(pi: ExtensionAPI): void {
 	pi.registerFilesystemPolicy({
 		check: async ({ operation, canonicalPath }) => {
-			const moved = await checkTargets([{ path: canonicalPath, onlyIfMissing: operation !== "write" }]);
-			return moved ? { allow: false, reason: movedPathReason(moved) } : { allow: true };
+			const reason = await refusal([{ path: canonicalPath, onlyIfMissing: operation !== "write" }]);
+			return reason === undefined ? { allow: true } : { allow: false, reason };
 		},
 	});
 
 	pi.on("tool_call", async (event, ctx): Promise<ToolCallEventResult | undefined> => {
-		const moved = await checkTargets(targets(event.toolName, event.input, ctx.cwd));
-		return moved ? { block: true, reason: movedPathReason(moved) } : undefined;
+		const reason = await refusal(targets(event.toolName, event.input, ctx.cwd));
+		return reason === undefined ? undefined : { block: true, reason };
 	});
 }

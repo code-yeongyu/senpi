@@ -244,6 +244,9 @@ export function movedMatch(
 export const gitEntryOf = (oldRoot: string, prefix: readonly string[]): string | undefined =>
 	prefix.includes("worktrees") ? join(oldRoot, ...prefix, ".git") : undefined;
 
+export const unverifiedPathReason = (path: string): string =>
+	`Could not check in time whether ${path} is in a folder that moved, so nothing was run. Try the call again.`;
+
 export function movedPathReason(moved: MovedPath): string {
 	return `This folder moved to ${moved.movedTo}. Use ${moved.mappedPath}.`;
 }
