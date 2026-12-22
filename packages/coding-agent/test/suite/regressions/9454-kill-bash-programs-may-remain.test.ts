@@ -192,7 +192,7 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		[
 			"reading the shell's identity reached its limit",
 			() => void (host.outcomes.identity = "cut off"),
-			"reading the shell's start time failed: powershell.exe was stopped at its 8000 ms limit",
+			"reading the shell's start time failed: powershell.exe was stopped at its 15000 ms limit",
 		],
 		[
 			"the process listing reached its limit",
@@ -251,16 +251,20 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		expect(await killed).toBe(`Killed ${id}.`);
 	});
 
-	// senpi#9474: the first PowerShell start on a Windows arm64 machine took up to 5.5 s, and a listing on a busy one over
+	// senpi#9474: the first PowerShell start on a Windows arm64 machine took up to 7.1 s, and a listing on a busy one over
 	// 1 s. Both were cut off, and the program kept running.
-	it("ends the programs when PowerShell starts slowly", async () => {
+	it.each([
+		["right after the start", 0, 6_500],
+		["while a still slower start is being read", 5_000, 10_000],
+	])("ends the programs when PowerShell starts slowly and the stop comes %s", async (_case, stopAtMs, identityMs) => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-		host.delaysMs.identity = 6_500;
+		host.delaysMs.identity = identityMs;
 		host.delaysMs.listing = 1_500;
 		const id = await openSession("npm run dev");
+		await vi.advanceTimersByTimeAsync(stopAtMs);
 		const killed = kill({ bash_id: id });
 
-		await vi.advanceTimersByTimeAsync(8_000);
+		await vi.advanceTimersByTimeAsync(identityMs + 1_500 - stopAtMs);
 
 		expect(await killed).toBe(`Killed ${id}.`);
 		expect(host.endedPids).toEqual([String(host.shell().pid + 1000)]);
