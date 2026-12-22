@@ -171,6 +171,7 @@ jobs:
           }
           Copy-Item LICENSE "$outDir/LICENSE"
           cargo metadata --format-version 1 --locked --filter-platform $env:TARGET > $metadata
+          node ../scripts/shell-notices-augment.mjs --metadata $metadata --notices $notices
           node ../scripts/shell-notices-check.mjs --metadata $metadata --notices $notices
       - name: Defender scan
         run: |
