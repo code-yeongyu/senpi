@@ -145,7 +145,7 @@ describe("eval foreground window", () => {
 	});
 
 	// senpi#9412: `on_timeout: "error", timeout: 3000` held an interactive turn for 39 minutes.
-	it("detaches an interactive on_timeout:error cell at the foreground window, and its run budget still kills it", async () => {
+	it("detaches an interactive on_timeout:error cell at the foreground window, and its timeout still kills it", async () => {
 		vi.useFakeTimers();
 		const manager = new EvalDetachedCellManager();
 		const kernel = new FakeKernel([]);
@@ -171,7 +171,7 @@ describe("eval foreground window", () => {
 		expect(kernel.interrupts).toEqual([]);
 
 		await vi.advanceTimersByTimeAsync(2_995_000);
-		expect(kernel.interrupts).toEqual([expect.stringContaining("3000s run budget")]);
+		expect(kernel.interrupts).toEqual([expect.stringContaining("killed at the 3000s hard limit")]);
 		expect(manager.peek("fw-error-long-cell").state).toBe("cancelled");
 		await manager.flushNotifications();
 	});
