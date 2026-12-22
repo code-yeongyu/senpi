@@ -40,6 +40,15 @@
       "description": "Retry cancellation, stop and kept-input admission without duplicate dispatch"
     },
     {
+      "id": "queued-input-record",
+      "spec": "specs/tla/queued-input-record.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/pending-input-session.ts"
+      ],
+      "description": "Input recorded while its run or compaction ends starts exactly one turn"
+    },
+    {
       "id": "extension-import-edits",
       "spec": "specs/tla/extension-import-edits.tla.ts",
       "watch": [
