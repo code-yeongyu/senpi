@@ -2015,9 +2015,10 @@ export class AgentSession {
 	// Retry state
 	private _retryAbortController: AbortController | undefined = undefined;
 	private _retryAttempt = 0;
-	/** First request of the current same-model retry sequence and the model it ran on (senpi#9420). */
-	private _sameModelRetryStartedAt: number | undefined = undefined;
-	private _sameModelRetrySelector: string | undefined = undefined;
+	/** Attempt time spent on the current same-model retry sequence and the model it ran on (senpi#9420). */
+	private _sameModelAttemptTimeMs = 0;
+	private _sameModelAttemptSelector: string | undefined = undefined;
+	private _sameModelAttemptStartedAt: number | undefined = undefined;
 	private _retryWait: RetryWait | undefined = undefined;
 	/**
 	 * A manual switch landed while a run was live and no request has been prepared on
@@ -4457,6 +4458,7 @@ export class AgentSession {
 			// fires; track its exact identity until this event's queued processing
 			// settles so compaction can distinguish pending persistence from stale state.
 			if (event.type === "message_end" && event.message.role === "assistant") {
+				this._noteModelAttemptEnded(event.message);
 				this._emitServerFallbackAborted(event.message);
 			}
 
@@ -4823,29 +4825,41 @@ export class AgentSession {
 	}
 
 	/**
-	 * Starts the same-model wait window on the first attempt of a retry sequence for `model`
-	 * (senpi#9420). Retries of the same model keep the window; a model switch or a completed
-	 * exchange starts a fresh one.
+	 * Opens the current same-model retry sequence on the first request for `model` and marks the
+	 * start of this attempt (senpi#9420). A retry of the same model keeps the accumulated attempt
+	 * time; a model switch or a completed exchange starts a fresh sequence.
 	 */
 	private _noteModelRequestStarted(model: Model<Api>): void {
 		const selector = formatSelector(model);
-		if (this._retryAttempt === 0 || selector !== this._sameModelRetrySelector) {
-			this._sameModelRetryStartedAt = this._fallbackWallNow();
-			this._sameModelRetrySelector = selector;
-			return;
+		if (this._retryAttempt === 0 || selector !== this._sameModelAttemptSelector) {
+			this._sameModelAttemptTimeMs = 0;
+			this._sameModelAttemptSelector = selector;
 		}
-		if (this._sameModelRetryStartedAt === undefined) this._sameModelRetryStartedAt = this._fallbackWallNow();
+		this._sameModelAttemptStartedAt = this._fallbackWallNow();
 	}
 
 	/**
-	 * Whether the current model has spent `retry.maxSameModelWaitMs` on this turn's failed
-	 * attempts: a silent endpoint must not multiply its first-byte bound by the retry count
+	 * Adds the failed attempt's duration to the same-model sequence (senpi#9420). Retry backoff
+	 * sleeps are not attempt time: the wait budget measures provider attempts, not the bounded
+	 * retry delays between them.
+	 */
+	private _noteModelAttemptEnded(message: AssistantMessage): void {
+		const startedAt = this._sameModelAttemptStartedAt;
+		if (startedAt === undefined) return;
+		this._sameModelAttemptStartedAt = undefined;
+		if (message.stopReason !== "error") return;
+		this._sameModelAttemptTimeMs += Math.max(0, this._fallbackWallNow() - startedAt);
+	}
+
+	/**
+	 * Whether the current model's failed attempts have spent `retry.maxSameModelWaitMs` in this
+	 * turn: a silent endpoint must not multiply its first-byte bound by the retry count
 	 * (senpi#9420).
 	 */
 	private _sameModelWaitBudgetExhausted(): boolean {
 		const budgetMs = this.settingsManager.getSameModelRetryBudgetMs();
-		if (budgetMs <= 0 || this._sameModelRetryStartedAt === undefined) return false;
-		return this._fallbackWallNow() - this._sameModelRetryStartedAt >= budgetMs;
+		if (budgetMs <= 0 || this._sameModelAttemptSelector === undefined) return false;
+		return this._sameModelAttemptTimeMs >= budgetMs;
 	}
 
 	private _isRequiredCompactionError(message: AssistantMessage): boolean {
