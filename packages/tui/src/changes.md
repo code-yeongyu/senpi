@@ -1,3 +1,40 @@
+## 2026-12-22 - Recognize herdr and Herdr.app panes as multiplexer sessions (senpi#6247, PR #9401)
+
+### What changed
+
+- `packages/tui/src/mux.ts`: `isMultiplexerSession()` now returns `true` when `HERDR_PANE_ID`, `HC_TERMINAL_ID`, or `HERDR_ENV === "1"` is set, routing herdr and Herdr.app resizes through viewport repaint instead of full screen/scrollback clear.
+
+### Why
+
+- Resizing a split or side panel in herdr or Herdr.app triggered `fullRender(true, true)` (`ESC[2J` + `ESC[3J`), causing visible flicker and wiping scrollback.
+
+### Why an extension could not handle it
+
+- Multiplexer detection runs inside `@earendil-works/pi-tui`'s core render loop before extension hooks.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/mux.ts` (`isMultiplexerSession`).
+
+## 2026-12-22 - Guard dead-terminal stdout writes during shutdown and setTitle (senpi#8006, PR #9400)
+
+### What changed
+
+- `packages/tui/src/terminal-dead-io.ts`: extracted dead-terminal error classification (`EIO`, `EPIPE`, `ENOTCONN`, numeric errnos 5/32, and Bun message fallback), ref-counted stdin/stdout dead-terminal error dispatchers, and `writeTerminalOutput()`.
+- `packages/tui/src/terminal.ts`: routed `ProcessTerminal.rawWrite()` through `writeTerminalOutput()` and armed the ref-counted `process.stdout` dead-terminal error dispatcher across `start()`, the post-`stop()` grace window, and post-`stop()` writes (`setTitle()`), while keeping non-dead errors (`EBADF`, `EINVAL`) propagating; guarded `restoreOnExit()` raw-mode restoration.
+
+### Why
+
+- Closing a controlling PTY (for example a VS Code terminal or tmux pane) during shutdown/dispose caused `setTitle()` -> `rawWrite()` -> `process.stdout.write()` to raise an unhandled `EIO` (`uncaughtException` on Node, `unhandledRejection` on Bun) after `InteractiveMode.stop()` had already unregistered its stdio error handler.
+
+### Why an extension could not handle it
+
+- `ProcessTerminal.rawWrite()` and stream error dispatchers live inside the core terminal transport; extensions cannot intercept or wrap internal terminal writes.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/terminal.ts` around `rawWrite`, `start`, `stop`, and `restoreOnExit`.
+
 ## 2026-12-19 - Keep the cursor marker inside text with the hardware cursor shown (senpi#9016)
 
 ### What changed

@@ -1,5 +1,26 @@
 # senpi-codemode fork changes
 
+## 2026-12-22 - An on_timeout "error" eval call no longer holds an interactive turn (senpi#9412)
+
+### What changed
+
+- `packages/senpi-codemode/src/tool/eval-request.ts`: `evalTurnHold` replaces `evalTimeoutBehavior`. Only a print or JSON run holds its turn until the cell ends; an interactive `on_timeout: "error"` holds it for the foreground window.
+- `packages/senpi-codemode/src/tool/run-eval-cell.ts`: that call now arms the idle watchdog at the window and detaches on queued steering.
+- `packages/senpi-codemode/src/tool/types.ts` and `packages/senpi-codemode/README.md`: the parameter schema and docs state both limits.
+- `specs/tla/eval-turn-hold.tla.ts`: TLA-ts model of the turn hold, the detach and the kill deadlines.
+
+### Why
+
+- An explicit `"error"` skipped both the foreground window and the steering detach, so a cell that polled a release held its session for 39 minutes and no message could reach the model.
+
+### Why an extension could not handle it
+
+- `senpi-codemode` is the extension; this changes its own eval tool.
+
+### Expected merge conflict zones
+
+- LOW: `packages/senpi-codemode/src/tool/run-eval-cell.ts` around the detach budget, and the `on_timeout` description in `packages/senpi-codemode/src/tool/types.ts`.
+
 ## 2026-12-22 - Eval kernels report a bundled Windows shell that cannot be used (senpi#9395)
 
 ### What changed

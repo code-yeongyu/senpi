@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.22-7] - 2026-12-22
 
 ### Breaking Changes
 
@@ -9,6 +9,9 @@
 ### Changed
 
 ### Fixed
+
+- Guarded `ProcessTerminal` stdout writes and stream errors against dead-terminal `EIO`/`EPIPE`/`ENOTCONN` failures during shutdown and `setTitle()` ([#9400](https://github.com/code-yeongyu/senpi/pull/9400))
+- Detected herdr (`HERDR_PANE_ID` / `HERDR_ENV=1`) and Herdr.app (`HC_TERMINAL_ID`) panes as multiplexer sessions so pane resizes repaint only the viewport without full-clear flicker ([#9401](https://github.com/code-yeongyu/senpi/pull/9401))
 
 ### Removed
 

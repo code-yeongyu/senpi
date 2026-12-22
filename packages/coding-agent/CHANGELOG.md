@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.22-7] - 2026-12-22
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Prevented dead-terminal `EIO` errors during interactive shutdown from triggering `emergencyTerminalExit` or uncaught rejections ([#9400](https://github.com/code-yeongyu/senpi/pull/9400))
 
 ### Removed
 
