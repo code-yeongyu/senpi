@@ -16,6 +16,7 @@
 import { join } from "node:path";
 import { providerCredentialEnvNames } from "@earendil-works/pi-ai";
 import { envSlotVarNames } from "../../core/credential-pool/env-slots.ts";
+import { ISOLATED_CHILD_ENV } from "../../utils/runtime-exec-argv.ts";
 import type { HostDaemonPaths } from "./host-daemon-paths.ts";
 import {
 	HOST_HANDOFF_ENV_NAMES,
@@ -96,6 +97,8 @@ const TRANSIENT_ENV_NAMES = new Set([
 	// A coordinated launch's startup-event binding (senpi#4602): it names one attempt's pipe, which a
 	// separately ensured daemon does not report on.
 	HOST_STARTUP_EVENTS_ENV,
+	// It speaks for one process's own flags (senpi#9422); a daemon's supervisor decides for its own child.
+	ISOLATED_CHILD_ENV,
 	// Engine trust launch plumbing: a daemon gets the generation only through its forced hand-off.
 	"SENPI_ENGINE_TRUST",
 	"SENPI_ENGINE_TRUST_HOP",
