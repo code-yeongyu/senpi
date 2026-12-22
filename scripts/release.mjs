@@ -252,11 +252,14 @@ async function main() {
 			await runForcedTests(args.dryRun, args.forceTests);
 		}
 	}
-	applyWorkspaceVersions(version, args.dryRun, log, dryRunLog);
-	runSyncVersions(args.dryRun, runCommand, log, dryRunLog);
-	runPackageLockRefresh(args.dryRun, runCommand, log, dryRunLog);
+	const stampDependencies = () => {
+		applyWorkspaceVersions(version, args.dryRun, log, dryRunLog);
+		runSyncVersions(args.dryRun, runCommand, log, dryRunLog);
+		runPackageLockRefresh(args.dryRun, runCommand, log, dryRunLog);
+		runInstallLock(args.dryRun, runCommand, log, dryRunLog);
+	};
+	stampDependencies();
 	runClaudeCodeModelSupportReport(args.dryRun, runCommand, log, dryRunLog);
-	runInstallLock(args.dryRun, runCommand, log, dryRunLog);
 	// A hotfix checks out a tagged release commit whose changelogs lack `## [Unreleased]` (senpi#8577).
 	if (hotfix !== null) {
 		ensureUnreleasedSections(args.dryRun, log, dryRunLog);
@@ -299,6 +302,7 @@ async function main() {
 			capture,
 			log,
 			dryRunLog,
+			stampDependencies,
 			...files,
 		});
 	} else syncRemoteMainBeforePush(args.dryRun, runCommand, log, dryRunLog);
