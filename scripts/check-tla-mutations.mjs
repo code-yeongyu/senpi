@@ -291,6 +291,15 @@ faults["credential-account-remove"] = [
 	["accounts = accounts.filter((account) => account !== target);", "accounts = captured.filter((account) => account !== target);", "noRefreshLost", "commitRemove"],
 ];
 
+faults["credential-change-visibility"] = [
+	["if (recorded === store)", "if (true)", "answerSeesEarlierSave", "ask"],
+	["if (seq[id] >= published)", "if (seq[id] === started)", "answerSeesEarlierSave", "publish"],
+	["recorded = revision[id]", "recorded = store", "recordedNeverAhead", "publish"],
+	['if (turn !== "idle" || store % 2 === 0) return', 'if (turn !== "idle") return', "removedSignInStartsNoTurn", "startTurn"],
+	["turnKey = store\n", "turnKey = snapshot\n", "removedSignInStartsNoTurn", "startTurn"],
+	["  store++\n", '  store++\n  if (turn === "running") turn = "cut"\n', "changeEndsNoTurn", "saveOrRemove"],
+];
+
 faults["startup-prepare-lifecycle"] = [
 	['!alreadyPrepareChild && runtime !== "bun"', "!alreadyPrepareChild", "bunSkipsSerializedPrepare", "runPrepareStep"],
 	["!hasDescriptorOrInspector && !alreadyPrepareChild", "!hasDescriptorOrInspector", "prepareChildNeverRecurses", "runPrepareStep"],

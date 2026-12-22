@@ -64,6 +64,14 @@ export class RuntimeCredentials implements CredentialStore {
 		return typeof store.getBusyReadCount === "function" ? store.getBusyReadCount() : 0;
 	}
 
+	/** The backing store's content revision; undefined for a store without one. */
+	async revision(options?: AuthOperationOptions): Promise<string | undefined> {
+		const store = this.store as CredentialStore & {
+			revision?: (options?: AuthOperationOptions) => Promise<string | undefined>;
+		};
+		return store.revision?.(options);
+	}
+
 	async read(providerId: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
 		options?.signal?.throwIfAborted();
 		const override = this.overrides.get(providerId);

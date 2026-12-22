@@ -167,6 +167,8 @@ interface ModelRuntimeSnapshot {
 	configuredProviders: ReadonlySet<string>;
 	storedProviders: ReadonlySet<string>;
 	auth: ReadonlyMap<string, AuthCheck | undefined>;
+	/** The credential store's revision before the last full pass read it. */
+	credentialsRevision: string | undefined;
 }
 
 export interface ProviderRegistrationOptions {
@@ -321,9 +323,11 @@ export class ModelRuntime implements Models {
 		configuredProviders: new Set(),
 		storedProviders: new Set(),
 		auth: new Map(),
+		credentialsRevision: undefined,
 	};
 	private availabilityInitialized = false;
 	private availabilityRefreshSeq = 0;
+	private availabilityPublishedSeq = 0;
 	private availabilityErrorSeq = 0;
 	private readonly providerAvailabilitySeq = new Map<string, number>();
 	private busyAvailabilityRetries = 0;
@@ -548,6 +552,7 @@ export class ModelRuntime implements Models {
 
 	private async runAvailabilityRefresh(seq: number, errorSeq: number, signal: AbortSignal): Promise<void> {
 		const busyReadsBefore = this.credentials.busyReadCount();
+		const credentialsRevision = await this.credentials.revision({ signal });
 		const providers = this.models.getProviders();
 		const [available, checks, credentials] = await Promise.all([
 			this.models.getAvailable(undefined, { signal }),
@@ -561,8 +566,10 @@ export class ModelRuntime implements Models {
 			),
 			this.credentials.list({ signal }),
 		]);
-		if (seq !== this.availabilityRefreshSeq) return;
+		// A newer pass that has only started has published nothing its caller could read instead (senpi#6511).
+		if (seq < this.availabilityPublishedSeq) return;
 		if (this.answeredFromBusyStore(busyReadsBefore, errorSeq)) return;
+		this.availabilityPublishedSeq = seq;
 		const auth = new Map(checks);
 		const configuredProviders = new Set(
 			checks
@@ -575,6 +582,7 @@ export class ModelRuntime implements Models {
 			configuredProviders,
 			storedProviders: new Set(credentials.map((entry) => entry.providerId)),
 			auth,
+			credentialsRevision,
 		};
 		this.availabilityInitialized = true;
 		this.busyAvailabilityRetries = 0;
@@ -597,8 +605,8 @@ export class ModelRuntime implements Models {
 	}
 
 	private async refreshProviderAvailability(providerId: string, signal: AbortSignal): Promise<void> {
-		// Invalidate any full availability pass that started before this credential change.
-		++this.availabilityRefreshSeq;
+		// Publishing at this sequence invalidates any full pass that started before this credential change.
+		const seq = ++this.availabilityRefreshSeq;
 		const providerSeq = (this.providerAvailabilitySeq.get(providerId) ?? 0) + 1;
 		this.providerAvailabilitySeq.set(providerId, providerSeq);
 		const errorSeq = ++this.availabilityErrorSeq;
@@ -612,6 +620,7 @@ export class ModelRuntime implements Models {
 			signal.throwIfAborted();
 			if (this.providerAvailabilitySeq.get(providerId) !== providerSeq) return;
 			if (this.answeredFromBusyStore(busyReadsBefore, errorSeq)) return;
+			this.availabilityPublishedSeq = Math.max(this.availabilityPublishedSeq, seq);
 			const configuredProviders = new Set(this.snapshot.configuredProviders);
 			const storedProviders = new Set(this.snapshot.storedProviders);
 			const authByProvider = new Map(this.snapshot.auth);
@@ -637,6 +646,7 @@ export class ModelRuntime implements Models {
 				configuredProviders,
 				storedProviders,
 				auth: authByProvider,
+				credentialsRevision: this.snapshot.credentialsRevision,
 			};
 			if (errorSeq === this.availabilityErrorSeq) this.availabilityError = undefined;
 		} catch (error) {
@@ -1618,6 +1628,16 @@ export class ModelRuntime implements Models {
 		if ((await ModelConfig.load(this.modelsPath)).readsSameFileAs(this.config)) return false;
 		await this.refresh(options);
 		return true;
+	}
+
+	/**
+	 * Rebuilds providers and availability when the credential store changed since the last pass read it (senpi#6511).
+	 * Before a first pass, callers answer from the live store within its lock budget, so there is nothing to wait for.
+	 */
+	async refreshIfCredentialsChanged(): Promise<void> {
+		if (!this.availabilityInitialized) return;
+		if ((await this.credentials.revision()) === this.snapshot.credentialsRevision) return;
+		await this.refresh({ allowNetwork: false });
 	}
 
 	/**

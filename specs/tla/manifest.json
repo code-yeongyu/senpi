@@ -360,6 +360,15 @@
       "description": "Record subscription ownership across control endpoint replacement, late registration and failed teardown"
     },
     {
+      "id": "credential-change-visibility",
+      "spec": "specs/tla/credential-change-visibility.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/model-runtime.ts",
+        "packages/coding-agent/src/core/auth-storage.ts"
+      ],
+      "description": "A sign-in saved or removed by another process reaches the next command of an open session and never cuts its running turn"
+    },
+    {
       "id": "credential-account-remove",
       "spec": "specs/tla/credential-account-remove.tla.ts",
       "watch": [

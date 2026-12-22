@@ -1263,6 +1263,12 @@ export class AuthStorage implements CredentialStore {
 		}
 	}
 
+	/** The content revision of auth.json as this store holds it, loaded again first when the file changed. */
+	async revision(options?: AuthOperationOptions): Promise<string | undefined> {
+		await this.readLatestData(options);
+		return this.readState.revision;
+	}
+
 	async read(provider: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
 		options?.signal?.throwIfAborted();
 		const runtimeKey = this.runtimeOverrides.get(provider);
