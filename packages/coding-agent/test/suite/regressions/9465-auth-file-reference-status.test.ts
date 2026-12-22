@@ -24,47 +24,48 @@ type Files = ReturnType<typeof referenceRoot>;
 type Location = "models.json" | "auth.json";
 
 /** One row per reason that reading the file can find; `arrange` leaves the key file refused for that reason. */
-const REFUSALS: ReadonlyArray<{ reason: string; arrange: (files: Files, path: string) => void; supported?: boolean }> = [
-	{ reason: "missing", arrange: () => {} },
-	{ reason: "empty", arrange: (files) => files.file(KEY_FILE, " \n") },
-	{ reason: "oversize", arrange: (files) => files.file(KEY_FILE, "x".repeat(65_537)) },
-	{ reason: "invalid-utf8", arrange: (files) => files.file(KEY_FILE, new Uint8Array([0xc0, 0xaf])) },
-	{ reason: "non-regular", arrange: (_files, path) => mkdirSync(path, { mode: 0o700 }) },
-	// Root reads a file of any mode.
-	{
-		reason: "unreadable",
-		arrange: (files) => files.file(KEY_FILE, SECRET, 0),
-		supported: posix && process.getuid?.() !== 0,
-	},
-	{ reason: "unsafe-permissions", arrange: (files) => files.file(KEY_FILE, SECRET, 0o666), supported: posix },
-	{
-		// Changing a file's owner needs root, so the owner the kernel reports is replaced instead.
-		reason: "unsafe-owner",
-		arrange: (files, path) => {
-			files.file(KEY_FILE);
-			const lstat = vi.mocked(fs.lstat).getMockImplementation();
-			vi.mocked(fs.lstat).mockImplementation(async (...args: Parameters<typeof fs.lstat>) => {
-				const stat = await Reflect.apply(lstat ?? fs.lstat, fs, args);
-				if (args[0] === path) Object.defineProperty(stat, "uid", { value: OTHER_USER });
-				return stat;
-			});
+const REFUSALS: ReadonlyArray<{ reason: string; arrange: (files: Files, path: string) => void; supported?: boolean }> =
+	[
+		{ reason: "missing", arrange: () => {} },
+		{ reason: "empty", arrange: (files) => files.file(KEY_FILE, " \n") },
+		{ reason: "oversize", arrange: (files) => files.file(KEY_FILE, "x".repeat(65_537)) },
+		{ reason: "invalid-utf8", arrange: (files) => files.file(KEY_FILE, new Uint8Array([0xc0, 0xaf])) },
+		{ reason: "non-regular", arrange: (_files, path) => mkdirSync(path, { mode: 0o700 }) },
+		// Root reads a file of any mode.
+		{
+			reason: "unreadable",
+			arrange: (files) => files.file(KEY_FILE, SECRET, 0),
+			supported: posix && process.getuid?.() !== 0,
 		},
-		supported: posix,
-	},
-	{
-		// Another file takes the path between the checks and the open.
-		reason: "changed",
-		arrange: (files, path) => {
-			files.file(KEY_FILE);
-			const open = vi.mocked(fs.open).getMockImplementation();
-			vi.mocked(fs.open).mockImplementation(async (...args: Parameters<typeof fs.open>) => {
-				if (args[0] === path) await fs.rename(files.file("replacement"), path);
-				return Reflect.apply(open ?? fs.open, fs, args);
-			});
+		{ reason: "unsafe-permissions", arrange: (files) => files.file(KEY_FILE, SECRET, 0o666), supported: posix },
+		{
+			// Changing a file's owner needs root, so the owner the kernel reports is replaced instead.
+			reason: "unsafe-owner",
+			arrange: (files, path) => {
+				files.file(KEY_FILE);
+				const lstat = vi.mocked(fs.lstat).getMockImplementation();
+				vi.mocked(fs.lstat).mockImplementation(async (...args: Parameters<typeof fs.lstat>) => {
+					const stat = await Reflect.apply(lstat ?? fs.lstat, fs, args);
+					if (args[0] === path) Object.defineProperty(stat, "uid", { value: OTHER_USER });
+					return stat;
+				});
+			},
+			supported: posix,
 		},
-		supported: posix,
-	},
-];
+		{
+			// Another file takes the path between the checks and the open.
+			reason: "changed",
+			arrange: (files, path) => {
+				files.file(KEY_FILE);
+				const open = vi.mocked(fs.open).getMockImplementation();
+				vi.mocked(fs.open).mockImplementation(async (...args: Parameters<typeof fs.open>) => {
+					if (args[0] === path) await fs.rename(files.file("replacement"), path);
+					return Reflect.apply(open ?? fs.open, fs, args);
+				});
+			},
+			supported: posix,
+		},
+	];
 
 describe("auth status of a key read through a config reference (senpi#9465)", () => {
 	let files: Files;
@@ -84,11 +85,12 @@ describe("auth status of a key read through a config reference (senpi#9465)", ()
 		files.close();
 	});
 
-	function declareKey(location: Location, key: unknown = { $file: keyPath }) {
+	function declareKey(location: Location, key: unknown = { $file: keyPath }, extra: Record<string, unknown> = {}) {
 		const provider = {
 			baseUrl: "http://127.0.0.1:9/v1",
 			api: "openai-completions",
 			...(location === "models.json" ? { apiKey: key } : {}),
+			...extra,
 			models: [{ id: "fixture-model" }],
 		};
 		files.file("models.json", JSON.stringify({ providers: { [PROVIDER]: provider } }));
@@ -178,6 +180,13 @@ describe("auth status of a key read through a config reference (senpi#9465)", ()
 		const { session, status } = engine();
 		await session.modelRuntime.setRuntimeApiKey(PROVIDER, "synthetic-runtime-key");
 		expect(await status()).toEqual({ configured: true, source: "runtime" });
+	});
+
+	it("does not refuse a provider whose requests take their keys from a pool, never from the refused file", async () => {
+		const slots = { first: { value: "synthetic-pool-key-1" }, second: { value: "synthetic-pool-key-2" } };
+		declareKey("models.json", { $file: keyPath }, { credentials: { slots } });
+		expect((await authCheck()).result).toEqual({ status: "ready", provider: PROVIDER, authType: "api_key" });
+		expect(await engine().status()).toEqual({ configured: true, source: "models_json_key" });
 	});
 
 	it.skipIf(!posix)("names a refused file inside a $concat", async () => {

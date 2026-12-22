@@ -21,6 +21,7 @@ import type {
 	Provider,
 	ProviderHeaders,
 } from "@earendil-works/pi-ai";
+import type { ConfigReferenceReason } from "@earendil-works/pi-ai/utils/config-reference";
 import { getAgentDir } from "../config.ts";
 import { AuthStorage } from "./auth-storage.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
@@ -214,6 +215,11 @@ export class ModelRegistry {
 		// (#2249). getAuthStatus() labels the source (stored, --api-key, environment) correctly.
 		const live = this.authStorage.getAuthStatus(provider);
 		return live.configured ? { status: live, signIn: false } : resolved;
+	}
+
+	/** `ModelRuntime.apiKeyReferenceRefusal`, answered from the credentials already loaded. */
+	apiKeyReferenceRefusal(provider: string): Promise<ConfigReferenceReason | undefined> {
+		return this.runtime.apiKeyReferenceRefusal(provider, () => this.authStorage.getWithResolvedReference(provider));
 	}
 
 	getProvider(provider: string): Provider | undefined {

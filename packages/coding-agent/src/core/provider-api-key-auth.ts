@@ -271,11 +271,20 @@ async function resolveBaseAuth(
 			: { auth: { apiKey: input.credential.key }, env: input.credential.env, source: "stored credential" };
 	}
 	if (rawKey === undefined) return inherited?.resolve(input);
-	const env = await configContextEnv([rawKey], input.ctx, input.credential?.env);
-	const key = await resolveConfigValueOrThrow(rawKey, `API key for provider "${providerId}"`, env);
+	const key = await resolveConfiguredApiKey(providerId, rawKey, input.ctx, input.credential?.env);
 	return inherited
 		? inherited.resolve({ ...input, credential: { type: "api_key", key } })
 		: { auth: { apiKey: key }, source: "configured API key" };
+}
+
+export async function resolveConfiguredApiKey(
+	providerId: string,
+	rawKey: ConfigValue,
+	ctx: AuthContext,
+	credentialEnv: Record<string, string> | undefined,
+): Promise<string> {
+	const env = await configContextEnv([rawKey], ctx, credentialEnv);
+	return resolveConfigValueOrThrow(rawKey, `API key for provider "${providerId}"`, env);
 }
 
 async function configContextEnv(

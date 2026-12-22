@@ -10,6 +10,7 @@ import { isSignedOutRegistration } from "@earendil-works/pi-ai/auth/pool/slots";
 
 import type { AuthCheck } from "@earendil-works/pi-ai";
 import { getProviders } from "@earendil-works/pi-ai/compat";
+import type { ConfigReferenceReason } from "@earendil-works/pi-ai/utils/config-reference";
 import type { ModelRegistry } from "./model-registry.ts";
 import type { AuthStatus } from "./provider-composer.ts";
 import { BUILT_IN_PROVIDER_DISPLAY_NAMES } from "./provider-display-names.ts";
@@ -97,6 +98,20 @@ export function authMethodStatus(modelRegistry: ModelRegistry, info: AuthProvide
 	const { status, signIn } = modelRegistry.resolveProviderAuth(info.id);
 	if (!status.configured || status.source === "stored") return { configured: false };
 	return (signIn ? "oauth" : "api_key") === info.authType ? status : { configured: false };
+}
+
+/**
+ * `authMethodStatus` plus, on the api_key row, why a request would refuse the reference that holds the key
+ * (senpi#9465). `configured` and `source` still say that a key is set and where, so a client can name what to repair.
+ */
+export async function inspectAuthMethod(
+	modelRegistry: ModelRegistry,
+	info: AuthProviderInfo,
+): Promise<AuthStatus & { configReferenceReason?: ConfigReferenceReason }> {
+	const status = authMethodStatus(modelRegistry, info);
+	if (info.authType !== "api_key") return status;
+	const configReferenceReason = await modelRegistry.apiKeyReferenceRefusal(info.id);
+	return configReferenceReason === undefined ? status : { ...status, configReferenceReason };
 }
 
 /**

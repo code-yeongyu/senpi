@@ -1,4 +1,5 @@
 import type { CredentialStore } from "@earendil-works/pi-ai";
+import type { ConfigReferenceReason } from "@earendil-works/pi-ai/utils/config-reference";
 import { AuthStorage, ReadOnlyAuthStorage } from "../core/auth-storage.ts";
 import { type CredentialAccountSummary, summarizeCredentialAccounts } from "../core/credential-accounts.ts";
 import { resolveCliModel } from "../core/model-resolver.ts";
@@ -19,6 +20,8 @@ export interface AuthCheckResult {
 	provider: string;
 	reason?: AuthCheckReason;
 	authType?: "api_key" | "oauth";
+	/** With `invalid_state`: why the engine refuses the config reference that holds the API key (senpi#9465). */
+	configReferenceReason?: ConfigReferenceReason;
 }
 
 export async function checkProviderAuth(
@@ -43,6 +46,10 @@ export async function checkProviderAuth(
 		return { status: "not_ready", provider, reason: "provider_not_found" };
 	}
 	try {
+		const configReferenceReason = await modelRuntime.apiKeyReferenceRefusal(provider);
+		if (configReferenceReason) {
+			return { status: "invalid", provider, reason: "invalid_state", configReferenceReason };
+		}
 		const auth = await modelRuntime.checkAuth(provider);
 		if (!auth) return { status: "not_ready", provider, reason: "credentials_not_configured" };
 		if (options.refresh && !(await modelRuntime.getAuth(provider))) {

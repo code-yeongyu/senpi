@@ -24,6 +24,7 @@ import {
 	type CredentialStore,
 	clampThinkingLevel,
 	createModels,
+	defaultProviderAuthContext,
 	type DeferredCancelOptions,
 	type DeferredFetchOptions,
 	type DeferredHandle,
@@ -70,6 +71,7 @@ import {
 import { isLinkedSignInStore } from "./linked-sign-in.ts";
 import { isSignedOutRegistration, type PooledCredential } from "@earendil-works/pi-ai/auth/pool/slots";
 import * as builtinProviderCatalog from "@earendil-works/pi-ai/providers/all";
+import type { ConfigReferenceReason } from "@earendil-works/pi-ai/utils/config-reference";
 import { setOAuthPageBrand } from "@earendil-works/pi-ai/utils/oauth-page";
 import {
 	assertChatModel,
@@ -80,6 +82,7 @@ import {
 } from "@earendil-works/pi-ai/utils/model-operations";
 import { APP_NAME, BRAND, getAgentDir } from "../config.ts";
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
+import { apiKeyReferenceRefusal } from "./api-key-reference-refusal.ts";
 import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
 import { envValue } from "./brand.ts";
 import { signOutClaudeCliSlotsForLogout } from "./credential-accounts-logout.lazy.ts";
@@ -89,7 +92,7 @@ import { retryOnceOnRejectedToken } from "./credential-pool/rejected-token-retry
 import type { RotationSources } from "./credential-pool/rotation-stream.ts";
 import { ModelConfig } from "./model-config.ts";
 import { FileModelsStore, InMemoryCodingAgentModelsStore } from "./models-store.ts";
-import type { StoredProviderEnvReader } from "./provider-api-key-auth.ts";
+import { configuredApiKey, resolveConfiguredApiKey, type StoredProviderEnvReader } from "./provider-api-key-auth.ts";
 import {
 	type AuthStatus,
 	type CompatibilityRequestConfig,
@@ -1045,6 +1048,33 @@ export class ModelRuntime implements Models {
 		return this.resolveProviderAuth(providerId).status;
 	}
 
+	/**
+	 * Why a request would refuse the reference that holds the provider's API key (senpi#9465). `readStored` lets a
+	 * caller that already holds the loaded store answer without reading auth.json again.
+	 */
+	async apiKeyReferenceRefusal(
+		providerId: string,
+		readStored: () => Promise<Credential | undefined> = () => this.credentials.read(providerId),
+	): Promise<ConfigReferenceReason | undefined> {
+		if (this.credentials.hasRuntimeApiKey(providerId)) return undefined;
+		const target = { provider: providerId };
+		return apiKeyReferenceRefusal({
+			readStored,
+			configuredKey: () =>
+				configuredApiKey(this.config.getProvider(providerId), this.extensionProviders.get(providerId)),
+			usesPool: async () =>
+				this.couldRotateCredentials(target, undefined) &&
+				(await this.credentialRotationSources(target, undefined)) !== undefined,
+			resolveConfigured: (key, credential) =>
+				resolveConfiguredApiKey(
+					providerId,
+					key,
+					defaultProviderAuthContext(),
+					credential?.type === "api_key" ? credential.env : undefined,
+				),
+		});
+	}
+
 	/** Whether the provider's only credential is a configured header: no configured key, and no key of its own. */
 	providerAuthIsHeaderOnly(providerId: string): boolean {
 		return configuredAuthIsHeaderOnly(
@@ -1193,7 +1223,10 @@ export class ModelRuntime implements Models {
 	 * costs a microtask hop, which would reorder an ordinary request's provider
 	 * call relative to the untouched `streamSimple` path.
 	 */
-	private couldRotateCredentials(model: Model<Api>, options: CredentialRotationStreamOptions | undefined): boolean {
+	private couldRotateCredentials(
+		model: Pick<Model<Api>, "provider">,
+		options: CredentialRotationStreamOptions | undefined,
+	): boolean {
 		if (options?.apiKey !== undefined) return false;
 		if (this.credentials.hasRuntimeApiKey(model.provider)) return false;
 		if (this.config.getProvider(model.provider)?.credentials?.rotation === false) return false;
@@ -1228,7 +1261,7 @@ export class ModelRuntime implements Models {
 	}
 
 	private async credentialRotationSources(
-		model: Model<Api>,
+		model: Pick<Model<Api>, "provider">,
 		options: CredentialRotationStreamOptions | undefined,
 	): Promise<RotationSources | undefined> {
 		const env = (name: string) => options?.env?.[name] ?? process.env[name];

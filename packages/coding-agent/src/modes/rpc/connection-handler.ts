@@ -45,7 +45,7 @@ import type { AgentAbortSource } from "../../core/agent-abort-provenance.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import type { KeptPersonInput } from "../../core/stop-kept-person-input.ts";
 import type { AgentSessionRuntime } from "../../core/agent-session-runtime.ts";
-import { authMethodStatus, buildLoginProviderInfos } from "../../core/auth-providers.ts";
+import { buildLoginProviderInfos, inspectAuthMethod } from "../../core/auth-providers.ts";
 import { ContinueFromLeafError } from "../../core/continue-from-leaf.ts";
 import { listCredentialAccounts, orderCredentialAccounts } from "../../core/credential-account-order.ts";
 import { CredentialAccountNotFoundError, resetCredentialAccount } from "../../core/credential-account-reset.ts";
@@ -2603,19 +2603,20 @@ export function createRpcConnectionHandler(
 				await modelRegistry.authStorage.readWhileBusy();
 				const oauthInfos = buildLoginProviderInfos(modelRegistry, "oauth");
 				const apiKeyInfos = buildLoginProviderInfos(modelRegistry, "api_key");
-				const providers: RpcAuthProvider[] = [...oauthInfos, ...apiKeyInfos].map((info) => {
+				const rows = [...oauthInfos, ...apiKeyInfos].map(async (info): Promise<RpcAuthProvider> => {
 					const origin = modelRegistry.getProviderOrigin(info.id);
 					const loginId = modelRegistry.authStorage.get(info.id)?.loginId;
 					return {
 						id: info.id,
 						name: info.name,
 						authType: info.authType,
-						status: authMethodStatus(modelRegistry, info),
+						status: await inspectAuthMethod(modelRegistry, info),
 						...storedKeyHint(modelRegistry, info),
 						...(origin === undefined ? {} : { origin }),
 						...(loginId === undefined ? {} : { loginId }),
 					};
 				});
+				const providers = await Promise.all(rows);
 				// Read after the rows: building them re-reads a store that failed to load (#4413).
 				const storeError = modelRegistry.authStorage.getLoadError();
 				const storeBusy = modelRegistry.authStorage.isCredentialStoreBusy();

@@ -1009,6 +1009,15 @@ export class AuthStorage implements CredentialStore {
 		return readByProviderId(this.data, provider);
 	}
 
+	/** The loaded credential with a key reference resolved; auth.json is not read again and no key command runs. */
+	async getWithResolvedReference(provider: string): Promise<Credential | undefined> {
+		const runtimeKey = this.runtimeOverrides.get(provider);
+		if (runtimeKey) return { type: "api_key", key: runtimeKey };
+		const credential = this.get(provider);
+		if (credential?.type !== "api_key" || typeof credential.key === "string") return credential;
+		return resolveStoredCredential(credential, provider, this.authPath);
+	}
+
 	getProviderEnv(provider: string): Record<string, string> | undefined {
 		const credential = readByProviderId(this.data, provider);
 		return credential?.type === "api_key" && credential.env ? { ...credential.env } : undefined;

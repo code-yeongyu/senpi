@@ -17,6 +17,7 @@ import type { SessionEntry, UsageTotals } from "../../core/session-manager.ts";
 import type { SessionQuiescence } from "../../core/session-quiescence.ts";
 import type { ProjectTrustBasis } from "../../core/settings-manager.ts";
 import type { ThinkingLevelSource } from "../../core/session-thinking-memory.ts";
+import type { ConfigReferenceReason } from "@earendil-works/pi-ai/utils/config-reference";
 import type { SourceInfo } from "../../core/source-info.ts";
 import type { RpcSessionLifecycle } from "./lifecycle-delivery.ts";
 import type { RpcExtensionUIRequest, RpcQuestionUiRequest } from "./rpc-question-types.ts";
@@ -72,6 +73,8 @@ export interface RpcAuthStatus {
 		| "extension_headers";
 	label?: string;
 	ambient?: true;
+	/** API-key rows: why the engine refuses the config reference that holds the key, read anew for each answer (senpi#9465). */
+	configReferenceReason?: ConfigReferenceReason;
 }
 
 /** Account-slot metadata safe to send to desktop clients. */
