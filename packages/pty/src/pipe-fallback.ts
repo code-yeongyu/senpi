@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { WINDOWS_TREE_LOOKUP_LIMIT_MS } from "../runtime/windows-process-tree.mjs";
 import type { NativePtyLoadResult } from "./native-loader.ts";
 import {
 	LeftoverProcessGroup,
@@ -277,6 +278,11 @@ export class PipeFallbackSession {
 
 	waitExit(): Promise<PipeFallbackSessionExit> {
 		return this.exitPromise;
+	}
+
+	/** See TerminalSessionHandle.stopLookupMs. */
+	get stopLookupMs(): number | undefined {
+		return this.windowsRootIdentity === undefined ? undefined : WINDOWS_TREE_LOOKUP_LIMIT_MS;
 	}
 
 	/** See TerminalSessionHandle.programsUnaccounted. */

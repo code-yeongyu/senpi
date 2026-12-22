@@ -125,6 +125,11 @@ export class TerminalSession {
 		return this.settledExit;
 	}
 
+	/** See TerminalSessionHandle.stopLookupMs. */
+	get stopLookupMs(): number | undefined {
+		return this.backendHandle?.stopLookupMs;
+	}
+
 	/** After a registry stop: why it could not account for every program the command started (see settlePrograms). */
 	get programsMayRemain(): string | undefined {
 		return this.programsUnaccounted;

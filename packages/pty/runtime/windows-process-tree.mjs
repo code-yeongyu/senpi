@@ -14,7 +14,12 @@ const CREATED =
 const PROCESS_ROWS = `([wmisearcher]'SELECT ProcessId, ParentProcessId, CreationDate, Name FROM Win32_Process').Get() |
 Where-Object { $_['ProcessId'] -ne $PID } | ForEach-Object { ${CREATED}
 '{0} {1} {2} {3}' -f $_['ProcessId'], $_['ParentProcessId'], $c, $_['Name'] }`;
-const IDENTITY_LIMIT_MS = 5_000;
+// The first PowerShell start on a machine took up to 5.2 s on Windows arm64, and a listing on a busy one over 1 s; the
+// queries themselves need 0.1 s (senpi#9474). A stop waits for both, so its programs do not outlive a slow start.
+const IDENTITY_LIMIT_MS = 12_000;
+const IDENTIFIED_LISTING_LIMIT_MS = 3_000;
+export const WINDOWS_TREE_LOOKUP_LIMIT_MS = IDENTITY_LIMIT_MS + IDENTIFIED_LISTING_LIMIT_MS;
+/** Without a recorded identity the caller forwards a signal and must not hold it back. */
 const LISTING_LIMIT_MS = 1_000;
 const SYNC_LISTING_LIMIT_MS = 5_000;
 const PROTECTED_IMAGES = new Set([
@@ -74,6 +79,7 @@ export async function windowsProcessCreatedAtAsync(pid, run = execFile) {
 /** Signal handlers must not block the event loop while CIM enumerates processes. */
 export async function windowsTreeKillArgsAsync(rootPid, run = execFile, selfPid = process.pid, rootCreatedAt) {
 	if (!Number.isSafeInteger(rootPid) || rootPid <= 0 || rootPid === selfPid) return [];
+	const limitMs = rootCreatedAt === undefined ? LISTING_LIMIT_MS : IDENTIFIED_LISTING_LIMIT_MS;
 	let result;
 	try {
 		result = await new Promise((resolve) => {
@@ -83,7 +89,7 @@ export async function windowsTreeKillArgsAsync(rootPid, run = execFile, selfPid 
 				{
 					encoding: "utf8",
 					windowsHide: true,
-					timeout: LISTING_LIMIT_MS,
+					timeout: limitMs,
 					maxBuffer: 16 * 1024 * 1024,
 				},
 				(error, stdout, stderr) => resolve({ error, status: error ? 1 : 0, stdout, stderr }),
@@ -92,7 +98,7 @@ export async function windowsTreeKillArgsAsync(rootPid, run = execFile, selfPid 
 	} catch (error) {
 		result = { error, status: 1 };
 	}
-	return windowsTreeKillArgs(rootPid, () => result, selfPid, rootCreatedAt, LISTING_LIMIT_MS);
+	return windowsTreeKillArgs(rootPid, () => result, selfPid, rootCreatedAt, limitMs);
 }
 
 function parseRows(stdout) {

@@ -80,6 +80,11 @@ export interface TerminalSessionHandle {
 	readonly leftoverAlive?: () => boolean;
 	readonly waitLeftoverGone?: (graceMs: number) => Promise<boolean>;
 	/**
+	 * How long a stop may look for the command's programs before it ends the shell (pipe fallback on Windows only). A
+	 * forced stop before that ends the shell the lookup is anchored on, and its programs keep running (senpi#9474).
+	 */
+	readonly stopLookupMs?: number;
+	/**
 	 * Why the last kill could not account for the programs the command started, asked for at most `graceMs`; undefined
 	 * when it could (pipe fallback on Windows only).
 	 */

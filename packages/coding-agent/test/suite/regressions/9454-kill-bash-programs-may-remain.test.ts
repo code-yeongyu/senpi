@@ -17,7 +17,8 @@ type Outcome = "works" | "fails" | "cut off" | "exits 1" | "held";
 
 /** Above Linux pid_max, so no pid here can name a real process. */
 const FIRST_SHELL_PID = 2 ** 22 + 100;
-const STOP_GRACE_MS = 5_000;
+/** The identity's limit plus the listing's. */
+const STOP_GRACE_MS = 15_000;
 const FORCED_GRACE_MS = 1_000;
 
 class FakeShell extends EventEmitter {
@@ -53,6 +54,8 @@ class FakeShell extends EventEmitter {
 class FakeWindowsHost {
 	readonly shells: FakeShell[] = [];
 	readonly outcomes: Record<Step, Outcome> = { identity: "works", listing: "works", taskkill: "works" };
+	/** How long PowerShell takes to answer; past its limit execFile stops it. */
+	readonly delaysMs: Partial<Record<Step, number>> = {};
 	readonly unidentifiedPids = new Set<number>();
 	readonly endedPids: string[] = [];
 	programName = "node.exe";
@@ -77,21 +80,26 @@ class FakeWindowsHost {
 	readonly execFile = (
 		_file: string,
 		args: readonly string[],
-		_options: object,
+		options: { readonly timeout?: number },
 		done: (error: Error | null, stdout: string, stderr: string) => void,
 	): void => {
 		const identified = /ProcessId=(\d+)/.exec(args.at(-1) ?? "")?.[1];
-		const outcome = this.outcomes[identified === undefined ? "listing" : "identity"];
+		const step = identified === undefined ? "listing" : "identity";
+		const delayMs = this.delaysMs[step];
+		const limitMs = options.timeout ?? Number.POSITIVE_INFINITY;
+		const outcome = delayMs !== undefined && delayMs > limitMs ? "cut off" : this.outcomes[step];
 		const rows = this.shells.map(({ pid }) => `${pid + 1000} ${pid} 210 ${this.programName}`).join("\r\n");
 		const failed = outcome === "fails" || this.unidentifiedPids.has(Number(identified));
-		this.#answer(outcome, () => {
+		const reply = () => {
 			if (failed) done(new Error("query failed"), "", "");
 			// What execFile reports for a child it stopped at its limit, and for one that exited with a code.
 			else if (outcome === "cut off") done(Object.assign(new Error("Command failed"), { killed: true }), "", "");
 			else if (outcome === "exits 1")
 				done(Object.assign(new Error("Command failed"), { code: 1 }), "", "Denied\r\nat");
 			else done(null, identified === undefined ? rows : "200", "");
-		});
+		};
+		if (delayMs === undefined) this.#answer(outcome, reply);
+		else setTimeout(reply, Math.min(delayMs, limitMs));
 	};
 
 	readonly spawn = (file: string, args: readonly string[]): EventEmitter => {
@@ -184,12 +192,12 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		[
 			"reading the shell's identity reached its limit",
 			() => void (host.outcomes.identity = "cut off"),
-			"reading the shell's start time failed: powershell.exe was stopped at its 5000 ms limit",
+			"reading the shell's start time failed: powershell.exe was stopped at its 12000 ms limit",
 		],
 		[
 			"the process listing reached its limit",
 			() => void (host.outcomes.listing = "cut off"),
-			"listing the running programs failed: powershell.exe was stopped at its 1000 ms limit",
+			"listing the running programs failed: powershell.exe was stopped at its 3000 ms limit",
 		],
 		[
 			"the process listing exited with an error",
@@ -241,6 +249,22 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		host.release();
 
 		expect(await killed).toBe(`Killed ${id}.`);
+	});
+
+	// senpi#9474: the first PowerShell start on a Windows arm64 machine took up to 5.2 s, and a listing on a busy one over
+	// 1 s. Both were cut off, and the program kept running.
+	it("ends the programs when PowerShell starts slowly", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		host.delaysMs.identity = 8_000;
+		host.delaysMs.listing = 2_000;
+		const id = await openSession("npm run dev");
+		const killed = kill({ bash_id: id });
+
+		await vi.advanceTimersByTimeAsync(10_000);
+
+		expect(await killed).toBe(`Killed ${id}.`);
+		expect(host.endedPids).toEqual([String(host.shell().pid + 1000)]);
+		expect(host.shell().running).toBe(false);
 	});
 
 	it("ends the shell and answers within the two graces when no lookup ever answers", async () => {
