@@ -46,6 +46,18 @@ Whenever the `eval` tool is available, `bash`, `powershell` and `grep` run only 
 
 A bare `bash` or `sh` started from an `eval` cell (`Bun.$`, `Bun.spawn`, Python `subprocess`, `%%bash`) runs the bash the `bash` tool uses, not `C:\Windows\System32\bash.exe`, which starts WSL. Python cells always get it. JavaScript cells find it through PATH, so its directory goes first on the kernels' PATH only when it is a Git-style `bin` directory: it holds `bash.exe` and `sh.exe` and no `find.exe`, `sort.exe` or `timeout.exe` that would hide the Windows commands of the same name. Point `shellPath` or `SENPI_GIT_BASH_PATH` at `Git\bin\bash.exe`, not `Git\usr\bin\bash.exe`, so JavaScript cells get it too.
 
+## Network Paths
+
+After the OmO desktop app has moved its data folder, senpi refuses commands and file tools that name the old place. A network path could reach the same folder unseen, so these are refused:
+
+- a server that is this computer: `\\localhost\...`, `\\127.0.0.1\...`, its own name or address, or an alias of it;
+- administrative shares such as `C$` and `ADMIN$`, on any server;
+- device paths: `\\.\...` and `\\?\UNC\...`.
+
+Use the plain local path instead. Ordinary shares of other servers work. senpi does not see when such a server leads back to a folder of this computer.
+
+For a server name it does not know, senpi asks Windows, for up to 5 seconds. A name that does not exist passes; one without an answer is refused, and the message names the server.
+
 ## Not provided by the bundled shell
 
 The bundled shell has no `nohup` or `setsid`: both exit 127. To keep a command running, use a background session of the terminal tools. `timeout` is a separate program beside the shell with GNU-style options; `timeout` followed only by a number, or by `/`-options such as `/t 5`, is handed to the Windows program, as a batch file expects.

@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { dirname, join, parse, relative, resolve } from "node:path";
+import { MachineOpError } from "@code-yeongyu/senpi-machine-ops";
 import {
 	breadcrumbFile,
 	fileIdentityAsync,
@@ -10,6 +11,7 @@ import {
 } from "./breadcrumb-trust.ts";
 import { isTooLong, locationOfImpossibleName } from "./impossible-name.ts";
 import { type CallLookups, createCallLookups, type Lookup } from "./lookups.ts";
+import { networkPathProblem } from "./network-paths.ts";
 import { currentPathPlatform, type PathPlatform } from "./path-match.ts";
 import { networkRoot } from "../../../../utils/network-root.ts";
 import { offThisMachine } from "./resolve.ts";
@@ -104,8 +106,13 @@ export async function answer(step: ResolverStep, platform: PathPlatform, ask: Lo
 	if (step.op === "canonical" ? networkRoot(step.path, platform) : offThisMachine(step, platform))
 		return failedReply(step);
 	switch (step.op) {
-		case "canonical":
-			return location(step.path, ask);
+		case "canonical": {
+			const canonical = await location(step.path, ask);
+			// A local link can lead onto the network too (senpi#9445).
+			const network = await networkPathProblem([canonical], platform);
+			if (network) throw new MachineOpError("policy_denied", network.why);
+			return canonical;
+		}
 		case "json":
 			return trustedFile(step.file, ask);
 		case "home":

@@ -831,6 +831,18 @@ jobs:
         run: node ../../scripts/run-tests.mjs vitest run test/suite/hooks-trust.test.ts test/suite/hooks-trust-storage-errors.test.ts test/suite/hooks-trust-storage-release-errors.test.ts test/suite/hooks-trust-storage-aba.test.ts
         working-directory: packages/coding-agent
 
+      # Network paths and name lookups exist only on Windows (senpi#9445). The alias is a real hosts file line of this runner.
+      - name: Moved-path guard network paths
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.hooks_trust_test_temp_snapshot.outcome == 'success' }}
+        timeout-minutes: 3
+        shell: bash
+        env:
+          SENPI_TEST_HOSTS_ALIAS: senpi-own-alias
+        run: |
+          printf '\r\n127.0.0.1 %s\r\n' "$SENPI_TEST_HOSTS_ALIAS" >> /c/Windows/System32/drivers/etc/hosts
+          node ../../scripts/run-tests.mjs vitest run test/suite/regressions/9445-moved-path-guard-network-paths.test.ts --reporter=verbose
+        working-directory: packages/coding-agent
+
       - name: Check OS temp after tests
         if: always() && steps.hooks_trust_test_temp_snapshot.outcome == 'success'
         shell: bash

@@ -7,6 +7,7 @@ import { absoluteAsWritten, commandPaths } from "./command-paths.ts";
 import { logGuardEvent } from "./guard-log.ts";
 import { knownMove } from "./known-moves.ts";
 import { CALL_DEADLINE_MS, createMovedPathProbe } from "./resolve-async.ts";
+import { networkPathProblem } from "./network-paths.ts";
 import { MOVED_PATH_TOOL_CLASSES } from "./tool-classes.ts";
 
 /** Paths checked at once. Their lookups still run one after the other (`lookup-gate.ts`). */
@@ -85,6 +86,13 @@ const failure = (error: unknown): string => {
  * that is not finished in time, or whose lookup fails, refuses the whole call.
  */
 async function refusal(list: readonly Target[]): Promise<string | undefined> {
+	let network: Awaited<ReturnType<typeof networkPathProblem>>;
+	try {
+		network = await networkPathProblem(list.map(({ path }) => path));
+	} catch (error) {
+		return uncheckedReason(list[0]?.path ?? "", failure(error));
+	}
+	if (network) return uncheckedReason(network.path, network.why);
 	const { resolve: whereMoved, exists, waitsFor, close } = createMovedPathProbe();
 	const open = new Set(list);
 	let moved: string | undefined;
