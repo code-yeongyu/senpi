@@ -83,6 +83,31 @@ describe("the rule for Windows network paths (#9445)", () => {
 		}
 	});
 
+	it("looks no server name up, so no command waits or is refused for one, without a moved folder", async () => {
+		const asked = vi.fn(hosts);
+
+		await expect(networkPathProblem(["//foo/bar"], "win32", asked, false)).resolves.toBeUndefined();
+		await expect(
+			networkPathProblem([String.raw`\\unresolved-name\share`, String.raw`\\unclear-name\share`], "win32", asked, false),
+		).resolves.toBeUndefined();
+		expect(asked).not.toHaveBeenCalled();
+	});
+
+	it("keeps refusing what needs no lookup without a moved folder", async () => {
+		const asked = vi.fn(hosts);
+
+		expect((await networkPathProblem([String.raw`\\localhost\share\x`], "win32", asked, false))?.why).toContain(
+			"this computer",
+		);
+		expect((await networkPathProblem([String.raw`\\other\C$\x`], "win32", asked, false))?.why).toContain(
+			"administrative share",
+		);
+		expect((await networkPathProblem([String.raw`\\?\UNC\other\share\x`], "win32", asked, false))?.why).toContain(
+			"device path",
+		);
+		expect(asked).not.toHaveBeenCalled();
+	});
+
 	it("refuses a server that gave no answer, names it, and asks again the next time", async () => {
 		const asked = vi.fn<HostLookup>().mockResolvedValueOnce(new Map()).mockImplementationOnce(hosts);
 
