@@ -446,6 +446,19 @@
       "description": "Eval binding lifecycle.kernel rotates on explicit reset and every implicit kernel replacement before cells dispatch"
     },
     {
+      "id": "eval-turn-hold",
+      "spec": "specs/tla/eval-turn-hold.tla.ts",
+      "watch": [
+        "packages/senpi-codemode/src/tool/run-eval-cell.ts",
+        "packages/senpi-codemode/src/tool/eval-request.ts",
+        "packages/senpi-codemode/src/tool/cell-execution.ts",
+        "packages/senpi-codemode/src/tool/cell-deadlines.ts",
+        "packages/senpi-codemode/src/tool/detached-cell-manager.ts",
+        "packages/senpi-codemode/src/timeouts/*.ts"
+      ],
+      "description": "An interactive eval call frees its turn by the foreground window or on a queued message, while its deadlines still end the cell with one report"
+    },
+    {
       "id": "codemode-idle-park-closed",
       "spec": "specs/tla/codemode-idle-park-closed.tla.ts",
       "watch": [
