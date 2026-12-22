@@ -1,5 +1,13 @@
 export function isMultiplexerSession(env: NodeJS.ProcessEnv = process.env): boolean {
-	return Boolean(env.TMUX || env.TMUX_PANE || env.STY || env.ZELLIJ);
+	return Boolean(
+		env.TMUX ||
+		env.TMUX_PANE ||
+		env.STY ||
+		env.ZELLIJ ||
+		env.HERDR_PANE_ID ||
+		env.HC_TERMINAL_ID ||
+		env.HERDR_ENV === "1",
+	);
 }
 
 export function useLegacyMuxRender(): boolean {
