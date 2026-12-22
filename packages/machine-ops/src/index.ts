@@ -35,6 +35,14 @@ export {
 	refuseUnmountedAutomountPath,
 	UNMOUNTED_AUTOMOUNT,
 } from "./files/automount-trigger.ts";
+export {
+	type FileFacts,
+	type LookupAnswers,
+	type LookupHelper,
+	type LookupInFlight,
+	type SmallFile,
+	createLookupHelper,
+} from "./files/lookup-helper.ts";
 export { realpathWithoutOpen, realpathWithoutOpenStrict } from "./files/realpath-without-open.ts";
 export { DEFAULT_LIMITS } from "./limits.ts";
 export { createLocalMachineOps, type LocalMachineOpsOptions } from "./local.ts";
@@ -46,6 +54,7 @@ export {
 	type FilesystemPolicyChecker,
 	type FilesystemPolicyDecision,
 	type FilesystemPolicyRequest,
+	resolveFilesystemPath,
 } from "./policy/filesystem.ts";
 export { curatedEnv, defaultShell } from "./process/exec.ts";
 export { IdentityOutputStream } from "./process/identity-output.ts";

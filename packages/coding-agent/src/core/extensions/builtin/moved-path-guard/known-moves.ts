@@ -1,13 +1,9 @@
-import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { MovedBreadcrumb } from "./breadcrumb.ts";
 import type { MovedPath } from "./breadcrumb-trust.ts";
 import { currentPathPlatform, matchMovedPrefix, type PathPlatform } from "./path-match.ts";
 
 const LEGACY_ROOT_NAMES = [".t3", ".omo-app"] as const;
-
-/** The OmO desktop's legacy data roots (omo-desktop-app#1829), checked before any other path a call names. */
-const legacyRoots = (): string[] => LEGACY_ROOT_NAMES.map((name) => join(homedir(), name));
 
 /** Whether `path` is, by text, a legacy data root directly under one of the user's home spellings. */
 export const isLegacyRoot = (path: string, homes: readonly string[], platform: PathPlatform): boolean =>
@@ -31,14 +27,6 @@ const known = new Map<string, KnownRoot>();
  */
 export const prefixKey = (oldRoot: string, breadcrumb: MovedBreadcrumb, prefix: readonly string[]): string =>
 	[basename(oldRoot).toLowerCase(), breadcrumb.homeId, breadcrumb.movedTo, prefix.join("/")].join("\0");
-
-/** The (old root, listed prefix) keys a path lies under, by text, among breadcrumbs trusted so far. */
-export function knownPrefixKeys(path: string, platform: PathPlatform = currentPathPlatform()): string[] {
-	return [...known].flatMap(([spelling, { root, breadcrumb }]) => {
-		const match = matchMovedPrefix(path, spelling, breadcrumb.moved, platform);
-		return match ? [prefixKey(root, breadcrumb, match.prefix)] : [];
-	});
-}
 
 const reusedDecisions = new Map<string, boolean>();
 
@@ -75,19 +63,10 @@ export function rememberTrustedBreadcrumb(
 	for (const spelling of spellings) known.set(spelling, { root, breadcrumb });
 }
 
-export function looksMoved(path: string, platform: PathPlatform = currentPathPlatform()): boolean {
-	return (
-		legacyRoots().some((root) => matchMovedPrefix(path, root, [[]], platform)) ||
-		[...known].some(([spelling, { breadcrumb }]) => matchMovedPrefix(path, spelling, breadcrumb.moved, platform))
-	);
-}
-
 /**
- * The moved location of `path` by text alone, from breadcrumbs trusted earlier in this process (senpi#2898 re-review
- * M3): used only for paths past a call's probe budget or deadline, so it does no filesystem work. A prefix this
- * process last found re-used (its own `.git`) is skipped, as the caller skips prefixes its own probe found re-used, so
- * a re-used worktree is never refused this way, also when a breadcrumb read timed out before the `.git` step
- * (fifth review M-1).
+ * The moved location of `path` by text alone, from breadcrumbs trusted earlier in this process: it only lets the refusal
+ * of a path that could not be checked name the new location. A prefix this process last found re-used (its own `.git`)
+ * is skipped, since that path did not move.
  */
 export function knownMove(path: string, platform: PathPlatform = currentPathPlatform()): MovedPath | undefined {
 	for (const [oldRoot, { root, breadcrumb }] of known) {

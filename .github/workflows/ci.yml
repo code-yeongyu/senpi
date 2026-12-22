@@ -2220,6 +2220,7 @@ jobs:
           test/suite/regressions/3054-supervisor-child-exit.test.ts
           test/suite/regressions/3054-process-exit-compiler.test.ts
           test/suite/regressions/3054-legacy-drain-deadline.test.ts
+          test/suite/regressions/9424-moved-path-guard-long-names.test.ts
 
       # A host launched with a launchd-style PATH reaches /usr/sbin and /sbin; its darwin case runs only here (senpi#8027).
       - name: Host system PATH regression
