@@ -325,6 +325,13 @@ faults["shell-timeout"] = [
 	['  if (step !== "waiting" || shell !== "exited") return', '  if (step !== "waiting") return', "statusNeedsAnExit", "reportStatus"],
 ];
 
+faults["eval-turn-hold"] = [
+	['detachAt = onTimeout === "error" ? 2 : 1', 'detachAt = onTimeout === "error" ? 9 : 1', "turnFreeByWindow", "tick"],
+	['  if (slot === "free") detach()\n}', "}", "messageFreesTurn", "queueMessage"],
+	['  if (now === killAt) {', '  if (now === killAt && turn === "held") {', "deadlineStillKills", "tick"],
+	["  else notified++", "", "endsWithOneReport", "completes"],
+];
+
 faults["shell-conformance-case"] = [
 	['  verdict = errors === 0 ? "passed" : first', '  verdict = errors === 0 ? "passed" : first === "case" && errors > 1 ? "directory" : first', "firstErrorIsReported", "report"],
 	['  if (left) fail("directory")', "", "firstErrorIsReported", "report"],
