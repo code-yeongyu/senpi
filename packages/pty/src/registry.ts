@@ -263,7 +263,8 @@ export class SessionRegistry<TSession extends SessionRegistrySession = SessionRe
 		try {
 			if (entry.state !== "exited") {
 				await stopTerminalSession(entry.session);
-				if (await waitForTerminalSessionStop(entry.session, this.stopExitGraceMs)) this.markExited(entry);
+				const graceMs = Math.max(this.stopExitGraceMs, entry.session.stopLookupMs ?? 0);
+				if (await waitForTerminalSessionStop(entry.session, graceMs)) this.markExited(entry);
 				else await this.forceKillEntry(entry);
 			} else await entry.session.settlePrograms?.(this.stopExitGraceMs);
 		} catch (error) {

@@ -2603,19 +2603,23 @@ export function createRpcConnectionHandler(
 				await modelRegistry.authStorage.readWhileBusy();
 				const oauthInfos = buildLoginProviderInfos(modelRegistry, "oauth");
 				const apiKeyInfos = buildLoginProviderInfos(modelRegistry, "api_key");
-				const providers: RpcAuthProvider[] = [...oauthInfos, ...apiKeyInfos].map((info) => {
+				const rows = [...oauthInfos, ...apiKeyInfos].map(async (info): Promise<RpcAuthProvider> => {
 					const origin = modelRegistry.getProviderOrigin(info.id);
 					const loginId = modelRegistry.authStorage.get(info.id)?.loginId;
+					const status = authMethodStatus(modelRegistry, info);
+					const configReferenceReason =
+						info.authType === "api_key" ? await modelRegistry.apiKeyReferenceRefusal(info.id) : undefined;
 					return {
 						id: info.id,
 						name: info.name,
 						authType: info.authType,
-						status: authMethodStatus(modelRegistry, info),
+						status: configReferenceReason === undefined ? status : { ...status, configReferenceReason },
 						...storedKeyHint(modelRegistry, info),
 						...(origin === undefined ? {} : { origin }),
 						...(loginId === undefined ? {} : { loginId }),
 					};
 				});
+				const providers = await Promise.all(rows);
 				// Read after the rows: building them re-reads a store that failed to load (#4413).
 				const storeError = modelRegistry.authStorage.getLoadError();
 				const storeBusy = modelRegistry.authStorage.isCredentialStoreBusy();

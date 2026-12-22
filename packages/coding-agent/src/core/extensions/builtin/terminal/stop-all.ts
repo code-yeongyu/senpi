@@ -65,6 +65,6 @@ export async function stopAllTerminalWork(ctx: TerminalToolContext): Promise<Sto
 		shells,
 		failed,
 		killed: terminalCount + fileCount + rpcCount,
-		programsMayRemain: running.filter(({ runtime }) => runtime.programsMayRemain),
+		programsMayRemain: running.filter(({ runtime }) => runtime.programsMayRemain !== undefined),
 	};
 }

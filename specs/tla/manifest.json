@@ -40,6 +40,15 @@
       "description": "Retry cancellation, stop and kept-input admission without duplicate dispatch"
     },
     {
+      "id": "queued-input-record",
+      "spec": "specs/tla/queued-input-record.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/pending-input-session.ts"
+      ],
+      "description": "Input recorded while its run or compaction ends starts exactly one turn"
+    },
+    {
       "id": "extension-import-edits",
       "spec": "specs/tla/extension-import-edits.tla.ts",
       "watch": [
@@ -517,6 +526,15 @@
         "packages/coding-agent/src/modes/rpc/host-ensure-start.ts"
       ],
       "description": "Bun skips serialized cold prepare child, flushes programmatic or inherited compile cache before mode start or one-shot stdout (#9215, #9252), and finalized snapshots settle stat identity immediately"
+    },
+    {
+      "id": "compaction-designated-chain",
+      "spec": "specs/tla/compaction-designated-chain.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/retry-fallback/settings.ts"
+      ],
+      "description": "A session with a designated retry-fallback profile compacts only on its session model or a chain rung and fails typed otherwise; unpinned sessions keep today's fallback (#6175)"
     }
   ]
 }

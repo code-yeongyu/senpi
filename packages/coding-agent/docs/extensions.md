@@ -1437,6 +1437,8 @@ pi.on("input", async (event, ctx) => {
 - `transform` - modify text/images, then continue to expansion
 - `handled` - skip agent entirely (first handler to return this wins)
 
+The prompt waits for its `input` and `before_agent_start` handlers, so keep them short. A handler still running after `extensionEventHandlerWarnMs` (default 60000) is reported to the user and in `session.log`; from then on, a person's next message makes the prompt go on without that handler's result. At `extensionEventHandlerTimeoutMs` (default 1200000) the prompt goes on by itself and senpi reports an extension error. Both thresholds are settings; `0` disables either one.
+
 #### input_disposition
 
 Fired once the session has decided what happens to an input an `input` handler saw. `event.inputId` matches that `input` event; `event.disposition` is `"handled"` (a handler or command consumed it), `"rejected"`, `"started"` (it began a turn) or `"queued"` (it waits as a steer or follow-up). An input queued while a turn runs gets `"queued"` when it is queued and then `"started"` when its message is delivered into a turn, always in that order.
@@ -1678,7 +1680,7 @@ if (usage && usage.tokens > 100_000) {
 
 ### ctx.getCompactionModel()
 
-Optional on hosts that expose session-owned summarization routing. While the session account is usable, returns the configured `compaction.model` when it resolves to a model whose provider has credentials and whose account can serve, and the current session model otherwise (an override that cannot serve is logged as `compaction_model_fallback`, once per cause until the cause changes or the override is used; before credential availability is known, the override is kept and builtin summarization falls back to the session model if it has no credentials at request time). For a spent account, it tries the held switch target, the configured summary override, then an authenticated alternate with enough context capacity for the active transcript and reserved output. It does not change the active session selection and throws an account-limit error when no usable summary model is available.
+Optional on hosts that expose session-owned summarization routing. While the session account is usable, returns the configured `compaction.model` when it resolves to a model whose provider has credentials and whose account can serve, and the current session model otherwise (an override that cannot serve is logged as `compaction_model_fallback`, once per cause until the cause changes or the override is used; before credential availability is known, the override is kept and builtin summarization falls back to the session model if it has no credentials at request time). For a spent account, it tries the held switch target, the configured summary override, then an authenticated alternate with enough context capacity for the active transcript and reserved output. It does not change the active session selection and throws an account-limit error when no usable summary model is available. A session opened with its own fallback chain stays inside that chain: an override outside it is ignored, and when neither the session model, a held switch target nor a model of the chain can serve, it throws `AccountUsageLimitError`.
 
 ### ctx.compact()
 

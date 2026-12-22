@@ -47,8 +47,7 @@ jobs:
     # A workflow_run checks out workflow_run.head_sha, so it must come from this repository's own push to
     # main: the branch name alone does not say which repository the triggering run belongs to (senpi#4342).
     if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.event == 'push') }}
-    # senpi#7894: InstaBox for this repository's own runs, GitHub-hosted Ubuntu for a fork pull request. The publish job
-    # below holds the bucket keys, stays GitHub-hosted and only uploads what this job generated.
+    # senpi#7894: the publish job below holds the bucket keys and only uploads what this job generated.
     runs-on: ubuntu-latest
     # Regenerates the catalog after npm ci; it runs only in badlogic/pi-mono, so the cap follows the CI install jobs.
     timeout-minutes: 20

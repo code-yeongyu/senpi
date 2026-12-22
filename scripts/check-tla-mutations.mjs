@@ -42,6 +42,11 @@ const faults = {
 		["released = true", "released = true; return", "keptInputStarts", "releaseKeptInput"],
 		["admissionHeld = true", "admissionHeld = true; return", "keptInputStarts", "admit"],
 	],
+	"queued-input-record": [
+		['if (input === "queued" && work === "idle"', 'if (false && input === "queued" && work === "idle"', "noStrandedInput", "checkQueue"],
+		[' && otherStart !== "pending") deliver()', ") deliver()", "checkLeavesPendingStart", "checkQueue"],
+		["  deliveries++\n", "  deliveries += 2\n", "deliveredAtMostOnce", "lastLook"],
+	],
 	"extension-import-edits": [
 		["cursor = end", "cursor = start + replacement", "originalCoordinates", "edit"],
 		["length += replacement", "length += width", "positionPreserved", "publish"],
@@ -371,6 +376,22 @@ faults["shell-resolve"].push(
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
+faults["compaction-designated-chain"] = [
+	["const outsideAllowed = () => !sessionPolicy", "const outsideAllowed = () => true", "designatedNeverUsesOutside", "resolve"],
+	["const outsideAllowed = () => !sessionPolicy", "const outsideAllowed = () => false", "unpinnedKeepsOutsideModel", "resolve"],
+	[
+		"else if (!outsideAllowed() && chainUsable) {",
+		"else if (!outsideAllowed() && chainUsable && false) {",
+		"designatedUsesUsableChainRung",
+		"resolve",
+	],
+	[
+		"else if (!outsideAllowed() && chainUsable) {",
+		"else if (!outsideAllowed() && true) {",
+		"designatedFailsTypedWithoutChain",
+		"resolve",
+	],
+];
 faults["longsession-memory-and-rpc-liveness"] = [
 	["\tmcpInFlight--\n\tcallerListeners--", "\tmcpInFlight--", "mcpListenersMatchInFlight", "finishMcpCall"],
 	["\tgetStateInFlight--", "\tgetStateInFlight--\n\trehydratedByRead = true\n\tresidentBlobs = 2", "readOnlyProbeNeverRehydrates", "finishGetState"],

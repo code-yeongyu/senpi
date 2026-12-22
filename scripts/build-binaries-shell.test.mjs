@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import { runReleaseDriver, writeReleaseInputs } from "./build-binaries-staging.test-support.mjs";
@@ -19,6 +19,7 @@ function release(t, { platform = "windows-x64", published, tarballs = {}, leftov
 	const file = writeReleaseInputs(root, platform);
 	writeCheckout(root, SCRIPTS, { ...candidatePin, published });
 	file("scripts/smoke-standalone-binary.mjs", "");
+	file("packages/pty/runtime/windows-process-list.jscript", "listing");
 	const binary = `release/${platform}/${platform.startsWith("windows-") ? "pi.exe" : "pi"}`;
 	file(binary, "");
 	chmodSync(join(root, binary), 0o755);
@@ -48,6 +49,7 @@ test("a Windows archive carries the pinned shell, and the host smoke runs it", (
 	for (const file of SHELL_EXECUTABLES) {
 		assert.deepEqual(describeFile(join(extracted, "native/shell/win32-x64", file)), registry.published.artifacts["win32-x64"].files[file]);
 	}
+	assert.equal(readFileSync(join(extracted, "native/windows-process-list.jscript"), "utf8"), "listing");
 	assert.match(stdout, /bundled shell smoke OK/);
 });
 

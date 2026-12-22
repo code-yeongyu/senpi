@@ -331,6 +331,7 @@ import { ExternalAdmission, type InputHold, type SessionControlDeliveryMessage }
 import { holdsKeepingPeerDelivery } from "./peer-delivery-hold.ts";
 import { HELD_INPUT_ENTRY, type HeldInput, HeldInputs, type HoldInputResult, heldInputHistory } from "./held-inputs.ts";
 import { shouldWarnHighReasoning } from "./high-reasoning-warning.ts";
+import { type IdleHold, type IdleHoldKind, IdleHoldWatch } from "./idle-hold-watch.ts";
 import { customTurnOrigin, type InputOrigin, inputAttributionOf, inputOriginOf } from "./input-origin.ts";
 import {
 	type ConnectionOrigin,
@@ -519,6 +520,7 @@ import type { SessionRelocationHost } from "./session-relocation.ts";
 import { generateSessionTitle, sessionTitleRetryPolicy, shouldSkipSessionTitle } from "./session-title-generator.ts";
 import { SessionWorkBarrier } from "./session-work-barrier.ts";
 import {
+	DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS,
 	DEFAULT_STREAM_START_TIMEOUT_MS,
 	DEFAULT_TOOL_NAMES,
 	type SettingsManager,
@@ -1933,6 +1935,11 @@ export class AgentSession {
 	private readonly _compactionLifecycle = new CompactionLifecycleCoordinator();
 	// Work held by the barrier is a lifecycle fact: its release is an edge (senpi#3980).
 	private readonly _sessionWorkBarrier = new SessionWorkBarrier(() => this.refreshLifecycle());
+	private readonly _idleHolds = new IdleHoldWatch({
+		limitMs: DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS,
+		runActive: () => this._isAgentRunActive,
+		report: (hold) => this._sessionLogger.warn("session_held_without_run", { ...hold }),
+	});
 	/**
 	 * Extension-published activity that outlives a turn (background terminal
 	 * jobs, terminal monitors, loop-guard holds). Counts persist across extension
@@ -2642,7 +2649,9 @@ export class AgentSession {
 	 * SDK-owned lane (anthropic-subscription) compact on a cheaper/different model.
 	 * Unset, malformed, unknown, spent, or credential-less overrides keep a usable session model;
 	 * a set override that cannot serve logs why the session model was used.
-	 * A spent account instead uses the held target or another authenticated model.
+	 * A spent account instead uses the held target or another authenticated model. A session with its
+	 * own retry-fallback profile (senpi#4673) compacts only on its session model or a designated chain
+	 * rung and fails typed when none can serve (senpi#6175).
 	 */
 	private _resolveCompactionModel(sessionModel: Model<any>): Model<any> {
 		const override = this._getCompactionSettings().model;
@@ -2652,6 +2661,13 @@ export class AgentSession {
 				? this._modelRuntime.getModel(override.slice(0, slash), override.slice(slash + 1))
 				: undefined;
 		const usable = (model: Model<any>): boolean => !this._retryFallback.isSpent(model);
+		const designatedPolicy = this.settingsManager.getRetryFallbackSettings().sessionPolicy;
+		const inDesignatedChain = (model: Model<Api>): boolean =>
+			!designatedPolicy ||
+			(model.provider === sessionModel.provider && model.id === sessionModel.id) ||
+			this._retryFallback
+				.compactionFallbackCandidates(sessionModel, this.thinkingLevel, Number.MAX_SAFE_INTEGER)
+				.some((candidate) => candidate.provider === model.provider && candidate.id === model.id);
 		// Preserve the explicit override and original-model geometry on healthy sessions.
 		// A held downswitch uses its target only when the original account cannot serve.
 		if (usable(sessionModel)) {
@@ -2662,13 +2678,15 @@ export class AgentSession {
 					: "malformed"
 				: !usable(configured)
 					? "provider_spent"
-					: this._modelRuntime.hasFreshAvailabilitySnapshot() &&
-							!this._modelRuntime.hasConfiguredAuth(configured.provider)
-						? // Only a published availability pass can say "no credentials": before it (or
-							// after a busy store read) the answer is unknown, the override is kept, and
-							// request-time auth decides.
-							"no_credentials"
-						: undefined;
+					: !inDesignatedChain(configured)
+						? "outside_designated_chain"
+						: this._modelRuntime.hasFreshAvailabilitySnapshot() &&
+								!this._modelRuntime.hasConfiguredAuth(configured.provider)
+							? // Only a published availability pass can say "no credentials": before it (or
+								// after a busy store read) the answer is unknown, the override is kept, and
+								// request-time auth decides.
+								"no_credentials"
+							: undefined;
 			if (configured && fallbackReason === undefined) {
 				this._compactionModelFallbackNotice = undefined;
 				return configured;
@@ -2678,18 +2696,22 @@ export class AgentSession {
 		}
 		const pending = this._pendingModelSwitch?.model;
 		if (pending && usable(pending)) return pending;
-		if (configured && usable(configured)) return configured;
+		if (configured && usable(configured) && inDesignatedChain(configured)) return configured;
 		const requiredContextWindow =
 			estimateMessagesTokens(filterContextExcludedMessages(this._runtimeMessages())) +
 			this._getCompactionSettings().reserveTokens;
-		const available = this._modelRuntime
-			.getModels()
-			.find(
-				(model) =>
-					usable(model) &&
-					model.contextWindow >= requiredContextWindow &&
-					this._modelRuntime.hasConfiguredAuth(model.provider),
-			);
+		const available = designatedPolicy
+			? this._retryFallback
+					.compactionFallbackCandidates(sessionModel, this.thinkingLevel, Number.MAX_SAFE_INTEGER)
+					.find((model) => model.contextWindow >= requiredContextWindow)
+			: this._modelRuntime
+					.getModels()
+					.find(
+						(model) =>
+							usable(model) &&
+							model.contextWindow >= requiredContextWindow &&
+							this._modelRuntime.hasConfiguredAuth(model.provider),
+					);
 		if (available) return available;
 		throw new AccountUsageLimitError(
 			sessionModel.provider,
@@ -2701,7 +2723,7 @@ export class AgentSession {
 
 	private _logCompactionModelFallback(
 		override: string,
-		reason: "malformed" | "unknown_model" | "provider_spent" | "no_credentials",
+		reason: "malformed" | "unknown_model" | "provider_spent" | "no_credentials" | "outside_designated_chain",
 		sessionModel: Model<any>,
 	): void {
 		const notice = `${override}\u0000${reason}`;
@@ -3935,6 +3957,15 @@ export class AgentSession {
 		return this._cwd;
 	}
 
+	private _beginSessionWork(kind: IdleHoldKind): () => void {
+		const hold = this._idleHolds.begin(kind);
+		const finish = this._sessionWorkBarrier.begin();
+		return () => {
+			hold.end();
+			finish();
+		};
+	}
+
 	private async _waitForSettledSessionWork(): Promise<void> {
 		await this._sessionWorkBarrier.waitForSettled(() => this._agentEventQueue);
 	}
@@ -4057,6 +4088,7 @@ export class AgentSession {
 			return;
 		}
 		this._isAgentRunActive = false;
+		this._idleHolds.runSettled();
 		const kept = (this._resumeQueueAfterAbort && this._canRunKeptQueue()) || this._stopKeptPersonInput.hasKeptInput;
 		this._resumeQueueAfterAbort = false;
 		if (this._pendingAgentEnd) {
@@ -5833,6 +5865,7 @@ export class AgentSession {
 	 */
 	dispose(): void {
 		this._disposed = true;
+		this._idleHolds.stop();
 		this._contextUsageCache = undefined;
 		this._unregisterProjectTrust();
 		releaseDecisionPreset(this.sessionManager);
@@ -7281,6 +7314,8 @@ export class AgentSession {
 		emitUserActivity(this, "prompt");
 		this._deadlineTracker.clearHold();
 		this._engineResumeWindow = false;
+		// A person's input does not queue behind a prompt whose preflight handler already stalled (senpi#9470).
+		this._extensionRunner.releaseStalledPreflightHandlers();
 		this._captureReleaseExtras();
 		// A draining generation's hold is released only on its successor (senpi#8533).
 		if (!this._drainingHere) this._engineTurnInput.begin({ consumeAtSettlement: this._stopHoldLive() });
@@ -7409,8 +7444,10 @@ export class AgentSession {
 		let startWasPending = this._promptStartPending;
 		let ownsPromptStart = false;
 		let claim: { started?: boolean; joined?: boolean } | undefined;
+		let startHold: IdleHold | undefined;
 		const claimStart = (): void => {
 			ownsPromptStart = true;
+			startHold = this._idleHolds.begin("prompt_start");
 			claim = {};
 			this._promptStartPending = true;
 			this._promptStartClaim = claim;
@@ -7425,6 +7462,7 @@ export class AgentSession {
 			// Once only: a cancelled prompt releases its claim at the abort, and again in its `finally` (senpi#8061).
 			if (!ownsPromptStart || claim === undefined || claim.started !== undefined) return;
 			claim.started = started;
+			startHold?.end();
 			this._promptStartPending = false;
 			this._notifyAdmissionIdle();
 			if (!started && claim.joined === true && !this.isStreaming) {
@@ -7492,6 +7530,7 @@ export class AgentSession {
 			!canQueueDuringAutoCompaction &&
 			(!this.isStreaming || this.isCompacting || this._sessionWorkBarrier.hasActiveWork)
 		) {
+			startHold?.at("session_work");
 			await this._waitForSettledSessionWork();
 			throwIfCancelled();
 			options?.onSessionWorkReady?.();
@@ -7598,6 +7637,7 @@ export class AgentSession {
 			let currentImages = options?.images;
 			if (this._extensionRunner.hasHandlers("input")) {
 				inputId = `${this.sessionManager.getSessionId()}:${++this._nextInputId}`;
+				startHold?.at("input");
 				const inputResult = await this._extensionRunner.emitInput(
 					currentText,
 					currentImages,
@@ -7649,8 +7689,13 @@ export class AgentSession {
 			}
 			titlePrompt = options?.sessionTitlePrompt === false ? undefined : (options?.sessionTitlePrompt ?? text);
 
-			// If streaming, queue via steer() or followUp() based on option
-			if (this.isStreaming) {
+			// Queue via steer() or followUp() based on option:
+			// - while a run is active;
+			// - when input was accepted during a run that ended since, while extension input handling or template expansion
+			//   was pending: starting a fresh prompt here would let it overtake the held continuation;
+			// - while auto-compaction owns the session, which it does without claiming the admission controller: a turn must
+			//   not start against a context that is still being compacted.
+			if (this.isStreaming || canQueueWhileStreaming || canQueueDuringAutoCompaction) {
 				if (!queueBehavior) {
 					throw new AgentBusyError(
 						"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
@@ -7667,32 +7712,12 @@ export class AgentSession {
 					await this._queueSteer(expandedText, currentImages, { ...options, inputId });
 				}
 				noteJoined();
-				emitPendingCommandInvocation();
-				await this._queuedInputDispositions.queued(inputId);
-				promptDisposition?.("queued");
-				preflightResult?.(true);
-				return;
-			}
-
-			// Input accepted while a run was active remains queued even if that run
-			// ends while extension input handling or template expansion is pending.
-			// Starting a fresh prompt here would let it overtake the held continuation.
-			if (canQueueWhileStreaming && !this.isStreaming) {
-				if (options?.thinkingLevel !== undefined) {
-					throw new Error("Cannot set thinkingLevel on a queued prompt; set it after the current turn completes.");
-				}
-				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
-				releaseStart(false);
-				if (queueBehavior === "followUp") {
-					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
-				} else {
-					await this._queueSteer(expandedText, currentImages, { ...options, inputId });
-				}
-				noteJoined();
-				// The run this input was meant for settled while it was being admitted and no continuation holds the queue:
-				// nothing else would ever drain it, so it starts its own turn (senpi#8002). A pending prompt start or
-				// active wake turn takes the queue itself when it runs, so the guard leaves it alone rather than racing it into a second run.
+				// The run or compaction this input was meant for can end while hooks run or its record is written. When nothing
+				// else holds the queue then, nobody would ever drain it, so it starts its own turn (senpi#8002, senpi#9466).
+				// A pending prompt start or active wake turn takes the queue itself when it runs, so the guard leaves it alone
+				// rather than racing it into a second run.
 				if (
+					!this.isCompacting &&
 					!this._sessionWorkBarrier.hasActiveWork &&
 					!this._promptStartPending &&
 					this._activeWakeTurnClaim === undefined &&
@@ -7706,62 +7731,6 @@ export class AgentSession {
 				promptDisposition?.("queued");
 				preflightResult?.(true);
 				return;
-			}
-
-			// Auto-compaction owns the session without claiming the admission controller,
-			// so a queueable submission reaches here with no branch above matching and
-			// would fall through neither queued nor started. Queue it instead of starting
-			// a turn against a context that is still being compacted.
-			if (canQueueDuringAutoCompaction && !this.isStreaming) {
-				if (options?.thinkingLevel !== undefined) {
-					throw new Error("Cannot set thinkingLevel on a queued prompt; set it after the current turn completes.");
-				}
-				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
-				releaseStart(false);
-				if (queueBehavior === "followUp") {
-					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
-				} else {
-					await this._queueSteer(expandedText, currentImages, { ...options, inputId });
-				}
-				noteJoined();
-				emitPendingCommandInvocation();
-				await this._queuedInputDispositions.queued(inputId);
-				promptDisposition?.("queued");
-				preflightResult?.(true);
-				return;
-			}
-
-			// The queue-while-streaming bypass above skipped the settled-work wait. If
-			// the run ended while input was being expanded, serialize with remaining
-			// session work before sending a fresh prompt, and re-queue if a scheduled
-			// continuation started a new run in the meantime.
-			if (
-				canQueueWhileStreaming &&
-				shouldWaitForSessionWork &&
-				(this.isCompacting || this._sessionWorkBarrier.hasActiveWork)
-			) {
-				await this._waitForSettledSessionWork();
-				throwIfCancelled();
-				if (this.isStreaming) {
-					if (options?.thinkingLevel !== undefined) {
-						throw new Error(
-							"Cannot set thinkingLevel on a queued prompt; set it after the current turn completes.",
-						);
-					}
-					// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
-					releaseStart(false);
-					if (queueBehavior === "followUp") {
-						await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
-					} else {
-						await this._queueSteer(expandedText, currentImages, { ...options, inputId });
-					}
-					noteJoined();
-					emitPendingCommandInvocation();
-					await this._queuedInputDispositions.queued(inputId);
-					promptDisposition?.("queued");
-					preflightResult?.(true);
-					return;
-				}
 			}
 
 			// A background extension prompt that arrived during a manual compaction
@@ -7795,6 +7764,7 @@ export class AgentSession {
 
 			// Flush any pending bash messages before the new prompt
 			this._flushPendingBashMessages();
+			startHold?.at("admission");
 
 			if (this._extensionBindingPromptReadiness === undefined && this._lifecycleBinding.needsRestore)
 				await this._lifecycleBinding.restore();
@@ -7851,6 +7821,7 @@ export class AgentSession {
 			// Emit before_agent_start extension event
 			this._refreshToolDeclarationsForModel();
 			this._promptCachePrefixBuilds.cancelAll();
+			startHold?.at("before_agent_start");
 			const result = await this._extensionRunner.emitBeforeAgentStart(
 				expandedText,
 				currentImages,
@@ -7862,6 +7833,7 @@ export class AgentSession {
 			// The preflight above only sees persisted session context. These prompt,
 			// next-turn, and before_agent_start additions are also provider-visible,
 			// so make one final admission decision against the complete request.
+			startHold?.at("final_admission");
 			await this._enforceFinalProviderAdmission(messages);
 			throwIfCancelled();
 			if (options.observedPauseSeq !== undefined && this._stopAddedSince(options.observedPauseSeq)) {
@@ -7897,6 +7869,8 @@ export class AgentSession {
 		} finally {
 			// Resolved before the run starts below, so a joiner enqueues into this turn.
 			releaseStart(messages !== undefined);
+			// An accepted input ended its own hold while this claim still counted as work, so nothing else reports the end.
+			if (ownsPromptStart && messages === undefined && !this.externalAdmission.hasInputWork) this.refreshLifecycle();
 			if (messages === undefined && !this._isAgentRunActive && !this._sessionWorkBarrier.hasActiveWork) {
 				this.releaseSettledSessionMemory();
 			}
@@ -8961,7 +8935,7 @@ export class AgentSession {
 					itemized?.droppedByAbort();
 					return;
 				}
-				finishSessionWork = this._sessionWorkBarrier.begin();
+				finishSessionWork = this._beginSessionWork("custom_message");
 			}
 
 			if (options?.deliverAs === "nextTurn") {
@@ -8995,7 +8969,7 @@ export class AgentSession {
 			) {
 				if (!releasedWake) this._recordWithoutTurn(appMessage);
 			} else if (options?.triggerTurn) {
-				finishSessionWork ??= this._sessionWorkBarrier.begin();
+				finishSessionWork ??= this._beginSessionWork("custom_message");
 				const inputOrigin = customTurnOrigin(message.customType);
 				const wakeTurnClaim: { phase: "starting" | "running"; started?: boolean; joined?: boolean } | undefined =
 					inputOrigin === "engine" && message.customType !== TTSR_INJECTION_CUSTOM_TYPE
@@ -10279,7 +10253,7 @@ export class AgentSession {
 				},
 				onSessionWorkReady: waitForExistingSessionWork
 					? () => {
-							finishSessionWork ??= this._sessionWorkBarrier.begin();
+							finishSessionWork ??= this._beginSessionWork("user_message");
 						}
 					: undefined,
 				sessionTitlePrompt: false,
@@ -10881,7 +10855,7 @@ export class AgentSession {
 	 * (queued into the kept run), and a plain prompt waits on the session work, so neither starts a turn ahead of it.
 	 */
 	private _holdAdmissionForKeptRun(): () => void {
-		const endWork = this._sessionWorkBarrier.begin();
+		const endWork = this._beginSessionWork("kept_run");
 		const claim: { started?: boolean; joined?: boolean } | undefined = this._promptStartPending ? undefined : {};
 		if (claim !== undefined) {
 			this._promptStartPending = true;
@@ -11470,7 +11444,7 @@ export class AgentSession {
 		if (this.isStreaming || this.isCompacting || this.activitySnapshot.hasSessionWork)
 			return "busy";
 		// Claim the gap before awaiting provider checks. A concurrent prompt waits on this same barrier.
-		const finish = this._sessionWorkBarrier.begin();
+		const finish = this._beginSessionWork("model_change");
 		try {
 			let admitted = false;
 			await apply(() => {
@@ -12354,7 +12328,7 @@ export class AgentSession {
 		const controller = new AbortController();
 		const admission: PendingCompactionAdmission = {
 			controller,
-			finishSessionWork: this._sessionWorkBarrier.begin(),
+			finishSessionWork: this._beginSessionWork("compaction"),
 		};
 		this._pendingCompactionAdmission = admission;
 		this._claimCompactionController(controller, "compaction");
@@ -12836,7 +12810,7 @@ export class AgentSession {
 			},
 			controller,
 		);
-		const finishCompactionWork = this._sessionWorkBarrier.begin();
+		const finishCompactionWork = this._beginSessionWork("compaction");
 		const agentMessagesAtStart = request.agentMessagesAtStart ?? this.agent.state.messages.slice();
 		const compactionOwnedDiagnosticMessages = new Set<AgentMessage>();
 		const signal = controller.signal;
@@ -14126,7 +14100,7 @@ export class AgentSession {
 		// Tool hooks wait for queued message persistence, so continue() cannot run inside this event promise.
 		const scheduledWait = retryContinuation ? this._retryWait : undefined;
 		const currentEventQueue = this._agentEventQueue;
-		const finishContinuationWork = this._sessionWorkBarrier.begin();
+		const finishContinuationWork = this._beginSessionWork("continuation");
 		const continueAfterEvent = async (): Promise<void> => {
 			try {
 				const outcome = await this._continueAgentAfterCurrentRun(options, retryTimeoutMs, keepsTurnOrigin);
@@ -14204,7 +14178,7 @@ export class AgentSession {
 		// Model identity is captured before the auth await below: a model switch during
 		// that await must not change the token budgets this compaction was admitted with.
 		const model = this.model;
-		const finishCompactionWork = this._sessionWorkBarrier.begin();
+		const finishCompactionWork = this._beginSessionWork("compaction");
 		const agentMessagesAtStart = this.agent.state.messages.slice();
 		const autoCompactionController = new AbortController();
 		const requestId = randomUUID();
@@ -14428,7 +14402,7 @@ export class AgentSession {
 	async bindExtensions(bindings: ExtensionBindings): Promise<void> {
 		this._sizesOnlyStartup = bindings.sizesOnly === true;
 		this._promptSizeInventory = this._sizesOnlyStartup ? bindings.promptSizeInventory : undefined;
-		const finishBindingWork = this._sessionWorkBarrier.begin();
+		const finishBindingWork = this._beginSessionWork("extension_binding");
 		const settleSessionStart = this._beginSessionStartSettlement();
 		const bindingPromptReadiness = new Set<Promise<void>>();
 		this._extensionBindingPromptReadiness = bindingPromptReadiness;
@@ -15174,7 +15148,7 @@ export class AgentSession {
 		const reason = this._reloadBusyReason();
 		if (reason) return { cancelled: true, reason };
 		// Prompts admitted from here on wait for the rebuilt runtime instead of starting on the retiring one.
-		const finishReloadWork = this._sessionWorkBarrier.begin();
+		const finishReloadWork = this._beginSessionWork("reload");
 		try {
 			return await this._rebuildRuntimeForReload(options);
 		} finally {
@@ -15194,7 +15168,7 @@ export class AgentSession {
 		while (this._promptStartPending || this._sessionStartDispatching) {
 			await new Promise<void>((resolve) => this._admissionIdleWaiters.push(resolve));
 		}
-		const finishReloadWork = this._sessionWorkBarrier.begin();
+		const finishReloadWork = this._beginSessionWork("reload");
 		try {
 			await this._rebuildRuntimeForReload();
 		} finally {
@@ -16657,7 +16631,7 @@ export class AgentSession {
 		this._branchSummaryAbortController = new AbortController();
 		// The navigation is session work: a prompt, a scheduled tick or a triggered delivery that arrives while it runs
 		// (a branch summary is a model call) waits for it, instead of starting a run on the leaf it is moving (senpi#4154).
-		const finishSessionWork = this._sessionWorkBarrier.begin();
+		const finishSessionWork = this._beginSessionWork("tree_navigation");
 
 		try {
 			let extensionSummary: { summary: string; details?: unknown; usage?: Usage } | undefined;

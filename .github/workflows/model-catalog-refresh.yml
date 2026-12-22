@@ -9,7 +9,7 @@ name: Model catalog refresh
 # dropped, #2584) stays open, and this run fails once it has waited MAX_STALE_DAYS, so
 # the drift is visible. Pull requests that touch the pipeline run it in dry-run mode.
 #
-# Runners (senpi#7894): `generate` installs and regenerates on InstaBox (GitHub-hosted Ubuntu for a fork pull request)
+# Runners (senpi#7894, senpi#9084): `generate` installs and regenerates on GitHub-hosted Ubuntu
 # and hands the catalog change over as one binary patch with its sha256. `publish`, the only job that holds the
 # automation token, runs on a GitHub-hosted runner, installs nothing, checks the patch against that sha256 and the
 # catalog paths, applies it to the commit `generate` read, and opens or updates the refresh PR.

@@ -15,8 +15,8 @@ concurrency:
   group: verify-package-managers
   cancel-in-progress: false
 
-# Runners (senpi#7894): InstaBox for this repository's own runs, GitHub-hosted Ubuntu for a fork pull request; Windows
-# and macOS rows keep their own label (scripts/workflow-runner-policy.test.mjs).
+# Runners (senpi#9084): Linux jobs run on GitHub-hosted Ubuntu; Windows and macOS rows keep their own label
+# (scripts/workflow-runner-policy.test.mjs).
 jobs:
   verify:
     name: npm, bun and pnpm install + build

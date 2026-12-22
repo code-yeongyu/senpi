@@ -4,9 +4,10 @@
 // `Check and test` fan-in against that decision.
 //
 // Hosted macOS and Windows runners have little concurrency, and release runs queue behind pull requests for them, so
-// the default PR classification is Linux only. CI expands it for workflow and scope changes. Every other event (the push
-// to main after the merge, a manual dispatch, a release calling the workflow) always runs the full set, and
-// auto-revert.yml reverts the culprit merge when that main run is red (senpi#7969).
+// the default PR classification is Linux only. CI expands it for a change to a workflow, a scope script, a lockfile or
+// an install input (ci-prompt-eq-scope.mjs `full_ci`). Every other event (the push to main after the merge, a manual
+// dispatch, a release calling the workflow) always runs the full set, and auto-revert.yml reverts the culprit merge when
+// that main run is red (senpi#7969).
 
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -23,7 +24,7 @@ export const PLATFORM_JOBS = [
 
 // Heavy Linux jobs a pull request skips (ci.yml platform-scope `heavy`, senpi#7904): the whole suite is the lane's own run
 // before merge plus the main push run after it. test-coding-agent and test-workspaces skip with their build, which a
-// pull request that changes packages/coding-agent runs all the same (CODING_AGENT_JOBS).
+// pull request that changes packages/coding-agent or a package it loads runs all the same (CODING_AGENT_JOBS).
 const CODING_AGENT_JOBS = ["build-coding-agent", "test-coding-agent", "test-workspaces"];
 export const HEAVY_JOBS = ["codemode-tests", ...CODING_AGENT_JOBS, "fused-equivalence"];
 
