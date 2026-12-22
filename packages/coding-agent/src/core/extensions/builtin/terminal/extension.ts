@@ -204,7 +204,8 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 		if (event.reason === "reload") {
 			const claimed = sessionKey === undefined ? undefined : claimParkedBundle(sessionKey);
 			if (claimed) {
-				await state.bundle?.teardown();
+				// A reload that failed starts this same instance again: it claims back the bundle it parked (senpi#9485).
+				if (state.bundle !== claimed) await state.bundle?.teardown();
 				state.bundle = claimed;
 			}
 		} else {
