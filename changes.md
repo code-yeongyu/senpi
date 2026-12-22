@@ -1,5 +1,23 @@
 # changes — senpi-monorepo root
 
+## 2026-12-22 - Lockfiles for Claude Agent SDK 0.3.355 (senpi#9393)
+
+### What changed
+
+- `package-lock.json`, `bun.lock`: regenerated for the SDK bump.
+
+### Why
+
+- Follows `packages/coding-agent/package.json`.
+
+### Why an extension could not handle it
+
+- Lockfiles.
+
+### Expected merge conflict zones
+
+- LOW: generated files.
+
 ## 2026-12-21 - Allow safe walks below the shared identity home (senpi#9375)
 
 ### What changed

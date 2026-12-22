@@ -12,6 +12,22 @@
 
 ### Removed
 
+## [2026.12.22-5] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+- Claude Opus 5.6 and Sonnet 5.6 catalog rows carry the thinking, effort, fallback and mid-conversation flags their API requires ([#9396](https://github.com/code-yeongyu/senpi/pull/9396))
+
+### Changed
+
+### Fixed
+
+- Claude requests refused for their strict tools are retried with those tools non-strict, on the Anthropic API and Bedrock ([#9396](https://github.com/code-yeongyu/senpi/pull/9396))
+
+### Removed
+
 ## [2026.12.22-4] - 2026-12-22
 
 ### Breaking Changes

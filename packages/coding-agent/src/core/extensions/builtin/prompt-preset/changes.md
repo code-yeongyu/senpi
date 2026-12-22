@@ -1,3 +1,24 @@
+## 2026-12-22 - Dedicated Claude Opus 5.6 prompt (senpi#9393)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/claude-opus-5-6.ts`: new full-core preset, the 5.5 core with the deltas listed at the top of the file.
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/{contract,matchers,presets,settings}.ts`: register `claude-opus-5-6`.
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/execution-tooling.ts`: a preset can omit the "an extra read is cheap" rationale.
+
+### Why
+
+- 5.6 matched the generic `opus-5` marker and ran on the older Opus 5 prompt.
+- Anthropic's guide keeps the 5.5 prompt and changes only the behaviors it describes.
+
+### Why an extension could not handle it
+
+- This is the built-in prompt-preset extension.
+
+### Expected merge conflict zones
+
+- LOW: fork-only files.
+
 ## 2026-12-21 - Honor empty --system-prompt overrides in prompt-preset (senpi#9381)
 
 ### What changed

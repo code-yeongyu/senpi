@@ -1,3 +1,21 @@
+## 2026-12-22 - Pin the legacy long-context ids by running the bundled Claude Code (senpi#9393)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/context-window.ts`: comment only. The senpi#3801 regression test now runs the bundled binary against a local server and reads each model's window.
+
+### Why
+
+- Claude Code 2.1.355 ships compiled bytecode, so the test can no longer read the model table from the binary. Measured on 2.1.337 and 2.1.355, the windows are the same.
+
+### Why an extension could not handle it
+
+- It is a built-in extension.
+
+### Expected merge conflict zones
+
+- LOW: one comment.
+
 ## 2026-12-22 - The usage poll reads the login kind itself (senpi#6361)
 
 ### What changed
