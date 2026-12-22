@@ -15833,19 +15833,17 @@ export class AgentSession {
 			}
 		} else if (
 			(this._isCircuitProbeOnCurrentModel() || this._retryFallback.knownOpenFailureOnCurrentModel()) &&
-			this._retryFallback.canTryFallback()
+			this._retryFallback.canTryFallback() &&
+			(await tryFallback("transient", {
+				errorMessage,
+				retryAfterMs: this._getProviderRetryDelayMs(errorMessage),
+			}))
 		) {
 			// A half-open probe — or a reverted primary whose circuit is still open from this
 			// session's own failure — proves nothing by retrying: its first provider-health
 			// failure returns to the chain instead of spending the same-model retry budget.
-			switchedFallback = await tryFallback("transient", {
-				errorMessage,
-				retryAfterMs: this._getProviderRetryDelayMs(errorMessage),
-			});
-			if (!switchedFallback) {
-				this._resolveRetry();
-				return "not-handled";
-			}
+			// When every candidate refuses the switch, the ordinary same-model budget below applies.
+			switchedFallback = true;
 			this._retryAttempt = 1;
 		} else {
 			// A provider-stream stall is an ordinary transient failure: it consumes
