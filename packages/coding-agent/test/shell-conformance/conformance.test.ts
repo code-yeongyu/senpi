@@ -22,20 +22,18 @@ const probes = new Set(["W08", "W09", "W10", "W11", "W17"]);
 const held = { probe: "held" };
 
 async function observe(command: string, c: ConformanceCase) {
-	if (c.id === "W12") {
-		const results = await Promise.all(Array.from({ length: 8 }, () => runCase(command, c)));
-		const ids = results.filter((r) => r.exit === 0).map((r) => r.stdout.toString().trim());
-		return { ids: new Set(ids.filter((id) => /^\d+$/.test(id))).size };
-	}
 	const result = await runCase(command, c);
 	if (probes.has(c.id)) return held;
+	if (c.id === "W12") return { ids: new Set(result.stdout.toString().match(/^\d+$/gm)).size, exit: result.exit };
 	const output = result.stdout.toString().replaceAll("\r\n", "\n");
 	const stdout = c.id === "W14" ? output.replaceAll("\\", "/") : output;
 	return { stdout, exit: result.exit, stderr: result.stderr.toString() };
 }
-function expected(c: ConformanceCase) {
-	if (c.id === "W12") return { ids: 8 };
-	return probes.has(c.id) ? held : { ...c.expect, stderr: expect.any(String) };
+function expected(role: string, c: ConformanceCase) {
+	if (c.id === "W12") return { ids: 8, exit: 0 };
+	if (probes.has(c.id)) return held;
+	const stdout = role === "executable" ? (c.exeExpect?.stdout ?? c.expect.stdout) : c.expect.stdout;
+	return { stdout, exit: c.expect.exit, stderr: expect.any(String) };
 }
 describe(`shell conformance (${leg})`, () => {
 	for (const c of selected) {
@@ -43,14 +41,17 @@ describe(`shell conformance (${leg})`, () => {
 			ran++;
 			// Every command is observed before anything is compared, so a mismatch names each one that produced it.
 			const commands = { executable, ...(c.oracle && oracle ? { oracle } : {}) };
+			const startedAt = performance.now();
 			const observed = await Promise.all(
-				Object.entries(commands).map(async ([role, command]) => [
-					`${role} ${command}`,
-					await observe(command, c).catch((error: unknown) => ({ error: String(error) })),
-				]),
+				Object.entries(commands).map(async ([role, command]) => ({
+					label: `${role} ${command}`,
+					actual: await observe(command, c).catch((error: unknown) => ({ error: String(error) })),
+					expected: expected(role, c),
+				})),
 			);
-			expect(Object.fromEntries(observed)).toEqual(
-				Object.fromEntries(observed.map(([label]) => [label, expected(c)])),
+			const took = `${c.id} took ${Math.round(performance.now() - startedAt)} ms`;
+			expect(Object.fromEntries(observed.map((o) => [o.label, o.actual])), took).toEqual(
+				Object.fromEntries(observed.map((o) => [o.label, o.expected])),
 			);
 			passed++;
 		});
