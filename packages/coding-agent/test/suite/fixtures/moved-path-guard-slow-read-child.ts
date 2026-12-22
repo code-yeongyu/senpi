@@ -6,9 +6,10 @@ import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
 import { createMovedLayout } from "../moved-path-guard-fixtures.ts";
 
 // One guard check in a process that has trusted no breadcrumb yet. The first `slowReads` opens of one breadcrumb file
-// take longer than a lookup step may; every open then really happens.
+// take longer than a lookup step may, or fail with `failure` as they do when the process is out of file descriptors;
+// every other open really happens.
 const SLOW_MS = 700;
-const [scenario, slowReads] = [process.argv[2], Number(process.argv[3])];
+const [scenario, slowReads, failure] = [process.argv[2], Number(process.argv[3]), process.argv[4]];
 
 type Handler = (event: unknown, ctx: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>;
 let handler: Handler | undefined;
@@ -33,8 +34,10 @@ const slowFile = join(scenario === "unrelated" ? project : layout.oldRoot, "omo-
 let opens = 0;
 const realOpen = fsPromises.open;
 fsPromises.open = async (...args: Parameters<typeof realOpen>) => {
-	if (String(args[0]) === slowFile && ++opens <= slowReads)
+	if (String(args[0]) === slowFile && ++opens <= slowReads) {
+		if (failure) throw Object.assign(new Error(failure), { code: failure });
 		await new Promise((resolve) => setTimeout(resolve, SLOW_MS));
+	}
 	return realOpen(...args);
 };
 syncBuiltinESMExports();

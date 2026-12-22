@@ -119,13 +119,15 @@ describe.each([
 		expect(result.text).toContain(join(layout.newWorktree, "SLOW"));
 	});
 
-	it("allows a re-used worktree whose breadcrumb read times out after it was found re-used", async () => {
+	it("refuses a re-used worktree while its breadcrumb read times out, without calling it moved", async () => {
 		const { harness, stallBreadcrumb } = await setup(true);
 		stallBreadcrumb();
 
 		const result = await runTool(harness, "bash", { command: `touch ~/.t3/${MOVED_WORKTREE}/src/b.ts` });
 
-		expect(result.outcome).toBe("ok");
+		// senpi#9424: what could not be checked to the end is refused, whatever an earlier call found.
+		expect(result.outcome).toBe("blocked");
+		expect(result.text).toContain("Could not check");
 	});
 });
 
@@ -166,7 +168,10 @@ describe("moved-path-guard called spelling of an old root (#2898)", () => {
 			command: "touch ~/.t3/unlisted/q ~/code/userdata/omo-sessions/x",
 		});
 
-		expect(result.outcome).toBe("ok");
+		// Refused for the path whose breadcrumb did not answer (senpi#9424); the live one is not called moved.
+		expect(result.outcome).toBe("blocked");
+		expect(result.text).toContain("Could not check");
+		expect(result.text).toContain(join(".t3", "unlisted", "q"));
 	});
 
 	// Seventh-review delta check: the folder step follows a symlink only at a legacy root under the home. Anywhere else

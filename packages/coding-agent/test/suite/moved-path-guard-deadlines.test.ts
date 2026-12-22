@@ -79,7 +79,8 @@ describe("moved-path-guard step deadline (#2898)", () => {
 		vi.stubEnv("HOME", layout.home);
 		mkdirSync(join(layout.oldWorktree, "src"), { recursive: true });
 		writeFileSync(join(layout.oldWorktree, ".git"), "gitdir: /elsewhere/.git/worktrees/w1\n");
-		const slow = Array.from({ length: 6 }, (_, index) => join(layout.oldRoot, "other", `SLOW${index}`)).join(" ");
+		// Enough slow paths that one attempt cannot check them all.
+		const slow = Array.from({ length: 80 }, (_, index) => join(layout.oldRoot, "other", `SLOW${index}`)).join(" ");
 		const files = Array.from({ length: 5 }, (_, index) => join(layout.oldWorktree, "src", `f${index}.ts`)).join(" ");
 
 		const result = await runTool(harness, "bash", { command: `cd ${layout.oldWorktree} && touch ${slow} ${files}` });

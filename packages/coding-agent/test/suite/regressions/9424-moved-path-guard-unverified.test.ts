@@ -11,8 +11,8 @@ const fixture = fileURLToPath(new URL("../fixtures/moved-path-guard-slow-read-ch
 const agentDir = mkdtempSync(join(tmpdir(), "senpi-guard-unverified-"));
 afterAll(() => rmSync(agentDir, { recursive: true, force: true }));
 
-function firstCall(scenario: "moved" | "never-moved" | "unrelated", slowReads: number) {
-	const child = spawnSync(process.execPath, ["--import", "tsx", fixture, scenario, String(slowReads)], {
+function firstCall(scenario: "moved" | "never-moved" | "unrelated", slowReads: number, failure = "") {
+	const child = spawnSync(process.execPath, ["--import", "tsx", fixture, scenario, String(slowReads), failure], {
 		encoding: "utf8",
 		env: { ...process.env, SENPI_CODING_AGENT_DIR: agentDir },
 		timeout: 20_000,
@@ -36,11 +36,29 @@ describe("moved-path-guard refuses what it could not verify (#9424)", () => {
 		expect(result.reason).toContain("Could not check");
 	});
 
+	it.each([
+		["the process is out of file descriptors", "EMFILE"],
+		["of an error the guard does not know", "ESOMETHINGNEW"],
+	])("refuses when the breadcrumb cannot be opened because %s", (_cause, code) => {
+		const result = firstCall("moved", 100, code);
+
+		expect(result.blocked).toBe(true);
+		expect(result.reason).toContain("Could not check");
+	});
+
+	it("takes a breadcrumb that may not be opened for an answer", () => {
+		expect(firstCall("unrelated", 100, "EACCES").blocked).toBe(false);
+	});
+
 	it("allows an old data folder that was never moved after one slow read", () => {
 		expect(firstCall("never-moved", 1).blocked).toBe(false);
 	});
 
-	it("neither refuses nor checks again a path outside the old data folders", () => {
-		expect(firstCall("unrelated", 100)).toMatchObject({ blocked: false, opens: 1 });
+	it("applies the same rule to a path outside the old data folders", () => {
+		expect(firstCall("unrelated", 1).blocked).toBe(false);
+		const result = firstCall("unrelated", 100);
+
+		expect(result.blocked).toBe(true);
+		expect(result.reason).toContain("a lookup in one of its folders failed or did not finish in time");
 	});
 });

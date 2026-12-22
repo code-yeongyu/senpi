@@ -1,6 +1,5 @@
 import { homedir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
-import type { MovedBreadcrumb } from "./breadcrumb.ts";
 import {
 	breadcrumbFile,
 	type FolderReply,
@@ -67,9 +66,7 @@ function calledSpelling(
 	return isLegacyRoot(called, homes, platform) ? called : undefined;
 }
 
-type OnReused = (oldRoot: string, breadcrumb: MovedBreadcrumb, prefix: readonly string[]) => void;
-
-function* movedOnce(path: string, platform: PathPlatform, onReused?: OnReused): Walk<MovedPath | undefined> {
+function* movedOnce(path: string, platform: PathPlatform): Walk<MovedPath | undefined> {
 	const canonical = ((yield { op: "canonical", path }) as string | undefined) ?? resolve(path);
 	const stop = dirname(homedir());
 	for (let dir = dirname(canonical); ; dir = dirname(dir)) {
@@ -109,7 +106,6 @@ function* movedOnce(path: string, platform: PathPlatform, onReused?: OnReused): 
 				if (typeof answer === "boolean") rememberReused(key, answer);
 				reused = typeof answer === "boolean" ? answer : (rememberedReused(key) ?? false);
 			}
-			if (reused) onReused?.(dir, breadcrumb, match.prefix);
 			rememberTrustedBreadcrumb(
 				dir,
 				calledSpelling(path, canonical, dir, homes, platform),
@@ -128,10 +124,10 @@ function* movedOnce(path: string, platform: PathPlatform, onReused?: OnReused): 
  * listing it, trust that breadcrumb only when its home's marker matches, and follow up to `MAX_HOPS` moves. Every I/O
  * is a yielded step, so the sync and async resolvers cannot disagree on order or on what a failure means.
  */
-export function* movedPathWalk(path: string, platform: PathPlatform, onReused?: OnReused): Walk<MovedPath | undefined> {
+export function* movedPathWalk(path: string, platform: PathPlatform): Walk<MovedPath | undefined> {
 	let found: MovedPath | undefined;
 	for (let hop = 0; hop < MAX_HOPS; hop++) {
-		const next = yield* movedOnce(found?.mappedPath ?? path, platform, onReused);
+		const next = yield* movedOnce(found?.mappedPath ?? path, platform);
 		if (!next) break;
 		found = found ? { ...next, oldRoot: found.oldRoot } : next;
 	}

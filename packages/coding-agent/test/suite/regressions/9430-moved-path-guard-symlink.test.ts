@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { withoutSystemLinks } from "../../../src/core/extensions/builtin/moved-path-guard/link-check.ts";
+import { withoutSystemLinks } from "../../../src/core/extensions/builtin/moved-path-guard/resolve-location.ts";
 
-// code-yeongyu/senpi#9430: a symlink whose target could not be resolved in time may lead into a folder that moved.
+// code-yeongyu/senpi#9430: a symlink whose target could not be resolved may lead into a folder that moved.
 const fixture = fileURLToPath(new URL("../fixtures/moved-path-guard-slow-link-child.ts", import.meta.url));
 const agentDir = mkdtempSync(join(tmpdir(), "senpi-guard-symlink-"));
 afterAll(() => rmSync(agentDir, { recursive: true, force: true }));
@@ -33,7 +33,7 @@ describe.skipIf(process.platform === "win32")("moved-path-guard and symlinks it 
 		const result = firstCall("link-to-moved", 100);
 
 		expect(result.blocked).toBe(true);
-		expect(result.reason).toContain("Could not check");
+		expect(result.reason).toContain("could not be resolved");
 	});
 
 	it("allows a link that leads elsewhere once it resolves", () => {

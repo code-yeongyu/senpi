@@ -1,13 +1,24 @@
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { builtinExtensions } from "../../../src/core/extensions/builtin/index.ts";
+import type { ExtensionFactory } from "../../../src/core/extensions/types.ts";
 import { createHarness, type Harness } from "../harness.ts";
 import { createMovedLayout, MOVED_WORKTREE, type MovedLayout, runTool } from "../moved-path-guard-fixtures.ts";
 
-// code-yeongyu/senpi#9433: a symlink into an old data folder counts at every position of a call, also past the number of
-// paths the guard resolves one by one.
+// code-yeongyu/senpi#9433: a symlink into an old data folder counts at every position of a call: every path is checked,
+// and a call that holds more than can be scanned is refused as a whole.
 const guard = builtinExtensions.find((entry) => entry.id === "moved-path-guard");
+
+const unknownTool: ExtensionFactory = (pi) =>
+	pi.registerTool({
+		name: "third_party_upload",
+		label: "upload",
+		description: "Uploads values.",
+		parameters: Type.Object({ values: Type.Array(Type.String()) }),
+		execute: async () => ({ content: [{ type: "text", text: "uploaded" }], details: {} }),
+	});
 
 describe.skipIf(process.platform === "win32")("moved-path-guard and calls that name many paths (#9433)", () => {
 	const layouts: MovedLayout[] = [];
@@ -28,8 +39,8 @@ describe.skipIf(process.platform === "win32")("moved-path-guard and calls that n
 		symlinkSync(join(project, "real"), join(project, "linked"));
 		const harness = await createHarness({
 			cwd: project,
-			extensionFactories: [guard.factory],
-			initialActiveToolNames: ["bash"],
+			extensionFactories: [guard.factory, unknownTool],
+			initialActiveToolNames: ["bash", "third_party_upload"],
 		});
 		harnesses.push(harness);
 		await harness.session.bindExtensions({});
@@ -38,7 +49,7 @@ describe.skipIf(process.platform === "win32")("moved-path-guard and calls that n
 		return { layout, harness, files, viaLink: join(project, "old-data", MOVED_WORKTREE, "a.txt") };
 	}
 
-	it.each([66, 140, 1000])("refuses a symlink into an old data folder as path %i of a call", async (position) => {
+	it.each([67, 140, 1000])("refuses a symlink into an old data folder as path %i of a call", async (position) => {
 		const { layout, harness, files, viaLink } = await setup();
 		const paths = [...files("real", position - 1), viaLink];
 
@@ -46,6 +57,17 @@ describe.skipIf(process.platform === "win32")("moved-path-guard and calls that n
 
 		expect(result.outcome).toBe("blocked");
 		expect(result.text).toContain(join(layout.newWorktree, "a.txt"));
+	});
+
+	it("refuses a call of an unclassified tool with more text values than are scanned", async () => {
+		const { harness } = await setup();
+		const values = (count: number) => Array.from({ length: count }, (_, index) => `value ${index}`);
+
+		expect((await runTool(harness, "third_party_upload", { values: values(4096) })).outcome).toBe("ok");
+		const result = await runTool(harness, "third_party_upload", { values: values(4097) });
+
+		expect(result.outcome).toBe("blocked");
+		expect(result.text).toContain("more than 4096 text values");
 	});
 
 	it("allows a call with many paths through a symlink that leads elsewhere", async () => {

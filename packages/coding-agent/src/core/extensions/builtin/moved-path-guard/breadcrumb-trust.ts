@@ -5,6 +5,7 @@ import { MOVED_BREADCRUMB_FILE, type MovedBreadcrumb, parseMovedBreadcrumb } fro
 import { logGuardEvent } from "./guard-log.ts";
 import { DESKTOP_HOME_MARKER_FILE, parseDesktopHomeMarker } from "./home-marker.ts";
 import { matchMovedPrefix, type PathPlatform } from "./path-match.ts";
+import { leavesUnknown } from "./unknown-answer.ts";
 
 export interface MovedPath {
 	/** The directory holding the breadcrumb (the old data root). */
@@ -90,6 +91,12 @@ export function readJsonFileSync(file: string): TrustedJson | undefined {
 	}
 }
 
+/** A file that cannot be opened is absent, unless the failure says nothing about the file (senpi#9424). */
+function absentUnlessUnknown(error: unknown): undefined {
+	if (leavesUnknown(error)) throw error;
+	return undefined;
+}
+
 export async function readJsonFileAsync(file: string): Promise<TrustedJson | undefined> {
 	if (
 		NEEDS_LSTAT_FIRST &&
@@ -99,7 +106,7 @@ export async function readJsonFileAsync(file: string): Promise<TrustedJson | und
 		))
 	)
 		return undefined;
-	const handle = await open(file, OPEN_FLAGS).catch(() => undefined);
+	const handle = await open(file, OPEN_FLAGS).catch(absentUnlessUnknown);
 	if (!handle) return undefined;
 	try {
 		const stats = await handle.stat();
@@ -144,7 +151,7 @@ export function movedToInHome(
 
 /** `dev:ino` of the file at `file`, opened without following a link; `undefined` when it cannot be opened. */
 export async function fileIdentityAsync(file: string): Promise<string | undefined> {
-	const handle = await open(file, OPEN_FLAGS).catch(() => undefined);
+	const handle = await open(file, OPEN_FLAGS).catch(absentUnlessUnknown);
 	if (!handle) return undefined;
 	try {
 		return fileIdentity(await handle.stat());
@@ -243,9 +250,6 @@ export function movedMatch(
 /** A worktree prefix that holds its own `.git` again belongs to whoever re-created it (a later T3 Code worktree). */
 export const gitEntryOf = (oldRoot: string, prefix: readonly string[]): string | undefined =>
 	prefix.includes("worktrees") ? join(oldRoot, ...prefix, ".git") : undefined;
-
-export const unverifiedPathReason = (path: string): string =>
-	`Could not check in time whether ${path} is in a folder that moved, so nothing was run. Try the call again.`;
 
 export function movedPathReason(moved: MovedPath): string {
 	return `This folder moved to ${moved.movedTo}. Use ${moved.mappedPath}.`;
