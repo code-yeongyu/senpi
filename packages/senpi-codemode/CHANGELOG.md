@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2026.12.22-7] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- An interactive `eval` call with `on_timeout: "error"` no longer holds the turn until its cell ends. It detaches after the foreground window (60 s by default), or at once when a message is queued, and the cell keeps running under its `timeout` ([#9412](https://github.com/code-yeongyu/senpi/issues/9412)).
+
+### Removed
+
 ## [2026.12.22-6] - 2026-12-22
 
 ### Breaking Changes
