@@ -20,7 +20,7 @@ const json = (value) => `${JSON.stringify(value, null, "\t")}\n`;
 // had landed on main after the pin, in the manifests and lockfiles the release stamps. The real release.mjs runs here in
 // a real repository: Git merges, npm and bun lock. Replaced are only npm's `run` (build, check) and `view` (registry), and
 // the three scripts that need senpi's sources and full dependency tree. The dependency lives in the repository, so nothing is fetched.
-it("a release stamps although main changed dependencies after the pin", { timeout: 180_000, skip: process.platform === "win32" }, () => {
+it("a release stamps although main changed dependencies after the pin", { skip: process.platform === "win32" }, () => {
 	const root = mkdtempSync(join(tmpdir(), "senpi-release-deps-"));
 	const work = join(root, "work");
 	const bin = join(root, "bin");
