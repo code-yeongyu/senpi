@@ -1,15 +1,11 @@
 import { constants } from "node:fs";
-import { readFileSync, statSync } from "node:fs";
 import { access } from "node:fs/promises";
-import { dirname } from "node:path";
-import { fileURLToPath } from "node:url";
 import { ExecutionError, err, ok, type Result } from "../types.ts";
 import {
-	gitBashCandidates,
-	locateBundledShell,
-	noBashShellMessage,
-	readWindowsShellMode,
 	type BundledShellResult,
+	explicitWindowsShell,
+	gitBashCandidates,
+	noBashShellMessage,
 } from "./windows-bash.ts";
 
 type RunCommand = (
@@ -43,7 +39,23 @@ interface ShellConfig {
 	commandTransport?: "argv" | "stdin";
 }
 
-type BundledShellLocator = () => BundledShellResult;
+/** Finds the bundled Windows shell. The package that depends on the shell packages supplies it with their pin. */
+export type BundledShellLocator = () => BundledShellResult;
+
+const noBundledShell: BundledShellLocator = () => ({ kind: "missing", searched: [] });
+
+export function getShellEnv(
+	baseEnv?: NodeJS.ProcessEnv,
+	extraEnv?: Record<string, string>,
+	inheritEnv = true,
+): NodeJS.ProcessEnv {
+	if (!inheritEnv) return { ...extraEnv };
+	return {
+		...process.env,
+		...baseEnv,
+		...extraEnv,
+	};
+}
 
 function isLegacyWslBashPath(path: string): boolean {
 	const normalized = path.replace(/\//g, "\\").toLowerCase();
@@ -58,7 +70,7 @@ export async function getShellConfig(
 	runCommand: RunCommand,
 	customShellPath?: string,
 	pathExists = defaultPathExists,
-	locateBundled: BundledShellLocator = locateBundledShellSync,
+	locateBundled = noBundledShell,
 ): Promise<Result<ShellConfig, ExecutionError>> {
 	if (customShellPath) {
 		if (await pathExists(customShellPath)) {
@@ -67,32 +79,13 @@ export async function getShellConfig(
 		return err(new ExecutionError("shell_unavailable", `Custom shell path not found: ${customShellPath}`));
 	}
 	if (process.platform === "win32") {
-		const gitBashOverride = process.env.SENPI_GIT_BASH_PATH;
-		if (gitBashOverride) {
-			if (await pathExists(gitBashOverride)) return ok(getBashShellConfig(gitBashOverride));
-			return err(
-				new ExecutionError(
-					"shell_unavailable",
-					`SENPI_GIT_BASH_PATH points to a missing shell: ${gitBashOverride}`,
-				),
-			);
+		const explicit = explicitWindowsShell(process.env, locateBundled);
+		if (explicit) {
+			return "bash" in explicit
+				? ok(getBashShellConfig(explicit.bash))
+				: err(new ExecutionError("shell_unavailable", explicit.failure));
 		}
 		const candidates = gitBashCandidates(process.env);
-		const mode = readWindowsShellMode(process.env);
-		if (mode === "bundled") {
-			const bundled = locateBundled();
-			if (bundled.kind === "found") return ok(getBashShellConfig(bundled.bash));
-			return err(
-				new ExecutionError(
-					"shell_unavailable",
-					bundled.kind === "missing" && bundled.searched.length > 0
-						? `Bundled shell requested via SENPI_WINDOWS_SHELL=bundled, but it is unavailable.\nSearched bundled shell in:\n${bundled.searched.map((path) => `  ${path}`).join("\n")}`
-						: bundled.kind === "invalid"
-							? `Bundled shell requested via SENPI_WINDOWS_SHELL=bundled, but it is invalid at ${bundled.dir}: ${bundled.reason}`
-							: "Bundled shell requested via SENPI_WINDOWS_SHELL=bundled, but it is unavailable for this build or host.",
-				),
-			);
-		}
 		for (const candidate of candidates) {
 			if (await pathExists(candidate)) {
 				return ok(getBashShellConfig(candidate));
@@ -115,38 +108,4 @@ export async function getShellConfig(
 		return ok(getBashShellConfig(bashOnPath));
 	}
 	return ok({ shell: "sh", args: ["-c"] });
-}
-
-function locateBundledShellSync(): BundledShellResult {
-	return locateBundledShell({
-		platform: process.platform,
-		arch: process.arch,
-		execPath: process.execPath,
-		expected: null,
-		readText(path) {
-			try {
-				return readFileSync(path, "utf8");
-			} catch {
-				return undefined;
-			}
-		},
-		fileSize(path) {
-			try {
-				return statSync(path).size;
-			} catch {
-				return undefined;
-			}
-		},
-		packageDir(name) {
-			try {
-				return dirname(fileURLToPath(import.meta.resolve(`${name}/package.json`)));
-			} catch {
-				try {
-					return dirname(fileURLToPath(import.meta.resolve(name)));
-				} catch {
-					return undefined;
-				}
-			}
-		},
-	});
 }

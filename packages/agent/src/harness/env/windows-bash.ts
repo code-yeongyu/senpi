@@ -82,6 +82,28 @@ export function locateBundledShell(options: BundledShellOptions): BundledShellRe
 	return { kind: "missing", searched: [beside, pkg ?? name] };
 }
 
+/**
+ * The answer to an explicit `SENPI_WINDOWS_SHELL`: the bundled shell, or why it cannot be given. Undefined in auto mode.
+ * An explicit choice never falls through to another shell, so an unknown value is a failure too.
+ */
+export function explicitWindowsShell(
+	env: NodeJS.ProcessEnv,
+	locateBundled: () => BundledShellResult,
+): { bash: string } | { failure: string } | undefined {
+	try {
+		if (readWindowsShellMode(env) === "auto") return undefined;
+	} catch (error) {
+		return { failure: error instanceof Error ? error.message : String(error) };
+	}
+	const bundled = locateBundled();
+	if (bundled.kind === "found") return { bash: bundled.bash };
+	return {
+		failure:
+			`${WINDOWS_SHELL_MODE_ENV}=bundled allows only the bundled shell; unset it to use another one.\n` +
+			noBashShellMessage({ gitBashSearched: gitBashCandidates(env), bundled }),
+	};
+}
+
 export function bundledShellBlockedHint(path: string): string {
 	return `Your antivirus software or Smart App Control may have blocked ${path}; install Git for Windows or set shellPath to avoid the bundled shell.`;
 }

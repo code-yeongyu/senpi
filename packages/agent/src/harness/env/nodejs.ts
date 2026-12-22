@@ -37,7 +37,7 @@ import {
 	toError,
 } from "../types.ts";
 import { OutputCapture } from "../utils/output-capture.ts";
-import { getShellConfig } from "./shell-config.ts";
+import { type BundledShellLocator, getShellConfig, getShellEnv } from "./shell-config.ts";
 import { listWindowsProcessRowsSync, type WindowsProcessRow, windowsTreeKillArgs } from "./windows-process-tree.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
@@ -169,19 +169,6 @@ async function runCommand(
 			resolve({ stdout, status });
 		});
 	});
-}
-
-function getShellEnv(
-	baseEnv?: NodeJS.ProcessEnv,
-	extraEnv?: Record<string, string>,
-	inheritEnv = true,
-): NodeJS.ProcessEnv {
-	if (!inheritEnv) return { ...extraEnv };
-	return {
-		...process.env,
-		...baseEnv,
-		...extraEnv,
-	};
 }
 
 /**
@@ -440,12 +427,20 @@ export class NodeExecutionEnv implements ExecutionEnv {
 	cwd: string;
 	private shellPath?: string;
 	private shellEnv?: NodeJS.ProcessEnv;
+	private locateBundled?: BundledShellLocator;
 	private activeChildPids = new Set<number>();
 
-	constructor(options: { cwd: string; shellPath?: string; shellEnv?: NodeJS.ProcessEnv }) {
+	constructor(options: {
+		cwd: string;
+		shellPath?: string;
+		shellEnv?: NodeJS.ProcessEnv;
+		/** Finds the bundled Windows shell; without it only installed shells are used. */
+		locateBundled?: BundledShellLocator;
+	}) {
 		this.cwd = options.cwd;
 		this.shellPath = options.shellPath;
 		this.shellEnv = options.shellEnv;
+		this.locateBundled = options.locateBundled;
 	}
 
 	async absolutePath(path: string, _context: Context): Promise<Result<string, FileError>> {
@@ -468,7 +463,7 @@ export class NodeExecutionEnv implements ExecutionEnv {
 		const timeoutMs = timeoutMsResult.value;
 
 		const cwd = options?.cwd ? resolvePath(this.cwd, options.cwd) : this.cwd;
-		const shellConfig = await getShellConfig(runCommand, this.shellPath);
+		const shellConfig = await getShellConfig(runCommand, this.shellPath, undefined, this.locateBundled);
 		if (!shellConfig.ok) return shellConfig;
 		try {
 			await access(cwd, constants.F_OK);

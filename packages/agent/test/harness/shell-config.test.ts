@@ -1,5 +1,10 @@
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { BACKGROUND_CONTEXT } from "../../src/harness/context.ts";
+import { NodeExecutionEnv } from "../../src/harness/env/nodejs.ts";
 import { getShellConfig } from "../../src/harness/env/shell-config.ts";
+import { bundledShellBlockedHint } from "../../src/harness/env/windows-bash.ts";
+import { BUNDLED_BASH, BUNDLED_DIR, bundledShellIn, modelAnswers } from "./shell-resolve-model.ts";
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform");
 const arch = Object.getOwnPropertyDescriptor(process, "arch");
@@ -32,15 +37,80 @@ const found = (bash: string) => ({
 	manifest: { target: "win32-x64" as const, files: {} as never },
 });
 
-it("preserves shellPath and SENPI_GIT_BASH_PATH precedence", async () => {
-	const exists = async (path: string) => path === "settings" || path === "override";
-	const settings = await getShellConfig(runCommand, "settings", exists, () => found("bundled"));
-	expect(settings.ok && settings.value).toEqual({
-		shell: "settings",
-		args: ["-c"],
+it("answers as the shell-resolve model for all 648 machines (senpi#9395)", async () => {
+	const git = "C:\\Program Files\\Git\\bin\\bash.exe";
+	const onPath = { real: "C:\\msys\\bash.exe", wsl: "C:\\Windows\\System32\\bash.exe" };
+	const names = new Map([
+		["settings", "custom"],
+		["override", "override"],
+		[git, "git-bash"],
+		[onPath.real, "path-bash"],
+		[onPath.wsl, "wsl-bash"],
+		[BUNDLED_BASH, "bundled"],
+		["/bin/bash", "system"],
+	]);
+	const machines = modelAnswers("harness");
+	const wrong = [];
+	for (const { facts, expected } of machines) {
+		Object.defineProperty(process, "platform", {
+			configurable: true,
+			value: facts.platform === "win32" ? "win32" : "linux",
+		});
+		vi.stubEnv("SENPI_WINDOWS_SHELL", facts.mode);
+		vi.stubEnv("SENPI_GIT_BASH_PATH", facts.override === "unset" ? undefined : "override");
+		const present = new Set([
+			"/bin/bash",
+			...Object.values(onPath),
+			...(facts.custom === "ok" ? ["settings"] : []),
+			...(facts.override === "ok" ? ["override"] : []),
+			...(facts.gitBash === "yes" ? [git] : []),
+		]);
+		const match = facts.pathBash === "none" ? undefined : onPath[facts.pathBash];
+		const result = await getShellConfig(
+			async () => (match ? { stdout: `${match}\r\n`, status: 0 } : { stdout: "", status: 1 }),
+			facts.custom === "unset" ? undefined : "settings",
+			async (path) => present.has(path),
+			() => bundledShellIn(facts.bundled),
+		);
+		const answer = result.ok ? names.get(result.value.shell) : "error";
+		if (answer !== expected) wrong.push({ ...facts, expected, answer });
+	}
+	expect(machines).toHaveLength(648);
+	expect(wrong).toEqual([]);
+});
+
+it("ends a refused bundled start with the documented hint", async () => {
+	for (const mode of ["auto", "bundled"]) {
+		vi.stubEnv("SENPI_WINDOWS_SHELL", mode);
+		const result = await getShellConfig(
+			runCommand,
+			undefined,
+			async () => false,
+			() => bundledShellIn("corrupt"),
+		);
+		if (result.ok) throw new Error("expected error");
+		expect(result.error.code).toBe("shell_unavailable");
+		expect(result.error.message.endsWith(bundledShellBlockedHint(join(BUNDLED_DIR, "bash.exe")))).toBe(true);
+	}
+});
+
+it("reaches the shell lookup through the NodeExecutionEnv option", async () => {
+	vi.stubEnv("SENPI_WINDOWS_SHELL", "bundled");
+	const env = new NodeExecutionEnv({ cwd: process.cwd(), locateBundled: () => bundledShellIn("corrupt") });
+	const result = await env.exec("echo x", undefined, BACKGROUND_CONTEXT);
+	expect(result).toMatchObject({
+		ok: false,
+		error: { code: "shell_unavailable", message: expect.stringContaining(BUNDLED_DIR) },
 	});
-	vi.stubEnv("SENPI_GIT_BASH_PATH", "override");
-	expect(shell(await getShellConfig(runCommand, undefined, exists, () => found("bundled")))).toBe("override");
+});
+
+it("returns an unknown SENPI_WINDOWS_SHELL value as shell_unavailable instead of throwing", async () => {
+	vi.stubEnv("SENPI_WINDOWS_SHELL", "Bundled");
+	const result = await getShellConfig(runCommand, undefined, async () => true);
+	expect(result).toMatchObject({
+		ok: false,
+		error: { code: "shell_unavailable", message: expect.stringMatching(/SENPI_WINDOWS_SHELL.*auto.*bundled/) },
+	});
 });
 
 it("forced bundled wins and reports a missing bundled shell", async () => {
