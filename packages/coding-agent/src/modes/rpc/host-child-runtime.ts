@@ -1,0 +1,40 @@
+import { existsSync, realpathSync } from "node:fs";
+import { type BunReexecInput, processBunRuntimeOptions, resolveBunReexec } from "../../bun-runtime.ts";
+import { isBundledNode } from "../../config.ts";
+import { hasInheritedInspectorOption } from "../../inspector-policy.ts";
+import { resolveCliMainPath } from "./host-cli-entry.ts";
+
+/** How the supervisor starts its host child so that the spawned process IS the host (senpi#9422). */
+export interface HostChildRuntime {
+	/** The Bun the CLI entry would have handed itself to; absent when the child stays on this runtime. */
+	readonly bunPath?: string;
+	/** False only for an inherited Inspector option: that run needs the entry's own relaunch to move the debugger. */
+	readonly direct: boolean;
+}
+
+/**
+ * Take the two decisions `cli.ts` would take in the child. Left to the child, each makes it start a second copy of
+ * itself and wait: `host-child.pid` then names the waiting process, the real host is in no pid file, and the
+ * supervisor cannot end it once the waiting one is gone. Loaded lazily: it is outside the supervisor's startup graph.
+ */
+export function resolveHostChildRuntime(
+	entry: string = resolveCliMainPath(),
+	bundled: boolean = isBundledNode,
+	input: Omit<BunReexecInput, "scriptRealPath"> = {
+		versions: process.versions,
+		hasInheritedInspectorOption: hasInheritedInspectorOption(),
+		options: processBunRuntimeOptions(existsSync, realpathSync),
+	},
+): HostChildRuntime {
+	const direct = !input.hasInheritedInspectorOption;
+	// Unbundled, the child's entry is `cli-main`, which never changes its runtime.
+	if (!bundled) return { direct };
+	let scriptRealPath = entry;
+	try {
+		scriptRealPath = input.options.realpath(entry);
+	} catch {
+		// An entry that cannot be resolved is classified as named, as `cli.ts` does.
+	}
+	const decision = resolveBunReexec({ ...input, scriptRealPath });
+	return decision.action === "reexec" ? { direct, bunPath: decision.bunPath } : { direct };
+}
