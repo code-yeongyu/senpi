@@ -189,10 +189,12 @@ test("mixed changes select lifecycle retry without losing queue admission", () =
   assert.deepEqual(reviewOwners(paths), {
     "prune-prefix": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],
     "queue-admission": [paths[0]],
+    "queued-input-record": [paths[0]],
     "rpc-wake-queued-prompt": [paths[0]],
     "session-reload": [paths[0]],
     "lifecycle-retry": paths,
     "same-model-wait-budget": [paths[0]],
+    "compaction-designated-chain": [paths[0]],
     "session-order": [paths[0]],
     "longsession-compaction-retry-rpc": [paths[0], paths[1]],
     "longsession-memory-and-rpc-liveness": [paths[0], paths[1]],
