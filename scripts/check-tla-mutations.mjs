@@ -342,20 +342,20 @@ const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
 faults["same-model-wait-budget"] = [
 	[
-		"const canRetry = retries < MAX_RETRIES && (!fallbackAvailable || spentMs < WAIT_BUDGET_MS)",
+		"const canRetry = retries < MAX_RETRIES && (!fallbackAvailable || attemptMs < WAIT_BUDGET_MS)",
 		"const canRetry = retries < MAX_RETRIES",
 		"boundedWaitBeforeFallback",
 		"primaryStalls",
 	],
 	[
-		"const canRetry = retries < MAX_RETRIES && (!fallbackAvailable || spentMs < WAIT_BUDGET_MS)",
-		"const canRetry = !fallbackAvailable || spentMs < WAIT_BUDGET_MS",
+		"const canRetry = retries < MAX_RETRIES && (!fallbackAvailable || attemptMs < WAIT_BUDGET_MS)",
+		"const canRetry = !fallbackAvailable || attemptMs < WAIT_BUDGET_MS",
 		"noEndlessRetry",
 		"primaryFailsFast",
 	],
 	[
-		"const canRetry = retries < MAX_RETRIES && (!fallbackAvailable || spentMs < WAIT_BUDGET_MS)",
-		"const canRetry = retries < MAX_RETRIES && spentMs < WAIT_BUDGET_MS",
+		"const canRetry = retries < MAX_RETRIES && (!fallbackAvailable || attemptMs < WAIT_BUDGET_MS)",
+		"const canRetry = retries < MAX_RETRIES && attemptMs < WAIT_BUDGET_MS",
 		"noEarlyEnd",
 		"primaryStalls",
 	],
