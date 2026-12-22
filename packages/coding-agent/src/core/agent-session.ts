@@ -450,6 +450,7 @@ import {
 	type ModelConfigErrorReporter,
 } from "./retry-fallback/model-config-error.ts";
 import { ProbeBackScheduler } from "./retry-fallback/probe-scheduler.ts";
+import { ForcedToolChoiceRecovery } from "./retry-fallback/forced-tool-choice.ts";
 import {
 	REQUEST_SHAPE_FAILURE_TEXT,
 	REQUEST_SHAPE_RECOVERY_ENTRY_TYPE,
@@ -2023,6 +2024,7 @@ export class AgentSession {
 	 */
 	private _manualSwitchAwaitingRequest = false;
 	private readonly _requestShapeRecovery = new RequestShapeRecovery();
+	private readonly _forcedToolChoiceRecovery = new ForcedToolChoiceRecovery();
 	/**
 	 * Failed response that the next request repeats, set by auto-retry and overflow recovery. The
 	 * retry is routed with it as `failed`, since the context no longer contains it.
@@ -3178,6 +3180,11 @@ export class AgentSession {
 			(this.agent.prepareNextTurn
 				? async (_turn: PrepareNextTurnContext, signal?: AbortSignal) => await this.agent.prepareNextTurn?.(signal)
 				: undefined);
+		const previousOnPayload = this.agent.onPayload;
+		this.agent.onPayload = async (payload, model, request) => {
+			const next = previousOnPayload ? await previousOnPayload(payload, model, request) : payload;
+			return this._forcedToolChoiceRecovery.stripPayload(next ?? payload, model);
+		};
 		const previousTransformContext = this.agent.transformContext;
 		this.agent.transformContext = async (messages, signal) => {
 			// The idle path tokenizes agent.state.messages in place; every provider
@@ -4494,7 +4501,9 @@ export class AgentSession {
 		if (
 			!lastAssistant ||
 			this._isLocalFailure(lastAssistant) ||
-			(!this._isRetryableError(lastAssistant) &&
+			(this._forcedToolChoiceRecovery.decide(lastAssistant, this.model, this._manualSwitchAwaitingRequest) !==
+				"recover" &&
+				!this._isRetryableError(lastAssistant) &&
 				!this._isHardErrorFallbackEligible(lastAssistant) &&
 				!isCursorZeroTokenResourceExhausted(lastAssistant) &&
 				!isCursorQuotaResourceExhausted(lastAssistant, this.model?.contextWindow ?? 0))
@@ -4758,6 +4767,11 @@ export class AgentSession {
 		// providers without a profile.
 		const turnMaxRetries = this._resolveRetryProfile().turn.maxRetries;
 
+		if (
+			this._forcedToolChoiceRecovery.decide(lastAssistant, this.model, this._manualSwitchAwaitingRequest) === "recover"
+		) {
+			return true;
+		}
 		const retryableError = this._isRetryableError(lastAssistant);
 		if (
 			(retryableError || this._isHardErrorFallbackEligible(lastAssistant)) &&
@@ -4823,6 +4837,7 @@ export class AgentSession {
 			this._retryFallback.resetTurn();
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
+			this._forcedToolChoiceRecovery.reset();
 			const messageText = userMessageText(event.message.content);
 			// Image-only input has no text to match: find it by the message the queue handed to the agent (#3592).
 			const imageOnlyQueued = messageText
@@ -4919,7 +4934,10 @@ export class AgentSession {
 					assistantMsg.stopReason !== "error" &&
 					assistantMsg.stopReason !== "aborted" &&
 					!isClassifierRefusal(assistantMsg);
-				if (succeeded) this._retryFallback.noteServed(`${assistantMsg.provider}/${assistantMsg.model}`);
+				if (succeeded) {
+					this._retryFallback.noteServed(`${assistantMsg.provider}/${assistantMsg.model}`);
+					this._forcedToolChoiceRecovery.recordSuccess(this._modelForMessage(assistantMsg) ?? this.model);
+				}
 				if (succeeded && assistantMsg.stopReason !== "length") {
 					this._overflowRecoveryRungs = 0;
 				}
@@ -5031,6 +5049,13 @@ export class AgentSession {
 				}
 				retryContinuationBlocked ||= requestShapeOutcome === "blocked";
 			}
+			const forcedToolChoiceRecover =
+				!localFailure &&
+				this.model !== undefined &&
+				this._forcedToolChoiceRecovery.decide(msg, this.model, this._manualSwitchAwaitingRequest) === "recover";
+			if (!forcedToolChoiceRecover) {
+				this._forcedToolChoiceRecovery.clearPending();
+			}
 			// Retry transient failures normally and eligible hard errors only through a fallback.
 			const retryableError = requestShape === "not-request-shape" && this._isRetryableError(msg);
 			const hardErrorFallbackEligible = this._isHardErrorFallbackEligible(msg);
@@ -5040,7 +5065,8 @@ export class AgentSession {
 			const retryCanAdmitProvider =
 				!userAbortSuppressedQueuedContinuation &&
 				this.settingsManager.getRetrySettings().enabled &&
-				(retryableError ||
+				(forcedToolChoiceRecover ||
+					retryableError ||
 					hardErrorFallbackEligible ||
 					cursorZeroTokenRe ||
 					cursorQuotaRe ||
@@ -5063,11 +5089,21 @@ export class AgentSession {
 			if (!retryContinuationBlocked && !userAbortSuppressedQueuedContinuation) {
 				if (cursorZeroTokenRe) {
 					retryOutcome = await this._handleRetryableError(msg, { sameModelRemint: true });
-				} else if (cursorQuotaRe) {
-					// Mid-turn Cursor errors may retain unpaired tool calls. Remove the
-					// failed assistant before provider fallback so replay stays valid.
+				} else if (cursorQuotaRe || forcedToolChoiceRecover) {
+					// Mid-turn Cursor errors may retain unpaired tool calls; forced tool_choice stream
+					// failures leave partial non-tool output on the failed leaf. Remove the failed
+					// assistant before retrying so replay stays valid.
+					if (forcedToolChoiceRecover && this.model) {
+						this._forcedToolChoiceRecovery.begin(this.model, msg.errorMessage);
+					}
 					this._retireFailedRetryAssistant(msg);
-					retryOutcome = await this._handleRetryableError(msg, { hardErrorFallback: true });
+					retryOutcome = await this._handleRetryableError(
+						msg,
+						forcedToolChoiceRecover ? { sameModelImmediate: true } : { hardErrorFallback: true },
+					);
+					if (forcedToolChoiceRecover && retryOutcome !== "continued") {
+						this._forcedToolChoiceRecovery.clearPending();
+					}
 				} else if (claudeSdkSameModelRemint) {
 					retryOutcome = await this._handleRetryableError(msg, { sameModelRemint: true });
 				} else if (retryableError) {
@@ -10624,6 +10660,7 @@ export class AgentSession {
 			this._retryFallback.resetTurn();
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
+			this._forcedToolChoiceRecovery.reset();
 			// The account hold, or a gateway upstream hold on this model's vendor (senpi#4577).
 			const errorMessage = this._retryFallback.spentError(model);
 			// Routing around a remembered failure did not observe another provider failure.
@@ -10647,6 +10684,7 @@ export class AgentSession {
 			this._retryFallback.resetTurn();
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
+			this._forcedToolChoiceRecovery.reset();
 			if (!(await this._retryFallback.tryFallback("transient", { errorMessage: heldFamily.errorMessage }, false))) {
 				throw new AccountUsageLimitError(this.model.provider, heldFamily.errorMessage, undefined, [
 					heldFamily.family,
@@ -11598,6 +11636,7 @@ export class AgentSession {
 			this._retryFallback.resetTurn();
 			this._fallbackTurnFailures = [];
 			this._modelPoolRetried.clear();
+			this._forcedToolChoiceRecovery.reset();
 			const errorMessage = this._retryFallback.accountError(model.provider);
 			// Routing around a remembered failure did not observe another provider failure.
 			if (!(await this._retryFallback.tryFallback("transient", { errorMessage }, false))) {
@@ -15652,7 +15691,7 @@ export class AgentSession {
 	 */
 	private async _handleRetryableError(
 		message: AssistantMessage,
-		options: { hardErrorFallback?: boolean; sameModelRemint?: boolean } = {},
+		options: { hardErrorFallback?: boolean; sameModelRemint?: boolean; sameModelImmediate?: boolean } = {},
 	): Promise<"continued" | "blocked" | "not-handled" | "cancelled"> {
 		const settings = this.settingsManager.getRetrySettings();
 		if (!settings.enabled) {
@@ -15676,6 +15715,7 @@ export class AgentSession {
 		const errorMessage = message.errorMessage || "Unknown error";
 		const hardErrorFallback = options.hardErrorFallback === true;
 		const sameModelRemint = options.sameModelRemint === true;
+		const sameModelImmediate = options.sameModelImmediate === true;
 		// The user switched models while this request was in flight: its failure is the
 		// old model's, so the picked model starts fresh without a fallback walk (senpi#6893).
 		const abandonedModelFailure = this._manualSwitchAwaitingRequest;
@@ -15704,6 +15744,9 @@ export class AgentSession {
 		};
 		if (abandonedModelFailure) {
 			this._manualSwitchAwaitingRequest = false;
+			this._retryAttempt = 1;
+			this._resetHintTierState();
+		} else if (sameModelImmediate) {
 			this._retryAttempt = 1;
 			this._resetHintTierState();
 		} else if (message.errorCause?.type === "usage_limit" || usageLimitScope(errorMessage) === "account") {
@@ -15984,7 +16027,9 @@ export class AgentSession {
 		}
 
 		const providerDelayMs =
-			hardErrorFallback || abandonedModelFailure ? undefined : this._getProviderRetryDelayMs(errorMessage);
+			hardErrorFallback || abandonedModelFailure || sameModelImmediate
+				? undefined
+				: this._getProviderRetryDelayMs(errorMessage);
 		const maxRetryDelayMs = this.settingsManager.getProviderRetrySettings().maxRetryDelayMs;
 		// Profile ceiling null (Kimi) bypasses the over-ceiling error path entirely.
 		const profileCeiling =
@@ -16039,7 +16084,7 @@ export class AgentSession {
 			this._retryRandom(),
 		);
 		const plannedDelayMs =
-			switchedFallback || sameModelNativeRecovery || abandonedModelFailure
+			switchedFallback || sameModelNativeRecovery || abandonedModelFailure || sameModelImmediate
 				? 0
 				: is429TierRouted
 					? (hintTierDelayMs ?? providerDelayMs ?? localExponentialMs)

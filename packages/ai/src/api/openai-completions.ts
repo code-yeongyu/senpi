@@ -68,7 +68,12 @@ import { retryProviderStreamRequest } from "../utils/provider-retry.ts";
 import { reportedCount } from "../utils/reported-count.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
-import { primeStreamUntilContent, sendWithForcedToolChoiceFallback } from "../utils/tool-choice-fallback.ts";
+import {
+	observeStreamErrors,
+	primeStreamUntilContent,
+	recordForcedToolChoiceStreamError,
+	sendWithForcedToolChoiceFallback,
+} from "../utils/tool-choice-fallback.ts";
 import {
 	normalizeToolParametersForMoonshot,
 	normalizeToolParametersForOpenAICompat,
@@ -580,6 +585,8 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			}
 		};
 
+		let sentForcedToolChoice = false;
+		let providerStreamError = false;
 		try {
 			const clientAuth = resolveOpenAIClientAuth(model.provider, options?.apiKey, options?.headers);
 			const compat = getCompat(model);
@@ -660,6 +667,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				},
 				{ maxRetries: options?.maxRetries, maxRetryDelayMs: options?.maxRetryDelayMs, signal: options?.signal },
 			);
+			sentForcedToolChoice = isForcedOpenAICompletionsToolChoice(params.tool_choice);
 			stream.push({ type: "start", partial: output });
 
 			interface ToolCallScratch {
@@ -908,7 +916,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				}
 			};
 
-			for await (const chunk of openaiStream) {
+			for await (const chunk of observeStreamErrors(openaiStream, () => {
+				providerStreamError = true;
+			})) {
 				await options?.onProviderStreamEvent?.(chunk, model);
 				if (!chunk || typeof chunk !== "object") continue;
 
@@ -1071,6 +1081,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				output.stopReason = output.content.some((block) => block.type === "toolCall") ? "toolUse" : "stop";
 			}
 			if (output.stopReason === "error") {
+				if (output.rawStopReason === "error") providerStreamError = true;
 				throw new Error(output.errorMessage || "Provider returned an error stop reason");
 			}
 			if ((compat.supportsFinishReason && !hasFinishReason) || output.stopReason === "pending") {
@@ -1089,6 +1100,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			const providerDiagnostic = output.stopReason === "error" ? readProviderDiagnostic(error) : undefined;
 			if (providerDiagnostic !== undefined) output.providerDiagnostic = providerDiagnostic;
+			if (providerStreamError) {
+				recordForcedToolChoiceStreamError(output, sentForcedToolChoice, error);
+			}
 			output.errorMessage = withGitHubCopilotFailureNote(
 				formatGitHubCopilotToolLimitError(output, formatProviderError(normalizeProviderError(error))),
 				model.provider,
