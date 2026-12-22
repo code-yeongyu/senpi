@@ -15184,11 +15184,7 @@ export class AgentSession {
 			const entry = this._toolDefinitions.get(name);
 			if (entry) previousActiveToolRegistrationIds.set(name, deriveExtensionRegistrationId(entry.sourceInfo, name));
 		}
-		await emitSessionShutdownEvent(oldExtensionRunner, {
-			type: "session_shutdown",
-			reason: "reload",
-		});
-		time("shutdown", "reload");
+		let retired = false;
 		let addedDefaultTools: string[];
 		let requestedActiveToolNamesBeforeRebuild: string[];
 		try {
@@ -15241,16 +15237,31 @@ export class AgentSession {
 			});
 			// The project trust changed while this rebuild ran (senpi#3420): what it loaded matches the old
 			// trust, so it loads again under the current one. Nothing is installed until a load matches the
-			// trust at install time; the check and the install below run in one synchronous step.
-			while (this.settingsManager.getTrustEpoch() !== trustEpoch) {
-				trustEpoch = this.settingsManager.getTrustEpoch();
-				await this.settingsManager.reload();
-				await this._resourceLoader.reload({ settingsAlreadyReloadedFor: this.settingsManager });
-			}
+			// trust at install time; the last check and the install below run in one synchronous step.
+			const loadAgainWhileTrustMoved = async (): Promise<void> => {
+				while (this.settingsManager.getTrustEpoch() !== trustEpoch) {
+					trustEpoch = this.settingsManager.getTrustEpoch();
+					await this.settingsManager.reload();
+					await this._resourceLoader.reload({ settingsAlreadyReloadedFor: this.settingsManager });
+				}
+			};
+			await loadAgainWhileTrustMoved();
 			time("resources", "reload");
+			// The next extensions are loaded, so the running ones can go: a load that failed above left them untouched
+			// (senpi#9485). A session closed meanwhile already shut them down, and starts no others.
+			if (this._disposed) return { cancelled: false };
+			await emitSessionShutdownEvent(oldExtensionRunner, {
+				type: "session_shutdown",
+				reason: "reload",
+			});
+			retired = true;
+			time("shutdown", "reload");
+			await loadAgainWhileTrustMoved();
+			if (this._disposed) return { cancelled: false };
 			this.securityNotices.setResources(this._resourceLoader.getSkills().diagnostics);
 		} catch (error) {
-			if (this._extensionRunner === oldExtensionRunner) {
+			// Only the load repeated after the shutdown can fail here with the old extensions already shut down.
+			if (retired && this._extensionRunner === oldExtensionRunner) {
 				const settleSessionStart = this._beginSessionStartSettlement();
 				this._sessionStartDispatching = true;
 				try {
