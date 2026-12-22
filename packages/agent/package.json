@@ -86,7 +86,7 @@
 		"@earendil-works/pi-telemetry": "^2026.12.22-7",
 		"diff": "9.0.0",
 		"ignore": "7.0.18",
-		"typebox": "1.4.10",
+		"typebox": "1.4.11",
 		"web-tree-sitter": "0.27.0",
 		"yaml": "2.9.1"
 	},
@@ -108,7 +108,7 @@
 		"node": ">=24.0.0"
 	},
 	"devDependencies": {
-		"@types/bun": "1.4.5",
+		"@types/bun": "1.5.0",
 		"@types/node": "26.6.12",
 		"@vscode/tree-sitter-wasm": "0.3.1",
 		"@vitest/coverage-v8": "5.1.2",

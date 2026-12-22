@@ -2,14 +2,15 @@
 // Catalog-tier companion of test/suite/regressions/8700-claude-code-promoted-model-support.test.ts
 // (omo#8700). The regression test blocks on the Claude models senpi PROMOTES; this script reports
 // every Anthropic catalog id the pinned Claude Code binary does not embed, and with
-// --sdk-currency whether the pin trails the newest published @anthropic-ai/claude-agent-sdk.
+// --sdk-currency whether the @anthropic-ai/claude-agent-sdk pin has been out of date for too long.
+// .github/workflows/model-catalog-refresh.yml runs both daily.
 //
 //   node scripts/check-claude-code-model-support.mjs                 # report catalog gaps, exit 0
 //   node scripts/check-claude-code-model-support.mjs --strict        # exit 1 on any catalog gap
-//   node scripts/check-claude-code-model-support.mjs --sdk-currency  # exit 1 when the pin trails npm latest (network)
+//   node scripts/check-claude-code-model-support.mjs --sdk-currency  # exit 1 when a newer SDK has been out for more than 28 days, or on a security advisory (network)
 
 import { execFileSync } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, readSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,39 +42,28 @@ function bundledBinary() {
 	return undefined;
 }
 
-const ID_BYTE = /[A-Za-z0-9._-]/;
-const isIdByte = (byte) => byte !== undefined && ID_BYTE.test(String.fromCharCode(byte));
+const DIGIT = /[0-9]/;
+const ALPHANUMERIC = /[A-Za-z0-9]/;
 
-function containsToken(chunk, needle) {
-	for (let at = chunk.indexOf(needle); at !== -1; at = chunk.indexOf(needle, at + 1)) {
-		if (!isIdByte(chunk[at - 1]) && !isIdByte(chunk[at + needle.length])) return true;
+/**
+ * Whether `binary` names `id` itself, not only a longer id that starts with it. The build stores its strings
+ * back to back without a separator, so the neighbouring text says nothing; only a digit, or `-`, `.` or `@`
+ * followed by more of a name, continues an id.
+ */
+function namesId(binary, id) {
+	const charAt = (index) => (index < binary.length ? String.fromCharCode(binary[index]) : "");
+	const needle = Buffer.from(id);
+	for (let at = binary.indexOf(needle); at !== -1; at = binary.indexOf(needle, at + 1)) {
+		const next = charAt(at + needle.length);
+		const continues = DIGIT.test(next) || (/[-.@]/.test(next) && ALPHANUMERIC.test(charAt(at + needle.length + 1)));
+		if (!continues) return true;
 	}
 	return false;
 }
 
-function embeddedTokens(path, tokens) {
-	const chunkBytes = 8 * 1024 * 1024;
-	const needles = tokens.map((token) => [token, Buffer.from(token)]);
-	const overlap = Math.max(0, ...needles.map(([, bytes]) => bytes.length)) + 1;
-	const buffer = Buffer.alloc(chunkBytes + overlap);
-	const found = new Set();
-	const fd = openSync(path, "r");
-	try {
-		let carried = 0;
-		let position = 0;
-		for (;;) {
-			const read = readSync(fd, buffer, carried, chunkBytes, position);
-			if (read === 0) break;
-			position += read;
-			const chunk = buffer.subarray(0, carried + read);
-			for (const [token, bytes] of needles) if (!found.has(token) && containsToken(chunk, bytes)) found.add(token);
-			carried = Math.min(overlap, chunk.length);
-			chunk.copy(buffer, 0, chunk.length - carried);
-		}
-	} finally {
-		closeSync(fd);
-	}
-	return found;
+/** Claude Code spells a dated snapshot `<id>@<date>` (its Vertex name) where the catalog has `<id>-<date>`. */
+function knowsModel(binary, id) {
+	return namesId(binary, id) || (/-\d{8}$/.test(id) && namesId(binary, id.replace(/-(\d{8})$/, "@$1")));
 }
 
 // Catalog row keys carry a `chat:` type prefix (classifier/image rows share the
@@ -113,12 +103,12 @@ function checkCatalog() {
 		console.error("check-claude-code-model-support: no bundled Claude Code binary; reinstall without --omit=optional");
 		return 1;
 	}
-	const found = embeddedTokens(binary, ["claude-sonnet-4-5", ...ids]);
-	if (!found.has("claude-sonnet-4-5")) {
+	const contents = readFileSync(binary);
+	if (!namesId(contents, "claude-sonnet-4-5")) {
 		console.error(`check-claude-code-model-support: cannot read ${binary} (control id missing); fix the scanner`);
 		return 1;
 	}
-	const missing = ids.filter((id) => !found.has(id));
+	const missing = ids.filter((id) => !knowsModel(contents, id));
 	const sdk = pinnedSdkVersion();
 	if (missing.length === 0) {
 		console.log(`check-claude-code-model-support: Claude Code of @anthropic-ai/claude-agent-sdk ${sdk} knows all ${ids.length} catalog Claude ids.`);
@@ -131,24 +121,67 @@ function checkCatalog() {
 	return args.has("--strict") ? 1 : 0;
 }
 
-function checkSdkCurrency() {
+// The SDK publishes about five times a week, so "the pin is npm latest" was red on 80 of the 83 nights before
+// 2026-12-22. The longest real gap in that time was 25 days.
+const MAX_PIN_AGE_DAYS = 28;
+
+/** How long a release newer than `pinned` has been out, from npm's `time` map; prereleases do not count. */
+export function sdkPinStaleness(pinned, publishedAt, now) {
+	const order = (version) => version.split(".").map(Number);
+	const compare = (a, b) => {
+		const [left, right] = [order(a), order(b)];
+		return left[0] - right[0] || left[1] - right[1] || left[2] - right[2];
+	};
+	const releases = Object.keys(publishedAt).filter((version) => /^\d+\.\d+\.\d+$/.test(version)).sort(compare);
+	if (!releases.includes(pinned)) throw new Error(`npm lists no release ${pinned}`);
+	const next = releases.find((version) => compare(version, pinned) > 0);
+	const days = next === undefined ? 0 : Math.floor((now - Date.parse(publishedAt[next])) / 86_400_000);
+	return { latest: releases.at(-1), days, stale: days > MAX_PIN_AGE_DAYS };
+}
+
+/**
+ * npm's security advisories for the pinned SDK and for the Claude Code it ships. Claude Code's own advisories are filed
+ * under @anthropic-ai/claude-code, which is no dependency here, so the daily npm audit cannot see them.
+ */
+async function securityAdvisories(pinned) {
+	const sdkEntry = createRequire(join(codingAgent, "package.json")).resolve("@anthropic-ai/claude-agent-sdk");
+	const { claudeCodeVersion } = JSON.parse(readFileSync(join(dirname(sdkEntry), "package.json"), "utf8"));
+	if (typeof claudeCodeVersion !== "string") throw new Error("the installed Agent SDK names no claudeCodeVersion");
+	const registry = process.env.npm_config_registry ?? "https://registry.npmjs.org/";
+	const response = await fetch(new URL("-/npm/v1/security/advisories/bulk", registry), {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({
+			"@anthropic-ai/claude-agent-sdk": [pinned],
+			"@anthropic-ai/claude-code": [claudeCodeVersion],
+		}),
+	});
+	if (!response.ok) throw new Error(`npm answered ${response.status} for the security advisories`);
+	return Object.entries(await response.json()).flatMap(([name, advisories]) =>
+		advisories.map(({ severity, title, url }) => `${name}: ${severity}, ${title} (${url})`),
+	);
+}
+
+async function checkSdkCurrency() {
 	const pinned = pinnedSdkVersion();
-	const latest = execFileSync("npm", ["view", "@anthropic-ai/claude-agent-sdk", "version"], {
-		cwd: "/",
-		encoding: "utf8",
-		shell: process.platform === "win32",
-	}).trim();
-	if (!/^\d+\.\d+\.\d+$/.test(latest)) {
-		console.error(`check-claude-code-model-support: npm returned no version (${JSON.stringify(latest)})`);
-		return 1;
-	}
-	if (pinned === latest) {
-		console.log(`check-claude-code-model-support: @anthropic-ai/claude-agent-sdk ${pinned} is the latest published release.`);
+	const publishedAt = JSON.parse(
+		execFileSync("npm", ["view", "@anthropic-ai/claude-agent-sdk", "time", "--json"], {
+			cwd: "/",
+			encoding: "utf8",
+			shell: process.platform === "win32",
+		}),
+	);
+	const { latest, days, stale } = sdkPinStaleness(pinned, publishedAt, Date.now());
+	const advisories = await securityAdvisories(pinned);
+	const age = pinned === latest ? "" : `; a newer release has been out for ${days} days, limit ${MAX_PIN_AGE_DAYS}`;
+	const state = `check-claude-code-model-support: @anthropic-ai/claude-agent-sdk is pinned at ${pinned}, latest published is ${latest}${age}.`;
+	if (!stale && advisories.length === 0) {
+		console.log(state);
 		return 0;
 	}
+	const security = advisories.length === 0 ? "" : `\nSecurity advisories against this pin, which fail at any age:\n${advisories.join("\n")}`;
 	console.error(
-		`check-claude-code-model-support: @anthropic-ai/claude-agent-sdk is pinned at ${pinned}, latest published is ${latest}. ` +
-			"Bump the pin (and its 8 platform optionalDependencies) so new Claude models are usable on anthropic-subscription.",
+		`${state}${security}\nBump the pin (and its 8 platform optionalDependencies) so new Claude models are usable on anthropic-subscription.`,
 	);
 	return 1;
 }
@@ -158,5 +191,5 @@ function checkSdkCurrency() {
 const invokedAsMain =
 	process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
 if (invokedAsMain) {
-	process.exitCode = args.has("--sdk-currency") ? checkSdkCurrency() : checkCatalog();
+	process.exitCode = args.has("--sdk-currency") ? await checkSdkCurrency() : checkCatalog();
 }
