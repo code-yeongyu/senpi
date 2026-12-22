@@ -1,15 +1,16 @@
-import { readFileSync, statSync } from "node:fs";
-import { dirname } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
-	gitBashCandidates,
-	locateBundledShell,
-	noBashShellMessage,
-	readWindowsShellMode,
 	type BundledShellResult,
+	explicitWindowsShell,
+	gitBashCandidates,
+	noBashShellMessage,
 } from "@earendil-works/pi-agent-core/node";
-import type { ShellConfig } from "./shell.ts";
-import { BUNDLED_SHELL_PIN } from "./bundled-shell-pin.generated.ts";
+import { locateBundledWindowsShell } from "./bundled-shell.ts";
+import type { ShellCaller, ShellConfig } from "./shell.ts";
+
+/** `SENPI_WINDOWS_SHELL` names a shell that cannot be given, so nothing may run instead. */
+export class BundledShellUnavailableError extends Error {
+	readonly name = "BundledShellUnavailableError";
+}
 
 function isLegacyWslBashPath(path: string): boolean {
 	const normalized = path.replace(/\//g, "\\").toLowerCase();
@@ -26,79 +27,19 @@ export function resolveWindowsBashShell(
 	env: NodeJS.ProcessEnv,
 	exists: (path: string) => boolean,
 	findOnPath: (name: string) => string | null,
-	locateBundled: () => BundledShellResult = () => bundledShellAtStartup,
+	caller: ShellCaller,
+	locateBundled: () => BundledShellResult = locateBundledWindowsShell,
 ): ShellConfig {
-	const paths = gitBashCandidates(env);
-	const mode = readWindowsShellMode(env);
-	if (mode === "bundled") {
-		return bundledShellConfigOrThrow(locateBundled(), paths, false, true);
+	const explicit = explicitWindowsShell(env, locateBundled);
+	if (explicit) {
+		if ("failure" in explicit) throw new BundledShellUnavailableError(explicit.failure);
+		return getBashShellConfig(explicit.bash);
 	}
-	for (const path of paths) {
-		if (exists(path)) {
-			return getBashShellConfig(path);
-		}
-	}
-
-	// 3. Fallback: search bash.exe on PATH (Cygwin, MSYS2, WSL, etc.)
-	const bashOnPath = findOnPath("bash.exe");
-	if (bashOnPath) {
-		return getBashShellConfig(bashOnPath);
-	}
-	return bundledShellConfigOrThrow(locateBundled(), paths, true);
+	const gitBashSearched = gitBashCandidates(env);
+	const installed = gitBashSearched.find(exists) ?? findOnPath("bash.exe");
+	if (installed) return getBashShellConfig(installed);
+	// A config command written for the platform shell would change meaning under bash, so it moves only when asked to.
+	const bundled: BundledShellResult = caller === "config" ? { kind: "missing", searched: [] } : locateBundled();
+	if (bundled.kind === "found") return getBashShellConfig(bundled.bash);
+	throw new Error(noBashShellMessage({ gitBashSearched, bundled }));
 }
-
-function bundledShellConfigOrThrow(
-	result: BundledShellResult,
-	gitBashSearched: readonly string[],
-	fallback = false,
-	forced = false,
-): ShellConfig {
-	if (result.kind === "found") return getBashShellConfig(result.bash);
-	if (fallback || (result.kind === "invalid" && !forced)) {
-		throw new Error(noBashShellMessage({ gitBashSearched, bundled: result }));
-	}
-	throw new Error(
-		`Bundled shell requested via SENPI_WINDOWS_SHELL=bundled, but it is unavailable.\n` +
-			(result.kind === "missing" && result.searched.length > 0
-				? `Searched bundled shell in:\n${result.searched.map((path) => `  ${path}`).join("\n")}`
-				: result.kind === "invalid"
-					? `Invalid bundled shell at ${result.dir}: ${result.reason}`
-					: "This build or host does not include a bundled shell."),
-	);
-}
-
-function locateBundledShellSync(): BundledShellResult {
-	return locateBundledShell({
-		platform: process.platform,
-		arch: process.arch,
-		execPath: process.execPath,
-		expected: BUNDLED_SHELL_PIN,
-		readText(path) {
-			try {
-				return readFileSync(path, "utf8");
-			} catch {
-				return undefined;
-			}
-		},
-		fileSize(path) {
-			try {
-				return statSync(path).size;
-			} catch {
-				return undefined;
-			}
-		},
-		packageDir(name) {
-			try {
-				return dirname(fileURLToPath(import.meta.resolve(`${name}/package.json`)));
-			} catch {
-				try {
-					return dirname(fileURLToPath(import.meta.resolve(name)));
-				} catch {
-					return undefined;
-				}
-			}
-		},
-	});
-}
-const bundledShellAtStartup: BundledShellResult =
-	process.platform === "win32" ? locateBundledShellSync() : { kind: "missing", searched: [] };

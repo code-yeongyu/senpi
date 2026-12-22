@@ -8704,10 +8704,21 @@
 			"additions": [
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) names and promotes the validated bundled shell when no Git Bash is available",
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) honors bundled mode and does not fall through to Git Bash",
-				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) does not promote a bundled shell directory that would shadow System32 tools",
-				"legacyContracts/test/kernel-path-env.test.ts/matches the bundled-shell model for all 1,296 kernel machine states"
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) does not promote a bundled shell directory that would shadow System32 tools"
 			],
-			"reason": "The Windows bundled-shell resolver adds four deterministic kernel environment contracts covering bundled selection, explicit bundled mode, System32 collision safety and the complete 1,296-state matrix.",
+			"reason": "The Windows bundled-shell resolver adds three deterministic kernel environment contracts covering bundled selection, explicit bundled mode and System32 collision safety.",
+			"changes": []
+		},
+		"senpi#9395": {
+			"additions": [
+				"legacyContracts/test/kernel-path-env.test.ts/answers as the shell-resolve model for all 648 kernel machines (senpi#9395)",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) does not promote a bundled shell directory without sh.exe",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) in bundled mode throws the searched paths, or the hint for a refused start",
+				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) in auto mode names nothing for a refused start and logs the hint once",
+				"legacyContracts/test/extension-reload-recovery.test.ts/codemode start without the shell the user asked for (senpi#9395) SENPI_WINDOWS_SHELL=bundled fails the eval call with the reason and creates no kernel manager",
+				"legacyContracts/test/extension-reload-recovery.test.ts/codemode start without the shell the user asked for (senpi#9395) SENPI_WINDOWS_SHELL=Bundled fails the eval call with the reason and creates no kernel manager"
+			],
+			"reason": "senpi#9395: the kernel resolver follows specs/tla/shell-resolve.tla.ts. The 648-machine contract takes its expected answers from the model and replaces the matrix that expected an empty bash where the model says error. The other cases pin that an explicit SENPI_WINDOWS_SHELL that cannot be served fails the eval call with the reason and starts no kernel, that a refused start is logged once in auto mode, and that a bundled directory without sh.exe is never put on PATH. No prompt or schema change.",
 			"changes": []
 		},
 		"senpi#9318": {

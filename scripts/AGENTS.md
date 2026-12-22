@@ -50,6 +50,11 @@ cell grid. Prefixes encode role:
   `local-release.mjs` smoke-tests a release to a temp dir without pushing tags.
   `build-binaries.sh` mirrors `.github/workflows/build-binaries.yml` locally;
   `prepare-bun-compile-assets.mjs` + `smoke-standalone-binary.mjs` cover standalone binaries.
+- Bundled Windows shell (senpi#9103; `specs/tla/shell-pin-chain.tla.ts` is the contract): `shell-pin.mjs` validates
+  `native/shell/pin.json` and owns the target and file lists; `shell-release-guard.mjs` admits a shell dispatch of
+  `publish-npm.yml`; `shell-pack.mjs` packs one prebuild run's artifacts; `shell-availability.mjs` waits for npm's scan
+  without publishing; `shell-artifact-verify.mjs` compares npm's bytes and provenance with the pin. The two packages have their own version and stay out of `registryPackageNames`, which drives the
+  lockstep release.
 - Lock plumbing: `generate-coding-agent-install-lock.mjs`,
   `generate-claude-agent-sdk-platform-lock.mjs`, `hydrate-lock-registry-metadata.mjs`,
   `npm-pack-json.mjs`, helpers in `install-lock-*.mjs`;
@@ -77,6 +82,33 @@ runs `node scripts/npm-registry.mjs` on a PR that changes the publish set and on
 2. Attach the trusted publisher: `npm trust github <name> --repo code-yeongyu/senpi --file publish-npm.yml
    --allow-publish` (or the package's access page on npmjs.com: GitHub Actions, user `code-yeongyu`,
    repository `senpi`, workflow `publish-npm.yml`, no environment).
+
+npm's trusted-publisher rules (docs.npmjs.com/trusted-publishers, read 2026-12-22): a new trusted publisher expires unless its
+first publish succeeds within 2 days, and an expired one must be deleted and created again; `repository.url` in the published
+`package.json` must match the GitHub repository exactly; the publish must run on a GitHub-hosted runner with npm 11.5.1 or later.
+
+### Bundled Windows shell packages (senpi#9103)
+
+`@code-yeongyu/senpi-shell-win32-x64` and `@code-yeongyu/senpi-shell-win32-arm64` take the same two steps, in this order:
+
+1. Wait for a green `shell-prebuild.yml` run on `main`. Do not reserve the names or attach the trusted publishers earlier: the
+   2 days would run out before there is anything to publish.
+2. Reserve both names and attach both trusted publishers (steps 1 and 2 above). The placeholder holds no program.
+   `npm-registry.mjs` does not list these names; `shell-release-guard.mjs` refuses a shell dispatch while either is unknown.
+3. Within 2 days dispatch `publish-npm.yml` on `main` with only `shell_run_id` set to that run: first with `dry_run`, then live.
+
+npm scans every new version before it is installable, usually for minutes, and answers 404 until then. A 404 after a publish is
+not a failed publish. The `shell-verify` job waits for both arches:
+
+- It ends PENDING (exit 75) when the deadline passes first. Never dispatch the version again: re-run that run's failed job, which
+  only waits. After the run can no longer be re-run, use `shell-availability.mjs` by hand with the uploaded record.
+- npm does not say through the registry whether a version is scanning, held for review or blocked. The package page and npm's mail
+  to the maintainers do. Held: keep waiting. Blocked, for either arch: the version is abandoned, and the block can also suspend the
+  package's trusted publisher, so check it before the next publish.
+- An abandoned version, blocked or accepted for one arch only, is never promoted. Set `candidate.version` in
+  `native/shell/pin.json` to the next patch version and start again from a new prebuild run.
+
+### Second factor
 
 Both steps ask for the npm account's second factor (a CLI web login and the package settings page both stop
 at it), so they need the account owner present; the settings page form is the alternative to `npm trust`.

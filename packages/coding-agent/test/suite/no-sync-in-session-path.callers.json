@@ -1,6 +1,8 @@
 {
 	"documentation": "Frozen, shrink-only ledger for test/suite/no-sync-callers-in-session-path.test.ts. Every call on the RPC session path into a function that runs synchronous fs, crypto or zlib work or a blocking primitive (itself or through what it calls), keyed `<callee file> <callee symbol> <- <caller file> <caller symbol>`, with the number of call sites. The call-site ledger and baseline cannot see a new caller of a function that already does sync work; this one can. A new key or a higher count fails (make the new call asynchronous, or pass in what it would read); a key that no longer occurs, or a lower count, fails until it is lowered or deleted here. An entry added after the freeze names its reason under `reasons`.",
 	"reasons": {
+		"src/config.ts getAgentDir <- src/core/resolve-config-command.ts runConfigCommand": "senpi#9395: one session-log line when SENPI_WINDOWS_SHELL asks for a bundled shell that cannot be given; the command then starts nothing and is not retried, so it runs only on that failure, never per successful command.",
+		"src/core/session-log.ts createSessionLogger <- src/core/resolve-config-command.ts runConfigCommand": "senpi#9395: one session-log line when SENPI_WINDOWS_SHELL asks for a bundled shell that cannot be given; the command then starts nothing and is not retried, so it runs only on that failure, never per successful command.",
 		"src/core/settings-manager.ts save <- src/core/settings-manager.ts setTipsEnabled": "senpi#9232: the /settings tips toggle persists one user choice through the same save every other settings setter ledgers; it runs on that toggle, never per turn.",
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts continueAfterEvent": "senpi#9233: a scheduled retry rejected before agent_start publishes one auto_retry_end before continuation_error. This closes the pending wait for subscribers and extensions once per rejection, not per token.",
 		"src/core/agent-session.ts _admitQueuedInput <- src/core/agent-session.ts prompt": "senpi#8536: a person's input on a draining, settled session is journaled as queued input instead of starting a turn; the same admission _queueUserInput already makes, once per input.",
@@ -93,6 +95,7 @@
 		"src/config.ts getAgentDir <- src/core/model-runtime.ts create": 1,
 		"src/config.ts getAgentDir <- src/core/model-runtime.ts createSync": 1,
 		"src/config.ts getAgentDir <- src/core/models-store.ts constructor": 1,
+		"src/config.ts getAgentDir <- src/core/resolve-config-command.ts runConfigCommand": 1,
 		"src/config.ts getAgentDir <- src/core/session-manager.ts getDefaultSessionDir": 1,
 		"src/config.ts getAgentDir <- src/core/session-manager.ts getDefaultSessionDirPath": 1,
 		"src/config.ts getAgentDir <- src/core/settings-manager.ts create": 1,
@@ -1423,6 +1426,7 @@
 		"src/core/session-holders.ts withSessionMoveLock <- src/core/session-move/session-lock.ts withSessionMoveLock": 1,
 		"src/core/session-holders.ts withSessionMoveLock <- src/core/session-rebind.ts rebindSessionFile": 1,
 		"src/core/session-log.ts createSessionLogger <- src/core/agent-session.ts constructor": 1,
+		"src/core/session-log.ts createSessionLogger <- src/core/resolve-config-command.ts runConfigCommand": 1,
 		"src/core/session-log.ts createSessionLogger <- src/core/tools/windows-nul-redirect.ts commandForShell": 1,
 		"src/core/session-log.ts log <- src/core/session-log.ts debug": 1,
 		"src/core/session-log.ts log <- src/core/session-log.ts info": 1,

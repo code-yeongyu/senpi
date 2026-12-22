@@ -1,8 +1,14 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CONFIG_DIR_NAME } from "@code-yeongyu/senpi";
+import { bundledShellBlockedHint, CONFIG_DIR_NAME } from "@code-yeongyu/senpi";
+import {
+	BUNDLED_BASH,
+	BUNDLED_DIR,
+	bundledShellIn,
+	modelAnswers,
+} from "../../agent/test/harness/shell-resolve-model.ts";
 import { KERNEL_BASH_ENV, kernelShellEnv, sessionShellPath } from "../src/extension/kernel-path-env.ts";
 
 // A Windows disk in memory: paths compare as Windows does (case-insensitive, either slash, `.`/`..` resolved), and a
@@ -30,6 +36,7 @@ const GIT_BASH = String.raw`C:\Program Files\Git\bin\bash.exe`;
 const INHERITED_PATH = [SYSTEM32, GIT_CMD].join(";");
 const WSL_LAUNCHER = win32.join(SYSTEM32, "bash.exe");
 const GIT_INSTALL = [GIT_BASH, win32.join(GIT_BIN, "sh.exe"), win32.join(GIT_CMD, "git.exe")];
+const BUNDLED_SH = win32.join(BUNDLED_DIR, "sh.exe");
 const NO_BASH = { [KERNEL_BASH_ENV]: "" };
 
 const windowsEnv = (env: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
@@ -307,92 +314,101 @@ describe("kernelShellEnv (omo#10894)", () => {
 	);
 
 	it("names and promotes the validated bundled shell when no Git Bash is available", () => {
-		const bundledDir = String.raw`C:\senpi\native\shell\win32-x64`;
-		const bundledBash = win32.join(bundledDir, "bash.exe");
-		const bundledSh = win32.join(bundledDir, "sh.exe");
 		const entry = kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv({ Path: [SYSTEM32, GIT_CMD].join(";") }),
-			isFile: windowsDisk(WSL_LAUNCHER, bundledBash, bundledSh),
-			locateBundled: () => ({
-				kind: "found",
-				dir: bundledDir,
-				bash: bundledBash,
-				sh: bundledSh,
-				manifest: {
-					target: "win32-x64",
-					files: {
-						"bash.exe": { size: 1 },
-						"sh.exe": { size: 1 },
-						"tools/timeout.exe": { size: 1 },
-					},
-				},
-			}),
+			isFile: windowsDisk(WSL_LAUNCHER, BUNDLED_BASH, BUNDLED_SH),
+			locateBundled: () => bundledShellIn("ok"),
 			withBundledBun: unchangedEnv,
 		});
 
-		expect(entry.Path?.split(";")).toEqual([bundledDir, SYSTEM32, GIT_CMD]);
-		expect(entry[KERNEL_BASH_ENV]).toBe(bundledBash);
+		expect(entry.Path?.split(";")).toEqual([BUNDLED_DIR, SYSTEM32, GIT_CMD]);
+		expect(entry[KERNEL_BASH_ENV]).toBe(BUNDLED_BASH);
 	});
 
 	it("honors bundled mode and does not fall through to Git Bash", () => {
-		const bundledDir = String.raw`C:\senpi\native\shell\win32-x64`;
-		const bundledBash = win32.join(bundledDir, "bash.exe");
-		const bundledSh = win32.join(bundledDir, "sh.exe");
 		const entry = kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv({
 				ProgramFiles: String.raw`C:\Program Files`,
 				SENPI_WINDOWS_SHELL: "bundled",
 			}),
-			isFile: windowsDisk(...GIT_INSTALL, bundledBash, bundledSh),
-			locateBundled: () => ({
-				kind: "found",
-				dir: bundledDir,
-				bash: bundledBash,
-				sh: bundledSh,
-				manifest: {
-					target: "win32-x64",
-					files: {
-						"bash.exe": { size: 1 },
-						"sh.exe": { size: 1 },
-						"tools/timeout.exe": { size: 1 },
-					},
-				},
-			}),
+			isFile: windowsDisk(...GIT_INSTALL, BUNDLED_BASH, BUNDLED_SH),
+			locateBundled: () => bundledShellIn("ok"),
 			withBundledBun: unchangedEnv,
 		});
 
-		expect(entry[KERNEL_BASH_ENV]).toBe(bundledBash);
-		expect(entry.Path?.split(";")[0]).toBe(bundledDir);
+		expect(entry[KERNEL_BASH_ENV]).toBe(BUNDLED_BASH);
+		expect(entry.Path?.split(";")[0]).toBe(BUNDLED_DIR);
 	});
 
 	it("does not promote a bundled shell directory that would shadow System32 tools", () => {
-		const bundledDir = String.raw`C:\senpi\native\shell\win32-x64`;
-		const bundledBash = win32.join(bundledDir, "bash.exe");
-		const bundledSh = win32.join(bundledDir, "sh.exe");
 		const entry = kernelShellEnv({
 			platform: "win32",
 			env: windowsEnv(),
-			isFile: windowsDisk(bundledBash, bundledSh, win32.join(bundledDir, "timeout.exe")),
-			locateBundled: () => ({
-				kind: "found",
-				dir: bundledDir,
-				bash: bundledBash,
-				sh: bundledSh,
-				manifest: {
-					target: "win32-x64",
-					files: {
-						"bash.exe": { size: 1 },
-						"sh.exe": { size: 1 },
-						"tools/timeout.exe": { size: 1 },
-					},
-				},
-			}),
+			isFile: windowsDisk(BUNDLED_BASH, BUNDLED_SH, win32.join(BUNDLED_DIR, "timeout.exe")),
+			locateBundled: () => bundledShellIn("ok"),
 			withBundledBun: unchangedEnv,
 		});
 
-		expect(entry).toEqual({ [KERNEL_BASH_ENV]: bundledBash });
+		expect(entry).toEqual({ [KERNEL_BASH_ENV]: BUNDLED_BASH });
+	});
+
+	it("does not promote a bundled shell directory without sh.exe", () => {
+		const entry = kernelShellEnv({
+			platform: "win32",
+			env: windowsEnv(),
+			isFile: windowsDisk(BUNDLED_BASH),
+			locateBundled: () => bundledShellIn("ok"),
+			withBundledBun: unchangedEnv,
+		});
+
+		expect(entry).toEqual({ [KERNEL_BASH_ENV]: BUNDLED_BASH });
+	});
+
+	it("in bundled mode throws the searched paths, or the hint for a refused start", () => {
+		const failure = (state: "absent" | "corrupt") => {
+			try {
+				kernelShellEnv({
+					platform: "win32",
+					env: windowsEnv({ ProgramFiles: String.raw`C:\Program Files`, SENPI_WINDOWS_SHELL: "bundled" }),
+					isFile: windowsDisk(...GIT_INSTALL),
+					locateBundled: () => bundledShellIn(state),
+					withBundledBun: unchangedEnv,
+				});
+				return "started";
+			} catch (error) {
+				return error instanceof Error ? error.message : String(error);
+			}
+		};
+
+		expect(failure("absent")).toContain(BUNDLED_DIR);
+		expect(failure("corrupt").endsWith(bundledShellBlockedHint(join(BUNDLED_DIR, "bash.exe")))).toBe(true);
+	});
+
+	it("in auto mode names nothing for a refused start and logs the hint once", () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "kernel-blocked-shell-"));
+		try {
+			const entry = kernelShellEnv({
+				platform: "win32",
+				env: windowsEnv(),
+				isFile: windowsDisk(),
+				locateBundled: () => bundledShellIn("corrupt"),
+				withBundledBun: unchangedEnv,
+				agentDir,
+			});
+			const lines = readFileSync(join(agentDir, "logs", "session.log"), "utf8")
+				.trim()
+				.split("\n");
+			const { event, cause, action } = JSON.parse(lines[0] ?? "");
+
+			expect(entry).toEqual(NO_BASH);
+			expect(lines).toHaveLength(1);
+			expect(event).toBe("bundled_shell_blocked");
+			expect(`${cause}; ${action}`).toBe(bundledShellBlockedHint(BUNDLED_BASH));
+		} finally {
+			rmSync(agentDir, { recursive: true, force: true });
+		}
 	});
 
 	it("composes with the bundled bun PATH entry", () => {
@@ -408,107 +424,52 @@ describe("kernelShellEnv (omo#10894)", () => {
 	});
 });
 
-const kernelMatrix = Array.from({ length: 2 * 2 * 3 * 3 * 2 * 3 * 3 }, (_, index) => {
-	let n = index;
-	const take = (size: number) => {
-		const value = n % size;
-		n = Math.floor(n / size);
-		return value;
-	};
-	return {
-		caller: take(4),
-		platform: take(2) === 0 ? ("win32" as const) : ("linux" as const),
-		mode: take(2) === 0 ? ("auto" as const) : ("bundled" as const),
-		custom: take(3),
-		override: take(3),
-		git: take(2),
-		path: take(3),
-		bundled: take(3),
-	};
-});
-
-it("matches the bundled-shell model for all 1,296 kernel machine states", () => {
-	const bundledDir = String.raw`C:\senpi\native\shell\win32-x64`;
-	const bundledBash = win32.join(bundledDir, "bash.exe");
-	const bundledSh = win32.join(bundledDir, "sh.exe");
-	const bundledManifest = {
-		target: "win32-x64" as const,
-		files: {
-			"bash.exe": { size: 1 },
-			"sh.exe": { size: 1 },
-			"tools/timeout.exe": { size: 1 },
-		},
-	};
-	for (const state of kernelMatrix) {
-		const gitBash = win32.join(GIT_BIN, "bash.exe");
-		const pathDir = String.raw`C:\msys64\bin`;
-		const pathBash = win32.join(pathDir, "bash.exe");
-		const customPath = String.raw`D:\custom\bash.exe`;
-		const overridePath = String.raw`D:\override\bash.exe`;
-		const files = [
-			...(state.git ? GIT_INSTALL : []),
-			...(state.path === 1 ? [pathBash, win32.join(pathDir, "sh.exe")] : []),
-			...(state.path === 2 ? [WSL_LAUNCHER] : []),
-			...(state.bundled === 1 ? [bundledBash, bundledSh] : []),
-			...(state.custom === 1 ? [customPath] : []),
-			...(state.override === 1 ? [overridePath] : []),
-		];
-		const env =
-			state.platform === "win32"
-				? windowsEnv({
-						...(state.git ? { ProgramFiles: String.raw`C:\Program Files` } : {}),
-						...(state.override === 1
-							? { SENPI_GIT_BASH_PATH: overridePath }
-							: state.override === 2
-								? { SENPI_GIT_BASH_PATH: String.raw`D:\missing\bash.exe` }
-								: {}),
-						...(state.mode === "bundled" ? { SENPI_WINDOWS_SHELL: "bundled" } : {}),
-						Path: [SYSTEM32, ...(state.path === 1 ? [pathDir] : [])].join(";"),
-					})
-				: { PATH: "/usr/bin:/bin" };
-		const effectiveCustom =
-			state.custom === 1 ? customPath : state.custom === 2 ? String.raw`D:\missing\bash.exe` : undefined;
-		const effectiveOverride =
-			state.override === 1 ? overridePath : state.override === 2 ? String.raw`D:\missing\bash.exe` : undefined;
-		const explicit = effectiveCustom ?? effectiveOverride;
-		const bundledOk = state.bundled === 1;
-		const expected =
-			state.platform !== "win32"
-				? undefined
-				: explicit !== undefined
-					? explicit.endsWith("missing\\bash.exe")
-						? undefined
-						: explicit
-					: state.mode === "bundled"
-						? bundledOk
-							? bundledBash
-							: undefined
-						: state.git
-							? gitBash
-							: state.path === 1
-								? pathBash
-								: bundledOk
-									? bundledBash
-									: undefined;
-		const entry = kernelShellEnv({
-			platform: state.platform,
-			env,
-			readShellPath: () => effectiveCustom,
-			isFile: windowsDisk(...files),
-			locateBundled: () =>
-				bundledOk
-					? {
-							kind: "found",
-							dir: bundledDir,
-							bash: bundledBash,
-							sh: bundledSh,
-							manifest: bundledManifest,
-						}
-					: { kind: "missing", searched: [bundledDir] },
+it("answers as the shell-resolve model for all 648 kernel machines (senpi#9395)", () => {
+	const pathDir = String.raw`C:\msys64\bin`;
+	const pathBash = win32.join(pathDir, "bash.exe");
+	const custom = String.raw`D:\custom\bash.exe`;
+	const override = String.raw`D:\override\bash.exe`;
+	const names = new Map([
+		[custom, "configured"],
+		[override, "configured"],
+		[GIT_BASH, "git-bash"],
+		[pathBash, "path-bash"],
+		[WSL_LAUNCHER, "wsl-bash"],
+		[BUNDLED_BASH, "bundled"],
+	]);
+	const machines = modelAnswers("kernel");
+	const wrong = [];
+	for (const { facts, expected } of machines) {
+		const options = {
+			platform: facts.platform === "win32" ? ("win32" as const) : ("linux" as const),
+			env: windowsEnv({
+				ProgramFiles: String.raw`C:\Program Files`,
+				Path: [SYSTEM32, ...(facts.pathBash === "real" ? [pathDir] : [])].join(";"),
+				SENPI_WINDOWS_SHELL: facts.mode,
+				...(facts.override === "unset" ? {} : { SENPI_GIT_BASH_PATH: override }),
+			}),
+			readShellPath: () => (facts.custom === "unset" ? undefined : custom),
+			isFile: windowsDisk(
+				...(facts.gitBash === "yes" ? GIT_INSTALL : []),
+				...(facts.pathBash === "real" ? [pathBash] : []),
+				...(facts.pathBash === "wsl" ? [WSL_LAUNCHER] : []),
+				...(facts.custom === "ok" ? [custom] : []),
+				...(facts.override === "ok" ? [override] : []),
+			),
+			locateBundled: () => bundledShellIn(facts.bundled),
 			withBundledBun: unchangedEnv,
-		});
-		expect(entry[KERNEL_BASH_ENV]).toBe(expected ?? (state.platform === "win32" ? "" : undefined));
+		};
+		let answer: string | undefined;
+		try {
+			const named = kernelShellEnv(options)[KERNEL_BASH_ENV];
+			answer = named ? names.get(named) : "none";
+		} catch {
+			answer = "error";
+		}
+		if (answer !== expected) wrong.push({ ...facts, expected, answer });
 	}
+	expect(machines).toHaveLength(648);
+	expect(wrong).toEqual([]);
 });
 
 describe("sessionShellPath (omo#10894)", () => {

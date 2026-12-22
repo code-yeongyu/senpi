@@ -1,5 +1,5 @@
 import type { ExtensionContext, ExtensionToolContext } from "@code-yeongyu/senpi";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CodemodeSessionManager } from "../src/extension/session-manager.ts";
 import senpiCodemode, { type CodemodeExtensionAPI } from "../src/index.ts";
 import { EVAL_EXECUTION_EVENT } from "../src/tool/eval-execution-event.ts";
@@ -91,6 +91,44 @@ function sessionContext(): ExtensionToolContext {
 		},
 	};
 }
+
+describe("codemode start without the shell the user asked for (senpi#9395)", () => {
+	const platform = Object.getOwnPropertyDescriptor(process, "platform");
+	afterEach(() => {
+		if (platform) Object.defineProperty(process, "platform", platform);
+		vi.unstubAllEnvs();
+	});
+
+	it.each([
+		["bundled", "Bundled shell is not available for this build or host."],
+		["Bundled", "SENPI_WINDOWS_SHELL must be auto or bundled"],
+	])(
+		"SENPI_WINDOWS_SHELL=%s fails the eval call with the reason and creates no kernel manager",
+		async (mode, reason) => {
+			Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+			vi.stubEnv("SENPI_GIT_BASH_PATH", undefined);
+			vi.stubEnv("SENPI_WINDOWS_SHELL", mode);
+			const pi = new FakePi();
+			const createSessionManager = vi.fn(makeManager);
+			senpiCodemode(pi, { createSessionManager });
+			const ctx = sessionContext();
+
+			await expect(emit(pi, "session_start", { type: "session_start", reason: "startup" }, ctx)).rejects.toThrow(
+				reason,
+			);
+			await expect(
+				pi.registeredTool?.execute(
+					"c1",
+					{ language: "js", code: "1", summary: "first" },
+					undefined,
+					undefined,
+					ctx,
+				),
+			).rejects.toThrow(reason);
+			expect(createSessionManager).not.toHaveBeenCalled();
+		},
+	);
+});
 
 describe("codemode reload shutdown recovery (K6, #7546)", () => {
 	it("rebuilds runtime on first eval and reset:true after session_shutdown(reload) without session_start", async () => {

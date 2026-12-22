@@ -85,6 +85,7 @@ it("forced bundled wins over Git Bash and PATH", () => {
 			process.env,
 			(path) => path === first,
 			() => onPath,
+			"tool",
 			() => ({
 				kind: "found",
 				dir: dirname(bundled),
@@ -103,6 +104,7 @@ it("forced bundled reports searched paths when absent", () => {
 			process.env,
 			() => false,
 			() => onPath,
+			"tool",
 			() => ({ kind: "missing", searched: ["beside", "package"] }),
 		),
 	).toThrow(/SENPI_WINDOWS_SHELL=bundled[\s\S]*beside[\s\S]*package/);
@@ -123,6 +125,7 @@ it("auto mode uses bundled only after Git Bash and PATH", () => {
 			process.env,
 			() => false,
 			() => null,
+			"tool",
 			locate,
 		).shell,
 	).toBe(bundled);
@@ -131,6 +134,7 @@ it("auto mode uses bundled only after Git Bash and PATH", () => {
 			process.env,
 			(path) => path === first,
 			() => onPath,
+			"tool",
 			locate,
 		).shell,
 	).toBe(first);
@@ -139,6 +143,7 @@ it("auto mode uses bundled only after Git Bash and PATH", () => {
 			process.env,
 			() => false,
 			() => onPath,
+			"tool",
 			locate,
 		).shell,
 	).toBe(onPath);

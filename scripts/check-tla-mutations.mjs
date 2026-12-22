@@ -99,7 +99,13 @@ const faults = {
 		["rejected = true", "rejected = true; pendingResponse = true", "responseOwnedBySchedule", "rejectAdmission"],
 	],
 	"shell-resolve": [['return bundled === "ok" ? "bundled" : "error"', 'return "bundled"', "onlyVerifiedArtifactRuns", "resolve"]],
-	"shell-pin-chain": [["built[arch] = pinned", "built[arch] = tagAt", "publishedMatchesPin", "publish"]],
+	"shell-pin-chain": [
+		["built[arch] = pinned", "built[arch] = tagAt", "publishedMatchesPin", "publish"],
+		['  if (green[from] === "none") return\n', "", "npmBytesWereTested", "npmPublish"],
+		['  if (npm.x64 !== "none" || npm.arm64 !== "none") return\n', "", "publishedOnce", "npmPublish"],
+		['  if (scan.x64 !== "available" || scan.arm64 !== "available") return\n', "", "promotionNeedsBothAvailable", "mergePin"],
+		["  if (commit !== conformedOn) return\n", "", "promotionRecordsTestedCommit", "mergePin"],
+	],
 	"tui-lifecycle": [["raw = savedRaw", "raw = false", "shellRestored", "emergency"]],
 	"tui-frame": [["col = boundary < frameWidth ? boundary + 1 : frameWidth", "col = boundary + 1", "cupInBounds", "positionCursor"]],
 	"tui-history": [["if (transcript) nativeReplays++", "nativeReplays++", "historyOnce", "exit"]],
@@ -307,6 +313,12 @@ faults["shell-timeout"] = [
 	['    shell = "dead"\n    result = "internalFailure"', '    result = "internalFailure"', "failedStartRanNothing", "assign"],
 	['  if (step !== "waiting" || shell !== "exited") return', '  if (step !== "waiting") return', "statusNeedsAnExit", "reportStatus"],
 ];
+
+faults["shell-resolve"].push(
+	['if (bundled !== "absent" && starts === 0) starts++', 'if (bundled !== "absent") starts++', "startProbedOnce", "attempt"],
+	['  if (now === "error") {\n    reports++', '  if (now === "error") {\n    attempts++\n    reports++', "unavailableShellRunsNothing", "attempt"],
+	['    finished = "yes"\n    return', "    return", "unavailableShellReportedOnce", "attempt"],
+);
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");

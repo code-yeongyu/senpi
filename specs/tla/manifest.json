@@ -178,9 +178,14 @@
       "watch": [
         "native/shell/pin.json",
         "scripts/shell-pin.mjs",
-        ".github/workflows/shell-prebuild.yml"
+        "scripts/shell-release-guard.mjs",
+        "scripts/shell-availability.mjs",
+        "scripts/shell-artifact-verify.mjs",
+        ".github/workflows/shell-prebuild.yml",
+        ".github/workflows/publish-npm.yml",
+        ".github/workflows/shell-pin-verify.yml"
       ],
-      "description": "Bundled shell artifacts of both Windows arches come from the pinned commit and pass conformance before a release"
+      "description": "Both Windows shell packages are the bytes of one tested prebuild run, each version is published once, and the pin moves only after npm serves both"
     },
     {
       "id": "shell-prebuild-gate",
