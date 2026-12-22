@@ -1,8 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { readByProviderId } from "@earendil-works/pi-ai";
+import { type AnthropicMessagesCompat, type Api, type Model, readByProviderId } from "@earendil-works/pi-ai";
 import { getModels } from "@earendil-works/pi-ai/compat";
+import { getBuiltinModelDataGeneratedAt } from "@earendil-works/pi-ai/providers/all";
+import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { getAgentDir } from "../../../../config.ts";
+import { withRemoteCatalog } from "../../../remote-catalog-provider.ts";
 import type { ExtensionAPI, ProviderConfig } from "../../types.ts";
 import { toBuiltinProviderContext } from "../provider-context.ts";
 import { registerClaudeAccountCommand } from "./account-command.ts";
@@ -33,10 +36,14 @@ export type AnthropicSubscriptionExtensionDeps = {
 /**
  * The lane's models carry the window their requests actually get, which is what compaction plans
  * against: the catalog window, except a legacy long-context id at Claude Code's 200k default after the
- * account refused its 1M opt-in (senpi#3408, senpi#3801).
+ * account refused its 1M opt-in (senpi#3408, senpi#3801). `forceAdaptiveThinking` is the one compat field
+ * the lane reads: without it an id newer than the lane's own name list is asked for a thinking budget.
  */
-export const anthropicSubscriptionModels = (longContext = longContextAvailable()) =>
-	getModels("anthropic").map((model) => ({
+export const anthropicSubscriptionModels = (
+	longContext = longContextAvailable(),
+	catalog: readonly Model<Api>[] = getModels("anthropic"),
+) =>
+	catalog.map((model) => ({
 		id: model.id,
 		name: model.name,
 		reasoning: model.reasoning,
@@ -48,7 +55,14 @@ export const anthropicSubscriptionModels = (longContext = longContextAvailable()
 			...model.thinkingLevelMap,
 			minimal: null,
 		},
+		compat: adaptiveThinkingCompat(model),
 	}));
+
+function adaptiveThinkingCompat({ compat }: Model<Api>): AnthropicMessagesCompat | undefined {
+	return compat && "forceAdaptiveThinking" in compat
+		? { forceAdaptiveThinking: compat.forceAdaptiveThinking }
+		: undefined;
+}
 
 function readStoredCredential(providerId: string): AnthropicSubscriptionCredential | undefined {
 	const authPath = join(getAgentDir(), "auth.json");
@@ -66,34 +80,42 @@ function readStoredCredential(providerId: string): AnthropicSubscriptionCredenti
 	}
 }
 
-export function registerAnthropicSubscriptionExtension(
-	pi: ExtensionAPI,
+type LimitRecheckAccounts = ReturnType<ReturnType<typeof registerLimitRecheck>["accounts"]>;
+
+/** The lane's provider definition per 1M-window state; one catalog behind every definition it returns. */
+export function anthropicSubscriptionProvider(
+	cwd: string,
+	projectTrusted: () => boolean = () => false,
 	deps: AnthropicSubscriptionExtensionDeps = {},
-): void {
-	const cwd = requireAnthropicSubscriptionCwd(pi.cwd);
-	// The bound session's decided trust, looked up by its id (never through a context a disposed session leaves behind);
-	// before a session binds, or after it is gone, the launch flag or the saved decision.
-	let sessionId: string | undefined;
-	pi.on("session_start", (_event, ctx) => {
-		sessionId = ctx.sessionManager.getSessionId();
-	});
-	const projectTrusted = (): boolean => projectTrustFor({ sessionId, cwd });
-	registerClaudeAccountCommand(pi);
-	registerSessionRegistry(pi);
-	const limitRecheck = registerLimitRecheck(pi);
+	recheckAccounts: () => LimitRecheckAccounts | undefined = () => undefined,
+): (longContext: boolean) => ProviderConfig {
+	// The catalog host lists Claude models under `anthropic` only, and the `anthropic` provider refreshes only for
+	// users with an API key, so the lane refreshes that catalog itself, into its own store entry (omo#17694).
+	const catalog = withRemoteCatalog(anthropicProvider(), undefined, getBuiltinModelDataGeneratedAt());
 	// The lane re-registers whenever the 1M window is refused or offered again, so the session's current
 	// model, and compaction with it, plans against the window the requests get. Each registration is the
 	// whole config: the runtime validates a registration on its own, not merged with the previous one.
-	const providerConfig = (longContext: boolean): ProviderConfig => ({
+	// The runtime rebuilds a provider from its registered list at the start of every refresh, so the refreshed rows
+	// go into that same array; a new one would hide them from the pickers until the refresh ends.
+	const models: ReturnType<typeof anthropicSubscriptionModels> = [];
+	const listCatalog = (longContext: boolean) => {
+		models.splice(0, models.length, ...anthropicSubscriptionModels(longContext, catalog.getModels()));
+		return models;
+	};
+	return (longContext) => ({
 		baseUrl: CLAUDE_SDK_OAUTH_API_ID,
 		api: CLAUDE_SDK_OAUTH_API_ID,
-		models: anthropicSubscriptionModels(longContext),
+		models: listCatalog(longContext),
+		refreshModels: async (context) => {
+			await catalog.refreshModels?.(context);
+			return listCatalog(longContextAvailable());
+		},
 		streamSimple: (model, context, options) =>
 			streamAnthropicSubscription(
 				model,
 				toBuiltinProviderContext(context),
 				options,
-				options?.streamKind === "main" ? limitRecheck.accounts() : undefined,
+				options?.streamKind === "main" ? recheckAccounts() : undefined,
 			),
 		// A verbatim `enabled: false` is the kill switch: the lane cannot serve, so
 		// it must not consume an implicit fallback-expansion slot. An absent flag
@@ -136,6 +158,24 @@ export function registerAnthropicSubscriptionExtension(
 			},
 		}),
 	});
+}
+
+export function registerAnthropicSubscriptionExtension(
+	pi: ExtensionAPI,
+	deps: AnthropicSubscriptionExtensionDeps = {},
+): void {
+	const cwd = requireAnthropicSubscriptionCwd(pi.cwd);
+	// The bound session's decided trust, looked up by its id (never through a context a disposed session leaves behind);
+	// before a session binds, or after it is gone, the launch flag or the saved decision.
+	let sessionId: string | undefined;
+	pi.on("session_start", (_event, ctx) => {
+		sessionId = ctx.sessionManager.getSessionId();
+	});
+	const projectTrusted = (): boolean => projectTrustFor({ sessionId, cwd });
+	registerClaudeAccountCommand(pi);
+	registerSessionRegistry(pi);
+	const limitRecheck = registerLimitRecheck(pi);
+	const providerConfig = anthropicSubscriptionProvider(cwd, projectTrusted, deps, limitRecheck.accounts);
 	pi.registerProvider(ANTHROPIC_SUBSCRIPTION_PROVIDER_ID, providerConfig(longContextAvailable()));
 	const stopFollowingLongContext = onLongContextAvailabilityChange((available) => {
 		pi.registerProvider(ANTHROPIC_SUBSCRIPTION_PROVIDER_ID, providerConfig(available));

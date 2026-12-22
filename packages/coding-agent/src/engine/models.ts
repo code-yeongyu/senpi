@@ -1,6 +1,11 @@
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { fuzzyFilter } from "@earendil-works/pi-tui";
+import {
+	ANTHROPIC_SUBSCRIPTION_PROVIDER_ID,
+	anthropicSubscriptionProvider,
+} from "../core/extensions/builtin/anthropic-subscription/index.ts";
+import { longContextAvailable } from "../core/extensions/builtin/anthropic-subscription/long-context.ts";
 import { ModelConfig } from "../core/model-config.ts";
 import { discoverProviderModels, type ModelsDiscoveryReport } from "../core/model-discovery.ts";
 import type { ModelRegistry } from "../core/model-registry.ts";
@@ -25,6 +30,12 @@ export async function updateModelCatalogs(scope: {
 			allowModelNetwork: false,
 			signal: controller.signal,
 		});
+		// No extension loads here, so the Claude subscription, whose provider is a builtin extension, is added by hand.
+		void modelRuntime.registerProvider(
+			ANTHROPIC_SUBSCRIPTION_PROVIDER_ID,
+			anthropicSubscriptionProvider(scope.agentDir)(longContextAvailable()),
+			{ refresh: false },
+		);
 		const result = await modelRuntime.refresh({ allowNetwork: true, force: true, signal: controller.signal });
 		if (result.aborted) return engineError("refresh_failed", "Model catalog refresh timed out.");
 		if (result.errors.size > 0) {
