@@ -23,7 +23,7 @@ import {
 	DEFAULT_SUMMARIZATION_IDLE_TIMEOUT_MS,
 	summarizationMaxDurationMs,
 } from "../../../compaction/stream-watchdog.ts";
-import { convertToLlm } from "../../../messages.ts";
+import { compactionImageOptions, convertToLlmForTransport } from "../../../messages.ts";
 import { getSessionContextEntryId } from "../../../session-manager.ts";
 import { CLAUDE_SDK_OAUTH_API_ID } from "../anthropic-subscription/api-id.ts";
 import type { buildPrompt } from "./prompts.ts";
@@ -233,6 +233,10 @@ function withoutToolDeclarations(message: Message): Message {
 	return rest;
 }
 
+function carriesImage(message: Message): boolean {
+	return Array.isArray(message.content) && message.content.some((block) => block.type === "image");
+}
+
 export async function generateSummaryMessage(options: {
 	context: SpeculativeCompactionContext;
 	/** Skip the model's reasoning override (effort pin, or `thinkingEnabled: false` on Anthropic); retry path for relays that return empty text when it is pinned. */
@@ -240,6 +244,10 @@ export async function generateSummaryMessage(options: {
 	/** Resolved per-attempt duration budget; falls back to the size-adaptive default. */
 	maxDurationMs?: number;
 	messages: AgentMessage[];
+	/** Leave every picture out; for the attempts after a request the provider refused as too large. */
+	withoutImages?: boolean;
+	/** Called when the request about to be sent carries pictures. */
+	onImagesSent?: () => void;
 	onProgress?: CompactionProgressCallback;
 	prompt: ReturnType<typeof buildPrompt>;
 	signal?: AbortSignal;
@@ -281,8 +289,14 @@ export async function generateSummaryMessage(options: {
 		const { model } = options.snapshot;
 		const maxTokens = summaryMaxTokens(model, options.snapshot.contextWindow);
 		const messages = repairOrphanedToolResults(
-			normalizeSummarizationTurnOrder(convertToLlm(providerRequest?.messages ?? requestMessages)),
+			normalizeSummarizationTurnOrder(
+				convertToLlmForTransport(
+					providerRequest?.messages ?? requestMessages,
+					compactionImageOptions(options.context.getImageSettings?.(), options.withoutImages ?? false),
+				),
+			),
 		);
+		if (model.input.includes("image") && messages.some(carriesImage)) options.onImagesSent?.();
 		const replayTools = summaryReplayTools(options.snapshot, messages);
 		const requestContext = {
 			systemPrompt: options.snapshot.systemPrompt ?? options.prompt.system,

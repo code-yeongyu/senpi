@@ -3424,6 +3424,7 @@ export class InteractiveMode {
 			getImageSettings: () => ({
 				autoResize: this.settingsManager.getImageAutoResize(),
 				blockImages: this.settingsManager.getBlockImages(),
+				maxHistoricalImages: this.settingsManager.getMaxHistoricalImages(),
 			}),
 			sessionSettings: extensionRunner.createContext().sessionSettings,
 			compact: (options) => {

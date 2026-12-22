@@ -339,35 +339,36 @@ async function generateTurnPrefixSummary(
 	) {
 		sourceContext = undefined;
 	}
-	let turnMessages: AgentMessage[] = [];
 	// The standalone request is bounded to the window with the same rule as the history summary (senpi#4079): a
 	// turn close to the window by itself must not make its prefix summary overflow it, or the compaction never
 	// succeeds. Inside the turn the request is kept and its oldest tool steps go first.
-	const boundsTurn = !sourceContext && model.contextWindow > 0;
 	const promptTokens = Math.ceil(
 		`${SUMMARIZATION_SYSTEM_PROMPT}# Conversation\n\n\n# Instructions\n${TURN_PREFIX_SUMMARIZATION_PROMPT}`.length /
 			4,
 	);
-	let summarizedMessages: AgentMessage[] = [];
-	if (!sourceContext) {
-		turnMessages = transformContext ? await transformContext(messages, signal) : messages;
-		summarizedMessages = turnMessages;
-		const serializedFits =
-			estimateSerializedTokens(serializeConversation(convertToLlm(turnMessages))) + promptTokens + maxTokens <=
+	const prepareTextSource = async () => {
+		const source = transformContext ? await transformContext(messages, signal) : messages;
+		const fits =
+			estimateSerializedTokens(serializeConversation(convertToLlm(source))) + promptTokens + maxTokens <=
 			model.contextWindow;
-		if (boundsTurn && !serializedFits) {
-			summarizedMessages = boundSummarizationInput(turnMessages, model.contextWindow, promptTokens);
-		}
-	}
+		return {
+			source,
+			messages:
+				model.contextWindow > 0 && !fits
+					? boundSummarizationInput(source, model.contextWindow, promptTokens)
+					: source,
+		};
+	};
+	let textSource = sourceContext ? undefined : await prepareTextSource();
 	const overflowStartedAt = Date.now();
 	let overflowAttempts = 0;
 	let response: AssistantMessage;
 	while (true) {
 		let promptText: string;
-		if (sourceContext) {
+		if (!textSource) {
 			promptText = SOURCE_CONTEXT_TURN_PREFIX_SUMMARIZATION_PROMPT;
 		} else {
-			const conversationText = serializeSummarizationInput(turnMessages, summarizedMessages);
+			const conversationText = serializeSummarizationInput(textSource.source, textSource.messages);
 			promptText = `# Conversation\n${conversationText}\n\n# Instructions\n${TURN_PREFIX_SUMMARIZATION_PROMPT}`;
 		}
 
@@ -393,14 +394,21 @@ async function generateTurnPrefixSummary(
 			summarizationMaxDurationMs,
 			"prefix",
 		);
-		if (!boundsTurn || !isContextOverflow(response, model.contextWindow)) break;
+		if (!isContextOverflow(response, model.contextWindow)) break;
+		if (!textSource) {
+			// The native context was refused; the text request is smaller and carries no images (senpi#9482).
+			sourceContext = undefined;
+			textSource = await prepareTextSource();
+			continue;
+		}
+		if (model.contextWindow <= 0) break;
 		overflowAttempts += 1;
 		const elapsedMs = Date.now() - overflowStartedAt;
 		const shrunk = allowOverflowRetry(overflowAttempts, elapsedMs)
-			? shrinkSummarizationInputForOverflowRetry(summarizedMessages, model.contextWindow, promptTokens)
+			? shrinkSummarizationInputForOverflowRetry(textSource.messages, model.contextWindow, promptTokens)
 			: undefined;
 		if (shrunk === undefined) throw new SummarizationOverflowExhaustedError(overflowAttempts, elapsedMs);
-		summarizedMessages = shrunk;
+		textSource = { ...textSource, messages: shrunk };
 	}
 
 	const failure = getSummarizationFailure(response, "Turn prefix summarization");
