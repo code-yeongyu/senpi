@@ -8,7 +8,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { parseNpmPackJson } from "./npm-pack-json.mjs";
 import { describeFile, isMainScript, readShellPin, SHELL_EXECUTABLES, SHELL_TARGETS, shellPackageName } from "./shell-pin.mjs";
 
@@ -34,9 +34,10 @@ export function assertShellDirectory({ dir, target, commit, files }) {
 }
 
 function downloadPackage({ name, version, dir }) {
-	const npm = (...args) => execFileSync("npm", [...args, "--json"], { encoding: "utf8" });
+	// npm is a command script on Windows, which only a shell starts. It runs in `dir`, so no argument is a path to quote.
+	const npm = (...args) => execFileSync("npm", [...args, "--json"], { cwd: dir, encoding: "utf8", shell: process.platform === "win32" });
 	const spec = `${name}@${version}`;
-	const [packed] = parseNpmPackJson(npm("pack", spec, "--ignore-scripts", "--pack-destination", dir));
+	const [packed] = parseNpmPackJson(npm("pack", spec, "--ignore-scripts", "--pack-destination", "."));
 	return { tarball: join(dir, packed.filename), hasProvenance: npm("view", spec, "dist.attestations.provenance").trim() !== "" };
 }
 
@@ -51,7 +52,8 @@ export function verifyPublishedShells({ published, dir, fetchPackage = downloadP
 			mkdirSync(unpacked, { recursive: true });
 			const { tarball, hasProvenance } = fetchPackage({ name: shellPackageName(target), version: published.version, dir });
 			if (!hasProvenance) throw new Error(`${target}: npm has no provenance for ${published.version}`);
-			execFileSync("tar", ["-xzf", tarball, "-C", unpacked]);
+			// Relative, because the tar of Git for Windows takes the C: of a path for a host name.
+			execFileSync("tar", ["-xzf", relative(dir, tarball), "-C", target], { cwd: dir });
 			const packageDir = join(unpacked, "package");
 			assertShellDirectory({ dir: packageDir, target, commit: published.commit, files: published.artifacts[target].files });
 			return [target, packageDir];

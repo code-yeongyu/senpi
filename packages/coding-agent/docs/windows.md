@@ -1,12 +1,96 @@
 # Windows Setup
 
-Pi uses Git Bash by default on Windows. Checked locations (in order):
+Senpi runs commands in Bash. On Windows it uses the Bash you already have. If you have none, it uses the Bash that comes with it, called the bundled shell. You do not need [Git for Windows](https://git-scm.com/download/win), but you can install it, and senpi then prefers it.
 
-1. Custom path from `~/.senpi/agent/settings.json`
-2. Git Bash (`C:\Program Files\Git\bin\bash.exe`)
-3. `bash.exe` on PATH (Cygwin, MSYS2, WSL)
+## Which Shell Runs
 
-For most users, [Git for Windows](https://git-scm.com/download/win) is sufficient.
+The `bash` tool, terminal sessions, and the `!` and `!!` editor commands use the first match in this list:
+
+1. The `shellPath` setting in `~/.senpi/agent/settings.json`. See [Custom Bash Path](#custom-bash-path).
+2. The path in the `SENPI_GIT_BASH_PATH` environment variable.
+3. The bundled shell, if `SENPI_WINDOWS_SHELL` is `bundled`.
+4. Git Bash: `Git\bin\bash.exe` in `C:\Program Files`, then in `C:\Program Files (x86)`.
+5. `bash.exe` on PATH, for example from Cygwin or MSYS2. This can also be `C:\Windows\System32\bash.exe`, which starts WSL.
+6. The bundled shell.
+
+If nothing matches, the command fails, and the error lists what you can do.
+
+If `shellPath` or `SENPI_GIT_BASH_PATH` points to a missing file, the command fails too. Senpi does not try the next shell.
+
+### Environment Variables
+
+| Variable | Value | Effect |
+|----------|-------|--------|
+| `SENPI_GIT_BASH_PATH` | Path to a `bash.exe` | Uses that shell, unless `shellPath` is set |
+| `SENPI_WINDOWS_SHELL` | `auto` (default) | Uses the list above and skips step 3 |
+| `SENPI_WINDOWS_SHELL` | `bundled` | Uses the bundled shell even if Git Bash or another Bash is installed |
+
+`shellPath` and `SENPI_GIT_BASH_PATH` still win over `bundled`. Without them, senpi never switches to another shell: if the bundled shell is missing or cannot start, you get an error. A value other than `auto` or `bundled` is an error too.
+
+To try the bundled shell from PowerShell:
+
+```powershell
+$env:SENPI_WINDOWS_SHELL = "bundled"
+senpi
+```
+
+## Bundled Shell
+
+The bundled shell understands Bash 5.3 syntax. These commands work in it without Git for Windows:
+
+`cat`, `ls`, `grep`, `sed`, `awk`, `find`, `xargs`, `env`, `sort`, `head`, `tail`, `wc`, `tr`, `cut`, `jq`, `rg`, `fd`, `tar`, `perl`, `rsync`, `sleep`, `mkdir`, `rm`, `mv`, `cp`, `touch`, `date`, `uname`, `basename`, `dirname`, `tee`, `diff`
+
+It also comes with `sh` and `timeout`. Inside it, `bash` and `sh` start the bundled shell again.
+
+Windows has its own programs named `find` and `sort`. In the bundled shell, `find . -name data` and `sort data` run the Unix-style commands, as they do in Git Bash. `find /c` still reaches the Windows program, so batch-style line counts keep working.
+
+### Not provided by the bundled shell
+
+The bundled shell has no `nohup` or `setsid`: both exit 127. To keep a command running, use a background session of the [terminal tools](terminal-tools.md).
+
+`timeout` is a separate program beside the shell with GNU-style options. If you give it only a number, or options that start with `/` such as `/t 5`, it runs the Windows `timeout` instead, as a batch file expects.
+
+### Installation
+
+The bundled shell is an optional npm package. Your package manager picks the one for your system:
+
+- `@code-yeongyu/senpi-shell-win32-x64`
+- `@code-yeongyu/senpi-shell-win32-arm64`
+
+The standalone Windows archives contain the shell for their system in `native\shell`, next to the senpi program. Keep that folder when you move senpi.
+
+If you install senpi without optional dependencies, for example with `npm install --omit=optional`, you do not get the bundled shell. Reinstall with optional dependencies to add it. Yarn Plug'n'Play is not supported for the bundled shell.
+
+Senpi picks the package that matches the Node or Bun process it runs in, not the machine. If you run x64 Node on an arm64 machine, senpi needs the x64 package.
+
+### Upgrading While a Session Is Running
+
+You can upgrade with npm, bun or pnpm while a bundled shell is running. The install succeeds, and the running shell keeps working. Restart senpi afterwards to use the new version.
+
+### If Windows Blocks the Bundled Shell
+
+The bundled programs are not signed. Antivirus software can move them to quarantine, and Smart App Control can refuse to start them. Senpi itself still starts.
+
+If a file is gone, the error names it, for example `Missing bash.exe; antivirus software may have quarantined the file`. If Windows refuses to start the shell, the error says `refused to start` and ends like this:
+
+```text
+Your antivirus software or Smart App Control may have blocked <path>\bash.exe; install Git for Windows or set shellPath to avoid the bundled shell.
+```
+
+To get around it, do one of these:
+
+- Install [Git for Windows](https://git-scm.com/download/win). If `SENPI_WINDOWS_SHELL` is `bundled`, also remove that variable.
+- Set `shellPath` to another shell.
+
+Senpi remembers a refusal until it exits. If you allow the program in your security software, restart senpi.
+
+## Config Commands
+
+A config value that starts with `!`, such as an [`apiKey` in `models.json`](models.md#value-resolution), runs a command. These commands do not read `shellPath`, and they do not move to the bundled shell on their own:
+
+- If `SENPI_GIT_BASH_PATH` points to a shell, or a Bash is installed (steps 4 and 5), the command runs in that shell.
+- If not, it runs in the Windows shell, normally `cmd.exe`.
+- To run it in the bundled shell, set `SENPI_WINDOWS_SHELL` to `bundled`. If the bundled shell cannot be used, the command does not run and senpi gets no value. The reason is in `~/.senpi/agent/logs/session.log`, in a `config_command_shell_unavailable` line.
 
 ## PowerShell Tool
 
@@ -42,10 +126,6 @@ Whenever the `eval` tool is available, `bash`, `powershell` and `grep` run only 
 }
 ```
 
-## Bash in Eval Cells
-
-A bare `bash` or `sh` started from an `eval` cell (`Bun.$`, `Bun.spawn`, Python `subprocess`, `%%bash`) runs the bash the `bash` tool uses, not `C:\Windows\System32\bash.exe`, which starts WSL. Python cells always get it. JavaScript cells find it through PATH, so its directory goes first on the kernels' PATH only when it is a Git-style `bin` directory: it holds `bash.exe` and `sh.exe` and no `find.exe`, `sort.exe` or `timeout.exe` that would hide the Windows commands of the same name. Point `shellPath` or `SENPI_GIT_BASH_PATH` at `Git\bin\bash.exe`, not `Git\usr\bin\bash.exe`, so JavaScript cells get it too.
-
 ## Network Paths
 
 After the OmO desktop app has moved its data folder, senpi refuses commands and file tools that name the old place. A network path could reach the same folder unseen, so these are refused:
@@ -58,6 +138,14 @@ Use the plain local path instead. Ordinary shares of other servers work. senpi d
 
 For a server name it does not know, senpi asks Windows, for up to 5 seconds. A name that does not exist passes; one without an answer is refused, and the message names the server.
 
-## Not provided by the bundled shell
+## Bash in Eval Cells
 
-The bundled shell has no `nohup` or `setsid`: both exit 127. To keep a command running, use a background session of the terminal tools. `timeout` is a separate program beside the shell with GNU-style options; `timeout` followed only by a number, or by `/`-options such as `/t 5`, is handed to the Windows program, as a batch file expects.
+A bare `bash` or `sh` started from an `eval` cell (`Bun.$`, `Bun.spawn`, Python `subprocess`, `%%bash`) uses the same list, so it normally runs the shell that the `bash` tool uses. The bundled shell works here too.
+
+There is one difference: senpi never picks `C:\Windows\System32\bash.exe`, which starts WSL, for a cell. If that is your only installed Bash, cells use the bundled shell while the `bash` tool uses WSL. Set `SENPI_WINDOWS_SHELL` to `bundled` to use the bundled shell in both.
+
+If `shellPath` or `SENPI_GIT_BASH_PATH` names a missing file, `cmd.exe` or PowerShell, senpi does not choose a shell for cells.
+
+Python cells always get the chosen shell. JavaScript cells find it through PATH. Senpi puts the shell's directory first on that PATH only when it holds `bash.exe` and `sh.exe` and no `find.exe`, `sort.exe` or `timeout.exe`, which would hide the Windows commands of the same name. The bundled shell and `Git\bin` fit this rule. A `bash.exe` from step 5 is already on PATH, so senpi does not move it. Point `shellPath` or `SENPI_GIT_BASH_PATH` at `Git\bin\bash.exe`, not `Git\usr\bin\bash.exe`, so JavaScript cells get it too.
+
+If `SENPI_WINDOWS_SHELL` is `bundled` and the bundled shell cannot be used, `eval` fails with the reason and no cell runs. Otherwise, if Windows refuses to start the bundled shell, cells still run without it, and `~/.senpi/agent/logs/session.log` gets a `bundled_shell_blocked` line.

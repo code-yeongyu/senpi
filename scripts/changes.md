@@ -1,3 +1,41 @@
+## 2026-12-22 - The Claude Code model check reads the current binary format (PR #9451)
+
+### What changed
+
+- `scripts/check-claude-code-model-support.mjs`: `--strict` finds ids stored without separators and dated ids in their Vertex spelling; `--sdk-currency` fails when a newer SDK has been out for more than 28 days, and at once on a security advisory for the pinned SDK or its Claude Code.
+
+### Why
+
+- The check called 5 known ids unknown, and requiring the pin to be npm's latest would have been red on 80 of 83 nights.
+
+### Why an extension could not handle it
+
+- Repository tooling, outside the runtime.
+
+### Expected merge conflict zones
+
+- LOW: `checkCatalog` and `checkSdkCurrency`.
+
+## 2026-12-22 - A pull request that reaches the bundled shell must pass its Windows proof (senpi#9101, senpi#9103, PR #9426)
+
+### What changed
+
+- `scripts/ci-prompt-eq-scope.mjs`: writes `bundled_shell`, true when the diff changes the shell's pin or packages, their entry in a lockfile, or the code that finds the shell.
+- `scripts/ci-platform-scope.mjs`: the fan-in accepts a skipped `bundled-shell-windows` only when `bundled_shell` is `false` and the run is not full.
+- `scripts/check-tla-mutations.mjs`: faults for the new model `specs/tla/shell-proof-gate.tla.ts`.
+
+### Why
+
+- Only Windows can run the shell, and a pull request ran no Windows job, so a broken shell showed up after the merge.
+
+### Why an extension could not handle it
+
+- It selects CI jobs.
+
+### Expected merge conflict zones
+
+- LOW: the selection output and the fan-in's exclusions.
+
 ## 2026-12-22 - The conformance case model has registered faults (senpi#9394)
 
 ### What changed

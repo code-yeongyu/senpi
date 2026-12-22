@@ -12,6 +12,22 @@
 
 ### Removed
 
+## [2026.12.22-8] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Stopped non-multiplexer Windows Terminal width and height resizes from appending duplicate copies of the full transcript into scrollback by repainting only the visible viewport ([#9402](https://github.com/code-yeongyu/senpi/pull/9402))
+- Reused already-uploaded Kitty image data with placement-only `a=p` commands during main-screen scrollback replay instead of freeing and retransmitting full image payloads ([#9404](https://github.com/code-yeongyu/senpi/pull/9404))
+- Coalesced scheduled TUI frames while stdout reports write backpressure (`write() === false`) and flushed a single up-to-date frame on `drain` ([#9405](https://github.com/code-yeongyu/senpi/pull/9405))
+
+### Removed
+
 ## [2026.12.22-7] - 2026-12-22
 
 ### Breaking Changes
