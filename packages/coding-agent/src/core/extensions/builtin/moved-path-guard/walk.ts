@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import type { MovedBreadcrumb } from "./breadcrumb.ts";
 import {
 	breadcrumbFile,
 	type FolderReply,
@@ -14,7 +15,14 @@ import {
 	type TrustedJson,
 	trustedFolder,
 } from "./breadcrumb-trust.ts";
-import { isLegacyRoot, prefixKey, rememberedReused, rememberReused, rememberTrustedBreadcrumb } from "./known-moves.ts";
+import {
+	isLegacyRoot,
+	LEGACY_ROOT_NAMES,
+	prefixKey,
+	rememberedReused,
+	rememberReused,
+	rememberTrustedBreadcrumb,
+} from "./known-moves.ts";
 import { type PathPlatform, sameSegment } from "./path-match.ts";
 
 /** One filesystem question the walk asks; the sync and async resolvers answer it with their own I/O. */
@@ -39,6 +47,26 @@ function* homeSpellings(): Walk<string[]> {
 	const home = homedir();
 	const real = (yield { op: "home" }) as string | undefined;
 	return real !== undefined && real !== home ? [home, real] : [home];
+}
+
+/**
+ * The breadcrumb at `dir` when the guard trusts it as a desktop data-home move: the new home lies under the user's
+ * home, the folder may hold a breadcrumb, and the new home carries the desktop's marker with the breadcrumb's homeId.
+ */
+function* trustedMoveAt(
+	dir: string,
+	read: TrustedJson,
+	breadcrumb: MovedBreadcrumb,
+	homes: readonly string[],
+	platform: PathPlatform,
+): Walk<MovedBreadcrumb | undefined> {
+	if (!movedToInHome(dir, breadcrumb, homes, platform)) return undefined;
+	const folder = (yield { op: "folder", path: dir, follow: isLegacyRoot(dir, homes, platform) }) as
+		| FolderReply
+		| undefined;
+	if (!trustedFolder(dir, folder, read)) return undefined;
+	const marker = (yield { op: "json", file: homeMarkerFile(breadcrumb.movedTo) }) as TrustedJson | undefined;
+	return trustedBreadcrumb(dir, breadcrumb, marker?.value, platform);
 }
 
 type Walk<T> = Generator<ResolverStep, T, unknown>;
@@ -75,22 +103,14 @@ function* movedOnce(path: string, platform: PathPlatform): Walk<MovedPath | unde
 		const breadcrumb = parsedBreadcrumb(dir, read?.value);
 		// The listed-prefix match comes first: a breadcrumb that lists nothing this path is under never makes the
 		// walk touch the folder it names.
-		const match = breadcrumb && movedMatch(dir, breadcrumb, canonical, platform);
+		const match =
+			breadcrumb === undefined || read === undefined ? undefined : movedMatch(dir, breadcrumb, canonical, platform);
 		const homes = match ? yield* homeSpellings() : [];
 		if (
 			match &&
-			movedToInHome(dir, breadcrumb, homes, platform) &&
-			trustedFolder(
-				dir,
-				(yield { op: "folder", path: dir, follow: isLegacyRoot(dir, homes, platform) }) as FolderReply | undefined,
-				read,
-			) &&
-			trustedBreadcrumb(
-				dir,
-				breadcrumb,
-				((yield { op: "json", file: homeMarkerFile(breadcrumb.movedTo) }) as TrustedJson | undefined)?.value,
-				platform,
-			)
+			breadcrumb !== undefined &&
+			read !== undefined &&
+			(yield* trustedMoveAt(dir, read, breadcrumb, homes, platform))
 		) {
 			// The re-used decision is recorded before the breadcrumb is remembered, so no text fallback in this call can
 			// refuse a prefix the walk just found live again.
@@ -133,4 +153,23 @@ export function* movedPathWalk(path: string, platform: PathPlatform): Walk<Moved
 		found = found ? { ...next, oldRoot: found.oldRoot } : next;
 	}
 	return found;
+}
+
+/**
+ * Whether this computer has a folder the OmO desktop moved: a breadcrumb the guard trusts sits at one of the legacy
+ * data roots under the user's home (`~/.t3`, `~/.omo-app`). Server names in Windows network paths are looked up only
+ * while this holds (senpi#9445), so a computer where nothing moved never waits for a name; every step is yielded, so a
+ * failed or unfinished lookup is the caller's to refuse (senpi#9424).
+ */
+export function* movedFolderWalk(platform: PathPlatform): Walk<boolean> {
+	const home = homedir();
+	for (const name of LEGACY_ROOT_NAMES) {
+		const root = join(home, name);
+		const read = (yield { op: "json", file: breadcrumbFile(root) }) as TrustedJson | undefined;
+		const breadcrumb = parsedBreadcrumb(root, read?.value);
+		if (breadcrumb === undefined || read === undefined) continue;
+		const homes = yield* homeSpellings();
+		if (yield* trustedMoveAt(root, read, breadcrumb, homes, platform)) return true;
+	}
+	return false;
 }

@@ -88,7 +88,12 @@ describe("the rule for Windows network paths (#9445)", () => {
 
 		await expect(networkPathProblem(["//foo/bar"], "win32", asked, false)).resolves.toBeUndefined();
 		await expect(
-			networkPathProblem([String.raw`\\unresolved-name\share`, String.raw`\\unclear-name\share`], "win32", asked, false),
+			networkPathProblem(
+				[String.raw`\\unresolved-name\share`, String.raw`\\unclear-name\share`],
+				"win32",
+				asked,
+				false,
+			),
 		).resolves.toBeUndefined();
 		expect(asked).not.toHaveBeenCalled();
 	});
@@ -105,6 +110,20 @@ describe("the rule for Windows network paths (#9445)", () => {
 		expect((await networkPathProblem([String.raw`\\?\UNC\other\share\x`], "win32", asked, false))?.why).toContain(
 			"device path",
 		);
+		expect(asked).not.toHaveBeenCalled();
+	});
+
+	it("asks whether a folder moved only when a name needs a lookup", async () => {
+		const asked = vi.fn(hosts);
+		const moved = vi.fn(async () => false);
+
+		expect((await networkPathProblem([String.raw`\\localhost\share\x`], "win32", asked, moved))?.why).toContain(
+			"this computer",
+		);
+		expect(moved).not.toHaveBeenCalled();
+
+		await networkPathProblem(["//foo/bar"], "win32", asked, moved);
+		expect(moved).toHaveBeenCalledTimes(1);
 		expect(asked).not.toHaveBeenCalled();
 	});
 
@@ -128,9 +147,9 @@ describe("moved-path-guard while names are looked up (#9445)", () => {
 		while (layouts.length > 0) layouts.pop()?.cleanup();
 	});
 
-	async function setup() {
+	async function setup(layoutOptions: Parameters<typeof createMovedLayout>[0] = {}) {
 		if (!guard) throw new Error("moved-path-guard is not registered");
-		const layout = createMovedLayout();
+		const layout = createMovedLayout(layoutOptions);
 		layouts.push(layout);
 		const project = join(layout.home, "code");
 		mkdirSync(project);
@@ -209,5 +228,34 @@ describe("moved-path-guard while names are looked up (#9445)", () => {
 				expect(result.text).toContain("is this computer");
 			},
 		);
+
+		// The probe step points the runner's DNS at an address that does not answer, so `foo` gets no answer; a test must
+		// not do that on somebody's computer (senpi#9463). The command is `//foo/bar` in both cases.
+		describe.runIf(process.env.SENPI_TEST_DNS_SILENT)("against DNS that does not answer", () => {
+			it("lets //foo/bar pass without a name lookup when no folder moved", async () => {
+				const { run } = await setup({ breadcrumb: false });
+				const started = performance.now();
+
+				const result = await run("//foo/bar");
+				console.log(`no moved folder: ${result.outcome} in ${Math.round(performance.now() - started)} ms`);
+
+				expect(result.outcome).toBe("ok");
+				expect(performance.now() - started).toBeLessThan(5000);
+			});
+
+			it("refuses //foo/bar when a folder moved and the name gets no answer", async () => {
+				const { run } = await setup();
+				const started = performance.now();
+
+				const result = await run("//foo/bar");
+				console.log(
+					`moved folder: ${result.outcome} in ${Math.round(performance.now() - started)} ms: ${result.text}`,
+				);
+
+				expect(result.outcome).toBe("blocked");
+				expect(result.text).toContain("foo");
+				expect(result.text).toMatch(/did not resolve within 5 seconds|failed with /);
+			});
+		});
 	});
 });

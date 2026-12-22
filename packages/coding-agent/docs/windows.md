@@ -136,7 +136,7 @@ After the OmO desktop app has moved its data folder, senpi refuses commands and 
 
 Use the plain local path instead. Ordinary shares of other servers work. senpi does not see when such a server leads back to a folder of this computer.
 
-For a server name it does not know, senpi asks Windows, for up to 5 seconds. A name that does not exist passes; one without an answer is refused, and the message names the server.
+Device paths, administrative shares and servers whose name or address is already this computer (`localhost`, `127.x`, `::1`, its own name and addresses) need no lookup and are still refused when no folder moved. Other server names, including aliases in your hosts file or DNS, are looked up only after the desktop app has moved its data folder: without a moved data folder, senpi does not look a server name up, so a command such as `//foo/bar` neither waits nor is refused because of the name. After a move, senpi asks Windows about a server name it does not know, for up to 5 seconds. A name that does not exist passes; one without an answer is refused, and the message names the server.
 
 ## Bash in Eval Cells
 

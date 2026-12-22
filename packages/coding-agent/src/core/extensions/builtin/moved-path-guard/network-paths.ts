@@ -60,13 +60,16 @@ function serverOf(path: string): { readonly host: string } | { readonly why: str
 /**
  * Why one of `paths` must not be used, or `undefined`. A Windows network path can reach this computer's own disks past
  * the guard, which judges local paths (senpi#9445). So device paths, administrative shares of any server and hosts that
- * are this computer are refused, and a host is refused too when nobody can say who it is. An ordinary share of another
- * server passes; if that server shares a folder of this computer again, the guard does not see it.
+ * are this computer are refused. Server names are looked up only while this computer has a folder the desktop moved
+ * (`hasMovedFolder`): without one, no command waits for a name lookup or is refused because of one. With one, a host is
+ * refused when nobody can say who it is, and only "does not exist" passes. An ordinary share of another server passes;
+ * if that server shares a folder of this computer again, the guard does not see it.
  */
 export async function networkPathProblem(
 	paths: readonly string[],
 	platform: PathPlatform = currentPathPlatform(),
 	hosts: HostLookup = lookUp,
+	hasMovedFolder: boolean | (() => Promise<boolean>) = true,
 ): Promise<{ readonly path: string; readonly why: string } | undefined> {
 	if (platform !== "win32") return undefined;
 	const pathOf = new Map<string, string>();
@@ -78,15 +81,23 @@ export async function networkPathProblem(
 	}
 	const addresses = new Map<string, readonly string[]>();
 	for (const host of pathOf.keys()) {
-		const kept = certain.get(host);
-		const known = withoutLookup(host) ?? (kept && kept.until > Date.now() ? kept.addresses : undefined);
+		const known = withoutLookup(host);
 		if (known !== undefined) addresses.set(host, known);
 	}
-	const unknown = [...pathOf.keys()].filter((host) => !addresses.has(host));
+	const named = [...pathOf.keys()].filter((host) => !addresses.has(host));
+	const moved =
+		named.length === 0 ? false : typeof hasMovedFolder === "boolean" ? hasMovedFolder : await hasMovedFolder();
+	if (moved)
+		for (const host of named) {
+			const kept = certain.get(host);
+			if (kept && kept.until > Date.now()) addresses.set(host, kept.addresses);
+		}
+	const unknown = moved ? named.filter((host) => !addresses.has(host)) : [];
 	const answers = unknown.length === 0 ? undefined : await hosts(unknown);
 	for (const [host, path] of pathOf) {
 		let found = addresses.get(host);
 		if (found === undefined) {
+			if (!moved) continue;
 			const answer = answers?.get(host);
 			if (answer === undefined)
 				return {
