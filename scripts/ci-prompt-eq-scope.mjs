@@ -105,7 +105,7 @@ const INSTALL_INPUTS = new Set([
  * @param {readonly string[]} paths  repo-relative paths a pull request changes
  * @returns {boolean}  whether any changes CI itself or what it installs, so the pull request runs everything main runs
  */
-export function needsFullCi(paths) {
+function needsFullCi(paths) {
 	return paths.some((path) => path.startsWith(".github/workflows/") || /^scripts\/ci-[^/]*-scope\.mjs$/.test(path)
 		|| INSTALL_INPUTS.has(path) || path.startsWith("packages/coding-agent/install-lock/"));
 }

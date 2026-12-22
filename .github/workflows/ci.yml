@@ -183,7 +183,8 @@ jobs:
     name: codemode-tests
     needs: platform-scope
     if: needs.platform-scope.outputs.heavy == 'true'
-    runs-on: ubuntu-latest
+    # setup-python has no Python 3.9 for the Ubuntu 26.04 behind ubuntu-latest, and the minimum-version kernel test needs it.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Checkout
