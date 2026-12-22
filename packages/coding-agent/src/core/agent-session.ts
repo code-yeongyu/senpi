@@ -4807,8 +4807,7 @@ export class AgentSession {
 			return false;
 		}
 
-		const waitBudgetFallback = this._sameModelWaitBudgetExhausted() && this._retryFallback.canTryFallback();
-		if (this._retryAttempt + 1 > turnMaxRetries || waitBudgetFallback) {
+		if (this._retryAttempt + 1 > turnMaxRetries || this._waitBudgetCallsForFallback()) {
 			return this._retryFallback.canTryFallback();
 		}
 
@@ -4860,14 +4859,14 @@ export class AgentSession {
 	}
 
 	/**
-	 * Whether the current model's failed attempts have spent `retry.maxSameModelWaitMs` in this
-	 * turn: a silent endpoint must not multiply its first-byte bound by the retry count
-	 * (senpi#9420).
+	 * Whether the next failure leaves this model although its retry count has room: its failed
+	 * attempts spent `retry.maxSameModelWaitMs` and a fallback candidate is available. A silent
+	 * endpoint must not multiply its first-byte bound by the retry count (senpi#9420). The
+	 * agent_end predictor and every same-model retry path ask this one question.
 	 */
-	private _sameModelWaitBudgetExhausted(): boolean {
+	private _waitBudgetCallsForFallback(): boolean {
 		const budgetMs = this.settingsManager.getSameModelRetryBudgetMs();
-		if (budgetMs <= 0 || this._sameModelAttemptSelector === undefined) return false;
-		return this._sameModelAttemptTimeMs >= budgetMs;
+		return budgetMs > 0 && this._sameModelAttemptTimeMs >= budgetMs && this._retryFallback.canTryFallback();
 	}
 
 	private _isRequiredCompactionError(message: AssistantMessage): boolean {
@@ -15924,14 +15923,14 @@ export class AgentSession {
 				// Mark tier-routed so the generic non-429 path below does not double-count.
 				is429TierRouted = true;
 				this._retryAttempt++;
-				if (this._retryAttempt > retryProfile.turn.maxRetries) {
+				if (this._retryAttempt > retryProfile.turn.maxRetries || this._waitBudgetCallsForFallback()) {
 					switchedFallback = await tryFallback("transient", {
 						errorMessage,
 						retryAfterMs: this._getProviderRetryDelayMs(errorMessage),
 					});
 					if (switchedFallback) {
 						this._retryAttempt = 1;
-					} else {
+					} else if (this._retryAttempt > retryProfile.turn.maxRetries) {
 						const exhaustedChainKey = this._retryFallback.exhaustedChainKey;
 						if (exhaustedChainKey) {
 							this._emitFallbackExhausted(exhaustedChainKey, errorMessage);
@@ -15966,30 +15965,30 @@ export class AgentSession {
 					}
 				} else if (tier === "tier1-in-turn") {
 					this._retryAttempt++;
-					if (this._retryAttempt > retryProfile.turn.maxRetries) {
-						// Budget exhausted within tier1; fall back.
+					if (this._retryAttempt > retryProfile.turn.maxRetries || this._waitBudgetCallsForFallback()) {
+						// Retry count or wait budget exhausted within tier1; fall back.
 						switchedFallback = await tryFallback("transient", {
 							errorMessage,
 							retryAfterMs: this._getProviderRetryDelayMs(errorMessage),
 						});
-						if (switchedFallback) {
-							this._retryAttempt = 1;
-						} else {
-							const exhaustedChainKey = this._retryFallback.exhaustedChainKey;
-							if (exhaustedChainKey) {
-								this._emitFallbackExhausted(exhaustedChainKey, errorMessage);
-							}
-							this._emit({
-								type: "auto_retry_end",
-								success: false,
-								attempt: this._retryAttempt - 1,
-								finalError: message.errorMessage,
-							});
-							this._retryAttempt = 0;
-							this._resetHintTierState();
-							this._resolveRetry();
-							return "not-handled";
+					}
+					if (switchedFallback) {
+						this._retryAttempt = 1;
+					} else if (this._retryAttempt > retryProfile.turn.maxRetries) {
+						const exhaustedChainKey = this._retryFallback.exhaustedChainKey;
+						if (exhaustedChainKey) {
+							this._emitFallbackExhausted(exhaustedChainKey, errorMessage);
 						}
+						this._emit({
+							type: "auto_retry_end",
+							success: false,
+							attempt: this._retryAttempt - 1,
+							finalError: message.errorMessage,
+						});
+						this._retryAttempt = 0;
+						this._resetHintTierState();
+						this._resolveRetry();
+						return "not-handled";
 					} else {
 						const inTurnResult = nextInTurnDelayMs(
 							{
@@ -16058,9 +16057,10 @@ export class AgentSession {
 			if (!is429TierRouted) {
 				this._retryAttempt++;
 			}
-			const waitBudgetFallback =
-				!is429TierRouted && this._sameModelWaitBudgetExhausted() && this._retryFallback.canTryFallback();
-			if (!is429TierRouted && (this._retryAttempt > retryProfile.turn.maxRetries || waitBudgetFallback)) {
+			if (
+				!is429TierRouted &&
+				(this._retryAttempt > retryProfile.turn.maxRetries || this._waitBudgetCallsForFallback())
+			) {
 				switchedFallback = await tryFallback("transient", {
 					errorMessage,
 					retryAfterMs: this._getProviderRetryDelayMs(errorMessage),

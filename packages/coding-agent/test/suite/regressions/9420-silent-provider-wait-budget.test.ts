@@ -217,4 +217,51 @@ describe("senpi#9420 silent provider wait before fallback", () => {
 
 		expect(calledModels(harness)).toEqual(["faux-1", "faux-1", "faux-1"]);
 	});
+
+	it.each([
+		{ route: "after-turn-budget", retryProfile: KIMI_CODE_RETRY_PROFILE, errorMessage: "rate_limit_exceeded" },
+		{ route: "tier1-in-turn", retryProfile: undefined, errorMessage: "rate_limit_exceeded: retry-after-ms: 1000" },
+	])("moves a $route 429 to the fallback once the wait budget is spent", async ({ retryProfile, errorMessage }) => {
+		const harness = await open(retryProfile ? { retryProfile } : {});
+		harness.setResponses(
+			Array.from({ length: 12 }, (): FauxResponseFactory => (context, options, state, model) => {
+				if (model.id !== "faux-1") return fauxAssistantMessage("fallback answer");
+				return failsAfter(SLOW_FAILURE_MS, errorMessage)(context, options, state, model);
+			}),
+		);
+
+		await runTurn(harness);
+
+		expect(calledModels(harness)).toEqual(["faux-1", "faux-1", "faux-2"]);
+		expect(harness.eventsOfType("agent_end").map((event) => event.willRetry)).toEqual([true, true, false]);
+	});
+
+	it.each([
+		{ route: "after-turn-budget", retryProfile: KIMI_CODE_RETRY_PROFILE, errorMessage: "rate_limit_exceeded" },
+		{ route: "tier1-in-turn", retryProfile: undefined, errorMessage: "rate_limit_exceeded: retry-after-ms: 1000" },
+	])("keeps a $route 429 on the same model when the only fallback refuses the switch", async (route) => {
+		const harness = await open({
+			models: [
+				{ id: "faux-1", contextWindow: 200_000 },
+				{ id: "faux-2", contextWindow: 5_120 },
+			],
+			...(route.retryProfile ? { retryProfile: route.retryProfile } : {}),
+		});
+		harness.sessionManager.appendMessage({
+			role: "user",
+			content: [{ type: "text", text: "context ".repeat(3_000) }],
+			timestamp: Date.now(),
+		});
+		harness.setResponses([
+			failsAfter(SLOW_FAILURE_MS, route.errorMessage),
+			failsAfter(SLOW_FAILURE_MS, route.errorMessage),
+			fauxAssistantMessage("primary answer"),
+		]);
+
+		await runTurn(harness);
+
+		expect(harness.eventsOfType("model_change_rejected").map((event) => event.model.id)).toEqual(["faux-2"]);
+		expect(calledModels(harness)).toEqual(["faux-1", "faux-1", "faux-1"]);
+		expect(harness.eventsOfType("agent_end").map((event) => event.willRetry)).toEqual([true, true, false]);
+	});
 });
