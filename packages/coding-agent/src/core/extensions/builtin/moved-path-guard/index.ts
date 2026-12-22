@@ -7,7 +7,7 @@ import { movedPathReason } from "./breadcrumb-trust.ts";
 import { commandPaths } from "./command-paths.ts";
 import { logGuardEvent } from "./guard-log.ts";
 import { knownMove } from "./known-moves.ts";
-import { CALL_DEADLINE_MS, createMovedPathCheck } from "./resolve-async.ts";
+import { CALL_DEADLINE_MS, createMovedPathProbe } from "./resolve-async.ts";
 import { MOVED_PATH_TOOL_CLASSES } from "./tool-classes.ts";
 
 /** Paths checked at once. Their lookups still run one after the other (`lookup-gate.ts`). */
@@ -86,7 +86,7 @@ const failure = (error: unknown): string => {
  * that is not finished in time, or whose lookup fails, refuses the whole call.
  */
 async function refusal(list: readonly Target[]): Promise<string | undefined> {
-	const { check, exists, waitsFor, close } = createMovedPathCheck();
+	const { resolve: whereMoved, exists, waitsFor, close } = createMovedPathProbe();
 	const open = new Set(list);
 	let moved: string | undefined;
 	let failed: string | undefined;
@@ -94,7 +94,7 @@ async function refusal(list: readonly Target[]): Promise<string | undefined> {
 	const checkTarget = async (target: Target): Promise<void> => {
 		try {
 			if (!target.onlyIfMissing || !(await exists(target.path))) {
-				const found = await check(target.path);
+				const found = await whereMoved(target.path);
 				if (found) moved ??= movedPathReason(found);
 			}
 		} catch (error) {

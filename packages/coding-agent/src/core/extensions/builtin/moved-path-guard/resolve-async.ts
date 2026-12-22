@@ -1,5 +1,4 @@
 import { homedir } from "node:os";
-import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import {
 	breadcrumbFile,
 	fileIdentityAsync,
@@ -88,10 +87,10 @@ const stepKey = (step: ResolverStep): string =>
 	step.op === "json" ? `json\0${step.file}` : step.op === "home" ? "home" : `${step.op}\0${step.path}`;
 
 /** The check of one tool call's paths. */
-export interface MovedPathCheck {
+export interface MovedPathProbe {
 	/** The move, or `undefined` when the path did not move. Rejects when a step has no answer (senpi#9424). */
-	check(path: string): Promise<MovedPath | undefined>;
-	/** Whether the path exists; `false` too when that has no answer, so that `check` decides. */
+	resolve(path: string): Promise<MovedPath | undefined>;
+	/** Whether the path exists; `false` too when that has no answer, so that `resolve` decides. */
 	exists(path: string): Promise<boolean>;
 	/** The path whose lookup the check waits for. */
 	waitsFor(): string | undefined;
@@ -103,10 +102,10 @@ export interface MovedPathCheck {
  * The same walk as `findMovedPath` with asynchronous I/O, so a wedged mount never blocks the session loop (senpi#2898).
  * The paths share the answers about their common folders. The caller bounds the wait and closes the check.
  */
-export function createMovedPathCheck(
+export function createMovedPathProbe(
 	platform: PathPlatform = currentPathPlatform(),
 	lookups: CallLookups = createCallLookups(),
-): MovedPathCheck {
+): MovedPathProbe {
 	const { ask, waitsFor, close } = lookups;
 	const answers = new Map<string, Promise<unknown>>();
 	const shared = (step: ResolverStep): Promise<unknown> => {
@@ -118,7 +117,7 @@ export function createMovedPathCheck(
 		return asked;
 	};
 	return {
-		check: async (path) => {
+		resolve: async (path) => {
 			const walk = movedPathWalk(path, platform);
 			let step = walk.next();
 			while (!step.done) step = walk.next(await shared(step.value));
@@ -128,19 +127,4 @@ export function createMovedPathCheck(
 		waitsFor,
 		close,
 	};
-}
-
-/** Where a moved `path` lives now. `answered` is false when the check failed or did not finish in time. */
-export async function probeMovedPath(
-	path: string,
-): Promise<{ readonly answered: boolean; readonly moved: MovedPath | undefined }> {
-	const probe = createMovedPathCheck();
-	try {
-		const moved = await withResolutionDeadline(probe.check(path), CALL_DEADLINE_MS);
-		return moved === RESOLUTION_TIMED_OUT ? { answered: false, moved: undefined } : { answered: true, moved };
-	} catch {
-		return { answered: false, moved: undefined };
-	} finally {
-		probe.close();
-	}
 }

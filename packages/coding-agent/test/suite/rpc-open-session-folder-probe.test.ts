@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../src/core/extensions/builtin/moved-path-guard/resolve-async.ts", () => ({
-	probeMovedPath: async () => ({ answered: false, moved: undefined }),
+	CALL_DEADLINE_MS: 1,
+	createMovedPathProbe: () => ({ resolve: () => new Promise(() => {}), close: () => {} }),
 }));
 
 const { openSessionFolder } = await import("../../src/modes/rpc/open-session-folder.ts");

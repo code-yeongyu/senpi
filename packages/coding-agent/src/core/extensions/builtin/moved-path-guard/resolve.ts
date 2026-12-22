@@ -62,7 +62,7 @@ function answer(step: ResolverStep, platform: PathPlatform): unknown {
 
 /**
  * Synchronous resolution, only for callers that are synchronous themselves and hold one session path: the registry
- * open, session-holder claims and schedule delivery (senpi#2898). Tool calls use `createMovedPathCheck`, which never
+ * open, session-holder claims and schedule delivery (senpi#2898). Tool calls use `createMovedPathProbe`, which never
  * blocks the session loop. Both drive the same walk (`walk.ts`).
  *
  * Bound, per hop (at most `MAX_HOPS`): canonicalizing the one path; one O_NOFOLLOW open of at most 64 KiB per

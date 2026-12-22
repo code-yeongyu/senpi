@@ -18,7 +18,11 @@
  */
 import { isAbsolute } from "node:path";
 import { resolveMovedPath } from "../../core/extensions/builtin/moved-path-guard/resolve.ts";
-import { probeMovedPath } from "../../core/extensions/builtin/moved-path-guard/resolve-async.ts";
+import {
+	CALL_DEADLINE_MS,
+	createMovedPathProbe,
+} from "../../core/extensions/builtin/moved-path-guard/resolve-async.ts";
+import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../core/tools/bounded-realpath.ts";
 import { readHeaderCwd } from "../../core/session-header-cwd.ts";
 
 export async function openSessionFolder(
@@ -30,8 +34,13 @@ export async function openSessionFolder(
 	const { sessionPath } = command;
 	if (typeof sessionPath !== "string" || !isAbsolute(sessionPath)) return hostDefault;
 	// The registry opens an old spelling of a file the desktop moved where the file lives now, so its header is read there.
-	const { answered, moved } = await probeMovedPath(sessionPath);
-	const mapped = answered ? (moved?.mappedPath ?? sessionPath) : resolveMovedPath(sessionPath);
+	const probe = createMovedPathProbe();
+	// A failed lookup is no answer either (senpi#9424).
+	const moved = await withResolutionDeadline(probe.resolve(sessionPath), CALL_DEADLINE_MS).catch(
+		() => RESOLUTION_TIMED_OUT,
+	);
+	probe.close();
+	const mapped = moved === RESOLUTION_TIMED_OUT ? resolveMovedPath(sessionPath) : (moved?.mappedPath ?? sessionPath);
 	// No file there yet: this open creates it, and nothing names a folder.
 	const recorded = await readHeaderCwd(mapped);
 	return recorded !== undefined && isAbsolute(recorded) ? recorded : hostDefault;
