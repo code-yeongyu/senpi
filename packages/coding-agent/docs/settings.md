@@ -313,6 +313,7 @@ See [compaction.md](compaction.md#proactive-compaction) for how each of these be
 | `fallback.circuitCooldownMs` | number | `60000` | First circuit-breaker cooldown for a chain entry that failed out of its chain; doubles on each consecutive failure; `0` disables the breaker |
 | `fallback.circuitMaxCooldownMs` | number | `1800000` | Ceiling for the doubled circuit-breaker cooldown (30 minutes) |
 | `retry.maxAgentDelayMs` | number | `60000` | Hard ceiling on agent-level retry delay (60s), applied after the retry profile and jitter |
+| `retry.maxSameModelWaitMs` | number | `300000` | Total time one turn may spend on one model's failed attempts before trying the fallback chain, when a fallback candidate is available; `0` disables. A silent provider with a fallback falls back after one stream-start window instead of `(maxRetries + 1)` windows; with no available fallback the retry-count budget is spent as before |
 | `retry.hintedWaitCapMs` | number | `300000` | Longest rate-limit wait served on the same model (5 minutes); see [Rate-limit waits](#rate-limit-waits) |
 | `retry.probeBackMaxMs` | number | `3600000` | Rate-limit wait from which the primary is no longer probed in the background (1 hour); see [Rate-limit waits](#rate-limit-waits) |
 | `retry.providers` | object | - | Per-provider retry budget, keyed by provider id; see [Per-provider retry budget](#per-provider-retry-budget) |

@@ -489,6 +489,16 @@
         "packages/coding-agent/src/core/retry-fallback/controller.ts"
       ],
       "description": "The turn after a turn-level fallback probes the chosen model once and returns to the chain on its first failure; a recovered primary stays (#9431)"
+    },
+    {
+      "id": "same-model-wait-budget",
+      "spec": "specs/tla/same-model-wait-budget.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/settings-manager.ts",
+        "packages/coding-agent/src/core/retry-fallback/settings.ts"
+      ],
+      "description": "Same-model retry waits stay within the wait budget before the fallback chain is tried, with no endless retry and no duplicate turn (#9420)"
     }
   ]
 }

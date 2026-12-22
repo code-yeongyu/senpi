@@ -193,6 +193,7 @@ test("mixed changes select lifecycle retry without losing queue admission", () =
     "session-reload": [paths[0]],
     "lifecycle-retry": paths,
     "turn-start-open-circuit": [paths[0], paths[1]],
+    "same-model-wait-budget": [paths[0]],
     "session-order": [paths[0]],
     "longsession-compaction-retry-rpc": [paths[0], paths[1]],
     "longsession-memory-and-rpc-liveness": [paths[0], paths[1]],

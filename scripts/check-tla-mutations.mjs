@@ -355,6 +355,33 @@ faults["turn-start-open-circuit"] = [
 		"fallbackAnswers",
 	],
 ];
+
+faults["same-model-wait-budget"] = [
+	[
+		"const canRetry = retries < MAX_RETRIES && (!fallbackAvailable || spentMs < WAIT_BUDGET_MS)",
+		"const canRetry = retries < MAX_RETRIES",
+		"boundedWaitBeforeFallback",
+		"primaryStalls",
+	],
+	[
+		"const canRetry = retries < MAX_RETRIES && (!fallbackAvailable || spentMs < WAIT_BUDGET_MS)",
+		"const canRetry = !fallbackAvailable || spentMs < WAIT_BUDGET_MS",
+		"noEndlessRetry",
+		"primaryFailsFast",
+	],
+	[
+		"const canRetry = retries < MAX_RETRIES && (!fallbackAvailable || spentMs < WAIT_BUDGET_MS)",
+		"const canRetry = retries < MAX_RETRIES && spentMs < WAIT_BUDGET_MS",
+		"noEarlyEnd",
+		"primaryStalls",
+	],
+	[
+		'calls++\n\tanswers++\n\tphase = "done"',
+		'calls++\n\tanswers += 2\n\tphase = "done"',
+		"noDuplicateTurn",
+		"fallbackAnswers",
+	],
+];
 faults["longsession-memory-and-rpc-liveness"] = [
 	["\tmcpInFlight--\n\tcallerListeners--", "\tmcpInFlight--", "mcpListenersMatchInFlight", "finishMcpCall"],
 	["\tgetStateInFlight--", "\tgetStateInFlight--\n\trehydratedByRead = true\n\tresidentBlobs = 2", "readOnlyProbeNeverRehydrates", "finishGetState"],
