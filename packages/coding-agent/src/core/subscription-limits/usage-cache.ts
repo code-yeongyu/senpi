@@ -28,6 +28,8 @@ export interface CachedReading extends UsageReading {
 	 * re-read may then bring one look forward.
 	 */
 	readonly keychainUnreadable?: true;
+	/** The last look found an expired access token. Not an `error`, which would hold back the look after a turn. */
+	readonly tokenExpired?: true;
 }
 
 interface FetchClaim {
@@ -60,9 +62,13 @@ export function isDue(cache: UsageCacheFile, key: string, now: number, minAgeMs?
 		reading.keychainUnreadable === undefined;
 	const nextAt =
 		reading === undefined ? 0 : early ? Math.min(reading.nextAt, reading.updatedAt + minAgeMs) : reading.nextAt;
-	if (now < nextAt) return false;
+	return now >= nextAt && !isClaimed(cache, key, now);
+}
+
+/** Some process is asking about this account right now; its answer, or the claim's expiry, follows shortly. */
+export function isClaimed(cache: UsageCacheFile, key: string, now: number): boolean {
 	const claim = cache.fetching[key];
-	return claim === undefined || now - claim.claimedAt >= CLAIM_MS;
+	return claim !== undefined && now - claim.claimedAt < CLAIM_MS;
 }
 
 export function withClaims(cache: UsageCacheFile, keys: readonly string[], now: number, token: string): UsageCacheFile {
@@ -169,6 +175,7 @@ function sanitize(value: unknown): UsageCacheFile {
 			...(reading?.codexPlanAllowed === true ? { codexPlanAllowed: true as const } : {}),
 			...(reading?.pending === true ? { pending: true as const } : {}),
 			...(reading?.keychainUnreadable === true ? { keychainUnreadable: true as const } : {}),
+			...(reading?.tokenExpired === true ? { tokenExpired: true as const } : {}),
 		};
 	}
 	const fetching: Record<string, FetchClaim> = {};

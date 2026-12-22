@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { accountDirFor } from "../../../src/core/extensions/builtin/anthropic-subscription/claude-cli-account-dir.ts";
 import { readClaudeCliKeychainToken } from "../../../src/core/extensions/builtin/anthropic-subscription/claude-cli-keychain.ts";
 import { SubscriptionLimitStore } from "../../../src/core/subscription-limits/limit-store.ts";
-import { listPollAccounts } from "../../../src/core/subscription-limits/usage-accounts.ts";
+import { listPollAccounts, TOKEN_EXPIRED } from "../../../src/core/subscription-limits/usage-accounts.ts";
 import { readUsageCache } from "../../../src/core/subscription-limits/usage-cache.ts";
 import { startSubscriptionUsagePolling, UsagePoller } from "../../../src/core/subscription-limits/usage-poller.ts";
 
@@ -180,6 +180,44 @@ describe("the usage poll of a claude CLI account on macOS (senpi#6361)", () => {
 		expect(requests).toHaveLength(2);
 	});
 
+	it("says that an expired access token renews on the account's next turn, until a look finds it renewed", async () => {
+		security.secret = login("dummy-expired", NOW);
+		const { poller, clock, requests, store } = pollerFor(agentDirWith());
+
+		await poller.pollOnce();
+
+		expect(requests).toEqual([]);
+		expect(store.snapshot()).toEqual([expect.objectContaining({ account: "my", windows: [], error: TOKEN_EXPIRED })]);
+
+		security.secret = login("dummy-renewed", NOW + HOUR_MS);
+		clock.now = NOW + INTERVAL_MS;
+		await poller.pollOnce();
+
+		const [renewed] = store.snapshot();
+		expect(renewed?.windows).toEqual([expect.objectContaining({ usedPercent: 41 })]);
+		expect(renewed?.error).toBeUndefined();
+	});
+
+	it("keeps the last windows beside the expired token, and a turn's newer reading wins over it", async () => {
+		const { poller, clock, store } = pollerFor(agentDirWith());
+		await poller.pollOnce();
+		security.secret = login("dummy-expired", NOW);
+		clock.now = NOW + INTERVAL_MS;
+		await poller.pollOnce();
+
+		expect(store.snapshot()).toEqual([
+			expect.objectContaining({ windows: [expect.objectContaining({ usedPercent: 41 })], error: TOKEN_EXPIRED }),
+		]);
+
+		const turn = [{ id: "claude:5h", label: "5h", usedPercent: 55 }];
+		store.record(PROVIDER, "my", turn, new Date(clock.now + 1));
+		clock.now += INTERVAL_MS;
+		await poller.pollOnce();
+
+		expect(store.snapshot()[0]?.error).toBeUndefined();
+		expect(store.snapshot()[0]?.windows).toEqual([expect.objectContaining({ usedPercent: 55 })]);
+	});
+
 	it("still finds a renewed login as soon as a person's turn forces a re-read", async () => {
 		security.secret = login("dummy-expired", NOW);
 		const { poller, clock, requests } = pollerFor(agentDirWith());
@@ -194,7 +232,6 @@ describe("the usage poll of a claude CLI account on macOS (senpi#6361)", () => {
 
 	it.each([
 		{ keychain: "no item", item: securityError(44, "could not be found in the keychain"), wait: INTERVAL_MS },
-		{ keychain: "expired token", secret: login("dummy-expired", NOW), wait: INTERVAL_MS },
 		{ keychain: "none off macOS", platform: "linux" as const, wait: INTERVAL_MS },
 		// Reading these again can raise the same macOS access prompt, so they wait out the longest backoff.
 		{ keychain: "locked", secret: securityError(36, "User interaction is not allowed."), wait: HOUR_MS },
