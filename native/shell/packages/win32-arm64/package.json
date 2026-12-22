@@ -1,0 +1,28 @@
+{
+	"name": "@code-yeongyu/senpi-shell-win32-arm64",
+	"version": "0.0.0",
+	"description": "Bundled bash for senpi on Windows arm64",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/code-yeongyu/senpi.git",
+		"directory": "native/shell/packages/win32-arm64"
+	},
+	"os": [
+		"win32"
+	],
+	"cpu": [
+		"arm64"
+	],
+	"files": [
+		"bash.exe",
+		"sh.exe",
+		"tools/timeout.exe",
+		"manifest.json",
+		"LICENSE",
+		"THIRD-PARTY-NOTICES.txt"
+	],
+	"publishConfig": {
+		"access": "public"
+	}
+}
