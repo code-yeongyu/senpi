@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { execFile, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
 // Shared by the shipped pipe fallback and Node-only QA scripts (#2999, #4053).
 // A recorded parent PID can refer to an older process, not the PID's current holder.
@@ -19,6 +21,18 @@ const PROTECTED_IMAGES = new Set([
 ]);
 
 /**
+ * A system program by its full path, because PATH may lack its directory (senpi#9439); its bare name when that file
+ * does not exist. A worker's copy of process.env is case-sensitive, and Git Bash exports SYSTEMROOT.
+ */
+export function windowsSystemTool(name) {
+	const root = process.env.SystemRoot || process.env.SYSTEMROOT;
+	if (!root) return name;
+	const directory = name === "powershell.exe" ? join("System32", "WindowsPowerShell", "v1.0") : "System32";
+	const file = join(root, directory, name);
+	return existsSync(file) ? file : name;
+}
+
+/**
  * The creation time (UTC FILETIME) of one process, or undefined when it cannot be read. Read it while the caller
  * still holds the process handle: Windows does not reuse a PID while a handle to it is open.
  */
@@ -28,7 +42,7 @@ export async function windowsProcessCreatedAtAsync(pid, run = execFile) {
 	const stdout = await new Promise((resolve) => {
 		try {
 			run(
-				"powershell.exe",
+				windowsSystemTool("powershell.exe"),
 				["-NoProfile", "-NonInteractive", "-Command", query],
 				{ encoding: "utf8", windowsHide: true, timeout: 5_000 },
 				(error, out) => resolve(error ? "" : String(out)),
@@ -48,7 +62,7 @@ export async function windowsTreeKillArgsAsync(rootPid, run = execFile, selfPid 
 	try {
 		result = await new Promise((resolve) => {
 			run(
-				"powershell.exe",
+				windowsSystemTool("powershell.exe"),
 				["-NoProfile", "-NonInteractive", "-Command", PROCESS_ROWS],
 				{
 					encoding: "utf8",
@@ -86,7 +100,7 @@ function parseRows(stdout) {
 export function windowsTreeKillArgs(rootPid, run = spawnSync, selfPid = process.pid, rootCreatedAt) {
 	const identified = typeof rootCreatedAt === "bigint";
 	if (!Number.isSafeInteger(rootPid) || rootPid <= 0 || rootPid === selfPid) return [];
-	const result = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", PROCESS_ROWS], {
+	const result = run(windowsSystemTool("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", PROCESS_ROWS], {
 		encoding: "utf8",
 		windowsHide: true,
 		timeout: 5_000,
