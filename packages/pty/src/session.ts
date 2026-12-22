@@ -17,7 +17,7 @@ import {
 	normalizeOperationResult,
 	normalizeTerminalExit,
 	notStartedOperation,
-	settledExitWithin,
+	settledWithin,
 } from "./session-exit.ts";
 import { getNativeSessionFactory } from "./session-native.ts";
 import { defaultCommand, normalizeRawTailBytes, toNativeOptions, toPipeFallbackOptions } from "./session-options.ts";
@@ -65,6 +65,7 @@ export class TerminalSession {
 	private lastSignal: TerminalSessionSignal | null = null;
 	/** The descendants the last tree kill signalled, kept so an escalation still reaches those that were reparented. */
 	private signalledDescendants: DescendantSnapshot | undefined;
+	private programsUnaccounted = false;
 	private unsubscribeBackendData: (() => void) | null = null;
 
 	constructor(options: TerminalSessionOptions = {}, dependencies: TerminalSessionDependencies = {}) {
@@ -122,6 +123,11 @@ export class TerminalSession {
 
 	get exitResult(): TerminalSessionExit | null {
 		return this.settledExit;
+	}
+
+	/** After a registry stop: it could not account for every program the command started (see settlePrograms). */
+	get programsMayRemain(): boolean {
+		return this.programsUnaccounted;
 	}
 
 	get rawTail(): Buffer {
@@ -298,6 +304,12 @@ export class TerminalSession {
 		await stopLeftoverGroup(handle, options.signal ?? "SIGTERM", graceMs, forcedGraceMs);
 	}
 
+	/** Waits up to `graceMs` for what the last kill found out about the programs the command started (senpi#9454). */
+	async settlePrograms(graceMs: number): Promise<void> {
+		const ended = this.backendHandle?.programsEnded?.();
+		if (ended !== undefined) this.programsUnaccounted = (await settledWithin(ended, graceMs)) !== true;
+	}
+
 	async waitExit(): Promise<TerminalSessionExit> {
 		if (this.settledExit !== null) return this.settledExit;
 		if (this.exitPromise === null) throw new Error("Cannot wait for terminal session exit before start");
@@ -315,9 +327,7 @@ export class TerminalSession {
 	}
 
 	private exitWithin(graceMs: number): Promise<TerminalSessionExit | null> {
-		return this.settledExit !== null
-			? Promise.resolve(this.settledExit)
-			: settledExitWithin(this.exitPromise, graceMs);
+		return this.settledExit !== null ? Promise.resolve(this.settledExit) : settledWithin(this.exitPromise, graceMs);
 	}
 
 	private settleExit(exit: TerminalSessionExit): TerminalSessionExit {

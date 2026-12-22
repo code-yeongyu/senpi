@@ -1,5 +1,6 @@
 import type { SessionStopFailedItem, SessionStopItem } from "../../types.ts";
 import { removeMonitorStateDir, terminalStateDir } from "./monitor-state-dir.ts";
+import type { TerminalRuntimeSession } from "./runtime-session.ts";
 import type { TerminalToolContext } from "./tools/context.ts";
 
 /** What a kill of every terminal session ended: the monitors and the plain background shells, each named. */
@@ -13,6 +14,8 @@ export interface StoppedTerminalWork {
 	readonly failed: readonly SessionStopFailedItem[];
 	/** Sessions and watches the kill ended, counted as `kill_bash { all: true }` always reported them. */
 	readonly killed: number;
+	/** The sessions that were running and whose programs may still be (`TerminalRuntimeSession.programsMayRemain`). */
+	readonly programsMayRemain: readonly { readonly id: string; readonly runtime: TerminalRuntimeSession }[];
 }
 
 /**
@@ -33,6 +36,10 @@ export async function stopAllTerminalWork(ctx: TerminalToolContext): Promise<Sto
 		.list()
 		.filter(({ id, runtime }) => !runtime.exited && !watchIds.has(id) && ctx.manager.monitorIdOf?.(id) === undefined)
 		.map(({ id, runtime }): SessionStopItem => ({ kind: "background_shell", id, label: runtime.command }));
+	const running = ctx.manager
+		.list()
+		.filter(({ runtime }) => !runtime.exited)
+		.map(({ id, runtime }) => ({ id: ctx.manager.monitorIdOf?.(id) ?? id, runtime }));
 	const terminalCount = ctx.manager.size;
 	const fileCount = (await ctx.monitorRegistry?.stopAllFiles()) ?? 0;
 	const rpcCount = ctx.monitorRegistry?.stopAllRpc() ?? 0;
@@ -53,5 +60,11 @@ export async function stopAllTerminalWork(ctx: TerminalToolContext): Promise<Sto
 				});
 			}
 		}
-	return { monitors, shells, failed, killed: terminalCount + fileCount + rpcCount };
+	return {
+		monitors,
+		shells,
+		failed,
+		killed: terminalCount + fileCount + rpcCount,
+		programsMayRemain: running.filter(({ runtime }) => runtime.programsMayRemain),
+	};
 }
