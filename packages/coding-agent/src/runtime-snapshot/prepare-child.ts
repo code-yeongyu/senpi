@@ -18,6 +18,18 @@ export const RUNTIME_PREPARE_LIFETIME_FD_ENV = "SENPI_RUNTIME_PREPARE_LIFETIME_F
 
 export const PREPARE_CHILD_TIMEOUT_MS = 30_000;
 
+/**
+ * How long a prepare child under Node waits for its lifetime watchdog to arm. Arming takes tens of milliseconds, a few
+ * hundred on a loaded machine; a child that needs longer than this gives up instead of working unprotected.
+ */
+const WATCHDOG_ARM_TIMEOUT_MS = 2_000;
+
+/**
+ * Ends a prepare child whose watchdog did not arm. A signal, unlike `process.exit()`, runs no exit step, so the
+ * inherited compile cache is not written either; one other than SIGKILL tells the parent launch why the child ended.
+ */
+const WATCHDOG_NOT_ARMED_SIGNAL: NodeJS.Signals = "SIGALRM";
+
 const SIGNAL_JOIN_FALLBACK_MS = 2_000;
 const LIFETIME_PIPE_FD = 3;
 const PR_SET_PDEATHSIG = 1;
@@ -29,9 +41,11 @@ const ENDING_SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"
 
 const PARENT_LIFETIME_BOUND_SYM = Symbol.for("senpi.prepareChild.parentLifetimeBound");
 
-// Out-of-loop worker thread performing a blocking readSync on the inherited parent-death pipe fd.
-// Works identically on Node and Bun across Linux and macOS, and preempts synchronous main-thread work.
-const WATCHDOG_WORKER_SOURCE = `import { createReadStream } from "node:fs";\nimport { Socket } from "node:net";\nimport { workerData } from "node:worker_threads";\nconst die = () => { try { process.kill(workerData.pid, "SIGKILL"); } catch {} process.exit(1); };\ntry {\n  const stream = process.versions.bun ? createReadStream("", { fd: workerData.fd, autoClose: true }) : new Socket({ fd: workerData.fd, readable: true, writable: false });\n  stream.once("end", die); stream.once("close", die); stream.once("error", die); stream.resume();\n} catch { die(); }`;
+// Worker thread that reads the inherited parent-death pipe on its own event loop, so its EOF ends the process even
+// while the main thread runs synchronous work. Under Node it stores and notifies `armed` once its loop has polled the
+// pipe: the first setImmediate can run in the turn that attached the reader, the nested one only after a full poll, so
+// a parent that was already dead has been seen, and the process killed, before `armed` is ever stored.
+const WATCHDOG_WORKER_SOURCE = `import { createReadStream } from "node:fs";\nimport { Socket } from "node:net";\nimport { workerData } from "node:worker_threads";\nconst die = () => { try { process.kill(workerData.pid, "SIGKILL"); } catch {} process.exit(1); };\ntry {\n  const stream = process.versions.bun ? createReadStream("", { fd: workerData.fd, autoClose: true }) : new Socket({ fd: workerData.fd, readable: true, writable: false });\n  stream.once("end", die); stream.once("close", die); stream.once("error", die); stream.resume();\n  const { armed } = workerData;\n  if (armed) setImmediate(() => setImmediate(() => { Atomics.store(armed, 0, 1); Atomics.notify(armed, 0); }));\n} catch { die(); }`;
 
 export function isRuntimePrepareChild(env: NodeJS.ProcessEnv = process.env): boolean {
 	return env[RUNTIME_PREPARE_CHILD_ENV] === "1";
@@ -83,16 +97,34 @@ function isReadableChannelFd(fd: number): boolean {
 	}
 }
 
-function startLifetimePipeWatchdog(lifetimeFd: number): void {
+/** Ends this process before it has done any work, because nothing would end it with its parent (#9418). */
+function endUnprotectedChild(): never {
+	try {
+		process.kill(process.pid, WATCHDOG_NOT_ARMED_SIGNAL);
+	} catch {
+		// no-excuse-ok: catch - Windows cannot send this signal; the SIGKILL below ends the child there.
+	}
+	killSelfUncatchably();
+}
+
+/**
+ * Starts the watchdog and returns whether this process may work. Under Node that is only once the worker has reported
+ * that it watches the pipe: the wait blocks the main thread, so nothing on it can start work in the meantime (#9418).
+ * Bun does not wait: `prepareInChild()` starts no child there, so no launch depends on it.
+ */
+function startLifetimePipeWatchdog(lifetimeFd: number): boolean {
+	const armed = "Bun" in globalThis ? undefined : new Int32Array(new SharedArrayBuffer(4));
 	try {
 		const url = new URL(`data:text/javascript;base64,${Buffer.from(WATCHDOG_WORKER_SOURCE).toString("base64")}`);
 		const worker = new Worker(url, {
-			workerData: { fd: lifetimeFd, pid: process.pid },
+			workerData: { fd: lifetimeFd, pid: process.pid, armed },
 		});
 		worker.unref();
 	} catch {
-		// no-excuse-ok: catch - if worker spawn is unavailable, ppid check and Linux PDEATHSIG still guard exit.
+		// no-excuse-ok: catch - reported to the caller: without a worker, a child under Node must not work.
+		return armed === undefined;
 	}
+	return armed === undefined || Atomics.wait(armed, 0, 0, WATCHDOG_ARM_TIMEOUT_MS) !== "timed-out";
 }
 
 /**
@@ -100,9 +132,14 @@ function startLifetimePipeWatchdog(lifetimeFd: number): void {
  * agent-dir/cache writes happen (#9254):
  * - On Linux under Bun, arms `prctl(PR_SET_PDEATHSIG, SIGKILL)` and immediately re-checks `process.ppid` to close
  *   the spawn-to-prctl race.
- * - Cross-platform (Node and Bun, Linux and macOS), spawns an unref'd `worker_threads` worker blocked in
- *   `fs.readSync(fd, ...)` on the inherited lifetime pipe so kernel EOF preempts even synchronous main-thread work
- *   with `SIGKILL`, while never keeping a normally finishing prepare child alive.
+ * - Cross-platform (Node and Bun, Linux and macOS), spawns an unref'd `worker_threads` worker that reads the inherited
+ *   lifetime pipe, so its EOF preempts even synchronous main-thread work with `SIGKILL`, while never keeping a normally
+ *   finishing prepare child alive.
+ * - Under Node, where that worker is the only guard, returns only once it is armed (#9418). If it cannot arm, or not
+ *   within `WATCHDOG_ARM_TIMEOUT_MS`, the child ends without having worked: preparing only makes the first launch
+ *   faster, while an unprotected child can keep writing after its launch is gone. The launch logs that and continues
+ *   unprepared. An armed watchdog still has to be scheduled after the parent's death, so a write of that moment remains
+ *   possible.
  */
 export function bindPrepareChildToParentLifetime(env: NodeJS.ProcessEnv = process.env): void {
 	const state = process as unknown as Record<symbol, boolean | undefined>;
@@ -119,13 +156,31 @@ export function bindPrepareChildToParentLifetime(env: NodeJS.ProcessEnv = proces
 
 	const fdRaw = env[RUNTIME_PREPARE_LIFETIME_FD_ENV];
 	const lifetimeFd = fdRaw !== undefined ? Number(fdRaw) : NaN;
+	let mayWork: boolean;
 	if (Number.isInteger(lifetimeFd) && lifetimeFd >= 3 && isReadableChannelFd(lifetimeFd)) {
-		startLifetimePipeWatchdog(lifetimeFd);
+		mayWork = startLifetimePipeWatchdog(lifetimeFd);
+	} else {
+		// No pipe was handed over (a child nobody waits for), or it is unusable: only POSIX Node promised one works.
+		mayWork = fdRaw === undefined || "Bun" in globalThis || process.platform === "win32";
 	}
 
 	// Re-check once after arming the watchdog in case the parent died during startup before arming completed.
 	if (Number.isInteger(expectedParentPid) && expectedParentPid > 0 && process.ppid !== expectedParentPid) {
 		killSelfUncatchably();
+	}
+	if (!mayWork) endUnprotectedChild();
+}
+
+/** Loaded only for this rare entry: the log's redaction would otherwise join the launcher's static import graph. */
+async function recordUnarmedWatchdog(): Promise<void> {
+	try {
+		const { appendDebugLogEntry } = await import("../core/hidden-stdout-log.ts");
+		appendDebugLogEntry(
+			"runtime prepare child ended without preparing",
+			`its parent-lifetime watchdog did not arm (limit ${WATCHDOG_ARM_TIMEOUT_MS} ms); this launch continues unprepared`,
+		);
+	} catch {
+		// no-excuse-ok: catch - the entry is a trace; an unwritable log must never fail the launch.
 	}
 }
 
@@ -217,7 +272,11 @@ export async function runPrepareChild(
 		};
 		for (const signal of ENDING_SIGNALS) process.on(signal, onSignal);
 		child.once("error", () => settle("failed"));
-		child.once("exit", (code) => {
+		child.once("exit", (code, signal) => {
+			if (signal === WATCHDOG_NOT_ARMED_SIGNAL && endingSignal === undefined) {
+				void recordUnarmedWatchdog().then(() => settle("failed"));
+				return;
+			}
 			settle(endingSignal !== undefined ? "failed" : code === 0 ? "prepared" : timedOut ? "timed-out" : "failed");
 		});
 	});
