@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseArgs } from "../../../src/cli/args.ts";
 import { runAuthCheck } from "../../../src/cli/auth-check.ts";
+import type { ModelRuntime } from "../../../src/core/model-runtime.ts";
 import { createRpcConnectionHandler } from "../../../src/modes/rpc/connection-handler.ts";
 import { makeHarness, makeSink } from "../rpc-connection-harness.ts";
 import { referenceRoot, SECRET } from "./3858-reference-support.ts";
@@ -111,6 +112,12 @@ describe("auth status of a key read through a config reference (senpi#9465)", ()
 		};
 	}
 
+	async function failedTurn(modelRuntime: ModelRuntime) {
+		const model = modelRuntime.getModel(PROVIDER, "fixture-model");
+		if (!model) throw new Error("the fixture model is not registered");
+		return modelRuntime.completeSimple(model, { messages: [{ role: "user", content: "hello", timestamp: 0 }] });
+	}
+
 	const source = { "models.json": "models_json_key", "auth.json": "stored" } as const;
 
 	describe.each(["models.json", "auth.json"] as const)("declared in %s", (location) => {
@@ -152,18 +159,31 @@ describe("auth status of a key read through a config reference (senpi#9465)", ()
 		it("carries the reason as a typed cause on a failed turn", async () => {
 			declareKey(location);
 			const { modelRuntime } = engine().session;
-			const model = modelRuntime.getModel(PROVIDER, "fixture-model");
-			if (!model) throw new Error("the fixture model is not registered");
-
-			const message = await modelRuntime.completeSimple(model, {
-				messages: [{ role: "user", content: "hello", timestamp: 0 }],
-			});
+			const message = await failedTurn(modelRuntime);
 
 			expect(message).toMatchObject({
 				stopReason: "error",
 				errorCause: { type: "config_reference", reason: "missing" },
 			});
 			expect(JSON.stringify(message)).not.toContain(KEY_FILE);
+		});
+	});
+
+	it("carries the reason when a pool of two accounts fails because both files are missing", async () => {
+		declareKey("auth.json");
+		const accounts = ["first", "second"].map((name) => ({
+			name,
+			key: { $file: join(files.root, `${KEY_FILE}-${name}`) },
+			addedAt: 1,
+			source: "login",
+		}));
+		files.file("auth.json", JSON.stringify({ [PROVIDER]: { type: "api_key", accounts } }));
+		const { modelRuntime } = engine().session;
+		await modelRuntime.refresh({ allowNetwork: false });
+
+		expect(await failedTurn(modelRuntime)).toMatchObject({
+			stopReason: "error",
+			errorCause: { type: "config_reference", reason: "missing" },
 		});
 	});
 

@@ -27,9 +27,14 @@ export class ConfigReferenceError extends Error {
 	}
 }
 
-/** The reason a config reference was refused with, also when auth resolution wrapped the refusal in its own error. */
+/** The reason a config reference was refused with, however many errors auth resolution and failover wrapped around it. */
 export function configReferenceReasonOf(error: unknown): ConfigReferenceReason | undefined {
-	if (error instanceof ConfigReferenceError) return error.reason;
-	const cause = error instanceof Error ? error.cause : undefined;
-	return cause instanceof ConfigReferenceError ? cause.reason : undefined;
+	const seen = new Set<unknown>();
+	let current = error;
+	while (current instanceof Error && !seen.has(current)) {
+		if (current instanceof ConfigReferenceError) return current.reason;
+		seen.add(current);
+		current = current.cause;
+	}
+	return undefined;
 }
