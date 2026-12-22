@@ -9,7 +9,20 @@ import { StdinBuffer } from "./stdin-buffer.ts";
 import { queryTmuxCursorPosition } from "./tmux-cursor-query.ts";
 import type { TmuxExecFile } from "./tmux-image-probe.ts";
 import { readTmuxReflow, type TmuxReflow } from "./tmux-reflow.ts";
+import {
+	__stdinErrorDispatcherInstalledForTests,
+	__stdinErrorSubscriberCountForTests,
+	IO_ERROR_HANDLER_GRACE_MS,
+	isDeadTerminalError,
+	subscribeToStdinErrors,
+	subscribeToStdoutErrors,
+	unsubscribeFromStdinErrors,
+	unsubscribeFromStdoutErrors,
+	writeTerminalOutput,
+} from "./terminal-dead-io.ts";
 import { isWslSession } from "./wsl-session.ts";
+
+export { __stdinErrorDispatcherInstalledForTests, __stdinErrorSubscriberCountForTests, isDeadTerminalError };
 
 const TERMINAL_PROGRESS_KEEPALIVE_MS = 1000;
 const TERMINAL_PROGRESS_ACTIVE_SEQUENCE = "\x1b]9;4;3\x07";
@@ -17,17 +30,6 @@ const TERMINAL_PROGRESS_CLEAR_SEQUENCE = "\x1b]9;4;0\x07";
 const NATIVE_SHIFT_ENTER_SEQUENCE = "\x1b[13;2u";
 const APPLE_TERMINAL_ESCAPED_RETURN_SEQUENCE = "\x1b\r";
 const DESIRED_KITTY_KEYBOARD_PROTOCOL_FLAGS = 7;
-const DEAD_TERMINAL_ERROR_CODES = new Set(["EIO", "EPIPE", "ENOTCONN"]);
-// Bun's macOS tty shim can report synchronous ioctl EIO as raw positive errno 5 without a string code.
-const EIO_ERRNO = 5;
-// Bun's tty shim can also drop both properties and leave the errno only in the message text
-// (`new Error("setRawMode failed with errno: 5")` - no `code`, no `errno`), so the numeric
-// fallback has to read the message. Restricted to errno values that are stable across darwin
-// and linux: EIO (5) and EPIPE (32). ENOTCONN is deliberately excluded because its number
-// differs per platform (57 on darwin, 107 on linux) and a wrong guess would swallow a live error.
-const EPIPE_ERRNO = 32;
-const DEAD_TERMINAL_ERRNOS = new Set([EIO_ERRNO, EPIPE_ERRNO]);
-const ERRNO_IN_MESSAGE_PATTERN = /errno:\s*(\d+)/;
 const KEYBOARD_PROTOCOL_RESPONSE_FRAGMENT_TIMEOUT_MS = 150;
 const KITTY_KEYBOARD_PROTOCOL_QUERY = `\x1b[>${DESIRED_KITTY_KEYBOARD_PROTOCOL_FLAGS}u\x1b[?u\x1b[c`;
 
@@ -166,61 +168,6 @@ export function keyboardEnhancementEnabled(): boolean {
 	const value = process.env.PI_TUI_KEYBOARD_PROTOCOL;
 	if (value === undefined) return true;
 	return !["0", "false", "no", "off"].includes(value.toLowerCase());
-}
-
-function isDeadTerminalError(error: unknown): boolean {
-	if (!(error instanceof Error)) return false;
-	if ("code" in error && typeof error.code === "string") return DEAD_TERMINAL_ERROR_CODES.has(error.code);
-	if ("errno" in error && error.errno === EIO_ERRNO) return true;
-	const messageErrno = ERRNO_IN_MESSAGE_PATTERN.exec(error.message);
-	if (!messageErrno) return false;
-	return DEAD_TERMINAL_ERRNOS.has(Number.parseInt(messageErrno[1]!, 10));
-}
-
-const STDIN_ERROR_HANDLER_GRACE_MS = 250;
-const stdinErrorSubscribers = new Set<(err: Error) => void>();
-
-export function __stdinErrorSubscriberCountForTests(): number {
-	return stdinErrorSubscribers.size;
-}
-export function __stdinErrorDispatcherInstalledForTests(): boolean {
-	return process.stdin.listeners("error").includes(dispatchStdinError);
-}
-
-/**
- * A vanished or re-backgrounded controlling terminal fails the next stdin
- * read with EIO; that is the only stdin error this module owns. Node reports
- * it as code "EIO" (errno -5), Bun's macOS tty shim as a bare positive
- * errno 5 — both shapes classify. Any other stdin failure (EBADF, EPIPE, an
- * unexpected platform error) keeps its default EventEmitter propagation so it
- * stays observable instead of being downgraded to a silently ignored error.
- */
-function isTerminalDetachStdinError(err: Error): boolean {
-	if ((err as NodeJS.ErrnoException).code === "EIO") return true;
-	const errno = (err as NodeJS.ErrnoException).errno;
-	return errno === EIO_ERRNO || errno === -EIO_ERRNO;
-}
-
-const dispatchStdinError = (err: Error): void => {
-	if (!isTerminalDetachStdinError(err)) {
-		// Our listener must not be the reason a non-EIO error stops propagating.
-		// When no other "error" listener exists, EventEmitter would have thrown;
-		// rethrowing from inside emit() reproduces that exact contract.
-		const hasOtherListener = process.stdin.listeners("error").some((listener) => listener !== dispatchStdinError);
-		if (!hasOtherListener) throw err;
-		return;
-	}
-	for (const subscriber of stdinErrorSubscribers) subscriber(err);
-};
-
-function subscribeToStdinErrors(subscriber: (err: Error) => void): void {
-	if (stdinErrorSubscribers.size === 0) process.stdin.on("error", dispatchStdinError);
-	stdinErrorSubscribers.add(subscriber);
-}
-
-function unsubscribeFromStdinErrors(subscriber: (err: Error) => void): void {
-	stdinErrorSubscribers.delete(subscriber);
-	if (stdinErrorSubscribers.size === 0) process.stdin.removeListener("error", dispatchStdinError);
 }
 
 /**
@@ -386,6 +333,8 @@ export class ProcessTerminal implements Terminal {
 	private stdinDataHandler?: (data: string | Buffer) => void;
 	private stdinErrorHandler?: (err: Error) => void;
 	private stdinErrorHandlerCleanupTimer?: ReturnType<typeof setTimeout>;
+	private stdoutErrorHandler?: (err: Error) => void;
+	private stdoutErrorHandlerCleanupTimer?: ReturnType<typeof setTimeout>;
 	private progressInterval?: ReturnType<typeof setInterval>;
 	private writeLogPath = (() => {
 		const env = process.env.PI_TUI_WRITE_LOG || "";
@@ -484,12 +433,23 @@ export class ProcessTerminal implements Terminal {
 		this.stopExternalStderrObservation = this.observeExternalStderrWrites(() => this.noteExternalWrite());
 	}
 
-	private rawWrite(data: string): void {
-		if (this.rawStdoutWrite) {
-			this.rawStdoutWrite(data);
-			return;
+	private armStdoutErrorHandler(ephemeral: boolean): void {
+		if (this.stdoutErrorHandlerCleanupTimer) {
+			clearTimeout(this.stdoutErrorHandlerCleanupTimer);
+			this.stdoutErrorHandlerCleanupTimer = undefined;
 		}
-		process.stdout.write(data);
+		if (!this.stdoutErrorHandler) {
+			this.stdoutErrorHandler = () => {};
+			subscribeToStdoutErrors(this.stdoutErrorHandler);
+		}
+		if (ephemeral) this.scheduleStdoutErrorHandlerCleanup();
+	}
+
+	private rawWrite(data: string): void {
+		const isStopped = this.inputHandler === undefined;
+		if (isStopped) this.armStdoutErrorHandler(true);
+		const writer = this.rawStdoutWrite ?? ((chunk: string) => process.stdout.write(chunk));
+		writeTerminalOutput(writer, data);
 	}
 
 	private installExternalStdoutGuard(): void {
@@ -579,6 +539,7 @@ export class ProcessTerminal implements Terminal {
 			this.stdinErrorHandler = () => {};
 			subscribeToStdinErrors(this.stdinErrorHandler);
 		}
+		this.armStdoutErrorHandler(false);
 
 		// Enable bracketed paste mode - terminal will wrap pastes in \x1b[200~ ... \x1b[201~
 		this.rawWrite("\x1b[?2004h");
@@ -853,6 +814,15 @@ export class ProcessTerminal implements Terminal {
 		}
 	}
 
+	private restoreRawMode(wasRaw: boolean): void {
+		if (!process.stdin.setRawMode) return;
+		try {
+			process.stdin.setRawMode(wasRaw);
+		} catch (error) {
+			if (!isDeadTerminalError(error)) throw error;
+		}
+	}
+
 	restoreOnExit(before: string, after: string): void {
 		let output = before;
 		if (this.progressInterval) output += TERMINAL_PROGRESS_CLEAR_SEQUENCE;
@@ -863,7 +833,7 @@ export class ProcessTerminal implements Terminal {
 			// Neither the stdout guard nor queued stream writes can deliver an exit handler's output reliably.
 			fs.writeSync(process.stdout.fd, output + after);
 		} finally {
-			if (this.wasRaw !== undefined) process.stdin.setRawMode(this.wasRaw);
+			if (this.wasRaw !== undefined) this.restoreRawMode(this.wasRaw);
 		}
 	}
 
@@ -926,6 +896,7 @@ export class ProcessTerminal implements Terminal {
 		this.removeExternalStdoutGuard();
 
 		this.scheduleStdinErrorHandlerCleanup();
+		this.scheduleStdoutErrorHandlerCleanup();
 	}
 
 	private scheduleStdinErrorHandlerCleanup(): void {
@@ -939,8 +910,21 @@ export class ProcessTerminal implements Terminal {
 				this.stdinErrorHandler = undefined;
 				unsubscribeFromStdinErrors(handler);
 			}
-		}, STDIN_ERROR_HANDLER_GRACE_MS);
+		}, IO_ERROR_HANDLER_GRACE_MS);
 		this.stdinErrorHandlerCleanupTimer.unref();
+	}
+
+	private scheduleStdoutErrorHandlerCleanup(): void {
+		if (!this.stdoutErrorHandler || this.stdoutErrorHandlerCleanupTimer) return;
+		const handler = this.stdoutErrorHandler;
+		this.stdoutErrorHandlerCleanupTimer = setTimeout(() => {
+			this.stdoutErrorHandlerCleanupTimer = undefined;
+			if (this.stdoutErrorHandler === handler) {
+				this.stdoutErrorHandler = undefined;
+				unsubscribeFromStdoutErrors(handler);
+			}
+		}, IO_ERROR_HANDLER_GRACE_MS);
+		this.stdoutErrorHandlerCleanupTimer.unref();
 	}
 
 	write(data: string): void {
