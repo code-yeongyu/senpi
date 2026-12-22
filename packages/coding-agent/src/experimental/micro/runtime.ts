@@ -28,6 +28,7 @@ import { findInitialModel } from "../../core/model-resolver.ts";
 import { ModelRuntime } from "../../core/model-runtime.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
 import { refreshModelCatalogs } from "../../modes/interactive/model-catalog-refresh.ts";
+import { locateBundledWindowsShell } from "../../utils/bundled-shell.ts";
 import type {
 	AuthPromptRequest,
 	MicroController,
@@ -73,7 +74,7 @@ export async function openMicro(options: OpenMicroOptions = {}): Promise<OpenMic
 	try {
 		const modelRuntime = await ModelRuntime.create();
 		const settings = SettingsManager.create(location.cwd);
-		const env = new NodeExecutionEnv({ cwd: location.cwd });
+		const env = new NodeExecutionEnv({ cwd: location.cwd, locateBundled: locateBundledWindowsShell });
 		executionEnv = env;
 		const microTools = createMicroTools(env);
 		const picoModels = createPicoModels(modelRuntime, microTools.modelMetadata, location.cwd);
