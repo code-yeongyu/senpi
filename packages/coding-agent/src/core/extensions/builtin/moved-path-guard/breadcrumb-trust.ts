@@ -91,8 +91,14 @@ export function readJsonFileSync(file: string): TrustedJson | undefined {
 	}
 }
 
-/** The one failure that is an answer (senpi#9424): nothing exists there. Every other failure leaves the question open. */
-export const isAbsent = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === "ENOENT";
+/**
+ * The failures that are an answer (senpi#9424): nothing exists there, or a file stands where a folder would have to be, so
+ * nothing can exist below it. Every other failure leaves the question open.
+ */
+export const isAbsent = (error: unknown): boolean => {
+	const code = (error as { code?: unknown } | null)?.code;
+	return code === "ENOENT" || code === "ENOTDIR";
+};
 
 function undefinedIfAbsent(error: unknown): undefined {
 	if (!isAbsent(error)) throw error;

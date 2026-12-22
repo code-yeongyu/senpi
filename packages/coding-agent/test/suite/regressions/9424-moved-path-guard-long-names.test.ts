@@ -1,4 +1,4 @@
-import { mkdirSync, symlinkSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { builtinExtensions } from "../../../src/core/extensions/builtin/index.ts";
@@ -12,7 +12,7 @@ const guard = builtinExtensions.find((entry) => entry.id === "moved-path-guard")
 const BASE64_NAME = "QUJD".repeat(75);
 const KOREAN_NAME = "\uac00".repeat(100);
 
-describe.skipIf(process.platform === "win32")("moved-path-guard and names that are too long (#9424)", () => {
+describe.skipIf(process.platform === "win32")("moved-path-guard and names no file can have (#9424)", () => {
 	const layouts: MovedLayout[] = [];
 	const harnesses: Harness[] = [];
 
@@ -52,6 +52,20 @@ describe.skipIf(process.platform === "win32")("moved-path-guard and names that a
 		symlinkSync(layout.oldWorktree, join(project, "out"));
 
 		const result = await run(join(project, "out", BASE64_NAME));
+
+		expect(result.outcome).toBe("blocked");
+		expect(result.text).toContain(layout.newWorktree);
+	});
+
+	it("allows text with a slash whose first part is a file, unless that file is in the old folder", async () => {
+		const { layout, project, run } = await setup();
+		writeFileSync(join(project, "README.md"), "");
+		writeFileSync(join(layout.oldWorktree, "README.md"), "");
+		symlinkSync(layout.oldWorktree, join(project, "out"));
+
+		expect((await run("README.md/CHANGELOG.md")).outcome).toBe("ok");
+		expect((await run(join(project, "README.md", "a", "b"))).outcome).toBe("ok");
+		const result = await run(join(project, "out", "README.md", "CHANGELOG.md"));
 
 		expect(result.outcome).toBe("blocked");
 		expect(result.text).toContain(layout.newWorktree);
