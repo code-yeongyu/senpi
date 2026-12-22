@@ -53,6 +53,8 @@ export interface ResolvedRetryFallbackSettings {
 	revertPolicy: FallbackRevertPolicy;
 	modelConfigFallback: boolean;
 	retryReasons?: readonly SessionRetryReason[];
+	/** True when the chains came from a session-only policy profile (open_session.retryFallback, set_retry_fallback, applyOverrides). */
+	sessionPolicy: boolean;
 }
 
 /**
@@ -147,6 +149,7 @@ export function resolveRetryFallbackSettings(
 				? settings.fallbackRevertPolicy
 				: "turn",
 		modelConfigFallback: settings?.modelConfigFallback === true,
+		sessionPolicy: options.sessionPolicy === true,
 		...(options.sessionPolicy && settings?.retryReasons ? { retryReasons: settings.retryReasons } : {}),
 	};
 }

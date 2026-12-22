@@ -40,6 +40,15 @@
       "description": "Retry cancellation, stop and kept-input admission without duplicate dispatch"
     },
     {
+      "id": "queued-input-record",
+      "spec": "specs/tla/queued-input-record.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/pending-input-session.ts"
+      ],
+      "description": "Input recorded while its run or compaction ends starts exactly one turn"
+    },
+    {
       "id": "extension-import-edits",
       "spec": "specs/tla/extension-import-edits.tla.ts",
       "watch": [
@@ -536,6 +545,15 @@
         "packages/coding-agent/src/core/retry-fallback/settings.ts"
       ],
       "description": "Same-model retry waits stay within a wait budget that is fresh on every fallback rung, with no early end, no endless retry and no duplicate turn (#9420)"
+    },
+    {
+      "id": "compaction-designated-chain",
+      "spec": "specs/tla/compaction-designated-chain.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/retry-fallback/settings.ts"
+      ],
+      "description": "A session with a designated retry-fallback profile compacts only on its session model or a chain rung and fails typed otherwise; unpinned sessions keep today's fallback (#6175)"
     }
   ]
 }

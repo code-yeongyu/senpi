@@ -1,3 +1,23 @@
+## 2026-12-22 - kill_bash says when a session's programs may still be running (senpi#9454)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/kill-bash.ts`: when a stop could not account for a session's programs, the answer names the shell's process id and the command that was run, and says programs may still be running.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/stop-all.ts`: returns those sessions, so `all: true` gets one line for each.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/runtime-session.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/tools/spawn.ts`: a session keeps the requested command, because its own command is the shell.
+
+### Why
+
+- The model took "Killed bash_1." as proof that a dev server or build was gone.
+
+### Why an extension could not handle it
+
+- `kill_bash` is this builtin's tool.
+
+### Expected merge conflict zones
+
+- LOW: the last lines of `execute` in `kill-bash.ts` and the return value of `stopAllTerminalWork`.
+
 ## 2026-12-19 - Restore each watch with its saved mute (senpi#9010)
 
 ### What changed

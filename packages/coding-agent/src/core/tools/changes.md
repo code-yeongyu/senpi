@@ -1,5 +1,23 @@
 # core/tools changes
 
+## 2026-12-22 - `resolveFilesystemPath` is re-exported (senpi#9424, PR #9428)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/filesystem-policy.ts`: also re-exports `resolveFilesystemPath`, one resolution without a deadline of its own.
+
+### Why
+
+- The moved-path guard has to know when the thread behind a lookup is free again.
+
+### Why an extension could not handle it
+
+- The guard imports the resolver through this path, as its tests replace it there.
+
+### Expected merge conflict zones
+
+- LOW: one export line.
+
 ## 2026-12-18 - Native grep ABI mismatch falls back to rg in auto mode (senpi#3532)
 
 ### What changed

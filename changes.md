@@ -1,5 +1,27 @@
 # changes — senpi-monorepo root
 
+## 2026-12-22 - A Windows stop reports when it could not account for a session's programs (senpi#9454)
+
+### What changed
+
+- `packages/pty/runtime/windows-process-tree.mjs`, `packages/pty/runtime/windows-process-tree.d.mts`: with a recorded root identity, `windowsTreeKillArgs()` and its async twin return `undefined` for a listing that failed or named a protected process. `[]` now means only that there is no descendant.
+- `packages/pty/src/process-tree.ts`: `terminateWindowsTree()` resolves whether the listing was read and every proven descendant was handed to a started `taskkill`. It used to return a note at once.
+- `packages/pty/src/pipe-fallback.ts`, `packages/pty/src/session-types.ts`, `packages/pty/src/session.ts`, `packages/pty/src/session-exit.ts`: that answer is `programsEnded()` on the backend handle and `programsMayRemain` on the session. Other backends and platforms never set it.
+- `packages/pty/src/registry.ts`, `packages/pty/src/registry-session.ts`, `packages/pty/src/registry-types.ts`: a stop waits for the answer and for the exit inside the same grace (5 s, then 1 s after a forced stop). No limit changed.
+- `specs/tla/windows-stop-report.tla.ts`, `specs/tla/manifest.json`, `specs/tla/MUTATIONS.md`: the model of that stop, checked for deadlock too.
+
+### Why
+
+- An unreadable identity, a failed listing and a `taskkill` that did not start all looked like success, so `kill_bash` answered a bare "Killed" while the programs kept running.
+
+### Why an extension could not handle it
+
+- The process lookup and its outcome are internal to the PTY package.
+
+### Expected merge conflict zones
+
+- LOW: `packages/pty` is fork-owned; `specs/tla/manifest.json` where another model is added at the same place.
+
 ## 2026-12-22 - Windows tree kill finds its system programs and lists processes within its time limits (senpi#9439, PR #9443)
 
 ### What changed
