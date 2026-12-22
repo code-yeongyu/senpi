@@ -65,8 +65,8 @@ wc -l < data`,
 	{ ...windows("W01", `echo "\${BASH_VERSINFO[0]}.\${BASH_VERSINFO[1]}"`, "5.3\n"), legs: both },
 	windows(
 		"W02",
-		"type cat ls grep sed awk find xargs env sort head tail wc tr cut jq rg fd tar perl rsync sleep mkdir rm mv cp touch date uname basename dirname tee diff >/dev/null",
-		"",
+		"type cat ls grep sed awk find xargs env sort head tail wc tr cut jq rg fd tar perl rsync sleep mkdir rm mv cp touch date uname basename dirname tee diff >/dev/null && perl -e 'print 6*7' && echo && printf x > f.txt && tar -cf a.tar f.txt && tar -tf a.tar && printf '{\"a\":\"b\"}' | jq -r .a",
+		"42\nf.txt\nb\n",
 	),
 	windows(
 		"W03",
@@ -76,6 +76,8 @@ touch x.txt; find . -maxdepth 1 -name x.txt
 printf '1\\n2\\n3\\n' > three-lines.txt; find /c /v "" < three-lines.txt`,
 		"a\n./x.txt\n3\n",
 	),
+	// The batch file hands %* to a program that prints its arguments. `echo %~2` shows cmd's own quoting instead: a""b
+	// from the engine (crates/shell/src/sys/cmdline.rs append_bat_arg), a\"b from Git Bash (MSYS2 linebuf::fromargv).
 	windows("W04", `cmd.exe /c echo hi && ./args.cmd 'two words' 'a"b'`, 'hi\ntwo words\na"b\n', true),
 	// Todo 10 freezes the Windows path spellings from the first artifact run.
 	windows(
@@ -90,16 +92,20 @@ printf '1\\n2\\n3\\n' > three-lines.txt; find /c /v "" < three-lines.txt`,
 	windows("W10", "ping -n 300 127.0.0.1", ""),
 	windows("W11", `${exchange}; read again`, "ready\ngot:x\n"),
 	windows("W12", "echo $$", ""),
+	// `timeout /?` is the Windows program's own text, straight and from a batch file: its usage or its refusal of a piped
+	// stdin. Todo 10 freezes which one from the first artifact run.
 	windows(
 		"W13",
 		`timeout 1 ping -n 30 127.0.0.1 >/dev/null; echo $?
 timeout 5 cmd /c echo x; echo $?
 timeout 5 sleep 0; echo $?
 timeout 5 no-such-program; echo $?
-timeout /t 1 /nobreak >/dev/null; echo $?
+windows=$(timeout '/?' 2>&1); batch=$(cmd.exe /c help.cmd 2>&1)
+case "$windows" in *'TIMEOUT [/T]'*|*'Input redirection is not supported'*) echo windows-text;; *) echo "other text: $windows";; esac
+[ "$windows" = "$batch" ] && echo same-text || echo "batch text: $batch"
 nohup echo x; echo $?
 setsid echo x; echo $?`,
-		"124\nx\n0\n0\n127\n0\n127\n127\n",
+		"124\nx\n0\n0\n127\nwindows-text\nsame-text\n127\n127\n",
 	),
 	windows(
 		"W14",
@@ -107,14 +113,17 @@ setsid echo x; echo $?`,
 rg -n --glob '*.txt' needle .; rg -l needle .; fd -t f -e txt | sort`,
 		"./hit.txt:1:needle\n./hit.txt\nhit.txt\nmiss.txt\n",
 	),
+	// A script found only on PATH gets the resolved path as $0, where bash keeps the bare name, so there is no oracle.
 	windows(
 		"W15",
-		`set -e; bash s.sh; bash "$ABS_SCRIPT"; bash via-path.sh; ./x.sh; mv crlf.sh x.sh; ./x.sh`,
-		"script\nscript\npath\nlf\ncrlf\n",
+		`set -e; bash s.sh; bash "$ABS_SCRIPT"; bash via-path.sh a b; bash +x via-path.sh a
+bash no-such-script.sh 2>/dev/null || echo $?; ./x.sh; mv crlf.sh x.sh; ./x.sh`,
+		"script\nscript\n<cwd>/bin/via-path.sh:a b\n<cwd>/bin/via-path.sh:a\n127\nlf\ncrlf\n",
 	),
 	windows(
 		"W16",
 		`set -eo pipefail; bash -c "echo a"; sh -c "echo b"; env bash -c "echo c"; echo d | xargs sh -c "echo e"; sh -c "set -o | grep posix" | awk '{print $1,$2}'`,
 		"a\nb\nc\ne\nposix on\n",
 	),
+	windows("W17", "cmd.exe /c wait.cmd", "rc=0\n"),
 ];

@@ -6,16 +6,20 @@ import { evaluateExpression, RUNNER_CONTEXTS, runnerFor } from "./workflow-text.
 
 const workflow = (file) => parse(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8"));
 
-// The finalizer reads the result of "release" as the npm outcome. No other job may mint an OIDC token.
+// The finalizer reads the result of "release" as the npm outcome. "shell-release" publishes only the bundled Windows
+// shell packages, in a dispatch that starts no release job (senpi#9103). No other job may mint an OIDC token.
+const PUBLISHERS = ["release", "shell-release"];
 function checkPublishBoundary({ permissions, jobs }) {
 	assert.equal(permissions?.["id-token"], undefined, "workflow-wide OIDC");
 	assert.notEqual(permissions, "write-all");
 	const writers = Object.entries(jobs)
 		.filter(([, job]) => job.permissions === "write-all" || job.permissions?.["id-token"] === "write")
 		.map(([name]) => name);
-	assert.deepEqual(writers, ["release"], "only release may mint an OIDC token");
-	assert.equal(jobs.release["runs-on"], "ubuntu-latest", "npm requires GitHub-hosted runners");
-	assert.deepEqual(jobs.release.permissions, { actions: "read", contents: "read", "id-token": "write" });
+	assert.deepEqual(writers, PUBLISHERS, "only the publishers may mint an OIDC token");
+	for (const name of PUBLISHERS) {
+		assert.equal(jobs[name]["runs-on"], "ubuntu-latest", "npm requires GitHub-hosted runners");
+		assert.deepEqual(jobs[name].permissions, { actions: "read", contents: "read", "id-token": "write" });
+	}
 	assert.equal(jobs.stamp["runs-on"], "instabox-large", "stamp requires a dedicated runner");
 	assert.deepEqual(jobs.stamp.permissions, { actions: "read", checks: "read", contents: "read" });
 }
@@ -36,7 +40,7 @@ describe("release runner and event guard", () => {
 		const runsIn = (pattern) => Object.entries(release.jobs)
 			.filter(([, job]) => job.steps?.some((step) => pattern.test(step.run ?? "")))
 			.map(([name]) => name);
-		assert.deepEqual(runsIn(/^(?!.*--dry-run).*(scripts\/publish-tarballs\.mjs|npm publish)/m), ["release"]);
+		assert.deepEqual(runsIn(/^(?!.*--dry-run).*(scripts\/publish-tarballs\.mjs|npm publish)/m), PUBLISHERS);
 		assert.deepEqual(runsIn(/scripts\/publish\.mjs --pack-dir=/), ["pack", "stamp"]);
 		const proof = release.jobs.stamp.steps.find(({ name }) => name === "Pack and verify the npm tarballs (dry run)");
 		assert.equal(proof.if, "inputs.publish-only != true && inputs.dry_run == true");
@@ -62,18 +66,20 @@ describe("release runner and event guard", () => {
 	});
 
 	it("rejects a runner swap or an OIDC permission change on either job", () => {
-		const moved = structuredClone(release);
-		moved.jobs.release["runs-on"] = "instabox-large";
-		assert.throws(() => checkPublishBoundary(moved), /npm requires GitHub-hosted runners/);
+		for (const name of PUBLISHERS) {
+			const moved = structuredClone(release);
+			moved.jobs[name]["runs-on"] = "instabox-large";
+			assert.throws(() => checkPublishBoundary(moved), /npm requires GitHub-hosted runners/);
+			const missing = structuredClone(release);
+			delete missing.jobs[name].permissions["id-token"];
+			assert.throws(() => checkPublishBoundary(missing), /only the publishers may mint/);
+		}
 		const hostedStamp = structuredClone(release);
 		hostedStamp.jobs.stamp["runs-on"] = "ubuntu-latest";
 		assert.throws(() => checkPublishBoundary(hostedStamp), /stamp requires a dedicated runner/);
-		const missing = structuredClone(release);
-		delete missing.jobs.release.permissions["id-token"];
-		assert.throws(() => checkPublishBoundary(missing), /only release may mint/);
 		const elevated = structuredClone(release);
 		elevated.jobs.stamp.permissions["id-token"] = "write";
-		assert.throws(() => checkPublishBoundary(elevated), /only release may mint/);
+		assert.throws(() => checkPublishBoundary(elevated), /only the publishers may mint/);
 	});
 
 	it("keeps every other release job on dedicated runners, and only the token checks and the push on GitHub", () => {
@@ -84,6 +90,8 @@ describe("release runner and event guard", () => {
 			stamp: "instabox-large",
 			"push-release": "ubuntu-latest",
 			"push-credential": "ubuntu-latest",
+			"shell-release": "ubuntu-latest",
+			"shell-verify": "instabox-small",
 			preflight: "instabox-small",
 			"forced-rest": "instabox-large",
 			"forced-shard": "instabox-large",

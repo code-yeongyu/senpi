@@ -40,7 +40,8 @@ function terminate(pid: number) {
 }
 async function terminal(command: string, cwd: string, env: NodeJS.ProcessEnv, c: ConformanceCase) {
 	const pipe = c.id === "W11",
-		interrupt = c.id === "W10";
+		interrupt = c.id === "W10",
+		batch = c.id === "W17";
 	const session = new TerminalSession(
 		{ command, args: ["-c", c.script], cwd, env, timeoutMs: deadline },
 		{ env: { ...env, SENPI_PTY_FORCE_PIPE: pipe ? "1" : "0" } },
@@ -59,7 +60,7 @@ async function terminal(command: string, cwd: string, env: NodeJS.ProcessEnv, c:
 				before = tree(session.pid);
 				assert(before.some((row) => /^ping\.exe$/i.test(row.name)));
 				assert(session.write("\x03").ok);
-			} else if (!interrupt && !sent && text.includes("ready")) {
+			} else if (!interrupt && !batch && !sent && text.includes("ready")) {
 				sent = true;
 				if (!pipe) assert(session.resize(100, 30).ok);
 				assert(session.write(pipe ? "x\r\n" : "x\r").ok);
@@ -79,8 +80,11 @@ async function terminal(command: string, cwd: string, env: NodeJS.ProcessEnv, c:
 	try {
 		assert.equal(session.backend, pipe ? "pipe-fallback" : "native");
 		const exit = await Promise.race([session.waitExit(), failure.promise]);
-		assert(!exit.error && !exit.timedOut && sent, text);
-		if (interrupt) {
+		assert(!exit.error && !exit.timedOut && (sent || batch), text);
+		if (batch) {
+			assert.equal(exit.exitCode, 0);
+			assert.equal(/rc=(\d+)/.exec(text)?.[1], "0", text);
+		} else if (interrupt) {
 			assert(exit.exitCode !== null && exit.exitCode !== 0);
 		} else {
 			assert(text.indexOf("got:x") > text.indexOf("ready"), text);
@@ -166,7 +170,10 @@ export async function runCase(command: string, c: ConformanceCase): Promise<Case
 			env.BASH_ENV = join(cwd, "env.sh").replaceAll("\\", "/");
 			await writeFile(env.BASH_ENV, "from_env(){ echo sourced; }\n");
 		}
-		if (c.id === "W04") await writeFile(join(cwd, "args.cmd"), "@echo off\r\necho %~1\r\necho %~2\r\n");
+		if (c.id === "W04") {
+			await writeFile(join(cwd, "args.cmd"), `@"${process.execPath}" "%~dp0args.cjs" %*\r\n`);
+			await writeFile(join(cwd, "args.cjs"), "for (const arg of process.argv.slice(2)) console.log(arg);\n");
+		}
 		if (c.id === "W05" || c.id === "W07") {
 			env.HOME = "C:/Windows";
 		}
@@ -183,16 +190,19 @@ export async function runCase(command: string, c: ConformanceCase): Promise<Case
 			env.USERPROFILE = "C:/Windows";
 			env.TEMP = cwd;
 		}
+		if (c.id === "W13") await writeFile(join(cwd, "help.cmd"), "@timeout /?\r\n");
+		if (c.id === "W17")
+			await writeFile(join(cwd, "wait.cmd"), "@echo off\r\ntimeout 1 >nul\r\necho rc=%errorlevel%\r\n");
 		if (c.id === "W15") {
 			await mkdir(join(cwd, "bin"));
 			await writeFile(join(cwd, "s.sh"), "echo script\n");
-			await writeFile(join(cwd, "bin", "via-path.sh"), "echo path\n");
+			await writeFile(join(cwd, "bin", "via-path.sh"), 'echo "$0:$*"\n');
 			await writeFile(join(cwd, "x.sh"), "#!/bin/bash\necho lf\n");
 			await writeFile(join(cwd, "crlf.sh"), "#!/bin/bash\r\necho crlf\n");
 			env.ABS_SCRIPT = join(cwd, "s.sh").replaceAll("\\", "/");
 			env.PATH = `${join(cwd, "bin")};${env.PATH ?? env.Path}`;
 		}
-		if (["W09", "W10", "W11"].includes(c.id)) return await terminal(command, cwd, env, c);
+		if (["W09", "W10", "W11", "W17"].includes(c.id)) return await terminal(command, cwd, env, c);
 		const result = await execute(command, cwd, env, c);
 		if (c.id === "W07") {
 			const lines = result.stdout.toString().trimEnd().split(/\r?\n/);
@@ -201,6 +211,8 @@ export async function runCase(command: string, c: ConformanceCase): Promise<Case
 			assert.equal(dirname(resolve(file)), cwd);
 			result.stdout = Buffer.from(`${lines.join("\n")}\n`);
 		}
+		if (c.id === "W15")
+			result.stdout = Buffer.from(result.stdout.toString().replaceAll(cwd.replaceAll("\\", "/"), "<cwd>"));
 		return result;
 	} finally {
 		await rm(cwd, { recursive: true, force: true });

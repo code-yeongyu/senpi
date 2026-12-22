@@ -99,7 +99,13 @@ const faults = {
 		["rejected = true", "rejected = true; pendingResponse = true", "responseOwnedBySchedule", "rejectAdmission"],
 	],
 	"shell-resolve": [['return bundled === "ok" ? "bundled" : "error"', 'return "bundled"', "onlyVerifiedArtifactRuns", "resolve"]],
-	"shell-pin-chain": [["built[arch] = pinned", "built[arch] = tagAt", "publishedMatchesPin", "publish"]],
+	"shell-pin-chain": [
+		["built[arch] = pinned", "built[arch] = tagAt", "publishedMatchesPin", "publish"],
+		['  if (green[from] === "none") return\n', "", "npmBytesWereTested", "npmPublish"],
+		['  if (npm.x64 !== "none" || npm.arm64 !== "none") return\n', "", "publishedOnce", "npmPublish"],
+		['  if (scan.x64 !== "available" || scan.arm64 !== "available") return\n', "", "promotionNeedsBothAvailable", "mergePin"],
+		["  if (commit !== conformedOn) return\n", "", "promotionRecordsTestedCommit", "mergePin"],
+	],
 	"tui-lifecycle": [["raw = savedRaw", "raw = false", "shellRestored", "emergency"]],
 	"tui-frame": [["col = boundary < frameWidth ? boundary + 1 : frameWidth", "col = boundary + 1", "cupInBounds", "positionCursor"]],
 	"tui-history": [["if (transcript) nativeReplays++", "nativeReplays++", "historyOnce", "exit"]],
@@ -292,6 +298,20 @@ faults["startup-prepare-lifecycle"] = [
 	['if (runtime === "bun" && coldCacheDirty)', 'if (runtime === "bun" && entryKind === "mode" && coldCacheDirty)', "bunNeverFlushesAfterOutput", "startMode"],
 	['extIdentityStable = !extFresh || extSourceKind === "finalized-snapshot";', 'extIdentityStable = !extFresh || extSourceKind !== "user";', "userAndStagingFreshNeverStable", "startMode"],
 	['extIdentityStable = !extFresh || extSourceKind === "finalized-snapshot";', 'extIdentityStable = !extFresh;', "finalizedSnapshotAlwaysStable", "startMode"],
+];
+
+faults["shell-prebuild-gate"] = [
+	['build[arch] = scan[arch] === "clean" && facts[arch] === "known" ?', 'build[arch] = scan[arch] !== "detected" ?', "uploadNeedsCleanScan", "finishBuild"],
+	["  update[arch] = outcome\n", '  update[arch] = outcome\n  if (outcome === "failed") build[arch] = "failed"\n', "scanAlwaysRuns", "updateSignatures"],
+	['bash !== "other" && installed', 'bash === "none" && installed', "wslLauncherIsNotGit", "checkMachine"],
+	['bash !== "other" && installed', "installed", "gitFreeLegHasNoGit", "runGitFree"],
+	['gitFree.arm64 !== "full") return', 'gitFree.arm64 === "pending") return', "acceptedIsScannedAndConformed", "accept"],
+];
+
+faults["shell-timeout"] = [
+	['  if (step !== "assigned") return', '  if (step !== "spawned") return\n  shellInJob = false', "noDescendantOutlivesDeadline", "deadlinePasses"],
+	['    shell = "dead"\n    result = "internalFailure"', '    result = "internalFailure"', "failedStartRanNothing", "assign"],
+	['  if (step !== "waiting" || shell !== "exited") return', '  if (step !== "waiting") return', "statusNeedsAnExit", "reportStatus"],
 ];
 
 faults["shell-resolve"].push(
