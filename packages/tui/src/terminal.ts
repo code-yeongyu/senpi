@@ -6,6 +6,7 @@ import { isNativeModifierPressed } from "./native-modifiers.ts";
 import { getNativePlatformHelper } from "./native-platform.ts";
 import { observeProcessStderrWrites } from "./stderr-observer.ts";
 import { StdinBuffer } from "./stdin-buffer.ts";
+import { WriteBackpressureTracker } from "./terminal-backpressure.ts";
 import { queryTmuxCursorPosition } from "./tmux-cursor-query.ts";
 import type { TmuxExecFile } from "./tmux-image-probe.ts";
 import { readTmuxReflow, type TmuxReflow } from "./tmux-reflow.ts";
@@ -264,6 +265,12 @@ export interface Terminal {
 	// Write output to terminal
 	write(data: string): void;
 
+	/** True when the underlying stdout stream returned false and has not yet emitted drain. */
+	isWriteBackpressured?(): boolean;
+
+	/** Subscribe once to the next stdout drain event; returns an unsubscribe function. */
+	onWriteDrain?(listener: () => void): () => void;
+
 	// Get terminal dimensions
 	get columns(): number;
 	get rows(): number;
@@ -357,7 +364,8 @@ export class ProcessTerminal implements Terminal {
 	private readonly tmuxExecFile?: TmuxExecFile;
 	private onExternalStdoutWrite?: (text: string) => void;
 	private originalStdoutWrite?: typeof process.stdout.write;
-	private rawStdoutWrite?: (data: string) => void;
+	private rawStdoutWrite?: (data: string) => boolean;
+	private readonly backpressure = new WriteBackpressureTracker(process.stdout);
 	private readonly observeExternalStderrWrites: (listener: () => void) => () => void;
 	private stopExternalStderrObservation?: () => void;
 	private readonly externalWriteObservers = new Set<() => void>();
@@ -485,11 +493,18 @@ export class ProcessTerminal implements Terminal {
 	}
 
 	private rawWrite(data: string): void {
-		if (this.rawStdoutWrite) {
-			this.rawStdoutWrite(data);
-			return;
+		const accepted = this.rawStdoutWrite ? this.rawStdoutWrite(data) : process.stdout.write(data);
+		if (accepted === false) {
+			this.backpressure.recordWriteResult(false);
 		}
-		process.stdout.write(data);
+	}
+
+	isWriteBackpressured(): boolean {
+		return this.backpressure.isBackpressured();
+	}
+
+	onWriteDrain(listener: () => void): () => void {
+		return this.backpressure.onDrain(listener);
 	}
 
 	private installExternalStdoutGuard(): void {
@@ -924,6 +939,7 @@ export class ProcessTerminal implements Terminal {
 		}
 
 		this.removeExternalStdoutGuard();
+		this.backpressure.dispose();
 
 		this.scheduleStdinErrorHandlerCleanup();
 	}

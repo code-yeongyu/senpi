@@ -1193,6 +1193,7 @@ export abstract class TuiBase extends Container {
 	public onDebug?: () => void;
 	private renderRequested = false;
 	private renderTimer: NodeJS.Timeout | undefined;
+	private cancelWriteDrainWait?: () => void;
 	private lastRenderAt = 0;
 	/** Minimum interval between scheduled renders. Default preserves the historic ~60fps cap. */
 	#minRenderIntervalMs = 16;
@@ -1993,6 +1994,8 @@ export abstract class TuiBase extends Container {
 		this.renderRequested = false;
 		this.inputRenderPending = false;
 		this.cancelRenderTimer();
+		this.cancelWriteDrainWait?.();
+		this.cancelWriteDrainWait = undefined;
 		if (this.pendingKittyGraphicsProbe) {
 			clearTimeout(this.pendingKittyGraphicsProbe.timer);
 			this.pendingKittyGraphicsProbe = undefined;
@@ -2243,8 +2246,28 @@ export abstract class TuiBase extends Container {
 		this.renderTimer = undefined;
 	}
 
+	private deferRenderUntilWriteDrain(): boolean {
+		if (!this.terminal.isWriteBackpressured?.()) return false;
+		if (!this.cancelWriteDrainWait) {
+			this.cancelWriteDrainWait = this.terminal.onWriteDrain?.(() => {
+				this.cancelWriteDrainWait = undefined;
+				if (this.stopped || !this.renderRequested) return;
+				this.renderRequested = false;
+				this.inputRenderPending = false;
+				this.cancelRenderTimer();
+				this.lastRenderAt = performance.now();
+				this.#render();
+				if (this.renderRequested) this.scheduleRender();
+			});
+		}
+		return true;
+	}
+
 	private scheduleRender(): void {
 		if (this.stopped || this.renderTimer || !this.renderRequested) {
+			return;
+		}
+		if (this.deferRenderUntilWriteDrain()) {
 			return;
 		}
 		const elapsed = performance.now() - this.lastRenderAt;
@@ -2252,6 +2275,9 @@ export abstract class TuiBase extends Container {
 		this.renderTimer = setTimeout(() => {
 			this.renderTimer = undefined;
 			if (this.stopped || !this.renderRequested) {
+				return;
+			}
+			if (this.deferRenderUntilWriteDrain()) {
 				return;
 			}
 			this.renderRequested = false;
@@ -2267,6 +2293,9 @@ export abstract class TuiBase extends Container {
 		if (!this.inputRenderPending) return;
 		this.inputRenderPending = false;
 		if (this.stopped || !this.renderRequested) {
+			return;
+		}
+		if (this.deferRenderUntilWriteDrain()) {
 			return;
 		}
 		if (this.renderTimer) {
