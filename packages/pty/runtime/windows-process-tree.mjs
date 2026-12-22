@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // Shared by the shipped pipe fallback and Node-only QA scripts (#2999, #4053).
 // A recorded parent PID can refer to an older process, not the PID's current holder.
+// A stop asks cscript.exe first and PowerShell only when that fails: the script host can be switched off, but the first
+// PowerShell start on a machine took 3 to over 8 s, longer than a stop can wait, and cscript.exe under 0.5 s (senpi#9474).
 // [wmisearcher], not Get-CimInstance: loading that cmdlet's module can take longer than the time limits below (#9439).
 // The identity query and the listing share one conversion, because their creation times are compared for equality.
 // CreationDate is local time plus its UTC offset in minutes (20261222154947.406851+000). ManagementDateTimeConverter
@@ -14,9 +17,8 @@ const CREATED =
 const PROCESS_ROWS = `([wmisearcher]'SELECT ProcessId, ParentProcessId, CreationDate, Name FROM Win32_Process').Get() |
 Where-Object { $_['ProcessId'] -ne $PID } | ForEach-Object { ${CREATED}
 '{0} {1} {2} {3}' -f $_['ProcessId'], $_['ParentProcessId'], $c, $_['Name'] }`;
-// The first PowerShell start on a machine took up to 7.1 s on Windows arm64, and a listing on a busy one over 1 s; the
-// queries themselves need 0.1 s (senpi#9474). The identity is read from the session's start on, so its limit may be
-// longer than a stop waits.
+const SCRIPT_HOST_LIMIT_MS = 3_000;
+// The identity is read from the session's start on, so its limit may be longer than a stop waits.
 const IDENTITY_LIMIT_MS = 15_000;
 const IDENTIFIED_LISTING_LIMIT_MS = 3_000;
 /**
@@ -51,14 +53,51 @@ export function windowsSystemTool(name) {
 	return existsSync(file) ? file : name;
 }
 
-/** Why a PowerShell lookup gave no answer: its time limit, its exit code or the error that kept it from starting. */
-function lookupFailure({ error, status, stderr }, limitMs) {
-	if (error?.killed || error?.code === "ETIMEDOUT") return `powershell.exe was stopped at its ${limitMs} ms limit`;
+/** Why a lookup gave no answer: its time limit, its exit code or the error that kept it from starting. */
+function lookupFailure(program, { error, status, stderr }, limitMs) {
+	if (error?.killed || error?.code === "ETIMEDOUT") return `${program} was stopped at its ${limitMs} ms limit`;
 	const exitCode = typeof error?.code === "number" ? error.code : error ? undefined : status;
 	// execFile's own message for an exit code repeats the whole query.
 	if (exitCode === undefined) return error.message;
 	const detail = String(stderr ?? "").trim().split(/\r?\n/u)[0].slice(0, 200);
-	return `powershell.exe exited with code ${exitCode}${detail && `: ${detail}`}`;
+	return `${program} exited with code ${exitCode}${detail && `: ${detail}`}`;
+}
+
+/** Beside this module, or beside a compiled executable, whose modules are not files. */
+function processListScript() {
+	const name = "windows-process-list.jscript";
+	const beside = join(dirname(fileURLToPath(import.meta.url)), name);
+	return existsSync(beside) ? beside : join(dirname(process.execPath), "native", name);
+}
+
+function outputOf(run, program, args, limitMs) {
+	return new Promise((resolve, reject) => {
+		run(
+			windowsSystemTool(program),
+			args,
+			{ encoding: "utf8", windowsHide: true, timeout: limitMs, maxBuffer: 16 * 1024 * 1024 },
+			(error, stdout, stderr) =>
+				error ? reject(new Error(lookupFailure(program, { error, stderr }, limitMs))) : resolve(String(stdout)),
+		);
+	});
+}
+
+/** The answer of windows-process-list.jscript, or of the equal PowerShell `query` when the script host gives none. */
+async function askWindows(run, condition, query, limitMs) {
+	let refusal;
+	try {
+		const args = ["//NoLogo", "//E:JScript", processListScript(), ...condition];
+		const answer = await outputOf(run, "cscript.exe", args, SCRIPT_HOST_LIMIT_MS);
+		if (/^\d/u.test(answer)) return answer;
+		refusal = "cscript.exe gave no process data";
+	} catch (error) {
+		refusal = error.message;
+	}
+	try {
+		return await outputOf(run, "powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", query], limitMs);
+	} catch (error) {
+		throw new Error(`${refusal}; ${error.message}`);
+	}
 }
 
 /**
@@ -67,16 +106,7 @@ function lookupFailure({ error, status, stderr }, limitMs) {
  */
 export async function windowsProcessCreatedAtAsync(pid, run = execFile) {
 	const query = `([wmisearcher]'SELECT CreationDate FROM Win32_Process WHERE ProcessId=${pid}').Get() | ForEach-Object { ${CREATED}; $c }`;
-	const stdout = await new Promise((resolve, reject) => {
-		run(
-			windowsSystemTool("powershell.exe"),
-			["-NoProfile", "-NonInteractive", "-Command", query],
-			{ encoding: "utf8", windowsHide: true, timeout: IDENTITY_LIMIT_MS },
-			(error, out, stderr) =>
-				error ? reject(new Error(lookupFailure({ error, stderr }, IDENTITY_LIMIT_MS))) : resolve(String(out)),
-		);
-	});
-	const text = stdout.trim();
+	const text = (await askWindows(run, [`ProcessId=${pid}`], query, IDENTITY_LIMIT_MS)).trim();
 	if (!/^\d+$/u.test(text) || BigInt(text) === 0n) throw new Error(`Windows reported no start time for process ${pid}`);
 	return BigInt(text);
 }
@@ -84,7 +114,10 @@ export async function windowsProcessCreatedAtAsync(pid, run = execFile) {
 /** Signal handlers must not block the event loop while CIM enumerates processes. */
 export async function windowsTreeKillArgsAsync(rootPid, run = execFile, selfPid = process.pid, rootCreatedAt) {
 	if (!Number.isSafeInteger(rootPid) || rootPid <= 0 || rootPid === selfPid) return [];
-	const limitMs = rootCreatedAt === undefined ? LISTING_LIMIT_MS : IDENTIFIED_LISTING_LIMIT_MS;
+	if (rootCreatedAt !== undefined) {
+		const stdout = await askWindows(run, [], PROCESS_ROWS, IDENTIFIED_LISTING_LIMIT_MS);
+		return windowsTreeKillArgs(rootPid, () => ({ status: 0, stdout }), selfPid, rootCreatedAt);
+	}
 	let result;
 	try {
 		result = await new Promise((resolve) => {
@@ -94,16 +127,16 @@ export async function windowsTreeKillArgsAsync(rootPid, run = execFile, selfPid 
 				{
 					encoding: "utf8",
 					windowsHide: true,
-					timeout: limitMs,
+					timeout: LISTING_LIMIT_MS,
 					maxBuffer: 16 * 1024 * 1024,
 				},
-				(error, stdout, stderr) => resolve({ error, status: error ? 1 : 0, stdout, stderr }),
+				(error, stdout) => resolve({ error, status: error ? 1 : 0, stdout }),
 			);
 		});
 	} catch (error) {
 		result = { error, status: 1 };
 	}
-	return windowsTreeKillArgs(rootPid, () => result, selfPid, rootCreatedAt, limitMs);
+	return windowsTreeKillArgs(rootPid, () => result, selfPid);
 }
 
 function parseRows(stdout) {
@@ -125,23 +158,17 @@ function parseRows(stdout) {
  * root exits, and a stranger that later took the root's PID, with everything created after it, is skipped. No
  * descendant is `[]`; a listing that failed or named a protected process throws the reason: programs may still run.
  */
-export function windowsTreeKillArgs(
-	rootPid,
-	run = spawnSync,
-	selfPid = process.pid,
-	rootCreatedAt,
-	limitMs = SYNC_LISTING_LIMIT_MS,
-) {
+export function windowsTreeKillArgs(rootPid, run = spawnSync, selfPid = process.pid, rootCreatedAt) {
 	const identified = typeof rootCreatedAt === "bigint";
 	if (!Number.isSafeInteger(rootPid) || rootPid <= 0 || rootPid === selfPid) return [];
 	const result = run(windowsSystemTool("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", PROCESS_ROWS], {
 		encoding: "utf8",
 		windowsHide: true,
-		timeout: limitMs,
+		timeout: SYNC_LISTING_LIMIT_MS,
 		maxBuffer: 16 * 1024 * 1024,
 	});
 	if (result.error || result.status !== 0 || typeof result.stdout !== "string") {
-		if (identified) throw new Error(lookupFailure(result, limitMs));
+		if (identified) throw new Error(lookupFailure("powershell.exe", result, SYNC_LISTING_LIMIT_MS));
 		return ["/F", "/PID", String(rootPid)];
 	}
 	const rows = parseRows(result.stdout);

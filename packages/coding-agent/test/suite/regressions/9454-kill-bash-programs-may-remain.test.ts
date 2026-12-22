@@ -54,6 +54,8 @@ class FakeShell extends EventEmitter {
 class FakeWindowsHost {
 	readonly shells: FakeShell[] = [];
 	readonly outcomes: Record<Step, Outcome> = { identity: "works", listing: "works", taskkill: "works" };
+	/** Switched off by policy: cscript.exe exits at once and PowerShell is asked instead. */
+	scriptHostOff = false;
 	/** How long PowerShell takes to answer; past its limit execFile stops it. */
 	readonly delaysMs: Partial<Record<Step, number>> = {};
 	readonly unidentifiedPids = new Set<number>();
@@ -78,16 +80,21 @@ class FakeWindowsHost {
 	}
 
 	readonly execFile = (
-		_file: string,
+		file: string,
 		args: readonly string[],
 		options: { readonly timeout?: number },
 		done: (error: Error | null, stdout: string, stderr: string) => void,
 	): void => {
 		const identified = /ProcessId=(\d+)/.exec(args.at(-1) ?? "")?.[1];
 		const step = identified === undefined ? "listing" : "identity";
-		const delayMs = this.delaysMs[step];
+		const scriptHost = file.endsWith("cscript.exe");
+		const delayMs = scriptHost ? undefined : this.delaysMs[step];
 		const limitMs = options.timeout ?? Number.POSITIVE_INFINITY;
 		const outcome = delayMs !== undefined && delayMs > limitMs ? "cut off" : this.outcomes[step];
+		if (scriptHost && this.scriptHostOff) {
+			queueMicrotask(() => done(Object.assign(new Error("Command failed"), { code: 1 }), "", "Switched off"));
+			return;
+		}
 		const rows = this.shells.map(({ pid }) => `${pid + 1000} ${pid} 210 ${this.programName}`).join("\r\n");
 		const failed = outcome === "fails" || this.unidentifiedPids.has(Number(identified));
 		const reply = () => {
@@ -187,22 +194,22 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		[
 			"the shell's identity could not be read",
 			() => void (host.outcomes.identity = "fails"),
-			"reading the shell's start time failed: query failed",
+			"reading the shell's start time failed: query failed; query failed",
 		],
 		[
 			"reading the shell's identity reached its limit",
 			() => void (host.outcomes.identity = "cut off"),
-			"reading the shell's start time failed: powershell.exe was stopped at its 15000 ms limit",
+			"reading the shell's start time failed: cscript.exe was stopped at its 3000 ms limit; powershell.exe was stopped at its 15000 ms limit",
 		],
 		[
 			"the process listing reached its limit",
 			() => void (host.outcomes.listing = "cut off"),
-			"listing the running programs failed: powershell.exe was stopped at its 3000 ms limit",
+			"listing the running programs failed: cscript.exe was stopped at its 3000 ms limit; powershell.exe was stopped at its 3000 ms limit",
 		],
 		[
 			"the process listing exited with an error",
 			() => void (host.outcomes.listing = "exits 1"),
-			"listing the running programs failed: powershell.exe exited with code 1: Denied",
+			"listing the running programs failed: cscript.exe exited with code 1: Denied; powershell.exe exited with code 1: Denied",
 		],
 		[
 			"taskkill did not start",
@@ -251,25 +258,39 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		expect(await killed).toBe(`Killed ${id}.`);
 	});
 
-	// senpi#9474: the first PowerShell start on a Windows arm64 machine took up to 7.1 s, and a listing on a busy one over
-	// 1 s. Both were cut off, and the program kept running.
+	// senpi#9474: the first PowerShell start on a Windows machine took over 8 s, longer than a stop can wait, and the
+	// program kept running.
+	it("ends the programs without waiting for PowerShell", async () => {
+		host.delaysMs.identity = 60_000;
+		host.delaysMs.listing = 60_000;
+		const id = await openSession("npm run dev");
+
+		expect(await kill({ bash_id: id })).toBe(`Killed ${id}.`);
+
+		expect(host.endedPids).toEqual([String(host.shell().pid + 1000)]);
+	});
+
 	it.each([
 		["right after the start", 0, 6_500],
 		["while a still slower start is being read", 5_000, 10_000],
-	])("ends the programs when PowerShell starts slowly and the stop comes %s", async (_case, stopAtMs, identityMs) => {
-		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-		host.delaysMs.identity = identityMs;
-		host.delaysMs.listing = 1_500;
-		const id = await openSession("npm run dev");
-		await vi.advanceTimersByTimeAsync(stopAtMs);
-		const killed = kill({ bash_id: id });
+	])(
+		"ends the programs through a slow PowerShell when the script host is off and the stop comes %s",
+		async (_case, stopAtMs, identityMs) => {
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			host.scriptHostOff = true;
+			host.delaysMs.identity = identityMs;
+			host.delaysMs.listing = 1_500;
+			const id = await openSession("npm run dev");
+			await vi.advanceTimersByTimeAsync(stopAtMs);
+			const killed = kill({ bash_id: id });
 
-		await vi.advanceTimersByTimeAsync(identityMs + 1_500 - stopAtMs);
+			await vi.advanceTimersByTimeAsync(identityMs + 1_500 - stopAtMs);
 
-		expect(await killed).toBe(`Killed ${id}.`);
-		expect(host.endedPids).toEqual([String(host.shell().pid + 1000)]);
-		expect(host.shell().running).toBe(false);
-	});
+			expect(await killed).toBe(`Killed ${id}.`);
+			expect(host.endedPids).toEqual([String(host.shell().pid + 1000)]);
+			expect(host.shell().running).toBe(false);
+		},
+	);
 
 	it("ends the shell and answers within the two graces when no lookup ever answers", async () => {
 		host.outcomes.identity = "held";
@@ -305,7 +326,7 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		expect(summary).toBe("Killed 3 session(s).");
 		expect(doubts).toHaveLength(1);
 		expect(doubts[0]).toContain(failed);
-		const reason = "reading the shell's start time failed: query failed";
+		const reason = "reading the shell's start time failed: query failed; query failed";
 		expectDoubt(doubts[0] ?? "", host.shell(2), "npm run failed", reason);
 	});
 });

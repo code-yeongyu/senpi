@@ -70,16 +70,17 @@ describe("Windows system programs of a tree kill", () => {
 
 	// A session worker's copy of process.env is case-sensitive, and Git Bash exports the name in capitals.
 	it.each(["SystemRoot", "SYSTEMROOT"])("start by full path when %s names the Windows directory", async (variable) => {
+		const cscript = join(root, "System32", "cscript.exe");
 		const powershell = join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 		const taskkill = join(root, "System32", "taskkill.exe");
 		mkdirSync(dirname(powershell), { recursive: true });
-		for (const file of [powershell, taskkill]) writeFileSync(file, "");
+		for (const file of [cscript, powershell, taskkill]) writeFileSync(file, "");
 		vi.stubEnv("SystemRoot", undefined);
 		vi.stubEnv(variable, root);
 
 		expect(await programsOfOneStop()).toEqual([
-			{ step: "identity", file: powershell },
-			{ step: "listing", file: powershell },
+			{ step: "identity", file: cscript },
+			{ step: "listing", file: cscript },
 			{ step: "taskkill", file: taskkill },
 		]);
 		expect(programOfSyncListing()).toBe(powershell);
@@ -93,8 +94,8 @@ describe("Windows system programs of a tree kill", () => {
 		vi.stubEnv("SystemRoot", set ? root : undefined);
 
 		expect(await programsOfOneStop()).toEqual([
-			{ step: "identity", file: "powershell.exe" },
-			{ step: "listing", file: "powershell.exe" },
+			{ step: "identity", file: "cscript.exe" },
+			{ step: "listing", file: "cscript.exe" },
 			{ step: "taskkill", file: "taskkill.exe" },
 		]);
 		expect(programOfSyncListing()).toBe("powershell.exe");
