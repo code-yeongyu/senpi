@@ -4,6 +4,7 @@ import test from "node:test";
 import { parse, stringify } from "yaml";
 
 const source = readFileSync(new URL("../.github/workflows/shell-prebuild.yml", import.meta.url), "utf8");
+const conformanceWorkflowSource = readFileSync(new URL("../.github/workflows/shell-conformance.yml", import.meta.url), "utf8");
 const noticesWorkflowSource = readFileSync(new URL("../.github/workflows/shell-notices.yml", import.meta.url), "utf8");
 
 function verifyBuild(text) {
@@ -110,4 +111,11 @@ test("PR-time shell notices workflow verifies both Windows targets on notice and
 	assert.match(verifyStep.run, /cargo about generate --manifest-path crates\/shell\/Cargo\.toml --target "\$target"/);
 	assert.match(verifyStep.run, /cargo tree --locked -p omp-shell --edges normal,build --target "\$target" --format "\{p\}" --prefix none/);
 	assert.match(verifyStep.run, /shell-notices-check\.mjs --tree "\$tree" --notices "\$notices"/);
+});
+
+test("conformance workflow selects the built host native PTY addon without matching checked-in darwin-arm64", () => {
+	const { jobs } = parse(conformanceWorkflowSource);
+	const installStep = jobs.conformance.steps.find(step => step.name === "Install and require native PTY");
+	assert.ok(installStep);
+	assert.match(installStep.run, /Get-ChildItem crates\/senpi-pty -Filter "senpi_pty\.\$target\*\.node"/);
 });
