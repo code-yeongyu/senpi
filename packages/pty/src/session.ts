@@ -65,7 +65,7 @@ export class TerminalSession {
 	private lastSignal: TerminalSessionSignal | null = null;
 	/** The descendants the last tree kill signalled, kept so an escalation still reaches those that were reparented. */
 	private signalledDescendants: DescendantSnapshot | undefined;
-	private programsUnaccounted = false;
+	private programsUnaccounted: string | undefined;
 	private unsubscribeBackendData: (() => void) | null = null;
 
 	constructor(options: TerminalSessionOptions = {}, dependencies: TerminalSessionDependencies = {}) {
@@ -125,8 +125,13 @@ export class TerminalSession {
 		return this.settledExit;
 	}
 
-	/** After a registry stop: it could not account for every program the command started (see settlePrograms). */
-	get programsMayRemain(): boolean {
+	/** See TerminalSessionHandle.stopLookupMs. */
+	get stopLookupMs(): number | undefined {
+		return this.backendHandle?.stopLookupMs;
+	}
+
+	/** After a registry stop: why it could not account for every program the command started (see settlePrograms). */
+	get programsMayRemain(): string | undefined {
 		return this.programsUnaccounted;
 	}
 
@@ -306,8 +311,7 @@ export class TerminalSession {
 
 	/** Waits up to `graceMs` for what the last kill found out about the programs the command started (senpi#9454). */
 	async settlePrograms(graceMs: number): Promise<void> {
-		const ended = this.backendHandle?.programsEnded?.();
-		if (ended !== undefined) this.programsUnaccounted = (await settledWithin(ended, graceMs)) !== true;
+		this.programsUnaccounted = await this.backendHandle?.programsUnaccounted?.(graceMs);
 	}
 
 	async waitExit(): Promise<TerminalSessionExit> {
