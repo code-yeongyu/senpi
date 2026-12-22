@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.22-10] - 2026-12-22
 
 ### Breaking Changes
 
@@ -8,7 +8,20 @@
 
 ### Changed
 
+- When `kill_bash` on Windows without the native PTY module cannot account for a session's programs, its answer names the step that failed and its error or time limit ([#9474](https://github.com/code-yeongyu/senpi/issues/9474))
+
 ### Fixed
+
+- A session with its own retry-fallback profile now compacts only on its session model or a designated chain rung, and fails typed when none can serve instead of borrowing a model outside the chain ([#6175](https://github.com/code-yeongyu/senpi/issues/6175))
+- `/claude-account` fills usage right after a token is renewed or while an older version runs, keeps model limits after a turn, and says when a token expired or another process holds `auth.json` ([#9459](https://github.com/code-yeongyu/senpi/pull/9459))
+- A message sent just as a turn or an automatic compaction ends now starts its own turn instead of waiting for the next message ([#9467](https://github.com/code-yeongyu/senpi/pull/9467))
+- `kill_bash` on Windows without the native PTY module no longer leaves a session's programs running when PowerShell starts slowly, as on Windows arm64 ([#9474](https://github.com/code-yeongyu/senpi/issues/9474))
+- A session no longer stays stuck behind an extension's `input` or `before_agent_start` handler that never returns: the stall is reported after 60 seconds, and your next message then goes through ([#9477](https://github.com/code-yeongyu/senpi/pull/9477))
+- `auth check` and `get_auth_providers` name the reason when the engine will refuse the `$file`, `$env` or `$concat` reference that holds an API key, instead of reporting the key as ready, and say `timed-out` when the key file does not answer in time: one second for `get_auth_providers`, ten for `auth check` ([#9484](https://github.com/code-yeongyu/senpi/pull/9484))
+- `get_auth_providers` no longer fails when `auth.json` holds a `$file` key ([#9484](https://github.com/code-yeongyu/senpi/pull/9484))
+- Under Node, the helper process that prepares the first launch of a new version no longer starts its work before it can notice that the launch was killed ([#9418](https://github.com/code-yeongyu/senpi/issues/9418))
+- Compacting a conversation with many images no longer fails because the request is too large: compaction requests keep their images under the same size limit as normal turns, and a request the provider still refuses is sent again without images ([#9491](https://github.com/code-yeongyu/senpi/pull/9491))
+- `images.maxHistoricalImages` no longer switches off the size limit for the images of a request ([#9491](https://github.com/code-yeongyu/senpi/pull/9491))
 
 ### Removed
 

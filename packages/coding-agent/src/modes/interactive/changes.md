@@ -1,3 +1,21 @@
+## 2026-12-22 - Shortcut contexts return the historical image limit (senpi#9482)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `getImageSettings` also returns `maxHistoricalImages`.
+
+### Why
+
+- The value matches the one other extension contexts return.
+
+### Why an extension could not handle it
+
+- The context is built by the interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the `getImageSettings` member in `packages/coding-agent/src/modes/interactive/interactive-mode.ts`.
+
 ## 2026-12-22 - Keep dead-terminal stdio errors from aborting in-progress shutdown (senpi#8006, PR #9400)
 
 ### What changed

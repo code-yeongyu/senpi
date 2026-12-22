@@ -1,3 +1,21 @@
+## 2026-12-22 - Windows archives carry the process listing script (senpi#9474)
+
+### What changed
+
+- `scripts/build-binaries.sh`: copies `windows-process-list.jscript` to `native/` beside the Windows executables.
+
+### Why
+
+- `cscript.exe` needs a real file, and the modules of a compiled executable are not files.
+
+### Why an extension could not handle it
+
+- Release packaging.
+
+### Expected merge conflict zones
+
+- LOW: the end of the staging loop in `build-binaries.sh`.
+
 ## 2026-12-22 - A shared directory no longer closes an open revert (senpi#9478)
 
 ### What changed

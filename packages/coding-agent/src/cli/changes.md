@@ -1,3 +1,21 @@
+## 2026-12-22 - `auth check` names a refused key reference (senpi#9465)
+
+### What changed
+
+- `packages/coding-agent/src/cli/auth-check.ts`: `checkProviderAuth` asks `ModelRuntime.apiKeyReferenceRefusal` first and answers `invalid` / `invalid_state` with `configReferenceReason`, `timed-out` when the file does not answer in `AUTH_CHECK_FILE_WAIT_MS` (10 s).
+
+### Why
+
+- A key read through a `$file` reference was reported as ready while the engine would refuse the file; a client learned of it only from the failed turn's text.
+
+### Why an extension could not handle it
+
+- `auth check` is a core command that loads no extension.
+
+### Expected merge conflict zones
+
+- LOW: `checkProviderAuth` and `AuthCheckResult` in `packages/coding-agent/src/cli/auth-check.ts`.
+
 ## 2026-12-21 - Flush inherited Bun compile cache before CLI stdout and exit (senpi#9380)
 
 ### What changed

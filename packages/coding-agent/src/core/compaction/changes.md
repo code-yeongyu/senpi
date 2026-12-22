@@ -1,3 +1,21 @@
+## 2026-12-22 - A refused cache-friendly summary continues as text (senpi#9482)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/compaction.ts` and `packages/coding-agent/src/core/compaction/compaction-execution.ts`: when the provider refuses a summary that replays the native context as too large, the source context is dropped and the bounded text summary, which carries no images, is sent. The text source is prepared only when it is used.
+
+### Why
+
+- The bounded overflow retry covered only the text request, so a 413 on the native one failed the compaction.
+
+### Why an extension could not handle it
+
+- The core summary requests are built and retried inside `compact()`.
+
+### Expected merge conflict zones
+
+- MEDIUM: `generateSummaryWithUsage` in `packages/coding-agent/src/core/compaction/compaction.ts` and `generateTurnPrefixSummary` in `packages/coding-agent/src/core/compaction/compaction-execution.ts`.
+
 ## 2026-12-21 - Cache wire token estimates structurally and prune old tool groups in one pass (senpi#9336)
 
 ### What changed

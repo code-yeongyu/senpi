@@ -1,3 +1,21 @@
+## 2026-12-22 - `errorCause` gains `config_reference` (senpi#9465)
+
+### What changed
+
+- `packages/ai/src/types.ts`: the `errorCause` union of `AssistantMessage` gains `{ type: "config_reference"; reason: ConfigReferenceReason }`.
+
+### Why
+
+- A key read through a `$file` reference was reported as ready while the engine would refuse the file; a client learned of it only from the failed turn's text.
+
+### Why an extension could not handle it
+
+- The union is the message type of the package.
+
+### Expected merge conflict zones
+
+- LOW: the `errorCause` union in `packages/ai/src/types.ts`.
+
 ## 2026-12-21 - Add request-local cache breakpoint metadata (senpi#9268)
 
 ### What changed

@@ -1,3 +1,125 @@
+## 2026-12-22 - One image selection for turns and for requests that shorten a conversation (senpi#9482)
+
+### What changed
+
+- `packages/coding-agent/src/core/messages.ts`: the choice of images to elide moved out of `elideOldImages` into `selectImagesToElide`, which other request shapes can use. The byte budget now also holds when `images.maxHistoricalImages` is set. `compactionImageOptions` gives the policy of a compaction request.
+- `packages/coding-agent/src/core/image-elision-placeholder.ts`: `replaceImageRuns` puts the placeholders into any list of content blocks; `replaceElidedImages` uses it.
+- `packages/coding-agent/src/core/agent-session.ts`: the extension context's `getImageSettings` also returns `maxHistoricalImages`.
+
+### Why
+
+- Compaction requests carried every image of the history (40.7 to 49.3 MiB), and the provider answered 413.
+- With `images.maxHistoricalImages` set, `packages/coding-agent/src/core/messages.ts` ignored the byte budget, so a turn and a summary could both exceed the provider's limit.
+
+### Why an extension could not handle it
+
+- The image policy is applied where core builds provider messages.
+
+### Expected merge conflict zones
+
+- MEDIUM: `elideOldImages` in `packages/coding-agent/src/core/messages.ts`.
+- LOW: `packages/coding-agent/src/core/image-elision-placeholder.ts`; the `getImageSettings` member in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-22 - Key references are inspected for the auth status (senpi#9465)
+
+### What changed
+
+- `packages/coding-agent/src/core/api-key-reference-refusal.ts` (new): resolves the reference as a request does and keeps only the reason. It calls nothing that works synchronously.
+- `packages/coding-agent/src/core/status-reference-reader.ts` (new): a status answer waits at most `FILE_STORAGE_SYNC_LOCK_BUDGET_MS` (1 s) for a key file, `auth check` `AUTH_CHECK_FILE_WAIT_MS` (10 s); it joins a read of the same file that is still in flight, and has at most two reads in flight per realm. An ended read is not remembered. Requests read as before.
+- `packages/coding-agent/src/core/model-runtime.ts`: `apiKeyReferenceRefusal`, and `declaresSlotPool` split out of `couldRotateCredentials`.
+- `packages/coding-agent/src/core/model-registry.ts`: `apiKeyReferenceRefusal`, answered from the credentials already loaded.
+- `packages/coding-agent/src/core/auth-storage.ts`: `readForStatus`, which reads no `auth.json` in `AuthStorage` and runs no key command. `ReadOnlyAuthStorage` loads `auth.json` asynchronously.
+- `packages/coding-agent/src/core/runtime-credentials.ts`: `readForStatus`, passed on to the store.
+- `packages/coding-agent/src/core/verify-api-key.ts`: `storedKeyHint` skips a reference object; it threw, which failed the whole `get_auth_providers` answer.
+
+### Why
+
+- A key read through a `$file` reference was reported as ready while the engine would refuse the file; a client learned of it only from the failed turn's text.
+
+### Why an extension could not handle it
+
+- Credential storage and models.json resolution are core and are not exposed to extensions.
+
+### Expected merge conflict zones
+
+- LOW: one method after `getProviderAuthStatus` and the end of `couldRotateCredentials` in `packages/coding-agent/src/core/model-runtime.ts`.
+- LOW: one method each in `packages/coding-agent/src/core/model-registry.ts` and `packages/coding-agent/src/core/runtime-credentials.ts`; `readForStatus` twice and `ReadOnlyAuthStorage.load` in `packages/coding-agent/src/core/auth-storage.ts`.
+
+## 2026-12-22 - A stalled prompt preflight handler no longer holds the session (senpi#9470)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: a person's input releases the preflight handlers already reported as stalled. Every holder of the session-work barrier and the prompt start claim is named to an `IdleHoldWatch`. A start claim released without a turn recomputes the lifecycle in `_prompt`'s `finally`. An input that gave up its claim and is still being recorded reads as busy because its input hold is still open, not because of where the recompute stands.
+- `packages/coding-agent/src/core/idle-hold-watch.ts` (new): logs `session_held_without_run` once per holder that is 60 s old while no run is active.
+
+### Why
+
+- A handler that never returned kept `_promptStartPending` set with no run active, so later input only queued, and no log line named the holder.
+
+### Why an extension could not handle it
+
+- The start claim, the session-work barrier and the lifecycle record are internal to `AgentSession`.
+
+### Expected merge conflict zones
+
+- MEDIUM: `claimStart`, `releaseStart` and the `finally` of `_prompt`, and the `_sessionWorkBarrier.begin()` call sites, in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-22 - Input recorded while its run or compaction ends starts its own turn (senpi#9466)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: the `_prompt` branches that queue input for an active run, for a run that ended meanwhile and during auto-compaction are one branch, and the senpi#8002 check after the enqueue covers all of them. It also waits while `isCompacting`. The copy after `_waitForSettledSessionWork()` was unreachable and is removed.
+
+### Why
+
+- Input with a `clientMessageId` is written to the session file before it is queued. A run or auto-compaction that ended during that write left the input on an idle session, and nothing drained it.
+
+### Why an extension could not handle it
+
+- Queueing and the run lifecycle are internal to `AgentSession`.
+
+### Expected merge conflict zones
+
+- MEDIUM: the queueing branches of `_prompt` in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-23 - /claude-account fills blank usage or says why (senpi#9434, senpi#9458, PR #9459)
+
+### What changed
+
+- `subscription-limits/usage-poller.ts`, `usage-cache.ts`, `usage-accounts.ts`: an expired claude CLI access token is recorded and shown; `fillSubscriptionUsage()` looks at once at accounts with nothing current to show; an `auth.json` read without its lock names accounts but is never asked with.
+- `subscription-limits/limit-store.ts`: a polled reading older than the last turn gives its newer model limits; the store notes when a mirrored record changed a window.
+- `subscription-limits/usage-capacity.ts`: an expired access token beside a reading does not take back a limit hold that reading lifted.
+
+### Why
+
+- The list said `not reported yet` or `none` where usage or a reason was available.
+
+### Why an extension could not handle it
+
+- The poller, its shared cache and the limit store are core.
+
+### Expected merge conflict zones
+
+- LOW: `UsagePoller.pollOnce()` and `SubscriptionLimitStore.report()`.
+
+## 2026-12-22 - Compaction stays inside a session's designated fallback chain (senpi#6175)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_resolveCompactionModel` returns only the session model, a pending switch, or a usable model of the session's designated chain when the session carries its own retry-fallback profile; a `compaction.model` override outside that chain is ignored and when nothing can serve it throws `AccountUsageLimitError`. Sessions without a session policy are unchanged.
+
+### Why
+
+- A pinned session (e.g. a task child) could compact on any authenticated registry model outside its designated chain when its own account was spent.
+
+### Why an extension could not handle it
+
+- Compaction model resolution lives in `AgentSession`; the extension API cannot replace the resolver.
+
+### Expected merge conflict zones
+
+- LOW: the `_resolveCompactionModel` body and `_logCompactionModelFallback` reason union (`agent-session.ts`), and the `ResolvedRetryFallbackSettings` return (`retry-fallback/settings.ts`).
+
 ## 2026-12-22 - Config commands keep the platform shell unless the bundled one is asked for (senpi#9395)
 
 ### What changed
