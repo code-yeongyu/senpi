@@ -1031,7 +1031,7 @@ jobs:
         id: terminal_extension
         timeout-minutes: 2
         shell: bash
-        run: node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts
+        run: node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts test/suite/regressions/9454-kill-bash-programs-may-remain.test.ts
         working-directory: packages/coding-agent
 
       # senpi#8526: the guard's case-variant and directory-link cases run only where the file system is
@@ -2250,7 +2250,7 @@ jobs:
         id: terminal_extension
         timeout-minutes: 15
         shell: bash
-        run: node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts
+        run: node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts test/suite/regressions/9454-kill-bash-programs-may-remain.test.ts
         working-directory: packages/coding-agent
 
       # The macOS copy of the Windows step: macOS volumes are case-insensitive by default (senpi#8526).
