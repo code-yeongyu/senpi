@@ -310,7 +310,7 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		// A session that closes stops waiting then, and a stopping host exits: the shell must be ended before.
 		expect(STOP_GRACE_MS + FORCED_GRACE_MS).toBeLessThan(DEFAULT_SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS);
 
-		const reason = "reading the shell's start time did not finish within the stop's 1000 ms wait";
+		const reason = "reading the shell's start time was not finished when the stop's last wait (1000 ms) ended";
 		expectDoubt(await killed, host.shell(), "npm run dev", reason);
 	});
 

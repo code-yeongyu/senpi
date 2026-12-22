@@ -291,7 +291,7 @@ export class PipeFallbackSession {
 		const stop = this.windowsStop;
 		if (stop === undefined) return "the shell ended before the stop, so nothing was looked up";
 		const failure = await settledWithin(stop.failure, graceMs);
-		return failure === null ? `${stop.step} did not finish within the stop's ${graceMs} ms wait` : failure;
+		return failure === null ? `${stop.step} was not finished when the stop's last wait (${graceMs} ms) ended` : failure;
 	}
 
 	/** After the settle, whether processes the command started are still in its process group (senpi#6201). */
