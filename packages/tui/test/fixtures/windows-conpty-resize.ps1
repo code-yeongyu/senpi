@@ -192,16 +192,20 @@ public static class ConPtyResizeRunner
         string widen = waitFor(mark2, "msg-29", 8000);
         Thread.Sleep(150);
 
-        using (var inStream = new FileStream(ptyInWrite, FileAccess.Write, 64, false))
+        var inStream = new FileStream(ptyInWrite, FileAccess.Write, 64, false);
+        try
         {
             var quit = new byte[] { (byte)'q' };
-            try { inStream.Write(quit, 0, quit.Length); inStream.Flush(); } catch { }
+            inStream.Write(quit, 0, quit.Length);
+            inStream.Flush();
         }
+        catch { }
 
         if (WaitForSingleObject(pi.hProcess, 5000) != WAIT_OBJECT_0)
             TerminateProcess(pi.hProcess, 0);
         uint exitCode = 0;
         GetExitCodeProcess(pi.hProcess, out exitCode);
+        inStream.Dispose();
         ClosePseudoConsole(hPC);
         done.Wait(2000);
         CloseHandle(pi.hThread);
