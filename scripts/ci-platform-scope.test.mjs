@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -241,6 +241,20 @@ describe("ci.yml wiring", () => {
 		assert.equal(verify.env.NEEDS_JSON, "${{ toJSON(needs) }}");
 		assert.match(verify.run, /--full "\$\{\{ needs\.platform-scope\.outputs\.full \}\}"/);
 		assert.match(verify.run, /--heavy "\$\{\{ needs\.platform-scope\.outputs\.heavy \}\}"/);
+	});
+
+	// senpi#9101: the file skips itself off Windows and vitest exits 0 for that, so each arch must count what ran.
+	it("proves the bundled Windows shell on x64 and arm64 with one counted command", () => {
+		const [x64, arm64] = ["windows-combined", "bundled-shell-windows-arm64"].map((name) => {
+			const { run, shell, "working-directory": cwd } = jobs[name].steps.find((step) => step.id === "bundled_shell");
+			return { run, shell, cwd };
+		});
+		assert.deepEqual(arm64, x64);
+		const [suite, count] = x64.run.trim().split("\n");
+		const [, file, report] = suite.match(/ vitest run (\S+) .*--outputFile=(\S+)$/);
+		assert.ok(existsSync(join(repoRoot, x64.cwd, file)), file);
+		assert.equal(count, `node ../../scripts/vitest-executed-count.mjs --report ${report} --file ${file} --expect 6`);
+		assert.equal(jobs["bundled-shell-windows-arm64"]["runs-on"], "windows-11-arm");
 	});
 
 	it("runs the heavy Linux jobs on every event but a pull request, and on catalog refresh pull requests (senpi#7904, senpi#8035)", () => {

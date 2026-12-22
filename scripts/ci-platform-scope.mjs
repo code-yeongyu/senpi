@@ -17,6 +17,7 @@ export const PLATFORM_JOBS = [
 	"macos-combined",
 	"windows-combined",
 	"windows-combined-build",
+	"bundled-shell-windows-arm64",
 	"socket-secret-native-windows",
 	"python-kernel-windows",
 ];

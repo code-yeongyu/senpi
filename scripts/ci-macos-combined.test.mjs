@@ -181,6 +181,10 @@ const WINDOWS_PARTS = {
 			// senpi#8526: the guard's case-variant and directory-link cases need a case-insensitive file system.
 			{ id: "agent_dir_guard", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/regressions/6246-project-settings-real-home.test.ts test/suite/regressions/4753-agent-directory-command.test.ts" },
 		] },
+		// senpi#9101: new and unmeasured, so its cap is 5 until ten main runs exist.
+		"bundled-shell-windows": { suites: [
+			{ id: "bundled_shell", cap: 5, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/regressions/9094-bundled-shell-windows.test.ts --reporter=default --reporter=json --outputFile=vitest-bundled-shell.json\nnode ../../scripts/vitest-executed-count.mjs --report vitest-bundled-shell.json --file test/suite/regressions/9094-bundled-shell-windows.test.ts --expect 6\n" },
+		] },
 	},
 	"windows-combined-build": {
 		"tool-child-windows": { suites: [
