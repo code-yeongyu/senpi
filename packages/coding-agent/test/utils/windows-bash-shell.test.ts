@@ -10,6 +10,7 @@ import { resolveWindowsBashShell } from "../../src/utils/windows-bash-shell.ts";
 const wsl = "C:\\Windows\\System32\\bash.exe";
 let match: string;
 const platform = Object.getOwnPropertyDescriptor(process, "platform");
+const arch = Object.getOwnPropertyDescriptor(process, "arch");
 let root: string;
 let first: string;
 let second: string;
@@ -37,9 +38,12 @@ beforeEach(() => {
 	});
 	syncBuiltinESMExports();
 	Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+	// No shell is built for ia32, so no case depends on what this machine has installed.
+	Object.defineProperty(process, "arch", { configurable: true, value: "ia32" });
 });
 afterEach(() => {
 	if (platform) Object.defineProperty(process, "platform", platform);
+	if (arch) Object.defineProperty(process, "arch", arch);
 	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
 	syncBuiltinESMExports();
