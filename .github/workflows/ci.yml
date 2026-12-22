@@ -97,11 +97,14 @@ jobs:
       # senpi#9070: "true" when the pull request changes a path under packages/coding-agent; the coding-agent shards
       # and the workspace tests then run on the pull request instead of only on the main push after the merge.
       coding_agent: ${{ steps.select.outputs.coding_agent }}
+      # senpi#9103: "false" only when the pull request cannot change which bundled Windows shell is installed or found.
+      bundled_shell: ${{ steps.select.outputs.bundled_shell }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The pull request merge commit and both parents: trees only, to list the changed paths.
+          # The pull request merge commit and both parents: trees only, to list the changed paths. Git fetches the two
+          # versions of a changed lockfile when the selection compares them.
           fetch-depth: 2
           filter: blob:none
           sparse-checkout: scripts/ci-prompt-eq-scope.mjs
@@ -118,7 +121,7 @@ jobs:
             exit 0
           fi
           git rev-parse --verify --quiet 'HEAD^2' > /dev/null || { echo "::error::expected the pull request merge commit"; exit 1; }
-          git diff --no-renames --name-only -z HEAD^1 HEAD | node scripts/ci-prompt-eq-scope.mjs select
+          git diff --no-renames --name-only -z HEAD^1 HEAD | node scripts/ci-prompt-eq-scope.mjs select --base HEAD^1
 
   codemode-gate:
     name: codemode-gate
@@ -135,19 +138,19 @@ jobs:
         with:
           bun-version: "1.5.0"
       - name: Setup Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - name: Setup Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
       - name: Setup Ruby
-        uses: ruby/setup-ruby@14594264cd68ce8a2345dd349bc3d138a4ef85c8 # v1.327.0
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: "4.0"
       - name: Setup Julia
-        uses: julia-actions/setup-julia@e89cce584bf1958661244c90fdf08fea80dadbd1 # v3.0.2 + 16 commits (includes upstream #416)
+        uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
         with:
           version: "1.12"
       - name: Install Ruby prelude dependency
@@ -167,7 +170,7 @@ jobs:
         run: bun check --no-script --all -p packages/senpi-codemode/scripts/tsconfig.gate.json
       - name: Upload gate report
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: codemode-gate-report
           path: packages/senpi-codemode/gate-report.json
@@ -195,22 +198,22 @@ jobs:
         with:
           bun-version: "1.5.0"
       - name: Setup Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - name: Setup Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           # 3.9 only provides python3.9 for the minimum-version kernel test (senpi#8868); the last entry is the default.
           python-version: |
             3.9
             3.13
       - name: Setup Ruby
-        uses: ruby/setup-ruby@14594264cd68ce8a2345dd349bc3d138a4ef85c8 # v1.327.0
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: "4.0"
       - name: Setup Julia
-        uses: julia-actions/setup-julia@e89cce584bf1958661244c90fdf08fea80dadbd1 # v3.0.2 + 16 commits (includes upstream #416)
+        uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
         with:
           version: "1.12"
       - name: Install Ruby prelude dependency
@@ -280,7 +283,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -412,7 +415,7 @@ jobs:
           filter: blob:none
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -450,7 +453,7 @@ jobs:
         run: node scripts/test-temp-guard.mjs check local-ignore/test-temp-before.json
 
       - name: Upload coding-agent shard plan
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coding-agent-plan
           path: ${{ runner.temp }}/coding-agent-plan.json
@@ -467,7 +470,7 @@ jobs:
           tar -tzf "$RUNNER_TEMP/workspace-dist.tar.gz" | wc -l
 
       - name: Upload the workspace build
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: workspace-dist
           path: ${{ runner.temp }}/workspace-dist.tar.gz
@@ -497,7 +500,7 @@ jobs:
           filter: blob:none
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -517,7 +520,7 @@ jobs:
           bun-version: ${{ env.CODING_AGENT_BUN_VERSION }}
 
       - name: Download the workspace build
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: workspace-dist
           path: ${{ runner.temp }}
@@ -527,7 +530,7 @@ jobs:
         run: tar -xzmf "$RUNNER_TEMP/workspace-dist.tar.gz"
 
       - name: Download coding-agent shard plan
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coding-agent-plan
           path: ${{ runner.temp }}
@@ -566,7 +569,7 @@ jobs:
         id: report_upload
         timeout-minutes: 2
         continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coding-agent-report-${{ matrix.shard }}
           path: ${{ runner.temp }}/report-${{ matrix.shard }}.json
@@ -577,7 +580,7 @@ jobs:
       - name: Retry the coding-agent shard report upload
         if: steps.report_upload.outcome == 'failure'
         timeout-minutes: 3
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coding-agent-report-${{ matrix.shard }}
           path: ${{ runner.temp }}/report-${{ matrix.shard }}.json
@@ -588,7 +591,7 @@ jobs:
       # Scratch dirs (host logs, session files) that failed tests kept as evidence (senpi#8453).
       - name: Upload kept test scratch
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coding-agent-test-artifacts-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: packages/coding-agent/test-artifacts/
@@ -625,7 +628,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -715,7 +718,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -747,7 +750,7 @@ jobs:
           rustup default "$toolchain"
 
       - name: Cache Rust
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build native grep crate
         run: cargo build -p senpi-grep --release --locked
@@ -798,13 +801,13 @@ jobs:
     # a slow Windows runner stays inside it, while a hung suite fails within minutes. The job cap is the sum of the
     # suite step caps plus 10 minutes of shared setup, so one hung suite holds the runner only for its own budget
     # and the later suites still run (#7192).
-    timeout-minutes: 32
+    timeout-minutes: 34
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -849,6 +852,13 @@ jobs:
         id: tui_main_screen_mouse
         timeout-minutes: 2
         run: node ../../scripts/run-tests.mjs node --test --import tsx --import ./test/setup-multiplexer-env.mjs test/tui-main-screen-mouse.test.ts
+        working-directory: packages/tui
+
+      - name: Run Windows ConPTY resize scrollback tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.tui_mouse_test_temp_snapshot.outcome == 'success' }}
+        id: tui_windows_resize_conpty
+        timeout-minutes: 2
+        run: node ../../scripts/run-tests.mjs node --test --import tsx --import ./test/setup-multiplexer-env.mjs test/windows-resize-pty.test.ts
         working-directory: packages/tui
 
       - name: Run ask-user widget mouse tests
@@ -1021,7 +1031,7 @@ jobs:
         id: terminal_extension
         timeout-minutes: 2
         shell: bash
-        run: node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts
+        run: node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts test/suite/regressions/9454-kill-bash-programs-may-remain.test.ts
         working-directory: packages/coding-agent
 
       # senpi#8526: the guard's case-variant and directory-link cases run only where the file system is
@@ -1039,6 +1049,68 @@ jobs:
         shell: bash
         run: node scripts/test-temp-guard.mjs check local-ignore/terminal-test-temp-before.json
 
+  # The installed bundled shell end to end, with no Git Bash in reach (senpi#9101). Only a Windows machine can run it, so
+  # a pull request that reaches the shell runs it before the merge (senpi#9103); a missing selection runs it too.
+  bundled-shell-windows:
+    name: Bundled shell (Windows ${{ matrix.arch }})
+    needs: [platform-scope, prompt-eq-scope]
+    if: needs.platform-scope.outputs.full == 'true' || needs.prompt-eq-scope.outputs.bundled_shell != 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    # GitHub-hosted is the only arm64 Windows pool, so the runner switch moves x64 alone.
+    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || 'windows-latest' }}
+    # The suite step's cap plus 10 minutes of setup, as in windows-combined.
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
+
+      # The suite's eval case runs a Python cell.
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        id: install
+        run: npm ci --ignore-scripts
+
+      - name: Snapshot OS temp before tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        id: bundled_shell_test_temp_snapshot
+        shell: bash
+        run: node scripts/test-temp-guard.mjs snapshot local-ignore/bundled-shell-test-temp-before.json --export-env
+
+      # The file skips itself off Windows, so the count, not the exit code, proves it ran. New and unmeasured: cap 5
+      # until ten main runs exist.
+      - name: Bundled shell end to end
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.bundled_shell_test_temp_snapshot.outcome == 'success' }}
+        id: bundled_shell
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          node ../../scripts/run-tests.mjs vitest run test/suite/regressions/9094-bundled-shell-windows.test.ts --reporter=default --reporter=json --outputFile=vitest-bundled-shell.json
+          node ../../scripts/vitest-executed-count.mjs --report vitest-bundled-shell.json --file test/suite/regressions/9094-bundled-shell-windows.test.ts --expect 6
+        working-directory: packages/coding-agent
+
+      - name: Check OS temp after tests
+        if: always() && steps.bundled_shell_test_temp_snapshot.outcome == 'success'
+        shell: bash
+        run: node scripts/test-temp-guard.mjs check local-ignore/bundled-shell-test-temp-before.json
+
   # One Windows runner for the Windows-only suites that run against the workspace build, with an independent temp
   # owner for each former job (senpi#3130, senpi#7700). RPC runs last: it is the longest part.
   windows-combined-build:
@@ -1055,7 +1127,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -1330,7 +1402,7 @@ jobs:
           rustup default stable
 
       - name: Cache Rust
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: socket-secret-native-windows
 
@@ -1466,7 +1538,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -1574,7 +1646,7 @@ jobs:
       # senpi#2879: keep what a failed or timed-out suite printed, its JSON reports and the readiness log.
       - name: Upload WebView suite output
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: webview-suite-output-${{ matrix.os }}
           path: |
@@ -1598,7 +1670,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12.10"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -1649,7 +1721,7 @@ jobs:
           '
       - name: Upload Python kernel stall diagnostics
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: py-kernel-stall-diagnostics
           path: ${{ runner.temp }}/py-kernel-diagnostics
@@ -1738,7 +1810,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -1761,7 +1833,7 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Download the workspace build
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: workspace-dist
           path: ${{ runner.temp }}
@@ -1802,7 +1874,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -1867,7 +1939,7 @@ jobs:
           rustup default "$toolchain"
 
       - name: Cache Rust
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build native grep addon
         working-directory: crates/senpi-grep
@@ -1918,6 +1990,7 @@ jobs:
         grep-native-contract,
         windows-combined,
         windows-combined-build,
+        bundled-shell-windows,
         socket-secret-native-windows,
         webview-kernel,
         python-kernel-windows,
@@ -1938,14 +2011,14 @@ jobs:
 
       - name: Download coding-agent shard plan
         if: needs.test-coding-agent.result == 'success'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coding-agent-plan
           path: ${{ runner.temp }}
 
       - name: Download coding-agent shard reports
         if: needs.test-coding-agent.result == 'success'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coding-agent-report-*
           merge-multiple: true
@@ -1960,13 +2033,14 @@ jobs:
             "$RUNNER_TEMP/coding-agent-reports" local-ignore/coding-agent-timings.json
 
       # Every job must succeed; a macOS/Windows-only job may be skipped only when platform-scope decided this run
-      # is not full (senpi#3957). A failed or missing scope decision allows no skips.
+      # is not full (senpi#3957), and the bundled shell proof only when the diff cannot reach the shell (senpi#9103).
+      # A failed or missing scope decision allows no skips.
       - name: Verify all gates
         if: always()
         shell: bash
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-        run: node scripts/ci-platform-scope.mjs verify --full "${{ needs.platform-scope.outputs.full }}" --heavy "${{ needs.platform-scope.outputs.heavy }}" --eq-cases "${{ needs.prompt-eq-scope.outputs.cases }}" --coding-agent "${{ needs.prompt-eq-scope.outputs.coding_agent }}"
+        run: node scripts/ci-platform-scope.mjs verify --full "${{ needs.platform-scope.outputs.full }}" --heavy "${{ needs.platform-scope.outputs.heavy }}" --eq-cases "${{ needs.prompt-eq-scope.outputs.cases }}" --coding-agent "${{ needs.prompt-eq-scope.outputs.coding_agent }}" --bundled-shell "${{ needs.prompt-eq-scope.outputs.bundled_shell }}"
 
       # Default-branch caches are available to PR runs. Save only after all gates succeed, never from a PR.
       - name: Save verified coding-agent timings
@@ -1994,6 +2068,7 @@ jobs:
             echo "- grep-native-contract: ${{ needs.grep-native-contract.result }}"
             echo "- windows-combined: ${{ needs.windows-combined.result }}"
             echo "- windows-combined-build: ${{ needs.windows-combined-build.result }}"
+            echo "- bundled-shell-windows: ${{ needs.bundled-shell-windows.result }} (bundled_shell=${{ needs.prompt-eq-scope.outputs.bundled_shell }})"
             echo "- socket-secret-native-windows: ${{ needs.socket-secret-native-windows.result }}"
             echo "- webview-kernel: ${{ needs.webview-kernel.result }}"
             echo "- python-kernel-windows: ${{ needs.python-kernel-windows.result }}"
@@ -2012,13 +2087,13 @@ jobs:
     # (process and WebView: 12), else its old job cap (the terminal part's two steps share its 30).
     # The job cap is the sum of those step caps plus 10 minutes of shared setup, so one hung suite
     # holds the macOS runner only for its own budget and the later suites still run (#7192).
-    timeout-minutes: 109
+    timeout-minutes: 114
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -2145,6 +2220,7 @@ jobs:
           test/suite/regressions/3054-supervisor-child-exit.test.ts
           test/suite/regressions/3054-process-exit-compiler.test.ts
           test/suite/regressions/3054-legacy-drain-deadline.test.ts
+          test/suite/regressions/9424-moved-path-guard-long-names.test.ts
 
       # A host launched with a launchd-style PATH reaches /usr/sbin and /sbin; its darwin case runs only here (senpi#8027).
       - name: Host system PATH regression
@@ -2175,7 +2251,7 @@ jobs:
         id: terminal_extension
         timeout-minutes: 15
         shell: bash
-        run: node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts
+        run: node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts test/suite/regressions/9454-kill-bash-programs-may-remain.test.ts
         working-directory: packages/coding-agent
 
       # The macOS copy of the Windows step: macOS volumes are case-insensitive by default (senpi#8526).
@@ -2186,6 +2262,14 @@ jobs:
         shell: bash
         run: node ../../scripts/run-tests.mjs vitest run test/suite/regressions/6246-project-settings-real-home.test.ts test/suite/regressions/4753-agent-directory-command.test.ts
         working-directory: packages/coding-agent
+
+      - name: TUI write backpressure and private TTY isolation tests (macOS)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.terminal_test_temp_snapshot.outcome == 'success' }}
+        id: tui_backpressure_macos
+        timeout-minutes: 5
+        shell: bash
+        run: node ../../scripts/run-tests.mjs node --test --import tsx --import ./test/setup-multiplexer-env.mjs test/write-backpressure-pty.test.ts test/write-backpressure-isolation.test.ts
+        working-directory: packages/tui
 
       - name: Check OS temp after tests
         if: always() && steps.terminal_test_temp_snapshot.outcome == 'success'

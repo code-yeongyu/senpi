@@ -12,6 +12,52 @@
 
 ### Removed
 
+## [2026.12.22-8] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Stopped non-multiplexer Windows Terminal width and height resizes from appending duplicate copies of the full transcript into scrollback by repainting only the visible viewport ([#9402](https://github.com/code-yeongyu/senpi/pull/9402))
+- Reused already-uploaded Kitty image data with placement-only `a=p` commands during main-screen scrollback replay instead of freeing and retransmitting full image payloads ([#9404](https://github.com/code-yeongyu/senpi/pull/9404))
+- Coalesced scheduled TUI frames while stdout reports write backpressure (`write() === false`) and flushed a single up-to-date frame on `drain` ([#9405](https://github.com/code-yeongyu/senpi/pull/9405))
+
+### Removed
+
+## [2026.12.22-7] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Guarded `ProcessTerminal` stdout writes and stream errors against dead-terminal `EIO`/`EPIPE`/`ENOTCONN` failures during shutdown and `setTitle()` ([#9400](https://github.com/code-yeongyu/senpi/pull/9400))
+- Detected herdr (`HERDR_PANE_ID` / `HERDR_ENV=1`) and Herdr.app (`HC_TERMINAL_ID`) panes as multiplexer sessions so pane resizes repaint only the viewport without full-clear flicker ([#9401](https://github.com/code-yeongyu/senpi/pull/9401))
+
+### Removed
+
+## [2026.12.22-6] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Preserve fullscreen Kitty images when covered rows or same-row text are redrawn ([#7089](https://github.com/code-yeongyu/senpi/pull/7089)).
+- The hardware cursor stays visible when it moves inside the prompt text with `showHardwareCursor` enabled ([#9016](https://github.com/code-yeongyu/senpi/pull/9016))
+
+### Removed
+
 ## [2026.12.22-5] - 2026-12-22
 
 ### Breaking Changes

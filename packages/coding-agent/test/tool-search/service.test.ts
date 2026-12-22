@@ -186,6 +186,14 @@ describe("ToolSearchService", () => {
 		expect(
 			definition.prepareArguments?.({ query: "weather", source: "extension", group: "plugins", server: "ignored" }),
 		).toEqual({ query: "weather", source: "extension", group: "plugins" });
+		// Models that fill every optional parameter send "" for an unset filter, which would match no tool.
+		expect(definition.prepareArguments?.({ query: "context7", source: "mcp", group: "" })).toEqual({
+			query: "context7",
+			source: "mcp",
+		});
+		expect(definition.prepareArguments?.({ query: "calendar", source: " ", group: "", server: "" })).toEqual({
+			query: "calendar",
+		});
 
 		const result = await definition.execute(
 			"call-1",

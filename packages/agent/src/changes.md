@@ -1,3 +1,23 @@
+## 2026-12-22 - The Node harness finds the bundled Windows shell (senpi#9395)
+
+### What changed
+
+- `packages/agent/src/harness/env/nodejs.ts`: `NodeExecutionEnv` takes a `locateBundled` option and hands it to the shell lookup; `getShellEnv` moved to `shell-config.ts`.
+- `packages/agent/src/harness/env/shell-config.ts`: follows the harness order of `specs/tla/shell-resolve.tla.ts`. It no longer reads `SENPI_GIT_BASH_PATH`, uses the supplied locator, and returns an unknown `SENPI_WINDOWS_SHELL` value as `shell_unavailable` instead of throwing.
+- `packages/agent/src/harness/env/windows-bash.ts`: new `explicitWindowsShell`, the one place that answers an explicit `SENPI_WINDOWS_SHELL` for every caller.
+
+### Why
+
+- The harness passed no pin, so it could never find the bundled shell, and it had started to read an override it never read before.
+
+### Why an extension could not handle it
+
+- The harness resolves its shell below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: the `NodeExecutionEnv` constructor and the removed `getShellEnv` in `nodejs.ts`.
+
 ## 2026-12-21 - Add append-only structured compaction chunks (senpi#9268)
 
 ### What changed

@@ -9,7 +9,7 @@ import {
 	isTerminalSessionExited,
 	sessionIdPrefix,
 	stopTerminalSession,
-	waitForTerminalSessionExit,
+	waitForTerminalSessionStop,
 } from "./registry-session.ts";
 import type {
 	MaybePromise,
@@ -263,9 +263,9 @@ export class SessionRegistry<TSession extends SessionRegistrySession = SessionRe
 		try {
 			if (entry.state !== "exited") {
 				await stopTerminalSession(entry.session);
-				if (await waitForTerminalSessionExit(entry.session, this.stopExitGraceMs)) this.markExited(entry);
+				if (await waitForTerminalSessionStop(entry.session, this.stopExitGraceMs)) this.markExited(entry);
 				else await this.forceKillEntry(entry);
-			}
+			} else await entry.session.settlePrograms?.(this.stopExitGraceMs);
 		} catch (error) {
 			stopError = error;
 			hasStopError = true;
@@ -302,7 +302,7 @@ export class SessionRegistry<TSession extends SessionRegistrySession = SessionRe
 		if (!entry.forceKilled) {
 			entry.forceKilled = true;
 			const delivered = await forceKillTerminalSession(entry.session);
-			if (delivered && (await waitForTerminalSessionExit(entry.session, this.forcedExitGraceMs))) {
+			if (delivered && (await waitForTerminalSessionStop(entry.session, this.forcedExitGraceMs))) {
 				this.markExited(entry);
 				return;
 			}

@@ -497,7 +497,10 @@ on a run call is ignored; `peek` and `stop` require a non-empty one.
 
 `eval` accepts `on_timeout: "detach"|"error"`. The default is `"detach"` in
 interactive TUI and RPC sessions; print and JSON one-shot runs
-default to `"error"` so their result is never silently detached. A detached
+default to `"error"` so their result is never silently detached. An interactive
+`"error"` call waits for the whole foreground window instead of the idle budget:
+a cell that settles or hits its deadline inside the window answers in the call,
+and one still running at the window detaches like any other. A detached
 cell keeps only its own language kernel busy. New same-language cells are admitted
 into its FIFO queue; calls in other languages continue normally. Queued cells may
 also detach, within the global `maxDetachedCells` cap. At capacity, the first idle
@@ -514,9 +517,9 @@ plus any images the cell displayed.
 
 Queued steering also detaches an eligible interactive foreground call, including
 one paused in a host tool bridge, without cancelling its computation. If the
-global detached cap is reached, steering leaves the call waiting. Follow-up
-messages, explicit `on_timeout: "error"`, and print/JSON calls do not trigger this
-transition; caller abort and existing deadlines retain their cancellation behavior.
+global detached cap is reached, steering leaves the call waiting. This includes an
+interactive `on_timeout: "error"` call. Follow-up messages and print/JSON calls do
+not trigger this transition; caller abort and existing deadlines retain their cancellation behavior.
 
 Every cell, detached or not, is bounded by two kill deadlines. The run budget
 (`runBudgetSeconds`, or the call's `timeout`) charges only the cell's own
@@ -527,7 +530,8 @@ from submission and bounds queued and parked cells too. A cell killed by either 
 in its result or completion notification, together with whether kernel state
 survived; the tool schema states the configured numbers. The `timeout` value
 never changes the idle detach deadline: that is `cellTimeoutSeconds` capped by
-`foregroundWindowSeconds`; queued steering can detach the call earlier.
+`foregroundWindowSeconds` (the window itself for `on_timeout: "error"`); queued
+steering can detach the call earlier.
 
 While any cell is detached, the interactive footer shows a highlighted
 `↗ <language> · <summary>` status on the extension status line (the cell id

@@ -3,6 +3,8 @@
 // Runner policy for every workflow (senpi#7894). This repository is public, so:
 // - compute (builds, tests, packaging, checks) runs on InstaBox for this repository's own push, dispatch, schedule,
 //   workflow_run and same-repository pull request runs, and on GitHub-hosted runners for a fork pull request;
+// - the release path (publish-npm.yml, build-binaries.yml, native-prebuilds.yml) runs its Linux jobs on GitHub-hosted
+//   Ubuntu, which is free for a public repository, so a release never waits for InstaBox;
 // - a fork pull request, an issue or an issue comment never reaches a non-hosted runner;
 // - a job that holds a credential that matters (npm publish/dist-tag credentials, npm OIDC, artifact bucket keys,
 //   model auth, the repository push token) runs on a GitHub-hosted runner and does no install, build or test;
@@ -50,10 +52,31 @@ const KEY_SECRETS = new Set([
 const BUILD_STEP = /\b(npm (ci|install)\b|npm run (build|check|test)|bun install|bun run (build|check|test)|vitest|cargo (build|test)|napi build|npx tsx)/;
 
 // GitHub-hosted jobs of trusted runs that stay hosted, `<file>#<job>` (or `#<job>@<label>` for one matrix row).
+const RELEASE_PATH = "release path: GitHub-hosted, so a release never waits for InstaBox";
 const HOSTED_ALLOWED = {
+	"build-binaries.yml#build": RELEASE_PATH,
+	"build-binaries.yml#finalize-release": RELEASE_PATH,
+	"build-binaries.yml#publish-npm": RELEASE_PATH,
+	"build-binaries.yml#smoke-test-binaries@ubuntu-latest": RELEASE_PATH,
+	"build-binaries.yml#stage-github-release": RELEASE_PATH,
+	"native-prebuilds.yml#build@ubuntu-latest": RELEASE_PATH,
+	"native-prebuilds.yml#plan": RELEASE_PATH,
+	"native-prebuilds.yml#ready": RELEASE_PATH,
+	"native-prebuilds.yml#save": RELEASE_PATH,
+	"publish-npm.yml#finalize-github-release": RELEASE_PATH,
+	"publish-npm.yml#forced-rest": RELEASE_PATH,
+	"publish-npm.yml#forced-shard": RELEASE_PATH,
+	"publish-npm.yml#pack": RELEASE_PATH,
+	"publish-npm.yml#preflight": RELEASE_PATH,
+	"publish-npm.yml#require-version": RELEASE_PATH,
+	"publish-npm.yml#shell-verify": RELEASE_PATH,
+	"publish-npm.yml#stamp": RELEASE_PATH,
+	"publish-npm.yml#verify-npm-readback": RELEASE_PATH,
 	"ci.yml#windows-combined": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
 	"shell-conformance.yml#conformance": "Windows: native PTY and Git Bash require a Windows runner; trusted x64 jobs follow SENPI_WINDOWS_RUNNER (senpi#9097)",
 	"ci.yml#windows-combined-build": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
+	"ci.yml#bundled-shell-windows@x64": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
+	"ci.yml#bundled-shell-windows@arm64": "Windows arm64: GitHub-hosted is the only arm64 Windows pool, and the job exists to execute the arm64 shell (senpi#9101)",
 	"ci.yml#socket-secret-native-windows": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
 	"ci.yml#python-kernel-windows": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
 	"ci.yml#webview-kernel@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
