@@ -194,7 +194,11 @@ describe("W08 on a virtual Windows", () => {
 		const windows = virtualWindows({ listingMs: 1000, pingsAt: 1, missesChildrenOnce: true });
 		const failure = await failureOf(runCase("/bin/bash", w08, windows.host));
 
-		expect(failure).toMatch(/still running after the kill: cmd\.exe\(pid 9000001.*PING\.EXE/);
+		expect(failure).toMatch(
+			/W08: the case failed after \d+ ms: Error: still running after the kill: cmd\.exe\(pid 9000001.*PING\.EXE/,
+		);
+		expect(failure).toMatch(/taskkill \/F \/PID \d+ \/PID 9000001 .* at \d+ ms: Error: taskkill exited 128/);
+		expect(failure).toMatch(/left when the case ended: cmd\.exe\(pid 9000001/);
 		expect(windows.left()).toEqual([]);
 	});
 

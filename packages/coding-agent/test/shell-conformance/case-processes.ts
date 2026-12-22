@@ -37,6 +37,7 @@ export type CaseShell = {
 	kill(): void;
 };
 const cleanupListingMs = 4000;
+export const deadlineMs = 15_000;
 const describeRow = (row: WindowsProcessRow) =>
 	`${row.name}(pid ${row.pid}, parent ${row.parentPid}, created ${row.createdAt})`;
 
@@ -55,14 +56,16 @@ function treeOf(rows: readonly WindowsProcessRow[], shell: CaseShell): WindowsPr
 /** The processes one case started. Every listing is timed, so a failed case shows where its time went. */
 export class CaseProcesses {
 	readonly #host: ProcessHost;
+	readonly #startedAt: number;
 	readonly #deadlineAt: number;
 	readonly #shells: CaseShell[] = [];
 	readonly #listings: string[] = [];
-	readonly #killErrors: string[] = [];
+	readonly #notes: string[] = [];
 
-	constructor(host: ProcessHost, deadlineAt: number) {
+	constructor(host: ProcessHost, startedAt: number) {
 		this.#host = host;
-		this.#deadlineAt = deadlineAt;
+		this.#startedAt = startedAt;
+		this.#deadlineAt = startedAt + deadlineMs;
 	}
 
 	remaining(): number {
@@ -96,10 +99,12 @@ export class CaseProcesses {
 
 	/** A kill can fail because a process ended first, so only the listing after it decides whether it worked. */
 	kill(args: readonly string[]): void {
+		const sent = `taskkill ${args.join(" ")} at ${this.#host.now() - this.#startedAt} ms`;
 		try {
 			this.#host.taskkill(args);
+			this.#notes.push(`${sent}: ok`);
 		} catch (error) {
-			this.#killErrors.push(String(error));
+			this.#notes.push(`${sent}: ${error}`);
 		}
 	}
 
@@ -121,6 +126,7 @@ export class CaseProcesses {
 			const rows = this.#list(cleanupListingMs);
 			const left = this.#shells.flatMap((shell) => treeOf(rows, shell));
 			if (left.length === 0) return;
+			this.#notes.push(`left when the case ended: ${left.map(describeRow).join(", ")}`);
 			this.kill(["/F", ...left.flatMap((row) => ["/PID", String(row.pid)])]);
 			this.assertGone(left, cleanupListingMs);
 		} catch (error) {
@@ -133,7 +139,7 @@ export class CaseProcesses {
 
 	report(): string {
 		const listings = `${this.#listings.length} process listings${this.#listings.length ? `: ${this.#listings.join(", ")}` : ""}`;
-		return [listings, ...this.#killErrors].join("\n");
+		return [listings, ...this.#notes].join("\n");
 	}
 
 	#list(limit: number): readonly WindowsProcessRow[] {

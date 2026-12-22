@@ -6,13 +6,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { windowsTreeKillArgs } from "@earendil-works/pi-agent-core/node";
 import { commandForShell } from "../../src/core/tools/windows-nul-redirect.ts";
-import { CaseProcesses, type ProcessHost, systemHost } from "./case-processes.ts";
+import { CaseProcesses, deadlineMs, type ProcessHost, systemHost } from "./case-processes.ts";
 import type { ConformanceCase } from "./cases.ts";
 import { prepareCase } from "./prepare-case.ts";
 import { runInTerminal } from "./run-in-terminal.ts";
 
 export type CaseResult = { stdout: Buffer; stderr: Buffer; exit: number | null };
-const deadline = 15_000;
 const unc = String.raw`\\localhost\C$\Windows`;
 
 function systemFindLineCount(file: string): string {
@@ -48,7 +47,7 @@ async function execute(
 	const args = c.transport === "argv" ? ["-c", script] : c.transport === "stdin" ? ["-s"] : [file];
 	const { promise, resolve, reject } = Promise.withResolvers<CaseResult>();
 	const cancelDeadline = host.after(processes.remaining(), () =>
-		reject(new Error(`did not end by the ${deadline} ms case deadline`)),
+		reject(new Error(`did not end by the ${deadlineMs} ms case deadline`)),
 	);
 	const posix = host.platform !== "win32";
 	const startedAt = host.now();
@@ -150,7 +149,7 @@ export async function runCase(
 	host: ProcessHost = systemHost,
 ): Promise<CaseResult> {
 	const startedAt = host.now();
-	const processes = new CaseProcesses(host, startedAt + deadline);
+	const processes = new CaseProcesses(host, startedAt);
 	const cwd = await mkdtemp(join(tmpdir(), "senpi-shell-"));
 	const failures: { step: string; after: number; error: unknown }[] = [];
 	const attempt = async <T>(step: string, action: () => T | Promise<T>): Promise<T | undefined> => {
