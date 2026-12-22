@@ -366,8 +366,10 @@ const ANTHROPIC_ALLOWED_FALLBACK_MODELS = {
 	"claude-fable-5-2": ["claude-opus-4-8", "claude-opus-5"],
 	"claude-fable-5-1": ["claude-opus-4-8", "claude-opus-5"],
 	"claude-fable-5": ["claude-opus-4-8", "claude-opus-5"],
+	"claude-opus-5-6": ["claude-opus-4-8", "claude-opus-5", "claude-opus-5-5"],
 	"claude-opus-5-5": ["claude-opus-4-8", "claude-opus-5"],
 	"claude-opus-5": ["claude-opus-4-8"],
+	"claude-sonnet-5-6": ["claude-sonnet-5", "claude-sonnet-5-5"],
 	"claude-sonnet-5-5": ["claude-sonnet-5"],
 } satisfies Record<string, string[]>;
 
@@ -498,7 +500,11 @@ const ANT_LING_RING_THINKING_LEVEL_MAP = {
 	xhigh: "xhigh",
 } as const;
 
-const BEDROCK_INFERENCE_PROFILE_ONLY_MODEL_IDS = new Set(["anthropic.claude-opus-5", "anthropic.claude-opus-5-5"]);
+const BEDROCK_INFERENCE_PROFILE_ONLY_MODEL_IDS = new Set([
+	"anthropic.claude-opus-5",
+	"anthropic.claude-opus-5-5",
+	"anthropic.claude-opus-5-6",
+]);
 const MODELS_DEV_OPENAI_UNSUPPORTED_MODEL_IDS = new Set(["gpt-5.6"]);
 const OPENAI_TOOL_SEARCH_MODEL_IDS = new Set([
 	"gpt-5.4",
@@ -780,6 +786,7 @@ const GITHUB_COPILOT_EXTENDED_CONTEXT_MODELS = new Set([
 	"claude-opus-4.8",
 	"claude-opus-5",
 	"claude-opus-5.5",
+	"claude-opus-5.6",
 	"claude-sonnet-4.6",
 	"claude-sonnet-5",
 	"gpt-5.3-codex",
@@ -955,13 +962,13 @@ const MID_CONVO_EFFORT_UNSUPPORTED_ANTHROPIC_MODELS = new Set(["openrouter:anthr
 function supportsAnthropicMidConvoEffort(modelId: string): boolean {
 	const id = modelId.toLowerCase().replace(/^~?anthropic\//, "");
 	return (
-		/^claude-opus-5(?:[.-]5)?(?:-\d{8})?$/.test(id) ||
-		/^claude-(?:sonnet|haiku)-5[.-]5(?:-\d{8})?$/.test(id) ||
+		/^claude-opus-5(?:[.-][56])?(?:-\d{8})?$/.test(id) ||
+		/^claude-(?:sonnet-5[.-][56]|haiku-5[.-]5)(?:-\d{8})?$/.test(id) ||
 		/^claude-(?:fable|mythos)-5[.-][12](?:-\d{8})?$/.test(id)
 	);
 }
 
-// Opus 5.5 and Sonnet 5.5 reject `thinking: {type: "disabled"}` and `{type: "enabled"}` alike (400:
+// Opus 5.5 / 5.6 and Sonnet 5.5 / 5.6 reject `thinking: {type: "disabled"}` and `{type: "enabled"}` alike (400:
 // `"thinking.type.disabled" is not supported for this model`); only adaptive thinking is accepted.
 // Haiku 5.5 rejects `enabled` too, but its effort docs accept `disabled` at effort `high` or below (400 only
 // at `xhigh` / `max`, and a differing per-message effort while disabled is a 400). Exposing that real
@@ -971,10 +978,7 @@ function isAnthropicAdaptiveOnlyModel(modelId: string): boolean {
 	return (
 		modelId.includes("fable-5") ||
 		modelId.includes("mythos-5") ||
-		modelId.includes("opus-5-5") ||
-		modelId.includes("opus-5.5") ||
-		modelId.includes("sonnet-5-5") ||
-		modelId.includes("sonnet-5.5") ||
+		/(?:opus|sonnet)-5[.-][56](?!\d)/.test(modelId) ||
 		modelId.includes("haiku-5-5") ||
 		modelId.includes("haiku-5.5")
 	);
@@ -982,8 +986,8 @@ function isAnthropicAdaptiveOnlyModel(modelId: string): boolean {
 
 function supportsAnthropicMidConvoSystemMessages(modelId: string): boolean {
 	return (
-		/^claude-opus-(?:4[.-]8|5(?:[.-]5)?)(?:-\d{8})?$/.test(modelId) ||
-		/^claude-(?:sonnet|haiku)-5[.-]5(?:-\d{8})?$/.test(modelId) ||
+		/^claude-opus-(?:4[.-]8|5(?:[.-][56])?)(?:-\d{8})?$/.test(modelId) ||
+		/^claude-(?:sonnet-5[.-][56]|haiku-5[.-]5)(?:-\d{8})?$/.test(modelId) ||
 		/^claude-(?:fable|mythos)-5(?:[.-][12])?(?:-\d{8})?$/.test(modelId)
 	);
 }
@@ -3655,13 +3659,15 @@ async function generateModels() {
 			candidate.maxTokens = Math.min(candidate.maxTokens, CLAUDE_HAIKU_55_BANDED_MAX_TOKENS);
 		}
 
-		// models.dev may list Opus 5.5, Sonnet 5.5 and Haiku 5.5 before their effort metadata is complete.
+		// models.dev may list these Claude releases before their effort metadata is complete.
 		if (
 			(candidate.provider === "anthropic" &&
-				(candidate.id === "claude-opus-5-5" ||
+				(candidate.id === "claude-opus-5-6" ||
+					candidate.id === "claude-opus-5-5" ||
+					candidate.id === "claude-sonnet-5-6" ||
 					candidate.id === "claude-sonnet-5-5" ||
 					candidate.id === "claude-haiku-5-5")) ||
-			(candidate.provider === "github-copilot" && candidate.id === "claude-opus-5.5")
+			(candidate.provider === "github-copilot" && /^claude-(?:opus-5\.[56]|sonnet-5\.6)$/.test(candidate.id))
 		) {
 			mergeThinkingLevelMap(candidate, {
 				off: null,

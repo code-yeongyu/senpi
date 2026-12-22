@@ -9,6 +9,7 @@ import { buildClaudeOpus47Prompt } from "./claude-opus-4-7.ts";
 import { buildClaudeOpus48Prompt } from "./claude-opus-4-8.ts";
 import { buildClaudeOpus5Prompt } from "./claude-opus-5.ts";
 import { buildClaudeOpus55Prompt } from "./claude-opus-5-5.ts";
+import { buildClaudeOpus56Prompt } from "./claude-opus-5-6.ts";
 import { buildClaudeSonnet55Prompt } from "./claude-sonnet-5-5.ts";
 import {
 	type ResolvedPresetName as ContractResolvedPresetName,
@@ -154,6 +155,8 @@ function renderPreset(
 			return { name, prompt: buildClaudeFable52Prompt(options) };
 		case "claude-fable-5":
 			return { name, prompt: buildClaudeFable5Prompt(options) };
+		case "claude-opus-5-6":
+			return { name, prompt: buildClaudeOpus56Prompt(options) };
 		case "claude-opus-5-5":
 			return { name, prompt: buildClaudeOpus55Prompt(options) };
 		case "claude-sonnet-5-5":

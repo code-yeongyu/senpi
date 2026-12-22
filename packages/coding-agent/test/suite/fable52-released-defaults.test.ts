@@ -14,7 +14,11 @@ describe("Claude Fable 5.2 is the released Fable default", () => {
 	});
 
 	it("fills the Fable slot of the recommended ladder at xhigh on the Claude lanes", () => {
-		expect(RECOMMENDED_DEFAULT_MODELS[1]).toEqual(["claude-fable-5-2", "xhigh", CLAUDE_PROVIDERS]);
+		expect(RECOMMENDED_DEFAULT_MODELS.find(([modelId]) => modelId.startsWith("claude-fable-"))).toEqual([
+			"claude-fable-5-2",
+			"xhigh",
+			CLAUDE_PROVIDERS,
+		]);
 	});
 
 	// The new Fable default must not fall back to the generic Fable 5 prompt (review of #6309).
@@ -28,7 +32,11 @@ describe("Claude Fable 5.2 is the released Fable default", () => {
 	);
 
 	it("ships a bare Opus-only fallback chain for Fable 5.2", () => {
-		expect(DEFAULT_FALLBACK_CHAINS["claude-fable-5-2"]).toEqual(["claude-opus-5-5", "claude-opus-5"]);
+		expect(DEFAULT_FALLBACK_CHAINS["claude-fable-5-2"]).toEqual([
+			"claude-opus-5-6",
+			"claude-opus-5-5",
+			"claude-opus-5",
+		]);
 	});
 
 	it("names no provisional Fable/Mythos 5.5 id in any shipped default", () => {

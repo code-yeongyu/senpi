@@ -1246,6 +1246,14 @@
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
+    "packages/ai/src/api/strict-tool-rejections.ts#STRICT_TOOL_LIMIT_ERROR_MESSAGES": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/ai/src/api/strict-tool-rejections.ts#sessionsWithRejectedStrictTools": {
+      "class": "per-copy-safe",
+      "reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
+    },
     "packages/ai/src/api/typesafe-system-one.ts#transport": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
@@ -5613,6 +5621,10 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/coding-agent/src/core/extensions/builtin/prompt-preset/claude-opus-5-6.ts#INTENT_GATE_LEAD": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/coding-agent/src/core/extensions/builtin/prompt-preset/claude-opus-5.ts#INTENT_GATE_LEAD": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
@@ -5670,6 +5682,10 @@
       "reason": "lookup data literal; never written after load"
     },
     "packages/coding-agent/src/core/extensions/builtin/prompt-preset/execution-tooling.ts#CONCERN_TOOL": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/prompt-preset/execution-tooling.ts#EXECUTION_TOOLING_RULES": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
@@ -5960,6 +5976,10 @@
     "packages/coding-agent/src/core/extensions/builtin/session-liveness/watcher.ts#sharedPolls": {
       "class": "per-copy-safe",
       "reason": "poll timer of the copy whose sessions subscribe; another copy runs its own, which only costs one more timer"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/slow-command-reminder/index.ts#COMMAND_TOOLS": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
     },
     "packages/coding-agent/src/core/extensions/builtin/terminal/background-age.ts#BACKGROUND_AGE_FIRST_MS": {
       "class": "constant",

@@ -188,6 +188,24 @@
       "description": "Both Windows shell packages are the bytes of one tested prebuild run, each version is published once, and the pin moves only after npm serves both"
     },
     {
+      "id": "shell-prebuild-gate",
+      "spec": "specs/tla/shell-prebuild-gate.tla.ts",
+      "watch": [
+        ".github/workflows/shell-prebuild.yml",
+        ".github/workflows/shell-conformance.yml",
+        "scripts/shell-conformance-summary.mjs"
+      ],
+      "description": "A bundled shell build is accepted only after a clean Defender scan on both arches and four full conformance legs"
+    },
+    {
+      "id": "shell-timeout",
+      "spec": "specs/tla/shell-timeout.tla.ts",
+      "watch": [
+        "native/shell/overlay/senpi-timeout/main.rs"
+      ],
+      "description": "The bundled shell's timeout puts the suspended command in its job before resuming it, so no descendant outlives the deadline"
+    },
+    {
       "id": "tui-lifecycle",
       "spec": "specs/tla/tui-lifecycle.tla.ts",
       "watch": [

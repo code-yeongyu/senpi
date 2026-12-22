@@ -59,12 +59,6 @@ jobs:
       SENPI_SHELL_CONFORMANCE_LEG: ${{ inputs.leg }}
       ARTIFACT: ${{ inputs.artifact }}
     steps:
-      - name: Preflight inputs
-        run: |
-          if ($env:SENPI_SHELL_CONFORMANCE_LEG -notin 'oracle','git-free') { throw 'Invalid leg' }
-          if ($env:SENPI_SHELL_CONFORMANCE_LEG -eq 'git-free' -and !$env:ARTIFACT) {
-            throw 'git-free leg needs an artifact'
-          }
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,6 +68,8 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
+      - name: Check inputs
+        run: node scripts/shell-conformance-summary.mjs --check-inputs --leg $env:SENPI_SHELL_CONFORMANCE_LEG --artifact $env:ARTIFACT
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -125,14 +121,21 @@ jobs:
               if ($LASTEXITCODE -ne 1) { throw "Unexpected registry result: $key" }
               Write-Host "reg query HKLM\$key failed as expected"
             }
-            foreach ($tool in 'git','bash') {
-              where.exe $tool *> $null
-              if ($LASTEXITCODE -ne 1) { throw "Unexpected where.exe result: $tool" }
-              Write-Host "where.exe $tool failed as expected"
+            where.exe git
+            if ($LASTEXITCODE -ne 1) { throw 'Git is still on PATH' }
+            Write-Host 'where.exe git failed as expected'
+            # Windows images ship the WSL launcher in System32. It is not Git, and the shell under test puts its own directory first.
+            $launcher = "$env:SystemRoot\System32\bash.exe"
+            $found = @(where.exe bash)
+            if ($LASTEXITCODE -notin 0,1 -or ($LASTEXITCODE -eq 0) -ne ($found.Count -gt 0)) { throw "where.exe bash exited $LASTEXITCODE" }
+            foreach ($match in $found) {
+              if ($match -ne $launcher) { throw "Unexpected bash on PATH: $match" }
+              Write-Host "where.exe bash found only the WSL launcher: $match"
             }
           }
           $log = Join-Path $env:RUNNER_TEMP 'conformance.log'
           bun run --cwd packages/coding-agent test -- test/shell-conformance/conformance.test.ts 2>&1 | Tee-Object -FilePath $log
-          if ($LASTEXITCODE -ne 0) { throw 'Conformance tests failed' }
-          $summary = "CONFORMANCE leg=$leg cases=([1-9]\d*) expected=\1 passed=\1 failed=0\b"
-          if (!(Select-String -Path $log -Pattern $summary -CaseSensitive -Quiet)) { throw 'Incomplete conformance run' }
+          $tests = $LASTEXITCODE
+          node scripts/shell-conformance-summary.mjs --log $log --leg $leg --artifact $env:ARTIFACT
+          if ($LASTEXITCODE -ne 0) { throw 'Incomplete conformance run' }
+          if ($tests -ne 0) { throw "Conformance tests exited $tests" }
