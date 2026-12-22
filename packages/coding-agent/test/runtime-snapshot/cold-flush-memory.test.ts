@@ -9,11 +9,11 @@ const DIST_MAIN = fileURLToPath(new URL("../../dist/main.js", import.meta.url));
 const COMPILE_CACHE_MODULE = new URL("../../src/compile-cache.ts", import.meta.url).href;
 const bunAvailable = spawnSync("bun", ["--version"], { encoding: "utf8" }).status === 0;
 
-// RSS right after the flush says little: the system takes freed pages back at its own pace, and a healthy build read 36
-// to 59 MiB there. Two values do not depend on that pace: the reclaim shrinks Bun's heap before it returns (by about
+// RSS right after the flush says little: the system takes freed pages back at its own pace, and healthy builds read 35
+// to 64 MiB there. Two values do not depend on that pace: the reclaim shrinks Bun's heap before it returns (by about
 // 20 MiB, and by nothing without it), and memory that is really kept is still resident after the deadline.
 const RECLAIMED_HEAP_MIB = 10;
-const KEPT_CEILING_MIB = 25;
+const KEPT_CEILING_MIB = 20;
 
 it.skipIf(!bunAvailable || process.platform !== "linux" || !existsSync(DIST_MAIN))(
 	"under real Bun, gives the memory of a cold flushStartupCompileCache() back (#9215)",
