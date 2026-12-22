@@ -19,11 +19,16 @@ function makeUniquePngBase64(seed: number, payloadBytes = 32_768): string {
 
 afterEach(() => resetCapabilitiesCache());
 
-describe("senpi#8496 Kitty image reuse during scrollback replay", () => {
-	it("reuses uploaded Kitty images via placement-only a=p instead of retransmitting payloads on scrollback replay", () => {
+describe("senpi#8496 Kitty image reuse and missing-image recovery during scrollback replay", () => {
+	it("reuses uploaded Kitty images with q=1 error reporting and retransmits on ENOENT without looping", () => {
 		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
 		const terminal = new LoggingVirtualTerminal(80, 10);
 		const tui = new TuiMainScreen(terminal, nonMuxOptions());
+		const leakedInputs: string[] = [];
+		tui.addInputListener((data) => {
+			leakedInputs.push(data);
+			return undefined;
+		});
 
 		const header = new Text("turn 0", 0, 0);
 		tui.addChild(header);
@@ -83,8 +88,8 @@ describe("senpi#8496 Kitty image reuse during scrollback replay", () => {
 				);
 				assert.match(
 					replayWrites,
-					new RegExp(`\\x1b_Ga=p,[^\\x1b]*i=${id}(?:,|\\x1b\\\\)`),
-					`retained image ${id} must reuse uploaded data via a=p`,
+					new RegExp(`\\x1b_Ga=p,q=1,[^\\x1b]*i=${id}(?:,|\\x1b\\\\)`),
+					`retained image ${id} must reuse uploaded data via a=p,q=1 so ENOENT surfaces`,
 				);
 				assert.equal(
 					new RegExp(`\\x1b_Ga=T,[^;]*i=${id}(?:,|;)`).test(replayWrites),
@@ -99,9 +104,67 @@ describe("senpi#8496 Kitty image reuse during scrollback replay", () => {
 			);
 
 			terminal.clearWrites();
+			terminal.sendInput("\x1b_Gi=501;ENOENT:Image with id 501 not found\x1b\\");
+			assert.deepEqual(leakedInputs, [], "Kitty ENOENT response must be consumed and not leak to input listeners");
+			tui.renderNow();
+			const recoveryWrites = terminal.getWrites();
+			assertFrameBalanced(recoveryWrites);
+			assert.match(
+				recoveryWrites,
+				/\x1b_Ga=T,[^;]*i=501(?:,|;)/,
+				"missing image reported via ENOENT must be retransmitted with full a=T payload",
+			);
+			assert.match(
+				recoveryWrites,
+				/\x1b_Ga=p,q=1,[^\x1b]*i=502(?:,|\x1b\\)/,
+				"intact sibling image 502 must remain placement-only during recovery",
+			);
+
+			terminal.clearWrites();
+			header.setText("turn 0 updated again");
+			tui.renderNow();
+			terminal.clearWrites();
+			terminal.sendInput("\x1b_Gi=501;ENOENT:Image with id 501 not found\x1b\\");
+			tui.renderNow();
+			assert.equal(
+				terminal.getWrites(),
+				"",
+				"repeated ENOENT for the same generation must not trigger an infinite retransmit loop",
+			);
+
+			terminal.clearWrites();
 			tui.renderNow(true);
 			const forcedWrites = terminal.getWrites();
 			assert.match(forcedWrites, /\x1b_Ga=T,[^;]*i=501(?:,|;)/, "forced redraw must retransmit after cache reset");
+		} finally {
+			tui.stop();
+		}
+	});
+
+	it("disables placement-only reuse under tmux passthrough so silent reattach cannot leave holes", () => {
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true, tmuxPassthrough: true });
+		const terminal = new LoggingVirtualTerminal(80, 10);
+		const tui = new TuiMainScreen(terminal, nonMuxOptions());
+		const header = new Text("turn 0", 0, 0);
+		const img = new Image(
+			makeUniquePngBase64(201, 4096),
+			"image/png",
+			{ fallbackColor: (t) => t },
+			{ maxWidthCells: 10, imageId: 701 },
+		);
+		tui.addChild(header);
+		tui.addChild(img);
+		tui.addChild(new Text("prompt", 0, 0));
+
+		try {
+			tui.start();
+			tui.renderNow();
+			terminal.clearWrites();
+			header.setText("turn 0 after reattach");
+			tui.renderNow();
+			const writes = terminal.getWrites();
+			assert.match(writes, /\x1b_Ga=T,[^;]*i=701(?:,|;)/, "tmux passthrough replay must transmit full a=T");
+			assert.equal(writes.includes("\x1b_Ga=p,"), false, "tmux passthrough replay must not emit placement-only a=p");
 		} finally {
 			tui.stop();
 		}

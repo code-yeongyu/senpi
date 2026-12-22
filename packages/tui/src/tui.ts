@@ -2295,12 +2295,14 @@ export abstract class TuiBase extends Container {
 					// refreshes the terminal capabilities and repaints its viewport only.
 					if (focus.event === "in") {
 						resetCapabilitiesCache();
+						this.mainScreenKittyCache.clear();
 						this.invalidate();
 						this.#muxViewportRepaintPending = true;
 						this.requestRender();
 					}
 				} else {
 					resetCapabilitiesCache();
+					this.mainScreenKittyCache.clear();
 					this.invalidate();
 					this.requestRender(true);
 				}
@@ -2315,6 +2317,14 @@ export abstract class TuiBase extends Container {
 			return;
 		}
 		if (this.consumeKittyGraphicsProbeResponse(data)) {
+			return;
+		}
+		const kittyError = this.mainScreenKittyCache.consumeErrorResponse(data);
+		if (kittyError.consumed) {
+			if (kittyError.needsRecovery && !this.stopped) {
+				this.#scrollbackCatchUpPending = true;
+				this.requestRender();
+			}
 			return;
 		}
 		// A key press means the user is at the bottom again. Terminal reports (mouse/wheel, OSC/DCS replies,
