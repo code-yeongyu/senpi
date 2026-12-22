@@ -25,7 +25,7 @@ export interface RetrySettings {
 	/** Hard ceiling on one agent-level retry wait, applied after profile/hint/jitter planning; default: 60000. */
 	maxAgentDelayMs?: number;
 	/**
-	 * Total wall-clock time one turn may spend on one model's failed attempts before the
+	 * Total provider attempt time one turn may spend on one model's failed attempts before the
 	 * fallback chain is tried; default: 300000 (one default first-byte window). 0 disables.
 	 */
 	maxSameModelWaitMs?: number;

@@ -2111,12 +2111,14 @@ export class SettingsManager {
 	}
 
 	/**
-	 * Wall-clock budget one turn may spend on one model's failed attempts before trying the
+	 * Provider attempt time one turn may spend on one model's failed attempts before trying the
 	 * fallback chain (senpi#9420). `retry.maxSameModelWaitMs`; 0 disables the cap.
 	 */
 	getSameModelRetryBudgetMs(): number {
 		const configured = this.settings.retry?.maxSameModelWaitMs;
-		return typeof configured === "number" && configured >= 0 ? configured : DEFAULT_MAX_SAME_MODEL_WAIT_MS;
+		return typeof configured === "number" && Number.isFinite(configured) && configured >= 0
+			? configured
+			: DEFAULT_MAX_SAME_MODEL_WAIT_MS;
 	}
 
 	getRetrySettings(): {

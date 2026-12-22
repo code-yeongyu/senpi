@@ -389,28 +389,40 @@ faults["turn-start-open-circuit"] = [
 
 faults["same-model-wait-budget"] = [
 	[
-		"const canRetry = retries < MAX_RETRIES && (!fallbackAvailable || attemptMs < WAIT_BUDGET_MS)",
+		"const canRetry = retries < MAX_RETRIES && (rungsLeft === 0 || attemptMs < WAIT_BUDGET_MS)",
 		"const canRetry = retries < MAX_RETRIES",
 		"boundedWaitBeforeFallback",
-		"primaryStalls",
+		"attemptStalls",
 	],
 	[
-		"const canRetry = retries < MAX_RETRIES && (!fallbackAvailable || attemptMs < WAIT_BUDGET_MS)",
-		"const canRetry = !fallbackAvailable || attemptMs < WAIT_BUDGET_MS",
+		"const canRetry = retries < MAX_RETRIES && (rungsLeft === 0 || attemptMs < WAIT_BUDGET_MS)",
+		"const canRetry = rungsLeft === 0 || attemptMs < WAIT_BUDGET_MS",
 		"noEndlessRetry",
-		"primaryFailsFast",
+		"attemptFailsFast",
 	],
 	[
-		"const canRetry = retries < MAX_RETRIES && (!fallbackAvailable || attemptMs < WAIT_BUDGET_MS)",
+		"const canRetry = retries < MAX_RETRIES && (rungsLeft === 0 || attemptMs < WAIT_BUDGET_MS)",
 		"const canRetry = retries < MAX_RETRIES && attemptMs < WAIT_BUDGET_MS",
 		"noEarlyEnd",
-		"primaryStalls",
+		"attemptStalls",
 	],
 	[
-		'calls++\n\tanswers++\n\tphase = "done"',
-		'calls++\n\tanswers += 2\n\tphase = "done"',
+		"\tattemptMs = 0\n\trungElapsedMs = 0",
+		"\trungElapsedMs = 0",
+		"freshBudgetPerRung",
+		"attemptFailsFast",
+	],
+	[
+		"\trungsLeft = 0\n\tif (retries < MAX_RETRIES) {",
+		"\trungsLeft = 0\n\tif (false) {",
+		"noEarlyEnd",
+		"switchRefused",
+	],
+	[
+		'\tanswers++\n\tphase = "done"',
+		'\tanswers += 2\n\tphase = "done"',
 		"noDuplicateTurn",
-		"fallbackAnswers",
+		"attemptAnswers",
 	],
 ];
 faults["longsession-memory-and-rpc-liveness"] = [
