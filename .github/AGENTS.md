@@ -13,11 +13,11 @@ workflows/     Grouped by purpose:
                session-worker-compile.yml + read-summary-binary-parity.yml (native/runtime),
                publish-npm.yml + npm-dist-tag.yml + publish-model-catalog.yml +
                model-catalog-refresh.yml + opengateway-catalog-refresh.yml +
-               registry-packages-published.yml + releasability.yml (release/catalog),
+               registry-packages-published.yml (release/catalog),
                shell-prebuild.yml + shell-conformance.yml + shell-notices.yml +
                shell-pin-verify.yml + shell-e2e.yml (bundled Windows shell),
                changelog-gate.yml + verify-package-managers.yml + npm-audit.yml (gates),
-               review-evidence.yml + perf-trend.yml (review/measurement),
+               review-evidence.yml (review),
                issue-analysis.yml + issue-triage-labels.yml + remove-inprogress-on-close.yml +
                auto-revert.yml (issue and recovery automation)
 actions/       Local composite actions for the CI npm tree and system packages

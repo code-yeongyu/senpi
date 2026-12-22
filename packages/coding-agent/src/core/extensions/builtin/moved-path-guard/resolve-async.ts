@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { dirname, join, parse, resolve } from "node:path";
+import { dirname, join, parse, relative, resolve } from "node:path";
 import {
 	breadcrumbFile,
 	fileIdentityAsync,
@@ -50,20 +50,53 @@ async function folderAsync(dir: string, follow: boolean, ask: Lookup): Promise<F
 	return { stats: await ask("lstat", real), bound: true, breadcrumbIdentity };
 }
 
+const isClosed = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === "EACCES";
+
+/**
+ * The folder that keeps this user from `path`, when it belongs to another user (senpi#9424). The moved folders are the
+ * user's own and do not lie in there, so the folder's own place decides. `undefined` when the user could open the way
+ * himself: then the question stays open.
+ */
+async function closedByOther(path: string, ask: Lookup): Promise<string | undefined> {
+	for (let dir = dirname(path); ; dir = dirname(dir)) {
+		try {
+			// Below a closed folder nothing answers, so the first one that does is the closed one.
+			const { uid } = await ask("stat", dir);
+			return process.getuid !== undefined && uid !== process.getuid() ? dir : undefined;
+		} catch (error) {
+			if (!isClosed(error) || dir === dirname(dir)) throw error;
+		}
+	}
+}
+
 async function location(path: string, ask: Lookup): Promise<string> {
 	try {
 		return await ask("canonical", path);
 	} catch (error) {
+		if (isClosed(error)) {
+			const closed = await closedByOther(path, ask);
+			if (closed !== undefined) return join(await ask("canonical", closed), relative(closed, path));
+		}
 		const impossible = isTooLong(error) ? await locationOfImpossibleName(path, ask) : undefined;
 		if (impossible === undefined) throw error;
 		return impossible;
 	}
 }
 
+/** The breadcrumb or marker at `file`; one behind another user's closed folder is none of this user's. */
+async function trustedFile(file: string, ask: Lookup): Promise<unknown> {
+	try {
+		return await readJsonFileAsync(file, ask);
+	} catch (error) {
+		if (isClosed(error) && (await closedByOther(file, ask)) !== undefined) return undefined;
+		throw error;
+	}
+}
+
 /**
  * One walk step answered with asynchronous I/O; exported so a test can drive the walk step by step (senpi#2934). A step
- * that fails throws: the only failures that are answers are a missing breadcrumb or `.git`, and a name no file system
- * can hold.
+ * that fails throws: the only failures that are answers are a missing breadcrumb or `.git`, a name no file system can
+ * hold, and a folder another user has closed.
  */
 export async function answer(step: ResolverStep, platform: PathPlatform, ask: Lookup): Promise<unknown> {
 	// A moved data folder lies on this machine, so a network root or an unmounted automount is told apart from one without
@@ -74,7 +107,7 @@ export async function answer(step: ResolverStep, platform: PathPlatform, ask: Lo
 		case "canonical":
 			return location(step.path, ask);
 		case "json":
-			return readJsonFileAsync(step.file, ask);
+			return trustedFile(step.file, ask);
 		case "home":
 			return realHome(ask);
 		case "folder":

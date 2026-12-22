@@ -1,6 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import process from "node:process";
-import { windowsProcessCreatedAtAsync, windowsTreeKillArgsAsync } from "../runtime/windows-process-tree.mjs";
+import {
+	windowsProcessCreatedAtAsync,
+	windowsSystemTool,
+	windowsTreeKillArgsAsync,
+} from "../runtime/windows-process-tree.mjs";
 import type { TerminalSessionHandle, TerminalSessionSignal } from "./session-types.ts";
 
 /** How often a stop path re-checks whether a process group still has members; no event reports it. */
@@ -73,7 +77,10 @@ export function terminateWindowsTree(
 			if (createdAt !== undefined) {
 				const args = await windowsTreeKillArgsAsync(pid, undefined, undefined, createdAt);
 				if (args.length > 0)
-					spawn("taskkill.exe", args, { stdio: "ignore", windowsHide: true }).once("error", () => {});
+					spawn(windowsSystemTool("taskkill.exe"), args, { stdio: "ignore", windowsHide: true }).once(
+						"error",
+						() => {},
+					);
 			}
 			direct();
 		})

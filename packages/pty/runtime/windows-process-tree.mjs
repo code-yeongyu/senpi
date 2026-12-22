@@ -1,11 +1,19 @@
 #!/usr/bin/env node
 import { execFile, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
 // Shared by the shipped pipe fallback and Node-only QA scripts (#2999, #4053).
 // A recorded parent PID can refer to an older process, not the PID's current holder.
-const PROCESS_ROWS = `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object {
-$created = if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 }
-"{0} {1} {2} {3}" -f $_.ProcessId, $_.ParentProcessId, $created, $_.Name }`;
+// [wmisearcher], not Get-CimInstance: loading that cmdlet's module can take longer than the time limits below (#9439).
+// The identity query and the listing share one conversion, because their creation times are compared for equality.
+// CreationDate is local time plus its UTC offset in minutes (20261222154947.406851+000). ManagementDateTimeConverter
+// is not used: outside UTC its result was off by the zone offset.
+const CREATED =
+	"$c = if ($d = $_['CreationDate']) { [DateTime]::SpecifyKind([DateTime]::ParseExact($d.Substring(0, 21), 'yyyyMMddHHmmss.ffffff', [Globalization.CultureInfo]::InvariantCulture).AddMinutes(-[int]$d.Substring(21)), 'Utc').ToFileTimeUtc() } else { 0 }";
+const PROCESS_ROWS = `([wmisearcher]'SELECT ProcessId, ParentProcessId, CreationDate, Name FROM Win32_Process').Get() |
+Where-Object { $_['ProcessId'] -ne $PID } | ForEach-Object { ${CREATED}
+'{0} {1} {2} {3}' -f $_['ProcessId'], $_['ParentProcessId'], $c, $_['Name'] }`;
 const PROTECTED_IMAGES = new Set([
 	"system",
 	"smss.exe",
@@ -19,16 +27,28 @@ const PROTECTED_IMAGES = new Set([
 ]);
 
 /**
+ * A system program by its full path, because PATH may lack its directory (senpi#9439); its bare name when that file
+ * does not exist. A worker's copy of process.env is case-sensitive, and Git Bash exports SYSTEMROOT.
+ */
+export function windowsSystemTool(name) {
+	const root = process.env.SystemRoot || process.env.SYSTEMROOT;
+	if (!root) return name;
+	const directory = name === "powershell.exe" ? join("System32", "WindowsPowerShell", "v1.0") : "System32";
+	const file = join(root, directory, name);
+	return existsSync(file) ? file : name;
+}
+
+/**
  * The creation time (UTC FILETIME) of one process, or undefined when it cannot be read. Read it while the caller
  * still holds the process handle: Windows does not reuse a PID while a handle to it is open.
  */
 export async function windowsProcessCreatedAtAsync(pid, run = execFile) {
 	if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
-	const query = `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CreationDate.ToFileTimeUtc()`;
+	const query = `([wmisearcher]'SELECT CreationDate FROM Win32_Process WHERE ProcessId=${pid}').Get() | ForEach-Object { ${CREATED}; $c }`;
 	const stdout = await new Promise((resolve) => {
 		try {
 			run(
-				"powershell.exe",
+				windowsSystemTool("powershell.exe"),
 				["-NoProfile", "-NonInteractive", "-Command", query],
 				{ encoding: "utf8", windowsHide: true, timeout: 5_000 },
 				(error, out) => resolve(error ? "" : String(out)),
@@ -48,7 +68,7 @@ export async function windowsTreeKillArgsAsync(rootPid, run = execFile, selfPid 
 	try {
 		result = await new Promise((resolve) => {
 			run(
-				"powershell.exe",
+				windowsSystemTool("powershell.exe"),
 				["-NoProfile", "-NonInteractive", "-Command", PROCESS_ROWS],
 				{
 					encoding: "utf8",
@@ -86,7 +106,7 @@ function parseRows(stdout) {
 export function windowsTreeKillArgs(rootPid, run = spawnSync, selfPid = process.pid, rootCreatedAt) {
 	const identified = typeof rootCreatedAt === "bigint";
 	if (!Number.isSafeInteger(rootPid) || rootPid <= 0 || rootPid === selfPid) return [];
-	const result = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", PROCESS_ROWS], {
+	const result = run(windowsSystemTool("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", PROCESS_ROWS], {
 		encoding: "utf8",
 		windowsHide: true,
 		timeout: 5_000,
