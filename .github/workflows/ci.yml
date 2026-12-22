@@ -798,7 +798,7 @@ jobs:
     # a slow Windows runner stays inside it, while a hung suite fails within minutes. The job cap is the sum of the
     # suite step caps plus 10 minutes of shared setup, so one hung suite holds the runner only for its own budget
     # and the later suites still run (#7192).
-    timeout-minutes: 32
+    timeout-minutes: 34
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -849,6 +849,13 @@ jobs:
         id: tui_main_screen_mouse
         timeout-minutes: 2
         run: node ../../scripts/run-tests.mjs node --test --import tsx --import ./test/setup-multiplexer-env.mjs test/tui-main-screen-mouse.test.ts
+        working-directory: packages/tui
+
+      - name: Run Windows ConPTY resize scrollback tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.tui_mouse_test_temp_snapshot.outcome == 'success' }}
+        id: tui_windows_resize_conpty
+        timeout-minutes: 2
+        run: node ../../scripts/run-tests.mjs node --test --import tsx --import ./test/setup-multiplexer-env.mjs test/windows-resize-pty.test.ts
         working-directory: packages/tui
 
       - name: Run ask-user widget mouse tests
