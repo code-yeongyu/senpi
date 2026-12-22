@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory = $true)][string]$NodeExe,
-  [Parameter(Mandatory = $true)][string]$FixturePath
+  [Parameter(Mandatory = $true)][string]$FixturePath,
+  [Parameter(Mandatory = $true)][string]$OutFile
 )
 
 $ErrorActionPreference = "Stop"
@@ -126,6 +127,7 @@ public static class ConPtyResizeRunner
 
         var si = new STARTUPINFOEX { lpAttributeList = attrList };
         si.StartupInfo.cb = Marshal.SizeOf<STARTUPINFOEX>();
+        si.StartupInfo.dwFlags = 0x00000100; // STARTF_USESTDHANDLES with zero handles isolates parent stdout.
 
         var cmd = new StringBuilder("\"" + nodeExe + "\" --import tsx \"" + fixturePath + "\" 30 native");
         PROCESS_INFORMATION pi;
@@ -241,4 +243,5 @@ Add-Type -TypeDefinition $cs -Language CSharp
 $env:PI_TUI_KEYBOARD_PROTOCOL = "0"
 $env:WT_SESSION = "conpty-resize-test"
 Remove-Item Env:TMUX, Env:TMUX_PANE, Env:STY, Env:ZELLIJ, Env:HERDR_PANE_ID, Env:HC_TERMINAL_ID, Env:HERDR_ENV -ErrorAction SilentlyContinue
-[Console]::Out.Write([ConPtyResizeRunner]::Run($NodeExe, $FixturePath))
+$json = [ConPtyResizeRunner]::Run($NodeExe, $FixturePath)
+[System.IO.File]::WriteAllText($OutFile, $json, [System.Text.Encoding]::UTF8)

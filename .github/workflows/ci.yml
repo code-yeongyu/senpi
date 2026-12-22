@@ -798,7 +798,7 @@ jobs:
     # a slow Windows runner stays inside it, while a hung suite fails within minutes. The job cap is the sum of the
     # suite step caps plus 10 minutes of shared setup, so one hung suite holds the runner only for its own budget
     # and the later suites still run (#7192).
-    timeout-minutes: 32
+    timeout-minutes: 34
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
