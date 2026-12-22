@@ -10,9 +10,10 @@ import { spawnCommandSession } from "../../../src/core/extensions/builtin/termin
 
 // senpi#9454: on the Windows pipe fallback a stop finds the programs of a session through PowerShell and ends them
 // through taskkill. When that failed, kill_bash still answered a bare "Killed bash_1.".
+// senpi#9474: the answer names the step that failed and its error or time limit.
 
 type Step = "identity" | "listing" | "taskkill";
-type Outcome = "works" | "fails" | "held";
+type Outcome = "works" | "fails" | "cut off" | "exits 1" | "held";
 
 /** Above Linux pid_max, so no pid here can name a real process. */
 const FIRST_SHELL_PID = 2 ** 22 + 100;
@@ -77,15 +78,19 @@ class FakeWindowsHost {
 		_file: string,
 		args: readonly string[],
 		_options: object,
-		done: (error: Error | null, stdout: string) => void,
+		done: (error: Error | null, stdout: string, stderr: string) => void,
 	): void => {
 		const identified = /ProcessId=(\d+)/.exec(args.at(-1) ?? "")?.[1];
 		const outcome = this.outcomes[identified === undefined ? "listing" : "identity"];
 		const rows = this.shells.map(({ pid }) => `${pid + 1000} ${pid} 210 ${this.programName}`).join("\r\n");
 		const failed = outcome === "fails" || this.unidentifiedPids.has(Number(identified));
 		this.#answer(outcome, () => {
-			if (failed) done(new Error("query failed"), "");
-			else done(null, identified === undefined ? rows : "200");
+			if (failed) done(new Error("query failed"), "", "");
+			// What execFile reports for a child it stopped at its limit, and for one that exited with a code.
+			else if (outcome === "cut off") done(Object.assign(new Error("Command failed"), { killed: true }), "", "");
+			else if (outcome === "exits 1")
+				done(Object.assign(new Error("Command failed"), { code: 1 }), "", "Denied\r\nat");
+			else done(null, identified === undefined ? rows : "200", "");
 		});
 	};
 
@@ -153,8 +158,9 @@ async function kill(input: { bash_id: string } | { all: true }): Promise<string>
 	return result.content.map((part) => part.text).join("\n");
 }
 
-function expectDoubt(text: string, shell: FakeShell, command: string): void {
+function expectDoubt(text: string, shell: FakeShell, command: string, reason: string): void {
 	expect(text).toContain("may still be running");
+	expect(text).toContain(`(${reason})`);
 	expect(text).toContain(`process id ${shell.pid}`);
 	expect(text).toContain(command);
 }
@@ -169,18 +175,44 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		expect(host.shell().running).toBe(false);
 	});
 
-	it.each<[string, () => void]>([
-		["the shell's identity could not be read", () => void (host.outcomes.identity = "fails")],
-		["the process listing failed", () => void (host.outcomes.listing = "fails")],
-		["taskkill did not start", () => void (host.outcomes.taskkill = "fails")],
-		["a listed program is protected", () => void (host.programName = "lsass.exe")],
-	])("says that programs may still run when %s", async (_reason, arrange) => {
+	it.each<[string, () => void, string]>([
+		[
+			"the shell's identity could not be read",
+			() => void (host.outcomes.identity = "fails"),
+			"reading the shell's start time failed: query failed",
+		],
+		[
+			"reading the shell's identity reached its limit",
+			() => void (host.outcomes.identity = "cut off"),
+			"reading the shell's start time failed: powershell.exe was stopped at its 5000 ms limit",
+		],
+		[
+			"the process listing reached its limit",
+			() => void (host.outcomes.listing = "cut off"),
+			"listing the running programs failed: powershell.exe was stopped at its 1000 ms limit",
+		],
+		[
+			"the process listing exited with an error",
+			() => void (host.outcomes.listing = "exits 1"),
+			"listing the running programs failed: powershell.exe exited with code 1: Denied",
+		],
+		[
+			"taskkill did not start",
+			() => void (host.outcomes.taskkill = "fails"),
+			"starting taskkill.exe failed: spawn taskkill.exe ENOENT",
+		],
+		[
+			"a listed program is protected",
+			() => void (host.programName = "lsass.exe"),
+			`listing the running programs failed: the list includes a process senpi must not end: lsass.exe (${FIRST_SHELL_PID + 1000})`,
+		],
+	])("says that programs may still run when %s", async (_case, arrange, reason) => {
 		arrange();
 		const id = await openSession("npm run dev");
 
 		const text = await kill({ bash_id: id });
 
-		expectDoubt(text, host.shell(), "npm run dev");
+		expectDoubt(text, host.shell(), "npm run dev", reason);
 		expect(text).toContain(id);
 		expect(host.shell().running).toBe(false);
 	});
@@ -190,7 +222,8 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		host.shell().exitByItself();
 		await settle();
 
-		expectDoubt(await kill({ bash_id: id }), host.shell(), "npm run dev");
+		const reason = "the shell ended before the stop, so nothing was looked up";
+		expectDoubt(await kill({ bash_id: id }), host.shell(), "npm run dev", reason);
 	});
 
 	it("waits for the lookup of a shell that ends by itself during the stop", async () => {
@@ -226,7 +259,8 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		await vi.advanceTimersByTimeAsync(FORCED_GRACE_MS);
 		expect(answered).toBe(true);
 
-		expectDoubt(await killed, host.shell(), "npm run dev");
+		const reason = "reading the shell's start time did not finish within the stop's 1000 ms wait";
+		expectDoubt(await killed, host.shell(), "npm run dev", reason);
 	});
 
 	it("names only the live session it is unsure about when all are killed", async () => {
@@ -241,6 +275,7 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		expect(summary).toBe("Killed 3 session(s).");
 		expect(doubts).toHaveLength(1);
 		expect(doubts[0]).toContain(failed);
-		expectDoubt(doubts[0] ?? "", host.shell(2), "npm run failed");
+		const reason = "reading the shell's start time failed: query failed";
+		expectDoubt(doubts[0] ?? "", host.shell(2), "npm run failed", reason);
 	});
 });

@@ -56,17 +56,17 @@ test("with a recorded root identity a stranger on the reused PID and its childre
 // senpi#9454: "nothing to end" and "could not find out" must not look alike to the stop that reports it.
 test("with a recorded root identity an unknown tree is told apart from an empty one", () => {
 	assert.deepEqual(identified("900 1 100 bun.exe"), []);
-	assert.equal(identified("bad output"), undefined);
-	assert.equal(identified("101 100 210 lsass.exe"), undefined);
-	assert.equal(windowsTreeKillArgs(100, () => ({ error: new Error("no listing") }), 900, 200n), undefined);
+	assert.throws(() => identified("bad output"), /listed no processes/);
+	assert.throws(() => identified("101 100 210 lsass.exe"), /lsass\.exe \(101\)/);
+	assert.throws(() => windowsTreeKillArgs(100, () => ({ error: new Error("no listing") }), 900, 200n), /no listing/);
 });
 
 test("the creation-time reader accepts only a positive FILETIME", async () => {
 	const reading = (out, error = null) => windowsProcessCreatedAtAsync(100, (_file, _args, _options, cb) => cb(error, out));
 	assert.equal(await reading("133000000000000000\r\n"), 133000000000000000n);
-	assert.equal(await reading(""), undefined);
-	assert.equal(await reading("0"), undefined);
-	assert.equal(await reading("x", new Error("denied")), undefined);
+	await assert.rejects(reading(""), /no start time for process 100/);
+	await assert.rejects(reading("0"), /no start time for process 100/);
+	await assert.rejects(reading("x", new Error("denied")), /denied/);
 });
 
 // senpi#9439: loading a cmdlet module can outlast the lookup limits, and the creation times are compared for equality.
@@ -74,7 +74,7 @@ test("the identity query and the listings load no cmdlet module and convert crea
 	const queries = [];
 	const runAsync = (_file, args, _options, cb) => {
 		queries.push(args.at(-1));
-		cb(null, "");
+		cb(null, args.at(-1).includes("ProcessId=100") ? "200" : "101 7 210 other.exe");
 	};
 	await windowsProcessCreatedAtAsync(100, runAsync);
 	await windowsTreeKillArgsAsync(100, runAsync, 900, 200n);

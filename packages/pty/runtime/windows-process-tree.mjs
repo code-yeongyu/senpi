@@ -14,6 +14,9 @@ const CREATED =
 const PROCESS_ROWS = `([wmisearcher]'SELECT ProcessId, ParentProcessId, CreationDate, Name FROM Win32_Process').Get() |
 Where-Object { $_['ProcessId'] -ne $PID } | ForEach-Object { ${CREATED}
 '{0} {1} {2} {3}' -f $_['ProcessId'], $_['ParentProcessId'], $c, $_['Name'] }`;
+const IDENTITY_LIMIT_MS = 5_000;
+const LISTING_LIMIT_MS = 1_000;
+const SYNC_LISTING_LIMIT_MS = 5_000;
 const PROTECTED_IMAGES = new Set([
 	"system",
 	"smss.exe",
@@ -38,27 +41,34 @@ export function windowsSystemTool(name) {
 	return existsSync(file) ? file : name;
 }
 
+/** Why a PowerShell lookup gave no answer: its time limit, its exit code or the error that kept it from starting. */
+function lookupFailure({ error, status, stderr }, limitMs) {
+	if (error?.killed || error?.code === "ETIMEDOUT") return `powershell.exe was stopped at its ${limitMs} ms limit`;
+	const exitCode = typeof error?.code === "number" ? error.code : error ? undefined : status;
+	// execFile's own message for an exit code repeats the whole query.
+	if (exitCode === undefined) return error.message;
+	const detail = String(stderr ?? "").trim().split(/\r?\n/u)[0].slice(0, 200);
+	return `powershell.exe exited with code ${exitCode}${detail && `: ${detail}`}`;
+}
+
 /**
- * The creation time (UTC FILETIME) of one process, or undefined when it cannot be read. Read it while the caller
- * still holds the process handle: Windows does not reuse a PID while a handle to it is open.
+ * The creation time (UTC FILETIME) of one process; rejects with the reason when it cannot be read. Read it while the
+ * caller still holds the process handle: Windows does not reuse a PID while a handle to it is open.
  */
 export async function windowsProcessCreatedAtAsync(pid, run = execFile) {
-	if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
 	const query = `([wmisearcher]'SELECT CreationDate FROM Win32_Process WHERE ProcessId=${pid}').Get() | ForEach-Object { ${CREATED}; $c }`;
-	const stdout = await new Promise((resolve) => {
-		try {
-			run(
-				windowsSystemTool("powershell.exe"),
-				["-NoProfile", "-NonInteractive", "-Command", query],
-				{ encoding: "utf8", windowsHide: true, timeout: 5_000 },
-				(error, out) => resolve(error ? "" : String(out)),
-			);
-		} catch {
-			resolve("");
-		}
+	const stdout = await new Promise((resolve, reject) => {
+		run(
+			windowsSystemTool("powershell.exe"),
+			["-NoProfile", "-NonInteractive", "-Command", query],
+			{ encoding: "utf8", windowsHide: true, timeout: IDENTITY_LIMIT_MS },
+			(error, out, stderr) =>
+				error ? reject(new Error(lookupFailure({ error, stderr }, IDENTITY_LIMIT_MS))) : resolve(String(out)),
+		);
 	});
 	const text = stdout.trim();
-	return /^\d+$/u.test(text) && BigInt(text) > 0n ? BigInt(text) : undefined;
+	if (!/^\d+$/u.test(text) || BigInt(text) === 0n) throw new Error(`Windows reported no start time for process ${pid}`);
+	return BigInt(text);
 }
 
 /** Signal handlers must not block the event loop while CIM enumerates processes. */
@@ -73,16 +83,16 @@ export async function windowsTreeKillArgsAsync(rootPid, run = execFile, selfPid 
 				{
 					encoding: "utf8",
 					windowsHide: true,
-					timeout: 1_000,
+					timeout: LISTING_LIMIT_MS,
 					maxBuffer: 16 * 1024 * 1024,
 				},
-				(error, stdout) => resolve({ error, status: error ? 1 : 0, stdout }),
+				(error, stdout, stderr) => resolve({ error, status: error ? 1 : 0, stdout, stderr }),
 			);
 		});
 	} catch (error) {
 		result = { error, status: 1 };
 	}
-	return windowsTreeKillArgs(rootPid, () => result, selfPid, rootCreatedAt);
+	return windowsTreeKillArgs(rootPid, () => result, selfPid, rootCreatedAt, LISTING_LIMIT_MS);
 }
 
 function parseRows(stdout) {
@@ -102,22 +112,32 @@ function parseRows(stdout) {
  * With `rootCreatedAt` (the root's creation time, read while its handle was held) the root is the caller's own
  * handle and is never listed: descendants are anchored on that creation time, so they are still found after the
  * root exits, and a stranger that later took the root's PID, with everything created after it, is skipped. No
- * descendant is `[]`; a listing that failed or named a protected process is `undefined`: programs may still run.
+ * descendant is `[]`; a listing that failed or named a protected process throws the reason: programs may still run.
  */
-export function windowsTreeKillArgs(rootPid, run = spawnSync, selfPid = process.pid, rootCreatedAt) {
+export function windowsTreeKillArgs(
+	rootPid,
+	run = spawnSync,
+	selfPid = process.pid,
+	rootCreatedAt,
+	limitMs = SYNC_LISTING_LIMIT_MS,
+) {
 	const identified = typeof rootCreatedAt === "bigint";
 	if (!Number.isSafeInteger(rootPid) || rootPid <= 0 || rootPid === selfPid) return [];
 	const result = run(windowsSystemTool("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", PROCESS_ROWS], {
 		encoding: "utf8",
 		windowsHide: true,
-		timeout: 5_000,
+		timeout: limitMs,
 		maxBuffer: 16 * 1024 * 1024,
 	});
 	if (result.error || result.status !== 0 || typeof result.stdout !== "string") {
-		return identified ? undefined : ["/F", "/PID", String(rootPid)];
+		if (identified) throw new Error(lookupFailure(result, limitMs));
+		return ["/F", "/PID", String(rootPid)];
 	}
 	const rows = parseRows(result.stdout);
-	if (rows.length === 0) return identified ? undefined : ["/F", "/PID", String(rootPid)];
+	if (rows.length === 0) {
+		if (identified) throw new Error("Windows listed no processes");
+		return ["/F", "/PID", String(rootPid)];
+	}
 	const byPid = new Map(rows.map((row) => [row.pid, row]));
 	const rootRow = byPid.get(rootPid);
 	if (!identified && !rootRow) return [];
@@ -149,7 +169,10 @@ export function windowsTreeKillArgs(rootPid, run = spawnSync, selfPid = process.
 	);
 	if (identified) {
 		const descendants = [...tree].filter((pid) => pid !== rootPid);
-		if (refused.length > 0) return undefined;
+		if (refused.length > 0) {
+			const named = refused.map((pid) => `${byPid.get(pid)?.name ?? "unknown"} (${pid})`).join(", ");
+			throw new Error(`the list includes a process senpi must not end: ${named}`);
+		}
 		return descendants.length === 0 ? [] : ["/F", ...descendants.flatMap((pid) => ["/PID", String(pid)])];
 	}
 	const pids = refused.length === 0 ? [...tree] : refused.includes(rootPid) ? [] : [rootPid];
