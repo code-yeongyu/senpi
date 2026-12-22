@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import xtermHeadless from "@xterm/headless";
@@ -66,26 +69,34 @@ function runPosixPtyResize(
 }
 
 function runWindowsConPtyResize(): ResizeCapture {
-	const result = spawnSync(
-		"powershell.exe",
-		[
-			"-NoProfile",
-			"-NonInteractive",
-			"-ExecutionPolicy",
-			"Bypass",
-			"-File",
-			conptyScriptPath,
-			process.execPath,
-			fixturePath,
-		],
-		{ encoding: "utf8", timeout: 45_000 },
-	);
-	assert.equal(
-		result.status,
-		0,
-		`ConPTY driver failed (${result.status}):\nstdout=${result.stdout}\nstderr=${result.stderr}`,
-	);
-	return JSON.parse(result.stdout) as ResizeCapture;
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "senpi-conpty-resize-"));
+	const outFile = path.join(dir, "capture.json");
+	try {
+		const result = spawnSync(
+			"powershell.exe",
+			[
+				"-NoProfile",
+				"-NonInteractive",
+				"-ExecutionPolicy",
+				"Bypass",
+				"-File",
+				conptyScriptPath,
+				process.execPath,
+				fixturePath,
+				outFile,
+			],
+			{ encoding: "utf8", timeout: 45_000 },
+		);
+		assert.equal(
+			result.status,
+			0,
+			`ConPTY driver failed (${result.status}):\nstdout=${result.stdout}\nstderr=${result.stderr}`,
+		);
+		const raw = fs.readFileSync(outFile, "utf8").replace(/^\uFEFF/, "");
+		return JSON.parse(raw) as ResizeCapture;
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
 }
 
 async function replayInXterm(capture: ResizeCapture, resizes: Array<[number, number]>) {
