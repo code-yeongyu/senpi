@@ -26,8 +26,9 @@ export type ResolverStep =
 	| { readonly op: "home" };
 
 /**
- * The answer to a step whose I/O failed or timed out. A path whose own canonicalization fails is walked by its
- * spelling instead, so a moved prefix is still recognized through its breadcrumb and an unrelated path still is not.
+ * The synchronous resolver's answer to a step whose I/O failed: it only looks for where a session's files live now, so
+ * "unknown" may mean "not moved" there. The guard's check does not use it for a failure; there the step throws and the
+ * call is refused (senpi#9424). Both use it for a path that is not on this machine.
  */
 export function failedReply(_step: ResolverStep): unknown {
 	return undefined;
@@ -122,7 +123,7 @@ function* movedOnce(path: string, platform: PathPlatform): Walk<MovedPath | unde
 /**
  * The single decision both resolvers drive (senpi#2898): canonicalize the path, walk its ancestors for a breadcrumb
  * listing it, trust that breadcrumb only when its home's marker matches, and follow up to `MAX_HOPS` moves. Every I/O
- * is a yielded step, so the sync and async resolvers cannot disagree on order or on what a failure means.
+ * is a yielded step, so the sync and async resolvers cannot disagree on the order. They differ on a failure, see `failedReply`.
  */
 export function* movedPathWalk(path: string, platform: PathPlatform): Walk<MovedPath | undefined> {
 	let found: MovedPath | undefined;
