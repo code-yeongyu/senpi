@@ -1,0 +1,245 @@
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { syncBuiltinESMExports } from "node:module";
+import process from "node:process";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TerminalManager } from "../../../src/core/extensions/builtin/terminal/manager.ts";
+import type { TerminalToolContext } from "../../../src/core/extensions/builtin/terminal/tools/context.ts";
+import { createKillBashTool } from "../../../src/core/extensions/builtin/terminal/tools/kill-bash.ts";
+import { spawnCommandSession } from "../../../src/core/extensions/builtin/terminal/tools/spawn.ts";
+
+// senpi#9454: on the Windows pipe fallback a stop finds the programs of a session through PowerShell and ends them
+// through taskkill. When that failed, kill_bash still answered a bare "Killed bash_1.".
+
+type Step = "identity" | "listing" | "taskkill";
+type Outcome = "works" | "fails" | "held";
+
+/** Above Linux pid_max, so no pid here can name a real process. */
+const FIRST_SHELL_PID = 2 ** 22 + 100;
+const STOP_GRACE_MS = 5_000;
+const FORCED_GRACE_MS = 1_000;
+
+class FakeShell extends EventEmitter {
+	readonly pid: number;
+	readonly stdin = null;
+	readonly stdout = null;
+	readonly stderr = null;
+	exitCode: number | null = null;
+	signalCode: NodeJS.Signals | null = null;
+
+	constructor(pid: number) {
+		super();
+		this.pid = pid;
+	}
+
+	get running(): boolean {
+		return this.exitCode === null && this.signalCode === null;
+	}
+
+	readonly kill = (signal: NodeJS.Signals): boolean => {
+		this.signalCode = signal;
+		queueMicrotask(() => this.emit("close", null, signal));
+		return true;
+	};
+
+	exitByItself(): void {
+		this.exitCode = 0;
+		this.emit("close", 0, null);
+	}
+}
+
+/** The three Windows programs and the shells, by process id; each shell started one program. */
+class FakeWindowsHost {
+	readonly shells: FakeShell[] = [];
+	readonly outcomes: Record<Step, Outcome> = { identity: "works", listing: "works", taskkill: "works" };
+	readonly unidentifiedPids = new Set<number>();
+	readonly endedPids: string[] = [];
+	programName = "node.exe";
+	readonly #held: (() => void)[] = [];
+
+	/** Answers everything held so far. */
+	release(): void {
+		for (const answer of this.#held.splice(0)) answer();
+	}
+
+	shell(index = 0): FakeShell {
+		const shell = this.shells[index];
+		if (!shell) throw new Error(`no shell ${index} was started`);
+		return shell;
+	}
+
+	#answer(outcome: Outcome, reply: () => void): void {
+		if (outcome === "held") this.#held.push(reply);
+		else queueMicrotask(reply);
+	}
+
+	readonly execFile = (
+		_file: string,
+		args: readonly string[],
+		_options: object,
+		done: (error: Error | null, stdout: string) => void,
+	): void => {
+		const identified = /ProcessId=(\d+)/.exec(args.at(-1) ?? "")?.[1];
+		const outcome = this.outcomes[identified === undefined ? "listing" : "identity"];
+		const rows = this.shells.map(({ pid }) => `${pid + 1000} ${pid} 210 ${this.programName}`).join("\r\n");
+		const failed = outcome === "fails" || this.unidentifiedPids.has(Number(identified));
+		this.#answer(outcome, () => {
+			if (failed) done(new Error("query failed"), "");
+			else done(null, identified === undefined ? rows : "200");
+		});
+	};
+
+	readonly spawn = (file: string, args: readonly string[]): EventEmitter => {
+		if (!file.endsWith("taskkill.exe")) {
+			const shell = new FakeShell(FIRST_SHELL_PID + this.shells.length);
+			this.shells.push(shell);
+			return shell;
+		}
+		const taskkill = new EventEmitter();
+		this.#answer(this.outcomes.taskkill, () => {
+			if (this.outcomes.taskkill === "fails") {
+				taskkill.emit("error", new Error("spawn taskkill.exe ENOENT"));
+				return;
+			}
+			this.endedPids.push(...args.filter((arg) => /^\d+$/.test(arg)));
+			taskkill.emit("spawn");
+		});
+		return taskkill;
+	};
+}
+
+const platform = Object.getOwnPropertyDescriptor(process, "platform");
+let host: FakeWindowsHost;
+let manager: TerminalManager;
+
+beforeEach(() => {
+	Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+	vi.stubEnv("SENPI_PTY_FORCE_PIPE", "1");
+	host = new FakeWindowsHost();
+	vi.spyOn(childProcess, "execFile").mockImplementation(host.execFile as unknown as typeof childProcess.execFile);
+	vi.spyOn(childProcess, "spawn").mockImplementation(host.spawn as unknown as typeof childProcess.spawn);
+	syncBuiltinESMExports();
+	manager = new TerminalManager({ readBootAtMs: async () => 0 });
+});
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+	syncBuiltinESMExports();
+	if (platform) Object.defineProperty(process, "platform", platform);
+});
+
+/** Lets every answer that is already due arrive. */
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+const toolContext = (): TerminalToolContext => ({
+	manager,
+	cwd: "/",
+	shellPath: "/bin/bash",
+	defaultCols: 80,
+	defaultRows: 24,
+	getEnv: () => ({}),
+});
+
+async function openSession(command: string): Promise<string> {
+	const { id, runtime } = await spawnCommandSession(toolContext(), { command, cols: 80, rows: 24 });
+	expect(runtime.backend).toBe("pipe-fallback");
+	await settle();
+	return id;
+}
+
+async function kill(input: { bash_id: string } | { all: true }): Promise<string> {
+	const result = await createKillBashTool(toolContext()).execute("kill", input);
+	return result.content.map((part) => part.text).join("\n");
+}
+
+function expectDoubt(text: string, shell: FakeShell, command: string): void {
+	expect(text).toContain("may still be running");
+	expect(text).toContain(`process id ${shell.pid}`);
+	expect(text).toContain(command);
+}
+
+describe("kill_bash on the Windows pipe fallback (#9454)", () => {
+	it("answers a bare Killed once every program it found was handed to taskkill", async () => {
+		const id = await openSession("npm run dev");
+
+		expect(await kill({ bash_id: id })).toBe(`Killed ${id}.`);
+
+		expect(host.endedPids).toEqual([String(host.shell().pid + 1000)]);
+		expect(host.shell().running).toBe(false);
+	});
+
+	it.each<[string, () => void]>([
+		["the shell's identity could not be read", () => void (host.outcomes.identity = "fails")],
+		["the process listing failed", () => void (host.outcomes.listing = "fails")],
+		["taskkill did not start", () => void (host.outcomes.taskkill = "fails")],
+		["a listed program is protected", () => void (host.programName = "lsass.exe")],
+	])("says that programs may still run when %s", async (_reason, arrange) => {
+		arrange();
+		const id = await openSession("npm run dev");
+
+		const text = await kill({ bash_id: id });
+
+		expectDoubt(text, host.shell(), "npm run dev");
+		expect(text).toContain(id);
+		expect(host.shell().running).toBe(false);
+	});
+
+	it("says that programs may still run when the shell had already ended", async () => {
+		const id = await openSession("npm run dev");
+		host.shell().exitByItself();
+		await settle();
+
+		expectDoubt(await kill({ bash_id: id }), host.shell(), "npm run dev");
+	});
+
+	it("waits for the lookup of a shell that ends by itself during the stop", async () => {
+		const id = await openSession("npm run dev");
+		host.outcomes.listing = "held";
+		let answered = false;
+		const killed = kill({ bash_id: id }).finally(() => {
+			answered = true;
+		});
+		await settle();
+		host.shell().exitByItself();
+		await settle();
+		expect(answered).toBe(false);
+
+		host.release();
+
+		expect(await killed).toBe(`Killed ${id}.`);
+	});
+
+	it("ends the shell and answers within the two graces when no lookup ever answers", async () => {
+		host.outcomes.identity = "held";
+		const id = await openSession("npm run dev");
+		vi.useFakeTimers();
+		let answered = false;
+		const killed = kill({ bash_id: id }).finally(() => {
+			answered = true;
+		});
+
+		await vi.advanceTimersByTimeAsync(STOP_GRACE_MS - 1);
+		expect(host.shell().running).toBe(true);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(host.shell().running).toBe(false);
+		await vi.advanceTimersByTimeAsync(FORCED_GRACE_MS);
+		expect(answered).toBe(true);
+
+		expectDoubt(await killed, host.shell(), "npm run dev");
+	});
+
+	it("names only the live session it is unsure about when all are killed", async () => {
+		await openSession("echo finished");
+		host.shell(0).exitByItself();
+		host.unidentifiedPids.add(FIRST_SHELL_PID + 2);
+		await openSession("npm run good");
+		const failed = await openSession("npm run failed");
+
+		const [summary, ...doubts] = (await kill({ all: true })).split("\n");
+
+		expect(summary).toBe("Killed 3 session(s).");
+		expect(doubts).toHaveLength(1);
+		expect(doubts[0]).toContain(failed);
+		expectDoubt(doubts[0] ?? "", host.shell(2), "npm run failed");
+	});
+});
