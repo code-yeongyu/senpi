@@ -278,7 +278,8 @@ async function resolveBaseAuth(
 		: { auth: { apiKey: key }, source: "configured API key" };
 }
 
-async function configContextEnv(
+/** The environment a configured value resolves against: the credential's own, then the auth context's. */
+export async function configContextEnv(
 	values: readonly ConfigValue[],
 	ctx: AuthContext,
 	explicit?: Record<string, string>,
