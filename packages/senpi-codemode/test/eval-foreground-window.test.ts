@@ -144,10 +144,65 @@ describe("eval foreground window", () => {
 		await manager.flushNotifications();
 	});
 
-	it("keeps an explicit on_timeout:error run budget unclamped by the foreground window", async () => {
+	// senpi#9412: `on_timeout: "error", timeout: 3000` held an interactive turn for 39 minutes.
+	it("detaches an interactive on_timeout:error cell at the foreground window, and its run budget still kills it", async () => {
+		vi.useFakeTimers();
+		const manager = new EvalDetachedCellManager();
+		const kernel = new FakeKernel([]);
+		const tool = createTool(manager, kernel, 5);
+
+		const started = kernel.deferNextRun();
+		const execution = tool.execute(
+			"fw-error-long-cell",
+			{ language: "js", code: "await forever", summary: "watch a release", timeout: 3000, on_timeout: "error" },
+			undefined,
+			undefined,
+			interactiveContext(),
+		);
+		await started;
+		const settlement = trackSettlement(execution);
+
+		await vi.advanceTimersByTimeAsync(4_999);
+		expect(settlement.settled).toBe(false);
+
+		await vi.advanceTimersByTimeAsync(1);
+		expect(settlement.settled).toBe(true);
+		expect(textOf(await execution)).toContain("detached and is running in the js kernel");
+		expect(kernel.interrupts).toEqual([]);
+
+		await vi.advanceTimersByTimeAsync(2_995_000);
+		expect(kernel.interrupts).toEqual([expect.stringContaining("3000s run budget")]);
+		expect(manager.peek("fw-error-long-cell").state).toBe("cancelled");
+		await manager.flushNotifications();
+	});
+
+	it("holds a print run until its deadline, because no later turn could receive a notification", async () => {
 		vi.useFakeTimers();
 		const kernel = new FakeKernel([]);
 		const tool = createTool(new EvalDetachedCellManager(), kernel, 2);
+
+		const started = kernel.deferNextRun();
+		const execution = tool.execute(
+			"fw-print-cell",
+			{ language: "js", code: "await forever", summary: "one-shot run", timeout: 90 },
+			undefined,
+			undefined,
+			{ ...fakeExtensionContext(), mode: "print" as const },
+		);
+		await started;
+		const settlement = trackSettlement(execution);
+
+		await vi.advanceTimersByTimeAsync(89_999);
+		expect(settlement.settled).toBe(false);
+
+		await vi.advanceTimersByTimeAsync(1);
+		await expect(execution).rejects.toMatchObject({ name: "TimeoutError" });
+	});
+
+	it("reports a deadline inside the foreground window as the on_timeout:error call's own error", async () => {
+		vi.useFakeTimers();
+		const kernel = new FakeKernel([]);
+		const tool = createTool(new EvalDetachedCellManager(), kernel, 5);
 
 		const started = kernel.deferNextRun();
 		const execution = tool.execute(
