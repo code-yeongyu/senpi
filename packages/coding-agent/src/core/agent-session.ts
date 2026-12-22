@@ -4805,7 +4805,8 @@ export class AgentSession {
 			return false;
 		}
 
-		if (this._retryAttempt + 1 > turnMaxRetries || this._sameModelWaitBudgetExhausted()) {
+		const waitBudgetFallback = this._sameModelWaitBudgetExhausted() && this._retryFallback.canTryFallback();
+		if (this._retryAttempt + 1 > turnMaxRetries || waitBudgetFallback) {
 			return this._retryFallback.canTryFallback();
 		}
 
@@ -16029,7 +16030,9 @@ export class AgentSession {
 			if (!is429TierRouted) {
 				this._retryAttempt++;
 			}
-			if (!is429TierRouted && (this._retryAttempt > retryProfile.turn.maxRetries || this._sameModelWaitBudgetExhausted())) {
+			const waitBudgetFallback =
+				!is429TierRouted && this._sameModelWaitBudgetExhausted() && this._retryFallback.canTryFallback();
+			if (!is429TierRouted && (this._retryAttempt > retryProfile.turn.maxRetries || waitBudgetFallback)) {
 				switchedFallback = await tryFallback("transient", {
 					errorMessage,
 					retryAfterMs: this._getProviderRetryDelayMs(errorMessage),
@@ -16037,7 +16040,7 @@ export class AgentSession {
 				if (switchedFallback) {
 					// The new model receives a fresh retry budget; the failed model does not.
 					this._retryAttempt = 1;
-				} else {
+				} else if (this._retryAttempt > retryProfile.turn.maxRetries) {
 					const exhaustedChainKey = this._retryFallback.exhaustedChainKey;
 					if (exhaustedChainKey) {
 						this._emitFallbackExhausted(exhaustedChainKey, errorMessage);

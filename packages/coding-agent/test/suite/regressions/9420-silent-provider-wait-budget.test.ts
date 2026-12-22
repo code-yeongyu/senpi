@@ -83,4 +83,26 @@ describe("senpi#9420 silent provider wait before fallback", () => {
 		expect(fallbackAt).toBeGreaterThan(STREAM_START_MS * 2);
 		expect(getAssistantTexts(harness).at(-1)).toBe("fallback answer");
 	});
+
+	it("keeps the full same-model retry budget when no fallback chain is configured", async () => {
+		const { harness } = await measure({ retry: { enabled: true, fallbackChains: { "*": [] } } });
+
+		expect(harness.eventsOfType("retry_fallback_applied")).toHaveLength(0);
+		expect(harness.faux.state.callCount).toBe(6);
+		expect(
+			harness.eventsOfType("auto_retry_end").map((event) => ({ success: event.success, attempt: event.attempt })),
+		).toEqual([{ success: false, attempt: 5 }]);
+	});
+
+	it("keeps the full same-model retry budget when every fallback rung is unavailable", async () => {
+		const { harness } = await measure({
+			retry: { enabled: true, fallbackChains: { [primary]: ["faux/missing-model"] } },
+		});
+
+		expect(harness.eventsOfType("retry_fallback_applied")).toHaveLength(0);
+		expect(harness.faux.state.callCount).toBe(6);
+		expect(
+			harness.eventsOfType("auto_retry_end").map((event) => ({ success: event.success, attempt: event.attempt })),
+		).toEqual([{ success: false, attempt: 5 }]);
+	});
 });
