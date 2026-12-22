@@ -42,6 +42,11 @@ const faults = {
 		["released = true", "released = true; return", "keptInputStarts", "releaseKeptInput"],
 		["admissionHeld = true", "admissionHeld = true; return", "keptInputStarts", "admit"],
 	],
+	"queued-input-record": [
+		['if (input === "queued" && work === "idle"', 'if (false && input === "queued" && work === "idle"', "noStrandedInput", "checkQueue"],
+		[' && otherStart !== "pending") deliver()', ") deliver()", "checkLeavesPendingStart", "checkQueue"],
+		["  deliveries++\n", "  deliveries += 2\n", "deliveredAtMostOnce", "lastLook"],
+	],
 	"extension-import-edits": [
 		["cursor = end", "cursor = start + replacement", "originalCoordinates", "edit"],
 		["length += replacement", "length += width", "positionPreserved", "publish"],
