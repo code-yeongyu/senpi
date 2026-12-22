@@ -22,7 +22,7 @@ import {
 } from "./terminal-dead-io.ts";
 import { isWslSession } from "./wsl-session.ts";
 
-export { __stdinErrorDispatcherInstalledForTests, __stdinErrorSubscriberCountForTests, isDeadTerminalError };
+export { __stdinErrorDispatcherInstalledForTests, __stdinErrorSubscriberCountForTests };
 
 const TERMINAL_PROGRESS_KEEPALIVE_MS = 1000;
 const TERMINAL_PROGRESS_ACTIVE_SEQUENCE = "\x1b]9;4;3\x07";
