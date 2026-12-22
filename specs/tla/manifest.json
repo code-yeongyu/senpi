@@ -212,12 +212,36 @@
       "description": "A bundled shell build is accepted only after a clean Defender scan on both arches and four full conformance legs"
     },
     {
+      "id": "shell-proof-gate",
+      "spec": "specs/tla/shell-proof-gate.tla.ts",
+      "watch": [
+        "scripts/ci-prompt-eq-scope.mjs",
+        "scripts/ci-platform-scope.mjs",
+        ".github/workflows/ci.yml"
+      ],
+      "description": "A pull request whose diff reaches the bundled Windows shell merges only after the proof passed on both arches, and any other starts no Windows job for it"
+    },
+    {
       "id": "shell-timeout",
       "spec": "specs/tla/shell-timeout.tla.ts",
       "watch": [
         "native/shell/overlay/senpi-timeout/main.rs"
       ],
       "description": "The bundled shell's timeout puts the suspended command in its job before resuming it, so no descendant outlives the deadline"
+    },
+    {
+      "id": "windows-stop-report",
+      "spec": "specs/tla/windows-stop-report.tla.ts",
+      "checkDeadlock": true,
+      "watch": [
+        "packages/pty/runtime/windows-process-tree.mjs",
+        "packages/pty/src/process-tree.ts",
+        "packages/pty/src/pipe-fallback.ts",
+        "packages/pty/src/session.ts",
+        "packages/pty/src/registry-session.ts",
+        "packages/pty/src/registry.ts"
+      ],
+      "description": "Stopping a pipe-fallback session on Windows says that programs may still run unless its process listing was read and every program found was handed to taskkill (#9454)"
     },
     {
       "id": "shell-conformance-case",

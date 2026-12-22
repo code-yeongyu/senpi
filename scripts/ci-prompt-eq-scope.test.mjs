@@ -2,13 +2,22 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import { ALL_EQ_CASES, EQ_UNREACHED_PACKAGES, eqSkipReason, selectEqCases, touchesCodingAgent } from "./ci-prompt-eq-scope.mjs";
+import {
+	ALL_EQ_CASES,
+	BUNDLED_SHELL_LOCKFILES,
+	BUNDLED_SHELL_PATHS,
+	EQ_UNREACHED_PACKAGES,
+	eqSkipReason,
+	selectEqCases,
+	touchesCodingAgent,
+} from "./ci-prompt-eq-scope.mjs";
+import { evaluateExpression, isTruthy } from "./workflow-text.test-support.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const script = fileURLToPath(new URL("./ci-prompt-eq-scope.mjs", import.meta.url));
@@ -77,12 +86,13 @@ function filesUnder(dir) {
 		.map((entry) => join(entry.parentPath, entry.name).slice(repoRoot.length));
 }
 
-function selectOutputs(stdin) {
+function selectOutputs(stdin, { args = [], cwd } = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "ci-prompt-eq-scope-"));
 	try {
 		const output = join(dir, "output");
 		writeFileSync(output, "");
-		const run = spawnSync(process.execPath, [script, "select"], {
+		const run = spawnSync(process.execPath, [script, "select", ...args], {
+			cwd,
 			encoding: "utf8",
 			input: stdin,
 			env: { ...process.env, GITHUB_OUTPUT: output },
@@ -206,7 +216,7 @@ describe("coding-agent shard selection (senpi#9070)", () => {
 			assert.equal(touchesCodingAgent([path]), true, path);
 			assert.equal(
 				selectOutputs(`${path}\n`),
-				path.includes("/test/") ? "cases=\ncoding_agent=true\nfull_ci=false\n" : "cases=*\ncoding_agent=true\nfull_ci=false\n",
+				path.includes("/test/") ? "cases=\ncoding_agent=true\nbundled_shell=false\nfull_ci=false\n" : "cases=*\ncoding_agent=true\nbundled_shell=false\nfull_ci=false\n",
 				path,
 			);
 		}
@@ -214,13 +224,13 @@ describe("coding-agent shard selection (senpi#9070)", () => {
 
 	it("leaves the shards to the main run for a pull request outside packages/coding-agent", () => {
 		assert.equal(touchesCodingAgent(["packages/ai/src/index.ts", "packages/coding-agent-extras/a.ts", "scripts/x.mjs"]), false);
-		assert.equal(selectOutputs("packages/ai/src/index.ts\n"), "cases=*\ncoding_agent=false\nfull_ci=false\n");
-		assert.equal(selectOutputs(""), "cases=\ncoding_agent=false\nfull_ci=false\n");
+		assert.equal(selectOutputs("packages/ai/src/index.ts\n"), "cases=*\ncoding_agent=false\nbundled_shell=false\nfull_ci=false\n");
+		assert.equal(selectOutputs(""), "cases=\ncoding_agent=false\nbundled_shell=false\nfull_ci=false\n");
 	});
 
 	it("requires the full matrix for workflow or scope changes, including mixed and unusual paths", () => {
 		for (const path of [".github/workflows/ci.yml", ".github/workflows/sub/한글\nfile", "scripts/ci-platform-scope.mjs", "scripts/ci-new-scope.mjs"]) {
-			assert.equal(selectOutputs(`packages/coding-agent/docs/rpc.md\0${path}\0`), "cases=*\ncoding_agent=true\nfull_ci=true\n");
+			assert.equal(selectOutputs(`packages/coding-agent/docs/rpc.md\0${path}\0`), "cases=*\ncoding_agent=true\nbundled_shell=false\nfull_ci=true\n");
 		}
 		assert.match(selectOutputs(".github/workflows-old/a.yml\nscripts/ci-new-scope.test.mjs\n"), /full_ci=false\n$/);
 		assert.equal(jobs["prompt-eq-scope"].outputs.full_ci, "${{ steps.select.outputs.full_ci }}");
@@ -230,6 +240,143 @@ describe("coding-agent shard selection (senpi#9070)", () => {
 		assert.equal(jobs["prompt-eq-scope"].outputs.coding_agent, "${{ steps.select.outputs.coding_agent }}");
 		const verify = jobs["check-and-test"].steps.find((step) => step.run?.includes("ci-platform-scope.mjs verify"));
 		assert.match(verify.run, /--coding-agent "\$\{\{ needs\.prompt-eq-scope\.outputs\.coding_agent \}\}"/);
+	});
+});
+
+// senpi#9103: the bundled Windows shell runs only on Windows, so a change to it has to select that proof itself.
+describe("bundled Windows shell selection (senpi#9103)", () => {
+	const selected = (stdin, options) => selectOutputs(stdin, options).match(/^bundled_shell=(.*)$/m)?.[1];
+
+	it("selects the proof for each kind of path that decides which shell runs", () => {
+		for (const path of [
+			"native/shell/pin.json",
+			"native/shell/packages/win32-x64/package.json",
+			"packages/coding-agent/package.json",
+			"packages/coding-agent/install-lock/package.json",
+			"packages/agent/src/harness/env/windows-bash.ts",
+			"packages/agent/src/harness/env/shell-config.ts",
+			"packages/coding-agent/src/utils/shell.ts",
+			"packages/coding-agent/src/core/resolve-config-command.ts",
+			"packages/senpi-codemode/src/extension/kernel-path-env.ts",
+			"packages/coding-agent/test/suite/regressions/9094-bundled-shell-windows.test.ts",
+			"scripts/vitest-executed-count.mjs",
+			"scripts/shell-pack.mjs",
+			"scripts/shell-pin.mjs",
+			"scripts/generate-senpi-shell-platform-lock.mjs",
+			"scripts/stage-bundled-shell.mjs",
+			"scripts/shell-artifact-verify.mjs",
+		]) {
+			assert.equal(selected(`README.md\0${path}\0`), "true", path);
+		}
+	});
+
+	it("leaves the proof out for a path that cannot change the shell", () => {
+		for (const path of [
+			"packages/ai/src/index.ts",
+			"packages/coding-agent/src/core/agent-session.ts",
+			"packages/coding-agent/src/utils/shell.ts.md",
+			"packages/pty/package.json",
+			"native/shell-notes.md",
+			"scripts/shell-notices-check.mjs",
+			"changes/unreleased/9426.md",
+		]) {
+			assert.equal(selected(`${path}\0`), "false", path);
+		}
+	});
+
+	// A renamed file would leave its old name in the list and drop out of the selection without a word.
+	it("names only paths that exist", () => {
+		for (const path of [...BUNDLED_SHELL_PATHS, ...BUNDLED_SHELL_LOCKFILES]) assert.ok(existsSync(join(repoRoot, path)), path);
+	});
+
+	it("covers every module the resolver loads, so splitting it cannot take a part out of the selection", () => {
+		const pending = ["packages/coding-agent/src/utils/windows-bash-shell.ts", "packages/agent/src/harness/env/windows-bash.ts"];
+		const loaded = new Set();
+		while (pending.length > 0) {
+			const path = pending.pop();
+			if (loaded.has(path)) continue;
+			loaded.add(path);
+			const source = readFileSync(join(repoRoot, path), "utf8");
+			for (const [, target] of source.matchAll(/^(?:import|export)(?! type)[^;]*? from "(\.[^"]+)";/gm)) pending.push(join(dirname(path), target));
+		}
+		assert.ok(loaded.has("packages/coding-agent/src/utils/bundled-shell-pin.generated.ts"));
+		for (const path of loaded) assert.equal(selected(`${path}\0`), "true", path);
+	});
+
+	describe("a lockfile change", () => {
+		const npmLock = ({ version = "1.0.0", integrity = "sha512-a", other = "1.0.0" } = {}) => `${JSON.stringify({
+			packages: {
+				"node_modules/@code-yeongyu/senpi-shell-win32-x64": { version, integrity, os: ["win32"] },
+				"node_modules/other": { version: other, integrity: `sha512-${other}` },
+			},
+		}, null, "\t")}\n`;
+		const bunLock = ({ integrity = "sha512-a", other = "1.0.0" } = {}) => `{
+  "packages": {
+    "@code-yeongyu/senpi-shell-win32-x64": ["@code-yeongyu/senpi-shell-win32-x64@1.0.0", "", { "os": "win32" }, "${integrity}"],
+
+    "other": ["other@${other}", "", {}, "sha512-${other}"],
+  }
+}
+`;
+
+		/** The selection for a commit that takes one lockfile from `before` to `after`; null is an absent file. */
+		function selectedForLock(path, before, after) {
+			const cwd = mkdtempSync(join(tmpdir(), "ci-shell-lock-"));
+			const git = (...args) => {
+				const run = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
+				assert.equal(run.status, 0, run.stderr);
+			};
+			try {
+				git("init", "-q");
+				mkdirSync(dirname(join(cwd, path)), { recursive: true });
+				for (const text of [before, after]) {
+					if (text === null) rmSync(join(cwd, path), { force: true });
+					else writeFileSync(join(cwd, path), text);
+					git("add", "-A");
+					git("commit", "-q", "--allow-empty", "-m", "lock");
+				}
+				return selected(`${path}\0`, { args: ["--base", "HEAD^1"], cwd });
+			} finally {
+				rmSync(cwd, { recursive: true, force: true });
+			}
+		}
+
+		it("selects the proof only when an entry of a shell package changed", () => {
+			for (const path of ["package-lock.json", "bun.lock", "packages/coding-agent/install-lock/package-lock.json"]) {
+				const lock = path === "bun.lock" ? bunLock : npmLock;
+				assert.equal(selectedForLock(path, lock(), lock({ other: "2.0.0" })), "false", path);
+				// The changed line does not name the package in an npm lock, so a search of the changed lines would miss it.
+				assert.equal(selectedForLock(path, lock(), lock({ integrity: "sha512-b" })), "true", path);
+			}
+			assert.equal(selectedForLock("package-lock.json", npmLock(), npmLock({ version: "1.0.1" })), "true");
+		});
+
+		it("selects the proof when the entries cannot be compared", () => {
+			assert.equal(selectedForLock("bun.lock", "{}\n", "{ }\n"), "true", "no shell entry on either side");
+			assert.equal(selectedForLock("bun.lock", bunLock(), null), "true", "deleted");
+			assert.equal(selectedForLock("bun.lock", null, bunLock()), "true", "added");
+			assert.equal(selected("package-lock.json\0"), "true", "no base to compare with");
+		});
+	});
+
+	it("runs the proof when the full set runs or the diff selects it, and when the output is missing", () => {
+		const { if: condition, needs } = jobs["bundled-shell-windows"];
+		assert.deepEqual(needs, ["platform-scope", "prompt-eq-scope"]);
+		const runs = (full, outputs) =>
+			isTruthy(evaluateExpression(condition, { needs: { "platform-scope": { outputs: { full } }, "prompt-eq-scope": { outputs } } }));
+		assert.equal(runs("false", { bundled_shell: "false" }), false);
+		assert.equal(runs("false", { bundled_shell: "true" }), true);
+		assert.equal(runs("true", { bundled_shell: "false" }), true);
+		assert.equal(runs("false", { bundled_shell: "" }), true);
+		assert.equal(runs("false", {}), true);
+	});
+
+	it("passes the selection from the diff to the job and to the fan-in", () => {
+		assert.equal(jobs["prompt-eq-scope"].outputs.bundled_shell, "${{ steps.select.outputs.bundled_shell }}");
+		const step = jobs["prompt-eq-scope"].steps.find((candidate) => candidate.id === "select");
+		assert.match(step.run, /-z HEAD\^1 HEAD \| node scripts\/ci-prompt-eq-scope\.mjs select --base HEAD\^1$/m);
+		const verify = jobs["check-and-test"].steps.find((candidate) => candidate.run?.includes("ci-platform-scope.mjs verify"));
+		assert.match(verify.run, /--bundled-shell "\$\{\{ needs\.prompt-eq-scope\.outputs\.bundled_shell \}\}"/);
 	});
 });
 

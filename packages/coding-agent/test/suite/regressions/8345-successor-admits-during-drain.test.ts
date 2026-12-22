@@ -6,11 +6,11 @@
  *
  * Security class (host routing). Real supervisors and hosts over the public socket; nothing about routing is mocked.
  */
-import { ChildProcess } from "node:child_process";
-import { channel } from "node:diagnostics_channel";
+import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readHostStatus } from "../../../src/modes/rpc/host-status.ts";
+import { observeSupervisor } from "../../helpers/observed-supervisor.ts";
 import type { HeldAnthropicModel, JsonlPeer } from "../../helpers/rpc-generation-support.ts";
 import { openedSessionId, processAlive } from "../../helpers/rpc-generation-support.ts";
 import { dataOf, type HandoverRig } from "../../helpers/rpc-idle-handover-support.ts";
@@ -30,27 +30,11 @@ type ObservedHost = HandoverRig & { supervisor: ChildProcess };
 // #8618: ensureHost detaches the supervisor and returns its pid. Observe the actual
 // child during startup so a PID poll cannot mistake a clock change or PID reuse for a stall.
 async function startObservedHost(lane: OverlapLane, ...args: Parameters<OverlapLane["start"]>) {
-	const children: ChildProcess[] = [];
-	const spawns = channel("child_process");
-	const observe = (message: unknown) => {
-		if (
-			typeof message === "object" &&
-			message !== null &&
-			"process" in message &&
-			message.process instanceof ChildProcess
-		) {
-			children.push(message.process);
-		}
-	};
-	spawns.subscribe(observe);
-	try {
-		const { host, held } = await lane.start(...args);
-		const supervisor = children.find((child) => child.pid === host.firstPid);
-		if (!supervisor) throw new Error("did not observe the predecessor supervisor spawn");
-		return { host: { ...host, supervisor }, held };
-	} finally {
-		spawns.unsubscribe(observe);
-	}
+	const { started, supervisor } = await observeSupervisor(
+		() => lane.start(...args),
+		({ host }) => host.firstPid,
+	);
+	return { host: { ...started.host, supervisor }, held: started.held };
 }
 
 async function settleLastSession(host: ObservedHost, worker: JsonlPeer, session: HeldSession, release: () => void) {
