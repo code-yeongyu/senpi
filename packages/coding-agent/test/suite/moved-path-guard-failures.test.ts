@@ -8,8 +8,8 @@ import type { ExtensionFactory } from "../../src/core/extensions/types.ts";
 import { createHarness, type Harness } from "./harness.ts";
 import { breadcrumbBody, DESKTOP_DIR_MODE, runTool, writeBreadcrumb } from "./moved-path-guard-fixtures.ts";
 
-// code-yeongyu/senpi#2898 re-review H-new: a path the guard cannot resolve (EACCES, ENAMETOOLONG) is "not moved",
-// and a breadcrumb that cannot be evaluated is untrusted. Neither may fail an ordinary tool call.
+// code-yeongyu/senpi#2898 re-review H-new, changed by senpi#9424: a path the guard cannot resolve refuses the call
+// and says why. A breadcrumb that is read but not trusted does not.
 
 const guard = builtinExtensions.find((entry) => entry.id === "moved-path-guard");
 const posixNonRoot = process.platform !== "win32" && process.getuid?.() !== 0;
@@ -23,7 +23,7 @@ const unknownTool: ExtensionFactory = (pi) =>
 		execute: async () => ({ content: [{ type: "text", text: "uploaded" }], details: {} }),
 	});
 
-describe.runIf(posixNonRoot)("moved-path-guard never fails a call it cannot evaluate (#2898)", () => {
+describe.runIf(posixNonRoot)("moved-path-guard and paths it cannot evaluate (#2898, #9424)", () => {
 	const roots: string[] = [];
 	const harnesses: Harness[] = [];
 
@@ -52,13 +52,14 @@ describe.runIf(posixNonRoot)("moved-path-guard never fails a call it cannot eval
 		return { root, harness };
 	}
 
-	it("runs a command naming a path it may not search (EACCES)", async () => {
+	it("refuses a command naming a path it may not search, with path and error", async () => {
 		const { root, harness } = await setup();
 
 		const result = await runTool(harness, "bash", { command: `ls ${root}/locked/inner/foo 2>/dev/null; echo ran` });
 
-		expect(result.outcome).toBe("ok");
-		expect(result.text).toContain("ran");
+		expect(result.outcome).toBe("blocked");
+		expect(result.text).toContain(`${root}/locked/inner/foo`);
+		expect(result.text).toContain("EACCES");
 	});
 
 	it("runs a command and a third-party tool carrying a long base64 literal (ENAMETOOLONG)", async () => {

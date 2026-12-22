@@ -1,3 +1,94 @@
+## 2026-12-22 - The release path runs on GitHub-hosted runners (PR #9453)
+
+### What changed
+
+- `.github/workflows/publish-npm.yml`, `.github/workflows/build-binaries.yml`, `.github/workflows/native-prebuilds.yml`: every Linux job runs on `ubuntu-latest` instead of an InstaBox size. macOS and Windows jobs are unchanged.
+
+### Why
+
+- The npm publish of 2026.12.22-7 waited more than 35 minutes for an InstaBox runner. Hosted runners are free for a public repository.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- MEDIUM: the `runs-on` lines of these three files.
+
+## 2026-12-22 - Claude model support is checked daily; two workflows are gone (PR #9451)
+
+### What changed
+
+- `.github/workflows/model-catalog-refresh.yml`: new job `claude-code-support` runs both modes of `scripts/check-claude-code-model-support.mjs`.
+- `.github/workflows/releasability.yml`, `.github/workflows/perf-trend.yml`: deleted.
+
+### Why
+
+- Both workflows had been off since 2026-10-30. Two Releasability checks ran nowhere else; Perf Trend could not fail.
+
+### Why an extension could not handle it
+
+- Repository tooling, outside the runtime.
+
+### Expected merge conflict zones
+
+- LOW: the job list of `model-catalog-refresh.yml`.
+
+## 2026-12-22 - The bundled shell runs on Windows x64 and arm64 in CI (senpi#9101, PR #9426)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the new job `bundled-shell-windows` runs the bundled shell suite on x64 and arm64 and fails unless all six cases ran. It runs in the full set and on a pull request that reaches the shell.
+
+### Why
+
+- Only a Windows machine can start the installed shell.
+
+### Why an extension could not handle it
+
+- It is CI configuration.
+
+### Expected merge conflict zones
+
+- LOW: the new job after `windows-combined`, the outputs of `prompt-eq-scope` and the job list of the fan-in.
+
+## 2026-12-22 - Run TUI write backpressure and private TTY isolation tests on macOS combined (senpi#3926, PR #9405)
+
+### What changed
+
+- `.github/workflows/ci.yml`: added `tui_backpressure_macos` step to `macos-combined` running `packages/tui/test/write-backpressure-pty.test.ts` and `packages/tui/test/write-backpressure-isolation.test.ts` on macOS.
+
+### Why
+
+- Verifying the macOS terminal lookup + `st_rdev` matching, shared `O_NONBLOCK` isolation on Bun/Node, FIFO ordering, and closed-terminal `EIO` propagation requires real darwin PTY execution in addition to Linux.
+
+### Why an extension could not handle it
+
+- CI workflow steps live directly in `.github/workflows/ci.yml`.
+
+### Expected merge conflict zones
+
+- LOW: `.github/workflows/ci.yml` `macos-combined` job next to `agent_dir_guard`.
+
+## 2026-12-22 - Run Windows ConPTY resize scrollback test in windows-combined (senpi#3405, PR #9402)
+
+### What changed
+
+- `.github/workflows/ci.yml`: added step `tui_windows_resize_conpty` to `windows-combined` running `packages/tui/test/windows-resize-pty.test.ts` on real Windows ConPTY.
+
+### Why
+
+- Verifying non-multiplexer Windows resize scrollback preservation requires real ConPTY (`CreatePseudoConsole` / `ResizePseudoConsole`) on a Windows runner, not only a Linux `process.platform` override.
+
+### Why an extension could not handle it
+
+- CI workflow steps live directly in `.github/workflows/ci.yml`.
+
+### Expected merge conflict zones
+
+- LOW: `.github/workflows/ci.yml` `windows-combined` job next to `tui_main_screen_mouse`.
+
 ## 2026-12-22 - Action pins move to current releases (senpi#9415)
 
 ### What changed

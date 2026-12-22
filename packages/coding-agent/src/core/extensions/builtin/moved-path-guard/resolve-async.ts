@@ -1,129 +1,189 @@
-import { access, lstat, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
-import { canonicalizeFilesystemPath } from "../../../tools/filesystem-policy.ts";
-import type { MovedBreadcrumb } from "./breadcrumb.ts";
+import { dirname, join, parse, relative, resolve } from "node:path";
 import {
 	breadcrumbFile,
 	fileIdentityAsync,
 	type FolderReply,
+	isAbsent,
 	type MovedPath,
 	readJsonFileAsync,
 } from "./breadcrumb-trust.ts";
-import { knownPrefixKeys, prefixKey } from "./known-moves.ts";
+import { isTooLong, locationOfImpossibleName } from "./impossible-name.ts";
+import { type CallLookups, createCallLookups, type Lookup } from "./lookups.ts";
 import { currentPathPlatform, type PathPlatform } from "./path-match.ts";
 import { networkRoot } from "../../../../utils/network-root.ts";
 import { offThisMachine } from "./resolve.ts";
 import { failedReply, movedPathWalk, type ResolverStep } from "./walk.ts";
 
-/** Each filesystem step of a probe; strictly below the guard's whole-call deadline, so one slow step cannot use it all. */
-export const STEP_DEADLINE_MS = 500;
+/** The one deadline of a tool call's check, whatever the number of paths it names. */
+export const CALL_DEADLINE_MS = 2000;
 
-export interface MovedPathProbe {
-	resolve(path: string): Promise<MovedPath | undefined>;
-	/** Whether any filesystem step of this probe hit `STEP_DEADLINE_MS`. */
-	readonly timedOut: boolean;
-	/** Whether `path` lies under a listed prefix this probe found re-used (its own `.git`): never moved. */
-	cleared(path: string): boolean;
-	/** After this, every remaining step answers `failedReply` without filesystem work (the call's deadline passed). */
-	stop(): void;
-	readonly stopped: boolean;
-}
-
-/**
- * Whether `path` exists: `false` only for a real absence (ENOENT, ENOTDIR), `undefined` when `access` fails any
- * other way (EACCES, EIO, ...), so an unreadable `.git` keeps this process's last re-used answer (fifth review nit).
- */
-export async function pathExists(path: string): Promise<boolean | undefined> {
+/** Whether `path` exists. Any failure other than "nothing there" is thrown: the question stays open. */
+async function pathExists(path: string, ask: Lookup): Promise<boolean> {
 	try {
-		await access(path);
-		return true;
+		return await ask("access", path);
 	} catch (error) {
-		const code = (error as NodeJS.ErrnoException)?.code;
-		return code === "ENOENT" || code === "ENOTDIR" ? false : undefined;
+		if (isAbsent(error)) return false;
+		throw error;
 	}
 }
 
-const realHomes = new Map<string, Promise<string | undefined>>();
+const realHomes = new Map<string, string>();
 
 /** The realpath of the user's home, once per spelling per process (`os.homedir()` follows `$HOME`). */
-function realHome(): Promise<string | undefined> {
+async function realHome(ask: Lookup): Promise<string> {
 	const home = homedir();
-	let real = realHomes.get(home);
-	if (!real) {
-		real = realpath(home).catch(() => undefined);
-		realHomes.set(home, real);
-	}
+	const known = realHomes.get(home);
+	if (known !== undefined) return known;
+	// Only an answer is kept: a lookup that hangs must not become what every later call waits for.
+	const real = await ask("realpath", home);
+	realHomes.set(home, real);
 	return real;
 }
 
 /** The walked folder at its realpath plus the breadcrumb found there (senpi#2934); see `FolderReply`. */
-async function folderAsync(dir: string, follow: boolean): Promise<FolderReply> {
-	const own = await (follow ? stat : lstat)(dir);
-	if (!own.isDirectory()) return { stats: own, bound: true, breadcrumbIdentity: undefined };
-	const real = await realpath(dir);
-	return { stats: await lstat(real), bound: true, breadcrumbIdentity: await fileIdentityAsync(breadcrumbFile(real)) };
+async function folderAsync(dir: string, follow: boolean, ask: Lookup): Promise<FolderReply> {
+	const own = await ask(follow ? "stat" : "lstat", dir);
+	if (!own.directory) return { stats: own, bound: true, breadcrumbIdentity: undefined };
+	const real = await ask("realpath", dir);
+	const breadcrumbIdentity = await fileIdentityAsync(breadcrumbFile(real), ask);
+	return { stats: await ask("lstat", real), bound: true, breadcrumbIdentity };
 }
 
-/** One walk step answered with the probe's own I/O; exported so a test can drive the walk step by step (senpi#2934). */
-export async function answer(step: ResolverStep, onTimeout: () => void, platform: PathPlatform): Promise<unknown> {
-	// `canonical` keeps its out-of-process automount resolution (#7158); every other probe of such a path would hold a
-	// filesystem pool thread for good (senpi#7157), so it is answered without one. A network root is never probed at all.
-	if (step.op === "canonical" ? networkRoot(step.path, platform) : offThisMachine(step, platform))
-		return failedReply(step);
-	const io: Promise<unknown> =
-		step.op === "canonical"
-			? canonicalizeFilesystemPath(step.path)
-			: step.op === "json"
-				? readJsonFileAsync(step.file)
-				: step.op === "home"
-					? realHome()
-					: step.op === "folder"
-						? folderAsync(step.path, step.follow)
-						: pathExists(step.path);
+const isClosed = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === "EACCES";
+
+/**
+ * The folder that keeps this user from `path`, when it belongs to another user (senpi#9424). The moved folders are the
+ * user's own and do not lie in there, so the folder's own place decides. `undefined` when the user could open the way
+ * himself: then the question stays open.
+ */
+async function closedByOther(path: string, ask: Lookup): Promise<string | undefined> {
+	for (let dir = dirname(path); ; dir = dirname(dir)) {
+		try {
+			// Below a closed folder nothing answers, so the first one that does is the closed one.
+			const { uid } = await ask("stat", dir);
+			return process.getuid !== undefined && uid !== process.getuid() ? dir : undefined;
+		} catch (error) {
+			if (!isClosed(error) || dir === dirname(dir)) throw error;
+		}
+	}
+}
+
+async function location(path: string, ask: Lookup): Promise<string> {
 	try {
-		const reply = await withResolutionDeadline(io, STEP_DEADLINE_MS);
-		if (reply !== RESOLUTION_TIMED_OUT) return reply;
-		onTimeout();
-		return failedReply(step);
-	} catch {
-		return failedReply(step);
+		return await ask("canonical", path);
+	} catch (error) {
+		if (isClosed(error)) {
+			const closed = await closedByOther(path, ask);
+			if (closed !== undefined) return join(await ask("canonical", closed), relative(closed, path));
+		}
+		const impossible = isTooLong(error) ? await locationOfImpossibleName(path, ask) : undefined;
+		if (impossible === undefined) throw error;
+		return impossible;
+	}
+}
+
+/** The breadcrumb or marker at `file`; one behind another user's closed folder is none of this user's. */
+async function trustedFile(file: string, ask: Lookup): Promise<unknown> {
+	try {
+		return await readJsonFileAsync(file, ask);
+	} catch (error) {
+		if (isClosed(error) && (await closedByOther(file, ask)) !== undefined) return undefined;
+		throw error;
 	}
 }
 
 /**
- * Resolution for one tool call (senpi#2898): the same walk as `findMovedPath`, with asynchronous, deadline-bounded
- * I/O (`canonicalizeFilesystemPath`), so a wedged mount never blocks the session loop. A step whose I/O fails or
- * times out gets `failedReply`; resolution never throws into the tool call, and the probe records a timeout.
+ * One walk step answered with asynchronous I/O; exported so a test can drive the walk step by step (senpi#2934). A step
+ * that fails throws: the only failures that are answers are a missing breadcrumb or `.git`, a name no file system can
+ * hold, and a folder another user has closed.
  */
-export function createMovedPathProbe(platform: PathPlatform = currentPathPlatform()): MovedPathProbe {
-	let timedOut = false;
-	let stopped = false;
-	const reused = new Set<string>();
-	const onReused = (oldRoot: string, breadcrumb: MovedBreadcrumb, prefix: readonly string[]) =>
-		reused.add(prefixKey(oldRoot, breadcrumb, prefix));
-	const onTimeout = () => {
-		timedOut = true;
+export async function answer(step: ResolverStep, platform: PathPlatform, ask: Lookup): Promise<unknown> {
+	// A moved data folder lies on this machine, so a network root or an unmounted automount is told apart from one without
+	// a probe; a probe there would hold a filesystem pool thread for good (senpi#7157).
+	if (step.op === "canonical" ? networkRoot(step.path, platform) : offThisMachine(step, platform))
+		return failedReply(step);
+	switch (step.op) {
+		case "canonical":
+			return location(step.path, ask);
+		case "json":
+			return trustedFile(step.file, ask);
+		case "home":
+			return realHome(ask);
+		case "folder":
+			return folderAsync(step.path, step.follow, ask);
+		case "exists":
+			return pathExists(step.path, ask);
+	}
+}
+
+const stepKey = (step: ResolverStep): string =>
+	step.op === "json" ? `json\0${step.file}` : step.op === "home" ? "home" : `${step.op}\0${step.path}`;
+
+/** The names in `path` below `root`. */
+const namesBelow = (root: string, path: string): string[] =>
+	path
+		.slice(root.length)
+		.split(process.platform === "win32" ? /[\\/]/ : "/")
+		.filter((name) => name !== "" && name !== ".");
+
+/** Whether a `..` comes after a name; before one there is no link it could leave. */
+const goesUp = (path: string): boolean => namesBelow(parse(path).root, path).indexOf("..") > 0;
+
+/** The check of one tool call's paths. */
+export interface MovedPathProbe {
+	/** The move, or `undefined` when the path did not move. Rejects when a step has no answer (senpi#9424). */
+	resolve(path: string): Promise<MovedPath | undefined>;
+	/** Whether the path exists; `false` too when that has no answer, so that `resolve` decides. */
+	exists(path: string): Promise<boolean>;
+	/** The path whose lookup the check waits for. */
+	waitsFor(): string | undefined;
+	/** Ends the check, and the helper process if it needed one. */
+	close(): void;
+}
+
+/**
+ * The same walk as `findMovedPath` with asynchronous I/O, so a wedged mount never blocks the session loop (senpi#2898).
+ * The paths share the answers about their common folders. The caller bounds the wait and closes the check.
+ */
+export function createMovedPathProbe(
+	platform: PathPlatform = currentPathPlatform(),
+	lookups: CallLookups = createCallLookups(),
+): MovedPathProbe {
+	const { ask, waitsFor, close } = lookups;
+	const answers = new Map<string, Promise<unknown>>();
+	const shared = (step: ResolverStep): Promise<unknown> => {
+		const key = stepKey(step);
+		const known = answers.get(key);
+		if (known) return known;
+		const asked = answer(step, platform, ask);
+		answers.set(key, asked);
+		return asked;
+	};
+	/** `path` as the kernel takes it: a `..` leaves the folder the names before it lead to, links followed (senpi#9448). */
+	const followed = async (path: string): Promise<string> => {
+		const { root } = parse(path);
+		let at = root;
+		for (const name of namesBelow(root, path)) {
+			if (name !== "..") at = join(at, name);
+			// A network root has no answer here and keeps its text.
+			else at = dirname(((await shared({ op: "canonical", path: at })) as string | undefined) ?? at);
+		}
+		return at;
 	};
 	return {
-		get timedOut() {
-			return timedOut;
+		resolve: async (path) => {
+			// Programs that tidy a path first see the folded text, the kernel sees the other: neither may have moved.
+			for (const reading of goesUp(path) ? [resolve, followed] : [resolve]) {
+				const walk = movedPathWalk(await reading(path), platform);
+				let step = walk.next();
+				while (!step.done) step = walk.next(await shared(step.value));
+				if (step.value) return step.value;
+			}
+			return undefined;
 		},
-		get stopped() {
-			return stopped;
-		},
-		stop() {
-			stopped = true;
-		},
-		cleared(path) {
-			return knownPrefixKeys(path, platform).some((key) => reused.has(key));
-		},
-		async resolve(path) {
-			const walk = movedPathWalk(path, platform, onReused);
-			let step = walk.next();
-			while (!step.done)
-				step = walk.next(stopped ? failedReply(step.value) : await answer(step.value, onTimeout, platform));
-			return step.value;
-		},
+		exists: (path) => pathExists(path, ask).catch(() => false),
+		waitsFor,
+		close,
 	};
 }
