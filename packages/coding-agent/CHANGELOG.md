@@ -1,14 +1,21 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.22-8] - 2026-12-22
 
 ### Breaking Changes
 
 ### Added
 
+- Windows without Git Bash now works: senpi installs a bundled bash as an optional dependency and uses it when no other bash is found ([#9426](https://github.com/code-yeongyu/senpi/pull/9426))
+
 ### Changed
 
+- Refreshed non-major workspace dependencies (`@aws-sdk/client-bedrock-runtime`, `@babel/parser`, `@modelcontextprotocol/sdk`, `@types/bun`, `@vitest-evals/core`, `autoevals`, `knip`, `minimatch`, `typebox`, `vitest-evals`) ([#9416](https://github.com/code-yeongyu/senpi/pull/9416))
+
 ### Fixed
+
+- Updated the bundled HTML selector parser (`css-what` 8.0.0 -> 8.1.0) used by web fetch and web search, which fixes a crash on deeply nested selectors and a selector-injection advisory, and moved the sandbox example to `node-forge` 1.4.5 ([#9419](https://github.com/code-yeongyu/senpi/issues/9419))
+- Stopping a pipe-fallback terminal session on Windows now also ends the programs its command started when PATH lacks the PowerShell directory or PowerShell is slow to load its CIM module, as on Windows arm64 ([#9439](https://github.com/code-yeongyu/senpi/issues/9439))
 
 ### Removed
 
