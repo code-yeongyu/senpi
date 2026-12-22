@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 // Shared by the shipped pipe fallback and Node-only QA scripts (#2999, #4053).
 // A recorded parent PID can refer to an older process, not the PID's current holder.
 // A stop asks cscript.exe first and PowerShell only when that fails: the script host can be switched off, but the first
-// PowerShell start on a machine took 3 to over 8 s, longer than a stop can wait, and cscript.exe under 0.5 s (senpi#9474).
+// PowerShell start on a machine took 3 to over 8 s, longer than a stop can wait, and cscript.exe at most 1.2 s (senpi#9474).
 // [wmisearcher], not Get-CimInstance: loading that cmdlet's module can take longer than the time limits below (#9439).
 // The identity query and the listing share one conversion, because their creation times are compared for equality.
 // CreationDate is local time plus its UTC offset in minutes (20261222154947.406851+000). ManagementDateTimeConverter

@@ -457,6 +457,7 @@ describe("PipeFallbackSession on real Windows", () => {
 				expect(createdAt / 10n).toBe(BigInt(startTime.stdout.trim()) / 10n);
 
 				// Holds ping's process handle from before the stop, so its exit is an event and its PID cannot be reused.
+				// Not Get-Process: like Get-CimInstance (#9439) it loads a module first.
 				const watcher = spawn(
 					powershell,
 					[
@@ -464,7 +465,7 @@ describe("PipeFallbackSession on real Windows", () => {
 						"-NonInteractive",
 						"-Command",
 						`$ErrorActionPreference = 'Stop'
-$ping = Get-Process -Id (([wmisearcher]"SELECT ProcessId FROM Win32_Process WHERE ParentProcessId=${session.pid} AND Name='PING.EXE'").Get() | ForEach-Object { $_['ProcessId'] })
+$ping = [Diagnostics.Process]::GetProcessById((([wmisearcher]"SELECT ProcessId FROM Win32_Process WHERE ParentProcessId=${session.pid} AND Name='PING.EXE'").Get() | ForEach-Object { $_['ProcessId'] }))
 $null = $ping.Handle
 [Console]::WriteLine('watching')
 $gone = $ping.WaitForExit(20000)
