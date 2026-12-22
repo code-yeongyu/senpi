@@ -56,7 +56,6 @@ export interface AccountSources {
 }
 
 export const SIGN_IN_NEEDED = "auth stale - run /login";
-export const TOKEN_EXPIRED = "access token expired; renews on this account's next turn";
 
 export async function listPollAccounts(sources: AccountSources): Promise<PollAccount[]> {
 	const [claude, chatgpt] = await Promise.all([

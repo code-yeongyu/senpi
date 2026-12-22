@@ -9,6 +9,9 @@ import type { UsageReading } from "./usage-endpoints.ts";
 import type { LimitWindow } from "./limit-windows.ts";
 import { claudeWindowsFromHeaders, codexWindowsFromHeaders, isAccountWindow } from "./limit-windows.ts";
 
+/** The `error` of an account whose claude CLI access token is past its expiry: no newer reading, not a wrong one. */
+export const TOKEN_EXPIRED = "access token expired; renews on this account's next turn";
+
 export interface AccountLimits {
 	readonly provider: string;
 	readonly account: string;
