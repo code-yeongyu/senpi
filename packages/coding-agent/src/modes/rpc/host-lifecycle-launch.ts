@@ -353,7 +353,7 @@ export function hostChildEnvironment(
 	return {
 		...(options.trustHandOff.applyTo?.(process.env, platform) ?? process.env),
 		...(launch.agentDir ? { SENPI_CODING_AGENT_DIR: launch.agentDir } : {}),
-		...(options.runtime?.direct ? { [ISOLATED_CHILD_ENV]: "1" } : {}),
+		...(options.runtime?.marked ? { [ISOLATED_CHILD_ENV]: "1" } : {}),
 		// The child binds a PRIVATE socket, so it cannot derive this endpoint's daemon directory
 		// from what it listens on: it is told, and it claims its session paths there.
 		[HOST_DAEMON_DIR_ENV]: options.daemonDir,

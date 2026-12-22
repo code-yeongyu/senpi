@@ -2,14 +2,19 @@ import { existsSync, realpathSync } from "node:fs";
 import { type BunReexecInput, processBunRuntimeOptions, resolveBunReexec } from "../../bun-runtime.ts";
 import { isBundledNode } from "../../config.ts";
 import { hasInheritedInspectorOption } from "../../inspector-policy.ts";
+import { runtimeExecArgv } from "../../utils/runtime-exec-argv.ts";
 import { resolveCliMainPath } from "./host-cli-entry.ts";
 
 /** How the supervisor starts its host child so that the spawned process IS the host (senpi#9422). */
 export interface HostChildRuntime {
 	/** The Bun the CLI entry would have handed itself to; absent when the child stays on this runtime. */
 	readonly bunPath?: string;
-	/** False only for an inherited Inspector option: that run needs the entry's own relaunch to move the debugger. */
-	readonly direct: boolean;
+	/**
+	 * Whether the child must be told not to relaunch itself for its runtime flags. Only then: the marker reaches
+	 * everything the host starts later. Never for an inherited Inspector option, which needs the entry's own relaunch
+	 * to move the debugger.
+	 */
+	readonly marked: boolean;
 }
 
 /**
@@ -25,10 +30,11 @@ export function resolveHostChildRuntime(
 		hasInheritedInspectorOption: hasInheritedInspectorOption(),
 		options: processBunRuntimeOptions(existsSync, realpathSync),
 	},
+	flags: readonly string[] = runtimeExecArgv(),
 ): HostChildRuntime {
-	const direct = !input.hasInheritedInspectorOption;
+	const marked = flags.length > 0 && !input.hasInheritedInspectorOption;
 	// Unbundled, the child's entry is `cli-main`, which never changes its runtime.
-	if (!bundled) return { direct };
+	if (!bundled) return { marked };
 	let scriptRealPath = entry;
 	try {
 		scriptRealPath = input.options.realpath(entry);
@@ -36,5 +42,7 @@ export function resolveHostChildRuntime(
 		// An entry that cannot be resolved is classified as named, as `cli.ts` does.
 	}
 	const decision = resolveBunReexec({ ...input, scriptRealPath });
-	return decision.action === "reexec" ? { direct, bunPath: decision.bunPath } : { direct };
+	if (decision.action === "stay") return { marked };
+	// This runtime's flags stay behind; Bun takes its own from BUN_OPTIONS.
+	return { bunPath: decision.bunPath, marked: Boolean(input.options.env.BUN_OPTIONS) };
 }

@@ -31,7 +31,15 @@ function world(over: { env?: NodeJS.ProcessEnv; bun?: string; inspector?: boolea
 
 describe("host child runtime (senpi#9422)", () => {
 	it("starts the child on Bun at once where the CLI entry would hand itself over", () => {
-		expect(resolveHostChildRuntime(ENTRY, true, world({ bun: "1.5.0" }))).toEqual({ direct: true, bunPath: BUN });
+		expect(resolveHostChildRuntime(ENTRY, true, world({ bun: "1.5.0" }), ["--trace-warnings"])).toEqual({
+			bunPath: BUN,
+			marked: false,
+		});
+	});
+
+	it("marks a child on Bun that takes flags from BUN_OPTIONS", () => {
+		const input = world({ bun: "1.5.0", env: { BUN_OPTIONS: "--smol" } });
+		expect(resolveHostChildRuntime(ENTRY, true, input, [])).toEqual({ bunPath: BUN, marked: true });
 	});
 
 	it.each([
@@ -40,15 +48,18 @@ describe("host child runtime (senpi#9422)", () => {
 		{ name: "without a Bun", input: world() },
 		{ name: "with a Bun that is too old", input: world({ bun: "1.3.0" }) },
 	])("keeps the supervisor's runtime $name", ({ input }) => {
-		expect(resolveHostChildRuntime(ENTRY, true, input)).toEqual({ direct: true });
+		expect(resolveHostChildRuntime(ENTRY, true, input, [])).toEqual({ marked: false });
+		expect(resolveHostChildRuntime(ENTRY, true, input, ["--smol"])).toEqual({ marked: true });
 	});
 
 	it("leaves an inherited Inspector option to the entry's own relaunch", () => {
-		expect(resolveHostChildRuntime(ENTRY, true, world({ bun: "1.5.0", inspector: true }))).toEqual({ direct: false });
+		expect(resolveHostChildRuntime(ENTRY, true, world({ bun: "1.5.0", inspector: true }), ["--inspect"])).toEqual({
+			marked: false,
+		});
 	});
 
 	it("keeps the runtime of an unbundled entry, which never changes it", () => {
-		expect(resolveHostChildRuntime(ENTRY, false, world({ bun: "1.5.0" }))).toEqual({ direct: true });
+		expect(resolveHostChildRuntime(ENTRY, false, world({ bun: "1.5.0" }), [])).toEqual({ marked: false });
 	});
 
 	it("drops this runtime's flags on the way to Bun and keeps them otherwise", () => {
@@ -63,8 +74,8 @@ describe("host child runtime (senpi#9422)", () => {
 	});
 
 	it.each([
-		{ runtime: { direct: true }, marker: "1" },
-		{ runtime: { direct: false }, marker: process.env[ISOLATED_CHILD_ENV] },
+		{ runtime: { marked: true }, marker: "1" },
+		{ runtime: { marked: false }, marker: process.env[ISOLATED_CHILD_ENV] },
 		{ runtime: undefined, marker: process.env[ISOLATED_CHILD_ENV] },
 	])("marks only a child that must not start a second copy ($runtime)", ({ runtime, marker }) => {
 		const env = hostChildEnvironment(
