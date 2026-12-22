@@ -94,8 +94,10 @@ function sessionContext(): ExtensionToolContext {
 
 describe("codemode start without the shell the user asked for (senpi#9395)", () => {
 	const platform = Object.getOwnPropertyDescriptor(process, "platform");
+	const arch = Object.getOwnPropertyDescriptor(process, "arch");
 	afterEach(() => {
 		if (platform) Object.defineProperty(process, "platform", platform);
+		if (arch) Object.defineProperty(process, "arch", arch);
 		vi.unstubAllEnvs();
 	});
 
@@ -106,6 +108,8 @@ describe("codemode start without the shell the user asked for (senpi#9395)", () 
 		"SENPI_WINDOWS_SHELL=%s fails the eval call with the reason and creates no kernel manager",
 		async (mode, reason) => {
 			Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+			// No shell is built for ia32, so the case does not depend on what this machine has installed.
+			Object.defineProperty(process, "arch", { configurable: true, value: "ia32" });
 			vi.stubEnv("SENPI_GIT_BASH_PATH", undefined);
 			vi.stubEnv("SENPI_WINDOWS_SHELL", mode);
 			const pi = new FakePi();

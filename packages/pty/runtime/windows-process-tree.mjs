@@ -101,7 +101,8 @@ function parseRows(stdout) {
  *
  * With `rootCreatedAt` (the root's creation time, read while its handle was held) the root is the caller's own
  * handle and is never listed: descendants are anchored on that creation time, so they are still found after the
- * root exits, and a stranger that later took the root's PID, with everything created after it, is skipped.
+ * root exits, and a stranger that later took the root's PID, with everything created after it, is skipped. No
+ * descendant is `[]`; a listing that failed or named a protected process is `undefined`: programs may still run.
  */
 export function windowsTreeKillArgs(rootPid, run = spawnSync, selfPid = process.pid, rootCreatedAt) {
 	const identified = typeof rootCreatedAt === "bigint";
@@ -113,10 +114,10 @@ export function windowsTreeKillArgs(rootPid, run = spawnSync, selfPid = process.
 		maxBuffer: 16 * 1024 * 1024,
 	});
 	if (result.error || result.status !== 0 || typeof result.stdout !== "string") {
-		return identified ? [] : ["/F", "/PID", String(rootPid)];
+		return identified ? undefined : ["/F", "/PID", String(rootPid)];
 	}
 	const rows = parseRows(result.stdout);
-	if (rows.length === 0) return identified ? [] : ["/F", "/PID", String(rootPid)];
+	if (rows.length === 0) return identified ? undefined : ["/F", "/PID", String(rootPid)];
 	const byPid = new Map(rows.map((row) => [row.pid, row]));
 	const rootRow = byPid.get(rootPid);
 	if (!identified && !rootRow) return [];
@@ -148,7 +149,8 @@ export function windowsTreeKillArgs(rootPid, run = spawnSync, selfPid = process.
 	);
 	if (identified) {
 		const descendants = [...tree].filter((pid) => pid !== rootPid);
-		return refused.length > 0 || descendants.length === 0 ? [] : ["/F", ...descendants.flatMap((pid) => ["/PID", String(pid)])];
+		if (refused.length > 0) return undefined;
+		return descendants.length === 0 ? [] : ["/F", ...descendants.flatMap((pid) => ["/PID", String(pid)])];
 	}
 	const pids = refused.length === 0 ? [...tree] : refused.includes(rootPid) ? [] : [rootPid];
 	return pids.length === 0 ? [] : ["/F", ...pids.flatMap((pid) => ["/PID", String(pid)])];
