@@ -7,7 +7,7 @@
 //
 //   node scripts/check-claude-code-model-support.mjs                 # report catalog gaps, exit 0
 //   node scripts/check-claude-code-model-support.mjs --strict        # exit 1 on any catalog gap
-//   node scripts/check-claude-code-model-support.mjs --sdk-currency  # exit 1 when a newer SDK has been out for more than 28 days (network)
+//   node scripts/check-claude-code-model-support.mjs --sdk-currency  # exit 1 when a newer SDK has been out for more than 28 days, or on a security advisory (network)
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -139,7 +139,30 @@ export function sdkPinStaleness(pinned, publishedAt, now) {
 	return { latest: releases.at(-1), days, stale: days > MAX_PIN_AGE_DAYS };
 }
 
-function checkSdkCurrency() {
+/**
+ * npm's security advisories for the pinned SDK and for the Claude Code it ships. Claude Code's own advisories are filed
+ * under @anthropic-ai/claude-code, which is no dependency here, so the daily npm audit cannot see them.
+ */
+async function securityAdvisories(pinned) {
+	const sdkEntry = createRequire(join(codingAgent, "package.json")).resolve("@anthropic-ai/claude-agent-sdk");
+	const { claudeCodeVersion } = JSON.parse(readFileSync(join(dirname(sdkEntry), "package.json"), "utf8"));
+	if (typeof claudeCodeVersion !== "string") throw new Error("the installed Agent SDK names no claudeCodeVersion");
+	const registry = process.env.npm_config_registry ?? "https://registry.npmjs.org/";
+	const response = await fetch(new URL("-/npm/v1/security/advisories/bulk", registry), {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({
+			"@anthropic-ai/claude-agent-sdk": [pinned],
+			"@anthropic-ai/claude-code": [claudeCodeVersion],
+		}),
+	});
+	if (!response.ok) throw new Error(`npm answered ${response.status} for the security advisories`);
+	return Object.entries(await response.json()).flatMap(([name, advisories]) =>
+		advisories.map(({ severity, title, url }) => `${name}: ${severity}, ${title} (${url})`),
+	);
+}
+
+async function checkSdkCurrency() {
 	const pinned = pinnedSdkVersion();
 	const publishedAt = JSON.parse(
 		execFileSync("npm", ["view", "@anthropic-ai/claude-agent-sdk", "time", "--json"], {
@@ -149,14 +172,16 @@ function checkSdkCurrency() {
 		}),
 	);
 	const { latest, days, stale } = sdkPinStaleness(pinned, publishedAt, Date.now());
-	const state = `check-claude-code-model-support: @anthropic-ai/claude-agent-sdk is pinned at ${pinned}, latest published is ${latest}`;
-	if (!stale) {
-		console.log(pinned === latest ? `${state}.` : `${state}; a newer release has been out for ${days} day(s), limit ${MAX_PIN_AGE_DAYS}.`);
+	const advisories = await securityAdvisories(pinned);
+	const age = pinned === latest ? "" : `; a newer release has been out for ${days} days, limit ${MAX_PIN_AGE_DAYS}`;
+	const state = `check-claude-code-model-support: @anthropic-ai/claude-agent-sdk is pinned at ${pinned}, latest published is ${latest}${age}.`;
+	if (!stale && advisories.length === 0) {
+		console.log(state);
 		return 0;
 	}
+	const security = advisories.length === 0 ? "" : `\nSecurity advisories against this pin, which fail at any age:\n${advisories.join("\n")}`;
 	console.error(
-		`${state}; a newer release has been out for ${days} days, limit ${MAX_PIN_AGE_DAYS}. ` +
-			"Bump the pin (and its 8 platform optionalDependencies) so new Claude models are usable on anthropic-subscription.",
+		`${state}${security}\nBump the pin (and its 8 platform optionalDependencies) so new Claude models are usable on anthropic-subscription.`,
 	);
 	return 1;
 }
@@ -166,5 +191,5 @@ function checkSdkCurrency() {
 const invokedAsMain =
 	process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
 if (invokedAsMain) {
-	process.exitCode = args.has("--sdk-currency") ? checkSdkCurrency() : checkCatalog();
+	process.exitCode = args.has("--sdk-currency") ? await checkSdkCurrency() : checkCatalog();
 }
