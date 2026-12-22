@@ -13,6 +13,7 @@ import {
 	KITTY_GRAPHICS_PROBE_TIMEOUT_MS,
 	parseKittyGraphicsProbeResponse,
 } from "./kitty-graphics-probe.ts";
+import { MainScreenKittyCache } from "./main-screen-kitty-cache.ts";
 import {
 	isMultiplexerSession,
 	shouldPreserveScrollbackOnResize,
@@ -1184,6 +1185,7 @@ export abstract class TuiBase extends Container {
 	private normalizedImageHint: ImageLineScan | undefined;
 	private normalizeMemo = new Map<string, string>();
 	protected previousKittyImageIds = new Set<number>();
+	private readonly mainScreenKittyCache = new MainScreenKittyCache();
 	/** A multiplexer pane regained focus: the next frame repaints its viewport once (senpi#1704). */
 	#muxViewportRepaintPending = false;
 	#reflowPending?: Promise<TmuxReflow | undefined>;
@@ -2043,6 +2045,7 @@ export abstract class TuiBase extends Container {
 		this.#lastCursorVisibility = undefined;
 		this.dropPreviousLines();
 		this.previousKittyImageIds.clear();
+		this.mainScreenKittyCache.clear();
 		this.previousWidth = 0;
 		this.previousHeight = 0;
 		this.cursorRow = 0;
@@ -2231,6 +2234,7 @@ export abstract class TuiBase extends Container {
 	/** Drop every cached frame so the next render repaints from a clean slate. */
 	private resetForcedRenderState(): void {
 		this.#scrollbackCatchUpPending = false;
+		this.mainScreenKittyCache.clear();
 		this.resetRenderState();
 		this.dropPreviousLines();
 		this.previousWidth = -1; // -1 triggers widthChanged, forcing a full clear
@@ -2296,12 +2300,14 @@ export abstract class TuiBase extends Container {
 					// refreshes the terminal capabilities and repaints its viewport only.
 					if (focus.event === "in") {
 						resetCapabilitiesCache();
+						this.mainScreenKittyCache.clear();
 						this.invalidate();
 						this.#muxViewportRepaintPending = true;
 						this.requestRender();
 					}
 				} else {
 					resetCapabilitiesCache();
+					this.mainScreenKittyCache.clear();
 					this.invalidate();
 					this.requestRender(true);
 				}
@@ -2316,6 +2322,14 @@ export abstract class TuiBase extends Container {
 			return;
 		}
 		if (this.consumeKittyGraphicsProbeResponse(data)) {
+			return;
+		}
+		const kittyError = this.mainScreenKittyCache.consumeErrorResponse(data);
+		if (kittyError.consumed) {
+			if (kittyError.needsRecovery && !this.stopped) {
+				this.#scrollbackCatchUpPending = true;
+				this.requestRender();
+			}
 			return;
 		}
 		// A key press means the user is at the bottom again. Terminal reports (mouse/wheel, OSC/DCS replies,
@@ -2978,6 +2992,7 @@ export abstract class TuiBase extends Container {
 	}
 
 	private deleteKittyImages(ids: Iterable<number>): string {
+		this.mainScreenKittyCache.forgetIds(ids);
 		let buffer = "";
 		for (const id of ids) {
 			buffer += deleteKittyImage(id);
@@ -3122,7 +3137,8 @@ export abstract class TuiBase extends Container {
 	): void {
 		this.#scrollbackStale = false;
 		let buffer = TUI.FRAME_BEGIN;
-		buffer += this.deleteKittyImages(this.previousKittyImageIds);
+		const kittyReplay = this.mainScreenKittyCache.prepareScrollbackReplay(newLines, this.previousKittyImageIds);
+		buffer += kittyReplay.deletionSequence;
 		// Same win32 skip as fullRender: on ConPTY ESC[3J makes the host re-emit the whole buffer (#3926).
 		if (!this.shouldPreserveMuxScrollback() && process.platform !== "win32") {
 			buffer += "\x1b[3J";
@@ -3133,11 +3149,11 @@ export abstract class TuiBase extends Container {
 			buffer += `\x1b[${currentScreenRow}A`;
 		}
 
-		const bufferLength = Math.max(height, newLines.length);
+		const bufferLength = Math.max(height, kittyReplay.lines.length);
 		for (let row = 0; row < bufferLength; row++) {
 			if (row > 0) buffer += "\r\n";
 			buffer += `\r\x1b[2K${TUI.SEGMENT_RESET}`;
-			buffer += newLines[row] ?? "";
+			buffer += kittyReplay.lines[row] ?? "";
 		}
 
 		buffer = this.finishFrame(buffer, cursorPos, newLines.length, bufferLength - 1);
@@ -3472,6 +3488,7 @@ export abstract class TuiBase extends Container {
 			this.previousViewportTop = Math.max(0, bufferLength - height);
 			this.setPreviousLines(newLines, rawLines);
 			this.previousKittyImageIds = this.collectKittyImageIds();
+			if (this.previousKittyImageIds.size > 0) this.mainScreenKittyCache.noteLines(newLines);
 			this.previousWidth = width;
 			this.previousHeight = height;
 			if (appendAfterExternalWrite) this.mouseExternalWritePending = false;
