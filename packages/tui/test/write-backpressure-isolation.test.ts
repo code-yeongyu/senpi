@@ -154,5 +154,33 @@ describe("senpi#3926 private stdout TTY isolation, ordering, and closed-terminal
 				assert.match(String(out.ctrl), /STDOUT_ERROR=(?:EIO|EPIPE)/);
 			});
 		}
+
+		if (process.platform === "darwin") {
+			it("measures /usr/bin/tty startup cost on macOS", () => {
+				const res = spawnSync(
+					"python3",
+					[
+						"-c",
+						[
+							"import json, os, pty, subprocess, time",
+							"m, s = pty.openpty()",
+							"samples = []",
+							"for _ in range(10):",
+							"    t0 = time.perf_counter()",
+							"    out = subprocess.check_output(['/usr/bin/tty'], stdin=s, text=True).strip()",
+							"    samples.append(round((time.perf_counter() - t0) * 1000, 2))",
+							"os.close(s); os.close(m)",
+							"samples.sort()",
+							"print(json.dumps({'path': out, 'n': len(samples), 'minMs': samples[0], 'p50Ms': samples[len(samples)//2], 'maxMs': samples[-1], 'samples': samples}))",
+						].join("\n"),
+					],
+					{ encoding: "utf8", timeout: 15_000 },
+				);
+				assert.equal(res.status, 0, res.stderr);
+				const data = JSON.parse(res.stdout) as { path: string; p50Ms: number };
+				assert.ok(data.path.startsWith("/dev/tty"), `expected /dev/tty* path, got ${data.path}`);
+				process.stderr.write(`[darwin-tty-cost] ${res.stdout.trim()}\n`);
+			});
+		}
 	}
 });
