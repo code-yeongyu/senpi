@@ -34,11 +34,11 @@ function tamper(t, tarballs, target, change) {
 const serve = (tarballs) => ({ name, dir }) => {
 	const copy = join(dir, basename(tarballs[name]));
 	copyFileSync(tarballs[name], copy);
-	return copy;
+	return { tarball: copy, hasProvenance: true };
 };
 
 /** Run the command in a checkout that pins `published`, with an npm on PATH that serves `tarballs`. */
-function runVerify(t, { published, tarballs }) {
+function runVerify(t, { published, tarballs, unattested = "none" }) {
 	const dir = tempDir(t);
 	const checkout = writeCheckout(dir, SCRIPTS, { ...candidatePin, candidate: null, published });
 	writeFakeCommand(join(dir, "bin"), "npm", `
@@ -46,7 +46,8 @@ const { basename, join } = require("node:path");
 const [command, spec, ...rest] = process.argv.slice(2);
 const at = spec.lastIndexOf("@");
 const tarball = ${JSON.stringify(tarballs)}[spec.slice(0, at)];
-if (command !== "pack" || spec.slice(at + 1) !== "1.2.3" || !tarball) { console.error("npm error code E404"); process.exit(1); }
+if (spec.slice(at + 1) !== "1.2.3" || !tarball) { console.error("npm error code E404"); process.exit(1); }
+if (command === "view") { if (!spec.includes("${unattested}")) console.log("{}"); process.exit(0); }
 require("node:fs").copyFileSync(tarball, join(rest[rest.indexOf("--pack-destination") + 1], basename(tarball)));
 console.log(JSON.stringify([{ filename: basename(tarball) }]));
 `);
@@ -93,6 +94,10 @@ test("the command passes on the pinned bytes and fails on each way npm can diffe
 	const half = runVerify(t, oneArch);
 	assert.equal(half.status, 1);
 	assert.match(half.stderr, /E404/);
+
+	const unattested = runVerify(t, { ...clean, unattested: "arm64" });
+	assert.equal(unattested.status, 1);
+	assert.match(unattested.stderr, /win32-arm64: npm has no provenance for 1\.2\.3/);
 });
 
 test("one wrong hex digit in the promotion fails the command", (t) => {

@@ -58,7 +58,7 @@ run-name: Release ${{ inputs.version || 'auto' }}${{ inputs.publish-only && ' pu
         required: false
         type: string
         default: ''
-      # senpi#9103: the shell mode. Only the shell-release job runs; scripts/shell-release-guard.mjs admits the dispatch.
+      # senpi#9103: the shell mode. Only shell-release and shell-verify run; scripts/shell-release-guard.mjs admits the dispatch.
       shell_run_id:
         description: 'Publish the bundled Windows shell packages from this green shell-prebuild run on main; leave every other release input empty.'
         required: false
@@ -449,7 +449,7 @@ jobs:
 
   # senpi#9103: the bundled Windows shell packages, versioned apart from the lockstep set. The job publishes the bytes one
   # shell-prebuild run built, scanned and tested; it never rebuilds them. It stops at the first failed publish: a version
-  # npm has for one arch only is abandoned, and the guard refuses its next dispatch (specs/tla/shell-pin-chain.tla.ts).
+  # npm accepted for one arch only is abandoned, and the guard refuses its next dispatch (specs/tla/shell-pin-chain.tla.ts).
   shell-release:
     name: Bundled shell release
     if: ${{ inputs.shell_run_id != '' }}
@@ -458,7 +458,9 @@ jobs:
       actions: read
       contents: read
       id-token: write
-    timeout-minutes: 60
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
     env:
       SHELL_RUN_ID: ${{ inputs.shell_run_id }}
     steps:
@@ -494,39 +496,64 @@ jobs:
           done
 
       - name: Pack both arches
+        id: pack
         run: |
           set -euo pipefail
           node scripts/shell-pack.mjs --artifacts "$RUNNER_TEMP/shell-artifacts" --out "$RUNNER_TEMP/shell-packages" > "$RUNNER_TEMP/shell-packages.jsonl"
           cat "$RUNNER_TEMP/shell-packages.jsonl"
+          echo "version=$(jq -rs '.[0].version' "$RUNNER_TEMP/shell-packages.jsonl")" >> "$GITHUB_OUTPUT"
 
-      - name: Publish both arches
+      # Uploaded before anything is published: the guard finds every earlier attempt of a version by this artifact and
+      # reads from the two publish steps below what npm accepted, because npm answers 404 while it scans a version.
+      - name: Record the version about to be published
         if: inputs.dry_run != true
-        run: |
-          set -euo pipefail
-          tarballs="$(jq -r .tarball "$RUNNER_TEMP/shell-packages.jsonl")"
-          for tarball in $tarballs; do
-            npm publish "$tarball" --provenance --access public --tag latest --ignore-scripts
-          done
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: senpi-shell-packed-${{ steps.pack.outputs.version }}
+          path: ${{ runner.temp }}/shell-packages.jsonl
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
 
-      # npm can serve a new version minutes later, so the readback polls; it never publishes again.
-      - name: Read both arches back with their provenance
+      - name: Publish win32-x64
         if: inputs.dry_run != true
-        env:
-          NPM_PUBLISH_READBACK_DEADLINE_MS: ${{ vars.NPM_PUBLISH_READBACK_DEADLINE_MS || '2700000' }}
-        run: |
-          set -euo pipefail
-          node scripts/verify-npm-publish.mjs --packages "$(jq -rs 'map(.name) | join(",")' "$RUNNER_TEMP/shell-packages.jsonl")" \
-            --version "$(jq -rs '.[0].version' "$RUNNER_TEMP/shell-packages.jsonl")" --git-commit "$GITHUB_SHA"
-          # npm must not read the list, so it is on its own descriptor.
-          while read -r -u 3 packed; do
-            spec="$(jq -r '"\(.name)@\(.version)"' <<< "$packed")"
-            served="$(npm view "$spec" dist.integrity dist.attestations --json --prefer-online)"
-            echo "$spec $served"
-            jq -e --argjson packed "$packed" '."dist.integrity" == $packed.integrity and ."dist.attestations".provenance != null' <<< "$served" > /dev/null || {
-              echo "::error::npm does not serve the packed bytes of $spec with provenance" >&2
-              exit 1
-            }
-          done 3< "$RUNNER_TEMP/shell-packages.jsonl"
+        run: npm publish "$(jq -r 'select(.arch == "win32-x64").tarball' "$RUNNER_TEMP/shell-packages.jsonl")" --provenance --access public --tag latest --ignore-scripts
+
+      - name: Publish win32-arm64
+        if: inputs.dry_run != true
+        run: npm publish "$(jq -r 'select(.arch == "win32-arm64").tarball' "$RUNNER_TEMP/shell-packages.jsonl")" --provenance --access public --tag latest --ignore-scripts
+
+  # Waits for npm's publish-time scan. It holds no OIDC grant, so re-running this job alone ("Re-run failed jobs") resumes
+  # a pending version without publishing again.
+  shell-verify:
+    name: Bundled shell availability
+    needs: shell-release
+    if: ${{ inputs.shell_run_id != '' && inputs.dry_run != true && needs.shell-release.result == 'success' }}
+    runs-on: instabox-small
+    permissions:
+      contents: read
+    timeout-minutes: 55
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Download the published record
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: senpi-shell-packed-${{ needs.shell-release.outputs.version }}
+          path: ${{ runner.temp }}/packed
+
+      - name: Wait until npm serves both arches with provenance
+        run: node scripts/shell-availability.mjs --packed "$RUNNER_TEMP/packed/shell-packages.jsonl" --git-commit "$GITHUB_SHA"
 
   # Verify npm propagation separately from the publisher so a retry never republishes (npm returns E403).
   verify-npm-readback:

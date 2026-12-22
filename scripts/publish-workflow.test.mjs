@@ -217,10 +217,11 @@ function startedJobs(text, changed) {
 }
 
 describe("bundled shell mode (senpi#9103)", () => {
-	it("starts the shell-release job alone, whatever else the dispatch sets", () => {
-		for (const others of [{}, { dry_run: true }, { "publish-only": true, version: "2026.12.22" }, { force_tests: true }]) {
-			assert.deepEqual(startedJobs(workflow, { shell_run_id: "7", ...others }), ["shell-release"]);
+	it("starts only the shell jobs, whatever else the dispatch sets, and a dry run waits for nothing", () => {
+		for (const others of [{}, { "publish-only": true, version: "2026.12.22" }, { force_tests: true }]) {
+			assert.deepEqual(startedJobs(workflow, { shell_run_id: "7", ...others }), ["shell-release", "shell-verify"]);
 		}
+		assert.deepEqual(startedJobs(workflow, { shell_run_id: "7", dry_run: true }), ["shell-release"]);
 	});
 
 	it("leaves every other dispatch with the jobs it had", () => {

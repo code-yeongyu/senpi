@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // The registry's bytes equal the pin: every package of `published` in native/shell/pin.json is downloaded, and its
-// commit and executables must be the recorded ones. shell-pin-verify.yml runs this on the pull request that promotes a
+// commit and executables must be the recorded ones and npm must hold its provenance. shell-pin-verify.yml runs this on the pull request that promotes a
 // candidate, so a wrong commit, a changed byte or a version with one arch cannot reach a release (mergePin in
 // specs/tla/shell-pin-chain.tla.ts).
 
@@ -34,20 +34,23 @@ export function assertShellDirectory({ dir, target, commit, files }) {
 }
 
 function downloadPackage({ name, version, dir }) {
-	const output = execFileSync("npm", ["pack", `${name}@${version}`, "--json", "--ignore-scripts", "--pack-destination", dir], { encoding: "utf8" });
-	return join(dir, parseNpmPackJson(output)[0].filename);
+	const npm = (...args) => execFileSync("npm", [...args, "--json"], { encoding: "utf8" });
+	const spec = `${name}@${version}`;
+	const [packed] = parseNpmPackJson(npm("pack", spec, "--ignore-scripts", "--pack-destination", dir));
+	return { tarball: join(dir, packed.filename), hasProvenance: npm("view", spec, "dist.attestations.provenance").trim() !== "" };
 }
 
 /**
  * Download both packages of `published` into `dir` and check them against it. Returns each target's extracted package
- * directory. `fetchPackage({name, version, dir})` puts one package's tarball into `dir` and returns its path.
+ * directory. `fetchPackage({name, version, dir})` puts one package's tarball into `dir` and returns `{tarball, hasProvenance}`.
  */
 export function verifyPublishedShells({ published, dir, fetchPackage = downloadPackage }) {
 	return Object.fromEntries(
 		SHELL_TARGETS.map((target) => {
 			const unpacked = join(dir, target);
 			mkdirSync(unpacked, { recursive: true });
-			const tarball = fetchPackage({ name: shellPackageName(target), version: published.version, dir });
+			const { tarball, hasProvenance } = fetchPackage({ name: shellPackageName(target), version: published.version, dir });
+			if (!hasProvenance) throw new Error(`${target}: npm has no provenance for ${published.version}`);
 			execFileSync("tar", ["-xzf", tarball, "-C", unpacked]);
 			const packageDir = join(unpacked, "package");
 			assertShellDirectory({ dir: packageDir, target, commit: published.commit, files: published.artifacts[target].files });

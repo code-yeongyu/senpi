@@ -7,7 +7,7 @@ import { evaluateExpression, RUNNER_CONTEXTS, runnerFor } from "./workflow-text.
 const workflow = (file) => parse(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8"));
 
 // The finalizer reads the result of "release" as the npm outcome. "shell-release" publishes only the bundled Windows
-// shell packages, in a dispatch that starts no other job (senpi#9103). No other job may mint an OIDC token.
+// shell packages, in a dispatch that starts no release job (senpi#9103). No other job may mint an OIDC token.
 const PUBLISHERS = ["release", "shell-release"];
 function checkPublishBoundary({ permissions, jobs }) {
 	assert.equal(permissions?.["id-token"], undefined, "workflow-wide OIDC");
@@ -91,6 +91,7 @@ describe("release runner and event guard", () => {
 			"push-release": "ubuntu-latest",
 			"push-credential": "ubuntu-latest",
 			"shell-release": "ubuntu-latest",
+			"shell-verify": "instabox-small",
 			preflight: "instabox-small",
 			"forced-rest": "instabox-large",
 			"forced-shard": "instabox-large",

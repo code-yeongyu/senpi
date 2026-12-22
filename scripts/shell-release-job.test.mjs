@@ -5,56 +5,45 @@ import { delimiter, join } from "node:path";
 import test from "node:test";
 import { parse } from "yaml";
 import { tempDir, writeFakeCommand } from "./shell-package.test-support.mjs";
+import { SHELL_TARGETS } from "./shell-pin.mjs";
 import { evaluateExpression, isTruthy } from "./workflow-text.test-support.mjs";
 
-// The shell-release job of publish-npm.yml (senpi#9103): these tests run the steps' own scripts.
-const { steps } = parse(readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8")).jobs["shell-release"];
-const step = (name) => steps.find((candidate) => candidate.name === name);
+// The two shell jobs of publish-npm.yml (senpi#9103). The guard reads an earlier attempt from the record step and from
+// the publish steps' names and results, so their order and names are a contract.
+const { "shell-release": release, "shell-verify": verify } = parse(readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8")).jobs;
+const step = (name) => release.steps.find((candidate) => candidate.name === name);
+const LIVE = ["Record the version about to be published", ...SHELL_TARGETS.map((target) => `Publish ${target}`)];
 
-test("admits, downloads and packs before it publishes, and a dry run stops there", () => {
-	const names = steps.map(({ name }) => name);
-	const order = ["Admit the shell publication", "Download the tested artifacts", "Pack both arches", "Publish both arches", "Read both arches back with their provenance"];
-	assert.deepEqual(names.filter((name) => order.includes(name)), order);
-	const live = (name, dry_run) => step(name).if === undefined || isTruthy(evaluateExpression(step(name).if, { inputs: { dry_run } }));
-	assert.deepEqual(order.filter((name) => live(name, true)), order.slice(0, 3));
-	assert.deepEqual(order.filter((name) => live(name, false)), order);
+test("admits, downloads, packs and records before it publishes each arch, and a dry run stops after the pack", () => {
+	const order = ["Admit the shell publication", "Download the tested artifacts", "Pack both arches", ...LIVE];
+	assert.deepEqual(release.steps.slice(-order.length).map(({ name }) => name), order);
+	const runs = (name, dry_run) => step(name).if === undefined || isTruthy(evaluateExpression(step(name).if, { inputs: { dry_run } }));
+	assert.deepEqual(order.filter((name) => runs(name, true)), order.slice(0, 3));
+	assert.deepEqual(order.filter((name) => runs(name, false)), order);
+	assert.equal(release.name, "Bundled shell release");
+	assert.equal(step(LIVE[0]).with.name, "senpi-shell-packed-${{ steps.pack.outputs.version }}");
 });
 
-/** Run a step's own script with a fake npm that drains stdin, logs its arguments and fails for `failOn`. */
-function runStep(t, name, { failOn = "none", served = {} } = {}) {
+test("each publish step publishes its own arch's tarball with provenance and fails when npm refuses it", (t) => {
 	const dir = tempDir(t);
-	const packed = ["x64", "arm64"].map((arch) => ({ name: `shell-${arch}`, version: "1.2.3", tarball: join(dir, `${arch}.tgz`), integrity: `sha512-${arch}` }));
-	writeFileSync(join(dir, "shell-packages.jsonl"), packed.map((row) => `${JSON.stringify(row)}\n`).join(""));
-	const log = `const { appendFileSync, readFileSync } = require("node:fs"); readFileSync(0); const args = process.argv.slice(2); appendFileSync(process.env.LOG, args.join(" ") + "\\n");`;
-	writeFakeCommand(join(dir, "bin"), "npm", `${log} if (args[1].includes("${failOn}")) process.exit(1);
-const view = (arch) => ({ "dist.integrity": "sha512-" + arch, "dist.attestations": { provenance: {} }, ...${JSON.stringify(served)} });
-if (args[0] === "view") console.log(JSON.stringify(view(args[1].includes("arm64") ? "arm64" : "x64")));`);
-	writeFakeCommand(join(dir, "bin"), "node", log);
-	writeFileSync(join(dir, "log"), "");
-	const { status, stderr } = spawnSync("bash", ["-c", step(name).run], {
-		encoding: "utf8",
-		input: "",
-		env: { PATH: `${join(dir, "bin")}${delimiter}${process.env.PATH}`, RUNNER_TEMP: dir, LOG: join(dir, "log"), GITHUB_SHA: "f".repeat(40) },
-	});
-	return { status, stderr, calls: readFileSync(join(dir, "log"), "utf8").replaceAll(`${dir}/`, "").trim().split("\n") };
-}
-
-test("publishes both tarballs with provenance and stops at the first failure", (t) => {
-	const flags = "--provenance --access public --tag latest --ignore-scripts";
-	assert.deepEqual(runStep(t, "Publish both arches"), { status: 0, stderr: "", calls: [`publish x64.tgz ${flags}`, `publish arm64.tgz ${flags}`] });
-	const failed = runStep(t, "Publish both arches", { failOn: "x64.tgz" });
-	assert.deepEqual([failed.status, failed.calls], [1, [`publish x64.tgz ${flags}`]]);
+	const rows = SHELL_TARGETS.map((arch) => JSON.stringify({ arch, tarball: `/packed/${arch}.tgz` }));
+	writeFileSync(join(dir, "shell-packages.jsonl"), `${rows.join("\n")}\n`);
+	writeFakeCommand(join(dir, "bin"), "npm", 'console.log(process.argv.slice(2).join(" ")); process.exit(Number(process.env.NPM_EXIT));');
+	const publish = (target, exit) =>
+		spawnSync("bash", ["-e", "-c", step(`Publish ${target}`).run], {
+			encoding: "utf8",
+			env: { PATH: `${join(dir, "bin")}${delimiter}${process.env.PATH}`, RUNNER_TEMP: dir, NPM_EXIT: exit },
+		});
+	for (const target of SHELL_TARGETS) {
+		const accepted = publish(target, "0");
+		assert.equal(accepted.status, 0, accepted.stderr);
+		assert.equal(accepted.stdout, `publish /packed/${target}.tgz --provenance --access public --tag latest --ignore-scripts\n`);
+		assert.equal(publish(target, "1").status, 1);
+	}
 });
 
-test("reads back the dispatched commit's provenance and the packed integrity of both arches", (t) => {
-	const readback = "Read both arches back with their provenance";
-	const good = runStep(t, readback);
-	assert.equal(good.status, 0, good.stderr);
-	assert.deepEqual(good.calls.map((call) => call.split(" ").slice(0, 2).join(" ")), ["scripts/verify-npm-publish.mjs --packages", "view shell-x64@1.2.3", "view shell-arm64@1.2.3"]);
-	assert.equal(good.calls[0], `scripts/verify-npm-publish.mjs --packages shell-x64,shell-arm64 --version 1.2.3 --git-commit ${"f".repeat(40)}`);
-	for (const served of [{ "dist.integrity": "sha512-other" }, { "dist.attestations": null }]) {
-		const bad = runStep(t, readback, { served });
-		assert.equal(bad.status, 1);
-		assert.match(bad.stderr, /npm does not serve the packed bytes of shell-x64@1\.2\.3 with provenance/);
-	}
+test("the availability job can only wait: no OIDC, no publish, and more time than the script's deadline", () => {
+	assert.deepEqual(verify.permissions, { contents: "read" });
+	assert.ok(verify.steps.every(({ run = "" }) => !/npm publish/.test(run)));
+	assert.ok(verify["timeout-minutes"] > 45);
 });

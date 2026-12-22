@@ -5,7 +5,7 @@ import { delimiter, join } from "node:path";
 import test from "node:test";
 import { parse } from "yaml";
 import { candidatePin, OTHER_COMMIT, tempDir, writeCheckout, writeFakeCommand } from "./shell-package.test-support.mjs";
-import { assertShellDispatch, assertTestedRun, assertUnpublished } from "./shell-release-guard.mjs";
+import { assertNeverAttempted, assertShellDispatch, assertTestedRun, assertUnpublished } from "./shell-release-guard.mjs";
 
 const workflow = (file) => parse(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8"));
 const RUN_COMMIT = "1".repeat(40);
@@ -97,6 +97,21 @@ test("publishes a version only when npm knows both names and has neither arch of
 	assert.throws(() => assertUnpublished({ version: "1.2.3", view: registry([X64, ARM64, `${X64}@1.2.3`, `${ARM64}@1.2.3`]) }), /already published for both arches/);
 });
 
+const attempt = (x64, arm64, extra = {}) => ({
+	name: "Bundled shell release", run_id: 40, run_attempt: 1,
+	steps: [{ name: "Publish win32-x64", conclusion: x64 }, { name: "Publish win32-arm64", conclusion: arm64 }], ...extra,
+});
+
+test("reads from earlier attempts whether npm accepted the version, because npm answers 404 during its scan", () => {
+	const refuse = (...attempts) => () => assertNeverAttempted({ version: "1.2.3", attempts });
+	refuse()();
+	refuse(attempt("skipped", "skipped"), attempt("failure", "skipped"))();
+	assert.throws(refuse(attempt("success", "success")), /already published by run 40\. A 404 from npm means its scan is not over: re-run that run's failed shell-verify job, never publish again/);
+	for (const half of [attempt("success", "failure"), attempt("success", "cancelled"), attempt("cancelled", "skipped"), attempt("success", null), { ...attempt(), steps: [] }]) {
+		assert.throws(refuse(attempt("failure", "skipped"), half), /1\.2\.3 is abandoned: run 40 ended with .*next patch version/);
+	}
+});
+
 test("the command reads the run from GitHub and the versions from npm, and stops before either on a bad dispatch", (t) => {
 	const dir = tempDir(t);
 	const checkout = writeCheckout(join(dir, "checkout"), ["shell-release-guard.mjs", "shell-pin.mjs", "npm-registry.mjs", "registry-packages.mjs", "release-ref-guard.mjs"], candidatePin);
@@ -107,8 +122,15 @@ const answers = ${JSON.stringify({
 	"repos/o/r/actions/runs/7": run,
 	"repos/o/r/actions/runs/7/jobs?per_page=100": { jobs },
 	[`repos/o/r/contents/native/shell/pin.json?ref=${RUN_COMMIT}`]: testedPin,
+	"repos/o/r/actions/runs/40": { path: ".github/workflows/publish-npm.yml", head_branch: "main" },
+	"repos/o/r/actions/runs/41": { path: ".github/workflows/ci.yml", head_branch: "main" },
+	"repos/o/r/actions/runs/40/jobs?filter=all&per_page=100": { jobs: [attempt("success", "success")] },
 })};
 const path = process.argv[3];
+if (path === "repos/o/r/actions/artifacts?name=senpi-shell-packed-1.2.3&per_page=100") {
+	console.log(JSON.stringify({ artifacts: process.env.RECORDS.split(" ").filter(Boolean).map((id) => ({ workflow_run: { id } })) }));
+	process.exit(0);
+}
 if (path === "repos/o/r/compare/${RUN_COMMIT}...${DISPATCHED}") console.log("ahead");
 else if (path in answers) console.log(JSON.stringify(answers[path]));
 else { console.error("unexpected gh " + path); process.exit(1); }
@@ -117,7 +139,7 @@ else { console.error("unexpected gh " + path); process.exit(1); }
 if (process.env.NPM_HAS.split(" ").includes(process.argv[3])) console.log('"found"');
 else { console.error("npm error code E404"); process.exit(1); }
 `);
-	const guard = (inputs, npmHas) =>
+	const guard = (inputs, npmHas, { records = "", runId = "50" } = {}) =>
 		spawnSync(process.execPath, [join(checkout, "scripts/shell-release-guard.mjs"), "--run", "7"], {
 			encoding: "utf8",
 			env: {
@@ -126,12 +148,21 @@ else { console.error("npm error code E404"); process.exit(1); }
 				GITHUB_REPOSITORY: "o/r",
 				GITHUB_SHA: DISPATCHED,
 				DISPATCH_INPUTS: JSON.stringify(inputs),
+				GITHUB_RUN_ID: runId,
+				GITHUB_RUN_ATTEMPT: "1",
+				RECORDS: records,
 				NPM_HAS: npmHas,
 			},
 		});
 	const admitted = guard(shellInputs(), `${X64} ${ARM64}`);
 	assert.equal(admitted.status, 0, admitted.stderr);
 	assert.match(admitted.stdout, /1\.2\.3 may be published from it/);
+	const names = `${X64} ${ARM64}`;
+	const scanning = guard(shellInputs(), names, { records: "40" });
+	assert.equal(scanning.status, 1, "npm answers 404 for both versions, the earlier run published them");
+	assert.match(scanning.stderr, /::error::1\.2\.3 was already published by run 40/);
+	assert.equal(guard(shellInputs(), names, { records: "41" }).status, 0, "another workflow's artifact is no publication");
+	assert.equal(guard(shellInputs(), names, { records: "40", runId: "40" }).status, 0, "this very attempt is not an earlier one");
 	const half = guard(shellInputs(), `${X64} ${ARM64} ${ARM64}@1.2.3`);
 	assert.equal(half.status, 1);
 	assert.match(half.stderr, /::error::1\.2\.3 is abandoned/);

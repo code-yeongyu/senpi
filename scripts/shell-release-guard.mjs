@@ -3,8 +3,9 @@
 // The admission check of publish-npm.yml's shell mode:
 //   DISPATCH_INPUTS='<toJSON(inputs)>' node scripts/shell-release-guard.mjs --run <shell-prebuild run id>
 // It refuses unless this is a shell-only dispatch on main, the run is a green shell-prebuild.yml run on main that
-// built today's candidate, and npm knows both package names and holds neither at the candidate's version. These are
-// the guards of `dispatch` in specs/tla/shell-pin-chain.tla.ts; a version npm has for one arch only is abandoned.
+// built today's candidate, npm knows both package names, and the candidate's version was never published. npm answers
+// 404 for a version it is still scanning, so "never published" is read from the publisher's own runs first. These are
+// the guards of `dispatch` in specs/tla/shell-pin-chain.tla.ts; a version published for one arch only is abandoned.
 
 import { execFileSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
@@ -13,6 +14,7 @@ import { assertLiveRunOnMain } from "./release-ref-guard.mjs";
 import { isMainScript, readShellPin, SHELL_TARGETS, shellPackageName } from "./shell-pin.mjs";
 
 const PREBUILD_WORKFLOW = ".github/workflows/shell-prebuild.yml";
+const PUBLISH_WORKFLOW = ".github/workflows/publish-npm.yml";
 const SHELL_INPUTS = new Set(["shell_run_id", "dry_run"]);
 
 // Job names as GitHub renders them: the build matrix joins its row values, a reusable-workflow job is "<caller> / <job>".
@@ -71,8 +73,38 @@ export function assertUnpublished({ version, view }) {
 	}
 }
 
-function readRunFacts(runId, { GITHUB_REPOSITORY: repo, GITHUB_SHA: dispatched }) {
-	const api = (path, ...args) => execFileSync("gh", ["api", `repos/${repo}/${path}`, ...args], { encoding: "utf8" });
+/**
+ * `attempts` are the shell-release jobs that got as far as recording `version`. A publish step that ran is taken as
+ * accepted unless npm refused it, and only an attempt npm refused before the other arch's turn leaves the version free.
+ */
+export function assertNeverAttempted({ version, attempts }) {
+	for (const { run_id: runId, steps } of attempts) {
+		const [first, second] = SHELL_TARGETS.map((target) => steps.find(({ name }) => name === `Publish ${target}`)?.conclusion);
+		if (first === "skipped" || (first === "failure" && second === "skipped")) continue;
+		if (first === "success" && second === "success") {
+			throw new Error(`${version} was already published by run ${runId}. A 404 from npm means its scan is not over: re-run that run's failed shell-verify job, never publish again`);
+		}
+		throw new Error(`${version} is abandoned: run ${runId} ended with ${SHELL_TARGETS[0]} ${first}, ${SHELL_TARGETS[1]} ${second}. Set candidate.version to the next patch version`);
+	}
+}
+
+const githubApi = (repo) => (path, ...args) => execFileSync("gh", ["api", `repos/${repo}/${path}`, ...args], { encoding: "utf8" });
+
+/** The earlier shell-release jobs of `version`: every live one uploads `senpi-shell-packed-<version>` before it publishes. */
+function readAttempts(version, api, { GITHUB_RUN_ID: thisRun, GITHUB_RUN_ATTEMPT: thisAttempt }) {
+	const { artifacts } = JSON.parse(api(`actions/artifacts?name=senpi-shell-packed-${version}&per_page=100`));
+	const runIds = [...new Set(artifacts.map(({ workflow_run: run }) => run.id))];
+	return runIds.flatMap((runId) => {
+		// Any workflow, a fork's pull request included, can upload an artifact of this name.
+		const run = JSON.parse(api(`actions/runs/${runId}`));
+		if (run.path !== PUBLISH_WORKFLOW || run.head_branch !== "main") return [];
+		const { jobs } = JSON.parse(api(`actions/runs/${runId}/jobs?filter=all&per_page=100`));
+		const isThisJob = (job) => String(job.run_id) === thisRun && String(job.run_attempt) === thisAttempt;
+		return jobs.filter((job) => job.name === "Bundled shell release" && !isThisJob(job));
+	});
+}
+
+function readRunFacts(runId, api, { GITHUB_SHA: dispatched }) {
 	const run = JSON.parse(api(`actions/runs/${runId}`));
 	return {
 		run,
@@ -87,10 +119,12 @@ function main(argv, env) {
 	if (!/^\d+$/.test(runId ?? "")) throw new Error("usage: node scripts/shell-release-guard.mjs --run <shell-prebuild run id>");
 	assertShellDispatch({ env, inputs: JSON.parse(env.DISPATCH_INPUTS) });
 	const pin = readShellPin();
-	const facts = readRunFacts(runId, env);
-	assertTestedRun({ ...facts, pin });
-	assertUnpublished({ version: pin.candidate.version, view: queryNpmRegistry });
-	console.log(`run ${runId} tested ${pin.candidate.commit} (${pin.candidate.tag}); ${pin.candidate.version} may be published from it`);
+	const api = githubApi(env.GITHUB_REPOSITORY);
+	assertTestedRun({ ...readRunFacts(runId, api, env), pin });
+	const { version } = pin.candidate;
+	assertNeverAttempted({ version, attempts: readAttempts(version, api, env) });
+	assertUnpublished({ version, view: queryNpmRegistry });
+	console.log(`run ${runId} tested ${pin.candidate.commit} (${pin.candidate.tag}); ${version} may be published from it`);
 }
 
 if (isMainScript(import.meta.url)) {
