@@ -55,7 +55,9 @@ describe("senpi#8496 Kitty image reuse during scrollback replay", () => {
 			}
 
 			terminal.clearWrites();
-			tui.removeChild(images[0]!);
+			const removed = images[0];
+			assert.ok(removed);
+			tui.removeChild(removed);
 			header.setText("turn 0 updated");
 			tui.renderNow();
 
