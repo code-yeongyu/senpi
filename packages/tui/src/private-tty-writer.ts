@@ -8,11 +8,12 @@ interface PendingWrite {
 }
 
 function getErrnoCode(error: unknown): string | undefined {
-	if (error && typeof error === "object" && "code" in error) {
-		const code = (error as { code?: unknown }).code;
-		return typeof code === "string" ? code : undefined;
-	}
-	return undefined;
+	return error &&
+		typeof error === "object" &&
+		"code" in error &&
+		typeof (error as { code?: unknown }).code === "string"
+		? (error as { code: string }).code
+		: undefined;
 }
 
 function resolveStdoutTtyPath(): string | undefined {
@@ -25,20 +26,22 @@ function resolveStdoutTtyPath(): string | undefined {
 			return undefined;
 		}
 	}
-	if (process.platform === "darwin") {
-		try {
-			const output = execFileSync("/usr/bin/tty", [], {
-				stdio: [1, "pipe", "ignore"],
-				encoding: "utf8",
-				timeout: 1000,
-			}).trim();
-			return output.startsWith("/") ? output : undefined;
-		} catch (error) {
-			if (!(error instanceof Error)) throw error;
-			return undefined;
-		}
+	if (process.platform !== "darwin") return undefined;
+	let probeFd: number | undefined;
+	try {
+		probeFd = fs.openSync("/dev/fd/1", fs.constants.O_RDONLY);
+		const output = execFileSync("/usr/bin/tty", [], {
+			stdio: [probeFd, "pipe", "ignore"],
+			encoding: "utf8",
+			timeout: 1000,
+		}).trim();
+		return output.startsWith("/") ? output : undefined;
+	} catch (error) {
+		if (!(error instanceof Error)) throw error;
+		return undefined;
+	} finally {
+		closeFdQuietly(probeFd);
 	}
-	return undefined;
 }
 
 function openVerifiedTtyFd(ttyPath: string, expectedRdev: number, flags: number): number | undefined {
@@ -52,12 +55,10 @@ function openVerifiedTtyFd(ttyPath: string, expectedRdev: number, flags: number)
 	try {
 		const stat = fs.fstatSync(fd);
 		if (stat.isCharacterDevice() && stat.rdev === expectedRdev) return fd;
-		fs.closeSync(fd);
+		closeFdQuietly(fd);
 		return undefined;
 	} catch (error) {
-		try {
-			fs.closeSync(fd);
-		} catch {}
+		closeFdQuietly(fd);
 		if (!(error instanceof Error)) throw error;
 		return undefined;
 	}
