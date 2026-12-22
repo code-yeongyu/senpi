@@ -17,6 +17,8 @@ export interface ClaudeAccountListInput {
 	readonly now: number;
 	/** When each account's sign-in ends, where its store says (senpi#5350). */
 	readonly signInEnds?: ReadonlyMap<string, number>;
+	/** Why an account without limits has none yet, while a usage look is still under way. */
+	readonly blankLimits?: string;
 }
 
 const PIN_TAG: Record<ClaudePinSource, string> = {
@@ -65,6 +67,7 @@ export function formatClaudeAccountList(input: ClaudeAccountListInput): string {
 		],
 		status: slotStatus(account, now, signInEnds?.get(account.name)),
 		limits: accountLimitsFor(ANTHROPIC_SUBSCRIPTION_PROVIDER_ID, account.name),
+		...(input.blankLimits === undefined ? {} : { blankLimits: input.blankLimits }),
 	}));
 	const missingPin =
 		pinned !== undefined && !accounts.some((account) => account.name === pinned)

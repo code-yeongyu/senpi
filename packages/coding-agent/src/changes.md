@@ -1,3 +1,21 @@
+## 2026-12-22 - The CLI entry shares its relaunch rules with the host supervisor (senpi#9422, PR #9472)
+
+### What changed
+
+- `packages/coding-agent/src/cli.ts`: uses the marker name exported by `utils/runtime-exec-argv.ts`.
+
+### Why
+
+- The supervisor has to set exactly the marker the entry reads.
+
+### Why an extension could not handle it
+
+- The host starts its child before any extension is loaded.
+
+### Expected merge conflict zones
+
+- LOW: the runtime-flag relaunch in `cli.ts`.
+
 ## 2026-12-22 - Experimental sessions pass the bundled Windows shell locator (senpi#9395)
 
 ### What changed

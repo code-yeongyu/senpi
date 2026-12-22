@@ -2642,7 +2642,9 @@ export class AgentSession {
 	 * SDK-owned lane (anthropic-subscription) compact on a cheaper/different model.
 	 * Unset, malformed, unknown, spent, or credential-less overrides keep a usable session model;
 	 * a set override that cannot serve logs why the session model was used.
-	 * A spent account instead uses the held target or another authenticated model.
+	 * A spent account instead uses the held target or another authenticated model. A session with its
+	 * own retry-fallback profile (senpi#4673) compacts only on its session model or a designated chain
+	 * rung and fails typed when none can serve (senpi#6175).
 	 */
 	private _resolveCompactionModel(sessionModel: Model<any>): Model<any> {
 		const override = this._getCompactionSettings().model;
@@ -2652,6 +2654,13 @@ export class AgentSession {
 				? this._modelRuntime.getModel(override.slice(0, slash), override.slice(slash + 1))
 				: undefined;
 		const usable = (model: Model<any>): boolean => !this._retryFallback.isSpent(model);
+		const designatedPolicy = this.settingsManager.getRetryFallbackSettings().sessionPolicy;
+		const inDesignatedChain = (model: Model<Api>): boolean =>
+			!designatedPolicy ||
+			(model.provider === sessionModel.provider && model.id === sessionModel.id) ||
+			this._retryFallback
+				.compactionFallbackCandidates(sessionModel, this.thinkingLevel, Number.MAX_SAFE_INTEGER)
+				.some((candidate) => candidate.provider === model.provider && candidate.id === model.id);
 		// Preserve the explicit override and original-model geometry on healthy sessions.
 		// A held downswitch uses its target only when the original account cannot serve.
 		if (usable(sessionModel)) {
@@ -2662,13 +2671,15 @@ export class AgentSession {
 					: "malformed"
 				: !usable(configured)
 					? "provider_spent"
-					: this._modelRuntime.hasFreshAvailabilitySnapshot() &&
-							!this._modelRuntime.hasConfiguredAuth(configured.provider)
-						? // Only a published availability pass can say "no credentials": before it (or
-							// after a busy store read) the answer is unknown, the override is kept, and
-							// request-time auth decides.
-							"no_credentials"
-						: undefined;
+					: !inDesignatedChain(configured)
+						? "outside_designated_chain"
+						: this._modelRuntime.hasFreshAvailabilitySnapshot() &&
+								!this._modelRuntime.hasConfiguredAuth(configured.provider)
+							? // Only a published availability pass can say "no credentials": before it (or
+								// after a busy store read) the answer is unknown, the override is kept, and
+								// request-time auth decides.
+								"no_credentials"
+							: undefined;
 			if (configured && fallbackReason === undefined) {
 				this._compactionModelFallbackNotice = undefined;
 				return configured;
@@ -2678,18 +2689,22 @@ export class AgentSession {
 		}
 		const pending = this._pendingModelSwitch?.model;
 		if (pending && usable(pending)) return pending;
-		if (configured && usable(configured)) return configured;
+		if (configured && usable(configured) && inDesignatedChain(configured)) return configured;
 		const requiredContextWindow =
 			estimateMessagesTokens(filterContextExcludedMessages(this._runtimeMessages())) +
 			this._getCompactionSettings().reserveTokens;
-		const available = this._modelRuntime
-			.getModels()
-			.find(
-				(model) =>
-					usable(model) &&
-					model.contextWindow >= requiredContextWindow &&
-					this._modelRuntime.hasConfiguredAuth(model.provider),
-			);
+		const available = designatedPolicy
+			? this._retryFallback
+					.compactionFallbackCandidates(sessionModel, this.thinkingLevel, Number.MAX_SAFE_INTEGER)
+					.find((model) => model.contextWindow >= requiredContextWindow)
+			: this._modelRuntime
+					.getModels()
+					.find(
+						(model) =>
+							usable(model) &&
+							model.contextWindow >= requiredContextWindow &&
+							this._modelRuntime.hasConfiguredAuth(model.provider),
+					);
 		if (available) return available;
 		throw new AccountUsageLimitError(
 			sessionModel.provider,
@@ -2701,7 +2716,7 @@ export class AgentSession {
 
 	private _logCompactionModelFallback(
 		override: string,
-		reason: "malformed" | "unknown_model" | "provider_spent" | "no_credentials",
+		reason: "malformed" | "unknown_model" | "provider_spent" | "no_credentials" | "outside_designated_chain",
 		sessionModel: Model<any>,
 	): void {
 		const notice = `${override}\u0000${reason}`;
@@ -7649,8 +7664,13 @@ export class AgentSession {
 			}
 			titlePrompt = options?.sessionTitlePrompt === false ? undefined : (options?.sessionTitlePrompt ?? text);
 
-			// If streaming, queue via steer() or followUp() based on option
-			if (this.isStreaming) {
+			// Queue via steer() or followUp() based on option:
+			// - while a run is active;
+			// - when input was accepted during a run that ended since, while extension input handling or template expansion
+			//   was pending: starting a fresh prompt here would let it overtake the held continuation;
+			// - while auto-compaction owns the session, which it does without claiming the admission controller: a turn must
+			//   not start against a context that is still being compacted.
+			if (this.isStreaming || canQueueWhileStreaming || canQueueDuringAutoCompaction) {
 				if (!queueBehavior) {
 					throw new AgentBusyError(
 						"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
@@ -7667,32 +7687,12 @@ export class AgentSession {
 					await this._queueSteer(expandedText, currentImages, { ...options, inputId });
 				}
 				noteJoined();
-				emitPendingCommandInvocation();
-				await this._queuedInputDispositions.queued(inputId);
-				promptDisposition?.("queued");
-				preflightResult?.(true);
-				return;
-			}
-
-			// Input accepted while a run was active remains queued even if that run
-			// ends while extension input handling or template expansion is pending.
-			// Starting a fresh prompt here would let it overtake the held continuation.
-			if (canQueueWhileStreaming && !this.isStreaming) {
-				if (options?.thinkingLevel !== undefined) {
-					throw new Error("Cannot set thinkingLevel on a queued prompt; set it after the current turn completes.");
-				}
-				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
-				releaseStart(false);
-				if (queueBehavior === "followUp") {
-					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
-				} else {
-					await this._queueSteer(expandedText, currentImages, { ...options, inputId });
-				}
-				noteJoined();
-				// The run this input was meant for settled while it was being admitted and no continuation holds the queue:
-				// nothing else would ever drain it, so it starts its own turn (senpi#8002). A pending prompt start or
-				// active wake turn takes the queue itself when it runs, so the guard leaves it alone rather than racing it into a second run.
+				// The run or compaction this input was meant for can end while hooks run or its record is written. When nothing
+				// else holds the queue then, nobody would ever drain it, so it starts its own turn (senpi#8002, senpi#9466).
+				// A pending prompt start or active wake turn takes the queue itself when it runs, so the guard leaves it alone
+				// rather than racing it into a second run.
 				if (
+					!this.isCompacting &&
 					!this._sessionWorkBarrier.hasActiveWork &&
 					!this._promptStartPending &&
 					this._activeWakeTurnClaim === undefined &&
@@ -7706,62 +7706,6 @@ export class AgentSession {
 				promptDisposition?.("queued");
 				preflightResult?.(true);
 				return;
-			}
-
-			// Auto-compaction owns the session without claiming the admission controller,
-			// so a queueable submission reaches here with no branch above matching and
-			// would fall through neither queued nor started. Queue it instead of starting
-			// a turn against a context that is still being compacted.
-			if (canQueueDuringAutoCompaction && !this.isStreaming) {
-				if (options?.thinkingLevel !== undefined) {
-					throw new Error("Cannot set thinkingLevel on a queued prompt; set it after the current turn completes.");
-				}
-				// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
-				releaseStart(false);
-				if (queueBehavior === "followUp") {
-					await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
-				} else {
-					await this._queueSteer(expandedText, currentImages, { ...options, inputId });
-				}
-				noteJoined();
-				emitPendingCommandInvocation();
-				await this._queuedInputDispositions.queued(inputId);
-				promptDisposition?.("queued");
-				preflightResult?.(true);
-				return;
-			}
-
-			// The queue-while-streaming bypass above skipped the settled-work wait. If
-			// the run ended while input was being expanded, serialize with remaining
-			// session work before sending a fresh prompt, and re-queue if a scheduled
-			// continuation started a new run in the meantime.
-			if (
-				canQueueWhileStreaming &&
-				shouldWaitForSessionWork &&
-				(this.isCompacting || this._sessionWorkBarrier.hasActiveWork)
-			) {
-				await this._waitForSettledSessionWork();
-				throwIfCancelled();
-				if (this.isStreaming) {
-					if (options?.thinkingLevel !== undefined) {
-						throw new Error(
-							"Cannot set thinkingLevel on a queued prompt; set it after the current turn completes.",
-						);
-					}
-					// Queued, not started: release the start claim before enqueueing, or a claimed start diverts it.
-					releaseStart(false);
-					if (queueBehavior === "followUp") {
-						await this._queueFollowUp(expandedText, currentImages, { ...options, inputId });
-					} else {
-						await this._queueSteer(expandedText, currentImages, { ...options, inputId });
-					}
-					noteJoined();
-					emitPendingCommandInvocation();
-					await this._queuedInputDispositions.queued(inputId);
-					promptDisposition?.("queued");
-					preflightResult?.(true);
-					return;
-				}
 			}
 
 			// A background extension prompt that arrived during a manual compaction
