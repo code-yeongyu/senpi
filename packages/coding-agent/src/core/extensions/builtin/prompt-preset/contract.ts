@@ -7,6 +7,7 @@ import {
 	isClaudeHaiku55Model,
 	isClaudeOpus5Model,
 	isClaudeOpus55Model,
+	isClaudeOpus56Model,
 	isClaudeSonnet55Model,
 	isDeepseekV4Flash0731Model,
 	isDeepseekV4FlashModel,
@@ -81,7 +82,10 @@ export function resolvePresetName(input: {
 	if (isClaudeFable5Model(model.id)) {
 		return "claude-fable-5";
 	}
-	// The dotted release must resolve before the generic opus-5 substring.
+	// The dotted releases must resolve before the generic opus-5 substring.
+	if (isClaudeOpus56Model(model.id)) {
+		return "claude-opus-5-6";
+	}
 	if (isClaudeOpus55Model(model.id)) {
 		return "claude-opus-5-5";
 	}
@@ -141,6 +145,7 @@ const FULL_SHARED_SECTION_PRESETS: ReadonlySet<ResolvedPresetName> = new Set<Res
 	"claude-fable-5",
 	"claude-fable-5-1",
 	"claude-fable-5-2",
+	"claude-opus-5-6",
 	"claude-opus-5-5",
 	"claude-opus-5",
 	"claude-opus-4-8",
@@ -256,6 +261,7 @@ export const PROMPT_PRESET_MODEL_CASES: readonly PromptPresetModelCase[] = [
 	{ providerID: "anthropic", modelID: "claude-fable-5", preset: "claude-fable-5" },
 	{ providerID: "anthropic", modelID: "claude-fable-5.1", preset: "claude-fable-5-1" },
 	{ providerID: "anthropic", modelID: "claude-fable-5.2", preset: "claude-fable-5-2" },
+	{ providerID: "anthropic", modelID: "claude-opus-5.6", preset: "claude-opus-5-6" },
 	{ providerID: "anthropic", modelID: "claude-opus-5.5", preset: "claude-opus-5-5" },
 	{ providerID: "anthropic", modelID: "claude-opus-5", preset: "claude-opus-5" },
 	{ providerID: "anthropic", modelID: "claude-sonnet-5.5", preset: "claude-sonnet-5-5" },
@@ -299,6 +305,7 @@ export const AUTO_RESOLVED_PRESET_NAMES: readonly ResolvedPresetName[] = [
 	"claude-fable-5",
 	"claude-fable-5-1",
 	"claude-fable-5-2",
+	"claude-opus-5-6",
 	"claude-opus-5-5",
 	"claude-opus-5",
 	"claude-sonnet-5-5",
