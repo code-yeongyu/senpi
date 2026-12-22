@@ -2,7 +2,6 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { builtinExtensions } from "../../src/core/extensions/builtin/index.ts";
-import { pathExists } from "../../src/core/extensions/builtin/moved-path-guard/resolve-async.ts";
 import { createHarness, type Harness } from "./harness.ts";
 import { createMovedLayout, type MovedLayout, runTool } from "./moved-path-guard-fixtures.ts";
 
@@ -10,15 +9,20 @@ import { createMovedLayout, type MovedLayout, runTool } from "./moved-path-guard
 // call is refused. The refusal names the new location of a prefix trusted earlier, and never calls a re-used worktree
 // moved. The slow steps never settle, so the guard's own deadlines decide.
 
-const stall = vi.hoisted(() => ({ breadcrumb: "", git: false, gitError: "" }));
+const stall = vi.hoisted(() => ({
+	breadcrumb: "",
+	git: false,
+	gitError: "",
+	release: [] as Array<(error: Error) => void>,
+}));
 
 vi.mock("../../src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts", async (importOriginal) => {
 	const actual =
 		await importOriginal<typeof import("../../src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts")>();
 	return {
 		...actual,
-		readJsonFileAsync: (file: string) =>
-			file === stall.breadcrumb ? new Promise<unknown>(() => {}) : actual.readJsonFileAsync(file),
+		readJsonFileAsync: (...args: Parameters<typeof actual.readJsonFileAsync>) =>
+			args[0] === stall.breadcrumb ? new Promise<unknown>(() => {}) : actual.readJsonFileAsync(...args),
 	};
 });
 
@@ -28,7 +32,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 		...actual,
 		access: (path: string, mode?: number) => {
 			if (!String(path).endsWith(".git")) return actual.access(path, mode);
-			if (stall.git) return new Promise<void>(() => {});
+			if (stall.git) return new Promise<void>((_resolve, reject) => stall.release.push(reject));
 			if (stall.gitError) return Promise.reject(Object.assign(new Error(stall.gitError), { code: stall.gitError }));
 			return actual.access(path, mode);
 		},
@@ -42,6 +46,7 @@ describe("moved-path-guard step timeouts on breadcrumb and .git (#2898)", () => 
 	const harnesses: Harness[] = [];
 
 	afterEach(() => {
+		for (const release of stall.release.splice(0)) release(new Error("the mount answered"));
 		stall.breadcrumb = "";
 		stall.git = false;
 		stall.gitError = "";
@@ -114,18 +119,6 @@ describe("moved-path-guard step timeouts on breadcrumb and .git (#2898)", () => 
 
 		expect(result.outcome).toBe("blocked");
 		expect(result.text).toContain("EACCES");
-	});
-
-	it("reports only a missing path as absent and throws any other access error", async () => {
-		const { layout } = await setup();
-		stall.gitError = "EACCES";
-
-		await expect(pathExists(join(layout.oldRoot, "nope", ".git"))).rejects.toMatchObject({ code: "EACCES" });
-		stall.gitError = "";
-		expect(await pathExists(join(layout.oldRoot, "nope", ".git"))).toBe(false);
-		await expect(pathExists(join(layout.oldRoot, "omo-desktop-moved.json", ".git"))).rejects.toMatchObject({
-			code: "ENOTDIR",
-		});
 	});
 
 	function reusedWorktreeSetup() {

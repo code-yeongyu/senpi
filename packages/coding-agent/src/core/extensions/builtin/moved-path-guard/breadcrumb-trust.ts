@@ -1,8 +1,9 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, type Stats } from "node:fs";
-import { lstat, open } from "node:fs/promises";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import type { FileFacts } from "@code-yeongyu/senpi-machine-ops";
 import { join } from "node:path";
 import { MOVED_BREADCRUMB_FILE, type MovedBreadcrumb, parseMovedBreadcrumb } from "./breadcrumb.ts";
 import { logGuardEvent } from "./guard-log.ts";
+import { fileFacts, type Lookup } from "./lookups.ts";
 import { DESKTOP_HOME_MARKER_FILE, parseDesktopHomeMarker } from "./home-marker.ts";
 import { matchMovedPrefix, type PathPlatform } from "./path-match.ts";
 
@@ -35,8 +36,8 @@ function parseJson(text: string): unknown {
  * plant one in a shared folder such as `/tmp` (senpi#2898); a hard link of the user's own breadcrumb there is refused
  * by `trustedFolder`. Windows has no uid/mode to check; there the marker's homeId binding is the only guard.
  */
-function trustStamp(stats: Stats): string | undefined {
-	if (!stats.isFile() || stats.size > MAX_TRUST_FILE_BYTES) return undefined;
+function trustStamp(stats: FileFacts): string | undefined {
+	if (!stats.file || stats.size > MAX_TRUST_FILE_BYTES) return undefined;
 	if (process.platform !== "win32" && (stats.uid !== process.getuid?.() || (stats.mode & 0o022) !== 0))
 		return undefined;
 	return `${stats.mtimeMs}:${stats.size}:${stats.ino}`;
@@ -51,10 +52,10 @@ function trustStamp(stats: Stats): string | undefined {
 const OPEN_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 const NEEDS_LSTAT_FIRST = constants.O_NONBLOCK === undefined;
 
-function remembered(file: string, stamp: string, read: () => Buffer): unknown {
+function remembered(file: string, stamp: string, read: () => string): unknown {
 	const cached = jsonByFile.get(file);
 	if (cached?.stamp === stamp) return cached.value;
-	const value = parseJson(read().toString("utf8"));
+	const value = parseJson(read());
 	jsonByFile.set(file, { stamp, value });
 	return value;
 }
@@ -65,7 +66,7 @@ export interface TrustedJson {
 	readonly identity: string;
 }
 
-const fileIdentity = (stats: Stats): string => `${stats.dev}:${stats.ino}`;
+const fileIdentity = (stats: Pick<FileFacts, "dev" | "ino">): string => `${stats.dev}:${stats.ino}`;
 
 /** One small JSON file the guard may trust, re-read only when it changed; `undefined` when absent, unreadable or untrusted. */
 export function readJsonFileSync(file: string): TrustedJson | undefined {
@@ -78,11 +79,11 @@ export function readJsonFileSync(file: string): TrustedJson | undefined {
 	}
 	try {
 		const stats = fstatSync(fd);
-		const stamp = trustStamp(stats);
+		const stamp = trustStamp(fileFacts(stats));
 		if (stamp === undefined) return undefined;
 		const value = remembered(file, stamp, () => {
 			const buffer = Buffer.alloc(stats.size);
-			return buffer.subarray(0, readSync(fd, buffer, 0, stats.size, 0));
+			return buffer.toString("utf8", 0, readSync(fd, buffer, 0, stats.size, 0));
 		});
 		return { value, identity: fileIdentity(stats) };
 	} finally {
@@ -98,23 +99,12 @@ function undefinedIfAbsent(error: unknown): undefined {
 	return undefined;
 }
 
-export async function readJsonFileAsync(file: string): Promise<TrustedJson | undefined> {
-	if (NEEDS_LSTAT_FIRST && !(await lstat(file).catch(undefinedIfAbsent))?.isFile()) return undefined;
-	const handle = await open(file, OPEN_FLAGS).catch(undefinedIfAbsent);
-	if (!handle) return undefined;
-	try {
-		const stats = await handle.stat();
-		const stamp = trustStamp(stats);
-		if (stamp === undefined) return undefined;
-		const identity = fileIdentity(stats);
-		const cached = jsonByFile.get(file);
-		if (cached?.stamp === stamp) return { value: cached.value, identity };
-		const buffer = Buffer.alloc(stats.size);
-		const { bytesRead } = await handle.read(buffer, 0, stats.size, 0);
-		return { value: remembered(file, stamp, () => buffer.subarray(0, bytesRead)), identity };
-	} finally {
-		await handle.close();
-	}
+export async function readJsonFileAsync(file: string, ask: Lookup): Promise<TrustedJson | undefined> {
+	const found = await ask("read", file, MAX_TRUST_FILE_BYTES).catch(undefinedIfAbsent);
+	const stamp = found && trustStamp(found.facts);
+	if (!found || stamp === undefined) return undefined;
+	const value = remembered(file, stamp, () => found.text ?? "");
+	return { value, identity: fileIdentity(found.facts) };
 }
 
 export const breadcrumbFile = (dir: string): string => join(dir, MOVED_BREADCRUMB_FILE);
@@ -144,14 +134,9 @@ export function movedToInHome(
 }
 
 /** `dev:ino` of the file at `file`, opened without following a link; `undefined` when it cannot be opened. */
-export async function fileIdentityAsync(file: string): Promise<string | undefined> {
-	const handle = await open(file, OPEN_FLAGS).catch(undefinedIfAbsent);
-	if (!handle) return undefined;
-	try {
-		return fileIdentity(await handle.stat());
-	} finally {
-		await handle.close();
-	}
+export async function fileIdentityAsync(file: string, ask: Lookup): Promise<string | undefined> {
+	const found = await ask("read", file, 0).catch(undefinedIfAbsent);
+	return found && fileIdentity(found.facts);
 }
 
 /**
@@ -161,7 +146,7 @@ export async function fileIdentityAsync(file: string): Promise<string | undefine
  * the read unbound (senpi#2934).
  */
 export interface FolderReply {
-	readonly stats: Stats;
+	readonly stats: FileFacts;
 	readonly bound: boolean;
 	readonly breadcrumbIdentity?: string | undefined;
 }
@@ -180,7 +165,7 @@ export function trustedFolder(dir: string, folder: FolderReply | undefined, read
 	if (folder === undefined || read === undefined) return false;
 	if (process.platform === "win32") return true;
 	const { stats } = folder;
-	const owned = stats.isDirectory() && stats.uid === process.getuid?.() && (stats.mode & 0o022) === 0;
+	const owned = stats.directory && stats.uid === process.getuid?.() && (stats.mode & 0o022) === 0;
 	// senpi#2934: where the resolver bound the read to the folder that passed, the breadcrumb there must be the file
 	// that was read, so a link above the folder repointed between the read and this check cannot pair the two.
 	const sameFile = !folder.bound || folder.breadcrumbIdentity === read.identity;

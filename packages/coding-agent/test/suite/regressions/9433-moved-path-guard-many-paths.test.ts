@@ -1,5 +1,5 @@
 import { mkdirSync, symlinkSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { builtinExtensions } from "../../../src/core/extensions/builtin/index.ts";
@@ -58,6 +58,21 @@ describe.skipIf(process.platform === "win32")("moved-path-guard and calls that n
 		expect(result.outcome).toBe("blocked");
 		expect(result.text).toContain(join(layout.newWorktree, "a.txt"));
 	});
+
+	it.each(["dangling", "chain"])(
+		"refuses a write through a %s link to a file the old folder does not hold yet",
+		async (name) => {
+			const { layout, harness, files } = await setup();
+			const project = dirname(dirname(files("real", 1)[0] ?? ""));
+			symlinkSync(join(layout.oldRoot, MOVED_WORKTREE, "new.txt"), join(project, "dangling"));
+			symlinkSync(join(project, "dangling"), join(project, "chain"));
+
+			const result = await runTool(harness, "bash", { command: `: ${join(project, name)}` });
+
+			expect(result.outcome).toBe("blocked");
+			expect(result.text).toContain(join(layout.newWorktree, "new.txt"));
+		},
+	);
 
 	it("refuses a call of an unclassified tool with more text values than are scanned", async () => {
 		const { harness } = await setup();

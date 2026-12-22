@@ -5369,6 +5369,14 @@
       "class": "per-copy-safe",
       "reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
     },
+    "packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts#HERE": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts#OPEN_FLAGS": {
+      "class": "constant",
+      "reason": "value computed or aliased at load; never written after load"
+    },
     "packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts#realHomes": {
       "class": "per-copy-safe",
       "reason": "derived-value cache; a split only recomputes or misses"

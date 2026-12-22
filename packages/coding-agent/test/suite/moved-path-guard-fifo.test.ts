@@ -61,7 +61,7 @@ describe.runIf(process.platform !== "win32")("moved-path-guard with a FIFO named
 			const { readFile } = await import("node:fs/promises");
 			const started = Date.now();
 			const results = [];
-			for (let i = 0; i < 6; i++) results.push((await createMovedPathCheck()(${JSON.stringify(join(root, "sub", "x"))})) ?? null);
+			for (let i = 0; i < 6; i++) results.push((await createMovedPathCheck().check(${JSON.stringify(join(root, "sub", "x"))})) ?? null);
 			const probeMs = Date.now() - started;
 			await readFile(${JSON.stringify(import.meta.filename)});
 			console.log(JSON.stringify({ results, probeMs, readMs: Date.now() - started - probeMs }));

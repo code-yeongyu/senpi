@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { MachineOpError } from "@code-yeongyu/senpi-machine-ops";
 import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import type { ExtensionAPI, ToolCallEventResult } from "../../types.ts";
 import { extractPatchedPaths } from "../gpt-apply-patch/text.ts";
@@ -6,10 +7,10 @@ import { movedPathReason } from "./breadcrumb-trust.ts";
 import { commandPaths } from "./command-paths.ts";
 import { logGuardEvent } from "./guard-log.ts";
 import { knownMove } from "./known-moves.ts";
-import { CALL_DEADLINE_MS, createMovedPathCheck, pathExists } from "./resolve-async.ts";
+import { CALL_DEADLINE_MS, createMovedPathCheck } from "./resolve-async.ts";
 import { MOVED_PATH_TOOL_CLASSES } from "./tool-classes.ts";
 
-/** Paths checked at once: enough to share the wait, few enough not to fill the filesystem thread pool's queue. */
+/** Paths checked at once. Their lookups still run one after the other (`lookup-gate.ts`). */
 const CHECK_BATCH = 16;
 /** Strings an unclassified tool's arguments may hold; a call with more is refused as a whole, never scanned in part. */
 const MAX_ARGUMENT_STRINGS = 4096;
@@ -74,6 +75,7 @@ function uncheckedReason(path: string, why: string): string {
 }
 
 const failure = (error: unknown): string => {
+	if (error instanceof MachineOpError) return error.message;
 	const code = (error as { code?: unknown } | null)?.code;
 	return `the lookup failed with ${typeof code === "string" ? code : String(error)}`;
 };
@@ -84,15 +86,14 @@ const failure = (error: unknown): string => {
  * that is not finished in time, or whose lookup fails, refuses the whole call.
  */
 async function refusal(list: readonly Target[]): Promise<string | undefined> {
-	const check = createMovedPathCheck();
+	const { check, exists, waitsFor, close } = createMovedPathCheck();
 	const open = new Set(list);
 	let moved: string | undefined;
 	let failed: string | undefined;
 	let stopped = false;
 	const checkTarget = async (target: Target): Promise<void> => {
 		try {
-			// When the existence test itself fails, the full check below decides.
-			if (!target.onlyIfMissing || !(await pathExists(target.path).catch(() => false))) {
+			if (!target.onlyIfMissing || !(await exists(target.path))) {
 				const found = await check(target.path);
 				if (found) moved ??= movedPathReason(found);
 			}
@@ -107,13 +108,15 @@ async function refusal(list: readonly Target[]): Promise<string | undefined> {
 	})();
 	const timedOut = (await withResolutionDeadline(checking, CALL_DEADLINE_MS)) === RESOLUTION_TIMED_OUT;
 	stopped = true;
+	const stuck = waitsFor();
+	close();
 	if (moved || failed) return moved ?? failed;
-	const [unfinished] = open;
+	const unfinished = [...open].find(({ path }) => path === stuck) ?? [...open][0];
 	if (!timedOut || !unfinished) return undefined;
 	logGuardEvent("debug", "call_bound_reached", { bound: "deadline", count: String(list.length) });
 	return uncheckedReason(
 		unfinished.path,
-		`the check of the ${list.length} path(s) in this call did not finish within ${CALL_DEADLINE_MS / 1000} seconds`,
+		`the lookup of ${stuck ?? unfinished.path} did not finish within ${CALL_DEADLINE_MS / 1000} seconds, the time for all ${list.length} path(s) of the call`,
 	);
 }
 

@@ -1,7 +1,5 @@
-import { access, lstat, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
-import { canonicalizeFilesystemPath } from "../../../tools/filesystem-policy.ts";
 import {
 	breadcrumbFile,
 	fileIdentityAsync,
@@ -11,6 +9,7 @@ import {
 	readJsonFileAsync,
 } from "./breadcrumb-trust.ts";
 import { isTooLong, locationOfImpossibleName } from "./impossible-name.ts";
+import { type CallLookups, createCallLookups, type Lookup } from "./lookups.ts";
 import { currentPathPlatform, type PathPlatform } from "./path-match.ts";
 import { networkRoot } from "../../../../utils/network-root.ts";
 import { offThisMachine } from "./resolve.ts";
@@ -20,43 +19,42 @@ import { failedReply, movedPathWalk, type ResolverStep } from "./walk.ts";
 export const CALL_DEADLINE_MS = 2000;
 
 /** Whether `path` exists. Any failure other than "nothing there" is thrown: the question stays open. */
-export async function pathExists(path: string): Promise<boolean> {
+async function pathExists(path: string, ask: Lookup): Promise<boolean> {
 	try {
-		await access(path);
-		return true;
+		return await ask("access", path);
 	} catch (error) {
 		if (isAbsent(error)) return false;
 		throw error;
 	}
 }
 
-const realHomes = new Map<string, Promise<string>>();
+const realHomes = new Map<string, string>();
 
 /** The realpath of the user's home, once per spelling per process (`os.homedir()` follows `$HOME`). */
-function realHome(): Promise<string> {
+async function realHome(ask: Lookup): Promise<string> {
 	const home = homedir();
-	let real = realHomes.get(home);
-	if (!real) {
-		real = realpath(home);
-		real.catch(() => realHomes.delete(home));
-		realHomes.set(home, real);
-	}
+	const known = realHomes.get(home);
+	if (known !== undefined) return known;
+	// Only an answer is kept: a lookup that hangs must not become what every later call waits for.
+	const real = await ask("realpath", home);
+	realHomes.set(home, real);
 	return real;
 }
 
 /** The walked folder at its realpath plus the breadcrumb found there (senpi#2934); see `FolderReply`. */
-async function folderAsync(dir: string, follow: boolean): Promise<FolderReply> {
-	const own = await (follow ? stat : lstat)(dir);
-	if (!own.isDirectory()) return { stats: own, bound: true, breadcrumbIdentity: undefined };
-	const real = await realpath(dir);
-	return { stats: await lstat(real), bound: true, breadcrumbIdentity: await fileIdentityAsync(breadcrumbFile(real)) };
+async function folderAsync(dir: string, follow: boolean, ask: Lookup): Promise<FolderReply> {
+	const own = await ask(follow ? "stat" : "lstat", dir);
+	if (!own.directory) return { stats: own, bound: true, breadcrumbIdentity: undefined };
+	const real = await ask("realpath", dir);
+	const breadcrumbIdentity = await fileIdentityAsync(breadcrumbFile(real), ask);
+	return { stats: await ask("lstat", real), bound: true, breadcrumbIdentity };
 }
 
-async function location(path: string): Promise<string> {
+async function location(path: string, ask: Lookup): Promise<string> {
 	try {
-		return await canonicalizeFilesystemPath(path);
+		return await ask("canonical", path);
 	} catch (error) {
-		const impossible = isTooLong(error) ? await locationOfImpossibleName(path) : undefined;
+		const impossible = isTooLong(error) ? await locationOfImpossibleName(path, ask) : undefined;
 		if (impossible === undefined) throw error;
 		return impossible;
 	}
@@ -67,51 +65,68 @@ async function location(path: string): Promise<string> {
  * that fails throws: the only failures that are answers are a missing breadcrumb or `.git`, and a name no file system
  * can hold.
  */
-export async function answer(step: ResolverStep, platform: PathPlatform): Promise<unknown> {
+export async function answer(step: ResolverStep, platform: PathPlatform, ask: Lookup): Promise<unknown> {
 	// A moved data folder lies on this machine, so a network root or an unmounted automount is told apart from one without
 	// a probe; a probe there would hold a filesystem pool thread for good (senpi#7157).
 	if (step.op === "canonical" ? networkRoot(step.path, platform) : offThisMachine(step, platform))
 		return failedReply(step);
 	switch (step.op) {
 		case "canonical":
-			return location(step.path);
+			return location(step.path, ask);
 		case "json":
-			return readJsonFileAsync(step.file);
+			return readJsonFileAsync(step.file, ask);
 		case "home":
-			return realHome();
+			return realHome(ask);
 		case "folder":
-			return folderAsync(step.path, step.follow);
+			return folderAsync(step.path, step.follow, ask);
 		case "exists":
-			return pathExists(step.path);
+			return pathExists(step.path, ask);
 	}
 }
 
 const stepKey = (step: ResolverStep): string =>
 	step.op === "json" ? `json\0${step.file}` : step.op === "home" ? "home" : `${step.op}\0${step.path}`;
 
+/** The check of one tool call's paths. */
+export interface MovedPathCheck {
+	/** The move, or `undefined` when the path did not move. Rejects when a step has no answer (senpi#9424). */
+	check(path: string): Promise<MovedPath | undefined>;
+	/** Whether the path exists; `false` too when that has no answer, so that `check` decides. */
+	exists(path: string): Promise<boolean>;
+	/** The path whose lookup the check waits for. */
+	waitsFor(): string | undefined;
+	/** Ends the check, and the helper process if it needed one. */
+	close(): void;
+}
+
 /**
- * The check of one tool call's paths (senpi#2898): the same walk as `findMovedPath` with asynchronous I/O, so a wedged
- * mount never blocks the session loop. The paths share the answers about their common folders. It resolves to the move,
- * or to `undefined` when the path did not move, and rejects when a step has no answer (senpi#9424). The caller bounds
- * the wait.
+ * The same walk as `findMovedPath` with asynchronous I/O, so a wedged mount never blocks the session loop (senpi#2898).
+ * The paths share the answers about their common folders. The caller bounds the wait and closes the check.
  */
 export function createMovedPathCheck(
 	platform: PathPlatform = currentPathPlatform(),
-): (path: string) => Promise<MovedPath | undefined> {
+	lookups: CallLookups = createCallLookups(),
+): MovedPathCheck {
+	const { ask, waitsFor, close } = lookups;
 	const answers = new Map<string, Promise<unknown>>();
-	const ask = (step: ResolverStep): Promise<unknown> => {
+	const shared = (step: ResolverStep): Promise<unknown> => {
 		const key = stepKey(step);
 		const known = answers.get(key);
 		if (known) return known;
-		const asked = answer(step, platform);
+		const asked = answer(step, platform, ask);
 		answers.set(key, asked);
 		return asked;
 	};
-	return async (path) => {
-		const walk = movedPathWalk(path, platform);
-		let step = walk.next();
-		while (!step.done) step = walk.next(await ask(step.value));
-		return step.value;
+	return {
+		check: async (path) => {
+			const walk = movedPathWalk(path, platform);
+			let step = walk.next();
+			while (!step.done) step = walk.next(await shared(step.value));
+			return step.value;
+		},
+		exists: (path) => pathExists(path, ask).catch(() => false),
+		waitsFor,
+		close,
 	};
 }
 
@@ -119,10 +134,13 @@ export function createMovedPathCheck(
 export async function probeMovedPath(
 	path: string,
 ): Promise<{ readonly answered: boolean; readonly moved: MovedPath | undefined }> {
+	const probe = createMovedPathCheck();
 	try {
-		const moved = await withResolutionDeadline(createMovedPathCheck()(path), CALL_DEADLINE_MS);
+		const moved = await withResolutionDeadline(probe.check(path), CALL_DEADLINE_MS);
 		return moved === RESOLUTION_TIMED_OUT ? { answered: false, moved: undefined } : { answered: true, moved };
 	} catch {
 		return { answered: false, moved: undefined };
+	} finally {
+		probe.close();
 	}
 }

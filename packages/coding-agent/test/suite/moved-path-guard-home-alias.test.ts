@@ -10,15 +10,17 @@ import { createMovedLayout, MOVED_WORKTREE, type MovedLayout, runTool } from "./
 // text fallback and the probe ranking must match both, or a moved target past the probe budget or after a step timeout
 // is allowed. Node's `os.homedir()` follows a runtime $HOME change (Bun's does not), so these run under vitest/node.
 
-const stall = vi.hoisted(() => ({ breadcrumb: "" }));
+const stall = vi.hoisted(() => ({ breadcrumb: "", release: [] as Array<(error: Error) => void> }));
 
 // A path spelled with SLOW never finishes canonicalizing, standing in for a wedged mount (seventh review LOW-B).
 vi.mock("../../src/core/tools/filesystem-policy.ts", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../../src/core/tools/filesystem-policy.ts")>();
 	return {
 		...actual,
-		canonicalizeFilesystemPath: (path: string) =>
-			path.includes("SLOW") ? new Promise<string>(() => {}) : actual.canonicalizeFilesystemPath(path),
+		resolveFilesystemPath: (path: string) =>
+			path.includes("SLOW")
+				? new Promise<string>((_resolve, reject) => stall.release.push(reject))
+				: actual.resolveFilesystemPath(path),
 	};
 });
 
@@ -27,8 +29,8 @@ vi.mock("../../src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts"
 		await importOriginal<typeof import("../../src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts")>();
 	return {
 		...actual,
-		readJsonFileAsync: (file: string) =>
-			file === stall.breadcrumb ? new Promise<unknown>(() => {}) : actual.readJsonFileAsync(file),
+		readJsonFileAsync: (...args: Parameters<typeof actual.readJsonFileAsync>) =>
+			args[0] === stall.breadcrumb ? new Promise<unknown>(() => {}) : actual.readJsonFileAsync(...args),
 	};
 });
 
@@ -46,6 +48,7 @@ describe.each([
 
 	afterEach(() => {
 		stall.breadcrumb = "";
+		for (const release of stall.release.splice(0)) release(new Error("the mount answered"));
 		vi.unstubAllEnvs();
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 		while (extras.length > 0) rmSync(extras.pop() ?? "", { recursive: true, force: true });
@@ -137,6 +140,7 @@ describe("moved-path-guard called spelling of an old root (#2898)", () => {
 
 	afterEach(() => {
 		stall.breadcrumb = "";
+		for (const release of stall.release.splice(0)) release(new Error("the mount answered"));
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 		while (layouts.length > 0) layouts.pop()?.cleanup();
 	});

@@ -11,16 +11,16 @@ import { createMovedLayout, type MovedLayout, runTool } from "./moved-path-guard
 // path spelled with SLOW never finishes canonicalizing here, standing in for a wedged mount; the guard's own deadline,
 // not filesystem speed, decides when it gives up.
 
-const slowStarts = vi.hoisted(() => ({ count: 0 }));
+const slowStarts = vi.hoisted(() => ({ count: 0, release: [] as Array<(error: Error) => void> }));
 
 vi.mock("../../src/core/tools/filesystem-policy.ts", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../../src/core/tools/filesystem-policy.ts")>();
 	return {
 		...actual,
-		canonicalizeFilesystemPath: (path: string) => {
-			if (!path.includes("SLOW")) return actual.canonicalizeFilesystemPath(path);
+		resolveFilesystemPath: (path: string) => {
+			if (!path.includes("SLOW")) return actual.resolveFilesystemPath(path);
 			slowStarts.count++;
-			return new Promise<string>(() => {});
+			return new Promise<string>((_resolve, reject) => slowStarts.release.push(reject));
 		},
 	};
 });
@@ -41,6 +41,8 @@ describe("moved-path-guard call deadline (#2898, #9424)", () => {
 	const harnesses: Harness[] = [];
 
 	afterEach(() => {
+		// The guard keeps a lookup that never ends in mind, as it must; the next test starts without one.
+		for (const release of slowStarts.release.splice(0)) release(new Error("the mount answered"));
 		vi.unstubAllEnvs();
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 		while (layouts.length > 0) layouts.pop()?.cleanup();
