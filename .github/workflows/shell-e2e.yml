@@ -103,10 +103,12 @@ jobs:
         with:
           bun-version: '1.5.0'
 
+      # pnpm 12 is a native program that its own install script links; without it the pnpm command cannot start here.
       - name: Install pnpm
         run: |
-          npm install --global --ignore-scripts pnpm@12.26.0
-          pnpm --version
+          npm install --global pnpm@12.26.0
+          $version = pnpm --version
+          if ($version -ne '12.26.0') { throw "pnpm does not start: '$version'" }
 
       - name: Download the tarballs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

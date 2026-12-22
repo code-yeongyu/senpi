@@ -97,11 +97,14 @@ jobs:
       # senpi#9070: "true" when the pull request changes a path under packages/coding-agent; the coding-agent shards
       # and the workspace tests then run on the pull request instead of only on the main push after the merge.
       coding_agent: ${{ steps.select.outputs.coding_agent }}
+      # senpi#9103: "false" only when the pull request cannot change which bundled Windows shell is installed or found.
+      bundled_shell: ${{ steps.select.outputs.bundled_shell }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The pull request merge commit and both parents: trees only, to list the changed paths.
+          # The pull request merge commit and both parents: trees only, to list the changed paths. Git fetches the two
+          # versions of a changed lockfile when the selection compares them.
           fetch-depth: 2
           filter: blob:none
           sparse-checkout: scripts/ci-prompt-eq-scope.mjs
@@ -118,7 +121,7 @@ jobs:
             exit 0
           fi
           git rev-parse --verify --quiet 'HEAD^2' > /dev/null || { echo "::error::expected the pull request merge commit"; exit 1; }
-          git diff --no-renames --name-only -z HEAD^1 HEAD | node scripts/ci-prompt-eq-scope.mjs select
+          git diff --no-renames --name-only -z HEAD^1 HEAD | node scripts/ci-prompt-eq-scope.mjs select --base HEAD^1
 
   codemode-gate:
     name: codemode-gate
@@ -1046,6 +1049,68 @@ jobs:
         shell: bash
         run: node scripts/test-temp-guard.mjs check local-ignore/terminal-test-temp-before.json
 
+  # The installed bundled shell end to end, with no Git Bash in reach (senpi#9101). Only a Windows machine can run it, so
+  # a pull request that reaches the shell runs it before the merge (senpi#9103); a missing selection runs it too.
+  bundled-shell-windows:
+    name: Bundled shell (Windows ${{ matrix.arch }})
+    needs: [platform-scope, prompt-eq-scope]
+    if: needs.platform-scope.outputs.full == 'true' || needs.prompt-eq-scope.outputs.bundled_shell != 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    # GitHub-hosted is the only arm64 Windows pool, so the runner switch moves x64 alone.
+    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || 'windows-latest' }}
+    # The suite step's cap plus 10 minutes of setup, as in windows-combined.
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
+
+      # The suite's eval case runs a Python cell.
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        id: install
+        run: npm ci --ignore-scripts
+
+      - name: Snapshot OS temp before tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        id: bundled_shell_test_temp_snapshot
+        shell: bash
+        run: node scripts/test-temp-guard.mjs snapshot local-ignore/bundled-shell-test-temp-before.json --export-env
+
+      # The file skips itself off Windows, so the count, not the exit code, proves it ran. New and unmeasured: cap 5
+      # until ten main runs exist.
+      - name: Bundled shell end to end
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.bundled_shell_test_temp_snapshot.outcome == 'success' }}
+        id: bundled_shell
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          node ../../scripts/run-tests.mjs vitest run test/suite/regressions/9094-bundled-shell-windows.test.ts --reporter=default --reporter=json --outputFile=vitest-bundled-shell.json
+          node ../../scripts/vitest-executed-count.mjs --report vitest-bundled-shell.json --file test/suite/regressions/9094-bundled-shell-windows.test.ts --expect 6
+        working-directory: packages/coding-agent
+
+      - name: Check OS temp after tests
+        if: always() && steps.bundled_shell_test_temp_snapshot.outcome == 'success'
+        shell: bash
+        run: node scripts/test-temp-guard.mjs check local-ignore/bundled-shell-test-temp-before.json
+
   # One Windows runner for the Windows-only suites that run against the workspace build, with an independent temp
   # owner for each former job (senpi#3130, senpi#7700). RPC runs last: it is the longest part.
   windows-combined-build:
@@ -1925,6 +1990,7 @@ jobs:
         grep-native-contract,
         windows-combined,
         windows-combined-build,
+        bundled-shell-windows,
         socket-secret-native-windows,
         webview-kernel,
         python-kernel-windows,
@@ -1967,13 +2033,14 @@ jobs:
             "$RUNNER_TEMP/coding-agent-reports" local-ignore/coding-agent-timings.json
 
       # Every job must succeed; a macOS/Windows-only job may be skipped only when platform-scope decided this run
-      # is not full (senpi#3957). A failed or missing scope decision allows no skips.
+      # is not full (senpi#3957), and the bundled shell proof only when the diff cannot reach the shell (senpi#9103).
+      # A failed or missing scope decision allows no skips.
       - name: Verify all gates
         if: always()
         shell: bash
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-        run: node scripts/ci-platform-scope.mjs verify --full "${{ needs.platform-scope.outputs.full }}" --heavy "${{ needs.platform-scope.outputs.heavy }}" --eq-cases "${{ needs.prompt-eq-scope.outputs.cases }}" --coding-agent "${{ needs.prompt-eq-scope.outputs.coding_agent }}"
+        run: node scripts/ci-platform-scope.mjs verify --full "${{ needs.platform-scope.outputs.full }}" --heavy "${{ needs.platform-scope.outputs.heavy }}" --eq-cases "${{ needs.prompt-eq-scope.outputs.cases }}" --coding-agent "${{ needs.prompt-eq-scope.outputs.coding_agent }}" --bundled-shell "${{ needs.prompt-eq-scope.outputs.bundled_shell }}"
 
       # Default-branch caches are available to PR runs. Save only after all gates succeed, never from a PR.
       - name: Save verified coding-agent timings
@@ -2001,6 +2068,7 @@ jobs:
             echo "- grep-native-contract: ${{ needs.grep-native-contract.result }}"
             echo "- windows-combined: ${{ needs.windows-combined.result }}"
             echo "- windows-combined-build: ${{ needs.windows-combined-build.result }}"
+            echo "- bundled-shell-windows: ${{ needs.bundled-shell-windows.result }} (bundled_shell=${{ needs.prompt-eq-scope.outputs.bundled_shell }})"
             echo "- socket-secret-native-windows: ${{ needs.socket-secret-native-windows.result }}"
             echo "- webview-kernel: ${{ needs.webview-kernel.result }}"
             echo "- python-kernel-windows: ${{ needs.python-kernel-windows.result }}"

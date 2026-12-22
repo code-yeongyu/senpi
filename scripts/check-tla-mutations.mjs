@@ -308,6 +308,18 @@ faults["shell-prebuild-gate"] = [
 	['gitFree.arm64 !== "full") return', 'gitFree.arm64 === "pending") return', "acceptedIsScannedAndConformed", "accept"],
 ];
 
+faults["shell-proof-gate"] = [
+	['diff === "shellFile" || diff === "shellLockEntry"\n  selected', 'diff === "shellFile"\n  selected', "mergedShellChangeIsProven", "merge"],
+	['diff === "shellFile" || diff === "shellLockEntry"\n  selected', 'diff !== "unrelated"\n  selected', "unrelatedStartsNoWindows", "schedule"],
+	['written === "lost" ? "missing"', 'written === "lost" ? "false"', "mergedShellChangeIsProven", "merge"],
+	['full || selected !== "false" ? "running"', 'full || selected === "true" ? "running"', "conditionSkipsOnlyUnselected", "schedule"],
+	['full || selected !== "false" ? "running"', 'selected !== "false" ? "running"', "conditionSkipsOnlyUnselected", "schedule"],
+	['!full && selected === "false"\n  if', '!full && selected !== "true"\n  if', "mergedWithoutDecisionIsProven", "merge"],
+	['!full && selected === "false"\n  if', '!full && selected !== "missing"\n  if', "mergedShellChangeIsProven", "merge"],
+	['!full && selected === "false"\n  if', 'selected === "false"\n  if', "mergedFullSetIsProven", "merge"],
+	['const passed = result.x64 === "passed" && result.arm64 === "passed"', 'const passed = result.x64 === "passed"', "mergedFullSetIsProven", "merge"],
+];
+
 faults["shell-install"] = [
 	['if (promoted || npm !== "pinned") return', 'if (promoted || npm === "none") return', "installMatchesPin", "install"],
 	['  if (version !== (promoted ? "pinned" : "none")) return\n', "", "installMatchesPin", "install"],
