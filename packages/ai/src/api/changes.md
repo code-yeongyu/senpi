@@ -1,3 +1,21 @@
+## 2026-12-21 - Forced tool_choice post-content stream errors carry a typed diagnostic (senpi#9386)
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts`, `packages/ai/src/api/openai-responses.ts`, `packages/ai/src/api/anthropic-messages.ts`: track whether the sent request actually carried a forced `tool_choice` and wrap stream iteration with `observeStreamErrors` so provider stream errors (and explicit `finish_reason: "error"`, Responses `error`/`response.failed`, and Anthropic `event: error`, excluding premature EOFs) after non-tool output with zero tool calls stamp `forced_tool_choice_stream_error` via `recordForcedToolChoiceStreamError`.
+
+### Why
+
+- OpenAI-compatible gateways that cannot enforce a forced `tool_choice` (such as OpenCodex `antigravity-acp/gemini-*`) answer 200, stream text, and then end the stream with `upstream_server_error` because no tool was called. Because content had already streamed, `primeStreamUntilContent` had already completed, so the session layer had no structured signal that a forced choice was active and no tool call had been emitted.
+
+### Why an extension could not handle it
+
+- Whether the wire request kept a forced `tool_choice` (after `sendWithForcedToolChoiceFallback`) and whether the failure originated from the provider stream rather than a premature EOF, abort, or consumer callback are only known inside the `openai-completions` stream loop.
+
+### Expected merge conflict zones
+
+- LOW: the `observeStreamErrors` wrappers on the stream loops and the `recordForcedToolChoiceStreamError` calls in the `catch` blocks of `packages/ai/src/api/openai-completions.ts`, `packages/ai/src/api/openai-responses.ts`, and `packages/ai/src/api/anthropic-messages.ts`.
+
 ## 2026-12-21 - Clone providerNative web_search_call items before attaching context provenance (senpi#9385)
 
 ### What changed

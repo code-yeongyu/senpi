@@ -1,3 +1,21 @@
+## 2026-12-21 - Forced tool_choice stream-error diagnostic and refusal memory export (senpi#9386)
+
+### What changed
+
+- `packages/ai/src/utils/tool-choice-fallback.ts`: added `FORCED_TOOL_CHOICE_STREAM_ERROR_DIAGNOSTIC`, `observeStreamErrors`, `recordForcedToolChoiceStreamError`, `hasForcedToolChoiceStreamError`, and `rememberForcedToolChoiceRefusal`.
+
+### Why
+
+- Session-layer recovery needs to identify forced-`tool_choice` post-content stream failures without regex-guessing generic server error text, and to remember the model in `forcedToolChoiceRefusals` only after an unforced same-model retry succeeds.
+
+### Why an extension could not handle it
+
+- `forcedToolChoiceRefusals` and the forced-choice fallback contract live in `packages/ai/src/utils/tool-choice-fallback.ts`, shared by all provider adapters and `todotools`.
+
+### Expected merge conflict zones
+
+- LOW: additive exports in `packages/ai/src/utils/tool-choice-fallback.ts`.
+
 ## 2026-12-21 - Cache validators for TypeBox Unsafe tool schemas across sessions (senpi#9350)
 
 ### What changed

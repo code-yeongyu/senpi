@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.22] - 2026-12-22
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages streams that carry a forced `tool_choice`, emit non-tool output with no tool call, and then fail with a provider stream error now carry the `forced_tool_choice_stream_error` diagnostic (excluding rate-limit, usage-limit, auth, quota, network, context-limit, and premature EOF failures), and `tool-choice-fallback` exports `rememberForcedToolChoiceRefusal` for confirmed unforced recoveries ([#9387](https://github.com/code-yeongyu/senpi/pull/9387), fixes [#9386](https://github.com/code-yeongyu/senpi/issues/9386))
 
 ### Removed
 

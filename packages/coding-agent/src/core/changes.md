@@ -1,3 +1,22 @@
+## 2026-12-21 - Same-model unforced retry for forced tool_choice stream errors (senpi#9386)
+
+### What changed
+
+- `packages/coding-agent/src/core/retry-fallback/forced-tool-choice.ts` (new): pure `ForcedToolChoiceRecovery` state machine admitting at most one immediate same-model retry when a forced-`tool_choice` stream fails after non-tool output with zero tool calls, stripping forced `tool_choice` on the retry payload, and calling `rememberForcedToolChoiceRefusal` only once the unforced retry succeeds.
+- `packages/coding-agent/src/core/agent-session.ts`: wired `_forcedToolChoiceRecovery` into `_installAgentNextTurnRefresh`, `_createRetryPromiseForAgentEnd`, `_willRetryAfterAgentEnd`, `message_end`, `agent_end`, `_handleRetryableError` (`sameModelImmediate`), and the turn reset sites.
+
+### Why
+
+- Previously, a gateway that streamed text for a first-turn forced `todo` request and then ended with `upstream_server_error` triggered immediate hard-error fallback to the next model (or failed dead with no chain) and never remembered the model, wasting one full model call on every new task child.
+
+### Why an extension could not handle it
+
+- `AgentSession` owns `_createRetryPromiseForAgentEnd`, `_willRetryAfterAgentEnd`, `_retireFailedRetryAssistant`, and the fallback/retry dispatch in `agent_end`; extensions cannot suppress hard-error fallback or schedule an immediate same-model retry before `agent_end` settles.
+
+### Expected merge conflict zones
+
+- LOW: the `_forcedToolChoiceRecovery` checks in `_installAgentNextTurnRefresh`, `_createRetryPromiseForAgentEnd`, `_willRetryAfterAgentEnd`, `message_end`, `agent_end`, `_handleRetryableError`, and the turn reset sites in `packages/coding-agent/src/core/agent-session.ts`.
+
 ## 2026-12-21 - Avoid mutating source message in inheritSessionContextEntryId when derived === source (senpi#9385)
 
 ### What changed

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.22] - 2026-12-22
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- A first-turn forced `todo` `tool_choice` whose `openai-completions` gateway streams text and then ends with a provider error without calling a tool now retries once immediately on the same model without forced `tool_choice` instead of falling back or failing dead, and remembers that model for the rest of the process once the unforced retry succeeds ([#9387](https://github.com/code-yeongyu/senpi/pull/9387), fixes [#9386](https://github.com/code-yeongyu/senpi/issues/9386))
 
 ### Removed
 
