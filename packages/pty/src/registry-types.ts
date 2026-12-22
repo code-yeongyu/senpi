@@ -26,6 +26,8 @@ export interface SessionRegistrySession {
 	readonly signal?: (signal: TerminalSessionSignal) => MaybePromise<unknown>;
 	/** Stops what the session left in its process group after it settled (TerminalSession, senpi#6201). */
 	readonly stopLeftover?: () => Promise<unknown>;
+	/** Waits, bounded, for what the last kill found out about the session's programs (TerminalSession, senpi#9454). */
+	readonly settlePrograms?: (graceMs: number) => Promise<void>;
 	readonly waitExit?: () => Promise<unknown>;
 	readonly wait?: () => Promise<unknown>;
 }

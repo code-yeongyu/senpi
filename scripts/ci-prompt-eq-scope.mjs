@@ -11,15 +11,19 @@
 // (O6 event stream, O7 transcript): #9311 dropped `payload` from consumed custody records, merged with EQ skipped, and
 // main then failed E08, E16 and E20. A path no rule covers runs EQ, so a new source, package or file kind fails closed.
 //
-//   git diff --no-renames --name-only <base> <head> | node scripts/ci-prompt-eq-scope.mjs select
+//   git diff --no-renames --name-only <base> <head> | node scripts/ci-prompt-eq-scope.mjs select [--base <base>]
 //
 // writes `cases=` (EQ skipped) or `cases=*` (every case) to GITHUB_OUTPUT, and beside it `coding_agent=true` when the
 // pull request changes a path under packages/coding-agent: such a pull request runs the coding-agent shards and the
 // workspace tests on its own CI instead of leaving them to the main run (senpi#9070, where a new get_protocol_info
-// capability merged green with its list test unchanged and turned main red).
+// capability merged green with its list test unchanged and turned main red), and `bundled_shell=true` when it reaches the
+// bundled Windows shell (BUNDLED_SHELL_PATHS): the shell runs only on Windows, so such a pull request runs its Windows
+// proof before the merge (senpi#9103).
 
+import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 
 /** Every recorded case: fused-equivalence-qa.mjs runs them all when `--cases` is absent. */
 export const ALL_EQ_CASES = "*";
@@ -72,8 +76,65 @@ export function touchesCodingAgent(paths) {
 	return paths.some((path) => path.startsWith(CODING_AGENT_PREFIX));
 }
 
+/**
+ * What decides which bundled shell a Windows install gets and whether senpi finds and runs it (senpi#9103); a trailing
+ * "/" is a directory. Callers that only use the resolved shell are not here, or most of the tools would start a Windows
+ * job.
+ */
+export const BUNDLED_SHELL_PATHS = [
+	"native/shell/",
+	"packages/coding-agent/package.json",
+	"packages/coding-agent/install-lock/package.json",
+	"packages/agent/src/harness/env/windows-bash.ts",
+	"packages/agent/src/harness/env/shell-config.ts",
+	"packages/coding-agent/src/core/resolve-config-command.ts",
+	"packages/coding-agent/src/utils/shell.ts",
+	"packages/coding-agent/src/utils/windows-bash-shell.ts",
+	"packages/coding-agent/src/utils/bundled-shell.ts",
+	"packages/coding-agent/src/utils/bundled-shell-pin.generated.ts",
+	"packages/senpi-codemode/src/extension/kernel-path-env.ts",
+	"packages/coding-agent/test/suite/regressions/9094-bundled-shell-windows.test.ts",
+	"scripts/vitest-executed-count.mjs",
+	"scripts/shell-pin.mjs",
+	"scripts/shell-pack.mjs",
+	"scripts/shell-artifact-verify.mjs",
+	"scripts/stage-bundled-shell.mjs",
+	"scripts/generate-senpi-shell-platform-lock.mjs",
+];
+
+/** Lockfiles that name the shell packages. They change for every dependency, so only the shell entries count. */
+export const BUNDLED_SHELL_LOCKFILES = ["package-lock.json", "bun.lock", "packages/coding-agent/install-lock/package-lock.json"];
+
+/** A lockfile line whose key names a shell package, with the deeper-indented lines of its entry. */
+const SHELL_LOCK_ENTRY = /^([ \t]*)"[^"\n]*senpi-shell-win32-[^"\n]*":.*(?:\n\1[ \t]+.*)*/gm;
+
+/** The shell packages' entries in a committed lockfile, or undefined when it cannot be read or holds none. */
+function shellLockEntries(revision, path) {
+	const { status, stdout } = spawnSync("git", ["show", `${revision}:${path}`], {
+		encoding: "utf8",
+		maxBuffer: 64 * 1024 * 1024,
+		stdio: ["ignore", "pipe", "inherit"],
+	});
+	return status === 0 ? stdout.match(SHELL_LOCK_ENTRY)?.join("\n") : undefined;
+}
+
+/**
+ * @param {readonly string[]} paths  repo-relative paths a pull request changes
+ * @param {string} [base]  revision HEAD is compared with; without one, every lockfile change counts
+ * @returns {boolean}  whether the pull request must prove the bundled Windows shell
+ */
+function touchesBundledShell(paths, base) {
+	return paths.some((path) => {
+		if (BUNDLED_SHELL_LOCKFILES.includes(path)) {
+			const before = base && shellLockEntries(base, path);
+			return !before || before !== shellLockEntries("HEAD", path);
+		}
+		return BUNDLED_SHELL_PATHS.some((entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry));
+	});
+}
+
 function main(argv) {
-	const [command] = argv;
+	const { positionals: [command], values: { base } } = parseArgs({ args: argv, allowPositionals: true, options: { base: { type: "string" } } });
 	if (command !== "select") throw new Error(`unknown command: ${command}`);
 	// Git's -z format preserves tabs, newlines and non-ASCII paths. Keep newline input for the standalone CLI.
 	const input = readFileSync(0, "utf8");
@@ -83,8 +144,9 @@ function main(argv) {
 	const reaching = paths.find((path) => eqSkipReason(path) === null);
 	console.log(`EQ cases: ${cases === "" ? "none" : `${cases} (first path that reaches EQ: ${reaching})`} (${paths.length} changed paths)`);
 	const codingAgent = touchesCodingAgent(paths);
-	console.log(`diff scope: full_ci=${fullCi} coding_agent=${codingAgent}`);
-	if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `cases=${cases}\ncoding_agent=${codingAgent}\nfull_ci=${fullCi}\n`);
+	const bundledShell = touchesBundledShell(paths, base);
+	console.log(`diff scope: full_ci=${fullCi} coding_agent=${codingAgent} bundled_shell=${bundledShell}`);
+	if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `cases=${cases}\ncoding_agent=${codingAgent}\nbundled_shell=${bundledShell}\nfull_ci=${fullCi}\n`);
 	return 0;
 }
 

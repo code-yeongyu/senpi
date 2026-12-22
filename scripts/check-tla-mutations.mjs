@@ -308,6 +308,18 @@ faults["shell-prebuild-gate"] = [
 	['gitFree.arm64 !== "full") return', 'gitFree.arm64 === "pending") return', "acceptedIsScannedAndConformed", "accept"],
 ];
 
+faults["shell-proof-gate"] = [
+	['diff === "shellFile" || diff === "shellLockEntry"\n  selected', 'diff === "shellFile"\n  selected', "mergedShellChangeIsProven", "merge"],
+	['diff === "shellFile" || diff === "shellLockEntry"\n  selected', 'diff !== "unrelated"\n  selected', "unrelatedStartsNoWindows", "schedule"],
+	['written === "lost" ? "missing"', 'written === "lost" ? "false"', "mergedShellChangeIsProven", "merge"],
+	['full || selected !== "false" ? "running"', 'full || selected === "true" ? "running"', "conditionSkipsOnlyUnselected", "schedule"],
+	['full || selected !== "false" ? "running"', 'selected !== "false" ? "running"', "conditionSkipsOnlyUnselected", "schedule"],
+	['!full && selected === "false"\n  if', '!full && selected !== "true"\n  if', "mergedWithoutDecisionIsProven", "merge"],
+	['!full && selected === "false"\n  if', '!full && selected !== "missing"\n  if', "mergedShellChangeIsProven", "merge"],
+	['!full && selected === "false"\n  if', 'selected === "false"\n  if', "mergedFullSetIsProven", "merge"],
+	['const passed = result.x64 === "passed" && result.arm64 === "passed"', 'const passed = result.x64 === "passed"', "mergedFullSetIsProven", "merge"],
+];
+
 faults["shell-install"] = [
 	['if (promoted || npm !== "pinned") return', 'if (promoted || npm === "none") return', "installMatchesPin", "install"],
 	['  if (version !== (promoted ? "pinned" : "none")) return\n', "", "installMatchesPin", "install"],
@@ -323,6 +335,25 @@ faults["shell-timeout"] = [
 	['  if (step !== "assigned") return', '  if (step !== "spawned") return\n  shellInJob = false', "noDescendantOutlivesDeadline", "deadlinePasses"],
 	['    shell = "dead"\n    result = "internalFailure"', '    result = "internalFailure"', "failedStartRanNothing", "assign"],
 	['  if (step !== "waiting" || shell !== "exited") return', '  if (step !== "waiting") return', "statusNeedsAnExit", "reportStatus"],
+];
+
+faults["windows-stop-report"] = [
+	['  if (identity === "recorded") lookup = "listing"\n  else lookupFails()\n}\n\n// Nothing', '  if (identity === "recorded") lookup = "listing"\n  else {\n    lookup = "ended"\n    shell = "ended"\n  }\n}\n\n// Nothing', "endedMeansListedAndHandedOver", "reportLookup"],
+	['    lookupFails()\n    return\n  }\n  listingRead = true', '    lookup = "ended"\n    shell = "ended"\n    return\n  }\n  listingRead = true', "endedMeansListedAndHandedOver", "reportLookup"],
+	['    lookupFails()\n    return\n  }\n  handedOver = true', '    lookup = "ended"\n    return\n  }\n  handedOver = true', "endedMeansListedAndHandedOver", "reportLookup"],
+	['    stop = "done"\n    answer = "mayStillRun"\n    return', '    stop = "done"\n    answer = "ended"\n    return', "endedMeansListedAndHandedOver", "requestStop"],
+	['  cutOff = true\n  answer = "mayStillRun"', '  cutOff = true\n  answer = "ended"', "failedLookupIsSaid", "graceEnds"],
+	['answer = lookup === "ended" ? "ended" : "mayStillRun"', 'answer = "mayStillRun"', "doubtHasAReason", "reportLookup"],
+	['    stop = "forced"\n    shell = "ended"\n', '    stop = "forced"\n', "forcedStopEndsShellAtOnce", "graceEnds"],
+	['if (stop === "normal" && shell === "running") {', "if (false) {", "answeredStopEndedShell", "graceEnds"],
+	['  cutOff = true\n  answer = "mayStillRun"\n  stop = "done"', "  cutOff = true", "answerComesWithinTheGraces", "graceEnds"],
+];
+
+faults["eval-turn-hold"] = [
+	['detachAt = onTimeout === "error" ? 2 : 1', 'detachAt = onTimeout === "error" ? 9 : 1', "turnFreeByWindow", "tick"],
+	['  if (slot === "free") detach()\n}', "}", "messageFreesTurn", "queueMessage"],
+	['  if (now === killAt) {', '  if (now === killAt && turn === "held") {', "deadlineStillKills", "tick"],
+	["  else notified++", "", "endsWithOneReport", "completes"],
 ];
 
 faults["shell-conformance-case"] = [

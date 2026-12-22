@@ -1,6 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { windowsProcessCreatedAtAsync } from "../runtime/windows-process-tree.mjs";
 import type { NativePtyLoadResult } from "../src/native-loader.ts";
 import {
 	createPipeFallbackSession,
@@ -317,6 +320,8 @@ describe("PipeFallbackSession Windows process-tree cleanup", () => {
 			};
 			syncBuiltinESMExports();
 			const { terminateWindowsTree } = await import(${JSON.stringify(moduleUrl)});
+			// On real Windows the programs are otherwise named by full path (windows-system-tool-path.test.ts).
+			delete process.env.SystemRoot;
 			terminateWindowsTree(
 				{
 					pid: 100, exitCode: setup.alive ? null : 0, signalCode: null,
@@ -378,9 +383,13 @@ describe("PipeFallbackSession Windows process-tree cleanup", () => {
 			Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
 			process.env.PATH = "";
 			const { PipeFallbackSession } = await import(${JSON.stringify(moduleUrl)});
+			// Without SystemRoot real Windows cannot find the programs either; the child still needs it to start.
+			const { SystemRoot } = process.env;
+			delete process.env.SystemRoot;
 			const session = new PipeFallbackSession({
 				command: process.execPath,
 				args: ["-e", "setInterval(() => {}, 1000)"],
+				env: SystemRoot ? { SystemRoot } : undefined,
 			}).start();
 			const timeout = setTimeout(() => {
 				process.stderr.write("PIPE_FALLBACK_KILL_TIMEOUT\\n");
@@ -409,6 +418,76 @@ describe("PipeFallbackSession Windows process-tree cleanup", () => {
 			stdout: "DIRECT_FALLBACK_SETTLED\n",
 		});
 	});
+});
+
+describe("PipeFallbackSession on real Windows", () => {
+	const windowsIt = process.platform === "win32" ? it : it.skip;
+
+	windowsIt(
+		"stops the children of a command when PATH lacks the PowerShell directory (#9439)",
+		async () => {
+			const system32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32");
+			const powershell = join(system32, "WindowsPowerShell", "v1.0", "powershell.exe");
+			const session = new PipeFallbackSession({
+				command: "cmd.exe",
+				args: ["/c", "ping", "-n", "300", "127.0.0.1"],
+			});
+			vi.stubEnv("PATH", system32);
+			try {
+				const bare = spawnSync("powershell.exe", ["-NoProfile", "-Command", "exit 0"], { windowsHide: true });
+				expect(bare.error).toMatchObject({ code: "ENOENT" });
+
+				const pinging = new Promise<void>((resolve) => session.onData(() => resolve()));
+				session.start();
+				await within("ping printing its first line", pinging);
+
+				// The recorded identity is the real creation time in any time zone; WMI reports it in whole microseconds.
+				const createdAt = await windowsProcessCreatedAtAsync(session.pid as number);
+				const startTime = spawnSync(
+					powershell,
+					[
+						"-NoProfile",
+						"-NonInteractive",
+						"-Command",
+						`[Diagnostics.Process]::GetProcessById(${session.pid}).StartTime.ToFileTimeUtc()`,
+					],
+					{ encoding: "utf8", timeout: EVENT_BOUND_MS, windowsHide: true },
+				);
+				expect(startTime.stdout.trim(), startTime.stderr).toMatch(/^\d+$/);
+				expect(createdAt).toBeDefined();
+				expect((createdAt as bigint) / 10n).toBe(BigInt(startTime.stdout.trim()) / 10n);
+
+				// Holds ping's process handle from before the stop, so its exit is an event and its PID cannot be reused.
+				const watcher = spawn(
+					powershell,
+					[
+						"-NoProfile",
+						"-NonInteractive",
+						"-Command",
+						`$ErrorActionPreference = 'Stop'
+$ping = Get-Process -Id (([wmisearcher]"SELECT ProcessId FROM Win32_Process WHERE ParentProcessId=${session.pid} AND Name='PING.EXE'").Get() | ForEach-Object { $_['ProcessId'] })
+$null = $ping.Handle
+[Console]::WriteLine('watching')
+$gone = $ping.WaitForExit(20000)
+if (-not $gone) { $ping.Kill() }
+[Console]::WriteLine("gone=$gone")`,
+					],
+					{ stdio: ["ignore", "pipe", "inherit"], windowsHide: true },
+				);
+				const lines = createInterface({ input: watcher.stdout })[Symbol.asyncIterator]();
+				expect((await within("the watcher opening ping", lines.next())).value).toBe("watching");
+
+				expect(session.kill("SIGTERM").ok).toBe(true);
+				expect((await within("the watcher reporting on ping", lines.next())).value).toBe("gone=True");
+				await within("the session settling", session.waitExit());
+			} finally {
+				session.kill("SIGKILL");
+				vi.unstubAllEnvs();
+			}
+		},
+		// Six bounded waits; a stop that leaves ping running is reported by the watcher after 20 s.
+		7 * EVENT_BOUND_MS,
+	);
 });
 
 describe("terminateChildTree", () => {

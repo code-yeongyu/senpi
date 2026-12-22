@@ -12,6 +12,44 @@
 
 ### Removed
 
+## [2026.12.22-8] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Updated `google-auth-library` from 10.6.2 to 10.9.1. When it looks up gcloud's application default credentials itself, it now honors `CLOUDSDK_CONFIG` ([#9419](https://github.com/code-yeongyu/senpi/issues/9419))
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-7] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-6] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.22-5] - 2026-12-22
 
 ### Breaking Changes

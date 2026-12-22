@@ -1,3 +1,137 @@
+## 2026-12-22 - Coalesce scheduled TUI frames under stdout write backpressure (senpi#3926, PR #9405)
+
+### What changed
+
+- `packages/tui/src/terminal-backpressure.ts`: added `WriteBackpressureTracker` to record `false` returns from terminal writes, wait for a single `drain` event, and clean up on `dispose()`.
+- `packages/tui/src/private-tty-writer.ts`: new; on Bun/POSIX it writes to its own descriptor of the terminal behind fd 1 without blocking and hands the rest to an async `fs.write` once the terminal is full. If the terminal cannot be reopened, the ordinary blocking path stays.
+- `packages/tui/src/stdout-tty.ts`: new; finds and reopens that terminal and checks it by `st_rdev`. macOS derives `/dev/ttysNNN` from the device number. No process is started; when the path does not match, the ordinary blocking path stays.
+- `packages/tui/src/terminal.ts`: added optional `isWriteBackpressured()`, `onWriteDrain()` and `waitForWriteDrain()` to `Terminal`, wired `WriteBackpressureTracker` into `ProcessTerminal.rawWrite()`, the external stdout guard and `stop()`. `stop()` restores raw mode only after the drain while output is blocked, because `setRawMode()` waits for the output queue.
+- `packages/tui/src/tui.ts`: deferred `scheduleRender()` and `commitExpeditedRender()` while stdout is backpressured and flushed one coalesced frame on `drain`; cancelled pending drain waits in `stop()`.
+
+### Why
+
+- After #7353 removed `ESC[3J` from Windows catch-up replay, `ProcessTerminal.rawWrite()` still discarded `process.stdout.write() === false`, letting streaming updates queue unbounded superseded frames into a stalled stdout/ConPTY stream.
+
+### Why an extension could not handle it
+
+- Frame scheduling and stdout write backpressure live inside `ProcessTerminal` and `TuiBase`.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/terminal.ts` around `rawWrite` and `stop`; `packages/tui/src/tui.ts` around `scheduleRender`, `commitExpeditedRender`, and `stop`.
+
+## 2026-12-22 - Reuse uploaded Kitty image data during main-screen scrollback replay (senpi#8496, PR #9404)
+
+### What changed
+
+- `packages/tui/src/terminal-image.ts`: added `deleteKittyImagePlacement(imageId)` (`a=d,d=i`) to remove visible Kitty placements without freeing uploaded image data.
+- `packages/tui/src/main-screen-kitty-cache.ts`: added `MainScreenKittyCache` to track uploaded `(imageId, transmissionGeneration)` entries on the main screen and emit placement-only `a=p` commands for retained images during scrollback replay while freeing removed images with `a=d,d=I`.
+- `packages/tui/src/tui.ts`: wired `MainScreenKittyCache` into `renderScrollbackReplay()`, `fullRender()`, `deleteKittyImages()`, `resetForcedRenderState()`, and `stop()`.
+
+### Why
+
+- `renderScrollbackReplay()` unconditionally emitted `a=d,d=I` and retransmitted every image's full base64 `a=T` payload, amplifying image-heavy session replays to ~208 MB per replay.
+
+### Why an extension could not handle it
+
+- Scrollback replay and Kitty image lifecycle commands are assembled inside `TuiBase`.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/tui.ts` around `renderScrollbackReplay`, `deleteKittyImages`, `fullRender`, and `stop`; `packages/tui/src/terminal-image.ts` next to `deleteKittyImage`.
+
+## 2026-12-22 - Repaint only the viewport on non-mux Windows terminal resize (senpi#3405, PR #9402)
+
+### What changed
+
+- `packages/tui/src/mux.ts`: added `shouldPreserveScrollbackOnResize(preserveMuxScrollback, platform)` returning `true` for multiplexer sessions and `win32`.
+- `packages/tui/src/tui.ts`: width-change and height-change branches in `doRender()` use `shouldPreserveScrollbackOnResize(preserveMuxScrollback)` so non-multiplexer Windows resizes take `renderMuxViewportRepaint` instead of `fullRender`.
+
+### Why
+
+- Because `fullRender` skips `ESC[3J` on `win32`, every width or height resize in bare Windows Terminal emitted `ESC[2J ESC[H` followed by the entire transcript, appending another full copy to scrollback on every resize.
+
+### Why an extension could not handle it
+
+- Resize handling is internal to `TuiBase.doRender()` and is not exposed to extensions.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/tui.ts` width-change and height-change branches of `doRender()`, and `packages/tui/src/mux.ts`.
+
+## 2026-12-22 - Recognize herdr and Herdr.app panes as multiplexer sessions (senpi#6247, PR #9401)
+
+### What changed
+
+- `packages/tui/src/mux.ts`: `isMultiplexerSession()` now returns `true` when `HERDR_PANE_ID`, `HC_TERMINAL_ID`, or `HERDR_ENV === "1"` is set, routing herdr and Herdr.app resizes through viewport repaint instead of full screen/scrollback clear.
+
+### Why
+
+- Resizing a split or side panel in herdr or Herdr.app triggered `fullRender(true, true)` (`ESC[2J` + `ESC[3J`), causing visible flicker and wiping scrollback.
+
+### Why an extension could not handle it
+
+- Multiplexer detection runs inside `@earendil-works/pi-tui`'s core render loop before extension hooks.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/mux.ts` (`isMultiplexerSession`).
+
+## 2026-12-22 - Guard dead-terminal stdout writes during shutdown and setTitle (senpi#8006, PR #9400)
+
+### What changed
+
+- `packages/tui/src/terminal-dead-io.ts`: extracted dead-terminal error classification (`EIO`, `EPIPE`, `ENOTCONN`, numeric errnos 5/32, and Bun message fallback), ref-counted stdin/stdout dead-terminal error dispatchers, and `writeTerminalOutput()`.
+- `packages/tui/src/terminal.ts`: routed `ProcessTerminal.rawWrite()` through `writeTerminalOutput()` and armed the ref-counted `process.stdout` dead-terminal error dispatcher across `start()`, the post-`stop()` grace window, and post-`stop()` writes (`setTitle()`), while keeping non-dead errors (`EBADF`, `EINVAL`) propagating; guarded `restoreOnExit()` raw-mode restoration.
+
+### Why
+
+- Closing a controlling PTY (for example a VS Code terminal or tmux pane) during shutdown/dispose caused `setTitle()` -> `rawWrite()` -> `process.stdout.write()` to raise an unhandled `EIO` (`uncaughtException` on Node, `unhandledRejection` on Bun) after `InteractiveMode.stop()` had already unregistered its stdio error handler.
+
+### Why an extension could not handle it
+
+- `ProcessTerminal.rawWrite()` and stream error dispatchers live inside the core terminal transport; extensions cannot intercept or wrap internal terminal writes.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/terminal.ts` around `rawWrite`, `start`, `stop`, and `restoreOnExit`.
+
+## 2026-12-19 - Keep the cursor marker inside text with the hardware cursor shown (senpi#9016)
+
+### What changed
+
+- `packages/tui/src/components/editor-line-render.ts`: `renderEditorLine()` makes the cursor grapheme its own fragment whenever the cursor is inside the text, so `cursor.marker` is emitted there with or without a fake cursor; reverse video is applied only when a fake cursor is drawn.
+
+### Why
+
+- With `showHardwareCursor: true` the editor passes `drawFakeCursor: false`, an interior cursor position was not a cut point, no marker was written and the frame hid the hardware cursor (#6890). Terminals that place the IME window at the hardware cursor lost that position too.
+
+### Why an extension could not handle it
+
+- Row composition and cursor-marker placement happen inside the `Editor` render path in `packages/tui`; extensions only see the rendered rows.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/components/editor-line-render.ts` is fork-only and only `renderEditorLine()` changed.
+
+## 2026-11-19 - Preserve fullscreen Kitty images on redraw (senpi#6968)
+
+### What changed
+
+- `packages/tui/src/tui-alt-screen.ts`: redraw Kitty placements after text and invalidate images when a covered row changes. Split complete cursor-stationary physical placements from safely measurable row text, including composed OSC 8 hyperlinks, preserving their anchor and contiguous transfer chunks.
+
+### Why
+
+- `packages/tui/src/tui-alt-screen.ts`: later row writes, including text after a stationary placement on its own row, could erase parts of a Kitty image.
+
+### Why an extension could not handle it
+
+- `packages/tui/src/tui-alt-screen.ts`: fullscreen frame ordering and image invalidation are owned by the renderer.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui-alt-screen.ts`: fullscreen image redraw detection and frame output.
+
 ## 2026-12-21 - Cut Intl.Segmenter and rescan overhead from visibleWidth and wrapTextWithAnsi (senpi#9360)
 
 ### What changed

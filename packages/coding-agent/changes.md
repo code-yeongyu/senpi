@@ -1,3 +1,39 @@
+## 2026-12-22 - senpi depends on the bundled Windows shell (senpi#9103, PR #9426)
+
+### What changed
+
+- `packages/coding-agent/package.json`: `optionalDependencies` names `@code-yeongyu/senpi-shell-win32-x64` and `@code-yeongyu/senpi-shell-win32-arm64` at exactly 1.0.0.
+
+### Why
+
+- A Windows machine without any bash had no working `bash` tool.
+
+### Why an extension could not handle it
+
+- Package managers read the dependency before senpi runs.
+
+### Expected merge conflict zones
+
+- LOW: the new `optionalDependencies` block.
+
+## 2026-12-22 - Refresh non-major dependencies in packages/coding-agent (senpi#9416)
+
+### What changed
+
+- `packages/coding-agent/package.json`: bumped `@modelcontextprotocol/sdk` (`1.32.2` -> `1.32.3`), `typebox` (`1.4.10` -> `1.4.11`), and `minimatch` (`11.0.13` -> `11.0.19`). Held `marked` at `18.0.13` because `18.4.2` breaks `packages/tui/test/markdown-selection-copy.test.ts`.
+
+### Why
+
+- Keep MCP SDK, schema validation, and glob matching dependencies current after #9189 without regressing TUI markdown rendering.
+
+### Why an extension could not handle it
+
+- Core runtime dependency pins and installer lockfile generation belong to `packages/coding-agent`.
+
+### Expected merge conflict zones
+
+- LOW: `dependencies` and `devDependencies` entries in `packages/coding-agent/package.json`.
+
 ## 2026-12-22 - Claude Agent SDK 0.3.355 (senpi#9393)
 
 ### What changed

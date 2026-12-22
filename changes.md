@@ -1,5 +1,45 @@
 # changes — senpi-monorepo root
 
+## 2026-12-22 - Windows tree kill finds its system programs and lists processes within its time limits (senpi#9439, PR #9443)
+
+### What changed
+
+- `packages/pty/runtime/windows-process-tree.mjs`: `windowsSystemTool()` resolves `powershell.exe` and `taskkill.exe` below `%SystemRoot%\System32`, or returns the bare name when that file does not exist; the identity query and both listings use it. Those queries read `Win32_Process` through `[wmisearcher]` instead of `Get-CimInstance` and share one creation-time conversion.
+- `packages/pty/runtime/windows-process-tree.d.mts`: declares it.
+- `packages/pty/src/process-tree.ts`: starts `taskkill.exe` through it.
+- `packages/pty/src/session.ts`: the `killTree` comment says what each Windows backend ends.
+
+### Why
+
+- With a PATH that lacks `System32\WindowsPowerShell\v1.0` the identity query failed, so stopping a pipe-fallback session ended only the shell and left its children running.
+- `Get-CimInstance` first loads its module, which took 22 to 37 s on Windows arm64. The lookups are cut off after 5 s and 1 s, so the children survived there too. `[wmisearcher]` loads no module and took 0.3 to 0.4 s.
+
+### Why an extension could not handle it
+
+- The process lookup is internal to the PTY package.
+
+### Expected merge conflict zones
+
+- LOW: `packages/pty` is fork-owned.
+
+## 2026-12-22 - Refresh non-major root dev dependencies around TS 7.1 (senpi#9416)
+
+### What changed
+
+- `package.json`: bumped `knip` from `6.56.2` to `6.57.0` and refreshed lockfiles (`package-lock.json`, `bun.lock`, `packages/coding-agent/install-lock/package-lock.json`).
+
+### Why
+
+- Follow-up to the TypeScript 7.1 toolchain refresh (#9189) to keep non-major tooling dependencies current without bundling major SDK migrations.
+
+### Why an extension could not handle it
+
+- Workspace dependency manifests and lockfiles are owned by the monorepo root.
+
+### Expected merge conflict zones
+
+- LOW: `devDependencies.knip` in `package.json`.
+
 ## 2026-12-22 - Lockfiles for Claude Agent SDK 0.3.355 (senpi#9393)
 
 ### What changed
