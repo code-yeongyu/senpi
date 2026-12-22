@@ -22,7 +22,6 @@ const PLATFORM_WORKFLOWS = {
 	"ci.yml": "CI",
 	"native-prebuilds.yml": "Native Prebuilds",
 	"read-summary-binary-parity.yml": "Read summary binary parity",
-	"session-worker-compile.yml": "Compiled session worker",
 };
 const LINUX_MATRIX = (job) => Array.isArray(job.strategy?.matrix?.os) && job.strategy.matrix.os.every((label) => /^ubuntu-/.test(label));
 // A matrix leg's runner: the row's own label, or outside a fork pull request InstaBox for an Ubuntu row and the
@@ -136,7 +135,7 @@ describe("pull request runners across every workflow (senpi#6834)", () => {
 	}
 
 	it("decides from the event alone in every workflow that classifies", () => {
-		const scoped = [["ci.yml", "platform-scope"], ["read-summary-binary-parity.yml", "platform-scope"], ["session-worker-compile.yml", "platform-scope"], ["native-prebuilds.yml", "plan"]];
+		const scoped = [["ci.yml", "platform-scope"], ["read-summary-binary-parity.yml", "platform-scope"], ["native-prebuilds.yml", "plan"]];
 		for (const [file, job] of scoped) {
 			assert.equal(decide(file, job, { event: "pull_request" }), "full=false\n", file);
 			const steps = workflow(file).jobs[job].steps;

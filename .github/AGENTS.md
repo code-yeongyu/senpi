@@ -10,7 +10,7 @@ workflows/     Grouped by purpose:
                ci.yml + ci-pr.yml (required CI and its pull-request wrapper),
                ci-checkpoint.yml (dispatches ci.yml when the main head has no run),
                build-binaries.yml + native-prebuilds.yml + pty-prebuild-refresh.yml +
-               session-worker-compile.yml + read-summary-binary-parity.yml (native/runtime),
+               read-summary-binary-parity.yml (native/runtime),
                publish-npm.yml + npm-dist-tag.yml + publish-model-catalog.yml +
                model-catalog-refresh.yml + opengateway-catalog-refresh.yml +
                registry-packages-published.yml + releasability.yml (release/catalog),
@@ -35,7 +35,7 @@ upstream.json  Accepted upstream baseline recorded by merges (read by scripts)
 | Bundled Windows shell pin | `workflows/shell-pin-verify.yml` (`pin-verify`: `scripts/shell-pin.mjs --check`, then npm's bytes against `published` in `native/shell/pin.json`; a promotion never merges while it is red or missing). It also runs when senpi's `package.json` or a lockfile changes, and checks the lock entries and the staged tree |
 | Bundled Windows shell installs | `workflows/shell-e2e.yml` (`scripts/shell-install-matrix.mjs`: npm, bun and pnpm install senpi and upgrade the shell beside a running one, x64 and arm64; push to `main` or dispatch, never a pull request; skipped while the pin publishes nothing) |
 | Roll back or move an npm dist-tag | `workflows/npm-dist-tag.yml` (`scripts/npm-dist-tag.mjs`; `latest` needs confirm, reason, main, admin/maintain; writes use the `NPM_TOKEN` secret) |
-| Binary/native builds | `workflows/build-binaries.yml`, `workflows/native-prebuilds.yml`, `workflows/pty-prebuild-refresh.yml`, `workflows/session-worker-compile.yml`, `workflows/read-summary-binary-parity.yml` |
+| Binary/native builds | `workflows/build-binaries.yml`, `workflows/native-prebuilds.yml`, `workflows/pty-prebuild-refresh.yml`, `workflows/read-summary-binary-parity.yml` |
 | PR changelog gate | `workflows/changelog-gate.yml` (drives `scripts/check-pr-changelog.mjs`) |
 | macOS/Windows coverage | The CI event decides the set (`scripts/ci-platform-scope.mjs`): a pull request runs the light Linux checks; a push to `main`, a release call or a dispatch runs the full set with the macOS/Windows legs. The diff widens a pull request's set (`scripts/ci-prompt-eq-scope.mjs`): a change to a workflow or a `scripts/ci-*-scope.mjs` file runs the full set, a change under `packages/coding-agent` adds its shards and the workspace tests, and any path not proven irrelevant adds `Fused equivalence`. No label changes it. A newer push replaces a main run still queued (senpi#7910), so a red run covers every commit since the last green one. |
 | Red `main` after a merge | `workflows/auto-revert.yml` (`scripts/auto-revert.mjs`): a failed `CI` push or dispatch run on `main` opens one revert PR of the culprit merge (the only PR merge since the last green run, else the newest), comments on the original PR and auto-merges the revert when its CI is green. It never reverts a revert and never opens a second revert for the same merge, and it closes an open revert PR once a fix-forward commit or a green main run supersedes it. |
