@@ -14,9 +14,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WindowsProcessRow } from "@earendil-works/pi-agent-core/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type ProcessHost, systemHost } from "./case-processes.ts";
-import { type ConformanceCase, conformanceCases } from "./cases.ts";
-import { runCase } from "./run-case.ts";
+import { type ProcessHost, systemHost } from "../../shell-conformance/case-processes.ts";
+import { type ConformanceCase, conformanceCases } from "../../shell-conformance/cases.ts";
+import { runCase } from "../../shell-conformance/run-case.ts";
 
 // senpi#9394: a cleanup error replaced the first error of a case, and a failed case left its children running.
 let root = "";
