@@ -150,6 +150,14 @@ export class WriteBackpressureTracker {
 		return accepted;
 	}
 
+	writeWithCallback(data: string, cb?: (err?: Error | null) => void): boolean {
+		const stream = this.privateSocket;
+		if (!stream) return true;
+		const accepted = cb ? stream.write(data, cb) : stream.write(data);
+		if (accepted === false) this.recordWriteResult(false);
+		return accepted;
+	}
+
 	recordWriteResult(accepted: boolean): void {
 		if (accepted || this.backpressured) return;
 		this.backpressured = true;
