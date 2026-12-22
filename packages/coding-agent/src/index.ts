@@ -794,10 +794,13 @@ export { formatDimensionNote, type ResizedImage, resizeImage } from "./utils/ima
 export { detectSupportedImageMimeTypeFromFile } from "./utils/mime.ts";
 export { getPowerShellConfig, getShellConfig } from "./utils/shell.ts";
 
+export { createSessionLogger } from "./core/session-log.ts";
+export { locateBundledWindowsShell, shellFailureLogFields } from "./utils/bundled-shell.ts";
 export { BUNDLED_SHELL_PIN } from "./utils/bundled-shell-pin.generated.ts";
 export {
 	bundledShellBlockedHint,
 	bundledShellHost,
+	explicitWindowsShell,
 	gitBashCandidates,
 	locateBundledShell,
 	noBashShellMessage,

@@ -11206,6 +11206,10 @@
       "class": "per-copy-safe",
       "reason": "derived-value cache; a split only recomputes or misses"
     },
+    "packages/coding-agent/src/utils/bundled-shell.ts#canStart": {
+      "class": "per-copy-safe",
+      "reason": "closure over the start answers already known per path; a split only starts the shell once more"
+    },
     "packages/coding-agent/src/utils/changelog.ts#INLINE_MARKDOWN_LINK_RE": {
       "class": "per-copy-safe",
       "reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
@@ -11293,10 +11297,6 @@
     "packages/coding-agent/src/utils/version-check.ts#LATEST_VERSION_URL": {
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
-    },
-    "packages/coding-agent/src/utils/windows-bash-shell.ts#bundledShellAtStartup": {
-      "class": "constant",
-      "reason": "startup probe result computed once at load; never written after load"
     },
     "packages/coding-agent/src/windows-power-throttling-startup.ts#startupPowerThrottlingRecorded": {
       "class": "per-copy-safe",
