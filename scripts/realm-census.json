@@ -5361,10 +5361,6 @@
       "class": "per-copy-safe",
       "reason": "warn-once or report-once dedupe; a split only repeats a diagnostic"
     },
-    "packages/coding-agent/src/core/extensions/builtin/moved-path-guard/index.ts#CALL_DEADLINE_MS": {
-      "class": "constant",
-      "reason": "value computed or aliased at load; never written after load"
-    },
     "packages/coding-agent/src/core/extensions/builtin/moved-path-guard/known-moves.ts#known": {
       "class": "per-copy-safe",
       "reason": "derived-value cache; a split only recomputes or misses"

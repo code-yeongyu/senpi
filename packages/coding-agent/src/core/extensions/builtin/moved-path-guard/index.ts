@@ -62,7 +62,8 @@ function targets(toolName: string, input: Record<string, unknown>, cwd: string):
 	}
 }
 
-const TOO_MUCH_TEXT_REASON = `Could not check whether this call names a folder that moved: it holds more than ${MAX_ARGUMENT_STRINGS} text values. Nothing was run. Split it into smaller calls.`;
+const tooMuchTextReason = (): string =>
+	`Could not check whether this call names a folder that moved: it holds more than ${MAX_ARGUMENT_STRINGS} text values. Nothing was run. Split it into smaller calls.`;
 
 /** The refusal of a call because `path` could not be checked: where it moved, if an earlier call found out, else why. */
 function uncheckedReason(path: string, why: string): string {
@@ -132,7 +133,7 @@ export default function movedPathGuardExtension(pi: ExtensionAPI): void {
 
 	pi.on("tool_call", async (event, ctx): Promise<ToolCallEventResult | undefined> => {
 		const named = targets(event.toolName, event.input, ctx.cwd);
-		const reason = named ? await refusal(named) : TOO_MUCH_TEXT_REASON;
+		const reason = named ? await refusal(named) : tooMuchTextReason();
 		return reason === undefined ? undefined : { block: true, reason };
 	});
 }
