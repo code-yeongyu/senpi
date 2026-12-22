@@ -27,22 +27,26 @@ import type { UsageProvider } from "./usage-endpoints.ts";
 
 /**
  * `undefined`: nothing usable to ask with right now (an expired ChatGPT token a turn will renew). `keychainUnreadable`:
- * the Keychain item could not be read, and trying again can raise the same macOS access prompt.
+ * the Keychain item could not be read, and trying again can raise the same macOS access prompt. `tokenExpired`: a claude
+ * CLI login whose access token is past its expiry; the claude CLI renews it on the account's next turn.
  */
 export type AccessResult =
 	| { readonly access: string }
 	| { readonly error: string }
 	| { readonly keychainUnreadable: true }
+	| { readonly tokenExpired: true }
 	| undefined;
 
 export interface PollAccount {
 	readonly provider: UsageProvider;
 	readonly account: string;
+	/** Named by an auth.json read without its lock: shown with readings already in the cache, never asked about. */
+	readonly displayOnly?: true;
 	access(signal: AbortSignal): Promise<AccessResult>;
 }
 
 export interface AccountSources {
-	readonly store: CredentialStore;
+	readonly store: Pick<CredentialStore, "read">;
 	readonly env: (name: string) => string | undefined;
 	readonly now: () => number;
 	/** Where the claude CLI account dirs live; without it, only env token accounts are polled. */
@@ -86,10 +90,12 @@ function claudeAccounts(stored: Credential | undefined, sources: AccountSources)
 				async access() {
 					const file = await readClaudeCliLogin(accountDir, sources.now());
 					if (file.kind === "token") return { access: file.accessToken };
+					if (file.kind === "stale") return { tokenExpired: true };
 					// The Keychain never stands in for a credential file or a linked account dir this engine rejects.
 					if (file.kind !== "missing" || !(await isAccountDir(accountDir))) return undefined;
 					const keychain = await sources.readClaudeCliKeychain?.(accountDir, sources.now());
 					if (keychain?.kind === "token") return { access: keychain.accessToken };
+					if (keychain?.kind === "stale") return { tokenExpired: true };
 					return keychain?.kind === "unreadable" ? { keychainUnreadable: true } : undefined;
 				},
 			},

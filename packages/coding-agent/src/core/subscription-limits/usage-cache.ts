@@ -28,6 +28,11 @@ export interface CachedReading extends UsageReading {
 	 * re-read may then bring one look forward.
 	 */
 	readonly keychainUnreadable?: true;
+	/**
+	 * When a look last found the access token expired, absent once it finds a live one. Not an `error`, which would
+	 * hold back the look after a turn.
+	 */
+	readonly tokenExpiredAt?: number;
 }
 
 interface FetchClaim {
@@ -60,9 +65,13 @@ export function isDue(cache: UsageCacheFile, key: string, now: number, minAgeMs?
 		reading.keychainUnreadable === undefined;
 	const nextAt =
 		reading === undefined ? 0 : early ? Math.min(reading.nextAt, reading.updatedAt + minAgeMs) : reading.nextAt;
-	if (now < nextAt) return false;
+	return now >= nextAt && !isClaimed(cache, key, now);
+}
+
+/** Some process is asking about this account right now; its answer, or the claim's expiry, follows shortly. */
+export function isClaimed(cache: UsageCacheFile, key: string, now: number): boolean {
 	const claim = cache.fetching[key];
-	return claim === undefined || now - claim.claimedAt >= CLAIM_MS;
+	return claim !== undefined && now - claim.claimedAt < CLAIM_MS;
 }
 
 export function withClaims(cache: UsageCacheFile, keys: readonly string[], now: number, token: string): UsageCacheFile {
@@ -160,6 +169,7 @@ function sanitize(value: unknown): UsageCacheFile {
 		if (updatedAt === undefined || nextAt === undefined) continue;
 		const plan = text(reading?.plan);
 		const error = text(reading?.error);
+		const tokenExpiredAt = finite(reading?.tokenExpiredAt);
 		accounts[key] = {
 			windows: (Array.isArray(reading?.windows) ? reading.windows : []).flatMap(sanitizeWindow),
 			updatedAt,
@@ -169,6 +179,7 @@ function sanitize(value: unknown): UsageCacheFile {
 			...(reading?.codexPlanAllowed === true ? { codexPlanAllowed: true as const } : {}),
 			...(reading?.pending === true ? { pending: true as const } : {}),
 			...(reading?.keychainUnreadable === true ? { keychainUnreadable: true as const } : {}),
+			...(tokenExpiredAt === undefined ? {} : { tokenExpiredAt }),
 		};
 	}
 	const fetching: Record<string, FetchClaim> = {};
