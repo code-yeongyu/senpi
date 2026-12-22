@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { parse, stringify } from "yaml";
+import { evaluateExpression, isTruthy } from "./workflow-text.test-support.mjs";
 
 const source = readFileSync(new URL("../.github/workflows/shell-prebuild.yml", import.meta.url), "utf8");
 const conformanceWorkflowSource = readFileSync(new URL("../.github/workflows/shell-conformance.yml", import.meta.url), "utf8");
+const e2eWorkflowSource = readFileSync(new URL("../.github/workflows/shell-e2e.yml", import.meta.url), "utf8");
+const pinVerifySource = readFileSync(new URL("../.github/workflows/shell-pin-verify.yml", import.meta.url), "utf8");
 const noticesWorkflowSource = readFileSync(new URL("../.github/workflows/shell-notices.yml", import.meta.url), "utf8");
 
 function verifyBuild(text) {
@@ -86,7 +89,7 @@ function verifyConformanceSteps(text) {
 }
 
 test("shell workflows pin actions and keep Windows runners off pull requests", () => {
-	for (const text of [source, conformanceWorkflowSource, noticesWorkflowSource]) verifyShellWorkflow(text);
+	for (const text of [source, conformanceWorkflowSource, noticesWorkflowSource, e2eWorkflowSource, pinVerifySource]) verifyShellWorkflow(text);
 	const job = { "runs-on": "windows-latest", steps: [] };
 	assert.throws(() => verifyShellWorkflow(stringify({ on: { pull_request: {} }, jobs: { job } })), /no Windows or macOS runner/);
 	job.steps = [{ uses: "actions/checkout@v7" }];
@@ -163,4 +166,43 @@ test("conformance workflow selects the built host native PTY addon without match
 	const installStep = jobs.conformance.steps.find(step => step.name === "Install and require native PTY");
 	assert.ok(installStep);
 	assert.match(installStep.run, /Get-ChildItem crates\/senpi-pty -Filter "senpi_pty\.\$target\*\.node"/);
+});
+
+test("the install matrix runs on both Windows architectures after a merge, and only for a published shell", () => {
+	const { on, jobs } = parse(e2eWorkflowSource);
+	assert.deepEqual(Object.keys(on).sort(), ["push", "workflow_dispatch"]);
+	assert.deepEqual(on.push, {
+		branches: ["main"],
+		paths: ["native/shell/pin.json", "scripts/stage-bundled-shell.mjs", "scripts/shell-install-matrix.mjs",
+			"scripts/generate-senpi-shell-platform-lock.mjs", ".github/workflows/shell-e2e.yml"],
+	});
+	const matrix = jobs["install-matrix"];
+	assert.deepEqual(matrix.strategy, { "fail-fast": false, matrix: { runner: ["windows-latest", "windows-11-arm"] } });
+	for (const [published, runs] of [["null", false], ['{"version":"1.0.0"}', true]]) {
+		assert.equal(isTruthy(evaluateExpression(matrix.if, { needs: { pack: { outputs: { published } } } })), runs);
+	}
+	const measure = matrix.steps.findIndex(({ run }) => run?.includes("shell-install-matrix.mjs --packed packed --logs shell-install-logs"));
+	const upload = matrix.steps[measure + 1];
+	assert.ok(measure > 0 && upload.uses.startsWith("actions/upload-artifact@"));
+	assert.equal(upload.if, "always()", "the installer messages of a failed row are the ones to read");
+	assert.equal(upload.with.path, "shell-install-logs");
+	for (const item of [matrix, ...matrix.steps]) assert.equal(item["continue-on-error"], undefined);
+	assert.ok(jobs.pack.steps.some(({ run }) => run?.includes("shell-install-matrix.mjs --pack ")));
+});
+
+test("pin-verify runs for every change that chooses the shell an install gets, and ends with the staged tree", () => {
+	const { on, jobs } = parse(pinVerifySource);
+	assert.deepEqual(on.push, { branches: ["main"], paths: on.pull_request.paths });
+	for (const path of ["native/shell/pin.json", "packages/coding-agent/package.json", "packages/coding-agent/install-lock/**", "package-lock.json", "bun.lock"]) {
+		assert.ok(on.pull_request.paths.includes(path), path);
+	}
+	const commands = jobs["pin-verify"].steps.flatMap(({ run }) => run?.trim().split("\n") ?? []);
+	const staged = '--dest "$RUNNER_TEMP/pin" --targets win32-x64,win32-arm64';
+	assert.deepEqual(commands, [
+		"node scripts/shell-pin.mjs --check",
+		"node scripts/shell-artifact-verify.mjs",
+		"node scripts/generate-senpi-shell-platform-lock.mjs --check",
+		`node scripts/stage-bundled-shell.mjs ${staged} --from-registry`,
+		`node scripts/stage-bundled-shell.mjs ${staged} --verify`,
+	]);
 });

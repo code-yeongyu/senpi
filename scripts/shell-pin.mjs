@@ -10,6 +10,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
+const SENPI_MANIFEST = join(root, "packages/coding-agent/package.json");
 const GENERATED_CONSTANT = join(root, "packages/coding-agent/src/utils/bundled-shell-pin.generated.ts");
 const COMMIT = /^[0-9a-f]{40}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -81,6 +82,23 @@ function checkPin(pin) {
 	}
 	if (readFileSync(GENERATED_CONSTANT, "utf8") !== constantSource(pin)) {
 		throw new Error("generated constant differs from published");
+	}
+	assertShellDependencies(JSON.parse(readFileSync(SENPI_MANIFEST, "utf8")), pin.published, "packages/coding-agent/package.json");
+}
+
+/** The optional dependencies senpi declares for `published`: both packages at its version, or none before the first one. */
+export const shellDependencies = (published) =>
+	Object.fromEntries(published ? SHELL_TARGETS.map((target) => [shellPackageName(target), published.version]) : []);
+
+/** Refuse a senpi manifest (named `where`) that installs any other shell than `published`, or requires one on every system. */
+export function assertShellDependencies(manifest, published, where) {
+	const wanted = shellDependencies(published);
+	for (const name of SHELL_TARGETS.map(shellPackageName)) {
+		if (manifest.dependencies?.[name] !== undefined) throw new Error(`${where}: ${name} must be an optional dependency`);
+		const declared = manifest.optionalDependencies?.[name];
+		if (declared !== wanted[name]) {
+			throw new Error(`${where}: optional dependency ${name} is ${declared ?? "absent"}, native/shell/pin.json publishes ${wanted[name] ?? "none"}`);
+		}
 	}
 }
 

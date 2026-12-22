@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
-import { COMMIT, candidatePin, editJson, OTHER_COMMIT, tempDir, writeArtifacts, writeCheckout } from "./shell-package.test-support.mjs";
+import { COMMIT, candidatePin, editJson, OTHER_COMMIT, publish, tempDir, writeArtifacts, writeCheckout } from "./shell-package.test-support.mjs";
 import { describeFile, SHELL_EXECUTABLES, SHELL_TARGETS } from "./shell-pin.mjs";
 
 const SCRIPTS = ["shell-pack.mjs", "shell-artifact-verify.mjs", "shell-pin.mjs", "npm-pack-json.mjs"];
@@ -75,4 +75,45 @@ test("the templates pair each target with its own package name and directory", (
 		assert.equal(template.repository.directory, `native/shell/packages/${target}`);
 		assert.equal(template.repository.url, "git+https://github.com/code-yeongyu/senpi.git", "npm provenance requires the building repository");
 	}
+});
+
+const restamp = (tarball, version, env = {}, ...extra) =>
+	spawnSync(process.execPath, [join(import.meta.dirname, "shell-pack.mjs"), "--restamp", tarball, "--version", version, ...extra], {
+		encoding: "utf8",
+		env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, ...env },
+	});
+
+test("--restamp changes the version and nothing else", (t) => {
+	const { published, tarballs } = publish(t);
+	const tarball = tarballs["@code-yeongyu/senpi-shell-win32-x64"];
+	const result = restamp(tarball, "1.2.4");
+	assert.equal(result.status, 0, result.stderr);
+	const [before, after] = [tarball, result.stdout.trim()].map((file) => {
+		const dir = tempDir(t);
+		execFileSync("tar", ["-xzf", file, "-C", dir]);
+		return join(dir, "package");
+	});
+	const manifests = [before, after].map((dir) => JSON.parse(readFileSync(join(dir, "package.json"), "utf8")));
+	assert.deepEqual(manifests[1], { ...manifests[0], version: "1.2.4" });
+	assert.deepEqual(readdirSync(after, { recursive: true }).sort(), readdirSync(before, { recursive: true }).sort());
+	for (const file of SHELL_EXECUTABLES) assert.deepEqual(describeFile(join(after, file)), published.artifacts["win32-x64"].files[file]);
+});
+
+test("--restamp refuses a publish credential, any other flag, the same version and a version that is not x.y.z", (t) => {
+	const { tarballs } = publish(t);
+	const tarball = tarballs["@code-yeongyu/senpi-shell-win32-x64"];
+	const before = readdirSync(dirname(tarball));
+	for (const [args, message] of [
+		[["1.2.4", { NODE_AUTH_TOKEN: "x" }], /refusing to restamp while NODE_AUTH_TOKEN is set/],
+		[["1.2.4", { ACTIONS_ID_TOKEN_REQUEST_TOKEN: "x" }], /refusing to restamp while ACTIONS_ID_TOKEN_REQUEST_TOKEN is set/],
+		[["1.2.4", { "npm_config_//registry.npmjs.org/:_authToken": "x" }], /refusing to restamp while npm_config_/],
+		[["1.2.4", {}, "--provenance"], /usage/],
+		[["1.2.3"], /already is version 1\.2\.3/],
+		[["latest"], /version latest is not x\.y\.z/],
+	]) {
+		const result = restamp(tarball, ...args);
+		assert.equal(result.status, 1);
+		assert.match(result.stderr, message);
+	}
+	assert.deepEqual(readdirSync(dirname(tarball)), before);
 });

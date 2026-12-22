@@ -5,9 +5,9 @@
   // These executables are supplied by the OS, a language toolchain, or a test that expects a missing command;
   // session-of-pid is a senpi subcommand a test runs as `bun <cli> session-of-pid`, which knip reads as a binary.
   "ignoreBinaries": [
-    "cc", "hdiutil", "julia", "mkfifo", "mount", "ollama", "openssl", "perl", "pgrep", "python3.9", "rg", "ruby", "script",
+    "cc", "hdiutil", "julia", "mkfifo", "mount", "ollama", "openssl", "perl", "pgrep", "python3.9", "reg.exe", "rg", "ruby", "script",
     "senpi-deliberately-missing-probe-command", "session-of-pid", "systemd-run", "taskkill.exe", "tasklist", "trash", "vmmap", "where",
-    "xclip",
+    "where.exe", "xclip",
   ],
   // Findings marked "pre-existing at origin main aceb1cc1d9" were already present when this check was added. Each
   // ignore is scoped to one file or one dependency, so new dead code anywhere else still fails the check. Remove an
@@ -472,10 +472,8 @@
       "packages/coding-agent/src/core/tools/truncate.ts": ["truncateMiddle"],
       // pre-existing at origin main aceb1cc1d9: unused exports VIRTUAL_MODEL_API
       "packages/coding-agent/src/core/virtual-models.ts": ["VIRTUAL_MODEL_API"],
-      // pre-existing at origin main aceb1cc1d9: unused exports defineService, Worker
-      "packages/coding-agent/src/experimental/mini/shared/protocol.ts": ["Worker", "defineService"],
-      // pre-existing at origin main aceb1cc1d9: unused exports jsonConnection, parentConnection
-      "packages/coding-agent/src/experimental/mini/shared/transport.ts": ["jsonConnection", "parentConnection"],
+      // pre-existing at origin main aceb1cc1d9: unused exports defineService
+      "packages/coding-agent/src/experimental/mini/shared/protocol.ts": ["defineService"],
       // pre-existing at origin main aceb1cc1d9: unused exports INTERNAL_PROCESS_ENV, getInternalProcessRole
       "packages/coding-agent/src/experimental/process.ts": ["INTERNAL_PROCESS_ENV", "getInternalProcessRole"],
       // pre-existing at origin main aceb1cc1d9: unused exports ENV_RADIUS_GATEWAY
@@ -487,7 +485,7 @@
       // pre-existing at origin main aceb1cc1d9: unused exports createModelsService
       "packages/coding-agent/src/experimental/services/models-provider.ts": ["createModelsService"],
       // pre-existing at origin main aceb1cc1d9: unused exports SessionWorkerMetadataSchema, SessionWorkerOptionsSchema, WorkerOperationScopeSchema, WorkerOperationRequestSchema, WorkerOperationResponseSchema, SessionWorkerCommandSchema (+3 more)
-      "packages/coding-agent/src/experimental/session-worker.ts": ["SESSION_WORKER_INITIAL_DEMAND_GRACE_ENV", "SESSION_WORKER_ORPHAN_DEMAND_GRACE_ENV", "SessionWorkerCommandSchema", "SessionWorkerMetadataSchema", "SessionWorkerOptionsSchema", "WorkerOperationRequestSchema", "WorkerOperationResponseSchema", "WorkerOperationScopeSchema", "runSessionWorkerProcess"],
+      "packages/coding-agent/src/experimental/session-worker.ts": ["SESSION_WORKER_INITIAL_DEMAND_GRACE_ENV", "SESSION_WORKER_ORPHAN_DEMAND_GRACE_ENV", "SessionWorkerCommandSchema", "SessionWorkerMetadataSchema", "SessionWorkerOptionsSchema", "WorkerOperationRequestSchema", "WorkerOperationResponseSchema", "WorkerOperationScopeSchema"],
       // pre-existing at origin main aceb1cc1d9: unused exports migrateAuthToAuthJson, migrateSessionsFromAgentRoot
       "packages/coding-agent/src/migrations.ts": ["migrateAuthToAuthJson", "migrateSessionsFromAgentRoot"],
       // pre-existing at origin main aceb1cc1d9: unused exports describeHostHolder

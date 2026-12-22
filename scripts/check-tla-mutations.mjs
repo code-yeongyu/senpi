@@ -308,6 +308,17 @@ faults["shell-prebuild-gate"] = [
 	['gitFree.arm64 !== "full") return', 'gitFree.arm64 === "pending") return', "acceptedIsScannedAndConformed", "accept"],
 ];
 
+faults["shell-install"] = [
+	['if (promoted || npm !== "pinned") return', 'if (promoted || npm === "none") return', "installMatchesPin", "install"],
+	['  if (version !== (promoted ? "pinned" : "none")) return\n', "", "installMatchesPin", "install"],
+	['build = archive === expectedInArchive() ? "shipped" : "failed"', 'build = "shipped"', "shippedArchiveMatchesPin", "verifyArchive"],
+	['  if (platform === "posix" || !pinAtBuild) return\n', '  if (platform === "posix") return\n  if (!pinAtBuild) {\n    build = "failed"\n    return\n  }\n', "untamperedBuildShips", "stage"],
+	['if (shell !== "running" || first !== "none") return', 'if (shell === "none" || first !== "none") return', "upgradeBeganBesideShell", "installNext"],
+	['row = onDisk === "new" ? "passed" : "failed"', 'row = "passed"', "passedUpgradeIsInstalled", "observe"],
+	['  else if (aliveAfterFirst === "no") row = "failed"\n', "", "failedInstallKeptShell", "retry"],
+	['  if (shell !== "ended") return\n', "", "retryNeedsNoShell", "retry"],
+];
+
 faults["shell-timeout"] = [
 	['  if (step !== "assigned") return', '  if (step !== "spawned") return\n  shellInJob = false', "noDescendantOutlivesDeadline", "deadlinePasses"],
 	['    shell = "dead"\n    result = "internalFailure"', '    result = "internalFailure"', "failedStartRanNothing", "assign"],
