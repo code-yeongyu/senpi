@@ -1,3 +1,21 @@
+## 2026-12-22 - The usage poll reads the login kind itself (senpi#6361)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/claude-cli-account-dir.ts`: `readClaudeCliAccessToken` is removed. Its one caller, the usage poll, now calls `readClaudeCliLogin`.
+
+### Why
+
+- The poll has to tell a missing credential file (look in the Keychain) from a refused one (do not); the removed helper answered `undefined` for both.
+
+### Why an extension could not handle it
+
+- This is the builtin's own credential path.
+
+### Expected merge conflict zones
+
+- LOW: the removed function after `parseClaudeCliLogin`.
+
 ## 2026-12-21 - An ended session's continuity state is released (senpi#9269)
 
 ### What changed

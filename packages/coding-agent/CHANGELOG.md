@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.22-3] - 2026-12-22
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- On macOS, subscription usage is polled for Claude accounts signed in through the claude CLI: when an account has no credential file, the poll reads the access token the CLI keeps in the login Keychain, read only and never refreshed, so limits consumers show Claude's windows before the first turn. A Keychain item that cannot be read leaves the account without polled limits and is retried after an hour, not every five minutes ([#6361](https://github.com/code-yeongyu/senpi/issues/6361))
 
 ### Removed
 

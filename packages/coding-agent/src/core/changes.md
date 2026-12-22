@@ -1,3 +1,23 @@
+## 2026-12-22 - The usage poll reads a macOS claude CLI account from its Keychain item (senpi#6361)
+
+### What changed
+
+- `packages/coding-agent/src/core/subscription-limits/usage-accounts.ts`: this lifts the macOS limit of the 2026-11-03 entry "The usage poll also reads claude CLI accounts from the CLI's credential file (senpi#5627)". When an account dir has no `.credentials.json`, the poll takes the access token from the Keychain item the claude CLI keeps for that dir, through the existing read-only `readClaudeCliKeychainToken`. Nothing is refreshed or written. A stored file that is linked, malformed or expired, or an account dir that is a link, still offers no token and never falls through to the Keychain.
+- `packages/coding-agent/src/core/subscription-limits/usage-poller.ts`: `startSubscriptionUsagePolling` passes that reader to `listPollAccounts`. An item that could not be read (a locked Keychain, a refused or unanswered prompt, an unparsable value) keeps what is known (a new account stays pending) and waits out `MAX_BACKOFF_MS` instead of the five-minute interval, so polls do not keep raising a macOS access prompt.
+- `packages/coding-agent/src/core/subscription-limits/usage-cache.ts`: a reading may carry `keychainUnreadable`, which `isDue` treats like a failed reading: the forced re-read a person's turn makes on a held provider (senpi#6536) waits for the scheduled time too. The next look sets or clears it.
+
+### Why
+
+- On macOS the claude CLI keeps an account's login in the Keychain, not in a file, so the poll had nothing to ask with: it sent no request, the account stayed pending, and every limits consumer showed no Claude windows before the account's first turn in that process.
+
+### Why an extension could not handle it
+
+- The poller and its account listing are core subscription-limits plumbing; extensions only read the resulting records.
+
+### Expected merge conflict zones
+
+- LOW: the claude CLI account's `access()` and `AccessResult` in `usage-accounts.ts`; the no-credential branch of `UsagePoller.#read` and the `listPollAccounts` call in `usage-poller.ts`; `isDue` and `sanitize` in `usage-cache.ts`.
+
 ## 2026-12-21 - Same-model unforced retry for forced tool_choice stream errors (senpi#9386)
 
 ### What changed
