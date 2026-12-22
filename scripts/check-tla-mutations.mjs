@@ -10,14 +10,20 @@ const faults = {
 		[
 			"if (parent !== \"joiningChild\" || child !== \"exited\") return",
 			"if (parent !== \"joiningChild\") return",
-			"catchableExitReapsChildFirst",
+			"invariant_catchableExitReapsChildFirst",
 			"parentExitsAfterJoin"
 		],
 		[
-			"if (pipeClosed || parent === \"sigkilled\" || parent === \"exitedCatchable\") {",
+			"if (child !== \"arming\" || !watchdogArmed) return",
+			"if (child !== \"arming\") return",
+			"invariant_workNeedsArmedWatchdog",
+			"childStartsWork"
+		],
+		[
+			"if (parent === \"sigkilled\") {",
 			"if (false) {",
-			"noPostDeathWrites",
-			"childArmsLifetimeWatch"
+			"invariant_noWorkStartsAfterParentDeath",
+			"childStartsWork"
 		]
 	],
 	"eval-binding-lifecycle": [
