@@ -271,6 +271,9 @@ export interface Terminal {
 	/** Subscribe once to the next stdout drain event; returns an unsubscribe function. */
 	onWriteDrain?(listener: () => void): () => void;
 
+	/** Wait up to `timeoutMs` for a backpressured stdout stream to drain; resolves false on timeout. */
+	waitForWriteDrain?(timeoutMs: number): Promise<boolean>;
+
 	// Get terminal dimensions
 	get columns(): number;
 	get rows(): number;
@@ -507,6 +510,10 @@ export class ProcessTerminal implements Terminal {
 		return this.backpressure.onDrain(listener);
 	}
 
+	waitForWriteDrain(timeoutMs: number): Promise<boolean> {
+		return this.backpressure.waitForDrain(timeoutMs);
+	}
+
 	private installExternalStdoutGuard(): void {
 		const handler = this.onExternalStdoutWrite;
 		if ((!handler && this.externalWriteObservers.size === 0) || this.originalStdoutWrite) {
@@ -568,6 +575,7 @@ export class ProcessTerminal implements Terminal {
 	}
 
 	start(onInput: (data: string) => void, onResize: () => void): void {
+		this.backpressure.enableNonBlocking();
 		this.installExternalStdoutGuard();
 		this.installExternalStderrObserver();
 		this.keyboardNegotiationSettled = !keyboardEnhancementEnabled();

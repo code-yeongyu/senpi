@@ -1981,6 +1981,15 @@ export abstract class TuiBase extends Container {
 	stop(options: TuiStopOptions = {}): void {
 		this.releaseRegularImages?.();
 		this.releaseRegularImages = undefined;
+		const hadDeferredBackpressuredFrame = this.cancelWriteDrainWait !== undefined && this.renderRequested;
+		this.cancelWriteDrainWait?.();
+		this.cancelWriteDrainWait = undefined;
+		if (hadDeferredBackpressuredFrame && !options.preserveScreen) {
+			this.renderRequested = false;
+			this.inputRenderPending = false;
+			this.cancelRenderTimer();
+			this.#render();
+		}
 		// No frame follows to carry a pending title, so it goes out first, where an immediate write would have been. Once
 		// stopped, another program may set the title, so the next one is written even if it repeats the last.
 		this.#writePendingTitle();
@@ -1994,8 +2003,6 @@ export abstract class TuiBase extends Container {
 		this.renderRequested = false;
 		this.inputRenderPending = false;
 		this.cancelRenderTimer();
-		this.cancelWriteDrainWait?.();
-		this.cancelWriteDrainWait = undefined;
 		if (this.pendingKittyGraphicsProbe) {
 			clearTimeout(this.pendingKittyGraphicsProbe.timer);
 			this.pendingKittyGraphicsProbe = undefined;
