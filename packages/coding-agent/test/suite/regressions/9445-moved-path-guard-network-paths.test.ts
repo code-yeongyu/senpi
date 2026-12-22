@@ -237,7 +237,9 @@ describe("moved-path-guard while names are looked up (#9445)", () => {
 				const started = performance.now();
 
 				const result = await run("//foo/bar");
-				console.log(`no moved folder: ${result.outcome} in ${Math.round(performance.now() - started)} ms`);
+				process.stdout.write(
+					`PROOF no-moved-folder outcome=${result.outcome} ms=${Math.round(performance.now() - started)}\n`,
+				);
 
 				expect(result.outcome).toBe("ok");
 				expect(performance.now() - started).toBeLessThan(5000);
@@ -248,8 +250,8 @@ describe("moved-path-guard while names are looked up (#9445)", () => {
 				const started = performance.now();
 
 				const result = await run("//foo/bar");
-				console.log(
-					`moved folder: ${result.outcome} in ${Math.round(performance.now() - started)} ms: ${result.text}`,
+				process.stdout.write(
+					`PROOF moved-folder outcome=${result.outcome} ms=${Math.round(performance.now() - started)} text=${JSON.stringify(result.text)}\n`,
 				);
 
 				expect(result.outcome).toBe("blocked");
