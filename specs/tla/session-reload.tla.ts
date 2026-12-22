@@ -1,5 +1,5 @@
 // #9223: two reload() calls on one session. One veto at a time; the second
-// call can enter while the first rebuild waits in shutdown (#2852).
+// call can enter while the first rebuild loads or waits in shutdown (#2852).
 // Busy stands for prompt admission, session start or delivery of agent_settled.
 let gate = "idle"
 let requests = 0
@@ -18,6 +18,9 @@ let captured = 0
 let retired = 0
 let rejected = 0
 let recovered = 0
+let shut = 0
+let shutdowns = 0
+let abandoned = 0
 let tail = "ready"
 
 export function request(busy: boolean) {
@@ -65,16 +68,29 @@ export function begin() {
   running++
   started++
   captured = current
+  shut = 0
 }
 
-// Model a resource-load rejection before the swap. The old runner receives
-// session_start again. The caller sees rejection, but the tail catches it.
+// The next extensions are loaded, so the current runner is shut down (#9485).
+export function shutDown() {
+  if (running === 0 || shut === 1 || disposedAt >= 0) return
+  shut = 1
+  shutdowns++
+}
+
+// A load that fails before the shutdown leaves the current runner alone. Only
+// the load repeated for a trust change can fail after it; that runner receives
+// session_start again. The caller sees rejection, but the tail catches it. A
+// session disposed meanwhile installs nothing.
 export function finish(loadFailed: boolean) {
   if (running === 0) return
+  if (!loadFailed && shut === 0 && disposedAt === -1) return
   running--
   if (loadFailed) {
     rejected++
-    recovered++
+    if (shut === 1) recovered++
+  } else if (disposedAt >= 0) {
+    abandoned += shut
   } else {
     current++
     retired = retired * 10 + captured
@@ -91,4 +107,6 @@ export const noStartAfterDisposal = () => disposedAt === -1 || started === dispo
 export const barrierCoversTail = () => work === queued + running
 export const retireCurrent = () => retired === (current === 1 ? 0 : current === 2 ? 1 : 12)
 export const tailAcceptsNext = () => running !== 0 || tail === "ready"
-export const restartOnLoadFailure = () => recovered === rejected
+export const shutRunnerIsAnswered = () =>
+  shutdowns === recovered + abandoned + (current - 1) + (running === 1 ? shut : 0)
+export const restartOnlyAfterFailure = () => recovered <= rejected
