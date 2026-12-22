@@ -6,6 +6,7 @@ import { isNativeModifierPressed } from "./native-modifiers.ts";
 import { getNativePlatformHelper } from "./native-platform.ts";
 import { observeProcessStderrWrites } from "./stderr-observer.ts";
 import { StdinBuffer } from "./stdin-buffer.ts";
+import { WriteBackpressureTracker } from "./terminal-backpressure.ts";
 import { queryTmuxCursorPosition } from "./tmux-cursor-query.ts";
 import type { TmuxExecFile } from "./tmux-image-probe.ts";
 import { readTmuxReflow, type TmuxReflow } from "./tmux-reflow.ts";
@@ -211,6 +212,15 @@ export interface Terminal {
 	// Write output to terminal
 	write(data: string): void;
 
+	/** True when the underlying stdout stream returned false and has not yet emitted drain. */
+	isWriteBackpressured?(): boolean;
+
+	/** Subscribe once to the next stdout drain event; returns an unsubscribe function. */
+	onWriteDrain?(listener: () => void): () => void;
+
+	/** Wait up to `timeoutMs` for a backpressured stdout stream to drain; resolves false on timeout. */
+	waitForWriteDrain?(timeoutMs: number): Promise<boolean>;
+
 	// Get terminal dimensions
 	get columns(): number;
 	get rows(): number;
@@ -304,7 +314,8 @@ export class ProcessTerminal implements Terminal {
 	private readonly tmuxExecFile?: TmuxExecFile;
 	private onExternalStdoutWrite?: (text: string) => void;
 	private originalStdoutWrite?: typeof process.stdout.write;
-	private rawStdoutWrite?: (data: string) => void;
+	private rawStdoutWrite?: (data: string) => boolean;
+	private readonly backpressure = new WriteBackpressureTracker(process.stdout);
 	private readonly observeExternalStderrWrites: (listener: () => void) => () => void;
 	private stopExternalStderrObservation?: () => void;
 	private readonly externalWriteObservers = new Set<() => void>();
@@ -448,13 +459,34 @@ export class ProcessTerminal implements Terminal {
 	private rawWrite(data: string): void {
 		const isStopped = this.inputHandler === undefined;
 		if (isStopped) this.armStdoutErrorHandler(true);
-		const writer = this.rawStdoutWrite ?? ((chunk: string) => process.stdout.write(chunk));
-		writeTerminalOutput(writer, data);
+		const fallback = this.rawStdoutWrite ?? ((chunk: string) => process.stdout.write(chunk));
+		this.backpressure.write(data, (chunk) => {
+			let accepted = true;
+			writeTerminalOutput((text) => {
+				accepted = fallback(text);
+			}, chunk);
+			return accepted;
+		});
+	}
+
+	isWriteBackpressured(): boolean {
+		return this.backpressure.isBackpressured();
+	}
+
+	onWriteDrain(listener: () => void): () => void {
+		return this.backpressure.onDrain(listener);
+	}
+
+	waitForWriteDrain(timeoutMs: number): Promise<boolean> {
+		return this.backpressure.waitForDrain(timeoutMs);
 	}
 
 	private installExternalStdoutGuard(): void {
 		const handler = this.onExternalStdoutWrite;
-		if ((!handler && this.externalWriteObservers.size === 0) || this.originalStdoutWrite) {
+		if (
+			(!handler && this.externalWriteObservers.size === 0 && !this.backpressure.hasPrivateStream()) ||
+			this.originalStdoutWrite
+		) {
 			return;
 		}
 		this.originalStdoutWrite = process.stdout.write;
@@ -470,11 +502,16 @@ export class ProcessTerminal implements Terminal {
 			const encoding = typeof encodingOrCallback === "string" ? encodingOrCallback : undefined;
 			const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString(encoding);
 			if (/^\x1b]52;c;(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?\x07(?![\s\S])/.test(text)) {
-				return rawWrite(text, cb);
+				if (this.backpressure.hasPrivateStream()) {
+					return this.backpressure.writeWithCallback(text, cb);
+				}
+				const accepted = rawWrite(text, cb);
+				if (accepted === false) this.backpressure.recordWriteResult(false);
+				return accepted;
 			}
 			if (!handler || this.forwardingExternalWrite) {
 				this.noteExternalWrite();
-				rawWrite(text);
+				this.backpressure.write(text, (chunk) => rawWrite(chunk));
 				cb?.(null);
 				return true;
 			}
@@ -483,7 +520,7 @@ export class ProcessTerminal implements Terminal {
 				handler(text);
 			} catch {
 				this.noteExternalWrite();
-				rawWrite(text);
+				this.backpressure.write(text, (chunk) => rawWrite(chunk));
 			} finally {
 				this.forwardingExternalWrite = false;
 			}
@@ -513,6 +550,7 @@ export class ProcessTerminal implements Terminal {
 	}
 
 	start(onInput: (data: string) => void, onResize: () => void): void {
+		this.backpressure.enableNonBlocking();
 		this.installExternalStdoutGuard();
 		this.installExternalStderrObserver();
 		this.keyboardNegotiationSettled = !keyboardEnhancementEnabled();
@@ -883,17 +921,33 @@ export class ProcessTerminal implements Terminal {
 		// where Ctrl+D could close the parent shell over SSH.
 		process.stdin.pause();
 
-		// Restore raw mode state
+		// Restore raw mode state. On POSIX (notably macOS libuv and Bun), setRawMode(false)
+		// uses tcsetattr(TCSADRAIN/TCSAFLUSH), which blocks in the kernel until the PTY output
+		// queue empties. When stdout is currently backpressured, defer restoring raw mode until
+		// drain (or let process-exit TCSANOW reset it) so stop() cannot wedge on an unreadable terminal.
+		let deferredRawRestore: (() => void) | undefined;
 		if (this.wasRaw !== undefined && process.stdin.setRawMode) {
-			try {
-				process.stdin.setRawMode(this.wasRaw);
-			} catch (error) {
-				if (!isDeadTerminalError(error)) throw error;
-			}
+			const targetRaw = this.wasRaw;
 			this.wasRaw = undefined;
+			if (this.backpressure.isBackpressured()) {
+				deferredRawRestore = () => {
+					try {
+						process.stdin.setRawMode?.(targetRaw);
+					} catch (error) {
+						if (!isDeadTerminalError(error)) throw error;
+					}
+				};
+			} else {
+				try {
+					process.stdin.setRawMode(targetRaw);
+				} catch (error) {
+					if (!isDeadTerminalError(error)) throw error;
+				}
+			}
 		}
 
 		this.removeExternalStdoutGuard();
+		this.backpressure.dispose(deferredRawRestore);
 
 		this.scheduleStdinErrorHandlerCleanup();
 		this.scheduleStdoutErrorHandlerCleanup();
