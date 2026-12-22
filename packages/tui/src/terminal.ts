@@ -942,18 +942,33 @@ export class ProcessTerminal implements Terminal {
 		// where Ctrl+D could close the parent shell over SSH.
 		process.stdin.pause();
 
-		// Restore raw mode state
+		// Restore raw mode state. On POSIX (notably macOS libuv and Bun), setRawMode(false)
+		// uses tcsetattr(TCSADRAIN/TCSAFLUSH), which blocks in the kernel until the PTY output
+		// queue empties. When stdout is currently backpressured, defer restoring raw mode until
+		// drain (or let process-exit TCSANOW reset it) so stop() cannot wedge on an unreadable terminal.
+		let deferredRawRestore: (() => void) | undefined;
 		if (this.wasRaw !== undefined && process.stdin.setRawMode) {
-			try {
-				process.stdin.setRawMode(this.wasRaw);
-			} catch (error) {
-				if (!isDeadTerminalError(error)) throw error;
-			}
+			const targetRaw = this.wasRaw;
 			this.wasRaw = undefined;
+			if (this.backpressure.isBackpressured()) {
+				deferredRawRestore = () => {
+					try {
+						process.stdin.setRawMode?.(targetRaw);
+					} catch (error) {
+						if (!isDeadTerminalError(error)) throw error;
+					}
+				};
+			} else {
+				try {
+					process.stdin.setRawMode(targetRaw);
+				} catch (error) {
+					if (!isDeadTerminalError(error)) throw error;
+				}
+			}
 		}
 
 		this.removeExternalStdoutGuard();
-		this.backpressure.dispose();
+		this.backpressure.dispose(deferredRawRestore);
 
 		this.scheduleStdinErrorHandlerCleanup();
 	}

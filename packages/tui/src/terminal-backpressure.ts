@@ -1,6 +1,4 @@
-import { execFileSync } from "node:child_process";
-import * as fs from "node:fs";
-import * as net from "node:net";
+import { PrivateTtyWriter } from "./private-tty-writer.ts";
 
 export interface DrainableStream {
 	write(chunk: string): boolean;
@@ -25,73 +23,10 @@ function isRunningOnBun(): boolean {
 	return "Bun" in globalThis;
 }
 
-function resolveStdoutTtyPath(): string | undefined {
-	if (process.platform === "linux") {
-		try {
-			const target = fs.readlinkSync("/proc/self/fd/1");
-			if (!target.startsWith("/") || target.endsWith(" (deleted)")) return undefined;
-			return target;
-		} catch (error) {
-			if (!(error instanceof Error)) throw error;
-			return undefined;
-		}
-	}
-	if (process.platform === "darwin") {
-		try {
-			const output = execFileSync("/usr/bin/tty", [], {
-				stdio: [1, "pipe", "ignore"],
-				encoding: "utf8",
-				timeout: 1000,
-			}).trim();
-			return output.startsWith("/") ? output : undefined;
-		} catch (error) {
-			if (!(error instanceof Error)) throw error;
-			return undefined;
-		}
-	}
-	return undefined;
-}
-
-function openPrivateStdoutTtyFd(): number | undefined {
-	let fd1Stat: fs.Stats;
-	try {
-		fd1Stat = fs.fstatSync(1);
-	} catch (error) {
-		if (!(error instanceof Error)) throw error;
-		return undefined;
-	}
-	if (!fd1Stat.isCharacterDevice()) return undefined;
-
-	const ttyPath = resolveStdoutTtyPath();
-	if (!ttyPath) return undefined;
-
-	let fd: number;
-	try {
-		fd = fs.openSync(ttyPath, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
-	} catch (error) {
-		if (!(error instanceof Error)) throw error;
-		return undefined;
-	}
-	try {
-		const privStat = fs.fstatSync(fd);
-		if (!privStat.isCharacterDevice() || privStat.rdev !== fd1Stat.rdev) {
-			fs.closeSync(fd);
-			return undefined;
-		}
-		return fd;
-	} catch (error) {
-		try {
-			fs.closeSync(fd);
-		} catch {}
-		if (!(error instanceof Error)) throw error;
-		return undefined;
-	}
-}
-
 export class WriteBackpressureTracker {
 	private readonly defaultStream: DrainableStream;
 	private activeStream: DrainableStream;
-	private privateSocket?: net.Socket;
+	private privateWriter?: PrivateTtyWriter;
 	private backpressured = false;
 	private nonBlockingApplied = false;
 	private drainHandler?: () => void;
@@ -103,30 +38,22 @@ export class WriteBackpressureTracker {
 	}
 
 	enableNonBlocking(): void {
-		if (this.nonBlockingApplied || this.privateSocket) return;
+		if (this.nonBlockingApplied || this.privateWriter) return;
 		const isTty = Reflect.get(this.defaultStream, "isTTY") === true;
 		if (!isTty) return;
 
 		if (isRunningOnBun() && process.platform !== "win32") {
 			// Bun mutates O_NONBLOCK directly on inherited fd 1 (shared with the parent shell's
-			// open file description). Reopen fd 1's exact terminal device (verified by st_rdev)
-			// into a private open file description so SIGKILL/Ctrl-Z/backpressured exit cannot
-			// mutate the parent shell and redirected stdout never writes to the wrong tty.
-			const fd = openPrivateStdoutTtyFd();
-			if (fd === undefined) return;
-			try {
-				const socket = new net.Socket({ fd, writable: true, readable: false });
-				socket.on("error", (error: Error) => {
-					this.defaultStream.emit("error", error);
-				});
-				this.privateSocket = socket;
-				this.activeStream = socket;
-			} catch (error) {
-				try {
-					fs.closeSync(fd);
-				} catch {}
-				if (!(error instanceof Error)) throw error;
-			}
+			// open file description), and Bun's net.Socket({ fd }) blocks on macOS PTY char devices.
+			// Reopen fd 1's exact terminal device (verified by st_rdev) into a private non-blocking
+			// writer with lazy async threadpool drain so SIGKILL/Ctrl-Z/exit cannot mutate the
+			// parent shell and redirected stdout never writes to the wrong tty.
+			const writer = PrivateTtyWriter.openForStdout((error) => {
+				this.defaultStream.emit("error", error);
+			});
+			if (!writer) return;
+			this.privateWriter = writer;
+			this.activeStream = writer;
 			return;
 		}
 
@@ -141,19 +68,19 @@ export class WriteBackpressureTracker {
 	}
 
 	hasPrivateStream(): boolean {
-		return this.privateSocket !== undefined;
+		return this.privateWriter !== undefined;
 	}
 
 	write(data: string, fallbackWriter: (chunk: string) => boolean): boolean {
-		const accepted = this.privateSocket ? this.privateSocket.write(data) : fallbackWriter(data);
+		const accepted = this.privateWriter ? this.privateWriter.write(data) : fallbackWriter(data);
 		if (accepted === false) this.recordWriteResult(false);
 		return accepted;
 	}
 
 	writeWithCallback(data: string, cb?: (err?: Error | null) => void): boolean {
-		const stream = this.privateSocket;
-		if (!stream) return true;
-		const accepted = cb ? stream.write(data, cb) : stream.write(data);
+		const writer = this.privateWriter;
+		if (!writer) return true;
+		const accepted = writer.write(data, cb);
 		if (accepted === false) this.recordWriteResult(false);
 		return accepted;
 	}
@@ -208,7 +135,7 @@ export class WriteBackpressureTracker {
 		});
 	}
 
-	dispose(): void {
+	dispose(onDrained?: () => void): void {
 		const wasBackpressured = this.backpressured;
 		if (this.drainHandler) {
 			this.activeStream.off("drain", this.drainHandler);
@@ -216,15 +143,15 @@ export class WriteBackpressureTracker {
 		}
 		this.backpressured = false;
 		this.drainListeners.clear();
-		if (this.privateSocket) {
-			const socket = this.privateSocket;
-			this.privateSocket = undefined;
+		if (this.privateWriter) {
+			const writer = this.privateWriter;
+			this.privateWriter = undefined;
 			this.activeStream = this.defaultStream;
-			// Unref + end lets buffered final frame and terminal reset flush if the PTY drains,
-			// without keeping the event loop alive when the PTY never drains.
-			socket.unref();
-			socket.end();
+			writer.dispose(wasBackpressured ? onDrained : undefined);
 			return;
+		}
+		if (wasBackpressured && onDrained) {
+			this.defaultStream.once("drain", onDrained);
 		}
 		if (this.nonBlockingApplied) {
 			this.nonBlockingApplied = false;
