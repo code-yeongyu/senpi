@@ -3194,7 +3194,8 @@ export class ExtensionRunner {
 		return paths;
 	}
 
-	async emitBeforeAgentStart(
+	/** Not async: wrapping the walk's promise would settle a timely emission some microtasks later. */
+	emitBeforeAgentStart(
 		prompt: string,
 		images: ImageContent[] | undefined,
 		systemPrompt: string,
@@ -3402,8 +3403,9 @@ export class ExtensionRunner {
 	/**
 	 * Emit input event. Transforms chain, "handled" short-circuits. `attribution` defaults to what `source` alone
 	 * implies (RPC input from a connection whose role is unknown is an agent's); the session passes the one it decides.
+	 * Not async, for the reason `emitBeforeAgentStart` gives.
 	 */
-	async emitInput(
+	emitInput(
 		text: string,
 		images: ImageContent[] | undefined,
 		source: InputSource,
