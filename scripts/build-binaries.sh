@@ -218,6 +218,11 @@ for platform in "${PLATFORMS[@]}"; do
     native_path="native/${native_platform%-*}/prebuilds"
     mkdir -p "$OUTPUT_DIR/$platform/$native_path"
     cp -R "../tui/$native_path/$native_platform" "$OUTPUT_DIR/$platform/$native_path/"
+
+    # A stopped terminal session has cscript.exe run this script to find its programs (senpi#9474).
+    if [[ "$platform" == windows-* ]]; then
+        cp ../pty/runtime/windows-process-list.jscript "$OUTPUT_DIR/$platform/native/"
+    fi
 done
 
 # Zip the current directory's contents into $1 (call it in a subshell). Info-ZIP zip where installed (the release runners);

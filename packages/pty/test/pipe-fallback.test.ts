@@ -329,7 +329,7 @@ describe("PipeFallbackSession Windows process-tree cleanup", () => {
 				},
 				100,
 				"SIGTERM",
-				Promise.resolve(setup.identity === null ? undefined : BigInt(setup.identity)),
+				setup.identity === null ? Promise.reject(new Error("no identity")) : Promise.resolve(BigInt(setup.identity)),
 			);
 		`;
 		const probe = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", script], {
@@ -454,8 +454,7 @@ describe("PipeFallbackSession on real Windows", () => {
 					{ encoding: "utf8", timeout: EVENT_BOUND_MS, windowsHide: true },
 				);
 				expect(startTime.stdout.trim(), startTime.stderr).toMatch(/^\d+$/);
-				expect(createdAt).toBeDefined();
-				expect((createdAt as bigint) / 10n).toBe(BigInt(startTime.stdout.trim()) / 10n);
+				expect(createdAt / 10n).toBe(BigInt(startTime.stdout.trim()) / 10n);
 
 				// Holds ping's process handle from before the stop, so its exit is an event and its PID cannot be reused.
 				const watcher = spawn(
